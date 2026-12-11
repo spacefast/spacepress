@@ -189,6 +189,47 @@ $schema = array(
 	),
 	'globals'     => array(),
 	'actions'     => array(),
+	'blocks'      => array(
+		'notes/card-group' => array(
+			'tag'        => 'CardGroup',
+			'component'  => 'sp/components/cards.tsx#CardGroup',
+			'attributes' => array(
+				'cols' => array( 'type' => 'number' ),
+			),
+			'fields'     => array(
+				'cols' => array(
+					'kind'  => 'number',
+					'label' => 'Cols',
+				),
+			),
+			'required'   => array(),
+			'children'   => true,
+		),
+		'notes/card'       => array(
+			'tag'        => 'Card',
+			'component'  => 'sp/components/cards.tsx#Card',
+			'attributes' => array(
+				'title' => array( 'type' => 'string' ),
+				'href'  => array( 'type' => 'string' ),
+			),
+			'fields'     => array(
+				'title' => array(
+					'kind'  => 'text',
+					'label' => 'Title',
+				),
+				'href'  => array(
+					'kind'  => 'url',
+					'label' => 'Href',
+				),
+			),
+			'required'   => array(),
+			'children'   => true,
+		),
+	),
+	'components'  => array(
+		'sp/components/cards.tsx#CardGroup' => 'sp_test_card_group',
+		'sp/components/cards.tsx#Card'      => 'sp_test_card',
+	),
 );
 $functions = <<<'PHP'
 <?php
@@ -232,6 +273,19 @@ function notes__beforeUpdate($ctx) {
     return match ($patch->p['title'] ?? null) { 'steal uid' => new \SpacePress\JsObject($patch->p + ['uid' => 'zr_99999999999999999999']), 'drop it' => new \SpacePress\JsObject(), default => $patch }; }
 function guestReferences__read($ctx) {
     return $ctx->p['user'] === null ? new \SpacePress\JsObject(['visible' => true]) : true;
+}
+function sp_test_card_group($props) {
+    return \SpacePress\Html::element('div', ['className' => 'sd-grid'], $props->p['children'] ?? null);
+}
+function sp_test_card($props) {
+    return \SpacePress\Html::element(
+        'a',
+        ['className' => 'sd-card', 'href' => $props->p['href'] ?? ''],
+        new \SpacePress\JsArray([
+            \SpacePress\Html::element('span', ['className' => 'sd-card-title'], $props->p['title'] ?? ''),
+            \SpacePress\Html::element('span', ['className' => 'sd-card-body'], $props->p['children'] ?? null),
+        ])
+    );
 }
 PHP;
 
@@ -2236,5 +2290,75 @@ foreach ( array( 'seedAuthors', 'seedArticles', 'aSeedItems', 'seedNodes' ) as $
 	unlink( $seedDir . '/' . $name . '.json' ); }
 unlink( $seedDir . '/.ignored.json' );
 unlink( $seedDir . '/README.txt' );
+
+// Component block attributes survive KSES (e.g. first-request anonymous seeding or saves without
+// `unfiltered_html`) without turning `&` into `&amp;`, while WordPress KSES still sanitizes HTML.
+$prevUser = get_current_user_id();
+wp_set_current_user( 0 );
+kses_init();
+try {
+	$ksesUid = \SpacePress\Sync\Uid::mint();
+	$ksesMd  = "<CardGroup cols={2}>\n<Card title=\"Two-Way Markdown & Git Sync\" href=\"/docs/integrations/markdown-sync?a=1&b=2\">\nKeep `content/**/*.md` & WordPress in step.\n</Card>\n</CardGroup>\n";
+	file_put_contents(
+		"$seedDir/notes.json",
+		json_encode(
+			array(
+				'collection' => 'notes',
+				'format'     => 'md',
+				'records'    => array(
+					array(
+						'uid'    => $ksesUid,
+						'fields' => array(
+							'title'  => 'Integrations & Ecosystem',
+							'status' => 'published',
+						),
+						'body'   => $ksesMd,
+					),
+				),
+			)
+		)
+	);
+	$ksesSeed = \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir );
+	eq( 'anonymous seed creates a note with component block attributes', $ksesSeed['notes']['created'] ?? null, 1 );
+	$ksesRow = $db->findFirst( 'notes', array( 'where' => array( 'uid' => $ksesUid ) ) );
+	$stored  = (string) ( $ksesRow['body'] ?? '' );
+	check( 'stored block attribute keeps raw ampersand (not &amp;)', str_contains( $stored, '"title":"Two-Way Markdown \u0026 Git Sync"' ) && ! str_contains( $stored, '\u0026amp;' ), $stored );
+	check( 'stored block href keeps raw query ampersand', str_contains( $stored, '"href":"/docs/integrations/markdown-sync?a=1\u0026b=2"' ), $stored );
+	$rendered = do_blocks( $stored );
+	check( 'rendered card title single-escapes ampersand', str_contains( $rendered, '<span class="sd-card-title">Two-Way Markdown &amp; Git Sync</span>' ) && ! str_contains( $rendered, '&amp;amp;' ), $rendered );
+	check( 'rendered card href single-escapes query ampersand', str_contains( $rendered, 'href="/docs/integrations/markdown-sync?a=1&amp;b=2"' ), $rendered );
+	$roundTrip = \SpacePress\Sync\Markdown::fromBlocks( $stored );
+	check( 'fromBlocks does not double-escape ampersand on round trip', str_contains( $roundTrip, 'title="Two-Way Markdown &amp; Git Sync"' ) && ! str_contains( $roundTrip, '&amp;amp;' ), $roundTrip );
+
+	// KSES still strips disallowed HTML inside declared component block props, component inner
+	// blocks, surrounding paragraphs, undeclared attributes, and non-component block attributes,
+	// while preserving plain-text `&` and staying aligned with core's `--->` normalization.
+	$unsafe   = "<!-- wp:notes/card {\"title\":\"\\u003cscript\\u003epwn()\\u003c/script\\u003eA \\u0026 B\",\"href\":\"/x?a=1\\u0026b=2\",\"undeclared\":\"\\u003cscript\\u003eevil()\\u003c/script\\u003eok\"} -->\n<!-- wp:paragraph -->\n<p>Safe <script>alert(1)</script><img src=\"x\" onerror=\"alert(2)\">text</p>\n<!-- /wp:paragraph -->\n<!-- /wp:notes/card -->\n\n<!-- wp:paragraph {\"className\":\"\\u003cscript\\u003ex\\u003c/script\\u003eok\"} -->\n<p>After</p>\n<!-- /wp:paragraph -->";
+	$filtered = wp_kses_post( $unsafe );
+	check( 'KSES preserves component block ampersands while still stripping disallowed markup in declared props', str_contains( $filtered, '"title":"pwn()A \u0026 B"' ) && str_contains( $filtered, '"href":"/x?a=1\u0026b=2"' ), $filtered );
+	check( 'KSES still strips script tags and event handlers inside component inner blocks', ! str_contains( $filtered, '<script' ) && ! str_contains( $filtered, 'onerror' ), $filtered );
+	check( 'KSES still filters undeclared component block attributes and non-component block attributes', str_contains( $filtered, '"undeclared":"evil()ok"' ) && str_contains( $filtered, '"className":"xok"' ) && ! str_contains( $filtered, '\u003cscript\u003e' ), $filtered );
+	$malformed         = "<!-- wp:notes/card {\"title\":\"First \\u0026 One\"} /--->\n<!-- wp:notes/card {\"title\":\"Second \\u0026 Two\"} /-->";
+	$malformedFiltered = wp_kses_post( $malformed );
+	check( 'KSES keeps capture aligned when core normalizes malformed ---> comment terminators', str_contains( $malformedFiltered, '"title":"First \u0026 One"' ) && str_contains( $malformedFiltered, '"title":"Second \u0026 Two"' ), $malformedFiltered );
+	$rawLt         = "<!-- wp:notes/card {\"title\":\"Pricing\",\"href\":\"/pricing\",\"note\":\"a < b\"} /-->\n<!-- wp:notes/card {\"title\":\"Docs \\u0026 API\",\"href\":\"/docs\"} /-->\n<!-- wp:notes/card {\"title\":\"Blog\",\"href\":\"/blog\"} /-->";
+	$rawLtFiltered = wp_kses_post( $rawLt );
+	check( 'KSES never shifts attributes onto later cards when an earlier card comment has raw <', str_contains( $rawLtFiltered, '<!-- wp:notes/card {"title":"Docs \u0026 API","href":"/docs"} /-->' ) && str_contains( $rawLtFiltered, '<!-- wp:notes/card {"title":"Blog","href":"/blog"} /-->' ), $rawLtFiltered );
+	$namedProto         = '<!-- wp:notes/card {"title":"\u003ca href=\"javascript\u0026colon;alert(1)\"\u003eClick \u0026 Go\u003c/a\u003e"} /-->';
+	$namedProtoFiltered = wp_kses_post( $namedProto );
+	check( 'KSES still strips javascript&colon; protocols while preserving plain ampersands', ! str_contains( strtolower( $namedProtoFiltered ), 'javascript' ) && str_contains( $namedProtoFiltered, 'Click \u0026 Go' ), $namedProtoFiltered );
+	$bareNumProto         = '<!-- wp:notes/card {"title":"\u003ca href=\"javascript\u0026#58alert(1)\"\u003eA\u003c/a\u003e \u003ca href=\"javascript\u0026#x3A/**/alert(1)\"\u003eB\u003c/a\u003e"} /-->';
+	$bareNumProtoFiltered = wp_kses_post( $bareNumProto );
+	check( 'KSES still strips semicolon-less numeric entity protocols (&#58, &#x3A)', ! str_contains( strtolower( $bareNumProtoFiltered ), 'javascript' ), $bareNumProtoFiltered );
+	$rdTitle         = '<!--  wp:notes/card {"title":"Sales, R\u0026D; Marketing \u0026 Ops"} /-->';
+	$rdTitleFiltered = wp_kses_post( $rdTitle );
+	check( 'KSES preserves plain-text R&D; and extra whitespace after comment opener', str_contains( $rdTitleFiltered, '"title":"Sales, R\u0026D; Marketing \u0026 Ops"' ), $rdTitleFiltered );
+	eq( 'KSES pre_kses hooks pass non-string input through without throwing', \SpacePress\Content\Blocks::restore_kses_attrs( \SpacePress\Content\Blocks::capture_kses_attrs( array( 'k' => 'a & b' ) ) ), array( 'k' => 'a & b' ) );
+	unlink( "$seedDir/notes.json" );
+} finally {
+	wp_set_current_user( $prevUser );
+	kses_init();
+}
+
 rmdir( $seedDir );
 finish( 'sync' );

@@ -404,6 +404,11 @@ $head_of = static function ( string $body ): array {
 	);
 };
 
+$form_headers    = array( 'Content-Type: application/x-www-form-urlencoded' );
+$home_post       = fetch( "$url/", 'POST', $form_headers, 'title=Fixture' );
+$rest_query_post = fetch( "$url/?rest_route=/wp/v2/posts/", 'POST', $form_headers, 'title=Fixture' );
+$rest_body_post  = fetch( "$url/", 'POST', $form_headers, 'rest_route=%2Fwp%2Fv2%2Fposts%2F&title=Fixture' );
+
 $home = fetch( "$url/" );
 $out  = array(
 	'base'                => $url,
@@ -488,6 +493,9 @@ $out  = array(
 	'broken'              => page( fetch( "$url/broken/" ) ),
 	'api'                 => array( fetch( "$url/api/notes" )['status'], fetch( "$url/api/notes" )['body'] ),
 	'api method'          => fetch( "$url/api/notes", 'DELETE' )['status'],
+	'home POST'           => array( $home_post['status'], json_decode( $home_post['body'], true )['code'] ?? null ),
+	'query REST POST'     => array( $rest_query_post['status'], json_decode( $rest_query_post['body'], true )['code'] ?? null ),
+	'body REST POST'      => array( $rest_body_post['status'], json_decode( $rest_body_post['body'], true )['code'] ?? null ),
 	// The page's handler guard restricts POST to subscribers, with the REST nonce as every cookie write needs.
 	'page POST anonymous' => fetch( "$url/notes/hello/", 'POST', array( 'Content-Type: application/x-www-form-urlencoded' ), 'x=1' )['status'],
 	'page POST'           => ( function () use ( $url, $session ): array {

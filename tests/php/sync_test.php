@@ -2347,6 +2347,12 @@ try {
 	$namedProto         = '<!-- wp:notes/card {"title":"\u003ca href=\"javascript\u0026colon;alert(1)\"\u003eClick \u0026 Go\u003c/a\u003e"} /-->';
 	$namedProtoFiltered = wp_kses_post( $namedProto );
 	check( 'KSES still strips javascript&colon; protocols while preserving plain ampersands', ! str_contains( strtolower( $namedProtoFiltered ), 'javascript' ) && str_contains( $namedProtoFiltered, 'Click \u0026 Go' ), $namedProtoFiltered );
+	$bareNumProto         = '<!-- wp:notes/card {"title":"\u003ca href=\"javascript\u0026#58alert(1)\"\u003eA\u003c/a\u003e \u003ca href=\"javascript\u0026#x3A/**/alert(1)\"\u003eB\u003c/a\u003e"} /-->';
+	$bareNumProtoFiltered = wp_kses_post( $bareNumProto );
+	check( 'KSES still strips semicolon-less numeric entity protocols (&#58, &#x3A)', ! str_contains( strtolower( $bareNumProtoFiltered ), 'javascript' ), $bareNumProtoFiltered );
+	$rdTitle         = '<!--  wp:notes/card {"title":"Sales, R\u0026D; Marketing \u0026 Ops"} /-->';
+	$rdTitleFiltered = wp_kses_post( $rdTitle );
+	check( 'KSES preserves plain-text R&D; and extra whitespace after comment opener', str_contains( $rdTitleFiltered, '"title":"Sales, R\u0026D; Marketing \u0026 Ops"' ), $rdTitleFiltered );
 	eq( 'KSES pre_kses hooks pass non-string input through without throwing', \SpacePress\Content\Blocks::restore_kses_attrs( \SpacePress\Content\Blocks::capture_kses_attrs( array( 'k' => 'a & b' ) ) ), array( 'k' => 'a & b' ) );
 	unlink( "$seedDir/notes.json" );
 } finally {

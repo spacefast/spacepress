@@ -513,6 +513,7 @@ fn app_router_serves_pages_on_wordpress() {
             "home has rsd": false,
             "home has shortlink": false,
             "note has wp feed": false,
+            "note has kind feed": true,
             "note has comments feed": false,
             "note has rsd": false,
             "note has shortlink": false,
@@ -3854,6 +3855,355 @@ fn refuses_search_it_cannot_link() {
         "`<Search action>` is a path on this site",
         "sp/app/page.tsx:3:",
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `<CollectionLoop>` and the feeds of kinds with a permalink
+/// (docs/decisions/2026-12-11-collection-loop.md), on WordPress: the loop is core's Query Loop
+/// over the rows the kind's own read gives the visitor, a taxonomy's permalink narrows it to the
+/// term, its pages are `?page=N`, one write purges every page and feed that lists the kind, and
+/// WordPress's own feeds answer below each permalink with the kind's date, description and terms.
+#[test]
+fn collection_loops_and_feeds_answer_as_the_visitor() {
+    let project = fixture("collection-loop", "serve");
+    build(&project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/collection_loop.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&project);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
+    use serde_json::json;
+    let shared = "public, max-age=0, s-maxage=300, must-revalidate";
+    let private = "private, no-store, max-age=0";
+    let base = seen["index"]["pages"][0]
+        .as_str()
+        .and_then(|link| link.strip_prefix("2 "))
+        .and_then(|link| link.strip_suffix("/whats-new/?page=2"))
+        .unwrap_or_else(|| panic!("{seen}"))
+        .to_string();
+    let at = |link: &str| format!("{base}{link}");
+
+    // The index: newest day first, then by position. The embargoed item (the kind's read rule) and
+    // the draft never show. Core's own loop markup wraps each item, and a plugin's `post_class`
+    // filter saw every post.
+    let index = &seen["index"];
+    assert_eq!(
+        (&index["status"], &index["cache"]),
+        (&json!(200), &json!(shared)),
+        "{seen}"
+    );
+    assert_eq!(index["titles"], json!(["Charlie", "Bravo"]), "{seen}");
+    assert_eq!(index["items"], json!(["charlie 0/2", "bravo 1/2"]), "{seen}");
+    assert_eq!(index["dates"], json!(["2026-12-03", "2026-12-03"]), "{seen}");
+    assert_eq!(
+        index["types"],
+        json!(["wp-block-post type-sp_changes seen-by-plugin"]),
+        "{seen}"
+    );
+    assert_eq!(
+        index["classes"],
+        json!(["wp-block-query spacepress-collection-loop changes is-layout-flow wp-block-query-is-layout-flow"]),
+        "{seen}"
+    );
+    // A field only editors read is absent from a visitor's item.
+    assert_eq!(index["internal"], json!([]), "{seen}");
+    // Paged by `page`, `<Pagination>`'s parameter; the second page is shared like the first.
+    assert_eq!(
+        index["pages"],
+        json!([
+            format!("2 {}", at("/whats-new/?page=2")),
+            format!("Next {}", at("/whats-new/?page=2"))
+        ]),
+        "{seen}"
+    );
+    let second = &seen["page two"];
+    assert_eq!(
+        (&second["status"], &second["cache"]),
+        (&json!(200), &json!(shared)),
+        "{seen}"
+    );
+    assert_eq!(second["titles"], json!(["Delta", "Alpha"]), "{seen}");
+    assert_eq!(
+        second["pages"],
+        json!([
+            format!("Previous {}", at("/whats-new/")),
+            format!("1 {}", at("/whats-new/"))
+        ]),
+        "{seen}"
+    );
+
+    // A page at the taxonomy's permalink: the app's page, WordPress's term archive as the request
+    // (`tax-sp_tags` on the body), and the loop lists the term in the URL without a `where`.
+    // `inherit={false}` on the same page lists every item.
+    let tag = &seen["tag"];
+    assert_eq!((&tag["status"], &tag["cache"]), (&json!(200), &json!(shared)), "{seen}");
+    assert_eq!(
+        tag["body"],
+        json!(["tax-sp_tags", "term-cli", "spacepress-app"]),
+        "{seen}"
+    );
+    assert_eq!(tag["titles"], json!(["Bravo", "Delta", "Alpha"]), "{seen}");
+    assert_eq!(tag["others"], json!(["Alpha", "Delta", "Bravo", "Charlie"]), "{seen}");
+    assert_eq!(seen["other tag"]["titles"], json!(["Charlie", "Delta"]), "{seen}");
+    // A term with no items is an empty page; a term that doesn't exist is a 404.
+    assert_eq!(
+        (&seen["empty tag"]["status"], &seen["empty tag"]["titles"]),
+        (&json!(200), &json!([])),
+        "{seen}"
+    );
+    assert_eq!(seen["missing tag"], 404, "{seen}");
+    // An explicit `where` is `db.changes.list()`'s: the CLI items at position 0.
+    assert_eq!(seen["where"]["titles"], json!(["Delta", "Alpha"]), "{seen}");
+
+    // Head links: a page that lists a kind links the kind's feed, a term's page the term's feed
+    // too, an item's page its kind's. WordPress's posts feed, below `/blog/`, is on every page.
+    assert_eq!(
+        index["feeds"],
+        json!(["/blog/feed/", "/comments/feed/", "/whats-new/feed/"]),
+        "{seen}"
+    );
+    assert_eq!(
+        tag["feeds"],
+        json!([
+            "/blog/feed/",
+            "/comments/feed/",
+            "/whats-new/tags/cli/feed/",
+            "/whats-new/feed/"
+        ]),
+        "{seen}"
+    );
+    assert_eq!(
+        seen["item"],
+        json!([
+            200,
+            ["single-sp_changes", "spacepress-app"],
+            ["/blog/feed/", "/comments/feed/", "/whats-new/feed/"]
+        ]),
+        "{seen}"
+    );
+    // A role for a read rule: the draft is hidden as `list()` hides it. `feed: false` links no feed.
+    assert_eq!(seen["home"]["titles"], json!(["Public note"]), "{seen}");
+    assert_eq!(
+        seen["home"]["feeds"],
+        json!(["/blog/feed/", "/comments/feed/"]),
+        "{seen}"
+    );
+
+    // A signed-in editor at the same URLs: the embargoed item, the draft and the editors' field,
+    // in a response that is never shared.
+    let editor = &seen["editor"];
+    assert_eq!(editor["cache"], private, "{seen}");
+    assert_eq!(editor["titles"], json!(["Foxtrot", "Echo"]), "{seen}");
+    assert_eq!(seen["editor page two"]["titles"], json!(["Charlie", "Bravo"]), "{seen}");
+    assert_eq!(
+        seen["editor page two"]["internal"],
+        json!(["staff-only-note"]),
+        "{seen}"
+    );
+    assert_eq!(seen["editor home"], json!(["Draft note", "Public note"]), "{seen}");
+
+    // The kind's feed, below its permalink: its three newest items by the kind's own date (`size`),
+    // each dated by that field, described by the description field as text, and listing its terms.
+    let feed = &seen["kind feed"];
+    assert_eq!(
+        (&feed["status"], &feed["type"], &feed["self"]),
+        (&json!(200), &json!("application/rss+xml"), &json!("/whats-new/feed/")),
+        "{seen}"
+    );
+    assert_eq!(feed["title"], "Changes \u{2013} SpacePress test site", "{seen}");
+    assert_eq!(
+        feed["items"],
+        json!([
+            { "title": "Charlie", "link": "/whats-new/charlie/", "pubDate": "Thu, 03 Dec 2026 00:00:00 +0000", "description": "", "categories": ["API"] },
+            { "title": "Bravo", "link": "/whats-new/bravo/", "pubDate": "Thu, 03 Dec 2026 00:00:00 +0000", "description": "Bravo ships &#38; more", "categories": ["CLI"] },
+            { "title": "Delta", "link": "/whats-new/delta/", "pubDate": "Wed, 02 Dec 2026 00:00:00 +0000", "description": "", "categories": ["CLI", "API"] }
+        ]),
+        "{seen}"
+    );
+    // The content field only editors read is in no part of the feed.
+    assert_eq!(seen["feed leaks"], false, "{seen}");
+    // `/feed/atom/` is the Atom feed; a bare `/atom/` stays an item's address (no item: 404).
+    assert_eq!(seen["kind atom"], 200, "{seen}");
+    assert_eq!(seen["bare type"], 404, "{seen}");
+    assert_eq!(seen["second page"], json!(["Alpha"]), "{seen}");
+    // A feed is one document for everyone: an editor's cookie adds nothing to it.
+    assert_eq!(seen["editor feed"], json!(["Charlie", "Bravo", "Delta"]), "{seen}");
+    // A term's feed, at the address core links: that term's items only.
+    let term = &seen["term feed"];
+    assert_eq!(
+        (&term["status"], &term["self"]),
+        (&json!(200), &json!("/whats-new/tags/cli/feed/")),
+        "{seen}"
+    );
+    assert_eq!(
+        term["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| &i["title"])
+            .collect::<Vec<_>>(),
+        ["Bravo", "Delta", "Alpha"],
+        "{seen}"
+    );
+    assert_eq!(
+        (&seen["empty feed"]["status"], &seen["empty feed"]["items"]),
+        (&json!(200), &json!([])),
+        "{seen}"
+    );
+    assert_eq!(seen["missing feed"], 404, "{seen}");
+    assert_eq!(seen["no feed"], 404, "{seen}");
+    // WordPress's posts feed lives below the posts' permalink, with its own size; core's link
+    // functions point there.
+    let posts = &seen["posts feed"];
+    assert_eq!(
+        (&posts["status"], &posts["self"]),
+        (&json!(200), &json!("/blog/feed/")),
+        "{seen}"
+    );
+    assert_eq!(posts["items"].as_array().unwrap().len(), 2, "{seen}");
+    assert_eq!(
+        posts["items"][1],
+        json!({ "title": "Third post", "link": "/blog/third-post/", "pubDate": "Tue, 03 Nov 2026 10:00:00 +0000", "description": "About the Third post", "categories": ["Uncategorized"] }),
+        "{seen}"
+    );
+    assert_eq!(
+        seen["links"],
+        json!({ "posts": "/blog/feed/", "atom": "/blog/feed/atom/", "term": "/whats-new/tags/cli/feed/" }),
+        "{seen}"
+    );
+
+    // One edit of an item, one announcement: the pages that loop over its kind (their later pages
+    // too), the kind's feed, and its term's page and feed.
+    assert_eq!(seen["purged"]["calls"], 1, "{seen}");
+    let purged: Vec<&str> = seen["purged"]["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|path| path.as_str())
+        .collect();
+    for path in [
+        "/whats-new/",
+        "/whats-new/?page=2",
+        "/cli/",
+        "/whats-new/alpha/",
+        "/whats-new/feed/",
+        "/whats-new/tags/cli/",
+        "/whats-new/tags/cli/feed/",
+        "/whats-new/tags/api/",
+    ] {
+        assert!(purged.contains(&path), "{path} was not purged: {seen}");
+    }
+    assert_eq!(seen["after edit"], json!(["Delta", "Alpha again"]), "{seen}");
+}
+
+/// `<CollectionLoop>` names a collection with a permalink, literally, sorts and filters by that
+/// kind's own fields, and takes one function that renders an item. Anything else is a build error
+/// at the prop, with the fix.
+#[test]
+fn refuses_collection_loops_it_cannot_render() {
+    let dir = std::env::temp_dir().join(format!("spacepress-loop-reject-{}", std::process::id()));
+    let schema = (
+        "sp/schema.ts",
+        "import { collection, taxonomy, f } from \"spacepress\";\nexport const topics = taxonomy({});\nexport const notes = collection({ title: f.text(), day: f.date(), body: f.richText().optional(), topics: f.terms(topics) }, { title: \"title\", content: \"body\" });\nexport const memos = collection({ title: f.text() }, { title: \"title\" });\n",
+    );
+    let config = (
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ permalinks: { notes: \"/notes/[slug]\", topics: \"/topics/[slug]\" } });\n",
+    );
+    let page = |body: &str| {
+        format!(
+            "import {{ CollectionLoop }} from \"spacepress/app\";\nexport default function P() {{\n  return {body};\n}}\n"
+        )
+    };
+    let refuse = |body: &str, message: &str, at: &str| {
+        rejects(&dir, &[schema, config, ("sp/app/page.tsx", &page(body))], message, at);
+    };
+    let item = "{(note) => <p>{note.title}</p>}";
+    refuse(
+        &format!("<CollectionLoop kind=\"nots\">{item}</CollectionLoop>"),
+        "there is no kind `nots` to loop over",
+        "sp/app/page.tsx:3:31",
+    );
+    refuse(
+        "<CollectionLoop kind=\"memos\">{(memo) => <p>{memo.title}</p>}</CollectionLoop>",
+        "`memos` has no permalink for the loop's items",
+        "sp/app/page.tsx:3:31",
+    );
+    refuse(
+        "<CollectionLoop kind=\"topics\">{(topic) => <p>{topic.name}</p>}</CollectionLoop>",
+        "`topics` isn't a collection: WordPress's loop lists posts",
+        "sp/app/page.tsx:3:31",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" orderBy={{{{ dat: \"desc\" }}}}>{item}</CollectionLoop>"),
+        "\"notes\" has no column `dat`",
+        "sp/app/page.tsx:3:55",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" orderBy={{[{{ day: \"desc\" }}]}}>{item}</CollectionLoop>"),
+        "`<CollectionLoop orderBy>` is one object, as `list()` takes it",
+        "sp/app/page.tsx:3:48",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" where={{{{ nope: 1 }}}}>{item}</CollectionLoop>"),
+        "\"notes\" has no column or relation `nope`",
+        "sp/app/page.tsx:3:",
+    );
+    refuse(
+        "<CollectionLoop kind=\"notes\" />",
+        "`<CollectionLoop>` needs a function that renders one item",
+        "sp/app/page.tsx:3:10",
+    );
+    refuse(
+        "<CollectionLoop kind=\"notes\"><p>Notes</p></CollectionLoop>",
+        "`<CollectionLoop>`'s child is a function that renders one item",
+        "sp/app/page.tsx:3:",
+    );
+    refuse(
+        "<CollectionLoop kind=\"notes\">{(note) => note}</CollectionLoop>",
+        "can't be rendered as a JSX child",
+        "sp/app/page.tsx:3:",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" perPage=\"some\">{item}</CollectionLoop>"),
+        "`<CollectionLoop perPage>` takes a number or \"all\"",
+        "sp/app/page.tsx:3:",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" limit={{3}}>{item}</CollectionLoop>"),
+        "`<CollectionLoop>` has no prop `limit`",
+        "sp/app/page.tsx:3:",
+    );
+    // The kind's `feed` names its own date and text fields.
+    let feed = |options: &str, message: &str| {
+        let source = format!(
+            "import {{ collection, f }} from \"spacepress\";\nexport const notes = collection({{ title: f.text(), day: f.date() }}, {{ title: \"title\", feed: {options} }});\n"
+        );
+        rejects(&dir, &[("sp/schema.ts", &source)], message, "sp/schema.ts:2:");
+    };
+    feed("{ date: \"dy\" }", "`feed.date` names no field: there is no `dy`");
+    feed(
+        "{ date: \"title\" }",
+        "`feed.date` is a date() or timestamp() field, and `title` is not",
+    );
+    feed(
+        "{ description: \"day\" }",
+        "`feed.description` is a text() field, and `day` is not",
+    );
+    feed("{ size: 500 }", "`feed.size` is a whole number from 1 to 100");
+    feed("{ limit: 5 }", "`feed` has no option `limit`");
+    feed("\"daily\"", "`feed` is false or an options object");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

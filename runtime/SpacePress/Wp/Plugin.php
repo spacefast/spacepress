@@ -284,6 +284,9 @@ final class Plugin {
 		add_action( 'init', array( \SpacePress\Content\Blocks::class, 'register' ), 5 );
 		ContentPages::register( $this );
 		RoutePages::register( $this );
+		// Before KindUrls, whose rewrite rules include each kind's feed.
+		Feeds::register( $this );
+		add_action( 'init', array( \SpacePress\Render\CollectionLoop::class, 'register' ), 5 );
 		KindUrls::register( $this );
 		// Before the twins: `/.well-known/agent-skills/<slug>/SKILL.md` is a skill, never a twin path.
 		$skills = $this->schema->raw()['agentSkills'] ?? null;

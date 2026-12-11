@@ -469,6 +469,20 @@ impl Default for CommentPolicy {
     }
 }
 
+/// `feed` on a collection (docs/decisions/2026-12-11-collection-loop.md): what its WordPress feed
+/// shows. The default is a feed dated by the post's publish date, with core's excerpt and size.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Feed {
+    /// `feed: false`: the kind has no feed.
+    pub off: bool,
+    /// The `date()` or `timestamp()` field an item is dated and ordered by.
+    pub date: Option<String>,
+    /// The text field an item's description comes from.
+    pub description: Option<String>,
+    /// How many items the feed holds; WordPress's own setting when unset.
+    pub size: Option<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Collection {
     /// Logical registry key in the config (`shoppingList`).
@@ -499,6 +513,8 @@ pub struct Collection {
     pub slug: Option<String>,
     /// `wp.posts` kinds: the field stored as the post's own excerpt (`post_excerpt`).
     pub excerpt: Option<String>,
+    /// `feed`: the kind's WordPress feed.
+    pub feed: Feed,
     /// `wp.posts.extend()`: WordPress's own `post` type, not a post type of SpacePress's.
     pub native: bool,
     pub columns: IndexMap<String, Column>,
@@ -943,6 +959,7 @@ impl Schema {
                     content: None,
                     slug: None,
                     excerpt: None,
+                    feed: Feed::default(),
                     native: false,
                     columns,
                     relations: IndexMap::new(),
@@ -1099,6 +1116,7 @@ impl Schema {
                 content: Some("content".into()),
                 slug: Some("slug".into()),
                 excerpt: Some("excerpt".into()),
+                feed: Feed::default(),
                 native: true,
                 columns,
                 relations,

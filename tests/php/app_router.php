@@ -516,13 +516,15 @@ $out  = array(
 	'feed'                => fetch( "$url/feed/" )['status'],
 	'reserved'            => str_contains( fetch( "$url/wp-content/nothing-here" )['body'], 'No such page' ),
 	// Capability-driven <head>: custom-collection apps omit WordPress's default feeds, RSD and shortlink.
-	'head hygiene'        => ( static function ( string $home_head, string $note_head ): array {
+	'head hygiene'        => ( static function ( string $home_head, string $note_head ) use ( $url ): array {
 		return array(
 			'home has wp feed'          => str_contains( $home_head, '/feed/' ),
 			'home has comments feed'    => str_contains( $home_head, '/comments/feed/' ),
 			'home has rsd'              => str_contains( $home_head, 'EditURI' ) || str_contains( $home_head, 'xmlrpc.php?rsd' ),
 			'home has shortlink'        => str_contains( $home_head, 'rel="shortlink"' ) || str_contains( $home_head, "rel='shortlink'" ),
-			'note has wp feed'          => str_contains( $note_head, '/feed/' ),
+			'note has wp feed'          => str_contains( $note_head, '"' . $url . '/feed/"' ),
+			// A kind with a permalink has its own feed, linked from its items' pages.
+			'note has kind feed'        => str_contains( $note_head, '<link rel="alternate" type="application/rss+xml" title="' ) && str_contains( $note_head, 'href="' . $url . '/notes/feed/"' ),
 			'note has comments feed'    => str_contains( $note_head, '/comments/feed/' ),
 			'note has rsd'              => str_contains( $note_head, 'EditURI' ) || str_contains( $note_head, 'xmlrpc.php?rsd' ),
 			'note has shortlink'        => str_contains( $note_head, 'rel="shortlink"' ) || str_contains( $note_head, "rel='shortlink'" ),

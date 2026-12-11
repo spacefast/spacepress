@@ -2413,6 +2413,7 @@ mod tests {
             content: None,
             slug: None,
             excerpt: None,
+            feed: crate::schema::Feed::default(),
             native: false,
             columns,
             relations: IndexMap::new(),

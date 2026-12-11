@@ -608,7 +608,7 @@ final class AppRouter {
 							return false;
 						}
 					}
-					Seam::asViewer( $viewer, fn (): array => $this->render( $page, $layouts, $props ) );
+					Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ) ) );
 					return true;
 				}
 			);
@@ -896,7 +896,7 @@ final class AppRouter {
 							throw Halt::notFoundSignal();
 						}
 					}
-					return Seam::asViewer( $viewer, fn (): array => $this->render( $page, $layouts, $props ) );
+					return Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ) ) );
 				},
 				$reads,
 				$also
@@ -1166,7 +1166,7 @@ final class AppRouter {
 		$viewer  = new Viewer( null );
 		$route   = $match['route'];
 		$page    = $this->file( $route['page'] );
-		$search  = array_keys( $page['search'] ?? array() );
+		$search  = $this->declared( $route );
 		$layouts = array_map( fn ( string $l ): array => $this->file( $l ) + array( 'path' => $l ), $route['layouts'] );
 		try {
 			$rendered = Reads::during(
@@ -1190,7 +1190,7 @@ final class AppRouter {
 						}
 					}
 					// The page alone: its layouts add navigation and chrome, which a twin leaves out.
-					return Seam::asViewer( $viewer, fn (): array => $this->render( $page, $layouts, $props, false ) );
+					return Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $match['params'], fn (): array => $this->render( $page, $layouts, $props, false ) ) );
 				},
 				$reads,
 				$also
@@ -1266,8 +1266,8 @@ final class AppRouter {
 					}
 					Seam::asViewer(
 						$viewer,
-						function () use ( $page, $layouts, $props ): void {
-							$this->render_region( $page, $layouts, $props );
+						function () use ( $page, $layouts, $props, $route, $match ): void {
+							\SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $match['params'], fn () => $this->render_region( $page, $layouts, $props ) );
 						}
 					);
 				}

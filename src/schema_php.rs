@@ -264,6 +264,21 @@ fn collection(out: &mut String, c: &Collection) {
         // Staged versions are on for every collection; only the opt-out is written.
         let _ = writeln!(out, "            'staged' => false,");
     }
+    if c.feed.off {
+        let _ = writeln!(out, "            'feed' => false,");
+    } else if c.feed != crate::schema::Feed::default() {
+        let mut parts = Vec::new();
+        if let Some(date) = &c.feed.date {
+            parts.push(format!("'date' => {}", php_str(date)));
+        }
+        if let Some(description) = &c.feed.description {
+            parts.push(format!("'description' => {}", php_str(description)));
+        }
+        if let Some(size) = c.feed.size {
+            parts.push(format!("'size' => {size}"));
+        }
+        let _ = writeln!(out, "            'feed' => [{}],", parts.join(", "));
+    }
     let _ = writeln!(out, "            'comments' => {},", c.comments);
     if let Some(p) = &c.comment_policy {
         // spec §2.3, defaults filled; the comment enforcement reads it through Schema::commentPolicy().

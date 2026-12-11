@@ -22,6 +22,7 @@ pub(super) fn build(schema: &mut Schema, effects: &RouteEffects, calls: &HashMap
         let mut pending = Vec::new();
         let mut private = special == Some("login");
         let mut blank = false;
+        let mut paged = false;
         let mut pure = route.page.is_some();
         for file in files {
             if let Some(guard) = &file.guard {
@@ -67,6 +68,7 @@ pub(super) fn build(schema: &mut Schema, effects: &RouteEffects, calls: &HashMap
                     data.extend(effects.dependencies.get(name).into_iter().flatten().cloned());
                     pending.extend(calls.get(name).into_iter().flatten().map(String::as_str));
                     private |= effects.private.contains(name);
+                    paged |= effects.paged.contains(name);
                 }
                 continue;
             }
@@ -132,9 +134,15 @@ pub(super) fn build(schema: &mut Schema, effects: &RouteEffects, calls: &HashMap
             class,
             window,
             dependencies,
+            // A paged `<CollectionLoop>` reads `?page=N`: the page's own parameter, so its pages are
+            // shared and purged like the first one.
             search: search
                 .into_iter()
                 .flat_map(|search| search.fields.keys().cloned())
+                .chain(
+                    (paged && !search.is_some_and(|search| search.fields.contains_key("page")))
+                        .then(|| "page".to_string()),
+                )
                 .collect(),
             fixed_purge,
         });

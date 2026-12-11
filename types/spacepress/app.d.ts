@@ -1,7 +1,7 @@
 // "spacepress/app": pages, layouts and HTTP routes under <dir>/app/ (docs/spec/rendering.md §2–§4).
 // Types only: the compiler lowers these to PHP; nothing here runs in Node or the browser.
 /// <reference path="./assets.d.ts" />
-import type { AccessCtx, Action, ReadOnlyDb, RouteRequest, RouteResponse, User } from "./index.d.ts";
+import type { AccessCtx, Action, KindName, KindOrderBy, KindRow, KindWhere, ReadOnlyDb, RouteRequest, RouteResponse, User } from "./index.d.ts";
 import type { JSX } from "./jsx-runtime.d.ts";
 
 export type { RouteRequest, RouteResponse };
@@ -288,6 +288,30 @@ export declare function Search(props: { action?: Href; label?: string; placehold
 
 /** Search results from one kind with a canonical route, or from every searchable kind with one. */
 export declare function SearchResults(props: { kind?: string; q: string | null | undefined; page?: number; perPage?: number; className?: string }): JSX.Element;
+
+/**
+ * A kind's items through WordPress's Query Loop, each rendered by the child function. The items,
+ * their order and their fields are what `db.<kind>.list()` gives this visitor.
+ *
+ * ```tsx
+ * <CollectionLoop kind="notes" orderBy={{ date: "desc" }} perPage={20}>
+ *   {(note) => <article id={note.slug}>{note.title}</article>}
+ * </CollectionLoop>
+ * ```
+ */
+export declare function CollectionLoop<K extends KindName>(props: {
+  /** A collection with a permalink, by its export name. */
+  kind: K;
+  where?: KindWhere<K>;
+  /** Sort keys in order: `{ date: "desc", position: "asc" }`. */
+  orderBy?: KindOrderBy<K>;
+  /** Items per page (20 by default, at most 100), paged by `?page=N`; `"all"` lists every item on one page. */
+  perPage?: number | "all";
+  /** On a page at a taxonomy's permalink, list only the items of the term in the URL. Default true. */
+  inherit?: boolean;
+  className?: string;
+  children: (item: KindRow<K>, index: number, items: KindRow<K>[]) => JSX.Children;
+}): JSX.Element;
 
 /** One item of `db.<kind>.nav()`'s tree. The tree is four levels deep: the fourth level's `children` is empty. */
 export interface NavItem {

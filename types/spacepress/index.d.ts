@@ -473,6 +473,16 @@ type ColumnsOfKind<TCols, TKind extends ColumnKind, TNotNull extends boolean = b
   string;
 
 /** How comments behave on a collection (`comments: true` is every default). */
+/** `feed` on a collection: what its WordPress feed shows. */
+export interface FeedOptions<T extends AnyCollection = AnyCollection> {
+  /** The `date()` or `timestamp()` field an item is dated by. Default: when it was published. */
+  date?: ColumnsOfKind<ColumnsOf<T>, "date" | "timestamp">;
+  /** The `text()` field an item's description comes from. Default: WordPress's excerpt. */
+  description?: ColumnsOfKind<ColumnsOf<T>, "text">;
+  /** How many items the feed holds, 1 to 100. Default: WordPress's own setting (10). */
+  size?: number;
+}
+
 export interface CommentOptions {
   /** Anonymous visitors may comment, with a name and email. Default `false`: signed-in users only. */
   guests?: boolean;
@@ -547,6 +557,12 @@ export interface CollectionOptions<T extends AnyCollection = AnyCollection> {
    * Default false: comments are closed on every kind that doesn't turn them on.
    */
   comments?: boolean | CommentOptions;
+  /**
+   * The kind's WordPress feed, served below its permalink (`/notes/[slug]` gives `/notes/feed/`):
+   * the field an item is dated and ordered by, the field its description comes from, and how many
+   * items it holds. `false` turns the feed off. collection() and `extend("posts")` only.
+   */
+  feed?: false | FeedOptions<T>;
   /** The WordPress post title: a NOT NULL `text()` column. Default: a text column named `title`. Required for collections. */
   title?: ColumnsOfKind<ColumnsOf<T>, "text", true>;
   /** The WordPress post_content (block editor): a `richText()` column. Default: a richText column named `content`. */
@@ -731,7 +747,7 @@ type PostKind<TCols extends ColumnsConfig, TUid extends boolean, TSync extends s
 type UserKind<TCols extends ColumnsConfig, TUid extends boolean> =
   Collection<string, WithId<Omit<UserBaseColumns, keyof TCols> & TCols> & AuthColumns & IdentityColumns<TUid, undefined>, true, "userProjection">;
 /** Options for `extend("posts" | "pages", options?)`. */
-type PostOptions<T extends AnyCollection> = Pick<CollectionOptions<T>, "comments" | "access" | "label" | "ui" | "sync" | "uid" | "agents" | "api" | "staged" | "softDelete" | "retention">;
+type PostOptions<T extends AnyCollection> = Pick<CollectionOptions<T>, "comments" | "access" | "label" | "ui" | "sync" | "uid" | "agents" | "api" | "staged" | "softDelete" | "retention" | "feed">;
 
 /**
  * Extend a built-in WordPress kind (`"posts"`, `"pages"`, or `"users"`) with custom fields,
@@ -1079,6 +1095,12 @@ type RegisteredSchema = Register extends { relations: Relations<infer S, any> }
   : BuiltinKinds;
 
 type RegisteredRelations = Register extends { relations: Relations<any, infer C> } ? C : {};
+
+/** A registered kind's name, its row as `db.<kind>.list()` gives it, and that call's `where` and `orderBy`. */
+export type KindName = keyof RegisteredSchema & string;
+export type KindRow<K extends KindName> = QueryRow<RegisteredSchema, RegisteredRelations, K, {}, {}>;
+export type KindWhere<K extends KindName> = RelationsFilter<RegisteredSchema, RegisteredRelations, K>;
+export type KindOrderBy<K extends KindName> = OrderBy<RegisteredSchema[K]>;
 type RegisteredGlobals = Register extends { globals: infer G } ? G : {};
 type RegisteredFiles = Register extends { files: infer F } ? F : Record<string, FileBucket>;
 

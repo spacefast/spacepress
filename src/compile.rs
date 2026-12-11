@@ -652,6 +652,8 @@ pub struct RouteEffects {
     pub dependencies: HashMap<String, HashSet<RouteDependency>>,
     pub private: HashSet<String>,
     pub literal_markup: HashSet<String>,
+    /// Functions that render a paged `<CollectionLoop>`: their routes answer `?page=N`.
+    pub paged: HashSet<String>,
 }
 
 fn literal_markup(f: &Func, layout: bool) -> bool {

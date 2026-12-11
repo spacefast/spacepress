@@ -1343,6 +1343,14 @@ Status: **supported**.
 
 Evidence: `tests/app_router.rs` (`search_pages_answer_as_the_visitor`)
 
+## jsx-collection-loop
+
+Status: **supported**.
+
+`<CollectionLoop kind="notes" orderBy={{ date: "desc" }}>{(note) => <h2>{note.title}</h2>}</CollectionLoop>` from "spacepress/app" lists a collection through WordPress's Query Loop (`core/query` and `core/post-template`): the rows, their order and their fields are what `db.<kind>.list()` gives the visitor, each rendered by the child function with a typed `item`. `kind` is a literal naming a collection with a permalink; `where` and `orderBy` are `list()`'s; pages are `?page=N` (`perPage`, or `"all"`); on a page at a taxonomy's permalink the loop lists the term in the URL unless `inherit={false}`. The kind's feed is WordPress's own, below its permalink.
+
+Evidence: `tests/app_router.rs` (`collection_loops_and_feeds_answer_as_the_visitor`)
+
 ## jsx-live
 
 Status: **supported**.

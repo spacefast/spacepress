@@ -395,7 +395,7 @@ final class Purges {
 		}
 		$permalink = self::permalink( $post );
 		// The site's posts and comments feeds, and the post's own comments feed (VIP Cache Manager's set).
-		$urls = array( $permalink, home_url( '/' ), get_feed_link(), get_feed_link( 'comments_' . get_default_feed() ), self::comments_feed( $post, $permalink ) );
+		$urls = array( $permalink, home_url( '/' ), get_feed_link(), get_feed_link( 'comments_' . get_default_feed() ), self::comments_feed( $post, $permalink ), ...Feeds::for_post( $post ) );
 		if ( 'post' === $post->post_type ) {
 			$page = (int) get_option( 'page_for_posts' );
 			if ( $page > 0 ) {

@@ -91,6 +91,13 @@ final class KindUrls {
 
 	/** One rewrite rule per kind: literals as written, each placeholder one segment, `:path` the rest. */
 	public function rewrites(): void {
+		// A kind's feed, below the literal start of its permalink (Feeds): `/whats-new/feed/`. Before
+		// the kinds' own rules, the first match wins: `/whats-new/:slug` would take `feed` as a slug.
+		foreach ( Feeds::bases() as $name => $base ) {
+			$path = implode( '/', array_map( static fn ( string $part ): string => preg_quote( $part, '#' ), explode( '/', $base ) ) );
+			add_rewrite_rule( '^' . $path . '/feed/' . Feeds::TYPES . '/?$', 'index.php?sp_feed=' . $name . '&feed=$matches[1]', 'top' );
+			add_rewrite_rule( '^' . $path . '/feed/?$', 'index.php?sp_feed=' . $name . '&feed=feed', 'top' );
+		}
 		foreach ( $this->kinds as $name => $kind ) {
 			if ( self::root( $kind ) ) {
 				continue; // resolved in request(), after every rule: a rule would match every path
@@ -143,9 +150,12 @@ final class KindUrls {
 				$regex .= 'path' === $field ? '(.+?)' : '([^/]+)';
 				$vars[] = 'sp_term_' . $field . '=$matches[' . $n . ']';
 			}
+			// The term's feed first: a `:path` pattern would take `feed` as a term's slug.
+			add_rewrite_rule( '^' . $regex . '/feed/' . Feeds::TYPES . '/?$', 'index.php?' . implode( '&', $vars ) . '&feed=$matches[' . ( $n + 1 ) . ']', 'top' );
+			add_rewrite_rule( '^' . $regex . '/feed/?$', 'index.php?' . implode( '&', $vars ) . '&feed=feed', 'top' );
 			add_rewrite_rule( '^' . $regex . '/?$', 'index.php?' . implode( '&', $vars ), 'top' );
 		}
-		foreach ( array( 'sp_kind', 'sp_kind_path', 'sp_term', 'sp_term_slug', 'sp_term_id', 'sp_term_path' ) as $tag ) {
+		foreach ( array( 'sp_kind', 'sp_kind_path', 'sp_term', 'sp_term_slug', 'sp_term_id', 'sp_term_path', 'sp_feed' ) as $tag ) {
 			add_rewrite_tag( "%$tag%", '([^&]+)' );
 		}
 		// The rules come from the build: flush once whenever the set of patterns changes, kinds' and
@@ -166,7 +176,8 @@ final class KindUrls {
 		$i     = self::$instance;
 		$paths = array_filter( $i?->kinds ?? array(), static fn ( array $kind ): bool => ! self::root( $kind ) && in_array( ':path', $kind['segments'], true ) );
 
-		return md5( (string) json_encode( array( ...array_column( $i?->kinds ?? array(), 'pattern' ), ...array_column( $i?->terms ?? array(), 'pattern' ), ...( array() === $paths ? array() : array( 'sp_kind_path' ) ) ) ) );
+		// `feeds`: rules stored before kinds and terms had feed rules are rebuilt once.
+		return md5( (string) json_encode( array( ...array_column( $i?->kinds ?? array(), 'pattern' ), ...array_column( $i?->terms ?? array(), 'pattern' ), ...( array() === $paths ? array() : array( 'sp_kind_path' ) ), 'feeds', Feeds::bases() ) ) );
 	}
 
 	/** Whether the stored rules were built for this build's kind and taxonomy patterns. */
@@ -193,6 +204,11 @@ final class KindUrls {
 		$term = $vars['sp_term'] ?? null;
 		if ( is_string( $term ) && isset( $this->terms[ $term ] ) ) {
 			return $this->term_request( $term, $vars );
+		}
+		$feed = $vars['sp_feed'] ?? null;
+		if ( is_string( $feed ) ) {
+			unset( $vars['sp_feed'] );
+			return Feeds::request( $feed, $vars );
 		}
 		$name = $vars['sp_kind'] ?? null;
 		if ( ! is_string( $name ) || ! isset( $this->kinds[ $name ] ) ) {
@@ -341,19 +357,8 @@ final class KindUrls {
 			unset( $vars[ "sp_term_$field" ] );
 		}
 		unset( $vars['sp_term'] );
-		$term = null;
-		if ( isset( $given['id'] ) && ctype_digit( $given['id'] ) ) {
-			$term = get_term( (int) $given['id'], $kind['taxonomy'] );
-		} elseif ( isset( $given['slug'] ) ) {
-			$term = get_term_by( 'slug', rawurldecode( $given['slug'] ), $kind['taxonomy'] );
-		} elseif ( isset( $given['path'] ) ) {
-			$slugs = explode( '/', trim( rawurldecode( $given['path'] ), '/' ) );
-			$term  = get_term_by( 'slug', (string) end( $slugs ), $kind['taxonomy'] );
-			if ( $term instanceof \WP_Term && $this->term_chain( $term ) !== $slugs ) {
-				$term = null;
-			}
-		}
-		if ( ! $term instanceof \WP_Term || ( isset( $given['slug'] ) && isset( $given['id'] ) && $term->slug !== rawurldecode( $given['slug'] ) ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+		$term = $this->term( $name, $given );
+		if ( ! $term instanceof \WP_Term ) {
 			return array( 'error' => '404' );
 		}
 
@@ -367,6 +372,52 @@ final class KindUrls {
 				'term'     => 1,
 			)
 		);
+	}
+
+	/**
+	 * The term of the taxonomy kind `$name` that a URL's placeholders name: `slug` and `id` name it,
+	 * `path` names it with the chain of its ancestors' slugs, which must match. Null for no term.
+	 *
+	 * @param array<string, string> $given placeholder => the URL's value
+	 */
+	public function term( string $name, array $given ): ?\WP_Term {
+		$taxonomy = $this->terms[ $name ]['taxonomy'] ?? null;
+		if ( null === $taxonomy ) {
+			return null;
+		}
+		$term = null;
+		if ( isset( $given['id'] ) && ctype_digit( $given['id'] ) ) {
+			$term = get_term( (int) $given['id'], $taxonomy );
+		} elseif ( isset( $given['slug'] ) ) {
+			$term = get_term_by( 'slug', rawurldecode( $given['slug'] ), $taxonomy );
+		} elseif ( isset( $given['path'] ) ) {
+			$slugs = explode( '/', trim( rawurldecode( $given['path'] ), '/' ) );
+			$term  = get_term_by( 'slug', (string) end( $slugs ), $taxonomy );
+			if ( $term instanceof \WP_Term && $this->term_chain( $term ) !== $slugs ) {
+				$term = null;
+			}
+		}
+		if ( ! $term instanceof \WP_Term || ( isset( $given['slug'] ) && isset( $given['id'] ) && $term->slug !== rawurldecode( $given['slug'] ) ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+			return null;
+		}
+
+		return $term;
+	}
+
+	/**
+	 * The term a page route at a taxonomy's permalink names, from the route's own parameters.
+	 *
+	 * @param array{name: string, params: array<string, string>} $kind a route's `kind`
+	 * @param array<string, string|list<string>> $params the route's parameters
+	 */
+	public function route_term( array $kind, array $params ): ?\WP_Term {
+		$given = array();
+		foreach ( $kind['params'] as $field => $param ) {
+			$value           = $params[ $param ] ?? '';
+			$given[ $field ] = is_array( $value ) ? implode( '/', $value ) : (string) $value;
+		}
+
+		return $this->term( $kind['name'], $given );
 	}
 
 	/**

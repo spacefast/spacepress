@@ -175,6 +175,7 @@ const POST_OPTIONS: &[&str] = &[
     "staged",
     "softDelete",
     "retention",
+    "feed",
 ];
 
 fn post_call(post: PostKind) -> &'static str {
@@ -196,6 +197,7 @@ const COLLECTION_OPTIONS: &[&str] = &[
     "retention",
     "staged",
     "comments",
+    "feed",
     "title",
     "content",
     "access",
@@ -764,6 +766,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                     content: None,
                     slug: None,
                     excerpt: None,
+                    feed: crate::schema::Feed::default(),
                     native: false,
                     columns: IndexMap::new(),
                     relations: IndexMap::new(),
@@ -986,6 +989,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         coll.staged = opts.staged;
         coll.comments = opts.comment_policy.is_some();
         coll.comment_policy = opts.comment_policy;
+        coll.feed = opts.feed;
         coll.title = opts.title;
         coll.content = opts.content;
         coll.slug = opts.slug;
@@ -1995,6 +1999,7 @@ struct CollOpts {
     retention: Option<Retention>,
     staged: bool,
     comment_policy: Option<crate::schema::CommentPolicy>,
+    feed: crate::schema::Feed,
     title: Option<String>,
     content: Option<String>,
     slug: Option<String>,
@@ -2603,6 +2608,7 @@ fn collection_options(
         None | Some(Value::Undef) if c.post == Some(PostKind::Native) => Some(crate::schema::CommentPolicy::default()),
         given => comment_policy(given, ev, span("comments"), editor)?,
     };
+    let feed = feed_options(o.get("feed"), ev, span("feed"), editor, c.post, columns)?;
 
     if editor && c.post.is_none() && c.table().len() > MAX_POST_TYPE_TABLE {
         return Err(Diag::new(
@@ -2852,6 +2858,7 @@ fn collection_options(
         retention,
         staged,
         comment_policy,
+        feed,
         title,
         content,
         slug,
@@ -4237,6 +4244,95 @@ fn reads_key(e: &crate::ir::Expr, param: &str, key: &str) -> bool {
 // Phase-2 config is normalized once here. Feature modules consume this metadata;
 // they do not reinterpret builders or apply policy during schema loading.
 /// A kind's `comments` option (spec §2.3): `true` is the defaults, an object overrides them.
+/// `feed: false | { date?, description?, size? }` (docs/decisions/2026-12-11-collection-loop.md).
+fn feed_options(
+    v: Option<&Value>,
+    ev: &Evaluator<'_>,
+    span: Span,
+    editor: bool,
+    post: Option<PostKind>,
+    columns: &IndexMap<String, Column>,
+) -> Result<crate::schema::Feed> {
+    let mut feed = crate::schema::Feed::default();
+    let example = "write `feed: { date: \"date\", description: \"summary\", size: 50 }`, or `feed: false` for no feed";
+    let fields = match v {
+        None | Some(Value::Undef) | Some(Value::Bool(true)) => return Ok(feed),
+        Some(Value::Bool(false)) => None,
+        Some(o @ Value::Object(_)) => Some(o),
+        Some(other) => {
+            return Err(Diag::new(
+                span,
+                format!("`feed` is false or an options object, not {}", other.describe()),
+            )
+            .help(example));
+        }
+    };
+    if !editor {
+        return Err(Diag::new(span, "only collection() kinds have a feed")
+            .help("a feed is WordPress's own, of a post type; remove the option"));
+    }
+    if post == Some(PostKind::NativePage) {
+        return Err(Diag::new(span, "WordPress's pages have no feed").help("remove the option"));
+    }
+    let Some(fields) = fields else {
+        if post.is_some() {
+            return Err(Diag::new(span, "WordPress's posts always have a feed")
+                .help("remove `feed: false`; `feed: { size }` sets how many posts it holds"));
+        }
+        feed.off = true;
+        return Ok(feed);
+    };
+    let Value::Object(o) = fields else { unreachable!() };
+    for (k, val) in o.borrow().iter() {
+        let at = ev.key_span(fields, k).unwrap_or(span);
+        let column = |kinds: &[ColType], want: &str| -> Result<String> {
+            let Value::Str(name) = val else {
+                return Err(Diag::new(
+                    at,
+                    format!("`feed.{k}` is the name of {want}, not {}", val.describe()),
+                ));
+            };
+            let found = columns.get(&**name).ok_or_else(|| {
+                let mut d = Diag::new(at, format!("`feed.{k}` names no field: there is no `{name}`"));
+                if let Some(s) = suggest(name, columns.keys().map(String::as_str)) {
+                    d = d.help(format!("did you mean `{s}`?"));
+                }
+                d
+            })?;
+            if !kinds.contains(&found.ty) {
+                return Err(Diag::new(at, format!("`feed.{k}` is {want}, and `{name}` is not")));
+            }
+            Ok(name.to_string())
+        };
+        match (k.as_str(), val) {
+            (_, Value::Undef) => {}
+            ("date", _) => {
+                feed.date = Some(column(
+                    &[ColType::Date, ColType::Timestamp],
+                    "a date() or timestamp() field",
+                )?)
+            }
+            ("description", _) => feed.description = Some(column(&[ColType::Text], "a text() field")?),
+            ("size", Value::Num(n)) if n.fract() == 0.0 && (1.0..=100.0).contains(n) => feed.size = Some(*n as u32),
+            ("size", other) => {
+                return Err(Diag::new(
+                    at,
+                    format!("`feed.size` is a whole number from 1 to 100, not {}", other.describe()),
+                ));
+            }
+            (other, _) => {
+                let mut d = Diag::new(at, format!("`feed` has no option `{other}`"));
+                d = match suggest(other, ["date", "description", "size"]) {
+                    Some(s) => d.help(format!("did you mean `{s}`?")),
+                    None => d.help("the options are date, description, size"),
+                };
+                return Err(d);
+            }
+        }
+    }
+    Ok(feed)
+}
+
 fn comment_policy(
     v: Option<&Value>,
     ev: &Evaluator<'_>,

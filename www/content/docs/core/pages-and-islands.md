@@ -99,7 +99,75 @@ add nonces or manage scripts see them.
 
 ## Built-in server components (`spacepress/app`)
 
-Use `<Link>` (Interactivity Router navigation), `<Content>` (block content via `the_content`), `<Html>` (sanitized HTML), `<Comments>`, `<Pagination>`, `<Search>`, `<SearchResults>`, `<LoginForm>`, `<TemplatePart>`, `<Live id="...">`, and `useFormState(action)` for `<form action={myAction}>` submissions that work without JavaScript.
+Use `<Link>` (Interactivity Router navigation), `<Content>` (block content via `the_content`), `<Html>` (sanitized HTML), `<CollectionLoop>` (a collection's items through WordPress's Query Loop), `<Comments>`, `<Pagination>`, `<Search>`, `<SearchResults>`, `<LoginForm>`, `<TemplatePart>`, `<Live id="...">`, and `useFormState(action)` for `<form action={myAction}>` submissions that work without JavaScript.
+
+### List a collection
+
+`<CollectionLoop>` lists a collection's items. Use it instead of mapping over `db.<kind>.list()` yourself: WordPress runs the loop (`core/query` and `core/post-template`), so plugins and themes see each post, and SpacePress pages it and purges it for you.
+
+```tsx
+// sp/app/whats-new/page.tsx
+import { CollectionLoop } from "spacepress/app";
+
+export default function WhatsNew() {
+  return (
+    <CollectionLoop kind="changes" orderBy={{ date: "desc", position: "asc" }} perPage={50}>
+      {(change) => (
+        <article id={change.slug}>
+          <h2>{change.title}</h2>
+          <time>{change.date}</time>
+        </article>
+      )}
+    </CollectionLoop>
+  );
+}
+```
+
+- `kind` is a collection with a permalink in `defineConfig({ permalinks })`, by its export name.
+- The child is one function. Its `item` is the kind's row, typed from your schema.
+- `where` and `orderBy` are the ones `db.<kind>.list()` takes. `orderBy` keys sort in the order you write them.
+- The visitor sees what `list()` would give them: the kind's read rule, draft visibility and field read rules all apply.
+- `perPage` is 20 by default and at most 100. Later pages are `?page=2`, with the same links `<Pagination>` renders. `perPage="all"` puts every item on one page.
+- A write to any item of the kind purges every page that loops over it.
+
+**Term pages need no filter.** Give the taxonomy a permalink and put the same loop on the page at that path. The loop lists the term in the URL, and a term that does not exist is a 404:
+
+```ts
+// spacepress.config.ts
+export default defineConfig({
+  permalinks: { changes: "/whats-new/[slug]", tags: "/whats-new/tags/[slug]" },
+});
+```
+
+```tsx
+// sp/app/whats-new/tags/[slug]/page.tsx
+<CollectionLoop kind="changes" orderBy={{ date: "desc", position: "asc" }}>
+  {(change) => <h2>{change.title}</h2>}
+</CollectionLoop>
+```
+
+Pass `inherit={false}` to list every item on a term's page, or `where={{ tags: { has: tag.id } }}` to filter by a term anywhere else.
+
+### Feeds
+
+Do not write an RSS route. A collection with a permalink has WordPress's own feed below the fixed start of its pattern, and each term has one below its URL:
+
+| Permalink | Feed |
+| --- | --- |
+| `changes: "/whats-new/[slug]"` | `/whats-new/feed/` |
+| `tags: "/whats-new/tags/[slug]"` | `/whats-new/tags/cli/feed/` |
+| `posts: "/blog/[slug]"` | `/blog/feed/` (WordPress's posts feed moves there) |
+
+Pages that loop over the collection, and pages at its permalink, link the feed from `<head>`. Say what an item's date and description are, and how many items a feed holds, on the collection:
+
+```ts
+export const changes = collection(
+  { title: f.text(), date: f.date(), description: f.text({ multiline: true }).optional(), tags: f.terms(tags) },
+  { feed: { date: "date", description: "description", size: 50 } },
+);
+```
+
+Without `feed`, an item is dated when it was published, described by WordPress's excerpt, and a feed holds WordPress's own number of items (10). Every item lists its terms as `<category>`. A feed shows what a signed-out visitor may read: a title, content or excerpt field they may not read is empty in it. `feed: false` turns a collection's feed off. Atom is at `/whats-new/feed/atom/`.
 
 ### List public files
 

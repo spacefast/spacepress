@@ -873,6 +873,9 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             eprintln!("hint: {h}");
         }
     }
+    if args.quiet {
+        return ExitCode::SUCCESS;
+    }
     let shown = out.strip_prefix(&project).unwrap_or(&out).display().to_string();
     let ledger = built.layout.migrations();
     let new: Vec<String> = built.migrations.iter().map(|m| format!("{ledger}/{}", m.id)).collect();

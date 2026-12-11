@@ -98,6 +98,48 @@ fn help_lists_build_and_site_commands_from_one_table() {
 }
 
 #[test]
+fn a_build_command_with_help_prints_what_help_prints_for_it() {
+    let help = |words: &[&str]| {
+        let out = first().arg("help").args(words).output().unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    for (args, words) in [
+        (&["dev", "--help"][..], &["dev"][..]),
+        (&["dev", "stop", "--help"], &["dev", "stop"]),
+        (&["dev", "./app", "-h"], &["dev"]),
+        (&["sync", "--help"], &["sync"]),
+        (&["sync", "status", "--json", "--help"], &["sync"]),
+        (&["build", "--quiet", "--help"], &["build"]),
+        (&["abilities", "pull", "--help"], &["abilities", "pull"]),
+        (&["styles", "--help"], &["styles"]),
+        (&["add", "--help"], &["add"]),
+    ] {
+        let out = first().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), help(words), "{args:?}");
+        assert!(out.stderr.is_empty(), "{args:?}: {}", text(&out.stderr));
+    }
+    // Site commands and `wp` still hand --help to WP-CLI.
+    let wp = fake_wp();
+    for args in [
+        &["abilities", "--help", "--site", "@test"][..],
+        &["wp", "--site", "@test", "plugin", "--help"],
+    ] {
+        let mut command = first();
+        command.args(args);
+        with_path(&mut command, wp.path());
+        let out = command.output().unwrap();
+        assert_eq!(out.status.code(), Some(7), "{args:?}: {}", text(&out.stderr));
+        let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            seen["args"].as_array().unwrap().iter().any(|arg| arg == "--help"),
+            "{args:?}: {seen}"
+        );
+    }
+}
+
+#[test]
 fn site_commands_forward_arguments_stdin_and_exit_status_to_wp_cli() {
     let wp = fake_wp();
     let mut command = first();
@@ -584,6 +626,25 @@ const CONFIG: &str = r#"import { defineConfig, table, f, job } from "spacepress"
 const notes = table({ title: f.text() }, { access: { read: "anyone" } });
 export { notes }; export const stamp = job({}, async (_ctx, _input: { n?: number }) => {}); export default defineConfig({ name: "clilane" });
 "#;
+
+#[test]
+fn build_quiet_prints_nothing_on_success() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("spacepress.config.ts"), CONFIG).unwrap();
+    // The first build writes a migration, the line the summary would otherwise name.
+    let quiet = first()
+        .arg("build")
+        .arg(project.path())
+        .arg("--quiet")
+        .output()
+        .unwrap();
+    assert!(quiet.status.success(), "{}", text(&quiet.stderr));
+    assert_eq!(text(&quiet.stdout), "");
+    assert_eq!(text(&quiet.stderr), "");
+    let summary = first().arg("build").arg(project.path()).output().unwrap();
+    assert!(summary.status.success(), "{}", text(&summary.stderr));
+    assert!(text(&summary.stdout).starts_with("built "), "{}", text(&summary.stdout));
+}
 
 /// `spacepress <site cmd> --site @lane` and `wp @lane spacepress <site cmd>` on one real WordPress: the same
 /// stdout, the same exit status. Needs PHP 8.2+ with pdo_sqlite and network for the pinned

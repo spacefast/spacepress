@@ -34,26 +34,33 @@ const DEFAULT_INTERFACE_THEME: InterfaceTheme = 'wpModernLight';
 const DEFAULT_INTERFACE_THEME_LIGHT: ColorScheme = 'wpModernLight';
 const DEFAULT_INTERFACE_THEME_DARK: ColorScheme = 'wpModernDark';
 
-const THEME_COLOR_PRESETS: Record< string, ThemeColorSettings > = {
+const THEME_COLOR_PRESETS = {
 	wpModernLight: {
-		app: { background: '#fcfcfc', primary: '#3858e9' },
-		sidebar: { background: '#f8f8f8', primary: '#3858e9' },
+		app: { background: '#ffffff', primary: '#1efe57' },
+		sidebar: { background: '#f6f6f6', primary: '#1efe57' },
 	},
 	wpModernDark: {
-		app: { background: '#fcfcfc', primary: '#3858e9' },
-		sidebar: { background: '#1e1e1e', primary: '#3858e9' },
+		app: { background: '#141414', primary: '#1efe57' },
+		sidebar: { background: '#202020', primary: '#1efe57' },
 	},
 };
 
-// What a framing host sends for `light` and `dark` (embed mode). The dark
-// scheme seeds both surfaces dark, so the whole admin follows the host.
-export const HOST_THEME_PRESETS: Record< 'light' | 'dark', ThemeColorSettings > = {
+export const HOST_THEME_PRESETS = {
 	light: THEME_COLOR_PRESETS.wpModernLight,
-	dark: {
-		app: { background: '#1e1e1e', primary: '#3858e9' },
-		sidebar: { background: '#1e1e1e', primary: '#3858e9' },
-	},
+	dark: THEME_COLOR_PRESETS.wpModernDark,
 };
+
+function subscribeScheme( listener: () => void ) {
+	const media = window.matchMedia( '(prefers-color-scheme: dark)' );
+	media.addEventListener( 'change', listener );
+	return () => media.removeEventListener( 'change', listener );
+}
+
+function systemTheme() {
+	return window.matchMedia( '(prefers-color-scheme: dark)' ).matches
+		? HOST_THEME_PRESETS.dark
+		: HOST_THEME_PRESETS.light;
+}
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const PREFERENCE_NAMES = [
@@ -106,45 +113,8 @@ function createDefaults() {
 
 type ColorPreferences = ReturnType< typeof createDefaults >;
 
-/**
- * For the MVP, we decided to not have a preference screens. So we're using the default values.
- *
- */
 function useColorPreference() {
-	// const prefs = useSelect( ( select ) => {
-	// 	const defaults = createDefaults();
-
-	// 	function getPref< T >( pref: string ): T | undefined {
-	// 		return select( preferencesStore ).get( 'core/admin', pref );
-	// 	}
-
-	// 	function get< K extends keyof ColorPreferences >(
-	// 		pref: K
-	// 	): ColorPreferences[ K ] {
-	// 		return getPref( pref ) || defaults[ pref ];
-	// 	}
-
-	// 	return Object.fromEntries(
-	// 		PREFERENCE_NAMES.map( ( name ) => [ name, get( name ) ] )
-	// 	) as ColorPreferences;
-	// }, [] );
-
-	// let themeColorSettings: ThemeColorSettings;
-	// if ( prefs.interfaceTheme === 'custom' ) {
-	// 	themeColorSettings = {
-	// 		app: {
-	// 			background: prefs.interfaceThemeCustomAppBg,
-	// 			primary: prefs.interfaceThemeCustomAppPrimary,
-	// 		},
-	// 		sidebar: {
-	// 			background: prefs.interfaceThemeCustomSidebarBg,
-	// 			primary: prefs.interfaceThemeCustomSidebarPrimary,
-	// 		},
-	// 	};
-	// } else {
-	// 	themeColorSettings = THEME_COLOR_PRESETS[ prefs.interfaceTheme ];
-	// }
-
+	const system = useSyncExternalStore( subscribeScheme, systemTheme );
 	const hostTheme = useSyncExternalStore( subscribeHostTheme, getHostTheme );
 	const { set } = useDispatch( preferencesStore );
 	function setPreference(
@@ -155,7 +125,7 @@ function useColorPreference() {
 	}
 
 	return {
-		themeColorSettings: hostTheme ?? THEME_COLOR_PRESETS.wpModernDark,
+		themeColorSettings: hostTheme ?? system,
 		preferences: createDefaults(),
 		setPreference,
 	};

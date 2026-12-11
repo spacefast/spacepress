@@ -19,6 +19,7 @@
 		"@spacepress-admin/design-system": "workspace:*",
 		"@spacepress-admin/telemetry": "workspace:*",
 		"@spacepress-admin/widgets": "workspace:*",
+		"@spacepress/admin-ui": "workspace:*",
 		"@wordpress/components": "catalog:",
 		"@wordpress/core-data": "catalog:",
 		"@wordpress/data": "catalog:",

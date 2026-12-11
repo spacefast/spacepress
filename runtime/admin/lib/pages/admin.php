@@ -58,16 +58,20 @@ $asset_file = is_file( SP_ADMIN_PLUGIN_DIR . 'build/packages/boot/index.asset.ph
 // 2. It initializes the boot module as an inline script.
 wp_register_script( 'spacepress-admin-prerequisites', '', $asset_file['dependencies'], $asset_file['version'], true );
 
+// Share the filtered menu and boot context with the server-rendered home.
+$sp_admin_menu    = sp_admin_get_admin_menu_items();
+$sp_admin_context = sp_admin_get_boot_context();
+
 // Pass data to script module via global variables.
 wp_add_inline_script(
 	'spacepress-admin-prerequisites',
 	sprintf(
 		'import( "@spacepress-admin/boot" ).then( mod => mod.init( %s, %s, %s, %s, %s ) );',
 		wp_json_encode( sp_admin_get_admin_routes(), JSON_HEX_TAG | JSON_UNESCAPED_SLASHES ),
-		wp_json_encode( sp_admin_get_admin_menu_items(), JSON_HEX_TAG | JSON_UNESCAPED_SLASHES ),
+		wp_json_encode( $sp_admin_menu, JSON_HEX_TAG | JSON_UNESCAPED_SLASHES ),
 		wp_json_encode( sp_admin_get_admin_meta_menu_items(), JSON_HEX_TAG | JSON_UNESCAPED_SLASHES ),
 		wp_json_encode( sp_admin_get_init_modules(), JSON_HEX_TAG | JSON_UNESCAPED_SLASHES ),
-		wp_json_encode( sp_admin_get_boot_context(), JSON_HEX_TAG | JSON_UNESCAPED_SLASHES )
+		wp_json_encode( $sp_admin_context, JSON_HEX_TAG | JSON_UNESCAPED_SLASHES )
 	)
 );
 
@@ -152,7 +156,7 @@ $sp_admin_schema = null;
 if ( null === $sp_admin_plugin->unavailable() && sp_admin_route_uses_schema( $sp_admin_initial_route['path'] ) ) {
 	$sp_admin_schema = \SpacePress\Wp\Kinds::describe_admin( $sp_admin_plugin );
 }
-$sp_admin_bootstrap = array(
+$sp_admin_bootstrap = sp_admin_home_data( $sp_admin_menu ) + array(
 	'native'   => $sp_admin_native,
 	'readable' => $sp_admin_readable,
 	'role'     => $sp_admin_role,
@@ -286,6 +290,12 @@ wp_register_script_module(
 // Enqueue styles for the WordPress libraries we're using.
 wp_enqueue_style( 'wp-components' );
 wp_enqueue_style( 'wp-commands' );
+$sp_admin_render_home = '/' === $sp_admin_initial_route['path']
+	&& 'spacepress-admin-dashboard' === ( $sp_admin_matched_route['content_module'] ?? null )
+	&& ( empty( $sp_admin_context['overrideRoute'] ) || '/' === $sp_admin_context['overrideRoute'] );
+if ( $sp_admin_render_home ) {
+	wp_enqueue_style( 'spacepress-admin-home', SP_ADMIN_PLUGIN_URL . 'build/home.css', array(), SP_ADMIN_VERSION );
+}
 
 // Enqueue the SpacePress Admin SPA itself.
 wp_enqueue_script( 'spacepress-admin-prerequisites' );
@@ -293,7 +303,7 @@ wp_enqueue_script_module( 'spacepress-admin-boot' );
 
 // Output the admin page.
 ?><!DOCTYPE html>
-<html <?php language_attributes(); ?><?php echo 'dark' === $sp_admin_embed['theme'] ? ' class="sp-admin-theme-dark"' : ''; ?>>
+<html <?php language_attributes(); ?><?php echo $sp_admin_embed['theme'] ? ' class="sp-admin-theme-' . esc_attr( $sp_admin_embed['theme'] ) . '"' : ''; ?>>
 <head>
 	<meta charset="<?php bloginfo( 'charset' ); ?>">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
@@ -360,7 +370,13 @@ do_action( 'admin_head' );
 ?>
 </head>
 <body class="<?php echo esc_attr( apply_filters( 'sp_admin_body_class', 'spacepress-admin' . ( $sp_admin_embed['embed'] ? ' is-embedded' : '' ) ) ); ?>">
-	<div id="spacepress-admin-app" style="height: 100vh;box-sizing: border-box;"></div>
+	<div id="spacepress-admin-app" style="height: 100vh;box-sizing: border-box;">
+		<?php
+		if ( $sp_admin_render_home ) {
+			sp_admin_render_home( $sp_admin_bootstrap, $sp_admin_context );
+		}
+		?>
+	</div>
 <?php
 
 // BEGIN see wp-admin/admin-footer.php.

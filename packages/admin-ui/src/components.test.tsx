@@ -128,6 +128,39 @@ describe("@spacepress/admin-ui components", () => {
     });
   });
 
+  test("DocumentForm submits scalar, boolean and multi-value choices as schema values", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const saved: Row[] = [];
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <DocumentForm
+          fields={columns({
+            status: { type: "text", enum: ["draft", "published"] },
+            featured: { type: "boolean" },
+            tags: { type: "select", multiple: true, enum: ["news", "guide"] },
+          })}
+          initial={{ status: "draft", featured: false, tags: ["news"] }}
+          editing
+          disabled={false}
+          submit={async (changes) => { saved.push(changes); }}
+        />
+      </AdminClientProvider>,
+    );
+
+    await user.click(screen.getByRole("checkbox", { name: "Featured" }));
+    await user.click(screen.getByRole("combobox", { name: "Status" }));
+    await user.click(await screen.findByRole("option", { name: "published" }));
+    const tags = screen.getByRole("combobox", { name: "Tags" });
+    await user.type(tags, "gui");
+    await user.click(await screen.findByRole("option", { name: "guide" }));
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(saved).toEqual([
+      { status: "published", featured: true, tags: ["news", "guide"] },
+    ]));
+  });
+
   test("DocumentForm tracks dirty/invalid JSON, sends only diffs on edit, and reports onChangeState", async () => {
     const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
     const submitted: Row[] = [];
@@ -243,6 +276,16 @@ describe("@spacepress/admin-ui components", () => {
     await user.click(screen.getByRole("button", { name: "New Article" }));
     expect(createdCount).toBe(1);
 
+    const status = screen.getByRole("tab", { name: "Draft" });
+    await user.click(status);
+    expect(status).toHaveAttribute("aria-selected", "true");
+    const panel = await screen.findByRole("tabpanel", { name: "Draft" });
+    expect(await within(panel).findByRole("link", { name: "Beta" })).toHaveAttribute(
+      "href", "/collections/articles/2",
+    );
+    await user.click(screen.getByRole("tab", { name: "All" }));
+    await screen.findByRole("link", { name: "Alpha" });
+
     // Column visibility toggle & reset
     expect(screen.getByRole("columnheader", { name: "Featured" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "View options" }));
@@ -255,7 +298,7 @@ describe("@spacepress/admin-ui components", () => {
     // Delete with confirmation dialog
     const betaRow = screen.getByRole("row", { name: /Beta/ });
     await user.click(within(betaRow).getByRole("button", { name: "Delete" }));
-    const dialog = screen.getByRole("dialog");
+    const dialog = screen.getByRole("alertdialog");
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(deleted).toEqual(["2"]));
     await waitFor(() => expect(screen.queryByRole("link", { name: "Beta" })).not.toBeInTheDocument());
@@ -526,7 +569,7 @@ describe("@spacepress/admin-ui components", () => {
     });
 
     // The late upload must survive on the form, keep it dirty, and not be wiped as Saved.
-    expect(await screen.findByRole("link", { name: "late.pdf" })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: /late\.pdf/ })).toHaveAttribute(
       "href",
       "https://example.test/late.pdf",
     );
@@ -625,7 +668,7 @@ describe("@spacepress/admin-ui components", () => {
 
     // Unsafe javascript: URL must render as plain text, not an anchor tag.
     expect(await screen.findByText("evil.pdf")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "evil.pdf" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /evil\.pdf/ })).not.toBeInTheDocument();
 
     const uploadButton = screen.getByRole("button", { name: "Replace file" });
     uploadButton.focus();
@@ -739,29 +782,29 @@ describe("@spacepress/admin-ui components", () => {
     );
 
     const alphaRow = await screen.findByRole("row", { name: /Alpha/ });
-    expect(within(alphaRow).getByRole("link", { name: "View" })).toHaveAttribute(
+    expect(within(alphaRow).getByRole("link", { name: /^View\b/ })).toHaveAttribute(
       "href",
       "https://example.test/alpha",
     );
     const betaRow = screen.getByRole("row", { name: /Beta/ });
-    expect(within(betaRow).queryByRole("link", { name: "View" })).not.toBeInTheDocument();
+    expect(within(betaRow).queryByRole("link", { name: /^View\b/ })).not.toBeInTheDocument();
 
     // Open delete confirmation dialog: Cancel receives focus, Escape closes and restores focus.
     const deleteTrigger = within(betaRow).getByRole("button", { name: "Delete" });
     await user.click(deleteTrigger);
 
-    const dialog = screen.getByRole("dialog", { name: "Delete Article" });
+    const dialog = screen.getByRole("alertdialog", { name: "Delete Article" });
     const cancelBtn = within(dialog).getByRole("button", { name: "Cancel" });
-    expect(document.activeElement).toBe(cancelBtn);
+    await waitFor(() => expect(cancelBtn).toHaveFocus());
 
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Delete Article" })).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(deleteTrigger);
+    await waitFor(() => expect(screen.queryByRole("alertdialog", { name: "Delete Article" })).not.toBeInTheDocument());
+    await waitFor(() => expect(deleteTrigger).toHaveFocus());
 
     // Partial bulk delete: item 1 succeeds, item 2 fails -> error shown AND list reloads without item 1.
     await user.click(screen.getByRole("checkbox", { name: "Select all Articles" }));
     await user.click(screen.getByRole("button", { name: "Delete 2 selected" }));
-    const bulkDialog = screen.getByRole("dialog", { name: "Delete 2 Articles" });
+    const bulkDialog = screen.getByRole("alertdialog", { name: "Delete 2 Articles" });
     await user.click(within(bulkDialog).getByRole("button", { name: "Delete" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Locked record");
@@ -911,7 +954,7 @@ describe("@spacepress/admin-ui components", () => {
 
     const row = await screen.findByRole("row", { name: /Only On Page Two/ });
     await user.click(within(row).getByRole("button", { name: "Delete" }));
-    const dialog = screen.getByRole("dialog", { name: "Delete Article" });
+    const dialog = screen.getByRole("alertdialog", { name: "Delete Article" });
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     await waitFor(() => expect(screen.getByTestId("current-page")).toHaveTextContent("1"));
@@ -970,25 +1013,26 @@ describe("@spacepress/admin-ui components", () => {
 
     const row = await screen.findByRole("row", { name: /Alpha/ });
     await user.click(within(row).getByRole("button", { name: "Delete" }));
-    const dialogBackdrop = screen.getByRole("dialog", { name: "Delete Article" });
+    const dialogBackdrop = screen.getByRole("alertdialog", { name: "Delete Article" });
     await user.click(within(dialogBackdrop).getByRole("button", { name: "Delete" }));
 
-    // While deleting, both buttons are disabled and focus moves to the dialog container.
-    expect(within(dialogBackdrop).getByRole("button", { name: "Cancel" })).toBeDisabled();
-    expect(within(dialogBackdrop).getByRole("button", { name: "Deleting…" })).toBeDisabled();
-    expect(dialogBackdrop.contains(document.activeElement)).toBe(true);
+    // WPDS keeps disabled actions focusable while the request is pending.
+    expect(within(dialogBackdrop).getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(dialogBackdrop).getByRole("button", { name: "Delete" })).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(dialogBackdrop).toContainElement(document.activeElement));
 
     // Tab and Shift+Tab must remain trapped inside the dialog while deleting.
     await user.tab();
-    expect(dialogBackdrop.contains(document.activeElement)).toBe(true);
+    await waitFor(() => expect(dialogBackdrop).toContainElement(document.activeElement));
     await user.tab({ shift: true });
-    expect(dialogBackdrop.contains(document.activeElement)).toBe(true);
+    await waitFor(() => expect(dialogBackdrop).toContainElement(document.activeElement));
 
     await act(async () => {
       resolveDelete({ status: 204, headers: {}, body: null });
     });
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Delete Article" })).not.toBeInTheDocument(),
+      expect(screen.queryByRole("alertdialog", { name: "Delete Article" })).not.toBeInTheDocument(),
     );
   });
 
@@ -1059,7 +1103,7 @@ describe("@spacepress/admin-ui components", () => {
     });
 
     expect(captionInput).toHaveValue("Updated caption");
-    expect(await screen.findByRole("link", { name: "hero.png" })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: /hero\.png/ })).toHaveAttribute(
       "href",
       "https://example.test/hero.png",
     );

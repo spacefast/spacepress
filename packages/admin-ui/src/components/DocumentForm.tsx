@@ -1,9 +1,13 @@
+import { Button, Notice } from "@wordpress/ui";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { formatErrorMessage } from "../client.js";
 import { EditingObjects, type Columns, type Row } from "../model.js";
 import { Fields, useFieldDrafts } from "./Fields.js";
 import { useAdminClient } from "./context.js";
+
+// Block navigation before the browser paints an edited value.
+const useClientLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 export type DocumentChangeHandle = {
   dirty: boolean;
@@ -116,7 +120,7 @@ export function DocumentForm({
     }
   }, []);
 
-  useLayoutEffect(() => {
+  useClientLayoutEffect(() => {
     onChangeStateRef.current?.({
       dirty: dirty || hasPendingUploads || !drafts.valid,
       valid: drafts.valid,
@@ -126,7 +130,14 @@ export function DocumentForm({
   }, [dirty, drafts.valid, busy, hasPendingUploads, saveChanges]);
 
   useEffect(() => {
-    if (!pendingSaved || !onSavedRef.current || dirty || busy || hasPendingUploads || !drafts.valid) {
+    if (
+      !pendingSaved ||
+      !onSavedRef.current ||
+      dirty ||
+      busy ||
+      hasPendingUploads ||
+      !drafts.valid
+    ) {
       return;
     }
     if (handledSavedRef.current === pendingSaved) return;
@@ -151,14 +162,26 @@ export function DocumentForm({
       }}
     >
       {error ? (
-        <div role="alert" className="sp-ui-notice sp-ui-notice-error">
+        <Notice.Root
+          intent="error"
+          spokenMessage={null}
+          icon={null}
+          role="alert"
+          className="sp-ui-notice sp-ui-notice-error"
+        >
           <span>{error}</span>
-        </div>
+        </Notice.Root>
       ) : null}
       {saved ? (
-        <div role="status" className="sp-ui-notice sp-ui-notice-success">
+        <Notice.Root
+          intent="success"
+          spokenMessage={null}
+          icon={null}
+          role="status"
+          className="sp-ui-notice sp-ui-notice-success"
+        >
           <span>Saved.</span>
-        </div>
+        </Notice.Root>
       ) : null}
       <Fields
         fields={fields}
@@ -180,13 +203,14 @@ export function DocumentForm({
         }}
       />
       <div className="sp-ui-form-actions">
-        <button
+        <Button
+          focusableWhenDisabled={false}
           type="submit"
           className="sp-ui-btn sp-ui-btn-primary"
           disabled={disabled || busy || hasPendingUploads || !drafts.valid || (editing && !dirty)}
         >
           {busy ? "Saving…" : label}
-        </button>
+        </Button>
       </div>
     </form>
   );

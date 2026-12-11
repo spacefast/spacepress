@@ -1,3 +1,4 @@
+import { Button, Link, Notice } from "@wordpress/ui";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { AdminApiError } from "../client.js";
@@ -5,18 +6,11 @@ import { allowed, defaults, singularLabel, type Collection, type Row } from "../
 import { DocumentForm, type DocumentChangeHandle } from "./DocumentForm.js";
 import { LoadingState, useAdminClient, useAsyncLoad } from "./context.js";
 
-function BackLink({
-  href,
-  label,
-  onBack,
-}: {
-  href?: string;
-  label: string;
-  onBack: () => void;
-}) {
+function BackLink({ href, label, onBack }: { href?: string; label: string; onBack: () => void }) {
   if (href) {
     return (
-      <a
+      <Link
+        variant="unstyled"
         href={href}
         className="sp-ui-breadcrumb"
         onClick={(e) => {
@@ -27,13 +21,13 @@ function BackLink({
         }}
       >
         <span aria-hidden="true">←</span> {label}
-      </a>
+      </Link>
     );
   }
   return (
-    <button type="button" className="sp-ui-breadcrumb" onClick={onBack}>
+    <Button variant="unstyled" type="button" className="sp-ui-breadcrumb" onClick={onBack}>
       <span aria-hidden="true">←</span> {label}
-    </button>
+    </Button>
   );
 }
 
@@ -77,13 +71,12 @@ export function CollectionOverview({
                   <>
                     <h2>{c.label}</h2>
                     {c.ui?.description ? <p>{c.ui.description}</p> : null}
-                    <span className="sp-ui-card-meta">
-                      {Object.keys(c.columns).length} fields
-                    </span>
+                    <span className="sp-ui-card-meta">{Object.keys(c.columns).length} fields</span>
                   </>
                 );
                 return href ? (
-                  <a
+                  <Link
+                    variant="unstyled"
                     key={c.name}
                     href={href}
                     className="sp-ui-card"
@@ -95,16 +88,17 @@ export function CollectionOverview({
                     }}
                   >
                     {content}
-                  </a>
+                  </Link>
                 ) : (
-                  <button
+                  <Button
+                    variant="unstyled"
                     key={c.name}
                     type="button"
                     className="sp-ui-card"
                     onClick={() => onSelectCollection(c.name)}
                   >
                     {content}
-                  </button>
+                  </Button>
                 );
               })}
           </div>
@@ -170,9 +164,15 @@ export function NewDocumentView({
       </header>
       <div className="sp-ui-body is-constrained">
         {!canCreate ? (
-          <div role="alert" className="sp-ui-notice sp-ui-notice-warning">
+          <Notice.Root
+            intent="warning"
+            spokenMessage={null}
+            icon={null}
+            role="alert"
+            className="sp-ui-notice sp-ui-notice-warning"
+          >
             <span>You cannot create records in this collection.</span>
-          </div>
+          </Notice.Root>
         ) : null}
         <DocumentForm
           key={c.name}
@@ -309,7 +309,8 @@ export function GlobalsOverview({
                 </>
               );
               return href ? (
-                <a
+                <Link
+                  variant="unstyled"
                   key={g.name}
                   href={href}
                   className="sp-ui-card"
@@ -321,16 +322,17 @@ export function GlobalsOverview({
                   }}
                 >
                   {content}
-                </a>
+                </Link>
               ) : (
-                <button
+                <Button
+                  variant="unstyled"
                   key={g.name}
                   type="button"
                   className="sp-ui-card"
                   onClick={() => onSelectGlobal(g.name)}
                 >
                   {content}
-                </button>
+                </Button>
               );
             })}
           </div>

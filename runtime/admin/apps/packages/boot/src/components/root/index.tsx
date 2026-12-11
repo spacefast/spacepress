@@ -233,20 +233,7 @@ function Root() {
 	const content = (
 		<>
 			<EntityValidityProvider>
-				{
-					// The outer theme provider sets all the settings, but hardcodes the
-					// the background to `#f8f8f8`. Because of the `isRoot` property,
-					// ThemeProvider affects all portalled content that is not wrapped in
-					// a ThemeProvider itself (such as legacy wp components), forcing it to
-					// appear in a "light" color scheme.
-				 }
-				<ThemeProvider
-					isRoot
-					color={ {
-						...themeColorSettings.sidebar,
-						background: '#f8f8f8',
-					} }
-				>
+				<ThemeProvider isRoot color={ themeColorSettings.app }>
 					<NavigationProgressBar />
 					{
 						// The inner ThemeProvider applies the chosen scheme to its children

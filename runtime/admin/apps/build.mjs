@@ -6,6 +6,7 @@
 //   .manifest.json            a hash of the sources, so tests/php/vendor_drift.php can
 //                             tell a stale bundle from a fresh one
 // Output is deterministic: the same sources and lockfile produce byte-identical files.
+import { renderHome } from "./render-home.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -38,6 +39,7 @@ const built = spawnSync(
 );
 if (built.status !== 0) process.exit(built.status ?? 1);
 await rename(staging, out);
+await renderHome(adminUi, out);
 
 // Generated trees and files that are not sources. Mirrors this workspace's .gitignore;
 // tests/php/vendor_drift.php skips the same names, so the two digests agree on a fresh

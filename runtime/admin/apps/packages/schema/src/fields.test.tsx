@@ -99,7 +99,8 @@ test('changing a returned block layout creates editable nested groups without ex
 	await user.clear(screen.getByRole('textbox', { name: /Payload/ }));
 	await user.type(screen.getByRole('textbox', { name: /Payload/ }), 'layout unfinished');
 	expect(screen.getByRole('textbox', { name: /Payload/ })).toHaveAttribute('aria-invalid', 'true');
-	await user.selectOptions(screen.getByRole('combobox', { name: 'Layout' }), 'new');
+	await user.click(screen.getByRole('combobox', { name: 'Layout' }));
+	await user.click(await screen.findByRole('option', { name: 'new' }));
 	expect(screen.getByRole('textbox', { name: /Payload/ })).toHaveValue('null');
 	expect(screen.getByRole('textbox', { name: /Payload/ })).toHaveAttribute('aria-invalid', 'false');
 	const group = screen.getByRole('group', { name: 'Details' });

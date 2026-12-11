@@ -188,4 +188,6 @@ check( 'admin.php emits modulepreload for schema module on collection-list', pre
 check( 'admin.php does not modulepreload dynamic-only ai-agent on collection-list', preg_match( '#<link[^>]+rel="modulepreload"[^>]+packages/ai-agent/index\.js#', $admin_html ) === 0 );
 check( 'admin.php does not modulepreload dynamic-only lazy-editor on collection-list', preg_match( '#<link[^>]+rel="modulepreload"[^>]+packages/lazy-editor/index\.js#', $admin_html ) === 0 );
 
+check( 'collection route does not flash the admin home', ! str_contains( $admin_html, '<h1>SpacePress</h1>' ) && ! str_contains( $admin_html, 'build/home.css' ) );
+
 finish( 'admin_boot' );

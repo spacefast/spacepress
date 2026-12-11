@@ -86,7 +86,7 @@ resolves `CARGO_MANIFEST_DIR/runtime` (or `SP_RUNTIME_DIR`) offline.
 | `create-spacepress` | MIT |
 | `@spacepress/astro` | MIT |
 | `@spacepress/blocks` | MIT. Contains no vendored WordPress bundle; resolves `@wordpress/blocks`, `@wordpress/block-library`, and `@wordpress/element` peer dependencies (GPL-2.0-or-later) from the user's installed `node_modules` at runtime. |
-| `@spacepress/admin-ui` | MIT. Pure React schema-driven collection tables, forms, client, and Spacefast-styled UI primitives with zero `@wordpress/*` dependencies. |
+| `@spacepress/admin-ui` | MIT source for the shared React admin and client. The UI imports `@wordpress/ui` and `@wordpress/icons` (GPL-2.0-or-later). The distributed WordPress admin bundle uses GPL-2.0-or-later. |
 
 ## Third-party code
 

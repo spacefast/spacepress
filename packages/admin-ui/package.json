@@ -16,10 +16,15 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./home.css": "./src/styles/home.css",
     "./styles.css": "./src/styles/admin-ui.css",
     "./package.json": "./package.json"
   },
   "files": ["dist", "src/styles", "LICENSE", "README.md"],
+  "dependencies": {
+    "@wordpress/icons": "15.5.0",
+    "@wordpress/ui": "0.21.0"
+  },
   "peerDependencies": {
     "react": "^18.0.0 || ^19.0.0",
     "react-dom": "^18.0.0 || ^19.0.0"

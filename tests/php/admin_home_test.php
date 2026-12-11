@@ -1,0 +1,88 @@
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/wp.php';
+require __DIR__ . '/harness.php';
+
+$admin = var_export( dirname( __DIR__, 2 ) . '/runtime/admin/spacepress-admin.php', true );
+$site  = wpSite(
+	'admin-home',
+	array(
+		'base'      => '/blog',
+		'schema'    => array(
+			'name'        => 'admin-home',
+			'collections' => array(),
+		),
+		'muPlugins' => array( 'admin' => "<?php require_once $admin;" ),
+	)
+);
+require_once ABSPATH . 'wp-admin/includes/admin.php';
+
+wp_set_current_user( 1 );
+$own   = wp_insert_post(
+	array(
+		'post_author' => $site->userId( 'author' ),
+		'post_title'  => 'Writing & editing',
+		'post_status' => 'draft',
+	)
+);
+$other = wp_insert_post(
+	array(
+		'post_title'  => 'Private draft',
+		'post_status' => 'draft',
+	)
+);
+
+$posts = array( array( 'to' => '/types/post', 'label' => 'Posts' ) );
+$empty = array( 'homeItems' => array(), 'canCreatePost' => false );
+eq( 'removing the posts menu also removes native post actions and recent titles', sp_admin_home_data( array() ), $empty );
+$site->actAs( 'subscriber' );
+eq( 'a reader has no post links', sp_admin_home_data( $posts ), $empty );
+ob_start();
+sp_admin_render_home( $empty, array() );
+$reader = (string) ob_get_clean();
+check( 'a reader sees an empty state without the new post action', str_contains( $reader, 'no admin screens' ) && ! str_contains( $reader, '<a ' ) );
+$site->actAs( 'author' );
+$author = sp_admin_home_data( $posts );
+eq( 'an author only sees editable recent posts', array_column( $author['homeItems'], 'path' ), array( '/types/post', "/types/post/edit/$own" ) );
+eq( 'an author can write a new post', $author['canCreatePost'], true );
+
+wp_set_current_user( 1 );
+$_GET['page']           = 'spacepress-admin';
+$_GET['p']              = '/?embed=1&theme=dark';
+$_SERVER['REQUEST_URI'] = '/blog/wp-admin/admin.php?page=spacepress-admin&p=%2F%3Fembed%3D1%26theme%3Ddark';
+ob_start();
+require dirname( __DIR__, 2 ) . '/runtime/admin/lib/pages/admin.php';
+$html = (string) ob_get_clean();
+$doc  = new DOMDocument();
+$doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING | LIBXML_NONET );
+$root = $doc->getElementById( 'spacepress-admin-app' );
+check( 'the app root contains one server-rendered heading before scripts run', 1 === $root->getElementsByTagName( 'h1' )->length && 'SpacePress' === $root->getElementsByTagName( 'h1' )[0]->textContent );
+$links = array();
+foreach ( $root->getElementsByTagName( 'a' ) as $link ) {
+	$links[ $link->getAttribute( 'href' ) ] = trim( $link->textContent );
+}
+foreach ( array(
+	'/types/post/new'       => 'New Post',
+	"/types/post/edit/$own" => 'Writing & editing',
+	"/types/post/edit/$other" => 'Private draft',
+	'/design/styles'        => 'Styles',
+	'/design/navigation'    => 'Navigation',
+) as $path => $label ) {
+	eq( "the server renders $path under the site mount with embed preferences", $links[ sp_admin_url( $path . '?embed=1&theme=dark' ) ] ?? null, $label );
+}
+check( 'the server includes home styles before the client script runs', str_contains( $html, 'build/home.css' ) );
+preg_match( '/window\.spAdmin = (\{[^\n]*\});/', $html, $matches );
+$boot = json_decode( $matches[1], true, 512, JSON_THROW_ON_ERROR );
+eq( 'the client receives the new post action', $boot['canCreatePost'], true );
+$client_links = array();
+foreach ( $boot['homeItems'] as $item ) {
+	$client_links[ sp_admin_url( $item['path'] . '?embed=1&theme=dark' ) ] = $item['label'];
+}
+unset( $links[ sp_admin_url( '/types/post/new?embed=1&theme=dark' ) ] );
+ksort( $links );
+ksort( $client_links );
+eq( 'all server-rendered shortcuts match the interactive admin', $links, $client_links );
+
+finish( 'admin_home' );

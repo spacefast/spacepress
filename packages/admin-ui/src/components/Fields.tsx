@@ -1,13 +1,18 @@
 import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+  Button,
+  Checkbox,
+  Combobox,
+  Field,
+  Fieldset,
+  InputControl,
+  Link,
+  Notice,
+  SearchableChipSelectControl,
+  Select,
+  Textarea,
+  TextareaControl,
+} from "@wordpress/ui";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 
 import { formatErrorMessage } from "../client.js";
 import {
@@ -130,9 +135,7 @@ export function useFieldDrafts(tree?: FieldTree): FieldDrafts {
   const [drafts, setDrafts] = useState(() => new Map<string, string>());
   const paths = tree ? jsonPaths(tree) : undefined;
   const current = paths ? new Map([...drafts].filter(([p]) => paths.has(p))) : drafts;
-  useLayoutEffect(() => {
-    if (current.size !== drafts.size) setDrafts(current);
-  }, [current, drafts]);
+  if (current.size !== drafts.size) setDrafts(current);
   const change = useCallback((path: string, source?: string) => {
     setDrafts((previous) => {
       const next = new Map(previous);
@@ -159,11 +162,6 @@ function ReferenceField({
 }) {
   const client = useAdminClient();
   const [search, setSearch] = useState("");
-  const [open, setOpen] = useState(false);
-  const [typing, setTyping] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(-1);
-  const inputId = useId();
-  const listboxId = useId();
   const options = useAsyncLoad(async () => {
     if (column.reference) {
       const ref = column.reference;
@@ -193,12 +191,6 @@ function ReferenceField({
       ? [{ value: selected, label: `#${selected} (current)` }, ...choices]
       : choices;
   const selectedOption = all.find((o) => o.value === selected);
-  const inputValue = typing
-    ? search
-    : value == null
-      ? ""
-      : (selectedOption?.label ?? `#${selected} (current)`);
-
   const parseValue = (raw: string): unknown => {
     if (raw === "") return null;
     if (column.type === "integer" || column.type === "media" || column.type === "mediaList") {
@@ -207,133 +199,68 @@ function ReferenceField({
     return raw;
   };
 
-  const selectOption = (opt: { value: string; label: string }) => {
-    onChange(parseValue(opt.value));
-    setTyping(false);
-    setSearch("");
-    setOpen(false);
-    setActiveIndex(-1);
-  };
-
   return (
-    <div className="sp-ui-field sp-ui-combobox-field">
-      <label className="sp-ui-label" htmlFor={inputId}>
-        {column.label}
-      </label>
-      <div className="sp-ui-combobox">
-        <input
-          id={inputId}
-          type="text"
-          role="combobox"
-          className="sp-ui-input"
-          aria-autocomplete="list"
-          aria-expanded={open}
-          aria-controls={listboxId}
-          aria-activedescendant={
-            open && activeIndex >= 0 && activeIndex < all.length
-              ? `${listboxId}-opt-${activeIndex}`
-              : undefined
-          }
-          placeholder={`Search ${column.label.toLowerCase()}…`}
-          disabled={disabled}
-          value={inputValue}
-          onFocus={() => {
-            if (!disabled) setOpen(true);
-          }}
-          onBlur={() => {
-            setOpen(false);
-            setTyping(false);
-            setSearch("");
-            setActiveIndex(-1);
-          }}
-          onChange={(e) => {
-            const next = e.target.value;
-            setTyping(true);
-            setSearch(next);
-            setOpen(true);
-            setActiveIndex(0);
-            if (next === "") onChange(null);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "ArrowDown") {
-              e.preventDefault();
-              setOpen(true);
-              setActiveIndex((prev) => (all.length ? (prev + 1) % all.length : -1));
-            } else if (e.key === "ArrowUp") {
-              e.preventDefault();
-              setOpen(true);
-              setActiveIndex((prev) =>
-                all.length ? (prev <= 0 ? all.length - 1 : prev - 1) : -1,
-              );
-            } else if (e.key === "Enter" && open) {
-              e.preventDefault();
-              if (activeIndex >= 0 && activeIndex < all.length) {
-                const chosen = all[activeIndex];
-                if (chosen) selectOption(chosen);
+    <Field.Root className="sp-ui-field" disabled={disabled}>
+      <Field.Label className="sp-ui-label">{column.label}</Field.Label>
+      <Combobox.Root
+        items={all}
+        filter={null}
+        value={selectedOption ?? null}
+        isItemEqualToValue={(a, b) => a.value === b.value}
+        onInputValueChange={(next, { reason }) => {
+          if (reason === "input-change") setSearch(next);
+        }}
+        onOpenChange={(open) => {
+          if (!open) setSearch("");
+        }}
+        onValueChange={(next, details) => {
+          if (details.reason === "escape-key") return details.cancel();
+          onChange(next ? parseValue(next.value) : null);
+        }}
+      >
+        <Combobox.InputGroup className="sp-ui-combobox">
+          <Combobox.Input
+            className="sp-ui-input"
+            placeholder={`Search ${column.label.toLowerCase()}…`}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                event.currentTarget.getAttribute("aria-expanded") === "true"
+              ) {
+                event.preventDefault();
               }
-            } else if (e.key === "Escape") {
-              setOpen(false);
-              setTyping(false);
-              setSearch("");
-              setActiveIndex(-1);
-            }
-          }}
-        />
-        {value != null && !disabled ? (
-          <button
-            type="button"
-            className="sp-ui-combobox-clear"
-            aria-label={`Clear ${column.label}`}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              onChange(null);
-              setTyping(false);
-              setSearch("");
-              setOpen(false);
             }}
-          >
-            ×
-          </button>
-        ) : null}
-        {open ? (
-          <ul
-            id={listboxId}
-            role="listbox"
-            aria-label={column.label}
-            className="sp-ui-combobox-list"
-          >
-            {all.length === 0 ? (
-              <li className="sp-ui-combobox-empty">
-                {options.kind === "loading" ? "Searching…" : "No matching records"}
-              </li>
-            ) : (
-              all.map((opt, idx) => (
-                <li
-                  key={opt.value}
-                  id={`${listboxId}-opt-${idx}`}
-                  role="option"
-                  aria-selected={opt.value === selected}
-                  className={`sp-ui-combobox-option${opt.value === selected ? " is-selected" : ""}${idx === activeIndex ? " is-active" : ""}`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => setActiveIndex(idx)}
-                  onClick={() => selectOption(opt)}
-                >
-                  {opt.label}
-                </li>
-              ))
+          />
+          <Combobox.Clear className="sp-ui-combobox-clear" aria-label={`Clear ${column.label}`} />
+        </Combobox.InputGroup>
+        <Combobox.Popup className="sp-ui-root sp-ui-menu">
+          <Combobox.Empty>
+            {options.kind === "loading" ? "Searching…" : "No matching records"}
+          </Combobox.Empty>
+          <Combobox.List aria-label={column.label}>
+            {(option: { value: string; label: string }) => (
+              <Combobox.Item key={option.value} value={option}>
+                {option.label}
+              </Combobox.Item>
             )}
-          </ul>
-        ) : null}
-      </div>
-      <p className="sp-ui-help">
+          </Combobox.List>
+        </Combobox.Popup>
+      </Combobox.Root>
+      <Field.Description className="sp-ui-help">
         {column.help || "Search readable records. Clear to remove the reference."}
-      </p>
+      </Field.Description>
       {options.kind === "error" ? (
-        <div role="alert" className="sp-ui-notice sp-ui-notice-warning">
+        <Notice.Root
+          intent="warning"
+          spokenMessage={null}
+          icon={null}
+          role="alert"
+          className="sp-ui-notice sp-ui-notice-warning"
+        >
           <span>{options.message}</span>
-        </div>
+        </Notice.Root>
       ) : null}
-    </div>
+    </Field.Root>
   );
 }
 
@@ -391,39 +318,53 @@ function FileField({
       : undefined;
 
   return (
-    <fieldset className="sp-ui-fieldset" disabled={disabled || busy}>
-      <legend>{column.label}</legend>
+    <Fieldset.Root className="sp-ui-fieldset" disabled={disabled || busy}>
+      <Fieldset.Legend className="sp-ui-fieldset-title">{column.label}</Fieldset.Legend>
       {column.help ? <p className="sp-ui-help">{column.help}</p> : null}
       {fileLabel ? (
         <p className="sp-ui-help">
           {fileUrl ? (
-            <a href={fileUrl} target="_blank" rel="noopener noreferrer">
+            <Link variant="unstyled" href={fileUrl} openInNewTab rel="noopener noreferrer">
               {fileLabel}
-            </a>
+            </Link>
           ) : (
             <span>{fileLabel}</span>
           )}
         </p>
       ) : null}
       {state.kind === "error" ? (
-        <div role="alert" className="sp-ui-notice sp-ui-notice-warning">
+        <Notice.Root
+          intent="warning"
+          spokenMessage={null}
+          icon={null}
+          role="alert"
+          className="sp-ui-notice sp-ui-notice-warning"
+        >
           <span>{state.message}</span>
-        </div>
+        </Notice.Root>
       ) : null}
       {error ? (
-        <div role="alert" className="sp-ui-notice sp-ui-notice-error">
+        <Notice.Root
+          intent="error"
+          spokenMessage={null}
+          icon={null}
+          role="alert"
+          className="sp-ui-notice sp-ui-notice-error"
+        >
           <span>{error}</span>
-        </div>
+        </Notice.Root>
       ) : null}
       <div className="sp-ui-form-actions">
-        <button
+        <Button
+          tone="neutral"
+          focusableWhenDisabled={false}
           type="button"
           className="sp-ui-btn sp-ui-btn-secondary"
           disabled={disabled || busy}
           onClick={() => inputRef.current?.click()}
         >
           {busy ? "Uploading…" : value == null ? "Upload file" : "Replace file"}
-        </button>
+        </Button>
         <input
           ref={inputRef}
           id={inputId}
@@ -466,17 +407,20 @@ function FileField({
           }}
         />
         {value != null ? (
-          <button
+          <Button
+            tone="neutral"
+            variant="minimal"
+            focusableWhenDisabled={false}
             type="button"
             className="sp-ui-btn sp-ui-btn-ghost"
             disabled={disabled || busy}
             onClick={() => onChange(null)}
           >
             Clear reference
-          </button>
+          </Button>
         ) : null}
       </div>
-    </fieldset>
+    </Fieldset.Root>
   );
 }
 
@@ -506,14 +450,10 @@ function JsonField({
     validation?.drafts.get(path) ??
     (accepted.value === serialized ? accepted.source : JSON.stringify(value ?? null, null, 2));
   const invalid = validation?.drafts.has(path) ?? false;
-  const id = useId();
   return (
-    <div className="sp-ui-field sp-ui-json">
-      <label className="sp-ui-label" htmlFor={id}>
-        {column.label}
-      </label>
-      <textarea
-        id={id}
+    <Field.Root className="sp-ui-field sp-ui-json">
+      <Field.Label className="sp-ui-label">{column.label}</Field.Label>
+      <Textarea
         className="sp-ui-textarea is-mono"
         value={source}
         disabled={disabled}
@@ -541,8 +481,50 @@ function JsonField({
           Enter valid JSON before saving.
         </span>
       ) : null}
-      <p className="sp-ui-help">{column.help || "JSON value"}</p>
-    </div>
+      <Field.Description className="sp-ui-help">{column.help || "JSON value"}</Field.Description>
+    </Field.Root>
+  );
+}
+
+function SelectField({
+  label,
+  description,
+  options,
+  value,
+  disabled,
+  required,
+  onChange,
+}: {
+  label: string;
+  description?: string;
+  options: string[];
+  value: string;
+  disabled: boolean;
+  required: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Field.Root className="sp-ui-field" disabled={disabled}>
+      <Field.Label className="sp-ui-label">{label}</Field.Label>
+      <Select.Root
+        required={required}
+        value={value || null}
+        onValueChange={(next) => onChange(next ?? "")}
+      >
+        <Select.Trigger className="sp-ui-input" placeholder="—" />
+        <Select.Popup className="sp-ui-root sp-ui-menu">
+          {!required ? <Select.Item value={null}>—</Select.Item> : null}
+          {options.map((option) => (
+            <Select.Item key={option} value={option}>
+              {option}
+            </Select.Item>
+          ))}
+        </Select.Popup>
+      </Select.Root>
+      {description ? (
+        <Field.Description className="sp-ui-help">{description}</Field.Description>
+      ) : null}
+    </Field.Root>
   );
 }
 
@@ -567,13 +549,11 @@ function FieldInput({
   role: string;
   path: string;
 }) {
-  const id = useId();
   const valueRef = useRef(value);
   valueRef.current = value;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
-  const writable = (col: Column) =>
-    allowed(operation === "create" ? col.create : col.write, role);
+  const writable = (col: Column) => allowed(operation === "create" ? col.create : col.write, role);
 
   if (c.reference || c.type === "media") {
     return <ReferenceField column={c} value={value} onChange={onChange} disabled={disabled} />;
@@ -583,8 +563,8 @@ function FieldInput({
     const persisted =
       editing && value != null && !(typeof value === "object" && objects.isNew(value));
     return (
-      <fieldset className="sp-ui-fieldset">
-        <legend>{c.label}</legend>
+      <Fieldset.Root className="sp-ui-fieldset">
+        <Fieldset.Legend className="sp-ui-fieldset-title">{c.label}</Fieldset.Legend>
         {c.help ? <p className="sp-ui-help">{c.help}</p> : null}
         <Fields
           path={`${path}/`}
@@ -606,15 +586,15 @@ function FieldInput({
           editing={persisted}
           disabled={disabled}
         />
-      </fieldset>
+      </Fieldset.Root>
     );
   }
   if (c.type === "repeater" || c.type === "blocks" || c.type === "mediaList") {
     const rows: unknown[] = Array.isArray(value) ? value : [];
     const layouts = Object.keys(c.layouts);
     return (
-      <fieldset className="sp-ui-fieldset">
-        <legend>{c.label}</legend>
+      <Fieldset.Root className="sp-ui-fieldset">
+        <Fieldset.Legend className="sp-ui-fieldset-title">{c.label}</Fieldset.Legend>
         {c.help ? <p className="sp-ui-help">{c.help}</p> : null}
         {rows.map((item, index) => {
           const row = c.type === "mediaList" ? {} : object(item);
@@ -679,30 +659,19 @@ function FieldInput({
               ) : (
                 <>
                   {c.type === "blocks" ? (
-                    <div className="sp-ui-field">
-                      <label className="sp-ui-label" htmlFor={`${id}-layout-${itemKey}`}>
-                        Layout
-                      </label>
-                      <select
-                        id={`${id}-layout-${itemKey}`}
-                        className="sp-ui-select"
-                        value={layout}
-                        disabled={disabled}
-                        onChange={(e) => {
-                          const chosen = e.target.value;
-                          update(
-                            { layout: chosen, ...defaults(c.layouts[chosen] ?? {}, writable) },
-                            true,
-                          );
-                        }}
-                      >
-                        {layouts.map((l) => (
-                          <option key={l} value={l}>
-                            {l}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <SelectField
+                      label="Layout"
+                      value={layout}
+                      options={layouts}
+                      disabled={disabled}
+                      required
+                      onChange={(chosen) => {
+                        update(
+                          { layout: chosen, ...defaults(c.layouts[chosen] ?? {}, writable) },
+                          true,
+                        );
+                      }}
+                    />
                   ) : null}
                   <Fields
                     path={rowPath(path, row, c, objects)}
@@ -715,7 +684,11 @@ function FieldInput({
                 </>
               )}
               <div>
-                <button
+                <Button
+                  tone="neutral"
+                  variant="minimal"
+                  size="compact"
+                  focusableWhenDisabled={false}
                   type="button"
                   className="sp-ui-btn sp-ui-btn-danger sp-ui-btn-sm"
                   disabled={disabled}
@@ -731,13 +704,15 @@ function FieldInput({
                   }}
                 >
                   Remove {index + 1}
-                </button>
+                </Button>
               </div>
             </div>
           );
         })}
         <div>
-          <button
+          <Button
+            tone="neutral"
+            focusableWhenDisabled={false}
             type="button"
             className="sp-ui-btn sp-ui-btn-secondary"
             disabled={disabled}
@@ -757,61 +732,56 @@ function FieldInput({
             }}
           >
             Add {c.label}
-          </button>
+          </Button>
         </div>
-      </fieldset>
+      </Fieldset.Root>
     );
   }
   if (c.options.length) {
-    return (
-      <div className="sp-ui-field">
-        <label className="sp-ui-label" htmlFor={id}>
-          {c.label}
-        </label>
-        <select
-          id={id}
-          className="sp-ui-select"
-          multiple={c.multiple}
-          required={!c.multiple && c.required}
-          value={
-            c.multiple ? (Array.isArray(value) ? value.map(scalar) : []) : scalar(value)
-          }
+    if (c.multiple) {
+      const item = (name: string) => ({ label: name, value: name });
+      return (
+        <SearchableChipSelectControl
+          className="sp-ui-field"
+          label={c.label}
+          description={c.help}
           disabled={disabled}
-          onChange={(e) => {
-            if (c.multiple) {
-              onChange([...e.target.selectedOptions].map((o) => o.value));
-            } else {
-              onChange(e.target.value);
-            }
+          items={c.options.map(item)}
+          value={Array.isArray(value) ? value.map((v) => item(scalar(v))) : []}
+          isItemEqualToValue={(a, b) => a.value === b.value}
+          onValueChange={(next, details) => {
+            // Esc closes a picker. Never clear a saved selection implicitly.
+            if (details.reason === "escape-key") return details.cancel();
+            onChange(next.map((v) => v.value));
           }}
-        >
-          {!c.multiple ? <option value="">—</option> : null}
-          {c.options.map((opt) => (
-            <option key={opt} value={opt}>
-              {opt}
-            </option>
-          ))}
-        </select>
-        {c.help ? <p className="sp-ui-help">{c.help}</p> : null}
-      </div>
+        />
+      );
+    }
+    return (
+      <SelectField
+        label={c.label}
+        description={c.help}
+        value={scalar(value)}
+        options={c.options}
+        disabled={disabled}
+        required={c.required}
+        onChange={onChange}
+      />
     );
   }
   if (c.type === "boolean") {
     return (
-      <div className="sp-ui-field">
-        <label className="sp-ui-toggle-row" htmlFor={id}>
-          <input
-            id={id}
-            type="checkbox"
-            className="sp-ui-toggle"
+      <Field.Root className="sp-ui-field" disabled={disabled}>
+        <Field.Label className="sp-ui-toggle-row" variant="plain">
+          <Checkbox
+            className="sp-ui-checkbox"
             checked={value === true || value === 1}
-            disabled={disabled}
-            onChange={(e) => onChange(e.target.checked)}
+            onCheckedChange={(checked) => onChange(checked)}
           />
           <span className="sp-ui-label">{c.label}</span>
-        </label>
-        {c.help ? <p className="sp-ui-help">{c.help}</p> : null}
-      </div>
+        </Field.Label>
+        {c.help ? <Field.Description className="sp-ui-help">{c.help}</Field.Description> : null}
+      </Field.Root>
     );
   }
   if (c.type === "file") {
@@ -824,20 +794,15 @@ function FieldInput({
   }
   if (c.multiline || c.type === "richText") {
     return (
-      <div className="sp-ui-field">
-        <label className="sp-ui-label" htmlFor={id}>
-          {c.label}
-        </label>
-        <textarea
-          id={id}
-          className="sp-ui-textarea"
-          value={scalar(value)}
-          disabled={disabled}
-          required={c.required}
-          onChange={(e) => onChange(e.target.value)}
-        />
-        {c.help ? <p className="sp-ui-help">{c.help}</p> : null}
-      </div>
+      <TextareaControl
+        label={c.label}
+        description={c.help}
+        className="sp-ui-field"
+        value={scalar(value)}
+        disabled={disabled}
+        required={c.required}
+        onValueChange={(next) => onChange(next)}
+      />
     );
   }
   const inputType =
@@ -853,35 +818,27 @@ function FieldInput({
               ? "datetime-local"
               : "text";
   const displayed =
-    inputType === "datetime-local"
-      ? scalar(value).replace(/Z$/, "").slice(0, 19)
-      : scalar(value);
+    inputType === "datetime-local" ? scalar(value).replace(/Z$/, "").slice(0, 19) : scalar(value);
   return (
-    <div className="sp-ui-field">
-      <label className="sp-ui-label" htmlFor={id}>
-        {c.label}
-      </label>
-      <input
-        id={id}
-        type={inputType}
-        className="sp-ui-input"
-        value={displayed}
-        step={c.type === "real" ? "any" : c.type === "integer" ? "1" : undefined}
-        required={c.required}
-        disabled={disabled}
-        onChange={(e) => {
-          const v = e.target.value;
-          if (inputType === "number") {
-            onChange(v === "" ? null : Number(v));
-          } else if (inputType === "datetime-local") {
-            onChange(v ? `${v}Z` : null);
-          } else {
-            onChange(v);
-          }
-        }}
-      />
-      {c.help ? <p className="sp-ui-help">{c.help}</p> : null}
-    </div>
+    <InputControl
+      label={c.label}
+      description={c.help}
+      type={inputType}
+      className="sp-ui-field"
+      value={displayed}
+      step={c.type === "real" ? "any" : c.type === "integer" ? "1" : undefined}
+      required={c.required}
+      disabled={disabled}
+      onValueChange={(v) => {
+        if (inputType === "number") {
+          onChange(v === "" ? null : Number(v));
+        } else if (inputType === "datetime-local") {
+          onChange(v ? `${v}Z` : null);
+        } else {
+          onChange(v);
+        }
+      }}
+    />
   );
 }
 
@@ -941,8 +898,7 @@ export function Fields({
             value={values[key]}
             onChange={(v) => onChangeRef.current(key, v)}
             disabled={
-              disabled ||
-              !allowed(state.operation === "create" ? c.create : c.write, state.role)
+              disabled || !allowed(state.operation === "create" ? c.create : c.write, state.role)
             }
             editing={editing}
             objects={state.objects}

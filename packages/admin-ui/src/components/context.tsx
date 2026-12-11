@@ -1,3 +1,4 @@
+import { Notice, Spinner } from "@wordpress/ui";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
 import { formatErrorMessage, type SpacepressAdminClient } from "../client.js";
@@ -7,10 +8,7 @@ export type LoadState<T> =
   | { kind: "error"; message: string; error: unknown }
   | { kind: "ready"; value: T };
 
-export function useAsyncLoad<T>(
-  load: () => Promise<T>,
-  deps: readonly unknown[],
-): LoadState<T> {
+export function useAsyncLoad<T>(load: () => Promise<T>, deps: readonly unknown[]): LoadState<T> {
   const [state, setState] = useState<LoadState<T>>({ kind: "loading" });
   useEffect(() => {
     let active = true;
@@ -53,14 +51,20 @@ export function useAdminClient(): SpacepressAdminClient {
 export function LoadingState({ state }: { state: LoadState<unknown> }) {
   if (state.kind === "error") {
     return (
-      <div role="alert" className="sp-ui-notice sp-ui-notice-error">
+      <Notice.Root
+        intent="error"
+        spokenMessage={null}
+        icon={null}
+        role="alert"
+        className="sp-ui-notice sp-ui-notice-error"
+      >
         <span>{state.message}</span>
-      </div>
+      </Notice.Root>
     );
   }
   return (
     <div role="status" className="sp-ui-loading">
-      <span className="sp-ui-spinner" aria-hidden="true" />
+      <Spinner aria-hidden="true" />
       <span>Loading…</span>
     </div>
   );

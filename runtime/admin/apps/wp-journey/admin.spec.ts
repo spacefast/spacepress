@@ -45,7 +45,7 @@ test('normal WordPress login reaches the shipped admin and root navigation', asy
 	// wp-admin's menu (which this page reads, as a wp-admin page) lists SpacePress's post types too; the
 	// sidebar shows each collection once as a flat top-level item.
 	await expect(sidebar.getByRole('link', { name: 'Events', exact: true })).toHaveCount(1);
-	await sidebar.getByRole('link', { name: 'Posts', exact: true }).click();
+	await page.getByRole('navigation', { name: 'SpacePress', exact: true }).getByRole('link', { name: 'Posts', exact: true }).click();
 	await expect(page).toHaveURL(adminAt(site, `/collections/posts`));
 	await expect(
 		page.getByRole('heading', { name: 'Posts', exact: true })
@@ -356,7 +356,8 @@ if (!subdir) {
 		const configuration = sections.locator('textarea');
 		await configuration.fill('unfinished layout');
 		await expect(eventSave).toBeDisabled();
-		await sections.getByRole('combobox', { name: 'Layout' }).selectOption('second');
+		await sections.getByRole('combobox', { name: 'Layout' }).click();
+		await page.getByRole('option', { name: 'second', exact: true }).click();
 		await expect(configuration).toHaveValue('null');
 		await expect(configuration).toHaveAttribute('aria-invalid', 'false');
 		await expect(eventSave).toBeEnabled();

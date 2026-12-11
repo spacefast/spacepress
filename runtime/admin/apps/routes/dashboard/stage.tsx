@@ -3,7 +3,11 @@
  */
 import { Dashboard } from '@spacepress-admin/dashboard';
 import { useSpacePressWidgetTypes } from '@spacepress-admin/widgets';
-import { Page } from '@spacepress-admin/admin-toolkit';
+import { SpacePressAdmin, type AdminDestination } from '@spacepress/admin-ui';
+import '@spacepress/admin-ui/styles.css';
+import '@spacepress/admin-ui/home.css';
+import { useNavigate } from '@wordpress/route';
+import { Page, useRouter } from '@spacepress-admin/admin-toolkit';
 import {
 	store as spAdminStore,
 	type StoreSelectors,
@@ -95,6 +99,26 @@ function trackWidgetAttributeChanges(
 			} );
 		}
 	}
+}
+
+function AdminHome( { nested = false } ) {
+	const navigate = useNavigate();
+	const router = useRouter();
+	const { homeItems, canCreatePost } = window.spAdmin as {
+		homeItems?: AdminDestination[];
+		canCreatePost?: boolean;
+	};
+	if ( ! homeItems ) return null;
+
+	return (
+		<SpacePressAdmin
+			nested={ nested }
+			items={ homeItems }
+			canCreatePost={ canCreatePost }
+			href={ ( to ) => router.history.createHref( router.buildLocation( { to } ).href ) }
+			onNavigate={ ( to ) => void navigate( { to } ) }
+		/>
+	);
 }
 
 export default function DashboardRoute() {
@@ -190,7 +214,7 @@ export default function DashboardRoute() {
 	);
 
 	if ( ! widgetTypes.length ) {
-		return null;
+		return <Page><AdminHome /></Page>;
 	}
 
 	// Filter and sort notices, converting to display format
@@ -260,6 +284,7 @@ export default function DashboardRoute() {
 				hasBorder={ true }
 			>
 				<Dashboard.Notices />
+				<AdminHome nested />
 				<Dashboard.Widgets />
 
 				<RestoreDefaultsModal

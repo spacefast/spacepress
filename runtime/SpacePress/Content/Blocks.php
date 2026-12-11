@@ -692,8 +692,11 @@ final class Blocks {
 			self::$kses_saved[] = null;
 			return $content;
 		}
-		$saved = array();
-		self::collect_kses_attrs( parse_blocks( $content ), $all, $saved );
+		$normalized = str_contains( $content, '--->' )
+			? (string) preg_replace_callback( '%<!--(.*?)--->%', static fn ( array $m ): string => '<!--' . rtrim( $m[1], '-' ) . '-->', $content )
+			: $content;
+		$saved      = array();
+		self::collect_kses_attrs( parse_blocks( $normalized ), $all, $saved );
 		self::$kses_saved[] = array() !== $saved ? $saved : null;
 		return $content;
 	}
@@ -751,7 +754,14 @@ final class Blocks {
 			$name = $block['blockName'] ?? null;
 			if ( is_string( $name ) && isset( $all[ $name ] ) ) {
 				if ( isset( $saved[ $cursor ] ) && $saved[ $cursor ]['name'] === $name ) {
-					$blocks[ $i ]['attrs'] = $saved[ $cursor ]['attrs'];
+					$declared = $all[ $name ]['attributes'] ?? array();
+					$current  = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+					foreach ( $saved[ $cursor ]['attrs'] as $key => $value ) {
+						if ( isset( $declared[ $key ] ) ) {
+							$current[ $key ] = $value;
+						}
+					}
+					$blocks[ $i ]['attrs'] = $current;
 					++$cursor;
 				}
 			}

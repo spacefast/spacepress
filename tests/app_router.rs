@@ -450,6 +450,8 @@ fn app_router_serves_pages_on_wordpress() {
     // route.ts, and a page's own POST handler.
     assert_eq!(seen["api"], serde_json::json!([200, "[\"Hello\"]"]));
     assert_eq!(seen["api method"], 405);
+    assert_eq!(seen["home POST"], serde_json::json!([405, "method_not_allowed"]));
+    assert_eq!(seen["query REST POST"], serde_json::json!([401, "rest_cannot_create"]));
     assert_eq!(seen["page POST"], serde_json::json!([303, "/notes/hello?sent=1"]));
     assert_eq!(seen["page POST anonymous"], 401, "a page's handlers follow their guard");
     // A signed webhook route: refused without a valid HMAC, run as the system with one (it reads

@@ -2344,6 +2344,9 @@ try {
 	$rawLt         = "<!-- wp:notes/card {\"title\":\"Pricing\",\"href\":\"/pricing\",\"note\":\"a < b\"} /-->\n<!-- wp:notes/card {\"title\":\"Docs \\u0026 API\",\"href\":\"/docs\"} /-->\n<!-- wp:notes/card {\"title\":\"Blog\",\"href\":\"/blog\"} /-->";
 	$rawLtFiltered = wp_kses_post( $rawLt );
 	check( 'KSES never shifts attributes onto later cards when an earlier card comment has raw <', str_contains( $rawLtFiltered, '<!-- wp:notes/card {"title":"Docs \u0026 API","href":"/docs"} /-->' ) && str_contains( $rawLtFiltered, '<!-- wp:notes/card {"title":"Blog","href":"/blog"} /-->' ), $rawLtFiltered );
+	$namedProto         = '<!-- wp:notes/card {"title":"\u003ca href=\"javascript\u0026colon;alert(1)\"\u003eClick \u0026 Go\u003c/a\u003e"} /-->';
+	$namedProtoFiltered = wp_kses_post( $namedProto );
+	check( 'KSES still strips javascript&colon; protocols while preserving plain ampersands', ! str_contains( strtolower( $namedProtoFiltered ), 'javascript' ) && str_contains( $namedProtoFiltered, 'Click \u0026 Go' ), $namedProtoFiltered );
 	eq( 'KSES pre_kses hooks pass non-string input through without throwing', \SpacePress\Content\Blocks::restore_kses_attrs( \SpacePress\Content\Blocks::capture_kses_attrs( array( 'k' => 'a & b' ) ) ), array( 'k' => 'a & b' ) );
 	unlink( "$seedDir/notes.json" );
 } finally {

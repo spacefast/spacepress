@@ -686,16 +686,28 @@ final class Blocks {
 	}
 
 	/**
-	 * `pre_kses` (priority 9): mask non-numeric `&` in declared attributes of SpacePress-owned
-	 * component blocks with a per-call placeholder before WordPress's `wp_pre_kses_block_attributes`
-	 * (priority 10) runs `wp_kses()`. `wp_kses()` still strips disallowed markup and protocols in
-	 * every attribute, while plain-text ampersands are not rewritten to `&amp;`.
+	 * `pre_kses` (priority 9): mask plain `&` (excluding named and numeric character references)
+	 * in declared attributes of SpacePress-owned component blocks with a per-call placeholder
+	 * before WordPress's `wp_pre_kses_block_attributes` (priority 10) runs `wp_kses()`. `wp_kses()`
+	 * still strips disallowed markup and protocols in every attribute, while plain-text ampersands
+	 * are not rewritten to `&amp;`.
 	 */
 	public static function capture_kses_attrs( mixed $content ): mixed {
 		if ( ! is_string( $content ) || false === has_filter( 'pre_kses', 'wp_pre_kses_block_attributes' ) ) {
 			return $content;
 		}
 		if ( ! str_contains( $content, '<!-- wp:' ) || array() === self::$registered ) {
+			self::$kses_tokens[] = null;
+			return $content;
+		}
+		$has_owned = false;
+		foreach ( array_keys( self::$registered ) as $name ) {
+			if ( str_contains( $content, '<!-- wp:' . $name ) ) {
+				$has_owned = true;
+				break;
+			}
+		}
+		if ( ! $has_owned ) {
 			self::$kses_tokens[] = null;
 			return $content;
 		}
@@ -760,7 +772,7 @@ final class Blocks {
 	private static function mask_amps_value( mixed $value, string $token, bool &$changed ): mixed {
 		if ( is_string( $value ) ) {
 			if ( str_contains( $value, '&' ) ) {
-				$replaced = (string) preg_replace( '/&(?!#[0-9]+;|#[xX][0-9a-fA-F]+;)/', $token, $value );
+				$replaced = (string) preg_replace( '/&(?![A-Za-z][A-Za-z0-9]*;|#[0-9]+;|#[xX][0-9a-fA-F]+;)/', $token, $value );
 				if ( $replaced !== $value ) {
 					$changed = true;
 				}

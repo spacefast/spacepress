@@ -163,12 +163,8 @@ final class Editing {
 	/** Return metadata only. Never copy a schema, a record's fields or a callback into a response. */
 	private static function destinations( Plugin $plugin, Viewer $viewer ): array {
 		$out   = array();
-		$owned = array_fill_keys( array( 'attachment', 'wp_template', 'wp_template_part', 'wp_theme' ), true );
 		$scope = AgentScope::current();
 		foreach ( $plugin->schema->collections() as $name => $spec ) {
-			if ( isset( $spec['wp']['postType'] ) ) {
-				$owned[ $spec['wp']['postType'] ] = true;
-			}
 			$key = Register::kebab( (string) $name );
 			if ( ! empty( $spec['ui']['hidden'] ) || ! empty( $spec['auth'] ) || ! ( $spec['api']['list'] ?? true )
 				|| ( null !== $scope && ! ( $spec['agents'] ?? true ) ) || ! self::granted( $plugin, "$key-list" )
@@ -203,8 +199,8 @@ final class Editing {
 			),
 			'objects'
 		);
-		foreach ( array_diff_key( $types, $owned ) as $type ) {
-			if ( ! current_user_can( $type->cap->edit_posts ) || ( 'page' === $type->name && ! self::pages_relevant( $plugin ) ) ) {
+		foreach ( self::native_types( $plugin, $types ) as $type ) {
+			if ( 'page' === $type->name && ! self::pages_relevant( $plugin ) ) {
 				continue;
 			}
 			$out[] = self::entry(
@@ -240,6 +236,17 @@ final class Editing {
 			}
 		}
 		return $out;
+	}
+
+	/** Native editors are separate from typed collections, media and layout internals. */
+	public static function native_types( Plugin $plugin, array $types ): array {
+		unset( $types['attachment'], $types['wp_template'], $types['wp_template_part'], $types['wp_theme'] );
+		foreach ( $plugin->schema->collections() as $collection ) {
+			if ( isset( $collection['wp']['postType'] ) ) {
+				unset( $types[ $collection['wp']['postType'] ] );
+			}
+		}
+		return array_filter( $types, static fn ( $type ) => current_user_can( $type->cap->edit_posts ) );
 	}
 
 	public static function pages_relevant( Plugin $plugin ): bool {

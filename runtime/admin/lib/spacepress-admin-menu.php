@@ -80,7 +80,7 @@ function sp_admin_register_menu_items() {
 	$native_pos        = 200;
 	$commerce_pos      = 310;
 	foreach ( $public_post_types as $post_type ) {
-		if ( ! current_user_can( $post_type->cap->edit_posts ) || ( 'page' === $post_type->name && ! sp_admin_pages_relevant() ) ) {
+		if ( 'page' === $post_type->name && ! sp_admin_pages_relevant() ) {
 			continue;
 		}
 		$is_commerce = in_array( $post_type->name, array( 'product', 'shop_order' ), true );

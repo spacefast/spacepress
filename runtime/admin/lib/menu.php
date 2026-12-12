@@ -253,15 +253,7 @@ function sp_admin_register_classic_children( $id, $label, $icon, $parent, $skip 
 // SpacePress collections already have access-aware entries. Keep native WordPress types alongside them.
 add_filter(
 	'sp_admin_native_post_types',
-	static function ( $types ) {
-		unset( $types['attachment'] );
-		foreach ( \SpacePress\Wp\Runtime::plugin()->schema->collections() as $collection ) {
-			if ( isset( $collection['wp']['postType'] ) ) {
-				unset( $types[ $collection['wp']['postType'] ] );
-			}
-		}
-		return $types;
-	}
+	static fn ( $types ) => \SpacePress\Wp\Editing::native_types( \SpacePress\Wp\Runtime::plugin(), $types )
 );
 
 // Inside wp-admin, the classic menu lists SpacePress's post types and its globals page; SpacePress Admin

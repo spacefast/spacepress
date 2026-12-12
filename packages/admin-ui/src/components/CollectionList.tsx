@@ -367,13 +367,10 @@ export function CollectionListView({
   const selectionWidth = canDelete ? 52 : 0;
 
   const titleField = c.title && c.title in c.columns ? c.title : c.primaryKey;
-  const defaultSecondaryColumns = useMemo(() => {
-    const cols = defaultListColumns(c, titleField);
-    if (isNative && !c.ui?.defaultColumns?.length && cols.length < 4) {
-      cols.push("_modified");
-    }
-    return cols;
-  }, [c, titleField, isNative]);
+  const defaultSecondaryColumns = useMemo(
+    () => defaultListColumns(c, titleField, isNative),
+    [c, titleField, isNative],
+  );
 
   const availableSecondaryColumns = useMemo(() => {
     const cols = Object.keys(c.columns).filter((id) => id !== titleField);

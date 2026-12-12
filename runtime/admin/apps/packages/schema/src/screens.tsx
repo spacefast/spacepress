@@ -202,10 +202,7 @@ function CollectionTable({ c }: { c: Collection }) {
 
 	const defaultView = useMemo<View>(() => {
 		const titleField = c.title && c.title in c.columns ? c.title : c.primaryKey;
-		const secondary = defaultListColumns(c, titleField);
-		if (native(c.name) && !c.ui?.defaultColumns?.length && secondary.length < 4) {
-			secondary.push('_modified');
-		}
+		const secondary = defaultListColumns(c, titleField, Boolean(native(c.name)));
 		return {
 			type: 'table',
 			titleField,

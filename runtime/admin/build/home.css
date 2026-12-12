@@ -208,26 +208,6 @@
   min-width: 0;
 }
 
-.sp-ui-breadcrumb {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--sp-muted-fg);
-  background: transparent;
-  border: none;
-  padding: 0;
-  margin-bottom: 4px;
-  cursor: pointer;
-  text-decoration: none;
-  width: fit-content;
-}
-
-.sp-ui-breadcrumb:hover {
-  color: var(--sp-fg);
-}
-
 .sp-ui-title {
   margin: 0;
   font-size: 24px;
@@ -452,7 +432,7 @@
 
 .sp-ui-table {
   --sp-title-width: 180px;
-  --sp-column-width: 140px;
+  --sp-column-width: clamp(112px, 12.5cqi, 140px);
   table-layout: fixed;
   width: 100%;
   border-collapse: collapse;
@@ -651,6 +631,180 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+.sp-ui-form-content,
+.sp-ui-document-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+}
+
+.sp-ui-form.sp-ui-document {
+  max-width: none;
+  gap: 0;
+}
+
+.sp-ui-document-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: none;
+  padding: 16px 24px;
+  min-height: 69px;
+  gap: 12px;
+  background: var(--sp-bg);
+  border-bottom: 1px solid var(--sp-border);
+}
+
+.sp-ui-document-title {
+  gap: 12px;
+  min-width: 0;
+}
+
+.sp-ui-document-title h1 {
+  margin: 0;
+  color: inherit;
+  font: 600 22px/1.3 var(--sp-font-sans);
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.sp-ui-document-header .sp-ui-document-title .sp-ui-document-back {
+  min-width: 36px;
+  max-width: 36px;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  margin-inline-start: -8px;
+  border-radius: 50%;
+  color: var(--sp-fg);
+}
+
+.sp-ui-document-header .sp-ui-saved {
+  padding: 0;
+  margin: 0;
+  color: var(--sp-muted-fg);
+  background: transparent;
+  border: none;
+}
+
+.sp-ui-document-content {
+  padding: 28px 24px;
+  width: 100%;
+  max-width: 1160px;
+}
+
+.sp-ui-document-content > .sp-ui-fields,
+.sp-ui-field-single {
+  max-width: 720px;
+}
+
+.sp-ui-field-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(290px, 32%);
+  align-items: start;
+  gap: clamp(32px, 5cqi, 72px);
+}
+
+.sp-ui-field-columns > .sp-ui-fields {
+  gap: 24px;
+}
+
+.sp-ui-field-group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  padding-inline-start: 28px;
+  border: 0;
+  border-inline-start: 1px solid var(--sp-border);
+}
+
+.sp-ui-field-group .sp-ui-group-title {
+  font: 600 15px/1.4 var(--sp-font-sans);
+  color: var(--sp-fg);
+  padding: 0;
+  margin-bottom: 18px;
+}
+
+.sp-ui-document :is(label, legend, .sp-ui-group-title, .sp-ui-label) {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.sp-ui-document label {
+  font: 500 13px/1.5 var(--sp-font-sans);
+}
+
+.sp-ui-document .sp-ui-header-actions .sp-ui-btn-primary:disabled {
+  opacity: 1;
+  background: var(--sp-muted);
+  color: var(--sp-muted-fg);
+}
+
+.sp-ui-document .sp-ui-field .sp-ui-input [role="combobox"] {
+  padding-inline: 12px;
+}
+
+.sp-ui-field .sp-ui-datetime-trigger {
+  min-height: 40px;
+  width: 100%;
+  min-width: 0;
+  justify-content: flex-start;
+  border-radius: var(--sp-radius-md);
+  font-weight: 400;
+  font-size: 13px;
+  gap: 8px;
+  padding: 0 12px;
+  background: var(--sp-field);
+  color: var(--sp-fg);
+}
+
+.sp-ui-datetime-popup {
+  width: min(320px, calc(100vw - 24px));
+  max-height: min(90dvh, var(--available-height, 90dvh));
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--sp-border);
+  border-radius: var(--sp-radius-lg);
+  background: var(--sp-popover);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
+}
+
+.sp-ui-calendar {
+  display: grid;
+  justify-content: center;
+  margin-bottom: 16px;
+}
+
+.sp-ui-calendar [role="gridcell"]:not([aria-selected="true"]) button:not(:hover) {
+  background: transparent;
+}
+
+.sp-ui-calendar [aria-selected="true"] button {
+  background: var(--sp-primary);
+  color: var(--sp-primary-fg);
+}
+
+.sp-ui-datetime-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 16px;
+}
+
+@container (max-width: 720px) {
+  .sp-ui-field-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+
+  .sp-ui-field-group {
+    border-inline-start: none;
+    border-top: 1px solid var(--sp-border);
+    padding: 20px 0 0;
+  }
 }
 
 .sp-ui-fields {
@@ -885,7 +1039,26 @@
   border: 0;
 }
 
+@container (max-width: 1050px) {
+  .sp-ui-table :is(th, td):not(:first-child, :last-child) {
+    padding-inline: 10px;
+  }
+}
+
 @container (max-width: 480px) {
+  .sp-ui-document-header .sp-ui-saved {
+    position: absolute;
+    top: 100%;
+    right: 16px;
+    padding-top: 4px;
+  }
+
+  .sp-ui-document-title h1 {
+    font-size: 19px;
+  }
+
+  .sp-ui-document-header,
+  .sp-ui-document-content,
   .sp-ui-header,
   .sp-ui-toolbar,
   .sp-ui-body,

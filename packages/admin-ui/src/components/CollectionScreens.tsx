@@ -1,34 +1,67 @@
-import { Button, Link, Notice } from "@wordpress/ui";
+import { arrowLeft } from "@wordpress/icons";
+import { Button, Icon, Link, LinkButton, Notice } from "@wordpress/ui";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { AdminApiError } from "../client.js";
 import { allowed, defaults, singularLabel, type Collection, type Row } from "../model.js";
-import { DocumentForm, type DocumentChangeHandle } from "./DocumentForm.js";
+import { DocumentForm, DocumentHeader, type DocumentChangeHandle } from "./DocumentForm.js";
 import { LoadingState, useAdminClient, useAsyncLoad, type LoadState } from "./context.js";
 
-function BackLink({ href, label, onBack }: { href?: string; label: string; onBack: () => void }) {
-  if (href) {
-    return (
-      <Link
-        variant="unstyled"
-        href={href}
-        className="sp-ui-breadcrumb"
-        onClick={(e) => {
-          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-            e.preventDefault();
+function documentHeader(
+  c: Collection,
+  editing: boolean,
+  {
+    onBack,
+    backHref,
+    headerActions,
+  }: Pick<EditDocumentProps, "onBack" | "backHref" | "headerActions">,
+) {
+  const title = `${editing ? "Edit" : "New"} ${singularLabel(c)}`;
+  const label = `Back to ${c.label}`;
+  const icon = (
+    <>
+      <Icon icon={arrowLeft} size={20} aria-hidden />
+      <span className="sp-ui-sr-only">{label}</span>
+    </>
+  );
+  const props = {
+    title: label,
+    className: "sp-ui-document-back",
+    variant: "minimal",
+    tone: "neutral",
+  } as const;
+  const back =
+    onBack &&
+    (backHref ? (
+      <LinkButton
+        {...props}
+        href={backHref}
+        onClick={(event) => {
+          if (
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.shiftKey &&
+            !event.altKey &&
+            event.button === 0
+          ) {
+            event.preventDefault();
             onBack();
           }
         }}
       >
-        <span aria-hidden="true">←</span> {label}
-      </Link>
-    );
-  }
-  return (
-    <Button variant="unstyled" type="button" className="sp-ui-breadcrumb" onClick={onBack}>
-      <span aria-hidden="true">←</span> {label}
-    </Button>
-  );
+        {icon}
+      </LinkButton>
+    ) : (
+      <Button {...props} type="button" onClick={onBack}>
+        {icon}
+      </Button>
+    ));
+  return { title, back, actions: headerActions };
+}
+
+function publishingGroup(c: Collection) {
+  const keys = ["status", "publishedAt"].filter((key) => c.columns[key]?.system);
+  return keys.length ? { legend: "Publishing", keys } : undefined;
 }
 
 export function CollectionOverview({
@@ -147,8 +180,9 @@ export function NewDocumentView({
   );
   const initial = defaults(c.columns, (column) => allowed(column.create, client.role));
   if (
-    c.content &&
-    c.columns.status?.options.includes("draft") &&
+    c.columns.status?.system &&
+    !c.columns.status.generated &&
+    c.columns.status.options.includes("draft") &&
     allowed(c.columns.status.create, client.role)
   ) {
     initial.status = "draft";
@@ -156,38 +190,34 @@ export function NewDocumentView({
 
   return (
     <div className="sp-ui-root sp-ui-page">
-      <header className="sp-ui-header">
-        <div className="sp-ui-header-text">
-          {onBack && <BackLink href={backHref} label={`Back to ${c.label}`} onBack={onBack} />}
-          <h1 className="sp-ui-title">New {singular}</h1>
-        </div>
-        {headerActions ? <div className="sp-ui-header-actions">{headerActions}</div> : null}
-      </header>
-      <div className="sp-ui-body is-constrained">
-        {!canCreate ? (
-          <Notice.Root
-            intent="warning"
-            spokenMessage={null}
-            icon={null}
-            role="alert"
-            className="sp-ui-notice sp-ui-notice-warning"
-          >
-            <span>You cannot create records in this collection.</span>
-          </Notice.Root>
-        ) : null}
-        <DocumentForm
-          key={c.name}
-          fields={c.columns}
-          initial={initial}
-          editing={false}
-          omit={[c.primaryKey]}
-          disabled={!canCreate || createdRow !== null}
-          label={`Create ${singular}`}
-          submit={submit}
-          onSaved={onCreated}
-          onChangeState={onChangeState}
-        />
-      </div>
+      <DocumentForm
+        key={c.name}
+        header={documentHeader(c, false, { onBack, backHref, headerActions })}
+        group={publishingGroup(c)}
+        kindType={c.kindType}
+        notice={
+          !canCreate ? (
+            <Notice.Root
+              intent="warning"
+              spokenMessage={null}
+              icon={null}
+              role="alert"
+              className="sp-ui-notice sp-ui-notice-warning"
+            >
+              <span>You cannot create records in this collection.</span>
+            </Notice.Root>
+          ) : null
+        }
+        fields={c.columns}
+        initial={initial}
+        editing={false}
+        omit={[c.primaryKey]}
+        disabled={!canCreate || createdRow !== null}
+        label={`Create ${singular}`}
+        submit={submit}
+        onSaved={onCreated}
+        onChangeState={onChangeState}
+      />
     </div>
   );
 }
@@ -228,15 +258,18 @@ export function EditDocumentContent({
   const client = useAdminClient();
   const submit = useCallback((changes: Row) => client.save(c, changes, id), [client, c, id]);
 
+  const header = documentHeader(c, true, { onBack, backHref, headerActions });
   if (state.kind !== "ready") {
     return (
       <div className="sp-ui-root sp-ui-page">
-        <header className="sp-ui-header">
-          <div className="sp-ui-header-text">
-            {onBack && <BackLink href={backHref} label={`Back to ${c.label}`} onBack={onBack} />}
-            <h1 className="sp-ui-title">Edit {singularLabel(c)}</h1>
-          </div>
-        </header>
+        <DocumentHeader
+          {...header}
+          actions={
+            state.kind === "loading" && (
+              <span className="sp-ui-placeholder sp-ui-placeholder-action" />
+            )
+          }
+        />
         <LoadingState state={state} />
       </div>
     );
@@ -249,25 +282,19 @@ export function EditDocumentContent({
 
   return (
     <div className="sp-ui-root sp-ui-page">
-      <header className="sp-ui-header">
-        <div className="sp-ui-header-text">
-          {onBack && <BackLink href={backHref} label={`Back to ${c.label}`} onBack={onBack} />}
-          <h1 className="sp-ui-title">Edit {singularLabel(c)}</h1>
-        </div>
-        {headerActions ? <div className="sp-ui-header-actions">{headerActions}</div> : null}
-      </header>
-      <div className="sp-ui-body is-constrained">
-        <DocumentForm
-          key={`${c.name}/${id}`}
-          fields={c.columns}
-          initial={row}
-          editing
-          omit={[c.primaryKey]}
-          disabled={!editable}
-          submit={submit}
-          onChangeState={onChangeState}
-        />
-      </div>
+      <DocumentForm
+        header={header}
+        group={publishingGroup(c)}
+        kindType={c.kindType}
+        key={`${c.name}/${id}`}
+        fields={c.columns}
+        initial={row}
+        editing
+        omit={[c.primaryKey]}
+        disabled={!editable}
+        submit={submit}
+        onChangeState={onChangeState}
+      />
     </div>
   );
 }

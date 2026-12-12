@@ -19,6 +19,7 @@ import {
   EditingObjects,
   allowed,
   defaults,
+  label as humanLabel,
   object,
   safeHref,
   text,
@@ -28,6 +29,7 @@ import {
   type Row,
 } from "../model.js";
 import { useAdminClient, useAsyncLoad } from "./context.js";
+import { DateTimeField } from "./DateTimeField.js";
 
 function scalar(v: unknown): string {
   return typeof v === "string" || typeof v === "number" ? String(v) : "";
@@ -171,27 +173,30 @@ function ReferenceField({
     const timer = setTimeout(() => setSearch(query), 250);
     return () => clearTimeout(timer);
   }, [query]);
-  const options = useAsyncLoad(async (signal) => {
-    if (column.reference) {
-      const ref = column.reference;
-      const target = await client.collectionSpec(ref.collection);
-      const result = await client.list(target, { page: 1, perPage: 30, search }, signal);
-      return result.rows.flatMap((r) => {
-        const key = r[ref.column];
-        if (typeof key !== "string" && typeof key !== "number") return [];
-        return [
-          {
-            value: String(key),
-            label:
-              target.title && r[target.title] != null
-                ? scalar(r[target.title])
-                : `#${scalar(r[target.primaryKey])}`,
-          },
-        ];
-      });
-    }
-    return client.searchMedia(search, signal);
-  }, [client, column.reference?.collection, column.reference?.column, search]);
+  const options = useAsyncLoad(
+    async (signal) => {
+      if (column.reference) {
+        const ref = column.reference;
+        const target = await client.collectionSpec(ref.collection);
+        const result = await client.list(target, { page: 1, perPage: 30, search }, signal);
+        return result.rows.flatMap((r) => {
+          const key = r[ref.column];
+          if (typeof key !== "string" && typeof key !== "number") return [];
+          return [
+            {
+              value: String(key),
+              label:
+                target.title && r[target.title] != null
+                  ? scalar(r[target.title])
+                  : `#${scalar(r[target.primaryKey])}`,
+            },
+          ];
+        });
+      }
+      return client.searchMedia(search, signal);
+    },
+    [client, column.reference?.collection, column.reference?.column, search],
+  );
 
   const selected = scalar(value);
   const choices = options.kind === "ready" && search === (query ?? "") ? options.value : [];
@@ -246,7 +251,9 @@ function ReferenceField({
         </Combobox.InputGroup>
         <Combobox.Popup className="sp-ui-root sp-ui-menu">
           <Combobox.Empty>
-            {options.kind === "loading" || search !== (query ?? "") ? "Searching…" : "No matching records"}
+            {options.kind === "loading" || search !== (query ?? "")
+              ? "Searching…"
+              : "No matching records"}
           </Combobox.Empty>
           <Combobox.List aria-label={column.label}>
             {(option: { value: string; label: string }) => (
@@ -455,7 +462,10 @@ function JsonField({
     source: JSON.stringify(value ?? null, null, 2),
   }));
   if (accepted.value !== serialized) {
-    setAccepted({ value: serialized, source: JSON.stringify(value ?? null, null, 2) });
+    setAccepted({
+      value: serialized,
+      source: JSON.stringify(value ?? null, null, 2),
+    });
   }
   const source =
     validation?.drafts.get(path) ??
@@ -504,6 +514,7 @@ function SelectField({
   value,
   disabled,
   required,
+  status = false,
   onChange,
 }: {
   label: string;
@@ -512,22 +523,26 @@ function SelectField({
   value: string;
   disabled: boolean;
   required: boolean;
+  status?: boolean;
   onChange: (value: string) => void;
 }) {
+  const optionLabel = (option: string) => (status ? humanLabel(option) : option);
   return (
-    <Field.Root className="sp-ui-field" disabled={disabled}>
+    <Field.Root className={status ? "sp-ui-field sp-ui-status" : "sp-ui-field"} disabled={disabled}>
       <Field.Label className="sp-ui-label">{label}</Field.Label>
       <Select.Root
         required={required}
         value={value || null}
         onValueChange={(next) => onChange(next ?? "")}
       >
-        <Select.Trigger className="sp-ui-input" placeholder="—" />
+        <Select.Trigger className="sp-ui-input" placeholder="—">
+          {value ? optionLabel(value) : "—"}
+        </Select.Trigger>
         <Select.Popup className="sp-ui-root sp-ui-menu">
           {!required ? <Select.Item value={null}>—</Select.Item> : null}
           {options.map((option) => (
             <Select.Item key={option} value={option}>
-              {option}
+              {optionLabel(option)}
             </Select.Item>
           ))}
         </Select.Popup>
@@ -662,7 +677,11 @@ function FieldInput({
             <div className="sp-ui-repeat-item" key={itemKey}>
               {c.type === "mediaList" ? (
                 <ReferenceField
-                  column={{ ...c, type: "media", label: `${c.label} ${index + 1}` }}
+                  column={{
+                    ...c,
+                    type: "media",
+                    label: `${c.label} ${index + 1}`,
+                  }}
                   value={item}
                   onChange={update}
                   disabled={disabled}
@@ -678,7 +697,10 @@ function FieldInput({
                       required
                       onChange={(chosen) => {
                         update(
-                          { layout: chosen, ...defaults(c.layouts[chosen] ?? {}, writable) },
+                          {
+                            layout: chosen,
+                            ...defaults(c.layouts[chosen] ?? {}, writable),
+                          },
                           true,
                         );
                       }}
@@ -734,7 +756,10 @@ function FieldInput({
                 c.type === "mediaList"
                   ? null
                   : c.type === "blocks"
-                    ? { layout: firstLayout, ...defaults(c.layouts[firstLayout] ?? {}, writable) }
+                    ? {
+                        layout: firstLayout,
+                        ...defaults(c.layouts[firstLayout] ?? {}, writable),
+                      }
                     : defaults(c.fields, writable);
               if (item) objects.mark(item);
               const nextRows = [...latestRows, item];
@@ -768,14 +793,16 @@ function FieldInput({
         />
       );
     }
+    const status = c.system === true && path === "status";
     return (
       <SelectField
         label={c.label}
         description={c.help}
         value={scalar(value)}
         options={c.options}
+        status={status}
         disabled={disabled}
-        required={c.required}
+        required={c.required || (status && typeof c.initial === "string")}
         onChange={onChange}
       />
     );
@@ -814,6 +841,16 @@ function FieldInput({
         required={c.required}
         onValueChange={(next) => onChange(next)}
       />
+    );
+  }
+  if (
+    c.system &&
+    path === "publishedAt" &&
+    (c.type === "timestamp" || c.type === "datetime") &&
+    !c.required
+  ) {
+    return (
+      <DateTimeField column={c} value={scalar(value)} disabled={disabled} onChange={onChange} />
     );
   }
   const inputType =
@@ -865,8 +902,10 @@ export function Fields({
   path = "",
   role: roleProp,
   onUploadPendingChange,
+  group,
 }: {
   fields: Columns;
+  group?: { legend: string; keys: readonly string[] };
   values: Row;
   onChange: (key: string, value: unknown) => void;
   editing?: boolean;
@@ -898,26 +937,46 @@ export function Fields({
     role,
     onUploadPendingChange,
   };
+  const entries = shownFields(fields, values, editing, state.operation, state.role, omit);
+  const controls = (items: typeof entries) => (
+    <div className="sp-ui-fields">
+      {items.map(([key, c]) => (
+        <FieldInput
+          key={key}
+          path={`${path}${key}`}
+          column={c}
+          value={values[key]}
+          onChange={(v) => onChangeRef.current(key, v)}
+          disabled={
+            disabled || !allowed(state.operation === "create" ? c.create : c.write, state.role)
+          }
+          editing={editing}
+          objects={state.objects}
+          operation={state.operation}
+          role={state.role}
+        />
+      ))}
+    </div>
+  );
+  // Group only fields visible on this record. Both sides share the same drafts
+  // and validation, including conditional fields that depend on the other side.
+  const grouped = group && entries.filter(([key]) => group.keys.includes(key));
+  const split = group && grouped && grouped.length > 0 && grouped.length < entries.length;
   return (
     <EditingState.Provider value={state}>
-      <div className="sp-ui-fields">
-        {shownFields(fields, values, editing, state.operation, state.role, omit).map(([key, c]) => (
-          <FieldInput
-            key={key}
-            path={`${path}${key}`}
-            column={c}
-            value={values[key]}
-            onChange={(v) => onChangeRef.current(key, v)}
-            disabled={
-              disabled || !allowed(state.operation === "create" ? c.create : c.write, state.role)
-            }
-            editing={editing}
-            objects={state.objects}
-            operation={state.operation}
-            role={state.role}
-          />
-        ))}
-      </div>
+      {group ? (
+        <div className={split ? "sp-ui-field-columns" : "sp-ui-field-single"}>
+          {controls(split ? entries.filter(([key]) => !group.keys.includes(key)) : entries)}
+          {split && (
+            <Fieldset.Root className="sp-ui-field-group">
+              <Fieldset.Legend className="sp-ui-group-title">{group.legend}</Fieldset.Legend>
+              {controls(grouped)}
+            </Fieldset.Root>
+          )}
+        </div>
+      ) : (
+        controls(entries)
+      )}
     </EditingState.Provider>
   );
 }

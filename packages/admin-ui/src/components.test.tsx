@@ -53,6 +53,26 @@ const SAMPLE_COLLECTION: Collection = {
   }),
 };
 
+const NOTES: Collection = {
+  name: "notes",
+  label: "Notes",
+  primaryKey: "id",
+  title: "title",
+  kindType: "post",
+  access: { create: "editor", update: "editor" },
+  columns: columns({
+    title: { type: "text" },
+    status: {
+      type: "text",
+      system: true,
+      notNull: true,
+      enum: ["draft", "published", "scheduled"],
+      default: { value: "published" },
+    },
+    publishedAt: { type: "timestamp", system: true },
+  }),
+};
+
 describe("@spacepress/admin-ui components", () => {
   test("Fields renders searchable ARIA combobox for references and clears selection", async () => {
     const client = makeClient((req) => {
@@ -163,6 +183,7 @@ describe("@spacepress/admin-ui components", () => {
     await user.click(screen.getByRole("checkbox", { name: "Featured" }));
     await user.click(screen.getByRole("combobox", { name: "Status" }));
     await user.click(await screen.findByRole("option", { name: "published" }));
+    expect(screen.getByRole("combobox", { name: "Status" })).toHaveTextContent("published");
     const tags = screen.getByRole("combobox", { name: "Tags" });
     await user.type(tags, "gui");
     await user.click(await screen.findByRole("option", { name: "guide" }));
@@ -171,6 +192,168 @@ describe("@spacepress/admin-ui components", () => {
     await waitFor(() => expect(saved).toEqual([
       { status: "published", featured: true, tags: ["news", "guide"] },
     ]));
+  });
+
+  test("Published At shows local time and changes the UTC value only on explicit edits", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const changes: unknown[] = [];
+    const user = userEvent.setup();
+    const utc = "2026-07-12T23:15:39";
+    const local = new Date(utc + "Z");
+    render(
+      <AdminClientProvider client={client}>
+        <Fields
+          fields={columns({ publishedAt: { type: "timestamp", system: true } })}
+          values={{ publishedAt: utc }}
+          onChange={(_, value) => changes.push(value)}
+        />
+      </AdminClientProvider>,
+    );
+    const trigger = screen.getByRole("button", { name: /Published At/ });
+    expect(trigger).toHaveTextContent(
+      local.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }),
+    );
+    await user.click(trigger);
+    const time = await screen.findByLabelText("Time");
+    expect(screen.queryByRole("button", { name: "Clear" })).not.toBeInTheDocument();
+    expect(time).toHaveValue(local.toTimeString().slice(0, 8));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(screen.queryByLabelText("Time")).not.toBeInTheDocument());
+    expect(changes).toEqual([]);
+    await user.click(trigger);
+    const staged = await screen.findByLabelText("Time");
+    await user.click(staged);
+    fireEvent.change(staged, { target: { value: "16:37:29" } });
+    expect(fireEvent.keyDown(staged, { key: "Enter" })).toBe(false);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByLabelText("Time")).not.toBeInTheDocument());
+    expect(changes).toEqual([]);
+    await user.click(trigger);
+    const clock = await screen.findByLabelText("Time");
+    expect(clock).toHaveValue(local.toTimeString().slice(0, 8));
+    await user.click(within(screen.getByRole("application")).getByText("21"));
+    fireEvent.change(clock, { target: { value: "16:37:29" } });
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    local.setDate(21);
+    local.setHours(16, 37, 29);
+    expect(changes).toEqual([local.toISOString()]);
+  });
+
+  test.each(["post", "table"])("new %s notes start as drafts and cannot schedule without a date", async (kindType) => {
+    const sent: unknown[] = [];
+    const native = kindType === "post";
+    const client = makeClient((req) => {
+      sent.push(req.body);
+      const row = { id: 1, title: "Private", status: "draft" };
+      return { status: 201, headers: {}, body: native ? row : { data: row } };
+    }, native ? { native: { notes: { path: "/wp/v2/sp_notes", postType: "sp_notes", terms: {} } } } : {});
+    const states: DocumentChangeHandle[] = [];
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <NewDocumentView
+          collection={{ ...NOTES, kindType }}
+          onCreated={() => {}}
+          onChangeState={(state) => states.push(state)}
+        />
+      </AdminClientProvider>,
+    );
+    const status = screen.getByRole("combobox", { name: "Status" });
+    const save = screen.getByRole("button", { name: "Create Note" });
+    expect(status).toHaveTextContent("Draft");
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Private");
+    await user.click(status);
+    await user.click(await screen.findByRole("option", { name: "Scheduled" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/future to schedule publication|future date and time/);
+    expect(save).toBeDisabled();
+    expect(states.at(-1)).toMatchObject({ valid: false, dirty: true });
+    await act(async () => {
+      await expect(states.at(-1)?.save()).rejects.toThrow("schedule publication");
+    });
+    expect(sent).toEqual([]);
+    await user.click(status);
+    await user.click(await screen.findByRole("option", { name: "Draft" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(states.at(-1)).toMatchObject({ valid: true });
+    await user.click(save);
+    await waitFor(() => expect(sent).toEqual([{ title: "Private", status: "draft" }]));
+  });
+
+  test("a post schedule is rechecked at save time, even through the navigation guard", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const states: DocumentChangeHandle[] = [];
+    const sent: Row[] = [];
+    const when = Date.now() + 120_000;
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <DocumentForm
+          fields={NOTES.columns}
+          kindType="post"
+          initial={{ title: "Old", status: "draft", publishedAt: new Date(when).toISOString().slice(0, 19) }}
+          editing
+          disabled={false}
+          submit={async (changes) => { sent.push(changes); }}
+          onChangeState={(state) => states.push(state)}
+        />
+      </AdminClientProvider>,
+    );
+    const status = screen.getByRole("combobox", { name: "Status" });
+    await user.click(status);
+    await user.click(await screen.findByRole("option", { name: "Scheduled" }));
+    const save = screen.getByRole("button", { name: "Save changes" });
+    expect(save).toBeEnabled();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(when - 30_000);
+    try {
+      fireEvent.click(save);
+      expect(screen.getByRole("alert")).toHaveTextContent("at least one minute in the future");
+      expect(save).toBeDisabled();
+      await act(async () => {
+        await expect(states.at(-1)?.save()).rejects.toThrow("at least one minute");
+      });
+      expect(sent).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+    await user.click(status);
+    await user.click(await screen.findByRole("option", { name: "Draft" }));
+    await user.click(status);
+    await user.click(await screen.findByRole("option", { name: "Scheduled" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(save);
+    await waitFor(() => expect(sent).toEqual([{ status: "scheduled" }]));
+  });
+
+  test("authored status and publishedAt fields retain their own defaults and optional controls", async () => {
+    const sent: unknown[] = [];
+    const client = makeClient((req) => {
+      sent.push(req.body);
+      return { status: 201, headers: {}, body: { data: { id: 1 } } };
+    });
+    const user = userEvent.setup();
+    const custom = {
+      ...NOTES,
+      kindType: "table",
+      columns: columns({
+        title: { type: "text" },
+        status: { type: "text", enum: ["draft", "scheduled"], default: { value: "scheduled" } },
+        publishedAt: { type: "timestamp" },
+      }),
+    };
+    render(
+      <AdminClientProvider client={client}>
+        <NewDocumentView collection={custom} onCreated={() => {}} />
+      </AdminClientProvider>,
+    );
+    expect(screen.queryByText("Publishing")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Published At")).toHaveAttribute("type", "datetime-local");
+    const status = screen.getByRole("combobox", { name: "Status" });
+    expect(status).toHaveTextContent("scheduled");
+    await user.click(status);
+    expect(await screen.findByRole("option", { name: "—" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Create Note" }));
+    await waitFor(() => expect(sent).toEqual([{ status: "scheduled" }]));
   });
 
   test("DocumentForm tracks dirty/invalid JSON, sends only diffs on edit, and reports onChangeState", async () => {

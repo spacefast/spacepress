@@ -93,8 +93,8 @@ final class Feeds {
 		}
 		// After KindUrls::request (10), which resolves the kind or term a feed address names.
 		add_filter( 'request', array( $self, 'authorize' ), 20 );
-		// After KindUrls::termArchive (10), which names a term archive's post types.
-		add_action( 'pre_get_posts', array( $self, 'query' ), 20 );
+		// Last, after KindUrls::termArchive and plugins that change limits or suppress query filters.
+		add_action( 'pre_get_posts', array( $self, 'query' ), PHP_INT_MAX );
 		add_filter( 'comment_feed_where', array( $self, 'comments' ), PHP_INT_MAX, 2 );
 		add_filter( 'wp_headers', array( $self, 'headers' ), PHP_INT_MAX, 2 );
 		// After everything that answers a request itself: what is left is core's feed template.
@@ -103,7 +103,10 @@ final class Feeds {
 		add_action( 'wp', static fn () => wp_using_themes() || $self->validate(), PHP_INT_MAX, 0 );
 		add_filter( 'feed_link', array( $self, 'posts_link' ), 10, 2 );
 		add_filter( 'taxonomy_feed_link', array( $self, 'taxonomy_link' ), 10, 3 );
-		add_action( 'clean_post_cache', array( $self, 'changed' ), 10, 2 );
+		// Both run after core invalidates get_page_by_path(), including when cron publishes a post.
+		// The clean_post_cache action itself still sees the previous generation's hits and misses.
+		add_action( 'wp_insert_post', array( $self, 'changed' ), 10, 2 );
+		add_action( 'after_delete_post', array( $self, 'changed' ), 10, 2 );
 		add_filter( 'get_post_time', array( $self, 'time' ), 10, 3 );
 		// Before core's own text filters on the excerpt (10).
 		add_filter( 'the_excerpt_rss', array( $self, 'description' ), 1 );
@@ -299,7 +302,7 @@ final class Feeds {
 		return md5( (string) wp_json_encode( array_map( static fn ( array $kind ): array => array( $kind['type'], $kind['base'], $kind['item'] ), $this->kinds ) ) );
 	}
 
-	/** `clean_post_cache`: an item named `feed` was written, or the one that had the address was. */
+	/** An item named `feed` was written or deleted, or the one that had the address was. */
 	public function changed( mixed $id, mixed $post = null ): void {
 		$stored = get_option( self::CLAIMED );
 		$for    = $this->addresses();
@@ -343,9 +346,15 @@ final class Feeds {
 			return null;
 		}
 		$format = '' === $format || get_default_feed() === $format ? '' : $format;
-		// `<term>/feed/` is another term's page: the feed's own address names its format.
-		if ( '' === $format && KindUrls::instance()?->feed_child( $term ) instanceof \WP_Term ) {
-			$format = get_default_feed();
+		// If a child owns `feed`, name the format. If the full path also belongs to a
+		// term, use WordPress's query form on the original term's page.
+		$urls  = KindUrls::instance();
+		$child = $urls?->feed_child( $term );
+		if ( null !== $child ) {
+			$format = '' === $format || 'feed' === $format ? get_default_feed() : $format;
+			if ( $urls->feed_child( $child, $format ) instanceof \WP_Term ) {
+				return add_query_arg( 'feed', $format, user_trailingslashit( $link ) );
+			}
 		}
 
 		return trailingslashit( $link ) . user_trailingslashit( 'feed' . ( '' === $format ? '' : '/' . $format ), 'feed' );
@@ -568,6 +577,9 @@ final class Feeds {
 		if ( ! $this->feed || ! $query->is_main_query() || ! $query->is_feed() ) {
 			return;
 		}
+		// Managed feeds restore their selection in the_posts. Core feeds rely on that filter
+		// and the post and comment WHERE clauses to enforce a signed-out visitor's read.
+		$query->set( 'suppress_filters', false );
 		$viewer        = new \SpacePress\Viewer( null );
 		$this->items   = array();
 		$this->names   = array();
@@ -777,6 +789,14 @@ final class Feeds {
 	}
 
 	/**
+	 * Core builds item and comment links from the post, outside the field-filtered read. As in
+	 * search and sitemaps, omit items whose addresses could reveal a hidden field.
+	 */
+	private static function linkable( array $spec, \SpacePress\Viewer $viewer ): bool {
+		return ! isset( $spec['url'] ) || KindUrls::patternReadable( $spec, $viewer );
+	}
+
+	/**
 	 * SQL for a query on the posts table: of every kind, only the rows `$viewer` may read. Empty when
 	 * every kind is open to them.
 	 */
@@ -796,7 +816,7 @@ final class Feeds {
 			if ( ! is_string( $type ) || CoreAccess::collection( $type ) !== (string) $name ) {
 				continue;
 			}
-			$scope = $ready ? CoreAccess::postClauses( (string) $name, 'read', $viewer ) : false;
+			$scope = $ready && self::linkable( $spec, $viewer ) ? CoreAccess::postClauses( (string) $name, 'read', $viewer ) : false;
 			if ( false === $scope ) {
 				$sql .= $wpdb->prepare( " AND {$wpdb->posts}.post_type <> %s", $type );
 			} elseif ( is_array( $scope ) ) {
@@ -824,7 +844,11 @@ final class Feeds {
 			}
 		}
 		foreach ( $ids as $name => $wanted ) {
-			$pk     = (string) ( $this->plugin->schema->collection( $name )['primaryKey'] ?? 'id' );
+			$spec = $this->plugin->schema->collection( $name );
+			if ( ! self::linkable( $spec, $viewer ) ) {
+				continue;
+			}
+			$pk     = (string) ( $spec['primaryKey'] ?? 'id' );
 			$locale = \SpacePress\Locale\Module::localized( $name ) ? array( 'locale' => '*' ) : array();
 			try {
 				$found = db()->findMany(
@@ -896,7 +920,10 @@ final class Feeds {
 	 * @return list<array{id: int, kind: string, row: array<string, mixed>, at: ?int, sort: int}>
 	 */
 	private function read( string $name, ?array $where, int $size, \SpacePress\Viewer $viewer ): array {
-		$spec  = $this->plugin->schema->collection( $name );
+		$spec = $this->plugin->schema->collection( $name );
+		if ( ! self::linkable( $spec, $viewer ) ) {
+			return array();
+		}
 		$pk    = (string) ( $spec['primaryKey'] ?? 'id' );
 		$date  = $this->kinds[ $name ]['feed']['date'] ?? null;
 		$date  = is_string( $date ) && isset( $spec['columns'][ $date ] ) ? $date : null;

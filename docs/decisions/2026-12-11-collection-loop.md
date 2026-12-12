@@ -215,7 +215,8 @@ that a write to an item named `feed` updates; a page render asks the database no
 (`tests/read_budget.rs`). The option is stored with the feed addresses of the build that wrote it.
 A build whose kinds have other feeds (a feed turned on, a permalink moved) looks again once.
 
-An address that names a format is always a feed, so the address the links give is never a page:
+A term keeps its complete path. When only the short feed address is taken, the parent
+links the format explicitly.
 
 | Address, with `runtime` > `feed` as terms | Answer |
 | --- | --- |
@@ -224,11 +225,14 @@ An address that names a format is always a feed, so the address the links give i
 | `/areas/runtime/feed/feed/` | The child term's feed, the address its page links. |
 | `/areas/runtime/feed/feed/atom/` | The child term's feed as Atom. |
 
-Creating or deleting a term named `feed` purges its parent's page and the feed addresses below it,
-because the parent's feed moves.
+If `rss2` is also a term below `feed`, its page keeps `/areas/runtime/feed/rss2/`. The
+parent's feed link becomes `/areas/runtime/?feed=rss2`. WordPress resolves the path first,
+then applies the requested format to that term. The same rule covers Atom and RDF.
+Creating, renaming or deleting a term at a feed address purges the ancestor's page and
+the affected feed links.
 
-The same holds for items: `/notes/feed/rss2/` is the kind's feed. A term or a nested item named
-after a format below one named `feed` (`feed` > `rss2`) has no page at that address.
+A kind's own feed still reserves the explicit format address (`/notes/feed/rss2/`), even
+for nested items.
 
 **A feed is a signed-out visitor's document, whoever asks.** A feed request runs with no user and
 no post-password cookie, as a sitemap request does, so an editor's cookie or an unlocked post

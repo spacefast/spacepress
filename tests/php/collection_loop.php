@@ -45,6 +45,13 @@ add_action('pre_get_posts', static function ($query): void {
         $query->set('paged', (int) $_SERVER['HTTP_X_TEST_PAGED']);
     }
 }, 12);
+// A late query hook skips the first selected item and suppresses WordPress's result filters.
+add_action('pre_get_posts', static function ($query): void {
+    if (isset($_SERVER['HTTP_X_TEST_SUPPRESS']) && $query->is_main_query() && $query->is_feed()) {
+        $query->set('suppress_filters', true);
+        $query->set('offset', (int) $_SERVER['HTTP_X_TEST_SUPPRESS']);
+    }
+}, 99);
 // An external front end for term pages.
 if (isset($_SERVER['HTTP_X_TEST_FRONT'])) {
     add_filter('term_link', static fn (string $link): string => str_replace(untrailingslashit(home_url()), 'https://front.example', $link), PHP_INT_MAX);
@@ -239,8 +246,17 @@ wp_insert_post(
 		'post_date'     => '2026-10-01 10:00:00',
 	)
 );
-// An approved comment on a public item, and one on the item the read rule hides.
-foreach ( array( $bravo => 'Nice work on Bravo', $echo => 'A word about the embargoed one' ) as $post => $text ) {
+// A public item with an editor-only slug. No feed may expose it through an item or comment link.
+$report = (int) $db->insert(
+	'reports',
+	array(
+		'title'  => 'Field report',
+		'slug'   => 'editors-only-address',
+		'status' => 'published',
+	),
+	true
+)[0]['id'];
+foreach ( array( $bravo => 'Nice work on Bravo', $echo => 'A word about the embargoed one', $report => 'Comment on report' ) as $post => $text ) {
 	wp_insert_comment(
 		array(
 			'comment_post_ID'  => $post,
@@ -521,6 +537,29 @@ $mixed_titles         = array_column( $mixed['items'] ?? array(), 'title' );
 sort( $mixed_titles );
 $out['mixed feed']    = array( $mixed['status'], $mixed_titles );
 $comments             = fetch( "$url/comments/feed/", $editor );
+// Plugins can suppress the very filters that restore selected posts and enforce visitor reads.
+$limited = feed( fetch( "$url/whats-new/feed/", array( 'X-Test-Suppress: 1' ) ), $url );
+if ( ( $limited['items'] ?? null ) !== $out['kind feed']['items'] ) {
+	throw new RuntimeException( 'A plugin changed the selected feed items.' );
+}
+// Core's search starts with Bravo. A plugin adds the report after the SQL read.
+$public = array(
+	'/reports/feed/'                                         => array(),
+	'/?post_type[]=sp_reports&post_type[]=sp_changes&feed=rss2' => array( 'Alpha', 'Bravo', 'Charlie', 'Delta' ),
+	'/?post_type=sp_changes&s=Bravo&feed=rss2'               => array( 'Bravo' ),
+	'/comments/feed/'                                        => array_column( feed( $comments, $url )['items'], 'title' ),
+);
+foreach ( array( array(), $editor ) as $headers ) {
+	foreach ( $public as $path => $expected ) {
+		$r      = fetch( $url . $path, array( ...$headers, 'X-Test-Suppress: 0', "X-Test-Widen: $report" ) );
+		$titles = array_column( feed( $r, $url )['items'], 'title' );
+		sort( $titles );
+		sort( $expected );
+		if ( $titles !== $expected || str_contains( $r['body'], 'editors-only-address' ) || str_contains( $r['body'], 'embargoed one' ) ) {
+			throw new RuntimeException( "Unexpected feed items or hidden address at $path." );
+		}
+	}
+}
 // Core's query fills those feeds, so the read index can't purge them: a shared cache keeps only an
 // address a write's purge names. That is a category's feed and a post's comments feed where core
 // links each; any other spelling of them, and the site's comments feed, are private.
@@ -762,18 +801,32 @@ $out['child term'] = array(
 	$child_feed,
 	array( $child_doc['status'], $child_doc['type'], $child_doc['self'] ?? null, $child_doc['items'] ?? null ),
 );
-// An address that names a format is a feed, also when a term below `feed` is named after one.
+// A term can occupy even the full format path. Its parent's parent then links
+// the query form, which must keep the original term and format.
 wp_set_current_user( 1 );
-$db->insert(
-	'areas',
-	array(
-		'name'   => 'rss2',
-		'parent' => $feed_child,
-	)
-);
+\SpacePress\Wp\Purges::flush();
+$GLOBALS['test_purges'] = array();
+$rss_term = wp_insert_term( 'rss2', 'sp_areas', array( 'parent' => $feed_child ) )['term_id'];
+\SpacePress\Wp\Purges::flush();
+$purged = array_merge( ...$GLOBALS['test_purges'] );
+$atom_term = wp_insert_term( 'atom', 'sp_areas', array( 'parent' => $feed_child ) )['term_id'];
 wp_set_current_user( 0 );
-$format_doc           = feed( fetch( $parent_feed ), $url );
-$out['format named']  = array( $format_doc['type'], array_column( $format_doc['items'] ?? array(), 'title' ) );
+$format_page  = seen( fetch( get_term_link( $rss_term, 'sp_areas' ) ), $url );
+$parent_links = seen( fetch( get_term_link( $area, 'sp_areas' ) ), $url )['feeds'];
+$rss_link     = get_term_feed_link( $area, 'sp_areas' );
+$format_doc   = feed( fetch( $rss_link ), $url );
+$atom_link    = get_term_feed_link( $area, 'sp_areas', 'atom' );
+$parent_atom  = fetch( $atom_link );
+$out['format named'] = array(
+	'page'   => array( $format_page['status'], end( $format_page['feeds'] ) ),
+	'rss'    => array( $local( $rss_link ), end( $parent_links ), $format_doc['status'], $format_doc['type'], $format_doc['self'] ?? null, array_column( $format_doc['items'] ?? array(), 'title' ) ),
+	'atom'   => array( $local( $atom_link ), $parent_atom['status'], strtok( $parent_atom['headers']['content-type'][0] ?? '', ';' ), str_contains( $parent_atom['body'], 'Alpha' ) ),
+	'purged' => array_values( array_intersect( array( '/whats-new/areas/runtime/', $local( $parent_feed ) ), $purged ) ),
+);
+wp_set_current_user( 1 );
+wp_update_term( $rss_term, 'sp_areas', array( 'slug' => 'reader' ) );
+wp_update_term( $atom_term, 'sp_areas', array( 'slug' => 'news' ) );
+wp_set_current_user( 0 );
 // A reader that sends a feed's ETag back gets 304 for as long as the feed is the same document.
 $etag                 = $raw['headers']['etag'][0] ?? '';
 $etag2                = fetch( "$url/whats-new/feed/?paged=2" )['headers']['etag'][0] ?? '';
@@ -850,16 +903,40 @@ $out['renamed empty'] = array_values( array_unique( array_merge( ...$GLOBALS['te
 $out['renamed feed']  = array_values( array_unique( array_merge( ...array_column( feed( fetch( "$url/whats-new/feed/" ), $url )['items'] ?? array(), 'categories' ) ) ) );
 // An item named `feed` keeps its address: the kind's feed, and every link to it, names its format.
 wp_set_current_user( 1 );
+$scheduled = array(
+	'status'      => 'scheduled',
+	'publishedAt' => gmdate( 'Y-m-d\TH:i:s.000\Z', time() + DAY_IN_SECONDS ),
+);
 $named = (int) $db->insert(
 	'changes',
 	array(
-		'title'  => 'Feed',
-		'slug'   => 'feed',
-		'date'   => '2026-11-01',
-		'status' => 'published',
-	),
+		'title' => 'Feed',
+		'slug'  => 'feed',
+		'date'  => '2026-11-01',
+	) + $scheduled,
 	true
 )[0]['id'];
+// Cron publishes once with a persistent miss still cached under core's path key, once cold.
+foreach ( array( 'cached miss', 'cold' ) as $lookup ) {
+	if ( 'cold' === $lookup ) {
+		$db->update( 'changes', $scheduled, array( 'id' => $named ) );
+	}
+	if ( 'future' !== get_post_status( $named ) || "$url/whats-new/feed/" !== \SpacePress\Wp\Feeds::link( 'changes' ) ) {
+		throw new RuntimeException( 'A scheduled item claimed the feed address before publication.' );
+	}
+	if ( 'cached miss' === $lookup ) {
+		wp_cache_set_salted( 'get_page_by_path:' . md5( 'feed' . serialize( 'sp_changes' ) ), 0, 'post-queries', wp_cache_get_last_changed( 'posts' ) );
+		if ( null !== get_page_by_path( 'feed', OBJECT, 'sp_changes' ) ) {
+			throw new RuntimeException( 'Expected a cached miss for the scheduled item.' );
+		}
+	} else {
+		wp_cache_set_posts_last_changed();
+	}
+	wp_publish_post( $named );
+	if ( "$url/whats-new/feed/rss2/" !== \SpacePress\Wp\Feeds::link( 'changes' ) ) {
+		throw new RuntimeException( "The feed still links to the newly published item ($lookup)." );
+	}
+}
 wp_set_current_user( 0 );
 $own               = fetch( "$url/whats-new/feed/" );
 $out['named feed'] = array(
@@ -992,6 +1069,23 @@ $out['category purges'] = array(
 // the edit reached them too. An address that doesn't answer is not in it.
 global $wpdb;
 $out['recorded'] = $wpdb->get_col( "SELECT DISTINCT url FROM {$wpdb->prefix}sp__app_reads WHERE kind = 'changes' AND item = '*' ORDER BY url" );
+
+// WordPress stores non-Latin slugs as percent escapes. The links built from
+// those slugs and the UTF-8 paths both name the same rows for the page and feed.
+wp_set_current_user( 1 );
+$parent_id = wp_insert_term( '東京', 'sp_areas' )['term_id'];
+$leaf_id   = wp_insert_term( '京都', 'sp_areas', array( 'parent' => $parent_id ) )['term_id'];
+$tag_id    = $tag( '東京' );
+$change( array( 'title' => 'Kyoto', 'date' => '2026-12-05', 'areas' => array( $leaf_id ), 'tags' => array( $tag_id ) ) );
+wp_set_current_user( 0 );
+foreach ( array( 'sp_areas' => $leaf_id, 'sp_tags' => $tag_id ) as $taxonomy => $id ) {
+	$link = get_term_link( $id, $taxonomy );
+	foreach ( array( $link, rawurldecode( $link ) ) as $page_url ) {
+		$page = seen( fetch( $page_url ), $url );
+		$xml  = feed( fetch( $page_url . 'feed/' ), $url );
+		$out['encoded terms'][ $taxonomy ][] = array( $page['status'], $page['titles'], $xml['status'], array_column( $xml['items'] ?? array(), 'title' ) );
+	}
+}
 
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

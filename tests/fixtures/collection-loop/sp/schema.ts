@@ -37,5 +37,11 @@ export const notes = collection(
   { title: "title", feed: false, access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } },
 );
 
+// A public item whose permalink includes a field only editors can read.
+export const reports = collection(
+  { title: f.text(), slug: f.slug({ source: "title" }).optional().access({ read: "editor" }) },
+  { title: "title", access: { read: "anyone", create: "editor" } },
+);
+
 // WordPress's own posts: their feed moves below their permalink, `/blog/feed/`.
 export const posts = extend("posts", { feed: { size: 2 } });

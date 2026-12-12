@@ -303,6 +303,14 @@ impl Compiler<'_, '_> {
                 "render it in a page or layout and pass the markup down as `children`",
             );
         }
+        // A loop queries as the visitor, even when the child renders only static markup.
+        if self.fx().db_mode.is_restricted() {
+            return Err(
+                Diag::new(span, "access rules and email templates can't render `<CollectionLoop>`")
+                    .code(crate::diag::Code::AccessQuery)
+                    .help("render the loop in a page or layout where viewer-scoped reads are allowed"),
+            );
+        }
         let (name, at) = match get("kind") {
             Some(Expr {
                 kind: ExprKind::Str(k),

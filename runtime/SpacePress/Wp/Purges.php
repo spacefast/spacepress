@@ -156,7 +156,9 @@ final class Purges {
 				if ( self::listening() ) {
 					self::add( $plugin, self::planned_kind_urls( $plugin, 'taxonomy', $taxonomy ), false );
 					$created = get_term( $termId, $taxonomy ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					if ( $created instanceof \WP_Term && 'feed' === $created->slug ) {
+					// A term taking a feed address also changes the ancestor's page and feed
+					// link. term_urls() includes the ancestors of a hierarchical term.
+					if ( $created instanceof \WP_Term && preg_match( '/^' . Feeds::TYPES . '$/', $created->slug ) ) {
 						self::add( $plugin, self::term_urls( self::with_feed_parent( $created ), $taxonomy ) );
 					}
 				}

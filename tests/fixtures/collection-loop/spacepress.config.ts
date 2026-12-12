@@ -5,5 +5,5 @@ import { defineConfig } from "spacepress";
 
 export default defineConfig({
   name: "loopy",
-  permalinks: { changes: "/whats-new/[slug]", tags: "/whats-new/tags/[slug]", teams: "/whats-new/teams/[slug]", areas: "/whats-new/areas/[...path]", posts: "/blog/[slug]", notes: "/notes/[slug]" },
+  permalinks: { changes: "/whats-new/[slug]", tags: "/whats-new/tags/[slug]", teams: "/whats-new/teams/[slug]", areas: "/whats-new/areas/[...path]", posts: "/blog/[slug]", notes: "/notes/[slug]", reports: "/reports/[slug]" },
 });

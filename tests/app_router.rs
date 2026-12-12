@@ -4436,12 +4436,23 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
         ]),
         "{seen}"
     );
-    // With a term named `rss2` below the child, the parent's feed still answers where it is linked.
+    // A complete term path wins even over a named format. Both core's link and the
+    // parent's page then send readers to that parent's feed via its query string.
+    let rss = "/whats-new/areas/runtime/?feed=rss2";
     assert_eq!(
         seen["format named"],
-        json!(["application/rss+xml", ["Alpha"]]),
+        json!({
+            "page": [200, "/whats-new/areas/runtime/feed/rss2/feed/"],
+            "rss": [rss, rss, 200, "application/rss+xml", rss, ["Alpha"]],
+            "atom": ["/whats-new/areas/runtime/?feed=atom", 200, "application/atom+xml", true],
+            "purged": ["/whats-new/areas/runtime/", "/whats-new/areas/runtime/feed/rss2/"],
+        }),
         "{seen}"
     );
+    let kyoto = json!([200, ["Kyoto"], 200, ["Kyoto"]]);
+    for taxonomy in ["sp_areas", "sp_tags"] {
+        assert_eq!(seen["encoded terms"][taxonomy], json!([kyoto, kyoto]), "{seen}");
+    }
     // A feed's ETag is its document's: each page has its own, sending one back is a 304, and the
     // feed carries no Last-Modified of core's (the newest post of a public type, never a kind's).
     assert_eq!(seen["etag"], json!([true, 304, false]), "{seen}");
@@ -4687,6 +4698,24 @@ fn refuses_collection_loops_it_cannot_render() {
         rejects(&dir, &[schema, config, ("sp/app/page.tsx", &page(body))], message, at);
     };
     let item = "{(note) => <p>{note.title}</p>}";
+    let markup = format!("<CollectionLoop kind=\"notes\">{item}</CollectionLoop>");
+    // The handler access rule runs read-only. A loop would issue a viewer-scoped query.
+    let access = format!(
+        r#"import {{ CollectionLoop }} from "spacepress/app";
+export const access = {{ handlers: () => {{
+  const view = {markup};
+  return true;
+}} }};
+export default function P() {{ return <p/>; }}
+export async function GET() {{ return {{ body: "ok" }}; }}
+"#
+    );
+    rejects(
+        &dir,
+        &[schema, config, ("sp/app/page.tsx", &access)],
+        "access rules and email templates can't render `<CollectionLoop>`",
+        "sp/app/page.tsx:3:16",
+    );
     refuse(
         &format!("<CollectionLoop kind=\"nots\">{item}</CollectionLoop>"),
         "there is no kind `nots` to loop over",

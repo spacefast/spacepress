@@ -620,7 +620,7 @@ final class AppRouter {
 							return false;
 						}
 					}
-					Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null ) );
+					Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
 					return true;
 				}
 			);
@@ -908,7 +908,7 @@ final class AppRouter {
 							throw Halt::notFoundSignal();
 						}
 					}
-					return Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null ) );
+					return Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
 				},
 				$reads,
 				$also
@@ -1202,7 +1202,7 @@ final class AppRouter {
 						}
 					}
 					// The page alone: its layouts add navigation and chrome, which a twin leaves out.
-					return Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $match['params'], fn (): array => $this->render( $page, $layouts, $props, false ), $props->p['search'] ?? null ) );
+					return Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $match['params'], fn (): array => $this->render( $page, $layouts, $props, false ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
 				},
 				$reads,
 				$also
@@ -1279,7 +1279,7 @@ final class AppRouter {
 					Seam::asViewer(
 						$viewer,
 						function () use ( $page, $layouts, $props, $match ): void {
-							\SpacePress\Render\CollectionLoop::within( $match['route']['kind'] ?? null, $match['params'], fn () => $this->render_region( $page, $layouts, $props ), $props->p['search'] ?? null );
+							\SpacePress\Render\CollectionLoop::within( $match['route']['kind'] ?? null, $match['params'], fn () => $this->render_region( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() );
 						}
 					);
 				}

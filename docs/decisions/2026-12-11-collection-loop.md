@@ -80,17 +80,23 @@ read is never in the query, and a field they may not read is never in `item`.
 Two things core would add on its own are taken out, because they would show what the read hid:
 
 - A plugin's query hook can add posts to the loop's query, or change how many it asks for. The
-  loop's own posts, order and size are put back last on `query_loop_block_query_vars`, and a last
-  `the_posts` filter on that query keeps the selected posts in their order and drops the rest, so
-  core prints no wrapper for another.
+  loop's query is its own: last on `query_loop_block_query_vars` it is replaced by the loop's
+  posts, order and size, so nothing another hook set there is kept (`offset`, `showposts`,
+  `post__not_in`). A last `the_posts` filter on that query then returns exactly the selected
+  posts in their order: one a hook added is dropped, and one a hook's limit left out
+  (`pre_get_posts` setting `showposts`) is read by its id. Core prints a wrapper for each
+  selected post and for no other.
 - `get_post_class()` reads a post's terms itself and adds a `<taxonomy>-<term>` class for each. An
   item's terms are fields with read rules, and a term has its own. Core adds no taxonomy classes to
   the `<li class="wp-block-post">` wrapper of a loop's item; the page's function shows the terms
   the visitor may read. Any other `post_class()` call, a theme's inside an item included, is its
-  caller's and keeps its classes.
+  caller's and keeps its classes. Core's own call can't be told from another that asks for the
+  same thing, so `get_post_class( 'wp-block-post', $id )` for a post of a loop being rendered gets
+  no term classes either; for any other post it gets them.
 
 A loop may be rendered inside another loop's item. Core ends every loop by setting its template
-tags up for the main query's post; the outer item's are set up again for its own post.
+tags up for the main query's post; the outer item's are set up again for its own post. A loop that
+is not inside another leaves them as core set them.
 
 An item function that stops the render (`notFound()`, an error) is caught at the item, so core's
 loop finishes and puts back the block context it set, and is thrown again once the loop is done.
@@ -118,6 +124,15 @@ The loop and the page agree on the page number in every case:
 | A page past the last one (`?page=9` of 2) | The last page, which is also the one `<Pagination>` marks current. |
 | Below 1 | Page 1. |
 
+The loop keeps its number inside the pages it has. A page that prints its own `search.page` prints
+the value it read, so `?page=9` of 2 shows the loop's last page beside a page that says 9, and
+`?page=0` shows page 1 beside a 0. A page that prints the number bounds it the same way, or leaves
+it to the loop's links.
+
+Page one's link drops `page`, so it has one address. On a page whose `search.page` defaults to
+another page (`f.integer().default(2)`) the address without `page` is that page, so there the
+links to page one say `?page=1`.
+
 ### 3. Caching and purges
 
 The compiler records a `List` dependency on the kind for the route, the same one
@@ -139,15 +154,24 @@ served.
 
 A feed has one address. The spelling without the trailing slash (`/whats-new/feed`) redirects to
 the one the permalink structure gives, so there is one copy to record and purge. Only an address
-that answers is recorded: a 404 (`?paged=21`) and a redirect add nothing to the index.
+that answers is recorded: a 404 (`?paged=21`, a page past the feed's last) and a redirect add
+nothing to the index. A site that serves no theme (`WP_USE_THEMES` off) never runs
+`template_redirect`; its feeds are redirected, recorded and validated on `wp` instead.
 
 A feed no purge is sure to reach is sent `private, no-store`, so no shared cache keeps it:
 
-- an address the index can't record (an undeclared query parameter, more than 20 query variants);
-- a feed core's own query fills, which reads nothing the index sees, unless a write's purge names
-  it. Those are the site's comments feed, a post's comments feed, and a category's, tag's or term's
-  feed, each in the default format and on its first page. A search's feed, a feed of several post
-  types, a date or author archive's feed and the other formats of a comments feed are private.
+- an address the index can't record (an undeclared query parameter, more than 20 query variants,
+  a site where no host listens for purges);
+- a feed core's own query fills, which reads nothing the index sees, unless its address is exactly
+  the one a write's purge names. That is a category's, tag's or other term's feed and the site's
+  posts feed, each at the address core links (`get_term_feed_link()`, `get_feed_link()`) with no
+  query string. Every other spelling core also answers (`/category/news/rss2/`,
+  `/category/news/feed/rss2/`, `?cat=1&feed=rss2`) is private, and so are a search's feed, a feed
+  of several post types and a date or author archive's feed;
+- every comments feed. A comment's write purges the pages of its item and no site-wide feed, so
+  `/comments/feed/` in a shared cache would miss new comments until its window ran out. Purging
+  the site's comments feed on each comment was not added: a busy thread would purge on every
+  approval, and feed readers poll with the feed's own validator.
 
 A feed a plugin registered with `add_feed()` keeps the caching the plugin gives it.
 
@@ -199,12 +223,21 @@ published items only, under the read rule and field read rules. A term feed list
 of every attached kind that has a permalink. A password-protected post is in no kind's feed.
 
 Those feeds list exactly the items the read selected, in that order: a last `the_posts` filter on
-the feed's query drops a post a plugin's query hook added, as the loop's does.
+the feed's query drops a post a plugin's query hook added and reads one a hook's limit left out,
+as the loop's does.
 
 A REST request is never a feed, whatever its query string says (`/wp-json/…?feed=rss2`): it keeps
 its user and its headers. A feed a plugin registered with `add_feed()` is answered signed-out and
 without the items a visitor may not read, like any feed, but keeps core's query and size, core's
-validators and its own caching.
+validators, its own caching and the address core links it at (`get_feed_link( 'dailybrief' )` is
+`/feed/dailybrief/`, not below the posts' permalink). Core serves a feed name with leading
+underscores as the name without them (`?feed=_rss2` is `rss2`), so that is one of core's formats
+here too.
+
+With an external front end (`frontend: "https://…"`) a term's page is on that site and its feed
+stays on WordPress, which serves it: `get_term_feed_link()` is built from the term's path under
+WordPress's own home URL, also when WordPress lives below a path (`/site`) the front end's
+addresses don't have.
 
 The same holds for the feeds core serves on its own, which these addresses don't cover: a search's
 feed, a date or author archive's, a feed of several post types, and comments feeds. Each keeps
@@ -232,7 +265,9 @@ Core's `ETag` and `Last-Modified` are removed from every feed in one of core's f
 sent instead is a hash of the whole document: the feed is held until its template has finished, also
 when a plugin flushes part of it early, and hashed once. A request that sends it back gets `304`,
 as one of a list, as a weak validator, or as `*`. A `HEAD` is answered like a `GET`, with the
-`ETag` and without the document. The `ETag` changes exactly when the feed does, for any reason. The
+`ETag` and without the document. A plugin that ends the buffer before the template has finished
+(`ob_end_flush()` in `rss2_head`) leaves only part of the document held: that response is sent as
+it is printed, with no `ETag` and never as a `304`. The `ETag` changes exactly when the feed does, for any reason. The
 cost is that a `304` still renders the feed, and that a feed is sent in one piece; a host's page
 cache in front (purged as above) is what saves the render.
 
@@ -304,8 +339,11 @@ stores its rows under (`storageName`) never takes it.
   private feed to a signed-in user through WordPress's feed query no longer sees that user.
 - A conditional request for a feed renders the feed to compare its hash before answering `304`, and
   a `HEAD` renders it too. A feed is sent once its template has finished, not as it is printed.
-- A search's feed, a feed of several post types, an archive's feed and a comments feed in a format
-  other than the default are never kept by a shared cache.
+- A search's feed, a feed of several post types, a date or author archive's feed, every comments
+  feed and every spelling of a term's or the posts feed other than the one core links are never
+  kept by a shared cache.
+- `get_post_class( 'wp-block-post', $id )` called by a theme for a post of a loop being rendered
+  gets no term classes, like core's own call.
 - `/whats-new/feed` costs a redirect to `/whats-new/feed/`.
 - A loop's `<li>` wrappers have no `<taxonomy>-<term>` classes. A theme that styles posts by term
   class on those wrappers styles them from the item function's own markup instead.

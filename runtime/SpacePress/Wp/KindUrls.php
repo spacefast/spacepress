@@ -31,6 +31,8 @@ final class KindUrls {
 	private array $kinds = array();
 	/** @var array<string, array{taxonomy: string, pattern: string, segments: list<string>}> taxonomies with a `url` (ruling 30) */
 	private array $terms           = array();
+	/** @var ?\WP_Term the term `term_link` built a link for last ({@see linked()}) */
+	private ?\WP_Term $linked      = null;
 	private static ?self $instance = null;
 
 	public static function instance(): ?self {
@@ -555,6 +557,8 @@ final class KindUrls {
 	public function termLink( string $link, mixed $term, string $taxonomy ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		foreach ( $this->terms as $name => $kind ) {
 			if ( $kind['taxonomy'] === $taxonomy && $term instanceof \WP_Term ) {
+				$this->linked = $term;
+
 				return user_trailingslashit( home_url( $this->termPath( $name, $term ) ) );
 			}
 		}
@@ -562,42 +566,18 @@ final class KindUrls {
 	}
 
 	/**
-	 * The term whose feed link core built as `$link` (`get_term_feed_link()` hands its filter the
-	 * finished link and no term): the term's own link, then `feed/` or `feed/<format>/`.
+	 * The term whose feed link core is building as `$link`. `get_term_feed_link()` hands its filter
+	 * the finished link and no term, and asks for the term's own link right before: the term is the
+	 * one `term_link` saw last, when `$link` is below that term's link.
 	 */
-	public function linked( string $link, string $feed, string $taxonomy ): ?\WP_Term {
-		$suffix = '' === $feed || get_default_feed() === $feed ? '/feed' : '/feed/' . $feed;
-		$path   = rtrim( (string) ( wp_parse_url( $link, PHP_URL_PATH ) ?? '' ), '/' );
-		$home   = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '' ), '/' );
-		if ( ! str_ends_with( $path, $suffix ) || ! str_starts_with( $path, $home . '/' ) ) {
+	public function linked( string $link, string $taxonomy ): ?\WP_Term {
+		$term = $this->linked;
+		if ( ! $term instanceof \WP_Term || $term->taxonomy !== $taxonomy ) {
 			return null;
 		}
-		$parts = explode( '/', trim( substr( $path, strlen( $home ), -strlen( $suffix ) ), '/' ) );
-		foreach ( $this->terms as $name => $kind ) {
-			$segments = $kind['segments'];
-			$extra    = count( $parts ) - count( $segments );
-			if ( $kind['taxonomy'] !== $taxonomy || $extra < 0 || ( $extra > 0 && ! in_array( ':path', $segments, true ) ) ) {
-				continue;
-			}
-			$given = array();
-			$at    = 0;
-			foreach ( $segments as $segment ) {
-				$take = ':path' === $segment ? 1 + $extra : 1;
-				$part = implode( '/', array_slice( $parts, $at, $take ) );
-				$at  += $take;
-				if ( ! str_starts_with( $segment, ':' ) ) {
-					if ( $segment !== $part ) {
-						continue 2;
-					}
-					continue;
-				}
-				$given[ substr( $segment, 1 ) ] = $part;
-			}
+		$own = get_term_link( $term );
 
-			return $this->term( (string) $name, $given );
-		}
-
-		return null;
+		return is_string( $own ) && str_starts_with( $link, trailingslashit( $own ) ) ? $term : null;
 	}
 
 	public function termPath( string $name, \WP_Term $term ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.

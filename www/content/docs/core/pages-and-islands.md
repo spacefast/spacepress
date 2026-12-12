@@ -148,7 +148,7 @@ export default defineConfig({
 
 Pass `inherit={false}` to list every item on a term's page, or `where={{ tags: { has: tag.id } }}` to filter by a term anywhere else. Either way the page is a 404 when the URL names no term the visitor may read.
 
-WordPress's wrappers around each item carry the post's id and type, not its terms: a term is a field with its own read rule, so show the terms you want in the item's markup. A page that declares its own `search.page` must make it a whole number (`f.integer().default(1)`), since the loop reads the same `?page=N`; the loop then shows the page `search.page` gives, its default included. A page number past the last page shows the last page.
+WordPress's wrappers around each item carry the post's id and type, not its terms: a term is a field with its own read rule, so show the terms you want in the item's markup. A page that declares its own `search.page` must make it a whole number (`f.integer().default(1)`), since the loop reads the same `?page=N`; the loop then shows the page `search.page` gives, its default included. With a default other than 1 the address without `page` is that page, so the links to page one say `?page=1`. A page number past the last page shows the last page; if your page prints `search.page` itself, it prints the number it was given.
 
 ### Feeds
 

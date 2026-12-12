@@ -12,7 +12,9 @@ use SpacePress\Html;
  * it (each link is a `<Link>`).
  *
  * - Each link is this page's URL with only `param` (default `page`) changed; the other query
- *   arguments stay. Page 1 drops the argument, so it has one URL.
+ *   arguments stay. Page 1 drops the argument, so it has one URL, unless the page's `search`
+ *   declares `param` with a default that is another page: there the bare URL is that page, and
+ *   page 1 is named.
  * - The current page is `aria-current="page"` and not a link; Previous and Next carry `rel` and
  *   are absent at the ends rather than dead links.
  * - Many pages collapse to the first, the last and two either side of the current one, with an
@@ -22,6 +24,36 @@ final class Pagination {
 
 	/** Pages shown either side of the current one before collapsing. */
 	private const AROUND = 2;
+
+	/** @var array<string, array<string, mixed>> the `search` fields the page being rendered declares ({@see declared()}) */
+	private static array $fields = array();
+
+	/**
+	 * Sets the `search` fields of the page being rendered, and returns the ones set before.
+	 *
+	 * @param array<string, array<string, mixed>> $fields
+	 * @return array<string, array<string, mixed>>
+	 */
+	public static function declared( array $fields ): array {
+		$before       = self::$fields;
+		self::$fields = $fields;
+
+		return $before;
+	}
+
+	/** Whether this page's URL without `$param` shows a page other than the first. */
+	private static function elsewhere( string $param ): bool {
+		if ( ! isset( self::$fields[ $param ] ) ) {
+			return false;
+		}
+		try {
+			$unnamed = \SpacePress\Schema::normalizeFields( array( $param => self::$fields[ $param ] ), array(), '' )[ $param ] ?? null;
+		} catch ( \SpacePress\HttpError ) {
+			return false;
+		}
+
+		return is_int( $unnamed ) && 1 !== $unnamed;
+	}
 
 	public static function render( int|float $page, int|float $pages, string $param, mixed $class, mixed $label ): Html { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
 		$page  = (int) $page;
@@ -112,7 +144,7 @@ final class Pagination {
 		return $shown;
 	}
 
-	/** This page's path and query with `$param` set to `$n` (dropped for page 1). */
+	/** This page's path and query with `$param` set to `$n` (dropped for page 1 when the bare URL is page 1). */
 	private static function href( string $param, int $n ): string {
 		$uri            = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 		[$path, $query] = array_pad( explode( '?', $uri, 2 ), 2, '' );
@@ -123,7 +155,7 @@ final class Pagination {
 				$kept[] = rawurlencode( $name ) . '=' . rawurlencode( $value );
 			}
 		}
-		if ( $n > 1 ) {
+		if ( $n > 1 || self::elsewhere( $param ) ) {
 			$kept[] = rawurlencode( $param ) . '=' . $n;
 		}
 

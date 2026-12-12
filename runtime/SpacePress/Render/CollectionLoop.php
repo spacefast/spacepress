@@ -64,8 +64,9 @@ final class CollectionLoop {
 	 * @param ?array{name: string, params: array<string, string>} $kind
 	 * @param array<string, string|list<string>> $params
 	 */
-	public static function within( ?array $kind, array $params, callable $render, mixed $search = null ): mixed {
+	public static function within( ?array $kind, array $params, callable $render, mixed $search = null, array $fields = array() ): mixed {
 		$previous    = self::$route;
+		$declared    = Pagination::declared( $fields );
 		self::$route = array(
 			'kind'   => $kind,
 			'params' => $params,
@@ -77,6 +78,7 @@ final class CollectionLoop {
 			return Feeds::during( $render );
 		} finally {
 			self::$route = $previous;
+			Pagination::declared( $declared );
 		}
 	}
 
@@ -146,6 +148,10 @@ final class CollectionLoop {
 		}
 		$ids   = array_keys( $by_id );
 		$token = 'sp-loop-' . ( ++self::$serial );
+		// Core's loop ends by setting the template tags up for the main query's post again. Inside
+		// another loop's item that is the wrong post for what the item renders next: core puts
+		// `$post` back itself (WP_Block::render), and the rest (`$id`, `$authordata`, the pages) here.
+		$around = array() === self::$loops ? null : ( $GLOBALS['post'] ?? null );
 		self::register();
 		self::$loops[ $token ] = array(
 			'rows'  => $by_id,
@@ -162,18 +168,12 @@ final class CollectionLoop {
 				'post_status'         => array( 'publish', 'future', 'draft', 'pending', 'private' ),
 				'ignore_sticky_posts' => true,
 				'no_found_rows'       => true,
-				'offset'              => 0,
-				'paged'               => 1,
 				// The kind's read chose the language (Polylang would narrow to the request's).
 				'lang'                => '',
 			),
 		);
 		$pages = $all ? '' : Html::child( Pagination::render( $page, (int) ceil( $total / $size ), self::PAGE, null, null ) );
 		$class = trim( 'wp-block-query spacepress-collection-loop ' . ( is_string( $class ) ? $class : '' ) );
-		// Core's loop ends by setting the template tags up for the main query's post again. Inside
-		// another loop's item that is the wrong post for what the item renders next: core puts
-		// `$post` back itself (WP_Block::render), and the rest (`$id`, `$authordata`, the pages) here.
-		$around = array() === self::$loops ? null : ( $GLOBALS['post'] ?? null );
 		try {
 			$html = render_block( self::blocks( $token, $type, $class, $all ? max( 1, count( $ids ) ) : $size, $pages ) );
 		} finally {
@@ -263,9 +263,8 @@ final class CollectionLoop {
 		}
 		if ( ! self::$hooked ) {
 			self::$hooked = true;
-			add_filter( 'query_loop_block_query_vars', self::vars( ... ), 10, 2 );
-			// After every other filter: the query still names its loop, so selected() sees it.
-			add_filter( 'query_loop_block_query_vars', self::mark( ... ), PHP_INT_MAX, 2 );
+			// After every other filter: the loop's query is the loop's own.
+			add_filter( 'query_loop_block_query_vars', self::vars( ... ), PHP_INT_MAX, 2 );
 			add_filter( 'the_posts', self::selected( ... ), PHP_INT_MAX, 2 );
 			add_filter( 'post_class_taxonomies', self::classes( ... ), PHP_INT_MAX, 3 );
 		}
@@ -291,49 +290,60 @@ final class CollectionLoop {
 		return 1;
 	}
 
-	/** `query_loop_block_query_vars`: a SpacePress loop queries the posts its kind's read selected. */
+	/**
+	 * `query_loop_block_query_vars`, last: a SpacePress loop queries the posts its kind's read
+	 * selected, in that order, and carries its loop's name for {@see selected()}. Nothing another
+	 * hook on this filter set is kept: any of it could change which posts the loop holds
+	 * (`showposts`, `offset`, `post__not_in`).
+	 */
 	public static function vars( mixed $query, mixed $block = null ): mixed {
 		$token = $block instanceof \WP_Block ? ( $block->context['query']['spLoop'] ?? null ) : null;
 
-		return is_string( $token ) && isset( self::$loops[ $token ] ) ? self::$loops[ $token ]['vars'] : $query;
-	}
-
-	/**
-	 * `query_loop_block_query_vars`, last: the query carries its loop's name, and which posts it
-	 * asks for, in what order and how many, is the loop's again, whatever a plugin changed. What a
-	 * plugin added besides stays.
-	 */
-	public static function mark( mixed $query, mixed $block = null ): mixed {
-		$token = $block instanceof \WP_Block ? ( $block->context['query']['spLoop'] ?? null ) : null;
-
-		return is_string( $token ) && isset( self::$loops[ $token ] ) && is_array( $query ) ? array( 'sp_loop' => $token ) + self::$loops[ $token ]['vars'] + $query : $query;
+		return is_string( $token ) && isset( self::$loops[ $token ] ) ? array( 'sp_loop' => $token ) + self::$loops[ $token ]['vars'] : $query;
 	}
 
 	/**
 	 * `the_posts`, last: a SpacePress loop's query gives the posts its kind's read selected, in that
-	 * order, and no other. A post a query hook added never reaches core's wrappers.
+	 * order, all of them and no other. A post a query hook added never reaches core's wrappers, and
+	 * one a hook's limit or offset left out (`pre_get_posts`) is still there.
 	 */
 	public static function selected( mixed $posts, mixed $query = null ): mixed {
 		$token = $query instanceof \WP_Query ? $query->get( 'sp_loop' ) : null;
-		if ( ! is_string( $token ) || ! isset( self::$loops[ $token ] ) || ! is_array( $posts ) ) {
-			return $posts;
-		}
-		$kept = array();
-		foreach ( $posts as $post ) {
-			$place = $post instanceof \WP_Post ? ( self::$loops[ $token ]['rows'][ $post->ID ][1] ?? null ) : null;
-			if ( null !== $place ) {
-				$kept[ $place ] = $post;
+
+		return is_string( $token ) && isset( self::$loops[ $token ] ) ? self::exactly( array_keys( self::$loops[ $token ]['rows'] ), $posts ) : $posts;
+	}
+
+	/**
+	 * The posts with `$ids`, in that order: the ones a query found, and the rest read by id.
+	 *
+	 * @param list<int> $ids
+	 * @return list<\WP_Post>
+	 */
+	public static function exactly( array $ids, mixed $found ): array {
+		$have = array();
+		foreach ( is_array( $found ) ? $found : array() as $post ) {
+			if ( $post instanceof \WP_Post ) {
+				$have[ $post->ID ] = $post;
 			}
 		}
-		ksort( $kept );
+		$posts = array();
+		foreach ( $ids as $id ) {
+			$post = $have[ $id ] ?? get_post( $id );
+			if ( $post instanceof \WP_Post ) {
+				$posts[] = $post;
+			}
+		}
 
-		return array_values( $kept );
+		return $posts;
 	}
 
 	/**
 	 * `post_class_taxonomies`: core adds no `<taxonomy>-<term>` classes to the wrapper of a SpacePress
 	 * loop's item. It reads a post's terms itself, past the terms field's read rule and the term's
-	 * own. Any other `post_class()` call is its caller's, as everywhere else on the site.
+	 * own. Core's call can't be told from another that asks for the wrapper's class
+	 * (`get_post_class( 'wp-block-post', $id )`) for an item of a loop being rendered, so that one
+	 * gets no term classes either: the broader match never prints a term the rules hide. Any other
+	 * `post_class()` call is its caller's, as everywhere else on the site.
 	 */
 	public static function classes( mixed $taxonomies, mixed $post = 0, mixed $classes = array() ): mixed {
 		if ( ! in_array( 'wp-block-post', (array) $classes, true ) ) {

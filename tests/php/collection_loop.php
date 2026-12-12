@@ -26,21 +26,33 @@ add_action('sp_purge_urls', static function (array $paths): void {
 });
 // A plugin that knows nothing of SpacePress: core's loop hands it each post.
 add_filter('post_class', static fn (array $classes): array => in_array('wp-block-post', $classes, true) ? array(...$classes, 'seen-by-plugin') : $classes);
-// A plugin that adds a post to every query it sees: the loop still shows only what the kind's read selected.
+// A plugin that adds a post to every query it sees and turns the posts around: the loop and the feed
+// still show what the kind's read selected, in its order.
 add_filter('the_posts', static function ($posts, $query) {
     $extra = (int) ($_SERVER['HTTP_X_TEST_WIDEN'] ?? 0);
-    return $extra > 0 && is_array($posts) && 'sp_changes' === $query->get('post_type') ? array(...$posts, get_post($extra)) : $posts;
+    return $extra > 0 && is_array($posts) && 'sp_changes' === $query->get('post_type') ? array_reverse(array(...$posts, get_post($extra))) : $posts;
 }, 10, 2);
-// A plugin that changes how many posts a Query Loop asks for, and from where.
-add_filter('query_loop_block_query_vars', static fn (array $query): array => isset($_SERVER['HTTP_X_TEST_LIMIT']) ? array('posts_per_page' => 1, 'offset' => 1) + $query : $query, 20);
-// A theme that prints a post's classes itself, inside an item: its call is its own.
-add_filter('render_block_sp/collection-item', static fn (string $html): string => $html . '<i class="theme-classes" data-id="' . (int) ($GLOBALS['id'] ?? 0) . '" data-classes="' . esc_attr(implode(' ', get_post_class('', get_the_ID()))) . '"></i>');
-// A plugin that flushes the feed's head before its items.
-add_action('rss2_head', static function (): void {
-    if (isset($_SERVER['HTTP_X_TEST_FLUSH'])) {
-        ob_flush();
+// A plugin that changes how many posts a Query Loop asks for, and from where: on the block's own
+// filter (`1`), or on every query (`2`), with the limit core reads first.
+add_filter('query_loop_block_query_vars', static fn (array $query): array => '1' === ($_SERVER['HTTP_X_TEST_LIMIT'] ?? '') ? array('posts_per_page' => 1, 'offset' => 1, 'showposts' => 1) + $query : $query, 20);
+add_action('pre_get_posts', static function ($query): void {
+    if ('2' === ($_SERVER['HTTP_X_TEST_LIMIT'] ?? '') && ! $query->is_main_query()) {
+        $query->set('showposts', 1);
     }
 });
+// A theme that prints a post's classes itself, inside an item: its call is its own, for the item
+// and for a post the loop doesn't hold.
+add_filter('render_block_sp/collection-item', static fn (string $html): string => $html . '<i class="theme-classes" data-id="' . (int) ($GLOBALS['id'] ?? 0) . '" data-classes="' . esc_attr(implode(' ', get_post_class('', get_the_ID()))) . '" data-other="' . esc_attr(isset($_SERVER['HTTP_X_TEST_OTHER']) ? implode(' ', get_post_class('wp-block-post', (int) $_SERVER['HTTP_X_TEST_OTHER'])) : '') . '"></i>');
+// A plugin that flushes the feed's head before its items, or ends the buffer it is printed into.
+add_action('rss2_head', static function (): void {
+    match ($_SERVER['HTTP_X_TEST_FLUSH'] ?? '') {
+        '1' => ob_flush(),
+        'end' => ob_end_flush(),
+        default => null,
+    };
+});
+// A site that serves no theme (`WP_USE_THEMES` off).
+add_filter('wp_using_themes', static fn (bool $themes): bool => isset($_SERVER['HTTP_X_TEST_NO_THEME']) ? false : $themes);
 // A feed a plugin registered: it prints what core's query found.
 add_action('init', static function (): void {
     add_feed('dailybrief', static function (): void {
@@ -205,6 +217,35 @@ function fetch( string $url, array $headers = array(), string $method = 'GET' ):
 	);
 }
 
+/** A Live region's refresh, as the browser asks for it: the `<h2>`/`<h4>` texts of the region at `$target`. */
+function live( string $url, string $target, string $region ): mixed {
+	$ch = curl_init( "$url/wp-json/spacepress/v1/_live" );
+	curl_setopt_array(
+		$ch,
+		array(
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT        => 30,
+			CURLOPT_HTTPHEADER     => array( 'Content-Type: application/json' ),
+			CURLOPT_POSTFIELDS     => json_encode(
+				array(
+					'queries' => array(
+						array(
+							'op'   => 'page',
+							'args' => array(
+								'url'    => $target,
+								'region' => $region,
+							),
+						),
+					),
+				)
+			),
+		)
+	);
+	$refreshed = json_decode( (string) curl_exec( $ch ), true )['data']['results'][0] ?? array();
+
+	return isset( $refreshed['data']['html'] ) && preg_match_all( '#<h[24]>([^<]*)</h[24]>#', $refreshed['data']['html'], $m ) ? $m[1] : $refreshed;
+}
+
 function x( string $html ): DOMXPath {
 	$doc = new DOMDocument();
 	$doc->loadHTML( '<?xml encoding="utf-8"?>' . $html, LIBXML_NOERROR | LIBXML_NOWARNING );
@@ -276,11 +317,20 @@ $out['index']    = seen( fetch( "$url/whats-new/" ), $url );
 $out['page two'] = seen( fetch( "$url/whats-new/?page=2" ), $url );
 // Past the last page is the last page, for the loop as for the links under it.
 $out['past the end'] = seen( fetch( "$url/whats-new/?page=3" ), $url );
+// A page number is read as a typed `search` reads one.
+$out['page 02'] = seen( fetch( "$url/whats-new/?page=02" ), $url )['titles'];
 // A page that declares `page` itself, with a default: the loop is on the page the page shows.
 foreach ( array( 'declared' => '', 'declared 02' => '?page=02', 'declared 1' => '?page=1' ) as $name => $query ) {
 	$paged        = seen( fetch( "$url/paged/$query" ), $url );
 	$out[ $name ] = array( $paged['shown'], $paged['titles'], $paged['current'] );
 }
+// There the address without `page` is page two, so the links to page one name it, and lead to it.
+$declared              = seen( fetch( "$url/paged/" ), $url );
+$local                 = static fn ( string $link ): string => str_replace( $url, '', $link );
+$first                 = seen( fetch( $url . $local( explode( ' ', $declared['pages'][0] ?? ' ', 2 )[1] ) ), $url );
+$out['declared links'] = array( array_map( $local, array_slice( $declared['pages'], 0, 2 ) ), $first['shown'], $first['titles'], array_map( $local, array_slice( $first['pages'], 0, 1 ) ) );
+// A Live region's refresh there: the default page, and a named one.
+$out['live declared'] = array( live( $url, '/paged/', 'list' ), live( $url, '/paged/?page=1', 'list' ) );
 // A taxonomy's permalink: the loop lists the term in the URL; `inherit={false}` lists every item.
 $out['tag']         = seen( fetch( "$url/whats-new/tags/cli/" ), $url );
 $out['other tag']   = seen( fetch( "$url/whats-new/tags/api/" ), $url );
@@ -290,7 +340,11 @@ $out['missing tag'] = fetch( "$url/whats-new/tags/nope/" )['status'];
 $widened        = fetch( "$url/whats-new/", array( "X-Test-Widen: $echo" ) );
 $out['widened'] = array( seen( $widened, $url )['titles'], count( iterator_to_array( x( $widened['body'] )->query( "//li[contains(@class,'wp-block-post')]" ) ) ), str_contains( $widened['body'], "post-$echo" ) );
 // A plugin that changes the loop's limit and offset: the loop still shows the page the kind's read selected.
-$out['limited'] = seen( fetch( "$url/whats-new/", array( 'X-Test-Limit: 1' ) ), $url )['titles'];
+$out['limited'] = array( seen( fetch( "$url/whats-new/", array( 'X-Test-Limit: 1' ) ), $url )['titles'], seen( fetch( "$url/whats-new/", array( 'X-Test-Limit: 2' ) ), $url )['titles'] );
+// A theme that asks for the wrapper's classes of a post the loop doesn't hold gets that post's terms.
+$other                = x( fetch( "$url/whats-new/", array( "X-Test-Other: $alpha" ) )['body'] )->evaluate( 'string((//i[@class="theme-classes"])[1]/@data-other)' );
+$out['other classes'] = array_values( array_intersect( explode( ' ', $other ), array( 'wp-block-post', "post-$alpha", 'sp_tags-cli' ) ) );
+$out['other classes'] = str_replace( (string) $alpha, 'N', $out['other classes'] );
 // A loop inside another loop's item: WordPress still wraps each outer item as its own post, and the
 // template tags are on that post again once the inner loop has ended.
 $nested        = x( fetch( "$url/nested/" )['body'] );
@@ -339,31 +393,11 @@ $out['no team']     = fetch( "$url/whats-new/teams/nope/", $editor )['status'];
 
 // A Live region's refresh of page three, at the term's permalink: the term and the page number are the
 // URL's. The term's third item by title is Delta; every item's third is Charlie.
-$live = curl_init( "$url/wp-json/spacepress/v1/_live" );
-curl_setopt_array(
-	$live,
-	array(
-		CURLOPT_RETURNTRANSFER => true,
-		CURLOPT_TIMEOUT        => 30,
-		CURLOPT_HTTPHEADER     => array( 'Content-Type: application/json' ),
-		CURLOPT_POSTFIELDS     => json_encode(
-			array(
-				'queries' => array(
-					array(
-						'op'   => 'page',
-						'args' => array(
-							'url'    => '/whats-new/tags/cli/?page=3',
-							'region' => 'paged',
-						),
-					),
-				),
-			)
-		),
-	)
-);
-$refreshed   = json_decode( (string) curl_exec( $live ), true )['data']['results'][0] ?? array();
-$out['live'] = isset( $refreshed['data']['html'] ) && preg_match_all( '#<h4>([^<]*)</h4>#', $refreshed['data']['html'], $m ) ? $m[1] : $refreshed;
+$out['live'] = live( $url, '/whats-new/tags/cli/?page=3', 'paged' );
 
+// One address per feed: the other spelling goes there, before anything was served at either.
+$bare                 = fetch( "$url/whats-new/feed" );
+$out['bare feed']     = array( $bare['status'], str_replace( $url, '', $bare['headers']['location'][0] ?? '' ) );
 // WordPress's own feeds: the kind's below its permalink, a term's below the term's, the posts' below theirs.
 $raw                  = fetch( "$url/whats-new/feed/" );
 $out['kind feed']     = feed( $raw, $url );
@@ -372,9 +406,6 @@ $out['bare type']     = fetch( "$url/whats-new/atom/" )['status'];
 $atom                 = new DOMDocument();
 $atom_ok              = $atom->loadXML( fetch( "$url/whats-new/feed/atom/" )['body'], LIBXML_NOERROR | LIBXML_NOWARNING );
 $out['kind atom']     = $atom_ok ? array( $atom->documentElement->localName, $atom->documentElement->namespaceURI, $atom->getElementsByTagNameNS( 'http://www.w3.org/2005/Atom', 'entry' )->length ) : null;
-// One address per feed: the other spelling goes there.
-$bare                 = fetch( "$url/whats-new/feed" );
-$out['bare feed']     = array( $bare['status'], str_replace( $url, '', $bare['headers']['location'][0] ?? '' ) );
 $out['term feed']     = feed( fetch( "$url/whats-new/tags/cli/feed/" ), $url );
 $out['empty feed']    = feed( fetch( "$url/whats-new/tags/unused/feed/" ), $url );
 $out['missing feed']  = fetch( "$url/whats-new/tags/nope/feed/" )['status'];
@@ -384,6 +415,8 @@ $out['no feed']       = fetch( "$url/notes/feed/" )['status'];
 $out['second page']   = array_column( feed( fetch( "$url/whats-new/feed/?paged=2" ), $url )['items'] ?? array(), 'title' );
 // Past the last page that is read, and a kind with `feed: false` at core's own address: no feed.
 $out['far page']      = array( fetch( "$url/whats-new/feed/?paged=21" )['status'], fetch( "$url/whats-new/feed/?paged=-21" )['status'] );
+// Nor past the feed's own last page (four items, three a page).
+$out['missing page']  = fetch( "$url/whats-new/feed/?paged=3" )['status'];
 // A plugin that adds a post to the feed's query: the feed still lists the kind's read, its size too.
 $out['widened feed']  = array(
 	array_column( feed( fetch( "$url/whats-new/feed/", array( "X-Test-Widen: $echo" ) ), $url )['items'] ?? array(), 'title' ),
@@ -400,12 +433,18 @@ $mixed_titles         = array_column( $mixed['items'] ?? array(), 'title' );
 sort( $mixed_titles );
 $out['mixed feed']    = array( $mixed['status'], $mixed_titles );
 $comments             = fetch( "$url/comments/feed/", $editor );
-// Core's query fills those feeds, so the read index can't purge them: a host keeps only the ones a
-// write's purge names (the site's comments feed in the default format).
+// Core's query fills those feeds, so the read index can't purge them: a shared cache keeps only an
+// address a write's purge names. That is a category's feed and a post's comments feed where core
+// links each; any other spelling of them, and the site's comments feed, are private.
+$caching              = static fn ( string $path ): array => array( ( $r = fetch( $url . $path ) )['status'], 'private, no-store, max-age=0' === ( $r['headers']['cache-control'][0] ?? null ) );
 $out['core caching']  = array(
-	$mixed_raw['headers']['cache-control'][0] ?? null,
-	fetch( "$url/comments/feed/atom/" )['headers']['cache-control'][0] ?? null,
-	'private, no-store, max-age=0' === ( $comments['headers']['cache-control'][0] ?? null ),
+	'mixed'          => 'private, no-store, max-age=0' === ( $mixed_raw['headers']['cache-control'][0] ?? null ),
+	'comments'       => 'private, no-store, max-age=0' === ( $comments['headers']['cache-control'][0] ?? null ),
+	'comments atom'  => $caching( '/comments/feed/atom/' ),
+	'comments alias' => $caching( '/comments/rss2/' ),
+	'category'       => array( str_replace( $url, '', (string) get_term_feed_link( 1, 'category' ) ), $caching( str_replace( $url, '', (string) get_term_feed_link( 1, 'category' ) ) ) ),
+	'category alias' => array( $caching( '/category/uncategorized/rss2/' ), $caching( '/category/uncategorized/feed/rss2/' ), $caching( '/?cat=1&feed=rss2' ) ),
+	'post comments'  => $caching( str_replace( $url, '', get_post_comments_feed_link( $bravo ) ) ),
 );
 // A password-protected post is in no feed, also for a reader whose cookie carries its password.
 require_once ABSPATH . WPINC . '/class-phpass.php';
@@ -417,8 +456,14 @@ $out['locked post']   = array(
 	fetch( "$url/blog/feed/?paged=3", $pass )['status'],
 	str_contains( $locked['body'] . $locked_mixed['body'], 'Locked post' ) || str_contains( $locked['body'] . $locked_mixed['body'], 'words-behind-the-password' ),
 );
-// A feed a plugin registered keeps core's query and size (ten), not the posts feed's two.
+// A feed a plugin registered keeps core's query and size (ten), not the posts feed's two. It answers
+// where core links it, with core's own validator.
 $out['plugin feed']   = fetch( "$url/?feed=dailybrief" )['body'];
+$brief                = fetch( get_feed_link( 'dailybrief' ) );
+$out['plugin link']   = array( str_replace( $url, '', get_feed_link( 'dailybrief' ) ), $brief['body'], fetch( get_feed_link( 'dailybrief' ), array( 'If-None-Match: ' . ( $brief['headers']['etag'][0] ?? '"none"' ) ) )['status'] );
+// Core serves `_rss2` as `rss2`: it is the posts feed all the same, with the posts feed's size and its own validator.
+$padded               = fetch( "$url/?feed=_rss2" );
+$out['padded feed']   = array( count( feed( $padded, $url )['items'] ?? array() ), '"' . md5( $padded['body'] ) . '"' === ( $padded['headers']['etag'][0] ?? '' ), fetch( "$url/?feed=_rss2", array( 'If-None-Match: ' . ( $padded['headers']['etag'][0] ?? '"none"' ) ) )['status'] );
 // A REST request is not a feed, whatever its query string says: it keeps its user.
 $me                   = fetch( "$url/wp-json/wp/v2/users/me?feed=rss2", array( $editor[0], $nonce ) );
 $out['rest']          = array( $me['status'], ( json_decode( $me['body'], true )['id'] ?? null ) === $id );
@@ -458,15 +503,22 @@ $out['etag']          = array( '' !== $etag && '' !== $etag2 && $etag !== $etag2
 // The ETag is of the whole document, also when a plugin flushes part of it early; a list of
 // validators, a weak one and `*` match it; a HEAD is answered like a GET, without the document.
 $flushed              = fetch( "$url/whats-new/feed/", array( 'X-Test-Flush: 1' ) );
+// A plugin that ends the buffer partway: the document is sent as it is, with no validator to match.
+$ended                = fetch( "$url/whats-new/feed/", array( 'X-Test-Flush: end', "If-None-Match: $etag" ) );
 $head                 = fetch( "$url/whats-new/feed/", array(), 'HEAD' );
 $out['validators']    = array(
 	'whole'   => '"' . md5( $raw['body'] ) . '"' === $etag,
 	'flushed' => array( $flushed['status'], ( $flushed['headers']['etag'][0] ?? '' ) === $etag, $flushed['body'] === $raw['body'] ),
+	'ended'   => array( $ended['status'], $ended['headers']['etag'][0] ?? null, $ended['body'] === $raw['body'] ),
 	'list'    => fetch( "$url/whats-new/feed/", array( "If-None-Match: \"other\", W/$etag" ) )['status'],
 	'any'     => fetch( "$url/whats-new/feed/", array( 'If-None-Match: *' ) )['status'],
 	'stale'   => fetch( "$url/whats-new/feed/", array( 'If-None-Match: "other"' ) )['status'],
 	'head'    => array( $head['status'], ( $head['headers']['etag'][0] ?? '' ) === $etag, fetch( "$url/whats-new/feed/", array( "If-None-Match: $etag" ), 'HEAD' )['status'] ),
 );
+// A site that serves no theme serves the same feed: one address, its own validator, and recorded.
+$bare_unthemed        = fetch( "$url/whats-new/tags/api/feed/atom", array( 'X-Test-No-Theme: 1' ) );
+$unthemed             = fetch( "$url/whats-new/tags/api/feed/atom/", array( 'X-Test-No-Theme: 1' ) );
+$out['no theme']      = array( $bare_unthemed['status'], $unthemed['status'], '"' . md5( $unthemed['body'] ) . '"' === ( $unthemed['headers']['etag'][0] ?? '' ), fetch( "$url/whats-new/tags/api/feed/atom/", array( 'X-Test-No-Theme: 1', 'If-None-Match: ' . ( $unthemed['headers']['etag'][0] ?? '"none"' ) ) )['status'] );
 // A feed is not a page: it names no Markdown twin.
 $out['feed twin']     = str_contains( implode( ' ', $raw['headers']['link'] ?? array() ), 'text/markdown' );
 $out['links']         = array(
@@ -541,6 +593,14 @@ $front = static fn ( string $link ): string => str_replace( $url, 'https://front
 add_filter( 'term_link', $front, PHP_INT_MAX );
 $out['front end'] = array( get_term_link( $cli, 'sp_tags' ), str_replace( $url, '', (string) get_term_feed_link( $cli, 'sp_tags' ) ) );
 remove_filter( 'term_link', $front, PHP_INT_MAX );
+// The same for a WordPress below a path of its own (`/site`): the front end's addresses don't have it.
+$below = static fn ( string $link ): string => str_replace( $url, "$url/site", $link );
+$front = static fn ( string $link ): string => \SpacePress\Wp\KindUrls::rebase( $link, 'https://front.example' );
+add_filter( 'home_url', $below );
+add_filter( 'term_link', $front, PHP_INT_MAX );
+$out['front end below'] = array( get_term_link( $cli, 'sp_tags' ), str_replace( $url, '', (string) get_term_feed_link( $cli, 'sp_tags' ) ), str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas', 'atom' ) ) );
+remove_filter( 'term_link', $front, PHP_INT_MAX );
+remove_filter( 'home_url', $below );
 // What an earlier build found about items named `feed` says nothing of this build's feeds: a kind
 // whose feed was off then. The link looks again.
 update_option(

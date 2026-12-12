@@ -71,8 +71,8 @@ final class Feeds {
 	/** @var ?array{0: array<string, array{ids: list<int|string>, listed: bool}>, 1: list<string>} what the feed being served read, recorded once it is known to answer ({@see validate()}) */
 	private ?array $read = null;
 
-	/** A feed no purge is sure to reach: no shared cache may keep it ({@see validate()}). */
-	private bool $unshared = false;
+	/** The feed being served is filled by core's own query ({@see guard()}), which the read index doesn't see. */
+	private bool $guarded = false;
 
 	/** @var ?string the request's `If-None-Match`, answered against the feed's own ETag ({@see validate()}) */
 	private ?string $match = null;
@@ -99,6 +99,8 @@ final class Feeds {
 		add_filter( 'wp_headers', array( $self, 'headers' ), PHP_INT_MAX, 2 );
 		// After everything that answers a request itself: what is left is core's feed template.
 		add_action( 'template_redirect', array( $self, 'validate' ), PHP_INT_MAX );
+		// A site that serves no theme never reaches `template_redirect`, and still serves its feeds.
+		add_action( 'wp', static fn () => wp_using_themes() || $self->validate(), PHP_INT_MAX, 0 );
 		add_filter( 'feed_link', array( $self, 'posts_link' ), 10, 2 );
 		add_filter( 'taxonomy_feed_link', array( $self, 'taxonomy_link' ), 10, 3 );
 		add_action( 'clean_post_cache', array( $self, 'changed' ), 10, 2 );
@@ -354,13 +356,17 @@ final class Feeds {
 	 * address the feed answers at, which names its format when `<term>/feed/` is a child term's page.
 	 */
 	public function taxonomy_link( mixed $link, mixed $feed = '', mixed $taxonomy = '' ): mixed {
-		$term = is_string( $link ) && is_string( $taxonomy ) ? KindUrls::instance()?->linked( $link, is_string( $feed ) ? $feed : '', $taxonomy ) : null;
+		$term = is_string( $link ) && is_string( $taxonomy ) ? KindUrls::instance()?->linked( $link, $taxonomy ) : null;
 
 		return $term instanceof \WP_Term ? self::term_link( $term, is_string( $feed ) ? $feed : '' ) ?? $link : $link;
 	}
 
 	/** `feed_link`: WordPress's posts feed, below the posts' permalink. The comments feed stays. */
 	public function posts_link( string $link, mixed $feed = '' ): string {
+		// A feed a plugin registered answers where core links it, not below the posts' permalink.
+		if ( is_string( $feed ) && '' !== $feed && ! self::core( $feed ) ) {
+			return $link;
+		}
 		foreach ( $this->kinds as $name => $kind ) {
 			if ( ! $kind['native'] || null === $kind['base'] || str_contains( (string) wp_parse_url( $link, PHP_URL_PATH ), '/comments/' ) ) {
 				continue;
@@ -490,8 +496,12 @@ final class Feeds {
 			wp_safe_redirect( ( $home['scheme'] ?? 'http' ) . '://' . ( $home['host'] ?? '' ) . ( isset( $home['port'] ) ? ':' . $home['port'] : '' ) . user_trailingslashit( $path, 'feed' ) . ( '' !== $query ? '?' . $query : '' ), 301 );
 			exit;
 		}
-		if ( $this->unshared && has_action( 'sp_purge_urls' ) !== false ) {
-			\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+		if ( $this->guarded ) {
+			// Core's query filled this feed, and the read index knows nothing of what it read: a
+			// shared cache keeps only the address a write's purge names.
+			if ( ! $this->purged( $uri ) ) {
+				\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+			}
 		} elseif ( null !== $this->read ) {
 			$this->keep( ...$this->read );
 		}
@@ -503,10 +513,19 @@ final class Feeds {
 		}
 		$match = $this->match;
 		$held  = '';
+		$whole = false;
+		// Before core closes the open buffers (1): the feed's template has finished by now.
+		add_action(
+			'shutdown',
+			static function () use ( &$whole ): void {
+				$whole = true;
+			},
+			0
+		);
 		ob_start(
-			// Called for each flush of the feed's template and once at its end: the document is kept
-			// whole until then, so its validator is of all of it.
-			static function ( string $chunk, int $phase ) use ( $match, $head, &$held ): string {
+			// Called for each flush of the feed's template and when the buffer ends: the document is
+			// kept whole until then, so its validator is of all of it.
+			static function ( string $chunk, int $phase ) use ( $match, $head, &$held, &$whole ): string {
 				if ( 0 === ( $phase & PHP_OUTPUT_HANDLER_CLEAN ) ) {
 					$held .= $chunk;
 				}
@@ -515,7 +534,9 @@ final class Feeds {
 				}
 				$body = $held;
 				$held = '';
-				if ( headers_sent() || 200 !== http_response_code() ) {
+				// A buffer a plugin ended before the template finished holds part of the document: the
+				// rest is sent as it is printed, so the feed has no validator and is never a 304.
+				if ( ! $whole || headers_sent() || 200 !== http_response_code() ) {
 					return $head ? '' : $body;
 				}
 				$etag = '"' . md5( $body ) . '"';
@@ -544,22 +565,16 @@ final class Feeds {
 		if ( ! $this->feed || ! $query->is_main_query() || ! $query->is_feed() ) {
 			return;
 		}
-		$viewer         = new \SpacePress\Viewer( null );
-		$this->items    = array();
-		$this->names    = array();
-		$this->serving  = null;
-		$this->read     = null;
-		$this->unshared = false;
-		$subject        = $query->is_singular() || $query->is_comment_feed() || $this->plugin->unavailable() !== null ? null : $this->subject( $query );
+		$viewer        = new \SpacePress\Viewer( null );
+		$this->items   = array();
+		$this->names   = array();
+		$this->serving = null;
+		$this->read    = null;
+		$this->guarded = false;
+		$subject       = $query->is_singular() || $query->is_comment_feed() || $this->plugin->unavailable() !== null ? null : $this->subject( $query );
 		if ( null === $subject ) {
 			$this->guard( $query, $viewer );
-			// Core's query fills this feed, and the read index knows nothing of what it reads. The
-			// feeds a write's purge names (Purges: the site's and a post's comments feed, a term's
-			// feed, each in the default format) stay a host's to keep; no shared cache keeps another.
-			// A feed a plugin registered is the plugin's to cache.
-			$plain          = ! $query->is_archive() && ! $query->is_search();
-			$named          = $query->is_comment_feed() ? $plain : $query->is_category() || $query->is_tag() || $query->is_tax() || ( $plain && ! $query->is_singular() && in_array( $query->get( 'post_type' ), array( '', 'post' ), true ) );
-			$this->unshared = self::core( $query->get( 'feed' ) ) && ( ! $named || ! in_array( $query->get( 'feed' ), array( 'feed', get_default_feed() ), true ) || absint( $query->get( 'paged' ) ) > 1 || str_contains( (string) ( $_SERVER['REQUEST_URI'] ?? '' ), '?' ) );
+			$this->guarded = true;
 			return;
 		}
 		[$kinds, $owner, $term] = $subject;
@@ -570,8 +585,8 @@ final class Feeds {
 		}
 		$size = max( 1, $size );
 		// `?paged=2` is the next page of a feed, as core's own feeds answer it. Each page reads the
-		// ones before it, so none past MAX_PAGE is read ({@see authorize()} answers those 404).
-		$paged = min( self::MAX_PAGE, max( 1, absint( $query->get( 'paged' ) ) ) );
+		// ones before it; {@see authorize()} answers 404 past MAX_PAGE.
+		$paged = max( 1, absint( $query->get( 'paged' ) ) );
 		\SpacePress\Render\Reads::during(
 			function () use ( $kinds, $owner, $term, $size, $paged, $viewer ): void {
 				// The feed is the term's, titled by it: the term's row is one this address depends
@@ -601,26 +616,16 @@ final class Feeds {
 			$also
 		);
 		$this->read = array( $reads, $also );
-		// The feed lists the items the kind's read selected, in that order, and no other: a post a
-		// query hook added never reaches the feed's template.
+		// The feed lists the items the kind's read selected, in that order, all of them and no
+		// other: a post a query hook added never reaches the feed's template, and one a hook's limit
+		// left out is still there.
 		$only = function ( mixed $posts, mixed $q = null ) use ( $query, &$only ): mixed {
 			if ( $q !== $query ) {
 				return $posts;
 			}
 			remove_filter( 'the_posts', $only, PHP_INT_MAX );
-			if ( ! is_array( $posts ) ) {
-				return $posts;
-			}
-			$place = array_flip( array_keys( $this->items ) );
-			$kept  = array();
-			foreach ( $posts as $post ) {
-				if ( $post instanceof \WP_Post && isset( $place[ $post->ID ] ) ) {
-					$kept[ $place[ $post->ID ] ] = $post;
-				}
-			}
-			ksort( $kept );
 
-			return array_values( $kept );
+			return \SpacePress\Render\CollectionLoop::exactly( array_keys( $this->items ), $posts );
 		};
 		add_filter( 'the_posts', $only, PHP_INT_MAX, 2 );
 		$types = array_values( array_unique( array_map( fn ( string $name ): string => $this->kinds[ $name ]['type'], $kinds ) ) );
@@ -632,9 +637,38 @@ final class Feeds {
 		$query->set( 'ignore_sticky_posts', true );
 	}
 
-	/** Whether `$feed` names one of core's formats, not a feed a plugin registered (`add_feed()`). */
+	/**
+	 * Whether `$feed` names one of core's formats, not a feed a plugin registered (`add_feed()`).
+	 * Core takes a padded name too (`_rss2`: do_feed()).
+	 */
 	private static function core( mixed $feed ): bool {
-		return is_string( $feed ) && 1 === preg_match( '/\A(comments-)?' . self::TYPES . '\z/', $feed );
+		if ( ! is_string( $feed ) ) {
+			return false;
+		}
+		$name = ltrim( $feed, '_' );
+
+		// A name that is all padding is the default feed.
+		return '' === $name || 1 === preg_match( '/\A(comments-)?' . self::TYPES . '\z/', $name );
+	}
+
+	/**
+	 * Whether a write's purge names the address of this feed, which core's query filled: a term's
+	 * feed and the posts feed, each at the one address core links (Purges::post_urls, term_urls).
+	 * A comment's write purges no site-wide feed, so no comments feed is one.
+	 */
+	private function purged( string $uri ): bool {
+		if ( str_contains( $uri, '?' ) || is_comment_feed() || is_search() ) {
+			return false;
+		}
+		$object = get_queried_object();
+		$link   = null;
+		if ( ( is_category() || is_tag() || is_tax() ) && $object instanceof \WP_Term ) {
+			$link = get_term_feed_link( $object->term_id, $object->taxonomy );
+		} elseif ( ! is_archive() && ! is_singular() && in_array( get_query_var( 'post_type' ), array( '', 'post' ), true ) ) {
+			$link = get_feed_link();
+		}
+
+		return is_string( $link ) && wp_parse_url( $link, PHP_URL_PATH ) === wp_parse_url( $uri, PHP_URL_PATH );
 	}
 
 	/**

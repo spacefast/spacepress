@@ -71,6 +71,17 @@ export const nested = CollectionLoop({
     return [post.authorId?.name, post.topics[0].posts[0].title];
   },
 });
+export const nullable = CollectionLoop({
+  kind: "posts",
+  with: { photos: true, comments: { with: { postId: { columns: { title: true } } } } },
+  children: (post) => {
+    // @ts-expect-error a required id can point to a post the visitor cannot see
+    post.comments[0].postId.title;
+    // @ts-expect-error an optional media list stays null until set
+    post.photos.map((photo) => photo.url);
+    return [post.comments[0].postId?.title, post.photos?.map((photo) => photo.url)];
+  },
+});
 export const unloaded = CollectionLoop({
   kind: "notes",
   // @ts-expect-error the term field contains ids until loaded

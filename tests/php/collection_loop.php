@@ -205,6 +205,7 @@ $db->insert(
 	'notes',
 	array(
 		'title'  => 'Public note',
+		'change' => $echo,
 		'status' => 'published',
 	)
 );
@@ -212,6 +213,7 @@ $db->insert(
 	'notes',
 	array(
 		'title'  => 'Draft note',
+		'change' => $alpha,
 		'status' => 'draft',
 	)
 );
@@ -332,6 +334,7 @@ function seen( array $r, string $base ): array {
 		'classes'  => array_map( static fn ( $d ) => $d->getAttribute( 'class' ), iterator_to_array( $x->query( $loop ) ) ),
 		'dates'    => $texts( "$loop//time" ),
 		'tags'     => $texts( "$loop//p[@class='tags']" ),
+		'linked'   => $texts( "//p[@class='linked']" ),
 		'denied'   => $texts( "//p[@class='restricted']" ),
 		'teams'    => array_values( array_filter( $texts( "$loop//p[@class='teams']" ) ) ),
 		'empty'    => $texts( "//section[@id='term']//p[@class='empty']" ),

@@ -1021,9 +1021,9 @@ export interface FileRow {
 
 /** What `with` puts in place of a media or file column. A file stays its id for a visitor the bucket's read rule refuses. */
 type LoadedColumn<C> = ColumnKindOf<C> extends "mediaList"
-  ? MediaRow[]
+  ? MediaRow[] | (ColumnNotNull<C> extends true ? never : null)
   : ColumnKindOf<C> extends "media"
-    ? MediaRow | (ColumnNotNull<C> extends true ? never : null)
+    ? MediaRow | null
     : ColumnKindOf<C> extends "file"
       ? FileRow | number | (ColumnNotNull<C> extends true ? never : null)
       : never;
@@ -1040,10 +1040,9 @@ type ColumnsArg<V> = V extends { columns: infer C } ? C : {};
 type WithArg<V> = V extends { with: infer W } ? W : {};
 
 type RelationResult<TSchema extends Schema, TRels, TRel, V> =
-  TRel extends One<infer T, infer TOptional>
-    ?
-        | QueryRow<TSchema, TRels, T & keyof TSchema, ColumnsArg<V>, WithArg<V>>
-        | (TOptional extends false ? never : null)
+  // A required id can point to a row hidden by a read rule or nested filter.
+  TRel extends One<infer T>
+    ? QueryRow<TSchema, TRels, T & keyof TSchema, ColumnsArg<V>, WithArg<V>> | null
     : TRel extends Many<infer T>
       ? QueryRow<TSchema, TRels, T & keyof TSchema, ColumnsArg<V>, WithArg<V>>[]
       : never;

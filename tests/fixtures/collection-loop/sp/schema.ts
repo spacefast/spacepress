@@ -33,7 +33,7 @@ export const changes = collection(
 
 // A role for a read rule: WordPress's own draft visibility applies.
 export const notes = collection(
-  { title: f.text(), slug: f.slug({ source: "title" }).optional() },
+  { title: f.text(), slug: f.slug({ source: "title" }).optional(), change: f.ref(changes), gallery: f.media().many().optional() },
   { title: "title", feed: false, access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } },
 );
 

@@ -1060,7 +1060,8 @@ pub fn loaded_column(col: &Column) -> Option<Ty> {
         ColType::MediaList => Ty::Array(Box::new(media_row())),
         // The id stays an id for a visitor the bucket's read rule refuses.
         ColType::File => Ty::union([file_row(), Ty::Num]),
-        ColType::Media => media_row(),
+        // An attachment can be missing even when its id is required.
+        ColType::Media => return Some(media_row().nullable()),
         _ => return None,
     };
     Some(if col.not_null { ty } else { ty.nullable() })
@@ -1071,8 +1072,8 @@ pub fn with_relations(schema: &Schema, table: &str, base: Ty, rel: &str, nested:
     let Ty::Obj(mut fields) = base else { return base };
     let r = &schema.collections[table].relations[rel];
     let t = match r.kind {
-        RelKind::One if r.optional => nested.nullable(),
-        RelKind::One => nested,
+        // The visitor or a nested filter can exclude a required reference's target.
+        RelKind::One => nested.nullable(),
         RelKind::Many => Ty::Array(Box::new(nested)),
     };
     fields.insert(rel.to_string(), (t, false));

@@ -13,6 +13,9 @@ export default async function Cli() {
       <CollectionLoop kind="changes" with={{ teams: { columns: { name: true } } }} empty={<p className="restricted">No teams</p>}>
         {(change) => <p className="teams">{change.teams.map((team) => team.name).join(", ")}</p>}
       </CollectionLoop>
+      <CollectionLoop kind="notes" with={{ change: true, gallery: true }}>
+        {(note) => <p className="linked">{note.change?.title ?? "Hidden"} / {note.gallery?.length ?? "Unset"}</p>}
+      </CollectionLoop>
     </main>
   );
 }

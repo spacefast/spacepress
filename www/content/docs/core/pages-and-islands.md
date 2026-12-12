@@ -134,7 +134,7 @@ export default function WhatsNew() {
 - The child receives `(item, index, items)` for the current page. Compare the date with `items[index - 1]?.date` to print a heading only when a new day starts.
 - `where`, `orderBy` and `with` work as in `db.<kind>.list()`. Keys sort in the order written. Here the slug breaks ties when two changes share a date and position.
 - A terms field holds IDs by default. With `with={{ tags: true }}`, both `item` and each row in `items` contain tag objects. For a separate component, import `KindRow` from `spacepress` and use `KindRow<"changes", { tags: true }>` for its prop.
-- The visitor's read rules apply to items, drafts, fields and related rows.
+- The visitor's read rules apply to items, drafts, fields and related rows. Even a required ID can point to a hidden row. Use `item.author?.name` for a loaded reference and `item.gallery?.map(...)` for an optional media list.
 - SpacePress evaluates `empty` only when the visitor sees no items. It replaces the loop wrapper and keeps the feed link in the page head.
 - `perPage` is 20 by default and at most 100. Later pages are `?page=2`, with the same links `<Pagination>` renders. `perPage="all"` puts every item on one page.
 - Changes to items or loaded relations purge cached pages that read them.

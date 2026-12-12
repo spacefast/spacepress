@@ -3968,6 +3968,8 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     assert_eq!(index["dates"], json!(["2026-12-03", "2026-12-03"]), "{seen}");
     // Loaded terms reach both the item and items array under the visitor's read rules.
     assert_eq!(index["tags"], json!(["API", "CLI"]), "{seen}");
+    // A required id points at an embargoed row and the optional gallery was never set.
+    assert_eq!(seen["where"]["linked"], json!(["Hidden / Unset"]));
     assert_eq!(seen["where"]["teams"], json!([]));
     assert_eq!(seen["where"]["denied"], json!(["No teams"]));
     assert_eq!(seen["editor teams"], json!(["Core"]), "{seen}");

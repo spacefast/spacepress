@@ -363,6 +363,8 @@ export function CollectionListView({
   const isNative = Boolean(client.nativeConfig(c.name));
   const canCreate = allowed(c.access.create, client.role);
   const canDelete = allowed(c.access.delete, client.role);
+  const actionWidth = canDelete ? 224 : 140;
+  const selectionWidth = canDelete ? 52 : 0;
 
   const titleField = c.title && c.title in c.columns ? c.title : c.primaryKey;
   const defaultSecondaryColumns = useMemo(() => {
@@ -644,12 +646,14 @@ export function CollectionListView({
             <table
               className="sp-ui-table"
               aria-busy={!isCurrentReady}
-              style={{ minWidth: 320 + secondaryColumns.length * 140 + (canDelete ? 120 : 0) }}
+              style={{
+                minWidth: `calc(var(--sp-title-width) + ${secondaryColumns.length} * var(--sp-column-width) + ${selectionWidth + actionWidth}px)`,
+              }}
             >
               <thead>
                 <tr>
                   {canDelete ? (
-                    <th style={{ width: 36 }}>
+                    <th className="sp-ui-selection" style={{ width: selectionWidth }}>
                       <Checkbox
                         className="sp-ui-checkbox"
                         aria-label={`Select all ${c.label}`}
@@ -667,6 +671,7 @@ export function CollectionListView({
                     const titleHeading = c.columns[titleField]?.label ?? humanLabel(titleField);
                     return (
                       <th
+                        className={secondaryColumns.length ? "sp-ui-title-column" : undefined}
                         aria-sort={
                           titleSortable && orderBy === titleField
                             ? direction === "asc"
@@ -727,7 +732,7 @@ export function CollectionListView({
                       </th>
                     );
                   })}
-                  <th style={{ textAlign: "right", width: canDelete ? 204 : 140 }}>Actions</th>
+                  <th style={{ textAlign: "right", width: actionWidth }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -755,7 +760,7 @@ export function CollectionListView({
                   return (
                     <tr key={id}>
                       {canDelete ? (
-                        <td>
+                        <td className="sp-ui-selection">
                           <Checkbox
                             className="sp-ui-checkbox"
                             aria-label={`Select ${titleText}`}

@@ -857,7 +857,8 @@ test('restored native WordPress routes persist settings and published content an
         await expect(options).toBeInViewport({ ratio: 1 });
         await options.click();
         await expect(page.getByRole('menuitem', { name: 'View Post', exact: true })).toHaveAttribute('href', post.link);
-        await page.keyboard.press('Escape');
+        await options.click();
+        await expect(options).toHaveAttribute('aria-expanded', 'false');
     }
     await page.setViewportSize({ width: 390, height: 844 });
     // Trial clicks check that the narrow toolbar doesn't cover adjacent actions.

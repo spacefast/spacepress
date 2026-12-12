@@ -451,6 +451,8 @@
 }
 
 .sp-ui-table {
+  --sp-title-width: 180px;
+  --sp-column-width: 140px;
   table-layout: fixed;
   width: 100%;
   border-collapse: collapse;
@@ -473,6 +475,10 @@
 .sp-ui-table th:first-child,
 .sp-ui-table td:first-child {
   padding-left: 24px;
+}
+
+.sp-ui-table .sp-ui-selection {
+  padding-right: 4px;
 }
 
 .sp-ui-table th:last-child,
@@ -886,6 +892,23 @@
   .sp-ui-tabs,
   .sp-ui-pagination {
     padding-inline: 16px;
+  }
+
+  .sp-ui-table {
+    --sp-title-width: max(150px, 42cqi);
+    --sp-column-width: max(108px, 29cqi);
+  }
+
+  .sp-ui-table .sp-ui-title-column {
+    width: var(--sp-title-width);
+  }
+
+  .sp-ui-table :is(th, td):first-child {
+    padding-left: 16px;
+  }
+
+  .sp-ui-table :is(th, td):not(:first-child, :last-child) {
+    padding-inline: 8px;
   }
 
   .sp-ui-search {

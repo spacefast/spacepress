@@ -89,10 +89,19 @@ const worker = await Bun.build({ entrypoints: [join(site, "browser", "preview-wo
 if (!worker.success) throw new AggregateError(worker.logs, "the preview worker did not bundle");
 writeFileSync(join(out, "preview-worker.js"), await worker.outputs[0].text());
 
-const notice = ["@pierre/diffs", "@pierre/trees", "sucrase", "quickjs-emscripten-core", "@jitl/quickjs-singlefile-cjs-release-sync"].map((pkg) => {
+const libraries = [
+  "@pierre/diffs", "@pierre/trees", "@pierre/theme", "@pierre/theming", "@pierre/patches", "@pierre/highlights",
+  "sucrase", "quickjs-emscripten-core", "@jitl/quickjs-singlefile-cjs-release-sync",
+];
+const notice = libraries.map((pkg) => {
   const dir = join(site, "node_modules", pkg);
   const version = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
-  return `${pkg} ${version}\n\n${readFileSync(join(dir, pkg.startsWith("@pierre/") ? "LICENSE.md" : "LICENSE"), "utf8")}`;
+  const license = existsSync(join(dir, "LICENSE.md")) ? "LICENSE.md" : "LICENSE";
+  const parts = [`${pkg} ${version}`, readFileSync(join(dir, license), "utf8")];
+  // Pierre ships third-party artwork and derived code attributions separately.
+  const attribution = join(dir, "NOTICE.md");
+  if (existsSync(attribution)) parts.push(readFileSync(attribution, "utf8"));
+  return parts.join("\n\n");
 }).join("\n\n----------------------------------------\n\n");
 const wapuu = "Wapuu © Kazuko Kaneuchi, GPL-2.0-or-later\nhttps://github.com/jawordpressorg/wapuu\n\n" +
   "SpacePress astronaut, site logo and pixel art rocket badge adapted from Wapuu, 2026-12-12. WordPress logo from WordPress core.\n" +

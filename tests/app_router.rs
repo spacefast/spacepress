@@ -144,9 +144,31 @@ fn app_router_serves_pages_on_wordpress() {
         .map(spacepress::file_list::row)
         .collect::<String>(),
     );
-    assert!(downloads.contains(&expected_downloads), "{downloads}");
-    assert_eq!(expected_downloads.matches("<li>").count(), 2);
-    assert!(downloads.contains("grid-template-columns:repeat(auto-fill,minmax(122px,1fr))"));
+    assert_eq!(
+        expected_downloads,
+        concat!(
+            "<ul>",
+            "<li><a href=\"/downloads/r%C3%A9sum%C3%A9%20%26%20notes.pdf\">résumé &amp; notes.pdf</a></li>",
+            "<li><a href=\"/downloads/price%23list%21%282026%29.csv\">price#list!(2026).csv</a></li>",
+            "</ul>",
+        )
+    );
+    let tiles = downloads
+        .split_once(r#"<div class="sp-file-list">"#)
+        .and_then(|(_, rest)| rest.split_once("</div>"))
+        .expect("authored FileList")
+        .0;
+    let pdf = r#"<span aria-hidden="true"><span>pdf</span></span>"#;
+    let csv = r#"<span aria-hidden="true"><span>csv</span></span>"#;
+    assert_eq!(
+        tiles,
+        expected_downloads
+            .replace(">résumé", &format!(">{pdf}résumé"))
+            .replace(">price", &format!(">{csv}price"))
+    );
+    assert!(downloads.contains(r#"<span aria-hidden="true"></span>README</a>"#));
+    assert!(downloads.contains(r#"<ul><li><a href="/about/">About</a></li></ul>"#));
+    assert_eq!(seen["file list styles"], serde_json::json!({"downloads": 1, "home": 0}));
     let access = &seen["page access"];
     for (link, path) in [
         ("Office", "/office/?view=todo#queue"),

@@ -247,7 +247,7 @@ impl Compiler<'_, '_> {
                 kind: ExprKind::Str(k),
                 span: s,
             }) => {
-                let Some((collection, c)) = self.schema.collections.iter().find(|(n, c)| *n == k || &c.key == k) else {
+                let Some((collection, c)) = self.schema.named(k) else {
                     return err_help(
                         *s,
                         format!("there is no kind `{k}` to search"),
@@ -311,12 +311,7 @@ impl Compiler<'_, '_> {
             Some(other) => return err_help(other.span, "`<CollectionLoop kind>` is a literal kind name", example),
             None => return err_help(span, "`<CollectionLoop>` needs a `kind`", example),
         };
-        let Some((table, c)) = self
-            .schema
-            .collections
-            .iter()
-            .find(|(n, c)| **n == name || c.key == name)
-        else {
+        let Some((table, c)) = self.schema.named(&name) else {
             let mut d = Diag::new(at, format!("there is no kind `{name}` to loop over"));
             d = match suggest(&name, self.schema.collections.values().map(|c| c.key.as_str())) {
                 Some(s) => d.help(format!("did you mean `{s}`?")),

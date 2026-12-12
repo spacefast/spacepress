@@ -138,7 +138,7 @@ final class Purges {
 			$term = get_term( $termId, $taxonomy ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			if ( self::listening() && $term instanceof \WP_Term ) {
 				$planned = self::planned_kind_urls( $plugin, 'taxonomy', $taxonomy );
-				self::add( $plugin, array( ...self::listings( self::term_urls( array( $term->term_taxonomy_id ), $taxonomy ) ), ...$planned ) );
+				self::add( $plugin, array( ...self::listings( self::term_urls( self::with_feed_parent( $term ), $taxonomy ) ), ...$planned ) );
 				// What read the term and is neither its archive nor a planned route: a page that
 				// shows its name, the feeds of the kinds that have it (their `<category>`). A write
 				// through the API reports itself; this is wp-admin's and core's.
@@ -155,6 +155,10 @@ final class Purges {
 			static function ( int $termId, int $ttId, string $taxonomy ) use ( $plugin ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				if ( self::listening() ) {
 					self::add( $plugin, self::planned_kind_urls( $plugin, 'taxonomy', $taxonomy ), false );
+					$created = get_term( $termId, $taxonomy ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+					if ( $created instanceof \WP_Term && 'feed' === $created->slug ) {
+						self::add( $plugin, self::term_urls( self::with_feed_parent( $created ), $taxonomy ) );
+					}
 				}
 			},
 			10,
@@ -497,15 +501,23 @@ final class Purges {
 				if ( is_string( $feed ) && '' !== $feed ) {
 					$urls[] = str_replace( '&amp;', '&', $feed );
 				}
-				// Where the feed is when a child term named `feed` has that address.
-				$own = Feeds::term_link( $term );
-				if ( null !== $own && $own !== $feed ) {
-					$urls[] = $own;
-				}
 			}
 		}
 
 		return $urls;
+	}
+
+	/**
+	 * A term and, when it is named `feed`, its parent: a child named `feed` has its parent's
+	 * `<term>/feed/` (KindUrls::term_request), so the parent's feed and the page that links it move
+	 * with it.
+	 *
+	 * @return list<int> term taxonomy ids
+	 */
+	private static function with_feed_parent( \WP_Term $term ): array {
+		$parent = 'feed' === $term->slug && $term->parent > 0 ? get_term( $term->parent, $term->taxonomy ) : null;
+
+		return $parent instanceof \WP_Term ? array( $term->term_taxonomy_id, $parent->term_taxonomy_id ) : array( $term->term_taxonomy_id );
 	}
 
 	/**

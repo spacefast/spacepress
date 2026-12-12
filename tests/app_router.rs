@@ -3885,6 +3885,8 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     };
     assert_eq!(search("whats-new"), serde_json::json!(["page"]), "{report}");
     assert_eq!(search("/"), serde_json::json!(["page"]), "{report}");
+    assert_eq!(search("paged"), serde_json::json!(["page"]), "{report}");
+    assert_eq!(search("nested"), serde_json::json!(["page"]), "{report}");
     assert_eq!(search("whats-new/teams/[slug]"), serde_json::json!([]), "{report}");
     build(&project);
     let out = Command::new("php")
@@ -4009,8 +4011,33 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
         "{seen}"
     );
     assert_eq!(index["context"], "[]", "{seen}");
-    // A Live region's refresh of `?page=2` at the term's permalink: the term's second item by title.
-    assert_eq!(seen["live"], json!(["Bravo"]), "{seen}");
+    // A Live region's refresh of `?page=3` at the term's permalink: the term's third item by title
+    // (the third of every item is Charlie).
+    assert_eq!(seen["live"], json!(["Delta"]), "{seen}");
+    // A page past the last one is the last one, for the loop and for the links under it.
+    let past = &seen["past the end"];
+    assert_eq!(
+        (&past["status"], &past["titles"], &past["current"]),
+        (&json!(200), &json!(["Delta", "Alpha"]), &json!("2")),
+        "{seen}"
+    );
+    // A page that declares `page` itself: the loop is on the page the page shows, for a default
+    // (`f.integer().default(2)`), for `?page=02`, and for `?page=1`.
+    assert_eq!(seen["declared"], json!(["2", ["Bravo"], "2"]), "{seen}");
+    assert_eq!(seen["declared 02"], json!(["2", ["Bravo"], "2"]), "{seen}");
+    assert_eq!(seen["declared 1"], json!(["1", ["Alpha"], "1"]), "{seen}");
+    // A plugin that sets the loop's limit to one and skips a post: still the page the read selected.
+    assert_eq!(seen["limited"], json!(["Charlie", "Bravo"]), "{seen}");
+    // A loop inside another loop's item: each outer item is wrapped as its own post, holds the
+    // inner loop's one public note, and is the post WordPress's template tags are on after it.
+    assert_eq!(
+        seen["nested"],
+        json!([["Alpha", true, 1, true], ["Bravo", true, 1, true]]),
+        "{seen}"
+    );
+    // A theme's own `get_post_class()` inside an item is the theme's: it keeps the term classes
+    // the loop's wrappers leave out.
+    assert_eq!(index["theme"], json!(["sp_tags-api", "sp_tags-cli"]), "{seen}");
     // An explicit `where` is `db.changes.list()`'s: the CLI items at position 0.
     assert_eq!(seen["where"]["titles"], json!(["Delta", "Alpha"]), "{seen}");
 
@@ -4082,7 +4109,13 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     // The content field only editors read is in no part of the feed.
     assert_eq!(seen["feed leaks"], false, "{seen}");
     // `/feed/atom/` is the Atom feed; a bare `/atom/` stays an item's address (no item: 404).
-    assert_eq!(seen["kind atom"], 200, "{seen}");
+    assert_eq!(
+        seen["kind atom"],
+        json!(["feed", "http://www.w3.org/2005/Atom", 3]),
+        "{seen}"
+    );
+    // A feed has one address: the spelling without the slash goes there.
+    assert_eq!(seen["bare feed"], json!([301, "/whats-new/feed/"]), "{seen}");
     assert_eq!(seen["bare type"], 404, "{seen}");
     assert_eq!(seen["second page"], json!(["Alpha"]), "{seen}");
     // A feed is one document for everyone: an editor's cookie adds nothing to it.
@@ -4113,24 +4146,102 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     assert_eq!(seen["no feed"], 404, "{seen}");
     // No feed at all: past the last page that is read, a kind with `feed: false` at core's own
     // address, and a term only editors read, whoever asks.
-    assert_eq!(seen["far page"], 404, "{seen}");
+    // Core reads `-21` as page 21.
+    assert_eq!(seen["far page"], json!([404, 404]), "{seen}");
+    // A plugin that adds a post to the feed's query: the kind's feed and a term's feed still list
+    // what the kind's read selected, at the kind's size.
+    assert_eq!(
+        seen["widened feed"],
+        json!([["Charlie", "Bravo", "Delta"], ["Charlie", "Delta"]]),
+        "{seen}"
+    );
     assert_eq!(seen["off directly"], 404, "{seen}");
     assert_eq!(seen["hidden feed"], json!([404, 404]), "{seen}");
     assert_eq!(seen["editor term"], json!(["Bravo", "Delta", "Alpha"]), "{seen}");
     // Core's own feeds, asked for by an editor: a feed of two post types lists the public item and
     // neither the embargoed one nor the draft; the site's comments feed has the comment on a public
     // item and nothing of the embargoed one.
-    assert_eq!(seen["mixed feed"], json!([200, ["Alpha"]]), "{seen}");
+    assert_eq!(
+        seen["mixed feed"],
+        json!([
+            200,
+            [
+                "Alpha",
+                "Bravo",
+                "Charlie",
+                "Delta",
+                "First post",
+                "Hello world!",
+                "Second post",
+                "Third post"
+            ]
+        ]),
+        "{seen}"
+    );
     assert_eq!(seen["comments feed"], json!([200, true, false, false]), "{seen}");
-    // A child term named `feed` keeps `<term>/feed/` as its page; the parent's feed names its format.
+    // Core's query fills those feeds, so no recorded read can purge them. A host keeps the ones a
+    // write's purge names (the site's comments feed); a feed of two post types and the comments
+    // feed in another format are answered privately.
+    assert_eq!(
+        seen["core caching"],
+        json!(["private, no-store, max-age=0", "private, no-store, max-age=0", false]),
+        "{seen}"
+    );
+    // A password-protected post is in no feed, with or without its password in the reader's
+    // cookie: the posts feed's second page is the two oldest open posts, and there is no third.
+    assert_eq!(
+        seen["locked post"],
+        json!([["Second post", "First post"], 404, false]),
+        "{seen}"
+    );
+    // A REST request with `?feed=` in its query string is answered as the signed-in user's.
+    assert_eq!(seen["rest"], json!([200, true]), "{seen}");
+    // A feed a plugin registered prints core's query at core's size, not the posts feed's two, and
+    // still without the post a visitor may not read.
+    assert_eq!(
+        seen["plugin feed"], "Hello world!|Third post|Second post|First post",
+        "{seen}"
+    );
+    // A child term named `feed` keeps `<term>/feed/` as its page. Core's link to the parent's feed
+    // names the format and answers with the parent's items; the child's page links the child's own
+    // feed, which is a feed.
     assert_eq!(
         seen["child term"],
-        json!([200, "text/html", ["Alpha"], "/whats-new/areas/runtime/feed/rss2/"]),
+        json!([
+            200,
+            "text/html",
+            "/whats-new/areas/runtime/feed/rss2/",
+            ["Alpha"],
+            "/whats-new/areas/runtime/feed/atom/",
+            "/whats-new/areas/runtime/feed/feed/",
+            [200, "application/rss+xml", "/whats-new/areas/runtime/feed/feed/", []]
+        ]),
+        "{seen}"
+    );
+    // With a term named `rss2` below the child, the parent's feed still answers where it is linked.
+    assert_eq!(
+        seen["format named"],
+        json!(["application/rss+xml", ["Alpha"]]),
         "{seen}"
     );
     // A feed's ETag is its document's: each page has its own, sending one back is a 304, and the
     // feed carries no Last-Modified of core's (the newest post of a public type, never a kind's).
     assert_eq!(seen["etag"], json!([true, 304, false]), "{seen}");
+    // The ETag is the hash of the whole document, also when a plugin flushes the feed's head
+    // early. A list with a weak validator and `*` match it, another ETag doesn't, and a HEAD is
+    // answered like a GET.
+    assert_eq!(
+        seen["validators"],
+        json!({
+            "whole": true,
+            "flushed": [200, true, true],
+            "list": 304,
+            "any": 304,
+            "stale": 200,
+            "head": [200, true, 304]
+        }),
+        "{seen}"
+    );
     assert_eq!(seen["feed twin"], false, "{seen}");
     // WordPress's posts feed lives below the posts' permalink, with its own size; core's link
     // functions point there.
@@ -4200,6 +4311,15 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
         assert!(renamed.contains(&path), "{path} was not purged: {seen}");
     }
     assert_eq!(seen["renamed feed"], json!(["API", "Command line"]), "{seen}");
+    // A term no item has: its own feed is titled by it, so renaming it purges that feed in the
+    // format it was served in.
+    assert!(
+        seen["renamed empty"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("/whats-new/tags/unused/feed/atom/")),
+        "{seen}"
+    );
 
     // An item named `feed` has `/whats-new/feed/`. The kind's feed is at `/whats-new/feed/rss2/`,
     // which is what the feed calls itself and what a page that lists the kind links.
@@ -4214,6 +4334,72 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
         ]),
         "{seen}"
     );
+    // Deleting the child term named `feed` gives its parent's feed the plain address back, and
+    // creating one under another term takes that term's: both purge the parent's page (it links
+    // the feed) and the feed addresses below it, and core's link follows.
+    let moved = &seen["feed child moved"];
+    let purged = |step: &str, path: &str| moved[step].as_array().unwrap().contains(&json!(path));
+    for path in [
+        "/whats-new/areas/runtime/",
+        "/whats-new/areas/runtime/feed/",
+        "/whats-new/areas/runtime/feed/rss2/",
+    ] {
+        assert!(purged("deleted", path), "{path} was not purged: {seen}");
+    }
+    for path in [
+        "/whats-new/areas/compiler/",
+        "/whats-new/areas/compiler/feed/",
+        "/whats-new/areas/compiler/feed/rss2/",
+    ] {
+        assert!(purged("created", path), "{path} was not purged: {seen}");
+    }
+    assert_eq!(
+        (&moved["runtime"], &moved["compiler"]),
+        (
+            &json!("/whats-new/areas/runtime/feed/"),
+            &json!("/whats-new/areas/compiler/feed/rss2/")
+        ),
+        "{seen}"
+    );
+    // 44 open posts, two a page: page 20 answers, and no page past it is read, `-21` included.
+    assert_eq!(seen["page ceiling"], json!([2, 404, 404]), "{seen}");
+    // With an external front end the term's page is there and its feed is on this site.
+    assert_eq!(
+        seen["front end"],
+        json!(["https://front.example/whats-new/tags/cli/", "/whats-new/tags/cli/feed/"]),
+        "{seen}"
+    );
+    // What an earlier build recorded about items named `feed` is not this build's: it looks again.
+    assert_eq!(
+        seen["other build"],
+        json!(["/blog/feed/", "/comments/feed/", "/whats-new/feed/rss2/"]),
+        "{seen}"
+    );
+    // Each feed address that answered is in the read index, under the one spelling it has; an
+    // address that answered 404 (`?paged=21`) or redirected (`/whats-new/feed`) is not.
+    let recorded: Vec<&str> = seen["recorded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|path| path.as_str())
+        .collect();
+    for path in [
+        "/whats-new/?page=2",
+        "/whats-new/feed/?paged=2",
+        "/whats-new/feed/atom/",
+        "/whats-new/tags/cli/feed/",
+        "/whats-new/tags/unused/feed/atom/",
+        "/whats-new/areas/runtime/feed/rss2/",
+    ] {
+        assert!(recorded.contains(&path), "{path} was not recorded: {seen}");
+    }
+    for path in [
+        "/whats-new/feed",
+        "/whats-new/feed/?paged=21",
+        "/whats-new/feed/?paged=-21",
+    ] {
+        assert!(!recorded.contains(&path), "{path} was recorded: {seen}");
+    }
 }
 
 /// `<CollectionLoop>` names a collection with a permalink, literally, sorts and filters by that
@@ -4329,7 +4515,7 @@ fn refuses_collection_loops_it_cannot_render() {
         &dir,
         &[schema, config, ("sp/app/page.tsx", &paged("f.text().optional()", ""))],
         "`search.page` is not a whole number, and this page's <CollectionLoop> reads `?page=N` as its page number",
-        "sp/app/page.tsx:3:14",
+        "sp/app/page.tsx:3:31",
     );
     for (field, per_page) in [
         ("f.integer().optional()", ""),
@@ -4352,6 +4538,28 @@ fn refuses_collection_loops_it_cannot_render() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    // A kind is named by its export, also when another collection stores its rows under that name.
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, source) in [
+        (
+            "sp/schema.ts",
+            "import { collection, f } from \"spacepress\";\nexport const alpha = collection({ title: f.text(), onlyAlpha: f.text() }, { title: \"title\", storageName: \"beta\" });\nexport const beta = collection({ title: f.text(), onlyBeta: f.text() }, { title: \"title\", storageName: \"gamma\" });\n",
+        ),
+        (
+            "spacepress.config.ts",
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ permalinks: { alpha: \"/alpha/[slug]\", beta: \"/beta/[slug]\" } });\n",
+        ),
+        (
+            "sp/app/page.tsx",
+            "import { CollectionLoop } from \"spacepress/app\";\nexport default function P() {\n  return <CollectionLoop kind=\"beta\">{(item) => <p>{item.onlyBeta}</p>}</CollectionLoop>;\n}\n",
+        ),
+    ] {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    let out = first().arg("check").arg(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

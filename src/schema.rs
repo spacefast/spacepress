@@ -894,6 +894,15 @@ impl Schema {
         self.collections.values().find(|c| c.key == key)
     }
 
+    /// The collection an app names `name`: the one exported under it, else the one stored under
+    /// it. Another collection may store its rows under an export's name (`storageName`).
+    pub fn named(&self, name: &str) -> Option<(&String, &Collection)> {
+        self.collections
+            .iter()
+            .find(|(_, c)| c.key == name)
+            .or_else(|| self.collections.iter().find(|(stored, _)| stored.as_str() == name))
+    }
+
     /// Ensures a built-in WordPress kind (`posts`, `pages`, or `users`) is materialized in
     /// `self.collections`. No-op if the app already defined or extended a kind with that key.
     /// Returns true if the kind is a built-in and now present in `self.collections`.

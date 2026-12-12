@@ -50,12 +50,38 @@ pub(super) fn paged_search_clash(program: &loader::Program, file: &str) -> Diag 
         .app_files
         .iter()
         .find(|(path, _)| path == file)
-        .map_or(Span::NONE, |(_, module)| export_at(program, *module, "search"));
+        .map_or(Span::NONE, |(_, module)| {
+            search_page_at(program, *module).unwrap_or_else(|| export_at(program, *module, "search"))
+        });
     Diag::new(
         span,
         "`search.page` is not a whole number, and this page's <CollectionLoop> reads `?page=N` as its page number",
     )
-    .help("declare it `page: f.integer().optional()`, give the field another name, or pass the loop `perPage=\"all\"`")
+    .help("declare it `page: f.integer().default(1)`, give the field another name, or pass the loop `perPage=\"all\"`")
+}
+
+/// Where `export const search = { page: … }` declares `page`: the field's own value.
+fn search_page_at(program: &loader::Program, module: usize) -> Option<Span> {
+    use crate::ir::{ExprKind, Pat, Prop, PropKey, Stmt};
+    program.modules[module].body.iter().find_map(|stmt| {
+        let Stmt::Exported(inner) = stmt else { return None };
+        let Stmt::Decl {
+            pat: Pat::Id(name, _),
+            init: Some(init),
+            ..
+        } = inner.as_ref()
+        else {
+            return None;
+        };
+        let ExprKind::Object(props) = &init.kind else {
+            return None;
+        };
+        (name == "search").then_some(())?;
+        props.iter().find_map(|prop| match prop {
+            Prop::KV(PropKey::Static(key), value) if key == "page" => Some(value.span),
+            _ => None,
+        })
+    })
 }
 
 /// `export const route = { id: "notes.show" }` on a page: an ID that stays when the file moves.

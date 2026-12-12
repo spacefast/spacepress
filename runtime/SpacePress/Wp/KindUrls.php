@@ -95,7 +95,8 @@ final class KindUrls {
 		// the kinds' own rules, the first match wins: `/whats-new/:slug` would take `feed` as a slug.
 		foreach ( Feeds::bases() as $name => $base ) {
 			$path = implode( '/', array_map( static fn ( string $part ): string => preg_quote( $part, '#' ), explode( '/', $base ) ) );
-			add_rewrite_rule( '^' . $path . '/feed/' . Feeds::TYPES . '/?$', 'index.php?sp_feed=' . $name . '&feed=$matches[1]', 'top' );
+			// `sp_feed_format` says the URL named a format: `/whats-new/feed/feed/` is not `/whats-new/feed/`.
+			add_rewrite_rule( '^' . $path . '/feed/' . Feeds::TYPES . '/?$', 'index.php?sp_feed=' . $name . '&feed=$matches[1]&sp_feed_format=1', 'top' );
 			add_rewrite_rule( '^' . $path . '/feed/?$', 'index.php?sp_feed=' . $name . '&feed=feed', 'top' );
 		}
 		foreach ( $this->kinds as $name => $kind ) {
@@ -151,11 +152,11 @@ final class KindUrls {
 				$vars[] = 'sp_term_' . $field . '=$matches[' . $n . ']';
 			}
 			// The term's feed first: a `:path` pattern would take `feed` as a term's slug.
-			add_rewrite_rule( '^' . $regex . '/feed/' . Feeds::TYPES . '/?$', 'index.php?' . implode( '&', $vars ) . '&feed=$matches[' . ( $n + 1 ) . ']', 'top' );
+			add_rewrite_rule( '^' . $regex . '/feed/' . Feeds::TYPES . '/?$', 'index.php?' . implode( '&', $vars ) . '&feed=$matches[' . ( $n + 1 ) . ']&sp_feed_format=1', 'top' );
 			add_rewrite_rule( '^' . $regex . '/feed/?$', 'index.php?' . implode( '&', $vars ) . '&feed=feed', 'top' );
 			add_rewrite_rule( '^' . $regex . '/?$', 'index.php?' . implode( '&', $vars ), 'top' );
 		}
-		foreach ( array( 'sp_kind', 'sp_kind_path', 'sp_term', 'sp_term_slug', 'sp_term_id', 'sp_term_path', 'sp_feed' ) as $tag ) {
+		foreach ( array( 'sp_kind', 'sp_kind_path', 'sp_term', 'sp_term_slug', 'sp_term_id', 'sp_term_path', 'sp_feed_format', 'sp_feed' ) as $tag ) {
 			add_rewrite_tag( "%$tag%", '([^&]+)' );
 		}
 		// The rules come from the build: flush once whenever the set of patterns changes, kinds' and
@@ -177,7 +178,7 @@ final class KindUrls {
 		$paths = array_filter( $i?->kinds ?? array(), static fn ( array $kind ): bool => ! self::root( $kind ) && in_array( ':path', $kind['segments'], true ) );
 
 		// `feeds`: rules stored before kinds and terms had feed rules are rebuilt once.
-		return md5( (string) json_encode( array( ...array_column( $i?->kinds ?? array(), 'pattern' ), ...array_column( $i?->terms ?? array(), 'pattern' ), ...( array() === $paths ? array() : array( 'sp_kind_path' ) ), 'feeds', Feeds::bases() ) ) );
+		return md5( (string) json_encode( array( ...array_column( $i?->kinds ?? array(), 'pattern' ), ...array_column( $i?->terms ?? array(), 'pattern' ), ...( array() === $paths ? array() : array( 'sp_kind_path' ) ), 'feeds', 'sp_feed_format', Feeds::bases() ) ) );
 	}
 
 	/** Whether the stored rules were built for this build's kind and taxonomy patterns. */
@@ -361,17 +362,24 @@ final class KindUrls {
 		if ( ! $term instanceof \WP_Term ) {
 			return array( 'error' => '404' );
 		}
-		// `/topics/a/feed/` is the child term `feed` of `a` when there is one: its page, as an item
-		// named `feed` keeps its own (Feeds::request). The feed of `a` is at `/topics/a/feed/rss2/`,
-		// unless that too is a term's (`a` > `feed` > `rss2`).
+		// A term's whole path can end in `feed`. `/topics/a/feed/` is the child `feed` of `a` when
+		// there is one (its page, as an item named `feed` keeps its own: Feeds::request), and
+		// `/topics/a/feed/feed/` is then that child's feed. An address that names a format
+		// (`/topics/a/feed/rss2/`) is always the feed of `a`, which is where its links point.
 		$format = $vars['feed'] ?? null;
-		$child  = is_string( $format ) ? $this->feed_child( $term ) : null;
-		if ( null !== $child && 'feed' !== $format ) {
-			$child = $this->child( $child, $format );
-		}
-		if ( null !== $child ) {
-			$term = $child;
-			unset( $vars['feed'] );
+		$named  = isset( $vars['sp_feed_format'] );
+		unset( $vars['sp_feed_format'] );
+		if ( is_string( $format ) ) {
+			$child = $this->feed_child( $term );
+			if ( null !== $child && $named && 'feed' === $format ) {
+				$term  = $child;
+				$named = false;
+				$child = $this->feed_child( $term );
+			}
+			if ( null !== $child && ! $named ) {
+				$term = $child;
+				unset( $vars['feed'] );
+			}
 		}
 
 		return array(
@@ -551,6 +559,45 @@ final class KindUrls {
 			}
 		}
 		return $link;
+	}
+
+	/**
+	 * The term whose feed link core built as `$link` (`get_term_feed_link()` hands its filter the
+	 * finished link and no term): the term's own link, then `feed/` or `feed/<format>/`.
+	 */
+	public function linked( string $link, string $feed, string $taxonomy ): ?\WP_Term {
+		$suffix = '' === $feed || get_default_feed() === $feed ? '/feed' : '/feed/' . $feed;
+		$path   = rtrim( (string) ( wp_parse_url( $link, PHP_URL_PATH ) ?? '' ), '/' );
+		$home   = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '' ), '/' );
+		if ( ! str_ends_with( $path, $suffix ) || ! str_starts_with( $path, $home . '/' ) ) {
+			return null;
+		}
+		$parts = explode( '/', trim( substr( $path, strlen( $home ), -strlen( $suffix ) ), '/' ) );
+		foreach ( $this->terms as $name => $kind ) {
+			$segments = $kind['segments'];
+			$extra    = count( $parts ) - count( $segments );
+			if ( $kind['taxonomy'] !== $taxonomy || $extra < 0 || ( $extra > 0 && ! in_array( ':path', $segments, true ) ) ) {
+				continue;
+			}
+			$given = array();
+			$at    = 0;
+			foreach ( $segments as $segment ) {
+				$take = ':path' === $segment ? 1 + $extra : 1;
+				$part = implode( '/', array_slice( $parts, $at, $take ) );
+				$at  += $take;
+				if ( ! str_starts_with( $segment, ':' ) ) {
+					if ( $segment !== $part ) {
+						continue 2;
+					}
+					continue;
+				}
+				$given[ substr( $segment, 1 ) ] = $part;
+			}
+
+			return $this->term( (string) $name, $given );
+		}
+
+		return null;
 	}
 
 	public function termPath( string $name, \WP_Term $term ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.

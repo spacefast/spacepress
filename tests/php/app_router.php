@@ -524,7 +524,7 @@ $out  = array(
 			'home has shortlink'        => str_contains( $home_head, 'rel="shortlink"' ) || str_contains( $home_head, "rel='shortlink'" ),
 			'note has wp feed'          => str_contains( $note_head, '"' . $url . '/feed/"' ),
 			// A kind with a permalink has its own feed, linked from its items' pages.
-			'note has kind feed'        => str_contains( $note_head, '<link rel="alternate" type="application/rss+xml" title="' ) && str_contains( $note_head, 'href="' . $url . '/notes/feed/"' ),
+			'note has kind feed'        => 1 === preg_match_all( '#<link rel="alternate" type="application/rss\+xml" title="[^"]*" href="' . preg_quote( $url . '/notes/feed/', '#' ) . '" />#', $note_head ),
 			'note has comments feed'    => str_contains( $note_head, '/comments/feed/' ),
 			'note has rsd'              => str_contains( $note_head, 'EditURI' ) || str_contains( $note_head, 'xmlrpc.php?rsd' ),
 			'note has shortlink'        => str_contains( $note_head, 'rel="shortlink"' ) || str_contains( $note_head, "rel='shortlink'" ),

@@ -65,8 +65,14 @@ final class Feeds {
 	/** @var ?string the SQL that keeps unreadable items of every kind out of a query ({@see restriction()}) */
 	private ?string $restriction = null;
 
-	/** @var array<int, ?array<string, mixed>> terms as a signed-out visitor reads them, by term id */
+	/** @var array<int, array{0: ?array<string, mixed>, 1: array<string, mixed>, 2: list<string>}> terms as a signed-out visitor reads them, by term id, with what that read depended on */
 	private array $terms = array();
+
+	/** @var ?array{0: array<string, array{ids: list<int|string>, listed: bool}>, 1: list<string>} what the feed being served read, recorded once it is known to answer ({@see validate()}) */
+	private ?array $read = null;
+
+	/** A feed no purge is sure to reach: no shared cache may keep it ({@see validate()}). */
+	private bool $unshared = false;
 
 	/** @var ?string the request's `If-None-Match`, answered against the feed's own ETag ({@see validate()}) */
 	private ?string $match = null;
@@ -94,6 +100,7 @@ final class Feeds {
 		// After everything that answers a request itself: what is left is core's feed template.
 		add_action( 'template_redirect', array( $self, 'validate' ), PHP_INT_MAX );
 		add_filter( 'feed_link', array( $self, 'posts_link' ), 10, 2 );
+		add_filter( 'taxonomy_feed_link', array( $self, 'taxonomy_link' ), 10, 3 );
 		add_action( 'clean_post_cache', array( $self, 'changed' ), 10, 2 );
 		add_filter( 'get_post_time', array( $self, 'time' ), 10, 3 );
 		// Before core's own text filters on the excerpt (10).
@@ -205,10 +212,11 @@ final class Feeds {
 		if ( null === $kind || null === $kind['base'] ) {
 			return array( 'error' => '404' );
 		}
-		// A published item at the address keeps it: one named `feed` (the kind's feed is at
-		// `/feed/rss2/` then), or a hierarchical kind's `atom` below a page named `feed`.
-		$format = (string) ( $vars['feed'] ?? '' );
-		$post   = self::$instance->taken( $name, 'feed' === $format ? 'feed' : 'feed/' . $format );
+		// A published item named `feed` keeps `<permalink>/feed/`. An address that names a format
+		// (`/feed/rss2/`) is always the kind's feed, which is where its links point then.
+		$named = isset( $vars['sp_feed_format'] );
+		unset( $vars['sp_feed_format'] );
+		$post = $named ? null : self::$instance->taken( $name );
 		if ( null !== $post ) {
 			unset( $vars['feed'] );
 
@@ -222,15 +230,15 @@ final class Feeds {
 	}
 
 	/**
-	 * The published item at `$path` (`feed`, `feed/atom`) of a kind whose items are directly below
-	 * its feed's path (`/notes/[slug]`), or null. Routing asks here on a request for that address;
-	 * the links to the feed read what the last write to such an item found ({@see claimed()}).
+	 * The published item named `feed` of a kind whose items are directly below its feed's path
+	 * (`/notes/[slug]`), or null. Routing asks here on a request for that address; the links to the
+	 * feed read what the last write to such an item found ({@see claimed()}).
 	 */
-	private function taken( string $name, string $path = 'feed' ): ?\WP_Post {
+	private function taken( string $name ): ?\WP_Post {
 		if ( ! $this->kinds[ $name ]['item'] ) {
 			return null;
 		}
-		$post = get_page_by_path( $path, OBJECT, $this->kinds[ $name ]['type'] );
+		$post = get_page_by_path( 'feed', OBJECT, $this->kinds[ $name ]['type'] );
 
 		return $post instanceof \WP_Post && 'publish' === $post->post_status ? $post : null;
 	}
@@ -260,8 +268,11 @@ final class Feeds {
 	 */
 	private function claimed(): array {
 		$stored = get_option( self::CLAIMED );
-		if ( is_array( $stored ) ) {
-			return $stored;
+		$for    = $this->addresses();
+		// What an earlier build found says nothing of this one's feeds: a kind's feed turned on, or
+		// moved, since. It is looked up again, once.
+		if ( is_array( $stored ) && ( $stored['for'] ?? null ) === $for && is_array( $stored['kinds'] ?? null ) ) {
+			return $stored['kinds'];
 		}
 		$found = array();
 		foreach ( array_keys( $this->kinds ) as $name ) {
@@ -269,40 +280,83 @@ final class Feeds {
 				$found[ $name ] = true;
 			}
 		}
-		update_option( self::CLAIMED, $found, true );
+		update_option(
+			self::CLAIMED,
+			array(
+				'for'   => $for,
+				'kinds' => $found,
+			),
+			true
+		);
 
 		return $found;
+	}
+
+	/** The feed addresses this build's kinds have, as {@see claimed()} keeps what it found under. */
+	private function addresses(): string {
+		return md5( (string) wp_json_encode( array_map( static fn ( array $kind ): array => array( $kind['type'], $kind['base'], $kind['item'] ), $this->kinds ) ) );
 	}
 
 	/** `clean_post_cache`: an item named `feed` was written, or the one that had the address was. */
 	public function changed( mixed $id, mixed $post = null ): void {
 		$stored = get_option( self::CLAIMED );
-		if ( ! $post instanceof \WP_Post || ! is_array( $stored ) ) {
+		$for    = $this->addresses();
+		// Nothing found yet, or found for another build's feeds: the next link looks ({@see claimed()}).
+		if ( ! $post instanceof \WP_Post || ! is_array( $stored ) || ( $stored['for'] ?? null ) !== $for || ! is_array( $stored['kinds'] ?? null ) ) {
 			return;
 		}
+		$found = $stored['kinds'];
 		foreach ( $this->kinds as $name => $kind ) {
-			if ( $kind['type'] !== $post->post_type || ( 'feed' !== $post->post_name && ! isset( $stored[ $name ] ) ) ) {
+			if ( $kind['type'] !== $post->post_type || ( 'feed' !== $post->post_name && ! isset( $found[ $name ] ) ) ) {
 				continue;
 			}
 			$now = null !== $this->taken( $name );
-			if ( isset( $stored[ $name ] ) !== $now ) {
-				unset( $stored[ $name ] );
-				update_option( self::CLAIMED, $stored + ( $now ? array( $name => true ) : array() ), true );
+			if ( isset( $found[ $name ] ) !== $now ) {
+				unset( $found[ $name ] );
+				$found += $now ? array( $name => true ) : array();
+				update_option(
+					self::CLAIMED,
+					array(
+						'for'   => $for,
+						'kinds' => $found,
+					),
+					true
+				);
 			}
 		}
 	}
 
-	/** The address of a term's feed, or null when its taxonomy has none. */
-	public static function term_link( \WP_Term $term ): ?string {
+	/** The address of a term's feed in `$format` (the default one when empty), or null when its taxonomy has none. */
+	public static function term_link( \WP_Term $term, string $format = '' ): ?string {
 		$taxonomy = get_taxonomy( $term->taxonomy );
-		$link     = $taxonomy instanceof \WP_Taxonomy && $taxonomy->public ? get_term_link( $term ) : null;
+		if ( ! $taxonomy instanceof \WP_Taxonomy || ! $taxonomy->public ) {
+			return null;
+		}
+		// WordPress serves the feed, so its address is on this site: with an external front end the
+		// term's page is there (`term_link`), and its feed is not.
+		$owner = CoreAccess::taxonomyKind( $term->taxonomy );
+		$path  = null === $owner ? null : KindUrls::instance()?->termPath( $owner, $term );
+		$link  = null === $path ? get_term_link( $term ) : home_url( $path );
 		if ( ! is_string( $link ) ) {
 			return null;
 		}
+		$format = '' === $format || get_default_feed() === $format ? '' : $format;
 		// `<term>/feed/` is another term's page: the feed's own address names its format.
-		$format = KindUrls::instance()?->feed_child( $term ) instanceof \WP_Term ? 'feed/' . get_default_feed() : 'feed';
+		if ( '' === $format && KindUrls::instance()?->feed_child( $term ) instanceof \WP_Term ) {
+			$format = get_default_feed();
+		}
 
-		return trailingslashit( $link ) . user_trailingslashit( $format, 'feed' );
+		return trailingslashit( $link ) . user_trailingslashit( 'feed' . ( '' === $format ? '' : '/' . $format ), 'feed' );
+	}
+
+	/**
+	 * `taxonomy_feed_link`: core's link to a SpacePress term's feed (`get_term_feed_link()`) is the
+	 * address the feed answers at, which names its format when `<term>/feed/` is a child term's page.
+	 */
+	public function taxonomy_link( mixed $link, mixed $feed = '', mixed $taxonomy = '' ): mixed {
+		$term = is_string( $link ) && is_string( $taxonomy ) ? KindUrls::instance()?->linked( $link, is_string( $feed ) ? $feed : '', $taxonomy ) : null;
+
+		return $term instanceof \WP_Term ? self::term_link( $term, is_string( $feed ) ? $feed : '' ) ?? $link : $link;
 	}
 
 	/** `feed_link`: WordPress's posts feed, below the posts' permalink. The comments feed stays. */
@@ -358,7 +412,9 @@ final class Feeds {
 	public function authorize( array $vars ): array {
 		$feed = $vars['feed'] ?? '';
 		// A page the app wrote at `/feed` is the app's, rendered for its visitor (AppRouter::claim).
-		if ( is_admin() || ! is_string( $feed ) || '' === $feed || isset( $vars['error'] ) || true === AppRouter::instance()?->feed_page() ) {
+		// Nor is a REST request one, whatever its query string says: WordPress answers it before any
+		// feed, with the request's own user and headers.
+		if ( is_admin() || ! is_string( $feed ) || '' === $feed || isset( $vars['error'] ) || isset( $vars['rest_route'] ) || true === AppRouter::instance()?->feed_page() ) {
 			return $vars;
 		}
 		$this->feed = true;
@@ -366,11 +422,15 @@ final class Feeds {
 		wp_set_current_user( 0 );
 		add_filter( 'determine_current_user', static fn (): int => 0, PHP_INT_MAX );
 		unset( $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] );
-		// Core's validator is not this feed's ({@see headers()}): it never sees the request's.
-		$this->match = is_string( $_SERVER['HTTP_IF_NONE_MATCH'] ?? null ) ? wp_unslash( $_SERVER['HTTP_IF_NONE_MATCH'] ) : null;
-		unset( $_SERVER['HTTP_IF_NONE_MATCH'], $_SERVER['HTTP_IF_MODIFIED_SINCE'] );
+		// Core's validator is not this feed's ({@see headers()}): it never sees the request's. A feed
+		// a plugin registered keeps the request's, and core's answer to it.
+		if ( self::core( $feed ) ) {
+			$this->match = is_string( $_SERVER['HTTP_IF_NONE_MATCH'] ?? null ) ? wp_unslash( $_SERVER['HTTP_IF_NONE_MATCH'] ) : null;
+			unset( $_SERVER['HTTP_IF_NONE_MATCH'], $_SERVER['HTTP_IF_MODIFIED_SINCE'] );
+		}
 		$gone = array( 'error' => '404' );
-		if ( (int) ( is_scalar( $vars['paged'] ?? 0 ) ? $vars['paged'] ?? 0 : 0 ) > self::MAX_PAGE ) {
+		// As core reads it (`absint`): `-21` is page 21.
+		if ( absint( is_scalar( $vars['paged'] ?? 0 ) ? $vars['paged'] ?? 0 : 0 ) > self::MAX_PAGE ) {
 			return $gone;
 		}
 		foreach ( (array) ( $vars['post_type'] ?? array() ) as $type ) {
@@ -399,7 +459,7 @@ final class Feeds {
 	 * types, which says nothing of a kind's items or of a renamed term. Its own is {@see validate()}'s.
 	 */
 	public function headers( mixed $headers, mixed $wp = null ): mixed {
-		if ( $this->feed && is_array( $headers ) && $wp instanceof \WP && ! empty( $wp->query_vars['feed'] ) && empty( $wp->query_vars['error'] ) ) {
+		if ( $this->feed && is_array( $headers ) && $wp instanceof \WP && self::core( $wp->query_vars['feed'] ?? null ) && empty( $wp->query_vars['error'] ) ) {
 			unset( $headers['ETag'] );
 			$headers['Last-Modified'] = false;
 		}
@@ -408,19 +468,55 @@ final class Feeds {
 	}
 
 	/**
-	 * `template_redirect`, last: the feed's `ETag` is a hash of the document it sends, so it changes
-	 * exactly when the feed does, and a reader that sends it back gets `304 Not Modified`.
+	 * `template_redirect`, last: a feed has one address, and its `ETag` is a hash of the document it
+	 * sends, so it changes exactly when the feed does. A reader that sends it back gets
+	 * `304 Not Modified`, to a `HEAD` as to a `GET`.
 	 */
 	public function validate(): void {
-		// A HEAD request sends no document to hash.
-		if ( ! $this->feed || ! is_feed() || is_404() || 'GET' !== ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ) {
+		$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+		// A feed that doesn't answer (no such page of it, an archive with nothing in it) is recorded
+		// nowhere: only addresses that exist are, so asking for others can't grow the index.
+		if ( ! $this->feed || ! is_feed() || is_404() || ! self::core( get_query_var( 'feed' ) ) || ! in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
 			return;
 		}
+		// The spelling the permalink structure gives (`/whats-new/feed/`), which is the one address
+		// recorded and purged: the other one redirects there.
+		global $wp;
+		$uri  = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+		$path = (string) ( wp_parse_url( $uri, PHP_URL_PATH ) ?? '/' );
+		if ( $wp instanceof \WP && '' !== (string) $wp->matched_rule && '' !== trim( (string) $wp->request, '/' ) && user_trailingslashit( $path, 'feed' ) !== $path ) {
+			$query = (string) ( wp_parse_url( $uri, PHP_URL_QUERY ) ?? '' );
+			$home  = wp_parse_url( home_url() );
+			wp_safe_redirect( ( $home['scheme'] ?? 'http' ) . '://' . ( $home['host'] ?? '' ) . ( isset( $home['port'] ) ? ':' . $home['port'] : '' ) . user_trailingslashit( $path, 'feed' ) . ( '' !== $query ? '?' . $query : '' ), 301 );
+			exit;
+		}
+		if ( $this->unshared && has_action( 'sp_purge_urls' ) !== false ) {
+			\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+		} elseif ( null !== $this->read ) {
+			$this->keep( ...$this->read );
+		}
+		$head = 'HEAD' === $method;
+		if ( $head ) {
+			// Core sends a HEAD no document, so it would have no validator: the feed is rendered, and
+			// only its headers are sent.
+			add_filter( 'exit_on_http_head', '__return_false', PHP_INT_MAX );
+		}
 		$match = $this->match;
+		$held  = '';
 		ob_start(
-			static function ( string $body ) use ( $match ): string {
+			// Called for each flush of the feed's template and once at its end: the document is kept
+			// whole until then, so its validator is of all of it.
+			static function ( string $chunk, int $phase ) use ( $match, $head, &$held ): string {
+				if ( 0 === ( $phase & PHP_OUTPUT_HANDLER_CLEAN ) ) {
+					$held .= $chunk;
+				}
+				if ( 0 === ( $phase & PHP_OUTPUT_HANDLER_FINAL ) ) {
+					return '';
+				}
+				$body = $held;
+				$held = '';
 				if ( headers_sent() || 200 !== http_response_code() ) {
-					return $body;
+					return $head ? '' : $body;
 				}
 				$etag = '"' . md5( $body ) . '"';
 				header( 'ETag: ' . $etag );
@@ -434,7 +530,7 @@ final class Feeds {
 					}
 				}
 
-				return $body;
+				return $head ? '' : $body;
 			}
 		);
 	}
@@ -448,13 +544,22 @@ final class Feeds {
 		if ( ! $this->feed || ! $query->is_main_query() || ! $query->is_feed() ) {
 			return;
 		}
-		$viewer        = new \SpacePress\Viewer( null );
-		$this->items   = array();
-		$this->names   = array();
-		$this->serving = null;
-		$subject       = $query->is_singular() || $query->is_comment_feed() || $this->plugin->unavailable() !== null ? null : $this->subject( $query );
+		$viewer         = new \SpacePress\Viewer( null );
+		$this->items    = array();
+		$this->names    = array();
+		$this->serving  = null;
+		$this->read     = null;
+		$this->unshared = false;
+		$subject        = $query->is_singular() || $query->is_comment_feed() || $this->plugin->unavailable() !== null ? null : $this->subject( $query );
 		if ( null === $subject ) {
 			$this->guard( $query, $viewer );
+			// Core's query fills this feed, and the read index knows nothing of what it reads. The
+			// feeds a write's purge names (Purges: the site's and a post's comments feed, a term's
+			// feed, each in the default format) stay a host's to keep; no shared cache keeps another.
+			// A feed a plugin registered is the plugin's to cache.
+			$plain          = ! $query->is_archive() && ! $query->is_search();
+			$named          = $query->is_comment_feed() ? $plain : $query->is_category() || $query->is_tag() || $query->is_tax() || ( $plain && ! $query->is_singular() && in_array( $query->get( 'post_type' ), array( '', 'post' ), true ) );
+			$this->unshared = self::core( $query->get( 'feed' ) ) && ( ! $named || ! in_array( $query->get( 'feed' ), array( 'feed', get_default_feed() ), true ) || absint( $query->get( 'paged' ) ) > 1 || str_contains( (string) ( $_SERVER['REQUEST_URI'] ?? '' ), '?' ) );
 			return;
 		}
 		[$kinds, $owner, $term] = $subject;
@@ -464,10 +569,16 @@ final class Feeds {
 			$size = max( $size, (int) ( $this->kinds[ $name ]['feed']['size'] ?? get_option( 'posts_per_rss' ) ) );
 		}
 		$size = max( 1, $size );
-		// `?paged=2` is the next page of a feed, as core's own feeds answer it.
-		$paged = max( 1, (int) $query->get( 'paged' ) );
+		// `?paged=2` is the next page of a feed, as core's own feeds answer it. Each page reads the
+		// ones before it, so none past MAX_PAGE is read ({@see authorize()} answers those 404).
+		$paged = min( self::MAX_PAGE, max( 1, absint( $query->get( 'paged' ) ) ) );
 		\SpacePress\Render\Reads::during(
 			function () use ( $kinds, $owner, $term, $size, $paged, $viewer ): void {
+				// The feed is the term's, titled by it: the term's row is one this address depends
+				// on, whether or not an item has the term.
+				if ( null !== $term ) {
+					$this->term_row( (string) $owner, $term );
+				}
 				$found = array();
 				foreach ( $kinds as $name ) {
 					$where = null === $term ? null : self::term_filter( $name, (string) $owner, $term->term_id );
@@ -489,11 +600,29 @@ final class Feeds {
 			$reads,
 			$also
 		);
-		// The rows this feed read, under its address: a write to one purges it (Render\Cache). An
-		// address that can't be recorded can't be purged, so no shared cache may keep it.
-		if ( ! \SpacePress\Render\Cache::record( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), $reads, $also, array( 'paged' ) ) ) {
-			\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
-		}
+		$this->read = array( $reads, $also );
+		// The feed lists the items the kind's read selected, in that order, and no other: a post a
+		// query hook added never reaches the feed's template.
+		$only = function ( mixed $posts, mixed $q = null ) use ( $query, &$only ): mixed {
+			if ( $q !== $query ) {
+				return $posts;
+			}
+			remove_filter( 'the_posts', $only, PHP_INT_MAX );
+			if ( ! is_array( $posts ) ) {
+				return $posts;
+			}
+			$place = array_flip( array_keys( $this->items ) );
+			$kept  = array();
+			foreach ( $posts as $post ) {
+				if ( $post instanceof \WP_Post && isset( $place[ $post->ID ] ) ) {
+					$kept[ $place[ $post->ID ] ] = $post;
+				}
+			}
+			ksort( $kept );
+
+			return array_values( $kept );
+		};
+		add_filter( 'the_posts', $only, PHP_INT_MAX, 2 );
 		$types = array_values( array_unique( array_map( fn ( string $name ): string => $this->kinds[ $name ]['type'], $kinds ) ) );
 		$query->set( 'post_type', 1 === count( $types ) ? $types[0] : $types );
 		$query->set( 'post__in', array() === $this->items ? array( 0 ) : array_keys( $this->items ) );
@@ -503,6 +632,25 @@ final class Feeds {
 		$query->set( 'ignore_sticky_posts', true );
 	}
 
+	/** Whether `$feed` names one of core's formats, not a feed a plugin registered (`add_feed()`). */
+	private static function core( mixed $feed ): bool {
+		return is_string( $feed ) && 1 === preg_match( '/\A(comments-)?' . self::TYPES . '\z/', $feed );
+	}
+
+	/**
+	 * The rows this feed read, under its address: a write to one purges it (Render\Cache). An address
+	 * that can't be recorded can't be purged, so no shared cache may keep it.
+	 *
+	 * @param array<string, array{ids: list<int|string>, listed: bool}> $reads
+	 * @param list<string> $also
+	 */
+	private function keep( array $reads, array $also ): void {
+		$this->read = null;
+		if ( $this->plugin->unavailable() !== null || ! \SpacePress\Render\Cache::record( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), $reads, $also, array( 'paged' ) ) ) {
+			\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+		}
+	}
+
 	/**
 	 * The kinds whose own read fills this feed, with the taxonomy kind and term when it is a term's:
 	 * a SpacePress term's feed, or the feed of one post type that is a kind's. Null for core's others.
@@ -510,6 +658,10 @@ final class Feeds {
 	 * @return ?array{0: list<string>, 1: ?string, 2: ?\WP_Term}
 	 */
 	private function subject( \WP_Query $query ): ?array {
+		// A feed a plugin registered (`add_feed()`) prints what it likes from core's query.
+		if ( ! self::core( $query->get( 'feed' ) ) ) {
+			return null;
+		}
 		if ( $query->is_tax() ) {
 			$taxonomy = $query->get( 'taxonomy' );
 			$slug     = $query->get( 'term' );
@@ -670,17 +822,20 @@ final class Feeds {
 		if ( ! array_key_exists( $term->term_id, $this->terms ) ) {
 			$pk = (string) ( $this->plugin->schema->collection( $owner )['primaryKey'] ?? 'id' );
 			try {
-				$row = db()->findFirst( $owner, array( 'where' => array( $pk => $term->term_id ) ), new \SpacePress\Viewer( null ) );
+				$row = \SpacePress\Render\Reads::during( static fn (): ?array => db()->findFirst( $owner, array( 'where' => array( $pk => $term->term_id ) ), new \SpacePress\Viewer( null ) ), $reads, $also );
 			} catch ( \SpacePress\HttpError $e ) {
 				if ( ! in_array( $e->status, array( 401, 403 ), true ) ) {
 					throw $e;
 				}
 				$row = null;
 			}
-			$this->terms[ $term->term_id ] = $row;
+			$this->terms[ $term->term_id ] = array( $row, $reads ?? array(), $also ?? array() );
 		}
+		[$row, $reads, $also] = $this->terms[ $term->term_id ];
+		// Whatever asks depends on the term's row: a page that links its feed, the feed itself.
+		\SpacePress\Render\Reads::replay( $reads, $also );
 
-		return $this->terms[ $term->term_id ];
+		return $row;
 	}
 
 	/**

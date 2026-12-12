@@ -64,11 +64,14 @@ final class CollectionLoop {
 	 * @param ?array{name: string, params: array<string, string>} $kind
 	 * @param array<string, string|list<string>> $params
 	 */
-	public static function within( ?array $kind, array $params, callable $render ): mixed {
+	public static function within( ?array $kind, array $params, callable $render, mixed $search = null ): mixed {
 		$previous    = self::$route;
-		self::$route = null === $kind ? null : array(
+		self::$route = array(
 			'kind'   => $kind,
 			'params' => $params,
+			// The page's own `search.page`, when it declares one: the loops' page number is that
+			// value, so the page and its loops never disagree on which page this is.
+			'page'   => $search instanceof JsObject && array_key_exists( self::PAGE, $search->p ) ? array( $search->p[ self::PAGE ] ) : null,
 		);
 		try {
 			return Feeds::during( $render );
@@ -116,7 +119,9 @@ final class CollectionLoop {
 		);
 		try {
 			$total = $all ? 0 : db()->count( $kind, $where, $viewer );
-			$rows  = db()->findMany(
+			// A page past the last one is the last one, as `<Pagination>` marks it.
+			$page = max( 1, min( $page, (int) ceil( $total / $size ) ) );
+			$rows = db()->findMany(
 				$kind,
 				$query + ( $all ? array() : array(
 					'limit'  => $size,
@@ -157,17 +162,26 @@ final class CollectionLoop {
 				'post_status'         => array( 'publish', 'future', 'draft', 'pending', 'private' ),
 				'ignore_sticky_posts' => true,
 				'no_found_rows'       => true,
+				'offset'              => 0,
+				'paged'               => 1,
 				// The kind's read chose the language (Polylang would narrow to the request's).
 				'lang'                => '',
 			),
 		);
 		$pages = $all ? '' : Html::child( Pagination::render( $page, (int) ceil( $total / $size ), self::PAGE, null, null ) );
 		$class = trim( 'wp-block-query spacepress-collection-loop ' . ( is_string( $class ) ? $class : '' ) );
+		// Core's loop ends by setting the template tags up for the main query's post again. Inside
+		// another loop's item that is the wrong post for what the item renders next: core puts
+		// `$post` back itself (WP_Block::render), and the rest (`$id`, `$authordata`, the pages) here.
+		$around = array() === self::$loops ? null : ( $GLOBALS['post'] ?? null );
 		try {
 			$html = render_block( self::blocks( $token, $type, $class, $all ? max( 1, count( $ids ) ) : $size, $pages ) );
 		} finally {
 			$error = self::$loops[ $token ]['error'];
 			unset( self::$loops[ $token ] );
+			if ( $around instanceof \WP_Post ) {
+				setup_postdata( $around );
+			}
 		}
 		// An item that stopped the render (`notFound()`, an error) stops it here, once core's loop has
 		// put back the block context it set for that item.
@@ -253,16 +267,24 @@ final class CollectionLoop {
 			// After every other filter: the query still names its loop, so selected() sees it.
 			add_filter( 'query_loop_block_query_vars', self::mark( ... ), PHP_INT_MAX, 2 );
 			add_filter( 'the_posts', self::selected( ... ), PHP_INT_MAX, 2 );
-			add_filter( 'post_class_taxonomies', self::classes( ... ), PHP_INT_MAX );
+			add_filter( 'post_class_taxonomies', self::classes( ... ), PHP_INT_MAX, 3 );
 		}
 	}
 
-	/** The request's page number: the query string the page's typed `search` reads, a Live refresh's included. */
+	/**
+	 * The request's page number: the page's own `search.page` when it declares one, else `?page=N`
+	 * read as a typed `search` reads a whole number (AppRouter::search). Never below 1; render()
+	 * keeps it to the pages there are.
+	 */
 	private static function page(): int {
+		$declared = self::$route['page'] ?? null;
+		if ( null !== $declared ) {
+			return is_int( $declared[0] ) ? max( 1, $declared[0] ) : 1;
+		}
 		$query = (string) ( $_SERVER['QUERY_STRING'] ?? ( wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_QUERY ) ?? '' ) );
 		foreach ( \SpacePress\QueryString::parse( $query ) as [$name, $value] ) {
 			if ( self::PAGE === $name ) {
-				return 1 === preg_match( '/\A[1-9]\d{0,8}\z/', $value ) ? (int) $value : 1;
+				return 1 === preg_match( '/\A-?\d{1,15}\z/', $value ) ? max( 1, (int) $value ) : 1;
 			}
 		}
 
@@ -276,11 +298,15 @@ final class CollectionLoop {
 		return is_string( $token ) && isset( self::$loops[ $token ] ) ? self::$loops[ $token ]['vars'] : $query;
 	}
 
-	/** `query_loop_block_query_vars`, last: the query carries its loop's name, whatever a plugin changed. */
+	/**
+	 * `query_loop_block_query_vars`, last: the query carries its loop's name, and which posts it
+	 * asks for, in what order and how many, is the loop's again, whatever a plugin changed. What a
+	 * plugin added besides stays.
+	 */
 	public static function mark( mixed $query, mixed $block = null ): mixed {
 		$token = $block instanceof \WP_Block ? ( $block->context['query']['spLoop'] ?? null ) : null;
 
-		return is_string( $token ) && isset( self::$loops[ $token ] ) && is_array( $query ) ? array( 'sp_loop' => $token ) + $query : $query;
+		return is_string( $token ) && isset( self::$loops[ $token ] ) && is_array( $query ) ? array( 'sp_loop' => $token ) + self::$loops[ $token ]['vars'] + $query : $query;
 	}
 
 	/**
@@ -305,11 +331,21 @@ final class CollectionLoop {
 	}
 
 	/**
-	 * `post_class_taxonomies`: inside a SpacePress loop core adds no `<taxonomy>-<term>` classes. It
-	 * reads a post's terms itself, past the terms field's read rule and the term's own.
+	 * `post_class_taxonomies`: core adds no `<taxonomy>-<term>` classes to the wrapper of a SpacePress
+	 * loop's item. It reads a post's terms itself, past the terms field's read rule and the term's
+	 * own. Any other `post_class()` call is its caller's, as everywhere else on the site.
 	 */
-	public static function classes( mixed $taxonomies ): mixed {
-		return array() === self::$loops ? $taxonomies : array();
+	public static function classes( mixed $taxonomies, mixed $post = 0, mixed $classes = array() ): mixed {
+		if ( ! in_array( 'wp-block-post', (array) $classes, true ) ) {
+			return $taxonomies;
+		}
+		foreach ( self::$loops as $loop ) {
+			if ( isset( $loop['rows'][ (int) $post ] ) ) {
+				return array();
+			}
+		}
+
+		return $taxonomies;
 	}
 
 	/**
@@ -343,7 +379,7 @@ final class CollectionLoop {
 	 * render, by its first loop.
 	 */
 	private static function term( Viewer $viewer ): \WP_Term|false|null {
-		if ( null === self::$route ) {
+		if ( null === ( self::$route['kind'] ?? null ) ) {
 			return null;
 		}
 		if ( ! array_key_exists( 'term', self::$route ) ) {

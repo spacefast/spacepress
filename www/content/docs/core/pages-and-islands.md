@@ -130,7 +130,7 @@ export default function WhatsNew() {
 }
 ```
 
-- `kind` takes the export name of a collection with a permalink. Your editor suggests eligible names from `LoopableKind`, generated from your schema and permalinks.
+- `kind` takes the export name of a collection with a permalink. SpacePress can infer the permalink from a page that loads one item by slug. Your editor suggests eligible names from the generated `LoopableKind` type.
 - The child receives `(item, index, items)` for the current page. Compare the date with `items[index - 1]?.date` to print a heading only when a new day starts.
 - `where`, `orderBy` and `with` work as in `db.<kind>.list()`. Keys sort in the order written. Here the slug breaks ties when two changes share a date and position.
 - A terms field holds IDs by default. With `with={{ tags: true }}`, both `item` and each row in `items` contain tag objects. For a separate component, import `KindRow` from `spacepress` and use `KindRow<"changes", { tags: true }>` for its prop.

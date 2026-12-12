@@ -674,6 +674,10 @@ fn app_router_serves_item_pages_under_a_subdirectory() {
 #[test]
 fn generated_routes_type_links_and_params() {
     let project = fixture("app-router", "types");
+    let schema = project.join("sp/schema.ts");
+    let mut source = std::fs::read_to_string(&schema).unwrap();
+    source.push_str("\nexport const memos = collection({ title: f.text() }, { title: \"title\" });\n");
+    std::fs::write(schema, source).unwrap();
     build(&project);
     let routes = std::fs::read_to_string(project.join("sp/_generated/routes.d.ts")).unwrap();
     assert!(
@@ -708,8 +712,10 @@ fn generated_routes_type_links_and_params() {
     std::fs::write(
         project.join("sp/app/_lib/links.tsx"),
         r#"import { CollectionLoop, Link, type PageProps } from "spacepress/app";
-// @ts-expect-error a matching page alone does not give notes a configured permalink
-export const unlinked = <CollectionLoop kind="notes">{note => note.title}</CollectionLoop>;
+// The notes page loads a note by its slug, giving the collection an inferred permalink.
+export const linked = <CollectionLoop kind="notes">{note => note.title}</CollectionLoop>;
+// @ts-expect-error memos has neither a canonical page nor a configured permalink
+export const unlinked = <CollectionLoop kind="memos">{() => "memo"}</CollectionLoop>;
 export const ok = [<Link href="/notes/anything">x</Link>, <Link href="/docs">x</Link>, <Link href="/docs/a/b">x</Link>, <Link href="https://example.com">x</Link>];
 // @ts-expect-error: no route serves /nowhere
 export const missing = <Link href="/nowhere">x</Link>;

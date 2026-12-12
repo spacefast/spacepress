@@ -161,7 +161,8 @@ function ReferenceField({
   disabled: boolean;
 }) {
   const client = useAdminClient();
-  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState<string | null>(null);
+  const search = query ?? "";
   const options = useAsyncLoad(async () => {
     if (column.reference) {
       const ref = column.reference;
@@ -206,12 +207,13 @@ function ReferenceField({
         items={all}
         filter={null}
         value={selectedOption ?? null}
+        inputValue={query ?? selectedOption?.label ?? ""}
         isItemEqualToValue={(a, b) => a.value === b.value}
         onInputValueChange={(next, { reason }) => {
-          if (reason === "input-change") setSearch(next);
+          if (reason === "input-change") setQuery(next);
         }}
         onOpenChange={(open) => {
-          if (!open) setSearch("");
+          if (!open) setQuery(null);
         }}
         onValueChange={(next, details) => {
           if (details.reason === "escape-key") return details.cancel();

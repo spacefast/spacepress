@@ -786,6 +786,20 @@ test('restored native WordPress routes persist settings and published content an
     await expect(page).toHaveURL(adminAt(site, `/types/post/edit/${post.id}`));
     const canvas = page.frameLocator('iframe[name="editor-canvas"]');
     await canvas.getByRole('textbox', { name: 'Add title', exact: true }).fill(`${title} saved`);
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+    await page.getByRole('button', { name: 'View', exact: true }).click();
+    const opened = page.context().waitForEvent('page');
+    await page.getByRole('menuitem', { name: 'Preview in new tab' }).click();
+    const preview = await opened;
+    await expect(preview.getByRole('heading', { name: `${title} saved`, exact: true })).toBeVisible();
+    const previewUrl = new URL(preview.url());
+    expect(previewUrl.origin + previewUrl.pathname).toBe(post.link);
+    expect(previewUrl.searchParams.get('preview_id')).toBe(String(post.id));
+    expect(previewUrl.searchParams.has('preview_nonce')).toBe(true);
+    await preview.close();
+    const published = await request.get(post.link);
+    expect(published.status()).toBe(200);
+    expect(await published.text()).not.toContain(`${title} saved`);
     const savedPost = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(`/wp/v2/posts/${post.id}`) && ['POST', 'PUT'].includes(response.request().method()));
     await page.getByRole('button', { name: /^(Save|Update)$/ }).last().click();
     expect((await savedPost).status()).toBe(200);
@@ -795,6 +809,18 @@ test('restored native WordPress routes persist settings and published content an
     expect(publicPage.status()).toBe(200);
     expect(await publicPage.text()).toContain(`${title} saved`);
     await page.screenshot({ path: test.info().outputPath('native-wordpress-editor.png') });
+
+    await page.goto(`${site}/wp-admin/new/`);
+    await home.getByRole('link', { name: 'Templates', exact: true }).click();
+    await page.getByRole('link', { name: 'Single Posts', exact: true }).click();
+    await page.reload();
+    const credit = canvas.getByText('Written by', { exact: true });
+    await credit.click();
+    await credit.fill('Written for this test by');
+    const saveTemplate = page.getByRole('button', { name: 'Save', exact: true });
+    await expect(saveTemplate).toBeEnabled();
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(credit).toBeVisible();
 
     // Classic Settings pages SpacePress Admin has no screen for are in its sidebar, framed at /classic/<slug>.
     await page.goto(`${site}/wp-admin/new/`);

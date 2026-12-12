@@ -104,7 +104,7 @@ function sp_admin_render_home( array $bootstrap, array $context ) {
 	if ( ! empty( $context['theme'] ) ) {
 		$query['theme'] = rawurlencode( $context['theme'] );
 	}
-	if ( ! empty( $context['return_path'] ) ) {
+	if ( empty( $context['embed'] ) && ! empty( $context['return_path'] ) ) {
 		$query['return'] = rawurlencode( $context['return_path'] );
 	}
 	$href = static fn ( $path ) => add_query_arg( $query, sp_admin_url( $path ) );

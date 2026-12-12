@@ -227,6 +227,11 @@ $boot_dependencies = array(
 		'import' => 'static',
 		'id'     => '@spacepress-admin/boot',
 	),
+	// Core's block library imports the math renderer when editing rich text.
+	array(
+		'import' => 'dynamic',
+		'id'     => '@wordpress/latex-to-mathml',
+	),
 );
 
 $sp_admin_routes        = sp_admin_get_admin_routes();

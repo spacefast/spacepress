@@ -222,7 +222,8 @@ export function CollectionList({
   const [revision, setRevision] = useState(0);
   const [actionError, setActionError] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [confirmDelete, setConfirmDelete] = useState<Row[] | null>(null);
+  const [deleteDialog, setDeleteDialog] = useState<{ open: boolean; items: Row[] }>({ open: false, items: [] });
+  const deleteItems = deleteDialog.items;
   const deleteTriggerRef = useRef<HTMLElement | null>(null);
 
   const page = Math.max(1, query.page ?? 1);
@@ -322,7 +323,7 @@ export function CollectionList({
 
   const openConfirmDelete = (items: Row[], trigger: HTMLElement | null) => {
     deleteTriggerRef.current = trigger;
-    setConfirmDelete(items);
+    setDeleteDialog({ open: true, items });
   };
 
   const runDelete = async (items: Row[]) => {
@@ -814,25 +815,25 @@ export function CollectionList({
       )}
 
       <AlertDialog.Root
-        open={confirmDelete !== null}
+        open={deleteDialog.open}
         onOpenChange={(open) => {
-          if (!open) setConfirmDelete(null);
+          if (!open) setDeleteDialog((dialog) => ({ ...dialog, open: false }));
         }}
-        onConfirm={() => (confirmDelete ? runDelete(confirmDelete) : undefined)}
+        onConfirm={() => runDelete(deleteItems)}
       >
         <AlertDialog.Popup
           className="sp-ui-root sp-ui-dialog"
           intent="irreversible"
           finalFocus={deleteTriggerRef}
           title={
-            confirmDelete?.length === 1
+            deleteItems.length === 1
               ? `Delete ${singular}`
-              : `Delete ${confirmDelete?.length ?? 0} ${c.label}`
+              : `Delete ${deleteItems.length} ${c.label}`
           }
           description={
-            confirmDelete?.length === 1
-              ? `Delete "${formatCellText(confirmDelete[0]?.[c.title ?? c.primaryKey])}"?`
-              : `Delete ${confirmDelete?.length ?? 0} selected items?`
+            deleteItems.length === 1
+              ? `Delete "${formatCellText(deleteItems[0]?.[c.title ?? c.primaryKey])}"?`
+              : `Delete ${deleteItems.length} selected items?`
           }
           confirmButtonText="Delete"
         />

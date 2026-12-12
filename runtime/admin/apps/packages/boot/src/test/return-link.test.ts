@@ -266,6 +266,9 @@ describe( 'return link', () => {
 
 			await router.load();
 
+			const href = router.history.createHref( router.buildLocation( { to: '/media' } ).href );
+			expect( new URL( href, window.location.origin ).searchParams.get( 'return' ) ).toBe( '/posts/hello' );
+
 			// 1. Push navigation to /media: assert history.state BEFORE releasing the pending loader.
 			const pushNav = router.navigate( { to: '/media' } );
 			await mediaStarted;

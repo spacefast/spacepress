@@ -120,6 +120,14 @@ describe("@spacepress/admin-ui components", () => {
       featured: false,
     });
 
+    await user.click(combo);
+    await user.keyboard("{Control>}a{/Control}Grace");
+    const replacement = await screen.findByRole("option", { name: "Grace Hopper" });
+    expect(combo).toHaveValue("Grace");
+    await user.click(replacement);
+    expect(combo).toHaveValue("Grace Hopper");
+    expect(JSON.parse(screen.getByTestId("values").textContent ?? "").authorId).toBe(7);
+
     await user.click(screen.getByRole("button", { name: "Clear Author Id" }));
     expect(combo).toHaveValue("");
     expect(JSON.parse(screen.getByTestId("values").textContent ?? "")).toEqual({

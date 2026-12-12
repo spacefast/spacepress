@@ -387,9 +387,17 @@ function createMountHistory() {
 function withReturnHistory(
 	history: ReturnType< typeof createBrowserHistory >
 ) {
-	if ( isEmbedded() || ! returnPath() ) {
+	const back = returnPath();
+	if ( isEmbedded() || ! back ) {
 		return history;
 	}
+	// A link opened in another tab cannot inherit the current history state.
+	const createHref = history.createHref.bind( history );
+	history.createHref = ( path: string ) => {
+		const url = new URL( createHref( path ), window.location.origin );
+		url.searchParams.set( 'return', back );
+		return `${ url.pathname }${ url.search }${ url.hash }`;
+	};
 	const push = history.push.bind( history );
 	const replace = history.replace.bind( history );
 	history.push = ( path: string, state?: unknown, navigateOpts?: unknown ) =>

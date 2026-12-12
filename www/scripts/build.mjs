@@ -85,7 +85,9 @@ const notice = ["@pierre/diffs", "@pierre/trees"].map((pkg) => {
   const version = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
   return `${pkg} ${version}\n\n${readFileSync(join(dir, "LICENSE.md"), "utf8")}`;
 }).join("\n\n----------------------------------------\n\n");
-writeFileSync(join(out, "third-party-licenses.txt"), `This site renders code, file trees and diffs with these libraries.\nsite.js contains parts of them.\n\n${notice}\n`);
+const wapuu = "Wapuu © Kazuko Kaneuchi, GPL-2.0-or-later\nhttps://github.com/jawordpressorg/wapuu\n\n" +
+  readFileSync(join(site, "..", "licenses", "GPL-2.0-or-later.txt"), "utf8");
+writeFileSync(join(out, "third-party-licenses.txt"), `This site renders code, file trees and diffs with these libraries.\nsite.js contains parts of them.\n\n${notice}\n\n${wapuu}\n`);
 
 let ghStars = { repo: "spacefast/spacepress", public: false, stars: null };
 if (process.env.WWW_FETCH_GITHUB_STARS === "1") try {

@@ -3,11 +3,12 @@ import { SiteSearch } from "../components/SiteSearch";
 import { MobileNav } from "../components/MobileNav";
 import { Link, type LayoutProps } from "spacepress/app";
 import "./site.css";
+import "./home.css";
 
 export const template = "blank";
 
 export const metadata = {
-  title: { default: "SpacePress — The TypeScript Framework for WordPress", template: "%s · SpacePress" },
+  title: { default: "SpacePress — Build apps on WordPress", template: "%s · SpacePress" },
   description: "Write TypeScript schemas, queries and mutations, background jobs, and React TSX pages. SpacePress compiles them with Rust into native PHP, SQL migrations, OpenAPI, and WordPress plugins — zero Node.js in production.",
   scripts: ["/site.js"],
   // Strichpunkt Sans and JetBrains Mono, the two faces site.css names (a stylesheet can't @import).
@@ -25,7 +26,12 @@ export default function RootLayout({ children }: LayoutProps) {
       <a href="#main-content" className="sp-skip-link">Skip to content</a>
       <header className="sp-header">
         <div className="sp-container sp-header-inner">
-          <Link href="/" className="sp-brand">SpacePress</Link>
+          <Link href="/" className="sp-brand">
+            <svg className="space-mark" viewBox="0 0 15 13" width="32" height="28" fill="currentColor" aria-hidden="true">
+              <path fillRule="evenodd" d="M3 0h1v1H3zm8 0h1v1h-1zM4 1h1v1H4zm6 0h1v1h-1zM5 2h5v1h2v1h1v2h2v4h-2V8h-1v3h-2V9H5v2H3V8H2v2H0V6h2V4h1V3h2zM4 5v2h2V5zm5 0v2h2V5zM1 11h2v1H1zm11 0h2v1h-2z" />
+            </svg>
+            SpacePress
+          </Link>
 
           <nav className="sp-nav" aria-label="Primary">
             <Link href="/quick-start">Quick Start</Link>
@@ -69,7 +75,7 @@ export default function RootLayout({ children }: LayoutProps) {
             <div>
               <Link href="/" className="sp-brand">SpacePress</Link>
               <p style={{ marginTop: "12px", maxWidth: "320px" }}>
-                The TypeScript full-stack framework that compiles directly into native PHP, SQL migrations, and WordPress plugins. Built with Rust and OXC.
+                Build apps on WordPress with TypeScript, React and your coding agent.
               </p>
             </div>
 

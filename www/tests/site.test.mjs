@@ -65,6 +65,88 @@ test("home and synced reference fit a narrow viewport", async (t) => {
   }
 });
 
+test("the homepage copies the edited idea and the SpacePress setup for a coding agent", async (t) => {
+  const page = await open(t, "/", {
+    viewport: { width: 390, height: 800 },
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const idea = page.getByRole("textbox", { name: "Describe your app" });
+  const copy = page.getByRole("button", { name: "Copy prompt" });
+  const first = await idea.inputValue();
+  assert.match(first, /stargazing/);
+  await page.getByRole("button", { name: "Another idea" }).click();
+  assert.notEqual(await idea.inputValue(), first);
+  await idea.fill("   ");
+  assert.ok(await copy.isDisabled());
+  const custom = "Build a library for my astronomy club.";
+  await idea.fill(custom);
+  await page.getByRole("button", { name: "View full prompt" }).click();
+  const preview = await page.getByRole("textbox", { name: "Full prompt with setup instructions" }).inputValue();
+  await page.getByRole("button", { name: "Hide prompt" }).click();
+  await copy.click();
+  await page.getByRole("button", { name: "Copied" }).waitFor();
+  const prompt = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(prompt, preview);
+  assert.ok(prompt.startsWith(custom));
+  assert.doesNotMatch(prompt, /stargazing/);
+  for (const step of ["spacepress.dev/start.md", "spacepress.dev/rules.md", "npm create spacepress@", "npx spacepress check", "npm run dev"]) {
+    assert.ok(prompt.includes(step), step);
+  }
+  assert.equal(await page.locator(".launch-hint a").getAttribute("href"), "https://wordpress.studio/");
+
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+  await idea.fill(first);
+  await copy.click();
+  const manual = page.getByRole("textbox", { name: /Clipboard unavailable/ });
+  await manual.waitFor();
+  assert.equal(await manual.inputValue(), prompt.replace(custom, first));
+});
+
+test("the CLI section copies a complete local setup", async (t) => {
+  const page = await open(t, "/", { permissions: ["clipboard-read", "clipboard-write"] });
+  await page.getByRole("button", { name: "Copy Terminal" }).click();
+  const commands = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(commands, /^npm create spacepress@\S+ my-app\ncd my-app\nnpx spacepress check\nnpm run dev$/);
+});
+
+test("the homepage fits with a star count and respects reduced motion", async (t) => {
+  const page = await open(t, "/", { reducedMotion: "no-preference" });
+  await page.locator(".sp-gh-stars").evaluate((badge) => {
+    badge.hidden = false;
+    badge.textContent = "★ 23.4k";
+  });
+  for (const width of [961, 1151, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), String(width));
+  }
+
+  const sky = page.locator(".sky-saturn");
+  const start = await sky.boundingBox();
+  await page.evaluate(() => window.scrollTo({ top: 300, behavior: "instant" }));
+  await page.waitForFunction((y) => document.querySelector(".sky-saturn").getBoundingClientRect().y + scrollY > y + 1, start.y);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.waitForFunction((y) => Math.abs(document.querySelector(".sky-saturn").getBoundingClientRect().y + scrollY - y) < 1, start.y);
+});
+
+test("visitors can try the RSVP component and correct a query in the browser compiler", async (t) => {
+  const page = await open(t, "/");
+  await page.getByRole("button", { name: "RSVP", exact: true }).click();
+  await page.getByText("You’re going! 4 spots left").waitFor();
+  await page.getByRole("button", { name: "Cancel RSVP" }).click();
+  await page.getByText("5 spots left").waitFor();
+  await page.getByRole("button", { name: "Missing field" }).click();
+  await page.locator("sp-sandbox .sp-sb-status[data-state=error]").waitFor();
+  await page.getByRole("button", { name: "Event query" }).click();
+  await page.locator("sp-sandbox .sp-sb-status[data-state=ok]").waitFor();
+  const sql = await page.locator(sandbox).evaluate((element) => element.outputs[element.selectedOutput]);
+  assert.match(sql, /CREATE TABLE/);
+  assert.match(sql, /seats/);
+  await page.getByRole("button", { name: "Lint warning" }).click();
+  await page.getByRole("button", { name: "Auto-fix" }).click();
+  await page.locator("sp-sandbox .sp-sb-status[data-state=ok]").waitFor();
+  assert.match(await page.locator(sandbox).evaluate((element) => element.currentCode), /WordPress meetup/);
+});
+
 test("site chrome responds through its interactive components", async (t) => {
   const page = await open(t, "/", {
     viewport: { width: 390, height: 800 },
@@ -83,15 +165,6 @@ test("site chrome responds through its interactive components", async (t) => {
   await page.keyboard.press("Escape");
   await drawer.waitFor({ state: "hidden" });
   assert.equal(await menu.getAttribute("aria-expanded"), "false");
-
-  const cli = page.getByRole("tab", { name: "CLI", exact: true });
-  await page.getByRole("tab", { name: "Agent prompt" }).focus();
-  await page.keyboard.press("ArrowRight");
-  await page.getByRole("tabpanel", { name: "CLI" }).waitFor();
-  assert.equal(await cli.getAttribute("aria-selected"), "true");
-  await page.getByRole("tabpanel", { name: "CLI" }).getByRole("button", { name: "Copy", exact: true }).click();
-  await page.getByRole("button", { name: "Copied", exact: true }).waitFor();
-  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /npm create spacepress/);
 
   await page.getByRole("button", { name: "Search documentation" }).click();
   await search.getByRole("searchbox").fill("Playground");

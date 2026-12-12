@@ -14,6 +14,7 @@ compiled application files — is MIT (or your chosen license).
 
 | Path | What |
 |---|---|
+| `www/sp/art/wapuu.svg` | [Wapuu](https://github.com/jawordpressorg/wapuu), © Kazuko Kaneuchi |
 | `migrate/zero/wp/` | the offline WordPress importer, licensed under GPL-2.0-or-later |
 | `runtime/SpacePress/` | the PHP runtime, shipped as the `spacepress-runtime` plugin (excluding the MIT data contracts and markup templates listed below) |
 | `runtime/identity/` | the `spacepress-identity` plugin and its screens |
@@ -35,7 +36,7 @@ versioned, SHA-256-pinned archive (`spacepress-runtime-v<version>.tar.gz` +
 | `runtime/SpacePress/Render/FileList.html`, `runtime/SpacePress/Render/FileListRow.html` | shared HTML templates read by the static host renderer and the PHP runtime |
 | `types/` | the `"spacepress"` type declarations |
 | `packages/` | all npm packages (`spacepress`, `@spacepress/cli-*`, `create-spacepress`, `@spacepress/astro`, `@spacepress/blocks`, `@spacepress/admin-ui`) |
-| `examples/`, `www/`, `skills/`, `scripts/`, `tests/` | examples, the website and documentation, agent skills, tooling and tests |
+| `examples/`, `www/`, `skills/`, `scripts/`, `tests/` | examples, the website and documentation (except Wapuu), agent skills, tooling and tests |
 
 and everything else not listed under GPL-2.0-or-later above.
 

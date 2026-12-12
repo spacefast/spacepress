@@ -1,12 +1,13 @@
 // Builds what the SpacePress site (www/) needs beside its hand-written source:
 //
-//   sp/data/sources.ts      the text of every file in examples/, for the guide (scripts/sources.mjs)
+//   sp/data/sources.ts      source listings for the guide and homepage (scripts/sources.mjs)
 //   public/site.js             browser/site.js bundled: the code and tree drawing, and <sp-play>
 //   public/compiler.wasm       the compiler built for the browser
-//   public/play-data.json      the apps the playground can load (scripts/run-data.ts)
+//   public/play-data-v2.json   the apps the playground can load (scripts/run-data.ts)
+//   public/play-data.json      the text-only catalog for older tabs
 //   public/playground-plugins/ SpacePress's shared plugins as zips, for "Run in WordPress"
 //
-// All of it is git-ignored. Run `bun scripts/build.mjs` after changing browser/ or examples/;
+// All of it is git-ignored. Run `bun scripts/build.mjs` after changing browser/, examples/ or the homepage demo components;
 // `spacepress dev` rebuilds the pages itself. Build the compiler wasm and showcase zips first
 // with `npm run wasm && npm run showcase` in www/.
 import { readFileSync, writeFileSync, statSync, mkdirSync, copyFileSync, existsSync, readdirSync, rmSync, renameSync } from "node:fs";
@@ -44,21 +45,25 @@ for (const file of packageFiles) {
 }
 
 const aiStats = await generateAiAssets();
-const runData = Bun.spawnSync(["node", join(here, "run-data.ts")], { cwd: site });
+const runData = Bun.spawnSync(["node", join(here, "run-data.ts"), join(out, "play-data.json")], { cwd: site });
 if (runData.exitCode !== 0) throw new Error(`run-data.ts failed:\n${runData.stderr.toString()}`);
-writeFileSync(join(out, "play-data.json"), runData.stdout);
+writeFileSync(join(out, "play-data-v2.json"), runData.stdout);
 copyFileSync(wasm, join(out, "compiler.wasm"));
+const mono = join(site, "node_modules", "@fontsource-variable", "jetbrains-mono");
+const monoFile = "jetbrains-mono-latin-wght-normal.woff2";
+mkdirSync(join(out, "fonts"), { recursive: true });
+copyFileSync(join(mono, "files", monoFile), join(out, "fonts", monoFile));
 for (const slug of ["spacepress-runtime", "spacepress-identity", "spacepress-admin"]) copyFileSync(join(zips, `${slug}.zip`), join(out, "playground-plugins", `${slug}.zip`));
 
 // One script file. The highlighter ships 240 grammars and 70 themes, each behind its own
 // `import()`; under `spacepress dev` every file costs a WordPress request, and 28 of them delayed the
-// code panes. So only the grammars these apps and their build output use, and the two themes, are
+// code panes. So only the grammars these apps and their build output use, and their themes, are
 // kept, and without `splitting` Bun puts them in the same file. Any other language is shown as
 // plain text by the library.
 const keep = {
   "@shikijs/langs": ["typescript", "tsx", "javascript", "jsx", "json", "css", "sql", "php", "html", "xml", "markdown", "yaml", "shellscript"],
   "@pierre/theme": ["pierre-dark", "pierre-light"],
-  "@shikijs/themes": [],
+  "@shikijs/themes": ["github-dark-default"],
   "@pierre/highlights/themes": [],
 };
 // The library can also highlight with a second engine (oniguruma as 600 KB of wasm) and a second
@@ -80,12 +85,31 @@ if (!play.success) throw new AggregateError(play.logs, "the site script did not 
 if (play.outputs.length !== 1) throw new Error(`the site's script came out as ${play.outputs.length} files, expected one`);
 writeFileSync(join(out, "site.js"), await play.outputs[0].text());
 
-const notice = ["@pierre/diffs", "@pierre/trees"].map((pkg) => {
+// Load the isolated preview runtime on first interaction with a demo.
+const worker = await Bun.build({ entrypoints: [join(site, "browser", "preview-worker.js")], target: "browser", format: "esm", minify: true });
+if (!worker.success) throw new AggregateError(worker.logs, "the preview worker did not bundle");
+writeFileSync(join(out, "preview-worker.js"), await worker.outputs[0].text());
+
+const libraries = [
+  "@pierre/diffs", "@pierre/trees", "@pierre/theme", "@pierre/theming", "@pierre/patches", "@pierre/highlights",
+  "sucrase", "quickjs-emscripten-core", "@jitl/quickjs-singlefile-cjs-release-sync",
+];
+const notice = libraries.map((pkg) => {
   const dir = join(site, "node_modules", pkg);
   const version = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
-  return `${pkg} ${version}\n\n${readFileSync(join(dir, "LICENSE.md"), "utf8")}`;
+  const license = existsSync(join(dir, "LICENSE.md")) ? "LICENSE.md" : "LICENSE";
+  const parts = [`${pkg} ${version}`, readFileSync(join(dir, license), "utf8")];
+  // Pierre ships third-party artwork and derived code attributions separately.
+  const attribution = join(dir, "NOTICE.md");
+  if (existsSync(attribution)) parts.push(readFileSync(attribution, "utf8"));
+  return parts.join("\n\n");
 }).join("\n\n----------------------------------------\n\n");
-writeFileSync(join(out, "third-party-licenses.txt"), `This site renders code, file trees and diffs with these libraries.\nsite.js contains parts of them.\n\n${notice}\n`);
+const wapuu = "Wapuu © Kazuko Kaneuchi, GPL-2.0-or-later\nhttps://github.com/jawordpressorg/wapuu\n\n" +
+  "SpacePress astronaut, site logo and pixel art rocket badge adapted from Wapuu, 2026-12-12. WordPress logo from WordPress core.\n" +
+  "Blender source: https://github.com/spacefast/spacepress/blob/main/www/art/spacepress-wapuu.blend\n\n" +
+  readFileSync(join(site, "..", "licenses", "GPL-2.0-or-later.txt"), "utf8");
+const fontLicense = readFileSync(join(mono, "LICENSE"), "utf8");
+writeFileSync(join(out, "third-party-licenses.txt"), `Libraries included in site.js and preview-worker.js\n\n${notice}\n\nJetBrains Mono\n\n${fontLicense}\n\n${wapuu}\n`);
 
 let ghStars = { repo: "spacefast/spacepress", public: false, stars: null };
 if (process.env.WWW_FETCH_GITHUB_STARS === "1") try {
@@ -103,4 +127,4 @@ writeFileSync(join(out, "gh-stars.json"), JSON.stringify(ghStars));
 console.log(`   generated llms.txt, llms-full.txt, search-index.json (${aiStats.searchItems} items), and ${aiStats.docs + aiStats.posts + 3} markdown twins`);
 
 const kb = (f) => `${String(Math.round(statSync(f).size / 1024)).padStart(7)} KB  ${relative(site, f)}`;
-for (const f of [join(site, "sp", "data", "sources.ts"), join(out, "site.js"), join(out, "play-data.json"), join(out, "compiler.wasm"), join(out, "llms.txt"), join(out, "search-index.json")]) console.log(kb(f));
+for (const f of [join(site, "sp", "data", "sources.ts"), join(out, "site.js"), join(out, "play-data-v2.json"), join(out, "compiler.wasm"), join(out, "llms.txt"), join(out, "search-index.json")]) console.log(kb(f));

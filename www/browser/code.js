@@ -239,7 +239,7 @@ function collectJobs(root = document) {
     ...fresh("sp-example").map((n) => () => drawExample(n)),
     ...fresh("sp-diff").map((n) => () => drawDiff(n)),
     ...fresh("sp-tree").map((n) => () => drawTree(n)),
-    ...fresh("sp-code").filter((n) => !n.closest("sp-example, sp-diff")).map((n) => () => drawCode(n)),
+    ...fresh("sp-code").filter((n) => !n.closest("sp-example, sp-diff, sp-live")).map((n) => () => drawCode(n)),
     ...prosePres.map((n) => () => enhanceProsePre(n)),
   ];
 }

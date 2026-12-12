@@ -1,288 +1,198 @@
+import { Link } from "spacepress/app";
 import { HeadingAnchor } from "../HeadingAnchor";
 import { Code, ProjectExplorer, Sandbox } from "../Code";
 
-const HOOKS_SANDBOX = `import { table, job, defineConfig, f } from "spacepress";
+const HOOKS_SANDBOX = `import { defineConfig, f, table } from "spacepress";
 import { HttpError } from "spacepress/server";
 
-export const syncInvoice = job({ retries: 3 }, async ({ db }, { invoiceId }: { invoiceId: number }) => {
-  await db.invoices.update(invoiceId, { syncedAt: new Date().toISOString() });
-});
-
-export const invoices = table({
-  customer: f.text().max(120),
-  cents: f.integer().min(1),
-  code: f.text().max(40).optional(),
-  syncedAt: f.timestamp().optional(),
+export const events = table({
+	name: f.text().max(120),
+}, {
+	access: { read: "anyone", create: "editor", update: "editor", delete: "editor" },
 }).on({
-  beforeCreate({ data }) {
-    data.customer = data.customer.trim();
-    if (data.customer === "") {
-      throw new HttpError(422, "invalid_input", "Customer name is required");
-    }
-    data.code = \`INV-\${crypto.randomUUID().slice(0, 8).toUpperCase()}\`;
-  },
-  async afterCreate({ row }) {
-    await syncInvoice.enqueue({ invoiceId: row.id }, { key: \`inv-\${row.id}\` });
-  },
+	beforeCreate({ data }) {
+		data.name = data.name.trim();
+		if (data.name === "") {
+			throw new HttpError(422, "invalid_input", "Enter an event name");
+		}
+	},
 });
 
-export default defineConfig({ name: "hooks-demo" });`;
+export default defineConfig({ name: "events" });`;
 
-const ACTIONS_FILES_SANDBOX = `import { table, files, mutation, job, env, defineConfig, f } from "spacepress";
+const WP_HOOK_CODE = `import { wp } from "spacepress/server/wp";
+
+export const excerptEnding = wp.filter("excerpt_more", () => "…");`;
+
+const JOBS_SANDBOX = `import { defineConfig, f, job, mutation, table } from "spacepress";
 import { HttpError } from "spacepress/server";
 
-// Private file bucket: downloads use signed 5-minute URLs when loaded via \`with\`
-export const briefs = files({
-  accept: ["application/pdf"],
-  maxBytes: 15_000_000,
-  access: { read: "owner", create: "authenticated", delete: "editor" },
+export const events = table({
+	name: f.text().min(1).max(120),
+	registrationOpen: f.boolean().default(false),
+}, {
+	access: { read: "anyone", create: "editor", update: "editor", delete: "editor" },
 });
 
-export const submissions = table({
-  title: f.text().min(1).max(140),
-  brief: f.file(briefs).optional(),
-  status: f.text().default("pending"),
+export const openRegistration = job({ retries: 2 }, async ({ db }, { id }: { id: number }) => {
+	await db.events.update(id, { registrationOpen: true });
 });
 
-// Jobs may read private files through ctx.files: files.briefs.readText(id), readBase64(id)
-export const notifyReviewer = job({ retries: 2 }, async ({ db }, { id }: { id: number }) => {
-  await db.submissions.get(id);
-});
+export const scheduleOpening = mutation(
+	{ access: "editor" },
+	async ({ db }, { id }: { id: number }) => {
+		const event = await db.events.get(id);
+		if (!event) throw new HttpError(404, "not_found", "Event not found");
+		await openRegistration.enqueue({ id }, { delay: 3600, key: "open-" + id });
+		return { queued: true };
+	},
+);
 
-// Every query and mutation is also a typed WordPress Ability
-export const approveSubmission = mutation({ access: "editor", idempotent: true }, async ({ db }, { id }: { id: number }) => {
-  const row = await db.submissions.update(id, { status: "approved" });
-  if (!row) throw new HttpError(404, "not_found", "Submission not found");
-  await notifyReviewer.enqueue({ id }, { delay: 10, key: \`approved-\${id}\` });
-  return row;
-});
+export default defineConfig({ name: "events" });`;
 
-export default defineConfig({
-  name: "workflow",
-  uploads: { backend: "local" },
-  webhooks: [
-    {
-      url: env("WORKFLOW_WEBHOOK_URL"),
-      secret: env("WORKFLOW_WEBHOOK_SECRET"),
-      events: ["submissions.created", "submissions.updated"],
-    },
-  ],
-});`;
-
-const WP_HOOK_CODE = `// sp/server.ts
-import { wp } from "spacepress/server/wp";
-
-export const wrapContent = wp.filter(
-  "the_content",
-  { priority: 20 },
-  (_ctx, content) => \`<div class="prose-frame">\${content}</div>\`,
-);`;
-
-const ROUTE_CODE = `// sp/app/api/feed.json/route.ts
-import type { RouteCtx, RouteRequest } from "spacepress/server";
+const ROUTE_CODE = `import type { RouteCtx, RouteRequest, RouteResponse } from "spacepress/server";
 
 export const access = "anyone";
 
-export async function GET(req: RouteRequest, { db }: RouteCtx) {
-  const limit = Number(req.query.get("limit") ?? "10");
-  const rows = await db.posts.list({
-    where: { status: "published" },
-    orderBy: { id: "desc" },
-    limit: limit > 0 && limit <= 50 ? limit : 10,
-  });
-  return {
-    headers: { "content-type": "application/feed+json" },
-    body: JSON.stringify({
-      version: "https://jsonfeed.org/version/1.1",
-      title: "SpacePress Feed",
-      items: rows.map((p) => ({ id: String(p.id), title: p.title })),
-    }),
-  };
+export async function GET(_request: RouteRequest, { db }: RouteCtx): Promise<RouteResponse> {
+	const articles = await db.articles.list({
+		where: { status: "published" },
+		orderBy: { publishedAt: "desc" },
+		limit: 10,
+	});
+	return {
+		status: 200,
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(articles.map((article) => ({
+			title: article.title,
+			slug: article.slug,
+		}))),
+	};
 }`;
 
 const CLIENT_HOOKS_CODE = `import * as React from "react";
-import { createClient } from "./sp/_generated/client/index";
-import { createHooks } from "./sp/_generated/client/react";
+import { createClient } from "./sp/_generated/client/index.ts";
+import { createHooks } from "./sp/_generated/client/react.ts";
 
-export const client = createClient({ url: "https://cms.example.com" });
-export const { useQuery, useMutation } = createHooks(React);
+const client = createClient({ url: "https://cms.example.com/wp-json" });
+const { useQuery } = createHooks(React);
 
-export function TaskCounter() {
-  const { data, loading } = useQuery(client.tasks.list({ where: { done: false } }));
-  const toggle = useMutation(
-    (id: number) => client.actions.completeTask({ id }),
-    {
-      optimistic: (apply, id) => {
-        apply(client.tasks.list({ where: { done: false } }), (rows) =>
-          rows.filter((t) => t.id !== id),
-        );
-      },
-    },
-  );
-  if (loading) return <p>Loading…</p>;
-  return <p>{data?.length ?? 0} open tasks</p>;
+export function Articles() {
+	const { data, loading, error } = useQuery(client.articles.list({ limit: 10 }));
+	if (loading) return <p>Loading articles…</p>;
+	if (error) return <p>Couldn’t load articles.</p>;
+	return <ul>{data?.map((article) => <li key={article.id}>{article.title}</li>)}</ul>;
 }`;
-
-const ASTRO_CODE = `// src/content.config.ts (Astro 7+)
-import { defineCollection } from "astro:content";
-import { spLoader, spLiveLoader } from "@spacepress/astro";
-
-export const collections = {
-  // Build-time static collection
-  docs: defineCollection({
-    loader: spLoader("docs", { where: { status: "published" } }),
-  }),
-  // Live on-demand collection with cacheHint.tags (<kind>, <kind>:<id>)
-  posts: defineCollection({
-    loader: spLiveLoader("posts", { rendered: "entries" }),
-  }),
-};
-
-// src/pages/api/sp-webhook.ts — verifies SpacePress-Signature & invalidates tags
-import { spWebhook } from "@spacepress/astro";
-export const POST = spWebhook();`;
 
 export function Part2ServerAndUI() {
   return (
     <>
       <section id="hooks" className="sp-guide-section">
         <span className="sp-guide-num">05</span>
-        <h2>Hooks &amp; Lifecycle Events<HeadingAnchor id="hooks" label="Hooks &amp; Lifecycle Events" /></h2>
+        <h2>Hooks and transactions<HeadingAnchor id="hooks" label="Hooks and transactions" /></h2>
         <p>
-          Attach lifecycle hooks directly to any collection or SQL table with <code>.on(&#123; ... &#125;)</code>. Every hook compiles to native PHP and executes inside the write&apos;s transaction: throwing an <code>HttpError</code> (or any error) aborts the request and rolls back all changes cleanly.
+          Suppose the magazine hosts events. An editor pastes a name with extra spaces into a form.
+          The <code>beforeCreate</code> hook trims the name before saving it. If nothing remains, the hook
+          throws an error and the editor gets a message they can act on.
         </p>
-        <ul>
-          <li><code>beforeCreate(&#123; data, db, user &#125;)</code> / <code>afterCreate(&#123; row, db, user &#125;)</code> — normalize input, enforce invariants, compute derived fields, or enqueue post-commit jobs.</li>
-          <li><code>beforeUpdate(&#123; patch, existing, db &#125;)</code> / <code>afterUpdate(&#123; row, previous, db &#125;)</code> — react to field transitions with both old and new rows.</li>
-          <li><code>beforeDelete(&#123; row, db &#125;)</code> / <code>afterDelete(&#123; row, db &#125;)</code>, plus <code>beforeRestore</code>/<code>afterRestore</code> and <code>beforePurge</code>/<code>afterPurge</code> — handle soft deletes, restores, and permanent purges.</li>
-          <li><code>onPublish(&#123; row, db &#125;)</code> — fires whenever a collection item transitions to published (on create, update, or scheduled publish).</li>
-        </ul>
-
         <Sandbox
-          title="Live Compiler: Transactional Lifecycle Hooks"
+          title="Check an event name before saving"
           defaultTab="functions.php"
-          presets={[
-            {
-              label: "Hooks & Rollback",
-              description: "Edit the beforeCreate or afterCreate hook and see how SpacePress compiles them to PHP inside functions.php.",
-              output: "functions.php",
-              code: HOOKS_SANDBOX,
-            },
-          ]}
+          presets={[{ label: "Create an event", code: HOOKS_SANDBOX }]}
         />
-
-        <h3>Typed WordPress Core Hooks (<code>wp.action()</code> &amp; <code>wp.filter()</code>)</h3>
         <p>
-          Need to tap directly into WordPress core filters or actions (<code>the_content</code>, <code>pre_get_posts</code>, <code>wp_head</code>, <code>wp_mail</code>, <code>save_post</code>, etc.)? Import <code>wp</code> from <code>&quot;spacepress/server/wp&quot;</code> and export <code>wp.action()</code> or <code>wp.filter()</code> from <code>sp/server.ts</code> (or any <code>sp/*.ts</code> module).
+          Both <code>beforeCreate</code> and <code>afterCreate</code> run inside the write transaction.
+          Use <code>afterCreate</code> when you need the new row’s ID. If either hook throws, SpacePress
+          rolls back the database changes and discards any jobs or mail queued in that transaction.
+          An external HTTP request can’t be undone, so queue a job for that work.
         </p>
-        <Code file="sp/server.ts" note="Compiled to add_filter()" code={WP_HOOK_CODE} />
+        <h3>Change a WordPress excerpt</h3>
+        <p>
+          WordPress hooks let you change what WordPress displays. This filter replaces the suffix on
+          automatically shortened excerpts with an ellipsis. Use <code>wp.action()</code> when you
+          need to respond to an event without replacing a value.
+        </p>
+        <Code file="sp/server.ts" code={WP_HOOK_CODE} />
       </section>
 
       <section id="actions-jobs-routes" className="sp-guide-section">
         <span className="sp-guide-num">06</span>
-        <h2>Queries, Mutations, Background Jobs, HTTP Routes &amp; Files<HeadingAnchor id="actions-jobs-routes" label="Queries, Mutations, Background Jobs, HTTP Routes &amp; Files" /></h2>
+        <h2>Mutations, jobs, files, and routes<HeadingAnchor id="actions-jobs-routes" label="Mutations, jobs, files, and routes" /></h2>
         <p>
-          Beyond CRUD endpoints, SpacePress compiles three server primitives directly into WordPress:
+          A mutation handles a request to change something. The first argument to its handler contains
+          server tools such as <code>db</code>. The second contains the caller’s input. Here an editor
+          supplies an event ID and asks to open registration in an hour.
         </p>
-        <ul>
-          <li>
-            <strong>Server functions (<code>query()</code> &amp; <code>mutation()</code>):</strong> <code>query(options, handler)</code> only reads; <code>mutation(options, handler)</code> writes in one transaction. The input is the handler&apos;s second parameter type (after <code>ctx</code>), validated before the handler runs. Each one is mounted at <code>POST /wp-json/spacepress/v1/actions/&lt;name&gt;</code> and registered as a WordPress Ability, protected by <code>access</code> (default <code>&quot;editor&quot;</code>), rate limited with <code>rateLimit</code>, optionally signed via HMAC webhook verification (<code>signature</code>), and annotated <code>idempotent</code> or <code>destructive</code> for AI agents. Queries are marked read-only.
-          </li>
-          <li>
-            <strong>Background Jobs (<code>job()</code>):</strong> <code>job(options, handler)</code>, queued with <code>myJob.enqueue(input, &#123; delay?, key? &#125;)</code> onto WordPress&apos;s <strong>Action Scheduler</strong>. Enqueueing inside a hook or mutation commits atomically with the database write, supports automatic <code>retries</code>, dedupe <code>key</code>s, and idempotency guards via <code>ctx.once(key, fn)</code>. Recurring work uses <code>job(&#123; every: &quot;1h&quot; &#125;, ...)</code> or <code>cron(&quot;0 3 * * *&quot;, ...)</code>. Jobs get longer outbound <code>fetch()</code> limits (60&nbsp;s, 16&nbsp;MiB) than requests do.
-          </li>
-          <li>
-            <strong>Custom HTTP Routes (<code>sp/app/.../route.ts</code>):</strong> Export <code>GET</code>, <code>POST</code>, <code>PUT</code>, <code>PATCH</code>, or <code>DELETE</code> handlers plus <code>export const access</code> to serve JSON feeds, webhooks, robots.txt, or custom endpoints at any clean URL outside <code>/wp-json</code>.
-          </li>
-          <li>
-            <strong>Private File Buckets (<code>files()</code>) &amp; Signed Webhooks:</strong> Store private uploads locally or on S3-compatible storage (<code>uploads: &#123; backend: &quot;s3&quot;, ... &#125;</code>) with automatic 5-minute signed download URLs, read them on the server through <code>ctx.files</code> (<code>files.&lt;bucket&gt;.get(id)</code>, <code>readText(id)</code>, <code>readBase64(id)</code>), accept uploads from islands with <code>uploadFile(api.&lt;bucket&gt;, file)</code>, and emit signed <code>SpacePress-Signature</code> HMAC webhooks on any <code>&lt;kind&gt;.created|updated|deleted</code> event.
-          </li>
-        </ul>
-
         <Sandbox
-          title="Live Compiler: Private File Buckets, Mutations, Jobs & Webhooks"
-          defaultTab="openapi.json"
-          presets={[
-            {
-              label: "Mutations, Jobs & Files",
-              description: "Inspect the generated openapi.json, schema.php, and functions.php for private buckets, signed webhooks, mutations, and delayed jobs.",
-              output: "openapi.json",
-              code: ACTIONS_FILES_SANDBOX,
-            },
-          ]}
+          title="Schedule registration for an event"
+          defaultTab="functions.php"
+          presets={[{ label: "Mutation and job", code: JOBS_SANDBOX }]}
         />
-
-        <Code file="sp/app/api/feed.json/route.ts" note="Custom HTTP endpoint" code={ROUTE_CODE} />
+        <p>
+          WordPress Action Scheduler runs the job after the transaction commits and the delay has elapsed.
+          The delay is in seconds. A shared <code>key</code> combines duplicate requests while a job is
+          waiting. A retry can still run the handler again, so the job sets the flag to <code>true</code> each time. Toggling the flag would close registration on the second attempt.
+        </p>
+        <h3>Accept private files</h3>
+        <p>
+          For a speaker’s PDF, declare a bucket with <code>files()</code>. Restrict uploads to <code>application/pdf</code>, set <code>maxBytes</code>, and choose who can read the file.
+          Store its reference in an <code>f.file()</code> field. Loading that field through <code>with</code> gives an authorized reader a temporary signed URL. Save the reference so you can request a fresh URL later.
+        </p>
+        <h3>Give another app a JSON endpoint</h3>
+        <p>
+          To share the magazine’s headlines, add a route at <code>/api/headlines</code>. The handler
+          selects published articles and returns just the title and slug of each one.
+        </p>
+        <Code file="sp/app/api/headlines/route.ts" code={ROUTE_CODE} />
+        <p>See <Link href="/docs/core/actions-jobs-routes">actions, jobs, and routes</Link> for upload rules, job retries, and signed webhooks.</p>
       </section>
 
       <section id="pages-islands" className="sp-guide-section">
         <span className="sp-guide-num">07</span>
-        <h2>Pages, Layouts, Server Components &amp; &quot;use client&quot; Islands<HeadingAnchor id="pages-islands" label="Pages, Layouts, Server Components &amp; &quot;use client&quot; Islands" /></h2>
+        <h2>Pages and interactive components<HeadingAnchor id="pages-islands" label="Pages and interactive components" /></h2>
         <p>
-          Drop TSX files into <code>sp/app/</code> to build full server-rendered websites and apps without leaving TypeScript. SpacePress compiles every page and layout into PHP that executes directly inside WordPress.
+          WordPress renders the article on the server. The shared <code>sp/app/layout.tsx</code> wraps
+          the page. In <code>articles/[slug]/page.tsx</code>, the generated <code>PageProps</code> type from <code>./$types</code> describes the URL parameters and database. The page looks up the slug, calls <code>notFound()</code> for a missing article, and renders the body with <code>&lt;Content&gt;</code>.
         </p>
-        <div className="sp-table-wrap">
-          <table className="sp-table">
-            <thead>
-              <tr>
-                <th>Convention / Export</th>
-                <th>Behavior</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>sp/app/page.tsx</code>, <code>[slug]/page.tsx</code>, <code>[...path]/page.tsx</code>, <code>(group)/</code></td>
-                <td>File-based routing with typed per-route <code>./$types</code>. Pages receive <code>&#123; db, params, search, user &#125;</code>, load rows with <code>await db.&lt;kind&gt;.get(&#123; slug: params.slug &#125;)</code>, and call <code>notFound()</code> for missing items.</td>
-              </tr>
-              <tr>
-                <td><code>layout.tsx</code>, <code>not-found.tsx</code>, <code>login.tsx</code></td>
-                <td>Nested shared layouts, custom 404 view, and custom <code>wp-login.php</code> screen with <code>&lt;LoginForm /&gt;</code>.</td>
-              </tr>
-              <tr>
-                <td><code>export const metadata</code> / function</td>
-                <td>Title templates (<code>&#123; default, template &#125;</code>), description, canonical, robots, Open Graph, Twitter cards, custom <code>&lt;link&gt;</code> tags, and <code>scripts</code> from <code>public/</code>.</td>
-              </tr>
-              <tr>
-                <td><code>export const template</code></td>
-                <td><code>&quot;theme&quot;</code> (wraps page in active block theme header/footer), <code>&quot;blank&quot;</code> (layout draws its own shell), or any block template slug.</td>
-              </tr>
-              <tr>
-                <td><code>export const search</code> &amp; <code>access</code></td>
-                <td>Typed query-string parsing (e.g. <code>&#123; page: f.integer().default(1) &#125;</code>) and route-level access rules.</td>
-              </tr>
-              <tr>
-                <td><code>output: &quot;static&quot;</code> + <code>staticParams()</code></td>
-                <td>Prebuilds pages into standalone HTML via <code>spacepress export</code> — no WordPress server needed at serve time.</td>
-              </tr>
-              <tr>
-                <td>Built-in UI primitives (<code>spacepress/app</code>)</td>
-                <td><code>&lt;Link&gt;</code> (client-side router navigation), <code>&lt;Content&gt;</code>, <code>&lt;Html&gt;</code>, <code>&lt;Comments&gt;</code>, <code>&lt;Pagination&gt;</code>, <code>&lt;Search&gt;</code>, <code>&lt;SearchResults&gt;</code>, <code>&lt;TemplatePart&gt;</code>, <code>&lt;Live&gt;</code>, <code>useFormState()</code>.</td>
-              </tr>
-              <tr>
-                <td><code>&quot;use client&quot;</code> (<code>react</code> + <code>spacepress/react</code> + <code>#sp/api</code>)</td>
-                <td>Compiles server HTML + a WordPress Interactivity API module supporting <code>useState</code>, <code>useEffect</code>, <code>useMount</code>, <code>useEvent</code>, <code>useRef</code>, <code>sharedState</code>, <code>useMutation()</code>, and real-time <code>useLive()</code> subscriptions.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
         <p>
-          CSS imports (<code>import &quot;./site.css&quot;</code>) and CSS Modules (<code>import styles from &quot;./card.module.css&quot;</code>) are content-hashed and copied automatically into the built app plugin. Inspect the layout, page, and <code>&quot;use client&quot;</code> island from our editorial example:
+          The clap button needs to respond to a click. Open its <code>onClick</code> handler below.
+          The page passes in the starting count. The button waits for the mutation to finish and displays
+          the count the server returns.
         </p>
         <ProjectExplorer project="editorial" open="sp/components/ClapButton.tsx" />
+        <p>
+          The <code>"use client"</code> directive marks the interactive component. By default, SpacePress
+          compiles supported React patterns to PHP and the WordPress Interactivity API. You can opt into
+          the React runtime for components that need it.
+        </p>
+        <p>
+          For an ordinary submission, a server-rendered form can post directly to a mutation, even before
+          JavaScript loads. See <Link href="/docs/core/pages-and-islands">pages and islands</Link> for
+          form errors, metadata, and client components.
+        </p>
       </section>
 
       <section id="clients-astro" className="sp-guide-section">
         <span className="sp-guide-num">08</span>
-        <h2>Generated Typed Client, React Hooks &amp; Astro Integration<HeadingAnchor id="clients-astro" label="Generated Typed Client, React Hooks &amp; Astro Integration" /></h2>
+        <h2>Typed clients and Astro<HeadingAnchor id="clients-astro" label="Typed clients and Astro" /></h2>
         <p>
-          Want to pair a SpacePress backend with a React SPA, Next.js, TanStack Start, Vite, or Astro frontend? Every build writes a zero-dependency typed client into <code>sp/_generated/client/</code> alongside framework-agnostic React hooks (<code>react.ts</code>) that accept your own React 18+ or Preact instance via <code>createHooks(React)</code>.
+          An external React app can use the client that <code>npx spacepress build</code> writes
+          to <code>sp/_generated/client/</code>. This component lives next to the <code>sp/</code> directory.
+          Replace the example URL with your WordPress REST root, including <code>/wp-json</code>.
         </p>
-        <Code file="src/components/TaskCounter.tsx" note="Live queries + optimistic mutations" code={CLIENT_HOOKS_CODE} />
-        <h3>First-Class Astro Integration (<code>@spacepress/astro</code>)</h3>
+        <Code file="Articles.tsx" code={CLIENT_HOOKS_CODE} />
         <p>
-          Use <code>@spacepress/astro</code> to connect any SpacePress backend to Astro&apos;s Content Layer with build-time (<code>spLoader</code>) or on-demand live collections (<code>spLiveLoader</code>), automatic cache tags, signed webhook invalidation (<code>spWebhook</code>), and <code>frontend: &quot;https://...&quot;</code> in <code>defineConfig()</code> so WordPress permalinks and previews point to your external frontend.
+          Pass your app’s own React instance to <code>createHooks</code>. The generated <code>useQuery</code> hook tracks loading, data, and errors. Outside React, await the same <code>client.articles.list()</code> call to read the list once.
         </p>
-        <Code file="src/content.config.ts" note="@spacepress/astro" code={ASTRO_CODE} />
+        <h3>Choose when Astro reads the articles</h3>
+        <p>
+          The <a href="https://github.com/spacefast/spacepress/tree/main/packages/astro">Astro integration source</a> includes
+          two loaders. Use <code>spLoader</code> to read articles during a build or <code>spLiveLoader</code> to load them on demand. Set <code>SP_URL</code> to the WordPress site URL, such as <code>https://cms.example.com</code>. The loader adds the REST path.
+        </p>
+        <p>
+          If Astro caches live articles, <code>spWebhook</code> verifies signed updates and invalidates
+          the affected cache tags. See <Link href="/docs/integrations/astro-and-clients">Astro and generated clients</Link>.
+        </p>
       </section>
     </>
   );

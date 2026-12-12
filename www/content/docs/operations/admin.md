@@ -7,6 +7,8 @@ status: published
 publishedAt: 2026-11-22T00:00:00.000Z
 ---
 
+Open `/wp-admin/new/` after [starting local WordPress](/docs/getting-started/installation). In the starter, open **Notes** and edit a sample note. The public page at `/notes` shows the saved changes. Use [Markdown sync](/docs/integrations/markdown-sync) to bring edits back into Git.
+
 ## Content editing
 
 SpacePress Admin uses the WordPress block editor, typed native REST fields, and SpacePress's existing authorization for native content collections. Taxonomy assignments use native REST taxonomy properties. Classic wp-admin continues to use Secure Custom Fields.
@@ -52,9 +54,9 @@ To test collaboration on a disposable local WordPress site, run `tests/wp/coedit
 `/wp-admin/new/users` lists every account on the site's `wp_users` table. Once the host has added a Space member, two tabs split the list:
 
 - **App users** (`/wp-admin/new/users/list/app`): the app's own accounts, whatever way they signed in (password, email code, passkey, an OpenID provider, Sign in with Spacefast). Administrators edit them, change their role, send a password reset, and with SpacePress Identity suspend, unsuspend and sign them out everywhere.
-- **Space members** (`/wp-admin/new/users/list/members`): the rows a host keeps for the people of its Space, marked with the `_spacefast_principal_kind` user meta. They show their name and avatar, a "Managed by <host>" badge (the `SP_HOST_LABEL` constant or the `sp_host_label` filter; "Managed by the host" without one), their Space role, and a link to where the host manages them. Their email, password, role and existence are the host's: the admin refuses to change or delete them locally.
+- **Space members** (`/wp-admin/new/users/list/members`): the rows a host keeps for the people of its Space, marked with the `_spacefast_principal_kind` user meta. They show their name and avatar, a `Managed by <host>` badge (the `SP_HOST_LABEL` constant or the `sp_host_label` filter; "Managed by the host" without one), their Space role, and a link to where the host manages them. Their email, password, role and existence are the host's: the admin refuses to change or delete them locally.
 
-A member and an app user with the same email address stay two accounts. Nothing merges them.
+A member and an app user with the same email address keep separate accounts.
 
 Sign-in providers come from the app's variables: `SP_IDENTITY_GOOGLE_CLIENT_ID` and `SP_IDENTITY_GOOGLE_CLIENT_SECRET` for Google, and `SP_IDENTITY_OIDC_ISSUER`, `SP_IDENTITY_OIDC_CLIENT_ID`, `SP_IDENTITY_OIDC_CLIENT_SECRET` and `SP_IDENTITY_OIDC_NAME` for another OpenID Connect provider with discovery and a UserInfo endpoint. Identity & Auth → Authentication shows each provider's redirect URI on the site's own domain, to register with the provider.
 

@@ -13,7 +13,7 @@ const binary = process.env.SP_BIN ?? resolve(repo, process.env.CARGO_TARGET_DIR 
 const port = Number(process.env.SP_WWW_PORT ?? 8960);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, "SP_WWW_PORT must be a valid port");
 const base = `http://localhost:${port}`;
-const data = JSON.parse(readFileSync(join(site, "public/play-data.json"), "utf8"));
+const data = JSON.parse(readFileSync(join(site, "public/play-data-v2.json"), "utf8"));
 assert.equal(data.plugins, base, `Build the site first with PLUGINS_URL=${base} npm run build --prefix www`);
 
 const probe = createServer();
@@ -38,7 +38,7 @@ try {
   for (const entry of ["spacepress.config.ts", "tsconfig.json", "sp", "public", "content", "scripts/seed.mjs", "node_modules/@spacepress/docs"]) {
     cpSync(join(site, entry), join(project, entry), {
       recursive: true,
-      filter: (source) => relative(site, source) !== "sp/dist",
+      filter: (source) => !["sp/dist", "sp/.wp-plugins.build.lock"].includes(relative(site, source)),
     });
   }
   run(binary, ["dev", "--port", String(port), "--no-watch"]);

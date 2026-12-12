@@ -2,22 +2,32 @@ import { GitHubLink } from "../components/GitHubLink";
 import { SiteSearch } from "../components/SiteSearch";
 import { MobileNav } from "../components/MobileNav";
 import { Link, type LayoutProps } from "spacepress/app";
+import wapuuLogo from "../art/wapuu-logo.webp";
 import "./site.css";
+import "./home.css";
 
 export const template = "blank";
 
 export const metadata = {
-  title: { default: "SpacePress — The TypeScript Framework for WordPress", template: "%s · SpacePress" },
-  description: "Write TypeScript schemas, queries and mutations, background jobs, and React TSX pages. SpacePress compiles them with Rust into native PHP, SQL migrations, OpenAPI, and WordPress plugins — zero Node.js in production.",
+  title: { default: "SpacePress · Build WordPress apps in TypeScript", template: "%s · SpacePress" },
+  description: "SpacePress compiles TypeScript and React components into WordPress plugins. Build full-stack apps, content sites and WooCommerce stores.",
   scripts: ["/site.js"],
-  // Strichpunkt Sans and JetBrains Mono, the two faces site.css names (a stylesheet can't @import).
   links: [
     { rel: "preconnect", href: "https://fonts-api.wp.com" },
     { rel: "preconnect", href: "https://fonts.wp.com" },
-    { rel: "stylesheet", href: "https://fonts-api.wp.com/css2?family=JetBrains+Mono:wght@400;500&family=Strichpunkt+Sans:wght@400..900&display=swap" },
+    { rel: "stylesheet", href: "https://fonts-api.wp.com/css2?family=Strichpunkt+Sans:wght@400..900&display=optional" },
     { rel: "ai-catalog", type: "application/ai-catalog+json", href: "/.well-known/ai-catalog.json" },
   ],
 };
+
+function Brand() {
+  return (
+    <Link href="/" className="sp-brand">
+      <img src={wapuuLogo} width={36} height={36} alt="" />
+      SpacePress
+    </Link>
+  );
+}
 
 export default function RootLayout({ children }: LayoutProps) {
   return (
@@ -25,9 +35,11 @@ export default function RootLayout({ children }: LayoutProps) {
       <a href="#main-content" className="sp-skip-link">Skip to content</a>
       <header className="sp-header">
         <div className="sp-container sp-header-inner">
-          <Link href="/" className="sp-brand">SpacePress</Link>
+          <Brand />
 
           <nav className="sp-nav" aria-label="Primary">
+            <a className="sp-feature-link" href="#features">Features</a>
+            <a className="sp-feature-link" href="#checker">Checker</a>
             <Link href="/quick-start">Quick Start</Link>
             <Link href="/handbook">Handbook</Link>
             <Link href="/examples">Examples</Link>
@@ -39,10 +51,9 @@ export default function RootLayout({ children }: LayoutProps) {
           <div className="sp-nav-actions">
             <SiteSearch />
             <GitHubLink />
-            <Link href="/quick-start" className="sp-btn sp-btn-primary sp-btn-sm sp-hide-sm">
-              Quick Start
-            </Link>
             <MobileNav>
+              <a className="sp-feature-link" href="#features">Features</a>
+              <a className="sp-feature-link" href="#checker">Checker</a>
               <Link href="/quick-start">Quick Start</Link>
               <Link href="/handbook">Handbook</Link>
               <Link href="/examples">Examples</Link>
@@ -67,9 +78,9 @@ export default function RootLayout({ children }: LayoutProps) {
         <div className="sp-container">
           <div className="sp-footer-grid">
             <div>
-              <Link href="/" className="sp-brand">SpacePress</Link>
+              <Brand />
               <p style={{ marginTop: "12px", maxWidth: "320px" }}>
-                The TypeScript full-stack framework that compiles directly into native PHP, SQL migrations, and WordPress plugins. Built with Rust and OXC.
+                A WordPress toolkit for full-stack apps, content sites and online stores.
               </p>
             </div>
 
@@ -90,7 +101,7 @@ export default function RootLayout({ children }: LayoutProps) {
                 <li><Link href="/blog">Blog</Link></li>
                 <li><a href="/start.md">start.md (Agent Playbook)</a></li>
                 <li><a href="/rules.md">rules.md (Compiler Rules)</a></li>
-                <li><a href="/llms.txt">llms.txt</a></li>
+                <li><a href="/docs-index.txt">Documentation index</a></li>
                 <li><a href="/llms-full.txt">llms-full.txt</a></li>
                 <li><a href="/api/examples.json">Examples JSON API</a></li>
                 <li><a href="/third-party-licenses.txt">Third-Party Licenses</a></li>
@@ -103,23 +114,18 @@ export default function RootLayout({ children }: LayoutProps) {
                 <li><Link href="/changelog">Changelog</Link></li>
                 <li><a href="https://github.com/spacefast/spacepress" target="_blank" rel="noopener noreferrer">GitHub Repository</a></li>
                 <li><a href="https://github.com/spacefast/spacepress/discussions" target="_blank" rel="noopener noreferrer">GitHub Discussions</a></li>
-                <li><a href="https://github.com/spacefast/spacepress/issues" target="_blank" rel="noopener noreferrer">Issues &amp; Roadmap</a></li>
+                <li><a href="https://github.com/spacefast/spacepress/issues" target="_blank" rel="noopener noreferrer">Issues</a></li>
               </ul>
             </div>
           </div>
 
           <div className="sp-footer-bottom">
             <span>
-              Proudly powered by <Link href="/">SpacePress</Link> on{" "}
+              Built with <Link href="/">SpacePress</Link> on{" "}
               <a href="https://wordpress.org" target="_blank" rel="noopener noreferrer">WordPress</a>.
             </span>
             <span>Compiler MIT · WordPress runtime GPL-2.0-or-later.</span>
           </div>
-        </div>
-
-        <div className="sp-poetry-banner" aria-label="Code is Poetry (Now Type-Checked)">
-          <span className="sp-poetry-main">CODE IS POETRY</span>
-          <span className="sp-poetry-sub">(NOW TYPE-CHECKED)</span>
         </div>
       </footer>
     </div>

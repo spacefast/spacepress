@@ -1,8 +1,10 @@
 // Visitor journeys against the freshly installed site created by scripts/test-fresh.mjs.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
+import { Compiler } from "../lib/compiler.ts";
 
 const base = new URL(process.env.SITE_URL).origin;
 let browser;
@@ -43,6 +45,75 @@ test("handbook shows its contents and highlights the inline examples", async (t)
   assert.doesNotMatch(sql, /CREATE TABLE/);
 });
 
+test("the quick start and handbook examples compile as displayed", async (t) => {
+  for (const path of ["/quick-start/", "/handbook/"]) {
+    const page = await open(t, path);
+    const sandboxes = page.locator("sp-sandbox");
+    assert.ok(await sandboxes.count() > 0, path);
+    for (const widget of await sandboxes.all()) {
+      await widget.scrollIntoViewIfNeeded();
+      await page.waitForFunction((node) => node.hasAttribute("data-ready"), await widget.elementHandle(), { timeout: 10000 });
+      const { title, failures, selected } = await widget.evaluate((el) => {
+        const failures = [];
+        for (const { file, code, label } of el.presets) {
+          const files = { ...el.buildFileMap(file, code), ...el.baseMigrations };
+          const { check, output } = el.compiler.compile({ name: "sandbox", files });
+          if (!check.ok || !output) failures.push({ label, diagnostics: check.diagnostics });
+        }
+        return { title: el.title, failures, selected: el.outputs[el.selectedOutput] };
+      });
+      assert.deepEqual(failures, [], title);
+      assert.ok(selected, title);
+      if (path === "/quick-start/") assert.match(selected, /Hello,/);
+    }
+  }
+});
+
+test("search, navigation and Markdown cover the same published reference pages", async (t) => {
+  const page = await open(t, "/docs/", { viewport: { width: 390, height: 800 } });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const links = await page.locator(".sp-doc-directory a").evaluateAll((nodes) =>
+    nodes.map((node) => node.pathname.replace(/\/$/, "")).sort());
+  const index = await (await fetch(base + "/search-index.json")).json();
+  const docs = index.filter(({ href }) => href.startsWith("/docs/") && href !== "/docs/");
+  assert.deepEqual(links, docs.map(({ href }) => href.slice(0, -1)).sort());
+  const llms = await (await fetch(base + "/docs-index.txt")).text();
+  assert.equal(llms, readFileSync(new URL("../public/llms.txt", import.meta.url), "utf8"));
+  const full = await (await fetch(base + "/llms-full.txt")).text();
+  const anchors = new Map();
+  const references = [];
+  for (const { href, title } of docs) {
+    const md = "/md" + href.slice(0, -1) + ".md";
+    assert.ok(llms.includes(md), md);
+    const markdown = await fetch(base + md);
+    assert.equal(markdown.status, 200, md);
+    assert.ok(full.includes((await markdown.text()).trim()), md);
+    const response = await fetch(base + href);
+    assert.equal(response.status, 200, href);
+    const result = await page.evaluate((html) => {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      return {
+        titles: [...doc.querySelectorAll("h1")].map((node) => node.textContent),
+        ids: [...doc.querySelectorAll("[id]")].map((node) => node.id),
+        targets: [...doc.querySelectorAll(".sd-prose a[href]")].map((link) => link.getAttribute("href")),
+      };
+    }, await response.text());
+    assert.deepEqual(result.titles, [title], href);
+    anchors.set(href, new Set(result.ids));
+    for (const target of result.targets) {
+      const url = new URL(target, base + href);
+      if (url.origin === base && url.pathname.startsWith("/docs/") && url.pathname !== "/docs/") {
+        references.push({ href, target, path: url.pathname.replace(/\/?$/, "/"), id: decodeURIComponent(url.hash.slice(1)) });
+      }
+    }
+  }
+  assert.ok(references.length > 0);
+  assert.deepEqual(references.filter(({ path, id }) => !anchors.has(path) || (id && !anchors.get(path).has(id))), []);
+  await page.getByRole("button", { name: "Search documentation" }).click();
+  await page.getByRole("searchbox").fill("Retry a mutation");
+  await page.locator('.sp-search-results a[href="/docs/core/actions-jobs-routes/"]').waitFor();
+});
+
 test("handbook renders readable source without JavaScript", async (t) => {
   const page = await open(t, "/handbook/", { javaScriptEnabled: false });
   assert.match(await page.locator("h1").textContent(), /SpacePress Handbook/);
@@ -65,6 +136,401 @@ test("home and synced reference fit a narrow viewport", async (t) => {
   }
 });
 
+test("the homepage copies the edited idea and the SpacePress setup for a coding agent", async (t) => {
+  const page = await open(t, "/", {
+    viewport: { width: 390, height: 800 },
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const idea = page.getByRole("textbox", { name: "Describe your app" });
+  const copy = page.getByRole("button", { name: "Copy prompt" });
+  const first = await idea.inputValue();
+  assert.match(first, /stargazing/);
+  await page.getByRole("button", { name: "Another idea" }).click();
+  assert.notEqual(await idea.inputValue(), first);
+  await idea.fill("   ");
+  assert.ok(await copy.isDisabled());
+  const custom = "Build a library for my astronomy club.";
+  await idea.fill(custom);
+  const hero = page.locator("#prompt");
+  const height = await hero.evaluate((section) => section.offsetHeight);
+  await page.getByRole("button", { name: "View full prompt" }).click();
+  assert.equal(await hero.evaluate((section) => section.offsetHeight), height);
+  const preview = await page.getByRole("textbox", { name: "Full prompt with setup instructions" }).inputValue();
+  await page.getByRole("button", { name: "Hide prompt" }).click();
+  await copy.click();
+  await page.getByRole("button", { name: "Copied" }).waitFor();
+  const prompt = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(prompt, preview);
+  assert.ok(prompt.startsWith(custom));
+  assert.doesNotMatch(prompt, /stargazing/);
+  for (const step of ["spacepress.dev/start.md", "spacepress.dev/rules.md", "npm create spacepress@", "npx spacepress check", "npm run dev"]) {
+    assert.ok(prompt.includes(step), step);
+  }
+  assert.equal(await page.locator(".launch-hint a").getAttribute("href"), "https://wordpress.studio/");
+
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+  await idea.fill(first);
+  await copy.click();
+  const manual = page.getByRole("textbox", { name: /Clipboard unavailable/ });
+  await manual.waitFor();
+  assert.equal(await manual.inputValue(), prompt.replace(custom, first));
+  assert.equal(await hero.evaluate((section) => section.offsetHeight), height);
+  await page.keyboard.press("Escape");
+  assert.ok(await copy.evaluate((button) => document.activeElement === button));
+});
+
+test("the CLI section copies a complete local setup", async (t) => {
+  const page = await open(t, "/", { permissions: ["clipboard-read", "clipboard-write"] });
+  const output = await page.locator(".cli-output").textContent();
+  assert.ok(output.includes("http://localhost:8787/wp-admin/"));
+  assert.ok(output.includes("Sources changed; rebuilding…"));
+  await page.getByRole("button", { name: "Copy Terminal" }).click();
+  const commands = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(commands, /^npm create spacepress@\S+ my-app\ncd my-app\nnpx spacepress check\nnpm run dev$/);
+});
+
+test("Wapuu identifies the site in the header, footer and browser tab", async (t) => {
+  const logo = readFileSync(new URL("../sp/art/wapuu-logo.webp", import.meta.url));
+  for (const path of ["/", "/handbook/"]) {
+    const page = await open(t, path);
+    const header = page.getByRole("banner").getByRole("link", { name: "SpacePress", exact: true });
+    const footer = page.getByRole("contentinfo").getByRole("link", { name: "SpacePress", exact: true });
+    const src = await header.locator("img").getAttribute("src");
+    assert.equal(await footer.locator("img").getAttribute("src"), src);
+    for (const url of [src, await page.locator('link[rel="icon"]').getAttribute("href")]) {
+      const response = await page.request.get(url);
+      assert.deepEqual(await response.body(), logo);
+    }
+    await page.locator(".sp-gh-stars").evaluate((badge) => {
+      badge.hidden = false;
+      badge.textContent = "★ 23.4k";
+    });
+    for (const width of [320, 961, 1151, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      assert.ok(await header.locator("img").isVisible());
+      assert.ok(await page.locator(".sp-header").evaluate((el) =>
+        el.querySelector(".sp-nav-actions").getBoundingClientRect().right <= el.getBoundingClientRect().right
+      ), path + " at " + width);
+    }
+  }
+});
+
+test("Wapuu moves independently of the brand link and respects reduced motion", async (t) => {
+  const page = await open(t, "/", { reducedMotion: "no-preference" });
+  for (const brand of await page.locator(".sp-brand").all()) {
+    await brand.evaluate((link) => link.scrollIntoView({ block: "center", behavior: "instant" }));
+    const before = await brand.boundingBox();
+    await brand.hover();
+    const animation = await brand.locator("img").evaluate((img) => {
+      const [hop] = img.getAnimations();
+      hop.pause();
+      hop.currentTime = hop.effect.getTiming().duration * 0.4;
+      return getComputedStyle(img).transform;
+    });
+    assert.notEqual(animation, "none");
+    assert.deepEqual(await brand.boundingBox(), before);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    assert.equal(await brand.locator("img").evaluate((img) => getComputedStyle(img).transform), "none");
+    await page.mouse.move(0, 0);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+  }
+});
+
+test("the homepage reserves the mobile landscape before the images arrive", async (t) => {
+  const page = await open(t, "/", { viewport: { width: 390, height: 844 } });
+  let release;
+  const images = new Promise((resolve) => { release = resolve; });
+  await page.route("**/*-small-*.png", async (route) => {
+    await images;
+    await route.continue();
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const scene = page.locator(".sky-peaks, .sky-valley");
+  const bounds = () => scene.evaluateAll((layers) => layers.map((img) => [img.offsetTop, img.offsetHeight]));
+  const before = await bounds();
+  const waiting = await scene.evaluateAll((layers) => layers.every((img) => !img.complete));
+  release();
+  assert.ok(waiting && before.length === 2);
+  await scene.evaluateAll((layers) => Promise.all(layers.map((img) => img.decode())));
+  assert.deepEqual(await bounds(), before);
+});
+
+test("the homepage fits with a star count and respects reduced motion", async (t) => {
+  const page = await open(t, "/", { reducedMotion: "no-preference" });
+  const search = page.getByRole("button", { name: "Search documentation" });
+  const position = await search.boundingBox();
+  await page.locator(".sp-gh-stars").evaluate((badge) => {
+    badge.hidden = false;
+    badge.textContent = "★ 23.4k";
+  });
+  assert.deepEqual(await search.boundingBox(), position);
+  for (const width of [961, 1151, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), String(width));
+  }
+
+  const sky = page.locator(".sky-saturn");
+  const start = await sky.boundingBox();
+  await page.evaluate(() => window.scrollTo({ top: 300, behavior: "instant" }));
+  await page.waitForFunction((y) => document.querySelector(".sky-saturn").getBoundingClientRect().y + scrollY > y + 1, start.y);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.waitForFunction((y) => Math.abs(document.querySelector(".sky-saturn").getBoundingClientRect().y + scrollY - y) < 1, start.y);
+});
+
+test("the story moves the landscape in layers and keeps the chapter when motion stops", async (t) => {
+  const page = await open(t, "/", { reducedMotion: "no-preference" });
+  const story = page.getByRole("region", { name: "SpacePress features" });
+  await page.getByRole("link", { name: "Features", exact: true }).click();
+  await page.waitForFunction(() => Math.abs(document.querySelector("#story").getBoundingClientRect().top) < 1);
+  const route = story.getByRole("navigation", { name: "Feature chapters" });
+  const range = story.locator(".journey-range");
+  const trees = story.locator(".journey-trees");
+  const mountainsAtStart = await range.boundingBox();
+  const treesAtStart = await trees.boundingBox();
+  await route.getByRole("link", { name: "CMS" }).press("Enter");
+  const atChapter = (id) => page.waitForFunction((id) => {
+    const article = document.getElementById(id);
+    // A subpixel chapter offset can be within one pixel a frame before smooth scrolling ends.
+    const top = article.getBoundingClientRect().top;
+    const target = document.querySelector(".journey-route").getBoundingClientRect().bottom;
+    return article.tagName === "ARTICLE" && Math.abs(top - target) <= 0.5;
+  }, id);
+  await atChapter("publishing");
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Store");
+  const background = mountainsAtStart.x - (await range.boundingBox()).x;
+  assert.ok(background > 0 && treesAtStart.x - (await trees.boundingBox()).x > background);
+  assert.ok(Math.abs((await story.locator(".journey-sky").boundingBox()).y) < 1);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await route.getByRole("link", { name: "Studio" }).click();
+  await atChapter("wapuu");
+  await story.getByRole("img", { name: /Wapuu/ }).evaluate((img) => img.decode());
+  const heading = story.getByRole("heading", { name: "Run WordPress locally with Studio." });
+  const before = await heading.boundingBox();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await atChapter("wapuu");
+  assert.deepEqual(await heading.boundingBox(), before);
+  assert.ok(before.y >= 0 && before.y + before.height <= 844);
+  await page.locator("#checker").evaluate((el) => el.scrollIntoView());
+  const sky = await story.locator(".journey-sky").boundingBox();
+  assert.ok(sky.y + sky.height <= (await page.locator("#checker").boundingBox()).y + 1);
+  assert.equal(await story.getByRole("article").count(), 6);
+});
+
+test("the feature tour previews permissions, cart totals, scheduling and a public API request", async (t) => {
+  const page = await open(t, "/", { viewport: { width: 390, height: 800 }, reducedMotion: "reduce" });
+  await page.getByRole("button", { name: "Toggle navigation" }).click();
+  const features = page.getByRole("link", { name: "Features", exact: true });
+  assert.equal(await features.getAttribute("aria-current"), null);
+  await features.click();
+  await page.waitForURL("**/#features");
+  const tour = page.getByRole("region", { name: "SpacePress features" });
+  const heights = () => tour.getByRole("article").evaluateAll((els) => els.map((el) => el.offsetHeight));
+  const initial = await heights();
+  const visibleCode = tour.locator("sp-code:visible");
+  assert.deepEqual(await visibleCode.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("file"))),
+    ["EventCard.tsx", "sp/guides.ts", "sp/shop.ts", "sp/server.ts", "sp/schema.ts", "client.js"]);
+  const compiler = await Compiler.load(readFileSync(new URL("../public/compiler.wasm", import.meta.url)));
+  for (const block of await tour.locator('sp-code[file^="sp/"]').all()) {
+    const file = await block.getAttribute("file");
+    const source = await block.getAttribute("data-sp-source");
+    assert.ok(source, file);
+    const { check } = compiler.compile({ name: "sandbox", files: {
+      "spacepress.config.ts": 'import { defineConfig } from "spacepress"; export default defineConfig({ name: "sandbox" });',
+      [file]: source,
+    } });
+    assert.ok(check.ok, JSON.stringify(check.diagnostics));
+  }
+  const draft = tour.getByText("August sky map");
+  assert.ok(await draft.isHidden());
+  await tour.getByRole("button", { name: "Editor" }).click();
+  await draft.waitFor();
+  assert.deepEqual(await heights(), initial);
+  await tour.getByRole("button", { name: "Visitor" }).click();
+  assert.ok(await draft.isHidden());
+
+  await tour.getByRole("button", { name: "Add a print" }).click();
+  await tour.getByText("Subtotal $48").waitFor();
+  const remove = tour.getByRole("button", { name: "Remove a print" });
+  await remove.click();
+  await remove.click();
+  assert.ok(await remove.isDisabled());
+
+  await tour.getByRole("combobox").selectOption("60");
+  await tour.getByText("7:00 PM").waitFor();
+  const api = tour.locator(".demo-api");
+  await api.getByText("200", { exact: true }).waitFor();
+  const firstResult = JSON.parse(await api.locator("pre").textContent());
+  const endpoint = "**/wp-json/spacepress/v1/posts?limit=3";
+  const send = api.getByRole("button", { name: "Send request" });
+  await page.route(endpoint, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await send.click();
+  await api.getByText("503", { exact: true }).waitFor();
+  await api.getByText(/Try sending the request again/).waitFor();
+  const response = page.waitForResponse(endpoint);
+  await send.click();
+  const { data } = await (await response).json();
+  const posts = data.map(({ title, slug }) => ({ title, slug }));
+  assert.deepEqual(firstResult, posts);
+  await api.getByText(JSON.stringify(posts, null, 2), { exact: true }).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+  assert.deepEqual(await heights(), initial);
+  await tour.locator("#api").getByRole("link", { name: /schema in Playground/ }).click();
+  const play = page.locator("sp-play[data-ready]");
+  await play.waitFor();
+  assert.equal(await play.evaluate((element) => element.source), "sp/schema.ts");
+  assert.equal(await play.evaluate((element) => element.name), "website");
+});
+
+test("editing the tour compiles locally, updates the previews and recovers from errors", async (t) => {
+  const page = await open(t, "/#publishing", { reducedMotion: "reduce" });
+  const cms = page.locator("#publishing sp-live");
+  const note = cms.locator(".demo-private");
+  const height = await cms.evaluate(el => el.offsetHeight);
+  const replace = async (name, from, to) => {
+    const host = page.locator(`sp-live sp-code[file="${name}"]`);
+    const original = await host.getAttribute("data-sp-source");
+    assert.ok(original.includes(from), name);
+    await host.getByRole("textbox").focus();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(original.replace(from, to));
+  };
+  await cms.getByRole("button", { name: "Edit", exact: true }).click();
+  assert.ok(await cms.getByRole("textbox").evaluate(el => el.matches(":focus")));
+  assert.ok(await page.evaluate(async () => (await document.fonts.load('14px "SpacePress JetBrains Mono"')).length > 0));
+  assert.ok(await note.isHidden());
+  await replace("sp/guides.ts", 'read: "editor"', 'read: "anyone"');
+  await note.waitFor();
+  assert.equal(await cms.getByRole("button", { name: "Visitor" }).getAttribute("aria-pressed"), "true");
+  await replace("sp/guides.ts", "f.text()", "f.unknownField()");
+  await cms.locator(".live-status").filter({ hasText: /F\d+/ }).waitFor();
+  await cms.getByRole("button", { name: "Reset" }).click();
+  await note.waitFor({ state: "hidden" });
+  assert.equal(await cms.evaluate(el => el.offsetHeight), height);
+
+  await replace("sp/shop.ts", '"USD"', '"EUR"');
+  await page.getByText("Subtotal €24").waitFor();
+  await page.getByRole("button", { name: "Add a print" }).click();
+  await page.getByText("Subtotal €48").waitFor();
+  await replace("sp/server.ts", "retries: 3", "retries: 7");
+  await page.getByText(/Up to 7 retries/).waitFor();
+  await replace("client.js", "limit=3", "limit=1");
+  await page.locator(".request-path span").filter({ hasText: /limit=1$/ }).waitFor();
+  await replace("client.js", "/wp-json/spacepress/v1/posts?limit=3", "/wp-admin/");
+  await page.getByText(/only reads public posts/).waitFor();
+});
+
+test("edits to the form, client button and mutation run together without posting", async (t) => {
+  const page = await open(t, "/#react", { reducedMotion: "reduce" });
+  const chapter = page.locator("#react");
+  const requests = [];
+  page.on("request", r => { if (r.method() === "POST") requests.push(r.url()); });
+  for (const [tab, before, after] of [
+    ["Form", "Perseid meteor shower", "Lunar eclipse"],
+    ["Client action", "Try RSVP", "Count seats"],
+    ["Mutation", "5 - seats", "4 - seats"],
+  ]) {
+    await chapter.getByRole("radio", { name: tab, exact: true }).check();
+    const host = chapter.locator("sp-code:visible");
+    const text = await host.getAttribute("data-sp-source");
+    assert.ok(text.includes(before));
+    await host.getByRole("textbox").focus();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(text.replace(before, after));
+    await chapter.locator(".live-reset:visible").waitFor();
+  }
+  const preview = chapter.locator(".local-preview");
+  await preview.getByRole("heading", { name: "Lunar eclipse" }).waitFor();
+  await preview.getByRole("spinbutton").fill("3");
+  await preview.getByRole("button", { name: "Count seats" }).click();
+  await preview.getByText("1 of 5 left").waitFor();
+  assert.deepEqual(requests, []);
+});
+
+test("the server component posts the RSVP form without JavaScript", async (t) => {
+  const page = await open(t, "/#react", { javaScriptEnabled: false, reducedMotion: "reduce" });
+  const card = page.locator("#react .event-demo");
+  const code = page.locator("#react sp-code:visible");
+  const source = readFileSync(new URL("../sp/components/EventCard.tsx", import.meta.url), "utf8");
+  assert.equal((await code.textContent()).trim(), source.trimEnd());
+  const seats = card.getByRole("spinbutton", { name: "Seats" });
+  await seats.fill("3");
+  const post = page.waitForResponse("**/wp-json/spacepress/v1/actions/previewRsvp");
+  await card.getByRole("button", { name: "Try RSVP" }).press("Enter");
+  assert.equal((await post).status(), 303);
+  await card.getByText("2 of 5 left").waitFor();
+  assert.equal(await seats.inputValue(), "3");
+  assert.ok(await seats.evaluate((el) => el.getBoundingClientRect().top < innerHeight));
+});
+
+test("the RSVP form and client button share one mutation across source views", async (t) => {
+  const page = await open(t, "/#react", { viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+  const chapter = page.locator("#react");
+  const card = chapter.locator(".event-demo");
+  const height = () => chapter.evaluate((el) => el.offsetHeight);
+  const initial = await height();
+  const seats = card.getByRole("spinbutton", { name: "Seats" });
+  const submit = card.getByRole("button", { name: "Try RSVP" });
+  assert.ok(await chapter.getByRole("radio", { name: "Form" }).isChecked());
+  await seats.fill("4");
+  const endpoint = "**/wp-json/wp-abilities/v1/abilities/spacepress-site/preview-rsvp/run";
+  const request = page.waitForResponse(endpoint);
+  await submit.click();
+  assert.deepEqual(await (await request).json(), { seats: 4, remaining: 1 });
+  await card.getByText("1 of 5 left").waitFor();
+  for (const [label, path] of [["Client action", "components/RsvpButton.tsx"], ["Mutation", "rsvp.ts"], ["Form", "components/EventCard.tsx"]]) {
+    await chapter.getByRole("radio", { name: label, exact: true }).check();
+    const source = readFileSync(new URL("../sp/" + path, import.meta.url), "utf8");
+    assert.equal(await chapter.locator("sp-code:visible").getAttribute("data-sp-source"), source.trimEnd());
+    const href = await chapter.locator(".journey-links a:visible").getAttribute("href");
+    assert.equal(new URL(href, base).searchParams.get("file"), "sp/" + path);
+    assert.equal(await seats.inputValue(), "4");
+    assert.equal(await card.getByRole("status").innerText(), "1 of 5 left");
+    assert.equal(await height(), initial);
+  }
+  await seats.fill("6");
+  await submit.click();
+  assert.ok(await seats.evaluate((el) => !el.validity.valid));
+  const invalid = await page.request.post(base + "/wp-json/spacepress/v1/actions/previewRsvp", { data: { seats: 1.5 } });
+  assert.equal(invalid.status(), 422);
+  await seats.fill("2");
+  await page.route(endpoint, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await submit.click();
+  await card.getByRole("alert").waitFor();
+  await submit.click();
+  await card.getByText("3 of 5 left").waitFor();
+  assert.ok(await card.getByRole("alert").isHidden());
+  assert.equal(await height(), initial);
+});
+
+test("visitors can correct a query in the browser compiler", async (t) => {
+  const page = await open(t, "/", { viewport: { width: 390, height: 844 } });
+  const editorTop = () => page.locator(".try-check .sp-sb-grid").evaluate((el) => el.offsetTop);
+  const initialTop = await editorTop();
+  await page.getByRole("button", { name: "Missing field" }).click();
+  await page.locator("sp-sandbox .sp-sb-status[data-state=error]").waitFor();
+  assert.equal(await editorTop(), initialTop);
+  await page.getByRole("button", { name: "Event query" }).click();
+  await page.locator("sp-sandbox .sp-sb-status[data-state=ok]").waitFor();
+  const sql = await page.locator(sandbox).evaluate((element) => element.outputs[element.selectedOutput]);
+  assert.match(sql, /CREATE TABLE/);
+  assert.ok(sql.includes("KEY `seats_queried` (`seats`)"));
+  await page.getByRole("button", { name: "No filter" }).click();
+  await page.waitForFunction((selector) => {
+    const editor = document.querySelector(selector);
+    const migration = editor.outputs[editor.selectedOutput];
+    return migration?.includes("CREATE TABLE") && !migration.includes("seats_queried");
+  }, sandbox);
+  assert.equal(await editorTop(), initialTop);
+  await page.getByRole("button", { name: "Lint warning" }).click();
+  await page.getByRole("button", { name: "Auto-fix" }).click();
+  assert.equal(await editorTop(), initialTop);
+  await page.locator("sp-sandbox .sp-sb-status[data-state=ok]").waitFor();
+  assert.match(await page.locator(sandbox).evaluate((element) => element.currentCode), /WordPress meetup/);
+});
+
 test("site chrome responds through its interactive components", async (t) => {
   const page = await open(t, "/", {
     viewport: { width: 390, height: 800 },
@@ -83,15 +549,6 @@ test("site chrome responds through its interactive components", async (t) => {
   await page.keyboard.press("Escape");
   await drawer.waitFor({ state: "hidden" });
   assert.equal(await menu.getAttribute("aria-expanded"), "false");
-
-  const cli = page.getByRole("tab", { name: "CLI", exact: true });
-  await page.getByRole("tab", { name: "Agent prompt" }).focus();
-  await page.keyboard.press("ArrowRight");
-  await page.getByRole("tabpanel", { name: "CLI" }).waitFor();
-  assert.equal(await cli.getAttribute("aria-selected"), "true");
-  await page.getByRole("tabpanel", { name: "CLI" }).getByRole("button", { name: "Copy", exact: true }).click();
-  await page.getByRole("button", { name: "Copied", exact: true }).waitFor();
-  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /npm create spacepress/);
 
   await page.getByRole("button", { name: "Search documentation" }).click();
   await search.getByRole("searchbox").fill("Playground");
@@ -248,12 +705,39 @@ test("seeded examples match the JSON API and open in the playground", async (t) 
   assert.equal(response.status, 200);
   const { examples } = await response.json();
   assert.deepEqual(examples.map(({ name }) => name), ["website", "todo", "drive-store", "docs-site", "full-site"]);
-  assert.deepEqual(await cards.locator("h3").allTextContents(), examples.map(({ title }) => title));
+  assert.deepEqual(await cards.locator("h2").allTextContents(), examples.map(({ title }) => title));
   assert.equal(await cards.first().getByRole("link", { name: /Source/ }).getAttribute("href"), examples[0].githubUrl);
   await cards.first().getByRole("link", { name: /Open in Playground/ }).click();
   await page.locator("sp-play[data-ready]").waitFor();
   assert.equal(await page.getByLabel("Example", { exact: true }).inputValue(), "website");
   assert.match(await page.locator("sp-play .sp-status").textContent(), /^Built in \d+ ms: \d+ files/);
+});
+
+test("the website opens in Playground with the original astronaut artwork", async (t) => {
+  const page = await open(t, "/play/?example=website");
+  await page.route("https://playground.wordpress.net/**", (route) => route.fulfill({ contentType: "text/html", body: "" }));
+  const opened = page.waitForEvent("framenavigated", (frame) => frame.url().startsWith("https://playground.wordpress.net/#"));
+  await page.getByRole("button", { name: "Run in WordPress", exact: true }).click();
+  // Chromium blocks oversized URLs even when the iframe's src looks correct.
+  const { steps } = JSON.parse(decodeURIComponent(new URL((await opened).url()).hash.slice(1)));
+  const asset = steps.find(({ step, path }) => step === "writeFile" && /\/spacepress-wapuu-\w+\.webp$/.test(path));
+  assert.ok(asset);
+  const image = await fetch(asset.data.url);
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), readFileSync(new URL("../sp/art/spacepress-wapuu.webp", import.meta.url)));
+});
+
+test("the text-only Playground catalog still launches the site across a release change", async (t) => {
+  const page = await open(t, "/");
+  await page.route("**/play-data-v2.json", route => route.fulfill({ status: 404 }));
+  await page.route("https://playground.wordpress.net/**", route => route.fulfill({ contentType: "text/html", body: "" }));
+  const legacy = page.waitForResponse("**/play-data.json");
+  await page.goto(base + "/play/?example=website");
+  const { examples } = await (await legacy).json();
+  assert.equal(examples.website.run.ledger.binary, undefined);
+  const opened = page.waitForEvent("framenavigated", frame => frame.url().startsWith("https://playground.wordpress.net/#"));
+  await page.getByRole("button", { name: "Run in WordPress", exact: true }).click();
+  const blueprint = JSON.parse(decodeURIComponent(new URL((await opened).url()).hash.slice(1)));
+  assert.equal(blueprint.landingPage, "/examples");
 });
 
 test("Run in WordPress points to ZIPs reachable across origins", async (t) => {

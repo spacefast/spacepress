@@ -24,14 +24,14 @@ Content editing and experimental Gutenberg collaboration.
 
 <CardGroup cols={3}>
 <Card title="Spacefast" icon="zap" href="/docs/operations/deploy-spacefast">
-Managed hosting built for SpacePress.
+Publish a preview and promote the reviewed version with the Spacefast CLI.
 </Card>
 
 <Card title="Pressable & WordPress.com" icon="cloud" href="/docs/operations/deploy-wp-cloud">
-WP Cloud sites with plugins enabled.
+Install the deployment plugin on a site that allows custom plugins.
 </Card>
 
 <Card title="Self-hosted WordPress" icon="server" href="/docs/operations/deploy-self-hosted">
-VPS, Docker, or any LAMP/LEMP host.
+Check server requirements and deploy the compiled plugins.
 </Card>
 </CardGroup>

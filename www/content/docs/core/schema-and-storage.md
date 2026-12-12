@@ -6,6 +6,10 @@ order: 1
 status: published
 publishedAt: 2026-11-21T09:04:00.000Z
 ---
+A *kind* is a named set of records. Its export name becomes the property you
+use on `db`. For example, `export const tasks = table(...)` gives you
+`db.tasks` in server functions and pages.
+
 ## Choosing a storage kind
 
 | Builder             | Storage                     | When to use                                                                                                    |
@@ -17,45 +21,82 @@ publishedAt: 2026-11-21T09:04:00.000Z
 | `extend("users", ...)` | `wp_users` + `wp_usermeta`  | Typed user profiles without duplicating WordPress accounts                                                     |
 | `taxonomy()`        | WordPress term tables       | Flat or hierarchical vocabularies attached via `on: [...]` or `f.terms()`                                      |
 
+## Link WordPress content to a SQL table
+
+An editor can publish a guide with the WordPress block editor. Each reader
+can have a separate bookmark for that guide. The guide needs a post type,
+while a bookmark only needs a pair of IDs.
+
+```ts
+// sp/schema.ts
+import { collection, f, table } from "spacepress";
+
+export const guides = collection({
+	title: f.text().max(120),
+	content: f.richText(),
+});
+
+export const bookmarks = table({
+	guide: f.ref(guides),
+	userId: f.integer(),
+}, {
+	access: { read: "admin", create: "admin", update: "admin", delete: "admin" },
+}).index(["guide", "userId"], { unique: true });
+```
+
+The unique index prevents duplicate bookmarks for the same reader and guide.
+The table is private to admins. To let readers manage their own bookmarks,
+check the signed-in user in a [mutation](/docs/core/actions-jobs-routes#server-functions)
+and derive the user ID from that session.
+
 ## Field builders
 
-All columns are `NOT NULL` by default unless `.optional()` is chained.
+Fields are required by default. Use `.optional()` for a nullable field or
+`.default(value)` to supply a value when a writer omits the field.
 
 - **Scalars:** `f.text({ multiline? })`, `f.integer()`, `f.number()`, `f.boolean()`, `f.date()`, `f.timestamp()`, `f.json<T>()`
 - **Semantic:** `f.email()`, `f.url()`, `f.slug({ source })`, `f.richText()`, `f.select([...])` (`.many()` for multi-select)
 - **Relations & Media:** `f.ref(kind)` (`.many()`, `.onDelete("cascade" | "restrict" | "setNull")`, `.reverse("name")`), `f.terms(taxonomy)`, `f.media({ accept })`, `f.file(bucket)`
 - **Structured:** `f.group(fields)`, `f.repeater(fields)`, `f.blocks(layouts)`
 
-Use `f.number()` for a finite number, including fractions. Store a calendar date in `f.date()` as `YYYY-MM-DD` and an instant in `f.timestamp()` as a UTC ISO string. In compiled handlers, `Date.now()` gives epoch milliseconds. A `Date` supports `getTime()`, `valueOf()`, `toISOString()` and `toJSON()`. For today in UTC, use `new Date().toISOString().slice(0, 10)`. Calendar getters, setters and locale-formatting methods are outside the compiled subset.
+Use `f.number()` for a finite number, including fractions. Store a calendar date in `f.date()` as `YYYY-MM-DD` and an instant in `f.timestamp()` as a UTC ISO string. In compiled handlers, `Date.now()` gives epoch milliseconds. Use `new Date().toISOString().slice(0, 10)` for today in UTC. For calendar arithmetic, use UTC methods such as `getUTCDate()` and `setUTCDate()`.
 
-## Modifiers & safe renames
+## Modifiers and safe renames
 
-Chain `.min(n)`, `.max(n)`, `.pattern(/.../)`, `.unique()`, `.default(v | fn)`, `.defaultNow()`, `.onUpdate(fn)`, `.validate((v, ctx) => ...)`, `.ui({ label, help, placeholder, width })`, `.showIf({ ... })`, and `.searchable()` (which fields `search` matches; see [Queries & Access Control](/docs/core/queries-and-access#search)).
+| Goal | Modifiers |
+|---|---|
+| Check a value | `.min(n)`, `.max(n)`, `.pattern(/.../)`, or `.validate((value, ctx) => ...)` |
+| Require distinct values | `.unique()`. For a unique text field, also set `.max(n)` with a limit of 191 characters or fewer. |
+| Supply a value | `.default(value)`, `.defaultNow()`, or `.onUpdate(fn)` |
+| Configure the editor | `.ui({ label, help, placeholder, width })` and `.showIf({ ... })` |
+| Include or exclude a field in [search](/docs/core/queries-and-access#search) | `.searchable()` or `.searchable(false)` |
 
-Rename a field in TypeScript while keeping its physical column with `.column("old_name")`. Keep an SQL table’s physical name with `storageName: "old_table"`. Add `.alias("oldName")` if callers still send the previous field name.
+For a SQL table, keep the existing column when you change a field name with
+`.column("old_name")`. Use `.alias("oldName")` if callers still send the
+previous field name. [See a rename example](/docs/reference/storage-migrations-revisions#schema-changes).
 
 ## Migrations
 
-Commit each generated folder under `sp/_generated/migrations/`. Each one is named `<timestamp>_<hash>_<slug>` and holds `ops.json` and `migration.sql`. The compiler folds the folders' `ops.json` files in name order and writes a new folder when the SQL schema changes, so two branches that both change the schema merge without a conflict on a shared file.
+Run `npx spacepress check` to validate the schema without writing files.
+Run `npx spacepress build` to generate the plugin and any new migrations.
+Commit each new folder under `sp/_generated/migrations/`, including both
+`ops.json` and `migration.sql`.
 
-Migrations only move forward and never lose data:
+Adding a required column to an existing table needs a literal default for
+existing rows. Removing a field retires the column and preserves its data.
+The compiler rejects changes that narrow the SQL type and could lose data.
 
-- Adding a required column needs a literal `.default(...)`, or the build fails and says how to fix it.
-- Removing a field or table from the schema retires it: its column or table and data stay, and new code ignores them.
-- A narrowing change, such as a shorter text type, is refused at build time.
-- Renames go through `.column("old_name")` and `storageName`, not `RENAME`.
-
-Dropping retired columns and tables and purging soft-deleted rows happen only through the CLI's `spacepress danger` commands, after you list `destructiveMigrations()` from `"spacepress/danger"` in `defineConfig({ use })`.
-
-<Warning title="Don't regenerate committed migrations">
-A deployed site records which migrations it applied. Renumbering or rewriting a committed folder makes the site's history disagree with the project.
+<Warning title="Keep applied migrations intact">
+A site records the IDs it has applied. To change the schema again, edit the
+TypeScript source and build a new migration.
 </Warning>
 
 ## Soft deletes and revisions
 
-`collection()` and `table()` keep deleted rows and revisions by default (`softDelete: false` or `revisions: false` turns them off per kind):
+By default, deleting a record hides it from ordinary reads.
+`db.bookmarks.restore(id)` restores a deleted bookmark.
+`db.bookmarks.revisions.restore(id, version)` restores an earlier version of
+its fields. Both operations require a write context.
 
-- `db.<kind>.delete(id)` soft-deletes the row and, through `.onDelete("cascade")` references, its children. `db.<kind>.restore(id)` brings them back. `db.<kind>.purge(id)` deletes permanently and by default only the system may call it.
-- `db.<kind>.list({ deleted: "include" | "only" })` shows deleted rows to callers with `restore` or `delete` access.
-- `db.<kind>.revisions.list(id)`, `.get(id, version)`, `.diff(id, from, to)` and `.restore(id, version)` read and restore revisions. Each records the operation, the user and the schema migration it was written under.
-- Nothing is purged automatically. Set `retention: { deleted: "90d", revisions: { keepLast: 50 } }` in `defineConfig()` to purge in the background.
+See [storage migrations and revisions](/docs/reference/storage-migrations-revisions)
+for migration conflicts, restore permissions, retention, and revision history.

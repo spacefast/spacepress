@@ -6,12 +6,11 @@ order: 4
 status: published
 publishedAt: 2026-11-21T10:01:00.000Z
 ---
-Both [Pressable](https://pressable.com) and plugin-enabled [WordPress.com](https://wordpress.com) plans (Business and Commerce) run on **WP Cloud** with PHP 8.2+, WordPress 7.1+, `ZipArchive`, SSH/WP-CLI access, and Application Passwords enabled over HTTPS. Deployment works identically on both — `spacepress.dev` itself runs on Pressable.
+Use this guide if your [Pressable](https://pressable.com) or [WordPress.com](https://wordpress.com) site allows custom plugins and WordPress application passwords.
 
 ## Prerequisites
 
-- A **Pressable** site or a plugin-enabled **WordPress.com** site (Business or Commerce) running **WordPress 7.1+** and **PHP 8.2+**
-- Administrator access in `wp-admin` (or SSH/WP-CLI access)
+Check the [server requirements](/docs/operations/deploy-self-hosted#server-requirements). You need administrator access, HTTPS, and permission to install plugins. The deployment plugin requires PHP's `ZipArchive` extension.
 
 ## 1. Package and install the SpacePress plugin
 
@@ -24,37 +23,35 @@ npx spacepress plugin --out spacepress.zip
 Upload and activate `spacepress.zip` in **wp-admin → Plugins → Add New Plugin → Upload Plugin**, or over SSH with WP-CLI:
 
 ```bash
-wp plugin install spacepress.zip --activate --force
+wp plugin install spacepress.zip --activate
 ```
 
-Activating the plugin automatically installs and activates its pinned platform dependencies (`action-scheduler`, `secure-custom-fields`, `two-factor`, `mcp-adapter`).
+Activation tries to install Action Scheduler, Secure Custom Fields, Two Factor, and MCP Adapter. Open **SpacePress** in wp-admin and resolve any missing dependencies before you push.
 
 ## 2. Authenticate and deploy
 
-Sign in with WordPress Application Passwords, preview the deployment plan, and make it live:
+Replace the example URL with your site URL. Sign in and [preview the deployment](/docs/operations/cli-and-deploy#preview-a-deployment).
 
 ```bash
 npx spacepress login https://your-site.example
 npx spacepress push --dry-run
-npx spacepress push
 ```
 
-`spacepress push` uploads the compiled PHP runtime and app trees, applies any new migrations from `sp/_generated/migrations/`, configures pretty permalinks, creates app routes, and activates the build atomically.
+After reviewing the target and the plan, run `npx spacepress push` to apply the migrations and activate the build. In CI, supply `SP_APP_PASSWORD` as a secret and pass `--site` explicitly.
 
-In CI or non-interactive scripts, create a WordPress Application Password (`wp user application-password create <user> deploy --porcelain`) and pass `SP_APP_PASSWORD="<user>:<password>"`.
+## 3. Verify the site
 
-## 3. Sync Markdown content & verify
-
-If your schema uses `sync: "content/**/*.md"`, sync Markdown edits and verify live health and links:
+Check the running site and its internal links.
 
 ```bash
-npx spacepress sync --site https://your-site.example
 npx spacepress doctor --site https://your-site.example --links
 ```
 
+If you use [Markdown sync](/docs/integrations/markdown-sync), review pending changes with `npx spacepress sync status --site https://your-site.example` before applying them.
+
 ## WP Cloud hosting notes
 
-- **Build store location:** On WP Cloud, PHP-FPM runs inside `/srv/htdocs` and cannot write outside it, so SpacePress automatically creates a randomized build store directory (`wp-content/spacepress-store-<random-hex>`). Keep that path private and never link to it publicly.
+- **Build store location:** By default, the plugin stores builds under `wp-content/spacepress-store-<random-hex>`. Ask your host to block web access to that directory or set `SP_STORE_DIR` to a private, writable directory outside the web root.
 - **Root static files (`.js`, `.wasm`, `.txt`):** WP Cloud's nginx edge serves top-level static file extensions directly from `/srv/htdocs/` before reaching PHP. If your app ships custom browser bundles or WebAssembly assets under `public/` (such as `public/site.js` or `public/compiler.wasm`), copy them into `/srv/htdocs/` during release and purge edge cache so nginx serves them directly from the CDN.
 - **Avoid `/files/` for public assets:** WP Cloud reserves `/files/*` for legacy WordPress Multisite rewrites. Place downloadable assets in another path (for example, `public/downloads/` or `public/playground-plugins/`).
 - **Rollbacks:** Earlier builds stay in the site's build store so you can switch back to a previous release in `wp-admin` without re-uploading. Switching code does not revert applied SQL migrations.

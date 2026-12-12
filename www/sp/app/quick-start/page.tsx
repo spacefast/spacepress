@@ -1,97 +1,12 @@
-import { CopyButton } from "../../components/CopyButton";
-import { scaffoldCommand } from "../../data/scaffold";
 import { Link } from "spacepress/app";
-import { Cmd, Code, Sandbox } from "../../components/Code";
+import { Cmd, Sandbox } from "../../components/Code";
 import { PageActions } from "../../components/PageActions";
+import { scaffoldCommand, starterMutation } from "../../data/scaffold";
 
 export const metadata = {
-  title: "Quick Start", description: "Go from zero to a running SpacePress application on local WordPress in minutes.", };
-
-const STARTER_SCHEMA = `import { collection, table, mutation, defineConfig, f } from "spacepress";
-
-export const notes = collection({
-  title: f.text().min(1).max(120),
-  slug: f.slug({ source: "title" }).optional(),
-  content: f.richText().optional(),
-}, {
-  label: "Notes",
-  sync: "content/notes/*.md",
-  access: { read: "anyone", create: "editor", update: "editor", delete: "editor" },
-});
-
-export const applause = table({
-  noteId: f.ref(notes).unique().onDelete("cascade"),
-  count: f.integer().default(0),
-}, {
-  access: { read: "anyone", create: "admin", update: "admin", delete: "admin" },
-});
-
-// POST /wp-json/spacepress/v1/actions/clap; islands call it as api.clap
-export const clap = mutation({ access: "anyone" }, async ({ db }, { noteId }: { noteId: number }) => {
-  const existing = await db.system.applause.get({ noteId });
-  if (existing) {
-    return await db.system.applause.update(existing.id, { count: existing.count + 1 });
-  }
-  return await db.system.applause.create({ noteId, count: 1 });
-});
-
-export default defineConfig({ name: "my-app", seed: true, permalinks: { notes: "/notes/[slug]" } });`;
-
-const PAGE_SNIPPET = `import { Link, useFormState, type PageProps } from "spacepress/app";
-import { greet } from "../server";
-
-export const metadata = { title: "Home" };
-
-export default async function Home({ db }: PageProps) {
-  const latest = await db.notes.list({
-    columns: { id: true, title: true, slug: true }, orderBy: { publishedAt: "desc" }, limit: 5, });
-  const state = useFormState(greet);
-
-  return (
-    <section>
-      <h1>Latest Notes</h1>
-      <ul>
-        {latest.map((note) => (
-          <li key={note.id}>
-            <Link href={\`/notes/\${note.slug}\`}>{note.title}</Link>
-          </li>
-        ))}
-      </ul>
-
-      <form action={greet}>
-        <input name="name" defaultValue={state.values.name ?? ""} required />
-        <button type="submit">Say hello</button>
-      </form>
-      {state.result && <p role="status">{state.result.message}</p>}
-    </section>
-  );
-}`;
-
-const ISLAND_SNIPPET = `"use client";
-import { useState } from "react";
-import { useMutation } from "spacepress/react";
-import { api } from "#sp/api";
-
-export function ClapButton({ noteId, initial }: { noteId: number; initial: number }) {
-  const [count, setCount] = useState(initial);
-  const clap = useMutation(api.clap);
-
-  return (
-    <button
-      type="button"
-      disabled={clap.pending}
-      onClick={async () => {
-        const res = await clap.mutate({ noteId });
-        setCount(res.count);
-      }}
-    >
-      {count} {count === 1 ? "clap" : "claps"}
-    </button>
-  );
-}`;
-
-const AGENT_PROMPT =
-  "Read https://spacepress.dev/start.md and https://spacepress.dev/rules.md, then help me build a SpacePress app (scaffold with `" + scaffoldCommand + "`, verify with `npx spacepress check`, and boot local WordPress with `npm run dev`).";
+  title: "Quick Start",
+  description: "Start a local WordPress site, change a form handler in TypeScript and inspect the PHP that SpacePress generates.",
+};
 
 export default function QuickStartPage() {
   return (
@@ -102,123 +17,37 @@ export default function QuickStartPage() {
             <h1>Quick Start</h1>
             <PageActions mdPath="/md/quick-start.md" title="SpacePress Quick Start" />
           </div>
-          <p>
-            The famous 3-minute install: hand the prompt to your coding agent — or scaffold directly with the CLI — and launch local WordPress with no Docker or Rust toolchain required.
-          </p>
+          <p>Run a notes site locally and change how its form responds. You need <Link href="/docs/getting-started/installation">Node.js 22 or later and npm</Link>.</p>
         </div>
       </section>
-
-      <div className="sp-container-narrow">
-        <div className="sp-callout" style={{ marginTop: "32px" }}>
-          You need <strong>Node.js 22+</strong> and npm. The <code>spacepress</code> package installs the matching prebuilt Rust compiler package for your platform automatically.
-        </div>
-
-        <div className="sp-steps">
-          <article className="sp-step">
-            <div className="sp-step-head">
-              <span className="sp-step-num">1</span>
-              <h2>Start with your coding agent — or the CLI</h2>
-            </div>
-            <p style={{ color: "var(--ink-secondary)" }}>
-              Paste this prompt into Claude Code, Cursor, Codex, or any coding agent. It reads{" "}
-              <a href="/start.md"><code>/start.md</code></a> and <a href="/rules.md"><code>/rules.md</code></a>, scaffolds the starter with <code>AGENTS.md</code>, 10 skills, and{" "}
-              <Link href="/docs/operations/mcp-and-agents"><code>.mcp.json</code></Link>, and boots local WordPress:
-            </p>
-            <div className="sp-cmd">
-              <code style={{ whiteSpace: "normal", lineHeight: 1.5 }}>{AGENT_PROMPT}</code>
-              <CopyButton text={AGENT_PROMPT} label="Copy prompt" />
-            </div>
-            <p style={{ color: "var(--ink-muted)", fontSize: "14px", marginTop: "18px" }}>
-              Or run the scaffolder directly in your terminal:
-            </p>
-            <Cmd command={scaffoldCommand} />
-            <Cmd command="cd my-app && npm run dev" />
-            <p style={{ color: "var(--ink-secondary)", marginBottom: 0 }}>
-              <code>spacepress dev</code> compiles your TypeScript, boots a local WordPress + SQLite site, activates the generated plugins, and watches for file changes. Open the printed URL in your browser and say <em>Howdy</em> to the modern SpacePress Admin at <code>/wp-admin/new/</code>.
-            </p>
-          </article>
-
-          <article className="sp-step">
-            <div className="sp-step-head">
-              <span className="sp-step-num">2</span>
-              <h2>Define your schema &amp; a mutation</h2>
-            </div>
-            <p style={{ color: "var(--ink-secondary)" }}>
-              SpacePress reads <code>spacepress.config.ts</code> and every <code>.ts</code> file under <code>sp/</code>. Edit the starter schema below — try adding a <code>summary: f.text().optional()</code> field or modifying the <code>clap</code> mutation — and inspect the live PHP, SQL migration, and TypeScript definitions generated in your browser.
-            </p>
-            <Sandbox
-              eager
-              title="Interactive Starter Schema"
-              defaultTab="schema.php"
-              presets={[
-                {
-                  label: "spacepress.config.ts",
-                  description: "Click inside the editor to modify fields, access rules, or the mutation handler and watch the compiler react instantly.",
-                  code: STARTER_SCHEMA,
-                },
-              ]}
-            />
-          </article>
-
-          <article className="sp-step">
-            <div className="sp-step-head">
-              <span className="sp-step-num">3</span>
-              <h2>Render a server TSX page &amp; interactive island</h2>
-            </div>
-            <p style={{ color: "var(--ink-secondary)" }}>
-              Pages in <code>sp/app/</code> compile directly to PHP and render inside WordPress with zero Node.js. Forms bound to <code>action=&#123;greet&#125;</code> work even with JavaScript disabled; components marked <code>&quot;use client&quot;</code> compile into WordPress Interactivity API stores and call mutations through the generated, typed <code>api</code>.
-            </p>
-            <Code file="sp/app/page.tsx" note="Server-rendered in PHP" code={PAGE_SNIPPET} />
-            <Code file="sp/components/ClapButton.tsx" note="Hydrated via Interactivity API" code={ISLAND_SNIPPET} />
-          </article>
-
-          <article className="sp-step">
-            <div className="sp-step-head">
-              <span className="sp-step-num">4</span>
-              <h2>Sync Markdown content &amp; verify types</h2>
-            </div>
-            <p style={{ color: "var(--ink-secondary)" }}>
-              Collections with <code>sync: &quot;content/notes/*.md&quot;</code> stay in two-way sync between Git and WordPress. Run <code>spacepress sync</code> to push local Markdown files or pull edits made in WordPress Admin, and run <code>check</code> + <code>tsc</code> to validate everything before shipping.
-            </p>
-            <Cmd command="npx spacepress sync" />
-            <Cmd command="npm run check && npm run typecheck" />
-          </article>
-
-          <article className="sp-step">
-            <div className="sp-step-head">
-              <span className="sp-step-num">5</span>
-              <h2>Build &amp; deploy anywhere WordPress runs</h2>
-            </div>
-            <p style={{ color: "var(--ink-secondary)" }}>
-              Compile your project into standalone WordPress plugins under <code>sp/dist/wp-content/plugins/</code>, deploy to{" "}
-              <Link href="/docs/operations/deploy-spacefast">Spacefast</Link>,{" "}
-              <Link href="/docs/operations/deploy-wp-cloud">Pressable &amp; WordPress.com (WP Cloud)</Link>, or{" "}
-              <Link href="/docs/operations/deploy-self-hosted">self-hosted WordPress</Link> with <code>login</code> + <code>push</code>, or export a static site when <code>output: &quot;static&quot;</code> is set.
-            </p>
-            <Cmd command="npx spacepress build" />
-            <Cmd command="npx spacepress login https://example.com && npx spacepress push" />
-            <p style={{ color: "var(--ink-muted)", fontSize: "14px", marginBottom: 0 }}>
-              Need to add a module later? Scaffold a WooCommerce storefront with <code>npx spacepress add shop</code>, SQL tables with <code>npx spacepress add db</code>, or OpenAPI reference pages with <code>npx spacepress add api-reference</code>.
-            </p>
-          </article>
-        </div>
-
-        <section style={{ marginBottom: "80px" }}>
-          <h2 style={{ fontSize: "1.5rem", marginBottom: "18px", letterSpacing: "-0.02em" }}>Where to go next</h2>
-          <div className="sp-card-grid" style={{ marginTop: 0 }}>
-            <Link href="/handbook" className="sp-card sp-card-link">
-              <h3>Interactive Handbook →</h3>
-              <p>Learn the complete architecture end-to-end with live embedded WASM sandboxes across all 14 sections.</p>
-            </Link>
-            <Link href="/play" className="sp-card sp-card-link">
-              <h3>Open the Playground →</h3>
-              <p>Switch between complete apps, inspect compiled diffs, share links, and run inside WordPress Playground.</p>
-            </Link>
-            <Link href="/docs" className="sp-card sp-card-link">
-              <h3>Reference &amp; APIs →</h3>
-              <p>Browse structured technical reference covering schema builders, access rules, sync, WooCommerce, and CLI.</p>
-            </Link>
+      <div className="sp-container-narrow sp-steps">
+        <section className="sp-step">
+          <div className="sp-step-head">
+            <span className="sp-step-num">1</span>
+            <h2>Start WordPress</h2>
           </div>
+          <Cmd command={scaffoldCommand + "\ncd my-app\nnpm run dev"} />
+          <p>Stay online for the first run while WordPress Studio sets up PHP and WordPress. Open the <strong>Website</strong> URL in your terminal, enter your name and select <strong>Say hello</strong>.</p>
+        </section>
+        <section className="sp-step">
+          <div className="sp-step-head">
+            <span className="sp-step-num">2</span>
+            <h2>Change the greeting</h2>
+          </div>
+          <p>The form in <code>sp/app/page.tsx</code> calls <code>greet</code> on the server. Replace <code>Hello</code> with <code>Welcome</code> below to see the generated PHP change.</p>
+          <Sandbox eager title="Greeting" defaultTab="functions.php" presets={[
+            { label: "Greeting", file: "sp/server.ts", code: starterMutation },
+          ]} />
+          <p>Make the same edit in your local <code>sp/server.ts</code>. Save, wait for the rebuild and submit the form again.</p>
+        </section>
+        <section className="sp-step">
+          <div className="sp-step-head">
+            <span className="sp-step-num">3</span>
+            <h2>Check your changes</h2>
+          </div>
+          <p>In another terminal, run the checker and TypeScript from <code>my-app</code>. The second command also builds the WordPress plugins in <code>sp/dist/wp-content/plugins/</code>.</p>
+          <Cmd command="npm run check && npm run typecheck" />
+          <p>Next, <Link href="/handbook#data-modeling">add a table</Link> or <Link href="/docs/integrations/markdown-sync">sync your notes with WordPress</Link>. Run <code>npm run stop</code> when you finish.</p>
         </section>
       </div>
     </>

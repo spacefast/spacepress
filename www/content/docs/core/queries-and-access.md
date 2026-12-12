@@ -6,7 +6,7 @@ order: 2
 status: published
 publishedAt: 2026-11-21T09:05:00.000Z
 ---
-## Visitor-scoped vs trusted database APIs
+## Which records a query can read
 
 Pages, layouts and metadata receive a read-only `db` in their props. Queries and mutations receive `db` in their first handler argument. These handles apply the current visitor's access rules, draft visibility, and field masks.
 
@@ -18,7 +18,46 @@ export const recentNotes = query({ access: "anyone" }, async ({ db }) => {
 });
 ```
 
-Server components and helpers without a context can import `{ db }` from `"spacepress/server"`. On a visitor-scoped handle, `db.system.<kind>` explicitly bypasses visitor access rules. Jobs and access rules already receive a system-scoped handle.
+A server component or helper without a context can import `{ db }` from
+`"spacepress/server"`. The imported handle applies the same visitor rules.
+
+<Warning title="System reads bypass access rules">
+`db.system` bypasses visitor permissions. Check who can call the function
+before you use it, and return only fields the caller may see. Jobs and
+access rules already receive a system handle.
+</Warning>
+
+## Read one record or a page of results
+
+| Method | Result |
+|---|---|
+| `db.notes.get(id)` | One record or `null`. You can also pass a filter such as `{ slug }`. |
+| `db.notes.list({ limit, offset })` | An array of rows. |
+| `db.notes.count({ where })` | The number of matching rows. |
+| `db.notes.paginate({ limit, cursor })` | An object with `rows` and a cursor for the next page. The default limit is 20 and the maximum is 100. |
+
+Select the columns a list displays. Pass the cursor from one response to
+the next request, keeping the filters and sort order the same. A `null`
+cursor means the list has ended.
+
+```ts
+import { query } from "spacepress";
+
+export const noteTitles = query(
+	{ access: "anyone" },
+	async ({ db }, { cursor }: { cursor?: string }) => {
+		return await db.notes.paginate({
+			columns: { id: true, title: true },
+			orderBy: { publishedAt: "desc" },
+			limit: 10,
+			cursor: cursor ?? null,
+		});
+	},
+);
+```
+
+For example, the first request can omit `cursor`. To start over after changing
+the filters, omit it again.
 
 ## Filtering with `where`
 
@@ -59,16 +98,26 @@ Access still applies to every search. A reader matches only the rows their read 
 
 ## Declarative access rules
 
-The role ladder is ordered: `guest < subscriber < author < editor < admin`. Naming a role admits that role and every higher role.
+The roles in ascending order are `guest`, `subscriber`, `author`, `editor`, and
+`admin`. Naming a role admits that role and every higher role.
 
-A kind's `access` takes `read`, `create`, `update`, `delete`, `restore` and `purge` rules. Each rule is one of:
+For a new `table()` or custom `collection()`, anyone can read by default.
+Creating, updating, and deleting records require an editor. The restore rule
+inherits the delete rule. Only the system can purge records by default.
+For native WordPress posts and pages, the user's WordPress capabilities
+still apply.
 
-- **A shorthand:** `"anyone"`, `"authenticated"`, `"self"`, `"system"`, a role name, or a boolean.
-- **A function** `(ctx) => boolean | AccessFilter`, sync or `async`. Returning a filter limits `read`, `update` and `delete` to the matching rows; other rows answer `404`.
+Choose a rule for each operation you need to change.
+
+- Use `"anyone"`, `"authenticated"`, `"system"`, a role name, or a boolean.
+- Use `"self"` for a user's own record in `extend("users", ...)`. It applies to read, update, and delete.
+- Return a boolean from a function to allow or deny an operation. A create rule decides on the incoming data and must return a boolean.
+- Return a filter to restrict reads, updates, or deletes to matching rows. An attempt to update a row outside the filter returns `404`.
 
 ### Queries inside access rules
 
-Access functions on collections, tables, globals, queries, mutations, routes and file buckets receive a read-only system `db`. Read rows with `db.<kind>.list()` or a global with `db.<global>.get()`. Use them to check memberships or grants:
+Access functions on collections, tables, globals, queries, mutations, routes and file buckets receive a read-only system `db`. Read rows with `db.<kind>.list()` or a global with `db.<global>.get()`. This read rule checks project membership without exposing
+the membership table. The other rules still control writes.
 
 ```ts
 import { f, table } from "spacepress";
@@ -93,14 +142,14 @@ export const tasks = table({
       const rows = await db.members.list({ where: { userId: user.id } });
       return { project: { in: rows.map((row) => row.project) } };
     },
-    create: "authenticated",
+    create: "editor",
     update: "editor",
     delete: "editor",
   },
 });
 ```
 
-- A rule's result is kept for the rest of the request when the rule ran without row `data`. Any database write or rollback in the request clears the kept results.
+- SpacePress caches rules evaluated without row `data` for the current request. A database write or rollback clears that cache.
 - Writes, visitor-scoped `db` reads (imported from `"spacepress/server"`), `fetch`, mail, jobs, `once`, connectors, Abilities and WordPress functions are refused in access rules.
 - Field rules (`.access()` on a column) stay synchronous and can't query, so they never run one query per row.
 

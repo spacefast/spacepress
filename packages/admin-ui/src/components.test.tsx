@@ -965,6 +965,17 @@ describe("@spacepress/admin-ui components", () => {
       rerender(list(queries[1]));
       act(() => { jest.advanceTimersByTime(250); });
       expect(queries.at(-1)).toEqual({ page: 1, perPage: 50, status: "published", search: "coast" });
+
+      // Sorting while the router is catching up must keep both filters.
+      fireEvent.click(screen.getByRole("button", { name: "Title" }));
+      expect(queries.at(-1)).toEqual({
+        page: 1,
+        perPage: 50,
+        status: "published",
+        search: "coast",
+        orderBy: "title",
+        direction: "desc",
+      });
     } finally {
       jest.useRealTimers();
     }

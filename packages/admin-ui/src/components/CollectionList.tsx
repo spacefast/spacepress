@@ -285,14 +285,15 @@ function useListFilters(
     );
     pending.splice(0, applied < 0 ? pending.length : applied + 1);
   }, [search, statusFilter]);
-  const changeFilter = (patch: Filters) => {
-    const previous = pendingFilters.current.at(-1) ?? { search: query.search, status: query.status };
-    const filters = { ...previous, ...patch };
-    pendingFilters.current.push(filters);
-    onQueryChange({ ...query, ...filters, page: 1 });
+  const changeQuery = (patch: CollectionListQuery) => {
+    const next = { ...query, ...pendingFilters.current.at(-1), ...patch };
+    if ("search" in patch || "status" in patch) {
+      pendingFilters.current.push({ search: next.search, status: next.status });
+    }
+    onQueryChange(next);
   };
 
-  return { changeFilter, searchKey: `${collection}:${historyRevision}` };
+  return { changeQuery, searchKey: `${collection}:${historyRevision}` };
 }
 
 // Keep typing local so each keystroke doesn't render all rows or start a navigation.
@@ -396,7 +397,7 @@ export function CollectionListView({
     c,
     query,
   );
-  const { changeFilter, searchKey } = useListFilters(c.name, query, onQueryChange);
+  const { changeQuery, searchKey } = useListFilters(c.name, query, onQueryChange);
   const canFilterStatus = status !== undefined;
   const statusFilter = status ?? "all";
   const statuses = ["all", ...(c.columns.status?.options ?? [])];
@@ -436,10 +437,8 @@ export function CollectionListView({
     onVisibleColumnsChange(next);
   };
 
-  const queryRef = useRef(query);
-  queryRef.current = query;
-  const onQueryChangeRef = useRef(onQueryChange);
-  onQueryChangeRef.current = onQueryChange;
+  const changeQueryRef = useRef(changeQuery);
+  changeQueryRef.current = changeQuery;
   const steppedBackValueRef = useRef<object | null>(null);
 
   useEffect(() => {
@@ -450,7 +449,7 @@ export function CollectionListView({
     }
     if (steppedBackValueRef.current === state.value) return;
     steppedBackValueRef.current = state.value;
-    onQueryChangeRef.current({ ...queryRef.current, page: page - 1 });
+    changeQueryRef.current({ page: page - 1 });
   }, [state, page]);
 
   const isCurrentReady = state.kind === "ready";
@@ -462,7 +461,7 @@ export function CollectionListView({
 
   const toggleSort = (field: string) => {
     const nextDir: "asc" | "desc" = orderBy === field && direction === "desc" ? "asc" : "desc";
-    onQueryChange({ ...query, page: 1, orderBy: field, direction: nextDir });
+    changeQuery({ page: 1, orderBy: field, direction: nextDir });
   };
 
   const openConfirmDelete = (items: Row[], trigger: HTMLElement | null) => {
@@ -493,7 +492,7 @@ export function CollectionListView({
       const clearedPage =
         page > 1 && rows.length > 0 && rows.every((r) => succeededIds.has(rowId(r)));
       if (clearedPage) {
-        onQueryChangeRef.current({ ...queryRef.current, page: page - 1 });
+        changeQueryRef.current({ page: page - 1 });
       }
       onRefresh();
     }
@@ -521,7 +520,7 @@ export function CollectionListView({
             key={searchKey}
             label={c.label}
             search={search}
-            onSearch={(value) => changeFilter({ search: value || undefined })}
+            onSearch={(value) => changeQuery({ page: 1, search: value || undefined })}
           />
         ) : (
           <div />
@@ -577,7 +576,7 @@ export function CollectionListView({
                       role="radio"
                       aria-checked={active}
                       className={`sp-ui-view-config-pill${active ? " is-active" : ""}`}
-                      onClick={() => onQueryChange({ ...query, page: 1, perPage: size })}
+                      onClick={() => changeQuery({ page: 1, perPage: size })}
                     >
                       {size}
                     </Button>
@@ -677,7 +676,7 @@ export function CollectionListView({
               size="compact"
               type="button"
               className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
-              onClick={() => onQueryChange({ ...query, page: Math.max(1, page - 1) })}
+              onClick={() => changeQuery({ page: Math.max(1, page - 1) })}
             >
               Previous page
             </Button>
@@ -917,7 +916,7 @@ export function CollectionListView({
                   type="button"
                   className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
                   disabled={page <= 1}
-                  onClick={() => onQueryChange({ ...query, page: Math.max(1, page - 1) })}
+                  onClick={() => changeQuery({ page: Math.max(1, page - 1) })}
                 >
                   Previous
                 </Button>
@@ -928,7 +927,7 @@ export function CollectionListView({
                   type="button"
                   className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
                   disabled={!hasNext}
-                  onClick={() => onQueryChange({ ...query, page: page + 1 })}
+                  onClick={() => changeQuery({ page: page + 1 })}
                 >
                   Next
                 </Button>
@@ -970,7 +969,7 @@ export function CollectionListView({
           value={statusFilter}
           onValueChange={(next) => {
             if (typeof next !== "string" || next === statusFilter) return;
-            changeFilter({ status: next === "all" ? undefined : next });
+            changeQuery({ page: 1, status: next === "all" ? undefined : next });
           }}
         >
           <Tabs.List className="sp-ui-tabs" aria-label="Filter by status">

@@ -19,6 +19,7 @@ declare module "spacepress/app" {
     "contact": { path: `/contact`; params: {  } };
     "find": { path: `/find`; params: {  } };
     "handbook": { path: `/handbook`; params: {  } };
+    "journal": { path: `/journal`; params: {  } };
     "recipes": { path: `/recipes`; params: {  } };
     "shop": { path: `/shop`; params: {  } };
     "staff": { path: `/staff`; params: {  } };

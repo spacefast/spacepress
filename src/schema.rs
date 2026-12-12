@@ -469,6 +469,20 @@ impl Default for CommentPolicy {
     }
 }
 
+/// `feed` on a collection (docs/decisions/2026-12-11-collection-loop.md): what its WordPress feed
+/// shows. The default is a feed dated by the post's publish date, with core's excerpt and size.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Feed {
+    /// `feed: false`: the kind has no feed.
+    pub off: bool,
+    /// The `date()` or `timestamp()` field an item is dated and ordered by.
+    pub date: Option<String>,
+    /// The text field an item's description comes from.
+    pub description: Option<String>,
+    /// How many items the feed holds; WordPress's own setting when unset.
+    pub size: Option<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Collection {
     /// Logical registry key in the config (`shoppingList`).
@@ -499,6 +513,8 @@ pub struct Collection {
     pub slug: Option<String>,
     /// `wp.posts` kinds: the field stored as the post's own excerpt (`post_excerpt`).
     pub excerpt: Option<String>,
+    /// `feed`: the kind's WordPress feed.
+    pub feed: Feed,
     /// `wp.posts.extend()`: WordPress's own `post` type, not a post type of SpacePress's.
     pub native: bool,
     pub columns: IndexMap<String, Column>,
@@ -546,6 +562,11 @@ pub fn taxonomy_name(table: &str) -> String {
 }
 
 impl Collection {
+    /// WordPress's Query Loop needs a post type and an address for each item.
+    pub fn loopable(&self) -> bool {
+        self.editor && self.taxonomy.is_none() && self.commerce.is_none() && self.url.is_some()
+    }
+
     pub fn primary_key(&self) -> Option<&Column> {
         self.columns.values().find(|c| c.primary_key)
     }
@@ -878,6 +899,15 @@ impl Schema {
         self.collections.values().find(|c| c.key == key)
     }
 
+    /// The collection an app names `name`: the one exported under it, else the one stored under
+    /// it. Another collection may store its rows under an export's name (`storageName`).
+    pub fn named(&self, name: &str) -> Option<(&String, &Collection)> {
+        self.collections
+            .iter()
+            .find(|(_, c)| c.key == name)
+            .or_else(|| self.collections.iter().find(|(stored, _)| stored.as_str() == name))
+    }
+
     /// Ensures a built-in WordPress kind (`posts`, `pages`, or `users`) is materialized in
     /// `self.collections`. No-op if the app already defined or extended a kind with that key.
     /// Returns true if the kind is a built-in and now present in `self.collections`.
@@ -943,6 +973,7 @@ impl Schema {
                     content: None,
                     slug: None,
                     excerpt: None,
+                    feed: Feed::default(),
                     native: false,
                     columns,
                     relations: IndexMap::new(),
@@ -1099,6 +1130,7 @@ impl Schema {
                 content: Some("content".into()),
                 slug: Some("slug".into()),
                 excerpt: Some("excerpt".into()),
+                feed: Feed::default(),
                 native: true,
                 columns,
                 relations,

@@ -136,6 +136,20 @@ echo json_encode(
 		'about'            => $get( '/about/' ),
 		'dotted'           => $get( '/release.v1/' ),
 		'dotted bare'      => $get( '/release.v1' ),
+		// `<Pagination>`'s links are this page's address below the subdirectory, and answer.
+		'paged'            => ( static function () use ( $url, $get ): array {
+			$ch = curl_init( "$url/paged/" );
+			curl_setopt_array(
+				$ch,
+				array(
+					CURLOPT_RETURNTRANSFER => true,
+					CURLOPT_TIMEOUT        => 30,
+				)
+			);
+			preg_match( '#<a[^>]*href="([^"]*)"[^>]*rel="next"|<a[^>]*rel="next"[^>]*href="([^"]*)"#', (string) curl_exec( $ch ), $m );
+			$next = html_entity_decode( ( $m[1] ?? '' ) . ( $m[2] ?? '' ) );
+			return array( $next, $get( str_replace( $url, '', $next ) )[0] );
+		} )(),
 		'links'            => $links,
 		'auth links'       => $authLinks,
 		'login for target' => wp_login_url( "$url/notes/dawn-on-the-ridge/?q=tea%20time&sort=new#body" ),

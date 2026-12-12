@@ -1,7 +1,7 @@
 // "spacepress/app": pages, layouts and HTTP routes under <dir>/app/ (docs/spec/rendering.md §2–§4).
 // Types only: the compiler lowers these to PHP; nothing here runs in Node or the browser.
 /// <reference path="./assets.d.ts" />
-import type { AccessCtx, Action, ReadOnlyDb, RouteRequest, RouteResponse, User } from "./index.d.ts";
+import type { AccessCtx, Action, KindOrderBy, KindRow, KindWhere, KindWith, LoopableKind, ReadOnlyDb, RouteRequest, RouteResponse, User } from "./index.d.ts";
 import type { JSX } from "./jsx-runtime.d.ts";
 
 export type { RouteRequest, RouteResponse };
@@ -288,6 +288,44 @@ export declare function Search(props: { action?: Href; label?: string; placehold
 
 /** Search results from one kind with a canonical route, or from every searchable kind with one. */
 export declare function SearchResults(props: { kind?: string; q: string | null | undefined; page?: number; perPage?: number; className?: string }): JSX.Element;
+
+// Generic inference otherwise accepts misspellings alongside valid keys. Walk the supplied
+// selection only. Nested filters retain the database's own operator and relation types.
+type LoopSelection<Selection, Options> = {
+  [K in keyof Selection]: K extends keyof Options
+    ? K extends "where" ? Selection[K]
+      : Selection[K] extends object ? LoopSelection<Selection[K], Extract<Options[K], object>>
+      : Selection[K]
+    : never;
+};
+
+/**
+ * A kind's items through WordPress's Query Loop, each rendered by the child function. The items,
+ * their order and their fields are what `db.<kind>.list()` gives this visitor.
+ *
+ * ```tsx
+ * <CollectionLoop kind="notes" orderBy={{ date: "desc" }} perPage={20}>
+ *   {(note) => <article id={note.slug}>{note.title}</article>}
+ * </CollectionLoop>
+ * ```
+ */
+export declare function CollectionLoop<K extends LoopableKind, const W extends KindWith<K> = {}>(props: {
+  /** A collection with a permalink, by its export name. */
+  kind: K;
+  where?: KindWhere<K>;
+  /** Load related rows as in `db.<kind>.list({ with: { tags: true } })`. */
+  with?: W & LoopSelection<W, KindWith<K>>;
+  /** Sort keys in order: `{ date: "desc", position: "asc" }`. */
+  orderBy?: KindOrderBy<K>;
+  /** Items per page (20 by default, at most 100), paged by `?page=N`; `"all"` lists every item on one page. */
+  perPage?: number | "all";
+  /** On a page at a taxonomy's permalink, list only the items of the term in the URL. Default true. */
+  inherit?: boolean;
+  className?: string;
+  /** Rendered when the visitor's query returns no items. */
+  empty?: JSX.Children;
+  children: (item: KindRow<K, W>, index: number, items: KindRow<K, W>[]) => JSX.Children;
+}): JSX.Element;
 
 /** One item of `db.<kind>.nav()`'s tree. The tree is four levels deep: the fourth level's `children` is empty. */
 export interface NavItem {

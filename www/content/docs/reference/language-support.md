@@ -207,6 +207,12 @@ Imported JavaScript can use WeakMap (get, set, has, delete) and WeakSet (add, ha
 
 [Test `symbols_and_weak_collections_match_node_in_imported_javascript`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 
+### jsx-collection-loop
+
+`<CollectionLoop kind="notes" orderBy={{ date: "desc" }}>{(note) => <h2>{note.title}</h2>}</CollectionLoop>` from "spacepress/app" lists a collection through WordPress's Query Loop (`core/query` and `core/post-template`): the rows, their order and their fields are what `db.<kind>.list()` gives the visitor, each rendered by the child function with a typed `item`. `kind` is a literal naming a collection with a permalink; `where` and `orderBy` are `list()`'s; pages are `?page=N` (`perPage`, or `"all"`); on a page at a taxonomy's permalink the loop lists the term in the URL unless `inherit={false}`. The kind's feed is WordPress's own, below its permalink.
+
+[Test `collection_loops_and_feeds_answer_as_the_visitor`](https://github.com/spacefast/spacepress/blob/main/tests/app_router.rs)
+
 ### jsx-comments
 
 `<Comments for={item} />` from "spacepress/app" renders the item's thread as the visitor may read it and a form that works without JavaScript. The item's kind must turn `comments` on; who may comment, moderation and reply depth are the kind's and enforced where comments are created, not props.

@@ -97,9 +97,10 @@ async function queries() {
   await db.notes.create({ title: "n" });
   await db.notes.update(1, { labelIds: [1, 2] });
 
-  // A required ref -> not nullable once loaded.
+  // The id is required. The post itself can be hidden from the visitor.
   const comment = await db.comments.get(1, { with: { postId: true } });
-  expectType<Equal<NonNullable<typeof comment>["postId"]["id"], number>>();
+  expectType<Equal<Comment["postId"], number>>();
+  expectType<Equal<NonNullable<typeof comment>["postId"], Post | null>>();
 
   // columns pick + nested with
   const loc = await db.locations.get(1, {

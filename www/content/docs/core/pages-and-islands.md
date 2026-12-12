@@ -130,11 +130,97 @@ add nonces or manage scripts see them.
 | `<Link>` | Navigate between pages with the WordPress Interactivity Router. |
 | `<Content>` | Render WordPress blocks through `the_content`. |
 | `<Html>` | Render sanitized HTML. |
+| `<CollectionLoop>` | [List a collection](#list-a-collection) through the WordPress Query Loop. |
 | `<Comments>` | Show a WordPress comment thread. |
 | `<Pagination>`, `<Search>`, `<SearchResults>` | Browse lists and search results. |
 | `<LoginForm>` | Render a WordPress sign-in form. |
 | `<TemplatePart>` | Include part of the current theme. |
 | `<Live id="...">` | Mark a region for live updates. |
+
+### List a collection
+
+`<CollectionLoop>` lists a collection's items. Use it instead of mapping over `db.<kind>.list()` yourself: WordPress runs the loop (`core/query` and `core/post-template`), so plugins and themes see each post, and SpacePress pages it and purges it for you.
+
+```tsx
+// sp/app/whats-new/page.tsx
+import { CollectionLoop } from "spacepress/app";
+
+export default function WhatsNew() {
+  return (
+    <CollectionLoop
+      kind="changes"
+      orderBy={{ date: "desc", position: "asc", slug: "asc" }}
+      with={{ tags: true }}
+      perPage={50}
+      empty={<p>No changes yet.</p>}
+    >
+      {(change) => (
+        <article id={change.slug}>
+          <h2>{change.title}</h2>
+          <time>{change.date}</time>
+          <p>{change.tags.map((tag) => tag.name).join(", ")}</p>
+        </article>
+      )}
+    </CollectionLoop>
+  );
+}
+```
+
+- `kind` takes the export name of a collection with a permalink. SpacePress can infer the permalink from a page that loads one item by slug. Your editor suggests eligible names from the generated `LoopableKind` type.
+- The child receives `(item, index, items)` for the current page. Compare the date with `items[index - 1]?.date` to print a heading only when a new day starts.
+- `where`, `orderBy` and `with` work as in `db.<kind>.list()`. Keys sort in the order written. Here the slug breaks ties when two changes share a date and position.
+- A terms field holds IDs by default. With `with={{ tags: true }}`, both `item` and each row in `items` contain tag objects. For a separate component, import `KindRow` from `spacepress` and use `KindRow<"changes", { tags: true }>` for its prop.
+- The visitor's read rules apply to items, drafts, fields and related rows. Even a required ID can point to a hidden row. Use `item.author?.name` for a loaded reference and `item.gallery?.map(...)` for an optional media list.
+- SpacePress evaluates `empty` only when the visitor sees no items. It replaces the loop wrapper and keeps the feed link in the page head.
+- `perPage` is 20 by default and at most 100. Later pages are `?page=2`, with the same links `<Pagination>` renders. `perPage="all"` puts every item on one page.
+- Changes to items or loaded relations purge cached pages that read them.
+
+**Term pages need no filter.** Give the taxonomy a permalink and put the same loop on the page at that path. The loop lists the term in the URL, and a term that does not exist is a 404:
+
+```ts
+// spacepress.config.ts
+export default defineConfig({
+  permalinks: { changes: "/whats-new/[slug]", tags: "/whats-new/tags/[slug]" },
+});
+```
+
+```tsx
+// sp/app/whats-new/tags/[slug]/page.tsx
+<CollectionLoop kind="changes" orderBy={{ date: "desc", position: "asc" }}>
+  {(change) => <h2>{change.title}</h2>}
+</CollectionLoop>
+```
+
+Pass `inherit={false}` to list every item on a term's page, or `where={{ tags: { has: tag.id } }}` to filter by a term anywhere else. Either way the page is a 404 when the URL names no term the visitor may read.
+
+WordPress's wrappers around each item carry the post's id and type, not its terms: a term is a field with its own read rule, so show the terms you want in the item's markup. A page that declares its own `search.page` must make it a whole number (`f.integer().default(1)`), since the loop reads the same `?page=N`; the loop then shows the page `search.page` gives, its default included. With a default other than 1 the address without `page` is that page, so the links to page one say `?page=1`. A page number past the last page shows the last page; if your page prints `search.page` itself, it prints the number it was given.
+
+### Feeds
+
+Do not write an RSS route. A collection with a permalink has WordPress's own feed below the fixed start of its pattern, and each term has one below its URL:
+
+| Permalink | Feed |
+| --- | --- |
+| `changes: "/whats-new/[slug]"` | `/whats-new/feed/` |
+| `tags: "/whats-new/tags/[slug]"` | `/whats-new/tags/cli/feed/` |
+| `posts: "/blog/[slug]"` | `/blog/feed/` (WordPress's posts feed moves there) |
+
+Pages that loop over the collection, and pages at its permalink, link the feed from `<head>`. Say what an item's date and description are, and how many items a feed holds, on the collection:
+
+```ts
+export const changes = collection(
+  { title: f.text(), date: f.date(), description: f.text({ multiline: true }).optional(), tags: f.terms(tags) },
+  { feed: { date: "date", description: "description", size: 50 } },
+);
+```
+
+Without `feed`, an item is dated when it was published, described by WordPress's excerpt, and a feed holds WordPress's own number of items (10). `date` may also be `publishedAt`, `createdAt` or `updatedAt`. Every item lists its terms as `<category>`. Atom is at `/whats-new/feed/atom/`.
+
+A feed is the same document for everyone. It shows what a signed-out visitor may read, even when an editor asks for it: items they may not read are left out, a title, content or excerpt field they may not read is empty, a password-protected post is not listed, and a term they may not read has no feed. This applies to every feed WordPress serves, including search and comments feeds. `feed: false` turns a collection's feed off; its address is then a 404.
+
+A feed has one address: `/whats-new/feed` redirects to `/whats-new/feed/`. It answers `If-None-Match` with `304 Not Modified` until the document changes, and a write to an item or a term purges the feeds that show it from a host's page cache.
+
+If an item's slug is `feed`, that item keeps `/whats-new/feed/` and the feed moves to `/whats-new/feed/rss2/`. A term named `feed` below another term does the same to its parent's feed. Links to the feed follow.
 
 ### List public files
 

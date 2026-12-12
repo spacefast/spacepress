@@ -531,6 +531,7 @@ fn app_router_serves_pages_on_wordpress() {
             "home has rsd": false,
             "home has shortlink": false,
             "note has wp feed": false,
+            "note has kind feed": true,
             "note has comments feed": false,
             "note has rsd": false,
             "note has shortlink": false,
@@ -568,6 +569,13 @@ fn app_router_serves_item_pages_under_a_subdirectory() {
         "export default function Release() { return <h1>Release v1</h1>; }\n",
     )
     .unwrap();
+    // A page with `<Pagination>`: its links are below the subdirectory once, not twice.
+    std::fs::create_dir_all(project.join("sp/app/paged")).unwrap();
+    std::fs::write(
+        project.join("sp/app/paged/page.tsx"),
+        "import { Pagination } from \"spacepress/app\";\nexport default function Paged() { return <main><h1>Paged</h1><Pagination page={1} pages={3} /></main>; }\n",
+    )
+    .unwrap();
     build(&project);
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M"])
@@ -598,6 +606,11 @@ fn app_router_serves_item_pages_under_a_subdirectory() {
     assert_eq!(
         seen["dotted bare"],
         serde_json::json!([301, format!("{url}/release.v1/")])
+    );
+    assert_eq!(
+        seen["paged"],
+        serde_json::json!([format!("{url}/paged/?page=2"), 200]),
+        "{seen}"
     );
     // Still a 404: a draft for a signed-out visitor, and a slug no note has.
     assert_eq!(seen["draft"], serde_json::json!([404, "Not found"]));
@@ -661,6 +674,10 @@ fn app_router_serves_item_pages_under_a_subdirectory() {
 #[test]
 fn generated_routes_type_links_and_params() {
     let project = fixture("app-router", "types");
+    let schema = project.join("sp/schema.ts");
+    let mut source = std::fs::read_to_string(&schema).unwrap();
+    source.push_str("\nexport const memos = collection({ title: f.text() }, { title: \"title\" });\n");
+    std::fs::write(schema, source).unwrap();
     build(&project);
     let routes = std::fs::read_to_string(project.join("sp/_generated/routes.d.ts")).unwrap();
     assert!(
@@ -694,7 +711,11 @@ fn generated_routes_type_links_and_params() {
     .unwrap();
     std::fs::write(
         project.join("sp/app/_lib/links.tsx"),
-        r#"import { Link, type PageProps } from "spacepress/app";
+        r#"import { CollectionLoop, Link, type PageProps } from "spacepress/app";
+// The notes page loads a note by its slug, giving the collection an inferred permalink.
+export const linked = <CollectionLoop kind="notes">{note => note.title}</CollectionLoop>;
+// @ts-expect-error memos has neither a canonical page nor a configured permalink
+export const unlinked = <CollectionLoop kind="memos">{() => "memo"}</CollectionLoop>;
 export const ok = [<Link href="/notes/anything">x</Link>, <Link href="/docs">x</Link>, <Link href="/docs/a/b">x</Link>, <Link href="https://example.com">x</Link>];
 // @ts-expect-error: no route serves /nowhere
 export const missing = <Link href="/nowhere">x</Link>;
@@ -3872,6 +3893,981 @@ fn refuses_search_it_cannot_link() {
         "`<Search action>` is a path on this site",
         "sp/app/page.tsx:3:",
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `<CollectionLoop>` and the feeds of kinds with a permalink
+/// (docs/decisions/2026-12-11-collection-loop.md), on WordPress: the loop is core's Query Loop
+/// over the rows the kind's own read gives the visitor, a taxonomy's permalink narrows it to the
+/// term, its pages are `?page=N`, one write purges every page and feed that lists the kind, and
+/// WordPress's own feeds answer below each permalink with the kind's date, description and terms.
+#[test]
+fn collection_loops_and_feeds_answer_as_the_visitor() {
+    let project = fixture("collection-loop", "serve");
+    // The fixture type-checks, and a paged loop declares `?page=N` on the page that renders it,
+    // whether the loop is written in the page or in a component the page imports (`/`).
+    let checked = first().args(["check", "--json"]).arg(&project).output().unwrap();
+    assert!(
+        checked.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&checked.stdout),
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let search = |id: &str| {
+        report["routePlan"]
+            .as_array()
+            .and_then(|routes| routes.iter().find(|route| route["id"] == id))
+            .map(|route| route["plan"]["search"].clone())
+            .unwrap_or_else(|| panic!("{id}: {report}"))
+    };
+    assert_eq!(search("whats-new"), serde_json::json!(["page"]), "{report}");
+    assert_eq!(search("/"), serde_json::json!(["page"]), "{report}");
+    assert_eq!(search("paged"), serde_json::json!(["page"]), "{report}");
+    assert_eq!(search("nested"), serde_json::json!(["page"]), "{report}");
+    assert_eq!(search("whats-new/teams/[slug]"), serde_json::json!([]), "{report}");
+    build(&project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/collection_loop.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&project);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
+    use serde_json::json;
+    let shared = "public, max-age=0, s-maxage=300, must-revalidate";
+    let private = "private, no-store, max-age=0";
+    let base = seen["index"]["pages"][0]
+        .as_str()
+        .and_then(|link| link.strip_prefix("2 "))
+        .and_then(|link| link.strip_suffix("/whats-new/?page=2"))
+        .unwrap_or_else(|| panic!("{seen}"))
+        .to_string();
+    let at = |link: &str| format!("{base}{link}");
+
+    // The index: newest day first, then by position. The embargoed item (the kind's read rule) and
+    // the draft never show. Core's own loop markup wraps each item, and a plugin's `post_class`
+    // filter saw every post.
+    let index = &seen["index"];
+    assert_eq!(
+        (&index["status"], &index["cache"]),
+        (&json!(200), &json!(shared)),
+        "{seen}"
+    );
+    assert_eq!(index["titles"], json!(["Charlie", "Bravo"]), "{seen}");
+    assert_eq!(index["items"], json!(["charlie 0/2", "bravo 1/2"]), "{seen}");
+    assert_eq!(index["dates"], json!(["2026-12-03", "2026-12-03"]), "{seen}");
+    // Loaded terms reach both the item and items array under the visitor's read rules.
+    assert_eq!(index["tags"], json!(["API", "CLI"]), "{seen}");
+    // A required id points at an embargoed row and the optional gallery was never set.
+    assert_eq!(seen["where"]["linked"], json!(["Hidden / Unset"]));
+    assert_eq!(seen["where"]["teams"], json!([]));
+    assert_eq!(seen["where"]["denied"], json!(["No teams"]));
+    assert_eq!(seen["editor teams"], json!(["Core"]), "{seen}");
+    assert_eq!(
+        index["types"],
+        json!(["wp-block-post type-sp_changes seen-by-plugin"]),
+        "{seen}"
+    );
+    assert_eq!(
+        index["classes"],
+        json!(["wp-block-query spacepress-collection-loop changes is-layout-flow wp-block-query-is-layout-flow"]),
+        "{seen}"
+    );
+    // A field only editors read is absent from a visitor's item.
+    assert_eq!(index["internal"], json!([]), "{seen}");
+    // Core's wrappers name no term: an item's terms are fields with read rules, the editors'
+    // taxonomy among them, and the page's own function shows what the visitor may read.
+    for page in ["index", "page two", "tag", "where", "editor"] {
+        assert_eq!(seen[page]["terms"], json!([]), "{page}: {seen}");
+    }
+    // A plugin that adds the embargoed post to the loop's query: WordPress's loop still has the two
+    // items the kind's read selected, and no wrapper for the third.
+    assert_eq!(seen["widened"], json!([["Charlie", "Bravo"], 2, false]), "{seen}");
+    // Paged by `page`, `<Pagination>`'s parameter; the second page is shared like the first.
+    assert_eq!(
+        index["pages"],
+        json!([
+            format!("2 {}", at("/whats-new/?page=2")),
+            format!("Next {}", at("/whats-new/?page=2"))
+        ]),
+        "{seen}"
+    );
+    let second = &seen["page two"];
+    assert_eq!(
+        (&second["status"], &second["cache"]),
+        (&json!(200), &json!(shared)),
+        "{seen}"
+    );
+    assert_eq!(second["titles"], json!(["Delta", "Alpha"]), "{seen}");
+    assert_eq!(
+        second["pages"],
+        json!([
+            format!("Previous {}", at("/whats-new/")),
+            format!("1 {}", at("/whats-new/"))
+        ]),
+        "{seen}"
+    );
+
+    // A page at the taxonomy's permalink: the app's page, WordPress's term archive as the request
+    // (`tax-sp_tags` on the body), and the loop lists the term in the URL without a `where`.
+    // `inherit={false}` on the same page lists every item.
+    let tag = &seen["tag"];
+    assert_eq!((&tag["status"], &tag["cache"]), (&json!(200), &json!(shared)), "{seen}");
+    assert_eq!(
+        tag["body"],
+        json!(["tax-sp_tags", "term-cli", "spacepress-app"]),
+        "{seen}"
+    );
+    assert_eq!(tag["titles"], json!(["Bravo", "Delta", "Alpha"]), "{seen}");
+    assert_eq!(tag["others"], json!(["Alpha", "Delta", "Bravo", "Charlie"]), "{seen}");
+    assert_eq!(seen["other tag"]["titles"], json!(["Charlie", "Delta"]), "{seen}");
+    // A term with no items is an empty page; a term that doesn't exist is a 404.
+    assert_eq!(
+        (&seen["empty tag"]["status"], &seen["empty tag"]["titles"]),
+        (&json!(200), &json!([])),
+        "{seen}"
+    );
+    assert_eq!(tag["empty"], json!([]));
+    assert_eq!(seen["empty tag"]["empty"], json!(["No changes for this tag."]));
+    assert!(
+        seen["empty tag"]["feeds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("/whats-new/tags/unused/feed/"))
+    );
+    assert_eq!(seen["missing tag"], 404, "{seen}");
+    // A taxonomy only editors read: its permalink is a visitor's 404 although the loop on that page
+    // lists every item (`inherit={false}`). An editor gets the page, and a term that doesn't exist
+    // is their 404 too. A feed is a visitor's, so the page links none for the term.
+    assert_eq!(seen["hidden term"], 404, "{seen}");
+    assert_eq!(
+        seen["editor team"],
+        json!([200, 6, ["/blog/feed/", "/comments/feed/", "/whats-new/feed/"]]),
+        "{seen}"
+    );
+    assert_eq!(seen["no team"], 404, "{seen}");
+    // An item that calls `notFound()`: the app's 404. The feed its first loop asked to link is not
+    // the 404 page's, and core's loop left no block context behind for later blocks.
+    assert_eq!(
+        seen["broken"],
+        json!([404, ["/blog/feed/", "/comments/feed/"], "[]"]),
+        "{seen}"
+    );
+    assert_eq!(index["context"], "[]", "{seen}");
+    // A Live region's refresh of `?page=3` at the term's permalink: the term's third item by title
+    // (the third of every item is Charlie).
+    assert_eq!(seen["live"], json!(["Delta"]), "{seen}");
+    // A page past the last one is the last one, for the loop and for the links under it.
+    let past = &seen["past the end"];
+    assert_eq!(
+        (&past["status"], &past["titles"], &past["current"]),
+        (&json!(200), &json!(["Delta", "Alpha"]), &json!("2")),
+        "{seen}"
+    );
+    // A page that declares `page` itself: the loop is on the page the page shows, for a default
+    // (`f.integer().default(2)`), for `?page=02`, and for `?page=1`.
+    assert_eq!(seen["declared"], json!(["2", ["Bravo"], "2"]), "{seen}");
+    assert_eq!(seen["declared 02"], json!(["2", ["Bravo"], "2"]), "{seen}");
+    assert_eq!(seen["declared 1"], json!(["1", ["Alpha"], "1"]), "{seen}");
+    // There `/paged/` is page two, so "Previous" and "1" name page one, and following them shows
+    // it, with its own link on to page two.
+    assert_eq!(
+        seen["declared links"],
+        json!([
+            ["Previous /paged/?page=1", "1 /paged/?page=1"],
+            "1",
+            ["Alpha"],
+            ["2 /paged/?page=2"]
+        ]),
+        "{seen}"
+    );
+    // A Live region's refresh of that page: the declared default, and a page the URL names.
+    assert_eq!(seen["live declared"], json!([["Bravo"], ["Alpha"]]), "{seen}");
+    // Without a declared `page`, `?page=02` is page two, as a typed integer reads it.
+    assert_eq!(seen["page 02"], json!(["Delta", "Alpha"]), "{seen}");
+    // A plugin that sets the loop's limit to one and skips a post: still the page the read
+    // selected. On the block's own filter the loop's query is untouched and finds both posts
+    // itself; on every query (`showposts`, which core reads before `posts_per_page`) it finds one
+    // and the other is read by its id.
+    assert_eq!(
+        seen["limited"],
+        json!([["Charlie", "Bravo"], "2", ["Charlie", "Bravo"], "1"]),
+        "{seen}"
+    );
+    // A plugin that takes a selected post out of what the query found: the loop and the feed
+    // still hold it, in its place.
+    assert_eq!(
+        seen["dropped"],
+        json!([["Charlie", "Bravo"], ["Charlie", "Bravo", "Delta"]]),
+        "{seen}"
+    );
+    // A loop inside no other loop sets no template tags up itself: the term page's three loops
+    // each end with core's one reset to the main query's post.
+    assert_eq!(seen["top level"], 3, "{seen}");
+    // A theme that asks, inside an item, for the wrapper's classes of a post the loop doesn't hold
+    // gets that post's term classes.
+    assert_eq!(
+        seen["other classes"],
+        json!(["wp-block-post", "post-N", "sp_tags-cli"]),
+        "{seen}"
+    );
+    // A loop inside another loop's item: each outer item is wrapped as its own post, holds the
+    // inner loop's one public note, and is the post WordPress's template tags are on after it.
+    assert_eq!(
+        seen["nested"],
+        json!([["Alpha", true, 1, true], ["Bravo", true, 1, true]]),
+        "{seen}"
+    );
+    // A theme's own `get_post_class()` inside an item is the theme's: it keeps the term classes
+    // the loop's wrappers leave out.
+    assert_eq!(index["theme"], json!(["sp_tags-api", "sp_tags-cli"]), "{seen}");
+    // An explicit `where` is `db.changes.list()`'s: the CLI items at position 0.
+    assert_eq!(seen["where"]["titles"], json!(["Delta", "Alpha"]), "{seen}");
+
+    // Head links: a page that lists a kind links the kind's feed, a term's page the term's feed
+    // too, an item's page its kind's. WordPress's posts feed, below `/blog/`, is on every page.
+    assert_eq!(
+        index["feeds"],
+        json!(["/blog/feed/", "/comments/feed/", "/whats-new/feed/"]),
+        "{seen}"
+    );
+    assert_eq!(
+        tag["feeds"],
+        json!([
+            "/blog/feed/",
+            "/comments/feed/",
+            "/whats-new/tags/cli/feed/",
+            "/whats-new/feed/"
+        ]),
+        "{seen}"
+    );
+    assert_eq!(
+        seen["item"],
+        json!([
+            200,
+            ["single-sp_changes", "spacepress-app"],
+            ["/blog/feed/", "/comments/feed/", "/whats-new/feed/"]
+        ]),
+        "{seen}"
+    );
+    // A role for a read rule: the draft is hidden as `list()` hides it. `feed: false` links no feed.
+    assert_eq!(seen["home"]["titles"], json!(["Public note"]), "{seen}");
+    assert_eq!(
+        seen["home"]["feeds"],
+        json!(["/blog/feed/", "/comments/feed/"]),
+        "{seen}"
+    );
+
+    // A signed-in editor at the same URLs: the embargoed item, the draft and the editors' field,
+    // in a response that is never shared.
+    let editor = &seen["editor"];
+    assert_eq!(editor["cache"], private, "{seen}");
+    assert_eq!(editor["titles"], json!(["Foxtrot", "Echo"]), "{seen}");
+    assert_eq!(seen["editor page two"]["titles"], json!(["Charlie", "Bravo"]), "{seen}");
+    assert_eq!(
+        seen["editor page two"]["internal"],
+        json!(["staff-only-note"]),
+        "{seen}"
+    );
+    assert_eq!(seen["editor home"], json!(["Draft note", "Public note"]), "{seen}");
+
+    // The kind's feed, below its permalink: its three newest items by the kind's own date (`size`),
+    // each dated by that field, described by the description field as text, and listing its terms.
+    let feed = &seen["kind feed"];
+    assert_eq!(
+        (&feed["status"], &feed["type"], &feed["self"]),
+        (&json!(200), &json!("application/rss+xml"), &json!("/whats-new/feed/")),
+        "{seen}"
+    );
+    assert_eq!(feed["title"], "Changes \u{2013} SpacePress test site", "{seen}");
+    assert_eq!(
+        feed["items"],
+        json!([
+            { "title": "Charlie", "link": "/whats-new/charlie/", "pubDate": "Thu, 03 Dec 2026 00:00:00 +0000", "description": "", "categories": ["API"] },
+            { "title": "Bravo", "link": "/whats-new/bravo/", "pubDate": "Thu, 03 Dec 2026 00:00:00 +0000", "description": "Bravo ships &#38; more", "categories": ["CLI"] },
+            { "title": "Delta", "link": "/whats-new/delta/", "pubDate": "Wed, 02 Dec 2026 00:00:00 +0000", "description": "", "categories": ["CLI", "API"] }
+        ]),
+        "{seen}"
+    );
+    // The content field only editors read is in no part of the feed.
+    assert_eq!(seen["feed leaks"], false, "{seen}");
+    // `/feed/atom/` is the Atom feed; a bare `/atom/` stays an item's address (no item: 404).
+    assert_eq!(
+        seen["kind atom"],
+        json!(["feed", "http://www.w3.org/2005/Atom", 3]),
+        "{seen}"
+    );
+    // A feed has one address: the spelling without the slash goes there.
+    assert_eq!(seen["bare feed"], json!([301, "/whats-new/feed/"]), "{seen}");
+    assert_eq!(seen["bare type"], 404, "{seen}");
+    assert_eq!(seen["second page"], json!(["Alpha"]), "{seen}");
+    // A feed is one document for everyone: an editor's cookie adds nothing to it.
+    assert_eq!(seen["editor feed"], json!(["Charlie", "Bravo", "Delta"]), "{seen}");
+    // A term's feed, at the address core links: that term's items only.
+    let term = &seen["term feed"];
+    assert_eq!(
+        (&term["status"], &term["self"]),
+        (&json!(200), &json!("/whats-new/tags/cli/feed/")),
+        "{seen}"
+    );
+    assert_eq!(
+        term["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| &i["title"])
+            .collect::<Vec<_>>(),
+        ["Bravo", "Delta", "Alpha"],
+        "{seen}"
+    );
+    assert_eq!(
+        (&seen["empty feed"]["status"], &seen["empty feed"]["items"]),
+        (&json!(200), &json!([])),
+        "{seen}"
+    );
+    assert_eq!(seen["missing feed"], 404, "{seen}");
+    assert_eq!(seen["no feed"], 404, "{seen}");
+    // No feed at all: past the last page that is read, a kind with `feed: false` at core's own
+    // address, and a term only editors read, whoever asks.
+    // Core reads `-21` as page 21.
+    assert_eq!(seen["far page"], json!([404, 404]), "{seen}");
+    // A page a plugin's query hook set after the request was read is a page like any other: the
+    // second lists the fourth item, and the third, past the feed's last, is a 404.
+    assert_eq!(seen["moved page"], json!([["Alpha"], 404]), "{seen}");
+    // Nor is there a page past the feed's own last one.
+    assert_eq!(seen["missing page"], 404, "{seen}");
+    // A plugin that adds a post to the feed's query: the kind's feed and a term's feed still list
+    // what the kind's read selected, at the kind's size.
+    assert_eq!(
+        seen["widened feed"],
+        json!([["Charlie", "Bravo", "Delta"], ["Charlie", "Delta"]]),
+        "{seen}"
+    );
+    assert_eq!(seen["off directly"], 404, "{seen}");
+    assert_eq!(seen["hidden feed"], json!([404, 404]), "{seen}");
+    assert_eq!(seen["editor term"], json!(["Bravo", "Delta", "Alpha"]), "{seen}");
+    // Core's own feeds, asked for by an editor: a feed of two post types lists the public item and
+    // neither the embargoed one nor the draft; the site's comments feed has the comment on a public
+    // item and nothing of the embargoed one.
+    assert_eq!(
+        seen["mixed feed"],
+        json!([
+            200,
+            [
+                "Alpha",
+                "Bravo",
+                "Charlie",
+                "Delta",
+                "First post",
+                "Hello world!",
+                "Second post",
+                "Third post"
+            ]
+        ]),
+        "{seen}"
+    );
+    assert_eq!(seen["comments feed"], json!([200, true, false, false]), "{seen}");
+    // Core's query fills those feeds, so no recorded read can purge them. A shared cache may keep
+    // only an address a write's purge names: a category's feed where core links it. Its other
+    // spellings, a feed of two post types and every comments feed (no comment's write purges the
+    // site's) are answered privately, with or without a purge listener. So is the category's feed
+    // when core links it on an external front end, which no purge reaches. `comments-_rss2` is a
+    // comments feed: [status, core's Last-Modified, private, status for a date sent with the
+    // request, which core would answer 304]. Each other pair is [status, private].
+    assert_eq!(
+        seen["core caching"],
+        json!({
+            "mixed": true,
+            "comments": true,
+            "comments atom": [200, true],
+            "comments alias": [200, true],
+            "category": ["/category/uncategorized/feed/", [200, false]],
+            "category alias": [[200, true], [200, true], [200, true]],
+            "category front": [200, true],
+            "no listener": [true, true, true],
+            "padded comments": [200, false, true, 200],
+            "post comments": [200, true]
+        }),
+        "{seen}"
+    );
+    // A password-protected post is in no feed, with or without its password in the reader's
+    // cookie: the posts feed's second page is the two oldest open posts, and there is no third.
+    assert_eq!(
+        seen["locked post"],
+        json!([["Second post", "First post"], 404, false]),
+        "{seen}"
+    );
+    // A REST request with `?feed=` in its query string is answered as the signed-in user's.
+    assert_eq!(seen["rest"], json!([200, true]), "{seen}");
+    // A feed a plugin registered prints core's query at core's size, not the posts feed's two, and
+    // still without the post a visitor may not read.
+    assert_eq!(
+        seen["plugin feed"], "Hello world!|Third post|Second post|First post",
+        "{seen}"
+    );
+    // Core's link to that feed is where it answers, not below the posts' permalink, and the
+    // validator it sends is core's, which core answers.
+    assert_eq!(
+        seen["plugin link"],
+        json!([
+            "/feed/dailybrief/",
+            "Hello world!|Third post|Second post|First post",
+            304
+        ]),
+        "{seen}"
+    );
+    // `?feed=_rss2` is core's `rss2`: the posts feed at its own size, with its document's ETag.
+    assert_eq!(seen["padded feed"], json!([2, true, 304]), "{seen}");
+    // Follow the plugin's links as printed, including the last parent link it saw while core
+    // built the child feed. The parent has Alpha and the child has an empty feed.
+    let parent = "/whats-new/areas/runtime/feed/rss2/";
+    let child = "/whats-new/areas/runtime/feed/feed/";
+    for mode in ["collect", "front", "shortcut"] {
+        assert_eq!(
+            seen["nested feeds"][mode],
+            json!({
+                "parent": [parent, 200, "application/rss+xml", parent, ["Alpha"]],
+                "child": [child, 200, "application/rss+xml", child, []]
+            }),
+            "{mode}: {}",
+            seen["nested feeds"]
+        );
+    }
+    // A plugin that asks for the parent's link while the child's is built: the child's feed link is
+    // still the child's, and the parent's the parent's.
+    assert_eq!(
+        seen["asked between"],
+        json!([
+            "/whats-new/areas/runtime/feed/feed/",
+            "/whats-new/areas/runtime/feed/rss2/"
+        ]),
+        "{seen}"
+    );
+    // A plugin that asks for another term's link between core's own two calls, and one that asks
+    // for the same term's link again while it is built and gets another answer: the parent's
+    // feed link is the address that answers with its feed both times.
+    assert_eq!(
+        seen["asked again"],
+        json!([
+            "/whats-new/areas/runtime/feed/rss2/",
+            "/whats-new/areas/runtime/feed/rss2/",
+            "application/rss+xml"
+        ]),
+        "{seen}"
+    );
+    // A link a filter changed after SpacePress noted it: the child was linked at `/old/` earlier,
+    // and a last filter added mid-call gives the parent `/old/`. The parent's feed link is core's
+    // for that address, never the child's feed, and its own again on the next call.
+    assert_eq!(
+        seen["changed after"],
+        json!(["/old/feed/", "/whats-new/areas/runtime/feed/rss2/"]),
+        "{seen}"
+    );
+    // A parent whose address changed between passes gets core's link for the new address.
+    assert_eq!(seen["changed parent"], json!([parent, "/moved/feed/"]), "{seen}");
+    // An exception from the second call propagates without leaving the next lookup inside a check.
+    assert_eq!(seen["check threw"], "link check failed", "{seen}");
+    assert_eq!(seen["after throw"], parent, "{seen}");
+    // A filter that throws while another term's link is built, caught by the plugin that asked:
+    // the outer term's feed link is its own each time, and no filter is left on the hook.
+    assert_eq!(
+        seen["thrown"],
+        json!([["/whats-new/areas/runtime/feed/rss2/"], 0]),
+        "{seen}"
+    );
+    // A plugin that asks for the feed of each term's parent, six terms deep: the deepest term's
+    // feed link is its own, and its filter ran 27 times (6 × 9 / 2), not 126 (2⁷ − 2).
+    assert_eq!(
+        seen["chain"],
+        json!([
+            "/whats-new/areas/runtime/level-1/level-2/level-3/level-4/level-5/feed/",
+            27
+        ]),
+        "{seen}"
+    );
+    // A filter that runs last of all, moves every term's page to another site and asks for the
+    // parent's feed link while the child's link is built: each feed link is its own term's, on
+    // this site. A feed link asks for its term's link twice (core's call, then the check), one
+    // check at a time: the filter saw the parent twice; then the child, the parent it asked for
+    // (twice), the child's check, and the parent that asked for (once: no check inside a check).
+    assert_eq!(
+        seen["asked last"],
+        json!([
+            "/whats-new/areas/runtime/feed/rss2/",
+            "/whats-new/areas/runtime/feed/feed/",
+            ["runtime", "runtime", "feed", "runtime", "runtime", "feed", "runtime"],
+            [parent, parent]
+        ]),
+        "{seen}"
+    );
+    // A last filter that moves the parent's page away and gives the child the address the parent
+    // had: the child's feed link is still the child's.
+    assert_eq!(
+        seen["moved last"],
+        json!([
+            "/whats-new/areas/runtime/feed/rss2/",
+            "/whats-new/areas/runtime/feed/feed/"
+        ]),
+        "{seen}"
+    );
+    // A child term named `feed` keeps `<term>/feed/` as its page. Core's link to the parent's feed
+    // names the format and answers with the parent's items; the child's page links the child's own
+    // feed, which is a feed.
+    assert_eq!(
+        seen["child term"],
+        json!([
+            200,
+            "text/html",
+            "/whats-new/areas/runtime/feed/rss2/",
+            ["Alpha"],
+            "/whats-new/areas/runtime/feed/atom/",
+            "/whats-new/areas/runtime/feed/feed/",
+            [200, "application/rss+xml", "/whats-new/areas/runtime/feed/feed/", []]
+        ]),
+        "{seen}"
+    );
+    // A complete term path wins even over a named format. Both core's link and the
+    // parent's page then send readers to that parent's feed via its query string.
+    let rss = "/whats-new/areas/runtime/?feed=rss2";
+    assert_eq!(
+        seen["format named"],
+        json!({
+            "page": [200, "/whats-new/areas/runtime/feed/rss2/feed/"],
+            "rss": [rss, rss, 200, "application/rss+xml", rss, ["Alpha"]],
+            "atom": ["/whats-new/areas/runtime/?feed=atom", 200, "application/atom+xml", true],
+            "purged": ["/whats-new/areas/runtime/", "/whats-new/areas/runtime/feed/rss2/"],
+        }),
+        "{seen}"
+    );
+    let kyoto = json!([200, ["Kyoto"], 200, ["Kyoto"]]);
+    for taxonomy in ["sp_areas", "sp_tags"] {
+        assert_eq!(seen["encoded terms"][taxonomy], json!([kyoto, kyoto]), "{seen}");
+    }
+    // A feed's ETag is its document's: each page has its own, sending one back is a 304, and the
+    // feed carries no Last-Modified of core's (the newest post of a public type, never a kind's).
+    assert_eq!(seen["etag"], json!([true, 304, false]), "{seen}");
+    // The ETag is the hash of the whole document, also when a plugin flushes the feed's head
+    // early. A plugin that ends the buffer partway, or stops the request there, gets what was
+    // printed, with no ETag and no 304, for the ETag a reader sent or for `*`
+    // ([status, ETag, body as expected, status for `*`]). A list with a weak validator and `*`
+    // match a whole document, another ETag doesn't, and a HEAD is answered like a GET.
+    assert_eq!(
+        seen["validators"],
+        json!({
+            "whole": true,
+            "flushed": [200, true, true],
+            "ended": [200, null, true, 200],
+            "exited": [200, null, true, 200],
+            "list": 304,
+            "any": 304,
+            "stale": 200,
+            "head": [200, true, 304]
+        }),
+        "{seen}"
+    );
+    // A site that serves no theme: the other spelling still redirects, and the feed has its own
+    // validator, which answers 304.
+    assert_eq!(seen["no theme"], json!([301, 200, true, 304]), "{seen}");
+    assert_eq!(seen["feed twin"], false, "{seen}");
+    // WordPress's posts feed lives below the posts' permalink, with its own size; core's link
+    // functions point there.
+    let posts = &seen["posts feed"];
+    assert_eq!(
+        (&posts["status"], &posts["self"]),
+        (&json!(200), &json!("/blog/feed/")),
+        "{seen}"
+    );
+    assert_eq!(posts["items"].as_array().unwrap().len(), 2, "{seen}");
+    assert_eq!(
+        posts["items"][1],
+        json!({ "title": "Third post", "link": "/blog/third-post/", "pubDate": "Tue, 03 Nov 2026 10:00:00 +0000", "description": "About the Third post", "categories": ["Uncategorized"] }),
+        "{seen}"
+    );
+    assert_eq!(
+        seen["links"],
+        json!({ "posts": "/blog/feed/", "atom": "/blog/feed/atom/", "term": "/whats-new/tags/cli/feed/" }),
+        "{seen}"
+    );
+
+    // One edit of an item, one announcement: the pages that loop over its kind (their later pages
+    // too), the kind's feed, and its term's page and feed.
+    assert_eq!(seen["purged"]["calls"], 1, "{seen}");
+    let purged: Vec<&str> = seen["purged"]["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|path| path.as_str())
+        .collect();
+    for path in [
+        "/whats-new/",
+        "/whats-new/?page=2",
+        "/cli/",
+        "/whats-new/alpha/",
+        "/whats-new/feed/",
+        // The feed as it was served: its other format and its second page.
+        "/whats-new/feed/atom/",
+        "/whats-new/feed/?paged=2",
+        "/whats-new/tags/cli/",
+        "/whats-new/tags/cli/feed/",
+        "/whats-new/tags/api/",
+    ] {
+        assert!(purged.contains(&path), "{path} was not purged: {seen}");
+    }
+    assert_eq!(seen["after edit"], json!(["Delta", "Alpha again"]), "{seen}");
+    // The reader of the feed's second page sends its old ETag and gets the new document; the first
+    // page did not change and is still a 304.
+    assert_eq!(seen["etag after"], json!([200, ["Alpha again"], 304]), "{seen}");
+
+    // Renaming a term in wp-admin changes a `<category>` in every feed that has one of its items:
+    // the kind's feed in each format and page served, and the other term's feed.
+    let renamed: Vec<&str> = seen["renamed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|path| path.as_str())
+        .collect();
+    for path in [
+        "/whats-new/",
+        "/whats-new/?page=2",
+        "/whats-new/tags/cli/",
+        "/whats-new/tags/cli/feed/",
+        "/whats-new/feed/",
+        "/whats-new/feed/atom/",
+        "/whats-new/feed/?paged=2",
+        "/whats-new/tags/api/feed/",
+    ] {
+        assert!(renamed.contains(&path), "{path} was not purged: {seen}");
+    }
+    assert_eq!(seen["renamed feed"], json!(["API", "Command line"]), "{seen}");
+    // A term no item has: its own feed is titled by it, so renaming it purges that feed in the
+    // format it was served in.
+    assert!(
+        seen["renamed empty"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("/whats-new/tags/unused/feed/atom/")),
+        "{seen}"
+    );
+
+    // An item named `feed` has `/whats-new/feed/`. The kind's feed is at `/whats-new/feed/rss2/`,
+    // which is what the feed calls itself and what a page that lists the kind links.
+    assert_eq!(
+        seen["named feed"],
+        json!([
+            "feed",
+            200,
+            "text/html",
+            "/whats-new/feed/rss2/",
+            ["/blog/feed/", "/comments/feed/", "/whats-new/feed/rss2/"]
+        ]),
+        "{seen}"
+    );
+    // Deleting the child term named `feed` gives its parent's feed the plain address back, and
+    // creating one under another term takes that term's: both purge the parent's page (it links
+    // the feed) and the feed addresses below it, and core's link follows.
+    let moved = &seen["feed child moved"];
+    let purged = |step: &str, path: &str| moved[step].as_array().unwrap().contains(&json!(path));
+    for path in [
+        "/whats-new/areas/runtime/",
+        "/whats-new/areas/runtime/feed/",
+        "/whats-new/areas/runtime/feed/rss2/",
+    ] {
+        assert!(purged("deleted", path), "{path} was not purged: {seen}");
+    }
+    for path in [
+        "/whats-new/areas/compiler/",
+        "/whats-new/areas/compiler/feed/",
+        "/whats-new/areas/compiler/feed/rss2/",
+    ] {
+        assert!(purged("created", path), "{path} was not purged: {seen}");
+    }
+    assert_eq!(
+        (&moved["runtime"], &moved["compiler"]),
+        (
+            &json!("/whats-new/areas/runtime/feed/"),
+            &json!("/whats-new/areas/compiler/feed/rss2/")
+        ),
+        "{seen}"
+    );
+    // A post in a child category is in the parent category's feed, so its edit purges both feeds.
+    assert_eq!(
+        seen["category purges"],
+        json!([
+            ["/category/guides/feed/", "/category/guides/howto/feed/"],
+            ["Filed below, again"]
+        ]),
+        "{seen}"
+    );
+    // 44 open posts, two a page: page 20 answers, and no page past it is read, `-21` included.
+    assert_eq!(seen["page ceiling"], json!([2, 404, 404]), "{seen}");
+    // The same for a page a plugin's query hook set: page 20 has its two posts; page 21, which
+    // has posts too, is a 404 with no ETag, and so is the largest integer. A category's feed,
+    // filled by core's own query at two posts a page, has its two posts on page 20 and is a 404
+    // at 21, which has posts as well.
+    assert_eq!(seen["moved ceiling"], json!([2, [404, null], 404, [2, 404]]), "{seen}");
+    // A change of the category or the tag base purges the whole site.
+    assert_eq!(
+        seen["bases"],
+        json!({ "category_base": ["/*"], "tag_base": ["/*"] }),
+        "{seen}"
+    );
+    // With an external front end the term's page is there and its feed is on this site.
+    assert_eq!(
+        seen["front end"],
+        json!(["https://front.example/whats-new/tags/cli/", "/whats-new/tags/cli/feed/"]),
+        "{seen}"
+    );
+    // A WordPress below `/site` with an external front end at its root: the term's page has no
+    // `/site`, and its feed is still this site's, in each format.
+    assert_eq!(
+        seen["front end below"],
+        json!([
+            "https://front.example/whats-new/tags/cli/",
+            "/site/whats-new/tags/cli/feed/",
+            "/site/whats-new/areas/runtime/feed/atom/"
+        ]),
+        "{seen}"
+    );
+    // What an earlier build recorded about items named `feed` is not this build's: it looks again.
+    assert_eq!(
+        seen["other build"],
+        json!(["/blog/feed/", "/comments/feed/", "/whats-new/feed/rss2/"]),
+        "{seen}"
+    );
+    // Each feed address that answered is in the read index, under the one spelling it has; an
+    // address that answered 404 (`?paged=21`) or redirected (`/whats-new/feed`) is not.
+    let recorded: Vec<&str> = seen["recorded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|path| path.as_str())
+        .collect();
+    for path in [
+        "/whats-new/?page=2",
+        "/whats-new/feed/?paged=2",
+        "/whats-new/feed/atom/",
+        "/whats-new/tags/cli/feed/",
+        "/whats-new/tags/unused/feed/atom/",
+        "/whats-new/areas/runtime/feed/rss2/",
+        // Served by a site with no theme.
+        "/whats-new/tags/api/feed/atom/",
+    ] {
+        assert!(recorded.contains(&path), "{path} was not recorded: {seen}");
+    }
+    for path in [
+        "/whats-new/feed",
+        "/whats-new/feed/?paged=3",
+        "/whats-new/feed/?paged=21",
+        "/whats-new/feed/?paged=-21",
+        "/whats-new/tags/api/feed/atom",
+    ] {
+        assert!(!recorded.contains(&path), "{path} was recorded: {seen}");
+    }
+}
+
+/// `<CollectionLoop>` names a collection with a permalink, literally, sorts and filters by that
+/// kind's own fields, and takes one function that renders an item. Anything else is a build error
+/// at the prop, with the fix.
+#[test]
+fn refuses_collection_loops_it_cannot_render() {
+    let dir = std::env::temp_dir().join(format!("spacepress-loop-reject-{}", std::process::id()));
+    let schema = (
+        "sp/schema.ts",
+        "import { collection, taxonomy, f } from \"spacepress\";\nexport const topics = taxonomy({});\nexport const notes = collection({ title: f.text(), day: f.date(), body: f.richText().optional(), topics: f.terms(topics) }, { title: \"title\", content: \"body\" });\nexport const memos = collection({ title: f.text() }, { title: \"title\" });\n",
+    );
+    let config = (
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ permalinks: { notes: \"/notes/[slug]\", topics: \"/topics/[slug]\" } });\n",
+    );
+    let page = |body: &str| {
+        format!(
+            "import {{ CollectionLoop }} from \"spacepress/app\";\nexport default function P() {{\n  return {body};\n}}\n"
+        )
+    };
+    let refuse = |body: &str, message: &str, at: &str| {
+        rejects(&dir, &[schema, config, ("sp/app/page.tsx", &page(body))], message, at);
+    };
+    let item = "{(note) => <p>{note.title}</p>}";
+    let markup = format!("<CollectionLoop kind=\"notes\">{item}</CollectionLoop>");
+    // The handler access rule runs read-only. A loop would issue a viewer-scoped query.
+    let access = format!(
+        r#"import {{ CollectionLoop }} from "spacepress/app";
+export const access = {{ handlers: () => {{
+  const view = {markup};
+  return true;
+}} }};
+export default function P() {{ return <p/>; }}
+export async function GET() {{ return {{ body: "ok" }}; }}
+"#
+    );
+    rejects(
+        &dir,
+        &[schema, config, ("sp/app/page.tsx", &access)],
+        "access rules and email templates can't render `<CollectionLoop>`",
+        "sp/app/page.tsx:3:16",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"nots\">{item}</CollectionLoop>"),
+        "there is no kind `nots` to loop over",
+        "sp/app/page.tsx:3:31",
+    );
+    refuse(
+        "<CollectionLoop kind=\"memos\">{(memo) => <p>{memo.title}</p>}</CollectionLoop>",
+        "`memos` has no permalink for the loop's items",
+        "sp/app/page.tsx:3:31",
+    );
+    refuse(
+        "<CollectionLoop kind=\"topics\">{(topic) => <p>{topic.name}</p>}</CollectionLoop>",
+        "`topics` isn't a collection: WordPress's loop lists posts",
+        "sp/app/page.tsx:3:31",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" orderBy={{{{ dat: \"desc\" }}}}>{item}</CollectionLoop>"),
+        "\"notes\" has no column `dat`",
+        "sp/app/page.tsx:3:55",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" orderBy={{[{{ day: \"desc\" }}]}}>{item}</CollectionLoop>"),
+        "`<CollectionLoop orderBy>` is one object, as `list()` takes it",
+        "sp/app/page.tsx:3:48",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" where={{{{ nope: 1 }}}}>{item}</CollectionLoop>"),
+        "\"notes\" has no column or relation `nope`",
+        "sp/app/page.tsx:3:",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" with={{{{ missing: true }}}}>{item}</CollectionLoop>"),
+        "\"notes\" has no relation `missing`",
+        "sp/app/page.tsx:3:",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" empty={{{{ text: \"none\" }}}}>{item}</CollectionLoop>"),
+        "can't be rendered as a JSX child",
+        "sp/app/page.tsx:3:",
+    );
+    refuse(
+        "<CollectionLoop kind=\"notes\" />",
+        "`<CollectionLoop>` needs a function that renders one item",
+        "sp/app/page.tsx:3:10",
+    );
+    refuse(
+        "<CollectionLoop kind=\"notes\"><p>Notes</p></CollectionLoop>",
+        "`<CollectionLoop>`'s child is a function that renders one item",
+        "sp/app/page.tsx:3:",
+    );
+    refuse(
+        "<CollectionLoop kind=\"notes\">{(note) => note}</CollectionLoop>",
+        "can't be rendered as a JSX child",
+        "sp/app/page.tsx:3:",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" perPage=\"some\">{item}</CollectionLoop>"),
+        "`<CollectionLoop perPage>` takes a number or \"all\"",
+        "sp/app/page.tsx:3:",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" limit={{3}}>{item}</CollectionLoop>"),
+        "`<CollectionLoop>` has no prop `limit`",
+        "sp/app/page.tsx:3:",
+    );
+    // The kind's `feed` names its own date and text fields.
+    let feed = |options: &str, message: &str| {
+        let source = format!(
+            "import {{ collection, f }} from \"spacepress\";\nexport const notes = collection({{ title: f.text(), day: f.date() }}, {{ title: \"title\", feed: {options} }});\n"
+        );
+        rejects(&dir, &[("sp/schema.ts", &source)], message, "sp/schema.ts:2:");
+    };
+    feed("{ date: \"dy\" }", "`feed.date` names no field: there is no `dy`");
+    feed(
+        "{ date: \"title\" }",
+        "`feed.date` is a date() or timestamp() field, and `title` is not",
+    );
+    feed(
+        "{ description: \"day\" }",
+        "`feed.description` is a text() field, and `day` is not",
+    );
+    // The timestamps every collection has are fields too.
+    feed(
+        "{ description: \"updatedAt\" }",
+        "`feed.description` is a text() field, and `updatedAt` is not",
+    );
+    feed("{ size: 500 }", "`feed.size` is a whole number from 1 to 100");
+    feed("{ limit: 5 }", "`feed` has no option `limit`");
+    feed("\"daily\"", "`feed` is false or an options object");
+    // A paged loop reads `?page=N`: a page that declares `page` as something else is refused,
+    // where a whole number or an unpaged loop is fine.
+    let paged = |field: &str, per_page: &str| {
+        format!(
+            "import {{ f }} from \"spacepress\";\nimport {{ CollectionLoop }} from \"spacepress/app\";\nexport const search = {{ page: {field} }};\nexport default function P() {{\n  return <CollectionLoop kind=\"notes\"{per_page}>{item}</CollectionLoop>;\n}}\n"
+        )
+    };
+    rejects(
+        &dir,
+        &[schema, config, ("sp/app/page.tsx", &paged("f.text().optional()", ""))],
+        "`search.page` is not a whole number, and this page's <CollectionLoop> reads `?page=N` as its page number",
+        "sp/app/page.tsx:3:31",
+    );
+    for (field, per_page) in [
+        ("f.integer().optional()", ""),
+        ("f.text().optional()", " perPage=\"all\""),
+        ("f.integer().default(1)", " perPage={5}"),
+    ] {
+        let page = paged(field, per_page);
+        // `feed.date` may name a timestamp the collection has without declaring it.
+        let dated = "import { collection, taxonomy, f } from \"spacepress\";\nexport const topics = taxonomy({});\nexport const notes = collection({ title: f.text(), topics: f.terms(topics) }, { title: \"title\", feed: { date: \"updatedAt\" } });\n";
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, source) in [("sp/schema.ts", dated), config, ("sp/app/page.tsx", page.as_str())] {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        let out = first().arg("check").arg(&dir).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{field}{per_page}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    // A kind is named by its export, also when another collection stores its rows under that name.
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, source) in [
+        (
+            "sp/schema.ts",
+            "import { collection, f } from \"spacepress\";\nexport const alpha = collection({ title: f.text(), onlyAlpha: f.text() }, { title: \"title\", storageName: \"beta\" });\nexport const beta = collection({ title: f.text(), onlyBeta: f.text() }, { title: \"title\", storageName: \"gamma\" });\n",
+        ),
+        // Only `beta` has a permalink: a `kind=\"beta\"` that found `alpha` by its storage name
+        // would have no url for a loop or a search result.
+        (
+            "spacepress.config.ts",
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ permalinks: { beta: \"/beta/[slug]\" } });\n",
+        ),
+        (
+            "sp/app/page.tsx",
+            "import { CollectionLoop, SearchResults } from \"spacepress/app\";\nimport { Rows } from \"../components/Rows\";\nexport default function P() {\n  return <main><CollectionLoop kind=\"beta\">{(item) => <p>{item.onlyBeta}</p>}</CollectionLoop><SearchResults kind=\"beta\" q=\"x\" /><Rows /></main>;\n}\n",
+        ),
+        // A client query of `beta` reads `beta`'s rows.
+        (
+            "sp/components/Rows.tsx",
+            "\"use client\";\nimport { useLive } from \"spacepress/react\";\nimport { api } from \"../_generated/api\";\nexport function Rows() {\n  const rows = useLive(api.beta.list({ limit: 5 }));\n  return <ul>{rows.data?.map((row) => <li key={row.id}>{row.onlyBeta}</li>)}</ul>;\n}\n",
+        ),
+    ] {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    let out = first().arg("check").arg(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -7583,7 +8579,11 @@ fn static_routes_have_code_owned_pages() {
     };
     // One Page per static page.tsx route: `page.md` routes own their own, parameterised routes none.
     let routes: Vec<&String> = seen["pages"].as_object().unwrap().keys().collect();
-    assert_eq!(routes, ["(site)/about", "/", "account", "broken", "notes"], "{seen}");
+    assert_eq!(
+        routes,
+        ["(site)/about", "/", "account", "broken", "downloads", "notes"],
+        "{seen}"
+    );
     // Each Page's permalink is its route's one address (`/about/`).
     for (route, path) in [("(site)/about", "/about/"), ("/", "/"), ("notes", "/notes/")] {
         let page = &seen["pages"][route];
@@ -7599,7 +8599,7 @@ fn static_routes_have_code_owned_pages() {
     assert_eq!(seen["front"], serde_json::json!(["page", true]));
     assert_eq!(seen["canonical"], url("/notes/"));
     // Hidden from wp-admin, its counts and REST edit lists; a public REST list has them like any page.
-    for title in ["Home", "Notes", "About", "Account", "Broken"] {
+    for title in ["Home", "Notes", "About", "Account", "Broken", "Downloads"] {
         assert!(
             !seen["admin list"].as_array().unwrap().iter().any(|t| t == title),
             "{title}: {seen}"
@@ -7638,7 +8638,7 @@ fn static_routes_have_code_owned_pages() {
     // The sitemap lists the route once, from the app's pages; core's page sitemap leaves code Pages out.
     assert_eq!(
         (&seen["sitemap pages"], &seen["sitemap app"]),
-        (&serde_json::json!(4), &serde_json::json!(3))
+        (&serde_json::json!(4), &serde_json::json!(4))
     );
 }
 

@@ -652,6 +652,8 @@ pub struct RouteEffects {
     pub dependencies: HashMap<String, HashSet<RouteDependency>>,
     pub private: HashSet<String>,
     pub literal_markup: HashSet<String>,
+    /// Functions that render a paged `<CollectionLoop>`: their routes answer `?page=N`.
+    pub paged: HashSet<String>,
 }
 
 fn literal_markup(f: &Func, layout: bool) -> bool {
@@ -6256,6 +6258,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     .extend(dependencies);
             }
             self.route_effects.private.extend(added.private);
+            self.route_effects.paged.extend(added.paged);
             self.route_effects.literal_markup.extend(added.literal_markup);
         }
         if built.is_err() {
@@ -13319,21 +13322,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
             let Prop::KV(PropKey::Static(rel), v) = p else {
                 return err(e.span, "`with` keys must be relation names");
             };
-            if let Some(col) = self.schema.collections[table].columns.get(rel)
-                && matches!(col.ty, ColType::Media | ColType::MediaList | ColType::File)
+            if let Some(loaded) = self.schema.collections[table]
+                .columns
+                .get(rel)
+                .and_then(types::loaded_column)
             {
                 if !matches!(v.kind, ExprKind::Bool(true)) {
                     return err(v.span, format!("`with.{rel}` loads the media or file row; use `true`"));
                 }
                 parts.push(format!("{} => true", php_str(rel)));
-                let m = types::media_row();
-                let t = match col.ty {
-                    ColType::MediaList => Ty::Array(Box::new(m)),
-                    // The id stays an id for a visitor the bucket's read rule refuses.
-                    ColType::File => Ty::union([types::file_row(), Ty::Num]),
-                    _ => m,
-                };
-                rels.push((format!("\u{0}{rel}"), if col.not_null { t } else { t.nullable() }));
+                rels.push((format!("\u{0}{rel}"), loaded));
                 continue;
             }
             let r = self.check_relation(table, rel, v.span)?.clone();

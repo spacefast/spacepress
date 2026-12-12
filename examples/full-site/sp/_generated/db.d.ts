@@ -35,4 +35,4 @@ type Graph = {
     'noteId': One<'notes', false>;
   };
 };
-declare module "spacepress" { interface Register { relations: Relations<Entities, Graph> } }
+declare module "spacepress" { interface Register { relations: Relations<Entities, Graph>; loopableKinds: 'notes' } }

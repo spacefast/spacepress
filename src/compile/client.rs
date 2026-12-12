@@ -927,12 +927,7 @@ impl Compiler<'_, '_> {
                 .clone()
         };
         let kind = &live_query.kind;
-        let Some((collection, _)) = self
-            .schema
-            .collections
-            .iter()
-            .find(|(name, c)| *name == kind || &c.key == kind)
-        else {
+        let Some((collection, _)) = self.schema.named(kind) else {
             return err_help(
                 span,
                 format!("`useQuery`/`useLive` reads a kind; there is no `{kind}`"),

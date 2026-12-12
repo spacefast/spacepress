@@ -255,6 +255,19 @@ final class AppRouter {
 		return null === $path ? null : ( $this->app['files'][ $path ] ?? null );
 	}
 
+	/** A page route the app wrote at WordPress's feed address: `/feed`, or below it. */
+	private static function feed_pattern( string $pattern ): bool {
+		return '/feed' === $pattern || str_starts_with( $pattern, '/feed/' );
+	}
+
+	/** Whether this request's path is a page the app wrote at `/feed`: the app's page, not a feed (claim()). */
+	public function feed_page(): bool {
+		$path  = $this->path();
+		$match = null === $path || $this->reserved( $path ) ? null : $this->match_path( $path );
+
+		return null !== $match && null !== ( $match['route']['page'] ?? null ) && self::feed_pattern( (string) $match['route']['pattern'] );
+	}
+
 	/**
 	 * A route's layouts, root first, each with its file's spec and `path`. Under SpacePress's default
 	 * template the theme's header and footer replace the root layout's chrome: `app/layout.tsx`
@@ -487,8 +500,7 @@ final class AppRouter {
 		if ( is_feed() ) {
 			// Leave WordPress feeds (including `/?feed=rss2` and per-item feeds) alone unless the app
 			// explicitly defines a page route under `/feed` (only permitted without native posts).
-			$pattern = null === $match ? '' : (string) $match['route']['pattern'];
-			if ( null === $page || ( '/feed' !== $pattern && ! str_starts_with( $pattern, '/feed/' ) ) ) {
+			if ( null === $page || ! self::feed_pattern( (string) $match['route']['pattern'] ) ) {
 				return;
 			}
 			global $wp_query;
@@ -613,7 +625,7 @@ final class AppRouter {
 							return false;
 						}
 					}
-					Seam::asViewer( $viewer, fn (): array => $this->render( $page, $layouts, $props ) );
+					Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
 					return true;
 				}
 			);
@@ -901,7 +913,7 @@ final class AppRouter {
 							throw Halt::notFoundSignal();
 						}
 					}
-					return Seam::asViewer( $viewer, fn (): array => $this->render( $page, $layouts, $props ) );
+					return Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
 				},
 				$reads,
 				$also
@@ -1171,7 +1183,7 @@ final class AppRouter {
 		$viewer  = new Viewer( null );
 		$route   = $match['route'];
 		$page    = $this->file( $route['page'] );
-		$search  = array_keys( $page['search'] ?? array() );
+		$search  = $this->declared( $route );
 		$layouts = array_map( fn ( string $l ): array => $this->file( $l ) + array( 'path' => $l ), $route['layouts'] );
 		try {
 			$rendered = Reads::during(
@@ -1195,7 +1207,7 @@ final class AppRouter {
 						}
 					}
 					// The page alone: its layouts add navigation and chrome, which a twin leaves out.
-					return Seam::asViewer( $viewer, fn (): array => $this->render( $page, $layouts, $props, false ) );
+					return Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $match['params'], fn (): array => $this->render( $page, $layouts, $props, false ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
 				},
 				$reads,
 				$also
@@ -1271,8 +1283,8 @@ final class AppRouter {
 					}
 					Seam::asViewer(
 						$viewer,
-						function () use ( $page, $layouts, $props ): void {
-							$this->render_region( $page, $layouts, $props );
+						function () use ( $page, $layouts, $props, $match ): void {
+							\SpacePress\Render\CollectionLoop::within( $match['route']['kind'] ?? null, $match['params'], fn () => $this->render_region( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() );
 						}
 					);
 				}
@@ -1385,6 +1397,7 @@ final class AppRouter {
 	private function render( ?array $page, array $layouts, JsObject $props, bool $wrap = true ): array {
 		Navigation::reset();
 		\SpacePress\Render\Forms::reset();
+		Feeds::reset();
 		$metadata = array();
 		// A twin is the page alone: its heading is the page's own title, not a layout's template.
 		foreach ( $wrap ? array( ...$layouts, $page ) : array( $page ) as $file ) {

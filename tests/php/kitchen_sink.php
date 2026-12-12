@@ -144,6 +144,7 @@ $paths  = array(
 	'api/recipe-archive' => array( '/api/recipe-archive', '' ),
 	'api/schedule'       => array( '/api/schedule?kitchen=annex', '"kitchen":"annex"' ),
 	'events/[slug]'      => array( '/events/bread-basics/', 'Bread basics' ),
+	'journal'            => array( '/journal/', 'Feeding a starter' ),
 	'journal/[slug]'     => array( '/journal/feeding-a-starter/', 'Feeding a starter' ),
 	'recipes'            => array( '/recipes/', 'Weekday sourdough' ),
 	'recipes/[slug]'     => array( '/recipes/weekday-sourdough/', 'Serves 8' ),
@@ -215,8 +216,14 @@ check( 'a guest is offered sign-in, with the workshop to come back to', preg_mat
 check( 'the recipe list shows servings and the recipe\'s topic', str_contains( $recipes, 'serves 8' ) && preg_match( '~<span class="kitchen-topic" style="border-color:\s*#7a3b12;?">Bread</span>~', $recipes ) === 1, $recipes );
 [, $recipe] = visit( '/recipes/weekday-sourdough/' );
 check( 'the plugin package\'s beforeCreate hook wrote the allergen notice', str_contains( $recipe, '<p role="note">Made in a kitchen that handles nuts, wheat and dairy.</p>' ), substr( strip_tags( $recipe ), 0, 400 ) );
-[$status, $feed] = visit( '/feed/' );
+[$status, $feed] = visit( '/journal/feed/' );
 check( 'the journal feed ends its excerpt with the excerpt_more hook', 200 === $status && str_contains( $feed, 'keep reading on the journal.' ), array( $status, substr( $feed, 0, 600 ) ) );
+[, $journal] = visit( '/journal/' );
+check(
+	'the journal is WordPress\'s loop over its posts, and links their feed below /journal/',
+	str_contains( $journal, 'wp-block-post-template' ) && str_contains( $journal, 'type-post' ) && preg_match( '~<link rel="alternate" type="application/rss\+xml"[^>]*href="[^"]*/journal/feed/"~', $journal ) === 1,
+	substr( $journal, 0, 1500 )
+);
 [, $schedule] = visit( '/api/schedule' );
 $listed       = json_decode( $schedule, true )['workshops'][0] ?? array();
 eq(

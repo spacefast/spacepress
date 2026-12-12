@@ -9,7 +9,7 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.1+, PHP 8.2+). Requires the 
 ## When to use
 
 - The app should render a URL itself, from TSX, instead of leaving it to the WordPress theme.
-- A URL needs raw HTTP handlers: a feed, a webhook, a form target.
+- A URL needs raw HTTP handlers: a webhook, a form target, a file download.
 
 `sp/app/` is optional. Without it, WordPress and its theme render every URL.
 
@@ -49,6 +49,29 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.1+, PHP 8.2+). Requires the 
 3. Reads on a page run as the visitor: drafts, rows they may not read and hidden fields never
    reach the HTML. Do not use `db.system.<kind>` on a page to get around that.
 
+   To list a collection, use `<CollectionLoop>` rather than mapping over `list()`. WordPress runs
+   the loop, pages it with `?page=N` and purges the page when an item changes:
+
+   ```tsx
+   // sp/app/recipes/page.tsx
+   import { CollectionLoop } from "spacepress/app";
+
+   export default function Recipes() {
+     return (
+       <CollectionLoop kind="recipes" orderBy={{ title: "asc", slug: "asc" }} perPage={20} empty={<p>No recipes yet.</p>}>
+         {(recipe) => <h2>{recipe.title}</h2>}
+       </CollectionLoop>
+     );
+   }
+   ```
+
+   Choose a generated `LoopableKind` with a permalink such as `/recipes/[slug]`. On a taxonomy
+   page the loop lists that term's items. Use `with={{ tags: true }}` to load tag rows and
+   `KindRow<"recipes", { tags: true }>` from `spacepress` for a shared component's prop.
+   Group adjacent items in the page with `(item, index, items)`. If you declare `search.page`,
+   use `f.integer().default(1)`. The built-in `/recipes/feed/` lists what guests may read.
+   Set `feed: { date, description, size }` on the collection to customize it.
+
 4. Shared chrome goes in `layout.tsx`; it wraps every page below its folder. To require sign-in
    for a section, export `access` from its layout: `export const access = "subscriber";`.
 
@@ -83,6 +106,7 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.1+, PHP 8.2+). Requires the 
 
 - "has both page.tsx and route.ts": one URL, one file. Export the HTTP handlers from `page.tsx`.
 - A folder named like a WordPress path (`wp-admin`, `wp-json`, `feed`) is a build error: rename it.
+- "`<kind>` has no permalink for the loop's items": add the kind to `permalinks` in `defineConfig()`.
 - A misspelled export (`metdata`) is a build error at the file, with the fix.
 - TSX compiles to PHP, so only the documented subset works: no React hooks or browser APIs in a
   server component. `spacepress check` names the construct.

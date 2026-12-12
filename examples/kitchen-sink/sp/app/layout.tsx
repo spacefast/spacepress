@@ -6,8 +6,9 @@ import "./site.css";
 export const template = "blank";
 export const metadata = {
   title: { default: "Community Kitchen", template: "%s · Community Kitchen" },
-  // WordPress's own feed of the journal. `excerptMore` in sp/server.ts ends its trimmed excerpts.
-  links: [{ rel: "alternate", type: "application/rss+xml", href: "/feed/" }],
+  // WordPress's own feed of the journal, below the journal's permalink. `excerptMore` in sp/server.ts
+  // ends its trimmed excerpts.
+  links: [{ rel: "alternate", type: "application/rss+xml", href: "/journal/feed/" }],
 };
 
 export default async function Layout({ children }: LayoutProps) {

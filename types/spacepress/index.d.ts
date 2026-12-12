@@ -473,6 +473,16 @@ type ColumnsOfKind<TCols, TKind extends ColumnKind, TNotNull extends boolean = b
   string;
 
 /** How comments behave on a collection (`comments: true` is every default). */
+/** `feed` on a collection: what its WordPress feed shows. */
+export interface FeedOptions<T extends AnyCollection = AnyCollection> {
+  /** The `date()` or `timestamp()` field an item is dated by. Default: when it was published. */
+  date?: ColumnsOfKind<ColumnsOf<T>, "date" | "timestamp">;
+  /** The `text()` field an item's description comes from. Default: WordPress's excerpt. */
+  description?: ColumnsOfKind<ColumnsOf<T>, "text">;
+  /** How many items the feed holds, 1 to 100. Default: WordPress's own setting (10). */
+  size?: number;
+}
+
 export interface CommentOptions {
   /** Anonymous visitors may comment, with a name and email. Default `false`: signed-in users only. */
   guests?: boolean;
@@ -547,6 +557,12 @@ export interface CollectionOptions<T extends AnyCollection = AnyCollection> {
    * Default false: comments are closed on every kind that doesn't turn them on.
    */
   comments?: boolean | CommentOptions;
+  /**
+   * The kind's WordPress feed, served below its permalink (`/notes/[slug]` gives `/notes/feed/`):
+   * the field an item is dated and ordered by, the field its description comes from, and how many
+   * items it holds. `false` turns the feed off. collection() and `extend("posts")` only.
+   */
+  feed?: false | FeedOptions<T>;
   /** The WordPress post title: a NOT NULL `text()` column. Default: a text column named `title`. Required for collections. */
   title?: ColumnsOfKind<ColumnsOf<T>, "text", true>;
   /** The WordPress post_content (block editor): a `richText()` column. Default: a richText column named `content`. */
@@ -731,7 +747,7 @@ type PostKind<TCols extends ColumnsConfig, TUid extends boolean, TSync extends s
 type UserKind<TCols extends ColumnsConfig, TUid extends boolean> =
   Collection<string, WithId<Omit<UserBaseColumns, keyof TCols> & TCols> & AuthColumns & IdentityColumns<TUid, undefined>, true, "userProjection">;
 /** Options for `extend("posts" | "pages", options?)`. */
-type PostOptions<T extends AnyCollection> = Pick<CollectionOptions<T>, "comments" | "access" | "label" | "ui" | "sync" | "uid" | "agents" | "api" | "staged" | "softDelete" | "retention">;
+type PostOptions<T extends AnyCollection> = Pick<CollectionOptions<T>, "comments" | "access" | "label" | "ui" | "sync" | "uid" | "agents" | "api" | "staged" | "softDelete" | "retention" | "feed">;
 
 /**
  * Extend a built-in WordPress kind (`"posts"`, `"pages"`, or `"users"`) with custom fields,
@@ -945,10 +961,11 @@ export interface NestedQueryConfig<
   TRels,
   K extends keyof TSchema,
   TKind extends "one" | "many",
+  TFlag extends boolean = boolean,
 > {
   locale?: Locale | "*";
   columns?: ColumnsSelection<TSchema[K]>;
-  with?: WithConfig<TSchema, TRels, K>;
+  with?: WithConfig<TSchema, TRels, K, TFlag>;
   where?: RelationsFilter<TSchema, TRels, K>;
   orderBy?: OrderBy<TSchema[K]>;
   offset?: number;
@@ -960,17 +977,19 @@ type RelationKind<R> = R extends { readonly [relationBrand]: { kind: infer K } }
 /** The `media()` and `file()` columns of kind `K`: `with` puts each one's row in place of its id. */
 type LoadableColumns<TSchema extends Schema, K extends keyof TSchema> = ColumnsOfKind<ColumnsOf<TSchema[K]>, "media" | "mediaList" | "file">;
 
-export type WithConfig<TSchema extends Schema, TRels, K extends keyof TSchema> = {
+/** CollectionLoop accepts only literal true or nested options. Other callers keep their boolean flags. */
+export type WithConfig<TSchema extends Schema, TRels, K extends keyof TSchema, TFlag extends boolean = boolean> = {
   [R in keyof RelationsOf<TRels, K> | LoadableColumns<TSchema, K>]?: R extends keyof RelationsOf<TRels, K>
     ?
-        | boolean
+        | TFlag
         | NestedQueryConfig<
             TSchema,
             TRels,
             TargetOf<RelationsOf<TRels, K>[R]> & keyof TSchema,
-            RelationKind<RelationsOf<TRels, K>[R]> & ("one" | "many")
+            RelationKind<RelationsOf<TRels, K>[R]> & ("one" | "many"),
+            TFlag
           >
-    : boolean;
+    : TFlag;
 };
 
 /** A media item, as `with: { cover: true }` loads it in place of a `media()` column's id. */
@@ -1002,9 +1021,9 @@ export interface FileRow {
 
 /** What `with` puts in place of a media or file column. A file stays its id for a visitor the bucket's read rule refuses. */
 type LoadedColumn<C> = ColumnKindOf<C> extends "mediaList"
-  ? MediaRow[]
+  ? MediaRow[] | (ColumnNotNull<C> extends true ? never : null)
   : ColumnKindOf<C> extends "media"
-    ? MediaRow | (ColumnNotNull<C> extends true ? never : null)
+    ? MediaRow | null
     : ColumnKindOf<C> extends "file"
       ? FileRow | number | (ColumnNotNull<C> extends true ? never : null)
       : never;
@@ -1021,10 +1040,9 @@ type ColumnsArg<V> = V extends { columns: infer C } ? C : {};
 type WithArg<V> = V extends { with: infer W } ? W : {};
 
 type RelationResult<TSchema extends Schema, TRels, TRel, V> =
-  TRel extends One<infer T, infer TOptional>
-    ?
-        | QueryRow<TSchema, TRels, T & keyof TSchema, ColumnsArg<V>, WithArg<V>>
-        | (TOptional extends false ? never : null)
+  // A required id can point to a row hidden by a read rule or nested filter.
+  TRel extends One<infer T>
+    ? QueryRow<TSchema, TRels, T & keyof TSchema, ColumnsArg<V>, WithArg<V>> | null
     : TRel extends Many<infer T>
       ? QueryRow<TSchema, TRels, T & keyof TSchema, ColumnsArg<V>, WithArg<V>>[]
       : never;
@@ -1079,6 +1097,15 @@ type RegisteredSchema = Register extends { relations: Relations<infer S, any> }
   : BuiltinKinds;
 
 type RegisteredRelations = Register extends { relations: Relations<any, infer C> } ? C : {};
+
+/** A registered kind's export name. */
+export type KindName = keyof RegisteredSchema & string;
+/** Export names of collections whose permalinks let WordPress render their items. */
+export type LoopableKind = Register extends { loopableKinds: infer K } ? K & KindName : never;
+export type KindWith<K extends KindName> = WithConfig<RegisteredSchema, RegisteredRelations, K, true>;
+export type KindRow<K extends KindName, W extends KindWith<K> = {}> = QueryRow<RegisteredSchema, RegisteredRelations, K, {}, W>;
+export type KindWhere<K extends KindName> = RelationsFilter<RegisteredSchema, RegisteredRelations, K>;
+export type KindOrderBy<K extends KindName> = OrderBy<RegisteredSchema[K]>;
 type RegisteredGlobals = Register extends { globals: infer G } ? G : {};
 type RegisteredFiles = Register extends { files: infer F } ? F : Record<string, FileBucket>;
 

@@ -247,7 +247,7 @@ impl Compiler<'_, '_> {
                 kind: ExprKind::Str(k),
                 span: s,
             }) => {
-                let Some((collection, c)) = self.schema.collections.iter().find(|(n, c)| *n == k || &c.key == k) else {
+                let Some((collection, c)) = self.schema.named(k) else {
                     return err_help(
                         *s,
                         format!("there is no kind `{k}` to search"),
@@ -285,6 +285,181 @@ impl Compiler<'_, '_> {
         let class = value(self, "className", &optional_string)?;
         Ok(Out::atom(
             format!("\\SpacePress\\Render\\SearchView::results({kind}, {q}, {page}, {per_page}, {class})"),
+            Ty::Html,
+        ))
+    }
+
+    /// `<CollectionLoop kind>` (docs/decisions/2026-12-11-collection-loop.md): a kind's items through
+    /// WordPress's Query Loop, each rendered by the child function. `kind` is a literal naming a
+    /// collection with a permalink; `where` and `orderBy` are `db.<kind>.list()`'s, checked against
+    /// the schema; the child's `item` is the kind's row.
+    fn collection_loop(&mut self, named: &[(&str, &Expr)], span: Span) -> Result<Out> {
+        let get = |k: &str| named.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+        let example = "write `<CollectionLoop kind=\"notes\">{(note) => <h2>{note.title}</h2>}</CollectionLoop>`";
+        if self.client.is_some() {
+            return err_help(
+                span,
+                "`<CollectionLoop>` is for server components",
+                "render it in a page or layout and pass the markup down as `children`",
+            );
+        }
+        // A loop queries as the visitor, even when the child renders only static markup.
+        if self.fx().db_mode.is_restricted() {
+            return Err(
+                Diag::new(span, "access rules and email templates can't render `<CollectionLoop>`")
+                    .code(crate::diag::Code::AccessQuery)
+                    .help("render the loop in a page or layout where viewer-scoped reads are allowed"),
+            );
+        }
+        let (name, at) = match get("kind") {
+            Some(Expr {
+                kind: ExprKind::Str(k),
+                span: s,
+            }) => (k.clone(), *s),
+            Some(other) => return err_help(other.span, "`<CollectionLoop kind>` is a literal kind name", example),
+            None => return err_help(span, "`<CollectionLoop>` needs a `kind`", example),
+        };
+        let Some((table, c)) = self.schema.named(&name) else {
+            let mut d = Diag::new(at, format!("there is no kind `{name}` to loop over"));
+            d = match suggest(&name, self.schema.collections.values().map(|c| c.key.as_str())) {
+                Some(s) => d.help(format!("did you mean `{s}`?")),
+                None => d.help("name a collection the app exports"),
+            };
+            return Err(d);
+        };
+        let (table, key) = (table.clone(), c.key.clone());
+        if !c.loopable() {
+            if !c.editor || c.taxonomy.is_some() || c.commerce.is_some() {
+                return err_help(
+                    at,
+                    format!("`{key}` isn't a collection: WordPress's loop lists posts"),
+                    format!("loop over a `collection()`, or map the rows yourself with `db.{key}.list()`"),
+                );
+            }
+            return err_help(
+                at,
+                format!("`{key}` has no permalink for the loop's items"),
+                format!(
+                    "add `permalinks: {{ {key}: \"/{key}/[slug]\" }}` to `defineConfig()`, or map the rows yourself with `db.{key}.list()`"
+                ),
+            );
+        }
+        if let Some(v) = get("orderBy")
+            && matches!(v.kind, ExprKind::Array(_))
+        {
+            return err_help(
+                v.span,
+                "`<CollectionLoop orderBy>` is one object, as `list()` takes it",
+                "write `orderBy={{ date: \"desc\", position: \"asc\" }}`: the keys sort in the order written",
+            );
+        }
+        // Use the database query compiler for both the selected row type and its read dependencies.
+        let query = ["where", "orderBy", "with"]
+            .into_iter()
+            .filter_map(|k| get(k).map(|v| Prop::KV(PropKey::Static(k.into()), v.clone())))
+            .collect();
+        let (opts, row) = self.query_opts(
+            &table,
+            &Expr {
+                kind: ExprKind::Object(query),
+                span,
+            },
+            true,
+        )?;
+        let empty = if let Some(value) = get("empty") {
+            let out = self.expr(value)?;
+            let out = self.finish_value(out, value.span)?;
+            self.jsx_child_type(&out.ty, value.span)?;
+            format!("fn () => {}", out.php)
+        } else {
+            "null".into()
+        };
+        let mut paged = true;
+        let per_page = match get("perPage") {
+            None => "null".to_string(),
+            Some(Expr {
+                kind: ExprKind::Str(all),
+                ..
+            }) if all == "all" => {
+                paged = false;
+                php_str("all")
+            }
+            Some(v) => {
+                let n = self.expr(v)?;
+                let n = self.finish_value(n, v.span)?;
+                if !n.ty.is_num() {
+                    return err_help(
+                        v.span,
+                        format!(
+                            "`<CollectionLoop perPage>` takes a number or \"all\", not {}",
+                            n.ty.describe()
+                        ),
+                        "write `perPage={20}`, or `perPage=\"all\"` for every item on one page",
+                    );
+                }
+                n.php
+            }
+        };
+        let inherit = match get("inherit") {
+            None => true,
+            Some(Expr {
+                kind: ExprKind::Bool(b),
+                ..
+            }) => *b,
+            Some(other) => {
+                return err_help(
+                    other.span,
+                    "`<CollectionLoop inherit>` is `true` or `false`, written out",
+                    "write `inherit={false}` to list every item on a term's page too",
+                );
+            }
+        };
+        let class = match get("className") {
+            None => "null".to_string(),
+            Some(v) => {
+                let out = self.expr(v)?;
+                let out = self.finish_value(out, v.span)?;
+                if !assignable(&out.ty, &Ty::union([Ty::Str, Ty::Null, Ty::Undefined])) {
+                    return err(
+                        v.span,
+                        format!("`<CollectionLoop className>` takes a string, not {}", out.ty.describe()),
+                    );
+                }
+                out.php
+            }
+        };
+        let Some(child) = get("children") else {
+            return err_help(
+                span,
+                "`<CollectionLoop>` needs a function that renders one item",
+                example,
+            );
+        };
+        // Markup, text or several children: the loop has nothing to call for each item.
+        if matches!(child.kind, ExprKind::Jsx(_) | ExprKind::Str(_) | ExprKind::Array(_)) {
+            return err_help(
+                child.span,
+                "`<CollectionLoop>`'s child is a function that renders one item",
+                example,
+            );
+        }
+        let item = self.callback(child, &[row.clone(), Ty::Num, Ty::Array(Box::new(row))])?;
+        if let Ty::Fn(_, rendered) = &item.ty {
+            self.jsx_child_type(rendered, child.span)?;
+        }
+        // The page lists the kind: a write to any of its items purges it, as for `list()`.
+        self.route_dep(RouteDependency::List {
+            collection: table.clone(),
+        });
+        if paged && self.schema.app.is_some() {
+            self.route_effects.paged.insert(self.current.clone());
+        }
+        Ok(Out::atom(
+            format!(
+                "\\SpacePress\\Render\\CollectionLoop::render({}, {opts}, {per_page}, {inherit}, {class}, {}, {empty})",
+                php_str(&table),
+                item.php
+            ),
             Ty::Html,
         ))
     }
@@ -364,7 +539,7 @@ impl Compiler<'_, '_> {
         if name == "LoginForm" {
             self.route_private();
         }
-        if !matches!(name, "FileList" | "Link" | "Pagination" | "Search") {
+        if !matches!(name, "CollectionLoop" | "FileList" | "Link" | "Pagination" | "Search") {
             self.route_opaque(name);
         }
         let ExprKind::Object(fields) = &props.kind else {
@@ -390,6 +565,17 @@ impl Compiler<'_, '_> {
             "EmailButton" => &["href", "children"],
             "Content" | "Html" => &["value"],
             "FileList" => &["paths"],
+            "CollectionLoop" => &[
+                "kind",
+                "where",
+                "orderBy",
+                "with",
+                "empty",
+                "perPage",
+                "inherit",
+                "className",
+                "children",
+            ],
             "Comments" => &["for", "className"],
             "Live" => &["id", "children"],
             "LoginForm" => &["className", "submitLabel", "notices", "links"],
@@ -570,6 +756,7 @@ impl Compiler<'_, '_> {
                 ))
             }
             "Search" | "SearchResults" => self.search_component(name, &named, span),
+            "CollectionLoop" => self.collection_loop(&named, span),
             "TemplatePart" => {
                 if self.client.is_some() {
                     return err_help(

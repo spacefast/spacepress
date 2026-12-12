@@ -61,7 +61,7 @@ type Graph = {
     'tasks': Many<'tasks'>;
   };
 };
-declare module "spacepress" { interface Register { relations: Relations<Entities, Graph>; globals: Globals } }
+declare module "spacepress" { interface Register { relations: Relations<Entities, Graph>; loopableKinds: 'tasks'; globals: Globals } }
 declare module "spacepress/server/wp" {
   interface Abilities {
     "todo/add-checklist-item": { input: { id: number | string; label: string }; output: unknown };

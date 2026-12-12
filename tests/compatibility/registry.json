@@ -1251,6 +1251,13 @@
       "guidance": "`<Search />` and `<SearchResults q={search.q} />` from \"spacepress/app\" are a search form that works without JavaScript (a GET with `q`) and the matching rows the visitor may read, each its title linked to its kind's URL; one kind pages with `page`, every kind groups per kind. A page that searched is private, noindex and never recorded for purges."
     },
     {
+      "id": "jsx-collection-loop",
+      "status": "supported",
+      "evidence": "tests/app_router.rs",
+      "test": "collection_loops_and_feeds_answer_as_the_visitor",
+      "guidance": "`<CollectionLoop kind=\"notes\" orderBy={{ date: \"desc\" }}>{(note) => <h2>{note.title}</h2>}</CollectionLoop>` from \"spacepress/app\" lists a collection through WordPress's Query Loop (`core/query` and `core/post-template`): the rows, their order and their fields are what `db.<kind>.list()` gives the visitor, each rendered by the child function with a typed `item`. `kind` is a literal naming a collection with a permalink; `where` and `orderBy` are `list()`'s; pages are `?page=N` (`perPage`, or `\"all\"`); on a page at a taxonomy's permalink the loop lists the term in the URL unless `inherit={false}`. The kind's feed is WordPress's own, below its permalink."
+    },
+    {
       "id": "jsx-live",
       "status": "supported",
       "evidence": "tests/app_router.rs",

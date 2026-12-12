@@ -562,7 +562,13 @@ pub fn build(
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
-    route_plan::build(&mut schema, &route_effects, &route_calls);
+    let clashes = route_plan::build(&mut schema, &route_effects, &route_calls);
+    if !clashes.is_empty() {
+        return Err(clashes
+            .iter()
+            .map(|file| self::app::paged_search_clash(program, file).phase(diag::Code::Compile))
+            .collect());
+    }
     drop(route_effects);
     drop(route_calls);
     schema.wp_views =

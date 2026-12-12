@@ -138,7 +138,15 @@ final class Purges {
 			$term = get_term( $termId, $taxonomy ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			if ( self::listening() && $term instanceof \WP_Term ) {
 				$planned = self::planned_kind_urls( $plugin, 'taxonomy', $taxonomy );
-				self::add( $plugin, array( ...self::listings( self::term_urls( array( $term->term_taxonomy_id ), $taxonomy ) ), ...$planned ) );
+				self::add( $plugin, array( ...self::listings( self::term_urls( self::with_feed_parent( $term ), $taxonomy ) ), ...$planned ) );
+				// What read the term and is neither its archive nor a planned route: a page that
+				// shows its name, the feeds of the kinds that have it (their `<category>`). A write
+				// through the API reports itself; this is wp-admin's and core's.
+				$kind = CoreAccess::taxonomyKind( $taxonomy );
+				if ( null !== $kind && $plugin->unavailable() === null ) {
+					$plugin->app();
+					\SpacePress\Render\Cache::written( 'update', $kind, array( (string) ( $plugin->schema->collection( $kind )['primaryKey'] ?? 'id' ) => $termId ), null ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				}
 			}
 		};
 		add_action( 'edit_terms', $term, 10, 2 );
@@ -147,6 +155,12 @@ final class Purges {
 			static function ( int $termId, int $ttId, string $taxonomy ) use ( $plugin ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				if ( self::listening() ) {
 					self::add( $plugin, self::planned_kind_urls( $plugin, 'taxonomy', $taxonomy ), false );
+					$created = get_term( $termId, $taxonomy ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+					// A term taking a feed address also changes the ancestor's page and feed
+					// link. term_urls() includes the ancestors of a hierarchical term.
+					if ( $created instanceof \WP_Term && preg_match( '/^' . Feeds::TYPES . '$/', $created->slug ) ) {
+						self::add( $plugin, self::term_urls( self::with_feed_parent( $created ), $taxonomy ) );
+					}
 				}
 			},
 			10,
@@ -167,6 +181,8 @@ final class Purges {
 			'blog_charset',
 			'WPLANG',
 			'permalink_structure',
+			'category_base',
+			'tag_base',
 			'home',
 			'siteurl',
 			'site_icon',
@@ -395,7 +411,7 @@ final class Purges {
 		}
 		$permalink = self::permalink( $post );
 		// The site's posts and comments feeds, and the post's own comments feed (VIP Cache Manager's set).
-		$urls = array( $permalink, home_url( '/' ), get_feed_link(), get_feed_link( 'comments_' . get_default_feed() ), self::comments_feed( $post, $permalink ) );
+		$urls = array( $permalink, home_url( '/' ), get_feed_link(), get_feed_link( 'comments_' . get_default_feed() ), self::comments_feed( $post, $permalink ), ...Feeds::for_post( $post ) );
 		if ( 'post' === $post->post_type ) {
 			$page = (int) get_option( 'page_for_posts' );
 			if ( $page > 0 ) {
@@ -478,9 +494,21 @@ final class Purges {
 		if ( ! $object instanceof \WP_Taxonomy || ! $object->public || ! $object->publicly_queryable ) {
 			return array();
 		}
-		$urls = array();
+		// A hierarchical taxonomy's archive and feed list the posts of a term's descendants too
+		// (WP_Tax_Query's `include_children`): a term's ancestors change with it.
+		$terms = array();
 		foreach ( array_unique( $ttIds ) as $ttId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$term = get_term_by( 'term_taxonomy_id', (int) $ttId, $taxonomy ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			if ( ! $term instanceof \WP_Term ) {
+				continue;
+			}
+			$terms[ $term->term_id ] = $term;
+			foreach ( $object->hierarchical ? get_ancestors( $term->term_id, $taxonomy, 'taxonomy' ) : array() as $ancestor ) {
+				$terms[ $ancestor ] ??= get_term( $ancestor, $taxonomy );
+			}
+		}
+		$urls = array();
+		foreach ( $terms as $term ) {
 			$link = $term instanceof \WP_Term ? get_term_link( $term ) : null;
 			if ( is_string( $link ) ) {
 				$urls[] = $link;
@@ -493,6 +521,19 @@ final class Purges {
 		}
 
 		return $urls;
+	}
+
+	/**
+	 * A term and, when it is named `feed`, its parent: a child named `feed` has its parent's
+	 * `<term>/feed/` (KindUrls::term_request), so the parent's feed and the page that links it move
+	 * with it.
+	 *
+	 * @return list<int> term taxonomy ids
+	 */
+	private static function with_feed_parent( \WP_Term $term ): array {
+		$parent = 'feed' === $term->slug && $term->parent > 0 ? get_term( $term->parent, $term->taxonomy ) : null;
+
+		return $parent instanceof \WP_Term ? array( $term->term_taxonomy_id, $parent->term_taxonomy_id ) : array( $term->term_taxonomy_id );
 	}
 
 	/**

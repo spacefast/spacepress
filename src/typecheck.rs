@@ -370,6 +370,20 @@ impl Overlay {
                 ));
             }
         }
+        // A fresh checkout has no `_generated/frontend.ts` yet: the entries `browser` names, empty,
+        // as the compile read them (loader::unbuilt_frontend_metadata).
+        let root = Path::new(project);
+        let disk = crate::loader::Disk;
+        if let Ok(project_root) = crate::project_root::ProjectRoot::new(&disk, root)
+            && let Ok(crate::layout::Browser::Entries(entries)) =
+                crate::layout::Browser::from_fs(&project_root.scoped(&disk), &root.join(crate::layout::CONFIG))
+            && !layout.root_path(root).join("_generated/frontend.ts").exists()
+        {
+            generated.push((
+                layout.rel("_generated/frontend.ts"),
+                crate::loader::unbuilt_frontend_metadata(&entries),
+            ));
+        }
         Self::from_parts(os, os.use_case_sensitive_file_names(), project, generated)
     }
 

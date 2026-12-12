@@ -583,6 +583,7 @@ pub const EXPORTS: &[&str] = &[
     "useFormState",
     "headings",
     "apiReference",
+    "CollectionLoop",
     "Comments",
     "Content",
     "FileList",

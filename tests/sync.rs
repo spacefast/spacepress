@@ -3376,7 +3376,9 @@ fn an_edit_in_wp_admin_reaches_a_pull_request_and_a_merged_file_reaches_the_site
     let tick = || {
         let out = Command::new("php")
             .args(["-d", "memory_limit=512M", "-r"])
-            .arg("require $argv[1]; wpLoad($argv[2]); [$code, $out] = \\SpacePress\\Wp\\Runtime::plugin()->app()->cli(['jobs', 'tick']); echo $out;")
+            // The stand-in GitHub listens on loopback, which fetch()'s address policy refuses: the
+            // host opens that one address and port, as a site plugin would for a sidecar.
+            .arg("require $argv[1]; wpLoad($argv[2]); add_filter('sp_fetch_allow_address', static fn ($open, $address, $host, $port) => $open || ('127.0.0.1' === $address && (int) parse_url(getenv('SP_GITHUB_API_URL'), PHP_URL_PORT) === (int) $port), 10, 4); [$code, $out] = \\SpacePress\\Wp\\Runtime::plugin()->app()->cli(['jobs', 'tick']); echo $out;")
             .arg(root().join("tests/php/wp.php"))
             .arg(&site.dir)
             .envs([

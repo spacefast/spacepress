@@ -364,6 +364,11 @@ final class AppRouter {
 		if ( ! $parse ) {
 			return $parse;
 		}
+		// WordPress reads the REST query var from the URL or form body when it parses the request.
+		// Leave it to WordPress to validate the route and run its permission checks.
+		if ( ! empty( $_GET['rest_route'] ) || ! empty( $_POST['rest_route'] ) ) {
+			return $parse;
+		}
 		$path = $this->path();
 		// A root catch-all never answers WordPress's, SpacePress's or the host's own paths (the host's
 		// `/__spacefast/connectors/*` and `/__spacefast/client.js` among them), as `claim()` doesn't.

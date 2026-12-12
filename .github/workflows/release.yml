@@ -278,3 +278,14 @@ jobs:
         env:
           REQUESTED_VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
         run: node scripts/release/publish-npm.mjs release "$REQUESTED_VERSION"
+
+  deploy-www:
+    needs: [publish-npm]
+    # Stable releases only: a prerelease must not change the homepage install command.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy-www.yml
+    with:
+      ref: ${{ github.ref }}
+    secrets: inherit

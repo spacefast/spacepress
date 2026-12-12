@@ -727,6 +727,38 @@ if (!subdir) {
 		expect((await request.get(`${site}/wp-json/spacepress/v1/media/${editedImage.id}`, { headers })).status()).toBe(200);
 	});
 
+test('editing a page from its layout preview shows the document and preserves the preview preference', async ({ page, request }) => {
+    const headers = { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` };
+    const title = `Journal page ${Date.now()}`;
+    const body = 'The harbor at sunrise';
+    const created = await request.post(`${site}/wp-json/wp/v2/pages`, {
+        headers, data: { title, content: `<!-- wp:paragraph --><p>${body}</p><!-- /wp:paragraph -->`, status: 'publish' },
+    });
+    expect(created.status()).toBe(201);
+    const { id } = await created.json();
+    await login(page, 'admin');
+    await page.goto(`${site}/wp-admin/new/types/page/list/all`);
+    await page.getByRole('button', { name: title, exact: true }).click();
+    const canvas = page.frameLocator('iframe[name="editor-canvas"]');
+    const paragraph = canvas.locator('[data-type="core/paragraph"]').filter({ hasText: body });
+    await expect(paragraph).toBeVisible();
+    await page.evaluate(`wp.data.dispatch('core/preferences').set('core', 'renderingModes', {
+        [wp.data.select('core').getCurrentTheme().stylesheet]: { page: 'template-locked' }
+    })`);
+    const mode = () => page.evaluate<string>(`wp.data.select('core/editor').getRenderingMode()`);
+    await expect.poll(mode).toBe('template-locked');
+    await page.getByRole('row').filter({ hasText: title }).getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(page).toHaveURL(adminAt(site, `/types/page/edit/${id}`));
+    await expect.poll(mode).toBe('post-only');
+    await expect(paragraph).toBeEditable();
+    await paragraph.fill('The harbor at sunset');
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(paragraph).toBeVisible();
+    await page.getByRole('link', { name: 'Go back', exact: true }).click();
+    await expect.poll(mode).toBe('template-locked');
+});
+
 test('restored native WordPress routes persist settings and published content and keep classic pages reachable in SpacePress Admin', async ({ page, request }) => {
     test.setTimeout(180_000);
     const errors: string[] = [];

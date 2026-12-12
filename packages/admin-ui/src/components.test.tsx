@@ -892,9 +892,79 @@ describe("@spacepress/admin-ui components", () => {
       debounce();
       expect(searches.at(-1)).toBe("");
       rerender(list(""));
+
+      // Reusing a search while the router is behind must not consume its later occurrence.
+      for (const value of ["co", "coast", "co"]) {
+        fireEvent.change(input, { target: { value } });
+        debounce();
+      }
+      expect(searches.slice(-3)).toEqual(["co", "coast", "co"]);
+      rerender(list("co"));
+      rerender(list("coast"));
+      expect(input).toHaveValue("co");
+      rerender(list("co"));
+
       // A search restored by browser history is authoritative.
       rerender(list("coast"));
       expect(input).toHaveValue("coast");
+
+      // The router can coalesce three requests into a single matching URL.
+      for (const value of ["a", "ab", "a"]) {
+        fireEvent.change(input, { target: { value } });
+        debounce();
+      }
+      rerender(list("a"));
+      act(() => { window.dispatchEvent(new PopStateEvent("popstate")); });
+      rerender(list("ab"));
+      expect(screen.getByRole("searchbox", { name: "Search Articles" })).toHaveValue("ab");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("CollectionList keeps a pending search when switching status before the debounce", () => {
+    jest.useFakeTimers();
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const queries: CollectionListQuery[] = [];
+    const list = (query: CollectionListQuery) => (
+      <AdminClientProvider client={client}>
+        <CollectionListView
+          collection={SAMPLE_COLLECTION}
+          query={query}
+          onQueryChange={(next) => queries.push(next)}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+          onRefresh={() => undefined}
+          state={{ kind: "ready", value: { rows: [{ id: 1, title: "Coast" }], hasMore: false } }}
+        />
+      </AdminClientProvider>
+    );
+
+    try {
+      const { rerender } = render(list({ page: 2, perPage: 50 }));
+      const input = screen.getByRole("searchbox", { name: "Search Articles" });
+      fireEvent.change(input, { target: { value: "co" } });
+      act(() => { jest.advanceTimersByTime(200); });
+      const draftTab = screen.getByRole("tab", { name: "Draft" });
+      fireEvent.click(draftTab);
+      rerender(list(queries[0]));
+      expect(screen.getByRole("searchbox", { name: "Search Articles" })).toBe(input);
+      expect(input).toHaveValue("co");
+      const panel = screen.getByRole("tabpanel", { name: "Draft" });
+      expect(draftTab).toHaveAttribute("aria-controls", panel.id);
+      expect(within(panel).queryByRole("searchbox")).not.toBeInTheDocument();
+      expect(within(panel).getByRole("table")).toBeInTheDocument();
+      act(() => { jest.advanceTimersByTime(50); });
+      expect(queries.at(-1)).toEqual({ page: 1, perPage: 50, status: "draft", search: "co" });
+
+      // The next status may take longer than the debounce to reach the address bar.
+      fireEvent.click(screen.getByRole("tab", { name: "Published" }));
+      expect(queries.at(-1)).toMatchObject({ status: "published", search: "co" });
+      fireEvent.change(input, { target: { value: "coast" } });
+      // The first search arrives while Published is still pending.
+      rerender(list(queries[1]));
+      act(() => { jest.advanceTimersByTime(250); });
+      expect(queries.at(-1)).toEqual({ page: 1, perPage: 50, status: "published", search: "coast" });
     } finally {
       jest.useRealTimers();
     }

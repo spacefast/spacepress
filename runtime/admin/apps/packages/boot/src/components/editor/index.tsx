@@ -2,11 +2,11 @@ import clsx from 'clsx';
 import { IconButton } from '@wordpress/ui';
 import { arrowLeft, external, search } from '@wordpress/icons';
 import { reportEditor, requestNavigation, useNavigationHost } from '../../host-navigation';
-import { lazy, useEffect, useMemo, useRef } from 'react';
+import { lazy, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useNavigate, useLinkProps } from '@wordpress/route';
 import { unlock, SiteIconBackButton } from '@spacepress-admin/admin-toolkit';
 import { store as coreStore } from '@wordpress/core-data';
-import { useSelect } from '@wordpress/data';
+import { useDispatch, useSelect } from '@wordpress/data';
 import { PluginMoreMenuItem, store as editorStore, privateApis as editorPrivateApis } from '@wordpress/editor';
 import { __ } from '@wordpress/i18n';
 import { useMediaQuery, useMergeRefs, useRefEffect, usePrevious } from '@wordpress/compose';
@@ -157,7 +157,17 @@ function SiteEditor( {
 	);
 	// Keep layout previews and saved template URLs working. Content editors
 	// should only edit the document, including when a block theme is active.
-	const contentOnly = ! isPreview && postType !== 'wp_template';
+	const contentOnly = Boolean( postType && postId && ! isPreview && postType !== 'wp_template' );
+	// A retained preview can still be rendering template blocks. With no
+	// template to load, core waits instead of applying the saved mode again.
+	const needsPostMode = useSelect(
+		( select ) => contentOnly && select( editorStore ).getRenderingMode() === 'template-locked',
+		[ contentOnly ]
+	);
+	const { setRenderingMode } = useDispatch( editorStore );
+	useLayoutEffect( () => {
+		if ( needsPostMode ) void setRenderingMode( 'post-only' );
+	}, [ needsPostMode, setRenderingMode ] );
 	const allEditorSettings = useMemo( () => {
 		return {
 			...settings,

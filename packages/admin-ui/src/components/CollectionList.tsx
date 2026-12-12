@@ -255,6 +255,46 @@ export function CollectionList(props: CollectionListProps) {
   );
 }
 
+function useListFilters(
+  collection: string,
+  query: CollectionListQuery,
+  onQueryChange: CollectionListProps["onQueryChange"],
+) {
+  const search = query.search ?? "";
+  const statusFilter = query.status ?? "all";
+  // A tab click and a debounced search may both run before the router responds.
+  // Retire only the changes covered by the incoming URL.
+  type Filters = Pick<CollectionListQuery, "search" | "status">;
+  const pendingFilters = useRef<Filters[]>([]);
+  const [historyRevision, setHistoryRevision] = useState(0);
+  useEffect(() => {
+    pendingFilters.current = [];
+    // Back and Forward can revisit a value the router previously coalesced.
+    // Cancel pending input even when the restored URL matches that value.
+    const restore = () => {
+      pendingFilters.current = [];
+      setHistoryRevision((revision) => revision + 1);
+    };
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [collection]);
+  useEffect(() => {
+    const pending = pendingFilters.current;
+    const applied = pending.findIndex(
+      (item) => (item.search ?? "") === search && (item.status ?? "all") === statusFilter,
+    );
+    pending.splice(0, applied < 0 ? pending.length : applied + 1);
+  }, [search, statusFilter]);
+  const changeFilter = (patch: Filters) => {
+    const previous = pendingFilters.current.at(-1) ?? { search: query.search, status: query.status };
+    const filters = { ...previous, ...patch };
+    pendingFilters.current.push(filters);
+    onQueryChange({ ...query, ...filters, page: 1 });
+  };
+
+  return { changeFilter, searchKey: `${collection}:${historyRevision}` };
+}
+
 // Keep typing local so each keystroke doesn't render all rows or start a navigation.
 function ListSearch({
   label,
@@ -270,9 +310,9 @@ function ListSearch({
   const commit = useRef(onSearch);
   commit.current = onSearch;
   useEffect(() => {
-    // The router can apply or coalesce earlier searches after more typing.
-    // Only an external navigation should replace the user's current draft.
-    const applied = pending.current.lastIndexOf(search);
+    // The same search can be pending twice. Acknowledge through the first match
+    // so only an external navigation replaces the user's latest draft.
+    const applied = pending.current.indexOf(search);
     if (applied !== -1) {
       pending.current.splice(0, applied + 1);
     } else {
@@ -356,6 +396,7 @@ export function CollectionListView({
     c,
     query,
   );
+  const { changeFilter, searchKey } = useListFilters(c.name, query, onQueryChange);
   const canFilterStatus = status !== undefined;
   const statusFilter = status ?? "all";
   const statuses = ["all", ...(c.columns.status?.options ?? [])];
@@ -472,14 +513,15 @@ export function CollectionListView({
   const totalPages = Math.max(1, Math.ceil(totalItems / perPage));
   const hasNext = isCurrentReady && (state.value.hasMore || page < totalPages);
 
-  const results = (
+  const toolbar = (
     <>
       <div className="sp-ui-toolbar">
         {c.title ? (
           <ListSearch
+            key={searchKey}
             label={c.label}
             search={search}
-            onSearch={(value) => onQueryChange({ ...query, page: 1, search: value || undefined })}
+            onSearch={(value) => changeFilter({ search: value || undefined })}
           />
         ) : (
           <div />
@@ -613,7 +655,11 @@ export function CollectionListView({
           </Notice.Root>
         </div>
       ) : null}
+    </>
+  );
 
+  const results = (
+    <>
       {state.kind === "error" ? (
         <LoadingState state={state} />
       ) : isCurrentReady && rows.length === 0 ? (
@@ -924,7 +970,7 @@ export function CollectionListView({
           value={statusFilter}
           onValueChange={(next) => {
             if (typeof next !== "string" || next === statusFilter) return;
-            onQueryChange({ ...query, page: 1, status: next === "all" ? undefined : next });
+            changeFilter({ status: next === "all" ? undefined : next });
           }}
         >
           <Tabs.List className="sp-ui-tabs" aria-label="Filter by status">
@@ -934,6 +980,7 @@ export function CollectionListView({
               </Tabs.Tab>
             ))}
           </Tabs.List>
+          {toolbar}
           {statuses.map((status) => (
             <Tabs.Panel key={status} value={status}>
               {status === statusFilter ? results : null}
@@ -941,7 +988,10 @@ export function CollectionListView({
           ))}
         </Tabs.Root>
       ) : (
-        results
+        <>
+          {toolbar}
+          {results}
+        </>
       )}
 
       <AlertDialog.Root

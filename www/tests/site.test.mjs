@@ -81,7 +81,10 @@ test("the homepage copies the edited idea and the SpacePress setup for a coding 
   assert.ok(await copy.isDisabled());
   const custom = "Build a library for my astronomy club.";
   await idea.fill(custom);
+  const hero = page.locator("#prompt");
+  const height = await hero.evaluate((section) => section.offsetHeight);
   await page.getByRole("button", { name: "View full prompt" }).click();
+  assert.equal(await hero.evaluate((section) => section.offsetHeight), height);
   const preview = await page.getByRole("textbox", { name: "Full prompt with setup instructions" }).inputValue();
   await page.getByRole("button", { name: "Hide prompt" }).click();
   await copy.click();
@@ -101,6 +104,9 @@ test("the homepage copies the edited idea and the SpacePress setup for a coding 
   const manual = page.getByRole("textbox", { name: /Clipboard unavailable/ });
   await manual.waitFor();
   assert.equal(await manual.inputValue(), prompt.replace(custom, first));
+  assert.equal(await hero.evaluate((section) => section.offsetHeight), height);
+  await page.keyboard.press("Escape");
+  assert.ok(await copy.evaluate((button) => document.activeElement === button));
 });
 
 test("the CLI section copies a complete local setup", async (t) => {
@@ -110,12 +116,34 @@ test("the CLI section copies a complete local setup", async (t) => {
   assert.match(commands, /^npm create spacepress@\S+ my-app\ncd my-app\nnpx spacepress check\nnpm run dev$/);
 });
 
+test("the homepage reserves the mobile landscape before the images arrive", async (t) => {
+  const page = await open(t, "/", { viewport: { width: 390, height: 844 } });
+  let release;
+  const images = new Promise((resolve) => { release = resolve; });
+  await page.route("**/*-small-*.png", async (route) => {
+    await images;
+    await route.continue();
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const scene = page.locator(".sky-peaks, .sky-valley");
+  const bounds = () => scene.evaluateAll((layers) => layers.map((img) => [img.offsetTop, img.offsetHeight]));
+  const before = await bounds();
+  const waiting = await scene.evaluateAll((layers) => layers.every((img) => !img.complete));
+  release();
+  assert.ok(waiting && before.length === 2);
+  await scene.evaluateAll((layers) => Promise.all(layers.map((img) => img.decode())));
+  assert.deepEqual(await bounds(), before);
+});
+
 test("the homepage fits with a star count and respects reduced motion", async (t) => {
   const page = await open(t, "/", { reducedMotion: "no-preference" });
+  const search = page.getByRole("button", { name: "Search documentation" });
+  const position = await search.boundingBox();
   await page.locator(".sp-gh-stars").evaluate((badge) => {
     badge.hidden = false;
     badge.textContent = "★ 23.4k";
   });
+  assert.deepEqual(await search.boundingBox(), position);
   for (const width of [961, 1151, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), String(width));
@@ -131,30 +159,40 @@ test("the homepage fits with a star count and respects reduced motion", async (t
 
 test("the story moves the landscape in layers and keeps the chapter when motion stops", async (t) => {
   const page = await open(t, "/", { reducedMotion: "no-preference" });
-  const story = page.getByRole("region", { name: "From blogs to apps" });
-  await page.getByRole("link", { name: "Story", exact: true }).click();
+  const story = page.getByRole("region", { name: "SpacePress features" });
+  await page.getByRole("link", { name: "Features", exact: true }).click();
   await page.waitForFunction(() => Math.abs(document.querySelector("#story").getBoundingClientRect().top) < 1);
-  const route = story.getByRole("navigation", { name: "Story chapters" });
+  const route = story.getByRole("navigation", { name: "Feature chapters" });
   const range = story.locator(".journey-range");
   const trees = story.locator(".journey-trees");
   const mountainsAtStart = await range.boundingBox();
   const treesAtStart = await trees.boundingBox();
   await route.getByRole("link", { name: "CMS" }).press("Enter");
-  await page.waitForFunction(() => Math.abs(document.querySelector("#publishing").getBoundingClientRect().top) < 1);
+  const atChapter = (id) => page.waitForFunction((id) => {
+    const article = document.getElementById(id);
+    return article.tagName === "ARTICLE" &&
+      Math.abs(article.getBoundingClientRect().top - document.querySelector(".journey-route").getBoundingClientRect().bottom) < 1;
+  }, id);
+  await atChapter("publishing");
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement.textContent), "Store");
   const background = mountainsAtStart.x - (await range.boundingBox()).x;
   assert.ok(background > 0 && treesAtStart.x - (await trees.boundingBox()).x > background);
-  assert.ok(Math.abs((await story.locator(".journey-stage").boundingBox()).y) < 1);
+  assert.ok(Math.abs((await story.locator(".journey-sky").boundingBox()).y) < 1);
 
   await page.setViewportSize({ width: 390, height: 844 });
   await route.getByRole("link", { name: "Studio" }).click();
-  await page.waitForFunction(() => Math.abs(document.querySelector("#wapuu").getBoundingClientRect().top) < 1);
+  await atChapter("wapuu");
   await story.getByRole("img", { name: /Wapuu/ }).evaluate((img) => img.decode());
+  const heading = story.getByRole("heading", { name: "Run the whole app on your laptop." });
+  const before = await heading.boundingBox();
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await route.waitFor({ state: "hidden" });
-  const heading = await story.getByRole("heading", { name: "Try the first RSVP." }).boundingBox();
-  assert.ok(heading.y >= 0 && heading.y + heading.height <= 844);
+  await atChapter("wapuu");
+  assert.deepEqual(await heading.boundingBox(), before);
+  assert.ok(before.y >= 0 && before.y + before.height <= 844);
+  await page.locator("#checker").evaluate((el) => el.scrollIntoView());
+  const sky = await story.locator(".journey-sky").boundingBox();
+  assert.ok(sky.y + sky.height <= (await page.locator("#checker").boundingBox()).y + 1);
   assert.equal(await story.getByRole("article").count(), 6);
 });
 
@@ -165,16 +203,28 @@ test("the feature tour previews permissions, cart totals, scheduling and a publi
   assert.equal(await features.getAttribute("aria-current"), null);
   await features.click();
   await page.waitForURL("**/#features");
-  const tour = page.getByRole("group", { name: "Choose a platform feature" });
-  await tour.getByRole("radio", { name: "React components" }).press("ArrowRight");
+  const tour = page.getByRole("region", { name: "SpacePress features" });
+  const heights = () => tour.getByRole("article").evaluateAll((els) => els.map((el) => el.offsetHeight));
+  const initial = await heights();
+  for (const chapter of await tour.getByRole("article").filter({ has: page.getByText("View code") }).all()) {
+    const button = chapter.getByRole("button", { name: "View code" });
+    await button.click();
+    const dialog = chapter.getByRole("dialog");
+    await dialog.locator("sp-code.sp-drawn").waitFor();
+    assert.ok(await dialog.locator("sp-code").getAttribute("data-sp-source"));
+    assert.deepEqual(await heights(), initial);
+    await page.keyboard.press("Escape");
+    assert.ok(await button.evaluate((el) => document.activeElement === el));
+  }
+  assert.equal(await tour.getByRole("button", { name: "View code" }).count(), 5);
   const draft = tour.getByText("August sky map");
   assert.ok(await draft.isHidden());
   await tour.getByRole("button", { name: "Editor" }).click();
   await draft.waitFor();
+  assert.deepEqual(await heights(), initial);
   await tour.getByRole("button", { name: "Visitor" }).click();
   assert.ok(await draft.isHidden());
 
-  await tour.getByRole("radio", { name: "WooCommerce" }).check();
   await tour.getByRole("button", { name: "Add a print" }).click();
   await tour.getByText("Subtotal $48").waitFor();
   const remove = tour.getByRole("button", { name: "Remove a print" });
@@ -182,10 +232,8 @@ test("the feature tour previews permissions, cart totals, scheduling and a publi
   await remove.click();
   assert.ok(await remove.isDisabled());
 
-  await tour.getByRole("radio", { name: "Background jobs" }).check();
   await tour.getByRole("combobox").selectOption("60");
   await tour.getByText("7:00 PM").waitFor();
-  await tour.getByRole("radio", { name: "REST APIs" }).check();
   const response = page.waitForResponse("**/wp-json/spacepress/v1/posts?limit=3");
   await tour.getByRole("button", { name: "Fetch posts" }).click();
   const { data } = await (await response).json();
@@ -193,7 +241,8 @@ test("the feature tour previews permissions, cart totals, scheduling and a publi
   await tour.getByText(JSON.stringify(posts, null, 2), { exact: true }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
-  await tour.getByRole("link", { name: /site’s schema/ }).click();
+  assert.deepEqual(await heights(), initial);
+  await tour.locator("#api").getByRole("link", { name: /Open in Playground/ }).click();
   const play = page.locator("sp-play[data-ready]");
   await play.waitFor();
   assert.equal(await play.evaluate((element) => element.source), "sp/schema.ts");
@@ -201,20 +250,28 @@ test("the feature tour previews permissions, cart totals, scheduling and a publi
 });
 
 test("visitors can try the RSVP component and correct a query in the browser compiler", async (t) => {
-  const page = await open(t, "/");
+  const page = await open(t, "/", { viewport: { width: 390, height: 844 } });
+  const demo = page.locator(".event-demo");
+  const demoHeight = await demo.evaluate((el) => el.offsetHeight);
   await page.getByRole("button", { name: "RSVP", exact: true }).click();
   await page.getByText("You’re going! 4 spots left").waitFor();
+  assert.equal(await demo.evaluate((el) => el.offsetHeight), demoHeight);
   await page.getByRole("button", { name: "Cancel RSVP" }).click();
   await page.getByText("5 spots left").waitFor();
+  const editorTop = () => page.locator(".try-check .sp-sb-grid").evaluate((el) => el.offsetTop);
+  const initialTop = await editorTop();
   await page.getByRole("button", { name: "Missing field" }).click();
   await page.locator("sp-sandbox .sp-sb-status[data-state=error]").waitFor();
+  assert.equal(await editorTop(), initialTop);
   await page.getByRole("button", { name: "Event query" }).click();
   await page.locator("sp-sandbox .sp-sb-status[data-state=ok]").waitFor();
   const sql = await page.locator(sandbox).evaluate((element) => element.outputs[element.selectedOutput]);
   assert.match(sql, /CREATE TABLE/);
-  assert.match(sql, /seats/);
+  assert.ok(sql.includes("KEY `seats_queried` (`seats`)"));
+  assert.equal(await editorTop(), initialTop);
   await page.getByRole("button", { name: "Lint warning" }).click();
   await page.getByRole("button", { name: "Auto-fix" }).click();
+  assert.equal(await editorTop(), initialTop);
   await page.locator("sp-sandbox .sp-sb-status[data-state=ok]").waitFor();
   assert.match(await page.locator(sandbox).evaluate((element) => element.currentCode), /WordPress meetup/);
 });

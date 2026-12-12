@@ -16,8 +16,13 @@ export function PublishingDemo() {
       </div>
       <div aria-live="polite">
         <div className="demo-row"><span>Finding the North Star</span><small>Published</small></div>
-        <div className="demo-row" hidden={!editor}><span>August sky map</span><small>Draft</small></div>
-        <p>{editor ? "Editor’s note · Check moonrise before publishing." : "Visitors see published guides. Switch to Editor to see the draft and private note."}</p>
+        <div className="demo-access">
+          <div aria-hidden={editor}><p>Visitors can read published guides. One draft and a private note are visible only to editors.</p></div>
+          <div aria-hidden={!editor}>
+            <div className="demo-row"><span>August sky map</span><small>Draft</small></div>
+            <p>Editor’s note · Check moonrise before publishing.</p>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -88,9 +93,9 @@ export function ApiDemo() {
     <div className="demo-surface demo-api">
       <div className="demo-row">
         <strong>GET /posts</strong>
-        <button type="button" disabled={pending} onClick={load}>{pending ? "Loading…" : "Fetch posts"}</button>
+        <button type="button" disabled={pending} onClick={load}>Fetch posts</button>
       </div>
-      <pre role="status">{output || "Fetch public posts to see their titles and slugs."}</pre>
+      <pre role="status">{pending ? "Loading posts…" : output || "Fetch public posts to see their titles and slugs."}</pre>
     </div>
   );
 }

@@ -1,7 +1,6 @@
 import { Link } from "spacepress/app";
-import { Code, Sandbox } from "../components/Code";
+import { Sandbox } from "../components/Code";
 import { AgentPrompt } from "../components/AgentPrompt";
-import { PlatformTour } from "../components/PlatformTour";
 import { scaffoldCommand } from "../data/scaffold";
 import { Journey } from "../components/Journey";
 import peaks from "../art/peaks.png";
@@ -71,35 +70,23 @@ export default function HomePage() {
 
       <Journey />
 
-      <section className="cli-start" id="cli">
-        <div className="story-inner">
-          <div>
-            <h2>Start with the CLI</h2>
-            <p>With Node.js 22 or later, run the same commands as your agent. Create a project, check it and start a local site with <a href="https://wordpress.studio/">WordPress Studio</a>.</p>
-          </div>
-          <Code file="Terminal" lang="sh" code={scaffoldCommand + "\ncd my-app\nnpx spacepress check\nnpm run dev"} />
-        </div>
-      </section>
-
-      <section className="build-story">
-        <div className="story-inner">
-          <PlatformTour />
-          <div className="try-check">
-            <h2>Try the checker</h2>
-            <p><code>spacepress check</code> points your agent to the file and line behind a type error or invalid query. Switch to “Missing field” to see a diagnostic, or “Lint warning” to try an automatic fix.</p>
-            <Sandbox defaultTab="migration.sql" presets={[
-              { label: "Event query", code: eventQuery },
-              { label: "Missing field", code: eventQuery.replace("seats: 5", "capacity: 5") },
-              { label: "Lint warning", code: lintExample },
-            ]} />
-            <p>After the checks pass, SpacePress builds WordPress plugins and SQL migrations, minifies browser scripts and creates smaller WebP images when they save bytes. Run <code>npm run dev</code> to preview the result in <a href="https://wordpress.studio/">WordPress Studio</a>.</p>
-          </div>
-        </div>
+      <section className="try-check story-inner" id="checker">
+        <h2>Catch mistakes as your agent writes.</h2>
+        <p>Run <code>spacepress check</code> to find the file and line behind a broken query. Try “Missing field” to see the error, then “Lint warning” to let the linter fix the code.</p>
+        <Sandbox defaultTab="migration.sql" presets={[
+          { label: "Event query", code: eventQuery },
+          { label: "Missing field", code: eventQuery.replace("seats: 5", "capacity: 5") },
+          { label: "Lint warning", code: lintExample },
+        ]} />
+        <h3>See what the compiler builds</h3>
+        <p>Filtering by <code>seats</code> adds a <code>seats_queried</code> index to the SQL migration. Delete the <code>where</code> line in “Event query” and watch the index disappear.</p>
+        <p>The build also packages your PHP plugins, minifies browser scripts and converts images to WebP when it saves bytes.</p>
       </section>
 
       <section className="journey-end">
         <div className="story-inner">
-          <h2>What would you build?</h2>
+          <h2>From blogs to full-stack apps.</h2>
+          <p>WordPress started as a blogging tool in 2003. Pages turned it into a content management system, and WooCommerce brought online stores. SpacePress adds app development in TypeScript to the same open-source platform.</p>
           <p>Run it on a <Link href="/docs/operations/deploy-self-hosted">standard WordPress host</Link>. You keep the PHP, the database and the freedom to move.</p>
           <a href="#prompt">Back to your prompt ↑</a>
         </div>

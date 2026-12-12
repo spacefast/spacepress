@@ -15,7 +15,7 @@ export const metadata = {
   links: [
     { rel: "preconnect", href: "https://fonts-api.wp.com" },
     { rel: "preconnect", href: "https://fonts.wp.com" },
-    { rel: "stylesheet", href: "https://fonts-api.wp.com/css2?family=JetBrains+Mono:wght@400;500&family=Strichpunkt+Sans:wght@400..900&display=swap" },
+    { rel: "stylesheet", href: "https://fonts-api.wp.com/css2?family=JetBrains+Mono:wght@400;500&family=Strichpunkt+Sans:wght@400..900&display=optional" },
     { rel: "ai-catalog", type: "application/ai-catalog+json", href: "/.well-known/ai-catalog.json" },
   ],
 };
@@ -34,8 +34,8 @@ export default function RootLayout({ children }: LayoutProps) {
           </Link>
 
           <nav className="sp-nav" aria-label="Primary">
-            <a className="sp-feature-link" href="#story">Story</a>
             <a className="sp-feature-link" href="#features">Features</a>
+            <a className="sp-feature-link" href="#checker">Checker</a>
             <Link href="/quick-start">Quick Start</Link>
             <Link href="/handbook">Handbook</Link>
             <Link href="/examples">Examples</Link>
@@ -51,8 +51,8 @@ export default function RootLayout({ children }: LayoutProps) {
               Quick Start
             </Link>
             <MobileNav>
-              <a className="sp-feature-link" href="#story">Story</a>
               <a className="sp-feature-link" href="#features">Features</a>
+              <a className="sp-feature-link" href="#checker">Checker</a>
               <Link href="/quick-start">Quick Start</Link>
               <Link href="/handbook">Handbook</Link>
               <Link href="/examples">Examples</Link>

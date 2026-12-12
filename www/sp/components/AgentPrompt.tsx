@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 export function AgentPrompt({ command, ideas }: { command: string; ideas: string[] }) {
   const [index, setIndex] = useState(0);
   const [idea, setIdea] = useState(ideas[0]);
-  const [preview, setPreview] = useState(false);
+  const preview = useRef<HTMLDialogElement>(null);
   const [status, setStatus] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const manual = useRef<HTMLTextAreaElement>(null);
@@ -19,6 +19,7 @@ export function AgentPrompt({ command, ideas }: { command: string; ideas: string
       setStatus("copied");
     } catch {
       setStatus("manual");
+      preview.current?.showModal();
       setTimeout(() => manual.current?.select(), 0);
     }
   };
@@ -28,7 +29,6 @@ export function AgentPrompt({ command, ideas }: { command: string; ideas: string
     setIndex(next);
     setIdea(ideas[next]);
     setStatus("");
-    setPreview(false);
     input.current?.focus();
   };
 
@@ -47,12 +47,12 @@ export function AgentPrompt({ command, ideas }: { command: string; ideas: string
             </svg>
             Another idea
           </button>
-          <button type="button" className="launch-preview" aria-expanded={preview || status === "manual"}
-            aria-controls="prompt-preview" onClick={() => {
-              setPreview(!preview && status !== "manual");
+          <button type="button" className="launch-preview" aria-haspopup="dialog"
+            onClick={() => {
               setStatus("");
+              preview.current?.showModal();
             }}>
-            {preview || status === "manual" ? "Hide prompt" : "View full prompt"}
+            View full prompt
           </button>
           <button type="button" className="launch-copy" onClick={copy} disabled={!idea.trim()} aria-live="polite">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -62,13 +62,19 @@ export function AgentPrompt({ command, ideas }: { command: string; ideas: string
             {status === "copied" ? "Copied" : "Copy prompt"}
           </button>
         </div>
-        <div className="launch-manual" id="prompt-preview" hidden={!preview && status !== "manual"}>
+        <dialog ref={preview} className="launch-manual" aria-label="Full prompt">
           <label htmlFor="full-prompt">{status === "manual" ? "Clipboard unavailable. Select and copy the full prompt below." : "Full prompt with setup instructions"}</label>
-          <textarea ref={manual} id="full-prompt" rows={6} readOnly value={prompt} />
-        </div>
+          <textarea ref={manual} id="full-prompt" rows={9} readOnly value={prompt} />
+          <div className="launch-actions">
+            <button type="button" className="launch-preview" onClick={() => preview.current?.close()}>Hide prompt</button>
+            <button type="button" className="launch-copy" onClick={copy} disabled={!idea.trim()} aria-live="polite">
+              {status === "copied" ? "Copied" : "Copy prompt"}
+            </button>
+          </div>
+        </dialog>
       </div>
       <p className="launch-hint" role="status">
-        {status === "copied" ? "Paste into your agent to get started." : "Paste into your coding agent."}{" "}
+        Paste into your coding agent.{" "}
         Preview with <a href="https://wordpress.studio/">WordPress Studio ↗</a>
       </p>
     </div>

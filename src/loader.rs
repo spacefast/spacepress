@@ -431,6 +431,8 @@ pub struct Program {
     /// Files components and pages import that are not code (`.css`, `.module.css`, images), by
     /// module id: the evaluator binds their import to a URL or a class map (`crate::assets`).
     pub assets: HashMap<usize, crate::assets::Asset>,
+    /// The virtual frontend module a fresh checkout uses for compilation and type checking.
+    pub(crate) unbuilt_frontend: Option<(String, String)>,
     frontend_styles: HashMap<String, String>,
     /// Bundled Tier 3 React 19 island manifest read from `<dir>/_generated/react-islands.json`.
     pub react_islands_manifest: HashMap<String, crate::schema::ReactIsland>,
@@ -1080,17 +1082,16 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
             crate::layout::Browser::from_fs(&scoped, &entry).map_err(|diag| vec![diag])?,
         )
     };
-    let metadata = layout.root_path(&root).join("_generated/frontend.ts");
-    let fs: Rc<dyn Fs> = match &browser {
-        crate::layout::Browser::Entries(entries) if !fs.captured() && !fs.exists(&metadata) => Rc::new(Overlay::new(
-            fs.clone(),
-            &root,
-            [(
-                metadata.to_string_lossy().into_owned(),
-                unbuilt_frontend_metadata(entries),
-            )],
-        )),
-        _ => fs,
+    let metadata = layout.rel("_generated/frontend.ts");
+    let unbuilt_frontend = match &browser {
+        crate::layout::Browser::Entries(entries) if !fs.captured() && !fs.exists(&root.join(&metadata)) => {
+            Some((metadata, unbuilt_frontend_metadata(entries)))
+        }
+        _ => None,
+    };
+    let fs: Rc<dyn Fs> = match &unbuilt_frontend {
+        Some(module) => Rc::new(Overlay::new(fs, &root, [module.clone()])),
+        None => fs,
     };
     let scoped = project.scoped(&*fs);
     let frontend_styles_rel = layout.frontend_styles();
@@ -1135,6 +1136,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
         project: project.clone(),
         root,
         layout,
+        unbuilt_frontend,
         frontend_styles,
         react_islands_manifest,
         frontend,

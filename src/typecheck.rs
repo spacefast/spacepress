@@ -359,6 +359,9 @@ impl Overlay {
         if let Some(routes) = &built.routes_ts {
             generated.push((layout.routes_types(), routes.clone()));
         }
+        if let Some(module) = &built.unbuilt_frontend {
+            generated.push(module.clone());
+        }
         for (name, text) in &built.route_type_files {
             generated.push((format!("{}/{name}", layout.route_types_dir()), text.clone()));
         }

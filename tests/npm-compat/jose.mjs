@@ -19,7 +19,7 @@ export const jose = {
   format: "esm",
   named: true,
   bareOnly: true,
-  javascript: true,
+  javascript: ["bare"],
   action: "mutation",
   inputType,
   body: `

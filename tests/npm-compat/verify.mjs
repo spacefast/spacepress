@@ -131,7 +131,11 @@ for (const probe of selected) {
     const handler = probe.inputType
       ? `async (_ctx, input: ${probe.inputType}) => await run(input)`
       : "() => run()";
-    const specifier = probe.javascript ? "./sp/run.mjs" : undefined;
+    // Use a JS caller only for missing declarations or calls outside the declared
+    // API (e.g. urlJoin with a number). Typed adapters always use a TS caller.
+    const typed = mode.startsWith("typed-");
+    const javascript = !typed && probe.javascript?.includes(mode);
+    const specifier = javascript ? "./sp/run.mjs" : undefined;
     await writeFile(path.join(directory, "spacepress.config.ts"), config(handler, probe.action, specifier));
     const imports = [];
     for (const entry of libraries) {
@@ -143,12 +147,12 @@ for (const probe of selected) {
         path.join(modules, entry.name, entry.entry),
         "utf8",
       );
-      const extension = mode.startsWith("typed-") ? ".ts" : path.extname(entry.entry);
+      const extension = typed ? ".ts" : path.extname(entry.entry);
       const filename = `${entry.name.replaceAll("/", "-").replaceAll("@", "")}${extension}`;
       const adapted = adaptModule(entry, source);
       await writeFile(
         path.join(app, filename),
-        mode.startsWith("typed-") ? typedSource(entry, adapted) : adapted,
+        typed ? typedSource(entry, adapted) : adapted,
       );
       let specifier = "./" + filename;
       if (mode === "typed-installed") {
@@ -170,8 +174,8 @@ for (const probe of selected) {
       }
       imports.push(importLine(entry, specifier));
     }
-    const typeAnnotation = probe.inputType && !probe.javascript ? `: ${probe.inputType}` : "";
-    const runFile = probe.javascript ? "run.mjs" : "run.ts";
+    const typeAnnotation = probe.inputType && !javascript ? `: ${probe.inputType}` : "";
+    const runFile = javascript ? "run.mjs" : "run.ts";
     await writeFile(path.join(app, runFile), imports.join("\n") + "\n" + functionSource(typeAnnotation));
     const checked = run(first, ["check", directory, "--json"]);
     const route = {
@@ -206,7 +210,9 @@ for (const probe of selected) {
         } else route.status = "runtime-error";
       } else route.status = "build-error";
     }
-    const message = route.diagnostic?.diagnostics?.[0]?.message ?? "";
+    const typeError = route.diagnostic?.typeDiagnostics?.find((d) => d.severity === "error");
+    const issue = route.diagnostic?.diagnostics?.[0] ?? typeError;
+    const message = issue?.message ?? "";
     route.failureKind =
       route.status === "pass"
         ? null
@@ -214,16 +220,16 @@ for (const probe of selected) {
           ? route.status
           : message.includes("CommonJS")
             ? "module-format"
-            : route.diagnostic?.diagnostics?.[0]?.code === "F1003"
+            : issue?.code === "F1003"
               ? "module-resolution"
-              : message.includes("needs a type") || message.startsWith("unknown type")
+              : typeError || message.includes("needs a type") || message.startsWith("unknown type")
                 ? "typing"
                 : message.includes("SpacePress code doesn't support")
                   ? "language"
                   : "typing-or-runtime-capability";
     result.routes.push(route);
     const diagnostic =
-      route.diagnostic?.diagnostics?.[0]?.message ??
+      (issue && `${issue.code}: ${issue.message}`) ??
       route.mismatch ??
       route.php?.stderr ??
       route.build?.stderr ??

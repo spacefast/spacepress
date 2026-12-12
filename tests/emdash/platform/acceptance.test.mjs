@@ -85,6 +85,7 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
   assert.equal(status.isOnline, true);
   const base = status.siteUrl.replace(/\/$/, '');
   await writeFile(join(evidence, 'site.json'), JSON.stringify({ project, siteUrl: base, owner: JSON.parse(await readFile(join(project, '.sp/dev/owner.json'), 'utf8')) }, null, 2));
+  await cp(join(repo, 'tests/wp/mu-plugins/webhook-receiver.php'), join(project, '.sp/dev/wordpress/wp-content/mu-plugins/webhook-receiver.php'));
   const secret = 'disposable-platform-hook-secret';
   await wp('config', 'set', 'PLATFORM_HOOK_URL', receiverUrl);
   await wp('config', 'set', 'PLATFORM_HOOK_SECRET', secret);
@@ -270,10 +271,12 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
         const screen = developer ? admin : admin.frameLocator('iframe');
         await admin.goto(`${base}/wp-admin/plugins.php`);
         if (!developer) await admin.waitForURL(() => route() === '/classic/plugins.php');
-        await expect(screen.getByRole('heading', { name: 'Plugins', exact: true })).toBeVisible();
+        await screen.getByRole('heading', { name: 'Plugins', exact: true }).waitFor();
         await expect(screen.getByText('Platform neighbor', { exact: true })).toBeVisible();
         await admin.screenshot({ path: join(evidence, `native-plugins${developer ? '-developer' : ''}.png`), fullPage: true });
         await admin.goto(`${base}/wp-admin/options-general.php`);
+        if (!developer) await admin.waitForURL(() => route() === '/classic/options-general.php');
+        await screen.getByRole('heading', { name: 'General Settings', exact: true }).waitFor();
         await expect(screen.locator('#blogdescription')).toHaveValue('Preserve this native setting');
       }
       await wp('user', 'meta', 'delete', 'admin', 'sp_admin_developer_mode');

@@ -30,6 +30,8 @@ pub struct Built {
     pub routes_ts: Option<String>,
     /// Per-route `./$types.d.ts` declarations under `<dir>/_generated/types/`.
     pub route_type_files: Vec<(String, String)>,
+    /// Project-relative frontend module and its contents, only before the first frontend build.
+    pub unbuilt_frontend: Option<(String, String)>,
     /// Zero-server-code `<dir>/_generated/api.js` runtime bridge.
     pub api_js: String,
     /// Strongly typed `<dir>/_generated/api.d.ts` declarations matching `api_js`.
@@ -694,6 +696,7 @@ pub fn build(
         gen_ts,
         routes_ts,
         route_type_files,
+        unbuilt_frontend: program.unbuilt_frontend.clone(),
         warnings,
         lint_warnings,
         hints: ext.hints,

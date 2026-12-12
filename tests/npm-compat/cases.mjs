@@ -4,6 +4,7 @@ import { jose } from "./jose.mjs";
 export const probes = [
   {
     name: "url-join",
+    javascript: ["bare", "source"],
     version: "5.0.0",
     entry: "lib/url-join.js",
     binding: "urlJoin",
@@ -12,6 +13,7 @@ export const probes = [
   },
   {
     name: "just-template",
+    javascript: ["bare"],
     version: "2.2.0",
     entry: "index.mjs",
     binding: "template",
@@ -20,6 +22,7 @@ export const probes = [
   },
   {
     name: "clsx",
+    javascript: ["source"],
     version: "2.1.1",
     entry: "dist/clsx.mjs",
     binding: "clsx",
@@ -28,6 +31,7 @@ export const probes = [
   },
   {
     name: "escape-html",
+    javascript: ["bare", "source"],
     version: "1.0.3",
     entry: "index.js",
     binding: "escapeHtml",
@@ -36,6 +40,7 @@ export const probes = [
   },
   {
     name: "ms",
+    javascript: ["bare"],
     version: "2.1.3",
     entry: "index.js",
     binding: "ms",
@@ -44,6 +49,7 @@ export const probes = [
   },
   {
     name: "just-clone",
+    javascript: ["bare"],
     version: "6.2.0",
     entry: "index.mjs",
     binding: "clone",
@@ -53,6 +59,7 @@ export const probes = [
   },
   {
     name: "just-capitalize",
+    javascript: ["bare", "source"],
     version: "3.2.0",
     entry: "index.mjs",
     binding: "capitalize",
@@ -62,6 +69,7 @@ export const probes = [
   {
     typedAdapter: "unknown-number",
     name: "is-number",
+    javascript: ["bare"],
     version: "7.0.0",
     entry: "index.js",
     binding: "isNumber",
@@ -103,6 +111,7 @@ export const probes = [
 
 export const popularCombined = {
   name: "popular-combined",
+  javascript: ["bare", "source"],
   libraries: ["clsx", "escape-html", "just-capitalize"],
   body: `return {title: escapeHtml(capitalize('<HELLO & "WORLD">')), className: clsx("card", {active: true, hidden: false}, ["compact"])};`,
 };
@@ -115,6 +124,14 @@ export const combined = {
 
 export const applicationCombined = {
   name: "application-combined",
+  javascript: ["bare", "source"],
   libraries: ["url-join", "just-template", "escape-html"],
-  body: `const cards = [{slug: "tea", title: "Tea & <scones>"}, {slug: "café", title: "Café"}]; return cards.map(card => ({href: urlJoin("https://example.com/", "/notes/", encodeURIComponent(card.slug)), html: template('<a href="{{href}}">{{title}}</a>', {href: urlJoin("/notes", encodeURIComponent(card.slug)), title: escapeHtml(card.title)})}));`,
+  body: `const cards = [{slug: "tea", title: "Tea & <scones>"}, {slug: "café", title: "Café"}];
+    return cards.map(card => {
+      const slug = encodeURIComponent(String(card.slug));
+      return {
+        href: urlJoin("https://example.com/", "/notes/", slug),
+        html: template('<a href="{{href}}">{{title}}</a>', {href: urlJoin("/notes", slug), title: escapeHtml(card.title)}),
+      };
+    });`,
 };

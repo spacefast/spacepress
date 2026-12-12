@@ -70,6 +70,7 @@ before(async () => {
   const built = spawnSync(bin, ["build", project, "--quiet"], { encoding: "utf8" });
   assert.equal(built.status, 0, built.stdout + built.stderr);
 
+  cpSync(join(repo, "tests/wp/mu-plugins/webhook-receiver.php"), join(project, "sp/dist/wp-content/mu-plugins/webhook-receiver.php"));
   hooks = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));

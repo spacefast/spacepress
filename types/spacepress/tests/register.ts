@@ -16,4 +16,4 @@ type Graph = {
   comments: { postId: One<"posts", false> };
 };
 export type AppRelations = Relations<typeof entities, Graph>;
-declare module "spacepress" { interface Register { relations: AppRelations; globals: { settings: typeof settings }; jobs: { sendWelcome: typeof sendWelcome }; locales: "en" | "de" } }
+declare module "spacepress" { interface Register { relations: AppRelations; loopableKinds: "posts" | "notes"; globals: { settings: typeof settings }; jobs: { sendWelcome: typeof sendWelcome }; locales: "en" | "de" } }

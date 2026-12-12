@@ -84,11 +84,12 @@ final class CollectionLoop {
 
 	/**
 	 * @param string $kind a collection the build checked
-	 * @param mixed $opts `where` and `orderBy`, as `db.<kind>.list()` takes them
+	 * @param mixed $opts `where`, `orderBy` and `with`, as `db.<kind>.list()` takes them
 	 * @param mixed $perPage a number, `"all"`, or null for PER_PAGE
 	 * @param \Closure $item `(item, index, items) => markup`
+	 * @param ?\Closure $fallback Rendered only if the visitor can see no rows.
 	 */
-	public static function render( string $kind, mixed $opts, mixed $perPage, bool $inherit, mixed $class, \Closure $item ): Html { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP variable name. Preserve the existing PHP parameter name.
+	public static function render( string $kind, mixed $opts, mixed $perPage, bool $inherit, mixed $class, \Closure $item, ?\Closure $fallback = null ): Html { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP variable name. Preserve the existing PHP parameter name.
 		// Never a trusted read: outside a page render the request's own visitor reads.
 		$viewer = Seam::viewer() ?? CoreAccess::viewer();
 		if ( null === $viewer ) {
@@ -116,6 +117,7 @@ final class CollectionLoop {
 			array(
 				'where'   => $where,
 				'orderBy' => $opts['orderBy'] ?? null,
+				'with'    => $opts['with'] ?? null,
 			),
 			static fn ( mixed $v ): bool => null !== $v
 		);
@@ -138,6 +140,12 @@ final class CollectionLoop {
 			// A kind the visitor may not read lists nothing, as the API answers them.
 			$total = 0;
 			$rows  = array();
+		}
+		if ( array() === $rows && null !== $fallback ) {
+			$html = Html::child( $fallback() );
+			Feeds::advertise( $kind, null === $narrow ? null : $term );
+
+			return Html::raw( $html );
 		}
 		$items = new JsArray();
 		$by_id = array();

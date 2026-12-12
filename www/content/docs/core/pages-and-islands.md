@@ -111,11 +111,18 @@ import { CollectionLoop } from "spacepress/app";
 
 export default function WhatsNew() {
   return (
-    <CollectionLoop kind="changes" orderBy={{ date: "desc", position: "asc" }} perPage={50}>
+    <CollectionLoop
+      kind="changes"
+      orderBy={{ date: "desc", position: "asc", slug: "asc" }}
+      with={{ tags: true }}
+      perPage={50}
+      empty={<p>No changes yet.</p>}
+    >
       {(change) => (
         <article id={change.slug}>
           <h2>{change.title}</h2>
           <time>{change.date}</time>
+          <p>{change.tags.map((tag) => tag.name).join(", ")}</p>
         </article>
       )}
     </CollectionLoop>
@@ -123,12 +130,14 @@ export default function WhatsNew() {
 }
 ```
 
-- `kind` is a collection with a permalink in `defineConfig({ permalinks })`, by its export name.
-- The child is one function. Its `item` is the kind's row, typed from your schema.
-- `where` and `orderBy` are the ones `db.<kind>.list()` takes. `orderBy` keys sort in the order you write them.
-- The visitor sees what `list()` would give them: the kind's read rule, draft visibility and field read rules all apply.
+- `kind` takes the export name of a collection with a permalink. Your editor suggests eligible names from `LoopableKind`, generated from your schema and permalinks.
+- The child receives `(item, index, items)` for the current page. Compare the date with `items[index - 1]?.date` to print a heading only when a new day starts.
+- `where`, `orderBy` and `with` work as in `db.<kind>.list()`. Keys sort in the order written. Here the slug breaks ties when two changes share a date and position.
+- A terms field holds IDs by default. With `with={{ tags: true }}`, both `item` and each row in `items` contain tag objects. For a separate component, import `KindRow` from `spacepress` and use `KindRow<"changes", { tags: true }>` for its prop.
+- The visitor's read rules apply to items, drafts, fields and related rows.
+- SpacePress evaluates `empty` only when the visitor sees no items. It replaces the loop wrapper and keeps the feed link in the page head.
 - `perPage` is 20 by default and at most 100. Later pages are `?page=2`, with the same links `<Pagination>` renders. `perPage="all"` puts every item on one page.
-- A write to any item of the kind purges every page that loops over it.
+- Changes to items or loaded relations purge cached pages that read them.
 
 **Term pages need no filter.** Give the taxonomy a permalink and put the same loop on the page at that path. The loop lists the term in the URL, and a term that does not exist is a 404:
 

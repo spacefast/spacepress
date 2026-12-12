@@ -707,7 +707,9 @@ fn generated_routes_type_links_and_params() {
     .unwrap();
     std::fs::write(
         project.join("sp/app/_lib/links.tsx"),
-        r#"import { Link, type PageProps } from "spacepress/app";
+        r#"import { CollectionLoop, Link, type PageProps } from "spacepress/app";
+// @ts-expect-error a matching page alone does not give notes a configured permalink
+export const unlinked = <CollectionLoop kind="notes">{note => note.title}</CollectionLoop>;
 export const ok = [<Link href="/notes/anything">x</Link>, <Link href="/docs">x</Link>, <Link href="/docs/a/b">x</Link>, <Link href="https://example.com">x</Link>];
 // @ts-expect-error: no route serves /nowhere
 export const missing = <Link href="/nowhere">x</Link>;
@@ -3958,6 +3960,11 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     assert_eq!(index["titles"], json!(["Charlie", "Bravo"]), "{seen}");
     assert_eq!(index["items"], json!(["charlie 0/2", "bravo 1/2"]), "{seen}");
     assert_eq!(index["dates"], json!(["2026-12-03", "2026-12-03"]), "{seen}");
+    // Loaded terms reach both the item and items array under the visitor's read rules.
+    assert_eq!(index["tags"], json!(["API", "CLI"]), "{seen}");
+    assert_eq!(seen["where"]["teams"], json!([]));
+    assert_eq!(seen["where"]["denied"], json!(["No teams"]));
+    assert_eq!(seen["editor teams"], json!(["Core"]), "{seen}");
     assert_eq!(
         index["types"],
         json!(["wp-block-post type-sp_changes seen-by-plugin"]),
@@ -4021,6 +4028,14 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
         (&seen["empty tag"]["status"], &seen["empty tag"]["titles"]),
         (&json!(200), &json!([])),
         "{seen}"
+    );
+    assert_eq!(tag["empty"], json!([]));
+    assert_eq!(seen["empty tag"]["empty"], json!(["No changes for this tag."]));
+    assert!(
+        seen["empty tag"]["feeds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("/whats-new/tags/unused/feed/"))
     );
     assert_eq!(seen["missing tag"], 404, "{seen}");
     // A taxonomy only editors read: its permalink is a visitor's 404 although the loop on that page
@@ -4503,6 +4518,8 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
         .filter_map(|path| path.as_str())
         .collect();
     for path in [
+        "/whats-new/",
+        "/whats-new/?page=2",
         "/whats-new/tags/cli/",
         "/whats-new/tags/cli/feed/",
         "/whats-new/feed/",
@@ -4690,6 +4707,16 @@ fn refuses_collection_loops_it_cannot_render() {
     refuse(
         &format!("<CollectionLoop kind=\"notes\" where={{{{ nope: 1 }}}}>{item}</CollectionLoop>"),
         "\"notes\" has no column or relation `nope`",
+        "sp/app/page.tsx:3:",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" with={{{{ missing: true }}}}>{item}</CollectionLoop>"),
+        "\"notes\" has no relation `missing`",
+        "sp/app/page.tsx:3:",
+    );
+    refuse(
+        &format!("<CollectionLoop kind=\"notes\" empty={{{{ text: \"none\" }}}}>{item}</CollectionLoop>"),
+        "can't be rendered as a JSX child",
         "sp/app/page.tsx:3:",
     );
     refuse(

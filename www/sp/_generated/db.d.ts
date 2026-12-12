@@ -73,4 +73,4 @@ type Graph = {
   'examples': {
   };
 };
-declare module "spacepress" { interface Register { relations: Relations<Entities, Graph> } }
+declare module "spacepress" { interface Register { relations: Relations<Entities, Graph>; loopableKinds: 'docs' | 'posts' } }

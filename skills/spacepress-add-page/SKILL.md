@@ -58,7 +58,7 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.1+, PHP 8.2+). Requires the 
 
    export default function Recipes() {
      return (
-       <CollectionLoop kind="recipes" orderBy={{ title: "asc" }} perPage={20}>
+       <CollectionLoop kind="recipes" orderBy={{ title: "asc", slug: "asc" }} perPage={20} empty={<p>No recipes yet.</p>}>
          {(recipe) => <h2>{recipe.title}</h2>}
        </CollectionLoop>
      );
@@ -66,6 +66,10 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.1+, PHP 8.2+). Requires the 
    ```
 
    The kind needs a permalink (`permalinks: { recipes: "/recipes/[slug]" }` in `defineConfig()`).
+   Choose a name from the generated `LoopableKind`. Use `with={{ tags: true }}` to load a terms
+   field as rows. The callback infers their type. A shared component can import `KindRow` from
+   `spacepress` and accept `KindRow<"recipes", { tags: true }>`. Keep day headings in the page
+   using the callback's `(item, index, items)`. Use `empty` for the no-results message.
    On a page at a taxonomy's permalink the same loop lists that term's items. If the page declares
    its own `search.page`, make it `f.integer().default(1)`: the loop reads the same `?page=N`. Do not write
    an RSS route: the kind's feed is `/recipes/feed/`, and `feed: { date, description, size }` on

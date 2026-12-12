@@ -28,4 +28,4 @@ type Graph = {
     'children': Many<'blog'>;
   };
 };
-declare module "spacepress" { interface Register { relations: Relations<Entities, Graph> } }
+declare module "spacepress" { interface Register { relations: Relations<Entities, Graph>; loopableKinds: 'blog' } }

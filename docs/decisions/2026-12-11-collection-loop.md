@@ -28,7 +28,7 @@ and a taxonomy at `/whats-new/tags/[slug]`:
 ```tsx
 import { CollectionLoop } from "spacepress/app";
 
-<CollectionLoop kind="changes" orderBy={{ date: "desc", position: "asc" }} perPage={50}>
+<CollectionLoop kind="changes" orderBy={{ date: "desc", position: "asc", slug: "asc" }} with={{ tags: true }} perPage={50}>
   {(change) => <article id={change.slug}>{change.title}</article>}
 </CollectionLoop>
 ```
@@ -38,15 +38,21 @@ import { CollectionLoop } from "spacepress/app";
 | `kind` | A `collection()` (or `extend("posts")`) with a permalink, by its export name, as a literal. |
 | `orderBy` | `db.<kind>.list()`'s `orderBy`: one object, keys sorting in the order written. |
 | `where` | `db.<kind>.list()`'s `where`, checked against the schema. |
+| `with` | Load related rows under the visitor's read rules, as in `list()`. |
+| `empty` | Markup evaluated only when the visitor sees no items. It replaces the wrapper and preserves feed discovery. |
 | `perPage` | Items per page, 20 by default and at most 100, paged by `?page=N`. `"all"` lists every item on one page. |
 | `inherit` | On a page at a taxonomy's permalink, list only the term in the URL. Default `true`. |
 | `className` | Added to the loop's wrapper. |
 | child | One function, `(item, index, items) => markup`. `item` is the kind's row, typed from the schema. |
 
-`orderBy` is the object form `list()` already takes, not an array of single-key objects. An object's
-keys keep their order in JavaScript and in the compiled PHP array, so `{ date: "desc", position: "asc" }`
-already means "by date, then by position". One form for both keeps the types and the compiler
-check (`order_by`) shared. The array form is a build error that says so.
+The compiler and the generated `LoopableKind` use the same test for eligibility. The database
+query compiler checks `where`, `orderBy` and `with` and records dependencies on loaded relations.
+With `with={{ tags: true }}`, both the item and the page array use `KindRow<"changes", { tags: true }>`.
+This lets a component accept a loaded row without declaring its fields again.
+
+An `orderBy` object keeps the order of its keys in JavaScript and compiled PHP. The changelog
+chooses a slug to break ties and compares adjacent dates to group entries by day. Other sites
+can choose their own order and headings. An array of sort keys remains a build error.
 
 **Term archives use both the URL and `where`.** A page whose folders serve a taxonomy's permalink
 (`sp/app/whats-new/tags/[slug]/page.tsx` for `permalinks: { tags: "/whats-new/tags/[slug]" }`)

@@ -184,6 +184,20 @@ impl Compiler<'_, '_> {
                         return Ok(ty);
                     }
                 }
+                if self.sp_type_import(module, name).as_deref() == Some("KindRow") {
+                    let [TyAnn::StrLit(key), rest @ ..] = args.as_slice() else {
+                        return err(*span, "`KindRow` needs a literal kind name");
+                    };
+                    let Some(c) = self.schema.by_key(key) else {
+                        return err(*span, format!("there is no kind `{key}`"));
+                    };
+                    let with = match rest {
+                        [] => None,
+                        [w] => Some(self.resolve_ann(w, module, generics)?),
+                        _ => return err(*span, "`KindRow` takes a kind name and optional relations"),
+                    };
+                    return self.kind_row(c, None, with.as_ref(), *span);
+                }
                 // `StaticParams` (from `./$types`) or `StaticParams<"blog/[slug]">`: the list a
                 // prebuilt page's `staticParams` returns, one entry of that route's params per page.
                 if self.sp_type_import(module, name).as_deref() == Some("StaticParams") {
@@ -696,6 +710,51 @@ impl Compiler<'_, '_> {
             return self.resolve_ann(&body, owner, &g);
         }
         err(span, format!("unknown type `{name}`"))
+    }
+
+    /// The same row as a query, without recording a read just for a type annotation.
+    fn kind_row(
+        &mut self,
+        c: &crate::schema::Collection,
+        columns: Option<&Ty>,
+        with: Option<&Ty>,
+        span: Span,
+    ) -> Result<Ty> {
+        self.resolve_json_columns(&c.columns)?;
+        model_work(&c.columns, span, &mut self.annotation_steps)?;
+        let mut row = types::authored_model(c, false);
+        if let Some(columns) = columns {
+            let (Ty::Obj(pick), Ty::Obj(fields)) = (columns, &mut row) else {
+                return err(span, "`columns` needs a selection of fields");
+            };
+            let include = pick.values().any(|(t, _)| matches!(t, Ty::BoolLit(true)));
+            fields.retain(|name, _| match pick.get(name) {
+                Some((Ty::BoolLit(b), _)) => *b,
+                _ => !include,
+            });
+        }
+        let Some(with) = with else { return Ok(row) };
+        let Ty::Obj(selection) = with else {
+            return err(span, "`KindRow` needs a relation selection like `{ tags: true }`");
+        };
+        for (name, (opts, _)) in selection {
+            if let Some(loaded) = c.columns.get(name).and_then(types::loaded_column) {
+                if let Ty::Obj(fields) = &mut row {
+                    fields.insert(name.clone(), (loaded, false));
+                }
+                continue;
+            }
+            let rel = self.check_relation(&c.table, name, span)?;
+            let target = &self.schema.collections[&rel.collection];
+            let (columns, with) = match opts {
+                Ty::BoolLit(true) => (None, None),
+                Ty::Obj(opts) => (opts.get("columns").map(|v| &v.0), opts.get("with").map(|v| &v.0)),
+                _ => return err(span, "`with` values must be `true` or nested options"),
+            };
+            let nested = self.kind_row(target, columns, with, span)?;
+            row = types::with_relations(self.schema, &c.table, row, name, nested);
+        }
+        Ok(row)
     }
 
     /// The `"first"` export a local type name was imported as, if it was.

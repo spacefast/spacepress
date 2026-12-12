@@ -562,6 +562,11 @@ pub fn taxonomy_name(table: &str) -> String {
 }
 
 impl Collection {
+    /// WordPress's Query Loop needs a post type and an address for each item.
+    pub fn loopable(&self) -> bool {
+        self.editor && self.taxonomy.is_none() && self.commerce.is_none() && self.url.is_some()
+    }
+
     pub fn primary_key(&self) -> Option<&Column> {
         self.columns.values().find(|c| c.primary_key)
     }

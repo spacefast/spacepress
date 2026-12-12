@@ -1054,6 +1054,18 @@ pub fn file_row() -> Ty {
     ])
 }
 
+/// A media or file column populated in place by `with`.
+pub fn loaded_column(col: &Column) -> Option<Ty> {
+    let ty = match col.ty {
+        ColType::MediaList => Ty::Array(Box::new(media_row())),
+        // The id stays an id for a visitor the bucket's read rule refuses.
+        ColType::File => Ty::union([file_row(), Ty::Num]),
+        ColType::Media => media_row(),
+        _ => return None,
+    };
+    Some(if col.not_null { ty } else { ty.nullable() })
+}
+
 /// A row with relations loaded by `with`.
 pub fn with_relations(schema: &Schema, table: &str, base: Ty, rel: &str, nested: Ty) -> Ty {
     let Ty::Obj(mut fields) = base else { return base };

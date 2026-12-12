@@ -5,7 +5,7 @@ export default function Tag() {
   return (
     <main>
       <section id="term">
-        <CollectionLoop kind="changes" orderBy={{ date: "desc", position: "asc" }} perPage="all">
+        <CollectionLoop kind="changes" orderBy={{ date: "desc", position: "asc" }} perPage="all" empty={<p className="empty">No changes for this tag.</p>}>
           {(change) => <h2>{change.title}</h2>}
         </CollectionLoop>
       </section>

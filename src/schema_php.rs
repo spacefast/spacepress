@@ -1161,6 +1161,15 @@ pub fn gen_ts(schema: &Schema) -> String {
         out.push_str("};\n");
     }
     out.push_str("declare module \"spacepress\" { interface Register { relations: Relations<Entities, Graph>");
+    let loopable = schema
+        .collections
+        .values()
+        .filter(|c| c.loopable())
+        .map(|c| php_str(&c.key))
+        .collect::<Vec<_>>();
+    if !loopable.is_empty() {
+        let _ = write!(out, "; loopableKinds: {}", loopable.join(" | "));
+    }
     if has_globals {
         out.push_str("; globals: Globals");
     }

@@ -961,10 +961,11 @@ export interface NestedQueryConfig<
   TRels,
   K extends keyof TSchema,
   TKind extends "one" | "many",
+  TFlag extends boolean = boolean,
 > {
   locale?: Locale | "*";
   columns?: ColumnsSelection<TSchema[K]>;
-  with?: WithConfig<TSchema, TRels, K>;
+  with?: WithConfig<TSchema, TRels, K, TFlag>;
   where?: RelationsFilter<TSchema, TRels, K>;
   orderBy?: OrderBy<TSchema[K]>;
   offset?: number;
@@ -976,17 +977,19 @@ type RelationKind<R> = R extends { readonly [relationBrand]: { kind: infer K } }
 /** The `media()` and `file()` columns of kind `K`: `with` puts each one's row in place of its id. */
 type LoadableColumns<TSchema extends Schema, K extends keyof TSchema> = ColumnsOfKind<ColumnsOf<TSchema[K]>, "media" | "mediaList" | "file">;
 
-export type WithConfig<TSchema extends Schema, TRels, K extends keyof TSchema> = {
+/** CollectionLoop accepts only literal true or nested options. Other callers keep their boolean flags. */
+export type WithConfig<TSchema extends Schema, TRels, K extends keyof TSchema, TFlag extends boolean = boolean> = {
   [R in keyof RelationsOf<TRels, K> | LoadableColumns<TSchema, K>]?: R extends keyof RelationsOf<TRels, K>
     ?
-        | boolean
+        | TFlag
         | NestedQueryConfig<
             TSchema,
             TRels,
             TargetOf<RelationsOf<TRels, K>[R]> & keyof TSchema,
-            RelationKind<RelationsOf<TRels, K>[R]> & ("one" | "many")
+            RelationKind<RelationsOf<TRels, K>[R]> & ("one" | "many"),
+            TFlag
           >
-    : boolean;
+    : TFlag;
 };
 
 /** A media item, as `with: { cover: true }` loads it in place of a `media()` column's id. */
@@ -1096,9 +1099,12 @@ type RegisteredSchema = Register extends { relations: Relations<infer S, any> }
 
 type RegisteredRelations = Register extends { relations: Relations<any, infer C> } ? C : {};
 
-/** A registered kind's name, its row as `db.<kind>.list()` gives it, and that call's `where` and `orderBy`. */
+/** A registered kind's export name. */
 export type KindName = keyof RegisteredSchema & string;
-export type KindRow<K extends KindName> = QueryRow<RegisteredSchema, RegisteredRelations, K, {}, {}>;
+/** Export names of collections whose permalinks let WordPress render their items. */
+export type LoopableKind = Register extends { loopableKinds: infer K } ? K & KindName : never;
+export type KindWith<K extends KindName> = WithConfig<RegisteredSchema, RegisteredRelations, K, true>;
+export type KindRow<K extends KindName, W extends KindWith<K> = {}> = QueryRow<RegisteredSchema, RegisteredRelations, K, {}, W>;
 export type KindWhere<K extends KindName> = RelationsFilter<RegisteredSchema, RegisteredRelations, K>;
 export type KindOrderBy<K extends KindName> = OrderBy<RegisteredSchema[K]>;
 type RegisteredGlobals = Register extends { globals: infer G } ? G : {};

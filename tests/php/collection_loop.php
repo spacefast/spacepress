@@ -331,6 +331,10 @@ function seen( array $r, string $base ): array {
 		'body'     => array_values( array_intersect( explode( ' ', (string) $x->evaluate( 'string(//body/@class)' ) ), array( 'spacepress-app', 'tax-sp_tags', 'term-cli', 'single-sp_changes' ) ) ),
 		'classes'  => array_map( static fn ( $d ) => $d->getAttribute( 'class' ), iterator_to_array( $x->query( $loop ) ) ),
 		'dates'    => $texts( "$loop//time" ),
+		'tags'     => $texts( "$loop//p[@class='tags']" ),
+		'denied'   => $texts( "//p[@class='restricted']" ),
+		'teams'    => array_values( array_filter( $texts( "$loop//p[@class='teams']" ) ) ),
+		'empty'    => $texts( "//section[@id='term']//p[@class='empty']" ),
 		'internal' => array_values( array_filter( $texts( "$loop//p[@class='internal']" ) ) ),
 		'pages'    => array_map( static fn ( $a ) => trim( $a->textContent ) . ' ' . $a->getAttribute( 'href' ), iterator_to_array( $x->query( "//nav[contains(@class,'spacepress-pagination')]//a" ) ) ),
 		// Classes core's loop put on an item that name a term: an item's terms are fields with rules.
@@ -462,6 +466,7 @@ wp_set_current_user( 0 );
 unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
 $out['editor']          = seen( fetch( "$url/whats-new/", $editor ), $url );
 $out['editor page two'] = seen( fetch( "$url/whats-new/?page=2", $editor ), $url );
+$out['editor teams']    = seen( fetch( "$url/cli/", $editor ), $url )['teams'];
 $out['editor home']     = seen( fetch( "$url/", $editor ), $url )['titles'];
 // The editors' taxonomy: its page renders for them, and links no feed (a feed is a visitor's).
 $team               = seen( fetch( "$url/whats-new/teams/core/", $editor ), $url );

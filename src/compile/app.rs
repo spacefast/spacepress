@@ -320,14 +320,14 @@ impl Compiler<'_, '_> {
             return Err(d);
         };
         let (table, key) = (table.clone(), c.key.clone());
-        if !c.editor || c.taxonomy.is_some() || c.commerce.is_some() {
-            return err_help(
-                at,
-                format!("`{key}` isn't a collection: WordPress's loop lists posts"),
-                format!("loop over a `collection()`, or map the rows yourself with `db.{key}.list()`"),
-            );
-        }
-        if c.url.is_none() {
+        if !c.loopable() {
+            if !c.editor || c.taxonomy.is_some() || c.commerce.is_some() {
+                return err_help(
+                    at,
+                    format!("`{key}` isn't a collection: WordPress's loop lists posts"),
+                    format!("loop over a `collection()`, or map the rows yourself with `db.{key}.list()`"),
+                );
+            }
             return err_help(
                 at,
                 format!("`{key}` has no permalink for the loop's items"),
@@ -336,20 +336,36 @@ impl Compiler<'_, '_> {
                 ),
             );
         }
-        let mut opts = Vec::new();
-        if let Some(v) = get("where") {
-            opts.push(format!("'where' => {}", self.filter(&table, v, true)?));
+        if let Some(v) = get("orderBy")
+            && matches!(v.kind, ExprKind::Array(_))
+        {
+            return err_help(
+                v.span,
+                "`<CollectionLoop orderBy>` is one object, as `list()` takes it",
+                "write `orderBy={{ date: \"desc\", position: \"asc\" }}`: the keys sort in the order written",
+            );
         }
-        if let Some(v) = get("orderBy") {
-            if matches!(v.kind, ExprKind::Array(_)) {
-                return err_help(
-                    v.span,
-                    "`<CollectionLoop orderBy>` is one object, as `list()` takes it",
-                    "write `orderBy={{ date: \"desc\", position: \"asc\" }}`: the keys sort in the order written",
-                );
-            }
-            opts.push(format!("'orderBy' => {}", self.order_by(&table, v)?));
-        }
+        // Use the database query compiler for both the selected row type and its read dependencies.
+        let query = ["where", "orderBy", "with"]
+            .into_iter()
+            .filter_map(|k| get(k).map(|v| Prop::KV(PropKey::Static(k.into()), v.clone())))
+            .collect();
+        let (opts, row) = self.query_opts(
+            &table,
+            &Expr {
+                kind: ExprKind::Object(query),
+                span,
+            },
+            true,
+        )?;
+        let empty = if let Some(value) = get("empty") {
+            let out = self.expr(value)?;
+            let out = self.finish_value(out, value.span)?;
+            self.jsx_child_type(&out.ty, value.span)?;
+            format!("fn () => {}", out.php)
+        } else {
+            "null".into()
+        };
         let mut paged = true;
         let per_page = match get("perPage") {
             None => "null".to_string(),
@@ -419,7 +435,6 @@ impl Compiler<'_, '_> {
                 example,
             );
         }
-        let row = types::row(self.schema, &table);
         let item = self.callback(child, &[row.clone(), Ty::Num, Ty::Array(Box::new(row))])?;
         if let Ty::Fn(_, rendered) = &item.ty {
             self.jsx_child_type(rendered, child.span)?;
@@ -433,9 +448,8 @@ impl Compiler<'_, '_> {
         }
         Ok(Out::atom(
             format!(
-                "\\SpacePress\\Render\\CollectionLoop::render({}, [{}], {per_page}, {inherit}, {class}, {})",
+                "\\SpacePress\\Render\\CollectionLoop::render({}, {opts}, {per_page}, {inherit}, {class}, {}, {empty})",
                 php_str(&table),
-                opts.join(", "),
                 item.php
             ),
             Ty::Html,
@@ -547,6 +561,8 @@ impl Compiler<'_, '_> {
                 "kind",
                 "where",
                 "orderBy",
+                "with",
+                "empty",
                 "perPage",
                 "inherit",
                 "className",

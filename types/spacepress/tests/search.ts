@@ -21,7 +21,7 @@ export const wrongPage = SearchResults({ q: "bread", page: "2" });
 export const wrongKind = SearchResults({ q: "bread", kind: { name: "events" } });
 
 // `.searchable()` on a collection's text fields: which fields `search` matches.
-import { collection, f } from "spacepress";
+import { collection, f, type KindRow } from "spacepress";
 
 export const recipes = collection({
   title: f.text(),
@@ -53,6 +53,43 @@ export const loop = CollectionLoop({
   },
 });
 export const every = CollectionLoop({ kind: "posts", perPage: "all", inherit: false, className: "list", children: () => markup });
+export const tagged = CollectionLoop({
+  kind: "notes",
+  with: { labelIds: true },
+  empty: markup,
+  children: (note, index, notes) => {
+    const row: KindRow<"notes", { labelIds: true }> = notes[index];
+    return [note.labelIds[0].name, row.labelIds[0].slug];
+  },
+});
+export const nested = CollectionLoop({
+  kind: "posts",
+  with: { authorId: { columns: { name: true } }, topics: { with: { posts: true } } },
+  children: (post) => {
+    // @ts-expect-error the author projection includes only name
+    post.authorId?.email;
+    return [post.authorId?.name, post.topics[0].posts[0].title];
+  },
+});
+export const unloaded = CollectionLoop({
+  kind: "notes",
+  // @ts-expect-error the term field contains ids until loaded
+  children: (note) => note.labelIds[0].name,
+});
+// @ts-expect-error a taxonomy can be loaded but cannot supply the posts for a loop
+export const taxonomyLoop = CollectionLoop({ kind: "labels", children: () => markup });
+// @ts-expect-error a collection without a permalink is unavailable
+export const noPermalink = CollectionLoop({ kind: "authors", children: () => markup });
+// @ts-expect-error the second key is not a relation on notes
+export const badRelation = CollectionLoop({ kind: "notes", with: { labelIds: true, topics: true }, children: () => markup });
+// @ts-expect-error extra relation keys are checked in nested selections too
+export const badNested = CollectionLoop({ kind: "posts", with: { topics: { with: { posts: true, comments: true } } }, children: () => markup });
+// @ts-expect-error omit the relation to keep the ids
+export const falseRelation = CollectionLoop({ kind: "notes", with: { labelIds: false }, children: () => markup });
+// @ts-expect-error the same rule applies to nested relations
+export const falseNested = CollectionLoop({ kind: "posts", with: { topics: { with: { posts: false } } }, children: () => markup });
+// @ts-expect-error empty is markup or text
+export const badEmpty = CollectionLoop({ kind: "posts", empty: () => markup, children: () => markup });
 // @ts-expect-error the kind is one the app registered
 export const unknownKind = CollectionLoop({ kind: "nope", children: () => markup });
 // @ts-expect-error orderBy names the kind's own fields

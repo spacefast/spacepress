@@ -6,8 +6,13 @@ export default async function Cli() {
   const tag = await db.tags.get({ slug: "cli" });
   if (!tag) notFound();
   return (
-    <CollectionLoop kind="changes" where={{ tags: { has: tag.id }, position: 0 }} orderBy={{ date: "desc" }}>
-      {(change) => <h2>{change.title}</h2>}
-    </CollectionLoop>
+    <main>
+      <CollectionLoop kind="changes" where={{ tags: { has: tag.id }, position: 0 }} orderBy={{ date: "desc" }} empty={notFound()}>
+        {(change) => <h2>{change.title}</h2>}
+      </CollectionLoop>
+      <CollectionLoop kind="changes" with={{ teams: { columns: { name: true } } }} empty={<p className="restricted">No teams</p>}>
+        {(change) => <p className="teams">{change.teams.map((team) => team.name).join(", ")}</p>}
+      </CollectionLoop>
+    </main>
   );
 }

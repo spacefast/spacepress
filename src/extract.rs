@@ -290,6 +290,124 @@ impl Place {
     }
 }
 
+/// Validates declared unique `.index(fields, { unique: true })` calls against MySQL's indexability
+/// rules so a unique constraint is never silently omitted during migration planning.
+fn validate_unique_indexes(coll: &Collection, indexes: &[(Vec<String>, bool, Span)]) -> Result<()> {
+    let mut non_unique_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (fields, unique, span) in indexes {
+        let physical_name = format!(
+            "idx_{}",
+            fields
+                .iter()
+                .map(|f| { coll.columns.get(f).map_or(f.as_str(), |col| col.physical_name()) })
+                .collect::<Vec<_>>()
+                .join("_")
+        );
+        if !*unique {
+            non_unique_names.insert(physical_name);
+            continue;
+        }
+        if non_unique_names.contains(&physical_name) {
+            return Err(Diag::new(
+                *span,
+                format!(
+                    "unique `.index()` conflicts with an earlier non-unique `.index()` on the same columns (`{physical_name}`)"
+                ),
+            )
+            .help("remove the non-unique `.index()` call; a unique index already indexes those columns"));
+        }
+        if coll.taxonomy.is_some() {
+            return Err(Diag::new(*span, "unique `.index()` on a taxonomy isn't supported")
+                .help("remove `{ unique: true }` or declare a `table()` for custom unique keys"));
+        }
+        if coll.commerce.is_some() {
+            return Err(Diag::new(*span, "unique `.index()` on a commerce kind isn't supported")
+                .help("remove `{ unique: true }` or declare a `table()` for custom unique keys"));
+        }
+        if coll.auth {
+            return Err(Diag::new(*span, "unique `.index()` on `users` isn't supported")
+                .help("remove `{ unique: true }` or store the unique key in a `table()`"));
+        }
+        let shadow_backed =
+            coll.editor && !coll.runtime_added && coll.taxonomy.is_none() && coll.commerce.is_none() && !coll.auth;
+        for field in fields {
+            let Some(col) = coll.columns.get(field) else {
+                continue;
+            };
+            if shadow_backed {
+                let phys = col.physical_name();
+                if coll.is_core_column(field)
+                    || col.derived
+                    || col.runtime_added
+                    || phys.eq_ignore_ascii_case("post_id")
+                    || phys.eq_ignore_ascii_case("_live")
+                {
+                    return Err(Diag::new(
+                        *span,
+                        format!(
+                            "unique `.index()` on a post-backed collection cannot include `{field}` (stored outside its shadow meta table)"
+                        ),
+                    )
+                    .help("use a `table()` for compound unique indexes over core fields, or index only custom meta fields"));
+                }
+            }
+            if col.derived {
+                return Err(Diag::new(
+                    *span,
+                    format!("unique index column `{field}` is a derived field and cannot be indexed"),
+                )
+                .help("index stored columns instead"));
+            }
+            match col.ty {
+                ColType::Integer
+                | ColType::Media
+                | ColType::File
+                | ColType::Real
+                | ColType::Boolean
+                | ColType::Timestamp
+                | ColType::Date
+                | ColType::Slug => {}
+                ColType::Text | ColType::Email | ColType::Url => {
+                    let bounded = col.unique
+                        || (col.ty == ColType::Text && col.enum_values.is_some())
+                        || col.rules.max.is_some_and(|m| m <= MAX_UNIQUE_TEXT);
+                    if !bounded {
+                        return match col.rules.max {
+                            Some(max) => Err(Diag::new(
+                                *span,
+                                format!(
+                                    "unique index text columns are limited to 191 characters on MySQL (`{field}` has `.max({max})`)"
+                                ),
+                            )
+                            .help(format!("change `{field}` to `.max(191)` (or a smaller limit)"))),
+                            None => Err(Diag::new(
+                                *span,
+                                format!(
+                                    "unique index text columns are limited to 191 characters on MySQL (`{field}`); add `.max(191)`"
+                                ),
+                            )
+                            .help(format!("add `.max(191)` (or a smaller limit) to `{field}`"))),
+                        };
+                    }
+                }
+                other => {
+                    return Err(Diag::new(
+                        *span,
+                        format!(
+                            "unique index column `{field}` has type `{}`, which MySQL cannot index",
+                            other.builder_name()
+                        ),
+                    )
+                    .help(
+                        "use an indexable column type (such as `f.text().max(191)`, `f.integer()`, `f.date()`, or `f.timestamp()`)",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, default_name: &str) -> Result<Extracted> {
     let Value::Object(cfg) = config else {
         return Err(Diag::new(
@@ -387,7 +505,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                 return Err(Diag::new(
                     dir_span,
                     format!(
-                        "`dir` must be a relative directory string like \"sp\" or \"cms\", not {}",
+                        "`dir` must be a relative directory string like \"sp\", \"cms\", or \".\", not {}",
                         other.describe()
                     ),
                 ));
@@ -745,10 +863,13 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                 }
                 url_shapes.push((format!("`{}`", kind.key), shape, c.span));
             }
+            validate_unique_indexes(kind, &c.indexes.borrow())?;
             continue;
         }
         if c.kind == StorageKind::Taxonomy {
             taxonomy_kind(&c, ev, &mut out, &mut url_shapes)?;
+            let coll = &out.schema.collections[c.table()];
+            validate_unique_indexes(coll, &c.indexes.borrow())?;
             continue;
         }
         let owner = Owner::Collection(c.table().to_string());
@@ -999,6 +1120,9 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                 coll.columns.insert("_live".into(), live);
             }
         }
+        // Validate declared unique indexes against MySQL indexability rules so a unique constraint
+        // is never silently omitted during migration planning.
+        validate_unique_indexes(coll, &c.indexes.borrow())?;
         // Validate resolved physical column names (ASCII case-insensitively) after system fields
         // are added so user `.column(...)` overrides and case-differing fields (`meta`/`META`)
         // cannot silently overwrite system columns or emit duplicate SQL columns.

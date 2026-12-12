@@ -128,6 +128,28 @@ final class Schema {
 		return $this->raw['collections'] ?? array();
 	}
 
+	/** Whether this app declares or uses WordPress's native `posts` collection. */
+	public function has_native_posts(): bool {
+		foreach ( $this->collections() as $collection ) {
+			if ( true === ( $collection['native'] ?? false ) && 'post' === ( $collection['wp']['postType'] ?? null ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/** Whether any collection in this app enables WordPress comments. */
+	public function has_comments(): bool {
+		foreach ( $this->collections() as $collection ) {
+			if ( true === ( $collection['comments'] ?? false ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	/**
 	 * `taxonomy()` kinds (docs/decisions/2026-11-11-authoring-surface.md, rulings 25-34): the same kind
 	 * shape as a collection, with `taxonomy => true` and `wp.taxonomy`. They live in core's term tables,
@@ -431,8 +453,12 @@ final class Schema {
 			?? throw HttpError::notFound( "Unknown action '$name'" );
 	}
 
-	/** Public description (§2): no function names, hooks, beforeCreateFills or WP identifiers. */
-	public function describe(): array {
+	/**
+	 * Pure in-memory collection and global metadata (no runtime diagnostics, DB queries, or extensions).
+	 *
+	 * @return array{collections: array<string, array>, globals: array<string, array>}
+	 */
+	public function describe_model(): array {
 		$collections = array();
 		foreach ( $this->kinds() as $name => $c ) {
 			$collections[ $name ] = array(
@@ -470,7 +496,19 @@ final class Schema {
 				'access' => array_map( self::access_summary( ... ), Access::globalRules( $g ) ),
 			) + ( isset( $g['ui'] ) ? array( 'ui' => $g['ui'] ) : array() );
 		}
-		$actions = array();
+
+		return array(
+			'collections' => $collections,
+			'globals'     => $globals,
+		);
+	}
+
+	/** Public description (§2): no function names, hooks, beforeCreateFills or WP identifiers. */
+	public function describe(): array {
+		$model       = $this->describe_model();
+		$collections = $model['collections'];
+		$globals     = $model['globals'];
+		$actions     = array();
 		foreach ( $this->actions() as $name => $a ) {
 			$actions[ $name ] = array(
 				'input'      => array_map( self::public_column( ... ), $a['input'] ?? array() ),
@@ -647,7 +685,7 @@ final class Schema {
 			'real' => is_int( $v ) ? $v : ( is_float( $v ) && Js::isFinite( $v ) ? $v : throw $bad() ),
 			'text', 'richText' => is_string( $v ) ? $v : throw $bad(),
 			'email' => is_string( $v ) && filter_var( $v, FILTER_VALIDATE_EMAIL ) !== false ? $v : throw $bad(),
-			'url' => is_string( $v ) && preg_match( '#^https?://#i', $v ) && filter_var( $v, FILTER_VALIDATE_URL ) !== false ? $v : throw $bad(),
+			'url' => is_string( $v ) && self::is_url( $v ) ? $v : throw $bad(),
 			'slug' => is_string( $v ) && strlen( $v ) <= 200 && preg_match( self::SLUG_RE, $v ) ? $v : throw $bad(),
 			'boolean' => is_bool( $v ) ? $v : throw $bad(),
 			'timestamp' => self::timestamp( $v ) ?? throw $bad(),
@@ -875,6 +913,66 @@ final class Schema {
 		$leap         = 0 === $y % 4 && ( 0 !== $y % 100 || 0 === $y % 400 );
 
 		return $mo >= 1 && $mo <= 12 && $d >= 1 && $d <= array( 31, $leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 )[ $mo - 1 ];
+	}
+
+	/**
+	 * Absolute http(s) URL or IRI: starts with http:// or https:// (case-insensitive), contains no
+	 * ASCII control characters (\x00-\x1F, \x7F) or ASCII spaces, and validates once non-ASCII
+	 * UTF-8 bytes in userinfo/path/query/fragment are percent-encoded and IDN hosts are converted
+	 * to ASCII via UTS#46.
+	 */
+	private static function is_url( string $v ): bool {
+		if ( 1 !== preg_match( '//u', $v ) || 1 !== preg_match( '#^https?://#i', $v ) || 1 === preg_match( '/[\x00-\x20\x7F]/', $v ) ) {
+			return false;
+		}
+		if ( 1 !== preg_match( '#^(https?://)([^/?\#]*)(.*)$#is', $v, $m ) ) {
+			return false;
+		}
+		$scheme    = $m[1];
+		$authority = $m[2];
+		$rest      = $m[3];
+		$encode    = static fn ( string $s ): string => (string) preg_replace_callback(
+			'/[\x80-\xFF]/',
+			static fn ( array $b ): string => sprintf( '%%%02X', ord( $b[0] ) ),
+			$s
+		);
+
+		$userinfo = '';
+		$hostport = $authority;
+		$at       = strrpos( $authority, '@' );
+		if ( false !== $at ) {
+			$userinfo = $encode( substr( $authority, 0, $at ) ) . '@';
+			$hostport = substr( $authority, $at + 1 );
+		}
+		if ( '' === $hostport ) {
+			return false;
+		}
+		if ( '[' !== $hostport[0] ) {
+			$colon = strrpos( $hostport, ':' );
+			$host  = false === $colon ? $hostport : substr( $hostport, 0, $colon );
+			$port  = false === $colon ? '' : substr( $hostport, $colon );
+			if ( '' === $host ) {
+				return false;
+			}
+			if ( 1 === preg_match( '/[\x80-\xFF]/', $host ) ) {
+				$idna = \SpacePress\Vendor\Rowbot\Idna\Idna::toAscii(
+					$host,
+					array(
+						'UseSTD3ASCIIRules'       => true,
+						'Transitional_Processing' => false,
+						'VerifyDnsLength'         => true,
+					)
+				);
+				if ( $idna->hasErrors() || '' === $idna->getDomain() ) {
+					return false;
+				}
+				$host = $idna->getDomain();
+			}
+			$hostport = $host . $port;
+		}
+		$ascii = $scheme . $userinfo . $hostport . $encode( $rest );
+
+		return false !== filter_var( $ascii, FILTER_VALIDATE_URL );
 	}
 
 	/** Stored JSON text (written by this runtime, so valid; unreadable text decodes to null). */

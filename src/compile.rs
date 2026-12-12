@@ -1500,6 +1500,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 analysis,
                 root_pending: true,
                 template: false,
+                items: Vec::new(),
+                template_nulls: Vec::new(),
+                template_reactive: Vec::new(),
+                template_read: None,
             });
         }
         self.current = name.clone();
@@ -2217,7 +2221,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let _ = writeln!(body, "\treturn {};", v.php);
             }
             FnBody::Block(stmts) if self.client.is_some() => {
-                let rewritten = Self::client_server_body(stmts, &self.client.as_ref().expect("client").analysis);
+                let rewritten = Self::client_server_body(stmts, &self.client().analysis);
                 body.push_str(&self.block(&rewritten, 1)?);
                 if self.note_fallthrough(&rewritten, f.span)? {
                     body.push_str("\treturn \\SpacePress\\JsUndefined::Value;\n");
@@ -2361,7 +2365,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
         for s in fx.scopes.iter().rev() {
             if let Some(l) = s.get(name) {
                 require_initialized_local(name, l, span)?;
-                return Ok(Resolved::Local(l.clone()));
+                let l = l.clone();
+                if let Some(ctx) = self.client.as_mut() {
+                    ctx.note_template_read(name, span, &l.php);
+                }
+                return Ok(Resolved::Local(l));
             }
         }
         let mut functions = vec![fx.function];
@@ -2417,6 +2425,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
                 cur = c.outer.as_deref_mut();
             }
+            if let Some(ctx) = self.client.as_mut() {
+                ctx.note_template_read(name, span, &l.php);
+            }
             return Ok(Resolved::Local(l));
         }
         if let Some((b, scope)) = fx.env.lookup_with_scope(name) {
@@ -2428,6 +2439,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
             let module = fx.module;
+            if let Some(ctx) = self.client.as_mut()
+                && ctx.template
+                && ctx.template_read.is_none()
+                && ctx.analysis.bindings.get(name) == Some(&crate::client_component::Binding::Shared)
+            {
+                ctx.template_read = Some((name.to_string(), span, false));
+            }
             if self.ev.program().modules[module].dynamic
                 && let Some(cell) = module_binding_cell(name, &b, scope, module)
                 && self.effects.module_binding_reassigned(&cell, name)
@@ -8140,11 +8158,56 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 ))
             }
             JsxKind::Fragment => {
-                let children = self.jsx_children(&jsx.children)?;
+                let children = self.jsx_client_children(&jsx.children, false)?.0;
                 Ok(Out::atom(self.fold_children(children), Ty::Html))
             }
             JsxKind::Intrinsic(tag) => self.jsx_element(tag, jsx, span),
         }
+    }
+
+    /// JSX children, with a client component's reactive lists, conditionals and text bound to
+    /// directives. Also returns the `data-wp-text` reference when the only child is reactive text.
+    fn jsx_client_children(&mut self, children: &[Expr], alone: bool) -> Result<(Vec<String>, Option<String>)> {
+        let mut out = Vec::new();
+        let mut text_directive = None;
+        for child in children {
+            if let ExprKind::Str(text) = &child.kind {
+                out.push(format!("\\SpacePress\\Html::raw({})", php_str(&jsx_escape(text))));
+                continue;
+            }
+            // A list or conditional over state: the server renders it now, and the browser
+            // re-renders it from a `<template>` when the state changes.
+            if let Some(reactive) = self.client_reactive(child)? {
+                out.push(self.client_reactive_php(child, reactive)?);
+                continue;
+            }
+            let (v, read) = self.own_template_read(|c| {
+                let v = c.expr(child)?;
+                let v = c.finish_value(v, child.span)?;
+                c.jsx_child_type(&v.ty, child.span)?;
+                Ok(v)
+            });
+            let v = v?;
+            let Some(ctx) = self.client.as_mut() else {
+                out.push(v.php);
+                continue;
+            };
+            let reactive = !ty_non_scalar_child(&v.ty) && ctx.reactive(child);
+            // Reactive text inside a template prints `''`, so the PHP that read its value never runs.
+            if !(reactive && ctx.template) && ctx.template_read.is_none() {
+                ctx.template_read = read;
+            }
+            if !reactive {
+                out.push(v.php);
+                continue;
+            }
+            let (php, directive) = self.client_text(child, v.php, alone)?;
+            if let Some(r) = directive {
+                text_directive = Some(r);
+            }
+            out.push(php);
+        }
+        Ok((merge_static(out), text_directive))
     }
 
     fn jsx_children(&mut self, children: &[Expr]) -> Result<Vec<String>> {
@@ -8314,11 +8377,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     // left to its directive: the server has no item to compute it from. A style
                     // object keeps the properties that don't change.
                     let value = match self.client.as_ref() {
-                        Some(ctx) if ctx.template && ctx.analysis.reactive(value) => match &value.kind {
+                        Some(ctx) if ctx.template && ctx.reactive(value) => match &value.kind {
                             ExprKind::Object(props) if name.eq_ignore_ascii_case("style") => {
                                 let fixed: Vec<Prop> = props
                                     .iter()
-                                    .filter(|p| !matches!(p, Prop::KV(_, v) if ctx.analysis.reactive(v)))
+                                    .filter(|p| !matches!(p, Prop::KV(PropKey::Static(_), v) if ctx.reactive(v)))
                                     .cloned()
                                     .collect();
                                 &Expr {
@@ -8326,6 +8389,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                                     span: value.span,
                                 }
                             }
+                            // Non-literal `style={propStyle}` never changes on the client when it
+                            // reads only props/literals; keep it in PHP instead of skipping it.
+                            _ if name.eq_ignore_ascii_case("style") && !ctx.is_dynamic(value) => value,
                             _ => continue,
                         },
                         _ => value,
@@ -8415,26 +8481,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let mut client_children = None;
         if self.client.is_some() && !RAW_TEXT_TAGS.contains(&folded_tag.as_str()) {
             let alone = jsx.children.len() == 1;
-            let mut out = Vec::new();
-            for child in &jsx.children {
-                if let ExprKind::Str(text) = &child.kind {
-                    out.push(format!("\\SpacePress\\Html::raw({})", php_str(&jsx_escape(text))));
-                    continue;
-                }
-                // A list or conditional over state: the server renders it now, and the browser
-                // re-renders it from a `<template>` when the state changes.
-                if let Some(reactive) = self.client_reactive(child)? {
-                    out.push(self.client_reactive_php(child, reactive)?);
-                    continue;
-                }
-                let v = self.expr(child)?;
-                let v = self.finish_value(v, child.span)?;
-                self.jsx_child_type(&v.ty, child.span)?;
-                let (php, directive) = self.client_text(child, v.php, alone)?;
-                if let Some(r) = directive {
-                    entries.push(format!("'data-wp-text' => {}", php_str(&r)));
-                }
-                out.push(php);
+            let (out, text_directive) = self.jsx_client_children(&jsx.children, alone)?;
+            if let Some(r) = text_directive {
+                entries.push(format!("'data-wp-text' => {}", php_str(&r)));
             }
             client_children = Some(out);
         }
@@ -15410,6 +15459,18 @@ fn merge_static(parts: Vec<String>) -> Vec<String> {
         out.push(format!("\\SpacePress\\Html::raw({})", php_str(&markup)));
     }
     out
+}
+
+/// Whether `ty` may hold rendered HTML (`JSX.Element` / `ReactNode`) or an array/tuple:
+/// `data-wp-text` sets plain `textContent` and discards object/array results, which would wipe
+/// out server-rendered child elements or concatenated text arrays on hydration.
+fn ty_non_scalar_child(ty: &Ty) -> bool {
+    !ty.all(|t| {
+        !matches!(
+            t,
+            Ty::Html | Ty::Array(_) | Ty::NonEmptyArray(_) | Ty::Tuple(_) | Ty::ArrayLiteral(_)
+        )
+    })
 }
 
 fn jsx_escape(text: &str) -> String {

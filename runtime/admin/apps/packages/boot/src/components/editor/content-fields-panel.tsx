@@ -1,23 +1,23 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useEntityValidity } from '@spacepress-admin/admin-toolkit';
 import { registerPlugin } from '@wordpress/plugins';
 import { PluginDocumentSettingPanel, store as editorStore } from '@wordpress/editor';
 import { useParams } from '@wordpress/route';
 import { useSelect, useDispatch } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
-import {
-	EditingObjects,
-	Fields,
-	useFieldDrafts,
-	Loading,
-	collectionSpec,
-	fromNative,
-	native,
-	toNative,
-	useLoad,
-	object,
-	map,
-} from '@spacepress-admin/schema';
+
+type SchemaModule = typeof import('@spacepress-admin/schema');
+
+function nativePostType(collection: string): string | undefined {
+	const spAdmin = (window as { spAdmin?: unknown }).spAdmin;
+	if (!spAdmin || typeof spAdmin !== 'object') return undefined;
+	const nativeMap = (spAdmin as { native?: unknown }).native;
+	if (!nativeMap || typeof nativeMap !== 'object') return undefined;
+	const entry = (nativeMap as Record<string, unknown>)[collection];
+	if (!entry || typeof entry !== 'object') return undefined;
+	const postType = (entry as { postType?: unknown }).postType;
+	return typeof postType === 'string' ? postType : undefined;
+}
 
 function ContentFieldsPanel() {
 	const params = useParams({
@@ -31,17 +31,36 @@ function ContentFieldsPanel() {
 	if (!params?.collection || !params.slug) return null;
 	// PluginArea also renders before the native editor mounts. Resolving its record
 	// then would cache empty blocks before the editor's block types are registered.
-	if (String(postId) !== params.slug || postType !== native(params.collection)?.postType)
+	if (String(postId) !== params.slug || postType !== nativePostType(params.collection))
 		return null;
-	return <DocumentFields key={`${params.collection}/${params.slug}`} collection={params.collection} id={params.slug} />;
+	return (
+		<Suspense fallback={null}>
+			<LazyDocumentFields key={`${params.collection}/${params.slug}`} collection={params.collection} id={params.slug} />
+		</Suspense>
+	);
 }
 function DocumentFields({
 	collection,
 	id,
+	schemaMod,
 }: {
 	collection: string;
 	id: string;
+	schemaMod: SchemaModule;
 }) {
+	const {
+		EditingObjects,
+		Fields,
+		useFieldDrafts,
+		Loading,
+		collectionSpec,
+		fromNative,
+		native,
+		toNative,
+		useLoad,
+		object,
+		map,
+	} = schemaMod;
 	const [objects] = useState(() => new EditingObjects());
 	const { setIsEntityValid } = useEntityValidity();
 	const { lockPostSaving, unlockPostSaving, lockPostAutosaving, unlockPostAutosaving } = useDispatch(editorStore);
@@ -127,4 +146,14 @@ function DocumentFields({
 		</PluginDocumentSettingPanel>
 	);
 }
+
+const LazyDocumentFields = lazy(async () => {
+	const schemaMod = await import('@spacepress-admin/schema');
+	return {
+		default: function BoundDocumentFields(props: { collection: string; id: string }) {
+			return <DocumentFields {...props} schemaMod={schemaMod} />;
+		},
+	};
+});
+
 registerPlugin('spacepress-admin-content-fields', { render: ContentFieldsPanel });

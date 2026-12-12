@@ -1,7 +1,6 @@
 import { resolveSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 import { parse } from '@wordpress/block-serialization-default-parser';
-import { loadEditorAssets } from '@spacepress-admin/lazy-editor';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import type { RouteCanvas } from '../../store/types';
 
@@ -271,6 +270,7 @@ export async function canvasLoader(
 
 	// Core-data parses and caches a post's blocks when resolving its record.
 	// Register editor blocks before that first parse, including on direct loads.
+	const { loadEditorAssets } = await import( '@spacepress-admin/lazy-editor' );
 	await loadEditorAssets();
 
 	let postsToPreload: { postType: string; postId: string }[];

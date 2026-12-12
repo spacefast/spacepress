@@ -1,9 +1,7 @@
-import { entityEditorPath } from '@spacepress-admin/schema';
 import clsx from 'clsx';
-import { useEffect, useMemo, useRef } from 'react';
+import { lazy, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, useLinkProps } from '@wordpress/route';
 import { unlock, SiteIconBackButton } from '@spacepress-admin/admin-toolkit';
-import { withEditor, withStylesId } from '@spacepress-admin/lazy-editor';
 import { privateApis as editorPrivateApis } from '@wordpress/editor';
 import { __ } from '@wordpress/i18n';
 import { useMergeRefs, useRefEffect, usePrevious } from '@wordpress/compose';
@@ -19,6 +17,15 @@ const { Editor, FullscreenMode, BackButton, PreferencesModal } =
 	unlock( editorPrivateApis );
 /* eslint-enable @typescript-eslint/no-unsafe-assignment */
 
+type SiteEditorProps = {
+	settings: Record< string, unknown >;
+	postType: string;
+	postId: string;
+	templateId?: string;
+	isPreview?: boolean;
+	editLink?: string | null;
+};
+
 function SiteEditor( {
 	settings,
 	postType,
@@ -26,17 +33,13 @@ function SiteEditor( {
 	templateId,
 	isPreview = false,
 	editLink: requestedEditLink,
-}: {
-	settings: Record< string, unknown >;
-	postType: string;
-	postId: string;
-	templateId?: string;
-	isPreview?: boolean;
-	editLink?: string | null;
+	entityEditorPath,
+}: SiteEditorProps & {
+	entityEditorPath: ( postType: string, postId: string ) => string;
 } ) {
 	const editLink = requestedEditLink ?? entityEditorPath(postType, postId);
 	useIconLabelsPreference();
-	useRedirectOnSave( postType, postId );
+	useRedirectOnSave( postType, postId, entityEditorPath );
 	const navigate = useNavigate();
 	const iframeBodyRef = useRef< HTMLElement >();
 	const inertRef = useRefEffect(
@@ -80,7 +83,8 @@ function SiteEditor( {
 			postType,
 			postId,
 		},
-		isPreview
+		isPreview,
+		entityEditorPath
 	);
 	const allEditorSettings = useMemo( () => {
 		return {
@@ -130,4 +134,16 @@ function SiteEditor( {
 	);
 }
 
-export default withStylesId( withEditor( SiteEditor ) );
+const LazySiteEditor = lazy( async () => {
+	const [ { withEditor, withStylesId }, { entityEditorPath } ] =
+		await Promise.all( [
+			import( '@spacepress-admin/lazy-editor' ),
+			import( '@spacepress-admin/schema' ),
+		] );
+	function BoundSiteEditor( props: SiteEditorProps ) {
+		return <SiteEditor { ...props } entityEditorPath={ entityEditorPath } />;
+	}
+	return { default: withStylesId( withEditor( BoundSiteEditor ) ) };
+} );
+
+export default LazySiteEditor;

@@ -48,7 +48,6 @@ import Sidebar from '../sidebar';
 import { useCommands } from '../commands';
 import './style.scss';
 import { ErrorBoundary } from '../error-boundary';
-import { store as agentContextStore } from '@spacepress-admin/ai-agent';
 import { buildSitemapData, preloadSitemapData } from '../../utils/sitemap-context';
 import { store as rootStore } from '../../store';
 import UnsavedChangesWarning from '../unsaved-changes-warning';
@@ -205,16 +204,31 @@ function Root() {
 	}, [ location.pathname ] );
 
 	useEffect(() => {
-        if (!agentEnabled) return;
-        void preloadSitemapData();
-        void dispatch(agentContextStore).addContextEntry({
-            id: 'sitemap', type: 'sitemap',
-            getData: () => buildSitemapData(
-                selectStore(rootStore).getRoutes(), selectStore(rootStore).getMenuItems()
-            ),
-        });
-        return () => { void dispatch(agentContextStore).removeContextEntry('sitemap'); };
-    }, [agentEnabled]);
+		if (!agentEnabled) return;
+		let active = true;
+		let loadedStore:
+			| (typeof import('@spacepress-admin/ai-agent'))['store']
+			| undefined;
+		void preloadSitemapData();
+		void import('@spacepress-admin/ai-agent').then(({ store: agentContextStore }) => {
+			if (!active) return;
+			loadedStore = agentContextStore;
+			void dispatch(agentContextStore).addContextEntry({
+				id: 'sitemap',
+				type: 'sitemap',
+				getData: () => buildSitemapData(
+					selectStore(rootStore).getRoutes(),
+					selectStore(rootStore).getMenuItems()
+				),
+			});
+		}).catch(() => {});
+		return () => {
+			active = false;
+			if (loadedStore) {
+				void dispatch(loadedStore).removeContextEntry('sitemap');
+			}
+		};
+	}, [agentEnabled]);
 
 	const content = (
 		<>

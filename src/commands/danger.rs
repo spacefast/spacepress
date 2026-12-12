@@ -145,7 +145,10 @@ pub(crate) fn inspect_project(project: &Path) -> Result<Json, String> {
         }
     }
     let mut retired_tables = Vec::new();
-    for table in folded.retired_tables.keys() {
+    for (table, def) in &folded.retired_tables {
+        if migrate::is_system_table(def) {
+            continue;
+        }
         let retired_in = ops_files
             .iter()
             .rev()

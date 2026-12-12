@@ -766,7 +766,11 @@ impl<'p> Evaluator<'p> {
     /// run. An unknown name is refused at its import, with the closest registered name.
     pub fn bind_db(&mut self, kinds: &IndexMap<String, Value>) -> Result<(), Diag> {
         self.db_kinds = Some(kinds.clone());
-        let dir = self.program.layout.root().to_string();
+        let where_str = if self.program.layout.is_root() {
+            "the project root".to_string()
+        } else {
+            format!("a module under {}/", self.program.layout.root())
+        };
         for (scope, local, name, span) in std::mem::take(&mut self.db_imports) {
             let Some(value) = kinds.get(&name) else {
                 let mut d = Diag::new(span, format!("\"spacepress/server/db\" has no kind named `{name}`"));
@@ -774,7 +778,7 @@ impl<'p> Evaluator<'p> {
                     d = d.help(format!("did you mean `{s}`?"));
                 } else {
                     d = d.help(format!(
-                        "export the kind from a module under {dir}/, e.g. `export const posts = collection({{ ... }})`"
+                        "export the kind from {where_str}, e.g. `export const posts = collection({{ ... }})`"
                     ));
                 }
                 return Err(d);

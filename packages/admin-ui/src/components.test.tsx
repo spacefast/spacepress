@@ -1,0 +1,1425 @@
+import { useState } from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { SpacepressAdminClient, type AdminRequest, type AdminResponse } from "./client.js";
+import { CollectionList, type CollectionListQuery } from "./components/CollectionList.js";
+import {
+  CollectionOverview,
+  EditDocumentView,
+  GlobalDocumentView,
+  GlobalsOverview,
+  NewDocumentView,
+} from "./components/CollectionScreens.js";
+import { DocumentForm, type DocumentChangeHandle } from "./components/DocumentForm.js";
+import { Fields } from "./components/Fields.js";
+import { AdminClientProvider } from "./components/context.js";
+import { columns, type Collection, type Row } from "./model.js";
+
+function makeClient(
+  handler: (req: AdminRequest) => Promise<AdminResponse> | AdminResponse,
+  options?: {
+    role?: string;
+    native?: Record<string, { path: string; postType: string; terms: Record<string, string> }>;
+    readable?: string[];
+  },
+) {
+  return new SpacepressAdminClient({
+    transport: {
+      request: async (req) => handler(req),
+    },
+    role: options?.role ?? "admin",
+    native: options?.native,
+    readable: options?.readable,
+  });
+}
+
+const SAMPLE_COLLECTION: Collection = {
+  name: "articles",
+  label: "Articles",
+  primaryKey: "id",
+  title: "title",
+  slug: "slug",
+  ui: { description: "Editorial articles" },
+  access: { read: "anyone", create: "editor", update: "editor", delete: "admin" },
+  columns: columns({
+    id: { type: "integer", autoIncrement: true },
+    title: { type: "text", notNull: true },
+    slug: { type: "text" },
+    status: { type: "text", enum: ["draft", "published"], default: { value: "draft" } },
+    featured: { type: "boolean", default: { value: false } },
+    authorId: { type: "integer", references: { collection: "authors", column: "id" } },
+    meta: { type: "json" },
+  }),
+};
+
+describe("@spacepress/admin-ui components", () => {
+  test("Fields renders searchable ARIA combobox for references and clears selection", async () => {
+    const client = makeClient((req) => {
+      if (req.path === "/spacepress/v1") {
+        return {
+          status: 200,
+          headers: {},
+          body: {
+            data: {
+              kinds: {
+                authors: {
+                  type: "table",
+                  label: "Authors",
+                  primaryKey: "id",
+                  title: "name",
+                  columns: { id: { type: "integer" }, name: { type: "text" } },
+                  access: { read: "anyone" },
+                },
+              },
+              globals: {},
+            },
+          },
+        };
+      }
+      if (req.path.startsWith("/spacepress/v1/authors?")) {
+        const rows = req.path.includes("Ada")
+          ? [{ id: 42, name: "Ada Lovelace" }]
+          : [
+              { id: 42, name: "Ada Lovelace" },
+              { id: 7, name: "Grace Hopper" },
+            ];
+        return { status: 200, headers: {}, body: { data: rows } };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    function Harness() {
+      const [values, setValues] = useState<Row>({ authorId: null, featured: false });
+      return (
+        <AdminClientProvider client={client}>
+          <Fields
+            fields={columns({
+              authorId: { type: "integer", references: { collection: "authors", column: "id" } },
+              featured: { type: "boolean" },
+            })}
+            values={values}
+            onChange={(key, value) => setValues((prev) => ({ ...prev, [key]: value }))}
+          />
+          <output data-testid="values">{JSON.stringify(values)}</output>
+        </AdminClientProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    const combo = screen.getByRole("combobox", { name: "Author Id" });
+    await user.click(combo);
+    await user.type(combo, "Ada");
+    const option = await screen.findByRole("option", { name: "Ada Lovelace" });
+    await user.click(option);
+    expect(combo).toHaveValue("Ada Lovelace");
+    expect(JSON.parse(screen.getByTestId("values").textContent ?? "")).toEqual({
+      authorId: 42,
+      featured: false,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Clear Author Id" }));
+    expect(combo).toHaveValue("");
+    expect(JSON.parse(screen.getByTestId("values").textContent ?? "")).toEqual({
+      authorId: null,
+      featured: false,
+    });
+  });
+
+  test("DocumentForm tracks dirty/invalid JSON, sends only diffs on edit, and reports onChangeState", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const submitted: Row[] = [];
+    const savedResults: Row[] = [];
+    const states: DocumentChangeHandle[] = [];
+
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <DocumentForm
+          fields={columns({
+            title: { type: "text" },
+            meta: { type: "json" },
+          })}
+          initial={{ title: "Original", meta: { ok: true } }}
+          editing
+          disabled={false}
+          submit={async (changes) => {
+            submitted.push(changes);
+            return { title: String(changes.title ?? "Original"), meta: changes.meta ?? { ok: true } };
+          }}
+          onSaved={(result) => {
+            savedResults.push(result);
+          }}
+          onChangeState={(s) => {
+            states.push(s);
+          }}
+        />
+      </AdminClientProvider>,
+    );
+
+    const submitBtn = screen.getByRole("button", { name: "Save changes" });
+    expect(submitBtn).toBeDisabled();
+
+    const jsonBox = screen.getByRole("textbox", { name: "Meta" });
+    await user.clear(jsonBox);
+    await user.type(jsonBox, "not json");
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter valid JSON");
+    expect(states[states.length - 1]?.valid).toBe(false);
+    expect(states[states.length - 1]?.dirty).toBe(true);
+    expect(submitBtn).toBeDisabled();
+
+    await user.clear(jsonBox);
+    await user.click(jsonBox);
+    await user.paste('{"fixed":true}');
+    const titleBox = screen.getByRole("textbox", { name: "Title" });
+    await user.clear(titleBox);
+    await user.type(titleBox, "Updated");
+    expect(submitBtn).toBeEnabled();
+
+    await user.click(submitBtn);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved."));
+    expect(submitted).toEqual([{ meta: { fixed: true }, title: "Updated" }]);
+    await waitFor(() =>
+      expect(savedResults).toEqual([{ title: "Updated", meta: { fixed: true } }]),
+    );
+    expect(states[states.length - 1]?.dirty).toBe(false);
+  });
+
+  test("CollectionList supports status tabs, search, sorting, column visibility, links, and delete", async () => {
+    let rows: Row[] = [
+      { id: 1, title: "Alpha", slug: "alpha", status: "published", featured: true },
+      { id: 2, title: "Beta", slug: "beta", status: "draft", featured: false },
+    ];
+    const deleted: string[] = [];
+    const client = makeClient((req) => {
+      if (req.method === "DELETE") {
+        const id = req.path.split("/").pop() ?? "";
+        deleted.push(id);
+        rows = rows.filter((r) => String(r.id) !== id);
+        return { status: 204, headers: {}, body: null };
+      }
+      if (req.path.startsWith("/spacepress/v1/articles?")) {
+        return { status: 200, headers: {}, body: { data: rows } };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    const edited: Row[] = [];
+    let createdCount = 0;
+
+    function ListHarness() {
+      const [query, setQuery] = useState<CollectionListQuery>({ page: 1, perPage: 20 });
+      const [cols, setCols] = useState<string[]>(["status", "slug", "featured"]);
+      return (
+        <AdminClientProvider client={client}>
+          <CollectionList
+            collection={SAMPLE_COLLECTION}
+            query={query}
+            onQueryChange={setQuery}
+            onCreate={() => {
+              createdCount++;
+            }}
+            onEdit={(r) => edited.push(r)}
+            getRowHref={(r) => `/collections/articles/${String(r.id)}`}
+            visibleColumns={cols}
+            onVisibleColumnsChange={setCols}
+            isViewModified={cols.length !== 3}
+            onResetView={() => setCols(["status", "slug", "featured"])}
+          />
+        </AdminClientProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<ListHarness />);
+
+    const alphaLink = await screen.findByRole("link", { name: "Alpha" });
+    expect(alphaLink).toHaveAttribute("href", "/collections/articles/1");
+    await user.click(alphaLink);
+    expect(edited).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: "New Article" }));
+    expect(createdCount).toBe(1);
+
+    // Column visibility toggle & reset
+    expect(screen.getByRole("columnheader", { name: "Featured" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "View options" }));
+    const popover = screen.getByRole("dialog", { name: "View options" });
+    await user.click(within(popover).getByRole("button", { name: "Featured" }));
+    expect(screen.queryByRole("columnheader", { name: "Featured" })).not.toBeInTheDocument();
+    await user.click(within(popover).getByRole("button", { name: "Reset view" }));
+    expect(screen.getByRole("columnheader", { name: "Featured" })).toBeInTheDocument();
+
+    // Delete with confirmation dialog
+    const betaRow = screen.getByRole("row", { name: /Beta/ });
+    await user.click(within(betaRow).getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleted).toEqual(["2"]));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Beta" })).not.toBeInTheDocument());
+  });
+
+  test("CollectionList hides New button when listing fails with 403", async () => {
+    const client = makeClient(
+      () => ({ status: 403, headers: {}, body: { message: "Forbidden collection" } }),
+      { role: "subscriber" },
+    );
+    render(
+      <AdminClientProvider client={client}>
+        <CollectionList
+          collection={SAMPLE_COLLECTION}
+          query={{}}
+          onQueryChange={() => undefined}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Forbidden collection");
+    expect(screen.queryByRole("button", { name: /New Article/i })).not.toBeInTheDocument();
+  });
+
+  test("CollectionScreens render Overview, New, Edit, GlobalsOverview, and GlobalDocumentView", async () => {
+    const client = makeClient(
+      (req) => {
+        if (req.path === "/spacepress/v1") {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              data: {
+                kinds: {
+                  articles: {
+                    type: "table",
+                    label: "Articles",
+                    columns: { id: { type: "integer", autoIncrement: true }, title: { type: "text" } },
+                    access: { read: "anyone", create: "editor", update: "editor" },
+                  },
+                },
+                globals: {
+                  settings: {
+                    label: "Site Settings",
+                    fields: { tagline: { type: "text" } },
+                    access: { update: "editor" },
+                  },
+                  secret: {
+                    label: "Secret",
+                    fields: { token: { type: "text" } },
+                    access: { update: "admin" },
+                  },
+                },
+              },
+            },
+          };
+        }
+        if (req.path === "/spacepress/v1/settings" && req.method === "PATCH") {
+          return { status: 200, headers: {}, body: { data: { tagline: "Updated" } } };
+        }
+        if (req.path === "/spacepress/v1/settings") {
+          return { status: 200, headers: {}, body: { data: { tagline: "Hello" } } };
+        }
+        if (req.path === "/spacepress/v1/secret") {
+          return { status: 403, headers: {}, body: { message: "Forbidden" } };
+        }
+        if (req.path === "/spacepress/v1/articles" && req.method === "POST") {
+          return { status: 201, headers: {}, body: { data: { id: 99, title: "Fresh" } } };
+        }
+        if (req.path === "/spacepress/v1/articles/99") {
+          return { status: 200, headers: {}, body: { data: { id: 99, title: "Fresh" } } };
+        }
+        return { status: 404, headers: {}, body: {} };
+      },
+      { role: "editor", readable: ["articles"] },
+    );
+
+    const user = userEvent.setup();
+    const selected: string[] = [];
+    const { unmount } = render(
+      <AdminClientProvider client={client}>
+        <CollectionOverview
+          onSelectCollection={(name) => selected.push(name)}
+          getCollectionHref={(name) => `/collections/${name}`}
+        />
+      </AdminClientProvider>,
+    );
+    const card = await screen.findByRole("link", { name: /Articles/ });
+    await user.click(card);
+    expect(selected).toEqual(["articles"]);
+    unmount();
+
+    const created: Row[] = [];
+    const newView = render(
+      <AdminClientProvider client={client}>
+        <NewDocumentView
+          collection={SAMPLE_COLLECTION}
+          backHref="/collections/articles"
+          onBack={() => undefined}
+          onCreated={(row) => {
+            created.push(row);
+          }}
+        />
+      </AdminClientProvider>,
+    );
+    expect(screen.getByRole("link", { name: "Back to Articles" })).toHaveAttribute(
+      "href",
+      "/collections/articles",
+    );
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Fresh");
+    await user.click(screen.getByRole("button", { name: "Create Article" }));
+    await waitFor(() => expect(created).toEqual([{ id: 99, title: "Fresh" }]));
+    newView.unmount();
+
+    const editView = render(
+      <AdminClientProvider client={client}>
+        <EditDocumentView
+          collection={SAMPLE_COLLECTION}
+          id="99"
+          backHref="/collections/articles"
+          onBack={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+    expect(await screen.findByRole("textbox", { name: "Title" })).toHaveValue("Fresh");
+    editView.unmount();
+
+    const globalsView = render(
+      <AdminClientProvider client={client}>
+        <GlobalsOverview onSelectGlobal={(name) => selected.push(name)} />
+      </AdminClientProvider>,
+    );
+    expect(await screen.findByRole("button", { name: /Site Settings/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Secret/ })).not.toBeInTheDocument();
+    globalsView.unmount();
+
+    render(
+      <AdminClientProvider client={client}>
+        <GlobalDocumentView name="settings" />
+      </AdminClientProvider>,
+    );
+    const tagline = await screen.findByRole("textbox", { name: "Tagline" });
+    expect(tagline).toHaveValue("Hello");
+    await user.clear(tagline);
+    await user.type(tagline, "Updated");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved."));
+  });
+
+  test("NewDocumentView with state-backed onChangeState does not render-loop and saves cleanly", async () => {
+    const client = makeClient((req) => {
+      if (req.path === "/spacepress/v1/articles" && req.method === "POST") {
+        return { status: 201, headers: {}, body: { data: { id: 101, ...(req.body as Row) } } };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    let parentRenders = 0;
+    let bridgeUpdates = 0;
+    const created: Row[] = [];
+    let latestHandle: DocumentChangeHandle | null = null;
+
+    function BridgedHost() {
+      parentRenders++;
+      const [handle, setHandle] = useState<DocumentChangeHandle | null>(null);
+      latestHandle = handle;
+      return (
+        <AdminClientProvider client={client}>
+          <NewDocumentView
+            collection={SAMPLE_COLLECTION}
+            onBack={() => undefined}
+            onCreated={(row) => {
+              created.push(row);
+            }}
+            onChangeState={(next) => {
+              bridgeUpdates++;
+              setHandle(next);
+            }}
+          />
+          <output data-testid="dirty-flag">{String(Boolean(handle?.dirty))}</output>
+        </AdminClientProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<BridgedHost />);
+
+    expect(parentRenders).toBeLessThan(6);
+    expect(bridgeUpdates).toBe(1);
+    expect(screen.getByTestId("dirty-flag")).toHaveTextContent("false");
+    const initialSaveFn = latestHandle?.save;
+
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Stable");
+    expect(screen.getByTestId("dirty-flag")).toHaveTextContent("true");
+    expect(latestHandle?.save).toBe(initialSaveFn);
+    expect(parentRenders).toBeLessThan(12);
+
+    await user.click(screen.getByRole("button", { name: "Create Article" }));
+    await waitFor(() => expect(created).toEqual([{ id: 101, title: "Stable", status: "draft", featured: false }]));
+    await waitFor(() => expect(screen.getByTestId("dirty-flag")).toHaveTextContent("false"));
+    expect(parentRenders).toBeLessThan(20);
+  });
+
+  test("DocumentForm preserves edits/uploads arriving during an in-flight save and stays dirty", async () => {
+    let resolveUpload!: (res: AdminResponse) => void;
+    let resolveSave!: (row: Row) => void;
+    const saveCalls: Row[] = [];
+
+    const client = makeClient((req) => {
+      if (req.path === "/spacepress/v1/files/docs" && req.method === "POST") {
+        return new Promise<AdminResponse>((resolve) => {
+          resolveUpload = resolve;
+        });
+      }
+      if (req.path === "/spacepress/v1/files/docs/55") {
+        return {
+          status: 200,
+          headers: {},
+          body: { data: { id: 55, filename: "late.pdf", url: "https://example.test/late.pdf" } },
+        };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    const states: DocumentChangeHandle[] = [];
+    const user = userEvent.setup();
+    const { container } = render(
+      <AdminClientProvider client={client}>
+        <DocumentForm
+          fields={columns({
+            title: { type: "text" },
+            attachment: { type: "file", bucket: "docs" },
+          })}
+          initial={{ title: "Initial", attachment: null }}
+          editing
+          disabled={false}
+          submit={(changes) => {
+            saveCalls.push(changes);
+            return new Promise<Row>((resolve) => {
+              resolveSave = resolve;
+            });
+          }}
+          onChangeState={(s) => states.push(s)}
+        />
+      </AdminClientProvider>,
+    );
+
+    const titleBox = screen.getByRole("textbox", { name: "Title" });
+    await user.clear(titleBox);
+    await user.type(titleBox, "Edited");
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(saveCalls).toEqual([{ title: "Edited" }]);
+
+    // A file upload starts and completes while the save request is still in flight.
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["pdf"], "late.pdf", { type: "application/pdf" })] },
+    });
+    await act(async () => {
+      resolveUpload({ status: 201, headers: {}, body: { data: { id: 55, filename: "late.pdf" } } });
+    });
+
+    // Save request now resolves with server state that predates the late upload.
+    await act(async () => {
+      resolveSave({ title: "Edited", attachment: null });
+    });
+
+    // The late upload must survive on the form, keep it dirty, and not be wiped as Saved.
+    expect(await screen.findByRole("link", { name: "late.pdf" })).toHaveAttribute(
+      "href",
+      "https://example.test/late.pdf",
+    );
+    expect(states[states.length - 1]?.dirty).toBe(true);
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    // A second save submits only the surviving attachment change.
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(saveCalls[1]).toEqual({ attachment: 55 });
+    await act(async () => {
+      resolveSave({ title: "Edited", attachment: 55 });
+    });
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved."));
+    expect(states[states.length - 1]?.dirty).toBe(false);
+  });
+
+  test("CollectionList keeps search input mounted and focused while reloading", async () => {
+    let resolveSearch!: (res: AdminResponse) => void;
+    const client = makeClient((req) => {
+      if (req.path.includes("where=")) {
+        return new Promise<AdminResponse>((resolve) => {
+          resolveSearch = resolve;
+        });
+      }
+      return {
+        status: 200,
+        headers: {},
+        body: { data: [{ id: 1, title: "Alpha", slug: "alpha", status: "published" }] },
+      };
+    });
+
+    function SearchHarness() {
+      const [query, setQuery] = useState<CollectionListQuery>({ page: 1, perPage: 20 });
+      return (
+        <AdminClientProvider client={client}>
+          <CollectionList
+            collection={SAMPLE_COLLECTION}
+            query={query}
+            onQueryChange={setQuery}
+            onCreate={() => undefined}
+            onEdit={() => undefined}
+          />
+        </AdminClientProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<SearchHarness />);
+
+    await screen.findByRole("button", { name: "Alpha" });
+    const searchInput = screen.getByRole("searchbox", { name: "Search Articles" });
+    await user.click(searchInput);
+    await user.type(searchInput, "B");
+
+    // While loading, the loading indicator is shown AND focus stays on the same search input.
+    expect(screen.getByRole("status")).toHaveTextContent("Loading");
+    expect(document.activeElement).toBe(searchInput);
+
+    await act(async () => {
+      resolveSearch({
+        status: 200,
+        headers: {},
+        body: { data: [{ id: 2, title: "Beta", slug: "beta", status: "draft" }] },
+      });
+    });
+
+    await screen.findByRole("button", { name: "Beta" });
+    expect(document.activeElement).toBe(searchInput);
+    expect(searchInput).toHaveValue("B");
+  });
+
+  test("FileField exposes a keyboard-focusable upload button and rejects unsafe file URLs", async () => {
+    const client = makeClient((req) => {
+      if (req.path === "/spacepress/v1/files/docs/9") {
+        return {
+          status: 200,
+          headers: {},
+          body: { data: { id: 9, filename: "evil.pdf", url: "javascript:alert(1)" } },
+        };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    const { container } = render(
+      <AdminClientProvider client={client}>
+        <Fields
+          fields={columns({
+            doc: { type: "file", bucket: "docs" },
+          })}
+          values={{ doc: 9 }}
+          onChange={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    // Unsafe javascript: URL must render as plain text, not an anchor tag.
+    expect(await screen.findByText("evil.pdf")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "evil.pdf" })).not.toBeInTheDocument();
+
+    const uploadButton = screen.getByRole("button", { name: "Replace file" });
+    uploadButton.focus();
+    expect(document.activeElement).toBe(uploadButton);
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput).toHaveAttribute("tabindex", "-1");
+    expect(fileInput).toHaveAttribute("aria-hidden", "true");
+    expect(fileInput).toHaveClass("sp-ui-sr-only");
+  });
+
+  test("ReferenceField prevents form submission when pressing Enter while open", async () => {
+    const client = makeClient((req) => {
+      if (req.path === "/spacepress/v1") {
+        return {
+          status: 200,
+          headers: {},
+          body: {
+            data: {
+              kinds: {
+                authors: {
+                  type: "table",
+                  label: "Authors",
+                  primaryKey: "id",
+                  title: "name",
+                  columns: { id: { type: "integer" }, name: { type: "text" } },
+                  access: { read: "anyone" },
+                },
+              },
+              globals: {},
+            },
+          },
+        };
+      }
+      if (req.path.startsWith("/spacepress/v1/authors?")) {
+        return { status: 200, headers: {}, body: { data: [] } };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    let formSubmitted = 0;
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            formSubmitted++;
+          }}
+        >
+          <Fields
+            fields={columns({
+              authorId: { type: "integer", references: { collection: "authors", column: "id" } },
+            })}
+            values={{ authorId: null }}
+            onChange={() => undefined}
+          />
+          <button type="submit">Submit</button>
+        </form>
+      </AdminClientProvider>,
+    );
+
+    const combo = screen.getByRole("combobox", { name: "Author Id" });
+    await user.click(combo);
+    await user.type(combo, "Unknown{Enter}");
+    expect(formSubmitted).toBe(0);
+  });
+
+  test("CollectionList delete dialog focuses Cancel, closes on Escape restoring focus, refreshes on partial delete, and filters unsafe _link", async () => {
+    let rows: Row[] = [
+      {
+        id: 1,
+        title: "Alpha",
+        slug: "alpha",
+        status: "published",
+        _link: "https://example.test/alpha",
+      },
+      {
+        id: 2,
+        title: "Beta",
+        slug: "beta",
+        status: "draft",
+        _link: "javascript:alert(1)",
+      },
+    ];
+    const client = makeClient((req) => {
+      if (req.method === "DELETE" && req.path.endsWith("/1")) {
+        rows = rows.filter((r) => r.id !== 1);
+        return { status: 204, headers: {}, body: null };
+      }
+      if (req.method === "DELETE" && req.path.endsWith("/2")) {
+        return { status: 500, headers: {}, body: { message: "Locked record" } };
+      }
+      if (req.path.startsWith("/spacepress/v1/articles?")) {
+        return { status: 200, headers: {}, body: { data: rows } };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <CollectionList
+          collection={SAMPLE_COLLECTION}
+          query={{ page: 1, perPage: 20 }}
+          onQueryChange={() => undefined}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    const alphaRow = await screen.findByRole("row", { name: /Alpha/ });
+    expect(within(alphaRow).getByRole("link", { name: "View" })).toHaveAttribute(
+      "href",
+      "https://example.test/alpha",
+    );
+    const betaRow = screen.getByRole("row", { name: /Beta/ });
+    expect(within(betaRow).queryByRole("link", { name: "View" })).not.toBeInTheDocument();
+
+    // Open delete confirmation dialog: Cancel receives focus, Escape closes and restores focus.
+    const deleteTrigger = within(betaRow).getByRole("button", { name: "Delete" });
+    await user.click(deleteTrigger);
+
+    const dialog = screen.getByRole("dialog", { name: "Delete Article" });
+    const cancelBtn = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(cancelBtn);
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Delete Article" })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(deleteTrigger);
+
+    // Partial bulk delete: item 1 succeeds, item 2 fails -> error shown AND list reloads without item 1.
+    await user.click(screen.getByRole("checkbox", { name: "Select all Articles" }));
+    await user.click(screen.getByRole("button", { name: "Delete 2 selected" }));
+    const bulkDialog = screen.getByRole("dialog", { name: "Delete 2 Articles" });
+    await user.click(within(bulkDialog).getByRole("button", { name: "Delete" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Locked record");
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Alpha" })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: "Beta" })).toBeInTheDocument();
+  });
+
+  test("NewDocumentView blocks submit while a FileField upload is in flight, submits once with the uploaded ID, and never double-POSTs", async () => {
+    let resolveUpload!: (res: AdminResponse) => void;
+    const postBodies: Row[] = [];
+    const created: Row[] = [];
+    let latestHandle: DocumentChangeHandle | null = null;
+
+    const uploadCollection: Collection = {
+      name: "docs",
+      label: "Docs",
+      primaryKey: "id",
+      title: "title",
+      access: { read: "anyone", create: "editor", update: "editor" },
+      columns: columns({
+        id: { type: "integer", autoIncrement: true },
+        title: { type: "text", notNull: true },
+        attachment: { type: "file", bucket: "docs" },
+      }),
+    };
+
+    const client = makeClient((req) => {
+      if (req.path === "/spacepress/v1/files/docs" && req.method === "POST") {
+        return new Promise<AdminResponse>((resolve) => {
+          resolveUpload = resolve;
+        });
+      }
+      if (req.path === "/spacepress/v1/files/docs/77") {
+        return {
+          status: 200,
+          headers: {},
+          body: { data: { id: 77, filename: "spec.pdf", url: "https://example.test/spec.pdf" } },
+        };
+      }
+      if (req.path === "/spacepress/v1/docs" && req.method === "POST") {
+        const body = req.body as Row;
+        postBodies.push(body);
+        return { status: 201, headers: {}, body: { data: { id: 201, ...body } } };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    const user = userEvent.setup();
+    const { container } = render(
+      <AdminClientProvider client={client}>
+        <NewDocumentView
+          collection={uploadCollection}
+          onBack={() => undefined}
+          onCreated={(row) => {
+            created.push(row);
+          }}
+          onChangeState={(handle) => {
+            latestHandle = handle;
+          }}
+        />
+      </AdminClientProvider>,
+    );
+
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Spec");
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["pdf"], "spec.pdf", { type: "application/pdf" })] },
+    });
+
+    const createBtn = screen.getByRole("button", { name: "Create Doc" });
+    expect(createBtn).toBeDisabled();
+    expect(latestHandle?.saving).toBe(true);
+
+    // Programmatic save (e.g. leave-dialog Save) is also rejected while upload is pending.
+    await act(async () => {
+      await expect(latestHandle!.save()).rejects.toThrow(/Wait for file uploads to finish/);
+    });
+    expect(postBodies).toHaveLength(0);
+
+    // Once upload resolves, submit re-enables and sends a single POST with attachment: 77.
+    await act(async () => {
+      resolveUpload({ status: 201, headers: {}, body: { data: { id: 77, filename: "spec.pdf" } } });
+    });
+
+    expect(createBtn).toBeEnabled();
+    expect(latestHandle?.saving).toBe(false);
+
+    await user.click(createBtn);
+    await waitFor(() =>
+      expect(created).toEqual([{ id: 201, title: "Spec", attachment: 77 }]),
+    );
+    expect(postBodies).toEqual([{ title: "Spec", attachment: 77 }]);
+
+    // Create button is disabled after creation and any extra save call cannot double-POST.
+    expect(createBtn).toBeDisabled();
+    await act(async () => {
+      await expect(latestHandle!.save()).rejects.toThrow();
+    });
+    expect(postBodies).toHaveLength(1);
+  });
+
+  test("CollectionList steps back from page 2 to page 1 when the last item on page 2 is deleted", async () => {
+    let page1Rows: Row[] = [
+      { id: 1, title: "First", slug: "first", status: "published" },
+    ];
+    let page2Rows: Row[] = [
+      { id: 2, title: "Only On Page Two", slug: "second", status: "draft" },
+    ];
+    const client = makeClient((req) => {
+      if (req.method === "DELETE" && req.path.endsWith("/2")) {
+        page2Rows = [];
+        return { status: 204, headers: {}, body: null };
+      }
+      if (req.path.startsWith("/spacepress/v1/articles?")) {
+        const params = new URLSearchParams(req.path.split("?")[1] ?? "");
+        const offset = Number(params.get("offset") ?? "0");
+        return {
+          status: 200,
+          headers: {},
+          body: { data: offset === 0 ? page1Rows : page2Rows },
+        };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    function PagedHarness() {
+      const [query, setQuery] = useState<CollectionListQuery>({ page: 2, perPage: 1 });
+      return (
+        <AdminClientProvider client={client}>
+          <CollectionList
+            collection={SAMPLE_COLLECTION}
+            query={query}
+            onQueryChange={setQuery}
+            onCreate={() => undefined}
+            onEdit={() => undefined}
+          />
+          <output data-testid="current-page">{String(query.page ?? 1)}</output>
+        </AdminClientProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<PagedHarness />);
+
+    const row = await screen.findByRole("row", { name: /Only On Page Two/ });
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete Article" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(screen.getByTestId("current-page")).toHaveTextContent("1"));
+    expect(await screen.findByRole("button", { name: "First" })).toBeInTheDocument();
+  });
+
+  test("CollectionList empty page > 1 still renders a Previous page button if host does not change page", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: { data: [] } }));
+    const queries: CollectionListQuery[] = [];
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <CollectionList
+          collection={SAMPLE_COLLECTION}
+          query={{ page: 2, perPage: 20 }}
+          onQueryChange={(next) => queries.push(next)}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    const prevBtn = await screen.findByRole("button", { name: "Previous page" });
+    expect(queries.some((q) => q.page === 1)).toBe(true);
+    await user.click(prevBtn);
+    expect(queries[queries.length - 1]?.page).toBe(1);
+  });
+
+  test("CollectionList delete dialog traps focus inside dialog while deletion is pending", async () => {
+    let resolveDelete!: (res: AdminResponse) => void;
+    const client = makeClient((req) => {
+      if (req.method === "DELETE") {
+        return new Promise<AdminResponse>((resolve) => {
+          resolveDelete = resolve;
+        });
+      }
+      return {
+        status: 200,
+        headers: {},
+        body: { data: [{ id: 1, title: "Alpha", slug: "alpha", status: "published" }] },
+      };
+    });
+
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <CollectionList
+          collection={SAMPLE_COLLECTION}
+          query={{ page: 1, perPage: 20 }}
+          onQueryChange={() => undefined}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    const row = await screen.findByRole("row", { name: /Alpha/ });
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    const dialogBackdrop = screen.getByRole("dialog", { name: "Delete Article" });
+    await user.click(within(dialogBackdrop).getByRole("button", { name: "Delete" }));
+
+    // While deleting, both buttons are disabled and focus moves to the dialog container.
+    expect(within(dialogBackdrop).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(within(dialogBackdrop).getByRole("button", { name: "Deleting…" })).toBeDisabled();
+    expect(dialogBackdrop.contains(document.activeElement)).toBe(true);
+
+    // Tab and Shift+Tab must remain trapped inside the dialog while deleting.
+    await user.tab();
+    expect(dialogBackdrop.contains(document.activeElement)).toBe(true);
+    await user.tab({ shift: true });
+    expect(dialogBackdrop.contains(document.activeElement)).toBe(true);
+
+    await act(async () => {
+      resolveDelete({ status: 204, headers: {}, body: null });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Delete Article" })).not.toBeInTheDocument(),
+    );
+  });
+
+  test("nested FileField upload inside a group preserves sibling edits and marks a clean form dirty immediately", async () => {
+    let resolveUpload!: (res: AdminResponse) => void;
+    const submitted: Row[] = [];
+    const handles: DocumentChangeHandle[] = [];
+
+    const client = makeClient((req) => {
+      if (req.path === "/spacepress/v1/files/media" && req.method === "POST") {
+        return new Promise<AdminResponse>((resolve) => {
+          resolveUpload = resolve;
+        });
+      }
+      if (req.path === "/spacepress/v1/files/media/91") {
+        return {
+          status: 200,
+          headers: {},
+          body: { data: { id: 91, filename: "hero.png", url: "https://example.test/hero.png" } },
+        };
+      }
+      return { status: 404, headers: {}, body: {} };
+    });
+
+    const user = userEvent.setup();
+    const { container } = render(
+      <AdminClientProvider client={client}>
+        <DocumentForm
+          fields={columns({
+            hero: {
+              type: "group",
+              fields: {
+                image: { type: "file", bucket: "media" },
+                caption: { type: "text" },
+              },
+            },
+          })}
+          initial={{ hero: { image: null, caption: "Original" } }}
+          editing
+          disabled={false}
+          submit={async (changes) => {
+            submitted.push(changes);
+            return changes;
+          }}
+          onChangeState={(handle) => handles.push(handle)}
+        />
+      </AdminClientProvider>,
+    );
+
+    expect(handles[handles.length - 1]?.dirty).toBe(false);
+
+    // Start upload on a previously clean form: must immediately guard navigation (dirty + saving).
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["png"], "hero.png", { type: "image/png" })] },
+    });
+    expect(handles[handles.length - 1]?.dirty).toBe(true);
+    expect(handles[handles.length - 1]?.saving).toBe(true);
+
+    // Edit sibling caption while upload is in flight.
+    const captionInput = screen.getByRole("textbox", { name: "Caption" });
+    await user.clear(captionInput);
+    await user.type(captionInput, "Updated caption");
+
+    // Resolve upload: must merge image=91 WITHOUT clobbering the sibling caption edit.
+    await act(async () => {
+      resolveUpload({ status: 201, headers: {}, body: { data: { id: 91, filename: "hero.png" } } });
+    });
+
+    expect(captionInput).toHaveValue("Updated caption");
+    expect(await screen.findByRole("link", { name: "hero.png" })).toHaveAttribute(
+      "href",
+      "https://example.test/hero.png",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(submitted).toEqual([{ hero: { image: 91, caption: "Updated caption" } }]),
+    );
+  });
+
+  test("DocumentForm catches synchronous onSaved throws without crashing", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <DocumentForm
+          fields={columns({ title: { type: "text" } })}
+          initial={{ title: "" }}
+          editing={false}
+          disabled={false}
+          submit={async (values) => ({ id: 1, ...values })}
+          onSaved={() => {
+            throw new Error("Sync boom");
+          }}
+        />
+      </AdminClientProvider>,
+    );
+
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Hello");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sync boom");
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Hello");
+  });
+
+  test("CollectionList empty-page recovery steps 3 -> 2 and stops on populated page 2", async () => {
+    const requestedOffsets: number[] = [];
+    const client = makeClient(async (req) => {
+      const params = new URLSearchParams(req.path.split("?")[1] ?? "");
+      const offset = Number(params.get("offset") ?? "0");
+      requestedOffsets.push(offset);
+      // Delay page 2 slightly so stale page 3 empty state is observed across the page=2 render.
+      if (offset === 1) {
+        await Promise.resolve();
+        return {
+          status: 200,
+          headers: {},
+          body: { data: [{ id: 2, title: "Page Two Item", slug: "p2", status: "published" }] },
+        };
+      }
+      if (offset === 0) {
+        return {
+          status: 200,
+          headers: {},
+          body: { data: [{ id: 1, title: "Page One Item", slug: "p1", status: "published" }] },
+        };
+      }
+      return { status: 200, headers: {}, body: { data: [] } };
+    });
+
+    function Page3Harness() {
+      const [query, setQuery] = useState<CollectionListQuery>({ page: 3, perPage: 1 });
+      return (
+        <AdminClientProvider client={client}>
+          <CollectionList
+            collection={SAMPLE_COLLECTION}
+            query={query}
+            onQueryChange={setQuery}
+            onCreate={() => undefined}
+            onEdit={() => undefined}
+          />
+          <output data-testid="page-num">{String(query.page)}</output>
+        </AdminClientProvider>
+      );
+    }
+
+    render(<Page3Harness />);
+    expect(await screen.findByRole("button", { name: "Page Two Item" })).toBeInTheDocument();
+    expect(screen.getByTestId("page-num")).toHaveTextContent("2");
+    expect(requestedOffsets).toEqual([2, 1]);
+  });
+
+  test("CollectionList View options exposes Items per page control and resets to page 1", async () => {
+    const requestedLimits: string[] = [];
+    const client = makeClient((req) => {
+      const params = new URLSearchParams(req.path.split("?")[1] ?? "");
+      requestedLimits.push(params.get("limit") ?? "");
+      return {
+        status: 200,
+        headers: {},
+        body: { data: [{ id: 1, title: "Alpha", slug: "alpha", status: "published" }] },
+      };
+    });
+
+    function PerPageHarness() {
+      const [query, setQuery] = useState<CollectionListQuery>({ page: 2, perPage: 20 });
+      return (
+        <AdminClientProvider client={client}>
+          <CollectionList
+            collection={SAMPLE_COLLECTION}
+            query={query}
+            onQueryChange={setQuery}
+            onCreate={() => undefined}
+            onEdit={() => undefined}
+          />
+          <output data-testid="query-out">{JSON.stringify(query)}</output>
+        </AdminClientProvider>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<PerPageHarness />);
+    await screen.findByRole("button", { name: "Alpha" });
+
+    await user.click(screen.getByRole("button", { name: "View options" }));
+    const popover = screen.getByRole("dialog", { name: "View options" });
+    await user.click(within(popover).getByRole("radio", { name: "50" }));
+
+    expect(JSON.parse(screen.getByTestId("query-out").textContent ?? "")).toMatchObject({
+      page: 1,
+      perPage: 50,
+    });
+    await waitFor(() => expect(requestedLimits).toContain("51"));
+  });
+
+  test("CollectionList restricts sorting to SQL-sortable columns, formats array values as item counts, and renders null booleans as em dash", async () => {
+    const richCollection: Collection = {
+      name: "guides",
+      label: "Guides",
+      primaryKey: "id",
+      title: "title",
+      ui: { defaultColumns: ["tags", "featured", "steps", "meta", "sections", "summary"] },
+      access: { read: "anyone" },
+      columns: columns({
+        id: { type: "integer", autoIncrement: true },
+        title: { type: "text" },
+        tags: { type: "select", multiple: true, enum: ["news", "guide", "tutorial"] },
+        featured: { type: "boolean" },
+        steps: { type: "repeater", fields: { label: { type: "text" } } },
+        meta: { type: "group", fields: { note: { type: "text" } } },
+        sections: { type: "blocks", layouts: { text: { body: { type: "text" } } } },
+        summary: { type: "text" },
+      }),
+    };
+
+    const client = makeClient(() => ({
+      status: 200,
+      headers: {},
+      body: {
+        data: [
+          {
+            id: 1,
+            title: "Guide A",
+            tags: ["news", "guide"],
+            featured: true,
+            steps: [{ label: "Step 1" }],
+            meta: { note: "hi" },
+            sections: [],
+            summary: "First",
+          },
+          {
+            id: 2,
+            title: "Guide B",
+            tags: ["news"],
+            featured: false,
+            steps: [],
+            meta: null,
+            sections: [],
+            summary: "Second",
+          },
+          {
+            id: 3,
+            title: "Guide C",
+            tags: [],
+            featured: null,
+            steps: [],
+            meta: null,
+            sections: [],
+            summary: "Third",
+          },
+          {
+            id: 4,
+            title: "Guide D",
+            tags: ["news", "guide", "tutorial"],
+            // featured omitted -> undefined
+            steps: [],
+            meta: null,
+            sections: [],
+            summary: "Fourth",
+          },
+        ],
+      },
+    }));
+
+    const queryChanges: CollectionListQuery[] = [];
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <CollectionList
+          collection={richCollection}
+          query={{ page: 1, perPage: 20 }}
+          onQueryChange={(next) => queryChanges.push(next)}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    const rowA = await screen.findByRole("row", { name: /Guide A/ });
+    const rowB = screen.getByRole("row", { name: /Guide B/ });
+    const rowC = screen.getByRole("row", { name: /Guide C/ });
+    const rowD = screen.getByRole("row", { name: /Guide D/ });
+
+    // Array values (e.g. select().many()) render as item counts / em dash when empty.
+    expect(within(rowA).getByText("2 items")).toBeInTheDocument();
+    expect(within(rowB).getByText("1 item")).toBeInTheDocument();
+    expect(within(rowD).getByText("3 items")).toBeInTheDocument();
+
+    // Booleans render Yes for true, No for false, and em dash for null / undefined.
+    expect(within(rowA).getByText("Yes")).toBeInTheDocument();
+    expect(within(rowB).getByText("No")).toBeInTheDocument();
+    expect(within(rowC).queryByText("No")).not.toBeInTheDocument();
+    expect(within(rowC).queryByText("Yes")).not.toBeInTheDocument();
+    expect(within(rowD).queryByText("No")).not.toBeInTheDocument();
+    expect(within(rowD).queryByText("Yes")).not.toBeInTheDocument();
+    expect(within(rowC).getAllByText("—").length).toBeGreaterThanOrEqual(2);
+
+    // Non-SQL-sortable columns (repeater, group, blocks, select/multiple) have plain text headers, not sort buttons.
+    for (const label of ["Steps", "Meta", "Sections", "Tags"]) {
+      const header = screen.getByRole("columnheader", { name: label });
+      expect(within(header).queryByRole("button")).not.toBeInTheDocument();
+      await user.click(header);
+    }
+    expect(queryChanges).toHaveLength(0);
+
+    // Scalar columns (Summary, Featured, Title) remain sortable.
+    const summaryHeader = screen.getByRole("columnheader", { name: "Summary" });
+    await user.click(within(summaryHeader).getByRole("button", { name: "Summary" }));
+    expect(queryChanges).toEqual([
+      expect.objectContaining({ page: 1, orderBy: "summary", direction: "desc" }),
+    ]);
+  });
+
+  test("CollectionList honors commerce sort allowlists (paidAt non-sortable, createdAt sortable on orders; authored meta sortable, url non-sortable on products)", async () => {
+    const ordersCollection: Collection = {
+      name: "orders",
+      label: "Orders",
+      primaryKey: "id",
+      commerce: "order",
+      ui: { defaultColumns: ["status", "createdAt", "paidAt", "paymentMethod", "total"] },
+      access: { read: "admin" },
+      columns: columns({
+        id: { type: "integer", autoIncrement: true },
+        status: { type: "text" },
+        createdAt: { type: "timestamp" },
+        paidAt: { type: "timestamp" },
+        paymentMethod: { type: "text" },
+        total: { type: "text" },
+      }),
+    };
+    const productsCollection: Collection = {
+      name: "products",
+      label: "Products",
+      primaryKey: "id",
+      title: "name",
+      commerce: "product",
+      ui: { defaultColumns: ["price", "url", "brand"] },
+      access: { read: "anyone" },
+      columns: columns({
+        id: { type: "integer", autoIncrement: true },
+        name: { type: "text" },
+        price: { type: "text" },
+        url: { type: "url" },
+        brand: { type: "text", commerceMeta: true },
+      }),
+    };
+
+    const client = makeClient((req) => {
+      if (req.path.startsWith("/spacepress/v1/orders?")) {
+        return {
+          status: 200,
+          headers: {},
+          body: {
+            data: [
+              {
+                id: 10,
+                status: "completed",
+                createdAt: "2026-05-01T10:00:00Z",
+                paidAt: "2026-05-01T10:05:00Z",
+                paymentMethod: "stripe",
+                total: "42.00",
+              },
+            ],
+          },
+        };
+      }
+      return {
+        status: 200,
+        headers: {},
+        body: {
+          data: [
+            { id: 1, name: "Mug", price: "15.00", url: "https://example.test/mug", brand: "Acme" },
+          ],
+        },
+      };
+    });
+
+    const queryChanges: CollectionListQuery[] = [];
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <AdminClientProvider client={client}>
+        <CollectionList
+          collection={ordersCollection}
+          query={{ page: 1, perPage: 20 }}
+          onQueryChange={(next) => queryChanges.push(next)}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    await screen.findByRole("button", { name: "10" });
+
+    // Non-allowed order columns render plain text headers without sort buttons.
+    for (const label of ["Paid At", "Payment Method"]) {
+      const header = screen.getByRole("columnheader", { name: label });
+      expect(within(header).queryByRole("button")).not.toBeInTheDocument();
+      await user.click(header);
+    }
+    expect(queryChanges).toHaveLength(0);
+
+    // Allowed order column (Created At) remains sortable.
+    const createdHeader = screen.getByRole("columnheader", { name: "Created At" });
+    await user.click(within(createdHeader).getByRole("button", { name: "Created At" }));
+    expect(queryChanges).toEqual([
+      expect.objectContaining({ page: 1, orderBy: "createdAt", direction: "desc" }),
+    ]);
+    unmount();
+
+    // Products: url is not sortable; price and commerceMeta brand are sortable.
+    queryChanges.length = 0;
+    render(
+      <AdminClientProvider client={client}>
+        <CollectionList
+          collection={productsCollection}
+          query={{ page: 1, perPage: 20 }}
+          onQueryChange={(next) => queryChanges.push(next)}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+        />
+      </AdminClientProvider>,
+    );
+
+    await screen.findByRole("button", { name: "Mug" });
+    const urlHeader = screen.getByRole("columnheader", { name: "Url" });
+    expect(within(urlHeader).queryByRole("button")).not.toBeInTheDocument();
+
+    const brandHeader = screen.getByRole("columnheader", { name: "Brand" });
+    await user.click(within(brandHeader).getByRole("button", { name: "Brand" }));
+    expect(queryChanges).toEqual([
+      expect.objectContaining({ page: 1, orderBy: "brand", direction: "desc" }),
+    ]);
+  });
+});

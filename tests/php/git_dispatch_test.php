@@ -183,7 +183,11 @@ $wp                          = wpSite(
 );
 $db                          = $wp->app()->db;
 $coreSecrets                 = class_exists( 'SpacePress_Test_Secrets' );
-putenv( "SP_GITHUB_API_URL=http://127.0.0.1:$port" );
+// The stand-in answers as `github.test` on loopback. A site plugin's `sp_fetch_resolve` and
+// `sp_fetch_allow_address` open that one name, as for fetch(); every other private address stays refused.
+add_filter( 'sp_fetch_resolve', static fn ( $answer, $host ) => 'github.test' === $host ? array( '127.0.0.1' ) : $answer, 10, 2 );
+add_filter( 'sp_fetch_allow_address', static fn ( $open, $address, $host ) => $open || ( 'github.test' === $host && '127.0.0.1' === $address ), 10, 3 );
+putenv( "SP_GITHUB_API_URL=http://github.test:$port" );
 putenv( 'SP_NOW=2026-11-13T10:00:00.000Z' );
 
 $pending = static fn () => $wp->sql( "SELECT * FROM {prefix}sp__jobs WHERE `job` = ? AND `state` IN ('pending', 'running', 'failed') ORDER BY `createdAt`", array( GitDispatch::JOB ) );
@@ -380,6 +384,20 @@ $run = \SpacePress\Jobs\Runner::run( $next[0]['id'] );
 check( "GitHub's refusal fails the attempt with a hint, without the token", ( $run['state'] ?? null ) === 'failed' && str_contains( $run['error'] ?? '', '403' ) && ! str_contains( $run['error'] ?? '', 'ghp_' ), $run );
 $log = $received();
 eq( '…sent with the environment token', end( $log )['headers']['authorization'] ?? null, 'Bearer ghp_from_env' );
+
+// SP_GITHUB_API_URL gets fetch()'s address policy: a loopback, private or link-local API is refused
+// before any connection, and the token goes nowhere.
+unlink( "$inbox/status" );
+putenv( 'SP_NOW=2026-11-13T11:00:00.000Z' );
+$refused = array();
+foreach ( array( "http://127.0.0.1:$port", 'http://10.0.0.5:8080', 'http://169.254.169.254' ) as $api ) {
+	putenv( "SP_GITHUB_API_URL=$api" );
+	$run       = \SpacePress\Jobs\Runner::run( $next[0]['id'] );
+	$refused[] = ( $run['state'] ?? null ) === 'failed' && str_contains( $run['error'] ?? '', 'not permitted' );
+}
+eq( 'a dispatch to a loopback, private or link-local API is refused', $refused, array( true, true, true ) );
+eq( '…and reaches nothing', count( $received() ), count( $log ) );
+putenv( "SP_GITHUB_API_URL=http://github.test:$port" );
 putenv( 'SP_GITHUB_DISPATCH_TOKEN' );
 
 [$code, $out] = $wp->cli( 'git-dispatch', 'clear', '--token' );

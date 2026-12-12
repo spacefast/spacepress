@@ -18,7 +18,7 @@ async function hideColumn(page: Page, label: string) {
 	await expect(page.getByRole('columnheader', { name: label, exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'View options', exact: true }).click();
 	const saved = page.waitForResponse(r => r.url().includes('/wp/v2/users/') && r.request().method() === 'POST');
-	await page.locator('.dataviews-view-config').getByRole('button', { name: label, exact: true }).click();
+	await page.locator('.dataviews-view-config, .sp-ui-view-config').getByRole('button', { name: label, exact: true }).click();
 	expect((await saved).ok()).toBe(true);
 	await page.keyboard.press('Escape');
 	await expect(page.getByRole('columnheader', { name: label, exact: true })).toHaveCount(0);

@@ -120,6 +120,7 @@ final class DestructiveMigrations implements MigrationProvider {
 		$retiredColumns = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$retiredTables  = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$physical_names = array();
+		$system_tables  = array();
 
 		foreach ( $by_id as $id => $file ) {
 			$doc = json_decode( (string) file_get_contents( $file ), true );
@@ -148,6 +149,14 @@ final class DestructiveMigrations implements MigrationProvider {
 								$storage              = is_string( $def['storageName'] ?? null ) && '' !== $def['storageName'] ? $def['storageName'] : $t;
 								$physical_names[ $t ] = '{prefix}sp_' . $storage;
 							}
+							if ( ! empty( $def['system'] ) ) {
+								$system_tables[ $t ] = true;
+								if ( 'tp__revisions' === $t ) {
+									$system_tables['sp__revisions'] = true;
+								}
+							} else {
+								unset( $system_tables[ $t ] );
+							}
 							unset( $retiredTables[ $t ] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 						}
 						break;
@@ -168,7 +177,7 @@ final class DestructiveMigrations implements MigrationProvider {
 						unset( $retiredColumns[ "$t.$c" ] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 						break;
 					case 'retireTable':
-						if ( '' !== $t ) {
+						if ( '' !== $t && empty( $system_tables[ $t ] ) ) {
 							if ( is_string( $op['physicalTable'] ?? null ) && '' !== $op['physicalTable'] ) {
 								$physical_names[ $t ] = $op['physicalTable'];
 							}

@@ -12,8 +12,9 @@ class HttpError extends \Exception {
 		public readonly string $errorCode, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		string $message,
 		public readonly ?string $pointer = null,
+		?\Throwable $previous = null,
 	) {
-		parent::__construct( $message );
+		parent::__construct( $message, 0, $previous );
 	}
 
 	public static function invalidInput( string $message, ?string $pointer = null ): self {

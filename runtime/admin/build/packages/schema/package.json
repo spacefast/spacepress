@@ -9,6 +9,7 @@
 	},
 	"license": "GPL-2.0-or-later",
 	"dependencies": {
+		"@spacepress/admin-ui": "workspace:*",
 		"@wordpress/api-fetch": "catalog:",
 		"@wordpress/components": "catalog:",
 		"@wordpress/html-entities": "catalog:",

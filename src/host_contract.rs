@@ -72,6 +72,11 @@ pub const HOOKS: &[(&str, &str, &str)] = &[
         "the URL the private-files probe fetches, when the public URL is not reachable from the server",
     ),
     (
+        "sp_private_dir",
+        "filter",
+        "optional: the directory private files (`files()` buckets with local uploads) are kept in, outside anything the web server serves. Returning one replaces `wp-content/uploads/spacepress-private`, its `.htaccess` and the probe: the host vouches that the directory is never served directly. Set it before a site stores any private file; files already under the default directory are not moved",
+    ),
+    (
         "sp_prebuild_url",
         "filter",
         "the URL a prebuilt page is rendered from, when the site cannot reach its own address (`output: \"server\"` with `prerender`)",
@@ -114,7 +119,7 @@ pub const HOOKS: &[(&str, &str, &str)] = &[
     (
         "sp_fetch_allow_address",
         "filter",
-        "allows an outgoing `fetch` to an address SpacePress denies by default",
+        "allows an outgoing request to an address SpacePress denies by default: `fetch`, webhook delivery, the git dispatch and the S3 uploads backend share this policy",
     ),
     (
         "sp_runtime_loaded",
@@ -180,6 +185,9 @@ pub const MOUNT: &[(&str, &str)] = &[
     ),
 ];
 
+/// Frontend ownership (`ownsFrontend` in the hosted manifest).
+pub const OWNS_FRONTEND: &str = "Every hosted manifest carries a boolean `ownsFrontend`. It is `true` when the build owns the public frontend (no external or disabled `frontend` mode, and `sp/app/` defines at least one page or `not-found.tsx`, or any collection defines a frontend `url` pattern), so a host can route pages, 404s and WordPress paths to WordPress. It is `false` for headless builds (no pages, no `not-found.tsx`, no kind frontend URLs, or `frontend: false` / an external `frontend` URL) that serve only APIs, actions or `route.ts` handlers alongside an external frontend.";
+
 /// Sealed mode (`sealed: true`, /docs/operations/cli-and-deploy): what a host does with the allow-list.
 pub const SEALED: &str = "When the app sets `sealed: true`, the hosted manifest and the build manifest carry `sealed`: the plugin directory names that may load (SpacePress's own, the platform pins, and the plugins the config declares). The key is absent when the app isn't sealed. SpacePress itself only refuses new activations and reports what else is loaded, because WordPress loads drop-ins, must-use plugins and active plugins before SpacePress's app plugin. A host that wants the list enforced does it in its own early code (a must-use plugin of the host's, or `sunrise.php`): it filters `option_active_plugins` with `SpacePress\\Loader\\Loader::allowedPlugins($active, $sealed)`, keeps the hidden entries stored with `SpacePress\\Loader\\Loader::keepUnlisted($new, $stored, $sealed)` on `pre_update_option_active_plugins`, ships no must-use plugin or drop-in beyond its own, and defines `SP_SEALED_ENFORCED` so the app reports `enforced: \"host\"`. `allowedPlugins` never passes `vip-block-data-api` or `vip-decoupled-bundle`, whatever list it is given: each serves stored content around the app's read rules. Nothing changes for sites that don't serve a SpacePress app. See [CLI & Deployment](/docs/operations/cli-and-deploy#sealed-mode--plugin-lockfile) for the example.";
 
@@ -233,6 +241,7 @@ pub fn render_doc() -> String {
         out.push_str(&format!("| `{name}` | {what} |\n"));
     }
     out.push_str(&format!("\n### Background work\n\n`{JOBS_COMMAND}`\n\n"));
+    out.push_str(&format!("### Frontend ownership\n\n{OWNS_FRONTEND}\n\n"));
     out.push_str(&format!("### Sealed mode\n\n{SEALED}\n\n"));
     out.push_str(&format!("### Prebuilt pages\n\n{PREBUILT}\n\n"));
     out.push_str(&format!("### Table prefix\n\n{TABLE_PREFIX} The longest name SpacePress adds after it is {MAX_SUFFIX} characters, so a prefix may be at most {} characters.\n\n", 64 - MAX_SUFFIX));

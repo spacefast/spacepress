@@ -47,3 +47,56 @@ export function Shelf({ books: initial, open: shown }: { books: Book[]; open: bo
     </section>
   );
 }
+
+type Group = { key: string; items: { key: string; label: string }[]; extra?: string[] };
+
+const BRAND = "navy";
+const g = "after-list";
+
+// Callbacks, fragments, optional chaining and scoped list items inside a reactive list: the
+// `<template>` has no item on the server, so the browser computes every item-dependent expression.
+export function Tally({ groups, done: initial }: { groups: Group[]; done: string[] }) {
+  const [done, setDone] = useState(initial);
+  const reload = () => {
+    location.reload();
+  };
+  return (
+    <section>
+      <button onClick={() => setDone([])}>clear</button>
+      <button onClick={reload}>reload</button>
+      {groups.map((g) => (
+        <div
+          key={g.key}
+          title={g.items.some((it) => done.includes(it.key)) ? "started" : "new"}
+          style={{ color: BRAND, opacity: g.items.some((it) => done.includes(it.key)) ? 1 : 0.5 }}
+        >
+          <>
+            <b>{g.items.filter((it) => done.includes(it.key)).length}/{g.items.length}</b>
+            <i>
+              {g.items.reduce((acc, it) => {
+                const hit = done.includes(it.key);
+                return hit ? acc + 1 : acc;
+              }, 0)}
+            </i>
+            <u>
+              {g.items.filter(function (it) {
+                return done.includes(it.key);
+              }).length}
+            </u>
+            <em>
+              {(() => {
+                const n = g.items.filter((it) => done.includes(it.key)).length;
+                return `${g.key}:${n}`;
+              })()}
+            </em>
+          </>
+          <ul>
+            {g.items.filter((it) => done.includes(it.key)).map((it) => <li key={it.key}>{it.label}</li>)}
+          </ul>
+          <p>{g.extra?.map((tag) => <span key={tag}>{tag}</span>)}</p>
+        </div>
+      ))}
+      <small>{g}</small>
+    </section>
+  );
+}

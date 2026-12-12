@@ -667,7 +667,7 @@ pub fn build(
     let references = schema
         .runtime_schema
         .is_some()
-        .then(|| crate::runtime_schema::references(&schema, &program.root));
+        .then(|| crate::runtime_schema::references_with_layout(&schema, &program.root, &program.layout));
     // Tailwind's names come from both layers, the project's file over the generated one, as WordPress merges them.
     let layered = crate::theme::combine(schema.style.as_ref().map(crate::theme::theme_json), theme.clone());
     let theme_css = crate::theme::tokens(

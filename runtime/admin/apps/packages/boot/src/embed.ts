@@ -44,6 +44,7 @@ export function applyHostTheme( next: HostTheme | undefined ): void {
 	setHostThemeColorSettings( next ? HOST_THEME_PRESETS[ next ] : undefined );
 	const root = document.documentElement;
 	root.classList.toggle( 'sp-admin-theme-dark', next === 'dark' );
+	root.classList.toggle( 'sp-admin-theme-light', next === 'light' );
 	root.style.colorScheme = next ?? '';
 }
 

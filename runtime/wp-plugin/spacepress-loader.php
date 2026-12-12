@@ -386,7 +386,9 @@ if ( ! class_exists( Store::class, false ) ) {
 		 * A build that is already ready returns its stored receipt and changes nothing.
 		 *
 		 * Progress is checkpointed after each phase in `ready/<build>.progress.json` so an interrupted
-		 * activation resumes cleanly without repeating finished phases.
+		 * activation resumes cleanly without repeating finished phases. A deterministic content or
+		 * schema refusal during seeding rolls back every collection and throws
+		 * {@see \SpacePress\Sync\SeedRefused} without writing `ready/<build>.json`.
 		 *
 		 * Options:
 		 * - `phase` (`'all'` default, `'migrate'`, `'seed'`): run all phases or stop after migrations.
@@ -705,7 +707,27 @@ if ( ! class_exists( Store::class, false ) ) {
 
 					return null;
 				}
-				$counts = self::run_seed( $seed, $runtime );
+				try {
+					$counts = self::run_seed( $seed, $runtime );
+				} catch ( \SpacePress\Sync\SeedRefused $refused ) {
+					if ( class_exists( \SpacePressPlugin\Site::class, false ) && method_exists( \SpacePressPlugin\Site::class, 'assertLease' ) ) {
+						\SpacePressPlugin\Site::assertLease( 'deploy' );
+					}
+					Store::locked(
+						$root,
+						static function () use ( $root, $build, $refused ): void {
+							$receipt = Store::receipt( $root, $build );
+							if ( is_array( $receipt ) ) {
+								$receipt['seed']      = array( 'refused' => \SpacePress\App::problem( $refused ) );
+								$receipt['refusedAt'] = gmdate( 'c' );
+								Store::writeJson( $root, 'ready/' . $build . '.json', $receipt );
+							}
+						}
+					);
+					self::clear_pending_seed( $root, $build );
+
+					throw $refused;
+				}
 				if ( class_exists( \SpacePressPlugin\Site::class, false ) && method_exists( \SpacePressPlugin\Site::class, 'assertLease' ) ) {
 					\SpacePressPlugin\Site::assertLease( 'deploy' );
 				}

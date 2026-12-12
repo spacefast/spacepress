@@ -1,7 +1,7 @@
 export interface FrontendOptions {
   /** The SpacePress project directory. Defaults to the current directory. */
   root?: string;
-  /** The app directory, `defineConfig({ dir })`, relative to root. Defaults to "sp". */
+  /** The app directory, `defineConfig({ dir })`, relative to root. Defaults to "sp" (or "." for project root). */
   dir?: string;
   /** Public browser entries, relative to root. Defaults to { main: "browser/index.ts" }. */
   entries?: Record<string, string>;

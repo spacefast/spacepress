@@ -8,6 +8,7 @@ packages:
   - 'fields/**/*'
   - 'packages/*'
   - 'dashboard-widgets/*'
+  - '../../../packages/admin-ui'
 
 linkWorkspacePackages: true
 

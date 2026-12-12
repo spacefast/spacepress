@@ -443,6 +443,9 @@ fn app_router_serves_pages_on_wordpress() {
     // route.ts, and a page's own POST handler.
     assert_eq!(seen["api"], serde_json::json!([200, "[\"Hello\"]"]));
     assert_eq!(seen["api method"], 405);
+    assert_eq!(seen["home POST"], serde_json::json!([405, "method_not_allowed"]));
+    assert_eq!(seen["query REST POST"], serde_json::json!([401, "rest_cannot_create"]));
+    assert_eq!(seen["body REST POST"], serde_json::json!([401, "rest_cannot_create"]));
     assert_eq!(seen["page POST"], serde_json::json!([303, "/notes/hello?sent=1"]));
     assert_eq!(seen["page POST anonymous"], 401, "a page's handlers follow their guard");
     // A signed webhook route: refused without a valid HMAC, run as the system with one (it reads
@@ -498,6 +501,21 @@ fn app_router_serves_pages_on_wordpress() {
     assert_eq!(seen["rest"], 200);
     assert_eq!(seen["feed"], 200);
     assert_eq!(seen["reserved"], false);
+    assert_eq!(
+        seen["head hygiene"],
+        serde_json::json!({
+            "home has wp feed": false,
+            "home has comments feed": false,
+            "home has rsd": false,
+            "home has shortlink": false,
+            "note has wp feed": false,
+            "note has comments feed": false,
+            "note has rsd": false,
+            "note has shortlink": false,
+        }),
+        "{}",
+        seen["head hygiene"]
+    );
     // A page's head carries WordPress's styles: the theme's presets as `--wp--preset--*` variables,
     // the owner's Global Styles over them, Additional CSS and the site icon (docs/pages.md, "Styles").
     assert_eq!(
@@ -1230,6 +1248,19 @@ fn builds_tailwind_with_the_bundled_frontend_and_no_install() {
         .output()
         .unwrap();
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let built_plugin = dir.join("cms/dist/wp-content/plugins/spacepress-app-bundled");
+    let immutable_php = std::fs::read_to_string(built_plugin.join("sp/app/public-immutable.php")).unwrap();
+    assert!(
+        immutable_php.contains(&format!("'{}' => true", &css[1..])),
+        "built CSS should be recorded in sp/app/public-immutable.php: {immutable_php}"
+    );
+    let css_basename = css.rsplit('/').next().unwrap();
+    let styles_htaccess =
+        std::fs::read_to_string(built_plugin.join("public/spacepress-styles/assets/.htaccess")).unwrap();
+    assert!(
+        styles_htaccess.contains(&css_basename.replace('.', "\\.")),
+        "built CSS basename should be listed in styles assets .htaccess: {styles_htaccess}"
+    );
     // The build reads `browser` before compiling, so it must be written out.
     for (config, message) in [
         (
@@ -2832,6 +2863,34 @@ fn refuses_client_code_outside_the_subset() {
             "{xs.length > 0 && <><li/><li/></>}",
             "a reactive `&&` renders one element",
         ),
+        (
+            "{xs.length > 0 && xs.map((x) => <li key={x.id}>{x.t}</li>)}",
+            "a reactive `&&` renders one element",
+        ),
+        (
+            "{xs.map((Item) => <li key={Item.id}>{Item.t}</li>)}",
+            "must start with a lowercase letter",
+        ),
+        (
+            "{xs.map((row$) => <li key={row$.id}>{row$.t}</li>)}",
+            "may only use ASCII letters, digits, and `_`",
+        ),
+        (
+            "{xs.map((spShown) => <li key={spShown.id}>{spShown.t}</li>)}",
+            "`spShown` is reserved",
+        ),
+        (
+            "{xs.map((x) => <li key={x.id} {...{ title: x.t }}>{x.t}</li>)}",
+            "spreading reactive attributes isn't supported",
+        ),
+        (
+            "{xs.map((x) => <li key={x.id} style={{ ...{ color: x.t } }}>{x.t}</li>)}",
+            "spreading reactive styles isn't supported",
+        ),
+        (
+            "{xs.map((x) => <li key={x.id}>{x.t ?? <em>empty</em>}</li>)}",
+            "`x` is a reactive list item and can't be evaluated on the server inside a reactive template",
+        ),
     ] {
         rejects(
             &dir,
@@ -2840,6 +2899,97 @@ fn refuses_client_code_outside_the_subset() {
             "sp/components/A.tsx:3:",
         );
     }
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "export function A() { const [on] = useState(false); const box = { color: on ? \"red\" : \"blue\" }; return <div style={box} />; }",
+            ),
+        )],
+        "reactive `style` must be an object literal",
+        "sp/components/A.tsx:3:",
+    );
+    // Non-reactive expressions inside a reactive `<template>` (server child components,
+    // module helpers called from a reactive callback) are refused at build time instead of
+    // crashing PHP with null at render time.
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "function Badge({ label }: { label: string }) { return <span>{label}</span>; }\nexport function A() { const [xs] = useState([{ id: 1, t: \"a\" }]); return <ul>{xs.map((x) => <li key={x.id}><Badge label={x.t} /></li>)}</ul>; }",
+            ),
+        )],
+        "`x` is a reactive list item and can't be evaluated on the server inside a reactive template",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "function Badge({ label }: { label: string }) { return <span>{label}</span>; }\nexport function A({ initial }: { initial: { name: string } | null }) { const [user] = useState(initial); return <div>{user && <p><Badge label={user?.name ?? \"\"} /></p>}</div>; }",
+            ),
+        )],
+        "`user` can't be evaluated on the server inside a reactive template",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "const check = (s: string) => s.length > 0;\nexport function A() { const [xs] = useState([{ id: 1, tags: [\"a\"] }]); return <ul>{xs.map((x) => <li key={x.id}>{x.tags.filter((t) => check(t)).length}</li>)}</ul>; }",
+            ),
+        )],
+        "`check` isn't available in the browser",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "const C = \"base\";\nexport function A() { const [xs] = useState([{ id: 1, on: true }]); return <ul>{xs.map((x) => <li key={x.id} className={{ [C]: true, active: x.on }}>{x.id}</li>)}</ul>; }",
+            ),
+        )],
+        "computed keys in an object `className` aren't supported",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "const B = { base: true };\nexport function A() { const [xs] = useState([{ id: 1, on: true }]); return <ul>{xs.map((x) => <li key={x.id} className={{ ...B, active: x.on }}>{x.id}</li>)}</ul>; }",
+            ),
+        )],
+        "spreading into an object `className` isn't supported",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "const renderRow = (x: { id: number; t: string }) => <li key={x.id}>{x.t}</li>;\nexport function A() { const [xs] = useState([{ id: 1, t: \"a\" }]); return <ul>{xs.map(renderRow)}</ul>; }",
+            ),
+        )],
+        "a list's `map` callback is an arrow written in place",
+        "sp/components/A.tsx:4:",
+    );
+    rejects(
+        &dir,
+        &[(
+            "sp/components/A.tsx",
+            &component(
+                "import { sharedState } from \"spacepress/react\";\nexport const settings = sharedState({ label: \"hi\" });\nfunction Badge({ label }: { label: string }) { return <span>{label}</span>; }\nexport function A() { const [on] = useState(false); return <div>{on && <p><Badge label={settings.label} /></p>}</div>; }",
+            ),
+        )],
+        "`settings` can't be evaluated on the server inside a reactive template",
+        "sp/components/A.tsx:6:",
+    );
     // `useLive` / `useQuery`: typed queries from `_generated/api` (no function/await in args, no string kind, no `seed`).
     let live = |body: &str| {
         component(&format!(
@@ -8591,8 +8741,11 @@ fn generated_public_asset_dirs_skip_symlinks_and_fallback_cleanly() {
     let project = tempfile::tempdir().unwrap();
     let project = project.path();
     std::fs::create_dir_all(project.join("sp/app/[...slug]")).unwrap();
-    std::fs::create_dir_all(project.join("public/spacepress-styles/assets")).unwrap();
-    std::fs::create_dir_all(project.join("public/spacepress-assets")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-styles/assets/child")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-styles/assets/public/spacepress-styles/assets")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-styles/custom")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-assets/assets")).unwrap();
+    std::fs::create_dir_all(project.join("public/spacepress-islands/assets")).unwrap();
     std::fs::create_dir_all(project.join("public/typedpress-styles/assets")).unwrap();
     std::fs::write(
         project.join("spacepress.config.ts"),
@@ -8611,7 +8764,15 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
     )
     .unwrap();
     let style_body = "body{color:rebeccapurple}\n";
+    let unhashed_style_body = "body{color:tomato}\n";
+    let default2_style_body = "body{color:navy}\n";
+    let descendant_style_body = "body{color:teal}\n";
+    let nested_public_style_body = "body{color:coral}\n";
+    let sibling_style_body = "body{color:olive}\n";
     let asset_body = "export const legacy = true;\n";
+    let unhashed_asset_body = "export const custom = true;\n";
+    let mobilev2_asset_body = "export const mobile = true;\n";
+    let island_body = "export const counter = 1;\n";
     let typed_style_body = "main{margin:0}\n";
     std::fs::write(
         project.join("public/logo.svg"),
@@ -8619,18 +8780,117 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
     )
     .unwrap();
     std::fs::write(
-        project.join("public/spacepress-styles/assets/app-abc123.css"),
+        project.join("public/spacepress-styles/.spacepress-immutable.json"),
+        r#"{"version":1,"files":["assets/app-a1b2c3d4.css"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-styles/assets/app-a1b2c3d4.css"),
         style_body,
     )
     .unwrap();
-    std::fs::write(project.join("public/spacepress-assets/chunk-def456.js"), asset_body).unwrap();
     std::fs::write(
-        project.join("public/typedpress-styles/assets/theme-7890ab.css"),
+        project.join("public/spacepress-styles/assets/app.css"),
+        unhashed_style_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-styles/assets/app-default2.css"),
+        default2_style_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-styles/assets/child/app-a1b2c3d4.css"),
+        descendant_style_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-styles/assets/public/spacepress-styles/assets/app-a1b2c3d4.css"),
+        nested_public_style_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-styles/custom/app-a1b2c3d4.css"),
+        sibling_style_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-assets/.spacepress-immutable.json"),
+        r#"{"version":1,"files":["assets/main-Bx7kP9_2.js"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-assets/assets/main-Bx7kP9_2.js"),
+        asset_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-assets/assets/my-custom-component.js"),
+        unhashed_asset_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-assets/assets/ui-mobilev2.js"),
+        mobilev2_asset_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-islands/.spacepress-immutable.json"),
+        r#"{"version":1,"files":["assets/counter-Bx7kP9_2.js"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/spacepress-islands/assets/counter-Bx7kP9_2.js"),
+        island_body,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/typedpress-styles/.spacepress-immutable.json"),
+        r#"{"version":1,"files":["assets/theme-7890abcd.css"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("public/typedpress-styles/assets/theme-7890abcd.css"),
         typed_style_body,
     )
     .unwrap();
 
     build(project);
+    let built_public = project.join("sp/dist/wp-content/plugins/spacepress-app-legacyassets/public");
+    for (dir, expected_pattern) in [
+        (
+            "spacepress-styles/assets",
+            r#"<If "%{REQUEST_FILENAME} =~ m#/public/spacepress-styles/assets/(?:app-a1b2c3d4\.css)$# && !(%{REQUEST_FILENAME} =~ m#/public/spacepress-styles/assets/.+/#)">"#,
+        ),
+        (
+            "spacepress-assets/assets",
+            r#"<If "%{REQUEST_FILENAME} =~ m#/public/spacepress-assets/assets/(?:main-Bx7kP9_2\.js)$# && !(%{REQUEST_FILENAME} =~ m#/public/spacepress-assets/assets/.+/#)">"#,
+        ),
+        (
+            "spacepress-islands/assets",
+            r#"<If "%{REQUEST_FILENAME} =~ m#/public/spacepress-islands/assets/(?:counter-Bx7kP9_2\.js)$# && !(%{REQUEST_FILENAME} =~ m#/public/spacepress-islands/assets/.+/#)">"#,
+        ),
+        (
+            "typedpress-styles/assets",
+            r#"<If "%{REQUEST_FILENAME} =~ m#/public/typedpress-styles/assets/(?:theme-7890abcd\.css)$# && !(%{REQUEST_FILENAME} =~ m#/public/typedpress-styles/assets/.+/#)">"#,
+        ),
+    ] {
+        let htaccess = std::fs::read_to_string(built_public.join(dir).join(".htaccess")).unwrap();
+        assert!(
+            htaccess.contains(expected_pattern) && htaccess.contains("public, max-age=31536000, immutable"),
+            "expected directory-scoped <If> immutable cache header in public/{dir}/.htaccess: {htaccess}"
+        );
+    }
+    assert!(
+        !built_public
+            .join("spacepress-styles/.spacepress-immutable.json")
+            .exists(),
+        ".spacepress-immutable.json must not be shipped publicly"
+    );
+    assert!(
+        !built_public.join("spacepress-styles/custom/.htaccess").exists(),
+        "sibling directory with unrecorded same-named file must not get immutable .htaccess"
+    );
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/public_generated_fallback.php"))
@@ -8689,22 +8949,90 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
                 "status": 200,
                 "type": "text/css; charset=utf-8",
                 "body": style_body,
-                "cache": "public, max-age=300",
+                "cache": "public, max-age=31536000, immutable",
                 "nosniff": "nosniff",
                 "cors": "*",
                 "hasEtag": true,
+            },
+            "unhashedStyle": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": unhashed_style_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+            },
+            "default2Style": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": default2_style_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+            },
+            "descendantStyle": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": descendant_style_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+            },
+            "nestedPublicStyle": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": nested_public_style_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+            },
+            "siblingStyle": {
+                "status": 200,
+                "type": "text/css; charset=utf-8",
+                "body": sibling_style_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
             },
             "asset": {
                 "status": 200,
                 "type": "text/javascript; charset=utf-8",
                 "body": asset_body,
+                "cache": "public, max-age=31536000, immutable",
+                "nosniff": "nosniff",
+            },
+            "unhashedAsset": {
+                "status": 200,
+                "type": "text/javascript; charset=utf-8",
+                "body": unhashed_asset_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+            },
+            "mobilev2Asset": {
+                "status": 200,
+                "type": "text/javascript; charset=utf-8",
+                "body": mobilev2_asset_body,
+                "cache": "public, max-age=300",
+                "nosniff": "nosniff",
+            },
+            "island": {
+                "status": 200,
+                "type": "text/javascript; charset=utf-8",
+                "body": island_body,
+                "cache": "public, max-age=31536000, immutable",
                 "nosniff": "nosniff",
             },
             "typedStyle": {
                 "status": 200,
                 "type": "text/css; charset=utf-8",
                 "body": typed_style_body,
+                "cache": "public, max-age=31536000, immutable",
                 "nosniff": "nosniff",
+            },
+            "htaccessMatches": {
+                "/public/spacepress-styles/assets/app-a1b2c3d4.css": true,
+                "/public/spacepress-styles/assets/child/app-a1b2c3d4.css": false,
+                "/public/spacepress-styles/assets/public/spacepress-styles/assets/app-a1b2c3d4.css": false,
+                "/public/spacepress-styles/assets/app.css": false,
+                "/public/spacepress-styles/assets/app-default2.css": false,
+                "/public/spacepress-styles/assets/ui-mobilev2.js": false,
+                "/public/spacepress-styles/assets/my-custom-component.js": false,
+                "/public/spacepress-styles/assets/app-a1b2c3d4.css.map": false,
             },
             "head": {
                 "status": 200,
@@ -8716,4 +9044,298 @@ export default defineConfig({ name: "legacyassets", admin: false });"#,
             "missingBody": true,
         })
     );
+}
+
+#[test]
+fn app_router_feed_reservation_depends_on_native_posts() {
+    let write_project = |files: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        for (rel, content) in files {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        dir
+    };
+
+    // Custom collections only: sp/app/feed/route.ts and sp/app/feed/page.tsx are both allowed,
+    // and app.reserved omits "feed" while keeping genuine WordPress/SpacePress boundaries.
+    let custom_route = write_project(&[
+        (
+            "spacepress.config.ts",
+            r#"import { collection, defineConfig, f } from "spacepress";
+export const notes = collection({ title: f.text() });
+export default defineConfig({ name: "customfeed", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <main>Home</main>; }"#,
+        ),
+        (
+            "sp/app/feed/route.ts",
+            r#"export const access = "anyone";
+export async function GET() {
+  return { status: 200, headers: { "Content-Type": "application/rss+xml" }, body: "<rss/>" };
+}"#,
+        ),
+    ]);
+    build(custom_route.path());
+    let schema = Command::new("php")
+        .args(["-r", "echo json_encode(require $argv[1]);"])
+        .arg(
+            custom_route
+                .path()
+                .join("sp/dist/wp-content/plugins/spacepress-app-customfeed/sp/app/schema.php"),
+        )
+        .output()
+        .unwrap();
+    assert!(schema.status.success(), "{}", String::from_utf8_lossy(&schema.stderr));
+    let schema: serde_json::Value = serde_json::from_slice(&schema.stdout).unwrap();
+    let reserved: Vec<&str> = schema["app"]["reserved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(!reserved.contains(&"feed"), "{reserved:?}");
+    for boundary in [
+        "wp-admin",
+        "wp-json",
+        "wp-login.php",
+        "identity",
+        "wp-content",
+        "wp-includes",
+    ] {
+        assert!(reserved.contains(&boundary), "missing {boundary} in {reserved:?}");
+    }
+
+    let custom_page = write_project(&[
+        (
+            "spacepress.config.ts",
+            r#"import { collection, defineConfig, f } from "spacepress";
+export const notes = collection({ title: f.text() });
+export default defineConfig({ name: "customfeedpage", admin: false });"#,
+        ),
+        (
+            "sp/app/feed/page.tsx",
+            r#"export default function FeedPage() { return <main>Custom feed page</main>; }"#,
+        ),
+    ]);
+    build(custom_page.path());
+
+    // Explicit native posts (`extend("posts", ...)`): sp/app/feed/route.ts is rejected.
+    let native_explicit = write_project(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig, extend } from "spacepress";
+export const posts = extend("posts", {});
+export default defineConfig({ name: "nativefeed", admin: false });"#,
+        ),
+        (
+            "sp/app/feed/route.ts",
+            r#"export const access = "anyone";
+export async function GET() { return { status: 200, body: "<rss/>" }; }"#,
+        ),
+    ]);
+    let out = first().arg("build").arg(native_explicit.path()).output().unwrap();
+    assert!(
+        !out.status.success(),
+        "expected sp/app/feed/route.ts to fail with native posts"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("would shadow /feed") && stderr.contains("native posts"),
+        "{stderr}"
+    );
+
+    // Implicit native posts (`db.posts` in a page): sp/app/feed/page.tsx is also rejected.
+    let native_implicit = write_project(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "implicitfeed", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"import { db } from "spacepress/server";
+export default async function Home() {
+  const { rows } = await db.posts.list({ limit: 5 });
+  return <main>{rows.length}</main>;
+}"#,
+        ),
+        (
+            "sp/app/feed/page.tsx",
+            r#"export default function FeedPage() { return <main>Feed</main>; }"#,
+        ),
+    ]);
+    let out = first().arg("build").arg(native_implicit.path()).output().unwrap();
+    assert!(
+        !out.status.success(),
+        "expected sp/app/feed/page.tsx to fail with implicit db.posts"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("would shadow /feed") && stderr.contains("native posts"),
+        "{stderr}"
+    );
+
+    // Genuine control boundaries (e.g. wp-admin) stay refused even without native posts.
+    let boundary = write_project(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "boundary", admin: false });"#,
+        ),
+        (
+            "sp/app/wp-admin/route.ts",
+            r#"export const access = "anyone";
+export async function GET() { return { status: 200, body: "nope" }; }"#,
+        ),
+    ]);
+    let out = first().arg("build").arg(boundary.path()).output().unwrap();
+    assert!(!out.status.success(), "expected sp/app/wp-admin to be refused");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("would shadow /wp-admin"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn app_router_head_hygiene_and_custom_feed_on_wordpress() {
+    let run_case = |files: &[(&str, &str)]| -> serde_json::Value {
+        let project = tempfile::tempdir().unwrap();
+        for (rel, content) in files {
+            let path = project.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        build(project.path());
+        let out = Command::new("php")
+            .args(["-d", "memory_limit=512M"])
+            .arg(root().join("tests/php/app_router.php"))
+            .arg(project.path().join("sp/dist/wp-content"))
+            .arg("head-hygiene")
+            .env("SP_WP_THEMES", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)))
+    };
+
+    // 1. Custom collections only (no native posts, no comments) + custom sp/app/feed/route.ts.
+    let custom_route = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { collection, defineConfig, f } from "spacepress";
+export const notes = collection({ title: f.text() });
+export default defineConfig({ name: "headcustom", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <main><h1>Custom Home</h1></main>; }"#,
+        ),
+        (
+            "sp/app/feed/route.ts",
+            r#"export const access = "anyone";
+export async function GET() {
+  return {
+    status: 200,
+    headers: { "Content-Type": "application/rss+xml; charset=utf-8" },
+    body: "<rss><channel><title>Custom Notes Feed</title></channel></rss>",
+  };
+}"#,
+        ),
+    ]);
+    assert_eq!(custom_route["homeStatus"], 200, "{custom_route}");
+    assert_eq!(custom_route["rssHrefs"], serde_json::json!([]), "{custom_route}");
+    assert_eq!(custom_route["hasRsd"], false, "{custom_route}");
+    assert_eq!(custom_route["hasShortlink"], false, "{custom_route}");
+    assert_eq!(custom_route["feedSlash"]["status"], 200, "{custom_route}");
+    assert_eq!(
+        custom_route["feedSlash"]["body"], "<rss><channel><title>Custom Notes Feed</title></channel></rss>",
+        "{custom_route}"
+    );
+    assert_eq!(custom_route["feedBare"]["status"], 200, "{custom_route}");
+    assert_eq!(
+        custom_route["feedBare"]["body"], "<rss><channel><title>Custom Notes Feed</title></channel></rss>",
+        "{custom_route}"
+    );
+
+    // 2. Custom collections only + custom sp/app/feed/page.tsx.
+    let custom_page = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { collection, defineConfig, f } from "spacepress";
+export const notes = collection({ title: f.text() });
+export default defineConfig({ name: "headfeedpage", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <main><h1>Home</h1></main>; }"#,
+        ),
+        (
+            "sp/app/feed/page.tsx",
+            r#"export default function FeedPage() { return <main><h1>Author Feed Page</h1></main>; }"#,
+        ),
+    ]);
+    assert_eq!(custom_page["homeStatus"], 200, "{custom_page}");
+    assert_eq!(custom_page["rssHrefs"], serde_json::json!([]), "{custom_page}");
+    assert_eq!(custom_page["feedSlash"]["status"], 200, "{custom_page}");
+    assert!(
+        custom_page["feedSlash"]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Author Feed Page"),
+        "{custom_page}"
+    );
+
+    // 3. Native posts with comments disabled: emits /feed/ and NO /comments/feed/.
+    let posts_no_comments = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig, extend } from "spacepress";
+export const posts = extend("posts", { comments: false });
+export default defineConfig({ name: "headposts", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <main><h1>Blog</h1></main>; }"#,
+        ),
+    ]);
+    assert_eq!(posts_no_comments["homeStatus"], 200, "{posts_no_comments}");
+    assert_eq!(
+        posts_no_comments["rssHrefs"],
+        serde_json::json!(["/feed/"]),
+        "{posts_no_comments}"
+    );
+    assert_eq!(posts_no_comments["hasRsd"], false, "{posts_no_comments}");
+    assert_eq!(posts_no_comments["hasShortlink"], false, "{posts_no_comments}");
+
+    // 4. Native posts with comments enabled: emits both /feed/ and /comments/feed/.
+    let posts_with_comments = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig, extend } from "spacepress";
+export const posts = extend("posts", { comments: true });
+export default defineConfig({ name: "headpostscomments", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <main><h1>Blog With Comments</h1></main>; }"#,
+        ),
+    ]);
+    assert_eq!(posts_with_comments["homeStatus"], 200, "{posts_with_comments}");
+    assert_eq!(
+        posts_with_comments["rssHrefs"],
+        serde_json::json!(["/feed/", "/comments/feed/"]),
+        "{posts_with_comments}"
+    );
+    assert_eq!(posts_with_comments["hasRsd"], false, "{posts_with_comments}");
+    assert_eq!(posts_with_comments["hasShortlink"], false, "{posts_with_comments}");
 }

@@ -37,6 +37,9 @@ Besides `format`, `hostContract`, `compiler` and the platform versions (`wordpre
   and HEAD). Hand any request whose path matches to WordPress, whatever its method, after trimming one
   trailing `/` and treating HEAD as GET. Paths use `:name` for one segment and a final `*name` for the
   rest.
+- `ownsFrontend`: boolean stating whether SpacePress owns the public frontend (`true` when the app defines
+  pages, `not-found.tsx`, or collection `url` patterns without an external/disabled `frontend`; `false` for
+  headless builds).
 - `host`: the names below, as data.
 
 Host contract version: **2** (`hostContract` in the manifest).
@@ -69,6 +72,7 @@ The app API is `/wp-json/spacepress/v1`; actions are `POST /wp-json/spacepress/v
 | `sp_mail_transport` | filter | optional: delivers `mail.send` messages itself by returning `true`, refuses one for a retry with `false` or a throw, or returns `null` to leave it to WordPress's `wp_mail()` (before this, `null` was a refusal and managed builds refused mail without a transport) |
 | `sp_purge_urls` | action | the root-relative URLs a committed content write changed, for a host's page cache, each with the query string a page was cached under (only parameters the page declares as `search`; a request with any other parameter is answered `private, no-store` and never named here); `/*` after a new build goes live |
 | `sp_private_probe_url` | filter | the URL the private-files probe fetches, when the public URL is not reachable from the server |
+| `sp_private_dir` | filter | optional: the directory private files (`files()` buckets with local uploads) are kept in, outside anything the web server serves. Returning one replaces `wp-content/uploads/spacepress-private`, its `.htaccess` and the probe: the host vouches that the directory is never served directly. Set it before a site stores any private file; files already under the default directory are not moved |
 | `sp_prebuild_url` | filter | the URL a prebuilt page is rendered from, when the site cannot reach its own address (`output: "server"` with `prerender`) |
 | `sp_identity_providers` | filter | OpenID Connect sign-in providers SpacePress Identity offers, after the app's own (`SP_IDENTITY_GOOGLE_*`, `SP_IDENTITY_OIDC_*` variables): add an entry keyed by provider name, keep the others |
 | `sp_identity_provider_account` | filter | the WordPress user an external identity signs in to the first time, with `($userId, $issuer, $subject, $provider)`: return a user the host already keeps for that person (a Space member), or `0` to let SpacePress Identity create an app user; never matched by email |
@@ -77,7 +81,7 @@ The app API is `/wp-json/spacepress/v1`; actions are `POST /wp-json/spacepress/v
 | `sp_members_url` | filter | where the host manages the Space's members, with `($url, $userId)`, linked from a member's row |
 | `sp_admin_frame_ancestors` | filter | the `frame-ancestors` sources SpacePress Admin sends (default `'self'`; none on a managed build, where the host's own policy applies); the admin never sends `X-Frame-Options` |
 | `sp_identity_rest_cookie_auth` | filter | lets the identity session cookie authenticate the app's REST API (a host serving its own frontend) |
-| `sp_fetch_allow_address` | filter | allows an outgoing `fetch` to an address SpacePress denies by default |
+| `sp_fetch_allow_address` | filter | allows an outgoing request to an address SpacePress denies by default: `fetch`, webhook delivery, the git dispatch and the S3 uploads backend share this policy |
 | `sp_runtime_loaded` | action | the runtime has booted; register commands and seams after it |
 | `sp_connectors_call` | filter | invokes a host-managed connector with `(null, $role, $tool, $args, $context)`: now for `connectors.call(role, tool, args?)` (`$context['mode']` is `call`), or after commit from the built-in `spacepress.connector` job for `connectors.enqueue(role, tool, args?, { key?, delay? })` (`mode` is `queued`, with `jobId` and `attempt`; a `WP_Error`, a throw or `null` retries with backoff; a queued call runs at least once and may repeat, so de-duplicate by `jobId`); register with 5 accepted args to receive `$context`; credentials remain owned by the host |
 | `sp_identity_callback_url` | filter | the redirect URI an OpenID provider is sent back to, with `($url, $provider, $pathUrl)`: the default `<prefix>/provider/callback?provider=<name>`, or `$pathUrl`, `<prefix>/callback/<name>`; both are served |
@@ -98,6 +102,10 @@ The app API is `/wp-json/spacepress/v1`; actions are `POST /wp-json/spacepress/v
 ### Background work
 
 `wp spacepress jobs tick [--limit=<1..100>] [--budget-ms=<ms>]`
+
+### Frontend ownership
+
+Every hosted manifest carries a boolean `ownsFrontend`. It is `true` when the build owns the public frontend (no external or disabled `frontend` mode, and `sp/app/` defines at least one page or `not-found.tsx`, or any collection defines a frontend `url` pattern), so a host can route pages, 404s and WordPress paths to WordPress. It is `false` for headless builds (no pages, no `not-found.tsx`, no kind frontend URLs, or `frontend: false` / an external `frontend` URL) that serve only APIs, actions or `route.ts` handlers alongside an external frontend.
 
 ### Sealed mode
 
@@ -137,6 +145,7 @@ the ordinary 35-character limit shown below.
     "sp_mail_transport",
     "sp_purge_urls",
     "sp_private_probe_url",
+    "sp_private_dir",
     "sp_prebuild_url",
     "sp_identity_providers",
     "sp_identity_provider_account",

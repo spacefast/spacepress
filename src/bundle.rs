@@ -1,7 +1,6 @@
 //! Source-only publishing for hosts that own their compiler and WordPress platform.
 //! No package installation, plugin downloads, user PHP, or subprocesses.
 
-#[cfg(feature = "host")]
 use crate::schema::{ColType, Column};
 use crate::{
     diag::{Diag, Span},
@@ -186,7 +185,7 @@ impl Fs for Recording {
 
 impl Recording {
     fn probe(&self, path: &Path, test: impl Fn(&dyn Fs, &Path) -> bool) -> bool {
-        match self.canonicalize(path) {
+        match self.project.contain(&*self.fs, path) {
             Ok(real) => test(&*self.fs, &real),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => test(&*self.fs, path),
             Err(_) => false,
@@ -235,7 +234,7 @@ fn capture_after_build(
     }
     let mut app = SourceBundle::default();
     let mut vendor = SourceBundle::default();
-    if fs.exists(&project.join(program.layout.old_ledger())) {
+    if !program.layout.is_root() && fs.exists(&project.join(program.layout.old_ledger())) {
         return Err(crate::pipeline::moved_ledger_for(&program.layout));
     }
     let migration_dir = project.join(program.layout.migrations());
@@ -692,13 +691,693 @@ fn field_line(text: &str, key: &str) -> usize {
         .map_or(1, |index| index + 1)
 }
 
+fn format_rule_count(n: f64, unit: &str) -> String {
+    let shown = if n.fract() == 0.0 {
+        format!("{}", n as i64)
+    } else {
+        n.to_string()
+    };
+    match unit {
+        "" => shown,
+        unit => format!("{shown} {unit}{}", if n == 1.0 { "" } else { "s" }),
+    }
+}
+
+fn is_safe_int(value: &serde_json::Value) -> bool {
+    const MAX_SAFE_INT: f64 = 9_007_199_254_740_991.0;
+    let Some(n) = value.as_number() else { return false };
+    if n.is_i64() {
+        return true;
+    }
+    n.as_f64()
+        .is_some_and(|f| f.is_finite() && f.fract() == 0.0 && f.abs() <= MAX_SAFE_INT)
+}
+
+fn is_json_integer(value: &serde_json::Value) -> bool {
+    let Some(n) = value.as_number() else { return false };
+    n.is_i64() || n.as_f64().is_some_and(|f| f.is_finite() && f.fract() == 0.0)
+}
+
+fn safe_int_value(value: &serde_json::Value) -> Option<i64> {
+    if !is_safe_int(value) {
+        return None;
+    }
+    let n = value.as_number()?;
+    n.as_i64().or_else(|| n.as_f64().map(|f| f as i64))
+}
+
+fn valid_domain_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Email validation matching PHP `filter_var($v, FILTER_VALIDATE_EMAIL)` (ASCII RFC 5321/5322).
+fn is_valid_email(s: &str) -> bool {
+    if !s.is_ascii() || s.len() > 320 {
+        return false;
+    }
+    let Some((local, domain)) = s.rsplit_once('@') else {
+        return false;
+    };
+    if local.is_empty() || local.len() > 64 || domain.is_empty() || domain.len() > 255 {
+        return false;
+    }
+    if local.starts_with('"') && local.ends_with('"') && local.len() >= 2 {
+        let bytes = &local.as_bytes()[1..local.len() - 1];
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'\\' {
+                i += 1;
+                if i >= bytes.len() || !(0x20..=0x7E).contains(&bytes[i]) {
+                    return false;
+                }
+            } else if b == b'"' || !(0x20..=0x7E).contains(&b) {
+                return false;
+            }
+            i += 1;
+        }
+    } else {
+        if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
+            return false;
+        }
+        if !local.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'/'
+                        | b'='
+                        | b'?'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'{'
+                        | b'|'
+                        | b'}'
+                        | b'~'
+                        | b'.'
+                )
+        }) {
+            return false;
+        }
+    }
+    if domain.starts_with('[') && domain.ends_with(']') {
+        let inner = &domain[1..domain.len() - 1];
+        if inner.parse::<std::net::Ipv4Addr>().is_ok() {
+            return true;
+        }
+        if let Some(v6) = inner
+            .get(..5)
+            .filter(|p| p.eq_ignore_ascii_case("IPv6:"))
+            .map(|_| &inner[5..])
+        {
+            return v6.parse::<std::net::Ipv6Addr>().is_ok();
+        }
+        return false;
+    }
+    if !domain.contains('.') {
+        return false;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if !labels.iter().all(|l| valid_domain_label(l)) {
+        return false;
+    }
+    labels
+        .last()
+        .is_some_and(|tld| tld.bytes().any(|b| b.is_ascii_alphabetic()))
+}
+
+/// Absolute http(s) URL or IRI matching PHP `Schema::is_url()`: starts with `http://` or
+/// `https://` (case-insensitive), rejects ASCII control chars (`\x00`..`\x1F`, `\x7F`) and ASCII
+/// whitespace (` `, `\t`, `\r`, `\n`), and accepts valid non-ASCII UTF-8 IRIs.
+fn is_valid_url(s: &str) -> bool {
+    let rest = if s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
+        &s[7..]
+    } else if s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+        &s[8..]
+    } else {
+        return false;
+    };
+    if s.bytes().any(|b| b <= 0x20 || b == 0x7F) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('\\') {
+        return false;
+    }
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if hostport.is_empty() {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(s) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    match parsed.host() {
+        Some(url::Host::Domain(domain)) => {
+            let trimmed = domain.strip_suffix('.').unwrap_or(domain);
+            !trimmed.is_empty() && trimmed.len() <= 253 && trimmed.split('.').all(valid_domain_label)
+        }
+        Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => true,
+        None => false,
+    }
+}
+
+fn parse_date(s: &str) -> Option<(i64, u32, u32)> {
+    let bytes = s.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    if !bytes[0..4]
+        .iter()
+        .chain(&bytes[5..7])
+        .chain(&bytes[8..10])
+        .all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let y: i64 = s[0..4].parse().ok()?;
+    let mo: u32 = s[5..7].parse().ok()?;
+    let d: u32 = s[8..10].parse().ok()?;
+    if !(1..=12).contains(&mo) {
+        return None;
+    }
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let max_day = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][(mo - 1) as usize];
+    (1..=max_day).contains(&d).then_some((y, mo, d))
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m = u64::from(m);
+    let d = u64::from(d);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Epoch ms or ISO-8601 timestamp matching PHP `Schema::timestamp()` (four-digit UTC year `0000..=9999`).
+fn is_valid_timestamp(value: &serde_json::Value) -> bool {
+    const MIN_MS: i64 = -62_167_219_200_000;
+    const MAX_MS: i64 = 253_402_300_799_999;
+    if let Some(n) = value.as_number() {
+        if let Some(i) = n.as_i64() {
+            return (MIN_MS..=MAX_MS).contains(&i);
+        }
+        return n
+            .as_f64()
+            .is_some_and(|f| f.is_finite() && f.fract() == 0.0 && f >= MIN_MS as f64 && f <= MAX_MS as f64);
+    }
+    let Some(s) = value.as_str() else { return false };
+    let bytes = s.as_bytes();
+    if bytes.len() < 10 {
+        return false;
+    }
+    let Some((y, mo, d)) = parse_date(&s[..10]) else {
+        return false;
+    };
+    let day_ms = days_from_civil(y, mo, d) * 86_400_000;
+    if bytes.len() == 10 {
+        return (MIN_MS..=MAX_MS).contains(&day_ms);
+    }
+    if bytes[10] != b'T' {
+        return false;
+    }
+    let rest = &s[11..];
+    let rb = rest.as_bytes();
+    if rb.len() < 6
+        || rb[2] != b':'
+        || !rb[0].is_ascii_digit()
+        || !rb[1].is_ascii_digit()
+        || !rb[3].is_ascii_digit()
+        || !rb[4].is_ascii_digit()
+    {
+        return false;
+    }
+    let Ok(hh) = rest[0..2].parse::<i64>() else {
+        return false;
+    };
+    let Ok(mm) = rest[3..5].parse::<i64>() else {
+        return false;
+    };
+    if hh > 23 || mm > 59 {
+        return false;
+    }
+    let mut pos = 5;
+    let mut ss: i64 = 0;
+    let mut ms: i64 = 0;
+    if rb.get(pos) == Some(&b':') {
+        if pos + 3 > rb.len() || !rb[pos + 1].is_ascii_digit() || !rb[pos + 2].is_ascii_digit() {
+            return false;
+        }
+        let Ok(parsed_ss) = rest[pos + 1..pos + 3].parse::<i64>() else {
+            return false;
+        };
+        if parsed_ss > 59 {
+            return false;
+        }
+        ss = parsed_ss;
+        pos += 3;
+        if rb.get(pos) == Some(&b'.') {
+            pos += 1;
+            let frac_start = pos;
+            while pos < rb.len() && rb[pos].is_ascii_digit() {
+                pos += 1;
+            }
+            if pos == frac_start {
+                return false;
+            }
+            let frac = &rb[frac_start..pos];
+            let d0 = i64::from(frac[0] - b'0');
+            let d1 = frac.get(1).map_or(0, |b| i64::from(b - b'0'));
+            let d2 = frac.get(2).map_or(0, |b| i64::from(b - b'0'));
+            ms = d0 * 100 + d1 * 10 + d2;
+        }
+    }
+    let offset_ms: i64 = match rb.get(pos) {
+        Some(b'Z') if pos + 1 == rb.len() => 0,
+        Some(&sign @ (b'+' | b'-')) if pos + 6 == rb.len() && rb[pos + 3] == b':' => {
+            if !rb[pos + 1].is_ascii_digit()
+                || !rb[pos + 2].is_ascii_digit()
+                || !rb[pos + 4].is_ascii_digit()
+                || !rb[pos + 5].is_ascii_digit()
+            {
+                return false;
+            }
+            let Ok(oh) = rest[pos + 1..pos + 3].parse::<i64>() else {
+                return false;
+            };
+            let Ok(om) = rest[pos + 4..pos + 6].parse::<i64>() else {
+                return false;
+            };
+            if oh > 23 || om > 59 {
+                return false;
+            }
+            let total = (oh * 60 + om) * 60_000;
+            if sign == b'+' { total } else { -total }
+        }
+        _ => return false,
+    };
+    let utc_ms = day_ms + (hh * 3600 + mm * 60 + ss) * 1000 + ms - offset_ms;
+    (MIN_MS..=MAX_MS).contains(&utc_ms)
+}
+
+fn matches_js_pattern(source: &str, flags: &str, text: &str) -> Option<bool> {
+    // Rust `regex` diverges from JS / PHP `SpacePress\RegExp` on a few constructs:
+    // `\A`/`\z`/`\Z` are text anchors in Rust (literal escapes in JS without `u`),
+    // `m` only breaks on `\n` in Rust (JS also treats `\r`, `\u2028`, `\u2029` as line terminators),
+    // and `\w`/`\W`/`\d`/`\D`/`\b`/`\B`/`\s`/`\S` + `i` are Unicode-aware in Rust (ASCII-only in JS).
+    // Defer those cases to runtime validation rather than risk false positives at check time.
+    if source.contains("\\A") || source.contains("\\z") || source.contains("\\Z") {
+        return None;
+    }
+    if flags.contains('m') && text.chars().any(|c| matches!(c, '\r' | '\u{2028}' | '\u{2029}')) {
+        return None;
+    }
+    if !text.is_ascii()
+        && (flags.contains('i')
+            || ["\\w", "\\W", "\\d", "\\D", "\\b", "\\B", "\\s", "\\S"]
+                .iter()
+                .any(|esc| source.contains(esc)))
+    {
+        return None;
+    }
+    let re = regex::RegexBuilder::new(source)
+        .case_insensitive(flags.contains('i'))
+        .multi_line(flags.contains('m'))
+        .dot_matches_new_line(flags.contains('s'))
+        .build()
+        .ok()?;
+    if flags.contains('y') {
+        Some(re.find(text).is_some_and(|m| m.start() == 0))
+    } else {
+        Some(re.is_match(text))
+    }
+}
+
+fn validate_nested_fields_normalize(
+    fields: &indexmap::IndexMap<String, Column>,
+    map: &serde_json::Map<String, serde_json::Value>,
+    skip_layout: bool,
+) -> Option<(String, Option<String>)> {
+    for key in map.keys() {
+        if skip_layout && key == "layout" {
+            continue;
+        }
+        if !fields.contains_key(key) {
+            return Some((
+                format!("Unknown field '{key}'"),
+                crate::diag::suggest(key, fields.keys().map(String::as_str))
+                    .map(|near| format!("did you mean `{near}`?")),
+            ));
+        }
+    }
+    for (sub_name, sub_col) in fields {
+        match map.get(sub_name) {
+            None => {
+                if sub_col.default.is_none() && !sub_col.omit && (sub_col.not_null || sub_col.required) {
+                    return Some((format!("{sub_name} is required"), None));
+                }
+            }
+            Some(sub_val) => {
+                if let Some(err) = validate_column_normalize(sub_col, sub_val, sub_name) {
+                    return Some(err);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn validate_nested_fields_rules(
+    fields: &indexmap::IndexMap<String, Column>,
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Option<(String, Option<String>)> {
+    for (sub_name, sub_col) in fields {
+        if let Some(sub_val) = map.get(sub_name)
+            && !sub_val.is_null()
+            && let Some(err) = validate_column_rules(sub_col, sub_val, sub_name)
+        {
+            return Some(err);
+        }
+    }
+    None
+}
+
+/// Type, format, enum, and nested-shape checks matching PHP `Schema::normalize()`.
+fn validate_column_normalize(
+    column: &Column,
+    value: &serde_json::Value,
+    name: &str,
+) -> Option<(String, Option<String>)> {
+    use serde_json::Value;
+    if value.is_null() {
+        if column.not_null {
+            return Some((format!("{name} is required"), None));
+        }
+        return None;
+    }
+    match column.ty {
+        ColType::Integer => {
+            if !is_safe_int(value) {
+                return Some((format!("{name} must be an integer"), None));
+            }
+        }
+        ColType::Media => {
+            if !is_safe_int(value) {
+                return Some((format!("{name} must be a media id"), None));
+            }
+        }
+        ColType::File => {
+            if !is_safe_int(value) {
+                return Some((format!("{name} must be a file id"), None));
+            }
+        }
+        ColType::Real => {
+            if !value.as_number().and_then(|n| n.as_f64()).is_some_and(f64::is_finite) {
+                return Some((format!("{name} must be a finite number"), None));
+            }
+        }
+        ColType::Text | ColType::RichText => {
+            if !value.is_string() {
+                return Some((
+                    format!("{name} must be a string"),
+                    (value.is_number() || value.is_boolean()).then(|| format!("quote it: `{name}: \"{value}\"`")),
+                ));
+            }
+        }
+        ColType::Email => {
+            if !value.as_str().is_some_and(is_valid_email) {
+                return Some((format!("{name} must be an email address"), None));
+            }
+        }
+        ColType::Url => {
+            if !value.as_str().is_some_and(is_valid_url) {
+                let help = value
+                    .as_str()
+                    .filter(|s| s.bytes().any(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')))
+                    .map(|_| "percent-encode spaces as %20".to_string());
+                return Some((format!("{name} must be an absolute http(s) URL"), help));
+            }
+        }
+        ColType::Slug => {
+            if !value.as_str().is_some_and(crate::sync::files::valid_slug) {
+                return Some((
+                    format!(
+                        "{name} must be a slug (lowercase letters, digits and single hyphens, at most 200 characters)"
+                    ),
+                    None,
+                ));
+            }
+        }
+        ColType::Boolean => {
+            if !value.is_boolean() {
+                return Some((format!("{name} must be a boolean"), None));
+            }
+        }
+        ColType::Date => {
+            if !value.as_str().is_some_and(|s| parse_date(s).is_some()) {
+                return Some((format!("{name} must be a date (YYYY-MM-DD)"), None));
+            }
+        }
+        ColType::Timestamp => {
+            if !is_valid_timestamp(value) {
+                return Some((
+                    format!("{name} must be an ISO-8601 timestamp or epoch milliseconds"),
+                    None,
+                ));
+            }
+        }
+        ColType::Json => {}
+        ColType::MediaList => {
+            let Value::Array(items) = value else {
+                return Some((format!("{name} must be a list of media ids"), None));
+            };
+            for item in items {
+                if !is_json_integer(item) {
+                    return Some((format!("{name} items must be media ids"), None));
+                }
+            }
+        }
+        ColType::RefList => {
+            let Value::Array(items) = value else {
+                return Some((format!("{name} must be a list of ids"), None));
+            };
+            let mut seen = BTreeSet::new();
+            for item in items {
+                let Some(id) = safe_int_value(item) else {
+                    return Some((format!("{name} items must be ids"), None));
+                };
+                if !seen.insert(id) {
+                    return Some((format!("{name} has a duplicate id {id}"), None));
+                }
+            }
+        }
+        ColType::Select => {
+            let Value::Array(items) = value else {
+                return Some((format!("{name} must be a list of options"), None));
+            };
+            let allowed = column.enum_values.as_deref().unwrap_or(&[]);
+            let mut seen = BTreeSet::new();
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Some((format!("{name} items must be one of: {}", allowed.join(", ")), None));
+                };
+                if !allowed.iter().any(|v| v == s) {
+                    return Some((format!("{name} items must be one of: {}", allowed.join(", ")), None));
+                }
+                if !seen.insert(s) {
+                    return Some((format!("{name} has a duplicate value '{s}'"), None));
+                }
+            }
+        }
+        ColType::Group => {
+            let Value::Object(map) = value else {
+                return Some((format!("{name} must be an object"), None));
+            };
+            if let Some(fields) = &column.fields
+                && let Some(err) = validate_nested_fields_normalize(fields, map, false)
+            {
+                return Some(err);
+            }
+        }
+        ColType::Repeater => {
+            let Value::Array(items) = value else {
+                return Some((format!("{name} must be a list of objects"), None));
+            };
+            for item in items {
+                let Value::Object(map) = item else {
+                    return Some((format!("{name} items must be objects"), None));
+                };
+                if let Some(fields) = &column.fields
+                    && let Some(err) = validate_nested_fields_normalize(fields, map, false)
+                {
+                    return Some(err);
+                }
+            }
+        }
+        ColType::Blocks => {
+            let Value::Array(items) = value else {
+                return Some((format!("{name} must be a list of objects"), None));
+            };
+            let layouts = column.layouts.as_ref();
+            for item in items {
+                let Value::Object(map) = item else {
+                    return Some((format!("{name} items must be objects"), None));
+                };
+                let layout_name = map.get("layout").and_then(Value::as_str);
+                let Some((layout_fields, _)) =
+                    layout_name.and_then(|l| layouts.and_then(|ls| ls.get(l)).map(|f| (f, l)))
+                else {
+                    let names: Vec<&str> = layouts
+                        .map(|ls| ls.keys().map(String::as_str).collect())
+                        .unwrap_or_default();
+                    return Some((format!("layout must be one of: {}", names.join(", ")), None));
+                };
+                if let Some(err) = validate_nested_fields_normalize(layout_fields, map, true) {
+                    return Some(err);
+                }
+            }
+        }
+    }
+    if column.ty != ColType::Select
+        && let Some(allowed) = &column.enum_values
+        && !value.as_str().is_some_and(|given| allowed.iter().any(|v| v == given))
+    {
+        return Some((format!("{name} must be one of: {}", allowed.join(", ")), None));
+    }
+    None
+}
+
+/// Rule checks (`min`, `max`, `pattern`, and recursive sub-field rules) matching PHP `Schema::checkRules()`.
+fn validate_column_rules(column: &Column, value: &serde_json::Value, name: &str) -> Option<(String, Option<String>)> {
+    use serde_json::Value;
+    if value.is_null() {
+        return None;
+    }
+    let measured = match column.ty {
+        ColType::Text | ColType::Email | ColType::Url | ColType::Slug | ColType::RichText => {
+            value.as_str().map(|text| (text.chars().count() as f64, "character"))
+        }
+        ColType::MediaList | ColType::Select | ColType::RefList | ColType::Repeater | ColType::Blocks => {
+            value.as_array().map(|items| (items.len() as f64, "item"))
+        }
+        ColType::Integer | ColType::Real | ColType::Media | ColType::File => {
+            value.as_number().and_then(|n| n.as_f64()).map(|n| (n, ""))
+        }
+        ColType::Boolean | ColType::Date | ColType::Timestamp | ColType::Json | ColType::Group => None,
+    };
+    if let Some((size, unit)) = measured {
+        let verb = if unit == "item" { "have" } else { "be" };
+        if let Some(min) = column.rules.min.filter(|min| size < *min) {
+            return Some((
+                format!("{name} must {verb} at least {}", format_rule_count(min, unit)),
+                None,
+            ));
+        }
+        if let Some(max) = column.rules.max.filter(|max| size > *max) {
+            let has = match unit {
+                "" => String::new(),
+                unit => format!("it has {}", format_rule_count(size, unit)),
+            };
+            return Some((
+                format!("{name} must {verb} at most {}", format_rule_count(max, unit)),
+                (!has.is_empty()).then_some(has),
+            ));
+        }
+    }
+    if let (Some((source, flags)), Some(text)) = (&column.rules.pattern, value.as_str())
+        && matches_js_pattern(source, flags, text) == Some(false)
+    {
+        return Some((format!("{name} must match /{source}/{flags}"), None));
+    }
+    match column.ty {
+        ColType::Group => {
+            if let (Some(fields), Value::Object(map)) = (&column.fields, value)
+                && let Some(err) = validate_nested_fields_rules(fields, map)
+            {
+                return Some(err);
+            }
+        }
+        ColType::Repeater => {
+            if let (Some(fields), Value::Array(items)) = (&column.fields, value) {
+                for item in items {
+                    if let Value::Object(map) = item
+                        && let Some(err) = validate_nested_fields_rules(fields, map)
+                    {
+                        return Some(err);
+                    }
+                }
+            }
+        }
+        ColType::Blocks => {
+            if let (Some(layouts), Value::Array(items)) = (&column.layouts, value) {
+                for item in items {
+                    if let Value::Object(map) = item
+                        && let Some(layout_name) = map.get("layout").and_then(Value::as_str)
+                        && let Some(layout_fields) = layouts.get(layout_name)
+                        && let Some(err) = validate_nested_fields_rules(layout_fields, map)
+                    {
+                        return Some(err);
+                    }
+                }
+            }
+        }
+        ColType::Integer
+        | ColType::Real
+        | ColType::Text
+        | ColType::Boolean
+        | ColType::Timestamp
+        | ColType::Date
+        | ColType::Json
+        | ColType::Email
+        | ColType::Url
+        | ColType::Slug
+        | ColType::RichText
+        | ColType::Media
+        | ColType::File
+        | ColType::MediaList
+        | ColType::Select
+        | ColType::RefList => {}
+    }
+    None
+}
+
+/// Validate one column value against `Schema::normalize()` and `Schema::checkRules()` parity rules.
+/// Returns `Some((message, help))` on the first problem, or `None` if valid.
+pub fn validate_column_value(
+    column: &Column,
+    value: &serde_json::Value,
+    name: &str,
+) -> Option<(String, Option<String>)> {
+    if let Some(err) = validate_column_normalize(column, value, name) {
+        return Some(err);
+    }
+    validate_column_rules(column, value, name)
+}
+
 /// What the seed would refuse in one record's fields, as (field, message, help), in the runtime's
 /// own words (`Sync\Wire::decode`, `Schema::normalize`, `Schema::checkRules`, `Db::insert`).
 ///
-/// Only what a file alone decides: an unknown field, a missing or null required field, a value
-/// outside an `enum`, text where a column takes text, and `min`/`max`. References, patterns,
-/// validators and nested values are checked when the record is written, and so is every value of
-/// a kind with a `beforeCreate` or `beforeUpdate` hook, which may change it first.
+/// Covers every non-reference, non-system column type and rule (`min`, `max`, `pattern`, `enum`,
+/// nested `group`/`repeater`/`blocks`). References (`ref` / `refList`) are resolved and checked in
+/// Pass 2 of [`seed_records`]; custom JS `validate` functions and any kind with a `beforeCreate`
+/// or `beforeUpdate` hook stay for the runtime, which runs the hook before checking values.
 #[cfg(feature = "host")]
 fn seed_field_problem(
     collection: &crate::schema::Collection,
@@ -706,7 +1385,6 @@ fn seed_field_problem(
     runtime_fields: bool,
 ) -> Option<(String, String, Option<String>)> {
     use crate::schema::HookKind;
-    use serde_json::Value;
     let primary_key = collection.primary_key().map(|c| c.name.as_str());
     let content = collection.content.as_deref();
     let translations = |c: &Column| c.name == "translations" && collection.localized && c.system;
@@ -723,17 +1401,6 @@ fn seed_field_problem(
     let hooked = [HookKind::BeforeCreate, HookKind::BeforeUpdate]
         .iter()
         .any(|hook| collection.hooks.contains_key(hook));
-    let count = |n: f64, unit: &str| {
-        let shown = if n.fract() == 0.0 {
-            format!("{}", n as i64)
-        } else {
-            n.to_string()
-        };
-        match unit {
-            "" => shown,
-            unit => format!("{shown} {unit}{}", if n == 1.0 { "" } else { "s" }),
-        }
-    };
     for (name, value) in fields {
         let Some(column) = collection.columns.get(name).filter(|c| writable(c)) else {
             // With `runtimeSchema` the site may have fields this build doesn't declare.
@@ -751,68 +1418,17 @@ fn seed_field_problem(
                 crate::diag::suggest(name, names).map(|near| format!("did you mean `{near}`?")),
             ));
         };
-        // Drafts' own fields and references follow rules the write applies, and a hook runs
-        // before the checks below and may change the value they see.
+        // Drafts' own fields follow rules the write applies, references are resolved and checked
+        // in Pass 2 of `seed_records`, and a hook runs before validation and may change values.
         if column.system || column.references.is_some() || hooked {
             continue;
         }
-        let stringy = column.ty.is_stringy() || column.ty == ColType::RichText;
-        if value.is_null() {
-            if column.not_null && column.default.is_none() && column.ty != ColType::Slug {
-                return Some((name.clone(), format!("{name} is required"), None));
-            }
+        // `Db::insert` derives a `slug({ source })` when left out, null, or empty.
+        if column.ty == ColType::Slug && column.source.is_some() && (value.is_null() || value.as_str() == Some("")) {
             continue;
         }
-        if matches!(column.ty, ColType::Text | ColType::RichText) && !value.is_string() {
-            return Some((
-                name.clone(),
-                format!("{name} must be a string"),
-                (value.is_number() || value.is_boolean()).then(|| format!("quote it: `{name}: \"{value}\"`")),
-            ));
-        }
-        if column.ty != ColType::Select
-            && let (Some(allowed), Some(given)) = (&column.enum_values, value.as_str())
-            && !allowed.iter().any(|v| v == given)
-        {
-            return Some((
-                name.clone(),
-                format!("{name} must be one of: {}", allowed.join(", ")),
-                None,
-            ));
-        }
-        let (size, unit) = match value {
-            Value::String(text) if stringy => (text.chars().count() as f64, "character"),
-            Value::Array(items)
-                if matches!(
-                    column.ty,
-                    ColType::MediaList | ColType::Select | ColType::Repeater | ColType::Blocks
-                ) =>
-            {
-                (items.len() as f64, "item")
-            }
-            Value::Number(n) if matches!(column.ty, ColType::Integer | ColType::Real) => {
-                (n.as_f64().unwrap_or_default(), "")
-            }
-            _ => continue,
-        };
-        let verb = if unit == "item" { "have" } else { "be" };
-        if let Some(min) = column.rules.min.filter(|min| size < *min) {
-            return Some((
-                name.clone(),
-                format!("{name} must {verb} at least {}", count(min, unit)),
-                None,
-            ));
-        }
-        if let Some(max) = column.rules.max.filter(|max| size > *max) {
-            let has = match unit {
-                "" => String::new(),
-                unit => format!("it has {}", count(size, unit)),
-            };
-            return Some((
-                name.clone(),
-                format!("{name} must {verb} at most {}", count(max, unit)),
-                (!has.is_empty()).then_some(has),
-            ));
+        if let Some((message, help)) = validate_column_value(column, value, name) {
+            return Some((name.clone(), message, help));
         }
     }
     // A new record needs every required field (`Db::insert`); WooCommerce fills its own.
@@ -893,8 +1509,315 @@ fn seed_diagnostic(path: &Path, text: &str, line: usize, message: String) -> Dia
     )
 }
 
+#[cfg(feature = "host")]
+struct PendingRecord {
+    uid: String,
+    fields: serde_json::Map<String, serde_json::Value>,
+    body: Option<String>,
+    shown: String,
+    path: PathBuf,
+    text: String,
+}
+
+#[cfg(feature = "host")]
+struct PendingCollection<'a> {
+    name: String,
+    collection: &'a crate::schema::Collection,
+    format: serde_json::Value,
+    nested: bool,
+    records: Vec<PendingRecord>,
+}
+
+#[cfg(feature = "host")]
+struct CollectionIndex {
+    uids: BTreeSet<String>,
+    /// Present when the collection has a `slug` column; maps slug -> canonical uid(s).
+    slugs: Option<BTreeMap<String, Vec<String>>>,
+}
+
+#[cfg(feature = "host")]
+fn collection_slug_column(collection: &crate::schema::Collection) -> Option<&Column> {
+    collection
+        .slug
+        .as_deref()
+        .and_then(|s| collection.columns.get(s))
+        .or_else(|| collection.columns.values().find(|c| c.ty == ColType::Slug))
+}
+
+/// ASCII slug derivation matching PHP `Db::slugify()` for pure-ASCII strings.
+#[cfg(feature = "host")]
+fn ascii_slugify(s: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() {
+            out.push(b.to_ascii_lowercase() as char);
+            prev_dash = false;
+        } else if !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_end_matches('-');
+    let capped = &trimmed[..trimmed.len().min(190)];
+    capped.trim_end_matches('-').to_string()
+}
+
+#[cfg(feature = "host")]
+fn record_slug(
+    collection: &crate::schema::Collection,
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    let col = collection_slug_column(collection)?;
+    if let Some(s) = fields.get(&col.name).and_then(serde_json::Value::as_str)
+        && !s.is_empty()
+    {
+        return Some(s.to_string());
+    }
+    if let Some(src) = &col.source
+        && let Some(text) = fields.get(src).and_then(serde_json::Value::as_str)
+        && text.is_ascii()
+    {
+        let derived = ascii_slugify(text);
+        if !derived.is_empty() {
+            return Some(derived);
+        }
+    }
+    None
+}
+
+#[cfg(feature = "host")]
+fn resolve_ref_string(
+    raw: &str,
+    target_name: &str,
+    field_name: &str,
+    indexes: &BTreeMap<String, CollectionIndex>,
+    check: bool,
+) -> Result<Option<String>, (String, Option<String>)> {
+    if crate::sync::uid::valid(raw) {
+        if let Some(target) = indexes.get(target_name)
+            && check
+            && !target.uids.contains(raw)
+        {
+            let help = match &target.slugs {
+                Some(_) => format!(
+                    "use an existing {target_name} record's slug or `uid`, or add the missing {target_name} file"
+                ),
+                None => format!("use an existing {target_name} record's `uid`, or add the missing {target_name} file"),
+            };
+            return Err((
+                format!("{field_name}: no {target_name} record has uid `{raw}`"),
+                Some(help),
+            ));
+        }
+        return Ok(None);
+    }
+    if let Some(target) = indexes.get(target_name)
+        && let Some(slugs) = &target.slugs
+    {
+        if let Some(matches) = slugs.get(raw) {
+            if matches.len() == 1 {
+                return Ok(Some(matches[0].clone()));
+            }
+            if check {
+                return Err((
+                    format!(
+                        "{field_name}: slug `{raw}` is ambiguous in {target_name} (matches {})",
+                        matches.join(", ")
+                    ),
+                    Some(format!(
+                        "use the target record's `uid` directly, or give each {target_name} record a unique slug"
+                    )),
+                ));
+            }
+            return Ok(None);
+        }
+        if check {
+            let near = crate::diag::suggest(raw, slugs.keys().map(String::as_str));
+            let help = match near {
+                Some(near) => {
+                    format!("did you mean `{near}`? a ref to {target_name} takes the target record's slug or `uid`")
+                }
+                None => format!("a ref to {target_name} takes the target record's slug or `uid` (`zr_...`)"),
+            };
+            return Err((
+                format!("{field_name}: no {target_name} record has slug `{raw}`"),
+                Some(help),
+            ));
+        }
+        return Ok(None);
+    }
+    if check {
+        return Err((
+            format!(
+                "{field_name}: `{raw}` must be a {target_name} uid (`zr_` followed by 20 lowercase hex characters)"
+            ),
+            Some(format!(
+                "{target_name} is not synced locally with a slug column, so references must use its `uid`"
+            )),
+        ));
+    }
+    Ok(None)
+}
+
+#[cfg(feature = "host")]
+fn resolve_record_references(
+    collection: &crate::schema::Collection,
+    nested: bool,
+    record: &mut PendingRecord,
+    indexes: &BTreeMap<String, CollectionIndex>,
+    check: bool,
+) -> Result<(), Diag> {
+    use crate::schema::HookKind;
+    use serde_json::Value;
+
+    let hooked = [HookKind::BeforeCreate, HookKind::BeforeUpdate]
+        .iter()
+        .any(|hook| collection.hooks.contains_key(hook));
+    let fail = |record: &PendingRecord, field: &str, message: String, help: Option<String>| -> Diag {
+        let problem = seed_diagnostic(&record.path, &record.text, field_line(&record.text, field), message);
+        match help {
+            Some(help) => problem.help(help),
+            None => problem,
+        }
+    };
+
+    let keys: Vec<String> = record.fields.keys().cloned().collect();
+    for field_name in keys {
+        let Some(column) = collection.columns.get(&field_name) else {
+            continue;
+        };
+        let Some(reference) = &column.references else {
+            continue;
+        };
+        // Folder-tree sync already set `parent` from the folder hierarchy.
+        if nested && field_name == "parent" {
+            continue;
+        }
+        let target_name = reference.collection.as_str();
+        let target_has_slugs = indexes.get(target_name).is_some_and(|idx| idx.slugs.is_some());
+
+        if column.ty == ColType::RefList {
+            let Some(value) = record.fields.get_mut(&field_name) else {
+                continue;
+            };
+            let Value::Array(items) = value else {
+                if check && !hooked {
+                    let msg = if target_has_slugs {
+                        format!("{field_name} must be a list of {target_name} slugs or uids")
+                    } else {
+                        format!("{field_name} must be a list of {target_name} uids")
+                    };
+                    return Err(fail(record, &field_name, msg, None));
+                }
+                continue;
+            };
+            let mut seen_uids: BTreeSet<String> = BTreeSet::new();
+            let mut resolved_items: Vec<(usize, String)> = Vec::new();
+            let mut error: Option<(String, Option<String>)> = None;
+            for (idx, item) in items.iter().enumerate() {
+                let Some(raw) = item.as_str() else {
+                    if check && !hooked {
+                        let msg = if target_has_slugs {
+                            format!("{field_name} items must be {target_name} slugs or uids")
+                        } else {
+                            format!("{field_name} items must be {target_name} uids")
+                        };
+                        error = Some((msg, None));
+                        break;
+                    }
+                    continue;
+                };
+                match resolve_ref_string(raw, target_name, &field_name, indexes, check) {
+                    Ok(Some(uid)) => {
+                        if check && !seen_uids.insert(uid.clone()) {
+                            error = Some((
+                                format!("{field_name} has a duplicate reference to `{raw}` ({uid})"),
+                                None,
+                            ));
+                            break;
+                        }
+                        resolved_items.push((idx, uid));
+                    }
+                    Ok(None) => {
+                        if check && crate::sync::uid::valid(raw) && !seen_uids.insert(raw.to_string()) {
+                            error = Some((format!("{field_name} has a duplicate reference `{raw}`"), None));
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        error = Some(e);
+                        break;
+                    }
+                }
+            }
+            if let Some((msg, help)) = error {
+                return Err(fail(record, &field_name, msg, help));
+            }
+            for (idx, uid) in resolved_items {
+                items[idx] = Value::String(uid);
+            }
+            let len = items.len() as f64;
+            if check && !hooked {
+                if let Some(min) = column.rules.min.filter(|min| len < *min) {
+                    return Err(fail(
+                        record,
+                        &field_name,
+                        format!("{field_name} must have at least {}", format_rule_count(min, "item")),
+                        None,
+                    ));
+                }
+                if let Some(max) = column.rules.max.filter(|max| len > *max) {
+                    return Err(fail(
+                        record,
+                        &field_name,
+                        format!("{field_name} must have at most {}", format_rule_count(max, "item")),
+                        Some(format!("it has {}", format_rule_count(len, "item"))),
+                    ));
+                }
+            }
+        } else {
+            let outcome: Result<Option<String>, (String, Option<String>)> = match record.fields.get(&field_name) {
+                None => Ok(None),
+                Some(Value::Null) => {
+                    if check && !hooked && column.not_null && column.default.is_none() {
+                        Err((format!("{field_name} is required"), None))
+                    } else {
+                        Ok(None)
+                    }
+                }
+                Some(Value::String(raw)) => resolve_ref_string(raw, target_name, &field_name, indexes, check),
+                Some(_) => {
+                    if check && !hooked {
+                        let msg = if target_has_slugs {
+                            format!("{field_name} must be the slug or uid of a {target_name} record")
+                        } else {
+                            format!("{field_name} must be the uid of a {target_name} record")
+                        };
+                        Err((msg, None))
+                    } else {
+                        Ok(None)
+                    }
+                }
+            };
+            match outcome {
+                Ok(Some(uid)) => {
+                    record.fields.insert(field_name, Value::String(uid));
+                }
+                Ok(None) => {}
+                Err((msg, help)) => return Err(fail(record, &field_name, msg, help)),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Each synced kind's files as seed records (`wp spacepress seed --records`), as a publish seeds a Space:
 /// one `{collection, format, records}` document per kind, by kind name, parents before children.
+///
+/// Pass 1 parses every synced collection and builds a per-collection index of canonical `uid`s and
+/// `slug`s. Pass 2 validates and resolves `ref()` and `refList()` fields across collections,
+/// rewriting target slugs to their canonical `uid`s in the compiled seed JSON.
 ///
 /// With `check`, a file the seed would refuse on the site is an error here, at the file and the
 /// field ([`seed_field_problem`], [`markdown_html_block`]): what a project built from disk gets,
@@ -910,10 +1833,15 @@ pub(crate) fn seed_records(
     let project = crate::project_root::ProjectRoot::new(fs, root).map_err(io)?;
     let scoped = project.scoped(fs);
     let root = project.real();
-    let mut seeds = Vec::new();
+
+    // Pass 1: read, parse, and validate non-reference fields for every synced collection, and
+    // index every collection's canonical uids and slugs.
+    let mut pending: Vec<PendingCollection<'_>> = Vec::new();
+    let mut indexes: BTreeMap<String, CollectionIndex> = BTreeMap::new();
+
     for (name, collection) in &schema.collections {
         let Some(sync) = &collection.sync else { continue };
-        let mut records = Vec::new();
+        let mut records: Vec<PendingRecord> = Vec::new();
         // uid → the file that has it, so a copied file's error names both.
         let mut uids: BTreeMap<String, String> = BTreeMap::new();
         let mut validate = |path: &Path,
@@ -965,120 +1893,163 @@ pub(crate) fn seed_records(
         if let shape @ (crate::sync::files::Shape::File(_) | crate::sync::files::Shape::Bundle(_)) =
             crate::sync::files::shape(sync)
         {
-            let records = placed_seed_records(&scoped, root, name, collection, &shape, &mut validate)?;
-            seeds.push((
-                name.clone(),
-                serde_json::json!({"collection":name,"format":sync["format"],"records":records}),
-            ));
-            continue;
-        }
-        // A folder tree: (record index, the file holding its parent), resolved once every file is read.
-        let mut parents: Vec<(usize, Option<String>)> = Vec::new();
-        let mut by_path: BTreeMap<String, String> = BTreeMap::new();
-        for path in sync_files(&scoped, root, sync)? {
-            let text = scoped.read_to_string(&path).map_err(io)?;
-            let parsed = if sync["format"] == "md" {
-                crate::sync::files::md_record(&text)
-            } else {
-                crate::sync::files::json_record(&text, collection.content.is_some())
-            };
-            let diagnostic = |line, message| seed_diagnostic(&path, &text, line, message);
-            let (mut fields, body) = parsed.map_err(|(line, message)| diagnostic(line, message))?;
-            if collection.commerce.as_deref() == Some("product")
-                && fields.get("price").is_some_and(|v| !v.is_string() && !v.is_null())
-            {
-                return Err(diagnostic(
-                    1,
-                    "price must be an exact decimal string (quote it in front matter)".into(),
-                ));
-            }
-            // Below the sync folder: what a folder-tree file is named by, and its stable identity.
-            let below = relative(&sync_dir, &path).map_err(io)?;
-            let place = if nested {
-                let (slug, parent) = crate::sync::files::tree_place(&below, sync["format"].as_str().unwrap_or("md"))
-                    .map_err(|message| diagnostic(1, message))?;
-                let slug_col = collection.slug.clone().expect("a folder-tree sync has a slug");
-                for (key, what) in [(slug_col.as_str(), "slug"), ("parent", "parent")] {
-                    if fields.contains_key(key) {
+            records = placed_seed_records(&scoped, root, name, collection, &shape, &mut validate)?;
+        } else {
+            // A folder tree: (record index, the file holding its parent), resolved once every file is read.
+            let mut parents: Vec<(usize, Option<String>)> = Vec::new();
+            let mut by_path: BTreeMap<String, String> = BTreeMap::new();
+            for path in sync_files(&scoped, root, sync)? {
+                let text = scoped.read_to_string(&path).map_err(io)?;
+                let parsed = if sync["format"] == "md" {
+                    crate::sync::files::md_record(&text)
+                } else {
+                    crate::sync::files::json_record(&text, collection.content.is_some())
+                };
+                let diagnostic = |line, message| seed_diagnostic(&path, &text, line, message);
+                let (mut fields, body) = parsed.map_err(|(line, message)| diagnostic(line, message))?;
+                if collection.commerce.as_deref() == Some("product")
+                    && fields.get("price").is_some_and(|v| !v.is_string() && !v.is_null())
+                {
+                    return Err(diagnostic(
+                        1,
+                        "price must be an exact decimal string (quote it in front matter)".into(),
+                    ));
+                }
+                // Below the sync folder: what a folder-tree file is named by, and its stable identity.
+                let below = relative(&sync_dir, &path).map_err(io)?;
+                let place = if nested {
+                    let (slug, parent) =
+                        crate::sync::files::tree_place(&below, sync["format"].as_str().unwrap_or("md"))
+                            .map_err(|message| diagnostic(1, message))?;
+                    let slug_col = collection.slug.clone().expect("a folder-tree sync has a slug");
+                    for (key, what) in [(slug_col.as_str(), "slug"), ("parent", "parent")] {
+                        if fields.contains_key(key) {
+                            return Err(diagnostic(
+                                1,
+                                format!(
+                                    "`{key}` comes from where the file is: its {what} is set by its path ({below})"
+                                ),
+                            ));
+                        }
+                    }
+                    fields.insert(slug_col, serde_json::Value::String(slug));
+                    Some(parent)
+                } else {
+                    None
+                };
+                if place.is_some() {
+                    // Slugs are unique in a kind, and a file without a uid is identified by its slug.
+                    let slug = fields[collection.slug.as_deref().unwrap_or("slug")]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
+                    if let Some((other, _)) = by_path.iter().find(|(p, _)| {
+                        crate::sync::files::tree_place(p, sync["format"].as_str().unwrap_or("md"))
+                            .is_ok_and(|(s, _)| s == slug)
+                    }) {
                         return Err(diagnostic(
                             1,
-                            format!("`{key}` comes from where the file is: its {what} is set by its path ({below})"),
+                            format!(
+                                "{below} and {other} both have the slug `{slug}`; a kind's slugs are unique, so rename one"
+                            ),
                         ));
                     }
                 }
-                fields.insert(slug_col, serde_json::Value::String(slug));
-                Some(parent)
-            } else {
-                None
-            };
-            if place.is_some() {
-                // Slugs are unique in a kind, and a file without a uid is identified by its slug.
-                let slug = fields[collection.slug.as_deref().unwrap_or("slug")]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
-                if let Some((other, _)) = by_path.iter().find(|(p, _)| {
-                    crate::sync::files::tree_place(p, sync["format"].as_str().unwrap_or("md"))
-                        .is_ok_and(|(s, _)| s == slug)
-                }) {
-                    return Err(diagnostic(
-                        1,
-                        format!(
-                            "{below} and {other} both have the slug `{slug}`; a kind's slugs are unique, so rename one"
-                        ),
-                    ));
+                let uid = match fields.shift_remove("uid") {
+                    None if nested => crate::sync::uid::for_tree_file(
+                        name,
+                        fields[collection.slug.as_deref().unwrap_or("slug")]
+                            .as_str()
+                            .unwrap_or_default(),
+                    ),
+                    None => crate::sync::uid::for_file(name, &path.file_name().unwrap_or_default().to_string_lossy()),
+                    Some(serde_json::Value::String(uid)) if crate::sync::uid::valid(&uid) => uid,
+                    Some(_) => {
+                        return Err(diagnostic(
+                            1,
+                            "uid must be zr_ followed by 20 lowercase hex characters".into(),
+                        ));
+                    }
+                };
+                let shown = validate(&path, &text, &uid, &fields, body.as_deref())?;
+                if let Some(parent) = place {
+                    parents.push((records.len(), parent));
+                    by_path.insert(below, uid.clone());
                 }
+                records.push(PendingRecord {
+                    uid,
+                    fields,
+                    body,
+                    shown,
+                    path,
+                    text,
+                });
             }
-            let uid = match fields.shift_remove("uid") {
-                None if nested => crate::sync::uid::for_tree_file(
-                    name,
-                    fields[collection.slug.as_deref().unwrap_or("slug")]
-                        .as_str()
-                        .unwrap_or_default(),
-                ),
-                None => crate::sync::uid::for_file(name, &path.file_name().unwrap_or_default().to_string_lossy()),
-                Some(serde_json::Value::String(uid)) if crate::sync::uid::valid(&uid) => uid,
-                Some(_) => {
-                    return Err(diagnostic(
-                        1,
-                        "uid must be zr_ followed by 20 lowercase hex characters".into(),
-                    ));
+            if nested {
+                // Each record's parent is its folder's index file, by uid; parents are seeded before
+                // their children, so every reference names a row that already exists.
+                let mut depth = vec![0usize; records.len()];
+                for (index, parent) in &parents {
+                    if let Some(parent) = parent {
+                        let Some(uid) = by_path.get(parent) else {
+                            return Err(failure(format!(
+                                "{}: its folder has no {}, the page the folder stands for",
+                                records[*index].shown, parent
+                            )));
+                        };
+                        records[*index]
+                            .fields
+                            .insert("parent".into(), serde_json::Value::String(uid.clone()));
+                        depth[*index] = parent.matches('/').count();
+                    }
                 }
-            };
-            let shown = validate(&path, &text, &uid, &fields, body.as_deref())?;
-            if let Some(parent) = place {
-                parents.push((records.len(), parent));
-                by_path.insert(below, uid.clone());
+                let mut ordered: Vec<(usize, PendingRecord)> = depth.into_iter().zip(records).collect();
+                ordered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.shown.cmp(&b.1.shown)));
+                records = ordered.into_iter().map(|(_, r)| r).collect();
             }
-            records.push(serde_json::json!({"uid":uid,"fields":fields,"body":body,"path":shown}));
         }
-        if nested {
-            // Each record's parent is its folder's index file, by uid; parents are seeded before
-            // their children, so every reference names a row that already exists.
-            let mut depth = vec![0usize; records.len()];
-            for (index, parent) in &parents {
-                if let Some(parent) = parent {
-                    let Some(uid) = by_path.get(parent) else {
-                        return Err(failure(format!(
-                            "{}: its folder has no {}, the page the folder stands for",
-                            records[*index]["path"].as_str().unwrap_or_default(),
-                            parent
-                        )));
-                    };
-                    records[*index]["fields"]["parent"] = serde_json::Value::String(uid.clone());
-                    depth[*index] = parent.matches('/').count();
-                }
+
+        let has_slug = collection_slug_column(collection).is_some();
+        let mut index_uids = BTreeSet::new();
+        let mut index_slugs = has_slug.then(BTreeMap::<String, Vec<String>>::new);
+        for rec in &records {
+            index_uids.insert(rec.uid.clone());
+            if let Some(slugs) = &mut index_slugs
+                && let Some(slug) = record_slug(collection, &rec.fields)
+            {
+                slugs.entry(slug).or_default().push(rec.uid.clone());
             }
-            let mut ordered: Vec<(usize, serde_json::Value)> = depth.into_iter().zip(records).collect();
-            ordered.sort_by(|a, b| {
-                a.0.cmp(&b.0)
-                    .then_with(|| a.1["path"].as_str().cmp(&b.1["path"].as_str()))
-            });
-            records = ordered.into_iter().map(|(_, r)| r).collect();
         }
-        seeds.push((
+        indexes.insert(
             name.clone(),
-            serde_json::json!({"collection":name,"format":sync["format"],"records":records}),
+            CollectionIndex {
+                uids: index_uids,
+                slugs: index_slugs,
+            },
+        );
+        pending.push(PendingCollection {
+            name: name.clone(),
+            collection,
+            format: sync["format"].clone(),
+            nested,
+            records,
+        });
+    }
+
+    // Pass 2: resolve slug references to canonical uids and validate all reference fields.
+    let mut seeds = Vec::with_capacity(pending.len());
+    for mut coll in pending {
+        for rec in &mut coll.records {
+            resolve_record_references(coll.collection, coll.nested, rec, &indexes, check)?;
+        }
+        let records: Vec<serde_json::Value> = coll
+            .records
+            .into_iter()
+            .map(|r| serde_json::json!({"uid": r.uid, "fields": r.fields, "body": r.body, "path": r.shown}))
+            .collect();
+        seeds.push((
+            coll.name.clone(),
+            serde_json::json!({"collection": coll.name, "format": coll.format, "records": records}),
         ));
     }
     Ok(seeds)
@@ -1100,7 +2071,7 @@ fn placed_seed_records(
         &serde_json::Map<String, serde_json::Value>,
         Option<&str>,
     ) -> Result<String, Diag>,
-) -> Result<Vec<serde_json::Value>, Diag> {
+) -> Result<Vec<PendingRecord>, Diag> {
     use crate::sync::files::{self as layout, Shape};
     let sync = collection.sync.as_ref().expect("a placed sync");
     let sync_dir = root.join(sync["dir"].as_str().unwrap_or("."));
@@ -1173,7 +2144,14 @@ fn placed_seed_records(
             }
         };
         validate(&entry_path, &text, &uid, &fields, body.as_deref())?;
-        out.push(serde_json::json!({"uid": uid, "fields": fields, "body": body, "path": shown}));
+        out.push(PendingRecord {
+            uid,
+            fields,
+            body,
+            shown,
+            path: entry_path,
+            text,
+        });
     }
     Ok(out)
 }
@@ -1210,10 +2188,12 @@ pub(crate) fn compile_tree(
         .transpose()?
         .unwrap_or_default();
     let old_ledger = layout.old_ledger();
-    if sources.files.keys().any(|path| {
-        path.strip_prefix(&old_ledger)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-    }) {
+    if !layout.is_root()
+        && sources.files.keys().any(|path| {
+            path.strip_prefix(&old_ledger)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+        })
+    {
         return Err(crate::pipeline::moved_ledger_for(&layout));
     }
     // A capture from before `sp/app/` may hold TSX pages for the old renderer (`pages/`, with
@@ -1419,8 +2399,12 @@ pub(crate) fn compile_tree(
     actions.sort();
     let summary = serde_json::json!({"name": schema.name, "collections": collections, "tables": tables, "actions": actions,
         "identity": schema.collections.values().any(|c| c.auth), "admin": schema.admin});
+    let owns_frontend = schema.frontend.is_none()
+        && (!page_paths.is_empty()
+            || schema.app.as_ref().is_some_and(|app| app.not_found.is_some())
+            || schema.collections.values().any(|c| c.url.is_some()));
     let mut manifest = serde_json::json!({"format":"spacepress.hosted.v1", "hostContract":crate::host_contract::HOST_CONTRACT, "compiler":VERSION, "app":built.schema.name,
-        "wordpress":crate::platform::WORDPRESS, "php":crate::platform::PHP, "requires":requirements, "routes":routes, "pagePaths":page_paths,
+        "wordpress":crate::platform::WORDPRESS, "php":crate::platform::PHP, "requires":requirements, "routes":routes, "pagePaths":page_paths, "ownsFrontend":owns_frontend,
         "summary":summary, "host":crate::host_contract::manifest_host(), "appSourceSha256":manifest.app_sha256, "vendorSourceSha256":manifest.vendor_sha256});
     if built.schema.store.is_some() {
         manifest["maxTablePrefix"] = serde_json::json!(20);
@@ -1571,6 +2555,160 @@ pub(crate) fn compile_cli(args: &[String]) -> std::process::ExitCode {
     }
 }
 
+#[cfg(test)]
+mod field_validation_conformance_tests {
+    use super::validate_column_value;
+    use crate::schema::{ColType, Column, DefaultKind};
+    use indexmap::IndexMap;
+    use serde_json::Value;
+    use std::collections::BTreeSet;
+
+    fn parse_col_type(name: &str) -> ColType {
+        match name {
+            "integer" => ColType::Integer,
+            "real" => ColType::Real,
+            "text" => ColType::Text,
+            "boolean" => ColType::Boolean,
+            "timestamp" => ColType::Timestamp,
+            "date" => ColType::Date,
+            "json" => ColType::Json,
+            "email" => ColType::Email,
+            "url" => ColType::Url,
+            "slug" => ColType::Slug,
+            "richText" => ColType::RichText,
+            "media" => ColType::Media,
+            "file" => ColType::File,
+            "mediaList" => ColType::MediaList,
+            "select" => ColType::Select,
+            "refList" => ColType::RefList,
+            "group" => ColType::Group,
+            "repeater" => ColType::Repeater,
+            "blocks" => ColType::Blocks,
+            other => panic!("unknown column type in fixture: {other}"),
+        }
+    }
+
+    fn parse_column(name: &str, spec: &Value) -> Column {
+        let obj = spec.as_object().expect("column spec must be an object");
+        let ty = parse_col_type(obj["type"].as_str().expect("column type"));
+        let mut col = Column::new(name, ty);
+        col.not_null = obj.get("notNull").and_then(Value::as_bool).unwrap_or(false);
+        col.required = obj.get("required").and_then(Value::as_bool).unwrap_or(false);
+        col.omit = obj.get("omit").and_then(Value::as_bool).unwrap_or(false);
+        if let Some(default) = obj.get("default")
+            && let Some(val) = default.get("value")
+        {
+            col.default = Some(DefaultKind::Value(val.clone()));
+        }
+        if let Some(enums) = obj.get("enum").and_then(Value::as_array) {
+            col.enum_values = Some(
+                enums
+                    .iter()
+                    .map(|v| v.as_str().expect("enum string").to_string())
+                    .collect(),
+            );
+        }
+        if let Some(rules) = obj.get("rules").and_then(Value::as_object) {
+            col.rules.min = rules.get("min").and_then(Value::as_f64);
+            col.rules.max = rules.get("max").and_then(Value::as_f64);
+            if let Some(pat) = rules.get("pattern").and_then(Value::as_object) {
+                col.rules.pattern = Some((
+                    pat["source"].as_str().expect("pattern source").to_string(),
+                    pat.get("flags").and_then(Value::as_str).unwrap_or("").to_string(),
+                ));
+            }
+        }
+        if let Some(fields) = obj.get("fields").and_then(Value::as_object) {
+            let mut map = IndexMap::new();
+            for (k, v) in fields {
+                map.insert(k.clone(), parse_column(k, v));
+            }
+            col.fields = Some(map);
+        }
+        if let Some(layouts) = obj.get("layouts").and_then(Value::as_object) {
+            let mut map = IndexMap::new();
+            for (layout_name, layout_fields) in layouts {
+                let mut f_map = IndexMap::new();
+                for (k, v) in layout_fields.as_object().expect("layout fields object") {
+                    f_map.insert(k.clone(), parse_column(k, v));
+                }
+                map.insert(layout_name.clone(), f_map);
+            }
+            col.layouts = Some(map);
+        }
+        col
+    }
+
+    #[test]
+    fn shared_field_validation_fixture_matches_php() {
+        let cases: Value = serde_json::from_str(include_str!("../tests/fixtures/field-validation.json")).unwrap();
+        let cases = cases.as_array().expect("fixture must be a JSON array");
+        assert!(!cases.is_empty());
+
+        let mut seen_valid = BTreeSet::new();
+        let mut seen_invalid = BTreeSet::new();
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let col = parse_column("field", &case["column"]);
+            let val = &case["value"];
+            let expect_valid = case["valid"].as_bool().unwrap();
+            let ty_name = col.ty.name();
+            if expect_valid {
+                seen_valid.insert(ty_name);
+            } else {
+                seen_invalid.insert(ty_name);
+            }
+            let result = validate_column_value(&col, val, "field");
+            if expect_valid {
+                assert!(result.is_none(), "expected valid for `{name}`, got error: {result:?}");
+            } else {
+                assert!(
+                    result.is_some(),
+                    "expected invalid for `{name}`, but value was accepted: {val}"
+                );
+            }
+        }
+
+        for ty in [
+            "integer",
+            "real",
+            "text",
+            "boolean",
+            "timestamp",
+            "date",
+            "json",
+            "email",
+            "url",
+            "slug",
+            "richText",
+            "media",
+            "file",
+            "mediaList",
+            "select",
+            "refList",
+            "group",
+            "repeater",
+            "blocks",
+        ] {
+            assert!(seen_valid.contains(ty), "fixture missing valid case for {ty}");
+            assert!(seen_invalid.contains(ty), "fixture missing invalid case for {ty}");
+        }
+    }
+
+    #[test]
+    fn url_with_space_suggests_percent_encoding() {
+        let col = Column::new("website", ColType::Url);
+        let err = validate_column_value(
+            &col,
+            &Value::String("https://example.com/hello world".into()),
+            "website",
+        )
+        .expect("space in URL must be rejected");
+        assert_eq!(err.0, "website must be an absolute http(s) URL");
+        assert_eq!(err.1.as_deref(), Some("percent-encode spaces as %20"));
+    }
+}
+
 #[cfg(all(test, feature = "host"))]
 mod seed_check_tests {
     use super::markdown_html_block;
@@ -1618,5 +2756,270 @@ mod seed_check_tests {
             markdown_html_block(callout, false),
             Some((1, "<Callout type=\"note\">".into()))
         );
+    }
+
+    fn build_schema(config: &str) -> crate::schema::Schema {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("spacepress.config.ts");
+        std::fs::write(&entry, config).unwrap();
+        let program = crate::loader::load(&entry).expect("load config");
+        let built = crate::pipeline::build(
+            std::path::Path::new("test"),
+            &program,
+            || crate::pipeline::Previous::from_entries(Vec::new()),
+            crate::client::embedded_file,
+        )
+        .expect("build schema");
+        built.schema
+    }
+
+    #[test]
+    fn seed_records_resolves_slug_refs_and_ref_lists_to_canonical_uids() {
+        let schema = build_schema(
+            r#"
+import { collection, defineConfig, f, table, taxonomy } from "spacepress";
+
+export const authors = collection({
+  name: f.text(),
+  slug: f.slug({ source: "name" }),
+  bio: f.richText().optional(),
+}, { title: "name", content: "bio", sync: "content/authors/*.md" });
+
+export const tags = taxonomy({}, { sync: "content/tags/*.json" });
+
+export const external = table({
+  label: f.text(),
+}, { uid: true });
+
+export const posts = collection({
+  title: f.text(),
+  slug: f.slug({ source: "title" }),
+  author: f.ref(authors),
+  reviewer: f.ref(authors).optional(),
+  tags: f.terms(tags),
+  externalRef: f.ref(external).optional(),
+  website: f.url().optional(),
+  body: f.richText().optional(),
+}, { title: "title", content: "body", sync: "content/posts/*.md" });
+
+export default defineConfig({ name: "blog", seed: true });
+"#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("content/authors")).unwrap();
+        std::fs::create_dir_all(root.join("content/tags")).unwrap();
+        std::fs::create_dir_all(root.join("content/posts")).unwrap();
+
+        // Explicit uid + explicit slug
+        std::fs::write(
+            root.join("content/authors/ada.md"),
+            "---\nuid: zr_aaaaaaaaaaaaaaaaaaa1\nname: Ada Lovelace\nslug: ada\n---\n",
+        )
+        .unwrap();
+        // Derived uid (no uid line) + derived slug from `name` (no slug line)
+        std::fs::write(root.join("content/authors/grace.md"), "---\nname: Grace Hopper\n---\n").unwrap();
+        let grace_uid = crate::sync::uid::for_file("authors", "grace.md");
+
+        // Synced taxonomy terms: one derived uid, one explicit uid
+        std::fs::write(
+            root.join("content/tags/rust.json"),
+            r#"{"name": "Rust", "slug": "rust"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("content/tags/php.json"),
+            r#"{"uid": "zr_ccccccccccccccccccc1", "name": "PHP", "slug": "php"}"#,
+        )
+        .unwrap();
+        let rust_uid = crate::sync::uid::for_file("tags", "rust.json");
+
+        // Post referencing authors and tags by slug (plus uid), unsynced external record by uid, and IRI URL
+        std::fs::write(
+            root.join("content/posts/hello.md"),
+            "---\ntitle: Hello\nslug: hello\nauthor: ada\nreviewer: grace-hopper\ntags:\n  - rust\n  - zr_ccccccccccccccccccc1\nexternalRef: zr_bbbbbbbbbbbbbbbbbbb1\nwebsite: https://example.com/en–dash/café\n---\n",
+        )
+        .unwrap();
+
+        let seeds = super::seed_records(&crate::loader::Disk, root, &schema, true).expect("seed records");
+        let posts_seed =
+            seeds.iter().find(|(name, _)| name == "posts").expect("posts seed").1["records"][0]["fields"].clone();
+
+        assert_eq!(posts_seed["author"], "zr_aaaaaaaaaaaaaaaaaaa1");
+        assert_eq!(posts_seed["reviewer"], grace_uid);
+        assert_eq!(
+            posts_seed["tags"],
+            serde_json::json!([rust_uid, "zr_ccccccccccccccccccc1"])
+        );
+        assert_eq!(posts_seed["externalRef"], "zr_bbbbbbbbbbbbbbbbbbb1");
+        assert_eq!(posts_seed["website"], "https://example.com/en–dash/café");
+
+        // Also check `check == false` (captured source bundles) resolves slugs too.
+        let unchecked = super::seed_records(&crate::loader::Disk, root, &schema, false).expect("unchecked");
+        let unchecked_fields =
+            unchecked.iter().find(|(name, _)| name == "posts").unwrap().1["records"][0]["fields"].clone();
+        assert_eq!(unchecked_fields["author"], "zr_aaaaaaaaaaaaaaaaaaa1");
+        assert_eq!(unchecked_fields["reviewer"], grace_uid);
+        assert_eq!(
+            unchecked_fields["tags"],
+            serde_json::json!([rust_uid, "zr_ccccccccccccccccccc1"])
+        );
+    }
+
+    #[test]
+    fn seed_records_reports_missing_ambiguous_and_unsynced_ref_errors() {
+        let schema = build_schema(
+            r#"
+import { collection, defineConfig, f, table, taxonomy } from "spacepress";
+
+export const authors = collection({
+  name: f.text(),
+  slug: f.slug({ source: "name" }),
+  bio: f.richText().optional(),
+}, { title: "name", content: "bio", sync: "content/authors/*.md" });
+
+export const tags = taxonomy({}, { sync: "content/tags/*.json" });
+
+export const external = table({
+  label: f.text(),
+}, { uid: true });
+
+export const posts = collection({
+  title: f.text(),
+  slug: f.slug({ source: "title" }),
+  author: f.ref(authors).optional(),
+  tags: f.terms(tags),
+  externalRef: f.ref(external).optional(),
+  body: f.richText().optional(),
+}, { title: "title", content: "body", sync: "content/posts/*.md" });
+
+export default defineConfig({ name: "blog", seed: true });
+"#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("content/authors")).unwrap();
+        std::fs::create_dir_all(root.join("content/tags")).unwrap();
+        std::fs::create_dir_all(root.join("content/posts")).unwrap();
+
+        std::fs::write(
+            root.join("content/authors/ada.md"),
+            "---\nuid: zr_aaaaaaaaaaaaaaaaaaa1\nname: Ada\nslug: ada\n---\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("content/tags/rust.json"),
+            r#"{"uid": "zr_ccccccccccccccccccc1", "name": "Rust", "slug": "rust"}"#,
+        )
+        .unwrap();
+
+        // 1. Typo slug suggests `ada`
+        std::fs::write(
+            root.join("content/posts/p.md"),
+            "---\ntitle: Hello\nslug: hello\nauthor: adaa\n---\n",
+        )
+        .unwrap();
+        let err = super::seed_records(&crate::loader::Disk, root, &schema, true).unwrap_err();
+        let rendered = crate::diag::render(&err, root);
+        assert!(rendered.contains("no authors record has slug `adaa`"), "{rendered}");
+        assert!(rendered.contains("did you mean `ada`?"), "{rendered}");
+        assert!(rendered.contains("content/posts/p.md:4:"), "{rendered}");
+
+        // 2. Missing valid uid in locally synced target
+        std::fs::write(
+            root.join("content/posts/p.md"),
+            "---\ntitle: Hello\nslug: hello\nauthor: zr_00000000000000000099\n---\n",
+        )
+        .unwrap();
+        let err = super::seed_records(&crate::loader::Disk, root, &schema, true).unwrap_err();
+        let rendered = crate::diag::render(&err, root);
+        assert!(
+            rendered.contains("no authors record has uid `zr_00000000000000000099`"),
+            "{rendered}"
+        );
+
+        // 3. Non-uid for unsynced target
+        std::fs::write(
+            root.join("content/posts/p.md"),
+            "---\ntitle: Hello\nslug: hello\nexternalRef: some-slug\n---\n",
+        )
+        .unwrap();
+        let err = super::seed_records(&crate::loader::Disk, root, &schema, true).unwrap_err();
+        let rendered = crate::diag::render(&err, root);
+        assert!(rendered.contains("must be a external uid"), "{rendered}");
+
+        // 4. Duplicate target in refList (slug + its own uid)
+        std::fs::write(
+            root.join("content/posts/p.md"),
+            "---\ntitle: Hello\nslug: hello\ntags:\n  - rust\n  - zr_ccccccccccccccccccc1\n---\n",
+        )
+        .unwrap();
+        let err = super::seed_records(&crate::loader::Disk, root, &schema, true).unwrap_err();
+        let rendered = crate::diag::render(&err, root);
+        assert!(rendered.contains("duplicate reference"), "{rendered}");
+
+        // 5. Ambiguous slug when two authors share the same slug
+        std::fs::write(
+            root.join("content/authors/ada2.md"),
+            "---\nuid: zr_aaaaaaaaaaaaaaaaaaa2\nname: Ada Two\nslug: ada\n---\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("content/posts/p.md"),
+            "---\ntitle: Hello\nslug: hello\nauthor: ada\n---\n",
+        )
+        .unwrap();
+        let err = super::seed_records(&crate::loader::Disk, root, &schema, true).unwrap_err();
+        let rendered = crate::diag::render(&err, root);
+        assert!(rendered.contains("ambiguous"), "{rendered}");
+        assert!(rendered.contains("uid"), "{rendered}");
+
+        // 6. With check == false (captured source bundles), unresolved refs do not fail compilation
+        super::seed_records(&crate::loader::Disk, root, &schema, false).expect("unchecked stays compatible");
+    }
+
+    #[test]
+    fn seed_field_problem_respects_before_create_hook_carve_out() {
+        let schema = build_schema(
+            r#"
+import { collection, defineConfig, f } from "spacepress";
+
+export const links = collection({
+  title: f.text(),
+  href: f.url(),
+  body: f.richText().optional(),
+}, { title: "title", content: "body", sync: "content/links/*.md" }).on({
+  beforeCreate({ data }) {
+    if (typeof data.href === "string" && !data.href.startsWith("http")) {
+      data.href = "https://" + data.href;
+    }
+  },
+});
+
+export default defineConfig({ name: "hooks", seed: true });
+"#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("content/links")).unwrap();
+        std::fs::write(
+            root.join("content/links/a.md"),
+            "---\ntitle: Example\nhref: example.com\n---\n",
+        )
+        .unwrap();
+        super::seed_records(&crate::loader::Disk, root, &schema, true)
+            .expect("beforeCreate hook carve-out preserves runtime normalization");
+    }
+
+    #[test]
+    fn matches_js_pattern_defers_when_rust_regex_semantics_diverge_from_js() {
+        assert_eq!(super::matches_js_pattern(r"^\W+$", "", "é"), None);
+        assert_eq!(super::matches_js_pattern(r"\bcaf\b", "", "café"), None);
+        assert_eq!(super::matches_js_pattern(r"^bar$", "m", "foo\rbar"), None);
+        assert_eq!(super::matches_js_pattern(r"^\A$", "", "A"), None);
+        assert_eq!(super::matches_js_pattern(r"^\w+$", "", "café"), None);
+        // Plain ASCII regexes still validate deterministically.
+        assert_eq!(super::matches_js_pattern(r"^[a-z0-9-]+$", "", "ok-1"), Some(true));
+        assert_eq!(super::matches_js_pattern(r"^[a-z0-9-]+$", "", "BAD!"), Some(false));
     }
 }

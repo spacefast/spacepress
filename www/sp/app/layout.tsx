@@ -34,6 +34,7 @@ export default function RootLayout({ children }: LayoutProps) {
           </Link>
 
           <nav className="sp-nav" aria-label="Primary">
+            <a className="sp-feature-link" href="#story">Story</a>
             <a className="sp-feature-link" href="#features">Features</a>
             <Link href="/quick-start">Quick Start</Link>
             <Link href="/handbook">Handbook</Link>
@@ -50,6 +51,7 @@ export default function RootLayout({ children }: LayoutProps) {
               Quick Start
             </Link>
             <MobileNav>
+              <a className="sp-feature-link" href="#story">Story</a>
               <a className="sp-feature-link" href="#features">Features</a>
               <Link href="/quick-start">Quick Start</Link>
               <Link href="/handbook">Handbook</Link>

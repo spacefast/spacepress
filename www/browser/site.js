@@ -3,6 +3,7 @@ import "./code.js";
 import "./sandbox.js";
 import "./play.js";
 import "./ui.js";
+import "./journey.js";
 
 try {
   const theme = localStorage.getItem("sd-theme");

@@ -3,7 +3,7 @@ import { Code, Sandbox } from "../components/Code";
 import { AgentPrompt } from "../components/AgentPrompt";
 import { PlatformTour } from "../components/PlatformTour";
 import { scaffoldCommand } from "../data/scaffold";
-import wapuu from "../art/spacepress-wapuu.webp";
+import { Journey } from "../components/Journey";
 import peaks from "../art/peaks.png";
 import smallPeaks from "../art/peaks-small.png";
 import valley from "../art/valley.png";
@@ -48,7 +48,7 @@ const ideas = [
 export default function HomePage() {
   return (
     <div className="home">
-      <section className="launchpad" aria-labelledby="launch-title">
+      <section id="prompt" className="launchpad" aria-labelledby="launch-title">
         <div className="launch-sky" aria-hidden="true">
           <img className="sky-stars" src={stars} alt="" />
           <img className="sky-saturn" src={saturn} alt="" />
@@ -68,6 +68,8 @@ export default function HomePage() {
         </p>
         <AgentPrompt command={scaffoldCommand} ideas={ideas} />
       </section>
+
+      <Journey />
 
       <section className="cli-start" id="cli">
         <div className="story-inner">
@@ -95,39 +97,14 @@ export default function HomePage() {
         </div>
       </section>
 
-      <section className="lineage" id="wapuu">
+      <section className="journey-end">
         <div className="story-inner">
-          <div className="lineage-intro">
-            <div>
-              <h2>From blogs to apps</h2>
-              <p>WordPress is open-source software for publishing on the web. A SpacePress app can use the same editor, accounts and plugins as the rest of your site.</p>
-            </div>
-            <div className="wapuu">
-              <img src={stars} alt="" />
-              <img src={wapuu} width="768" height="768" loading="lazy"
-                alt="Wapuu in a SpacePress astronaut suit hugging the WordPress globe" />
-            </div>
-          </div>
-          <ol>
-            <li>
-              <h3>Blogs</h3>
-              <p>WordPress began in 2003 as a way to publish posts and talk to readers in the comments.</p>
-            </li>
-            <li>
-              <h3>Content management</h3>
-              <p>Pages, media and editorial roles made it a full content management system (CMS) for teams.</p>
-            </li>
-            <li>
-              <h3>Ecommerce</h3>
-              <p>WooCommerce brought products, checkout and orders into the same WordPress dashboard.</p>
-            </li>
-            <li>
-              <h3>Apps</h3>
-              <p>SpacePress adds an app platform. Your agent can build custom data models, permissions and interactive screens alongside your content and store.</p>
-            </li>
-          </ol>
-          <p className="lineage-end">The result runs on a <Link href="/docs/operations/deploy-self-hosted">standard WordPress host</Link>. You keep the PHP, the database and the freedom to move.</p>
+          <h2>What would you build?</h2>
+          <p>Run it on a <Link href="/docs/operations/deploy-self-hosted">standard WordPress host</Link>. You keep the PHP, the database and the freedom to move.</p>
+          <a href="#prompt">Back to your prompt ↑</a>
         </div>
+        <img src={peaks} alt="" />
+        <img src={valley} alt="" />
       </section>
     </div>
   );

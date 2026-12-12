@@ -129,6 +129,35 @@ test("the homepage fits with a star count and respects reduced motion", async (t
   await page.waitForFunction((y) => Math.abs(document.querySelector(".sky-saturn").getBoundingClientRect().y + scrollY - y) < 1, start.y);
 });
 
+test("the story moves the landscape in layers and keeps the chapter when motion stops", async (t) => {
+  const page = await open(t, "/", { reducedMotion: "no-preference" });
+  const story = page.getByRole("region", { name: "From blogs to apps" });
+  await page.getByRole("link", { name: "Story", exact: true }).click();
+  await page.waitForFunction(() => Math.abs(document.querySelector("#story").getBoundingClientRect().top) < 1);
+  const route = story.getByRole("navigation", { name: "Story chapters" });
+  const range = story.locator(".journey-range");
+  const trees = story.locator(".journey-trees");
+  const mountainsAtStart = await range.boundingBox();
+  const treesAtStart = await trees.boundingBox();
+  await route.getByRole("link", { name: "CMS" }).press("Enter");
+  await page.waitForFunction(() => Math.abs(document.querySelector("#publishing").getBoundingClientRect().top) < 1);
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Store");
+  const background = mountainsAtStart.x - (await range.boundingBox()).x;
+  assert.ok(background > 0 && treesAtStart.x - (await trees.boundingBox()).x > background);
+  assert.ok(Math.abs((await story.locator(".journey-stage").boundingBox()).y) < 1);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await route.getByRole("link", { name: "Studio" }).click();
+  await page.waitForFunction(() => Math.abs(document.querySelector("#wapuu").getBoundingClientRect().top) < 1);
+  await story.getByRole("img", { name: /Wapuu/ }).evaluate((img) => img.decode());
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await route.waitFor({ state: "hidden" });
+  const heading = await story.getByRole("heading", { name: "Try the first RSVP." }).boundingBox();
+  assert.ok(heading.y >= 0 && heading.y + heading.height <= 844);
+  assert.equal(await story.getByRole("article").count(), 6);
+});
+
 test("the feature tour previews permissions, cart totals, scheduling and a public API request", async (t) => {
   const page = await open(t, "/", { viewport: { width: 390, height: 800 }, reducedMotion: "reduce" });
   await page.getByRole("button", { name: "Toggle navigation" }).click();

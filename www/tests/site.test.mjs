@@ -146,6 +146,27 @@ test("Wapuu identifies the site in the header, footer and browser tab", async (t
   }
 });
 
+test("Wapuu moves independently of the brand link and respects reduced motion", async (t) => {
+  const page = await open(t, "/", { reducedMotion: "no-preference" });
+  for (const brand of await page.locator(".sp-brand").all()) {
+    await brand.evaluate((link) => link.scrollIntoView({ block: "center", behavior: "instant" }));
+    const before = await brand.boundingBox();
+    await brand.hover();
+    const animation = await brand.locator("img").evaluate((img) => {
+      const [hop] = img.getAnimations();
+      hop.pause();
+      hop.currentTime = hop.effect.getTiming().duration * 0.4;
+      return getComputedStyle(img).transform;
+    });
+    assert.notEqual(animation, "none");
+    assert.deepEqual(await brand.boundingBox(), before);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    assert.equal(await brand.locator("img").evaluate((img) => getComputedStyle(img).transform), "none");
+    await page.mouse.move(0, 0);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+  }
+});
+
 test("the homepage reserves the mobile landscape before the images arrive", async (t) => {
   const page = await open(t, "/", { viewport: { width: 390, height: 844 } });
   let release;

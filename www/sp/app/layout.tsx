@@ -2,6 +2,7 @@ import { GitHubLink } from "../components/GitHubLink";
 import { SiteSearch } from "../components/SiteSearch";
 import { MobileNav } from "../components/MobileNav";
 import { Link, type LayoutProps } from "spacepress/app";
+import wapuuLogo from "../art/wapuu-logo.webp";
 import "./site.css";
 import "./home.css";
 
@@ -20,18 +21,22 @@ export const metadata = {
   ],
 };
 
+function Brand() {
+  return (
+    <Link href="/" className="sp-brand">
+      <img src={wapuuLogo} width={36} height={36} alt="" />
+      SpacePress
+    </Link>
+  );
+}
+
 export default function RootLayout({ children }: LayoutProps) {
   return (
     <div className="sp-shell">
       <a href="#main-content" className="sp-skip-link">Skip to content</a>
       <header className="sp-header">
         <div className="sp-container sp-header-inner">
-          <Link href="/" className="sp-brand">
-            <svg className="space-mark" viewBox="0 0 15 13" width="32" height="28" fill="currentColor" aria-hidden="true">
-              <path fillRule="evenodd" d="M3 0h1v1H3zm8 0h1v1h-1zM4 1h1v1H4zm6 0h1v1h-1zM5 2h5v1h2v1h1v2h2v4h-2V8h-1v3h-2V9H5v2H3V8H2v2H0V6h2V4h1V3h2zM4 5v2h2V5zm5 0v2h2V5zM1 11h2v1H1zm11 0h2v1h-2z" />
-            </svg>
-            SpacePress
-          </Link>
+          <Brand />
 
           <nav className="sp-nav" aria-label="Primary">
             <a className="sp-feature-link" href="#features">Features</a>
@@ -77,7 +82,7 @@ export default function RootLayout({ children }: LayoutProps) {
         <div className="sp-container">
           <div className="sp-footer-grid">
             <div>
-              <Link href="/" className="sp-brand">SpacePress</Link>
+              <Brand />
               <p style={{ marginTop: "12px", maxWidth: "320px" }}>
                 A WordPress toolkit for full-stack apps, content sites and online stores.
               </p>

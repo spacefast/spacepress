@@ -245,12 +245,16 @@ code, pre { font-family: var(--font-mono); }
 }
 
 .sp-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-weight: 500;
   font-size: 17px;
   letter-spacing: -0.02em;
   color: var(--ink);
   text-decoration: none;
 }
+.sp-brand img { width: 36px; height: auto; flex: none; }
 .sp-brand:hover { text-decoration: none; opacity: 0.8; }
 
 .sp-nav {
@@ -318,9 +322,17 @@ code, pre { font-family: var(--font-mono); }
 .sp-mobile-drawer a:hover,
 .sp-mobile-drawer a[aria-current="page"] { background: var(--fill); text-decoration: none; }
 
-@media (max-width: 960px) {
+@media (max-width: 1279px) {
+  .sp-nav-actions .sp-btn-primary { display: none; }
+}
+@media (max-width: 1150px) {
   .sp-nav, .sp-nav-actions .sp-hide-sm { display: none; }
   .sp-mobile-nav { display: block; }
+}
+
+@media (max-width: 370px) {
+  .sp-header .sp-header-inner { padding-inline: 9px; gap: 6px; }
+  .sp-header .sp-nav-toggle, .sp-header .sp-search-trigger { padding-inline: 10px; }
 }
 
 /* Buttons: pills, one filled accent, the rest translucent */

@@ -48,6 +48,11 @@ export default function HomePage() {
   return (
     <div className="home">
       <section id="prompt" className="launchpad" aria-labelledby="launch-title">
+        <h1 id="launch-title">The easiest way to<br />build on WordPress.</h1>
+        <p className="launch-intro">
+          SpacePress is one toolkit for full-stack apps, content sites and online stores. Start with one prompt for your AI agent.
+        </p>
+        <AgentPrompt command={scaffoldCommand} ideas={ideas} />
         <div className="launch-sky" aria-hidden="true">
           <img className="sky-stars" src={stars} alt="" />
           <img className="sky-saturn" src={saturn} alt="" />
@@ -61,11 +66,6 @@ export default function HomePage() {
             <img className="sky-valley" src={valley} alt="" />
           </picture>
         </div>
-        <h1 id="launch-title">The easiest way to<br />build on WordPress.</h1>
-        <p className="launch-intro">
-          SpacePress is one toolkit for full-stack apps, content sites and online stores. Start with one prompt for your AI agent.
-        </p>
-        <AgentPrompt command={scaffoldCommand} ideas={ideas} />
       </section>
 
       <Journey />

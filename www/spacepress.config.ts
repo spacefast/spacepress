@@ -6,4 +6,10 @@
 //   browser/        the scripts the pages load; scripts/build.mjs bundles them into public/
 import { defineConfig } from "spacepress";
 
-export default defineConfig({ name: "spacepress-site" });
+export default defineConfig({
+  name: "spacepress-site",
+  meta: {
+    logo: "./sp/art/wapuu-logo.webp",
+    favicon: "./sp/art/wapuu-logo.webp",
+  },
+});

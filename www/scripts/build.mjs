@@ -86,7 +86,7 @@ const notice = ["@pierre/diffs", "@pierre/trees"].map((pkg) => {
   return `${pkg} ${version}\n\n${readFileSync(join(dir, "LICENSE.md"), "utf8")}`;
 }).join("\n\n----------------------------------------\n\n");
 const wapuu = "Wapuu © Kazuko Kaneuchi, GPL-2.0-or-later\nhttps://github.com/jawordpressorg/wapuu\n\n" +
-  "3D astronaut adaptation for SpacePress, 2026-12-12. WordPress logo from WordPress core.\n" +
+  "SpacePress astronaut, site logo and pixel art rocket badge adapted from Wapuu, 2026-12-12. WordPress logo from WordPress core.\n" +
   "Blender source: https://github.com/spacefast/spacepress/blob/main/www/art/spacepress-wapuu.blend\n\n" +
   readFileSync(join(site, "..", "licenses", "GPL-2.0-or-later.txt"), "utf8");
 writeFileSync(join(out, "third-party-licenses.txt"), `This site renders code, file trees and diffs with these libraries.\nsite.js contains parts of them.\n\n${notice}\n\n${wapuu}\n`);

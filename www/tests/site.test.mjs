@@ -116,6 +116,32 @@ test("the CLI section copies a complete local setup", async (t) => {
   assert.match(commands, /^npm create spacepress@\S+ my-app\ncd my-app\nnpx spacepress check\nnpm run dev$/);
 });
 
+test("Wapuu identifies the site in the header, footer and browser tab", async (t) => {
+  const logo = readFileSync(new URL("../sp/art/wapuu-logo.webp", import.meta.url));
+  for (const path of ["/", "/handbook/"]) {
+    const page = await open(t, path);
+    const header = page.getByRole("banner").getByRole("link", { name: "SpacePress", exact: true });
+    const footer = page.getByRole("contentinfo").getByRole("link", { name: "SpacePress", exact: true });
+    const src = await header.locator("img").getAttribute("src");
+    assert.equal(await footer.locator("img").getAttribute("src"), src);
+    for (const url of [src, await page.locator('link[rel="icon"]').getAttribute("href")]) {
+      const response = await page.request.get(url);
+      assert.deepEqual(await response.body(), logo);
+    }
+    await page.locator(".sp-gh-stars").evaluate((badge) => {
+      badge.hidden = false;
+      badge.textContent = "★ 23.4k";
+    });
+    for (const width of [320, 961, 1151, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      assert.ok(await header.locator("img").isVisible());
+      assert.ok(await page.locator(".sp-header").evaluate((el) =>
+        el.querySelector(".sp-nav-actions").getBoundingClientRect().right <= el.getBoundingClientRect().right
+      ), path + " at " + width);
+    }
+  }
+});
+
 test("the homepage reserves the mobile landscape before the images arrive", async (t) => {
   const page = await open(t, "/", { viewport: { width: 390, height: 844 } });
   let release;

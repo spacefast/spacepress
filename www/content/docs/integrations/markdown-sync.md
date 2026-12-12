@@ -6,7 +6,20 @@ order: 1
 status: published
 publishedAt: 2026-11-21T09:09:00.000Z
 ---
-## Configuring sync
+## Try a local sync
+
+Start the [notes app](/docs/getting-started/installation) and edit one note in WordPress. In the project directory, inspect pending changes before syncing.
+
+```bash
+npx spacepress sync status
+npx spacepress sync --no-commit
+```
+
+Open the matching file under `content/notes/` to see the edit. Sync compares each file and its WordPress record with their last agreed version. It applies changes in both directions. By default, the command commits the files it writes in a Git repository. The `--no-commit` flag leaves them for you to review.
+
+Without `--site`, sync uses the project's running local site. For a remote site, pass `--site https://example.com` to both commands after [signing in](/docs/operations/cli-and-deploy#preview-a-deployment).
+
+## Configure sync
 
 Add a `sync` glob to any `collection()`, `extend("posts" | "pages", ...)`, `taxonomy()`, `product()`, or `table()`:
 
@@ -30,7 +43,7 @@ On a `hierarchical` collection, a `**` pattern maps folders to parents and child
 A pattern without a `*` names exactly one file. `AGENTS.md` and `DESIGN.md` stay plain Markdown: with no front matter, the whole file is the record's body, and sync writes it back the same way.
 
 ```ts
-import { defineConfig, f, table } from "spacepress";
+import { f, table } from "spacepress";
 
 export const agents = table({ body: f.richText().optional() }, { content: "body", sync: "AGENTS.md" });
 ```
@@ -68,6 +81,7 @@ import { collection, f, taxonomy } from "spacepress";
 
 export const authors = collection({
   name: f.text(),
+  content: f.richText().optional(),
   slug: f.slug({ source: "name" }),
 }, { title: "name", sync: "content/authors/*.md" });
 
@@ -89,19 +103,36 @@ cuisine: [italian]
 Boil the water.
 ```
 
-During `spacepress check` and `spacepress build`, SpacePress resolves target slugs to their canonical `uid`s in the compiled seed data, catches missing or ambiguous slugs at the file and line, and verifies every field type and rule against your schema. When a referenced kind doesn't sync locally or has no `slug` column—or when pushing directly with two-way `spacepress sync`—write its `uid` (`zr_…`).
+With `seed: true`, `spacepress check` and `spacepress build` resolve slugs to UIDs in the compiled seed data. They report missing or ambiguous slugs and invalid field values. Use the UID when a referenced kind has no local sync files or no `slug` column. Also use UIDs for direct two-way sync.
 
 A term's description is its `body`. `spacepress check` refuses terms on a synced kind whose taxonomy doesn't sync, because the record would have no way to name them.
 
+### Resolve conflicts
+
 When a sync stops on a conflict, edit the draft under `.sp/conflicts/<uid>.md` below its `#` header lines, then run `spacepress sync resolve <uid>`. If the header is lost, the next `spacepress sync` puts it back above your edit.
+
+### Use components in Markdown
 
 A synced page can use the app's [block components](/docs/core/pages-and-islands#components-as-blocks) as tags on lines of their own, such as `<Callout type="warning">` or `<Pricing tiers={[{"name":"Pro","price":9}]} />`, and code fences with `title="…"`, marked lines `{2,4-5}` and `group="…"`. `spacepress sync` writes them back the same way. [`@spacepress/docs`](/docs/integrations/docs-package) ships a ready-made set.
 
-## Running sync & CI workflows
+## Automate sync with GitHub Actions
 
-- Run `spacepress sync` to perform a 3-way merge between local Markdown files and WordPress. Front matter is validated against your TypeScript schema before writing.
-- Run `spacepress init --github` to scaffold GitHub Actions for automated content sync.
-- Configure `spacepress git-dispatch` so edits saved inside WordPress Admin trigger a repository dispatch event automatically.
-- Enable `seed: true` in `defineConfig()` to populate synced records when a fresh deployment activates the plugin without overwriting existing editorial changes.
+Run `npx spacepress init --github` in your Git repository. Review and commit `.github/workflows/spacepress-sync.yml`. Configure the following values in **Settings** under **Secrets and variables**, then **Actions**.
 
-A successful sync exits with code `0`. A sync that completes with unresolved conflicts exits with code `5` and reports the conflict drafts under `.sp/conflicts/`. With `--pr`, it opens or updates the pull request with those drafts and exits with code `0`, so a scheduled workflow stays green; the pull request comment names the conflicts. `spacepress sync --check` exits with code `2` when it finds pending changes or conflicts, and `0` when the sides agree.
+| Name | Type | Value |
+|---|---|---|
+| `SP_SITE_URL` | Variable | The WordPress site URL |
+| `SP_APP_PASSWORD` or `SP_TOKEN` | Secret | One credential with permission to update the synced content |
+
+The workflow runs `spacepress sync --pr`. A push to the default branch that changes synced files sends those edits to WordPress. The scheduled run brings site edits back in a pull request. Configure `spacepress git-dispatch` on the target site to trigger a run when an editor saves.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success. With `--pr`, review the pull request for any conflicts. |
+| `1` | Sync error |
+| `2` | `--check` found changes or conflicts |
+| `3` | Invalid arguments or setup problem |
+| `4` | Authentication or permission failure |
+| `5` | A sync finished with unresolved conflicts in `.sp/conflicts/` |

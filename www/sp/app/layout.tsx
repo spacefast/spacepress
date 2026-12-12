@@ -9,8 +9,8 @@ import "./home.css";
 export const template = "blank";
 
 export const metadata = {
-  title: { default: "SpacePress — The easiest way to build on WordPress", template: "%s · SpacePress" },
-  description: "Write TypeScript schemas, queries and mutations, background jobs, and React TSX pages. SpacePress compiles them with Rust into native PHP, SQL migrations, OpenAPI, and WordPress plugins — zero Node.js in production.",
+  title: { default: "SpacePress · Build WordPress apps in TypeScript", template: "%s · SpacePress" },
+  description: "SpacePress compiles TypeScript and React components into WordPress plugins. Build full-stack apps, content sites and WooCommerce stores.",
   scripts: ["/site.js"],
   // Strichpunkt Sans and JetBrains Mono, the two faces site.css names (a stylesheet can't @import).
   links: [
@@ -52,9 +52,6 @@ export default function RootLayout({ children }: LayoutProps) {
           <div className="sp-nav-actions">
             <SiteSearch />
             <GitHubLink />
-            <Link href="/quick-start" className="sp-btn sp-btn-primary sp-btn-sm sp-hide-sm">
-              Quick Start
-            </Link>
             <MobileNav>
               <a className="sp-feature-link" href="#features">Features</a>
               <a className="sp-feature-link" href="#checker">Checker</a>
@@ -105,7 +102,7 @@ export default function RootLayout({ children }: LayoutProps) {
                 <li><Link href="/blog">Blog</Link></li>
                 <li><a href="/start.md">start.md (Agent Playbook)</a></li>
                 <li><a href="/rules.md">rules.md (Compiler Rules)</a></li>
-                <li><a href="/llms.txt">llms.txt</a></li>
+                <li><a href="/docs-index.txt">Documentation index</a></li>
                 <li><a href="/llms-full.txt">llms-full.txt</a></li>
                 <li><a href="/api/examples.json">Examples JSON API</a></li>
                 <li><a href="/third-party-licenses.txt">Third-Party Licenses</a></li>
@@ -118,23 +115,18 @@ export default function RootLayout({ children }: LayoutProps) {
                 <li><Link href="/changelog">Changelog</Link></li>
                 <li><a href="https://github.com/spacefast/spacepress" target="_blank" rel="noopener noreferrer">GitHub Repository</a></li>
                 <li><a href="https://github.com/spacefast/spacepress/discussions" target="_blank" rel="noopener noreferrer">GitHub Discussions</a></li>
-                <li><a href="https://github.com/spacefast/spacepress/issues" target="_blank" rel="noopener noreferrer">Issues &amp; Roadmap</a></li>
+                <li><a href="https://github.com/spacefast/spacepress/issues" target="_blank" rel="noopener noreferrer">Issues</a></li>
               </ul>
             </div>
           </div>
 
           <div className="sp-footer-bottom">
             <span>
-              Proudly powered by <Link href="/">SpacePress</Link> on{" "}
+              Built with <Link href="/">SpacePress</Link> on{" "}
               <a href="https://wordpress.org" target="_blank" rel="noopener noreferrer">WordPress</a>.
             </span>
             <span>Compiler MIT · WordPress runtime GPL-2.0-or-later.</span>
           </div>
-        </div>
-
-        <div className="sp-poetry-banner" aria-label="Code is Poetry (Now Type-Checked)">
-          <span className="sp-poetry-main">CODE IS POETRY</span>
-          <span className="sp-poetry-sub">(NOW TYPE-CHECKED)</span>
         </div>
       </footer>
     </div>

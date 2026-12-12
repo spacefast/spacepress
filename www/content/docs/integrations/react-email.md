@@ -8,7 +8,16 @@ publishedAt: 2026-11-21T09:11:00.000Z
 ---
 ## Authoring templates in `emails/`
 
-Write transactional email templates using `react-email` components under `emails/*.tsx`:
+Save this template as `emails/invitation.tsx` at the project root. SpacePress compiles the `Html`, `Body`, `Text`, and `Button` components. The built-in checker supplies their types.
+
+For the starter's separate `npm run typecheck` step, add the following entry next to `react` in `compilerOptions.paths` in `tsconfig.json`.
+
+```json
+{
+  "react": ["./node_modules/spacepress/types/react-shim.d.ts"],
+  "react-email": ["./node_modules/spacepress/types/react-email.d.ts"]
+}
+```
 
 ```tsx
 import { Body, Button, Html, Text } from "react-email";
@@ -27,7 +36,7 @@ export default function Invitation({ name, url }: { name: string; url: string })
 
 ## Transactional sending
 
-Import the template's default export and use `mail` from the handler context. `mail.render(Template, props)` returns `{ html, text }`; `mail.send()` queues the message:
+Import the template in a [mutation](/docs/core/actions-jobs-routes#server-functions). The handler gets `mail` from its context. Use `mail.render` for the HTML and plain text versions, then queue them with `mail.send`.
 
 ```ts
 // sp/server.ts
@@ -38,10 +47,10 @@ export const invite = mutation(
   { access: "editor" },
   async ({ mail }, { name, email, url }: { name: string; email: string; url: string }) => {
     const rendered = mail.render(Invitation, { name, url });
-    await mail.send({ to: email, subject: "You're invited", html: rendered.html, text: rendered.text });
-    return { sent: true };
+    const queued = await mail.send({ to: email, subject: "You're invited", html: rendered.html, text: rendered.text });
+    return { id: queued.id };
   },
 );
 ```
 
-`mail.send()` queues the message in the current database transaction and hands it to the site's mail transport after commit, retrying a refusal. If the hook, query or mutation rolls back, nothing is sent. Without a host transport, messages go through WordPress's `wp_mail()`.
+`mail.send()` queues the message in the current database transaction and hands it to the site's mail transport after commit, retrying a refusal. The returned ID identifies a queued message. If the transaction rolls back, SpacePress discards the message. Without a host transport, messages go through WordPress's `wp_mail()`.

@@ -6,18 +6,27 @@ order: 1
 status: published
 publishedAt: 2026-11-21T09:01:00.000Z
 ---
+Build a notes site with a working form and a private account page. The starter includes sample notes that you can edit in WordPress.
+
 ## Requirements
 
-- **Node.js 22 or newer** and npm.
-- No Docker and no Rust toolchain. The `spacepress` npm package downloads a prebuilt compiler binary when it installs.
+Use Node.js 22 or later and npm on macOS or Linux, on x64 or arm64. Linux needs glibc for local development. npm installs the prebuilt compiler for your platform. You can leave Docker and Rust uninstalled.
 
 ## Create and run an app
 
 <Steps>
-<Step title="Scaffold the project">
-Run the [scaffold command for this release](/quick-start), then change into the new directory with `cd my-app`.
+<Step title="Create the project">
+Choose a new directory name. Run these commands in the parent directory.
 
-Add `-- --dir cms` to put the app's sources in `cms/` instead of `sp/`, or `-- --no-install` to skip `npm install`.
+```bash
+npm create spacepress@latest my-app
+cd my-app
+npx spacepress check
+```
+
+Look for an `ok` summary. The starter also runs `spacepress init` to prepare [instructions and tools for your coding agent](/docs/operations/mcp-and-agents).
+
+For a specific release, use the [versioned create command](/quick-start). To put your source files in `cms/`, append `-- --dir cms` to the create command. If you choose `-- --no-install`, run `npm install` and `npx spacepress init` before the check.
 </Step>
 
 <Step title="Start local WordPress">
@@ -25,15 +34,17 @@ Add `-- --dir cms` to put the app's sources in `cms/` instead of `sp/`, or `-- -
 npm run dev
 ```
 
-`spacepress dev` compiles the project, starts a local WordPress site on SQLite, activates the compiled plugins, and rebuilds when a file changes. On the first run, leave the network available while npm fetches WordPress Studio and Studio sets up WordPress and PHP 8.4.
+On the first run, stay online while npm downloads the [WordPress Studio](https://wordpress.studio/) CLI and Studio sets up WordPress and PHP 8.4. SpacePress activates the compiled plugins on a local SQLite site.
 </Step>
 
-<Step title="Open the site">
-Open the site URL it prints to see your TSX pages. `/wp-admin/new/` is SpacePress Admin; `/wp-admin/` is classic wp-admin.
+<Step title="Try the form and edit a page">
+Open the **Website** URL in the terminal. Enter your name and select **Say hello**. The server returns a greeting, even with JavaScript disabled.
+
+Change the heading "Make this site yours." in `sp/app/page.tsx` and save. SpacePress rebuilds the page. Open `/notes` to browse the sample content or `/wp-admin/new/` to edit it in [SpacePress Admin](/docs/operations/admin).
 </Step>
 
-<Step title="Stop it">
-`npm run stop` (`spacepress dev stop`) stops the site and keeps its data. `npm run status` reports it.
+<Step title="Stop the site">
+Run `npm run status` in the project directory to check the site. Run `npm run stop` to stop it. Studio keeps the local data for your next session.
 </Step>
 </Steps>
 
@@ -82,10 +93,10 @@ Open the site URL it prints to see your TSX pages. `/wp-admin/new/` is SpacePres
 </FileTree>
 
 - `spacepress.config.ts` defines a synced `notes` collection and a `site` global.
-- `sp/server.ts` exports the `greet` mutation; the home page posts a `<form action={greet}>` to it, which works without JavaScript.
-- `sp/app/notes/[slug]/page.tsx` renders one note. `sp/app/account/page.tsx` is guarded: only signed-in visitors see it.
-- `content/notes/` holds sample Markdown that `spacepress sync` keeps in step with WordPress.
-- `AGENTS.md`, `.mcp.json` and the agent skills come from `spacepress init`; see [MCP & AI Agents](/docs/operations/mcp-and-agents).
+- `sp/server.ts` exports the [`greet` mutation](/docs/core/actions-jobs-routes#server-functions). The [home page form](/docs/core/pages-and-islands#forms-that-post-to-an-action) submits to it.
+- `sp/app/notes/[slug]/page.tsx` renders one note. `sp/app/account/page.tsx` requires a signed-in visitor.
+- `content/notes/` holds the [Markdown files that sync with WordPress](/docs/integrations/markdown-sync).
+- `AGENTS.md`, `.mcp.json` and the agent skills describe the project to coding agents.
 
 ## Add modules
 

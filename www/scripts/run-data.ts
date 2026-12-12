@@ -26,7 +26,7 @@ const examples: Record<string, unknown> = {};
   const lock = JSON.parse(readFileSync(path.join(dir, "sp/_generated/wp-plugins.lock.json"), "utf8")) as { plugins: { slug: string; version: string }[] };
   examples.tasks = {
     title: "Tasks",
-    summary: "A whole app: a table, two actions, a page, and a live list you can tick and add to.",
+    summary: "Add and complete tasks in a live list backed by a SQL table.",
     files,
     shown: ["sp/schema.ts", "sp/app/page.tsx", "sp/components/TaskList.tsx", "spacepress.config.ts"],
     run: { lock: lock.plugins.map(({ slug, version }) => ({ slug, version })), landing: "/", seed: readFileSync(path.join(dir, "seed.php"), "utf8"), syncSeed: {}, appPages: true, schemaPhp: output.schemaPhp, ledger: history },
@@ -49,8 +49,8 @@ const examples: Record<string, unknown> = {};
     !file.startsWith("node_modules/") && !file.startsWith("sp/data/") &&
     file !== "tsconfig.json");
   examples.website = {
-    title: "spacepress.dev (This website)",
-    summary: "The official SpacePress site: its schema, mutations, background jobs, Markdown-synced docs & blog, and TSX pages.",
+    title: "spacepress.dev",
+    summary: "See how this site renders docs, saves shared edits and refreshes GitHub stars in a background job.",
     files,
     shown,
     run: { lock: lock.plugins.map(({ slug, version }) => ({ slug, version })), landing: "/examples", seed: "", syncSeed: {}, appPages: true, schemaPhp: output.schemaPhp, ledger: history },

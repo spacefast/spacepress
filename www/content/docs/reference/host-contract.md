@@ -5,42 +5,45 @@ order: 1
 status: published
 publishedAt: 2026-11-21T09:21:00.000Z
 ---
-# Host contract
-
-A host compiles SpacePress apps itself and mounts them into WordPress: Spacefast is one. This page is
-everything such a host may rely on. Anything not listed here is SpacePress's internals: a host that reads
-generated files, requires runtime files by path or calls other `SpacePress\` classes breaks when they change.
+A host such as Spacefast compiles an app and mounts the result in WordPress.
+Use the manifest, paths, and hooks on this page to integrate a host.
+Generated file layouts and other runtime classes can change between releases.
 
 ## Versioning
 
-Every hosted manifest (`manifest.json` of a `compile-sources` tree, format `spacepress.hosted.v1`) carries an
-integer `hostContract`. It changes only when something below changes incompatibly for a host. Additions
-don't change it. A host refuses a compiled tree whose `hostContract` it doesn't know, rather than serving
-it on assumptions.
+Read `hostContract` in the compiled tree's `manifest.json` before selecting a
+build. Refuse a version your host does not recognize. The integer changes
+when a host must change its behavior. Additive changes keep the same version.
 
-Version 2 requires managed commerce hosts to check shipping compatibility before selecting a build,
-including rollback and recovery after a failed initialization. Version 1 hosts must refuse version 2
-manifests until they implement this lifecycle requirement.
+Version 2 requires managed commerce hosts to check shipping compatibility
+before selecting a build. This check also applies to rollbacks and recovery
+after a failed initialization.
 
 ## Uploads
 
-`compile-sources <sources> <new-output> <assets> [previous-output]` takes a captured source bundle:
-`spacepress.source-bundle.v1` (`app.spacepress.json`, `vendor.spacepress.json`, `manifest.json`).
-`previous-output` is the tree of the version being replaced: its snapshot is the migration baseline.
+`compile-sources <sources> <new-output> <assets> [previous-output]` consumes a
+`spacepress.source-bundle.v1` bundle containing `app.spacepress.json`,
+`vendor.spacepress.json`, and `manifest.json`. On an update, pass the previous
+compiled tree as `previous-output`. Its snapshot supplies the migration baseline.
 
 ## Manifest
 
-Besides `format`, `hostContract`, `compiler` and the platform versions (`wordpress`, `php`, `requires`):
+A compiled manifest has the format `spacepress.hosted.v1`. It includes
+`hostContract`, `compiler`, the platform versions (`wordpress`, `php`, and
+`requires`), and the following fields.
 
-- `summary`: `{name, collections, tables, actions, identity, admin}`, what a dashboard shows about the app.
-- `routes`: `[{method, path}]`, the app's HTTP routes outside `/wp-json`, and `pagePaths`, its pages (GET
-  and HEAD). Hand any request whose path matches to WordPress, whatever its method, after trimming one
-  trailing `/` and treating HEAD as GET. Paths use `:name` for one segment and a final `*name` for the
-  rest.
-- `ownsFrontend`: boolean stating whether SpacePress owns the public frontend (`true` when the app defines
-  pages, `not-found.tsx`, or collection `url` patterns without an external/disabled `frontend`; `false` for
-  headless builds).
-- `host`: the names below, as data.
+| Field | Use |
+|---|---|
+| `summary` | Display the app name, collections, tables, actions, identity, and admin settings. |
+| `routes` | Match HTTP routes outside `/wp-json` using each entry's `method` and `path`. |
+| `pagePaths` | Match page requests for `GET` and `HEAD`. |
+| `ownsFrontend` | Check whether SpacePress owns the public frontend. Pages, `not-found.tsx`, or content permalinks can enable it. An external or disabled frontend leaves it false. |
+| `host` | Read the integration names below as data. |
+
+For routing, trim one trailing slash and treat `HEAD` as `GET`. In a path
+pattern, `:name` matches one segment and a final `*name` matches the remaining
+segments. Forward requests for matching paths to WordPress even when the
+app has no handler for that method.
 
 Host contract version: **2** (`hostContract` in the manifest).
 

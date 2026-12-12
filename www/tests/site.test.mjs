@@ -45,6 +45,75 @@ test("handbook shows its contents and highlights the inline examples", async (t)
   assert.doesNotMatch(sql, /CREATE TABLE/);
 });
 
+test("the quick start and handbook examples compile as displayed", async (t) => {
+  for (const path of ["/quick-start/", "/handbook/"]) {
+    const page = await open(t, path);
+    const sandboxes = page.locator("sp-sandbox");
+    assert.ok(await sandboxes.count() > 0, path);
+    for (const widget of await sandboxes.all()) {
+      await widget.scrollIntoViewIfNeeded();
+      await page.waitForFunction((node) => node.hasAttribute("data-ready"), await widget.elementHandle(), { timeout: 10000 });
+      const { title, failures, selected } = await widget.evaluate((el) => {
+        const failures = [];
+        for (const { file, code, label } of el.presets) {
+          const files = { ...el.buildFileMap(file, code), ...el.baseMigrations };
+          const { check, output } = el.compiler.compile({ name: "sandbox", files });
+          if (!check.ok || !output) failures.push({ label, diagnostics: check.diagnostics });
+        }
+        return { title: el.title, failures, selected: el.outputs[el.selectedOutput] };
+      });
+      assert.deepEqual(failures, [], title);
+      assert.ok(selected, title);
+      if (path === "/quick-start/") assert.match(selected, /Hello,/);
+    }
+  }
+});
+
+test("search, navigation and Markdown cover the same published reference pages", async (t) => {
+  const page = await open(t, "/docs/", { viewport: { width: 390, height: 800 } });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const links = await page.locator(".sp-doc-directory a").evaluateAll((nodes) =>
+    nodes.map((node) => node.pathname.replace(/\/$/, "")).sort());
+  const index = await (await fetch(base + "/search-index.json")).json();
+  const docs = index.filter(({ href }) => href.startsWith("/docs/") && href !== "/docs/");
+  assert.deepEqual(links, docs.map(({ href }) => href.slice(0, -1)).sort());
+  const llms = await (await fetch(base + "/docs-index.txt")).text();
+  assert.equal(llms, readFileSync(new URL("../public/llms.txt", import.meta.url), "utf8"));
+  const full = await (await fetch(base + "/llms-full.txt")).text();
+  const anchors = new Map();
+  const references = [];
+  for (const { href, title } of docs) {
+    const md = "/md" + href.slice(0, -1) + ".md";
+    assert.ok(llms.includes(md), md);
+    const markdown = await fetch(base + md);
+    assert.equal(markdown.status, 200, md);
+    assert.ok(full.includes((await markdown.text()).trim()), md);
+    const response = await fetch(base + href);
+    assert.equal(response.status, 200, href);
+    const result = await page.evaluate((html) => {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      return {
+        titles: [...doc.querySelectorAll("h1")].map((node) => node.textContent),
+        ids: [...doc.querySelectorAll("[id]")].map((node) => node.id),
+        targets: [...doc.querySelectorAll(".sd-prose a[href]")].map((link) => link.getAttribute("href")),
+      };
+    }, await response.text());
+    assert.deepEqual(result.titles, [title], href);
+    anchors.set(href, new Set(result.ids));
+    for (const target of result.targets) {
+      const url = new URL(target, base + href);
+      if (url.origin === base && url.pathname.startsWith("/docs/") && url.pathname !== "/docs/") {
+        references.push({ href, target, path: url.pathname.replace(/\/?$/, "/"), id: decodeURIComponent(url.hash.slice(1)) });
+      }
+    }
+  }
+  assert.ok(references.length > 0);
+  assert.deepEqual(references.filter(({ path, id }) => !anchors.has(path) || (id && !anchors.get(path).has(id))), []);
+  await page.getByRole("button", { name: "Search documentation" }).click();
+  await page.getByRole("searchbox").fill("Retry a mutation");
+  await page.locator('.sp-search-results a[href="/docs/core/actions-jobs-routes/"]').waitFor();
+});
+
 test("handbook renders readable source without JavaScript", async (t) => {
   const page = await open(t, "/handbook/", { javaScriptEnabled: false });
   assert.match(await page.locator("h1").textContent(), /SpacePress Handbook/);
@@ -571,7 +640,7 @@ test("seeded examples match the JSON API and open in the playground", async (t) 
   assert.equal(response.status, 200);
   const { examples } = await response.json();
   assert.deepEqual(examples.map(({ name }) => name), ["website", "todo", "drive-store", "docs-site", "full-site"]);
-  assert.deepEqual(await cards.locator("h3").allTextContents(), examples.map(({ title }) => title));
+  assert.deepEqual(await cards.locator("h2").allTextContents(), examples.map(({ title }) => title));
   assert.equal(await cards.first().getByRole("link", { name: /Source/ }).getAttribute("href"), examples[0].githubUrl);
   await cards.first().getByRole("link", { name: /Open in Playground/ }).click();
   await page.locator("sp-play[data-ready]").waitFor();

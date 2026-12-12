@@ -12,7 +12,7 @@ import saturn from "../art/saturn.png";
 import moon from "../art/moon.png";
 
 export const metadata = {
-  title: "The easiest way to build on WordPress",
+  title: "Build WordPress apps in TypeScript",
   description: "Build full-stack apps, content sites and online stores on WordPress with the SpacePress toolkit. Start with one prompt and preview locally in WordPress Studio.",
 };
 
@@ -48,9 +48,9 @@ export default function HomePage() {
   return (
     <div className="home">
       <section id="prompt" className="launchpad" aria-labelledby="launch-title">
-        <h1 id="launch-title">The easiest way to<br />build on WordPress.</h1>
+        <h1 id="launch-title">Build on WordPress<br />with TypeScript.</h1>
         <p className="launch-intro">
-          SpacePress is one toolkit for full-stack apps, content sites and online stores. Start with one prompt for your AI agent.
+          SpacePress turns TypeScript and React into WordPress plugins for full-stack apps, content sites and online stores.
         </p>
         <AgentPrompt command={scaffoldCommand} ideas={ideas} />
         <div className="launch-sky" aria-hidden="true">

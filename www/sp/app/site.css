@@ -335,9 +335,6 @@ code, pre { font-family: var(--font-mono); }
 .sp-mobile-drawer a:hover,
 .sp-mobile-drawer a[aria-current="page"] { background: var(--fill); text-decoration: none; }
 
-@media (max-width: 1279px) {
-  .sp-nav-actions .sp-btn-primary { display: none; }
-}
 @media (max-width: 1150px) {
   .sp-nav, .sp-nav-actions .sp-hide-sm { display: none; }
   .sp-mobile-nav { display: block; }
@@ -383,9 +380,6 @@ code, pre { font-family: var(--font-mono); }
 .sp-btn-lg { min-height: 52px; padding: 0 24px; font-size: 16px; }
 
 /* In the bar the one filled button is white, as on spacefast.com. */
-.sp-nav-actions .sp-btn { min-height: 38px; font-size: 15px; }
-.sp-nav-actions .sp-btn-primary { background: var(--ink); color: var(--accent-ink); }
-.sp-nav-actions .sp-btn-primary:hover { background: var(--ink); opacity: 0.88; }
 
 .sp-hero-ctas {
   display: flex;
@@ -411,15 +405,6 @@ code, pre { font-family: var(--font-mono); }
 }
 .sp-copy-inline:hover { background: var(--fill-strong); }
 .sp-copy-inline.is-copied { color: var(--accent); }
-
-.sp-sandbox-hint {
-  margin: 12px 0 0;
-  font-size: 13.5px;
-  line-height: 1.5;
-  color: var(--ink-muted);
-}
-.sp-sandbox-hint a { color: var(--ink-secondary); }
-.sp-sandbox-hint a:hover { color: var(--ink); }
 
 .sp-section { padding: clamp(64px, 8vw, 112px) 0; }
 /* Changelog page */
@@ -452,22 +437,9 @@ code, pre { font-family: var(--font-mono); }
   font-size: 15px;
   line-height: 1.6;
 }
-.sp-release-list strong { color: var(--ink); font-weight: 500; }
-.sp-release-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 18px;
-  font-size: 14.5px;
-  font-weight: 500;
-}
+.sp-release-entry + .sp-release-entry { margin-top: 40px; }
 
 /* Cards */
-.sp-bento {
-  display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: clamp(12px, 1.6vw, 24px);
-}
-
 .sp-card {
   background: var(--surface);
   border: 1px solid var(--border-soft);
@@ -478,19 +450,9 @@ code, pre { font-family: var(--font-mono); }
   gap: 12px;
   min-width: 0;
 }
-.sp-card-link { color: inherit; text-decoration: none; transition: border-color 0.15s, background 0.15s; }
-.sp-card-link:hover { color: inherit; text-decoration: none; border-color: var(--border-strong); }
 .sp-link-ink { color: var(--ink); text-decoration: none; }
 .sp-link-ink:hover { color: var(--ink); }
 
-.sp-span-4 { grid-column: span 4; }
-.sp-span-6 { grid-column: span 6; }
-
-@media (max-width: 960px) {
-  .sp-span-4, .sp-span-6 { grid-column: span 12; }
-}
-
-.sp-mono-label,
 .sp-post-date {
   display: inline-block;
   font-family: var(--font-mono);
@@ -500,7 +462,7 @@ code, pre { font-family: var(--font-mono); }
 }
 .sp-post-date { margin-bottom: 10px; }
 
-.sp-card h3 {
+.sp-card h2 {
   margin: 0;
   font-size: 1.25rem;
   font-weight: 500;
@@ -513,9 +475,6 @@ code, pre { font-family: var(--font-mono); }
   line-height: 1.5;
   color: var(--ink-muted);
 }
-.sp-card ul a { color: var(--ink-secondary); text-decoration: none; }
-.sp-card ul a:hover { color: var(--ink); }
-
 /* Code panes: every pane, tree and bar shares one surface, split by hairlines */
 diffs-container,
 file-tree-container {
@@ -1244,30 +1203,6 @@ sp-play .sp-file {
   background: var(--surface-code);
 }
 
-/* Command block */
-.sp-cmd {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  background: var(--surface-code);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 8px 8px 8px 16px;
-  margin: 16px 0;
-  font-family: var(--font-mono);
-  font-size: 13.5px;
-  overflow-x: auto;
-}
-.sp-cmd code {
-  background: transparent;
-  border: none;
-  padding: 0;
-  font-size: 1em;
-  white-space: pre;
-  color: var(--ink);
-}
-
 /* Page banner on /handbook, /docs, /examples, /blog, /play, /quick-start */
 .sp-page-banner { padding: clamp(40px, 6vw, 88px) 0 clamp(24px, 3vw, 40px); }
 .sp-page-banner h1 {
@@ -1498,11 +1433,22 @@ sp-play .sp-file {
 .sp-prose figure.wp-block-code sp-code,
 .sp-prose figure.wp-block-code sp-tree { margin: 0; }
 
-/* Quick start: a real sequence, so the steps keep their numbers, without card chrome */
+/* Reference directory and quick start */
+.sp-doc-directory {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  gap: 36px clamp(24px, 4vw, 56px);
+  padding-block: 32px 80px;
+}
+.sp-doc-directory section { border-top: 1px solid var(--border); }
+.sp-doc-directory h2 { font-size: 1.25rem; margin: 20px 0 12px; }
+.sp-doc-directory h2 a { color: var(--ink); }
+.sp-doc-directory ul { margin: 0; padding: 0; list-style: none; }
+.sp-doc-directory li a { display: block; padding-block: 6px; }
 .sp-steps {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  margin: 24px 0 72px;
+  margin: 24px auto 72px;
 }
 .sp-step {
   padding: 40px 0;
@@ -1523,7 +1469,7 @@ sp-play .sp-file {
   flex-shrink: 0;
 }
 .sp-step-head h2 { margin: 0; font-size: 1.5rem; font-weight: 500; letter-spacing: -0.01em; }
-.sp-step p { max-width: 46rem; }
+.sp-step p { max-width: 46rem; color: var(--ink-secondary); overflow-wrap: anywhere; }
 
 /* Examples and blog cards */
 .sp-card-grid {
@@ -1542,19 +1488,14 @@ sp-play .sp-file {
   color: var(--ink-muted);
 }
 
-.sp-star-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  color: var(--ink-muted);
-}
+.sp-source-examples { margin-top: 48px; }
+.sp-source-examples ul { padding-left: 20px; color: var(--ink-secondary); }
+.sp-source-examples li { margin-block: 12px; }
 
 /* Footer */
 .sp-footer {
   margin-top: auto;
-  padding: clamp(48px, 6vw, 80px) 0 0;
+  padding: clamp(48px, 6vw, 80px) 0 32px;
   font-size: 15px;
   color: var(--ink-muted);
 }
@@ -1592,37 +1533,6 @@ sp-play .sp-file {
   justify-content: space-between;
   gap: 8px 24px;
   font-size: 13.5px;
-}
-
-/* WordPress.org-style Code is Poetry footer banner */
-.sp-poetry-banner {
-  margin-top: clamp(32px, 4vw, 48px);
-  padding: clamp(24px, 3.2vw, 38px) 20px;
-  border-top: 1px solid var(--border);
-  background: var(--surface-code);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: center;
-  gap: 8px 18px;
-  text-align: center;
-}
-.sp-poetry-main {
-  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", Palatino, serif;
-  font-style: italic;
-  font-size: clamp(1.15rem, 2.2vw, 1.65rem);
-  font-weight: 400;
-  letter-spacing: 0.24em;
-  color: var(--ink-secondary);
-  text-transform: uppercase;
-}
-.sp-poetry-sub {
-  font-family: var(--font-mono);
-  font-size: clamp(0.75rem, 1.1vw, 0.875rem);
-  font-weight: 500;
-  letter-spacing: 0.14em;
-  color: var(--accent);
-  text-transform: uppercase;
 }
 
 /* Header Search trigger + Cmd+K Command Palette */

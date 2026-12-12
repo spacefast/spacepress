@@ -8,14 +8,40 @@ publishedAt: 2026-11-21T09:07:00.000Z
 ---
 ## File-based routing in `sp/app/`
 
-SpacePress compiles TSX pages and layouts in `sp/app/` directly into server-rendered PHP:
+A page is a TSX component that SpacePress compiles to PHP. WordPress
+renders its HTML for the visitor. A component that uses native HTML
+controls can respond to input without adding any component JavaScript.
 
-- `sp/app/layout.tsx` — shared shell, `export const template = "theme" | "blank" | "<slug>"`, `metadata`, and CSS imports.
-- `sp/app/page.tsx`, `[slug]/page.tsx`, `[...path]/page.tsx`, `(group)/` — static, dynamic, catch-all, and grouped routes.
-- `sp/app/not-found.tsx` and `sp/app/login.tsx` — custom 404 and custom WordPress sign-in screens.
-- `export const search = { page: f.integer().default(1) }` — typed query string parsing.
-- `export const access = "authenticated"` — route-level authorization.
-- `import type { PageProps, LayoutProps, StaticParams } from "./$types"` — the route's own props, generated per folder; see [Per-route types](/docs/getting-started/project-structure#per-route-types-types).
+```tsx
+// sp/app/events/page.tsx
+export default function Events() {
+	return (
+		<details>
+			<summary>What should I bring?</summary>
+			<p>A blanket and a red flashlight.</p>
+		</details>
+	);
+}
+```
+
+Open `/events` and select the question to reveal the answer. The browser
+handles the disclosure. For client state, live data, or event handlers,
+add an interactive island.
+
+| File under `sp/app/` | Purpose |
+|---|---|
+| `layout.tsx` | Share a template, metadata, or CSS across pages. |
+| `page.tsx` | Render the home page at `/`. |
+| `blog/[slug]/page.tsx` | Match a single segment such as `/blog/first-post`. |
+| `docs/[...path]/page.tsx` | Match nested paths under `/docs`. |
+| `(group)/about/page.tsx` | Group related files while keeping the URL `/about`. |
+| `not-found.tsx` | Render the 404 page. |
+| `login.tsx` | Customize the WordPress sign-in screen. |
+
+Export `const search = { page: f.integer().default(1) }` to parse a typed
+query parameter. Use `export const access = "authenticated"` to require sign-in.
+Import [per-route types](/docs/getting-started/project-structure#per-route-types-types)
+such as `PageProps` and `LayoutProps` from `"./$types"`.
 
 With `template = "theme"`, WordPress renders the TSX page in the block theme's
 **Page content** block (`<!-- wp:sp/page /-->`). Use the Site Editor to change
@@ -99,7 +125,16 @@ add nonces or manage scripts see them.
 
 ## Built-in server components (`spacepress/app`)
 
-Use `<Link>` (Interactivity Router navigation), `<Content>` (block content via `the_content`), `<Html>` (sanitized HTML), `<Comments>`, `<Pagination>`, `<Search>`, `<SearchResults>`, `<LoginForm>`, `<TemplatePart>`, `<Live id="...">`, and `useFormState(action)` for `<form action={myAction}>` submissions that work without JavaScript.
+| Component | Purpose |
+|---|---|
+| `<Link>` | Navigate between pages with the WordPress Interactivity Router. |
+| `<Content>` | Render WordPress blocks through `the_content`. |
+| `<Html>` | Render sanitized HTML. |
+| `<Comments>` | Show a WordPress comment thread. |
+| `<Pagination>`, `<Search>`, `<SearchResults>` | Browse lists and search results. |
+| `<LoginForm>` | Render a WordPress sign-in form. |
+| `<TemplatePart>` | Include part of the current theme. |
+| `<Live id="...">` | Mark a region for live updates. |
 
 ### List public files
 
@@ -119,7 +154,9 @@ You can also pass a `string[]` from your own data source. Only pass paths intend
 
 Import a local JPEG, PNG, or WebP and pass its URL to `<Image>` or `<img>`. When packaging the plugin, SpacePress can produce smaller WebP files at widths of 480, 960, and 1600 pixels. The generated `srcset` includes only widths below the original that save bytes. Set `sizes` to match your layout. A priority image's preload uses the same candidates as the image. An explicit `srcSet` takes precedence.
 
-The original file is always available. Animated images, tagged color profiles, rotated images and inputs over 24 megapixels use the original. WordPress media attachments keep the sizes produced by the media library.
+The original file stays available. SpacePress skips resizing for images with
+animation, transparency, rotation, high bit depth, or an embedded color
+profile. It also skips images larger than 24 megapixels. WordPress media attachments keep the sizes produced by the media library.
 
 ### Forms that post to an action
 
@@ -134,9 +171,8 @@ through `fetch` and the page swaps in place.
 import { mutation } from "spacepress";
 import { HttpError } from "spacepress/server";
 
-export const contact = mutation({ access: "anyone", rateLimit: "5/min" }, async ({ db, mail }, { email, message }: { email: string; message: string }) => {
+export const contact = mutation({ access: "anyone", rateLimit: "5/min" }, async ({ mail }, { email, message }: { email: string; message: string }) => {
 	if (!email.includes("@")) throw new HttpError(422, "invalid_input", "Enter an email address", "/email");
-	await db.messages.create({ email, message });
 	await mail.send({ to: "team@example.com", replyTo: email, subject: "New message", text: message });
 	return { ok: true };
 });
@@ -223,15 +259,15 @@ the same WordPress comment thread.
 
 Put the island in its own `.tsx` file under `sp/components/`, start it with `"use client";`, and export a capitalized function by name. Import that component into the server page. Destructure any props at the top level, call hooks in the component body, and return a single HTML element such as `<div>` so the compiler can attach interactivity directives.
 
-Import standard React hooks (`useState`, `useEffect`, `useRef`) from `"react"`, SpacePress client hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`) from `"spacepress/react"`, and typed references (`api`) from `"#sp/api"`. SpacePress renders the initial HTML in PHP and compiles the interactive logic into a WordPress Interactivity API store. No React ships to the page.
+Import standard React hooks (`useState`, `useEffect`, `useRef`) from `"react"`, SpacePress client hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`) from `"spacepress/react"`, and typed references (`api`) from `"#sp/api"`. For supported hooks, SpacePress renders the initial HTML in PHP and compiles the interactive logic into a WordPress Interactivity API store. This path runs without React in the browser. [Components that import React libraries](#react-islands-with-npm-packages) use a different runtime.
 
 <Warning title="Server modules stay on the server">
-A `"use client"` file can't import `"spacepress/server"`, `"spacepress/server/*"`, or `"spacepress/app"`, directly or through another module. The build refuses it. Read and write data through `api` instead.
+A `"use client"` file cannot import runtime values from `"spacepress/server"`, `"spacepress/server/*"`, or `"spacepress/app"`, directly or through another module. The build refuses it. Read and write data through `api` instead.
 </Warning>
 
 ### Defer an island
 
-A `"use client"` component loads eagerly by default. For a component below the fold, export a loading policy from its file.
+A `"use client"` component loads as soon as the page loads by default. To defer the JavaScript for a component farther down the page, export a loading policy from its file.
 
 ```tsx
 "use client";
@@ -257,7 +293,9 @@ SpacePress keeps a component eager when it uses a global event listener, accepts
 
 ### Live reads and mutations with `api`
 
-`spacepress build` writes `sp/_generated/api`: typed references to every kind, action, global and file bucket, with no server code in them. Pass them to the hooks:
+`spacepress build` writes `sp/_generated/api`: typed references to every kind, action, global and file bucket, with no server code in them. This example uses the [tasks table](/docs/core/actions-jobs-routes#server-functions) and the `addTask` mutation in
+[Background jobs](/docs/core/actions-jobs-routes#background-jobs). The first
+read and subsequent updates use the visitor's permissions.
 
 ```tsx
 // sp/components/TaskList.tsx
@@ -268,7 +306,7 @@ import { api } from "#sp/api";
 
 export function TaskList({ project }: { project: number }) {
   const [title, setTitle] = useState("");
-  const tasks = useLive(api.tasks.list({ where: { done: false }, limit: 20 }));
+  const tasks = useLive(api.tasks.list({ where: { project, done: false }, limit: 20 }));
   const add = useMutation(api.addTask);
   const problem = add.error?.message;
   return (
@@ -276,7 +314,7 @@ export function TaskList({ project }: { project: number }) {
       <ul>
         {(tasks.data ?? []).map((task) => <li key={task.id}>{task.title}</li>)}
       </ul>
-      <input value={title} onInput={(event) => setTitle((event.target as HTMLInputElement).value)} />
+      <input aria-label="Task title" value={title} onInput={(event: Event) => setTitle((event.target as HTMLInputElement).value)} />
       <button
         type="button"
         disabled={add.pending}
@@ -338,12 +376,13 @@ import { useMount } from "spacepress/react";
 export function CopyButtons({ label }: { label: string }) {
   useMount(() => {
     for (const pre of Array.from(document.querySelectorAll("pre"))) {
-      if (pre.querySelector(".copy")) continue;
+      const code = pre.querySelector("code");
+      if (!code || pre.querySelector(".copy")) continue;
       const button = document.createElement("button");
       button.className = "copy";
       button.textContent = label;
       button.addEventListener("click", async () => {
-        await navigator.clipboard.writeText(pre.textContent ?? "");
+        await navigator.clipboard.writeText(code.textContent ?? "");
         button.textContent = "Copied";
       });
       pre.append(button);
@@ -355,9 +394,40 @@ export function CopyButtons({ label }: { label: string }) {
 
 ## React islands with npm packages
 
-A `"use client"` island compiles to the Interactivity API and ships no React. When an island needs
-React itself or a React library from npm (Motion, Radix UI, a chart library), bundle it with
-Vite instead. The compiler ships that build, so the project installs only the libraries.
+SpacePress bundles a React 19 island when a `"use client"` component imports a
+third-party library such as Radix UI, imports `react-dom`, or uses a React API
+outside the supported hook set. A type-only import does not select this runtime.
+Install the runtime dependencies in your project.
+
+```bash
+npm install react@19 react-dom@19
+npm install --save-dev @types/react@19 @types/react-dom@19
+```
+
+You can also select the React runtime explicitly. Keep the JSX comment in the starter so Vite uses the React JSX runtime for this file.
+
+```tsx
+// sp/components/Counter.tsx
+/** @jsxImportSource react */
+"use client";
+import { useState } from "react";
+
+export const islandRuntime = "react";
+export const islandLoading = "visible";
+
+export function Counter({ start }: { start: number }) {
+	const [count, setCount] = useState(start);
+	return <button type="button" onClick={() => setCount(count + 1)}>{count}</button>;
+}
+```
+
+Import `Counter` in a page and render `<Counter start={0} />`. SpacePress loads
+the bundle when the component enters the viewport.
+
+### Separate browser entries
+
+For an independent browser bundle, install React, React DOM and your library
+in the project. Point the config at your entry file. SpacePress uses Vite to build it.
 
 ```ts
 // spacepress.config.ts
@@ -455,8 +525,8 @@ export const blocks = ["Callout", "Steps", "Step"];
 A package exports a stylesheet like any other file, with an `exports` entry such
 as `"./styles.css": "./src/styles.css"`. A stylesheet that a block component
 file imports links on every route, because content can place the block on any
-page. [`@spacepress/docs`](/docs/integrations/docs-package) is a package built
-this way.
+page. The [documentation package](/docs/integrations/docs-package) in this
+repository uses this pattern.
 
 A package that calls `definePlugin()` can ship islands too. Each one is a
 `browser` entry in `sp/_generated/plugins.lock.json`, named by its path in the
@@ -473,22 +543,17 @@ data in `defineConfig()`:
 
 ```ts
 import { defineConfig } from "spacepress";
-import { defineStyle, studio } from "spacepress/styles";
-
-// A starter is a plain object: spread it and change what you want, or import a style from a package.
-const brand = defineStyle({
-  ...studio,
-  colors: { ...studio.colors, light: { ...studio.colors?.light, primary: "#0f766e" } },
-  fonts: { sans: "Inter, sans-serif", heading: "Fraunces, serif" },
-});
 
 export default defineConfig({
-  meta: {
-    title: "Field Notes",
-    description: "What we learned this week",
-    logo: "./logo.svg", // a project file, a file in public/, or an https:// URL
-  },
-  style: brand,
+	name: "field-notes",
+	meta: {
+		title: "Field Notes",
+		description: "What we learned this week",
+	},
+	style: {
+		colors: { light: { primary: "#0f766e" } },
+		fonts: { sans: "Inter, sans-serif", heading: "Fraunces, serif" },
+	},
 });
 ```
 
@@ -497,11 +562,11 @@ export default defineConfig({
 | Key | What |
 |---|---|
 | `title`, `description` | The default page title and description; a page's own `metadata` overrides them, and a layout's `title.template` doesn't wrap the site title. They also fill WordPress's Site Title and Tagline while those are empty. |
-| `logo` | The site's mark, for hosts and the default card. |
+| `logo` | The site's mark, for hosts and the default sharing image. |
 | `favicon` | Without it, the first of `favicon.ico`, `favicon.svg`, `favicon.png`, `public/favicon.*`, `sp/app/favicon.ico`, `sp/app/icon.svg`, `sp/app/icon.png`. A Site Icon chosen in WordPress still wins. |
 | `ogImage` | Without it, `opengraph-image.png`, `public/opengraph-image.png` or `public/og.png`. Without any of those, a site with a `title` gets a 1200×630 card the build draws in its style. |
 
-An image in `public/` is served where it is (`/favicon.svg`), except a path WordPress answers itself,
+WordPress serves an image in `public/` at its root-relative URL (`/favicon.svg`), except a path WordPress answers itself,
 such as `/favicon.ico`, which is copied like any other file. Any other image file in the project
 (`svg`, `png`, `jpg`, `jpeg`, `webp`, `avif`, `ico`, `gif`) is copied into the app plugin's assets,
 named by a hash of its bytes. Paths must stay inside the project, and URLs must be `https://`.
@@ -524,11 +589,8 @@ work out at build time (a call, a variable it doesn't know) is a build error.
 | `layout` | `contentWidth` and `wideWidth`. |
 | `tokens` | More CSS variables, the same in both modes. |
 
-`"spacepress/styles"` exports `defaultStyle`, `editorial`, `studio` and `docs`, plus the palettes
-`slate`, `zinc`, `stone`, `indigo`, `emerald`, `amber` and `rose`. Every foreground in each one meets
-4.5:1 on its background, in light and dark.
-
-`spacepress build` compiles `style` into three outputs:
+`spacepress build` uses these settings in WordPress and in the stylesheets
+it generates.
 
 - **WordPress Global Styles.** A generated theme.json in the app plugin holds the palette, the font
   families, the radius sizes and the layout widths. It is merged into the theme layer, so the public
@@ -547,7 +609,7 @@ with `loginFonts` for the sign-in screen: a `https://fonts-api.wp.com/css2` styl
 WordPress.com's font CDN serves, and each slot's stack. A font the CDN doesn't serve falls back to
 the system stack there, so the sign-in screen never loads fonts from another host. The `meta` entry
 lists the title, description and each image's `url`, `kind` (`asset`, `public` or `url`) and asset
-file. A config without `meta` and `style` builds as before.
+file. Both settings are optional.
 
 ## Static export
 

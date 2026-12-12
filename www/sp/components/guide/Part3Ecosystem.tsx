@@ -1,3 +1,4 @@
+import { Link } from "spacepress/app";
 import { HeadingAnchor } from "../HeadingAnchor";
 import { Cmd, Code, Sandbox } from "../Code";
 
@@ -5,328 +6,278 @@ const WOO_GUIDE_SANDBOX = `import { defineConfig } from "spacepress";
 import { store, product, productCategory, productTag, order } from "spacepress/commerce";
 
 export const shop = store({
-  currency: "EUR",
-  country: "DE",
-  address: { line1: "Torstrasse 1", city: "Berlin", postcode: "10119" },
-  sellTo: ["DE", "PL", "NL", "FR"],
-  units: { weight: "kg", dimension: "cm" },
-  shipping: [
-    {
-      name: "EU Standard",
-      countries: ["DE", "PL", "NL", "FR"],
-      methods: [
-        { type: "flatRate", title: "Tracked Courier", cost: "12.00" },
-        { type: "freeShipping", title: "Free over 150 EUR", minimum: "150.00" },
-      ],
-    },
-  ],
-  payments: ["cod"],
-  email: { fromName: "SpacePress Store", fromAddress: "store@example.com" },
+	currency: "EUR",
+	country: "DE",
+	address: { line1: "Torstrasse 1", city: "Berlin", postcode: "10119" },
+	sellTo: ["DE"],
+	shipping: [
+		{
+			name: "Germany",
+			countries: ["DE"],
+			methods: [
+				{ type: "flatRate", title: "Tracked delivery", cost: "5.00" },
+				{ type: "freeShipping", title: "Free delivery", minimum: "50.00" },
+			],
+		},
+	],
+	payments: ["cod"],
 });
 
 export const products = product({ sync: "content/products/*.md" });
-export const categories = productCategory({ sync: "content/product-categories/*.md" });
+export const categories = productCategory();
 export const tags = productTag();
 export const orders = order();
 
 export default defineConfig({
-  name: "eu-shop",
-  permalinks: { products: "/products/[slug]", categories: "/shop/[...path]" },
+	name: "print-shop",
+	permalinks: { products: "/products/[slug]", categories: "/shop/[...path]" },
 });`;
 
-const WOO_CART_HOOKS = `import * as React from "react";
-import { createCartHooks } from "./sp/_generated/client/cart-react";
+const EMAIL_TEMPLATE = `import { Body, Button, Html, Text } from "react-email";
 
-export const { useCart, useCartCount } = createCartHooks(React);
-
-export function CartBadge() {
-  const count = useCartCount();
-  return <a href="/cart">Cart ({count ?? 0})</a>;
+export default function Invitation({ name, url }: { name: string; url: string }) {
+	return (
+		<Html lang="en">
+			<Body>
+				<Text>Hello, {name}. Join us for a reading with our authors.</Text>
+				<Button href={url}>View event details</Button>
+			</Body>
+		</Html>
+	);
 }`;
 
-const REACT_EMAIL_CODE = `// emails/invitation.tsx
-import { Body, Button, Html, Text } from "react-email";
-
-export interface InvitationProps {
-  name: string;
-  url: string;
-}
-
-export default function Invitation({ name, url }: InvitationProps) {
-  return (
-    <Html lang="en">
-      <Body>
-        <Text>Hello, {name}!</Text>
-        <Button href={url}>Accept invitation</Button>
-      </Body>
-    </Html>
-  );
-}
-
-// sp/server.ts — transactional send queued in-transaction & retried after commit
-import { mutation } from "spacepress";
+const INVITE_MUTATION = `import { mutation } from "spacepress";
 import Invitation from "../emails/invitation";
 
-export const inviteMember = mutation(
-  { access: "admin" },
-  async ({ mail }, { to, name }: { to: string; name: string }) => {
-    const rendered = mail.render(Invitation, {
-      name,
-      url: "https://example.com/accept",
-    });
-    return await mail.send({
-      to,
-      subject: \`You're invited, \${name}\`,
-      html: rendered.html,
-      text: rendered.text,
-    });
-  },
+export const invite = mutation(
+	{ access: "admin" },
+	async ({ mail }, { to, name }: { to: string; name: string }) => {
+		const rendered = mail.render(Invitation, {
+			name,
+			url: "https://example.com/events/reading",
+		});
+		await mail.send({
+			to,
+			subject: "An evening with our authors",
+			html: rendered.html,
+			text: rendered.text,
+		});
+		return { queued: true };
+	},
 );`;
 
 const ADMIN_SCREEN_SANDBOX = `import { table, query, mutation, defineConfig, f } from "spacepress";
 import { adminScreen, item } from "spacepress/admin";
-import { HttpError } from "spacepress/server";
 
 export const tickets = table({
-  subject: f.text().max(160),
-  priority: f.integer().default(2),
-  state: f.text().default("open"),
+	subject: f.text().max(160),
+	state: f.text().default("open"),
+}, {
+	access: { read: "editor", create: "editor", update: "editor", delete: "admin" },
 });
 
 export const listOpenTickets = query({ access: "editor" }, async ({ db }) =>
-  await db.tickets.list({ where: { state: "open" }, orderBy: { priority: "asc" } }));
+	await db.tickets.list({ where: { state: "open" } }));
 
-export const closeTicket = mutation({ access: "editor", destructive: true }, async ({ db }, { id }: { id: number }) => {
-  const row = await db.tickets.update(id, { state: "closed" });
-  if (!row) throw new HttpError(404, "not_found", "Ticket not found");
-  return row;
-});
+export const closeTicket = mutation(
+	{ access: "editor" },
+	async ({ db }, { id }: { id: number }) => {
+		return await db.tickets.update(id, { state: "closed" });
+	},
+);
 
-// Renders in both /wp-admin/new/screens/open-tickets and classic wp-admin
 export const openTickets = adminScreen({
-  title: "Open Tickets",
-  description: "Triage and resolve incoming support tickets.",
-  access: "editor",
-  view: {
-    action: listOpenTickets,
-    fields: {
-      subject: { label: "Subject", type: "text" },
-      priority: { label: "Priority", type: "integer" },
-      state: { label: "State", type: "text" },
-    },
-    layout: { type: "table", titleField: "subject", fields: ["subject", "priority", "state"] },
-  },
-  actions: [
-    {
-      id: "close",
-      label: "Close ticket",
-      action: closeTicket,
-      input: { id: item("id") },
-      confirm: "Mark this ticket as closed?",
-    },
-  ],
+	title: "Open tickets",
+	access: "editor",
+	view: {
+		action: listOpenTickets,
+		fields: {
+			subject: { label: "Subject", type: "text" },
+			state: { label: "State", type: "text" },
+		},
+		layout: { type: "table", titleField: "subject", fields: ["subject", "state"] },
+	},
+	actions: [
+		{
+			id: "close",
+			label: "Close ticket",
+			action: closeTicket,
+			input: { id: item("id") },
+			confirm: "Mark this ticket as closed?",
+		},
+	],
 });
 
 export default defineConfig({ name: "support-desk" });`;
 
 const SYNC_MD_EXAMPLE = `---
-uid: zr_8f31c902a1d44b8e72a1
-title: Getting Started with SpacePress
-description: Install the CLI and launch your first local WordPress site.
-order: 1
-status: published
-publishedAt: 2026-11-21T09:00:00.000Z
+title: A guide to the night sky
+summary: Find the North Star on your next clear night.
+status: draft
 ---
-Write documentation or blog posts in plain Markdown. Front matter keys are validated
-against your TypeScript schema at sync time — typos fail with the exact file and line.`;
 
-const ABILITIES_CODE = `import { query } from "spacepress";
-import { abilities } from "spacepress/server/wp";
-
-// Call any registered WordPress Ability with compiled input/output types
-export const runSiteCheck = query({ access: "admin" }, async () =>
-  await abilities.call("core/get-site-info", {}));`;
+Start with the two stars at the outer edge of the Big Dipper’s bowl.
+Follow the line from the lower star through the upper one toward Polaris.`;
 
 export function Part3Ecosystem() {
   return (
     <>
       <section id="woocommerce" className="sp-guide-section">
         <span className="sp-guide-num">09</span>
-        <h2>WooCommerce Native Storefront<HeadingAnchor id="woocommerce" label="WooCommerce Native Storefront" /></h2>
+        <h2>WooCommerce stores<HeadingAnchor id="woocommerce" label="WooCommerce stores" /></h2>
         <p>
-          SpacePress treats WooCommerce as a first-class typed runtime rather than an afterthought. Declare <code>store()</code>, <code>product()</code>, <code>productCategory()</code>, <code>productTag()</code>, and <code>order()</code> in TypeScript — or scaffold a complete storefront into any project with <code>spacepress add shop</code>.
+          To sell print issues alongside the magazine, add a WooCommerce storefront to the project.
+          The CLI writes the store settings and catalog declarations to <code>sp/shop.ts</code>.
         </p>
-        <ul>
-          <li><strong>Declarative Store Settings:</strong> Currency, store country &amp; address, selling regions, weight/dimension units, shipping zones &amp; methods (<code>flatRate</code>, <code>freeShipping</code>, <code>localPickup</code>), payment gateways, and store email sender.</li>
-          <li><strong>Synced Catalogs:</strong> Products, categories, and tags support <code>sync: &quot;content/products/*.md&quot;</code> and route-owned URLs like <code>sp/app/products/[slug]/page.tsx</code> (or <code>permalinks</code> for headless frontends).</li>
-          <li><strong>Optimistic Cart Client &amp; React Hooks:</strong> Whenever a project exports a <code>store()</code>, <code>spacepress build</code> automatically emits <code>commerce.ts</code>, <code>cart-store.ts</code>, and <code>cart-react.ts</code> into <code>sp/_generated/client/</code> with optimistic quantity updates and rollback.</li>
-        </ul>
-
+        <Cmd command="npx spacepress add shop" />
+        <p>
+          This example sells in Germany. The store offers tracked delivery for €5 and free delivery
+          on qualifying orders of €50 or more. Change <code>minimum</code> to see how the shipping method
+          appears in the generated schema.
+        </p>
         <Sandbox
-          title="Live Compiler: Native WooCommerce Store & Catalog"
+          title="Configure delivery for print issues"
           defaultTab="schema.php"
-          presets={[
-            {
-              label: "WooCommerce Store",
-              description: "Edit shipping zones, currency, or catalog routes and inspect the compiled WooCommerce schema & client types.",
-              output: "schema.php",
-              code: WOO_GUIDE_SANDBOX,
-            },
-          ]}
+          presets={[{ label: "Print shop", code: WOO_GUIDE_SANDBOX }]}
         />
-
-        <Code file="src/components/CartBadge.tsx" note="Optimistic WooCommerce cart hooks" code={WOO_CART_HOOKS} />
+        <p>
+          The <code>product()</code> declaration connects the catalog to Markdown files. WooCommerce handles
+          orders. For a cart in an external React app, import <code>createCartHooks</code> from the generated <code>sp/_generated/client/cart-react.ts</code> and pass in React. The resulting <code>useCartCount()</code> hook gives you the count for a cart link. See the <Link href="/docs/integrations/woocommerce">WooCommerce guide</Link>.
+        </p>
       </section>
 
       <section id="react-email" className="sp-guide-section">
         <span className="sp-guide-num">10</span>
-        <h2>React Email Templates &amp; Transactional Mail<HeadingAnchor id="react-email" label="React Email Templates &amp; Transactional Mail" /></h2>
+        <h2>Email templates<HeadingAnchor id="react-email" label="Email templates" /></h2>
         <p>
-          Author transactional emails as React components under <code>emails/*.tsx</code> using <code>react-email</code>. Inside hooks, mutations, routes, or background jobs, render them to both HTML and plain text with <code>mail.render(Template, props)</code> and queue delivery with <code>mail.send()</code>.
+          For an invitation to a reading, put the message and button in a React Email component.
+          The caller supplies the guest’s name and the event URL.
         </p>
+        <Code file="emails/invitation.tsx" code={EMAIL_TEMPLATE} />
         <p>
-          Every <code>mail.send()</code> call participates in the handler&apos;s database transaction: the message is handed off to the site&apos;s mail transport only after commit (with automatic retries on failure), and a rollback sends nothing.
+          Import the template in a mutation. Replace the event URL with your own. The server renders
+          the HTML and plain text versions together, then queues one message.
         </p>
-        <Code file="emails/invitation.tsx + sp/server.ts" note="Transactional React Email" code={REACT_EMAIL_CODE} />
+        <Code file="sp/server.ts" code={INVITE_MUTATION} />
+        <p>
+          The response means the message is queued. After the transaction commits, SpacePress hands the
+          message to the site’s mail transport. Delivery can still fail. See <Link href="/docs/integrations/react-email">React Email templates</Link>.
+        </p>
       </section>
 
       <section id="admin-plugins" className="sp-guide-section">
         <span className="sp-guide-num">11</span>
-        <h2>WordPress Admin, Gutenberg, Custom Screens &amp; Plugins<HeadingAnchor id="admin-plugins" label="WordPress Admin, Gutenberg, Custom Screens &amp; Plugins" /></h2>
+        <h2>Admin screens and plugins<HeadingAnchor id="admin-plugins" label="Admin screens and plugins" /></h2>
         <p>
-          Every SpacePress build ships <strong>SpacePress Admin</strong> (<code>spacepress-admin</code>) at <code>/wp-admin/new/</code> alongside classic <code>wp-admin</code> (opt out with <code>admin: false</code>). Collections automatically get Gutenberg editing, drafts, revisions, and <strong>staged versions</strong> (save a parallel staged edit, compare, promote, or discard via CLI or Admin).
+          Open <code>/wp-admin/new/</code> to edit an article in SpacePress Admin. The WordPress block
+          editor handles the body, and the fields panel shows the article’s other fields. Classic
+          WordPress admin remains available. Set <code>admin: false</code> in your config to turn off SpacePress Admin.
         </p>
-        <ul>
-          <li>
-            <strong>Custom Admin Screens (<code>adminScreen()</code>):</strong> Build rich DataViews tables/grids or DataForms backed by your <code>query()</code> and <code>mutation()</code> functions. One declarative definition renders in both <code>/wp-admin/new/screens/&lt;slug&gt;</code> and classic <code>wp-admin</code>.
-          </li>
-          <li>
-            <strong>Gutenberg Blocks &amp; Block Themes in TSX (<code>@spacepress/blocks</code>):</strong> Author real Gutenberg post content and complete block themes in TSX — HTML tags map to core blocks (<code>&lt;p&gt;</code> → <code>core/paragraph</code>) while <code>blockComponent()</code> and <code>&lt;Block name=&quot;...&quot; /&gt;</code> target any registered block.
-          </li>
-          <li>
-            <strong>Locked WordPress Plugins &amp; Sealed Mode:</strong> Declare WordPress.org or URL plugins in <code>defineConfig(&#123; plugins: &#123; ... &#125;, sealed: true &#125;)</code> with exact versions and SHA-256 checksums locked in <code>sp/_generated/wp-plugins.lock.json</code>. In <code>sealed: true</code> mode, activating any undeclared plugin is refused.
-          </li>
-          <li>
-            <strong>TypeScript Plugin Packages (<code>definePlugin()</code> + <code>use</code>):</strong> Compose reusable SpacePress packages with <code>use: [myPlugin(...)]</code>. Installed packages can ship TSX components, <code>&quot;use client&quot;</code> islands and stylesheets, as <code>@spacepress/docs</code> and <code>@spacepress/todo</code> do. The compiler infers exact capabilities from compiled code and locks grants, including a hash of each package island, in <code>sp/_generated/plugins.lock.json</code>.
-          </li>
-        </ul>
-
+        <h3>Give editors a support queue</h3>
+        <p>
+          An <code>adminScreen()</code> can combine a query with an action on each row.
+          Here the query lists open tickets. When an editor confirms a close, <code>item("id")</code> passes the selected ticket’s ID to the mutation. The next query omits the closed ticket.
+        </p>
         <Sandbox
-          title="Live Compiler: Declarative adminScreen() DataView"
+          title="List and close support tickets"
           defaultTab="schema.php"
-          presets={[
-            {
-              label: "Support Queue Screen",
-              description: "Edit columns, confirm prompt, or layout type (`table`, `grid`, `list`) and see the compiled screen & Ability bindings.",
-              output: "schema.php",
-              code: ADMIN_SCREEN_SANDBOX,
-            },
-          ]}
+          presets={[{ label: "Support queue", code: ADMIN_SCREEN_SANDBOX }]}
         />
+        <p>
+          Declare third-party WordPress plugins under <code>plugins</code> in the project config.
+          Review the exact versions and checksums in <code>sp/_generated/wp-plugins.lock.json</code> before
+          committing the lockfile. See <Link href="/docs/operations/admin">SpacePress Admin</Link> for editing
+          features and <Link href="/docs/operations/cli-and-deploy">plugin packaging</Link> for installation rules.
+        </p>
       </section>
 
       <section id="markdown-sync" className="sp-guide-section">
         <span className="sp-guide-num">12</span>
-        <h2>Two-Way Markdown &amp; Git Sync<HeadingAnchor id="markdown-sync" label="Two-Way Markdown &amp; Git Sync" /></h2>
+        <h2>Markdown sync<HeadingAnchor id="markdown-sync" label="Markdown sync" /></h2>
         <p>
-          Add <code>sync: &quot;content/docs/**/*.md&quot;</code> (hierarchical folder tree) or <code>sync: &quot;content/posts/*.md&quot;</code> (flat folder) to any collection or taxonomy. SpacePress assigns each record a permanent <code>uid</code> and keeps your repository and WordPress database synchronized in both directions.
+          The magazine’s schema matches files under <code>content/articles/*.md</code>. Create a draft
+          there. The front matter supplies the title, summary, and publication status. The Markdown
+          below it goes into the field named by <code>content: "body"</code>.
         </p>
-        <Code file="content/docs/getting-started.md" lang="markdown" note="Schema-validated front matter" code={SYNC_MD_EXAMPLE} />
-        <Cmd command="npx spacepress sync" />
-        <ul>
-          <li><strong>3-way merge &amp; conflict detection:</strong> Tracks the last synced base state so non-overlapping edits in Git and WordPress merge cleanly, while true conflicts are flagged explicitly.</li>
-          <li><strong>GitHub workflow automation:</strong> Run <code>spacepress init --github</code> to scaffold automated sync workflows and configure <code>spacepress git-dispatch</code> so saves in WordPress Admin notify your repository automatically.</li>
-          <li><strong>Standalone seeding:</strong> Enable <code>seed: true</code> in <code>defineConfig()</code> so fresh deployments seed synced content on plugin activation without overwriting existing editorial changes.</li>
-        </ul>
+        <Code file="content/articles/night-sky.md" lang="md" code={SYNC_MD_EXAMPLE} />
+        <p>Preview the differences between the project files and the local development site. Use <code>--site</code> to select a remote site.</p>
+        <Cmd command="npx spacepress sync --check" />
+        <p>
+          Run <code>npx spacepress sync</code> to merge changes in both directions. Keep the <code>uid</code> that sync writes into the front matter. It links the file to its WordPress record even if you
+          rename the file or change its slug.
+        </p>
+        <p>
+          If an editor and an author change the same field, review the draft in <code>.sp/conflicts/&lt;uid&gt;.md</code>.
+          Edit below the header lines, then run <code>npx spacepress sync resolve &lt;uid&gt;</code> with the
+          file’s UID. See <Link href="/docs/integrations/markdown-sync">Markdown sync</Link> for conflict handling.
+        </p>
       </section>
 
       <section id="mcp-agents" className="sp-guide-section">
         <span className="sp-guide-num">13</span>
-        <h2>MCP, WordPress Abilities &amp; AI Agents<HeadingAnchor id="mcp-agents" label="MCP, WordPress Abilities &amp; AI Agents" /></h2>
+        <h2>Agents and WordPress Abilities<HeadingAnchor id="mcp-agents" label="Agents and WordPress Abilities" /></h2>
         <p>
-          SpacePress is built from day one for coding agents and runtime AI workflows:
+          Give a coding agent the <Link href="/#prompt">starter prompt</Link> or ask it to work on an
+          existing project. Run <code>npx spacepress init</code> to set up project instructions, agent skills,
+          and a local Model Context Protocol (MCP) server in <code>.mcp.json</code>. Use <code>npx spacepress init --check</code> in CI to catch stale setup files.
         </p>
-        <ul>
-          <li>
-            <strong>Project MCP Server (<code>spacepress mcp</code>):</strong> Serves your project&apos;s schema, routes, diagnostics, and embedded version-matched documentation over stdio MCP. Run <code>spacepress init</code> to generate <code>AGENTS.md</code>, <code>.mcp.json</code>, and agent skills automatically.
-          </li>
-          <li>
-            <strong>WordPress Abilities API:</strong> Collections, tables, globals, queries and mutations are WordPress Abilities; jobs become one only with <code>agents: true</code>. <code>agents: false</code> hides a function from REST discovery and MCP, and the generated typed client calls them through core&apos;s <code>/wp-json/wp-abilities/v1/abilities/&lt;app&gt;/&lt;name&gt;/run</code> route. Queries are marked read-only; mark mutations <code>destructive: true</code> so AI agents know when to ask for confirmation. Call any installed site ability with full type safety via <code>abilities.call()</code> after running <code>spacepress abilities pull --site &lt;url&gt;</code>.
-          </li>
-          <li>
-            <strong>Runtime Schema Versions (<code>runtimeSchema: true</code>):</strong> Allow live sites to evolve collections and fields as numbered schema versions, then pull them back into source control with <code>spacepress pull</code>.
-          </li>
-        </ul>
-        <Code file="sp/server.ts" note="Typed WordPress Abilities" code={ABILITIES_CODE} />
+        <p>
+          The local server can inspect the schema, search the bundled docs, and run compiler checks.
+          It starts with read-only access. Connect only trusted agents because the local query tool can
+          read drafts that a visitor can’t see.
+        </p>
+        <h3>Let an agent work with a running site</h3>
+        <p>
+          With the WordPress MCP Adapter active, the site exposes WordPress Abilities as tools.
+          The signed-in user’s access rules govern the actions that agent can take.
+          Use <code>agents: false</code> to hide a mutation from discovery. The app can still call it.
+        </p>
+        <p>
+          Mark destructive mutations with <code>destructive: true</code> to tell agents to ask for
+          confirmation. The annotation alone can’t enforce that step. Keep authorization checks in
+          the handler. See <Link href="/docs/operations/mcp-and-agents">MCP and agents</Link> for credentials
+          and importing typed Abilities from other plugins.
+        </p>
       </section>
 
       <section id="deploy-cli" className="sp-guide-section">
         <span className="sp-guide-num">14</span>
-        <h2>Hosting, Deployment, Packaging &amp; CLI Reference<HeadingAnchor id="deploy-cli" label="Hosting, Deployment, Packaging &amp; CLI Reference" /></h2>
+        <h2>Build and deployment<HeadingAnchor id="deploy-cli" label="Build and deployment" /></h2>
         <p>
-          Because SpacePress compiles down to standard PHP and WordPress plugins, you can deploy anywhere WordPress runs — <strong>Spacefast</strong>, <strong>Pressable</strong>, <strong>WordPress.com</strong>, <strong>self-hosted WordPress</strong> (VPS/Docker/LAMP), or static CDN hosting (with <code>output: &quot;static&quot;</code>).
+          Start with a local check. The checker compiles the project in memory and reports type errors
+          and lint warnings. Add <code>--json</code> for diagnostics a coding agent can read.
         </p>
-
-        <div className="sp-table-wrap">
-          <table className="sp-table">
-            <thead>
-              <tr>
-                <th>Command</th>
-                <th>Purpose</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>spacepress dev</code> / <code>dev stop</code> / <code>dev status</code></td>
-                <td>Start, stop, or inspect the local WordPress + SQLite dev server with automatic rebuilds on file change.</td>
-              </tr>
-              <tr>
-                <td><code>spacepress check</code></td>
-                <td>Type-check and validate schemas, hooks, server functions, pages, and migrations without writing output (supports <code>--json</code> and <code>--frozen</code> for CI).</td>
-              </tr>
-              <tr>
-                <td><code>spacepress build</code></td>
-                <td>Emit WordPress plugins into <code>sp/dist/wp-content/plugins/</code>, SQL migrations, <code>db.d.ts</code>, <code>openapi.json</code>, and typed client.</td>
-              </tr>
-              <tr>
-                <td><code>spacepress export</code></td>
-                <td>Export <code>sp/app/</code> as a standalone static HTML site to <code>sp/dist/static/</code> (when <code>output: &quot;static&quot;</code>).</td>
-              </tr>
-              <tr>
-                <td><code>spacepress sync</code></td>
-                <td>Two-way sync between local Markdown/JSON content files and the WordPress database.</td>
-              </tr>
-              <tr>
-                <td><code>spacepress add &lt;shop|db|api-reference&gt;</code></td>
-                <td>Add starter modules into your project as source files you own (never overwrites existing files).</td>
-              </tr>
-              <tr>
-                <td><code>spacepress plugin</code></td>
-                <td>Write uploadable <code>spacepress.zip</code> for manual activation inside <code>wp-admin</code>.</td>
-              </tr>
-              <tr>
-                <td><code>spacepress login &lt;url&gt;</code> &amp; <code>spacepress push</code></td>
-                <td>Authenticate via WordPress Application Passwords and deploy your compiled app, plugins, and migrations directly to a live site.</td>
-              </tr>
-              <tr>
-                <td><code>spacepress doctor</code></td>
-                <td>Verify build integrity, plugin versions, live site state, and (with <code>--links</code>) crawl every internal link and anchor.</td>
-              </tr>
-              <tr>
-                <td><code>spacepress wp ...</code>, <code>migrate</code>, <code>jobs</code>, <code>staged</code>, <code>identity</code></td>
-                <td>Direct site operations via WP-CLI against local dev or remote <code>--site</code> targets.</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <h3>Boot a full multi-file SpacePress app in WordPress Playground</h3>
+        <Cmd command="npx spacepress check" />
         <p>
-          Try editing <strong>Field Notes</strong> (<code>full-site</code>) below — it combines collections, field-level access rules, a SQL applause table, a mutation, dynamic TSX routes, a custom JSON Feed route, and a <code>&quot;use client&quot;</code> island. Compile it live and click <strong>Run in WordPress</strong> to test it in-tab.
+          Run <code>npx spacepress dev</code> to try the site locally. Publish an article in SpacePress Admin and leave another as a draft. Open the published article as a signed-out
+          reader, clap, and reload the page to verify the count persists. Confirm a draft stays private.
+          When the behavior matches your expectations, build the plugin files.
+        </p>
+        <Cmd command="npx spacepress build" />
+        <p>
+          Inspect <code>sp/dist/wp-content/plugins/</code> and review changes to migrations and lockfiles.
+          Run <code>npx spacepress doctor</code> to check the build. For a self-hosted site, check the <Link href="/docs/operations/deploy-self-hosted">hosting requirements</Link>, including WordPress
+          7.1 or later and PHP 8.2 or later.
+        </p>
+        <p>
+          Check the target URL before using <code>npx spacepress push --dry-run</code>. It can upload
+          a private build to prepare a plan, but leaves the active build unchanged. If it reports missing
+          plugins, resolve those first and run the preview again. A regular <code>push</code> activates
+          the build. See <Link href="/docs/operations/cli-and-deploy">the deployment guide</Link>.
+        </p>
+        <p>
+          For a read-only site, set <code>output: "static"</code> and run <code>npx spacepress export</code>.
+          The files go to <code>sp/dist/static/</code>. A live feature such as the clap counter still
+          needs a server to handle writes.
+        </p>
+        <h3>Try the complete site</h3>
+        <p>
+          In Field Notes, follow a story from its collection to its page. Choose <strong>Run in WordPress</strong> to
+          open the site in WordPress Playground. Visit <code>/applause/</code> and cheer for a note.
         </p>
         <sp-play
           example="full-site"
-          hint="Full editorial site: collections, SQL table, mutation, TSX pages, JSON Feed route, and Interactivity API island — compile & launch in WordPress."
+          hint="Edit Field Notes, compile the project, and run it in WordPress Playground."
         />
       </section>
     </>

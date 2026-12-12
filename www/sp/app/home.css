@@ -47,9 +47,7 @@
   --surface-code: transparent;
   color: var(--night);
 }
-.sp-shell:has(.home) .sp-nav-actions .sp-btn-primary,
-.sp-shell:has(.home) .sp-search-trigger kbd,
-.sp-shell:has(.home) .sp-poetry-banner { display: none; }
+.sp-shell:has(.home) .sp-search-trigger kbd { display: none; }
 .sp-shell:has(.home) .sp-mobile-drawer { margin-inline: 5%; }
 .sp-shell:has(.home) .sp-search-trigger {
   width: 40px;

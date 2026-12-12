@@ -17,24 +17,34 @@ def render():
     lines = [
         "---",
         "title: Tested Compiler Compatibility",
-        "description: Fixture-backed inventory of supported TypeScript constructs, intentional divergences, and compiler refusals.",
+        "description: Find the TypeScript features SpacePress supports, differences from JavaScript and compiler diagnostics.",
         "order: 2",
         "status: published",
         "publishedAt: 2026-11-21T09:22:00.000Z",
         "---",
-        "# Tested compiler compatibility", "",
-        "Generated from `tests/compatibility/registry.json`; run `python3 scripts/compiler-contracts.py` to update.", "",
-        "This is a growing evidence inventory, not an exhaustive language specification. Refusals are verified by running",
-        "`spacepress check --json` on each registered fixture in `tests/compiler_contracts.rs`. Supported behavior and intentional",
-        "differences link to their executable evidence. A silent, undocumented mismatch is a bug, not an exclusion.", "",
-        "String semantics here describe the current implementation; changes require updating the evidence and this registry.", "",
     ]
+    groups = {
+        "supported": (
+            "Supported features",
+            "Each entry links to a compiler compatibility test. Check the [differences from JavaScript]"
+            "(#differences-from-javascript) for runtime limits, or [find a diagnostic](#compiler-diagnostics) by code.",
+        ),
+        "divergence": (
+            "Differences from JavaScript",
+            "These expressions compile, but their results can differ from JavaScript. Check the limits before using them.",
+        ),
+        "refused": (
+            "Compiler diagnostics",
+            "Look up the code from `spacepress check` to see which pattern triggered it and how to rewrite it.",
+        ),
+    }
+    by_status = {status: [] for status in groups}
     for entry in registry["entries"]:
         identity = entry["id"]
         assert identity not in ids, f"duplicate ID: {identity}"
         ids.add(identity)
         status = entry["status"]
-        assert status in {"refused", "divergence", "supported"}
+        assert status in groups
         evidence = entry["fixture"] if status == "refused" else entry["evidence"]
         assert (ROOT / evidence).exists(), f"missing evidence: {evidence}"
         if status == "refused":
@@ -43,8 +53,17 @@ def render():
         if status != "refused":
             test = entry["test"]
             assert re.search(r"\n\s*fn " + re.escape(test) + r"\(", (ROOT / evidence).read_text()), f"missing test: {test}"
-        lines += [f"## {identity}", "", f"Status: **{status}**." + (f" Diagnostic: `{entry['code']}`." if status == "refused" else ""),
-                  "", entry["guidance"], "", f"Evidence: `{evidence}`" + (f" (`{entry['test']}`)" if status != "refused" else ""), ""]
+        by_status[status].append(entry)
+    for status, (heading, intro) in groups.items():
+        lines += [f"## {heading}", "", intro, ""]
+        for entry in sorted(by_status[status], key=lambda item: item["id"]):
+            evidence = entry["fixture"] if status == "refused" else entry["evidence"]
+            lines += [f"### {entry['id']}", ""]
+            if status == "refused":
+                lines += [f"Diagnostic `{entry['code']}`", ""]
+            url = f"https://github.com/spacefast/spacepress/{'tree' if status == 'refused' else 'blob'}/main/{evidence}"
+            label = evidence if status == "refused" else entry["test"]
+            lines += [entry["guidance"], "", f"[Test `{label}`]({url})", ""]
     return "\n".join(lines)
 
 

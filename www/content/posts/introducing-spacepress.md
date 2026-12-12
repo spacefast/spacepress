@@ -1,33 +1,23 @@
 ---
 uid: zr_3cf401278d74432f5345
-title: "Introducing SpacePress: TypeScript That Compiles Directly to WordPress"
+title: "How we built spacepress.dev with SpacePress"
 slug: introducing-spacepress
-excerpt: "Write schemas, SQL tables, access rules, queries and mutations, background jobs, and TSX pages in TypeScript — compiled with Rust into native PHP and WordPress plugins with zero Node.js in production."
+excerpt: "This post lives in WordPress. A shared Playground edit lives in a SQL table. Here’s how we chose where to store each one."
 status: published
 publishedAt: 2026-11-21T10:00:00.000Z
 ---
-Today we are introducing **SpacePress** (`spacepress.dev`) — a full-stack TypeScript framework whose Rust and OXC compiler turns your application directly into native PHP, forward-only SQL migrations, OpenAPI 3.1, a typed client, and standard WordPress plugins.
+Open [this site's schema in Playground](/play?example=website&file=sp%2Fschema.ts). It describes the content you can edit in WordPress and the data the app writes while you use it.
 
-## Why compile TypeScript to WordPress?
+## Posts and documentation
 
-Teams building content-heavy products, editorial sites, and storefronts face an awkward split: either adopt a modern TypeScript stack and rebuild editorial workflows, media libraries, permissions, comments, and commerce from scratch — or adopt WordPress and give up end-to-end type safety, clean migrations, and modern component authoring.
+We wanted editors to keep using the WordPress editor and readers to leave comments. We used `extend("posts", ...)` to add [Markdown sync](/docs/integrations/markdown-sync) to the built-in post type. You can read [this post's source on GitHub](https://github.com/spacefast/spacepress/blob/main/www/content/posts/introducing-spacepress.md).
 
-SpacePress bridges both worlds without running a Node.js server in production:
+The [reference](/docs) needs a hierarchy. Its collection maps the folders under `content/docs/` to parent pages. Each page calls `nav()` for the sidebar and `pager()` for the previous and next links.
 
-- **One TypeScript schema, two storage engines:** Use `collection()` for WordPress posts (with Gutenberg, drafts, revisions, staged versions, and comments) right alongside `table()` for relational SQL tables with automatic migrations and compound indexes.
-- **Native PHP compilation:** Declarative access rules, field validation, transactional hooks, `query()` and `mutation()` functions, Action Scheduler `job()` queues, custom `route.ts` handlers, and file-based TSX pages all compile directly to PHP.
-- **Progressive interactivity:** Forms bound to mutations work without JavaScript, while `"use client"` components compile to WordPress Interactivity API stores with `useState`, live-updating `useLive()` and typed `useMutation()`.
-- **Ecosystem included:** Native WooCommerce store & optimistic cart hooks, React Email transactional templates, two-way Markdown & Git sync, modern SpacePress Admin (`/wp-admin/new/`), `@spacepress/blocks` for Gutenberg in TSX, `@spacepress/astro` for external frontends, and a built-in MCP server for AI coding agents.
+## Shared edits
 
-## Built with SpacePress itself
+Change a file in [Playground](/play) and select **Share**. The browser sends the example name and your changed files to a [mutation](/play?example=website&file=sp%2Fserver.ts). It checks the size, stores a row in the `shares` table and returns a key.
 
-Everything you are reading on **spacepress.dev** is itself a real SpacePress application:
+Anyone with the link can open that edit. Visitors cannot list other people's edits. The table restricts reads to administrators, and the page uses the key to load one saved edit on the server.
 
-- This blog post is synced from `www/content/posts/introducing-spacepress.md` via `extend("posts", ...)` and rendered through `sp/app/blog/[slug]/page.tsx` with WordPress's native `<Comments>` component.
-- The `/docs` section is synced from `www/content/docs/**/*.md` into a hierarchical `docs` collection rendered by the `@spacepress/docs` package with `nav()`, `pager()`, and `headings()`.
-- The `/examples` directory lives in a custom SQL `table()` whose GitHub star counts refresh asynchronously on Action Scheduler via the `refreshStars` job.
-- Saved links in the `/play` browser playground are stored in the `shares` SQL table via the `share` mutation, while the live compiler sandboxes across `/`, `/quick-start`, `/handbook`, and `/play` run our real Rust compiler compiled to WebAssembly (`compiler.wasm`).
-
-## Try it now
-
-Head to the [Quick Start](/quick-start) to launch a local WordPress site in under three minutes, explore the [Interactive Handbook](/handbook) with live compiler sandboxes in every section, or jump straight into the [Playground](/play) right in your browser.
+You can try the same split in your own app. The [handbook](/handbook/#data-modeling) pairs articles in WordPress with a counter in SQL.

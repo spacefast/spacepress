@@ -8,7 +8,7 @@ publishedAt: 2026-11-26T18:00:00.000Z
 ---
 `@spacepress/docs` turns a folder of Markdown files into a documentation site. The files sync into a hierarchical WordPress collection, so editors can also change pages in wp-admin. The package renders them with a sidebar, breadcrumbs, a table of contents, search, page actions, a light and dark theme, and Markdown components such as callouts, cards, steps, tabs and file trees. This site uses it.
 
-Pages work without JavaScript. Two islands add to them: `DocsSearch` (the search dialog) and `DocsEnhancements` (copy buttons on code, **Copy page**, heading anchors, the table of contents following the reader, tab strips and the theme switch).
+Pages work without JavaScript. `DocsSearch` adds a search dialog. `DocsEnhancements` adds copy buttons, heading anchors, and tab controls. `ThemeToggle` switches between light and dark themes.
 
 ## What the package exports
 
@@ -23,11 +23,14 @@ Pages work without JavaScript. Two islands add to them: `DocsSearch` (the search
 
 <Steps>
 <Step title="Install the package">
+Use Node.js 22.23.4 or later. The [docs package](https://github.com/spacefast/spacepress/tree/main/packages/docs) ships in the SpacePress repository. From your app directory, clone the source next to your app if you do not already have a copy.
+
 ```sh
-npm install @spacepress/docs
+git clone --depth 1 https://github.com/spacefast/spacepress.git ../spacepress
+npm install --install-links ../spacepress/packages/docs
 ```
 
-To use the package from a local SpacePress checkout instead, depend on `"file:<path>/packages/docs"` and add `install-links=true` to the project's `.npmrc`, as `examples/docs-site` does. npm then copies the package into `node_modules` instead of linking it.
+Keep `install-links=true` in the app's `.npmrc` so future installs also copy the package into `node_modules`. CI needs the checkout at the same relative path. Use the same release tag as your compiler for a reproducible build.
 </Step>
 
 <Step title="Add the docs collection">
@@ -81,7 +84,7 @@ import { DocPage } from "@spacepress/docs";
 
 export const metadata = async ({ params, db }: PageProps) => {
   const item = await db.docs.get({ path: params.path });
-  return { title: item?.title, description: item?.description ?? undefined };
+  return { title: item ? item.title : "Doc not found", description: item?.description ?? undefined };
 };
 
 export default async function Doc({ db, params }: PageProps) {
@@ -108,7 +111,20 @@ export default async function Doc({ db, params }: PageProps) {
 </Step>
 
 <Step title="Write and sync">
-Add `content/docs/introduction.md` with `title`, `description` and `order` in its front matter, then run `spacepress dev` and `spacepress sync`. See [Two-Way Markdown & Git Sync](/docs/integrations/markdown-sync).
+Add a published page.
+
+```md title="content/docs/introduction.md"
+---
+title: Introduction
+description: Your first page
+order: 1
+status: published
+---
+
+Welcome to the docs.
+```
+
+Run `npx spacepress dev --detach` and then `npx spacepress sync --no-commit`. Open `/docs/introduction` on the local site. Review the [changes to your Markdown files](/docs/integrations/markdown-sync) before committing them.
 </Step>
 </Steps>
 
@@ -151,14 +167,14 @@ TSX routes and islands.
 Code fences take a title, marked lines and a tab group. Fences in a row that share a `group` render as tabs with no script:
 
 ```sh title="npm" group="install"
-npm install @spacepress/docs
+npm install --install-links ../spacepress/packages/docs
 ```
 
 ```sh title="pnpm" group="install"
-pnpm add @spacepress/docs
+pnpm add file:../spacepress/packages/docs
 ```
 
-Icons are a bundled subset of 100 [Lucide](https://lucide.dev) icons drawn as CSS masks, so they take the text color. `hasIcon(name)` tells you whether a name is in the set. `examples/docs-site/content/docs/components.md` shows every component.
+The package draws its bundled [Lucide](https://lucide.dev) icons as CSS masks that inherit the text color. `hasIcon(name)` tells you whether a name is in the set. `examples/docs-site/content/docs/components.md` shows every component.
 
 ## Search and page actions
 
@@ -194,4 +210,4 @@ Dark mode sets its own values under `:root[data-theme="dark"]` and the dark colo
 </Card>
 </CardGroup>
 
-A package exports factories such as `createDocsCollection()` rather than finished kinds, so the app chooses the export name, route, and sync folder. The kinds belong to the app: its migrations, access rules and generated client include them like any other kind.
+With a factory such as `createDocsCollection()`, the app chooses the export name, route, and sync folder. The compiler includes the resulting collection in migrations, access rules, and the generated client.

@@ -48,13 +48,6 @@ export function PageActions({ mdPath, title }: { mdPath: string; title: string }
 
   return (
     <div ref={actions} className="sp-page-actions">
-      <blockquote className="sp-sr-only">
-        For AI coding agents: start with{" "}
-        <a href="/start.md">/start.md</a> (build playbook) and{" "}
-        <a href="/rules.md">/rules.md</a> (compiler rules), see{" "}
-        <a href="/llms.txt">/llms.txt</a> for the complete documentation index, or read this page as Markdown at{" "}
-        <a href={mdPath}>{mdPath}</a>.
-      </blockquote>
       <button type="button" className={feedback === "Copied Markdown" ? "sp-pa-main is-copied" : "sp-pa-main"} aria-live="polite" onClick={copy}>
         {feedback || "Copy Markdown"}
       </button>
@@ -72,7 +65,7 @@ export function PageActions({ mdPath, title }: { mdPath: string; title: string }
       <div className="sp-pa-menu" role="menu" hidden={!open}>
         <button type="button" role="menuitem" onClick={copy}>
           <span>Copy as Markdown</span>
-          <small>Clean GFM for LLMs</small>
+          <small>Copy page text</small>
         </button>
         <a role="menuitem" href={mdPath} target="_blank" rel="noopener noreferrer">
           <span>View Markdown</span>
@@ -88,15 +81,15 @@ export function PageActions({ mdPath, title }: { mdPath: string; title: string }
         </a>
         <a role="menuitem" href="/start.md" target="_blank" rel="noopener noreferrer">
           <span>start.md</span>
-          <small>Agent build playbook ↗</small>
+          <small>Start a project ↗</small>
         </a>
         <a role="menuitem" href="/rules.md" target="_blank" rel="noopener noreferrer">
           <span>rules.md</span>
           <small>Compiler rules ↗</small>
         </a>
-        <a role="menuitem" href="/llms.txt" target="_blank" rel="noopener noreferrer">
-          <span>llms.txt</span>
-          <small>Full site index ↗</small>
+        <a role="menuitem" href="/docs-index.txt" target="_blank" rel="noopener noreferrer">
+          <span>docs-index.txt</span>
+          <small>Documentation index ↗</small>
         </a>
       </div>
     </div>

@@ -11,7 +11,7 @@ const site = {
   resources: [
     { title: "Agent build playbook", href: "/start.md" },
     { title: "Compiler rules", href: "/rules.md" },
-    { title: "Full site index", href: "/llms.txt" },
+    { title: "Documentation index", href: "/docs-index.txt" },
   ],
 };
 

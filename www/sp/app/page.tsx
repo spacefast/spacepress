@@ -3,7 +3,7 @@ import { Code, Sandbox } from "../components/Code";
 import { AgentPrompt } from "../components/AgentPrompt";
 import { PlatformTour } from "../components/PlatformTour";
 import { scaffoldCommand } from "../data/scaffold";
-import wapuu from "../art/wapuu.svg";
+import wapuu from "../art/spacepress-wapuu.webp";
 import peaks from "../art/peaks.png";
 import smallPeaks from "../art/peaks-small.png";
 import valley from "../art/valley.png";
@@ -95,11 +95,19 @@ export default function HomePage() {
         </div>
       </section>
 
-      <section className="lineage">
+      <section className="lineage" id="wapuu">
         <div className="story-inner">
-          <img className="wapuu" src={wapuu} alt="Wapuu hugging the WordPress logo" />
-          <h2>From blogs to apps</h2>
-          <p>WordPress is open-source software for publishing on the web. A SpacePress app can use the same editor, accounts and plugins as the rest of your site.</p>
+          <div className="lineage-intro">
+            <div>
+              <h2>From blogs to apps</h2>
+              <p>WordPress is open-source software for publishing on the web. A SpacePress app can use the same editor, accounts and plugins as the rest of your site.</p>
+            </div>
+            <div className="wapuu">
+              <img src={stars} alt="" />
+              <img src={wapuu} width="768" height="768" loading="lazy"
+                alt="Wapuu in a SpacePress astronaut suit hugging the WordPress globe" />
+            </div>
+          </div>
           <ol>
             <li>
               <h3>Blogs</h3>

@@ -18,9 +18,9 @@ const examples: Record<string, unknown> = {};
 // so the first edit in the browser adds a migration to it.
 {
   const dir = path.join(here, "../examples/_hero");
-  const files = sources(dir);
+  const { files, binary } = sources(dir);
   delete files["seed.php"];
-  const history = ledger(dir);
+  const history = { ...ledger(dir), binary };
   const output = await compileFiles(runRequest("tasks", files, history));
   Object.assign(history.files, Object.fromEntries(output.migrations));
   const lock = JSON.parse(readFileSync(path.join(dir, "sp/_generated/wp-plugins.lock.json"), "utf8")) as { plugins: { slug: string; version: string }[] };
@@ -37,11 +37,11 @@ const examples: Record<string, unknown> = {};
 // what it compiles to. Leave out public/, which contains binary build assets.
 {
   const dir = path.join(here, "..");
-  const files = sources(dir, [
+  const { files, binary } = sources(dir, [
     "spacepress.config.ts", "tsconfig.json", "sp",
     "node_modules/@spacepress/docs/package.json", "node_modules/@spacepress/docs/src",
   ]);
-  const history = ledger(dir, false);
+  const history = { ...ledger(dir, false), binary };
   const output = await compileFiles(runRequest("spacepress-site", files, history));
   Object.assign(history.files, Object.fromEntries(output.migrations));
   const lock = JSON.parse(readFileSync(path.join(dir, "sp/_generated/wp-plugins.lock.json"), "utf8")) as { plugins: { slug: string; version: string }[] };
@@ -59,10 +59,10 @@ const examples: Record<string, unknown> = {};
 
 for (const entry of siteExamples) {
   const { name, title, summary } = entry;
-  const files = sources(path.join(showcaseRoot, name));
+  const { files, binary } = sources(path.join(showcaseRoot, name));
   // Shown for editing: what a developer writes. Installed packages still go to the compiler.
   const shown = Object.keys(files).filter((file) => !file.startsWith("node_modules/") && isWritten(file) && !/^(package\.json|build-client\.mjs)$/.test(file));
-  examples[name] = { title, summary, files, shown, run: await exampleRun(entry, files) };
+  examples[name] = { title, summary, files, shown, run: await exampleRun(entry, files, binary) };
 }
 const { php, sqlite } = platformVersions();
 // Where WordPress Playground fetches SpacePress's shared plugin zips (playground-plugins/<slug>.zip).

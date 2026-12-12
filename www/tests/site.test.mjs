@@ -1,5 +1,6 @@
 // Visitor journeys against the freshly installed site created by scripts/test-fresh.mjs.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
@@ -369,6 +370,19 @@ test("seeded examples match the JSON API and open in the playground", async (t) 
   await page.locator("sp-play[data-ready]").waitFor();
   assert.equal(await page.getByLabel("Example", { exact: true }).inputValue(), "website");
   assert.match(await page.locator("sp-play .sp-status").textContent(), /^Built in \d+ ms: \d+ files/);
+});
+
+test("the website opens in Playground with the original astronaut artwork", async (t) => {
+  const page = await open(t, "/play/?example=website");
+  await page.route("https://playground.wordpress.net/**", (route) => route.fulfill({ contentType: "text/html", body: "" }));
+  const opened = page.waitForEvent("framenavigated", (frame) => frame.url().startsWith("https://playground.wordpress.net/#"));
+  await page.getByRole("button", { name: "Run in WordPress", exact: true }).click();
+  // Chromium blocks oversized URLs even when the iframe's src looks correct.
+  const { steps } = JSON.parse(decodeURIComponent(new URL((await opened).url()).hash.slice(1)));
+  const asset = steps.find(({ step, path }) => step === "writeFile" && /\/spacepress-wapuu-\w+\.webp$/.test(path));
+  assert.ok(asset);
+  const image = await fetch(asset.data.url);
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), readFileSync(new URL("../sp/art/spacepress-wapuu.webp", import.meta.url)));
 });
 
 test("Run in WordPress points to ZIPs reachable across origins", async (t) => {

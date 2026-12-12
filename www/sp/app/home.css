@@ -320,9 +320,11 @@
 .event-demo figcaption { margin-top: 20px; color: #aaa6c7; font-size: 14px; }
 
 .lineage { --ink: var(--night); background: #f4f3ff; color: var(--ink); }
-.wapuu { float: right; width: clamp(115px, 15vw, 170px); height: auto; margin: -20px 6% 0 16px; }
-.lineage p { color: #504d6c; }
-.lineage .story-inner > p { max-width: 610px; }
+.lineage-intro { display: grid; grid-template-columns: 58% 40%; gap: 2%; align-items: center; }
+.wapuu { display: grid; place-items: center; isolation: isolate; overflow: hidden; }
+.wapuu img { grid-area: 1 / 1; width: 76%; height: auto; }
+.wapuu img:first-child { z-index: -1; width: 100%; height: 100%; object-fit: cover; object-position: right; image-rendering: pixelated; }
+.lineage p { color: #504d6c; max-width: 610px; }
 .lineage ol {
   margin: 65px 0;
   padding: 0;
@@ -358,7 +360,6 @@
   .feature-option { font-size: 15px; padding: 10px; }
   .feature-option:not(:has(:checked)) { background: var(--surface); }
   .demo-surface, .event-demo { max-width: 540px; margin-inline: auto; }
-  .wapuu { margin: 0 0 14px 18px; }
 
   .sky-saturn { right: 2%; top: 50px; width: 116px; --drift: 45px; }
   .sky-moon { top: 80px; width: 60px; --drift: 58px; }
@@ -383,7 +384,8 @@
   .launch-manual textarea { height: 185px; }
   .launch-hint { font-size: 14px; max-width: 250px; text-wrap: balance; margin-top: 17px; }
   .story-inner { width: 89%; }
-  .wapuu { width: 84px; }
+  .lineage-intro { display: flex; flex-direction: column-reverse; gap: 28px; }
+  .wapuu { width: min(100%, 300px); }
   .lineage ol { display: block; margin: 38px 0; }
   .lineage li { border-top: none; padding: 0 0 30px 26px; border-left: 2px solid #c1b6ff; }
   .lineage li:last-child { padding-bottom: 0; border-left-color: transparent; }

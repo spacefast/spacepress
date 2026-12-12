@@ -26,6 +26,8 @@ export type SpacePressPlugin = { slug: string; url: string } | { slug: string; f
 
 export interface BlueprintInput {
 	platform: Platform;
+	/** Base64 files relative to wp-content/plugins, outside the text-only literal directories. */
+	binary?: Record<string, string>;
 	/** SpacePress's plugins in activation order: runtime, identity, the app, then admin (spacepress-manifest.json order). */
 	spPlugins: SpacePressPlugin[];
 	/** WordPress.org plugins from the lock, with their exact versions, dependencies first. */
@@ -91,9 +93,15 @@ add_filter('woocommerce_create_pages', '__return_empty_array', PHP_INT_MAX);
 add_filter('woocommerce_enable_hpos_by_default_for_new_shops', '__return_false', PHP_INT_MAX);
 `;
 
-export function blueprint({ platform, spPlugins, wordpressPlugins, landingPage, seed, syncSeed = {}, prettyPermalinks = false }: BlueprintInput) {
+export function blueprint({ platform, spPlugins, binary = {}, wordpressPlugins, landingPage, seed, syncSeed = {}, prettyPermalinks = false }: BlueprintInput) {
 	const wordpressOrg = (slug: string, version: string) => ({ resource: "url", url: `https://downloads.wordpress.org/plugin/${slug}.${version}.zip` });
 	const hasWoo = wordpressPlugins.some(({ slug }) => slug === "woocommerce");
+	const assets = Object.entries(binary).map(([file, bytes]) => ({
+		step: "writeFile",
+		path: `/wordpress/wp-content/plugins/${file}`,
+		data: { resource: "url", url: `data:application/octet-stream;base64,${bytes}`, caption: `Installing ${file}` },
+	}));
+	const directories = new Set(assets.map(({ path }) => path.slice(0, path.lastIndexOf("/"))));
 	return {
 		$schema: "https://playground.wordpress.net/blueprint-schema.json",
 		meta: { title: "SpacePress example", author: "SpacePress" },
@@ -114,6 +122,8 @@ export function blueprint({ platform, spPlugins, wordpressPlugins, landingPage, 
 					? { resource: "url", url: plugin.url }
 					: { resource: "literal:directory", name: plugin.slug, files: tree(plugin.files) },
 			})),
+			...Array.from(directories, (path) => ({ step: "mkdir", path })),
+			...assets,
 			...(prettyPermalinks ? [{ step: "runPHP", code: permalinksPhp }] : []),
 			...(Object.keys(syncSeed).length ? [{ step: "mkdir", path: seedDirectory }] : []),
 			...Object.entries(syncSeed).map(([collection, records]) => ({ step: "writeFile", path: `${seedDirectory}/${collection}.json`, data: JSON.stringify(records) })),
@@ -180,6 +190,7 @@ export function editedBlueprint({ output, example, site, platform }: { output: O
 		blueprint: blueprint({
 			platform,
 			spPlugins,
+			binary: output.appPluginBinary,
 			wordpressPlugins: output.wordpressPlugins,
 			landingPage: landingOpens ? example.landing : "/wp-admin/plugins.php",
 			seed: unchanged ? example.seed : undefined,
@@ -206,6 +217,7 @@ export const playgroundUrl = (print: Blueprint) => `https://playground.wordpress
 export interface Ledger {
 	files: Record<string, string>;
 	public: Record<string, string>;
+	binary?: Record<string, string>;
 }
 
 /** Migration files by project-relative path, as read by the compiler. */
@@ -220,5 +232,5 @@ export const migrationInputs = (files: Iterable<[string, string]>) =>
  */
 export function runRequest(name: string, files: Record<string, string>, ledger: Ledger): Request {
 	const publicFiles = Object.fromEntries(Object.entries(ledger.public).map(([file, text]) => [`public/${file}`, text]));
-	return { name, files: { ...files, ...publicFiles, ...migrationInputs(Object.entries(ledger.files)) } };
+	return { name, binary: ledger.binary, files: { ...files, ...publicFiles, ...migrationInputs(Object.entries(ledger.files)) } };
 }

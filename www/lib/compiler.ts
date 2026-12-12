@@ -7,6 +7,8 @@ export interface Request {
   name: string;
   /** Sources by project-relative path; `spacepress.config.ts` is the entry. */
   files: Record<string, string>;
+  /** Non-text imports, encoded as base64 for the compiler's JSON interface. */
+  binary?: Record<string, string>;
   /** Refuse plugin grants beyond `sp/_generated/plugins.lock.json` in `files`, like `spacepress check --frozen` and CI. */
   frozen?: boolean;
 }
@@ -62,6 +64,7 @@ export interface Output {
    * document, the file `spacepress build` also writes to `sp/_generated/openapi.json`.
    */
   appPlugin: Record<string, string>;
+  appPluginBinary?: Record<string, string>;
   /** SpacePress's plugins for this app, in activation order. */
   spPlugins: string[];
   /** The WordPress.org plugins the app needs, dependencies first. */

@@ -570,6 +570,7 @@ export function CollectionList({
                           <button
                             key={colId}
                             type="button"
+                            aria-label={heading}
                             aria-pressed={active}
                             className={`sp-ui-view-config-item${active ? " is-active" : ""}`}
                             onClick={() => toggleColumn(colId)}

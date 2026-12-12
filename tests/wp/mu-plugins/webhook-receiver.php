@@ -1,10 +1,10 @@
 <?php
-// Only the disposable site's own webhook receiver may use a private address.
+// Only the disposable site's own webhook or dispatch receiver may use a private address.
 $receiver = match ( true ) {
 	defined( 'SP_WP_HOOK_URL' )    => SP_WP_HOOK_URL,
 	defined( 'SITE_HOOK_URL' )     => SITE_HOOK_URL,
 	defined( 'PLATFORM_HOOK_URL' ) => PLATFORM_HOOK_URL,
-	default                        => getenv( 'ASTRO_HOOK_URL' ),
+	default                        => getenv( 'SP_TEST_RECEIVER_URL' ) ?: getenv( 'ASTRO_HOOK_URL' ),
 };
 if ( ! $receiver ) {
 	return;

@@ -3313,6 +3313,12 @@ fn an_edit_in_wp_admin_reaches_a_pull_request_and_a_merged_file_reaches_the_site
         ("SP_GITHUB_API_URL", api.as_str()),
         ("SP_GITHUB_DISPATCH_WINDOW", "0"),
     ]);
+    // Let only the fake GitHub server receive the background job's dispatch.
+    std::fs::copy(
+        root().join("tests/wp/mu-plugins/webhook-receiver.php"),
+        site.dir.join("content/mu-plugins/webhook-receiver.php"),
+    )
+    .unwrap();
     let origin = project.with_extension("origin.git");
     let _ = std::fs::remove_dir_all(&origin);
     assert!(
@@ -3383,6 +3389,7 @@ fn an_edit_in_wp_admin_reaches_a_pull_request_and_a_merged_file_reaches_the_site
                 ("SP_GITHUB_REPOSITORY", "acme/docs"),
                 ("SP_GITHUB_DISPATCH_TOKEN", "dispatch-token"),
                 ("SP_GITHUB_API_URL", api.as_str()),
+                ("SP_TEST_RECEIVER_URL", api.as_str()),
             ])
             .output()
             .unwrap();

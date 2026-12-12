@@ -49,6 +49,28 @@ add_action('pre_get_posts', static function ($query): void {
 if (isset($_SERVER['HTTP_X_TEST_FRONT'])) {
     add_filter('term_link', static fn (string $link): string => str_replace(untrailingslashit(home_url()), 'https://front.example', $link), PHP_INT_MAX);
 }
+// A plugin prints the last parent feed it saw while linking the child. In shortcut mode it
+// also uses that feed as the child's term link.
+if (isset($_SERVER['HTTP_X_TEST_NESTED'])) {
+    add_action('wp_footer', static function (): void {
+        $child = get_term_by('slug', 'feed', 'sp_areas');
+        $parent = '';
+        $collect = static function (string $link, WP_Term $term) use ($child, &$parent): string {
+            if ($term->term_id === $child->term_id) {
+                $parent = get_term_feed_link($term->parent, $term->taxonomy);
+                if ('shortcut' === $_SERVER['HTTP_X_TEST_NESTED']) {
+                    return $parent;
+                }
+            }
+            return $link;
+        };
+        add_filter('term_link', $collect, 20, 2);
+        $feed = get_term_feed_link($child, 'sp_areas');
+        remove_filter('term_link', $collect, 20);
+        echo '<a id="parent-feed" href="', esc_url($parent), '">Parent RSS</a>';
+        echo '<a id="child-feed" href="', esc_url($feed), '">Child RSS</a>';
+    });
+}
 // A plugin that knows nothing of SpacePress: core's loop hands it each post.
 add_filter('post_class', static fn (array $classes): array => in_array('wp-block-post', $classes, true) ? array(...$classes, 'seen-by-plugin') : $classes);
 // A plugin that adds a post to every query it sees and turns the posts around: the loop and the feed
@@ -530,6 +552,19 @@ $parent_feed       = (string) get_term_feed_link( $area, 'sp_areas' );
 $child_feed        = seen( $child, $url )['feeds'];
 $child_feed        = (string) end( $child_feed );
 $child_doc         = feed( fetch( $url . $child_feed ), $url );
+// Follow the links printed by the plugin, including when term pages live off-site.
+foreach ( array( 'collect', 'front', 'shortcut' ) as $mode ) {
+	$headers = array( "X-Test-Nested: $mode" );
+	if ( 'front' === $mode ) {
+		$headers[] = 'X-Test-Front: 1';
+	}
+	$page = x( fetch( "$url/whats-new/areas/runtime/feed/", $headers )['body'] );
+	foreach ( array( 'parent', 'child' ) as $which ) {
+		$href = $page->evaluate( "string(//a[@id='$which-feed']/@href)" );
+		$doc  = str_starts_with( $href, "$url/" ) ? feed( fetch( $href ), $url ) : array();
+		$out['nested feeds'][ $mode ][ $which ] = array( $local( $href ), $doc['status'] ?? null, $doc['type'] ?? null, $doc['self'] ?? null, array_column( $doc['items'] ?? array(), 'title' ) );
+	}
+}
 // A plugin that asks for another term's link while a term's link is being built: each term's feed
 // link is still its own.
 $asking = static function ( string $link, WP_Term $term ) use ( $area ): string {
@@ -592,6 +627,21 @@ $out['changed after'] = array( str_replace( $url, '', (string) get_term_feed_lin
 foreach ( array( array( $once, 20 ), array( $adds, 20 ), array( $moved, PHP_INT_MAX ) ) as [$filter, $priority] ) {
 	remove_filter( 'term_link', $filter, $priority );
 }
+// Only the first pass links the parent at its usual address. A different address during the
+// child's check gets core's feed link there, even though the term ID still matches.
+$parents = array();
+$move_parent = static function ( string $link, WP_Term $term ) use ( $area, $feed_child, $url, &$parents ): string {
+	if ( $term->term_id === $feed_child ) {
+		$parents[] = get_term_feed_link( $area, 'sp_areas' );
+	} elseif ( $term->term_id === $area && array() !== $parents ) {
+		return "$url/moved/";
+	}
+	return $link;
+};
+add_filter( 'term_link', $move_parent, 20, 2 );
+get_term_feed_link( $feed_child, 'sp_areas' );
+remove_filter( 'term_link', $move_parent, 20 );
+$out['changed parent'] = array_map( $local, $parents );
 // A filter that throws while a term's link is built, caught by the filter of another term's link
 // that asked for it: the outer term's feed link is its own, and nothing is left on the hook.
 $throws = static function ( string $link, WP_Term $term ) use ( $area, $feed_child ): string {
@@ -616,6 +666,23 @@ for ( $n = 0; $n < 3; $n++ ) {
 	$thrown[] = str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas' ) );
 }
 remove_filter( 'term_link', $throws, 20 );
+// An exception from the check itself reaches the caller and the next feed is checked normally.
+$second = static function ( string $link ): string {
+	static $first = true;
+	if ( ! $first ) {
+		throw new RuntimeException( 'link check failed' );
+	}
+	$first = false;
+	return $link;
+};
+add_filter( 'term_link', $second, 20 );
+try {
+	get_term_feed_link( $area, 'sp_areas' );
+} catch ( RuntimeException $error ) {
+	$out['check threw'] = $error->getMessage();
+}
+remove_filter( 'term_link', $second, 20 );
+$out['after throw'] = $local( get_term_feed_link( $area, 'sp_areas' ) );
 // Core leaves the hook it was in on its list when a filter throws.
 $GLOBALS['wp_current_filter'] = $nested;
 $out['thrown']                = array( array_values( array_unique( $thrown ) ), $hooked() - $before );
@@ -651,17 +718,18 @@ remove_filter( 'term_link', $up, 20 );
 // link twice, one such check at a time, and that is the end of it), and one that moves the parent's
 // page elsewhere and gives the child the address the parent had.
 $asked = array();
-$late  = static function ( string $link, WP_Term $term ) use ( $area, $url, &$asked ): string {
+$late_parents = array();
+$late  = static function ( string $link, WP_Term $term ) use ( $area, $url, &$asked, &$late_parents ): string {
 	$asked[] = $term->slug;
 	if ( $term->term_id !== $area && count( $asked ) < 20 ) {
-		get_term_feed_link( $area, 'sp_areas' );
+		$late_parents[] = get_term_feed_link( $area, 'sp_areas' );
 	}
 	return str_replace( $url, 'https://elsewhere.example', $link );
 };
 add_filter( 'term_link', $late, PHP_INT_MAX, 2 );
 $parent_late       = str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas' ) );
 $child_late        = str_replace( $url, '', (string) get_term_feed_link( $feed_child, 'sp_areas' ) );
-$out['asked last'] = array( $parent_late, $child_late, $asked );
+$out['asked last'] = array( $parent_late, $child_late, $asked, array_map( $local, $late_parents ) );
 remove_filter( 'term_link', $late, PHP_INT_MAX );
 $swapped = static fn ( string $link, WP_Term $term ): string => $term->term_id === $area ? "$url/custom-area/" : ( $term->term_id === $feed_child ? "$url/whats-new/areas/runtime/" : $link );
 add_filter( 'term_link', $swapped, PHP_INT_MAX, 2 );

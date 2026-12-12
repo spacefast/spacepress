@@ -245,19 +245,30 @@ feed in `rss2`), so those are core's formats here too.
 With an external front end (`frontend: "https://…"`) a term's page is on that site and its feed
 stays on WordPress, which serves it: `get_term_feed_link()` is built from the term's path under
 WordPress's own home URL, also when WordPress lives below a path (`/site`) the front end's
-addresses don't have. Core hands the feed link's filter a finished link and no term, and asks for
-the term's own link right before. SpacePress keeps the link each SpacePress term's `term_link` call
-ends with, by that link, with one filter that it keeps last on the hook. For a feed link it takes
-the term kept under the link before `feed/` and asks for that term's link once more: the feed link
-is that term's only when the answer is still the same link. So a plugin that asks for other terms'
-links in between, a filter that changes a link after it was kept, and a filter whose exception
-the plugin catches all leave either the right term or none, and with none core's feed link stands.
-A feed link costs one more `get_term_link()` call. One link is asked for again at a time: a filter
-that asks for a feed link while that runs gets core's, so a plugin that asks for the feed of each
-term's parent does work that grows with the depth of the tree, not doubling at each level. A
-filter that throws only on that second call throws out of `get_term_feed_link()`, as it would out
-of any `get_term_link()`. Two terms a filter gives the same link can't be told apart, since the
-link is all core passes: the one linked last is taken.
+addresses don't have.
+
+Core gives the `taxonomy_feed_link` filter a finished link and no term. Right before that, it asks
+for the term's page link. SpacePress records the term ID by taxonomy and page URL after the
+`term_link` filters already registered when it builds the URL. It strips the feed suffix from
+core's link and asks the matching term for its page link again. If there is no candidate, or the
+answer changed, core's feed link stands. This lets a plugin ask for other terms' links in between
+and catches changes made after SpacePress recorded the link. Two terms given the same page URL
+remain indistinguishable to the feed filter. The last one recorded wins.
+
+A plugin can ask for the parent's feed while building a child's page link, even using that feed as
+the child's link. Both calls must give it the same parent feed. For example, when a child is named
+`feed`, the parent feed ends in `/feed/rss2/`. Returning core's `/feed/` on the second call would
+send readers to the child's HTML page and could leave the child feed at `/feed/rss2/feed/`, a 404.
+SpacePress remembers the page URL it confirmed for each nested feed. During a check it records the
+terms seen in that pass separately. A nested feed uses the local feed address only if the taxonomy,
+term ID and page URL seen again match a confirmed result. A new or changed mapping keeps core's
+link. An exception propagates, and the check ends in `finally`.
+
+An ordinary match adds one `get_term_link()` call. A missing candidate or a feed requested during
+a check adds none. When a filter asks for each term's parent feed up a chain of `n` terms, core
+visits all `n` once and the checks visit chains of lengths 1 through `n`. That makes
+`n + n(n + 1)/2` calls to the filter (27 for six terms). This counts filter calls only. Building
+a hierarchical path also reads its ancestors, and default feeds check for a child named `feed`.
 
 The same holds for the feeds core serves on its own, which these addresses don't cover: a search's
 feed, a date or author archive's, a feed of several post types, and comments feeds. Each keeps

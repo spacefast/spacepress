@@ -4287,6 +4287,21 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     );
     // `?feed=_rss2` is core's `rss2`: the posts feed at its own size, with its document's ETag.
     assert_eq!(seen["padded feed"], json!([2, true, 304]), "{seen}");
+    // Follow the plugin's links as printed, including the last parent link it saw while core
+    // built the child feed. The parent has Alpha and the child has an empty feed.
+    let parent = "/whats-new/areas/runtime/feed/rss2/";
+    let child = "/whats-new/areas/runtime/feed/feed/";
+    for mode in ["collect", "front", "shortcut"] {
+        assert_eq!(
+            seen["nested feeds"][mode],
+            json!({
+                "parent": [parent, 200, "application/rss+xml", parent, ["Alpha"]],
+                "child": [child, 200, "application/rss+xml", child, []]
+            }),
+            "{mode}: {}",
+            seen["nested feeds"]
+        );
+    }
     // A plugin that asks for the parent's link while the child's is built: the child's feed link is
     // still the child's, and the parent's the parent's.
     assert_eq!(
@@ -4317,6 +4332,11 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
         json!(["/old/feed/", "/whats-new/areas/runtime/feed/rss2/"]),
         "{seen}"
     );
+    // A parent whose address changed between passes gets core's link for the new address.
+    assert_eq!(seen["changed parent"], json!([parent, "/moved/feed/"]), "{seen}");
+    // An exception from the second call propagates without leaving the next lookup inside a check.
+    assert_eq!(seen["check threw"], "link check failed", "{seen}");
+    assert_eq!(seen["after throw"], parent, "{seen}");
     // A filter that throws while another term's link is built, caught by the plugin that asked:
     // the outer term's feed link is its own each time, and no filter is left on the hook.
     assert_eq!(
@@ -4344,7 +4364,8 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
         json!([
             "/whats-new/areas/runtime/feed/rss2/",
             "/whats-new/areas/runtime/feed/feed/",
-            ["runtime", "runtime", "feed", "runtime", "runtime", "feed", "runtime"]
+            ["runtime", "runtime", "feed", "runtime", "runtime", "feed", "runtime"],
+            [parent, parent]
         ]),
         "{seen}"
     );

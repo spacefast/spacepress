@@ -35,8 +35,10 @@ final class KindUrls {
 
 	/** @var array<string, array<string, int>> taxonomy => a link a term's `term_link` call ended with (with its trailing slash) => that term ({@see remember()}) */
 	private array $links = array();
-	/** {@see linked()} is asking for a term's link again. */
-	private bool $confirming = false;
+	/** @var array<string, array<int, string>> Links already checked for feeds requested inside a term_link filter. */
+	private array $confirmed = array();
+	/** @var ?array<string, array<string, \WP_Term>> Terms seen by URL during the current check, or null outside a check. */
+	private ?array $confirming = null;
 
 	public static function instance(): ?self {
 		return self::$instance;
@@ -572,12 +574,17 @@ final class KindUrls {
 
 	/**
 	 * `term_link`, last of the filters registered when a call began ({@see termLink()} puts it
-	 * there): the link a SpacePress term's call ends with, kept by that link. It only says which
-	 * term to ask in {@see linked()}, which checks the answer.
+	 * there). Keep the candidate for {@see linked()} separate from the terms seen while checking
+	 * it, so a link from an earlier call cannot stand in for one we never saw during the check.
 	 */
 	public function remember( mixed $link, mixed $term = null ): mixed {
 		if ( is_string( $link ) && $term instanceof \WP_Term && in_array( $term->taxonomy, array_column( $this->terms, 'taxonomy' ), true ) ) {
-			$this->links[ $term->taxonomy ][ trailingslashit( $link ) ] = $term->term_id;
+			$own = trailingslashit( $link );
+			if ( null === $this->confirming ) {
+				$this->links[ $term->taxonomy ][ $own ] = $term->term_id;
+			} else {
+				$this->confirming[ $term->taxonomy ][ $own ] = $term;
+			}
 		}
 
 		return $link;
@@ -596,22 +603,38 @@ final class KindUrls {
 			return null;
 		}
 		$own = substr( $link, 0, -strlen( $suffix ) );
-		$id  = $this->links[ $taxonomy ][ $own ] ?? null;
-		// One link is asked for again at a time. A filter that asks for a feed link while that
-		// runs gets core's: asking again inside the asking would double the work at each level of
-		// a filter that asks for a term's parent's feed.
-		$term = null === $id || $this->confirming ? null : get_term( $id, $taxonomy );
+		// A filter can build a child's link from its parent's feed. During the check, use the
+		// parent only if this pass saw the same term at its already checked address. Checking
+		// again here would double the work at each level of a chain of parents.
+		if ( null !== $this->confirming ) {
+			$term = $this->confirming[ $taxonomy ][ $own ] ?? null;
+
+			return null !== $term && ( $this->confirmed[ $taxonomy ][ $term->term_id ] ?? null ) === $own ? $term : null;
+		}
+		$id   = $this->links[ $taxonomy ][ $own ] ?? null;
+		$term = null === $id ? null : get_term( $id, $taxonomy );
 		if ( ! $term instanceof \WP_Term ) {
 			return null;
 		}
-		$this->confirming = true;
+		unset( $this->confirmed[ $taxonomy ][ $id ] );
+		$nested           = doing_filter( 'term_link' );
+		$this->confirming = array();
 		try {
 			$now = get_term_link( $term );
 		} finally {
-			$this->confirming = false;
+			$this->confirming = null;
+			if ( ! $nested ) {
+				$this->confirmed = array();
+			}
+		}
+		if ( ! is_string( $now ) || trailingslashit( $now ) !== $own ) {
+			return null;
+		}
+		if ( $nested ) {
+			$this->confirmed[ $taxonomy ][ $id ] = $own;
 		}
 
-		return is_string( $now ) && trailingslashit( $now ) === $own ? $term : null;
+		return $term;
 	}
 
 	public function termPath( string $name, \WP_Term $term ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.

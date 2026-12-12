@@ -726,6 +726,20 @@ test("the website opens in Playground with the original astronaut artwork", asyn
   assert.deepEqual(Buffer.from(await image.arrayBuffer()), readFileSync(new URL("../sp/art/spacepress-wapuu.webp", import.meta.url)));
 });
 
+test("the text-only Playground catalog still launches the site across a release change", async (t) => {
+  const page = await open(t, "/");
+  await page.route("**/play-data-v2.json", route => route.fulfill({ status: 404 }));
+  await page.route("https://playground.wordpress.net/**", route => route.fulfill({ contentType: "text/html", body: "" }));
+  const legacy = page.waitForResponse("**/play-data.json");
+  await page.goto(base + "/play/?example=website");
+  const { examples } = await (await legacy).json();
+  assert.equal(examples.website.run.ledger.binary, undefined);
+  const opened = page.waitForEvent("framenavigated", frame => frame.url().startsWith("https://playground.wordpress.net/#"));
+  await page.getByRole("button", { name: "Run in WordPress", exact: true }).click();
+  const blueprint = JSON.parse(decodeURIComponent(new URL((await opened).url()).hash.slice(1)));
+  assert.equal(blueprint.landingPage, "/examples");
+});
+
 test("Run in WordPress points to ZIPs reachable across origins", async (t) => {
   const page = await open(t, "/play/?example=tasks");
   await page.route("https://playground.wordpress.net/**", (route) => route.fulfill({ contentType: "text/html", body: "" }));

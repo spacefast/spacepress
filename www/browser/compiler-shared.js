@@ -11,11 +11,16 @@ export function loadCompiler() {
   return compilerPromise;
 }
 
+async function fetchCatalog() {
+  let response = await fetch(new URL("play-data-v2.json", base));
+  // A tab can outlive a rollback to a release with only the text catalog.
+  if (response.status === 404) response = await fetch(new URL("play-data.json", base));
+  if (!response.ok) throw new Error(`Could not load playground data (HTTP ${response.status})`);
+  return response.json();
+}
+
 export function loadPlayData() {
-  playDataPromise ??= fetch(new URL("play-data.json", base)).then((r) => {
-    if (!r.ok) throw new Error(`Could not load playground data (HTTP ${r.status})`);
-    return r.json();
-  });
+  playDataPromise ??= fetchCatalog();
   return playDataPromise;
 }
 

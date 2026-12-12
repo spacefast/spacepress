@@ -2,7 +2,7 @@
 // "Run in WordPress" needs (lib/blueprint.ts `ExampleRun`). The four featured examples come
 // through www/lib; the hero's small app lives in examples/_hero.
 // Run after `npm run wasm && npm run showcase` in www/.
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runRequest } from "../lib/blueprint.ts";
@@ -13,6 +13,8 @@ import { siteExamples } from "../lib/site-examples.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const examples: Record<string, unknown> = {};
+const legacyPath = process.argv[2];
+let legacyWebsite;
 
 // The hero has no committed migrations. Compile its original schema to get the baseline ledger
 // so the first edit in the browser adds a migration to it.
@@ -48,13 +50,30 @@ const examples: Record<string, unknown> = {};
   const shown = Object.keys(files).filter((file) => isWritten(file) &&
     !file.startsWith("node_modules/") && !file.startsWith("sp/data/") &&
     file !== "tsconfig.json");
-  examples.website = {
+  const website = {
     title: "spacepress.dev",
     summary: "See how this site renders docs, saves shared edits and refreshes GitHub stars in a background job.",
     files,
     shown,
     run: { lock: lock.plugins.map(({ slug, version }) => ({ slug, version })), landing: "/examples", seed: "", syncSeed: {}, appPages: true, schemaPhp: output.schemaPhp, ledger: history },
   };
+  examples.website = website;
+  if (legacyPath) {
+    // Already open tabs only send text to the compiler. Inline artwork for those
+    // tabs and leave out the optional WordPress icons, which require real files.
+    const text = { ...files };
+    for (const [file, source] of Object.entries(files)) {
+      if (!file.endsWith(".tsx")) continue;
+      text[file] = source.replace(/^import (\w+) from "([^"]+\.(png|webp))";/gm, (line, name, rel, type) => {
+        const bytes = binary[path.posix.join(path.posix.dirname(file), rel)];
+        return bytes ? `const ${name} = "data:image/${type};base64,${bytes}";` : line;
+      });
+    }
+    text["spacepress.config.ts"] = files["spacepress.config.ts"].replace(/^ +(?:logo|favicon): .*$/gm, "");
+    const { binary: _, ...ledger } = history;
+    const compiled = await compileFiles(runRequest("spacepress-site", text, ledger));
+    legacyWebsite = { ...website, files: text, run: { ...website.run, ledger, schemaPhp: compiled.schemaPhp } };
+  }
 }
 
 for (const entry of siteExamples) {
@@ -67,4 +86,6 @@ for (const entry of siteExamples) {
 const { php, sqlite } = platformVersions();
 // Where WordPress Playground fetches SpacePress's shared plugin zips (playground-plugins/<slug>.zip).
 const plugins = new URL(process.env.PLUGINS_URL ?? "https://spacepress.dev").origin;
-process.stdout.write(JSON.stringify({ platform: { php, sqlite }, plugins, examples }));
+const catalog = { platform: { php, sqlite }, plugins, examples };
+if (legacyPath) writeFileSync(legacyPath, JSON.stringify({ ...catalog, examples: { ...examples, website: legacyWebsite } }));
+process.stdout.write(JSON.stringify(catalog));

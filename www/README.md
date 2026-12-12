@@ -72,8 +72,12 @@ To use another port, set `SP_WWW_PORT` for the tests and use the same port in
 
 ## Serve the Playground ZIPs
 
+Publish both catalogs together. The current Playground loads `play-data-v2.json`
+with the original artwork. Tabs opened before the update still request
+`play-data.json`, which embeds images in the source text.
+
 **Run in WordPress** fetches ZIPs from `/playground-plugins/` at the origin
-recorded in `public/play-data.json`. Set `PLUGINS_URL` to the destination's
+recorded in `public/play-data-v2.json`. Set `PLUGINS_URL` to the destination's
 origin when building. The default is `https://spacepress.dev`. The destination
 must send CORS headers that allow `https://playground.wordpress.net` to fetch
 the ZIPs. The browser suite checks cross-origin fetches against the local build.

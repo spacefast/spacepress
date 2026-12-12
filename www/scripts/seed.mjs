@@ -15,7 +15,7 @@ async function request(url, options = {}) {
   if (!response.ok) throw new Error(`examples API returned HTTP ${response.status}`);
   return response.json();
 }
-const build = JSON.parse(readFileSync(new URL("public/play-data.json", site), "utf8"));
+const build = JSON.parse(readFileSync(new URL("public/play-data-v2.json", site), "utf8"));
 const featured = ["website", "todo", "drive-store", "docs-site", "full-site"];
 let added = 0;
 let updated = 0;

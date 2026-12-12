@@ -3,7 +3,8 @@
 //   sp/data/sources.ts      source listings for the guide and homepage (scripts/sources.mjs)
 //   public/site.js             browser/site.js bundled: the code and tree drawing, and <sp-play>
 //   public/compiler.wasm       the compiler built for the browser
-//   public/play-data.json      the apps the playground can load (scripts/run-data.ts)
+//   public/play-data-v2.json   the apps the playground can load (scripts/run-data.ts)
+//   public/play-data.json      the text-only catalog for older tabs
 //   public/playground-plugins/ SpacePress's shared plugins as zips, for "Run in WordPress"
 //
 // All of it is git-ignored. Run `bun scripts/build.mjs` after changing browser/, examples/ or the homepage demo components;
@@ -44,9 +45,9 @@ for (const file of packageFiles) {
 }
 
 const aiStats = await generateAiAssets();
-const runData = Bun.spawnSync(["node", join(here, "run-data.ts")], { cwd: site });
+const runData = Bun.spawnSync(["node", join(here, "run-data.ts"), join(out, "play-data.json")], { cwd: site });
 if (runData.exitCode !== 0) throw new Error(`run-data.ts failed:\n${runData.stderr.toString()}`);
-writeFileSync(join(out, "play-data.json"), runData.stdout);
+writeFileSync(join(out, "play-data-v2.json"), runData.stdout);
 copyFileSync(wasm, join(out, "compiler.wasm"));
 const mono = join(site, "node_modules", "@fontsource-variable", "jetbrains-mono");
 const monoFile = "jetbrains-mono-latin-wght-normal.woff2";
@@ -126,4 +127,4 @@ writeFileSync(join(out, "gh-stars.json"), JSON.stringify(ghStars));
 console.log(`   generated llms.txt, llms-full.txt, search-index.json (${aiStats.searchItems} items), and ${aiStats.docs + aiStats.posts + 3} markdown twins`);
 
 const kb = (f) => `${String(Math.round(statSync(f).size / 1024)).padStart(7)} KB  ${relative(site, f)}`;
-for (const f of [join(site, "sp", "data", "sources.ts"), join(out, "site.js"), join(out, "play-data.json"), join(out, "compiler.wasm"), join(out, "llms.txt"), join(out, "search-index.json")]) console.log(kb(f));
+for (const f of [join(site, "sp", "data", "sources.ts"), join(out, "site.js"), join(out, "play-data-v2.json"), join(out, "compiler.wasm"), join(out, "llms.txt"), join(out, "search-index.json")]) console.log(kb(f));

@@ -2,6 +2,7 @@ import { useEffect } from '@wordpress/element';
 import { useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 import { decodeEntities } from '@wordpress/html-entities';
+import { __ } from '@wordpress/i18n';
 import { speak } from '@wordpress/a11y';
 import type { UnstableBase } from '@wordpress/core-data';
 
@@ -17,7 +18,10 @@ function useSiteName(): string {
 			'root',
 			'__unstableBase'
 		);
-		return base?.name ? decodeEntities( base.name ) : DEFAULT_SITE_NAME;
+		if ( base?.name ) return decodeEntities( base.name );
+		return document.body.classList.contains( 'is-embedded' )
+			? __( 'Site Tools', 'spacepress-admin' )
+			: DEFAULT_SITE_NAME;
 	}, [] );
 }
 

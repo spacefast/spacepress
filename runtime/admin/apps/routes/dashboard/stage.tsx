@@ -104,7 +104,8 @@ function trackWidgetAttributeChanges(
 function AdminHome( { nested = false } ) {
 	const navigate = useNavigate();
 	const router = useRouter();
-	const { homeItems, canCreatePost } = window.spAdmin as {
+	const { homeItems, canCreatePost, homeTitle } = window.spAdmin as {
+		homeTitle?: string;
 		homeItems?: AdminDestination[];
 		canCreatePost?: boolean;
 	};
@@ -112,6 +113,7 @@ function AdminHome( { nested = false } ) {
 
 	return (
 		<SpacePressAdmin
+			title={ homeTitle }
 			nested={ nested }
 			items={ homeItems }
 			canCreatePost={ canCreatePost }

@@ -19,9 +19,15 @@ test("hosts own ordinary navigation while destinations remain usable as links", 
   expect(routes).toEqual(["/types/post/new", "/types/post/edit/7", "/design/styles"]);
 });
 
+test("the host names the heading and navigation landmark together", () => {
+  render(<SpacePressAdmin items={items} href={href} title="Site Tools" />);
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Site Tools");
+  expect(screen.getByRole("navigation").getAttribute("aria-label")).toBe("Site Tools");
+});
+
 test("permissions determine available shortcuts and empty groups disappear", () => {
   render(<SpacePressAdmin items={[]} href={href} />);
   expect(screen.queryAllByRole("link")).toEqual([]);
   expect(screen.getAllByRole("heading").map(h => h.textContent)).toEqual(["SpacePress"]);
-  expect(screen.getByText(/no admin screens/).tagName).toBe("P");
+  expect(screen.getByText(/no tools/).tagName).toBe("P");
 });

@@ -157,12 +157,13 @@ if ( null === $sp_admin_plugin->unavailable() && sp_admin_route_uses_schema( $sp
 	$sp_admin_schema = \SpacePress\Wp\Kinds::describe_admin( $sp_admin_plugin );
 }
 $sp_admin_bootstrap = sp_admin_home_data( $sp_admin_menu ) + array(
-	'native'   => $sp_admin_native,
-	'readable' => $sp_admin_readable,
-	'role'     => $sp_admin_role,
-	'mount'    => sp_admin_url(),
+	'homeTitle' => $sp_admin_embed['embed'] ? __( 'Site Tools', 'spacepress-admin' ) : 'SpacePress',
+	'native'    => $sp_admin_native,
+	'readable'  => $sp_admin_readable,
+	'role'      => $sp_admin_role,
+	'mount'     => sp_admin_url(),
 	// SpacePress's API (/wp-json/spacepress/v1): the admin's own reads and writes go through it, as every client's do.
-	'api'      => \SpacePress\Wp\Facade::url(),
+	'api'       => \SpacePress\Wp\Facade::url(),
 );
 if ( null !== $sp_admin_schema ) {
 	$sp_admin_bootstrap['schema'] = $sp_admin_schema;
@@ -314,7 +315,7 @@ wp_enqueue_script_module( 'spacepress-admin-boot' );
 <head>
 	<meta charset="<?php bloginfo( 'charset' ); ?>">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>SpacePress Admin</title>
+	<title><?php echo $sp_admin_embed['embed'] ? esc_html( $sp_admin_bootstrap['homeTitle'] ) : 'SpacePress Admin'; ?></title>
 	<style>
 		/* SpacePress: the router starts view transitions on navigation; without the document's opt-in
 		   the browser aborts each one with an error. */

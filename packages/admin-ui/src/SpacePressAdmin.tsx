@@ -28,6 +28,7 @@ export type SpacePressAdminProps = Navigation & {
   newPostPath?: string;
   className?: string;
   nested?: boolean;
+  title?: string;
 };
 
 function linkProps(path: string, { href, onNavigate }: Navigation) {
@@ -65,17 +66,17 @@ export function AdminSection({ title, children, nested }: { title: string; child
 }
 
 export function AdminEmpty() {
-  return <p>There are no admin screens available for your account.</p>;
+  return <p>There are no tools available for your account.</p>;
 }
 
 export function AdminHomeLayout({
-  canCreatePost, newPostPath = "/types/post/new", className, children, nested, ...navigation
+  canCreatePost, newPostPath = "/types/post/new", className, children, nested, title = "SpacePress", ...navigation
 }: Omit<SpacePressAdminProps, "items"> & { children: ReactNode }) {
   const Heading = nested ? "h2" : "h1";
   return (
     <div className={["sp-ui-root", "sp-home", className].filter(Boolean).join(" ")}>
       <Stack direction="row" justify="space-between" align="center" className="sp-home-header">
-        <Heading>SpacePress</Heading>
+        <Heading>{title}</Heading>
         {canCreatePost && (
           <LinkButton variant="unstyled" className="sp-home-new" {...linkProps(newPostPath, navigation)}>
             <Icon icon={plus} size={20} aria-hidden />
@@ -83,7 +84,7 @@ export function AdminHomeLayout({
           </LinkButton>
         )}
       </Stack>
-      <nav className="sp-home-sections" aria-label="SpacePress">{children}</nav>
+      <nav className="sp-home-sections" aria-label={title}>{children}</nav>
     </div>
   );
 }

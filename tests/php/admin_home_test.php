@@ -42,7 +42,7 @@ eq( 'a reader has no post links', sp_admin_home_data( $posts ), $empty );
 ob_start();
 sp_admin_render_home( $empty, array() );
 $reader = (string) ob_get_clean();
-check( 'a reader sees an empty state without the new post action', str_contains( $reader, 'no admin screens' ) && ! str_contains( $reader, '<a ' ) );
+check( 'a reader sees an empty state without the new post action', str_contains( $reader, 'no tools' ) && ! str_contains( $reader, '<a ' ) );
 $site->actAs( 'author' );
 $author = sp_admin_home_data( $posts );
 eq( 'an author only sees editable recent posts', array_column( $author['homeItems'], 'path' ), array( '/types/post', "/types/post/edit/$own" ) );
@@ -58,7 +58,7 @@ $html = (string) ob_get_clean();
 $doc  = new DOMDocument();
 $doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING | LIBXML_NONET );
 $root = $doc->getElementById( 'spacepress-admin-app' );
-check( 'the app root contains one server-rendered heading before scripts run', 1 === $root->getElementsByTagName( 'h1' )->length && 'SpacePress' === $root->getElementsByTagName( 'h1' )[0]->textContent );
+check( 'the app root contains one server-rendered heading before scripts run', 1 === $root->getElementsByTagName( 'h1' )->length && 'Site Tools' === $root->getElementsByTagName( 'h1' )[0]->textContent );
 $links = array();
 foreach ( $root->getElementsByTagName( 'a' ) as $link ) {
 	$links[ $link->getAttribute( 'href' ) ] = trim( $link->textContent );
@@ -76,6 +76,9 @@ check( 'the server includes home styles before the client script runs', str_cont
 preg_match( '/window\.spAdmin = (\{[^\n]*\});/', $html, $matches );
 $boot = json_decode( $matches[1], true, 512, JSON_THROW_ON_ERROR );
 eq( 'the client receives the new post action', $boot['canCreatePost'], true );
+eq( 'the embedded client uses the server heading', $boot['homeTitle'], $root->getElementsByTagName( 'h1' )[0]->textContent );
+eq( 'the embedded landmark uses the same name', $root->getElementsByTagName( 'nav' )[0]->getAttribute( 'aria-label' ), $boot['homeTitle'] );
+eq( 'the embedded document uses the same name', $doc->getElementsByTagName( 'title' )[0]->textContent, $boot['homeTitle'] );
 $client_links = array();
 foreach ( $boot['homeItems'] as $item ) {
 	$client_links[ sp_admin_url( $item['path'] . '?embed=1&theme=dark' ) ] = $item['label'];

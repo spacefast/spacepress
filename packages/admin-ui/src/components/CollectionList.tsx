@@ -851,12 +851,13 @@ export function CollectionListView({
             </table>
           </div>
 
-          {!isCurrentReady ? (
-            <div className="sp-ui-sr-only" role="status">
-              Loading…
-            </div>
-          ) : (
-            <div className="sp-ui-pagination">
+          <span className="sp-ui-sr-only" role="status">
+            {!isCurrentReady
+              ? "Loading…"
+              : `${rows.length} item${rows.length === 1 ? "" : "s"} shown`}
+          </span>
+          {isCurrentReady && (page > 1 || hasNext) && (
+            <nav className="sp-ui-pagination" aria-label="Pagination">
               <span>
                 {state.value.total !== undefined
                   ? `${state.value.total} item${state.value.total === 1 ? "" : "s"} · Page ${page} of ${totalPages}`
@@ -886,7 +887,7 @@ export function CollectionListView({
                   Next
                 </Button>
               </div>
-            </div>
+            </nav>
           )}
         </>
       )}

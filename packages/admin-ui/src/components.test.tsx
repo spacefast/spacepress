@@ -824,7 +824,7 @@ describe("@spacepress/admin-ui components", () => {
     await user.type(searchInput, "Beta");
     expect(searchInput).toHaveValue("Beta");
 
-    expect(await screen.findByRole("status")).toHaveTextContent("Loading");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Loading"));
     expect(filters).toEqual([JSON.stringify({ title: { like: "%Beta%" } })]);
     expect(screen.getByRole("table")).toHaveAttribute("aria-busy", "true");
     expect(screen.getByRole("columnheader", { name: "Title" })).toBe(heading);
@@ -1211,12 +1211,16 @@ describe("@spacepress/admin-ui components", () => {
     render(<PagedHarness />);
 
     const row = await screen.findByRole("row", { name: /Only On Page Two/ });
+    expect(screen.getByRole("button", { name: "Previous" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
     await user.click(within(row).getByRole("button", { name: "Delete" }));
     const dialog = screen.getByRole("alertdialog", { name: "Delete Article" });
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     await waitFor(() => expect(screen.getByTestId("current-page")).toHaveTextContent("1"));
     expect(await screen.findByRole("button", { name: "First" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Pagination" })).not.toBeInTheDocument();
+    expect(screen.getByText("1 item shown")).toHaveAttribute("role", "status");
   });
 
   test("CollectionList empty page > 1 still renders a Previous page button if host does not change page", async () => {

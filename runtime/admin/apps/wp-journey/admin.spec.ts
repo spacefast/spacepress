@@ -780,6 +780,7 @@ test('restored native WordPress routes persist settings and published content an
     await home.getByRole('link', { name: 'Navigation', exact: true }).click();
     await expect(page.getByRole('region', { name: 'Editor content', exact: true })).toBeVisible();
     await expect(page.getByRole('tab', { name: 'Template Part', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('heading', { name: 'Header · Template Part', exact: true })).toBeVisible();
 
     await page.goto(`${site}/wp-admin/new/`);
     await home.getByRole('link', { name: title, exact: true }).click();

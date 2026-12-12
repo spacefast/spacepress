@@ -326,6 +326,8 @@ if (!subdir) {
 		page,
 		request,
 	}) => {
+		// Resizing during the return transition cancels Chromium's view snapshot.
+		await page.setViewportSize({ width: 1280, height: 800 });
 		const errors: string[] = [];
 		page.on('pageerror', (e) => errors.push(e.message));
 		const adminHeaders = {
@@ -455,7 +457,6 @@ if (!subdir) {
 		await page.getByRole('dialog').getByRole('button', { name: 'Save changes', exact: true }).click();
 		expect((await plainSaved).status()).toBe(200);
 		await expect(page).toHaveURL(adminAt(site, `/collections/events`));
-		await page.setViewportSize({ width: 1280, height: 800 });
 		const table = page.getByRole('table');
 		await expect(table.getByRole('columnheader', { name: 'Actions' })).toBeInViewport({ ratio: 1 });
 		await expect(table.getByRole('button', { name: 'Delete', exact: true }).first()).toBeInViewport({ ratio: 1 });

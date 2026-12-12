@@ -12,11 +12,10 @@ export const metadata = {
   title: { default: "SpacePress · Build WordPress apps in TypeScript", template: "%s · SpacePress" },
   description: "SpacePress compiles TypeScript and React components into WordPress plugins. Build full-stack apps, content sites and WooCommerce stores.",
   scripts: ["/site.js"],
-  // Strichpunkt Sans and JetBrains Mono, the two faces site.css names (a stylesheet can't @import).
   links: [
     { rel: "preconnect", href: "https://fonts-api.wp.com" },
     { rel: "preconnect", href: "https://fonts.wp.com" },
-    { rel: "stylesheet", href: "https://fonts-api.wp.com/css2?family=JetBrains+Mono:wght@400;500&family=Strichpunkt+Sans:wght@400..900&display=optional" },
+    { rel: "stylesheet", href: "https://fonts-api.wp.com/css2?family=Strichpunkt+Sans:wght@400..900&display=optional" },
     { rel: "ai-catalog", type: "application/ai-catalog+json", href: "/.well-known/ai-catalog.json" },
   ],
 };

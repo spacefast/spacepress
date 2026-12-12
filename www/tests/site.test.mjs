@@ -384,6 +384,71 @@ test("the feature tour previews permissions, cart totals, scheduling and a publi
   assert.equal(await play.evaluate((element) => element.name), "website");
 });
 
+test("editing the tour compiles locally, updates the previews and recovers from errors", async (t) => {
+  const page = await open(t, "/#publishing", { reducedMotion: "reduce" });
+  const cms = page.locator("#publishing sp-live");
+  const note = cms.locator(".demo-private");
+  const height = await cms.evaluate(el => el.offsetHeight);
+  const replace = async (name, from, to) => {
+    const host = page.locator(`sp-live sp-code[file="${name}"]`);
+    const original = await host.getAttribute("data-sp-source");
+    assert.ok(original.includes(from), name);
+    await host.getByRole("textbox").focus();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(original.replace(from, to));
+  };
+  await cms.getByRole("button", { name: "Edit", exact: true }).click();
+  assert.ok(await cms.getByRole("textbox").evaluate(el => el.matches(":focus")));
+  assert.ok(await page.evaluate(async () => (await document.fonts.load('14px "SpacePress JetBrains Mono"')).length > 0));
+  assert.ok(await note.isHidden());
+  await replace("sp/guides.ts", 'read: "editor"', 'read: "anyone"');
+  await note.waitFor();
+  assert.equal(await cms.getByRole("button", { name: "Visitor" }).getAttribute("aria-pressed"), "true");
+  await replace("sp/guides.ts", "f.text()", "f.unknownField()");
+  await cms.locator(".live-status").filter({ hasText: /F\d+/ }).waitFor();
+  await cms.getByRole("button", { name: "Reset" }).click();
+  await note.waitFor({ state: "hidden" });
+  assert.equal(await cms.evaluate(el => el.offsetHeight), height);
+
+  await replace("sp/shop.ts", '"USD"', '"EUR"');
+  await page.getByText("Subtotal €24").waitFor();
+  await page.getByRole("button", { name: "Add a print" }).click();
+  await page.getByText("Subtotal €48").waitFor();
+  await replace("sp/server.ts", "retries: 3", "retries: 7");
+  await page.getByText(/Up to 7 retries/).waitFor();
+  await replace("client.js", "limit=3", "limit=1");
+  await page.locator(".request-path span").filter({ hasText: /limit=1$/ }).waitFor();
+  await replace("client.js", "/wp-json/spacepress/v1/posts?limit=3", "/wp-admin/");
+  await page.getByText(/only reads public posts/).waitFor();
+});
+
+test("edits to the form, client button and mutation run together without posting", async (t) => {
+  const page = await open(t, "/#react", { reducedMotion: "reduce" });
+  const chapter = page.locator("#react");
+  const requests = [];
+  page.on("request", r => { if (r.method() === "POST") requests.push(r.url()); });
+  for (const [tab, before, after] of [
+    ["Form", "Perseid meteor shower", "Lunar eclipse"],
+    ["Client action", "Try RSVP", "Count seats"],
+    ["Mutation", "5 - seats", "4 - seats"],
+  ]) {
+    await chapter.getByRole("radio", { name: tab, exact: true }).check();
+    const host = chapter.locator("sp-code:visible");
+    const text = await host.getAttribute("data-sp-source");
+    assert.ok(text.includes(before));
+    await host.getByRole("textbox").focus();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(text.replace(before, after));
+    await chapter.locator(".live-reset:visible").waitFor();
+  }
+  const preview = chapter.locator(".local-preview");
+  await preview.getByRole("heading", { name: "Lunar eclipse" }).waitFor();
+  await preview.getByRole("spinbutton").fill("3");
+  await preview.getByRole("button", { name: "Count seats" }).click();
+  await preview.getByText("1 of 5 left").waitFor();
+  assert.deepEqual(requests, []);
+});
+
 test("the server component posts the RSVP form without JavaScript", async (t) => {
   const page = await open(t, "/#react", { javaScriptEnabled: false, reducedMotion: "reduce" });
   const card = page.locator("#react .event-demo");

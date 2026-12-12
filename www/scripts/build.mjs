@@ -48,6 +48,10 @@ const runData = Bun.spawnSync(["node", join(here, "run-data.ts")], { cwd: site }
 if (runData.exitCode !== 0) throw new Error(`run-data.ts failed:\n${runData.stderr.toString()}`);
 writeFileSync(join(out, "play-data.json"), runData.stdout);
 copyFileSync(wasm, join(out, "compiler.wasm"));
+const mono = join(site, "node_modules", "@fontsource-variable", "jetbrains-mono");
+const monoFile = "jetbrains-mono-latin-wght-normal.woff2";
+mkdirSync(join(out, "fonts"), { recursive: true });
+copyFileSync(join(mono, "files", monoFile), join(out, "fonts", monoFile));
 for (const slug of ["spacepress-runtime", "spacepress-identity", "spacepress-admin"]) copyFileSync(join(zips, `${slug}.zip`), join(out, "playground-plugins", `${slug}.zip`));
 
 // One script file. The highlighter ships 240 grammars and 70 themes, each behind its own
@@ -80,16 +84,22 @@ if (!play.success) throw new AggregateError(play.logs, "the site script did not 
 if (play.outputs.length !== 1) throw new Error(`the site's script came out as ${play.outputs.length} files, expected one`);
 writeFileSync(join(out, "site.js"), await play.outputs[0].text());
 
-const notice = ["@pierre/diffs", "@pierre/trees"].map((pkg) => {
+// Load the isolated preview runtime on first interaction with a demo.
+const worker = await Bun.build({ entrypoints: [join(site, "browser", "preview-worker.js")], target: "browser", format: "esm", minify: true });
+if (!worker.success) throw new AggregateError(worker.logs, "the preview worker did not bundle");
+writeFileSync(join(out, "preview-worker.js"), await worker.outputs[0].text());
+
+const notice = ["@pierre/diffs", "@pierre/trees", "sucrase", "quickjs-emscripten-core", "@jitl/quickjs-singlefile-cjs-release-sync"].map((pkg) => {
   const dir = join(site, "node_modules", pkg);
   const version = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
-  return `${pkg} ${version}\n\n${readFileSync(join(dir, "LICENSE.md"), "utf8")}`;
+  return `${pkg} ${version}\n\n${readFileSync(join(dir, pkg.startsWith("@pierre/") ? "LICENSE.md" : "LICENSE"), "utf8")}`;
 }).join("\n\n----------------------------------------\n\n");
 const wapuu = "Wapuu © Kazuko Kaneuchi, GPL-2.0-or-later\nhttps://github.com/jawordpressorg/wapuu\n\n" +
   "SpacePress astronaut, site logo and pixel art rocket badge adapted from Wapuu, 2026-12-12. WordPress logo from WordPress core.\n" +
   "Blender source: https://github.com/spacefast/spacepress/blob/main/www/art/spacepress-wapuu.blend\n\n" +
   readFileSync(join(site, "..", "licenses", "GPL-2.0-or-later.txt"), "utf8");
-writeFileSync(join(out, "third-party-licenses.txt"), `This site renders code, file trees and diffs with these libraries.\nsite.js contains parts of them.\n\n${notice}\n\n${wapuu}\n`);
+const fontLicense = readFileSync(join(mono, "LICENSE"), "utf8");
+writeFileSync(join(out, "third-party-licenses.txt"), `Libraries included in site.js and preview-worker.js\n\n${notice}\n\nJetBrains Mono\n\n${fontLicense}\n\n${wapuu}\n`);
 
 let ghStars = { repo: "spacefast/spacepress", public: false, stars: null };
 if (process.env.WWW_FETCH_GITHUB_STARS === "1") try {

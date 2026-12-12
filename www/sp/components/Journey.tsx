@@ -1,5 +1,4 @@
 import { Link } from "spacepress/app";
-import { Code } from "./Code";
 import { CopyButton } from "./CopyButton";
 import { EventCard } from "./EventCard";
 import { eventCardSource, rsvpButtonSource, mutationSource } from "../data/sources";
@@ -102,25 +101,25 @@ const features = [
   {
     id: "publishing", label: "CMS", art: dome,
     title: "Choose who sees each field.",
-    copy: "Sync Markdown with WordPress. Switch roles to see the same collection with and without drafts and private notes.",
+    copy: "Sync Markdown with WordPress. Switch roles, then change the read rule for deskNotes to “anyone”.",
     file: "sp/guides.ts", code: publishing, href: "/play?example=full-site", link: "Explore the editorial site",
   },
   {
     id: "commerce", label: "Store", art: shop,
     title: "Run a store with WooCommerce.",
-    copy: "Define products and orders in TypeScript. WooCommerce handles inventory and checkout. Change the quantity in this sample cart.",
+    copy: "Define products and orders in TypeScript. WooCommerce handles inventory and checkout. Try changing the currency to EUR.",
     file: "sp/shop.ts", code: store, href: "/play?example=drive-store", link: "Explore the store",
   },
   {
     id: "jobs", label: "Jobs", art: pad,
     title: "Schedule work for later.",
-    copy: "Set a delay and a retry limit in TypeScript. WordPress Action Scheduler keeps the job queued after the request ends.",
+    copy: "Set a delay and a retry limit in TypeScript. Edit the delay or retry count to see what WordPress queues.",
     file: "sp/server.ts", code: schedule, href: "/play?example=todo&file=sp%2Fserver.ts", link: "Explore background jobs",
   },
   {
     id: "api", label: "API", art: satellite,
     title: "One schema. A typed client and a REST API.",
-    copy: "SpacePress generates an OpenAPI spec from your schema. Send a live request to this site’s WordPress blog and inspect the response.",
+    copy: "SpacePress generates an OpenAPI spec from your schema. Edit the request limit to fetch more posts from this site.",
     file: "sp/schema.ts", code: posts, href: "/play?example=website&file=sp%2Fschema.ts", link: "Explore this site’s schema",
   },
 ] as const;
@@ -130,6 +129,20 @@ const componentFiles = [
   { id: "client", label: "Client action", folder: "components/", path: "RsvpButton.tsx", code: rsvpButtonSource },
   { id: "mutation", label: "Mutation", folder: "", path: "rsvp.ts", code: mutationSource },
 ] as const;
+
+function LiveFile({ file, code }: { file: string; code: string }) {
+  return (
+    <div className="sp-code-copy">
+      <div className="live-toolbar">
+        <span>{file}</span>
+        <button type="button" className="live-edit">Edit</button>
+        <button type="button" className="live-reset" hidden>Reset</button>
+        <button type="button" className="live-copy" aria-label={`Copy ${file}`}>Copy</button>
+      </div>
+      <sp-code file={file}>{code}</sp-code>
+    </div>
+  );
+}
 
 function ComponentExample() {
   return (
@@ -143,18 +156,18 @@ function ComponentExample() {
           </label>
         ))}
       </div>
-      <div className="feature-panel">
+      <sp-live className="feature-panel">
         <div className="feature-source">
           {componentFiles.map((file) => (
             <div key={file.id} data-source={file.id}>
-              <Code file={file.path} code={file.code} />
+              <LiveFile file={file.path} code={file.code} />
             </div>
           ))}
         </div>
         <div className="demo-surface event-demo">
           <EventCard />
         </div>
-      </div>
+      </sp-live>
       <div className="journey-links">
         {componentFiles.map((file) => (
           <span key={file.id} data-source={file.id}>
@@ -221,16 +234,16 @@ export function Journey() {
               {feature.id === "jobs" ? <img className="journey-rocket" src={rocket} alt="" /> : null}
             </div>
           </div>
-          <div className="feature-panel">
+          <sp-live className="feature-panel">
             <div className="feature-source">
-              <Code file={feature.file} lang="ts" code={feature.code} />
-              {feature.id === "api" ? <Code file="client.js" lang="js" code={request} /> : null}
+              <LiveFile file={feature.file} code={feature.code} />
+              {feature.id === "api" ? <LiveFile file="client.js" code={request} /> : null}
             </div>
             {feature.id === "publishing" ? <PublishingDemo /> : null}
             {feature.id === "commerce" ? <StoreDemo planet={saturn} /> : null}
             {feature.id === "jobs" ? <ScheduleDemo /> : null}
             {feature.id === "api" ? <ApiDemo /> : null}
-          </div>
+          </sp-live>
           <div className="journey-links"><Link href={feature.href}>{feature.link} in Playground →</Link></div>
         </article>
       ))}

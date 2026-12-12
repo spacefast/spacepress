@@ -1,7 +1,7 @@
 /* SpacePress (spacepress.dev). Shares the Spacefast look: one near-black canvas, rounded panels,
    hairline borders, Strichpunkt Sans for text and JetBrains Mono for code and small UI labels.
-   The illustrated homepage has its own palette in home.css. The fonts are linked from layout.tsx. */
-/* Metric-matched local fallbacks prevent text reflow CLS before fonts.wp.com finishes loading. */
+   The illustrated homepage has its own palette in home.css. */
+/* Match fallback metrics while the web fonts load. */
 @font-face {
   font-family: "Strichpunkt Sans Fallback";
   font-style: normal;
@@ -23,10 +23,17 @@
   line-gap-override: 0%;
 }
 @font-face {
+  font-family: "SpacePress JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2");
+}
+@font-face {
   font-family: "JetBrains Mono Fallback";
   font-style: normal;
   font-weight: 400 500;
-  src: local("Menlo"), local("Consolas"), local("Courier New"), local("Liberation Mono");
+  src: local("Menlo"), local("DejaVu Sans Mono"), local("Liberation Mono");
   size-adjust: 99.66%;
   ascent-override: 102.35%;
   descent-override: 30.1%;
@@ -67,7 +74,7 @@
   --radius-lg: 20px;
   --radius-panel: 24px;
   --font-sans: "Strichpunkt Sans", "Strichpunkt Sans Fallback", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: "JetBrains Mono", "JetBrains Mono Fallback", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --font-mono: "SpacePress JetBrains Mono", "JetBrains Mono Fallback", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 
   /* The page is inset by --gutter; content sits a further --pad inside that, in panels and out. */
   --gutter: 8px;
@@ -167,7 +174,7 @@ a {
 }
 a:hover { text-decoration: underline; text-decoration-color: var(--accent); }
 
-code, pre { font-family: var(--font-mono); }
+code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
 
 :not(pre) > code {
   font-size: 0.85em;
@@ -483,6 +490,7 @@ file-tree-container {
 diffs-container {
   --diffs-font-family: var(--font-mono);
   --diffs-header-font-family: var(--font-mono);
+  --diffs-font-features: "liga" 0, "calt" 0;
   --diffs-font-size: 13px;
   --diffs-line-height: 21px;
 }

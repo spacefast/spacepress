@@ -50,8 +50,7 @@ function drawCode(node) {
   const titled = node.hasAttribute("file");
   const note = node.getAttribute("note");
   node.replaceChildren();
-  const style = node.closest(".feature-panel") ? { ...options, overflow: "wrap", theme: "github-dark-default" } : options;
-  new File({ ...style, disableFileHeader: !titled, disableLineNumbers: !titled }).render({ file, containerWrapper: node });
+  new File({ ...options, disableFileHeader: !titled, disableLineNumbers: !titled }).render({ file, containerWrapper: node });
   if (note) {
     const meta = Object.assign(document.createElement("span"), { slot: "header-metadata", className: "sp-note", textContent: note });
     node.querySelector("diffs-container")?.append(meta);
@@ -240,7 +239,7 @@ function collectJobs(root = document) {
     ...fresh("sp-example").map((n) => () => drawExample(n)),
     ...fresh("sp-diff").map((n) => () => drawDiff(n)),
     ...fresh("sp-tree").map((n) => () => drawTree(n)),
-    ...fresh("sp-code").filter((n) => !n.closest("sp-example, sp-diff")).map((n) => () => drawCode(n)),
+    ...fresh("sp-code").filter((n) => !n.closest("sp-example, sp-diff, sp-live")).map((n) => () => drawCode(n)),
     ...prosePres.map((n) => () => enhanceProsePre(n)),
   ];
 }

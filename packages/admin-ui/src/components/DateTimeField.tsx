@@ -20,6 +20,20 @@ function localTime(date: Date) {
   return date.toTimeString().slice(0, 8);
 }
 
+function localDateTime(day: Date, time: string, saved: Date | null) {
+  const [hour, minute, second = 0] = time.split(":").map(Number);
+  const next = new Date(day);
+  next.setHours(hour, minute, second, saved?.getMilliseconds() ?? 0);
+  // setHours picks the first occurrence of a repeated hour. Keep the saved
+  // offset if it also represents this local time on the selected day.
+  if (saved && saved.getTimezoneOffset() !== next.getTimezoneOffset()) {
+    const delta = saved.getTimezoneOffset() - next.getTimezoneOffset();
+    const alternative = new Date(next.getTime() + delta * 60_000);
+    if (alternative.getTimezoneOffset() === saved.getTimezoneOffset()) return alternative;
+  }
+  return next;
+}
+
 export function DateTimeField({
   column,
   value,
@@ -29,25 +43,16 @@ export function DateTimeField({
   column: Column;
   value: string;
   disabled: boolean;
-  onChange: (value: string) => void;
+  onChange: (value: string | null) => void;
 }) {
   const id = useId();
   const saved = instant(value);
   const [open, setOpen] = useState(false);
   const [day, setDay] = useState<Date | null>(null);
   const [time, setTime] = useState("");
-  const next = day && time ? new Date(day) : null;
-  if (next) {
-    const [hour, minute, second = 0] = time.split(":").map(Number);
-    next.setHours(hour, minute, second, saved?.getMilliseconds() ?? 0);
-  }
+  const next = day && time ? localDateTime(day, time, saved) : null;
   // A spring-forward gap would otherwise silently schedule an hour later.
   const invalid = next && localTime(next) !== (time.length === 5 ? time + ":00" : time);
-  const unchanged =
-    saved &&
-    next &&
-    saved.toDateString() === next.toDateString() &&
-    localTime(saved) === localTime(next);
   return (
     <Field.Root className="sp-ui-field sp-ui-datetime" disabled={disabled}>
       <Field.Label className="sp-ui-label" htmlFor={id} id={id + "-label"}>
@@ -110,13 +115,26 @@ export function DateTimeField({
             </span>
           )}
           <div className="sp-ui-datetime-actions">
+            {value && !column.required && (
+              <Button
+                type="button"
+                tone="neutral"
+                className="sp-ui-btn sp-ui-btn-secondary"
+                onClick={() => {
+                  onChange(null);
+                  setOpen(false);
+                }}
+              >
+                Clear
+              </Button>
+            )}
             <Button
               type="button"
               className="sp-ui-btn sp-ui-btn-primary"
               disabled={!next || Boolean(invalid)}
               onClick={() => {
                 if (!next || invalid) return;
-                if (!unchanged) onChange(next.toISOString());
+                if (next.getTime() !== saved?.getTime()) onChange(next.toISOString());
                 setOpen(false);
               }}
             >

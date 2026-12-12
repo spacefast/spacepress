@@ -10,7 +10,7 @@ import {
   Popover,
   Tabs,
 } from "@wordpress/ui";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { formatErrorMessage, type ListResult, type SpacepressAdminClient } from "../client.js";
 import {
@@ -489,11 +489,7 @@ export function CollectionListView({
     }
     if (succeededIds.size > 0) {
       setSelectedIds((prev) => prev.filter((id) => !succeededIds.has(id)));
-      const clearedPage =
-        page > 1 && rows.length > 0 && rows.every((r) => succeededIds.has(rowId(r)));
-      if (clearedPage) {
-        changeQueryRef.current({ page: page - 1 });
-      }
+      // Rows from later pages may move up. Only the refreshed list can tell us to step back.
       onRefresh();
     }
     if (firstError !== null) {
@@ -501,6 +497,7 @@ export function CollectionListView({
     }
   };
 
+  const perPageName = useId();
   const perPageOptions = useMemo(() => {
     const base = [10, 20, 50, 100];
     return base.includes(perPage) ? base : [...base, perPage].sort((a, b) => a - b);
@@ -566,22 +563,19 @@ export function CollectionListView({
                 role="radiogroup"
                 aria-label="Items per page"
               >
-                {perPageOptions.map((size) => {
-                  const active = perPage === size;
-                  return (
-                    <Button
-                      variant="unstyled"
-                      key={size}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      className={`sp-ui-view-config-pill${active ? " is-active" : ""}`}
-                      onClick={() => changeQuery({ page: 1, perPage: size })}
-                    >
-                      {size}
-                    </Button>
-                  );
-                })}
+                {perPageOptions.map((size) => (
+                  <label key={size} className="sp-ui-view-config-pill">
+                    <input
+                      type="radio"
+                      className="sp-ui-sr-only"
+                      name={perPageName}
+                      value={size}
+                      checked={perPage === size}
+                      onChange={() => changeQuery({ page: 1, perPage: size })}
+                    />
+                    {size}
+                  </label>
+                ))}
               </div>
               {onVisibleColumnsChange ? (
                 <>

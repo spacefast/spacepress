@@ -107,8 +107,8 @@ export function DocumentForm({
   const scheduleError = useCallback(
     (row: Row, patch: Row) => {
       if (!canSchedule || row.status !== "scheduled") return "";
-      // Editing an unrelated field never requires synthesizing an unreadable date.
-      if (editing && !("publishedAt" in row) && !("status" in patch)) return "";
+      // An unrelated edit leaves the existing schedule untouched, even if it has elapsed.
+      if (editing && !("publishedAt" in patch) && !("status" in patch)) return "";
       const date = instant(row.publishedAt);
       if (kindType === "table") {
         return date && date.getTime() > Date.now()

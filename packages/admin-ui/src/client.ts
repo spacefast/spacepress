@@ -377,11 +377,26 @@ export class SpacepressAdminClient {
         q.set("orderBy", `${opts.direction === "asc" ? "" : "-"}${opts.orderBy}`);
       }
     }
-    const result = await this.requestRaw({
-      signal,
-      path: this.targetPath(c.name, `?${q}`),
-      ...(isNative ? { needsHeaders: true } : {}),
-    });
+    let result: AdminResponse;
+    try {
+      result = await this.requestRaw({
+        signal,
+        path: this.targetPath(c.name, `?${q}`),
+        ...(isNative ? { needsHeaders: true } : {}),
+      });
+    } catch (error) {
+      // A deleted last page is empty on the facade but out of range on the posts API.
+      if (
+        isNative &&
+        opts.page > 1 &&
+        error instanceof AdminApiError &&
+        error.status === 400 &&
+        error.code === "rest_post_invalid_page_number"
+      ) {
+        return { rows: [], hasMore: false };
+      }
+      throw error;
+    }
     const envelope = !isNative && isRow(result.body) ? result.body : null;
     const cursor = envelope ? (text(envelope.cursor) ?? text(envelope.nextCursor)) : undefined;
     const rows = isNative ? result.body : unwrapEnvelope(result.body);

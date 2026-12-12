@@ -264,7 +264,8 @@
     opacity 120ms ease;
 }
 
-.sp-ui-btn:focus-visible {
+.sp-ui-btn:focus-visible,
+.sp-ui-view-config-pill:has(:focus-visible) {
   outline: 2px solid var(--sp-ring);
   outline-offset: 2px;
 }
@@ -958,6 +959,7 @@
 }
 
 .sp-ui-view-config-pill {
+  text-align: center;
   border: 1px solid var(--sp-border);
   border-radius: var(--sp-radius-sm);
   background: transparent;
@@ -974,7 +976,7 @@
   color: var(--sp-fg);
 }
 
-.sp-ui-view-config-pill.is-active {
+.sp-ui-view-config-pill:has(:checked) {
   background: var(--sp-muted);
   border-color: var(--sp-input);
   color: var(--sp-fg);

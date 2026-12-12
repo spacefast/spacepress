@@ -215,7 +215,6 @@ describe("@spacepress/admin-ui components", () => {
     );
     await user.click(trigger);
     const time = await screen.findByLabelText("Time");
-    expect(screen.queryByRole("button", { name: "Clear" })).not.toBeInTheDocument();
     expect(time).toHaveValue(local.toTimeString().slice(0, 8));
     await user.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(screen.queryByLabelText("Time")).not.toBeInTheDocument());
@@ -237,6 +236,70 @@ describe("@spacepress/admin-ui components", () => {
     local.setDate(21);
     local.setHours(16, 37, 29);
     expect(changes).toEqual([local.toISOString()]);
+  });
+
+  test("editing minutes keeps the saved occurrence of a repeated local hour", async () => {
+    // With TZ=America/New_York, this is the second 01:30 after the clocks fall back.
+    const saved = "2017-11-05T06:30:00.123Z";
+    const edited = "2017-11-05T06:45:00.123Z";
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const changes: unknown[] = [];
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <Fields
+          fields={NOTES.columns}
+          values={{ publishedAt: saved }}
+          onChange={(_, value) => changes.push(value)}
+        />
+      </AdminClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: /Published At/ }));
+    fireEvent.change(await screen.findByLabelText("Time"), {
+      target: { value: new Date(edited).toTimeString().slice(0, 8) },
+    });
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(changes).toEqual([edited]);
+  });
+
+  test("an overdue schedule permits a title patch but clearing the date requires leaving Scheduled", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const sent: Row[] = [];
+    const states: DocumentChangeHandle[] = [];
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <DocumentForm
+          fields={NOTES.columns}
+          kindType="table"
+          initial={{ title: "Old", status: "scheduled", publishedAt: "2017-11-05T06:30:00Z" }}
+          editing
+          disabled={false}
+          submit={async (changes) => { sent.push(changes); }}
+          onChangeState={(state) => states.push(state)}
+        />
+      </AdminClientProvider>,
+    );
+    const save = screen.getByRole("button", { name: "Save changes" });
+    await user.type(screen.getByRole("textbox", { name: "Title" }), " news");
+    expect(save).toBeEnabled();
+    await act(async () => { await states.at(-1)?.save(); });
+    expect(sent).toEqual([{ title: "Old news" }]);
+
+    await user.click(screen.getByRole("button", { name: /Published At/ }));
+    await user.click(await screen.findByRole("button", { name: "Clear" }));
+    expect(screen.getByRole("button", { name: /Published At/ })).toHaveTextContent("Set date and time");
+    expect(screen.getByRole("alert")).toHaveTextContent("Choose a future date and time");
+    expect(save).toBeDisabled();
+    await act(async () => {
+      await expect(states.at(-1)?.save()).rejects.toThrow("schedule publication");
+    });
+    await user.click(screen.getByRole("combobox", { name: "Status" }));
+    await user.click(await screen.findByRole("option", { name: "Draft" }));
+    await user.click(save);
+    await waitFor(() => expect(sent).toEqual([
+      { title: "Old news" }, { status: "draft", publishedAt: null },
+    ]));
   });
 
   test.each(["post", "table"])("new %s notes start as drafts and cannot schedule without a date", async (kindType) => {
@@ -1248,16 +1311,15 @@ describe("@spacepress/admin-ui components", () => {
     expect(postBodies).toHaveLength(1);
   });
 
-  test("CollectionList steps back from page 2 to page 1 when the last item on page 2 is deleted", async () => {
-    let page1Rows: Row[] = [
+  test("CollectionList stays on a refilled page and steps back only after deleting the last item", async () => {
+    let rows = [
       { id: 1, title: "First", slug: "first", status: "published" },
-    ];
-    let page2Rows: Row[] = [
-      { id: 2, title: "Only On Page Two", slug: "second", status: "draft" },
+      { id: 2, title: "Second", slug: "second", status: "draft" },
+      { id: 3, title: "Third", slug: "third", status: "draft" },
     ];
     const client = makeClient((req) => {
-      if (req.method === "DELETE" && req.path.endsWith("/2")) {
-        page2Rows = [];
+      if (req.method === "DELETE") {
+        rows = rows.filter((row) => req.path !== `/spacepress/v1/articles/${row.id}`);
         return { status: 204, headers: {}, body: null };
       }
       if (req.path.startsWith("/spacepress/v1/articles?")) {
@@ -1266,7 +1328,7 @@ describe("@spacepress/admin-ui components", () => {
         return {
           status: 200,
           headers: {},
-          body: { data: offset === 0 ? page1Rows : page2Rows },
+          body: { data: rows.slice(offset, offset + Number(params.get("limit"))) },
         };
       }
       return { status: 404, headers: {}, body: {} };
@@ -1291,12 +1353,19 @@ describe("@spacepress/admin-ui components", () => {
     const user = userEvent.setup();
     render(<PagedHarness />);
 
-    const row = await screen.findByRole("row", { name: /Only On Page Two/ });
+    const deleteRow = async (row: HTMLElement) => {
+      await user.click(within(row).getByRole("button", { name: "Delete" }));
+      const dialog = screen.getByRole("alertdialog", { name: "Delete Article" });
+      await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    };
+    const second = await screen.findByRole("row", { name: /Second/ });
     expect(screen.getByRole("button", { name: "Previous" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
+    await deleteRow(second);
+    const third = await screen.findByRole("row", { name: /Third/ });
+    expect(screen.getByTestId("current-page")).toHaveTextContent("2");
     expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
-    await user.click(within(row).getByRole("button", { name: "Delete" }));
-    const dialog = screen.getByRole("alertdialog", { name: "Delete Article" });
-    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await deleteRow(third);
 
     await waitFor(() => expect(screen.getByTestId("current-page")).toHaveTextContent("1"));
     expect(await screen.findByRole("button", { name: "First" })).toBeInTheDocument();
@@ -1562,13 +1631,27 @@ describe("@spacepress/admin-ui components", () => {
 
     await user.click(screen.getByRole("button", { name: "View options" }));
     const popover = screen.getByRole("dialog", { name: "View options" });
-    await user.click(within(popover).getByRole("radio", { name: "50" }));
+    const sizes = within(popover).getByRole("radiogroup", { name: "Items per page" });
+    const twenty = within(sizes).getByRole("radio", { name: "20" });
+    const fifty = within(sizes).getByRole("radio", { name: "50" });
+    expect(twenty).toBeChecked();
+    twenty.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(fifty).toHaveFocus();
+    expect(fifty).toBeChecked();
+    expect(twenty).not.toBeChecked();
 
     expect(JSON.parse(screen.getByTestId("query-out").textContent ?? "")).toMatchObject({
       page: 1,
       perPage: 50,
     });
     await waitFor(() => expect(requestedLimits).toContain("51"));
+    await user.click(twenty);
+    expect(twenty).toBeChecked();
+    expect(JSON.parse(screen.getByTestId("query-out").textContent ?? "")).toMatchObject({
+      page: 1,
+      perPage: 20,
+    });
   });
 
   test("CollectionList restricts sorting to SQL-sortable columns, formats array values as item counts, and renders null booleans as em dash", async () => {

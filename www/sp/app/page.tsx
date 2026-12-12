@@ -81,18 +81,8 @@ export default function HomePage() {
         ]} />
         <h3>See what the compiler builds</h3>
         <p>Filtering by <code>seats</code> adds a <code>seats_queried</code> index to the SQL migration. Switch to “No filter” and watch the index disappear.</p>
-        <p>The build also packages your PHP plugins, minifies browser scripts and creates smaller WebP variants of eligible images.</p>
-      </section>
-
-      <section className="journey-end">
-        <div className="story-inner">
-          <h2>From blogs to full-stack apps.</h2>
-          <p>WordPress started as a blogging tool in 2003. Pages turned it into a content management system, and WooCommerce brought online stores. SpacePress adds app development in TypeScript to the same open-source platform.</p>
-          <p>Run it on a <Link href="/docs/operations/deploy-self-hosted">standard WordPress host</Link>. You keep the PHP, the database and the freedom to move.</p>
-          <a href="#prompt">Back to your prompt ↑</a>
-        </div>
-        <img src={peaks} alt="" />
-        <img src={valley} alt="" />
+        <p>SpacePress packages your PHP plugins, minifies browser scripts and creates smaller WebP variants of eligible images. <Link href="/docs/operations/deploy-self-hosted">Deploy to your own WordPress host →</Link></p>
+        <a className="prompt-return" href="#prompt">Back to your prompt ↑</a>
       </section>
     </div>
   );

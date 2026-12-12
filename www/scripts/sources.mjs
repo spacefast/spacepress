@@ -27,11 +27,12 @@ for (const project of readdirSync(root).sort()) {
   }
 }
 // Keep the homepage snippets identical to the components rendered beside them.
-const component = (name) => literal(readFileSync(join(site, "sp", "components", name + ".tsx"), "utf8").trimEnd());
+const source = (file) => literal(readFileSync(join(site, "sp", file), "utf8").trimEnd());
 mkdirSync(join(site, "sp", "data"), { recursive: true });
-writeFileSync(join(site, "sp", "data", "sources.ts"), `// Written by scripts/sources.mjs from examples/ and sp/components/. Regenerate with bun run bundle.
-export const eventCardSource = ${component("EventCard")};
-export const eventDemoSource = ${component("EventDemo")};
+writeFileSync(join(site, "sp", "data", "sources.ts"), `// Written by scripts/sources.mjs from examples/ and sp/. Regenerate with bun run bundle.
+export const eventCardSource = ${source("components/EventCard.tsx")};
+export const rsvpButtonSource = ${source("components/RsvpButton.tsx")};
+export const mutationSource = ${source("rsvp.ts")};
 export const sources: { path: string; note: string | null; label: string | null; text: string }[] = [
 ${entries.map((e) => `  { path: ${JSON.stringify(e.path)}, note: ${JSON.stringify(e.note)}, label: ${JSON.stringify(e.label)}, text: ${literal(e.text)} },`).join("\n")}
 ];

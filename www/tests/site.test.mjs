@@ -200,8 +200,10 @@ test("the story moves the landscape in layers and keeps the chapter when motion 
   await route.getByRole("link", { name: "CMS" }).press("Enter");
   const atChapter = (id) => page.waitForFunction((id) => {
     const article = document.getElementById(id);
-    return article.tagName === "ARTICLE" &&
-      Math.abs(article.getBoundingClientRect().top - document.querySelector(".journey-route").getBoundingClientRect().bottom) < 1;
+    // A subpixel chapter offset can be within one pixel a frame before smooth scrolling ends.
+    const top = article.getBoundingClientRect().top;
+    const target = document.querySelector(".journey-route").getBoundingClientRect().bottom;
+    return article.tagName === "ARTICLE" && Math.abs(top - target) <= 0.5;
   }, id);
   await atChapter("publishing");
   await page.keyboard.press("Tab");
@@ -292,40 +294,64 @@ test("the feature tour previews permissions, cart totals, scheduling and a publi
   assert.equal(await play.evaluate((element) => element.name), "website");
 });
 
-test("the server component and its source work without JavaScript", async (t) => {
+test("the server component posts the RSVP form without JavaScript", async (t) => {
   const page = await open(t, "/#react", { javaScriptEnabled: false, reducedMotion: "reduce" });
-  const card = page.locator("#react .feature-panel.server-example");
+  const card = page.locator("#react .event-demo");
+  const code = page.locator("#react sp-code:visible");
   const source = readFileSync(new URL("../sp/components/EventCard.tsx", import.meta.url), "utf8");
-  assert.ok(await card.locator("sp-code").isVisible());
-  assert.equal((await card.locator("sp-code").textContent()).trim(), source.trimEnd());
-  const details = card.locator("details");
-  const answer = details.getByText("A blanket and a red flashlight.");
-  assert.ok(await answer.isVisible());
-  await details.locator("summary").press("Enter");
-  assert.ok(await answer.isHidden());
-  await details.locator("summary").press("Enter");
-  assert.ok(await answer.isVisible());
+  assert.equal((await code.textContent()).trim(), source.trimEnd());
+  const seats = card.getByRole("spinbutton", { name: "Seats" });
+  await seats.fill("3");
+  const post = page.waitForResponse("**/wp-json/spacepress/v1/actions/previewRsvp");
+  await card.getByRole("button", { name: "Try RSVP" }).press("Enter");
+  assert.equal((await post).status(), 303);
+  await card.getByText("2 of 5 left").waitFor();
+  assert.equal(await seats.inputValue(), "3");
+  assert.ok(await seats.evaluate((el) => el.getBoundingClientRect().top < innerHeight));
 });
 
-test("visitors can try the RSVP component and correct a query in the browser compiler", async (t) => {
-  const page = await open(t, "/", { viewport: { width: 390, height: 844 } });
+test("the RSVP form and client button share one mutation across source views", async (t) => {
+  const page = await open(t, "/#react", { viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
   const chapter = page.locator("#react");
+  const card = chapter.locator(".event-demo");
   const height = () => chapter.evaluate((el) => el.offsetHeight);
   const initial = await height();
-  assert.ok(await chapter.getByRole("radio", { name: "Event card" }).isChecked());
-  await chapter.getByRole("radio", { name: "RSVP button" }).check();
-  const demo = chapter.locator(".client-example .event-demo");
-  const source = readFileSync(new URL("../sp/components/EventDemo.tsx", import.meta.url), "utf8");
-  assert.equal(await chapter.locator("sp-code:visible").getAttribute("data-sp-source"), source.trimEnd());
+  const seats = card.getByRole("spinbutton", { name: "Seats" });
+  const submit = card.getByRole("button", { name: "Try RSVP" });
+  assert.ok(await chapter.getByRole("radio", { name: "Form" }).isChecked());
+  await seats.fill("4");
+  const endpoint = "**/wp-json/wp-abilities/v1/abilities/spacepress-site/preview-rsvp/run";
+  const request = page.waitForResponse(endpoint);
+  await submit.click();
+  assert.deepEqual(await (await request).json(), { seats: 4, remaining: 1 });
+  await card.getByText("1 of 5 left").waitFor();
+  for (const [label, path] of [["Client action", "components/RsvpButton.tsx"], ["Mutation", "rsvp.ts"], ["Form", "components/EventCard.tsx"]]) {
+    await chapter.getByRole("radio", { name: label, exact: true }).check();
+    const source = readFileSync(new URL("../sp/" + path, import.meta.url), "utf8");
+    assert.equal(await chapter.locator("sp-code:visible").getAttribute("data-sp-source"), source.trimEnd());
+    const href = await chapter.locator(".journey-links a:visible").getAttribute("href");
+    assert.equal(new URL(href, base).searchParams.get("file"), "sp/" + path);
+    assert.equal(await seats.inputValue(), "4");
+    assert.equal(await card.getByRole("status").innerText(), "1 of 5 left");
+    assert.equal(await height(), initial);
+  }
+  await seats.fill("6");
+  await submit.click();
+  assert.ok(await seats.evaluate((el) => !el.validity.valid));
+  const invalid = await page.request.post(base + "/wp-json/spacepress/v1/actions/previewRsvp", { data: { seats: 1.5 } });
+  assert.equal(invalid.status(), 422);
+  await seats.fill("2");
+  await page.route(endpoint, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await submit.click();
+  await card.getByRole("alert").waitFor();
+  await submit.click();
+  await card.getByText("3 of 5 left").waitFor();
+  assert.ok(await card.getByRole("alert").isHidden());
   assert.equal(await height(), initial);
-  const demoHeight = await demo.evaluate((el) => el.offsetHeight);
-  await page.getByRole("button", { name: "RSVP", exact: true }).click();
-  await demo.getByText("4 spots left").waitFor();
-  assert.equal(await demo.evaluate((el) => el.offsetHeight), demoHeight);
-  await page.getByRole("button", { name: "Cancel RSVP" }).click();
-  await demo.getByText("5 spots left").waitFor();
-  await chapter.getByRole("radio", { name: "Event card" }).check();
-  assert.equal(await height(), initial);
+});
+
+test("visitors can correct a query in the browser compiler", async (t) => {
+  const page = await open(t, "/", { viewport: { width: 390, height: 844 } });
   const editorTop = () => page.locator(".try-check .sp-sb-grid").evaluate((el) => el.offsetTop);
   const initialTop = await editorTop();
   await page.getByRole("button", { name: "Missing field" }).click();

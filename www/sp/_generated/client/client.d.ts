@@ -917,6 +917,13 @@ export interface ExampleFilter {
 	NOT?: ExampleFilter;
 }
 export type ExampleOrder = Partial<Record<"id" | "name" | "title" | "summary" | "repo" | "path" | "position" | "stars" | "starsAt" | "author" | "createdAt" | "updatedAt" | "deletedAt" | "deletedBy", "asc" | "desc">> | string;
+export interface PreviewRsvpInput {
+	seats: number;
+}
+export type PreviewRsvpOutput = {
+	seats: number;
+	remaining: number;
+};
 export interface ShareInput {
 	example: string;
 	files: unknown;
@@ -964,6 +971,10 @@ export interface Collections {
 }
 export interface Globals {}
 export interface Actions {
+	previewRsvp: {
+		input: PreviewRsvpInput;
+		output: PreviewRsvpOutput;
+	};
 	share: {
 		input: ShareInput;
 		output: ShareOutput;
@@ -978,6 +989,9 @@ export declare const SCHEMA: {
 	readonly app: "spacepress-site";
 	readonly abilities: {
 		readonly actions: {
+			readonly previewRsvp: {
+				readonly ability: "preview-rsvp";
+			};
 			readonly share: {
 				readonly ability: "share";
 			};
@@ -1053,7 +1067,7 @@ export declare const SCHEMA: {
 		};
 	};
 	readonly globals: readonly [];
-	readonly actions: readonly ["share", "refreshStarsNow"];
+	readonly actions: readonly ["previewRsvp", "share", "refreshStarsNow"];
 	readonly buckets: readonly [];
 };
 export type SchemaDescriptor = typeof SCHEMA;

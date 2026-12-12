@@ -76,6 +76,7 @@ export declare const api: {
     readonly list: (query?: LiveListQuery<Collections["examples"]>) => LiveQueryRef<Collections["examples"]["row"][]>;
     readonly get: (id: number | string, query?: LiveGetQuery<Collections["examples"]>) => LiveQueryRef<Collections["examples"]["row"]>;
   };
+  readonly previewRsvp: ActionRef<Actions["previewRsvp"]["input"], Actions["previewRsvp"]["output"], "mutation">;
   readonly share: ActionRef<Actions["share"]["input"], Actions["share"]["output"], "mutation">;
   readonly refreshStarsNow: ActionRef<Actions["refreshStarsNow"]["input"], Actions["refreshStarsNow"]["output"], "mutation">;
 };

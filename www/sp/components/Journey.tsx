@@ -2,12 +2,9 @@ import { Link } from "spacepress/app";
 import { Code } from "./Code";
 import { CopyButton } from "./CopyButton";
 import { EventCard } from "./EventCard";
-import { eventCardSource, eventDemoSource } from "../data/sources";
+import { eventCardSource, rsvpButtonSource, mutationSource } from "../data/sources";
 import { scaffoldCommand } from "../data/scaffold";
-import { EventDemo } from "./EventDemo";
 import { ApiDemo, PublishingDemo, ScheduleDemo, StoreDemo } from "./FeatureDemos";
-import peaks from "../art/peaks.png";
-import valley from "../art/valley.png";
 import saturn from "../art/saturn.png";
 import stars from "../art/night-stars.png";
 import mountains from "../art/night-range.png";
@@ -128,37 +125,42 @@ const features = [
   },
 ] as const;
 
+const componentFiles = [
+  { id: "form", label: "Form", folder: "components/", path: "EventCard.tsx", code: eventCardSource },
+  { id: "client", label: "Client action", folder: "components/", path: "RsvpButton.tsx", code: rsvpButtonSource },
+  { id: "mutation", label: "Mutation", folder: "", path: "rsvp.ts", code: mutationSource },
+] as const;
+
 function ComponentExample() {
   return (
     <fieldset className="component-example">
-      <legend className="sp-sr-only">Choose a component</legend>
-      <label><input type="radio" name="component" value="server" checked />Event card</label>
-      <label><input type="radio" name="component" value="client" />RSVP button</label>
-      <div className="feature-panel server-example">
-        <Code file="EventCard.tsx" lang="tsx" code={eventCardSource} />
+      <legend className="sp-sr-only">RSVP source files</legend>
+      <div className="component-switch">
+        {componentFiles.map((file) => (
+          <label key={file.id}>
+            <input type="radio" name="component" value={file.id} checked={file.id === "form"} />
+            {file.label}
+          </label>
+        ))}
+      </div>
+      <div className="feature-panel">
+        <div className="feature-source">
+          {componentFiles.map((file) => (
+            <div key={file.id} data-source={file.id}>
+              <Code file={file.path} code={file.code} />
+            </div>
+          ))}
+        </div>
         <div className="demo-surface event-demo">
-          <div className="event-art"><img src={peaks} alt="" /><img src={valley} alt="" /></div>
           <EventCard />
-          <small>Server component · HTML only</small>
         </div>
       </div>
-      <div className="feature-panel client-example">
-        <Code file="EventDemo.tsx" lang="tsx" code={eventDemoSource} />
-        <div className="demo-surface event-demo">
-          <div className="event-art"><img src={peaks} alt="" /><img src={valley} alt="" /></div>
-          <section>
-            <h4>Perseid meteor shower</h4>
-            <p>August 12 · Sunset Ridge</p>
-            <EventDemo />
-          </section>
-          <small>WordPress Interactivity API · RSVP stays in this tab</small>
-        </div>
-      </div>
-      <div className="journey-links server-example">
-        <Link href="/play?example=website&file=sp%2Fcomponents%2FEventCard.tsx">Open EventCard.tsx in Playground →</Link>
-      </div>
-      <div className="journey-links client-example">
-        <Link href="/play?example=website&file=sp%2Fcomponents%2FEventDemo.tsx">Open EventDemo.tsx in Playground →</Link>
+      <div className="journey-links">
+        {componentFiles.map((file) => (
+          <span key={file.id} data-source={file.id}>
+            <Link href={`/play?example=website&file=sp/${file.folder}${file.path}`}>Open {file.label.toLowerCase()} in Playground →</Link>
+          </span>
+        ))}
       </div>
     </fieldset>
   );
@@ -201,7 +203,7 @@ export function Journey() {
         <div className="journey-intro">
           <div className="journey-copy">
             <h3>Write React.<br />Zero client JS by default.</h3>
-            <p>SpacePress compiles this card to PHP. The details open with native HTML. Switch to the RSVP button to see how <code>"use client"</code> adds state.</p>
+            <p>The form posts to a SpacePress mutation without JavaScript. Add <code>"use client"</code> to the button to update the seat count without reloading.</p>
           </div>
           <div className="journey-scene"><img src={camp} alt="" /></div>
         </div>

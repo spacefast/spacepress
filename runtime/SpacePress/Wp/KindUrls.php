@@ -35,7 +35,7 @@ final class KindUrls {
 
 	/** @var array<string, array<string, int>> taxonomy => a link a term's `term_link` call ended with (with its trailing slash) => that term ({@see remember()}) */
 	private array $links = array();
-	/** @var array<string, array<int, string>> Links already checked for feeds requested inside a term_link filter. */
+	/** @var array<string, array<int, string>> Last confirmed page URL per term in this request, used only inside another check. */
 	private array $confirmed = array();
 	/** @var ?array<string, array<string, \WP_Term>> Terms seen by URL during the current check, or null outside a check. */
 	private ?array $confirming = null;
@@ -616,23 +616,19 @@ final class KindUrls {
 		if ( ! $term instanceof \WP_Term ) {
 			return null;
 		}
+		// Invalidate only the term being checked. Another taxonomy_feed_link filter may
+		// ask for an unrelated feed between building a child's link and checking it.
 		unset( $this->confirmed[ $taxonomy ][ $id ] );
-		$nested           = doing_filter( 'term_link' );
 		$this->confirming = array();
 		try {
 			$now = get_term_link( $term );
 		} finally {
 			$this->confirming = null;
-			if ( ! $nested ) {
-				$this->confirmed = array();
-			}
 		}
 		if ( ! is_string( $now ) || trailingslashit( $now ) !== $own ) {
 			return null;
 		}
-		if ( $nested ) {
-			$this->confirmed[ $taxonomy ][ $id ] = $own;
-		}
+		$this->confirmed[ $taxonomy ][ $id ] = $own;
 
 		return $term;
 	}

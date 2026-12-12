@@ -259,8 +259,10 @@ A plugin can ask for the parent's feed while building a child's page link, even 
 the child's link. Both calls must give it the same parent feed. For example, when a child is named
 `feed`, the parent feed ends in `/feed/rss2/`. Returning core's `/feed/` on the second call would
 send readers to the child's HTML page and could leave the child feed at `/feed/rss2/feed/`, a 404.
-SpacePress remembers the page URL it confirmed for each nested feed. During a check it records the
-terms seen in that pass separately. A nested feed uses the local feed address only if the taxonomy,
+SpacePress keeps the last confirmed page URL for each term during the request. Checking a term
+clears only that term's entry. A plugin can ask for an unrelated feed on `taxonomy_feed_link`
+before the child's check without losing the parent's URL. Each check records the terms it sees
+separately. A nested feed uses the local feed address only if the taxonomy,
 term ID and page URL seen again match a confirmed result. A new or changed mapping keeps core's
 link. An exception propagates, and the check ends in `finally`.
 

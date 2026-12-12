@@ -64,8 +64,18 @@ if (isset($_SERVER['HTTP_X_TEST_NESTED'])) {
             }
             return $link;
         };
+        // Another plugin asks for a tag's feed between building the child's page link
+        // and checking its feed link. The parent's confirmed address must survive.
+        $other = static function ($link, $format, $taxonomy) {
+            if ('sp_areas' === $taxonomy) {
+                get_term_feed_link(get_term_by('slug', 'cli', 'sp_tags'), 'sp_tags');
+            }
+            return $link;
+        };
         add_filter('term_link', $collect, 20, 2);
+        add_filter('taxonomy_feed_link', $other, 5, 3);
         $feed = get_term_feed_link($child, 'sp_areas');
+        remove_filter('taxonomy_feed_link', $other, 5);
         remove_filter('term_link', $collect, 20);
         echo '<a id="parent-feed" href="', esc_url($parent), '">Parent RSS</a>';
         echo '<a id="child-feed" href="', esc_url($feed), '">Child RSS</a>';

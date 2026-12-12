@@ -1,12 +1,12 @@
 // Builds what the SpacePress site (www/) needs beside its hand-written source:
 //
-//   sp/data/sources.ts      the text of every file in examples/, for the guide (scripts/sources.mjs)
+//   sp/data/sources.ts      source listings for the guide and homepage (scripts/sources.mjs)
 //   public/site.js             browser/site.js bundled: the code and tree drawing, and <sp-play>
 //   public/compiler.wasm       the compiler built for the browser
 //   public/play-data.json      the apps the playground can load (scripts/run-data.ts)
 //   public/playground-plugins/ SpacePress's shared plugins as zips, for "Run in WordPress"
 //
-// All of it is git-ignored. Run `bun scripts/build.mjs` after changing browser/ or examples/;
+// All of it is git-ignored. Run `bun scripts/build.mjs` after changing browser/, examples/ or the homepage demo components;
 // `spacepress dev` rebuilds the pages itself. Build the compiler wasm and showcase zips first
 // with `npm run wasm && npm run showcase` in www/.
 import { readFileSync, writeFileSync, statSync, mkdirSync, copyFileSync, existsSync, readdirSync, rmSync, renameSync } from "node:fs";
@@ -52,13 +52,13 @@ for (const slug of ["spacepress-runtime", "spacepress-identity", "spacepress-adm
 
 // One script file. The highlighter ships 240 grammars and 70 themes, each behind its own
 // `import()`; under `spacepress dev` every file costs a WordPress request, and 28 of them delayed the
-// code panes. So only the grammars these apps and their build output use, and the two themes, are
+// code panes. So only the grammars these apps and their build output use, and their themes, are
 // kept, and without `splitting` Bun puts them in the same file. Any other language is shown as
 // plain text by the library.
 const keep = {
   "@shikijs/langs": ["typescript", "tsx", "javascript", "jsx", "json", "css", "sql", "php", "html", "xml", "markdown", "yaml", "shellscript"],
   "@pierre/theme": ["pierre-dark", "pierre-light"],
-  "@shikijs/themes": [],
+  "@shikijs/themes": ["github-dark-default"],
   "@pierre/highlights/themes": [],
 };
 // The library can also highlight with a second engine (oniguruma as 600 KB of wasm) and a second

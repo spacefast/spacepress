@@ -1,6 +1,8 @@
 import { Link } from "spacepress/app";
 import { Code } from "./Code";
-import { CodeDialog } from "./CodeDialog";
+import { CopyButton } from "./CopyButton";
+import { EventCard } from "./EventCard";
+import { eventCardSource, eventDemoSource } from "../data/sources";
 import { scaffoldCommand } from "../data/scaffold";
 import { EventDemo } from "./EventDemo";
 import { ApiDemo, PublishingDemo, ScheduleDemo, StoreDemo } from "./FeatureDemos";
@@ -20,20 +22,6 @@ import earth from "../art/night-earth.png";
 import moon from "../art/moon.png";
 import wapuu from "../art/spacepress-wapuu.webp";
 
-const rsvp = `"use client";
-
-import { useState } from "react";
-
-export function RSVP() {
-  const [going, setGoing] = useState(false);
-
-  return (
-    <button onClick={() => setGoing(!going)}>
-      {going ? "Cancel RSVP" : "RSVP"}
-    </button>
-  );
-}`;
-
 const publishing = `import { collection, f } from "spacepress";
 
 const staff = ["editor", "admin"];
@@ -46,8 +34,9 @@ export const guides = collection({
 }, {
   sync: "content/guides/*.md",
   access: {
-    read: (ctx) => staff.includes(ctx.user?.role ?? "")
-      ? true : { status: "published" },
+    read: (ctx) =>
+      staff.includes(ctx.user?.role ?? "")
+        ? true : { status: "published" },
     create: "editor",
     update: "editor",
   },
@@ -70,7 +59,8 @@ export const prints = product({
 
 export const orders = order();`;
 
-const schedule = `import { job, mutation, table, f } from "spacepress";
+const schedule = `import { job, mutation, table, f }
+  from "spacepress";
 
 export const events = table({
   open: f.boolean().default(false),
@@ -95,54 +85,97 @@ export const schedule = mutation({ access: "admin" },
 const posts = `import { extend } from "spacepress";
 
 export const posts = extend("posts", {
+  label: "Posts",
   sync: "content/posts/*.md",
-  comments: {
-    moderation: "first-time",
-    threaded: 2,
-  },
-});
+  comments: { moderation: "first-time", threaded: 2 },
+});`;
 
-// Fetch from a browser on the same site
-// GET /wp-json/spacepress/v1/posts?limit=3`;
+const request = `const response = await fetch(
+  "/wp-json/spacepress/v1/posts?limit=3",
+  { credentials: "omit" }
+);
+const { data } = await response.json();
+const posts = data.map(({ title, slug }) =>
+  ({ title, slug })
+);`;
+
+const commands = scaffoldCommand + "\ncd my-app\nnpx spacepress check\nnpm run dev";
 
 const features = [
   {
-    id: "react", label: "React", art: camp,
-    name: "React components",
-    title: "Write React. Send less JavaScript.",
-    copy: "This RSVP button uses React state. SpacePress renders the seat count in PHP and handles clicks with the WordPress Interactivity API. Your browser skips the React runtime.",
-    file: "sp/components/RSVP.tsx", code: rsvp,
-    href: "/play?example=website&file=sp%2Fcomponents%2FEventDemo.tsx",
-  },
-  {
     id: "publishing", label: "CMS", art: dome,
-    name: "Content and permissions",
-    title: "Keep drafts and editor notes private.",
-    copy: "Write guides in WordPress or sync Markdown from Git. Set access rules on a whole collection or a single field. Switch to Editor to see what visitors can’t read.",
-    file: "sp/guides.ts", code: publishing, href: "/play?example=full-site",
+    title: "Choose who sees each field.",
+    copy: "Sync Markdown with WordPress. Switch roles to see the same collection with and without drafts and private notes.",
+    file: "sp/guides.ts", code: publishing, href: "/play?example=full-site", link: "Explore the editorial site",
   },
   {
     id: "commerce", label: "Store", art: shop,
-    name: "WooCommerce",
-    title: "Give your site a checkout.",
-    copy: "Define products in TypeScript and sync the catalog from Markdown. WooCommerce handles stock, checkout and orders in the same WordPress dashboard. Try the sample cart.",
-    file: "sp/shop.ts", code: store, href: "/play?example=drive-store",
+    title: "Run a store with WooCommerce.",
+    copy: "Define products and orders in TypeScript. WooCommerce handles inventory and checkout. Change the quantity in this sample cart.",
+    file: "sp/shop.ts", code: store, href: "/play?example=drive-store", link: "Explore the store",
   },
   {
     id: "jobs", label: "Jobs", art: pad,
-    name: "Background jobs",
-    title: "Open bookings while you’re away.",
-    copy: "Queue a TypeScript function to run later. WordPress Action Scheduler keeps the job after the request ends. Set a retry limit and preview when registration opens.",
-    file: "sp/server.ts", code: schedule, href: "/play?example=todo&file=sp%2Fserver.ts",
+    title: "Schedule work for later.",
+    copy: "Set a delay and a retry limit in TypeScript. WordPress Action Scheduler keeps the job queued after the request ends.",
+    file: "sp/server.ts", code: schedule, href: "/play?example=todo&file=sp%2Fserver.ts", link: "Explore background jobs",
   },
   {
     id: "api", label: "API", art: satellite,
-    name: "Typed APIs",
-    title: "Use the same data in another app.",
-    copy: "SpacePress generates REST endpoints, a typed client and an OpenAPI spec from your schema. Fetch this site’s public posts to see the titles and slugs your app could use.",
-    file: "sp/schema.ts", code: posts, href: "/play?example=website&file=sp%2Fschema.ts",
+    title: "One schema. A typed client and a REST API.",
+    copy: "SpacePress generates an OpenAPI spec from your schema. Send a live request to this site’s WordPress blog and inspect the response.",
+    file: "sp/schema.ts", code: posts, href: "/play?example=website&file=sp%2Fschema.ts", link: "Explore this site’s schema",
   },
 ] as const;
+
+function ComponentExample() {
+  return (
+    <fieldset className="component-example">
+      <legend className="sp-sr-only">Choose a component</legend>
+      <label><input type="radio" name="component" value="server" checked />Event card</label>
+      <label><input type="radio" name="component" value="client" />RSVP button</label>
+      <div className="feature-panel server-example">
+        <Code file="EventCard.tsx" lang="tsx" code={eventCardSource} />
+        <div className="demo-surface event-demo">
+          <div className="event-art"><img src={peaks} alt="" /><img src={valley} alt="" /></div>
+          <EventCard />
+          <small>Server component · HTML only</small>
+        </div>
+      </div>
+      <div className="feature-panel client-example">
+        <Code file="EventDemo.tsx" lang="tsx" code={eventDemoSource} />
+        <div className="demo-surface event-demo">
+          <div className="event-art"><img src={peaks} alt="" /><img src={valley} alt="" /></div>
+          <section>
+            <h4>Perseid meteor shower</h4>
+            <p>August 12 · Sunset Ridge</p>
+            <EventDemo />
+          </section>
+          <small>WordPress Interactivity API · RSVP stays in this tab</small>
+        </div>
+      </div>
+      <div className="journey-links server-example">
+        <Link href="/play?example=website&file=sp%2Fcomponents%2FEventCard.tsx">Open EventCard.tsx in Playground →</Link>
+      </div>
+      <div className="journey-links client-example">
+        <Link href="/play?example=website&file=sp%2Fcomponents%2FEventDemo.tsx">Open EventDemo.tsx in Playground →</Link>
+      </div>
+    </fieldset>
+  );
+}
+
+function Terminal() {
+  return (
+    <figure className="cli-terminal">
+      <figcaption>Terminal <span>Local setup example</span></figcaption>
+      <CopyButton text={commands} label="Copy" description="Copy Terminal" variant="code" />
+      <pre>{commands.split("\n").map((command) => (
+        <span key={command}><b>$ </b>{command}{"\n"}</span>
+      ))}</pre>
+      <pre className="cli-output">Website:   <span>http://localhost:8787/</span>{"\n"}WordPress: <span>http://localhost:8787/wp-admin/</span>{"\n\n"}Sources changed; rebuilding…{"\n"}<b>Updated.</b></pre>
+    </figure>
+  );
+}
 
 export function Journey() {
   return (
@@ -158,42 +191,53 @@ export function Journey() {
         </div>
       </div>
       <nav className="journey-route" id="features" aria-label="Feature chapters">
+        <a href="#react">React</a>
         {features.map((feature) => (
           <a key={feature.id} href={"#" + feature.id}>{feature.label}</a>
         ))}
         <a href="#wapuu">Studio</a>
       </nav>
+      <article className="journey-chapter" id="react">
+        <div className="journey-intro">
+          <div className="journey-copy">
+            <h3>Write React.<br />Zero client JS by default.</h3>
+            <p>SpacePress compiles this card to PHP. The details open with native HTML. Switch to the RSVP button to see how <code>"use client"</code> adds state.</p>
+          </div>
+          <div className="journey-scene"><img src={camp} alt="" /></div>
+        </div>
+        <ComponentExample />
+      </article>
       {features.map((feature) => (
         <article className="journey-chapter" id={feature.id} key={feature.id}>
-          <div className="journey-copy">
-            <span>{feature.name}</span>
-            <h3>{feature.title}</h3>
-            <p>{feature.copy}</p>
-            {feature.id === "react" ? <EventDemo sky={valley} mountains={peaks} /> : null}
+          <div className="journey-intro">
+            <div className="journey-copy">
+              <h3>{feature.title}</h3>
+              <p>{feature.copy}</p>
+            </div>
+            <div className="journey-scene">
+              <img src={feature.art} alt="" />
+              {feature.id === "jobs" ? <img className="journey-rocket" src={rocket} alt="" /> : null}
+            </div>
+          </div>
+          <div className="feature-panel">
+            <div className="feature-source">
+              <Code file={feature.file} lang="ts" code={feature.code} />
+              {feature.id === "api" ? <Code file="client.js" lang="js" code={request} /> : null}
+            </div>
             {feature.id === "publishing" ? <PublishingDemo /> : null}
             {feature.id === "commerce" ? <StoreDemo planet={saturn} /> : null}
             {feature.id === "jobs" ? <ScheduleDemo /> : null}
             {feature.id === "api" ? <ApiDemo /> : null}
-            <div className="journey-links">
-              <CodeDialog name={feature.name}>
-                <Code file={feature.file} lang={feature.file.endsWith(".tsx") ? "tsx" : "ts"} code={feature.code} />
-              </CodeDialog>
-              <Link href={feature.href}>Open in Playground →</Link>
-            </div>
           </div>
-          <div className="journey-scene">
-            <img src={feature.art} alt="" />
-            {feature.id === "jobs" ? <img className="journey-rocket" src={rocket} alt="" /> : null}
-          </div>
+          <div className="journey-links"><Link href={feature.href}>{feature.link} in Playground →</Link></div>
         </article>
       ))}
       <article className="journey-chapter" id="wapuu">
         <div className="journey-copy" id="cli">
-          <span>SpacePress CLI + WordPress Studio</span>
-          <h3>Run the whole app on your laptop.</h3>
-          <p>With Node.js 22 or later, create a project with one command. The starter includes <code>AGENTS.md</code>, skills and a local MCP configuration so your agent can check its work with the SpacePress compiler.</p>
-          <Code file="Terminal" lang="sh" code={scaffoldCommand + "\ncd my-app\nnpx spacepress check\nnpm run dev"} />
-          <p><code>npm run dev</code> starts WordPress in <a href="https://wordpress.studio/">Studio</a>, installs the plugins, applies SQL migrations and prints your local URL.</p>
+          <h3>Run WordPress locally with Studio.</h3>
+          <p>Start with Node.js 22 or later. The CLI sets up <code>AGENTS.md</code>, skills and a local MCP configuration for your coding agent.</p>
+          <Terminal />
+          <p><code>npm run dev</code> starts <a href="https://wordpress.studio/">WordPress Studio</a>, installs plugins and applies migrations. Save an edit to rebuild.</p>
         </div>
         <div className="journey-scene">
           <img src={wapuu} alt="Wapuu in a SpacePress astronaut suit hugging the WordPress globe" />

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
+import { Compiler } from "../lib/compiler.ts";
 
 const base = new URL(process.env.SITE_URL).origin;
 let browser;
@@ -111,6 +112,9 @@ test("the homepage copies the edited idea and the SpacePress setup for a coding 
 
 test("the CLI section copies a complete local setup", async (t) => {
   const page = await open(t, "/", { permissions: ["clipboard-read", "clipboard-write"] });
+  const output = await page.locator(".cli-output").textContent();
+  assert.ok(output.includes("http://localhost:8787/wp-admin/"));
+  assert.ok(output.includes("Sources changed; rebuilding…"));
   await page.getByRole("button", { name: "Copy Terminal" }).click();
   const commands = await page.evaluate(() => navigator.clipboard.readText());
   assert.match(commands, /^npm create spacepress@\S+ my-app\ncd my-app\nnpx spacepress check\nnpm run dev$/);
@@ -210,7 +214,7 @@ test("the story moves the landscape in layers and keeps the chapter when motion 
   await route.getByRole("link", { name: "Studio" }).click();
   await atChapter("wapuu");
   await story.getByRole("img", { name: /Wapuu/ }).evaluate((img) => img.decode());
-  const heading = story.getByRole("heading", { name: "Run the whole app on your laptop." });
+  const heading = story.getByRole("heading", { name: "Run WordPress locally with Studio." });
   const before = await heading.boundingBox();
   await page.emulateMedia({ reducedMotion: "reduce" });
   await atChapter("wapuu");
@@ -232,17 +236,20 @@ test("the feature tour previews permissions, cart totals, scheduling and a publi
   const tour = page.getByRole("region", { name: "SpacePress features" });
   const heights = () => tour.getByRole("article").evaluateAll((els) => els.map((el) => el.offsetHeight));
   const initial = await heights();
-  for (const chapter of await tour.getByRole("article").filter({ has: page.getByText("View code") }).all()) {
-    const button = chapter.getByRole("button", { name: "View code" });
-    await button.click();
-    const dialog = chapter.getByRole("dialog");
-    await dialog.locator("sp-code.sp-drawn").waitFor();
-    assert.ok(await dialog.locator("sp-code").getAttribute("data-sp-source"));
-    assert.deepEqual(await heights(), initial);
-    await page.keyboard.press("Escape");
-    assert.ok(await button.evaluate((el) => document.activeElement === el));
+  const visibleCode = tour.locator("sp-code:visible");
+  assert.deepEqual(await visibleCode.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("file"))),
+    ["EventCard.tsx", "sp/guides.ts", "sp/shop.ts", "sp/server.ts", "sp/schema.ts", "client.js"]);
+  const compiler = await Compiler.load(readFileSync(new URL("../public/compiler.wasm", import.meta.url)));
+  for (const block of await tour.locator('sp-code[file^="sp/"]').all()) {
+    const file = await block.getAttribute("file");
+    const source = await block.getAttribute("data-sp-source");
+    assert.ok(source, file);
+    const { check } = compiler.compile({ name: "sandbox", files: {
+      "spacepress.config.ts": 'import { defineConfig } from "spacepress"; export default defineConfig({ name: "sandbox" });',
+      [file]: source,
+    } });
+    assert.ok(check.ok, JSON.stringify(check.diagnostics));
   }
-  assert.equal(await tour.getByRole("button", { name: "View code" }).count(), 5);
   const draft = tour.getByText("August sky map");
   assert.ok(await draft.isHidden());
   await tour.getByRole("button", { name: "Editor" }).click();
@@ -260,30 +267,65 @@ test("the feature tour previews permissions, cart totals, scheduling and a publi
 
   await tour.getByRole("combobox").selectOption("60");
   await tour.getByText("7:00 PM").waitFor();
-  const response = page.waitForResponse("**/wp-json/spacepress/v1/posts?limit=3");
-  await tour.getByRole("button", { name: "Fetch posts" }).click();
+  const api = tour.locator(".demo-api");
+  await api.getByText("200", { exact: true }).waitFor();
+  const firstResult = JSON.parse(await api.locator("pre").textContent());
+  const endpoint = "**/wp-json/spacepress/v1/posts?limit=3";
+  const send = api.getByRole("button", { name: "Send request" });
+  await page.route(endpoint, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await send.click();
+  await api.getByText("503", { exact: true }).waitFor();
+  await api.getByText(/Try sending the request again/).waitFor();
+  const response = page.waitForResponse(endpoint);
+  await send.click();
   const { data } = await (await response).json();
   const posts = data.map(({ title, slug }) => ({ title, slug }));
-  await tour.getByText(JSON.stringify(posts, null, 2), { exact: true }).waitFor();
+  assert.deepEqual(firstResult, posts);
+  await api.getByText(JSON.stringify(posts, null, 2), { exact: true }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
   assert.deepEqual(await heights(), initial);
-  await tour.locator("#api").getByRole("link", { name: /Open in Playground/ }).click();
+  await tour.locator("#api").getByRole("link", { name: /schema in Playground/ }).click();
   const play = page.locator("sp-play[data-ready]");
   await play.waitFor();
   assert.equal(await play.evaluate((element) => element.source), "sp/schema.ts");
   assert.equal(await play.evaluate((element) => element.name), "website");
 });
 
+test("the server component and its source work without JavaScript", async (t) => {
+  const page = await open(t, "/#react", { javaScriptEnabled: false, reducedMotion: "reduce" });
+  const card = page.locator("#react .feature-panel.server-example");
+  const source = readFileSync(new URL("../sp/components/EventCard.tsx", import.meta.url), "utf8");
+  assert.ok(await card.locator("sp-code").isVisible());
+  assert.equal((await card.locator("sp-code").textContent()).trim(), source.trimEnd());
+  const details = card.locator("details");
+  const answer = details.getByText("A blanket and a red flashlight.");
+  assert.ok(await answer.isVisible());
+  await details.locator("summary").press("Enter");
+  assert.ok(await answer.isHidden());
+  await details.locator("summary").press("Enter");
+  assert.ok(await answer.isVisible());
+});
+
 test("visitors can try the RSVP component and correct a query in the browser compiler", async (t) => {
   const page = await open(t, "/", { viewport: { width: 390, height: 844 } });
-  const demo = page.locator(".event-demo");
+  const chapter = page.locator("#react");
+  const height = () => chapter.evaluate((el) => el.offsetHeight);
+  const initial = await height();
+  assert.ok(await chapter.getByRole("radio", { name: "Event card" }).isChecked());
+  await chapter.getByRole("radio", { name: "RSVP button" }).check();
+  const demo = chapter.locator(".client-example .event-demo");
+  const source = readFileSync(new URL("../sp/components/EventDemo.tsx", import.meta.url), "utf8");
+  assert.equal(await chapter.locator("sp-code:visible").getAttribute("data-sp-source"), source.trimEnd());
+  assert.equal(await height(), initial);
   const demoHeight = await demo.evaluate((el) => el.offsetHeight);
   await page.getByRole("button", { name: "RSVP", exact: true }).click();
-  await page.getByText("You’re going! 4 spots left").waitFor();
+  await demo.getByText("4 spots left").waitFor();
   assert.equal(await demo.evaluate((el) => el.offsetHeight), demoHeight);
   await page.getByRole("button", { name: "Cancel RSVP" }).click();
-  await page.getByText("5 spots left").waitFor();
+  await demo.getByText("5 spots left").waitFor();
+  await chapter.getByRole("radio", { name: "Event card" }).check();
+  assert.equal(await height(), initial);
   const editorTop = () => page.locator(".try-check .sp-sb-grid").evaluate((el) => el.offsetTop);
   const initialTop = await editorTop();
   await page.getByRole("button", { name: "Missing field" }).click();
@@ -294,6 +336,12 @@ test("visitors can try the RSVP component and correct a query in the browser com
   const sql = await page.locator(sandbox).evaluate((element) => element.outputs[element.selectedOutput]);
   assert.match(sql, /CREATE TABLE/);
   assert.ok(sql.includes("KEY `seats_queried` (`seats`)"));
+  await page.getByRole("button", { name: "No filter" }).click();
+  await page.waitForFunction((selector) => {
+    const editor = document.querySelector(selector);
+    const migration = editor.outputs[editor.selectedOutput];
+    return migration?.includes("CREATE TABLE") && !migration.includes("seats_queried");
+  }, sandbox);
   assert.equal(await editorTop(), initialTop);
   await page.getByRole("button", { name: "Lint warning" }).click();
   await page.getByRole("button", { name: "Auto-fix" }).click();

@@ -75,12 +75,13 @@ export default function HomePage() {
         <p>Run <code>spacepress check</code> to find the file and line behind a broken query. Try “Missing field” to see the error, then “Lint warning” to let the linter fix the code.</p>
         <Sandbox defaultTab="migration.sql" presets={[
           { label: "Event query", code: eventQuery },
+          { label: "No filter", code: eventQuery.replace("      where: { seats: 5 },\n", "") },
           { label: "Missing field", code: eventQuery.replace("seats: 5", "capacity: 5") },
           { label: "Lint warning", code: lintExample },
         ]} />
         <h3>See what the compiler builds</h3>
-        <p>Filtering by <code>seats</code> adds a <code>seats_queried</code> index to the SQL migration. Delete the <code>where</code> line in “Event query” and watch the index disappear.</p>
-        <p>The build also packages your PHP plugins, minifies browser scripts and converts images to WebP when it saves bytes.</p>
+        <p>Filtering by <code>seats</code> adds a <code>seats_queried</code> index to the SQL migration. Switch to “No filter” and watch the index disappear.</p>
+        <p>The build also packages your PHP plugins, minifies browser scripts and creates smaller WebP variants of eligible images.</p>
       </section>
 
       <section className="journey-end">

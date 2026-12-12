@@ -47,7 +47,7 @@ function sp_admin_pages_relevant() {
  */
 function sp_admin_design_relevant() {
 	$plugin = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
-	if ( $plugin && false === $plugin->schema->frontend() ) {
+	if ( $plugin && null !== $plugin->schema->frontend() ) {
 		return false;
 	}
 	return true;
@@ -161,8 +161,8 @@ function sp_admin_register_menu_items() {
 		}
 	}
 
-	// Design menu for theme & template customization (shown whenever the site has a frontend).
-	if ( sp_admin_design_relevant() && ( current_user_can( 'edit_theme_options' ) || current_user_can( 'switch_themes' ) ) ) {
+	// SpacePress uses the active site’s styles and templates. Theme installation belongs to WordPress.
+	if ( sp_admin_design_relevant() && current_user_can( 'edit_theme_options' ) ) {
 		sp_admin_register_menu_item(
 			'design',
 			array(
@@ -174,48 +174,34 @@ function sp_admin_register_menu_items() {
 			)
 		);
 
-		if ( current_user_can( 'edit_theme_options' ) ) {
-			sp_admin_register_menu_item(
-				'design-styles',
-				array(
-					'to'       => '/design/styles',
-					'label'    => __( 'Styles', 'spacepress-admin' ),
-					'parent'   => 'design',
-					'position' => 10,
-				)
-			);
+		sp_admin_register_menu_item(
+			'design-styles',
+			array(
+				'to'       => '/design/styles',
+				'label'    => __( 'Styles', 'spacepress-admin' ),
+				'parent'   => 'design',
+				'position' => 10,
+			)
+		);
 
-			sp_admin_register_menu_item(
-				'design-navigation',
-				array(
-					'to'       => '/design/navigation',
-					'label'    => __( 'Navigation', 'spacepress-admin' ),
-					'parent'   => 'design',
-					'position' => 20,
-				)
-			);
+		sp_admin_register_menu_item(
+			'design-navigation',
+			array(
+				'to'       => '/design/navigation',
+				'label'    => __( 'Navigation', 'spacepress-admin' ),
+				'parent'   => 'design',
+				'position' => 20,
+			)
+		);
 
-			if ( current_theme_supports( 'block-templates' ) ) {
-				sp_admin_register_menu_item(
-					'design-templates',
-					array(
-						'to'       => '/types/wp_template',
-						'label'    => __( 'Templates', 'spacepress-admin' ),
-						'parent'   => 'design',
-						'position' => 30,
-					)
-				);
-			}
-		}
-
-		if ( current_user_can( 'switch_themes' ) ) {
+		if ( current_theme_supports( 'block-templates' ) ) {
 			sp_admin_register_menu_item(
-				'design-themes',
+				'design-templates',
 				array(
-					'to'       => '/design/themes',
-					'label'    => __( 'Themes', 'spacepress-admin' ),
+					'to'       => '/types/wp_template',
+					'label'    => __( 'Templates', 'spacepress-admin' ),
 					'parent'   => 'design',
-					'position' => 40,
+					'position' => 30,
 				)
 			);
 		}

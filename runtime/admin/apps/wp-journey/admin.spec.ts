@@ -767,7 +767,8 @@ test('restored native WordPress routes persist settings and published content an
     await expect(page.getByRole('row').filter({ hasText: 'SpacePress Admin' })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('native-plugins.png') });
     await page.goto(`${site}/wp-admin/new/design/themes`);
-    await expect(page.getByText('Twenty Twenty-Five', { exact: true }).first()).toBeVisible();
+    await expect(page).toHaveURL(adminAt(site, '/'));
+    await expect(page.getByRole('link', { name: 'Themes', exact: true })).toHaveCount(0);
     const home = page.getByRole('navigation', { name: 'SpacePress', exact: true });
     await page.goto(`${site}/wp-admin/new/`);
     await expect(home.getByRole('region', { name: 'Collections' }).getByRole('link', { name: 'Events', exact: true })).toBeVisible();
@@ -796,6 +797,11 @@ test('restored native WordPress routes persist settings and published content an
     const back = page.getByRole('link', { name: 'Go back', exact: true });
     await expect(back).toBeVisible();
     const canvas = page.frameLocator('iframe[name="editor-canvas"]');
+    const paragraph = canvas.locator('[data-type="core/paragraph"]').filter({ hasText: 'Native WordPress public body' });
+    await expect(paragraph).toBeVisible();
+    await expect(canvas.getByText(/deprecated Classic block/)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    await paragraph.fill('Native WordPress edited body');
     await canvas.getByRole('textbox', { name: 'Add title', exact: true }).fill(`${title} saved`);
     const save = page.getByRole('button', { name: 'Save', exact: true });
     await expect(save).toBeEnabled();
@@ -817,6 +823,8 @@ test('restored native WordPress routes persist settings and published content an
     await expect(page.locator('.editor-sidebar')).toHaveCSS('background-color', 'rgb(20, 20, 20)');
     await expect(save).toHaveCSS('color', 'rgb(20, 20, 20)');
     expect(await titleStyles()).toBe(siteFont);
+    // Resizing mid-transition aborts the browser's snapshot of the old viewport.
+    await page.waitForFunction(() => !('activeViewTransition' in document && document.activeViewTransition));
     await page.setViewportSize({ width: 390, height: 844 });
     // Trial clicks check that the narrow toolbar doesn't cover adjacent actions.
     await page.getByRole('button', { name: 'Document Overview', exact: true }).click({ trial: true });
@@ -825,6 +833,7 @@ test('restored native WordPress routes persist settings and published content an
     await expect(page.getByRole('dialog', { name: 'Save changes before leaving?' })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(canvas.getByRole('textbox', { name: 'Add title', exact: true })).toHaveText(`${title} saved`);
+    await page.waitForFunction(() => !('activeViewTransition' in document && document.activeViewTransition));
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.emulateMedia({ colorScheme: 'light' });
     await page.getByRole('button', { name: 'View', exact: true }).click();
@@ -845,6 +854,7 @@ test('restored native WordPress routes persist settings and published content an
     expect((await savedPost).status()).toBe(200);
     await page.reload();
     await expect(canvas.getByRole('textbox', { name: 'Add title', exact: true })).toHaveText(`${title} saved`);
+    await expect(canvas.locator('[data-type="core/paragraph"]')).toHaveText('Native WordPress edited body');
     const publicPage = await request.get(post.link);
     expect(publicPage.status()).toBe(200);
     expect(await publicPage.text()).toContain(`${title} saved`);
@@ -870,15 +880,22 @@ test('restored native WordPress routes persist settings and published content an
     await host.goto(`${site}/editor-host`);
     const embedded = host.frameLocator('iframe');
     const navigation = embedded.getByRole('navigation', { name: 'Dashboard', exact: true });
-    await navigation.getByRole('button', { name: 'Search' }).click();
+    const options = embedded.getByRole('button', { name: 'Options', exact: true });
+    await options.click();
+    const publishedLink = embedded.getByRole('menuitem', { name: 'View Post', exact: true });
+    await expect(publishedLink).toHaveAttribute('href', post.link);
+    await expect(publishedLink).toHaveAttribute('target', '_blank');
+    await embedded.getByRole('menuitem', { name: 'Search', exact: true }).click();
     await expect(host).toHaveTitle('palette');
     await expect(embedded.getByRole('link', { name: 'Go back' })).toHaveCount(0);
-    for (const width of [390, 320]) {
+    for (const width of [430, 390, 375, 360, 320]) {
         await host.setViewportSize({ width, height: 844 });
-        await expect(embedded.getByRole('button', { name: 'Options', exact: true })).toBeInViewport({ ratio: 1 });
+        await expect(options).toBeInViewport({ ratio: 1 });
+        await expect(embedded.getByRole('link', { name: /^Preview/ })).toBeInViewport({ ratio: 1 });
+        await expect(navigation.getByRole('button', { name: 'Go back' })).toBeInViewport({ ratio: 1 });
         await expect(embedded.getByRole('button', { name: 'Save', exact: true })).toBeInViewport({ ratio: 1 });
     }
-    await navigation.getByRole('button', { name: 'Admin' }).click();
+    await navigation.getByRole('button', { name: 'Go back' }).click();
     await expect(host).toHaveTitle('admin');
     await host.close();
 

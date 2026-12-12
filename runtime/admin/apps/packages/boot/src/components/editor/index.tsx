@@ -1,13 +1,15 @@
 import clsx from 'clsx';
-import { Button, IconButton } from '@wordpress/ui';
-import { chevronLeft, search } from '@wordpress/icons';
+import { IconButton } from '@wordpress/ui';
+import { arrowLeft, external, search } from '@wordpress/icons';
 import { reportEditor, requestNavigation, useNavigationHost } from '../../host-navigation';
 import { lazy, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, useLinkProps } from '@wordpress/route';
 import { unlock, SiteIconBackButton } from '@spacepress-admin/admin-toolkit';
-import { privateApis as editorPrivateApis } from '@wordpress/editor';
+import { store as coreStore } from '@wordpress/core-data';
+import { useSelect } from '@wordpress/data';
+import { PluginMoreMenuItem, store as editorStore, privateApis as editorPrivateApis } from '@wordpress/editor';
 import { __ } from '@wordpress/i18n';
-import { useMergeRefs, useRefEffect, usePrevious } from '@wordpress/compose';
+import { useMediaQuery, useMergeRefs, useRefEffect, usePrevious } from '@wordpress/compose';
 import '../media-modal';
 import './content-fields-panel';
 import './style.scss';
@@ -29,8 +31,27 @@ type SiteEditorProps = {
 	editLink?: string | null;
 };
 
+function PublishedLink() {
+	const { permalink, label } = useSelect( ( select ) => {
+		const editor = select( editorStore );
+		const type = select( coreStore ).getPostType( editor.getCurrentPostType() );
+		return {
+			permalink: type && editor.isCurrentPostPublished() && editor.getPermalink(),
+			label: type?.labels?.view_item,
+		};
+	}, [] );
+	if ( ! permalink ) return null;
+	const link = { href: permalink, target: '_blank', rel: 'noopener noreferrer' };
+	return (
+		<PluginMoreMenuItem icon={ external } { ...link }>
+			{ label || __( 'View post', 'spacepress-admin' ) }
+		</PluginMoreMenuItem>
+	);
+}
+
 function EditorNavigation( { to }: { to: string } ) {
 	const host = useNavigationHost();
+	const narrow = useMediaQuery( '(max-width: 600px)' );
 	useEffect( () => {
 		if ( ! host ) return;
 		reportEditor( true );
@@ -42,24 +63,17 @@ function EditorNavigation( { to }: { to: string } ) {
 	if ( ! host.compact ) return null;
 	return (
 		<nav className="spacepress-editor-navigation" aria-label={ __( 'Dashboard', 'spacepress-admin' ) }>
-			<Button
-				variant="minimal"
-				tone="neutral"
-				size="compact"
-				aria-label={ __( 'Admin', 'spacepress-admin' ) }
-				onClick={ () => requestNavigation( 'admin' ) }
-			>
-				<Button.Icon icon={ chevronLeft } />
-				<span>{ __( 'Admin', 'spacepress-admin' ) }</span>
-			</Button>
 			<IconButton
 				variant="minimal"
 				tone="neutral"
-				size="compact"
-				icon={ search }
-				label={ __( 'Search', 'spacepress-admin' ) }
-				onClick={ () => requestNavigation( 'palette' ) }
+				icon={ arrowLeft }
+				label={ __( 'Go back', 'spacepress-admin' ) }
+				onClick={ () => requestNavigation( 'admin' ) }
 			/>
+			<PluginMoreMenuItem icon={ search } onClick={ () => requestNavigation( 'palette' ) }>
+				{ __( 'Search', 'spacepress-admin' ) }
+			</PluginMoreMenuItem>
+			{ narrow && <PublishedLink /> }
 		</nav>
 	);
 }

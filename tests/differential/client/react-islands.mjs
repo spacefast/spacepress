@@ -57,6 +57,40 @@ try {
     console,
     scripts: await page.evaluate(() => [...document.querySelectorAll('script[type="module"]')].map((s) => s.src).filter((s) => s.includes("spacepress-assets"))),
   };
+  // The actual SpacePress editor loads Gutenberg assets through REST. Registration alone
+  // is not enough: the React adapter has to mount and survive a saved post round trip.
+  const editor = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+  editor.on("pageerror", (e) => console.push(String(e)));
+  await editor.request.post(`${url}/wp-login.php`, {
+    form: { log: "admin", pwd: "spacepress-test-admin" },
+    maxRedirects: 0,
+  });
+  await editor.goto(`${url}/wp-admin/new/types/post/edit/1`);
+  await editor.waitForFunction(() => window.wp?.data?.select("core/editor")?.getCurrentPostId?.() && wp.blocks.getBlockType("islands/guest-counter"));
+  await editor.evaluate(() => {
+    // Synced Markdown and older builds store a self-closing block without a rendered body.
+    const [block] = wp.blocks.parse('<!-- wp:islands/guest-counter {"label":"Guests"} /-->');
+    if (!block.isValid) throw new Error("Cannot insert a synced React block");
+    wp.data.dispatch("core/block-editor").insertBlocks(block);
+  });
+  const canvas = editor.frameLocator('iframe[name="editor-canvas"]');
+  const counter = (name) => canvas.getByRole("button", { name, exact: true });
+  await counter("Guests: 0").click();
+  await counter("Guests: 1").waitFor();
+  await editor.getByRole("textbox", { name: "Label", exact: true }).fill("Visitors");
+  await counter("Visitors: 1").waitFor();
+  const saved = editor.waitForResponse((response) =>
+    new URL(response.url()).pathname.endsWith("/wp/v2/posts/1") && ["POST", "PUT"].includes(response.request().method())
+  );
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  result.saveStatus = (await saved).status();
+  await editor.reload();
+  await counter("Visitors: 0").click();
+  await counter("Visitors: 1").waitFor();
+  result.savedBlock = await editor.evaluate(() => {
+    const block = wp.data.select("core/block-editor").getBlocks().find((item) => item.name === "islands/guest-counter");
+    return { label: block.attributes.label, valid: block.isValid };
+  });
   process.stdout.write(JSON.stringify(result));
 } finally {
   await browser.close();

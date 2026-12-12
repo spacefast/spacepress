@@ -384,6 +384,23 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 			}
 		}
 
+		// Component block adapters are self-contained ES modules. WordPress keeps
+		// these in a different queue from WP_Scripts. Load them before Gutenberg
+		// parses the saved block so its save function can validate the markup.
+		$modules = wp_script_modules();
+		foreach ( $modules->get_queue() as $id ) {
+			if ( ! str_starts_with( $id, 'spacepress-block-editor-' ) ) {
+				continue;
+			}
+			$module = $modules->get_registered( $id );
+			if ( ! empty( $module['src'] ) ) {
+				$scripts_data[ $id ] = array(
+					'src'  => $this->asset_url( $module['src'], $wp_scripts->base_url ),
+					'type' => 'module',
+				);
+			}
+		}
+
 		return array(
 			'scripts'        => $scripts_data,
 			'styles'         => $styles_data,

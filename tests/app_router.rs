@@ -4288,7 +4288,8 @@ fn refuses_pagination_without_its_numbers() {
 /// project, and bundles the project's own npm dependency (Motion). The page prints a pure view
 /// (`Counter.view.tsx`) in PHP; that markup is React's `renderToStaticMarkup` of the same view and
 /// props byte for byte; `hydrateRoot` adopts it with no recoverable error, keeps the server's
-/// nodes, and the island responds to a click.
+/// nodes, and the island responds to a click. A React component registered as a block also
+/// mounts in SpacePress Admin, accepts inspector edits and reopens without a validation error.
 #[test]
 fn react_islands_hydrate_server_rendered_views() {
     assert!(
@@ -4369,6 +4370,12 @@ fn react_islands_hydrate_server_rendered_views() {
             &serde_json::json!("Visits: 2 clicks"),
             &serde_json::json!("Added 1")
         ),
+        "{seen}"
+    );
+    assert_eq!(seen["saveStatus"], 200, "{seen}");
+    assert_eq!(
+        seen["savedBlock"],
+        serde_json::json!({ "label": "Visitors", "valid": true }),
         "{seen}"
     );
     // The page loads only its own entry, from the app plugin.

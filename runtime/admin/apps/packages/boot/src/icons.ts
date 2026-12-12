@@ -219,10 +219,6 @@ export function updateMenuIcons(
 		icon: navigation,
 	} );
 
-	updateMenuItem( 'design-themes', {
-		icon: brush,
-	} );
-
 	// Common post types and core sections
 	updateMenuItem( 'page', {
 		icon: page,

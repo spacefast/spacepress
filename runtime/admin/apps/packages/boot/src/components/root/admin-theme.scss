@@ -188,48 +188,27 @@ body.spacepress-admin {
 	}
 }
 
-// On phones, the editor's leading slot replaces the host's whole top bar.
+// The dashboard supplies a single back button. Search and the published
+// permalink live in Options so Preview and Save stay within reach.
 body.spacepress-admin .spacepress-editor-navigation {
 	display: flex;
-	align-items: center;
-	gap: 2px;
+	&:dir(rtl) svg { transform: scaleX(-1); }
+}
 
-	button:first-child {
-		padding-inline: 2px 6px;
-		gap: 0;
-		font-weight: 500;
+@media (max-width: 600px) {
+	body.spacepress-admin .editor-header:has(.spacepress-editor-navigation) {
+		.editor-document-bar,
+		.editor-header__settings > a.has-icon[target="_blank"] { display: none; }
 
-		&:dir(rtl) svg { transform: scaleX(-1); }
-		@media (max-width: 380px) {
-			min-width: 32px;
-			padding-inline: 0;
-			span:not(:has(svg)) { display: none; }
-		}
+		.editor-header__settings { padding: 0; }
+		.editor-header__settings,
+		.editor-document-tools__left { gap: clamp(2px, 5vw - 15px, 10px); }
+		padding-inline: clamp(0px, 10vw - 34px, 12px);
 	}
 }
 
-// Do not squeeze a second search trigger between the two action groups.
-@media (max-width: 550px) {
-	body.spacepress-admin .editor-header:has(.spacepress-editor-navigation) .editor-document-bar {
-		display: none;
-	}
-}
-
-// At the narrowest widths keep Preview and Save together. The published
-// permalink is also available in the post settings.
 @media (max-width: 360px) {
 	body.spacepress-admin .editor-header__settings:has(.editor-header__post-preview-button) > a.has-icon {
 		display: none;
-	}
-}
-
-@media (max-width: 430px) {
-	body.spacepress-admin .editor-header:has(.spacepress-editor-navigation) {
-		padding-inline: 0;
-		gap: 2px;
-
-		.editor-header__settings { padding: 0; }
-		.editor-header__post-preview-button.components-button { padding-inline: 3px; }
-		.components-button.is-primary:not(.has-icon):not(.is-pressed) { padding-inline: 8px; }
 	}
 }

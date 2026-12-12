@@ -439,6 +439,9 @@
 			category: 'design',
 			attributes: spec.attributes,
 			edit: spec.reactIsland ? reactEdit(name, spec) : edit(name, spec),
+			// Synced Markdown and editors without the adapter saved the attributes
+			// alone. Accept that empty body without masking invalid nonempty markup.
+			deprecated: spec.reactIsland && !spec.children ? [{ attributes: spec.attributes, save: () => null }] : [],
 			// Tier 3 React island blocks serialize static SSR HTML on save() for frontend hydrateRoot();
 			// Server TSX dynamic blocks render on the server and save only inner blocks.
 			save: spec.reactIsland ? reactSave(name, spec) : () => (spec.children ? el(InnerBlocks.Content) : null),

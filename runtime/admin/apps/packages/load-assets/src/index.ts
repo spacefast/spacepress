@@ -8,6 +8,7 @@ type Style = {
 type InlineStyle = string | string[];
 
 type Script = {
+	type?: 'module';
 	src: string;
 	deps?: string[];
 	version?: string;
@@ -63,6 +64,9 @@ function loadScript( handle: string, scriptData: Script ): HTMLScriptElement {
 		scriptData.src +
 		( scriptData.version ? '?ver=' + scriptData.version : '' );
 	script.id = handle + '-js';
+	if ( scriptData.type === 'module' ) {
+		script.type = 'module';
+	}
 	script.async = false;
 
 	return script;

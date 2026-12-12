@@ -698,6 +698,9 @@ importers:
       '@wordpress/block-serialization-default-parser':
         specifier: 5.54.0
         version: 5.54.0
+      '@wordpress/blocks':
+        specifier: 15.27.0
+        version: 15.27.0(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@wordpress/commands':
         specifier: 1.54.0
         version: 1.54.0(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(esbuild@0.25.12)(postcss@8.5.32)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)

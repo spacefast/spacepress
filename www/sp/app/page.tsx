@@ -13,8 +13,8 @@ import saturn from "../art/saturn.png";
 import moon from "../art/moon.png";
 
 export const metadata = {
-  title: "Build WordPress apps with one prompt",
-  description: "SpacePress is an app platform for WordPress. Give your coding agent a prompt, build with TypeScript and React, and preview locally with WordPress Studio.",
+  title: "The easiest way to build on WordPress",
+  description: "Build full-stack apps, content sites and online stores on WordPress with the SpacePress toolkit. Start with one prompt and preview locally in WordPress Studio.",
 };
 
 const eventQuery = `import { defineConfig, f, table, query } from "spacepress";
@@ -62,9 +62,9 @@ export default function HomePage() {
             <img className="sky-valley" src={valley} alt="" />
           </picture>
         </div>
-        <h1 id="launch-title">Build WordPress apps<br />with one prompt.</h1>
+        <h1 id="launch-title">The easiest way to<br />build on WordPress.</h1>
         <p className="launch-intro">
-          SpacePress is an app platform that turns your AI agent’s TypeScript and React into native WordPress plugins.
+          SpacePress is one toolkit for full-stack apps, content sites and online stores. Start with one prompt for your AI agent.
         </p>
         <AgentPrompt command={scaffoldCommand} ideas={ideas} />
       </section>

@@ -8,7 +8,7 @@ import "./home.css";
 export const template = "blank";
 
 export const metadata = {
-  title: { default: "SpacePress — Build apps on WordPress", template: "%s · SpacePress" },
+  title: { default: "SpacePress — The easiest way to build on WordPress", template: "%s · SpacePress" },
   description: "Write TypeScript schemas, queries and mutations, background jobs, and React TSX pages. SpacePress compiles them with Rust into native PHP, SQL migrations, OpenAPI, and WordPress plugins — zero Node.js in production.",
   scripts: ["/site.js"],
   // Strichpunkt Sans and JetBrains Mono, the two faces site.css names (a stylesheet can't @import).
@@ -79,7 +79,7 @@ export default function RootLayout({ children }: LayoutProps) {
             <div>
               <Link href="/" className="sp-brand">SpacePress</Link>
               <p style={{ marginTop: "12px", maxWidth: "320px" }}>
-                Build apps on WordPress with TypeScript, React and your coding agent.
+                A WordPress toolkit for full-stack apps, content sites and online stores.
               </p>
             </div>
 

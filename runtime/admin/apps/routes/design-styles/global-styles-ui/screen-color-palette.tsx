@@ -13,7 +13,7 @@ function ScreenColorPalette( { name }: { name?: string } ) {
 			<ScreenHeader
 				title={ __( 'Edit palette', 'spacepress-admin' ) }
 				description={ __(
-					'The combination of colors used across the site and in color pickers.',
+					'Choose the default colors available in color pickers.',
 					'spacepress-admin'
 				) }
 			/>

@@ -30,7 +30,7 @@ function SiteIcon( { className }: { className?: string } ) {
 		icon = siteIconUrl ? (
 			<img
 				className="spacepress-admin-site-icon__image"
-				alt={ __( 'Site Icon', 'spacepress-admin' ) }
+				alt={ __( 'Icon', 'spacepress-admin' ) }
 				src={ siteIconUrl }
 			/>
 		) : (

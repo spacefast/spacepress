@@ -27,9 +27,9 @@ test("hosts own ordinary navigation while destinations remain usable as links", 
 });
 
 test("the host names the heading and navigation landmark together", () => {
-  render(<SpacePressAdmin items={items} href={href} title="Site Tools" />);
-  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Site Tools");
-  expect(screen.getByRole("navigation").getAttribute("aria-label")).toBe("Site Tools");
+  render(<SpacePressAdmin items={items} href={href} title="Content" />);
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Content");
+  expect(screen.getByRole("navigation").getAttribute("aria-label")).toBe("Content");
 });
 
 test("permissions determine available shortcuts and empty groups disappear", () => {

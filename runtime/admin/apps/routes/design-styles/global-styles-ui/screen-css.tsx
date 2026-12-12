@@ -12,7 +12,7 @@ const { AdvancedPanel: StylesAdvancedPanel } = unlock( blockEditorPrivateApis );
 
 function ScreenCSS() {
 	const description = __(
-		'Add your own CSS to customize the appearance and layout of your site.',
+		'Add CSS to change the appearance and layout.',
 		'spacepress-admin'
 	);
 

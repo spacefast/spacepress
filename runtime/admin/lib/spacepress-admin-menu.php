@@ -99,6 +99,10 @@ function sp_admin_register_menu_items() {
 	$native_pos        = 200;
 	$commerce_pos      = 310;
 	foreach ( $public_post_types as $post_type ) {
+		// Old template URLs remain routable, but templates are not SpacePress content.
+		if ( in_array( $post_type->name, array( 'wp_template', 'wp_template_part' ), true ) ) {
+			continue;
+		}
 		if ( 'page' === $post_type->name && ! sp_admin_pages_relevant() ) {
 			continue;
 		}
@@ -161,7 +165,7 @@ function sp_admin_register_menu_items() {
 		}
 	}
 
-	// SpacePress uses the active site’s styles and templates. Theme installation belongs to WordPress.
+	// Offer only the design tools supported by the frontend.
 	if ( sp_admin_design_relevant() && current_user_can( 'edit_theme_options' ) ) {
 		sp_admin_register_menu_item(
 			'design',
@@ -193,18 +197,6 @@ function sp_admin_register_menu_items() {
 				'position' => 20,
 			)
 		);
-
-		if ( current_theme_supports( 'block-templates' ) ) {
-			sp_admin_register_menu_item(
-				'design-templates',
-				array(
-					'to'       => '/types/wp_template',
-					'label'    => __( 'Templates', 'spacepress-admin' ),
-					'parent'   => 'design',
-					'position' => 30,
-				)
-			);
-		}
 	}
 
 	// Users (unified with Identity when SpacePress Identity is active).

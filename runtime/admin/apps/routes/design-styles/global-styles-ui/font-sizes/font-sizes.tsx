@@ -196,7 +196,7 @@ function FontSizes() {
 			<ScreenHeader
 				title={ __( 'Font size presets', 'spacepress-admin' ) }
 				description={ __(
-					'Create and edit the presets used for font sizes across the site.',
+					'Create and edit font size presets.',
 					'spacepress-admin'
 				) }
 			/>

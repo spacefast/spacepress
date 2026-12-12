@@ -217,8 +217,18 @@ export default function DashboardRoute() {
 		[ depsKey ]
 	);
 
+	const title = homeDashboard?.title || ( dashboardContext?.embed
+		? __( 'Widgets', 'spacepress-admin' )
+		: __( 'Home', 'spacepress-admin' ) );
+
 	if ( ! widgetTypes.length ) {
-		return <Page><AdminHome /></Page>;
+		return dashboardContext?.embed ? (
+			<Page title={ title }>
+				<p>{ __( 'No widgets available.', 'spacepress-admin' ) }</p>
+			</Page>
+		) : (
+			<Page><AdminHome /></Page>
+		);
 	}
 
 	// Filter and sort notices, converting to display format
@@ -264,9 +274,7 @@ export default function DashboardRoute() {
 			onNoticeAction={ handleNoticeAction }
 		>
 			<Page
-				title={
-					homeDashboard?.title || __( 'Home', 'spacepress-admin' )
-				}
+				title={ title }
 				subTitle={ homeDashboard?.description || undefined }
 				actions={
 					<>
@@ -288,7 +296,7 @@ export default function DashboardRoute() {
 				hasBorder={ true }
 			>
 				<Dashboard.Notices />
-				<AdminHome nested />
+				{ ! dashboardContext?.embed && <AdminHome nested /> }
 				<Dashboard.Widgets />
 
 				<RestoreDefaultsModal

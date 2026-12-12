@@ -747,14 +747,27 @@ test('restored native WordPress routes persist settings and published content an
     await page.screenshot({ path: test.info().outputPath('native-dashboard-widgets.png') });
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    const widgets = await page.goto(`${site}/wp-admin/new/?embed=1`);
+    if (!widgets) throw new Error('Missing widgets response');
+    const beforeScripts = await page.evaluate(html => {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        return { title: doc.title, shortcuts: doc.querySelectorAll('#spacepress-admin-app .sp-home').length };
+    }, await widgets.text());
+    expect(beforeScripts).toEqual({ title: 'Widgets', shortcuts: 0 });
+    await expect(page.getByRole('heading', { name: 'Widgets', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Customize', exact: true })).toBeVisible();
+    await expect(page.locator('.sp-home')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Events', exact: true })).toHaveAttribute('href', /collections(?:%2F|\/)events/);
+    await expect(page.locator('.sp-widget__loading')).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath('embedded-widgets.png'), animations: 'disabled' });
     await page.goto(`${site}/wp-admin/new/settings/general`);
     const description = `Saved through native settings ${Date.now()}`;
-    await page.getByRole('textbox', { name: 'Site description', exact: true }).fill(description);
+    await page.getByRole('textbox', { name: 'Description', exact: true }).fill(description);
     const savedSettings = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/wp/v2/settings') && response.request().method() === 'POST');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     expect((await savedSettings).status()).toBe(200);
     await page.reload();
-    await expect(page.getByRole('textbox', { name: 'Site description', exact: true })).toHaveValue(description);
+    await expect(page.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(description);
     const settings = await request.get(`${site}/wp-json/wp/v2/settings`, { headers });
     expect((await settings.json()).description).toBe(description);
     await page.screenshot({ path: test.info().outputPath('native-settings.png') });
@@ -778,6 +791,7 @@ test('restored native WordPress routes persist settings and published content an
     await page.keyboard.press('Escape');
     await expect(createEvent).toBeHidden();
     await expect(home.getByRole('link', { name: 'Styles', exact: true })).toBeInViewport();
+    await expect(page.getByRole('link', { name: 'Templates', exact: true })).toHaveCount(0);
     await page.screenshot({ path: test.info().outputPath('admin-home.png') });
     await home.getByRole('link', { name: 'Styles', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Typography', exact: true })).toBeVisible();
@@ -914,8 +928,8 @@ test('restored native WordPress routes persist settings and published content an
     await expect(host).toHaveTitle('admin');
     await host.close();
 
-    await page.goto(`${site}/wp-admin/new/`);
-    await home.getByRole('link', { name: 'Templates', exact: true }).click();
+    // A saved WordPress template URL still works without a menu entry.
+    await page.goto(`${site}/wp-admin/new/types/wp_template`);
     await page.getByRole('link', { name: 'Single Posts', exact: true }).click();
     await page.reload();
     const credit = canvas.getByText('Written by', { exact: true });

@@ -39,7 +39,7 @@ function ScreenColors() {
 			<ScreenHeader
 				title={ __( 'Colors', 'spacepress-admin' ) }
 				description={ __(
-					'Palette colors and the application of those colors on site elements.',
+					'Choose a palette and apply colors to individual elements.',
 					'spacepress-admin'
 				) }
 			/>

@@ -117,7 +117,8 @@ export function NewDocumentView({
   headerActions,
 }: {
   collection: Collection;
-  onBack: () => void;
+  /** Omit when the host already supplies a link back to the collection. */
+  onBack?: () => void;
   backHref?: string;
   onCreated: (row: Row) => Promise<void> | void;
   onChangeState?: (state: DocumentChangeHandle) => void;
@@ -157,7 +158,7 @@ export function NewDocumentView({
     <div className="sp-ui-root sp-ui-page">
       <header className="sp-ui-header">
         <div className="sp-ui-header-text">
-          <BackLink href={backHref} label={`Back to ${c.label}`} onBack={onBack} />
+          {onBack && <BackLink href={backHref} label={`Back to ${c.label}`} onBack={onBack} />}
           <h1 className="sp-ui-title">New {singular}</h1>
         </div>
         {headerActions ? <div className="sp-ui-header-actions">{headerActions}</div> : null}
@@ -202,7 +203,8 @@ export function EditDocumentView({
 }: {
   collection: Collection;
   id: string;
-  onBack: () => void;
+  /** Omit when the host already supplies a link back to the collection. */
+  onBack?: () => void;
   backHref?: string;
   /** Called when the record requires Gutenberg instead of the schema form. */
   onNativeEditorRequired?: (row: Row) => ReactNode;
@@ -218,7 +220,7 @@ export function EditDocumentView({
       <div className="sp-ui-root sp-ui-page">
         <header className="sp-ui-header">
           <div className="sp-ui-header-text">
-            <BackLink href={backHref} label={`Back to ${c.label}`} onBack={onBack} />
+            {onBack && <BackLink href={backHref} label={`Back to ${c.label}`} onBack={onBack} />}
             <h1 className="sp-ui-title">Edit {singularLabel(c)}</h1>
           </div>
         </header>
@@ -236,7 +238,7 @@ export function EditDocumentView({
     <div className="sp-ui-root sp-ui-page">
       <header className="sp-ui-header">
         <div className="sp-ui-header-text">
-          <BackLink href={backHref} label={`Back to ${c.label}`} onBack={onBack} />
+          {onBack && <BackLink href={backHref} label={`Back to ${c.label}`} onBack={onBack} />}
           <h1 className="sp-ui-title">Edit {singularLabel(c)}</h1>
         </div>
         {headerActions ? <div className="sp-ui-header-actions">{headerActions}</div> : null}
@@ -292,7 +294,7 @@ export function GlobalsOverview({
       <header className="sp-ui-header">
         <div className="sp-ui-header-text">
           <h1 className="sp-ui-title">Globals</h1>
-          <p className="sp-ui-subtitle">Site-wide structured settings and content.</p>
+          <p className="sp-ui-subtitle">Shared settings and content.</p>
         </div>
       </header>
       <div className="sp-ui-body">

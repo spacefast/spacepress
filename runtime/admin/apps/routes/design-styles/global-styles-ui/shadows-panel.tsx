@@ -64,7 +64,7 @@ export default function ShadowsPanel() {
 			<ScreenHeader
 				title={ __( 'Shadows', 'spacepress-admin' ) }
 				description={ __(
-					'Manage and create shadow styles for use across the site.',
+					'Create and edit shadow styles.',
 					'spacepress-admin'
 				) }
 			/>

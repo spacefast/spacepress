@@ -28,7 +28,7 @@ function GoogleFontsConfirmDialog(): JSX.Element {
 					<Spacer margin={ 6 } />
 					<Text as="p">
 						{ __(
-							'To install fonts from Google you must give permission to connect directly to Google servers. The fonts you install will be downloaded from Google and stored on your site. Your site will then use these locally-hosted fonts.',
+							'Allow a direct connection to Google to install fonts. The selected files will be downloaded and served locally.',
 							'spacepress-admin'
 						) }
 					</Text>

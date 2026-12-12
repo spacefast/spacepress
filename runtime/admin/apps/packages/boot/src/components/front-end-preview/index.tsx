@@ -9,7 +9,7 @@ export default function FrontEndPreview( { url }: { url: string } ) {
 	return (
 		<iframe
 			src={ previewUrl.toString() }
-			title={ __( 'Site Preview', 'spacepress-admin' ) }
+			title={ __( 'Preview', 'spacepress-admin' ) }
 			style={ {
 				display: 'block',
 				border: 'none',

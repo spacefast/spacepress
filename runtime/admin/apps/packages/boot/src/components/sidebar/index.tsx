@@ -33,7 +33,7 @@ const CANONICAL_SECTION_LABELS: Record< string, string > = {
 	content: __( 'Content', 'spacepress-admin' ),
 	commerce: __( 'Commerce', 'spacepress-admin' ),
 	data: __( 'Data', 'spacepress-admin' ),
-	site: __( 'Site', 'spacepress-admin' ),
+	site: __( 'Manage', 'spacepress-admin' ),
 	extensions: __( 'Extensions', 'spacepress-admin' ),
 	system: __( 'System', 'spacepress-admin' ),
 };

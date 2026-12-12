@@ -233,7 +233,7 @@ function RevisionsButtons( {
 							( areStylesEqual ? (
 								<p className="spacepress-admin-global-styles-screen-revisions__applied-text">
 									{ __(
-										'These styles are already applied to your site.',
+										'These styles are already applied.',
 										'spacepress-admin'
 									) }
 								</p>
@@ -244,7 +244,7 @@ function RevisionsButtons( {
 									className="spacepress-admin-global-styles-screen-revisions__apply-button"
 									onClick={ onApplyRevision }
 									aria-label={ __(
-										'Apply the selected revision to your site.',
+										'Apply the selected revision.',
 										'spacepress-admin'
 									) }
 								>

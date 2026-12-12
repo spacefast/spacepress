@@ -11,7 +11,7 @@ import TypographyPreview from './typography-preview';
 
 const elements = {
 	text: {
-		description: __( 'Manage the fonts used on the site.', 'spacepress-admin' ),
+		description: __( 'Manage fonts.', 'spacepress-admin' ),
 		title: __( 'Text', 'spacepress-admin' ),
 	},
 	link: {

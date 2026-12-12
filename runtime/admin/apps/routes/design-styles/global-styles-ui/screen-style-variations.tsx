@@ -9,7 +9,7 @@ function ScreenStyleVariations() {
 			<ScreenHeader
 				title={ __( 'Browse styles', 'spacepress-admin' ) }
 				description={ __(
-					'Choose a variation to change the look of the site.',
+					'Choose a style variation.',
 					'spacepress-admin'
 				) }
 			/>

@@ -11,17 +11,17 @@ import { useSelect } from '@wordpress/data';
 export const fields: Field< Settings >[] = [
 	{
 		id: 'title',
-		label: __( 'Site title', 'spacepress-admin' ),
+		label: __( 'Title', 'spacepress-admin' ),
 		type: 'text',
 	},
 	{
 		id: 'description',
-		label: __( 'Site description', 'spacepress-admin' ),
+		label: __( 'Description', 'spacepress-admin' ),
 		type: 'text',
 	},
 	{
 		id: 'language',
-		label: __( 'Site Language', 'spacepress-admin' ),
+		label: __( 'Language', 'spacepress-admin' ),
 		type: 'text',
 		Edit( { data, field, onChange } ) {
 			return (

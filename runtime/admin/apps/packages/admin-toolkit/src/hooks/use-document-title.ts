@@ -20,7 +20,7 @@ function useSiteName(): string {
 		);
 		if ( base?.name ) return decodeEntities( base.name );
 		return document.body.classList.contains( 'is-embedded' )
-			? __( 'Site Tools', 'spacepress-admin' )
+			? __( 'Content', 'spacepress-admin' )
 			: DEFAULT_SITE_NAME;
 	}, [] );
 }

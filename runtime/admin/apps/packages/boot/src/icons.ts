@@ -233,10 +233,6 @@ export function updateMenuIcons(
 		icon: styles,
 	} );
 
-	updateMenuItem( 'design-templates', {
-		icon: layout,
-	} );
-
 	updateMenuItem( 'design-navigation', {
 		icon: navigation,
 	} );

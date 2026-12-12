@@ -88,7 +88,7 @@ function sp_admin_home_data( array $menu ) {
 			}
 		} elseif ( '/media' === $path && current_user_can( 'upload_files' ) ) {
 			$section = 'content';
-		} elseif ( str_starts_with( $path, '/design/' ) || '/types/wp_template' === $path ) {
+		} elseif ( in_array( $path, array( '/design/styles', '/design/navigation' ), true ) ) {
 			$section = 'design';
 		} elseif ( str_starts_with( $path, '/globals/' ) || in_array( $path, array( '/settings/general', '/settings/reading', '/users' ), true ) ) {
 			$section = 'manage';

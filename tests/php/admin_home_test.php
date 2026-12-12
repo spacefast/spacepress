@@ -67,15 +67,15 @@ add_filter( 'gettext_spacepress-admin', static fn( $translated, $text ) => 'Coll
 
 wp_set_current_user( 1 );
 $_GET['page']           = 'spacepress-admin';
-$_GET['p']              = '/?embed=1&theme=dark';
-$_SERVER['REQUEST_URI'] = '/blog/wp-admin/admin.php?page=spacepress-admin&p=%2F%3Fembed%3D1%26theme%3Ddark';
+$_GET['p']              = '/';
+$_SERVER['REQUEST_URI'] = '/blog/wp-admin/admin.php?page=spacepress-admin&p=%2F';
 ob_start();
 require dirname( __DIR__, 2 ) . '/runtime/admin/lib/pages/admin.php';
 $html = (string) ob_get_clean();
 $doc  = new DOMDocument();
 $doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING | LIBXML_NONET );
 $root = $doc->getElementById( 'spacepress-admin-app' );
-check( 'the app root contains one server-rendered heading before scripts run', 1 === $root->getElementsByTagName( 'h1' )->length && 'Site Tools' === $root->getElementsByTagName( 'h1' )[0]->textContent );
+check( 'the app root contains one server-rendered heading before scripts run', 1 === $root->getElementsByTagName( 'h1' )->length && 'SpacePress' === $root->getElementsByTagName( 'h1' )[0]->textContent );
 $links = array();
 foreach ( $root->getElementsByTagName( 'a' ) as $link ) {
 	$links[ $link->getAttribute( 'href' ) ] = trim( $link->textContent );
@@ -87,7 +87,7 @@ foreach ( array(
 	'/design/styles'        => 'Styles',
 	'/design/navigation'    => 'Navigation',
 ) as $path => $label ) {
-	eq( "the server renders $path under the site mount with embed preferences", $links[ sp_admin_url( $path . '?embed=1&theme=dark' ) ] ?? null, $label );
+	eq( "the server renders $path under the standalone mount", $links[ sp_admin_url( $path ) ] ?? null, $label );
 }
 check( 'the server includes home styles before the client script runs', str_contains( $html, 'build/home.css' ) );
 preg_match( '/window\.spAdmin = (\{[^\n]*\});/', $html, $matches );
@@ -95,12 +95,16 @@ $boot = json_decode( $matches[1], true, 512, JSON_THROW_ON_ERROR );
 eq( 'the client receives translated headings', $boot['homeLabels']['collections'], 'Arts & Crafts' );
 check( 'the server escapes translated headings and landmarks', str_contains( $html, 'aria-label="Arts &amp; Crafts"' ) && str_contains( $html, 'Arts &amp; Crafts</h2>' ) );
 check( 'the server renders the custom create destination', in_array( 'New Appointment', $links, true ) );
-eq( 'the embedded client uses the server heading', $boot['homeTitle'], $root->getElementsByTagName( 'h1' )[0]->textContent );
-eq( 'the embedded landmark uses the same name', $root->getElementsByTagName( 'nav' )[0]->getAttribute( 'aria-label' ), $boot['homeTitle'] );
-eq( 'the embedded document uses the same name', $doc->getElementsByTagName( 'title' )[0]->textContent, $boot['homeTitle'] );
+eq( 'the standalone client uses the server heading', $boot['homeTitle'], $root->getElementsByTagName( 'h1' )[0]->textContent );
+eq( 'the standalone landmark uses the same name', $root->getElementsByTagName( 'nav' )[0]->getAttribute( 'aria-label' ), $boot['homeTitle'] );
+eq( 'the standalone document keeps the admin title', $doc->getElementsByTagName( 'title' )[0]->textContent, 'SpacePress Admin' );
+$design = array_filter( $sp_admin_menu, static fn( $item ) => 'design' === ( $item['parent'] ?? null ) );
+eq( 'the sidebar and command palette offer styles and navigation', array_column( $design, 'to' ), array( '/design/styles', '/design/navigation' ) );
+$home_design = array_filter( $boot['homeItems'], static fn( $item ) => 'design' === $item['section'] );
+eq( 'home offers the same design tools', array_column( $home_design, 'path' ), array_column( $design, 'to' ) );
 $client_links = array();
 foreach ( array_merge( $boot['homeItems'], $boot['homeActions'] ) as $item ) {
-	$client_links[ sp_admin_url( $item['path'] . '?embed=1&theme=dark' ) ] = $item['label'];
+	$client_links[ sp_admin_url( $item['path'] ) ] = $item['label'];
 }
 ksort( $links );
 ksort( $client_links );

@@ -52,7 +52,7 @@ export const STYLE_BOOK_THEME_SUBCATEGORIES: Omit<
 >[] = [
 	{
 		slug: 'site-identity',
-		title: __( 'Site Identity', 'spacepress-admin' ),
+		title: __( 'Identity', 'spacepress-admin' ),
 		blocks: [ 'core/site-logo', 'core/site-title', 'core/site-tagline' ],
 	},
 	{

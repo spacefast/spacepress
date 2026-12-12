@@ -36,12 +36,12 @@ const DEFAULT_INTERFACE_THEME_DARK: ColorScheme = 'wpModernDark';
 
 const THEME_COLOR_PRESETS = {
 	wpModernLight: {
-		app: { background: '#ffffff', primary: '#1efe57' },
-		sidebar: { background: '#f6f6f6', primary: '#1efe57' },
+		app: { background: '#ffffff', primary: '#141414' },
+		sidebar: { background: '#f6f6f6', primary: '#141414' },
 	},
 	wpModernDark: {
-		app: { background: '#141414', primary: '#1efe57' },
-		sidebar: { background: '#202020', primary: '#1efe57' },
+		app: { background: '#141414', primary: '#ffffff' },
+		sidebar: { background: '#202020', primary: '#ffffff' },
 	},
 };
 

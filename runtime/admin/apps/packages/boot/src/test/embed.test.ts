@@ -116,3 +116,51 @@ describe( 'embed mode', () => {
 		}
 	} );
 } );
+
+it( 'hands editor navigation only to a framing dashboard that offers its shell', () => {
+	const frame = document.createElement( 'iframe' );
+	document.body.appendChild( frame );
+	const original = Object.getOwnPropertyDescriptor( window, 'parent' );
+	const parent = frame.contentWindow;
+	if ( ! parent ) throw new Error( 'No frame window' );
+	Object.defineProperty( window, 'parent', { value: parent, configurable: true } );
+	const origin = 'https://dashboard.example';
+	const posted = jest.spyOn( parent, 'postMessage' ).mockImplementation( () => {} );
+	try {
+		jest.isolateModules( () => {
+			const embed = jest.requireActual< Embed >( '../embed' );
+			const navigation = jest.requireActual< typeof import( '../host-navigation' ) >( '../host-navigation' );
+			const receive = ( data: unknown, source = parent, from = origin ) =>
+				window.dispatchEvent( new MessageEvent( 'message', { data, source, origin: from } ) );
+			let commands = 'closed';
+			embed.configureEmbed( { embed: true } );
+			const disconnect = navigation.connectNavigation( () => { commands = 'open'; } );
+			try {
+				const shell = { type: 'spacepress:shell', compact: true };
+				receive( shell, window );
+				receive( { ...shell, compact: 'true' } );
+				navigation.requestNavigation( 'palette' );
+				expect( posted.mock.calls ).toEqual( [] );
+				receive( shell );
+				navigation.reportEditor( true );
+				navigation.requestNavigation( 'admin' );
+				expect( posted.mock.calls ).toEqual( [
+					[ { type: 'spacepress:shell-ready' }, origin ],
+					[ { type: 'spacepress:editor', active: true }, origin ],
+					[ { type: 'spacepress:navigate', action: 'admin' }, origin ],
+				] );
+				const show = { type: 'spacepress:editor-commands' };
+				receive( show, parent, 'https://other.example' );
+				expect( commands ).toBe( 'closed' );
+				receive( show );
+				expect( commands ).toBe( 'open' );
+			} finally {
+				disconnect?.();
+			}
+		} );
+	} finally {
+		posted.mockRestore();
+		if ( original ) Object.defineProperty( window, 'parent', original );
+		frame.remove();
+	}
+} );

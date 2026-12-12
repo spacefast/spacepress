@@ -174,6 +174,8 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 		}
 
 		// Remove unwanted scripts/styles.
+		// The admin shell mounts CommandMenu. Core's second modal dismisses it on open.
+		remove_action( 'admin_enqueue_scripts', 'wp_enqueue_command_palette_assets' );
 		remove_action( 'admin_enqueue_scripts', 'gutenberg_enqueue_command_palette_assets', 9 );
 		remove_action( 'admin_enqueue_scripts', 'gutenberg_enqueue_command_palette_assets' );
 		remove_action( 'admin_enqueue_scripts', 'wp_auth_check_load' );

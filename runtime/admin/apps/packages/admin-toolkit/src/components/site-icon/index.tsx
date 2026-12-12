@@ -2,7 +2,7 @@ import clsx from 'clsx';
 import { useSelect } from '@wordpress/data';
 import { Icon } from '@wordpress/ui';
 import { __ } from '@wordpress/i18n';
-import { wordpress } from '@wordpress/icons';
+import { home } from '@wordpress/icons';
 import { store as coreDataStore } from '@wordpress/core-data';
 import type { UnstableBase } from '@wordpress/core-data';
 import './style.scss';
@@ -36,8 +36,8 @@ function SiteIcon( { className }: { className?: string } ) {
 		) : (
 			<Icon
 				className="spacepress-admin-site-icon__icon"
-				icon={ wordpress }
-				size={ 48 }
+				icon={ home }
+				size={ 24 }
 			/>
 		);
 	}

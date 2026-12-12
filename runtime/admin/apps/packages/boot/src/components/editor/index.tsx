@@ -1,4 +1,7 @@
 import clsx from 'clsx';
+import { Button, IconButton } from '@wordpress/ui';
+import { chevronLeft, search } from '@wordpress/icons';
+import { reportEditor, requestNavigation, useNavigationHost } from '../../host-navigation';
 import { lazy, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, useLinkProps } from '@wordpress/route';
 import { unlock, SiteIconBackButton } from '@spacepress-admin/admin-toolkit';
@@ -25,6 +28,41 @@ type SiteEditorProps = {
 	isPreview?: boolean;
 	editLink?: string | null;
 };
+
+function EditorNavigation( { to }: { to: string } ) {
+	const host = useNavigationHost();
+	useEffect( () => {
+		if ( ! host ) return;
+		reportEditor( true );
+		return () => reportEditor( false );
+	}, [ host ] );
+
+	if ( ! host ) return <SiteIconBackButton to={ to } />;
+	// On larger screens the dashboard itself displays the breadcrumb and search.
+	if ( ! host.compact ) return null;
+	return (
+		<nav className="spacepress-editor-navigation" aria-label={ __( 'Dashboard', 'spacepress-admin' ) }>
+			<Button
+				variant="minimal"
+				tone="neutral"
+				size="compact"
+				aria-label={ __( 'Admin', 'spacepress-admin' ) }
+				onClick={ () => requestNavigation( 'admin' ) }
+			>
+				<Button.Icon icon={ chevronLeft } />
+				<span>{ __( 'Admin', 'spacepress-admin' ) }</span>
+			</Button>
+			<IconButton
+				variant="minimal"
+				tone="neutral"
+				size="compact"
+				icon={ search }
+				label={ __( 'Search', 'spacepress-admin' ) }
+				onClick={ () => requestNavigation( 'palette' ) }
+			/>
+		</nav>
+	);
+}
 
 function SiteEditor( {
 	settings,
@@ -109,13 +147,15 @@ function SiteEditor( {
 				contentRef={ contentRef }
 				iframeProps={ { tabIndex: isPreview ? -1 : 0 } }
 			>
-				<BackButton>
-					<SiteIconBackButton
-						to={
-							editLink.startsWith('/types/') ? `/types/${encodeURIComponent(postType)}` : editLink.slice(0, editLink.lastIndexOf('/')) || '/'
-						}
-					/>
-				</BackButton>
+				{ ! isPreview && (
+					<BackButton>
+						<EditorNavigation
+							to={
+								editLink.startsWith('/types/') ? `/types/${encodeURIComponent(postType)}` : editLink.slice(0, editLink.lastIndexOf('/')) || '/'
+							}
+						/>
+					</BackButton>
+				) }
 				<PreferencesModal />
 			</Editor>
 			<FullscreenMode isActive={ ! isPreview } />

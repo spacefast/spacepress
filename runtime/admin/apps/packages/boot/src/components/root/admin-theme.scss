@@ -1,0 +1,235 @@
+// The admin document owns the controls and their portals. Gutenberg loads
+// the site's block styles in a separate canvas document.
+html:has( > body.spacepress-admin ) {
+	color-scheme: light dark;
+	--sp-shell-font: var( --sp-admin-font, "Strichpunkt Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif );
+	--sp-shell-bg: light-dark( #fff, #141414 );
+	--sp-shell-panel: light-dark( #f6f6f6, #202020 );
+	--sp-shell-fg: light-dark( #141414, #fff );
+	--sp-shell-secondary: light-dark( #636363, #aaa );
+	--sp-shell-line: light-dark( #14141414, #ffffff1a );
+	--sp-shell-hover: light-dark( #14141412, #ffffff1a );
+	--sp-shell-primary: var( --sp-admin-primary, #1efe57 );
+	--sp-shell-on-primary: var( --sp-admin-primary-foreground, #141414 );
+	--wpds-typography-font-family-body: var( --sp-shell-font );
+	--wpds-typography-font-family-heading: var( --sp-shell-font );
+	--wpds-typography-font-weight-emphasis: 500;
+	background: var( --sp-shell-bg );
+	color: var( --sp-shell-fg );
+	font-family: var( --sp-shell-font );
+
+	&.sp-admin-theme-dark { color-scheme: dark; }
+	&.sp-admin-theme-light { color-scheme: light; }
+
+	// Each WPDS ThemeProvider sets inline colors, including nested stages.
+	// Keep its neutral link and focus palette. Green is a fill, never text.
+	&, [data-wpds-corner-radius] {
+		--wpds-color-background-interactive-brand-strong: var( --sp-shell-primary ) !important;
+		--wpds-color-background-interactive-brand-strong-active: color-mix( in srgb, var( --sp-shell-primary ) 92%, black ) !important;
+		--wpds-color-foreground-interactive-brand-strong: var( --sp-shell-on-primary ) !important;
+		--wpds-color-foreground-interactive-brand-strong-active: var( --sp-shell-on-primary ) !important;
+		--wpds-color-stroke-surface-neutral: var( --sp-shell-line ) !important;
+	}
+}
+
+// WordPress still renders parts of the editor with legacy components
+// whose hard-coded white surfaces ignore the active ThemeProvider.
+body.spacepress-admin {
+	.editor-header,
+	.interface-interface-skeleton__sidebar,
+	.interface-interface-skeleton__secondary-sidebar,
+	.interface-interface-skeleton__footer,
+	.interface-complementary-area,
+	.interface-complementary-area-header,
+	.block-editor-tabbed-sidebar,
+	.block-editor-tabbed-sidebar__close-button,
+	.block-editor-inserter__search,
+	.block-editor-block-inspector__no-blocks,
+	.components-panel,
+	.editor-post-publish-panel,
+	.editor-post-publish-panel__header {
+		background: var( --sp-shell-bg );
+		border-color: var( --sp-shell-line );
+		color: var( --sp-shell-fg );
+	}
+
+	.interface-interface-skeleton__header {
+		box-shadow: 0 1px var( --sp-shell-line );
+	}
+
+	.editor-header {
+		height: 56px;
+	}
+
+	.editor-document-bar,
+	.editor-document-bar .components-button {
+		border-radius: 999px;
+	}
+
+	.editor-document-bar {
+		background: var( --sp-shell-panel );
+		color: var( --sp-shell-fg );
+	}
+
+	.spacepress-admin-layout.is-embedded .editor-document-bar:not(:hover) {
+		background: transparent;
+	}
+
+	.editor-document-bar__title,
+	.editor-document-bar__title h1,
+	.editor-sidebar__panel-tabs [role="tab"] {
+		color: var( --sp-shell-fg );
+		font: 500 13px/1.4 var( --sp-shell-font );
+	}
+
+	.editor-document-bar__post-type-label,
+	.editor-post-content-information,
+	.editor-post-saved-state,
+	.editor-post-card-panel .editor-post-card-panel__description {
+		color: var( --sp-shell-secondary );
+	}
+
+	.components-panel__body,
+	.block-editor-tabbed-sidebar__tablist-and-close-button,
+	.interface-complementary-area hr {
+		border-color: var( --sp-shell-line );
+	}
+
+	.components-panel__body-toggle.components-button,
+	.components-panel__body-toggle.components-button .components-panel__arrow,
+	.interface-complementary-area :is(h2, h3),
+	.block-editor-block-card {
+		color: var( --sp-shell-fg );
+	}
+
+	.editor-header .components-button.has-icon,
+	.components-popover .components-menu-item__button {
+		border-radius: 8px;
+	}
+
+	.editor-document-bar:hover,
+	.editor-document-bar .components-button:hover,
+	.components-panel__body > .components-panel__body-title:hover {
+		background: var( --sp-shell-hover );
+	}
+
+	.components-button.is-primary:not(.is-destructive):not(.is-pressed) {
+		background: var( --sp-shell-primary );
+		color: var( --sp-shell-on-primary );
+		border-radius: 999px;
+		font-weight: 500;
+		box-shadow: none;
+
+		&:not(.has-icon) { padding-inline: 16px; }
+		&:enabled:not([aria-disabled="true"]):hover { filter: brightness(.92); }
+		&:disabled, &[aria-disabled="true"] {
+			background: var( --sp-shell-panel );
+			color: var( --sp-shell-secondary );
+		}
+		&:focus-visible {
+			outline: 2px solid var( --sp-shell-fg );
+			outline-offset: 2px;
+		}
+	}
+
+	.components-popover__content,
+	.components-modal__frame,
+	.components-modal__header,
+	.block-editor-block-contextual-toolbar {
+		background: var( --sp-shell-bg );
+		color: var( --sp-shell-fg );
+		border-color: var( --sp-shell-line );
+	}
+
+	.components-popover__content,
+	.components-modal__frame {
+		border-radius: var( --sp-admin-radius, 12px );
+		box-shadow: 0 0 0 1px var( --sp-shell-line ), 0 8px 32px #0002;
+	}
+
+	.block-editor-block-contextual-toolbar { border-radius: 10px; }
+
+	// Keep Gutenberg's preview and publish actions reachable in narrow frames.
+	// Longer translations and plugin buttons can scroll instead of overlapping.
+	@media (max-width: 600px) {
+		.editor-header {
+			display: flex;
+			overflow-x: auto;
+			gap: 4px;
+			padding-inline: 4px;
+		}
+
+		.editor-header__toolbar,
+		.editor-header__settings,
+		.editor-header__back-button {
+			flex-shrink: 0;
+			margin: 0;
+		}
+
+		.editor-header__settings { margin-inline-start: auto; }
+		.editor-header .editor-document-tools,
+		.editor-header .spacepress-admin-site-icon-link { margin: 0; }
+
+		.editor-header__settings,
+		.editor-document-tools__left { gap: 2px; }
+
+		.editor-header .components-button.is-primary:not(.has-icon):not(.is-pressed) {
+			padding-inline: 10px;
+		}
+	}
+
+	@media (max-width: 360px) {
+		.editor-header { padding-inline: 0; gap: 2px; }
+		.editor-header__settings { padding: 0; }
+		.editor-header__post-preview-button.components-button { padding-inline: 3px; }
+		.editor-header .components-button.is-primary:not(.has-icon):not(.is-pressed) {
+			padding-inline: 7px;
+		}
+	}
+}
+
+// On phones, the editor's leading slot replaces the host's whole top bar.
+body.spacepress-admin .spacepress-editor-navigation {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+
+	button:first-child {
+		padding-inline: 2px 6px;
+		gap: 0;
+		font-weight: 500;
+
+		&:dir(rtl) svg { transform: scaleX(-1); }
+		@media (max-width: 380px) {
+			min-width: 32px;
+			padding-inline: 0;
+			span:not(:has(svg)) { display: none; }
+		}
+	}
+}
+
+// Do not squeeze a second search trigger between the two action groups.
+@media (max-width: 550px) {
+	body.spacepress-admin .editor-header:has(.spacepress-editor-navigation) .editor-document-bar {
+		display: none;
+	}
+}
+
+// At the narrowest widths keep Preview and Save together. The published
+// permalink is also available in the post settings.
+@media (max-width: 360px) {
+	body.spacepress-admin .editor-header__settings:has(.editor-header__post-preview-button) > a.has-icon {
+		display: none;
+	}
+}
+
+@media (max-width: 430px) {
+	body.spacepress-admin .editor-header:has(.spacepress-editor-navigation) {
+		padding-inline: 0;
+		gap: 2px;
+
+		.editor-header__settings { padding: 0; }
+		.editor-header__post-preview-button.components-button { padding-inline: 3px; }
+		.components-button.is-primary:not(.has-icon):not(.is-pressed) { padding-inline: 8px; }
+	}
+}

@@ -5,6 +5,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
 browser="$repo/runtime/admin/apps/node_modules/.bin/playwright"
 [[ -x "$browser" ]] || { echo 'Install runtime/admin/apps dependencies and Playwright Chromium first.' >&2; exit 1; }
+# The spec imports the schema helpers from the workspace package's compiled entry point.
+(cd "$repo/runtime/admin/apps" && pnpm --filter @spacepress/admin-ui build)
 if [[ ${SP_COEDITING_EXISTING:-0} != 1 ]]; then
   run_root="$(mktemp -d "${TMPDIR:-/tmp}/spacepress-coediting.XXXXXXXX")"
   chmod 700 "$run_root"

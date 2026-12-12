@@ -575,9 +575,21 @@ final class Feeds {
 		$this->read    = null;
 		$this->guarded = false;
 		$subject       = $query->is_singular() || $query->is_comment_feed() || $this->plugin->unavailable() !== null ? null : $this->subject( $query );
+		// A feed has MAX_PAGE pages, whoever names the page. {@see authorize()} answers 404 for the
+		// request's own; one a query hook set since reads nothing here, and a paged query that finds
+		// nothing is core's 404, as is a page past the feed's last.
+		$paged = max( 1, absint( $query->get( 'paged' ) ) );
+		$past  = $paged > self::MAX_PAGE;
+		if ( ! $query->is_comment_feed() ) {
+			$query->is_paged = $paged > 1;
+		}
 		if ( null === $subject ) {
 			$this->guard( $query, $viewer );
 			$this->guarded = true;
+			if ( $past && ! $query->is_comment_feed() ) {
+				$query->set( 'post__in', array( 0 ) );
+				$query->set( 'paged', 1 );
+			}
 			return;
 		}
 		[$kinds, $owner, $term] = $subject;
@@ -588,13 +600,7 @@ final class Feeds {
 		}
 		$size = max( 1, $size );
 		// `?paged=2` is the next page of a feed, as core's own feeds answer it. Each page reads the
-		// ones before it, so none past MAX_PAGE is read: {@see authorize()} answers 404 for the
-		// request's own, and a page a query hook set since reads nothing, which core answers 404.
-		$paged = max( 1, absint( $query->get( 'paged' ) ) );
-		$past  = $paged > self::MAX_PAGE;
-		if ( $past ) {
-			$query->is_paged = true;
-		}
+		// ones before it, which is why there are MAX_PAGE of them.
 		\SpacePress\Render\Reads::during(
 			function () use ( $kinds, $owner, $term, $size, $paged, $past, $viewer ): void {
 				// The feed is the term's, titled by it: the term's row is one this address depends

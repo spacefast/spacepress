@@ -4200,9 +4200,9 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     // address, and a term only editors read, whoever asks.
     // Core reads `-21` as page 21.
     assert_eq!(seen["far page"], json!([404, 404]), "{seen}");
-    // A page a plugin's query hook set after the request was read is held to the same ceiling:
-    // 21 and the largest integer are 404, and page two still answers.
-    assert_eq!(seen["moved page"], json!([404, 404, 200]), "{seen}");
+    // A page a plugin's query hook set after the request was read is a page like any other: the
+    // second lists the fourth item, and the third, past the feed's last, is a 404.
+    assert_eq!(seen["moved page"], json!([["Alpha"], 404]), "{seen}");
     // Nor is there a page past the feed's own last one.
     assert_eq!(seen["missing page"], 404, "{seen}");
     // A plugin that adds a post to the feed's query: the kind's feed and a term's feed still list
@@ -4241,7 +4241,8 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     // spellings, a feed of two post types and every comments feed (no comment's write purges the
     // site's) are answered privately, with or without a purge listener. So is the category's feed
     // when core links it on an external front end, which no purge reaches. `comments-_rss2` is a
-    // comments feed: [status, core's Last-Modified, private]. Each other pair is [status, private].
+    // comments feed: [status, core's Last-Modified, private, status for a date sent with the
+    // request, which core would answer 304]. Each other pair is [status, private].
     assert_eq!(
         seen["core caching"],
         json!({
@@ -4253,7 +4254,7 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
             "category alias": [[200, true], [200, true], [200, true]],
             "category front": [200, true],
             "no listener": [true, true, true],
-            "padded comments": [200, false, true],
+            "padded comments": [200, false, true, 200],
             "post comments": [200, true]
         }),
         "{seen}"
@@ -4293,6 +4294,28 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
         json!([
             "/whats-new/areas/runtime/feed/feed/",
             "/whats-new/areas/runtime/feed/rss2/"
+        ]),
+        "{seen}"
+    );
+    // A filter that runs last of all, moves every term's page to another site and asks for the
+    // parent's feed link while the child's link is built: each feed link is its own term's, on
+    // this site, and each term's link was built once (parent; child, then the parent it asked for).
+    assert_eq!(
+        seen["asked last"],
+        json!([
+            "/whats-new/areas/runtime/feed/rss2/",
+            "/whats-new/areas/runtime/feed/feed/",
+            ["runtime", "feed", "runtime"]
+        ]),
+        "{seen}"
+    );
+    // A last filter that moves the parent's page away and gives the child the address the parent
+    // had: the child's feed link is still the child's.
+    assert_eq!(
+        seen["moved last"],
+        json!([
+            "/whats-new/areas/runtime/feed/rss2/",
+            "/whats-new/areas/runtime/feed/feed/"
         ]),
         "{seen}"
     );
@@ -4473,6 +4496,20 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     );
     // 44 open posts, two a page: page 20 answers, and no page past it is read, `-21` included.
     assert_eq!(seen["page ceiling"], json!([2, 404, 404]), "{seen}");
+    // The same for a page a plugin's query hook set: page 20 has its two posts; page 21, which
+    // has posts too, is a 404 with no ETag, and so is the largest integer. A category's feed,
+    // filled by core's own query, answers its second page and is a 404 at 21.
+    assert_eq!(
+        seen["moved ceiling"],
+        json!([2, [404, null], 404, [true, 404]]),
+        "{seen}"
+    );
+    // A change of the category or the tag base purges the whole site.
+    assert_eq!(
+        seen["bases"],
+        json!({ "category_base": ["/*"], "tag_base": ["/*"] }),
+        "{seen}"
+    );
     // With an external front end the term's page is there and its feed is on this site.
     assert_eq!(
         seen["front end"],

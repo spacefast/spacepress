@@ -33,10 +33,8 @@ final class KindUrls {
 	private array $terms           = array();
 	private static ?self $instance = null;
 
-	/** @var array<string, array<string, int>> taxonomy => link (with its trailing slash) => the term `term_link` gave it to ({@see linked()}) */
-	private array $links = array();
-	/** linked() is asking for links again: remember() keeps what it has. */
-	private bool $recalling = false;
+	/** @var ?array{0: int, 1: string} the term whose `term_link` call finished last, and the link it ended with ({@see linked()}) */
+	private ?array $linked = null;
 
 	public static function instance(): ?self {
 		return self::$instance;
@@ -66,10 +64,6 @@ final class KindUrls {
 				add_filter( $filter, static fn ( string $url ): string => self::rebase( $url, $frontend ), PHP_INT_MAX );
 			}
 			add_filter( 'preview_post_link', static fn ( string $url ): string => self::rebase( $url, $frontend ), PHP_INT_MAX );
-		}
-		if ( array() !== $self->terms ) {
-			// After the front end's own (registered above, at the same priority).
-			add_filter( 'term_link', array( $self, 'remember' ), PHP_INT_MAX, 3 );
 		}
 	}
 
@@ -564,6 +558,8 @@ final class KindUrls {
 	public function termLink( string $link, mixed $term, string $taxonomy ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		foreach ( $this->terms as $name => $kind ) {
 			if ( $kind['taxonomy'] === $taxonomy && $term instanceof \WP_Term ) {
+				$this->watch( $term );
+
 				return user_trailingslashit( home_url( $this->termPath( $name, $term ) ) );
 			}
 		}
@@ -571,47 +567,36 @@ final class KindUrls {
 	}
 
 	/**
-	 * `term_link`, after every other filter here: the link a term of a SpacePress taxonomy ends up
-	 * with, kept by that link for {@see linked()}.
+	 * Keeps the link this `term_link` call ends with for `$term`: a filter added now, last, runs
+	 * after every other filter of this call, whatever its priority, and takes itself off. A call
+	 * for another term made in between (a plugin asking for a parent's link) passes through it.
 	 */
-	public function remember( mixed $link, mixed $term = null, mixed $taxonomy = '' ): mixed {
-		if ( ! $this->recalling && is_string( $link ) && $term instanceof \WP_Term && is_string( $taxonomy ) && null !== CoreAccess::taxonomyKind( $taxonomy ) ) {
-			$this->links[ $taxonomy ][ trailingslashit( $link ) ] = $term->term_id;
-		}
+	private function watch( \WP_Term $term ): void {
+		$id   = $term->term_id;
+		$last = function ( mixed $link, mixed $given = null ) use ( $id, &$last ): mixed {
+			if ( $given instanceof \WP_Term && $given->term_id === $id ) {
+				remove_filter( 'term_link', $last, PHP_INT_MAX );
+				$this->linked = is_string( $link ) ? array( $id, $link ) : null;
+			}
 
-		return $link;
+			return $link;
+		};
+		add_filter( 'term_link', $last, PHP_INT_MAX, 2 );
 	}
 
 	/**
 	 * The term whose feed link core built as `$link`. `get_term_feed_link()` hands its filter the
-	 * finished link and no term: the link is the term's own (`term_link`), then `feed/` or
-	 * `feed/<format>/`, so the term is the one that got exactly that link.
+	 * finished link and no term. It asks for the term's own link right before, so the term is the
+	 * one whose link was finished last ({@see watch()}), when `$link` is that link with `feed/` or
+	 * `feed/<format>/` after it. Null otherwise, and core's link stands.
 	 */
 	public function linked( string $link, string $feed, string $taxonomy ): ?\WP_Term {
-		$suffix = user_trailingslashit( '' === $feed || get_default_feed() === $feed ? 'feed' : 'feed/' . $feed, 'feed' );
-		if ( ! str_ends_with( $link, '/' . $suffix ) ) {
+		if ( null === $this->linked ) {
 			return null;
 		}
-		$own = substr( $link, 0, -strlen( $suffix ) );
-		$ids = $this->links[ $taxonomy ] ?? array();
-		$id  = $ids[ $own ] ?? null;
-		if ( null === $id ) {
-			// A filter that ran after remember() changed the link: ask for each term's again, the
-			// one linked last first.
-			$this->recalling = true;
-			try {
-				foreach ( array_reverse( array_unique( array_values( $ids ) ) ) as $candidate ) {
-					$again = get_term_link( $candidate, $taxonomy );
-					if ( is_string( $again ) && trailingslashit( $again ) === $own ) {
-						$id = $candidate;
-						break;
-					}
-				}
-			} finally {
-				$this->recalling = false;
-			}
-		}
-		$term = null === $id ? null : get_term( $id, $taxonomy );
+		[$id, $own] = $this->linked;
+		$suffix     = user_trailingslashit( '' === $feed || get_default_feed() === $feed ? 'feed' : 'feed/' . $feed, 'feed' );
+		$term       = trailingslashit( $own ) . $suffix === $link ? get_term( $id, $taxonomy ) : null;
 
 		return $term instanceof \WP_Term ? $term : null;
 	}

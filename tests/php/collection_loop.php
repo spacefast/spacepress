@@ -460,8 +460,9 @@ $out['no feed']       = fetch( "$url/notes/feed/" )['status'];
 $out['second page']   = array_column( feed( fetch( "$url/whats-new/feed/?paged=2" ), $url )['items'] ?? array(), 'title' );
 // Past the last page that is read, and a kind with `feed: false` at core's own address: no feed.
 $out['far page']      = array( fetch( "$url/whats-new/feed/?paged=21" )['status'], fetch( "$url/whats-new/feed/?paged=-21" )['status'] );
-// Nor one a plugin's query hook moved there after the request was read, however far.
-$out['moved page']    = array( fetch( "$url/blog/feed/", array( 'X-Test-Paged: 21' ) )['status'], fetch( "$url/blog/feed/", array( 'X-Test-Paged: ' . PHP_INT_MAX ) )['status'], fetch( "$url/blog/feed/", array( 'X-Test-Paged: 2' ) )['status'] );
+// A page a plugin's query hook set after the request was read is a page like any other: the second
+// answers, and one past the feed's last (four items, three a page) is no feed.
+$out['moved page']    = array( array_column( feed( fetch( "$url/whats-new/feed/", array( 'X-Test-Paged: 2' ) ), $url )['items'] ?? array(), 'title' ), fetch( "$url/whats-new/feed/", array( 'X-Test-Paged: 3' ) )['status'] );
 // Nor past the feed's own last page (four items, three a page).
 $out['missing page']  = fetch( "$url/whats-new/feed/?paged=3" )['status'];
 // A plugin that adds a post to the feed's query: the feed still lists the kind's read, its size too.
@@ -496,7 +497,8 @@ $out['core caching']  = array(
 	// A site where no host listens for purges: the same.
 	'no listener'    => array_map( static fn ( string $path ): bool => 'private, no-store, max-age=0' === ( fetch( $url . $path, array( 'X-Test-No-Listener: 1' ) )['headers']['cache-control'][0] ?? null ), array( '/comments/feed/', '/comments/rss2/', '/category/uncategorized/rss2/' ) ),
 	// `comments-_rss2` is core's comments feed in `rss2`: no validator of core's, and private.
-	'padded comments' => ( static fn ( array $r ): array => array( $r['status'], isset( $r['headers']['last-modified'] ), 'private, no-store, max-age=0' === ( $r['headers']['cache-control'][0] ?? null ) ) )( fetch( "$url/?feed=comments-_rss2" ) ),
+	// Nor does core answer a date sent with the request: it is 200, not core's 304.
+	'padded comments' => array( ...( static fn ( array $r ): array => array( $r['status'], isset( $r['headers']['last-modified'] ), 'private, no-store, max-age=0' === ( $r['headers']['cache-control'][0] ?? null ) ) )( fetch( "$url/?feed=comments-_rss2" ) ), fetch( "$url/?feed=comments-_rss2", array( 'If-Modified-Since: ' . gmdate( 'D, d M Y H:i:s', time() + 86400 ) . ' GMT' ) )['status'] ),
 	'post comments'  => $caching( str_replace( $url, '', get_post_comments_feed_link( $bravo ) ) ),
 );
 // A password-protected post is in no feed, also for a reader whose cookie carries its password.
@@ -542,6 +544,27 @@ $asking = static function ( string $link, WP_Term $term ) use ( $area ): string 
 add_filter( 'term_link', $asking, 20, 2 );
 $out['asked between'] = array( str_replace( $url, '', (string) get_term_feed_link( $feed_child, 'sp_areas' ) ), str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas' ) ) );
 remove_filter( 'term_link', $asking, 20 );
+// The same for a filter that runs last of all: one that moves every term's page to another site and
+// asks for the parent's feed link while the child's link is built (each link is built once, with no
+// further asking), and one that moves the parent's page elsewhere and gives the child the address
+// the parent had.
+$asked = array();
+$late  = static function ( string $link, WP_Term $term ) use ( $area, $url, &$asked ): string {
+	$asked[] = $term->slug;
+	if ( $term->term_id !== $area && count( $asked ) < 20 ) {
+		get_term_feed_link( $area, 'sp_areas' );
+	}
+	return str_replace( $url, 'https://elsewhere.example', $link );
+};
+add_filter( 'term_link', $late, PHP_INT_MAX, 2 );
+$parent_late       = str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas' ) );
+$child_late        = str_replace( $url, '', (string) get_term_feed_link( $feed_child, 'sp_areas' ) );
+$out['asked last'] = array( $parent_late, $child_late, $asked );
+remove_filter( 'term_link', $late, PHP_INT_MAX );
+$swapped = static fn ( string $link, WP_Term $term ): string => $term->term_id === $area ? "$url/custom-area/" : ( $term->term_id === $feed_child ? "$url/whats-new/areas/runtime/" : $link );
+add_filter( 'term_link', $swapped, PHP_INT_MAX, 2 );
+$out['moved last'] = array( str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas' ) ), str_replace( $url, '', (string) get_term_feed_link( $feed_child, 'sp_areas' ) ) );
+remove_filter( 'term_link', $swapped, PHP_INT_MAX );
 $out['child term'] = array(
 	$child['status'],
 	strtok( $child['headers']['content-type'][0] ?? '', ';' ),
@@ -722,6 +745,30 @@ for ( $n = 1; $n <= 40; $n++ ) {
 \SpacePress\Wp\Purges::flush();
 wp_set_current_user( 0 );
 $out['page ceiling'] = array( count( feed( fetch( "$url/blog/feed/?paged=20" ), $url )['items'] ?? array() ), fetch( "$url/blog/feed/?paged=21" )['status'], fetch( "$url/blog/feed/?paged=-21" )['status'] );
+// The same ceiling for a page a plugin's query hook set after the request was read: page 20 answers,
+// and 21 (which has posts) and the largest integer are no feed, with no validator. A category's
+// feed, which core's own query fills, is held to it too.
+$moved_far            = fetch( "$url/blog/feed/", array( 'X-Test-Paged: 21' ) );
+$out['moved ceiling'] = array(
+	count( feed( fetch( "$url/blog/feed/", array( 'X-Test-Paged: 20' ) ), $url )['items'] ?? array() ),
+	array( $moved_far['status'], $moved_far['headers']['etag'][0] ?? null ),
+	fetch( "$url/blog/feed/", array( 'X-Test-Paged: ' . PHP_INT_MAX ) )['status'],
+	array( count( feed( fetch( "$url/category/uncategorized/feed/", array( 'X-Test-Paged: 2' ) ), $url )['items'] ?? array() ) > 0, fetch( "$url/category/uncategorized/feed/", array( 'X-Test-Paged: 21' ) )['status'] ),
+);
+// The category and tag bases move every archive and feed of theirs: a change purges the site.
+wp_set_current_user( 1 );
+$bases = array();
+foreach ( array( 'category_base', 'tag_base' ) as $option ) {
+	\SpacePress\Wp\Purges::flush();
+	$GLOBALS['test_purges'] = array();
+	update_option( $option, 'filed' );
+	\SpacePress\Wp\Purges::flush();
+	$bases[ $option ] = array_values( array_unique( array_merge( ...$GLOBALS['test_purges'] ) ) );
+	delete_option( $option );
+}
+\SpacePress\Wp\Purges::flush();
+wp_set_current_user( 0 );
+$out['bases'] = $bases;
 // A category's feed lists the posts of its child categories too: an edit of a post in a child
 // category purges the parent's feed, the address a shared cache may keep.
 wp_set_current_user( 1 );

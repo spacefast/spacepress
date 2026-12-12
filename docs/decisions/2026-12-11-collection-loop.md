@@ -245,9 +245,11 @@ feed in `rss2`), so those are core's formats here too.
 With an external front end (`frontend: "https://…"`) a term's page is on that site and its feed
 stays on WordPress, which serves it: `get_term_feed_link()` is built from the term's path under
 WordPress's own home URL, also when WordPress lives below a path (`/site`) the front end's
-addresses don't have. Core hands the feed link's filter a finished link and no term; the term is
-the one whose own link (`term_link`, after every filter) is exactly the feed link without its
-`feed/` ending, so a plugin that asks for another term's link in between changes nothing.
+addresses don't have. Core hands the feed link's filter a finished link and no term, and asks for
+the term's own link right before. Each `term_link` call for a SpacePress term notes the link it
+ended with, after every filter of that call; the feed link belongs to the term whose call finished
+last when it is that link with `feed/` after it. A plugin that asks for another term's link or
+feed link in between, at any priority, changes nothing, and no link is asked for twice.
 
 The same holds for the feeds core serves on its own, which these addresses don't cover: a search's
 feed, a date or author archive's, a feed of several post types, and comments feeds. Each keeps
@@ -266,7 +268,8 @@ the field's rule.
 | A kind with `feed: false`, at any address (`?post_type=sp_notes&feed=rss2` included) | 404 |
 | A term a signed-out visitor may not read, or one that no kind with a feed has | 404, for an editor too |
 | A page past the last one a feed reads (`?paged=21`, and `?paged=-21`, which core reads as 21) | 404 |
-| A page past 20 that a plugin's query hook set after the request was read | 404, and nothing is read |
+| A page past 20 that a plugin's query hook set after the request was read, in any feed of posts (a category's included) | 404, and nothing is read |
+| A page past the feed's last one, in the request or set by a query hook | 404 |
 | A term with no items, or a kind with none | 200, an empty feed |
 
 **Validators.** Core answers a feed's `If-None-Match` and `If-Modified-Since` from the newest post

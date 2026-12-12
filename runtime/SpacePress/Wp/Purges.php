@@ -179,6 +179,8 @@ final class Purges {
 			'blog_charset',
 			'WPLANG',
 			'permalink_structure',
+			'category_base',
+			'tag_base',
 			'home',
 			'siteurl',
 			'site_icon',
@@ -490,9 +492,21 @@ final class Purges {
 		if ( ! $object instanceof \WP_Taxonomy || ! $object->public || ! $object->publicly_queryable ) {
 			return array();
 		}
-		$urls = array();
+		// A hierarchical taxonomy's archive and feed list the posts of a term's descendants too
+		// (WP_Tax_Query's `include_children`): a term's ancestors change with it.
+		$terms = array();
 		foreach ( array_unique( $ttIds ) as $ttId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$term = get_term_by( 'term_taxonomy_id', (int) $ttId, $taxonomy ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			if ( ! $term instanceof \WP_Term ) {
+				continue;
+			}
+			$terms[ $term->term_id ] = $term;
+			foreach ( $object->hierarchical ? get_ancestors( $term->term_id, $taxonomy, 'taxonomy' ) : array() as $ancestor ) {
+				$terms[ $ancestor ] ??= get_term( $ancestor, $taxonomy );
+			}
+		}
+		$urls = array();
+		foreach ( $terms as $term ) {
 			$link = $term instanceof \WP_Term ? get_term_link( $term ) : null;
 			if ( is_string( $link ) ) {
 				$urls[] = $link;

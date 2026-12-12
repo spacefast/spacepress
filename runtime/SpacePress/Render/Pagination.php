@@ -148,6 +148,12 @@ final class Pagination {
 	private static function href( string $param, int $n ): string {
 		$uri            = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 		[$path, $query] = array_pad( explode( '?', $uri, 2 ), 2, '' );
+		// `<Link>` takes a path below the home URL, and the request's has the home path in front.
+		$home = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '' ), '/' );
+		if ( '' !== $home && ( $path === $home || str_starts_with( $path, $home . '/' ) ) ) {
+			$path = substr( $path, strlen( $home ) );
+			$path = '' === $path ? '/' : $path;
+		}
 		$kept           = array();
 		foreach ( \SpacePress\QueryString::parse( $query ) as [$name, $value] ) {
 			// A form's flash marker is this visitor's alone: never carried into another URL.

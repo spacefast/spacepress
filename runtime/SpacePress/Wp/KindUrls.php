@@ -31,9 +31,12 @@ final class KindUrls {
 	private array $kinds = array();
 	/** @var array<string, array{taxonomy: string, pattern: string, segments: list<string>}> taxonomies with a `url` (ruling 30) */
 	private array $terms           = array();
-	/** @var ?\WP_Term the term `term_link` built a link for last ({@see linked()}) */
-	private ?\WP_Term $linked      = null;
 	private static ?self $instance = null;
+
+	/** @var array<string, array<string, int>> taxonomy => link (with its trailing slash) => the term `term_link` gave it to ({@see linked()}) */
+	private array $links = array();
+	/** linked() is asking for links again: remember() keeps what it has. */
+	private bool $recalling = false;
 
 	public static function instance(): ?self {
 		return self::$instance;
@@ -63,6 +66,10 @@ final class KindUrls {
 				add_filter( $filter, static fn ( string $url ): string => self::rebase( $url, $frontend ), PHP_INT_MAX );
 			}
 			add_filter( 'preview_post_link', static fn ( string $url ): string => self::rebase( $url, $frontend ), PHP_INT_MAX );
+		}
+		if ( array() !== $self->terms ) {
+			// After the front end's own (registered above, at the same priority).
+			add_filter( 'term_link', array( $self, 'remember' ), PHP_INT_MAX, 3 );
 		}
 	}
 
@@ -557,8 +564,6 @@ final class KindUrls {
 	public function termLink( string $link, mixed $term, string $taxonomy ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		foreach ( $this->terms as $name => $kind ) {
 			if ( $kind['taxonomy'] === $taxonomy && $term instanceof \WP_Term ) {
-				$this->linked = $term;
-
 				return user_trailingslashit( home_url( $this->termPath( $name, $term ) ) );
 			}
 		}
@@ -566,18 +571,49 @@ final class KindUrls {
 	}
 
 	/**
-	 * The term whose feed link core is building as `$link`. `get_term_feed_link()` hands its filter
-	 * the finished link and no term, and asks for the term's own link right before: the term is the
-	 * one `term_link` saw last, when `$link` is below that term's link.
+	 * `term_link`, after every other filter here: the link a term of a SpacePress taxonomy ends up
+	 * with, kept by that link for {@see linked()}.
 	 */
-	public function linked( string $link, string $taxonomy ): ?\WP_Term {
-		$term = $this->linked;
-		if ( ! $term instanceof \WP_Term || $term->taxonomy !== $taxonomy ) {
+	public function remember( mixed $link, mixed $term = null, mixed $taxonomy = '' ): mixed {
+		if ( ! $this->recalling && is_string( $link ) && $term instanceof \WP_Term && is_string( $taxonomy ) && null !== CoreAccess::taxonomyKind( $taxonomy ) ) {
+			$this->links[ $taxonomy ][ trailingslashit( $link ) ] = $term->term_id;
+		}
+
+		return $link;
+	}
+
+	/**
+	 * The term whose feed link core built as `$link`. `get_term_feed_link()` hands its filter the
+	 * finished link and no term: the link is the term's own (`term_link`), then `feed/` or
+	 * `feed/<format>/`, so the term is the one that got exactly that link.
+	 */
+	public function linked( string $link, string $feed, string $taxonomy ): ?\WP_Term {
+		$suffix = user_trailingslashit( '' === $feed || get_default_feed() === $feed ? 'feed' : 'feed/' . $feed, 'feed' );
+		if ( ! str_ends_with( $link, '/' . $suffix ) ) {
 			return null;
 		}
-		$own = get_term_link( $term );
+		$own = substr( $link, 0, -strlen( $suffix ) );
+		$ids = $this->links[ $taxonomy ] ?? array();
+		$id  = $ids[ $own ] ?? null;
+		if ( null === $id ) {
+			// A filter that ran after remember() changed the link: ask for each term's again, the
+			// one linked last first.
+			$this->recalling = true;
+			try {
+				foreach ( array_reverse( array_unique( array_values( $ids ) ) ) as $candidate ) {
+					$again = get_term_link( $candidate, $taxonomy );
+					if ( is_string( $again ) && trailingslashit( $again ) === $own ) {
+						$id = $candidate;
+						break;
+					}
+				}
+			} finally {
+				$this->recalling = false;
+			}
+		}
+		$term = null === $id ? null : get_term( $id, $taxonomy );
 
-		return is_string( $own ) && str_starts_with( $link, trailingslashit( $own ) ) ? $term : null;
+		return $term instanceof \WP_Term ? $term : null;
 	}
 
 	public function termPath( string $name, \WP_Term $term ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.

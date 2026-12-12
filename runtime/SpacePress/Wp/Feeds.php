@@ -356,7 +356,7 @@ final class Feeds {
 	 * address the feed answers at, which names its format when `<term>/feed/` is a child term's page.
 	 */
 	public function taxonomy_link( mixed $link, mixed $feed = '', mixed $taxonomy = '' ): mixed {
-		$term = is_string( $link ) && is_string( $taxonomy ) ? KindUrls::instance()?->linked( $link, $taxonomy ) : null;
+		$term = is_string( $link ) && is_string( $taxonomy ) ? KindUrls::instance()?->linked( $link, is_string( $feed ) ? $feed : '', $taxonomy ) : null;
 
 		return $term instanceof \WP_Term ? self::term_link( $term, is_string( $feed ) ? $feed : '' ) ?? $link : $link;
 	}
@@ -514,13 +514,15 @@ final class Feeds {
 		$match = $this->match;
 		$held  = '';
 		$whole = false;
-		// Before core closes the open buffers (1): the feed's template has finished by now.
+		// Core's feed template returned: the document is all there. One that stopped partway
+		// (an `exit` in a hook) never gets here.
 		add_action(
-			'shutdown',
-			static function () use ( &$whole ): void {
-				$whole = true;
-			},
-			0
+			'wp_after_load_template',
+			static function ( mixed $file ) use ( &$whole ): void {
+				if ( is_string( $file ) && str_starts_with( wp_normalize_path( $file ), wp_normalize_path( ABSPATH . WPINC . '/feed-' ) ) ) {
+					$whole = true;
+				}
+			}
 		);
 		ob_start(
 			// Called for each flush of the feed's template and when the buffer ends: the document is
@@ -534,8 +536,9 @@ final class Feeds {
 				}
 				$body = $held;
 				$held = '';
-				// A buffer a plugin ended before the template finished holds part of the document: the
-				// rest is sent as it is printed, so the feed has no validator and is never a 304.
+				// A buffer that ended before the template returned (a plugin ended it, or the request
+				// stopped) holds part of the document: it is sent as it is, with no validator, and
+				// is never a 304.
 				if ( ! $whole || headers_sent() || 200 !== http_response_code() ) {
 					return $head ? '' : $body;
 				}
@@ -585,17 +588,22 @@ final class Feeds {
 		}
 		$size = max( 1, $size );
 		// `?paged=2` is the next page of a feed, as core's own feeds answer it. Each page reads the
-		// ones before it; {@see authorize()} answers 404 past MAX_PAGE.
+		// ones before it, so none past MAX_PAGE is read: {@see authorize()} answers 404 for the
+		// request's own, and a page a query hook set since reads nothing, which core answers 404.
 		$paged = max( 1, absint( $query->get( 'paged' ) ) );
+		$past  = $paged > self::MAX_PAGE;
+		if ( $past ) {
+			$query->is_paged = true;
+		}
 		\SpacePress\Render\Reads::during(
-			function () use ( $kinds, $owner, $term, $size, $paged, $viewer ): void {
+			function () use ( $kinds, $owner, $term, $size, $paged, $past, $viewer ): void {
 				// The feed is the term's, titled by it: the term's row is one this address depends
 				// on, whether or not an item has the term.
 				if ( null !== $term ) {
 					$this->term_row( (string) $owner, $term );
 				}
 				$found = array();
-				foreach ( $kinds as $name ) {
+				foreach ( $past ? array() : $kinds as $name ) {
 					$where = null === $term ? null : self::term_filter( $name, (string) $owner, $term->term_id );
 					if ( null === $term || null !== $where ) {
 						array_push( $found, ...$this->read( $name, $where, $size * $paged, $viewer ) );
@@ -603,7 +611,7 @@ final class Feeds {
 				}
 				// Newest first across kinds; a kind's own order breaks ties.
 				usort( $found, static fn ( array $a, array $b ): int => $b['sort'] <=> $a['sort'] );
-				foreach ( array_slice( $found, ( $paged - 1 ) * $size, $size ) as $item ) {
+				foreach ( $past ? array() : array_slice( $found, ( $paged - 1 ) * $size, $size ) as $item ) {
 					$this->items[ $item['id'] ] = array(
 						'kind' => $item['kind'],
 						'row'  => $item['row'],
@@ -639,16 +647,17 @@ final class Feeds {
 
 	/**
 	 * Whether `$feed` names one of core's formats, not a feed a plugin registered (`add_feed()`).
-	 * Core takes a padded name too (`_rss2`: do_feed()).
+	 * Core takes a padded name too (`_rss2`, `comments-_rss2`: do_feed()).
 	 */
 	private static function core( mixed $feed ): bool {
 		if ( ! is_string( $feed ) ) {
 			return false;
 		}
-		$name = ltrim( $feed, '_' );
+		// As core reads it: `comments-` marks a comments feed (WP_Query), then the padding goes.
+		$name = ltrim( str_replace( 'comments-', '', $feed ), '_' );
 
 		// A name that is all padding is the default feed.
-		return '' === $name || 1 === preg_match( '/\A(comments-)?' . self::TYPES . '\z/', $name );
+		return '' === $name || 1 === preg_match( '/\A' . self::TYPES . '\z/', $name );
 	}
 
 	/**
@@ -668,7 +677,9 @@ final class Feeds {
 			$link = get_feed_link();
 		}
 
-		return is_string( $link ) && wp_parse_url( $link, PHP_URL_PATH ) === wp_parse_url( $uri, PHP_URL_PATH );
+		// What the purge would announce for that link: nothing for one on another host (an external
+		// front end's), which no purge reaches.
+		return is_string( $link ) && in_array( $uri, Purges::paths( array( $link ) ), true );
 	}
 
 	/**

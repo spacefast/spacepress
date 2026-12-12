@@ -115,7 +115,7 @@ like page one, whether the loop is written in the page or in a component the pag
 request's query string, the one the page's typed `search` reads, so a `<Live>` region's refresh of
 `?page=2` renders page two.
 
-The loop and the page agree on the page number in every case:
+The loop reads and bounds the page number as follows:
 
 | Request | Page shown |
 | --- | --- |
@@ -131,7 +131,8 @@ it to the loop's links.
 
 Page one's link drops `page`, so it has one address. On a page whose `search.page` defaults to
 another page (`f.integer().default(2)`) the address without `page` is that page, so there the
-links to page one say `?page=1`.
+links to page one say `?page=1`. The links are this page's address below WordPress's home URL, so
+a site in a subdirectory (`/site`) links `/site/whats-new/?page=2`.
 
 ### 3. Caching and purges
 
@@ -160,18 +161,25 @@ nothing to the index. A site that serves no theme (`WP_USE_THEMES` off) never ru
 
 A feed no purge is sure to reach is sent `private, no-store`, so no shared cache keeps it:
 
-- an address the index can't record (an undeclared query parameter, more than 20 query variants,
-  a site where no host listens for purges);
+- an address the index can't record (an undeclared query parameter, more than 20 query variants);
 - a feed core's own query fills, which reads nothing the index sees, unless its address is exactly
   the one a write's purge names. That is a category's, tag's or other term's feed and the site's
   posts feed, each at the address core links (`get_term_feed_link()`, `get_feed_link()`) with no
-  query string. Every other spelling core also answers (`/category/news/rss2/`,
-  `/category/news/feed/rss2/`, `?cat=1&feed=rss2`) is private, and so are a search's feed, a feed
-  of several post types and a date or author archive's feed;
+  query string, when that link is one the purge would announce (on this site's host: with an
+  external front end core links a category's feed there, and it is private here). Every other
+  spelling core also answers (`/category/news/rss2/`, `/category/news/feed/rss2/`,
+  `?cat=1&feed=rss2`) is private, and so are a search's feed, a feed of several post types and a
+  date or author archive's feed. A hierarchical taxonomy's feed lists the posts of a term's
+  descendants, so a write to a post purges the feeds and archives of its terms' ancestors too, and
+  a change of the category or tag base purges the site;
 - every comments feed. A comment's write purges the pages of its item and no site-wide feed, so
   `/comments/feed/` in a shared cache would miss new comments until its window ran out. Purging
   the site's comments feed on each comment was not added: a busy thread would purge on every
   approval, and feed readers poll with the feed's own validator.
+
+These hold with or without a purge listener. A kind's or a term's own feed on a site where no
+host listens for purges is recorded nowhere and sent with WordPress's own headers, like a page
+there: nothing is kept that a purge would have to reach.
 
 A feed a plugin registered with `add_feed()` keeps the caching the plugin gives it.
 
@@ -231,13 +239,15 @@ its user and its headers. A feed a plugin registered with `add_feed()` is answer
 without the items a visitor may not read, like any feed, but keeps core's query and size, core's
 validators, its own caching and the address core links it at (`get_feed_link( 'dailybrief' )` is
 `/feed/dailybrief/`, not below the posts' permalink). Core serves a feed name with leading
-underscores as the name without them (`?feed=_rss2` is `rss2`), so that is one of core's formats
-here too.
+underscores as the name without them (`?feed=_rss2` is `rss2`, `?feed=comments-_rss2` the comments
+feed in `rss2`), so those are core's formats here too.
 
 With an external front end (`frontend: "https://…"`) a term's page is on that site and its feed
 stays on WordPress, which serves it: `get_term_feed_link()` is built from the term's path under
 WordPress's own home URL, also when WordPress lives below a path (`/site`) the front end's
-addresses don't have.
+addresses don't have. Core hands the feed link's filter a finished link and no term; the term is
+the one whose own link (`term_link`, after every filter) is exactly the feed link without its
+`feed/` ending, so a plugin that asks for another term's link in between changes nothing.
 
 The same holds for the feeds core serves on its own, which these addresses don't cover: a search's
 feed, a date or author archive's, a feed of several post types, and comments feeds. Each keeps
@@ -256,6 +266,7 @@ the field's rule.
 | A kind with `feed: false`, at any address (`?post_type=sp_notes&feed=rss2` included) | 404 |
 | A term a signed-out visitor may not read, or one that no kind with a feed has | 404, for an editor too |
 | A page past the last one a feed reads (`?paged=21`, and `?paged=-21`, which core reads as 21) | 404 |
+| A page past 20 that a plugin's query hook set after the request was read | 404, and nothing is read |
 | A term with no items, or a kind with none | 200, an empty feed |
 
 **Validators.** Core answers a feed's `If-None-Match` and `If-Modified-Since` from the newest post
@@ -265,9 +276,12 @@ Core's `ETag` and `Last-Modified` are removed from every feed in one of core's f
 sent instead is a hash of the whole document: the feed is held until its template has finished, also
 when a plugin flushes part of it early, and hashed once. A request that sends it back gets `304`,
 as one of a list, as a weak validator, or as `*`. A `HEAD` is answered like a `GET`, with the
-`ETag` and without the document. A plugin that ends the buffer before the template has finished
-(`ob_end_flush()` in `rss2_head`) leaves only part of the document held: that response is sent as
-it is printed, with no `ETag` and never as a `304`. The `ETag` changes exactly when the feed does, for any reason. The
+`ETag` and without the document. The document is whole when core's feed template has returned
+(`wp_after_load_template`). A plugin that ends the buffer before that (`ob_end_flush()` in
+`rss2_head`), or stops the request there (`exit`), leaves part of the document: that response is
+sent as it is, with no `ETag` and never as a `304`. So is a feed a plugin renders with a template
+of its own in place of core's. What a `shutdown` hook prints after core has closed its buffers is
+after the document and not in the hash. The `ETag` changes exactly when the feed does, for any reason. The
 cost is that a `304` still renders the feed, and that a feed is sent in one piece; a host's page
 cache in front (purged as above) is what saves the render.
 

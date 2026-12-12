@@ -551,6 +551,13 @@ fn app_router_serves_item_pages_under_a_subdirectory() {
         "export default function Release() { return <h1>Release v1</h1>; }\n",
     )
     .unwrap();
+    // A page with `<Pagination>`: its links are below the subdirectory once, not twice.
+    std::fs::create_dir_all(project.join("sp/app/paged")).unwrap();
+    std::fs::write(
+        project.join("sp/app/paged/page.tsx"),
+        "import { Pagination } from \"spacepress/app\";\nexport default function Paged() { return <main><h1>Paged</h1><Pagination page={1} pages={3} /></main>; }\n",
+    )
+    .unwrap();
     build(&project);
     let out = Command::new("php")
         .args(["-d", "memory_limit=512M"])
@@ -581,6 +588,11 @@ fn app_router_serves_item_pages_under_a_subdirectory() {
     assert_eq!(
         seen["dotted bare"],
         serde_json::json!([301, format!("{url}/release.v1/")])
+    );
+    assert_eq!(
+        seen["paged"],
+        serde_json::json!([format!("{url}/paged/?page=2"), 200]),
+        "{seen}"
     );
     // Still a 404: a draft for a signed-out visitor, and a slug no note has.
     assert_eq!(seen["draft"], serde_json::json!([404, "Not found"]));
@@ -4042,14 +4054,25 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     assert_eq!(seen["live declared"], json!([["Bravo"], ["Alpha"]]), "{seen}");
     // Without a declared `page`, `?page=02` is page two, as a typed integer reads it.
     assert_eq!(seen["page 02"], json!(["Delta", "Alpha"]), "{seen}");
-    // A plugin that sets the loop's limit to one and skips a post, on the block's own filter or on
-    // every query (`showposts`, which core reads before `posts_per_page`): still the page the read
-    // selected.
+    // A plugin that sets the loop's limit to one and skips a post: still the page the read
+    // selected. On the block's own filter the loop's query is untouched and finds both posts
+    // itself; on every query (`showposts`, which core reads before `posts_per_page`) it finds one
+    // and the other is read by its id.
     assert_eq!(
         seen["limited"],
-        json!([["Charlie", "Bravo"], ["Charlie", "Bravo"]]),
+        json!([["Charlie", "Bravo"], "2", ["Charlie", "Bravo"], "1"]),
         "{seen}"
     );
+    // A plugin that takes a selected post out of what the query found: the loop and the feed
+    // still hold it, in its place.
+    assert_eq!(
+        seen["dropped"],
+        json!([["Charlie", "Bravo"], ["Charlie", "Bravo", "Delta"]]),
+        "{seen}"
+    );
+    // A loop inside no other loop sets no template tags up itself: the term page's three loops
+    // each end with core's one reset to the main query's post.
+    assert_eq!(seen["top level"], 3, "{seen}");
     // A theme that asks, inside an item, for the wrapper's classes of a post the loop doesn't hold
     // gets that post's term classes.
     assert_eq!(
@@ -4177,6 +4200,9 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     // address, and a term only editors read, whoever asks.
     // Core reads `-21` as page 21.
     assert_eq!(seen["far page"], json!([404, 404]), "{seen}");
+    // A page a plugin's query hook set after the request was read is held to the same ceiling:
+    // 21 and the largest integer are 404, and page two still answers.
+    assert_eq!(seen["moved page"], json!([404, 404, 200]), "{seen}");
     // Nor is there a page past the feed's own last one.
     assert_eq!(seen["missing page"], 404, "{seen}");
     // A plugin that adds a post to the feed's query: the kind's feed and a term's feed still list
@@ -4213,7 +4239,9 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     // Core's query fills those feeds, so no recorded read can purge them. A shared cache may keep
     // only an address a write's purge names: a category's feed where core links it. Its other
     // spellings, a feed of two post types and every comments feed (no comment's write purges the
-    // site's) are answered privately. Each pair is [status, private].
+    // site's) are answered privately, with or without a purge listener. So is the category's feed
+    // when core links it on an external front end, which no purge reaches. `comments-_rss2` is a
+    // comments feed: [status, core's Last-Modified, private]. Each other pair is [status, private].
     assert_eq!(
         seen["core caching"],
         json!({
@@ -4223,6 +4251,9 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
             "comments alias": [200, true],
             "category": ["/category/uncategorized/feed/", [200, false]],
             "category alias": [[200, true], [200, true], [200, true]],
+            "category front": [200, true],
+            "no listener": [true, true, true],
+            "padded comments": [200, false, true],
             "post comments": [200, true]
         }),
         "{seen}"
@@ -4255,6 +4286,16 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     );
     // `?feed=_rss2` is core's `rss2`: the posts feed at its own size, with its document's ETag.
     assert_eq!(seen["padded feed"], json!([2, true, 304]), "{seen}");
+    // A plugin that asks for the parent's link while the child's is built: the child's feed link is
+    // still the child's, and the parent's the parent's.
+    assert_eq!(
+        seen["asked between"],
+        json!([
+            "/whats-new/areas/runtime/feed/feed/",
+            "/whats-new/areas/runtime/feed/rss2/"
+        ]),
+        "{seen}"
+    );
     // A child term named `feed` keeps `<term>/feed/` as its page. Core's link to the parent's feed
     // names the format and answers with the parent's items; the child's page links the child's own
     // feed, which is a feed.
@@ -4281,15 +4322,17 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     // feed carries no Last-Modified of core's (the newest post of a public type, never a kind's).
     assert_eq!(seen["etag"], json!([true, 304, false]), "{seen}");
     // The ETag is the hash of the whole document, also when a plugin flushes the feed's head
-    // early. A plugin that ends the buffer partway gets the document as it is, with no ETag and
-    // no 304 for the one a reader sent. A list with a weak validator and `*` match it, another
-    // ETag doesn't, and a HEAD is answered like a GET.
+    // early. A plugin that ends the buffer partway, or stops the request there, gets what was
+    // printed, with no ETag and no 304, for the ETag a reader sent or for `*`
+    // ([status, ETag, body as expected, status for `*`]). A list with a weak validator and `*`
+    // match a whole document, another ETag doesn't, and a HEAD is answered like a GET.
     assert_eq!(
         seen["validators"],
         json!({
             "whole": true,
             "flushed": [200, true, true],
-            "ended": [200, null, true],
+            "ended": [200, null, true, 200],
+            "exited": [200, null, true, 200],
             "list": 304,
             "any": 304,
             "stale": 200,
@@ -4417,6 +4460,15 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
             &json!("/whats-new/areas/runtime/feed/"),
             &json!("/whats-new/areas/compiler/feed/rss2/")
         ),
+        "{seen}"
+    );
+    // A post in a child category is in the parent category's feed, so its edit purges both feeds.
+    assert_eq!(
+        seen["category purges"],
+        json!([
+            ["/category/guides/feed/", "/category/guides/howto/feed/"],
+            ["Filed below, again"]
+        ]),
         "{seen}"
     );
     // 44 open posts, two a page: page 20 answers, and no page past it is read, `-21` included.

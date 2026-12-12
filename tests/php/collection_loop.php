@@ -20,10 +20,35 @@ $site = wpSite(
 		'muPlugins' => array(
 			'host' => <<<'PHP'
 <?php
-// A host that keeps cached pages: it hears every purge.
-add_action('sp_purge_urls', static function (array $paths): void {
-    $GLOBALS['test_purges'][] = $paths;
-});
+// A host that keeps cached pages: it hears every purge. `X-Test-No-Listener` is a site without one.
+if (! isset($_SERVER['HTTP_X_TEST_NO_LISTENER'])) {
+    add_action('sp_purge_urls', static function (array $paths): void {
+        $GLOBALS['test_purges'][] = $paths;
+    });
+}
+// What a loop's query found before any plugin touched it, and how often the template tags were set
+// up for the main query's post.
+add_filter('the_posts', static function ($posts, $query) {
+    if ('' !== (string) $query->get('sp_loop')) {
+        $GLOBALS['test_found'][] = is_array($posts) ? count($posts) : -1;
+    }
+    return $posts;
+}, 1, 2);
+add_action('the_post', static function ($post, $query): void {
+    if ($query->is_main_query()) {
+        $GLOBALS['test_main'] = ($GLOBALS['test_main'] ?? 0) + 1;
+    }
+}, 10, 2);
+// A plugin that moves the feed's page after the request was read.
+add_action('pre_get_posts', static function ($query): void {
+    if (isset($_SERVER['HTTP_X_TEST_PAGED']) && $query->is_main_query() && $query->is_feed()) {
+        $query->set('paged', (int) $_SERVER['HTTP_X_TEST_PAGED']);
+    }
+}, 12);
+// An external front end for term pages.
+if (isset($_SERVER['HTTP_X_TEST_FRONT'])) {
+    add_filter('term_link', static fn (string $link): string => str_replace(untrailingslashit(home_url()), 'https://front.example', $link), PHP_INT_MAX);
+}
 // A plugin that knows nothing of SpacePress: core's loop hands it each post.
 add_filter('post_class', static fn (array $classes): array => in_array('wp-block-post', $classes, true) ? array(...$classes, 'seen-by-plugin') : $classes);
 // A plugin that adds a post to every query it sees and turns the posts around: the loop and the feed
@@ -31,6 +56,11 @@ add_filter('post_class', static fn (array $classes): array => in_array('wp-block
 add_filter('the_posts', static function ($posts, $query) {
     $extra = (int) ($_SERVER['HTTP_X_TEST_WIDEN'] ?? 0);
     return $extra > 0 && is_array($posts) && 'sp_changes' === $query->get('post_type') ? array_reverse(array(...$posts, get_post($extra))) : $posts;
+}, 10, 2);
+// A plugin that takes a post out of every query it sees.
+add_filter('the_posts', static function ($posts, $query) {
+    $drop = (int) ($_SERVER['HTTP_X_TEST_DROP'] ?? 0);
+    return $drop > 0 && is_array($posts) && 'sp_changes' === $query->get('post_type') ? array_values(array_filter($posts, static fn ($post) => $post->ID !== $drop)) : $posts;
 }, 10, 2);
 // A plugin that changes how many posts a Query Loop asks for, and from where: on the block's own
 // filter (`1`), or on every query (`2`), with the limit core reads first.
@@ -48,6 +78,7 @@ add_action('rss2_head', static function (): void {
     match ($_SERVER['HTTP_X_TEST_FLUSH'] ?? '') {
         '1' => ob_flush(),
         'end' => ob_end_flush(),
+        'exit' => exit,
         default => null,
     };
 });
@@ -62,7 +93,7 @@ add_action('init', static function (): void {
 });
 // The block context a block rendered after the page's content would get.
 add_action('wp_footer', static function (): void {
-    echo '<i id="block-context" data-context="', esc_attr((string) json_encode(apply_filters('render_block_context', array(), array('blockName' => 'core/paragraph', 'attrs' => array()), null))), '"></i>';
+    echo '<i id="block-context" data-context="', esc_attr((string) json_encode(apply_filters('render_block_context', array(), array('blockName' => 'core/paragraph', 'attrs' => array()), null))), '" data-found="', esc_attr(implode(',', $GLOBALS['test_found'] ?? array())), '" data-main="', (int) ($GLOBALS['test_main'] ?? 0), '"></i>';
 });
 PHP,
 		),
@@ -276,6 +307,9 @@ function seen( array $r, string $base ): array {
 		// The classes a theme's own `get_post_class()` call inside an item got.
 		'theme'    => array_values( array_unique( array_filter( explode( ' ', implode( ' ', array_map( static fn ( $i ) => $i->getAttribute( 'data-classes' ), iterator_to_array( $x->query( "$loop//i[@class='theme-classes']" ) ) ) ) ), static fn ( string $c ): bool => str_starts_with( $c, 'sp_tags-' ) ) ) ),
 		'shown'    => trim( (string) $x->evaluate( 'string(//p[@id="page"])' ) ),
+		// How many posts each loop's query found itself, and how often the main query's post was set up.
+		'found'    => (string) $x->evaluate( 'string(//i[@id="block-context"]/@data-found)' ),
+		'main'     => (int) $x->evaluate( 'number(//i[@id="block-context"]/@data-main)' ),
 		'current'  => trim( (string) $x->evaluate( 'string(//nav[contains(@class,"spacepress-pagination")]//span[@aria-current="page"])' ) ),
 		'feeds'    => array_map( static fn ( $l ) => $path( $l->getAttribute( 'href' ) ), iterator_to_array( $x->query( "//head/link[@rel='alternate'][@type='application/rss+xml']" ) ) ),
 	);
@@ -340,7 +374,18 @@ $out['missing tag'] = fetch( "$url/whats-new/tags/nope/" )['status'];
 $widened        = fetch( "$url/whats-new/", array( "X-Test-Widen: $echo" ) );
 $out['widened'] = array( seen( $widened, $url )['titles'], count( iterator_to_array( x( $widened['body'] )->query( "//li[contains(@class,'wp-block-post')]" ) ) ), str_contains( $widened['body'], "post-$echo" ) );
 // A plugin that changes the loop's limit and offset: the loop still shows the page the kind's read selected.
-$out['limited'] = array( seen( fetch( "$url/whats-new/", array( 'X-Test-Limit: 1' ) ), $url )['titles'], seen( fetch( "$url/whats-new/", array( 'X-Test-Limit: 2' ) ), $url )['titles'] );
+// The first leaves the loop's query as it was (it finds both posts); the second cuts what the query
+// finds to one, and the other is read by its id.
+$limited        = array( seen( fetch( "$url/whats-new/", array( 'X-Test-Limit: 1' ) ), $url ), seen( fetch( "$url/whats-new/", array( 'X-Test-Limit: 2' ) ), $url ) );
+$out['limited'] = array( $limited[0]['titles'], $limited[0]['found'], $limited[1]['titles'], $limited[1]['found'] );
+// A plugin that takes a selected post out of the query's result: it is still in the loop and the feed, in its place.
+$out['dropped'] = array(
+	seen( fetch( "$url/whats-new/", array( "X-Test-Drop: $bravo" ) ), $url )['titles'],
+	array_column( feed( fetch( "$url/whats-new/feed/", array( "X-Test-Drop: $bravo" ) ), $url )['items'] ?? array(), 'title' ),
+);
+// A loop that is in no other loop leaves the template tags to core: at a term's permalink core sets
+// them up for the main query's post once after each of the page's three loops, and nothing else does.
+$out['top level'] = seen( fetch( "$url/whats-new/tags/cli/" ), $url )['main'];
 // A theme that asks for the wrapper's classes of a post the loop doesn't hold gets that post's terms.
 $other                = x( fetch( "$url/whats-new/", array( "X-Test-Other: $alpha" ) )['body'] )->evaluate( 'string((//i[@class="theme-classes"])[1]/@data-other)' );
 $out['other classes'] = array_values( array_intersect( explode( ' ', $other ), array( 'wp-block-post', "post-$alpha", 'sp_tags-cli' ) ) );
@@ -415,6 +460,8 @@ $out['no feed']       = fetch( "$url/notes/feed/" )['status'];
 $out['second page']   = array_column( feed( fetch( "$url/whats-new/feed/?paged=2" ), $url )['items'] ?? array(), 'title' );
 // Past the last page that is read, and a kind with `feed: false` at core's own address: no feed.
 $out['far page']      = array( fetch( "$url/whats-new/feed/?paged=21" )['status'], fetch( "$url/whats-new/feed/?paged=-21" )['status'] );
+// Nor one a plugin's query hook moved there after the request was read, however far.
+$out['moved page']    = array( fetch( "$url/blog/feed/", array( 'X-Test-Paged: 21' ) )['status'], fetch( "$url/blog/feed/", array( 'X-Test-Paged: ' . PHP_INT_MAX ) )['status'], fetch( "$url/blog/feed/", array( 'X-Test-Paged: 2' ) )['status'] );
 // Nor past the feed's own last page (four items, three a page).
 $out['missing page']  = fetch( "$url/whats-new/feed/?paged=3" )['status'];
 // A plugin that adds a post to the feed's query: the feed still lists the kind's read, its size too.
@@ -444,6 +491,12 @@ $out['core caching']  = array(
 	'comments alias' => $caching( '/comments/rss2/' ),
 	'category'       => array( str_replace( $url, '', (string) get_term_feed_link( 1, 'category' ) ), $caching( str_replace( $url, '', (string) get_term_feed_link( 1, 'category' ) ) ) ),
 	'category alias' => array( $caching( '/category/uncategorized/rss2/' ), $caching( '/category/uncategorized/feed/rss2/' ), $caching( '/?cat=1&feed=rss2' ) ),
+	// With an external front end core links the category's feed there, and no purge names that.
+	'category front' => ( static fn ( array $r ): array => array( $r['status'], 'private, no-store, max-age=0' === ( $r['headers']['cache-control'][0] ?? null ) ) )( fetch( "$url/category/uncategorized/feed/", array( 'X-Test-Front: 1' ) ) ),
+	// A site where no host listens for purges: the same.
+	'no listener'    => array_map( static fn ( string $path ): bool => 'private, no-store, max-age=0' === ( fetch( $url . $path, array( 'X-Test-No-Listener: 1' ) )['headers']['cache-control'][0] ?? null ), array( '/comments/feed/', '/comments/rss2/', '/category/uncategorized/rss2/' ) ),
+	// `comments-_rss2` is core's comments feed in `rss2`: no validator of core's, and private.
+	'padded comments' => ( static fn ( array $r ): array => array( $r['status'], isset( $r['headers']['last-modified'] ), 'private, no-store, max-age=0' === ( $r['headers']['cache-control'][0] ?? null ) ) )( fetch( "$url/?feed=comments-_rss2" ) ),
 	'post comments'  => $caching( str_replace( $url, '', get_post_comments_feed_link( $bravo ) ) ),
 );
 // A password-protected post is in no feed, also for a reader whose cookie carries its password.
@@ -475,6 +528,20 @@ $parent_feed       = (string) get_term_feed_link( $area, 'sp_areas' );
 $child_feed        = seen( $child, $url )['feeds'];
 $child_feed        = (string) end( $child_feed );
 $child_doc         = feed( fetch( $url . $child_feed ), $url );
+// A plugin that asks for another term's link while a term's link is being built: each term's feed
+// link is still its own.
+$asking = static function ( string $link, WP_Term $term ) use ( $area ): string {
+	static $busy = false;
+	if ( ! $busy && $term->term_id !== $area ) {
+		$busy = true;
+		get_term_link( $area, 'sp_areas' );
+		$busy = false;
+	}
+	return $link;
+};
+add_filter( 'term_link', $asking, 20, 2 );
+$out['asked between'] = array( str_replace( $url, '', (string) get_term_feed_link( $feed_child, 'sp_areas' ) ), str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas' ) ) );
+remove_filter( 'term_link', $asking, 20 );
 $out['child term'] = array(
 	$child['status'],
 	strtok( $child['headers']['content-type'][0] ?? '', ';' ),
@@ -505,11 +572,14 @@ $out['etag']          = array( '' !== $etag && '' !== $etag2 && $etag !== $etag2
 $flushed              = fetch( "$url/whats-new/feed/", array( 'X-Test-Flush: 1' ) );
 // A plugin that ends the buffer partway: the document is sent as it is, with no validator to match.
 $ended                = fetch( "$url/whats-new/feed/", array( 'X-Test-Flush: end', "If-None-Match: $etag" ) );
+// A plugin that stops the request partway: what was printed is sent, with no validator, to `*` too.
+$exited               = fetch( "$url/whats-new/feed/", array( 'X-Test-Flush: exit' ) );
 $head                 = fetch( "$url/whats-new/feed/", array(), 'HEAD' );
 $out['validators']    = array(
 	'whole'   => '"' . md5( $raw['body'] ) . '"' === $etag,
 	'flushed' => array( $flushed['status'], ( $flushed['headers']['etag'][0] ?? '' ) === $etag, $flushed['body'] === $raw['body'] ),
-	'ended'   => array( $ended['status'], $ended['headers']['etag'][0] ?? null, $ended['body'] === $raw['body'] ),
+	'ended'   => array( $ended['status'], $ended['headers']['etag'][0] ?? null, $ended['body'] === $raw['body'], fetch( "$url/whats-new/feed/", array( 'X-Test-Flush: end', 'If-None-Match: *' ) )['status'] ),
+	'exited'  => array( $exited['status'], $exited['headers']['etag'][0] ?? null, '' !== $exited['body'] && strlen( $exited['body'] ) < strlen( $raw['body'] ) && str_starts_with( $raw['body'], $exited['body'] ), fetch( "$url/whats-new/feed/", array( 'X-Test-Flush: exit', 'If-None-Match: *' ) )['status'] ),
 	'list'    => fetch( "$url/whats-new/feed/", array( "If-None-Match: \"other\", W/$etag" ) )['status'],
 	'any'     => fetch( "$url/whats-new/feed/", array( 'If-None-Match: *' ) )['status'],
 	'stale'   => fetch( "$url/whats-new/feed/", array( 'If-None-Match: "other"' ) )['status'],
@@ -652,6 +722,34 @@ for ( $n = 1; $n <= 40; $n++ ) {
 \SpacePress\Wp\Purges::flush();
 wp_set_current_user( 0 );
 $out['page ceiling'] = array( count( feed( fetch( "$url/blog/feed/?paged=20" ), $url )['items'] ?? array() ), fetch( "$url/blog/feed/?paged=21" )['status'], fetch( "$url/blog/feed/?paged=-21" )['status'] );
+// A category's feed lists the posts of its child categories too: an edit of a post in a child
+// category purges the parent's feed, the address a shared cache may keep.
+wp_set_current_user( 1 );
+$guides = (int) wp_insert_term( 'Guides', 'category' )['term_id'];
+$howto  = (int) wp_insert_term( 'Howto', 'category', array( 'parent' => $guides ) )['term_id'];
+$filed  = wp_insert_post(
+	array(
+		'post_type'     => 'post',
+		'post_status'   => 'publish',
+		'post_title'    => 'Filed below',
+		'post_date'     => '2026-08-01 10:00:00',
+		'post_category' => array( $howto ),
+	)
+);
+\SpacePress\Wp\Purges::flush();
+$GLOBALS['test_purges'] = array();
+wp_update_post(
+	array(
+		'ID'         => $filed,
+		'post_title' => 'Filed below, again',
+	)
+);
+\SpacePress\Wp\Purges::flush();
+wp_set_current_user( 0 );
+$out['category purges'] = array(
+	array_values( array_intersect( array( '/category/guides/feed/', '/category/guides/howto/feed/' ), array_merge( ...$GLOBALS['test_purges'] ) ) ),
+	array_column( feed( fetch( "$url/category/guides/feed/" ), $url )['items'] ?? array(), 'title' ),
+);
 // The page cache's read index holds the loop's later pages and each feed address that answered, so
 // the edit reached them too. An address that doesn't answer is not in it.
 global $wpdb;

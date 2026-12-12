@@ -51,6 +51,7 @@ If you use [Markdown sync](/docs/integrations/markdown-sync), review pending cha
 
 ## WP Cloud hosting notes
 
+- **Image sizes.** On public WP Cloud sites, SpacePress uses [same-domain image transformations](https://wp.cloud/docs/performance/image-optimization/image-transformation/) for local images under `/wp-content/uploads/`. Named sizes follow the focal point without writing extra `sp_*` files. An enabled Jetpack Image CDN keeps handling sizes as before. Private attachments, protected uploads (`wp_uploads`), preview paths, signed URLs and offloaded media skip WP Cloud transformations.
 - **Build store location:** By default, the plugin stores builds under `wp-content/spacepress-store-<random-hex>`. Ask your host to block web access to that directory or set `SP_STORE_DIR` to a private, writable directory outside the web root.
 - **Root static files (`.js`, `.wasm`, `.txt`):** WP Cloud's nginx edge serves top-level static file extensions directly from `/srv/htdocs/` before reaching PHP. If your app ships custom browser bundles or WebAssembly assets under `public/` (such as `public/site.js` or `public/compiler.wasm`), copy them into `/srv/htdocs/` during release and purge edge cache so nginx serves them directly from the CDN.
 - **Avoid `/files/` for public assets:** WP Cloud reserves `/files/*` for legacy WordPress Multisite rewrites. Place downloadable assets in another path (for example, `public/downloads/` or `public/playground-plugins/`).

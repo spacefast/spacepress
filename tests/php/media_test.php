@@ -49,7 +49,7 @@ $media_req = static function ( string $method, string $path, ?string $as, string
 };
 $on_disk   = static fn ( string $url ): string => $wp->uploadPath( $url );
 
-$png  = static function ( int $w, int $h ): string {
+$png    = static function ( int $w, int $h ): string {
 	$file = tempnam( sys_get_temp_dir(), 'zimg' );
 	$im   = imagecreatetruecolor( $w, $h );
 	imagefilledrectangle( $im, 0, 0, intdiv( $w, 2 ) - 1, $h - 1, imagecolorallocate( $im, 255, 0, 0 ) );
@@ -58,7 +58,7 @@ $png  = static function ( int $w, int $h ): string {
 
 	return $file;
 };
-$post = static fn ( string $file, string $name ) => $media_req(
+$upload = static fn ( string $file, string $name ) => $media_req(
 	'POST',
 	'/media',
 	$as_author,
@@ -72,7 +72,7 @@ $post = static fn ( string $file, string $name ) => $media_req(
 	)
 );
 
-[$s, $img] = $post( $png( 400, 200 ), 'wide.png' );
+[$s, $img] = $upload( $png( 400, 200 ), 'wide.png' );
 $base      = substr( $img['url'], 0, -4 );
 eq(
 	'upload returns every configured size; a size the original fits is the original',
@@ -141,11 +141,11 @@ check( 'PATCH unknown media → 404', 404 === $media_req( 'PATCH', '/media/99999
 
 $txt = tempnam( sys_get_temp_dir(), 'ztxt' );
 file_put_contents( $txt, 'plain text' );
-$doc = $post( $txt, 'a.txt' )[1];
+$doc = $upload( $txt, 'a.txt' )[1];
 check( 'a non-image has sizes: {} on the wire', str_contains( $wp->handle( 'GET', "/media/{$doc['id']}" )[2], '"sizes":{}' ) && null === $doc['focal'] );
 
 // Attachments from before sizes existed get every size the first time their focal point is set.
-$legacy        = $post( $png( 300, 300 ), 'old.png' )[1];
+$legacy        = $upload( $png( 300, 300 ), 'old.png' )[1];
 $meta          = wp_get_attachment_metadata( $legacy['id'] );
 $meta['sizes'] = array();
 wp_update_attachment_metadata( $legacy['id'], $meta );
@@ -207,7 +207,7 @@ $filled = $media_req( 'PATCH', "/media/{$img['id']}", $as_editor, '{"focal":{"x"
 eq( 'a size missing from the row is rendered on the next focal change', array( $filled['sizes']['wide']['width'], $filled['sizes']['wide']['height'] ), array( 200, 100 ) );
 
 // A size the original now fits (config changed) drops its old rendition: file and metadata entry.
-$small = $post( $png( 80, 80 ), 'small.png' )[1];
+$small = $upload( $png( 80, 80 ), 'small.png' )[1];
 $stale = substr( $on_disk( $small['url'] ), 0, -4 ) . '-sp_thumb-stale.png';
 copy( $on_disk( $small['url'] ), $stale );
 $meta                      = wp_get_attachment_metadata( $small['id'] );
@@ -516,5 +516,75 @@ $egress = new \SpacePress\Media\S3Egress(
 $egress->request( 'GET', 'http://[::1]/bucket/k' )->getContent();
 $egress->request( 'GET', 'http://storage.test/bucket/k' )->getContent();
 eq( 'S3 egress pins a host name but hands an IP literal no resolve entry', $handed, array( null, array( 'storage.test' => '127.0.0.1' ) ) );
+
+// WP Cloud's public uploads edge accepts Photon arguments on the original site's URL.
+eq( 'ordinary WordPress uses local files without Jetpack', \SpacePress\Wp\Media\ImageCdn::active(), false );
+define( 'ATOMIC_SITE_ID', '12345' );
+eq( 'WP Cloud advertises image transforms without Jetpack', \SpacePress\Wp\Media\ImageCdn::active(), true );
+add_image_size( 'theme_square', 120, 120, true );
+[$s, $native] = $upload( $png( 400, 200 ), 'native.png' );
+$id           = $native['id'];
+$url          = $native['url'];
+$file         = $on_disk( $url );
+$version      = filemtime( $file );
+eq(
+	'WP Cloud serves named crops and fits on the original host and leaves small originals alone',
+	array( $s, array_column( $native['sizes'], 'url' ) ),
+	array( 201, array( "$url?crop=100px,0px,200px,200px&resize=100,100&ver=$version", "$url?fit=200,100&ver=$version", $url ) )
+);
+eq( 'themes see the same crop and intermediate flag', wp_get_attachment_image_src( $id, 'sp_thumb' ), array( $native['sizes']['thumb']['url'], 100, 100, true ) );
+eq( 'a theme requesting a larger size gets the original', wp_get_attachment_image_src( $id, 'sp_huge' ), array( $url, 400, 200, false ) );
+$moved = $media_req( 'PATCH', "/media/$id", $as_editor, $focal )[1];
+eq( 'changing the focal point updates only the cover URL', array( $moved['sizes']['thumb']['url'], $moved['sizes']['wide'] ), array( "$url?crop=0px,0px,200px,200px&resize=100,100&ver=$version", $native['sizes']['wide'] ) );
+eq( 'themes follow the changed focal point', wp_get_attachment_image_src( $id, 'sp_thumb' )[0], $moved['sizes']['thumb']['url'] );
+$responsive = wp_get_attachment_image_srcset( $id, 'sp_thumb' );
+check( 'each responsive candidate keeps the focal crop even with same-ratio theme thumbnails', is_string( $responsive ) && str_contains( $responsive, "$url?crop=0px,0px,200px,200px&resize=120,120&ver=$version 120w" ) && ! str_contains( $responsive, '-120x120' ), $responsive );
+check( 'a theme thumbnail keeps its own responsive candidates', str_contains( (string) wp_get_attachment_image_srcset( $id, 'theme_square' ), 'native-120x120.png' ) );
+wp_update_image_subsizes( $id );
+$meta = wp_get_attachment_metadata( $id );
+check( 'uploads, focal changes and missing-size regeneration keep core thumbnails and skip local SpacePress files', isset( $meta['sizes']['thumbnail'] ) && ! isset( $meta['sizes']['sp_thumb'] ) && ! isset( $meta['sizes']['sp_wide'] ) && array() === glob( dirname( $file ) . '/native-sp_*' ) );
+touch( $file, $version + 10 );
+clearstatcache( true, $file );
+eq( 'replacing the source at the same path changes the transformed URL', \SpacePress\db()->media()->get( $id )['sizes']['wide']['url'], "$url?fit=200,100&ver=" . ( $version + 10 ) );
+
+foreach ( array( 'https://other.example/wp-content/uploads/native.png', "$url?signature=opaque", home_url( '/__spacefast/content-media/_v/preview/native.png' ) ) as $other_url ) {
+	$redirect = static fn () => $other_url;
+	add_filter( 'wp_get_attachment_url', $redirect );
+	eq( 'remote, signed and preview URLs stay unchanged', \SpacePress\db()->media()->get( $id )['sizes']['thumb']['url'], $other_url );
+	remove_filter( 'wp_get_attachment_url', $redirect );
+}
+$private_parent = wp_insert_post( array( 'post_title' => 'Private', 'post_status' => 'private' ) );
+wp_update_post( array( 'ID' => $id, 'post_parent' => $private_parent ) );
+eq( 'an attachment of a private post never uses native transforms', \SpacePress\db()->media()->get( $id )['sizes']['thumb']['url'], $url );
+wp_update_post( array( 'ID' => $id, 'post_parent' => 0 ) );
+foreach ( array( 'blog_public' => -1, 'wpcom_public_coming_soon' => 1, 'wpcom_coming_soon' => 1 ) as $option => $value ) {
+	$private = static fn () => $value;
+	add_filter( "pre_option_$option", $private );
+	eq( "$option switches native transforms off", \SpacePress\Wp\Media\ImageCdn::active(), false );
+	remove_filter( "pre_option_$option", $private );
+}
+
+// An enabled Jetpack Image CDN still owns both URL rewriting and the image_downsize hook.
+class MediaTestJetpack {
+	public static bool $enabled = true;
+
+	public static function is_enabled(): bool {
+		return self::$enabled;
+	}
+
+	public static function cdn_url( string $url, array $args ): string {
+		$args = apply_filters( 'jetpack_photon_pre_args', array( 'crop' => 'overridden' ) + $args, $url );
+		return add_query_arg( $args, 'https://cdn.example/' . basename( $url ) );
+	}
+}
+class_alias( MediaTestJetpack::class, 'Automattic\Jetpack\Image_CDN\Image_CDN' );
+class_alias( MediaTestJetpack::class, 'Automattic\Jetpack\Image_CDN\Image_CDN_Core' );
+eq( 'Jetpack takes priority and keeps the focal rectangle', \SpacePress\db()->media()->get( $id )['sizes']['thumb']['url'], 'https://cdn.example/native.png?crop=0px,0px,200px,200px&resize=100,100' );
+eq( 'native transforms leave the Jetpack image hook alone', apply_filters( 'image_downsize', false, $id, 'sp_thumb' ), false );
+MediaTestJetpack::$enabled = false;
+
+define( 'AT_PRIVACY_MODEL', 'wp_uploads' );
+$guarded = $upload( $png( 400, 200 ), 'protected.png' )[1];
+check( 'protected WP Cloud uploads keep local renditions', ! \SpacePress\Wp\Media\ImageCdn::active() && isset( wp_get_attachment_metadata( $guarded['id'] )['sizes']['sp_thumb'] ) && is_file( $on_disk( $guarded['sizes']['thumb']['url'] ) ) );
 
 finish( 'media_test' );

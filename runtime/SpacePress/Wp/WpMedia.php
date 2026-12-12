@@ -22,8 +22,8 @@ use SpacePress\Store;
  * maps the media row fields onto wp_posts/wp_postmeta.
  *
  * Named sizes (phase 2 §7.2) are registered as core image sizes `sp_<name>` (so themes and
- * wp_get_attachment_image_src know them) but rendered by SpacePress through wp_get_image_editor: core's own
- * sub-size pass skips them, and wp_generate_attachment_metadata adds them with the focal crop from
+ * wp_get_attachment_image_src know them). Without an image CDN, SpacePress renders them through
+ * wp_get_image_editor. Core's sub-size pass skips them. wp_generate_attachment_metadata adds them using
  * `_sp_focal`. Every rendering gets a fresh file `<original>-sp_<name>-<random>.<ext>`: a new
  * focal point writes new files inside the transaction, a rollback removes only those, a commit
  * removes only the files they replaced, and no other size ever shares or changes a SpacePress file.
@@ -114,6 +114,40 @@ final class WpMedia implements Media {
 				}
 			}
 		);
+		// Native WP Cloud sizes have no local metadata. Let themes request them by name too.
+		add_filter(
+			'image_downsize',
+			static function ( $src, int $id, $name ) {
+				if ( $src || ! is_string( $name ) || ! str_starts_with( $name, 'sp_' ) ) {
+					return $src;
+				}
+				$size = self::sizes()[ substr( $name, 3 ) ] ?? null;
+				$cdn  = $size ? ImageCdn::for_attachment( $id, native_only: true ) : null;
+				if ( null === $cdn ) {
+					return $src;
+				}
+				$meta = wp_get_attachment_metadata( $id );
+				if ( ! isset( $meta['width'], $meta['height'] ) ) {
+					return $src;
+				}
+				$image = $cdn->size( (int) $meta['width'], (int) $meta['height'], $size, self::focalOf( $id ) );
+				return array( $image['url'], $image['width'], $image['height'], $image['width'] !== (int) $meta['width'] || $image['height'] !== (int) $meta['height'] );
+			},
+			10,
+			3
+		);
+		add_filter(
+			'wp_calculate_image_srcset',
+			static function ( $sources, $dimensions, $src, $meta, $id ) {
+				if ( ! $id || ! is_array( $sources ) || ! str_contains( $src, '?crop=' ) || ! isset( $meta['width'], $meta['height'] ) ) {
+					return $sources;
+				}
+				$cdn = ImageCdn::for_attachment( (int) $id, native_only: true );
+				return $cdn ? $cdn->focal_sources( $sources, $src, $dimensions, $meta, self::focalOf( (int) $id ) ) : $sources;
+			},
+			10,
+			5
+		);
 		// Core never renders SpacePress sizes (neither its full pass nor its missing-sizes pass, which would
 		// write them to a dimension-named file a theme size may share); SpacePress does, below.
 		$skip = static function ( array $sizes ): array {
@@ -132,7 +166,7 @@ final class WpMedia implements Media {
 			static function ( array $missing, array $meta, int $id ) use ( $skip ): array {
 				$rest  = $skip( $missing );
 				$first = array_filter( array_keys( self::sizes() ), static fn ( $n ) => isset( $missing[ 'sp_' . $n ] ) );
-				if ( array() === $rest && array() !== $first && isset( $meta['width'], $meta['height'] ) && ! ImageCdn::active() ) {
+				if ( array() === $rest && array() !== $first && isset( $meta['width'], $meta['height'] ) && ! ImageCdn::active( $id ) ) {
 					Runtime::plugin()?->connection()->touchPost( $id );
 					$filled = self::fill( $id, $meta, static fn ( string $name ) => in_array( $name, $first, true ) );
 					if ( $filled !== $meta ) {
@@ -171,7 +205,7 @@ final class WpMedia implements Media {
 			'wp_generate_attachment_metadata',
 			static function ( array $meta, int $id, string $context = 'create' ): array {
 				self::$failed = array();
-				if ( ! isset( $meta['width'], $meta['height'] ) || ImageCdn::active() ) {
+				if ( ! isset( $meta['width'], $meta['height'] ) || ImageCdn::active( $id ) ) {
 					return $meta;
 				}
 				Runtime::plugin()?->connection()->touchPost( $id );
@@ -389,7 +423,7 @@ final class WpMedia implements Media {
 		if ( array_key_exists( 'focal', $patch ) && $patch['focal'] !== self::focalOf( $id ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 			null === $patch['focal'] ? delete_post_meta( $id, self::FOCAL ) : update_post_meta( $id, self::FOCAL, wp_slash( (string) \SpacePress\Js::jsonStringify( $patch['focal'] ) ) );
 			$meta = wp_get_attachment_metadata( $id );
-			if ( is_array( $meta ) && isset( $meta['width'], $meta['height'] ) && ! ImageCdn::active() ) {
+			if ( is_array( $meta ) && isset( $meta['width'], $meta['height'] ) && ! ImageCdn::active( $id ) ) {
 				require_once ABSPATH . 'wp-admin/includes/image.php';
 				// Cover sizes follow the focal point; sizes configured after the upload are filled in.
 				self::$failed = array();
@@ -452,12 +486,13 @@ final class WpMedia implements Media {
 		$rel      = (string) get_post_meta( $id, '_wp_attached_file', true );
 		$object   = Uploads::active() ? ( Uploads::manifest( $id )[ $rel ] ?? null ) : null;
 		$animated = 'image/gif' === $mime && ! ( Uploads::active() ? ( $object['resizable'] ?? false ) : Images::resizable( $file, $mime ) );
+		$url      = (string) wp_get_attachment_url( $id );
 		$sizes    = array();
 		if ( isset( $meta['width'], $meta['height'] ) && in_array( $mime, Images::RESIZABLE, true ) && ! $animated ) {
-			$cdn = ImageCdn::active();
+			$cdn = ImageCdn::for_attachment( $id, $url );
 			foreach ( self::sizes() as $name => $size ) {
 				if ( $cdn ) {
-					$sizes[ $name ] = ImageCdn::size( (string) wp_get_attachment_url( $id ), (int) $meta['width'], (int) $meta['height'], $size, $focal );
+					$sizes[ $name ] = $cdn->size( (int) $meta['width'], (int) $meta['height'], $size, $focal );
 					continue;
 				}
 				$variant        = $meta['sizes'][ 'sp_' . $name ] ?? null;
@@ -466,7 +501,7 @@ final class WpMedia implements Media {
 					: wp_get_attachment_image_src( $id, 'sp_' . $name ) );
 				$sizes[ $name ] = false === $src
 					? array(
-						'url'    => (string) wp_get_attachment_url( $id ),
+						'url'    => $url,
 						'width'  => (int) $meta['width'],
 						'height' => (int) $meta['height'],
 					)
@@ -480,7 +515,7 @@ final class WpMedia implements Media {
 
 		return array(
 			'id'        => $id,
-			'url'       => (string) wp_get_attachment_url( $id ),
+			'url'       => $url,
 			'mime'      => (string) $post?->post_mime_type,
 			'size'      => (int) ( $meta['filesize'] ?? ( $object['size'] ?? null ) ?? ( is_file( $file ) ? filesize( $file ) : 0 ) ),
 			'width'     => isset( $meta['width'] ) ? (int) $meta['width'] : null,

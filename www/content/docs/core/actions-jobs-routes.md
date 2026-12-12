@@ -8,11 +8,27 @@ publishedAt: 2026-11-21T09:06:00.000Z
 ---
 ## Server functions
 
-Export `query(options, handler)` for a function that reads and `mutation(options, handler)` for one that writes. The handler receives a context first and its typed input second: the server validates it before the handler runs. Any `.ts` file under `sp/` outside the reserved folders (`app/`, `components/`, `content/`, `public/`, `dist/`, `_generated/`, `node_modules/`) can export them; `sp/server.ts` is the usual place.
+Use `query()` to read data and `mutation()` to write it. SpacePress checks
+the input against the second parameter's type before calling the handler.
+The first parameter supplies the context, including the visitor's `db`.
+
+Put the exports in `sp/server.ts` or another `.ts` file under `sp/` outside
+the reserved directories. In this shared task board, any signed-in member
+can read, create and complete tasks. For private projects, [filter rows by
+membership](/docs/core/queries-and-access#declarative-access-rules). Permission
+to call a function alone doesn't grant access to rows.
 
 ```ts
 // sp/server.ts
-import { mutation, query } from "spacepress";
+import { f, mutation, query, table } from "spacepress";
+
+export const tasks = table({
+	title: f.text().min(1),
+	done: f.boolean().default(false),
+	project: f.integer(),
+}, {
+	access: { read: "authenticated", create: "authenticated", update: "authenticated" },
+});
 
 export const openTasks = query({ access: "authenticated" }, async ({ db }, { limit }: { limit?: number }) => {
   return await db.tasks.list({ where: { done: false }, limit: limit ?? 20 });
@@ -28,13 +44,31 @@ export const completeTask = mutation({ access: "authenticated", idempotent: true
 | `access` | both | Who may call it. Default `"editor"`. A function rule can run read-only queries; see [access rules](/docs/core/queries-and-access#declarative-access-rules). |
 | `rateLimit` | both | Calls per user (or per address when signed out), such as `"10/min"`. A mutation open to `"anyone"` defaults to `"30/min"`; `false` turns it off. |
 | `agents` | both | Publish it as an Ability agents can discover. Default `true`. |
-| `idempotent` | mutation | Safe to retry with the same input. |
-| `destructive` | mutation | Deletes or overwrites data; agents confirm before calling it. |
+| `idempotent` | mutation | Enable retries with an `Idempotency-Key` header. |
+| `destructive` | mutation | Mark the Ability as destructive so a client can ask for confirmation. |
 | `signature` | mutation | Verify a signed webhook (`{ secret, header, scheme }`) instead of an access rule. |
 
-A query may not write, in its own body or in anything it calls; the build refuses it. A mutation runs in one database transaction: a throw rolls back its writes, its queued jobs and its queued mail.
+The compiler rejects a query that writes data, including writes inside
+functions it calls. A mutation runs in a database transaction. An uncaught
+exception rolls back its writes, queued jobs, and queued mail.
 
-Every function is also a WordPress Ability, `<app>/<kebab-name>`. Islands and the typed client call it through `api.<name>` and core's run route; see [Typed Clients](/docs/integrations/astro-and-clients#how-calls-reach-wordpress). A page form posts to it directly; see [Forms that post to an action](/docs/core/pages-and-islands#forms-that-post-to-an-action). Its HTTP endpoint on the app API is `POST /wp-json/spacepress/v1/actions/<name>` (a query also accepts `GET`).
+### Call a server function
+
+| Caller | Interface |
+|---|---|
+| A page | [Form bound to a mutation](/docs/core/pages-and-islands#forms-that-post-to-an-action) |
+| A client component | `useMutation(api.completeTask)` with a generated `#sp/api` reference |
+| A [typed client](/docs/integrations/astro-and-clients#how-calls-reach-wordpress) | The WordPress Ability named `<app>/complete-task` |
+| An HTTP client | `POST /wp-json/spacepress/v1/actions/completeTask`. Queries also accept `GET`. |
+
+### Retry a mutation
+
+When you send an HTTP request to an idempotent mutation, choose an
+`Idempotency-Key` for that operation. If the connection breaks, send the same
+body and key as the same user. A completed request returns its recorded
+result with the header `Idempotent-Replayed: true`. Reusing the key with a
+different body returns `409 idempotency_mismatch`. Give each new operation
+a fresh key.
 
 ## Node built-ins
 
@@ -59,35 +93,40 @@ RSA-PSS and OAEP digests other than SHA-1 require PHP 8.5. The compatibility ref
 
 ## Background jobs
 
-Export `job(options, handler)` and queue it with `theJob.enqueue(input, { delay, key })`:
+Queue work that can wait until the transaction commits. For example, after
+creating a task, ask a worker to generate a summary a minute later.
+If the mutation rolls back, the job never runs.
 
 ```ts
-import { cron, job, mutation } from "spacepress";
+import { job, mutation } from "spacepress";
 
-export const summarize = job({ retries: 5 }, async ({ once }, { id }: { id: number }) => {
-  await once(`summary:${id}`, async () => {
-    const res = await fetch(`https://api.example.com/summaries/${id}`);
-    return res.status;
-  });
+export const summarize = job({ retries: 5 }, async ({ db }, { id }: { id: number }) => {
+	const task = await db.tasks.get(id);
+	if (!task) return;
+	const res = await fetch(`https://api.example.com/summaries/${id}`, {
+		method: "POST",
+		headers: { "Idempotency-Key": `summary-${id}` },
+		body: JSON.stringify({ title: task.title }),
+	});
+	if (!res.ok) throw new Error("Summary request failed");
 });
 
-export const addTask = mutation({ access: "authenticated" }, async ({ db }, { title, project }: { title: string; project: number }) => {
-  const row = await db.tasks.create({ title, project });
-  await summarize.enqueue({ id: row.id }, { delay: 60, key: `summary-${row.id}` });
-  return row;
-});
-
-export const nightly = cron("0 3 * * *", async () => {
-  await summarize.enqueue({ id: 0 });
-});
+export const addTask = mutation(
+	{ access: "authenticated" },
+	async ({ db }, { title, project }: { title: string; project: number }) => {
+		const row = await db.tasks.create({ title, project });
+		await summarize.enqueue({ id: row.id }, { delay: 60, key: `summary-${row.id}` });
+		return row;
+	},
+);
 ```
 
-- Jobs run on WordPress Action Scheduler. `enqueue` joins the caller's transaction: the job runs after commit, and a rollback drops it.
-- `delay` is in seconds. A `key` collapses duplicates that are still waiting.
-- `retries` defaults to 3 (0 to 20). Wrap side effects in `once(key, fn)` so a retry doesn't repeat them.
-- `every: "1h"` on a job also runs it on that schedule (s, m, h, d or w; at least a minute). `cron("0 3 * * *", handler)` runs a job on a five-field UTC schedule.
-- `fetch()` in a job may take 60 seconds and read up to 16 MiB. In request handlers the limits are 10 seconds and 1 MiB.
-- Jobs aren't Abilities unless you set `agents: true`.
+- WordPress Action Scheduler runs the job when it becomes due and a worker is available. `delay` is in seconds.
+- A queue `key` combines duplicates while they wait. A running job can still retry after a failure. The default is three retries. Set `retries` to an integer between 0 and 20.
+- `once(key, fn)` reuses a saved result. A rollback also rolls back the receipt. For an external effect, use a service that accepts an idempotency key and reuse it across attempts.
+- Set `every: "1h"` for a recurring job. The minimum interval is one minute. Use `cron("0 3 * * *", handler)` for a daily job at 03:00 UTC.
+- A job's `fetch()` can take up to 60 seconds and read up to 16 MiB. Request handlers allow 10 seconds and 1 MiB.
+- Jobs become WordPress Abilities only when you set `agents: true`.
 
 ## Transactional hooks & WordPress hooks
 
@@ -96,7 +135,11 @@ export const nightly = cron("0 3 * * *", async () => {
 
 ## Custom HTTP routes
 
-Create `sp/app/<path>/route.ts` exporting `GET`, `POST`, `PUT`, `PATCH` or `DELETE` handlers, plus `export const access` (an access rule) or `export const signature` (a signed webhook):
+Create `sp/app/<path>/route.ts` when you need to choose the URL, status,
+headers, or response body. Export a handler for each supported method
+(`GET`, `POST`, `PUT`, `PATCH`, or `DELETE`). Set `access` for an ordinary
+route or `signature` for a signed webhook. This example serves
+`GET /api/schedule` using an `events` collection with drafts enabled.
 
 ```ts
 // sp/app/api/schedule/route.ts
@@ -106,6 +149,9 @@ export const access = "anyone";
 
 export async function GET(request: RouteRequest, { db }: RouteCtx): Promise<RouteResponse> {
   const limit = Number(request.query.get("limit") ?? "10");
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+    return { status: 400, body: "Use a limit between 1 and 100." };
+  }
   const rows = await db.events.list({ where: { status: "published" }, limit });
   return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(rows) };
 }

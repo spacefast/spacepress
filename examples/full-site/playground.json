@@ -1,5 +1,5 @@
 {
-  "title": "Full site",
-  "summary": "A small editorial site. Pages written in TSX, rendered by WordPress, with one button that runs on the Interactivity API.",
+  "title": "Field Notes",
+  "summary": "Render notes on the server and add a cheer button with the WordPress Interactivity API.",
   "landing": "/notes/"
 }

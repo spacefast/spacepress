@@ -3673,6 +3673,62 @@
         }
       }
     },
+    "/actions/previewRsvp": {
+      "post": {
+        "tags": ["Actions"],
+        "operationId": "actions.previewRsvp",
+        "summary": "Call previewRsvp",
+        "x-spacepress-access": "anyone",
+        "security": [
+          {},
+          { "cookie": [], "nonce": [] },
+          { "applicationPassword": [] },
+          { "bearer": [] }
+        ],
+        "description": "Runs the `previewRsvp` action with the input sent and returns its result.\n\nAccess: Anyone may do this, signed in or not.",
+        "requestBody": {
+          "required": true,
+          "description": "The action's input.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "seats": { "type": "number" }
+                },
+                "required": ["seats"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The action's result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "seats": { "type": ["number", "null"] },
+                        "remaining": { "type": ["number", "null"] }
+                      },
+                      "required": ["seats", "remaining"]
+                    }
+                  },
+                  "required": ["data"]
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "422": { "$ref": "#/components/responses/Problem" },
+          "default": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
     "/actions/share": {
       "post": {
         "tags": ["Actions"],

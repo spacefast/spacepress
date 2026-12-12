@@ -84,6 +84,8 @@ fn build(work: &Path, source: &str, seeded: bool) -> (PathBuf, Option<PathBuf>) 
             )
             .unwrap();
         }
+        let starter = "packages/create-spacepress/template/sp";
+        copy(&root().join(starter), &work.join(starter));
         run(Command::new("node").arg(project.join("scripts/sources.mjs")));
         run(Command::new("node")
             .args(["--input-type=module", "-e"])
@@ -189,8 +191,7 @@ fn website_reads_stay_within_budget() {
     let report = measure("www", &content, seed.as_deref());
     // A doc page is two statements: the doc, and the navigation tree's rows (one read for the
     // sidebar and the pager). It was 4 (5 signed in), and its sidebar asked the object cache for
-    // each of its 14 docs on its own: 44 round trips, now 32, and still 32 with 24 published docs.
-    // The API list has 24 published rows and costs what drive-store's 4 do. It was 75.
+    // each doc on its own. Adding published pages should not add round trips.
     // A GET route handler that only reads sends no START TRANSACTION and no COMMIT: 3, now 1.
     hold(
         "www",

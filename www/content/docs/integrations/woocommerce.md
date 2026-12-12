@@ -6,17 +6,21 @@ order: 2
 status: published
 publishedAt: 2026-11-21T09:10:00.000Z
 ---
-## Scaffolding a storefront
+## Add a storefront
 
-Add a complete WooCommerce storefront to any project with:
+Run these commands from the [starter project](/docs/getting-started/installation).
 
 ```bash
 npx spacepress add shop
+npx spacepress check
+npm run dev
 ```
 
-## Declarative store & catalog builders
+Open `/shop` to see the sample products. Add a product and open `/cart` to check the quantity. The checkout page uses the WooCommerce Checkout block.
 
-Export `store()`, `product()`, `productCategory()`, `productTag()` and `order()` from `sp/shop.ts`, which `spacepress add shop` writes. Like every `.ts` file under `sp/`, it loads without an import from the config:
+## Configure the store
+
+Edit `sp/shop.ts` to set the currency, shipping zones, and payment methods. The example below limits sales and shipping to Poland. The compiler loads the file automatically.
 
 ```ts
 import { store, product, productCategory, productTag, order } from "spacepress/commerce";
@@ -24,7 +28,7 @@ import { store, product, productCategory, productTag, order } from "spacepress/c
 export const shop = store({
   currency: "EUR",
   country: "PL",
-  sellTo: ["PL", "DE"],
+  sellTo: ["PL"],
   shipping: [
     {
       name: "Poland",
@@ -39,12 +43,14 @@ export const shop = store({
 });
 
 export const products = product({ sync: "content/products/*.md" });
-export const categories = productCategory();
-export const tags = productTag();
+export const categories = productCategory({ sync: "content/product-categories/*.md" });
+export const tags = productTag({ sync: "content/product-tags/*.md" });
 export const orders = order();
 ```
 
-## Optimistic cart client & React hooks
+Use [Markdown sync](/docs/integrations/markdown-sync) to bring edits to products, categories, and tags back into the project.
+
+## Optimistic cart updates in React
 
 Whenever a project exports `store()`, `spacepress build` emits `commerce.ts`, `cart-store.ts`, and `cart-react.ts` in `sp/_generated/client/`. Call `createCartHooks(React)` to obtain `useCart()` and `useCartCount()` with optimistic item quantity updates and automatic rollback on failure.
 

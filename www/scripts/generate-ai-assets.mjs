@@ -58,24 +58,25 @@ function writeOut(relPath, content) {
 }
 
 const HANDBOOK_SECTIONS = [
-  { id: "mental-model", num: "01", title: "Project Layout & Mental Model", desc: "spacepress.config.ts, sp/ modules, and how the compiler emits native WordPress artifacts." },
-  { id: "compiler", num: "02", title: "Rust & OXC Compiler", desc: "TypeScript/TSX parsing in Rust, emitted PHP/SQL/OpenAPI/types, and capital_P_dangit lint." },
-  { id: "data-modeling", num: "03", title: "Data Modeling & Migrations", desc: "collection(), table(), global(), extend(\"posts\"), forward-only migration folders, and .column()/.alias() safe renames." },
-  { id: "queries-access", num: "04", title: "Queries, Validation & Access", desc: "Typed db queries, row-level filters, field-level .access(), and .validate()." },
-  { id: "hooks", num: "05", title: "Hooks & Lifecycle Events", desc: "Transactional collection hooks (.on) and typed WordPress core hooks declared with wp.action() and wp.filter()." },
-  { id: "actions-jobs-routes", num: "06", title: "Queries, Mutations, Jobs, Routes & Files", desc: "Typed query() and mutation() functions, Action Scheduler job(), custom HTTP route.ts, and file buckets." },
-  { id: "pages-islands", num: "07", title: "Pages, Layouts & Islands", desc: "File-based TSX pages in sp/app/ compiled to PHP and \"use client\" Interactivity API islands." },
-  { id: "clients-astro", num: "08", title: "Typed Client, React & Astro", desc: "Generated fetch client, React hooks, and @spacepress/astro external frontend integration." },
-  { id: "woocommerce", num: "09", title: "WooCommerce Storefront", desc: "store(), product(), shipping zones, orders, and optimistic cart hooks on native WooCommerce." },
-  { id: "react-email", num: "10", title: "React Email Templates", desc: "Transactional email templates in emails/*.tsx rendered via mail.render() and mail.send()." },
-  { id: "admin-plugins", num: "11", title: "Admin, Gutenberg & Plugins", desc: "spacepress-admin at /wp-admin/new/, adminScreen(), @spacepress/blocks, and plugins." },
-  { id: "markdown-sync", num: "12", title: "Two-Way Markdown Git Sync", desc: "Three-way merges between content/**/*.md and WordPress Admin with stable UIDs." },
-  { id: "mcp-agents", num: "13", title: "MCP, Abilities & AI Agents", desc: "WordPress Abilities API annotations and spacepress mcp server for coding agents." },
-  { id: "deploy-cli", num: "14", title: "Hosting, Deploy & CLI", desc: "Deploy to Spacefast, Pressable, WordPress.com, or self-hosted WordPress with spacepress push." },
+  { id: "mental-model", num: "01", title: "Project files", desc: "Find the config, content, routes and generated files in an editorial app." },
+  { id: "compiler", num: "02", title: "Compiler output", desc: "Compile a collection and a table. Inspect the PHP, SQL and types." },
+  { id: "data-modeling", num: "03", title: "Storage and migrations", desc: "Add a field and a compound index to an existing table." },
+  { id: "queries-access", num: "04", title: "Queries and access", desc: "Filter drafts by role and restrict a field to editors." },
+  { id: "hooks", num: "05", title: "Hooks and transactions", desc: "Run code when a record changes or WordPress calls a hook." },
+  { id: "actions-jobs-routes", num: "06", title: "Mutations, jobs, files, and routes", desc: "Handle a write, queue work and accept HTTP requests." },
+  { id: "pages-islands", num: "07", title: "Pages and interactive components", desc: "Render TSX in PHP and attach client behavior to a component." },
+  { id: "clients-astro", num: "08", title: "Typed clients and Astro", desc: "Read WordPress data from a separate frontend." },
+  { id: "woocommerce", num: "09", title: "WooCommerce stores", desc: "Connect products and checkout to WooCommerce." },
+  { id: "react-email", num: "10", title: "Email templates", desc: "Render and send email from server code." },
+  { id: "admin-plugins", num: "11", title: "Admin screens and plugins", desc: "Extend the WordPress dashboard and install plugins." },
+  { id: "markdown-sync", num: "12", title: "Markdown sync", desc: "Track edits made in WordPress and in Git." },
+  { id: "mcp-agents", num: "13", title: "Agents and WordPress Abilities", desc: "Inspect a project with MCP and control which operations agents can discover." },
+  { id: "deploy-cli", num: "14", title: "Build and deployment", desc: "Check the project, build plugins and choose a host." },
 ];
 
 export async function generateAiAssets() {
   const scaffold = `npm create spacepress@${await releaseVersion()}`;
+  const starterMutation = readFileSync(join(site, "../packages/create-spacepress/template/sp/server.ts"), "utf8").trim();
   const scaffoldCommand = `${scaffold} my-app`;
   const docsDir = join(site, "content", "docs");
   const postsDir = join(site, "content", "posts");
@@ -86,12 +87,13 @@ export async function generateAiAssets() {
     const rel = relative(docsDir, file).replace(/\\/g, "/");
     const raw = readFileSync(file, "utf8");
     const { meta, body } = parseFrontmatter(raw);
+    if (meta.status !== "published") continue;
     const isIndex = rel.endsWith("/index.md") || rel === "index.md";
     const docPath = isIndex
       ? rel.replace(/(^|\/)index\.md$/, "")
       : rel.replace(/\.md$/, "");
     docSources[docPath] = rel;
-    const section = docPath.includes("/") ? docPath.split("/")[0] : "overview";
+    const section = docPath.split("/")[0];
     const title = meta.title || docPath.split("/").pop() || "Reference";
     const description = meta.description || "";
     const order = Number(meta.order ?? 999);
@@ -108,6 +110,8 @@ export async function generateAiAssets() {
       title,
       description,
       section,
+      keywords: body.replace(/^```[^\n]*\n[\s\S]*?^```\s*$/gm, "")
+        .split("\n").filter((line) => /^(?:#{2,3} |Diagnostic `F\d+)/.test(line)).join(" ").replace(/[#`*]/g, ""),
       order,
       docPath,
       href: `/docs/${docPath}`,
@@ -118,15 +122,21 @@ export async function generateAiAssets() {
 
   const sourceDir = join(site, "sp", "data");
   mkdirSync(sourceDir, { recursive: true });
-  writeFileSync(join(sourceDir, "scaffold.ts"), `export const scaffoldCommand = ${JSON.stringify(scaffoldCommand)};\n`);
+  writeFileSync(join(sourceDir, "scaffold.ts"),
+    `export const scaffoldCommand = ${JSON.stringify(scaffoldCommand)};\nexport const starterMutation = ${JSON.stringify(starterMutation)};\n`);
+  writeFileSync(join(sourceDir, "handbook.ts"),
+    `export const sections = ${JSON.stringify(HANDBOOK_SECTIONS.map(({ id, num, title }) => ({ id, num, title })), null, 2)};\n`);
   writeFileSync(join(sourceDir, "doc-sources.ts"), `export const docSources: Record<string, string> = ${JSON.stringify(docSources, null, 2)};\n`);
 
-  docEntries.sort((a, b) => a.section.localeCompare(b.section) || a.order - b.order || a.title.localeCompare(b.title));
+  const sections = new Map(docEntries.filter((d) => d.docPath === d.section).map((d) => [d.section, d]));
+  docEntries.sort((a, b) => sections.get(a.section).order - sections.get(b.section).order ||
+    Number(b.docPath === b.section) - Number(a.docPath === a.section) || a.order - b.order || a.title.localeCompare(b.title));
 
   const postEntries = [];
   for (const file of walkMd(postsDir).sort()) {
     const raw = readFileSync(file, "utf8");
     const { meta, body } = parseFrontmatter(raw);
+    if (meta.status !== "published") continue;
     const slug = meta.slug || relative(postsDir, file).replace(/\.md$/, "");
     const title = meta.title || slug;
     const description = meta.excerpt || "";
@@ -147,44 +157,24 @@ export async function generateAiAssets() {
   const quickStartMd = [
     "# SpacePress Quick Start",
     "",
-    "> Go from zero to a running SpacePress application on local WordPress in 3 minutes — no Docker or Rust toolchain required.",
-    "",
     `Source: ${SITE_URL}/quick-start/`,
     "",
-    "## 1. Scaffold a new project",
+    "Use Node.js 22 or later and npm. Stay online for the first run while WordPress Studio sets up PHP and WordPress.",
     "",
     "```sh",
     scaffoldCommand,
     "cd my-app",
-    "```",
-    "",
-    "## 2. Start local WordPress",
-    "",
-    "```sh",
     "npm run dev",
     "```",
     "",
-    "## 3. Check & auto-fix",
+    "Open the Website URL, enter your name and select **Say hello**. The form in `sp/app/page.tsx` calls this mutation in `sp/server.ts`.",
     "",
-    "```sh",
-    "npx spacepress check",
-    "npx spacepress check --fix",
+    "```ts",
+    starterMutation,
     "```",
     "",
-    "## 4. Sync Markdown content",
-    "",
-    "```sh",
-    "npx spacepress sync",
-    "```",
-    "",
-    "## 5. Build & deploy",
-    "",
-    "Deploy to Spacefast, Pressable, WordPress.com, or any self-hosted WordPress site:",
-    "",
-    "```sh",
-    "npx spacepress build",
-    "npx spacepress login https://example.com && npx spacepress push",
-    "```",
+    "Replace `Hello` with `Welcome`, save and submit the form again after the rebuild.",
+    "In another terminal, run `npm run check && npm run typecheck` from `my-app`. Run `npm run stop` when you finish.",
     "",
   ].join("\n");
   writeOut("md/quick-start.md", quickStartMd);
@@ -192,15 +182,11 @@ export async function generateAiAssets() {
   const handbookMd = [
     "# The SpacePress Handbook",
     "",
-    "> End-to-end engineering handbook covering every layer of SpacePress — Rust/OXC compiler, schemas, SQL migrations, access control, queries and mutations, jobs, TSX pages, WooCommerce, React Email, Markdown sync, MCP, and deployment.",
+    `[Open the interactive examples](${SITE_URL}/handbook/)`,
     "",
-    `Source: ${SITE_URL}/handbook/`,
+    ...HANDBOOK_SECTIONS.map((s) => `- [${s.num}. ${s.title}](${SITE_URL}/handbook/#${s.id}) ${s.desc}`),
     "",
-    "## Chapters",
-    "",
-    ...HANDBOOK_SECTIONS.map((s) => `- **${s.num}. [${s.title}](${SITE_URL}/handbook/#${s.id})** — ${s.desc}`),
-    "",
-    "For complete topic-by-topic technical specs, fetch `/llms.txt` or `/llms-full.txt`.",
+    `[Read the full reference](${SITE_URL}/llms-full.txt)`,
     "",
   ].join("\n");
   writeOut("md/handbook.md", handbookMd);
@@ -208,16 +194,19 @@ export async function generateAiAssets() {
   const changelogMd = [
     "# SpacePress Changelog",
     "",
-    `Source: ${SITE_URL}/changelog/`,
+    "## 1.0.1",
     "",
-    '## v0 "Istanbul" · CLI 0.3.2 · First release',
+    "- `spacepress check` type-checks apps without a tsconfig.json.",
+    "- Set `dir: \".\"` in defineConfig to put application files in the project root.",
+    "- Render public downloads with `FileList`.",
     "",
-    "Write a WordPress application in TypeScript. SpacePress compiles its schema, server functions and TSX pages into plugins that run on PHP.",
+    "[Changes since 1.0.0](https://github.com/spacefast/spacepress/compare/v1.0.0...v1.0.1)",
     "",
-    `- Model editorial content with collections and relational data with SQL tables. SpacePress generates forward-only migrations from your schema. [Schema and storage](${SITE_URL}/docs/core/schema-and-storage/)`,
-    `- Read data with \`query()\`, write it with \`mutation()\`, and queue background work with \`job()\`. [Server functions](${SITE_URL}/docs/core/actions-jobs-routes/)`,
-    `- Render pages on the server and add interactive components with \`"use client"\`. Islands can call your server functions through the generated typed API. [Pages and islands](${SITE_URL}/docs/core/pages-and-islands/)`,
-    `- Keep Markdown in Git and edit the same content in WordPress. This site uses \`@spacepress/docs\` for its documentation pages and navigation. [Build a docs site](${SITE_URL}/docs/integrations/docs-package/)`,
+    "## 1.0.0",
+    "",
+    "Use `f` for field builders and accept the context before the input in queries and mutations.",
+    "",
+    "[Release history](https://github.com/spacefast/spacepress/releases)",
     "",
   ].join("\n");
   writeOut("md/changelog.md", changelogMd);
@@ -248,94 +237,58 @@ export async function generateAiAssets() {
   const startMd = [
     "# Build a SpacePress app",
     "",
-    "You are helping someone build a TypeScript application that compiles directly into native PHP, SQL migrations, and WordPress plugins — headful WordPress by default, zero Node.js in production. Finish with a working local WordPress site they can open and inspect.",
+    "Inspect the workspace. In an existing project, follow AGENTS.md and use the installed compiler's MCP tools (`schema`, `docs_search`, `docs_read` and `check`). Preserve the user's files.",
     "",
-    "## 1. Inspect the current directory",
+    "For a new project, use Node.js 22 or later and npm. Choose an unused directory.",
     "",
-    "Look at what is already in the workspace before scaffolding or asking questions. If the goal is still unclear, ask **one** concise question: *What are you building, and what should editors manage in WordPress?* Do not re-ask anything the user already told you.",
+    "```sh",
+    scaffoldCommand,
+    "cd my-app",
+    "```",
     "",
-    "Choose the matching path:",
+    `Read the [compiler rules](${SITE_URL}/rules.md). Decide what editors manage in WordPress and which operations require permission.`,
     "",
-    "- **Already a SpacePress project (`spacepress.config.ts` exists):** Read `AGENTS.md` and use the `spacepress` MCP server (`schema`, `check`, `docs_search`, `docs_read`). Do not scaffold over it.",
-    "- **Migrating an existing schema (EmDash, Payload, Sanity, or Zero):** Build `spacepress-migrate` from this repository's `migrate/` crate and run `spacepress-migrate --from emdash|payload|sanity|zero config <input> --out <project>/spacepress.config.ts` to convert statically without executing source code.",
-    `- **Brand new project:** With Node.js 22 or later, run \`${scaffold} <dir>\`. The starter runs \`spacepress init\` to write \`AGENTS.md\`, \`.mcp.json\`, and the installed compiler’s skills. This source ships ${skillEntries.length} skills in both \`.agents/skills/\` and \`.claude/skills/\`.`,
-    "- **Different existing app:** Ask before replacing its framework or files.",
+    "1. Define the data and access rules. Add a page under `sp/app/` and a mutation for each write.",
+    "2. Run `npx spacepress check` and address the diagnostics. Refresh project instructions with `npx spacepress init` after config changes.",
+    "3. Run `npm run dev` in the starter. The first run downloads WordPress Studio and sets up WordPress and PHP.",
+    "4. Open the Website URL. Test the requested behavior as a visitor and as an authorized user. Report the local URL and any unverified behavior.",
     "",
-    "## 2. Read the compiler rules first",
+    "Ask before publishing or changing a live site.",
     "",
-    `Read [${SITE_URL}/rules.md](${SITE_URL}/rules.md) before writing TypeScript so you follow the exact TS-to-PHP subset, import boundaries, access rules, and safe migration conventions on the first try.`,
-    "",
-    "## 3. Build one complete vertical slice",
-    "",
-    "1. **Model the data:** Use `collection()` (or `extend(\"posts\")`) for editorial content backed by WordPress posts (Gutenberg, drafts, revisions, `sync: \"content/**/*.md\"`), and `table()` for relational SQL data with explicit `access` rules.",
-    "2. **Add server logic & pages:** Export `query()` (reads) and `mutation()` (writes) functions or `job()` queues from `sp/`, and build at least one headful server-rendered TSX page in `sp/app/` (plus a `\"use client\"` island if interactivity is needed). Only generate/wire an external frontend (`sp/_generated/client/` or `@spacepress/astro`) if the user explicitly wants headless.",
-    "3. **Compile and check:** Run `npx spacepress check` after every edit (`npx spacepress check --fix` fixes lint warnings like `capital_P_dangit`), and `npx spacepress init` after changing `spacepress.config.ts` so `AGENTS.md` stays in sync.",
-    "4. **Boot local WordPress and verify:** Run `npm run dev` (or `npx spacepress dev --detach`). The first run downloads WordPress Studio and sets up WordPress and PHP over the network. Confirm the local site and `/wp-admin/new/` respond cleanly.",
-    "5. **Hand back:** Share the local site URL, `/wp-admin/new/` admin URL, what is editable, and any remaining caveats. Do not create production credentials or push to a live site without explicit user approval.",
-    "",
-    "## 4. Reference & discovery",
-    "",
-    `- Compiler rules: ${SITE_URL}/rules.md`,
-    `- Full documentation index: ${SITE_URL}/llms.txt`,
-    `- Full documentation corpus: ${SITE_URL}/llms-full.txt`,
-    `- Agent skills catalog: ${SITE_URL}/.well-known/agent-skills/index.json`,
-    `- Local dev MCP server: \`npx --no-install spacepress mcp\` (read-only docs, live schema, check, and local queries; separate from a running site's authenticated runtime MCP at \`<site>/wp-json/mcp/spacepress-<app>\`).`,
+    `[Documentation](${SITE_URL}/docs-index.txt) | [Agent skills](${SITE_URL}/.well-known/agent-skills/index.json)`,
     "",
   ].join("\n");
   writeOut("start.md", startMd);
 
   const rulesMd = [
-    "# SpacePress Coding Agent Rules",
+    "# SpacePress compiler rules",
     "",
-    "These rules describe the compiler used to build this site. In an existing app, read its generated `AGENTS.md` and use the local MCP tools `docs_search` and `docs_read` for the installed version.",
+    "Use the project's generated AGENTS.md and local MCP documentation for version-specific APIs.",
     "",
-    "With the published 0.3.2 compiler, import visitor-scoped kinds from `spacepress/server/db`, take the input as the first query or mutation argument, and import field builders such as `date` and `number` directly from `spacepress`. The current compiler uses the context and field namespace below.",
+    "## Server code",
     "",
-    "## Core compilation model",
+    "- Server TypeScript compiles to PHP. Check [language support](" + SITE_URL + "/md/docs/reference/language-support.md) before relying on Node APIs.",
+    "- Import `defineConfig`, `collection`, `table`, `f`, `query`, `mutation` and `job` from `spacepress`. Export definitions from the config or app directory.",
+    "- Store editorial content in a collection. Use `extend(\"posts\", {})` for native posts and `table()` for relational rows.",
+    "- Use queries for reads, mutations for writes and `myJob.enqueue(input)` for background work. Query and mutation handlers take context first and input second.",
     "",
-    "- **Server TypeScript compiles to native PHP — not Node.js.** Use supported built-ins and npm sources that fit the compiler subset. Host APIs such as `fs` and `child_process` are unavailable.",
-    "- **Headful WordPress is the default.** Files under `sp/app/**/page.tsx` and `layout.tsx` compile directly into server-rendered PHP inside WordPress. Interactive widgets belong in `\"use client\"` components compiled to the WordPress Interactivity API. Only wire `sp/_generated/client/` or `@spacepress/astro` when the user explicitly wants a separate headless frontend.",
-    "- **Never edit `sp/_generated/` or `sp/dist/`.** `spacepress build` regenerates them. Commit `sp/_generated/` (migration folders, types, plugin lockfile). Ignore `sp/dist/` and `.sp/` in Git.",
-    "- Put project settings in `spacepress.config.ts` and application code in `sp/`. Set `dir` in `defineConfig()` to use a different application directory.",
+    "## Permissions",
     "",
-    "## Exact import boundaries",
+    "- Set explicit access rules. Read the user from context. Filter owned records by that user's ID and restrict private fields with `.access()`.",
+    "- Use the visitor-scoped `db` from the handler context or page props. Check authorization before using `db.system`, which bypasses those rules.",
+    "- Export `access` or `signature` from HTTP route handlers. Mark destructive operations with `destructive: true` and use `agents: false` to limit agent discovery.",
     "",
-    "- `\"spacepress\"`: schema and config builders (`collection`, `table`, `global`, `extend`, `taxonomy`, `query`, `mutation`, `job`, `cron`, `env`, and `defineConfig`) and the field namespace `f` (`f.text()`, `f.ref()`).",
-    "- `\"spacepress/server\"`: server APIs (`db`, `HttpError`, and input helpers). Read `db` from page and layout props or the first argument of a query or mutation. Import `db` in server components and standalone helpers that have no context. Use `db.<kind>` for visitor-scoped operations and `db.system.<kind>` for trusted operations. The mutation context also supplies `mail` and `once`.",
-    "- `\"spacepress/app\"`: page and layout helpers (`Link`, `Content`, `notFound`, `headings`, and `apiReference`). Import per-route types from `./$types`. Hierarchical kinds expose `nav()` and `pager()` on their database handles.",
-    "- `\"spacepress/server/wp\"`: typed WordPress functions, `abilities.call()`, and `wp.action()` and `wp.filter()`.",
-    "- `\"spacepress/commerce\"`: WooCommerce builders such as `store()` and `product()`. Use `\"spacepress/admin\"` for custom admin screens, dashboards, and widgets.",
-    "- `\"react\"`, `\"spacepress/react\"`, & `sp/_generated/api`: standard React hooks (`useState`, `useEffect`, `useRef`) from `\"react\"`, SpacePress hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`) from `\"spacepress/react\"`, and typed `api` references from `#sp/api` — valid inside `\"use client\"` components and external React apps.",
+    "## Pages and components",
     "",
-    "- Put an island in a separate `.tsx` file under `sp/components/` starting with `\"use client\"`. Export a capitalized named component, destructure its props, call hooks in the component body, and return one HTML element. Read or write data through the generated `api`. Keep server imports out of the island and its dependencies.",
+    "- Put server pages and layouts in `sp/app/` by default. Import `Link`, `Content` and `useFormState` from `spacepress/app`. Bind a form to a mutation with `<form action={save}>`.",
+    "- Put interactive components in separate TSX files starting with `\"use client\"`. Import React state from `react`, `useMutation` from `spacepress/react` and `api` from `#sp/api`. Keep server imports out of the client.",
     "",
-    "## Data modeling & migrations",
+    "## Schema changes",
     "",
-    "- Use `collection()` (or `extend(\"posts\")`) for editorial content that needs Gutenberg, drafts, revisions, comments, URL routing, or `sync: \"content/**/*.md\"`.",
-    "- Use `table()` for relational application rows (tasks, votes, orders, subscriptions) stored in dedicated SQL tables with `.index([...])` and incremental migrations.",
-    "- Export kinds, queries, mutations, and jobs from `spacepress.config.ts` or any file under `sp/` — they register automatically by export name; `defineConfig()` does not list them.",
-    "- Use `f.integer()` for whole numbers, `f.number()` for finite numbers including fractions, `f.date()` for a `YYYY-MM-DD` string, and `f.timestamp()` for a UTC ISO timestamp.",
-    "- Compiled handlers support `Date.now()` and four Date instance methods: `getTime()`, `valueOf()`, `toISOString()` and `toJSON()`. Use `new Date().toISOString().slice(0, 10)` for a UTC calendar date.",
-    `- In \`where\`, a bare scalar means equality. Scalars support \`eq/ne\`, \`gt/gte/lt/lte\`, \`in/notIn\`, and \`isNull/isNotNull\`. For text patterns use \`like/notLike/ilike/notIlike\`. For list membership use \`has\`. Combine conditions with \`AND\`, \`OR\`, or \`NOT\`. [Filter examples and field restrictions](${SITE_URL}/md/docs/core/queries-and-access.md)`,
-    "- For `<form action={myMutation}>`, declare the mutation input as `number` to parse a numeric form field. Empty numeric fields are omitted and invalid values produce a field error. An HTML number control alone does not change a string input’s type.",
-    "- **Safe renames:** Migrations are forward-only and never rename or drop columns. To rename a field, keep its SQL column with `.column(\"old_name\")` (no DDL) and add `.alias(\"oldName\")` so callers using the old name keep working.",
-    "- **WooCommerce checkout:** Whenever a project exports `store()` alongside `sp/app/`, include a public `sp/app/checkout/page.md` containing WooCommerce's native Checkout Block (`<!-- wp:woocommerce/checkout -->`).",
-    "- **Markdown sync:** Avoid raw HTML comments (`<!-- ... -->`) in synced `.md` files and never reuse a deleted document's `uid` for a new file.",
+    "- Run `npx spacepress check` and `npx spacepress build`. Review the SQL before applying it. Commit `sp/_generated/` with the source change. Keep `sp/dist/` and `.sp/` local.",
+    "- Preserve existing migrations. To rename a field, keep the old SQL name with `.column()` and accept the old API name with `.alias()`.",
     "",
-    "## Security & authorization",
-    "",
-    "- Declare explicit `access` rules on every `collection()`, `table()`, `global()`, `query()`, and `mutation()`, and export `access` or `signature` for HTTP handlers in `route.ts`.",
-    "- For user-owned rows, return a row filter (`({ user }) => (user ? { ownerId: user.id } : false)`) rather than only checking truthiness; never trust a client-supplied `userId` in a mutation.",
-    "- Attach field-level `.access({ read: \"admin\" })` to sensitive columns so REST, pages, and generated clients strip them automatically.",
-    "- Use `query()` for reads (its Ability is marked read-only, and the build refuses writes in it) and `mutation()` for writes; mark mutations that delete or overwrite with `destructive: true` so agents confirm first (`agents: false` hides a function from REST discovery and MCP). `action()` and `jobs.<name>` are gone: queue a job with `myJob.enqueue(...)`.",
-    "",
-    "## Verification workflow",
-    "",
-    "- Run `npx spacepress check` after every edit to `spacepress.config.ts` or `sp/` (`npx spacepress check --fix` applies auto-fixes such as `capital_P_dangit` for proper `WordPress` spelling).",
-    "- On a fresh machine, `spacepress dev` needs network access to download WordPress Studio and set up WordPress and PHP.",
-    "- Run `npx spacepress init` after config changes (`npx spacepress init --check` in CI).",
-    "- Before deploying to production, always run `npx spacepress push --dry-run`, obtain explicit user approval, and verify afterward with `npx spacepress doctor --site <url> --links`.",
-    "- On WP Cloud (Pressable / WordPress.com), avoid `/files/*` for custom public downloads and copy top-level `public/*.{js,wasm,txt}` files into `/srv/htdocs/` before purging edge cache.",
+    `[Migration examples](${SITE_URL}/md/docs/reference/storage-migrations-revisions.md) | [Access rules](${SITE_URL}/md/docs/core/queries-and-access.md)`,
     "",
   ].join("\n");
   writeOut("rules.md", rulesMd);
@@ -368,7 +321,7 @@ export async function generateAiAssets() {
             displayName: "Build a SpacePress app",
             type: "text/markdown",
             url: `${SITE_URL}/start.md`,
-            description: "Imperative playbook for an AI coding agent building a headful or optional-headless SpacePress app.",
+            description: "Create and verify a local SpacePress app with a coding agent.",
             tags: ["spacepress", "wordpress", "typescript", "getting-started"],
           },
           {
@@ -384,15 +337,15 @@ export async function generateAiAssets() {
             displayName: "SpacePress Agent Skills",
             type: "application/agent-skills+json",
             url: `${SITE_URL}/.well-known/agent-skills/index.json`,
-            description: "All procedural agent skills bundled in the SpacePress CLI (schema, pages, actions, WooCommerce, Markdown sync, security audit, deployment, migrations).",
+            description: "Skills bundled with the SpacePress CLI.",
             tags: ["spacepress", "agent-skills", "wordpress", "mcp"],
           },
           {
             identifier: "urn:air:spacepress.dev:docs:llms-txt",
-            displayName: "SpacePress docs index (llms.txt)",
+            displayName: "SpacePress documentation index",
             type: "text/plain",
-            url: `${SITE_URL}/llms.txt`,
-            description: "Plain-text index of every SpacePress documentation page and Markdown twin.",
+            url: `${SITE_URL}/docs-index.txt`,
+            description: "Links to the published SpacePress documentation.",
             tags: ["spacepress", "documentation", "llms.txt"],
           },
         ],
@@ -412,27 +365,26 @@ export async function generateAiAssets() {
   const llmsLines = [
     "# SpacePress",
     "",
-    "> SpacePress is a full-stack TypeScript framework whose Rust and OXC compiler compiles schemas, SQL tables, access rules, queries and mutations, Action Scheduler jobs, and React TSX pages directly into native PHP, SQL migrations, OpenAPI 3.1, and standard WordPress plugins — zero Node.js in production.",
+    "> SpacePress compiles TypeScript and React components into WordPress plugins for full-stack apps, content sites and online stores.",
     "",
-    `- Start here (agent build playbook): ${SITE_URL}/start.md`,
-    `- Compiler rules & guardrails: ${SITE_URL}/rules.md`,
-    `- Agent skills catalog: ${SITE_URL}/.well-known/agent-skills/index.json`,
-    `- Full corpus: ${SITE_URL}/llms-full.txt`,
-    `- Website: ${SITE_URL}`,
+    `- [Agent setup](${SITE_URL}/start.md)`,
+    `- [Compiler rules](${SITE_URL}/rules.md)`,
+    `- [Agent skills](${SITE_URL}/.well-known/agent-skills/index.json)`,
+    `- [Full reference](${SITE_URL}/llms-full.txt)`,
     "",
-    "## Core Pages",
+    "## Guides and tools",
     "",
-    `- [Quick Start](${SITE_URL}/md/quick-start.md): Go from zero to a running SpacePress app on local WordPress in 3 minutes.`,
-    `- [The SpacePress Handbook](${SITE_URL}/md/handbook.md): Interactive 14-chapter engineering handbook with live WebAssembly compiler sandboxes.`,
-    `- [Changelog](${SITE_URL}/md/changelog.md): Release notes for v0 "Istanbul".`,
-    `- [Browser Playground](${SITE_URL}/play/): Edit TypeScript apps in the browser and boot them in WordPress Playground.`,
-    `- [Examples](${SITE_URL}/examples/): Real compiled SpacePress applications.`,
+    `- [Quick Start](${SITE_URL}/md/quick-start.md)`,
+    `- [Handbook chapters](${SITE_URL}/md/handbook.md)`,
+    `- [Changelog](${SITE_URL}/md/changelog.md)`,
+    `- [Browser Playground](${SITE_URL}/play/)`,
+    `- [Examples](${SITE_URL}/examples/)`,
     "",
   ];
 
   for (const [section, items] of grouped.entries()) {
-    const label = section.charAt(0).toUpperCase() + section.slice(1);
-    llmsLines.push(`## Reference: ${label}`, "");
+    const label = sections.get(section).title;
+    llmsLines.push(`## ${label}`, "");
     for (const d of items) {
       llmsLines.push(`- [${d.title}](${SITE_URL}${d.mdHref})${d.description ? `: ${d.description}` : ""}`);
     }
@@ -447,13 +399,16 @@ export async function generateAiAssets() {
     llmsLines.push("");
   }
 
-  writeOut("llms.txt", llmsLines.join("\n"));
+  const docsIndex = llmsLines.join("\n");
+  writeOut("llms.txt", docsIndex);
+  // WordPress reserves /llms.txt when PHP handles the request. This alias also works in Studio.
+  writeOut("docs-index.txt", docsIndex);
 
   // Build /llms-full.txt
   const fullParts = [
-    "# SpacePress — Full Documentation Corpus",
+    "# SpacePress documentation",
     "",
-    `Index: ${SITE_URL}/llms.txt`,
+    `Index: ${SITE_URL}/docs-index.txt`,
     "",
     "---",
     "",
@@ -467,6 +422,7 @@ export async function generateAiAssets() {
     "---",
     "",
     handbookMd,
+    "---", "", changelogMd,
     ...docEntries.flatMap((d) => ["---", "", d.mdText]),
     ...postEntries.flatMap((p) => ["---", "", p.mdText]),
   ];
@@ -474,14 +430,14 @@ export async function generateAiAssets() {
 
   // Build /search-index.json
   const searchIndex = [
-    { title: "Quick Start", description: "Go from zero to a running SpacePress app in 3 minutes.", href: "/quick-start/", group: "Start" },
-    { title: "The SpacePress Handbook", description: "Complete 14-chapter interactive engineering handbook.", href: "/handbook/", group: "Handbook" },
+    { title: "Quick Start", description: "Start local WordPress and change a form handler.", href: "/quick-start/", group: "Start" },
+    { title: "The SpacePress Handbook", description: "Follow a magazine app from schema to deployment.", href: "/handbook/", group: "Handbook" },
     { title: "Browser Playground", description: "Edit TypeScript apps, compile in WASM, and run in WordPress Playground.", href: "/play/", group: "Tools" },
-    { title: "SpacePress Examples", description: "Real compiled SpacePress applications.", href: "/examples/", group: "Examples" },
-    { title: "SpacePress Reference", description: "Browse all topic-by-topic technical reference pages.", href: "/docs/", group: "Reference" },
+    { title: "SpacePress Examples", description: "Explore a task board, store, docs site and blog.", href: "/examples/", group: "Examples" },
+    { title: "SpacePress Reference", description: "Find guides, APIs and deployment instructions.", href: "/docs/", group: "Reference" },
     { title: "SpacePress Blog", description: "Engineering notes and announcements.", href: "/blog/", group: "Blog" },
-    { title: "Changelog (v0 Istanbul)", description: "Release notes for SpacePress.", href: "/changelog/", group: "Project" },
-    { title: "Agent Start Playbook (start.md)", description: "Imperative step-by-step instructions for coding agents building a SpacePress app.", href: "/start.md", group: "AI Agents" },
+    { title: "Changelog", description: "Release notes for SpacePress.", href: "/changelog/", group: "Project" },
+    { title: "Agent Start Playbook (start.md)", description: "Set up and verify a local app.", href: "/start.md", group: "AI Agents" },
     { title: "Coding Agent Rules (rules.md)", description: "TS-to-PHP compiler rules, import boundaries, access control, and safe migrations.", href: "/rules.md", group: "AI Agents" },
     ...HANDBOOK_SECTIONS.map((s) => ({
       title: `${s.num}. ${s.title}`,
@@ -493,7 +449,8 @@ export async function generateAiAssets() {
       title: d.title,
       description: d.description,
       href: `${d.href}/`,
-      group: `Reference · ${d.section}`,
+      group: sections.get(d.section).title,
+      keywords: d.keywords,
     })),
     ...postEntries.map((p) => ({
       title: p.title,

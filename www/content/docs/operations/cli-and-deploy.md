@@ -8,26 +8,33 @@ publishedAt: 2026-11-21T09:14:00.000Z
 ---
 ## Build commands
 
-These run on the project's files. `spacepress help <command>` shows each one's arguments.
+Run the project's CLI with `npx spacepress` from the directory that contains `spacepress.config.ts`. For a command's arguments, run `npx spacepress help <command>`.
 
 | Command | What it does |
 |---|---|
-| `spacepress dev` / `dev stop` / `dev status` | Start the local WordPress + SQLite site and rebuild on change; stop it, keeping its data; report it. |
-| `spacepress check [--json] [--frozen] [--fix]` | Compile, type-check with the built-in TypeScript checker (no `tsconfig.json` needed), and report problems without writing output. `--fix` applies lint fixes. `--json` includes each route's cache plan and `typeDiagnostics`. |
+| `spacepress dev` / `dev stop` / `dev status` | Start local WordPress and rebuild on save. Use `dev --detach` to run in the background. Check the URL with `dev status --json`. Stopping the site preserves its data. |
+| `spacepress check [--json] [--frozen] [--fix]` | Compile and type-check in memory. Use `--json` for diagnostics, lint warnings, and route plans. Run `--fix` separately to apply supported lint fixes. |
 | `spacepress build [--frozen]` | Write the WordPress plugins to `sp/dist/wp-content/plugins/`, plus migrations, types, `api`, the typed client and OpenAPI. `--frozen` fails when a lock would change. |
-| `spacepress export [--site <url>] [--subset-fonts]` | Write `sp/app/` as a static site to `sp/dist/static/` (`output: "static"`). |
+| `spacepress frontend` | Bundle [browser entries and stylesheets](/docs/core/pages-and-islands#react-islands-with-npm-packages) into `public/` with Vite. Build, dev, push, and export run this step automatically. |
+| `spacepress export [--site <url>] [--subset-fonts]` | Write [static pages](/docs/core/pages-and-islands#static-export) to `sp/dist/static/` (`output: "static"`). |
 | `spacepress add <module>` | Copy `shop`, `db` or `api-reference` into the project as files you own. |
 | `spacepress init [--github] [--check]` | Write `AGENTS.md`, `.mcp.json` and the agent skills. See [MCP & AI Agents](/docs/operations/mcp-and-agents). |
 | `spacepress mcp [--allow-remote-read] [--allow-writes]` | Start the local stdio MCP server with embedded docs, schema inspection, and compiler checks. |
 | `spacepress sync` | Sync content files with site records. See [Markdown sync](/docs/integrations/markdown-sync). |
 | `spacepress plugin [--out spacepress.zip]` | Write the SpacePress plugin to upload in wp-admin. |
-| `spacepress login <site-url>` / `logout` | Approve an application password for a site in the browser, or forget it. |
-| `spacepress push [--dry-run]` | Compile, install the plugins the build needs, upload it, show what it changes, and make it live. |
+| `spacepress login <site-url>` / `spacepress logout <site-url>` | Approve an application password for a site in the browser, or forget it. |
+| `spacepress push [--site <url>] [--dry-run]` | Compile, install the plugins the build needs, upload it, show what it changes, and make it live. |
 | `spacepress deploy <inspect \| publish \| init \| status \| backup \| restore>` | Run the offline PHP deployment adapter against a local workspace. |
-| `spacepress doctor [--site <url> [--links]]` | Check a build and a running site. `--links` follows every link and `#anchor` its pages make. |
+| `spacepress doctor [--site <url> [--links]]` | Check a build. Add `--site` to check a running site and `--links` to check internal links and anchors. |
 | `spacepress pull` / `styles pull` / `abilities pull` | Write a site's runtime schema versions, Global Styles, or Abilities into `sp/`. |
 
-In CI, set `SP_APP_PASSWORD=user:application-password` (or `SP_TOKEN`) instead of running `spacepress login`.
+## Preview a deployment
+
+Install and activate the plugin from `npx spacepress plugin` on the target WordPress site. Run `npx spacepress login <site-url>` to link your project. Check the target URL before each push.
+
+`npx spacepress push --dry-run` can upload a private build for planning. It leaves the active build unchanged. If a required plugin is missing, the command lists the missing plugins and exits before uploading. A successful dry run in that case gives you no migration plan.
+
+For CI, pass `--site <url>` and store `SP_APP_PASSWORD` as a secret in the format `user:application-password`. Deployment requires an application password. Other commands, such as `sync`, also accept a SpacePress Identity bearer token in `SP_TOKEN`. Set only one credential variable at a time.
 
 ## Site commands (WP-CLI bridge)
 
@@ -41,11 +48,11 @@ These run as `wp spacepress <command>` on the project's dev site by default, or 
 
 ## Hosting & deployment guides
 
-SpacePress runs anywhere WordPress 7.1+ and PHP 8.2+ run:
+Check the [server requirements](/docs/operations/deploy-self-hosted#server-requirements) and choose a deployment method for your host.
 
 - **[Deploy on Spacefast](/docs/operations/deploy-spacefast)**
 - **[Deploy on Pressable & WordPress.com (WP Cloud)](/docs/operations/deploy-wp-cloud)**
-- **[Deploy on Self-hosted WordPress](/docs/operations/deploy-self-hosted)** — server requirements & everywhere else
+- **[Deploy on self-hosted WordPress](/docs/operations/deploy-self-hosted)**
 
 ## Sealed mode & plugin lockfile
 

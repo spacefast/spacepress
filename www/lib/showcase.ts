@@ -92,9 +92,9 @@ export function ledger(dir: string, includePublic = true): Ledger {
 }
 
 /** What the playground page needs to run an edited copy of a site example (lib/blueprint.ts `editedBlueprint`). */
-export async function exampleRun({ name, landing, seed }: SiteExample, files: Record<string, string>): Promise<ExampleRun> {
+export async function exampleRun({ name, landing, seed }: SiteExample, files: Record<string, string>, binary: Record<string, string>): Promise<ExampleRun> {
   const built = manifest(name);
-  const history = ledger(path.join(showcaseRoot, name));
+  const history = { ...ledger(path.join(showcaseRoot, name)), binary };
   return {
     lock: built.wordpressPlugins,
     landing,

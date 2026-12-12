@@ -29,29 +29,34 @@ A query or mutation with `agents: false` stays off REST discovery and MCP, but t
 
 ## The typed client
 
+Run `npx spacepress build` in the [starter project](/docs/getting-started/installation). Use the generated client from a server script or external frontend. Replace the example REST root with your WordPress site's URL followed by `/wp-json`.
+
 ```ts
 import { createClient, SpacePressError } from "./sp/_generated/client/index.ts";
 
 const client = createClient({ url: "https://example.test/wp-json" });
 
-const posts = await client.posts.list({ where: { tags: { has: "news" } }, orderBy: { createdAt: "desc" }, limit: 10 });
 try {
-  await client.actions.rate({ id: posts[0].id, stars: 5 });
+	const notes = await client.notes.list({ orderBy: { publishedAt: "desc" }, limit: 10 });
+	const greeting = await client.actions.greet({ name: "Ada" });
+	console.log(greeting.message, notes.map((note) => note.title));
 } catch (error) {
-  if (error instanceof SpacePressError) console.log(error.status, error.code, error.pointer);
+	if (error instanceof SpacePressError) {
+		console.error(error.status, error.code, error.pointer);
+	}
+	throw error;
 }
 ```
 
-- **`url`** is the site's REST root. On a page SpacePress renders, `createClient()` with no `url` reads the REST root, the app API's namespace and a signed-in visitor's REST nonce from the page. Signed-out pages print no nonce, so they stay cacheable.
-- **`api`** is the app API's route below the REST root when a host moves it from `spacepress/v1` (the `sp_api_namespace` filter or `SP_API_NAMESPACE` constant).
-- **Credentials** for an external client: an application password, a SpacePress Identity Bearer token (`auth: { clientId, redirectUri }`), or a cookie nonce.
-- **Lists** return at most 100 rows per call; paginate for more.
+On a SpacePress page, `createClient()` reads the REST root, API namespace, and signed-in visitor's nonce from the page. Signed-out pages omit the nonce so they can be cached. For a custom API namespace, pass `api` along with `url`.
 
-Every read is a `Query`: `await` it for one answer, or call `.subscribe()` to keep it current. The generated `client/README.md` documents sign-in, guests, live updates and uploads.
+For external sign-in, set `auth: { clientId, redirectUri }` to use SpacePress Identity. Keep application passwords in server-side code.
+
+A collection read such as `client.notes.list()` returns a `Query`. Use `await` for one response, or call `.subscribe()` for updates. Call the returned function to unsubscribe. The generated `client/README.md` covers sign-in, live updates, and uploads.
 
 ## React hooks
 
-**In SpacePress `"use client"` islands**, import `useLive`, `useMutation` and `uploadFile` from `"spacepress/react"` and pass them references from `"#sp/api"` (`sp/_generated/api`). They compile to WordPress Interactivity API state; no React ships to the page. See [Pages, Layouts & Interactive Islands](/docs/core/pages-and-islands#use-client-interactive-islands).
+**In SpacePress `"use client"` islands**, import `useLive`, `useMutation` and `uploadFile` from `"spacepress/react"` and pass them references from `"#sp/api"` (`sp/_generated/api`). Supported hooks compile to WordPress Interactivity API state. [React library imports](/docs/core/pages-and-islands#react-islands-with-npm-packages) can select a bundled React runtime. See [Pages, Layouts & Interactive Islands](/docs/core/pages-and-islands#use-client-interactive-islands).
 
 **In an external React app** (React 18+, or Preact through `preact/compat`), use the generated `client/react.ts`. You pass it your React, so the hooks use the React your app already bundles:
 
@@ -64,13 +69,19 @@ export const client = createClient({ url: "https://example.test/wp-json" });
 export const { useQuery, useMutation } = createHooks(React);
 ```
 
-`useQuery(client.todos.list({ limit: 20 }))` keeps a read current. `useMutation((title: string) => client.todos.create({ title }), { optimistic })` wraps a write, applies optimistic updates and rolls them back if the write fails.
+`useQuery(client.notes.list({ limit: 20 }))` keeps a read current. `useMutation((name: string) => client.actions.greet({ name }))` wraps the starter mutation. Supply an `optimistic` callback to update cached data while a request runs. The hooks roll back that change if the request fails.
 
-The `@spacepress/client` npm package has the same client and hooks for apps that don't want the CLI as a dependency. `spacepress/client` and `spacepress/react` re-export it.
+The `spacepress` npm package also exports `spacepress/client` and `spacepress/react`. If an external app only needs the generated client, copy the complete `sp/_generated/client/` directory into it and refresh that copy each time the schema changes.
 
 ## `@spacepress/astro`
 
-For Astro 7.4 and later, install `@spacepress/astro`:
+Use Node.js 22.23.4 or later and Astro 7.4 or later within the 7.x series. The [Astro integration](https://github.com/spacefast/spacepress/tree/main/packages/astro) ships in the SpacePress repository. With a checkout at `../spacepress`, run this command in your Astro project.
+
+```bash
+npm install --install-links ../spacepress/packages/astro
+```
+
+Set `SP_URL` to the WordPress site URL in the Astro environment. Choose a loader based on when you need the data.
 
 - `spLoader(kind, options)`: a build-time Content Layer loader with typed relation and media expansion. Set `rendered: "never"` for indexes that only need row fields, so changed entries skip the WordPress rendered-body request.
 - `spLiveLoader(kind, options)`: a live loader that returns `cacheHint.tags` (`<kind>`, `<kind>:<id>`).
@@ -85,12 +96,19 @@ An EmDash webhook receiver can require a bearer token in addition to the
 SpacePress event signature. Set the token on that webhook in `spacepress.config.ts`.
 
 ```ts
-webhooks: [{
-  url: env("RECEIVER_URL"),
-  secret: env("SIGNING_SECRET"),
-  bearerToken: env("RECEIVER_TOKEN"),
-  events: ["posts.updated"],
-}]
+import { defineConfig, env, extend } from "spacepress";
+
+export const posts = extend("posts", { fields: {} });
+
+export default defineConfig({
+	name: "news",
+	webhooks: [{
+		url: env("RECEIVER_URL"),
+		secret: env("SIGNING_SECRET"),
+		bearerToken: env("RECEIVER_TOKEN"),
+		events: ["posts.updated"],
+	}],
+});
 ```
 
 Bearer authentication requires an HTTPS receiver. WordPress sends the token in

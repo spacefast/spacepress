@@ -1,55 +1,42 @@
 ---
 uid: zr_41c9d0b1a28e7f34c001
 title: Deploy on Spacefast
-description: Deploy a SpacePress app to Spacefast with zero server configuration, automatic PHP compilation, and instant preview environments.
+description: Check a SpacePress project, publish a preview to a Space, and promote the reviewed version.
 order: 3
 status: published
 publishedAt: 2026-11-21T10:00:00.000Z
 ---
-[Spacefast](https://spacefast.com) is built to run SpacePress applications natively on WordPress 7.1+ and PHP 8.2+ without managing servers, nginx rules, or manual plugin uploads.
+[Spacefast](https://spacefast.com/docs/build) compiles your project and runs it on managed WordPress. Use the Spacefast CLI (`sf`) to publish source files. For WordPress sites where you install the SpacePress plugin yourself, follow the [WordPress deployment guide](/docs/operations/cli-and-deploy#preview-a-deployment).
 
-## Prerequisites
+## Check the project
 
-- A SpacePress project that passes `spacepress check` cleanly
-- A [Spacefast](https://spacefast.com) account and site URL
-
-## 1. Verify your project locally
-
-Run a check and test build before pushing:
+Start in the directory that contains `spacepress.config.ts`. Install the Spacefast CLI and sign in to a team that can publish SpacePress apps.
 
 ```bash
-npx spacepress check
-npx spacepress build
+npm install --save-dev spacefast
+npx sf login
+npx sf whoami
+npx sf check
 ```
 
-Commit your migration ledger (`sp/_generated/migrations/`) and plugin lockfile (`sp/_generated/wp-plugins.lock.json`) so every deployment upgrades your database safely and deterministically.
+Check the account and team in the output. Resolve any compiler diagnostics before uploading. Keep the project's [migration history and lockfiles](/docs/getting-started/project-structure#what-to-commit) in Git.
 
-## 2. Sign in and preview the deployment plan
+## Publish a preview
 
-Authenticate once with your Spacefast site using WordPress Application Passwords, then inspect what the deployment will change:
+For an existing Space, replace `my-space` with its ID or URL. The preview target leaves the live version in place.
 
 ```bash
-npx spacepress login https://your-site.spacefast.com
-npx spacepress push --dry-run
+npx sf publish --space my-space --target preview --wait
 ```
 
-The dry run uploads your compiled runtime and app trees and prints every migration, page, and index change before making the build live.
+Open the returned preview URL. Check the home page and a route that reads data. If the app has a form, submit it and check the result in the preview. Record the version ID that you tested.
 
-## 3. Push to production
+## Promote the reviewed version
+
+Promotion changes the live site. After approval, replace `v12` with the reviewed version ID and use the same Space as the preview.
 
 ```bash
-npx spacepress push
+npx sf promote v12 --space my-space
 ```
 
-`spacepress push` atomically activates the new build, applies pending SQL migrations, seeds synced Markdown content on an empty site, and purges page caches automatically.
-
-## 4. Sync Markdown content & verify
-
-If your schema defines synced collections (`sync: "content/**/*.md"`), keep Git and your live Spacefast site in two-way sync:
-
-```bash
-npx spacepress sync --site https://your-site.spacefast.com
-npx spacepress doctor --site https://your-site.spacefast.com --links
-```
-
-For CI pipelines, supply `SP_APP_PASSWORD="user:application-password"` as a secret environment variable instead of running `spacepress login` interactively.
+Open the live URL and verify the same routes. Run `npx sf docs runtimes/spacepress` for the Spacefast runtime guide.

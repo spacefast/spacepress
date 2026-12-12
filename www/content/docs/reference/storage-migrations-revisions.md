@@ -1,99 +1,120 @@
 ---
 uid: zr_c0f65a9c5941e13d8ec8
 title: Storage migrations and revisions
-description: How SpacePress applies schema changes, retains deleted rows, and tracks revisions.
-status: draft
+description: Review schema changes, resolve conflicting migrations, and recover deleted or edited records.
+order: 3
+status: published
+publishedAt: 2026-12-12T12:36:00.000Z
 ---
+A migration changes the database schema. A revision records a change to one row.
+To recover an earlier version of a record, use [revision history](#revision-history).
+To undo a schema change, edit the [schema](/docs/core/schema-and-storage) and build a new migration.
+
 ## Migration files
 
-- **Layout:** Each migration is an immutable folder under `sp/_generated/migrations/`:
-  ```text
-  sp/_generated/migrations/
-    20261121180000_7k9m2x_init/
-      ops.json        # canonical structured forward-only operations
-      migration.sql   # compiled MySQL/SQLite-compatible DDL
-  ```
-- **ID format:** `<YYYYMMDDHHMMSS>_<6-char-crockford-base32>_<slug>` (UTC timestamp + 6-char deterministic hash suffix of the ops + descriptive slug). Lexicographic (`SORT_STRING`) order is chronological and collision-free across parallel branches.
-- **No global `snapshot.json` or `_journal.json`:** Two branches never edit the same file. At build time, the compiler folds every `<id>/ops.json` in sorted ID order to compute the baseline schema state, then diffs the current schema against that folded state.
-- **Parallel conflict detection:** While folding `ops.json` files across merged branches, incompatible parallel edits (e.g., two branches adding the same physical column with incompatible types, or conflicting physical names) fail the build with a diagnostic naming both migration IDs.
-- **Unified ledger (`{prefix}sp__migrations`):**
-  Columns: `app`, `id`, `kind` (`'schema' | 'data' | 'destructive'`), `applied_at`, `sql` (SHA-256 of `migration.sql`), `actor`, `reason`, `rows_affected`.
-  `Migrator` applies any folder whose `id` is not yet in `sp__migrations` in `SORT_STRING` order (set-based, so out-of-order merged parallel branches apply cleanly without re-running applied IDs).
+`spacepress build` compares the current schema with the operations in
+`sp/_generated/migrations/`. Commit each new directory with the source change that produced it.
 
-## Schema changes and aliases
+```text
+sp/_generated/migrations/
+	20261121180000_7k9m2x_init/
+		ops.json
+		migration.sql
+```
 
-- **Core emits and executes ONLY lossless, forward-only DDL:**
-  - `CREATE TABLE`
-  - `ADD COLUMN` (nullable or with a literal SQL default; adding a required column without a literal default is a compile error with instructions to make it nullable, add `.default(...)`, or expand/backfill)
-  - Lossless widenings (e.g., `VARCHAR(50) -> VARCHAR(191) -> LONGTEXT`, `NOT NULL -> NULL`, widening numeric ranges)
-  - Index and foreign-key additions/removals
-  - **Retiring removed columns/tables:** Removing a column from TypeScript does **not** emit `ALTER TABLE ... DROP COLUMN`. Instead, it marks the column retired in `ops.json` and emits a forward-only relaxation (`MODIFY COLUMN ... NULL` + dropping unique/FK constraints on it) so new code ignores it while old data stays intact and rolling deploys never break. Removing a table marks it retired in `ops.json` and leaves its SQL table intact (dropping inbound FKs if needed).
-  - **Lossy narrowing / tightening without default** is rejected at build time with actionable guidance.
-- **Runtime forward-only guard:** `SpacePress\Wp\Migrator` refuses to execute `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, or `RENAME` statements in core schema migrations.
-- **Aliasing instead of in-place `RENAME`:**
-  - Columns support `.column("physical_name")` (decoupling the TypeScript/API field name from the physical SQL column name with zero DDL) and `.alias("old_api_name")` (accepting an old API/filter name during transitions).
-  - Tables support `{ storageName: "physical_table_slug" }` to decouple the TypeScript kind name from `{prefix}sp_<storageName>`.
-- **Join tables:** `f.ref(...).many()` stores links in `{prefix}sp__join_<owner>_<field>`, a namespace reserved for these relationships.
+The directory name is the migration ID. It contains a UTC timestamp, a hash of
+the operations, and a description. The compiler reads each `ops.json` in ID order
+to reconstruct the previous schema. The runtime applies the SQL in
+`migration.sql`, replacing `{prefix}` with the site's WordPress table prefix.
 
-## Destructive operations with `spacepress/danger`
+Keep the directories from both branches when you merge. Run `spacepress check`
+afterward. If two migrations assign incompatible types to the same column, the
+compiler reports the conflicting IDs. Review the two source changes together.
+Never rewrite a migration that a site has already applied.
 
-- Destructive operations (`DROP COLUMN` / `DROP TABLE` on already-retired items, lossy type narrowing, physical purge of soft-deleted rows, raw escape-hatch SQL) live behind an explicit opt-in subpath `spacepress/danger` (never exported from the main `spacepress` barrel).
-- Opted in explicitly in `spacepress.config.ts`:
-  ```ts
-  import { destructiveMigrations } from "spacepress/danger";
-  export default defineConfig({ use: [destructiveMigrations()] });
-  ```
-- Plugs into `SpacePress\Wp\Migrator`'s `MigrationProvider` registry, **CLI-only** (never auto-runs on HTTP boot or plugin activation).
-- Enforces:
-  1. Two-phase retirement prerequisite (cannot drop an active column/table—must be retired in a prior migration first).
-  2. Live row-count / non-null value inspection before execution, requiring explicit operator confirmation (`--confirm-rows=<count>` or interactive confirmation).
-  3. Optional `--archive-to=<path>` JSONL export before destructive execution.
-  4. Audit row in `sp__migrations` with `kind = 'destructive'`, `actor`, `reason`, and `rows_affected`.
+## Schema changes
 
-## Soft deletes and retention
+| Change | Result |
+|---|---|
+| Add a table | SpacePress creates `{prefix}sp_<name>` unless the table uses another storage name. |
+| Add a required column to an existing table | Supply a literal default for existing rows. If no single value fits, add an optional field first and backfill the data. |
+| Widen a text column | The build accepts a change that preserves existing values. A shorter maximum that narrows the SQL type fails the build. |
+| Remove a field | SpacePress retires the column. It can relax constraints and remove indexes so new writes can omit that field. Existing values stay in the database. |
+| Remove a table | The migration retires the table. The new app no longer exposes it. |
+| Rename an API field | Keep its SQL column with `.column()`. Use `.alias()` to accept the old name in requests. |
 
-- **Default ON everywhere:** Both `table()` and `collection()` default to `softDelete: true` (opt out with `{ softDelete: false }`).
-- **Storage:**
-  - `table()`: automatic system columns `deletedAt` (`CHAR(24) NULL`), `deletedBy` (`BIGINT NULL`), `deletedGroup` (`VARCHAR(36) NULL`), and internal `_live` (`TINYINT(1) NULL DEFAULT 1`, set to `1` while active and `NULL` when soft-deleted).
-  - **Active-row uniqueness:** Unique constraints and `.index(..., { unique: true })` on soft-deletable SQL tables include `_live` (`UNIQUE(col, _live)`). Because SQL treats multiple `NULL`s as distinct, soft-deleted rows do not block reusing unique values (e.g., `email`, `slug`), while two active rows or a colliding `restore()` fail with `409 unique_violation`. Sync `uid` remains globally unique without `_live`.
-  - `collection()`: `delete()` moves posts to WordPress Trash (`wp_trash_post`) and stores `_sp_deleted_by` / `_sp_deleted_group` postmeta; `restore()` calls `wp_untrash_post` and restores prior status; `purge()` calls `wp_delete_post(..., true)`.
-- **API:**
-  - `db.<kind>.delete(id)` performs a soft delete (when `softDelete: true`) and cascades `deletedGroup` to `.onDelete("cascade")` children.
-  - `db.<kind>.restore(id)` restores the row and any children sharing its `deletedGroup`.
-  - `db.<kind>.purge(id)` permanently deletes (default access `"system"`, fires `beforePurge` / `afterPurge`).
-  - `db.<kind>.list({ deleted?: "exclude" | "include" | "only" })` defaults to `"exclude"`; `"include"` and `"only"` require `restore` or `delete` access.
-- **Retention policy (default `"forever"`):**
-  - If `retention` is omitted from `defineConfig()`, SpacePress **never automatically purges** soft-deleted rows, trashed posts, or revisions. WordPress's 30-day `wp_scheduled_delete` is unhooked for SpacePress post types unless retention is configured.
-  - Opt-in globally or per kind:
-    ```ts
-    retention: {
-      deleted: "90d", // or "forever"
-      revisions: { keepLast: 50, maxAge: "365d" }, // or "forever"
-    }
-    ```
-  - Swept in bounded batches via Action Scheduler.
+For example, a table once had a field named `title`. This schema exposes it as
+`name`, keeps the existing `title` column, and accepts `title` in writes and filters.
 
-## Revisions
+```ts
+// sp/schema.ts
+import { f, table } from "spacepress";
 
-- Both `collection()` and `table()` default to `revisions: true` (`table()` accepts `{ revisions: false }` to opt out).
-- Each row in `{prefix}sp__revisions` records these fields:
-  - `version` (`BIGINT DEFAULT 1 NOT NULL`, monotonic per `(collection, pk)`)
-  - `op` (`VARCHAR(16) NOT NULL`: `'create' | 'update' | 'delete' | 'restore' | 'purge'`)
-  - `at` (`CHAR(24) NOT NULL`)
-  - `userId` (`BIGINT NULL`)
-  - `schemaMigration` (`VARCHAR(191) NULL`, latest applied schema migration ID)
-  - `row` (`LONGTEXT NOT NULL`, JSON snapshot including `f.ref(...).many()` link arrays)
-  - `changed` (`LONGTEXT NULL`, JSON list of changed field names)
-- Unified API on `db.<kind>`, REST, generated client, and WordPress Abilities:
-  - `db.<kind>.revisions.list(id)`
-  - `db.<kind>.revisions.get(id, version)`
-  - `db.<kind>.revisions.diff(id, fromVersion, toVersion)`
-  - `db.<kind>.revisions.restore(id, version)`
-- Schema-aware decoding resolves aliased/retired columns across forward-only migrations.
-- Optimistic concurrency (`_rev`) is supported uniformly on `table()` as well as `collection()`.
+export const projects = table({
+	name: f.text().column("title").alias("title"),
+});
+```
 
-## System fields, filters, and IDs
+To rename the TypeScript export for a table, set `storageName` to its original
+storage name. For example, `storageName: "projects"` keeps `{prefix}sp_projects`.
+An alias on a field does not preserve the old table's API route.
 
-- **Automatic system fields:** Every kind with rows automatically exposes `id`, `author`, `createdAt`, `updatedAt` (plus `deletedAt`, `deletedBy` when `softDelete: true`).
-- **Strict filter semantics:** Explicit `undefined` values inside `where` filters throw `422 invalid_input` (instead of silently dropping the predicate and returning all rows). In `update()`, `undefined` means untouched and `null` clears nullable fields.
-- **Branded IDs:** Generated TypeScript types emit `export type Id<Kind extends string = string> = number & { readonly __sp_kind?: Kind }` for kind primary keys and `f.ref()` columns.
+## How a site applies migrations
+
+The site records applied IDs per app in `{prefix}sp__migrations`. It applies
+missing IDs in order, even when a merged branch introduces an ID older than
+one the site already ran. Each completed schema migration records the SHA-256
+hash of its SQL before prefix substitution.
+
+MySQL commits schema statements individually. SpacePress records each successful
+step as `<id>:<n>` so a retry can skip it. A process can stop between a database
+commit and the progress record. On retry, SpacePress checks the database object
+against the statement. An exact match lets the migration continue. A different
+or unverifiable definition requires an operator to inspect the database.
+
+Ordinary schema migrations reject operations such as `DROP TABLE`, `DROP COLUMN`,
+and `TRUNCATE`. Permanent schema cleanup requires the separate
+`spacepress/danger` migration provider and an explicit CLI operation. The site
+records the operator, reason, and affected row count in the migration history.
+
+## Soft deletes and restores
+
+By default, `table()` and `collection()` keep deleted records. A SQL row gets a
+deletion timestamp. A WordPress post moves to Trash. A normal list excludes
+both. Use `deleted: "only"` to list deleted records or `deleted: "include"` for
+both sets. These reads require permission to restore or delete the records.
+
+| Call | Effect |
+|---|---|
+| `db.projects.delete(id)` | Marks the row deleted. Children linked with `.onDelete("cascade")` share its deletion group. |
+| `db.projects.restore(id)` | Restores the row and children in that deletion group. Children deleted separately stay deleted. |
+| `db.projects.purge(id)` | Permanently removes a record. The default rule permits only the system. |
+
+For a soft-deletable SQL table, unique indexes on user fields include the
+internal `_live` column. A deleted row releases its unique values. If an active
+row takes one of them, a restore can fail with `409 unique_violation`. Resolve
+the conflict before retrying. The sync identifier `uid` remains unique across
+active and deleted records.
+
+<Warning title="Check retention before relying on recovery">
+With `softDelete: false`, a delete permanently removes the record. A configured
+`retention` policy can also remove deleted records or older revisions.
+SpacePress keeps them indefinitely by default.
+</Warning>
+
+## Revision history
+
+Revisions are enabled by default for collections and tables. Each revision
+records the operation, timestamp, user when available, and schema migration.
+Use the revision list for that record to choose the versions to compare.
+
+| Call | Result |
+|---|---|
+| `db.projects.revisions.list(id)` | Revision summaries, including the operation and changed fields. |
+| `db.projects.revisions.get(id, version)` | A snapshot of the row at that revision. |
+| `db.projects.revisions.diff(id, from, to)` | Changed fields and their old and new values. |
+| `db.projects.revisions.restore(id, version)` | Writes an earlier version of the row back as a new revision. |
+
+A read-only [query](/docs/core/actions-jobs-routes#server-functions) can list,
+read, or compare versions. A restore needs a write context such as a mutation.
+Use `db.projects.restore(id)` to return a deleted row to its active state.

@@ -6,6 +6,9 @@ export const SCHEMA = {
   "app": "spacepress-site",
   "abilities": {
     "actions": {
+      "previewRsvp": {
+        "ability": "preview-rsvp"
+      },
       "share": {
         "ability": "share"
       },
@@ -82,6 +85,7 @@ export const SCHEMA = {
   },
   "globals": [],
   "actions": [
+    "previewRsvp",
     "share",
     "refreshStarsNow"
   ],

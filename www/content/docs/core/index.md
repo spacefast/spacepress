@@ -6,22 +6,24 @@ order: 2
 status: published
 publishedAt: 2026-11-21T09:03:00.000Z
 ---
-The primitives SpacePress compiles from TypeScript into PHP and SQL:
+An app can keep articles in WordPress and store bookings in SQL tables.
+Define both in TypeScript, then use the same `db` API to read them in a page or
+change them in a mutation.
 
 <CardGroup cols={2}>
 <Card title="Schema & Storage" icon="database" href="/docs/core/schema-and-storage">
-`collection()`, `table()`, `global()`, `taxonomy()`, `extend()`, `f.*` fields, and migrations.
+Choose where records live, define relationships, and review the SQL a build generates.
 </Card>
 
 <Card title="Queries & Access Control" icon="shield-check" href="/docs/core/queries-and-access">
-Visitor-scoped and system database handles, search, and access rules.
+Filter and paginate results. Decide which rows and fields each visitor can read.
 </Card>
 
 <Card title="Queries, Mutations, Jobs & Routes" icon="workflow" href="/docs/core/actions-jobs-routes">
-`query()`, `mutation()`, `job()`, hooks, `route.ts`, connectors, and file buckets.
+Validate input, write a transaction, and queue work that runs after commit.
 </Card>
 
 <Card title="Pages, Layouts & Islands" icon="layout-grid" href="/docs/core/pages-and-islands">
-TSX pages, forms, `"use client"` islands with `useLive` and `useMutation`, and page caching.
+Render HTML in PHP, submit forms without JavaScript, and add interactive components where you need them.
 </Card>
 </CardGroup>

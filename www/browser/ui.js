@@ -3,7 +3,7 @@ function syncActiveNav() {
   const path = location.pathname.replace(/\/+$/, "") || "/";
   for (const link of document.querySelectorAll(".sp-nav a, .sp-mobile-drawer a")) {
     const href = link.getAttribute("href");
-    if (!href) continue;
+    if (!href || href.startsWith("#")) continue;
     let url;
     try {
       url = new URL(href, location.origin);

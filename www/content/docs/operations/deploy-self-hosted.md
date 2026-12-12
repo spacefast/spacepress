@@ -1,12 +1,12 @@
 ---
 uid: zr_41c9d0b1a28e7f34c004
 title: Deploy on Self-hosted WordPress
-description: Run SpacePress on your own VPS, Docker stack, or any LAMP/LEMP host with zero lock-in — via spacepress push or standalone plugins.
+description: Deploy a SpacePress app to your own WordPress server with the upload plugin or a compiled plugin bundle.
 order: 5
 status: published
 publishedAt: 2026-11-21T10:03:00.000Z
 ---
-Because SpacePress compiles into standard PHP and WordPress plugins with **zero Node.js in production**, you can host your app on any VPS, Docker container, or traditional LAMP/LEMP server.
+If WordPress can install plugins, use `spacepress push`. If your team deploys plugin directories through Git or a container image, build the plugins in CI. Both methods run PHP on the server.
 
 ## Server requirements
 
@@ -18,18 +18,17 @@ Because SpacePress compiles into standard PHP and WordPress plugins with **zero 
 
 On MySQL and MariaDB, SpacePress checks for InnoDB and `utf8mb4` before the first write or locking read in each app transaction. If an app table changes to MyISAM, writes return `503 unavailable` even when the recorded schema and install marker still match. Ordinary reads skip the engine check.
 
-## Option A: Deploy with `spacepress push` (recommended)
+## Deploy with `spacepress push`
 
 ### 1. Configure a private build store outside the web root
 
 On nginx or any server that does not enforce `.htaccess`, point `SP_STORE_DIR` in `wp-config.php` to a writable directory **outside** your web root:
 
 ```php
-<?php
 define('SP_STORE_DIR', '/var/lib/spacepress-store');
 ```
 
-Make sure the PHP-FPM user owns or can write to `/var/lib/spacepress-store` (`chmod 750`).
+Give the PHP worker read and write access to this directory.
 
 ### 2. Install `spacepress.zip`
 
@@ -42,10 +41,11 @@ Upload and activate `spacepress.zip` in `wp-admin` (or with `wp plugin install s
 ```bash
 npx spacepress login https://your-site.example
 npx spacepress push --dry-run
-npx spacepress push
 ```
 
-## Option B: Deploy compiled plugins directly (Git / CI / Docker)
+Review the [dry run](/docs/operations/cli-and-deploy#preview-a-deployment). When you are ready to change the live site, run `npx spacepress push`. Verify with `npx spacepress doctor --site https://your-site.example --links`.
+
+## Deploy compiled plugins directly
 
 If your host sets `DISALLOW_FILE_MODS` or deploys immutable plugin directories via Git, rsync, or Docker images, compile the full plugin bundle locally or in CI:
 
@@ -53,7 +53,14 @@ If your host sets `DISALLOW_FILE_MODS` or deploys immutable plugin directories v
 npx spacepress build
 ```
 
-Deploy every generated plugin from `sp/dist/wp-content/plugins/` into your WordPress `wp-content/plugins/` directory: the platform plugins (`action-scheduler`, `secure-custom-fields`, `two-factor`, `mcp-adapter`), any plugins you pinned, then `spacepress-runtime`, `spacepress-identity`, `spacepress-app-<name>` and `spacepress-admin`. Activate them in that order; SpacePress Admin goes last because it registers only after the app has:
+Deploy every generated plugin from `sp/dist/wp-content/plugins/` into your WordPress `wp-content/plugins/` directory: the platform plugins (`action-scheduler`, `secure-custom-fields`, `two-factor`, `mcp-adapter`), any plugins you pinned, then `spacepress-runtime`, `spacepress-identity`, `spacepress-app-<name>` and `spacepress-admin`. Activate the app before SpacePress Admin. The example uses an app named `my-app` with the default plugins. Adjust the commands to match the directories in your build.
+
+For a [WooCommerce store](/docs/integrations/woocommerce), copy
+`sp/dist/wp-content/mu-plugins/spacepress-commerce.php` into `wp-content/mu-plugins/`
+before activating WooCommerce. This file must load first. Check that the WordPress
+table prefix is at most 20 characters and the store uses legacy order storage with
+High-Performance Order Storage (HPOS) synchronization disabled. Complete any pending
+order synchronization before changing storage settings.
 
 Pass `--context=cli` when activating. WP-CLI 3 runs `wp plugin` commands in WordPress's admin context by default, and a plugin that redirects on activation (Polylang's setup wizard) then ends the command before the plugins after it activate:
 
@@ -62,11 +69,10 @@ wp plugin activate action-scheduler secure-custom-fields two-factor mcp-adapter 
 wp plugin activate spacepress-runtime spacepress-identity spacepress-app-my-app spacepress-admin --context=cli
 wp plugin list --status=active --field=name
 wp spacepress migrate
-wp spacepress seed --records=/path/to/wp-content/plugins/spacepress-app-my-app/sp/app/seed
 ```
 
 ## Web server & cron tips
 
 - **Nginx routing for `public/`:** Pass unknown paths to `/index.php?$args` so SpacePress's `PublicFiles` handler serves files from `public/`, or map static files from the active app's `public/` directory directly in nginx for faster edge delivery.
-- **Background jobs (`job()`):** SpacePress queues background jobs on Action Scheduler. Configure a real system cron (`* * * * * wp cron event run --due-now --path=/var/www/html`) rather than relying solely on visitor-triggered `wp-cron.php`.
-- **Static export (`output: "static"`):** If your site needs no server runtime at all, run `npx spacepress export` and deploy `sp/dist/static/` to any static CDN.
+- [Background jobs](/docs/core/actions-jobs-routes#background-jobs) run on Action Scheduler. Check that WordPress cron runs on your host.
+- For a [static export](/docs/core/pages-and-islands#static-export), set `output: "static"`, run `npx spacepress export`, and deploy `sp/dist/static/` to a static host.

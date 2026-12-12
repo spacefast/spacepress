@@ -1,51 +1,61 @@
 ---
 uid: zr_4adbd715279f7cefffe5
 title: MCP & AI Agents
-description: "Agent playbooks, compiler rules, 10 built-in skills, editor setup for Claude Code/Cursor/Codex, local & runtime MCP servers, and WordPress Abilities."
+description: Set up a coding agent, run compiler checks, and connect to a WordPress site with the Model Context Protocol.
 order: 2
 status: published
 publishedAt: 2026-11-21T09:15:00.000Z
 ---
-SpacePress gives coding agents (Claude Code, Cursor, Codex, GitHub Copilot) what they need to work on a project: a build playbook to read before scaffolding, a generated `AGENTS.md`, 10 skills, and a local MCP server pinned to the compiler version.
+Give your coding agent the [starter prompt](/#prompt). It asks the agent to inspect your project, build an app, run the checker, and verify a local WordPress site.
 
 ## Machine-readable entry points
 
-Point any coding agent or LLM directly at:
-
-- **[/start.md](https://spacepress.dev/start.md)** — Imperative agent build playbook (inspect workspace → model data → build headful TSX slice → boot local WordPress → verify).
-- **[/rules.md](https://spacepress.dev/rules.md)** — Dense TS-to-PHP compiler rules, exact import boundaries, access rules, and safe migration conventions.
-- **[/llms.txt](https://spacepress.dev/llms.txt)** & **[/llms-full.txt](https://spacepress.dev/llms-full.txt)** — Complete documentation index and full plain-text corpus.
-- **[/.well-known/ai-catalog.json](https://spacepress.dev/.well-known/ai-catalog.json)** & **[/.well-known/agent-skills/index.json](https://spacepress.dev/.well-known/agent-skills/index.json)** — Auto-discovery catalog and SHA-256-indexed Agent Skills manifest.
+| Resource | What the agent can read |
+|---|---|
+| [Build instructions](/start.md) | How to start a new project or work in an existing one |
+| [Compiler rules](/rules.md) | Supported TypeScript, import restrictions, access rules, and migrations |
+| [Documentation index](/docs-index.txt) and [full documentation](/llms-full.txt) | Page links and the full text of the guides |
+| [AI catalog](/.well-known/ai-catalog.json) and [skills index](/.well-known/agent-skills/index.json) | Machine-readable resources and checksums for the skills |
 
 ## Project setup (`spacepress init`)
 
-The [scaffold command for this release](/quick-start) runs `spacepress init` automatically. Re-run it after changing `spacepress.config.ts` or `sp/`:
+The [starter](/docs/getting-started/installation) runs `spacepress init` for you. Run it again after changing the schema, server functions, or routes. Use `--check` in CI to detect stale files.
 
 ```bash
 npx spacepress init
-npx spacepress init --check   # fails CI if AGENTS.md or skills are stale
+npx spacepress init --check
 ```
 
-`spacepress init` maintains three things without overwriting your custom notes:
-
-1. **Generated `AGENTS.md`:** Writes your app's kinds, fields, access rules, queries, mutations, jobs, routes, endpoints, the command table and the compiler's rules between the `spacepress:begin` and `spacepress:end` marker comments. Text outside the markers is yours and is never touched.
-1. **Project `.mcp.json`:** Registers the local `spacepress` stdio MCP server using the project’s package runner.
-1. **The 10 built-in Agent Skills:** Installs every skill in the table below into both `.agents/skills/` (Codex and the shared convention) and `.claude/skills/` (Claude Code). If you delete one of those two folders, a rerun leaves it deleted.
+| File | What `init` manages |
+|---|---|
+| `AGENTS.md` | The schema, access rules, routes, commands, and compiler rules between the `spacepress:begin` and `spacepress:end` comments. Keep your own instructions outside those markers. |
+| `.mcp.json` | A local `spacepress` server. The command preserves an existing entry with that name. |
+| `.agents/skills/` and `.claude/skills/` | The skills bundled with your compiler. If you remove one of these directories, a later run leaves it out. |
 
 ## Editor setup
 
-- **Claude Code:** Reads `.mcp.json` and `.claude/skills/` automatically. If your repository has its own `CLAUDE.md`, add `@AGENTS.md` to it so Claude Code loads both.
-- **Cursor:** Reads `AGENTS.md` and `.agents/skills/`. To add the MCP server, copy the command and arguments from `.mcp.json` into a stdio server in Cursor's MCP settings (`.cursor/mcp.json`).
-- **Codex / VS Code / Copilot:** Automatically pick up `AGENTS.md` and `.agents/skills/`; use the stdio command and arguments from `.mcp.json`.
+For a tool that supports project-level `.mcp.json`, enable the `spacepress` server in that project. In other tools, copy the command and arguments into the editor's MCP settings. The npm starter uses this standard input and output (stdio) command.
 
-## Built-in Agent Skills
+```bash
+npx --no-install spacepress mcp
+```
+
+In Claude Code, add `@AGENTS.md` to `CLAUDE.md` to include the project's instructions. Cursor stores project servers in `.cursor/mcp.json`. In Codex, configure the same command in the project's MCP settings.
+
+## Check the agent's work
+
+Run `npx spacepress check --json` after an edit. Check `ok`, then use the file and line in each diagnostic to correct the source. If a lint warning suggests an automatic fix, run `npx spacepress check --fix` and review the diff. For example, the `capital_P_dangit` rule changes "Wordpress" to "WordPress" in a heading.
+
+Run `npx spacepress dev --detach` to start WordPress in the background. Ask the agent to test a real page and report its URL. Use `npx spacepress dev status --json` for the latest build result and `npx spacepress dev stop` to stop the site.
+
+## Built-in agent skills
 
 | Skill                       | When an agent uses it                                                                                                      |
 |-----------------------------|----------------------------------------------------------------------------------------------------------------------------|
 | `spacepress-add-kind`       | Adding or updating `collection()` / `table()` kinds, fields, `f.ref()`, access rules, or physical storage names                  |
-| `spacepress-add-page`       | Building headful `sp/app/**/page.tsx`, `layout.tsx`, dynamic segments, or custom `route.ts` endpoints                      |
+| `spacepress-add-page`       | Writing `sp/app/**/page.tsx`, `layout.tsx`, dynamic segments, or custom `route.ts` endpoints                      |
 | `spacepress-write-action`   | Adding typed `query()` and `mutation()` server functions and retryable Action Scheduler `job()` queues                     |
-| `spacepress-dev-site`       | Starting, inspecting, querying, or resetting the local WordPress + SQLite dev site                                         |
+| `spacepress-dev-site`       | Starting, inspecting, querying, or stopping the local WordPress + SQLite dev site                                         |
 | `spacepress-fix-diagnostic` | Reading `spacepress check --json` diagnostics and fixing TS-to-PHP compiler errors or lint warnings                        |
 | `spacepress-woocommerce`    | Scaffolding and configuring `store()`, `product()`, shipping zones, orders, and optimistic cart hooks                      |
 | `spacepress-markdown-sync`  | Configuring `sync: "content/**/*.md"`, UIDs, `spacepress sync`, conflict resolution, and GitHub sync                       |
@@ -53,32 +63,32 @@ npx spacepress init --check   # fails CI if AGENTS.md or skills are stale
 | `spacepress-deploy`         | Safe preflight (`check`, `push --dry-run`), explicit production consent, WP Cloud static-asset notes, and `doctor --links` |
 | `spacepress-connect-mcp`    | Connecting an agent to a running site's authenticated WordPress MCP endpoint                                               |
 
-## Two MCP servers: dev-time vs runtime
+## Local MCP server
 
-SpacePress ships two distinct MCP servers for different jobs:
+The local server uses the project files. You can inspect the schema, check your code, and read the bundled documentation before starting WordPress.
 
-### 1. Local dev-time MCP (`spacepress mcp`)
+| Tool | What it returns |
+|---|---|
+| `schema` | Collections, tables, relations, access rules, functions, routes, and Abilities |
+| `check` | The compiler diagnostics from `spacepress check --json` |
+| `docs_search`, `docs_read` | Sections of the docs bundled with your compiler version |
+| `commands` | CLI commands and arguments |
+| `dev_status` | The local site's URL, watcher state, and last build error |
+| `query` | Records on the running development site, including drafts |
 
-Runs on stdio against your source repository — no live WordPress site or credentials required. Exposes read-only tools by default:
+<Warning title="Use the local server with trusted agents">
+The `query` tool uses CLI access, which bypasses visitor access rules. The `--allow-remote-read` option lets it read another project, deployment workspace, or WP-CLI alias. The separate `--allow-writes` option enables `run_action`, `insert`, and `update` on the local site only.
+</Warning>
 
-- `schema` — compiled kinds, fields, access rules, relations, queries and mutations, jobs, pages and routes, file buckets, roles, and Abilities
-- `check` — runs `spacepress check --json` without writing files
-- `docs_search` & `docs_read` — searches and reads documentation embedded inside the exact compiler binary version
-- `commands` — full build & site command table
-- `dev_status` — local dev server URL, watch state, and last build error
-- `query` — reads records from the local dev site (`--allow-remote-read` opts into reading named remote sites)
+## WordPress MCP server
 
-Pass `--allow-writes` to additionally expose `run_action`, `insert`, and `update` strictly scoped to the project's local dev site.
-
-### 2. Runtime WordPress MCP (`/wp-json/mcp/spacepress-<app>`)
-
-Every running SpacePress site with the MCP Adapter plugin (installed with the platform plugins) serves the app's own MCP server, `spacepress-<app>`, at `/wp-json/mcp/spacepress-<app>`. Each ability with `agents` on is one tool: kind operations, globals, queries and mutations, and jobs with `agents: true`. Agents sign in as a WordPress user with an application password or scoped agent credentials (`spacepress identity agent add <user> --name=<name>`).
+On a running site with the MCP Adapter active, connect to `/wp-json/mcp/spacepress-<app>`. Each WordPress Ability exposed to agents becomes a tool. Sign in as a WordPress user with an application password or scoped agent credentials. The [CLI](/docs/operations/cli-and-deploy) provides `spacepress identity agent add <user> --name=<name>` for this purpose.
 
 ## WordPress Abilities API
 
-Every collection, table, global, query and mutation is registered as a WordPress Ability, `<app>/<kebab-name>`. `agents: false` keeps it registered (for PHP, `wp spacepress run` and the app's own typed client) but hides it from REST discovery and MCP. Taxonomies and jobs are off unless you set `agents: true`. Queries are annotated read-only; set `destructive: true` on a mutation that deletes or overwrites data so agents confirm first.
+Every collection, table, global, query and mutation is registered as a WordPress Ability, `<app>/<kebab-name>`. `agents: false` keeps it registered (for PHP, `wp spacepress run` and the app's own typed client) but hides it from REST discovery and MCP. Taxonomies and jobs are off unless you set `agents: true`. Queries carry a read-only annotation. Set `destructive: true` on mutations that delete or overwrite data. This signals that an agent should ask for confirmation. Enforce [access rules](/docs/core/queries-and-access) in the app regardless of the annotation.
 
-The typed client runs its calls through these Abilities too, at `/wp-json/wp-abilities/v1/abilities/<app>/<name>/run`; see [Typed Clients](/docs/integrations/astro-and-clients#how-calls-reach-wordpress).
+The typed client runs its calls through these Abilities too, at `/wp-json/wp-abilities/v1/abilities/<app>/<name>/run`. See [typed clients](/docs/integrations/astro-and-clients#how-calls-reach-wordpress).
 
 To invoke abilities provided by WordPress core or installed plugins with full TypeScript types:
 
@@ -87,7 +97,3 @@ npx spacepress abilities pull --site https://example.com
 ```
 
 This locks their names and schemas into `sp/_generated/abilities.json`. Then call `abilities.call("ability/name", input)` from `"spacepress/server/wp"` in a query, mutation, job, hook or route, typed by that file.
-
-## Guidance evals
-
-Compiler-backed guidance evals live in `evals/guidance/` (`node evals/guidance/run.mjs`) to verify reference prompts and negative compiler checks against `spacepress check --json`.

@@ -3,58 +3,36 @@ import { PageActions } from "../../components/PageActions";
 
 export const metadata = {
   title: "Changelog",
-  description: "Release notes for SpacePress.",
+  description: "Changes to the SpacePress compiler, CLI and WordPress runtime.",
 };
 
 export default function ChangelogPage() {
   return (
-    <>
+    <div className="sp-container-narrow">
       <section className="sp-page-banner">
-        <div className="sp-container-narrow">
+        <div className="sp-article-head">
           <h1>Changelog</h1>
-          <p>
-            Release notes for SpacePress. Join the conversation on{" "}
-            <a href="https://github.com/spacefast/spacepress/discussions" target="_blank" rel="noopener noreferrer">
-              GitHub Discussions ↗
-            </a>.
-          </p>
-          <div style={{ marginTop: "16px" }}>
-            <PageActions mdPath="/md/changelog.md" title="SpacePress Changelog" />
-          </div>
+          <PageActions mdPath="/md/changelog.md" title="SpacePress Changelog" />
         </div>
       </section>
-
-      <div className="sp-container-narrow sp-changelog">
-        <article className="sp-release-entry" id="v0-istanbul">
-          <header className="sp-release-head">
-            <span className="sp-mono-label">v0 &ldquo;Istanbul&rdquo; · CLI 0.3.2</span>
-            <h2>First release</h2>
-            <p>
-              Write a WordPress application in TypeScript. SpacePress compiles its schema, server functions and TSX pages into plugins that run on PHP.
-            </p>
-          </header>
-
+      <div className="sp-changelog">
+        <article className="sp-release-entry" id="v1-0-1">
+          <header className="sp-release-head"><h2>1.0.1</h2></header>
           <ul className="sp-release-list">
-            <li>
-              Model editorial content with collections and relational data with SQL tables. SpacePress generates forward-only migrations from your schema. <Link href="/docs/core/schema-and-storage">Schema and storage →</Link>
-            </li>
-            <li>
-              Read data with <code>query()</code>, write it with <code>mutation()</code>, and queue background work with <code>job()</code>. <Link href="/docs/core/actions-jobs-routes">Server functions →</Link>
-            </li>
-            <li>
-              Render pages on the server and add interactive components with <code>&quot;use client&quot;</code>. Islands can call your server functions through the generated typed API. <Link href="/docs/core/pages-and-islands">Pages and islands →</Link>
-            </li>
-            <li>
-              Keep Markdown in Git and edit the same content in WordPress. This site uses <code>@spacepress/docs</code> for its documentation pages and navigation. <Link href="/docs/integrations/docs-package">Build a docs site →</Link>
-            </li>
+            <li><code>spacepress check</code> now type-checks apps without a <code>tsconfig.json</code>.</li>
+            <li>Set <code>dir: "."</code> in <code>defineConfig</code> to put application files in the <Link href="/docs/getting-started/project-structure">project root</Link>.</li>
+            <li>Render public downloads with the <Link href="/docs/core/pages-and-islands"><code>FileList</code> component</Link>.</li>
           </ul>
-
-          <div className="sp-release-links">
-            <Link href="/quick-start">Start the Quick Start →</Link>
-            <Link href="/handbook">Read the Handbook →</Link>
-          </div>
+          <a href="https://github.com/spacefast/spacepress/compare/v1.0.0...v1.0.1">All changes since 1.0.0 ↗</a>
+        </article>
+        <article className="sp-release-entry" id="v1-0-0">
+          <header className="sp-release-head">
+            <h2>1.0.0</h2>
+            <p>Use <Link href="/docs/core/schema-and-storage"><code>f</code> for field builders</Link>. In <Link href="/docs/core/actions-jobs-routes">queries and mutations</Link>, the handler receives context first and input second.</p>
+          </header>
+          <a href="https://github.com/spacefast/spacepress/releases">Release history on GitHub ↗</a>
         </article>
       </div>
-    </>
+    </div>
   );
 }

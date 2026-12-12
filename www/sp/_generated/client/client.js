@@ -5,6 +5,7 @@ export const SCHEMA = {
 	"app": "spacepress-site",
 	"abilities": {
 		"actions": {
+			"previewRsvp": { "ability": "preview-rsvp" },
 			"share": { "ability": "share" },
 			"refreshStarsNow": { "ability": "refresh-stars-now" }
 		},
@@ -76,7 +77,11 @@ export const SCHEMA = {
 		}
 	},
 	"globals": [],
-	"actions": ["share", "refreshStarsNow"],
+	"actions": [
+		"previewRsvp",
+		"share",
+		"refreshStarsNow"
+	],
 	"buckets": []
 };
 function registry() {

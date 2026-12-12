@@ -1,6 +1,5 @@
-// Writes sp/data/sources.ts: the text of every file under examples/, for the guide's
-// <Source>, <Diff> and <Example>. SpacePress's pages cannot read a file or import one as text, so this
-// puts them in a TypeScript module the pages import. Run by scripts/build.mjs.
+// Generate the guide and homepage code listings from their source files.
+// SpacePress pages import the generated TypeScript because they cannot read files as text.
 import { readFileSync, readdirSync, statSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,8 +26,13 @@ for (const project of readdirSync(root).sort()) {
     entries.push({ path: `${project}/${inProject}`, note: meta.notes?.[inProject] ?? null, label: meta.treeNotes?.[inProject] ?? null, text: readFileSync(file, "utf8") });
   }
 }
+// Keep the homepage snippets identical to the components rendered beside them.
+const source = (file) => literal(readFileSync(join(site, "sp", file), "utf8").trimEnd());
 mkdirSync(join(site, "sp", "data"), { recursive: true });
-writeFileSync(join(site, "sp", "data", "sources.ts"), `// Written by scripts/sources.mjs from examples/. Do not edit: change the file in examples/ and build again.
+writeFileSync(join(site, "sp", "data", "sources.ts"), `// Written by scripts/sources.mjs from examples/ and sp/. Regenerate with bun run bundle.
+export const eventCardSource = ${source("components/EventCard.tsx")};
+export const rsvpButtonSource = ${source("components/RsvpButton.tsx")};
+export const mutationSource = ${source("rsvp.ts")};
 export const sources: { path: string; note: string | null; label: string | null; text: string }[] = [
 ${entries.map((e) => `  { path: ${JSON.stringify(e.path)}, note: ${JSON.stringify(e.note)}, label: ${JSON.stringify(e.label)}, text: ${literal(e.text)} },`).join("\n")}
 ];

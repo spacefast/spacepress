@@ -29,6 +29,7 @@ export const api = Object.freeze({
     list: (query) => liveQuery("examples", "list", query),
     get: (id, query) => liveQuery("examples", "get", query, id),
   }),
+  previewRsvp: actionRef("previewRsvp", "mutation", "spacepress-site/preview-rsvp"),
   share: actionRef("share", "mutation", "spacepress-site/share"),
   refreshStarsNow: actionRef("refreshStarsNow", "mutation", "spacepress-site/refresh-stars-now"),
 });

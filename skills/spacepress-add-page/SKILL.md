@@ -65,15 +65,12 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.1+, PHP 8.2+). Requires the 
    }
    ```
 
-   The kind needs a permalink (`permalinks: { recipes: "/recipes/[slug]" }` in `defineConfig()`).
-   Choose a name from the generated `LoopableKind`. Use `with={{ tags: true }}` to load a terms
-   field as rows. The callback infers their type. A shared component can import `KindRow` from
-   `spacepress` and accept `KindRow<"recipes", { tags: true }>`. Keep day headings in the page
-   using the callback's `(item, index, items)`. Use `empty` for the no-results message.
-   On a page at a taxonomy's permalink the same loop lists that term's items. If the page declares
-   its own `search.page`, make it `f.integer().default(1)`: the loop reads the same `?page=N`. Do not write
-   an RSS route: the kind's feed is `/recipes/feed/`, and `feed: { date, description, size }` on
-   the collection says what it shows. A feed lists what a signed-out visitor may read.
+   Choose a generated `LoopableKind` with a permalink such as `/recipes/[slug]`. On a taxonomy
+   page the loop lists that term's items. Use `with={{ tags: true }}` to load tag rows and
+   `KindRow<"recipes", { tags: true }>` from `spacepress` for a shared component's prop.
+   Group adjacent items in the page with `(item, index, items)`. If you declare `search.page`,
+   use `f.integer().default(1)`. The built-in `/recipes/feed/` lists what guests may read.
+   Set `feed: { date, description, size }` on the collection to customize it.
 
 4. Shared chrome goes in `layout.tsx`; it wraps every page below its folder. To require sign-in
    for a section, export `access` from its layout: `export const access = "subscriber";`.

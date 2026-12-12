@@ -544,6 +544,32 @@ $asking = static function ( string $link, WP_Term $term ) use ( $area ): string 
 add_filter( 'term_link', $asking, 20, 2 );
 $out['asked between'] = array( str_replace( $url, '', (string) get_term_feed_link( $feed_child, 'sp_areas' ) ), str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas' ) ) );
 remove_filter( 'term_link', $asking, 20 );
+// A plugin that asks for another term's link after core asked for this term's and before the feed
+// link is finished, and one that asks for the same term's link again while it is being built and
+// gets another answer for that: the parent's feed link is still the address its feed answers at.
+$other = static function ( $link ) use ( $cli ) {
+	get_term_link( $cli, 'sp_tags' );
+	return $link;
+};
+add_filter( 'taxonomy_feed_link', $other, 5 );
+$after_other = str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas' ) );
+remove_filter( 'taxonomy_feed_link', $other, 5 );
+$inside = 0;
+$twice  = static function ( string $link, WP_Term $term ) use ( $area, $url, &$inside ): string {
+	if ( $term->term_id !== $area ) {
+		return $link;
+	}
+	if ( $inside > 0 ) {
+		return "$url/asked-inside/";
+	}
+	++$inside;
+	get_term_link( $area, 'sp_areas' );
+	--$inside;
+	return $link;
+};
+add_filter( 'term_link', $twice, 20, 2 );
+$out['asked again'] = array( $after_other, str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas' ) ), feed( fetch( $url . $after_other ), $url )['type'] );
+remove_filter( 'term_link', $twice, 20 );
 // The same for a filter that runs last of all: one that moves every term's page to another site and
 // asks for the parent's feed link while the child's link is built (each link is built once, with no
 // further asking), and one that moves the parent's page elsewhere and gives the child the address
@@ -749,12 +775,15 @@ $out['page ceiling'] = array( count( feed( fetch( "$url/blog/feed/?paged=20" ), 
 // and 21 (which has posts) and the largest integer are no feed, with no validator. A category's
 // feed, which core's own query fills, is held to it too.
 $moved_far            = fetch( "$url/blog/feed/", array( 'X-Test-Paged: 21' ) );
+// Two a page for core's own feeds too, so the category's page 21 has posts to show.
+update_option( 'posts_per_rss', 2 );
 $out['moved ceiling'] = array(
 	count( feed( fetch( "$url/blog/feed/", array( 'X-Test-Paged: 20' ) ), $url )['items'] ?? array() ),
 	array( $moved_far['status'], $moved_far['headers']['etag'][0] ?? null ),
 	fetch( "$url/blog/feed/", array( 'X-Test-Paged: ' . PHP_INT_MAX ) )['status'],
-	array( count( feed( fetch( "$url/category/uncategorized/feed/", array( 'X-Test-Paged: 2' ) ), $url )['items'] ?? array() ) > 0, fetch( "$url/category/uncategorized/feed/", array( 'X-Test-Paged: 21' ) )['status'] ),
+	array( count( feed( fetch( "$url/category/uncategorized/feed/", array( 'X-Test-Paged: 20' ) ), $url )['items'] ?? array() ), fetch( "$url/category/uncategorized/feed/", array( 'X-Test-Paged: 21' ) )['status'] ),
 );
+update_option( 'posts_per_rss', 10 );
 // The category and tag bases move every archive and feed of theirs: a change purges the site.
 wp_set_current_user( 1 );
 $bases = array();

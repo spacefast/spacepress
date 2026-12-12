@@ -4297,6 +4297,18 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
         ]),
         "{seen}"
     );
+    // A plugin that asks for another term's link between core's own two calls, and one that asks
+    // for the same term's link again while it is built and gets another answer: the parent's
+    // feed link is the address that answers with its feed both times.
+    assert_eq!(
+        seen["asked again"],
+        json!([
+            "/whats-new/areas/runtime/feed/rss2/",
+            "/whats-new/areas/runtime/feed/rss2/",
+            "application/rss+xml"
+        ]),
+        "{seen}"
+    );
     // A filter that runs last of all, moves every term's page to another site and asks for the
     // parent's feed link while the child's link is built: each feed link is its own term's, on
     // this site, and each term's link was built once (parent; child, then the parent it asked for).
@@ -4498,12 +4510,9 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
     assert_eq!(seen["page ceiling"], json!([2, 404, 404]), "{seen}");
     // The same for a page a plugin's query hook set: page 20 has its two posts; page 21, which
     // has posts too, is a 404 with no ETag, and so is the largest integer. A category's feed,
-    // filled by core's own query, answers its second page and is a 404 at 21.
-    assert_eq!(
-        seen["moved ceiling"],
-        json!([2, [404, null], 404, [true, 404]]),
-        "{seen}"
-    );
+    // filled by core's own query at two posts a page, has its two posts on page 20 and is a 404
+    // at 21, which has posts as well.
+    assert_eq!(seen["moved ceiling"], json!([2, [404, null], 404, [2, 404]]), "{seen}");
     // A change of the category or the tag base purges the whole site.
     assert_eq!(
         seen["bases"],

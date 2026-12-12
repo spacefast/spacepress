@@ -50,7 +50,8 @@ function drawCode(node) {
   const titled = node.hasAttribute("file");
   const note = node.getAttribute("note");
   node.replaceChildren();
-  new File({ ...options, disableFileHeader: !titled, disableLineNumbers: !titled }).render({ file, containerWrapper: node });
+  const overflow = node.closest(".feature-panel") ? "wrap" : options.overflow;
+  new File({ ...options, overflow, disableFileHeader: !titled, disableLineNumbers: !titled }).render({ file, containerWrapper: node });
   if (note) {
     const meta = Object.assign(document.createElement("span"), { slot: "header-metadata", className: "sp-note", textContent: note });
     node.querySelector("diffs-container")?.append(meta);

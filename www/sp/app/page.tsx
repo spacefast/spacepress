@@ -1,7 +1,7 @@
 import { Link } from "spacepress/app";
 import { Code, Sandbox } from "../components/Code";
 import { AgentPrompt } from "../components/AgentPrompt";
-import { EventDemo } from "../components/EventDemo";
+import { PlatformTour } from "../components/PlatformTour";
 import { scaffoldCommand } from "../data/scaffold";
 import wapuu from "../art/wapuu.svg";
 import peaks from "../art/peaks.png";
@@ -16,20 +16,6 @@ export const metadata = {
   title: "Build WordPress apps with one prompt",
   description: "SpacePress is an app platform for WordPress. Give your coding agent a prompt, build with TypeScript and React, and preview locally with WordPress Studio.",
 };
-
-const rsvp = `"use client";
-
-import { useState } from "react";
-
-export function RSVP() {
-  const [going, setGoing] = useState(false);
-
-  return (
-    <button onClick={() => setGoing(!going)}>
-      {going ? "Cancel RSVP" : "RSVP"}
-    </button>
-  );
-}`;
 
 const eventQuery = `import { defineConfig, f, table, query } from "spacepress";
 
@@ -95,38 +81,16 @@ export default function HomePage() {
 
       <section className="build-story">
         <div className="story-inner">
-          <div className="story-copy">
-            <h2>After you paste the prompt</h2>
-            <p>Give your idea to Codex, Claude Code or Cursor. The SpacePress starter gives your agent a project guide, skills and access to the compiler. Here’s what it can build for a stargazing club.</p>
-            <details open>
-              <summary>Fast React components</summary>
-              <p>Try the RSVP button. SpacePress renders the event in PHP and compiles the button’s React state to the WordPress Interactivity API. The page can respond without loading React in the browser.</p>
-            </details>
-            <details>
-              <summary>Lint and type checks</summary>
-              <p><code>spacepress check</code> catches type errors and queries that use missing fields. Your agent gets the file and line to fix. The linter can correct WordPress capitalization with <code>--fix</code>.</p>
-            </details>
-            <details>
-              <summary>Build and post-processing</summary>
-              <p>SpacePress compiles the event data and sign-up logic into WordPress plugins and SQL migrations. It minifies browser scripts and makes smaller WebP versions of large imported photos when they save bytes.</p>
-            </details>
-            <details>
-              <summary>Preview in WordPress Studio</summary>
-              <p>Your agent runs <code>npm run dev</code>. <a href="https://wordpress.studio/">WordPress Studio</a> starts a local WordPress site with SQLite. Open the local URL, try booking a spot and ask your agent to change what you see.</p>
-            </details>
-          </div>
-          <div className="react-example">
-            <Code file="sp/components/RSVP.tsx" lang="tsx" code={rsvp} />
-            <EventDemo sky={valley} mountains={peaks} />
-          </div>
+          <PlatformTour />
           <div className="try-check">
             <h2>Try the checker</h2>
-            <p>This query finds events with five seats. Switch to “Missing field” to see what your agent gets back when it invents a column. Try “Lint warning” to apply an automatic fix.</p>
+            <p><code>spacepress check</code> points your agent to the file and line behind a type error or invalid query. Switch to “Missing field” to see a diagnostic, or “Lint warning” to try an automatic fix.</p>
             <Sandbox defaultTab="migration.sql" presets={[
               { label: "Event query", code: eventQuery },
               { label: "Missing field", code: eventQuery.replace("seats: 5", "capacity: 5") },
               { label: "Lint warning", code: lintExample },
             ]} />
+            <p>After the checks pass, SpacePress builds WordPress plugins and SQL migrations, minifies browser scripts and creates smaller WebP images when they save bytes. Run <code>npm run dev</code> to preview the result in <a href="https://wordpress.studio/">WordPress Studio</a>.</p>
           </div>
         </div>
       </section>

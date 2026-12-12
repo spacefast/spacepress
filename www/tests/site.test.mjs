@@ -128,6 +128,48 @@ test("the homepage fits with a star count and respects reduced motion", async (t
   await page.waitForFunction((y) => Math.abs(document.querySelector(".sky-saturn").getBoundingClientRect().y + scrollY - y) < 1, start.y);
 });
 
+test("the feature tour previews permissions, cart totals, scheduling and a public API request", async (t) => {
+  const page = await open(t, "/", { viewport: { width: 390, height: 800 }, reducedMotion: "reduce" });
+  await page.getByRole("button", { name: "Toggle navigation" }).click();
+  const features = page.getByRole("link", { name: "Features", exact: true });
+  assert.equal(await features.getAttribute("aria-current"), null);
+  await features.click();
+  await page.waitForURL("**/#features");
+  const tour = page.getByRole("group", { name: "Choose a platform feature" });
+  await tour.getByRole("radio", { name: "React components" }).press("ArrowRight");
+  const draft = tour.getByText("August sky map");
+  assert.ok(await draft.isHidden());
+  await tour.getByRole("button", { name: "Editor" }).click();
+  await draft.waitFor();
+  await tour.getByRole("button", { name: "Visitor" }).click();
+  assert.ok(await draft.isHidden());
+
+  await tour.getByRole("radio", { name: "WooCommerce" }).check();
+  await tour.getByRole("button", { name: "Add a print" }).click();
+  await tour.getByText("Subtotal $48").waitFor();
+  const remove = tour.getByRole("button", { name: "Remove a print" });
+  await remove.click();
+  await remove.click();
+  assert.ok(await remove.isDisabled());
+
+  await tour.getByRole("radio", { name: "Background jobs" }).check();
+  await tour.getByRole("combobox").selectOption("60");
+  await tour.getByText("7:00 PM").waitFor();
+  await tour.getByRole("radio", { name: "REST APIs" }).check();
+  const response = page.waitForResponse("**/wp-json/spacepress/v1/posts?limit=3");
+  await tour.getByRole("button", { name: "Fetch posts" }).click();
+  const { data } = await (await response).json();
+  const posts = data.map(({ title, slug }) => ({ title, slug }));
+  await tour.getByText(JSON.stringify(posts, null, 2), { exact: true }).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+  await tour.getByRole("link", { name: /site’s schema/ }).click();
+  const play = page.locator("sp-play[data-ready]");
+  await play.waitFor();
+  assert.equal(await play.evaluate((element) => element.source), "sp/schema.ts");
+  assert.equal(await play.evaluate((element) => element.name), "website");
+});
+
 test("visitors can try the RSVP component and correct a query in the browser compiler", async (t) => {
   const page = await open(t, "/");
   await page.getByRole("button", { name: "RSVP", exact: true }).click();

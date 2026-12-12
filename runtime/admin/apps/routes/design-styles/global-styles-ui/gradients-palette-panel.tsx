@@ -74,7 +74,7 @@ export default function GradientPalettePanel( {
 					canOnlyChangeValues
 					gradients={ themeGradients }
 					onChange={ setThemeGradients }
-					paletteLabel={ __( 'Theme', 'spacepress-admin' ) }
+					paletteLabel={ __( 'Included', 'spacepress-admin' ) }
 					paletteLabelHeadingLevel={ 3 }
 					popoverProps={ popoverProps }
 				/>

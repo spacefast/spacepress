@@ -426,7 +426,32 @@
   overflow-x: auto;
 }
 
+.sp-ui-placeholder {
+  display: block;
+  background: var(--sp-muted);
+  border-radius: var(--sp-radius-md);
+}
+
+.sp-ui-placeholder-action {
+  width: 96px;
+  height: 36px;
+}
+
+.sp-ui-placeholder-row {
+  height: 55px;
+}
+
+.sp-ui-placeholder-row .sp-ui-placeholder {
+  width: 65%;
+  height: 12px;
+}
+
+.sp-ui-placeholder-row:nth-child(even) .sp-ui-placeholder {
+  width: 45%;
+}
+
 .sp-ui-table {
+  table-layout: fixed;
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
@@ -434,6 +459,8 @@
 }
 
 .sp-ui-table th {
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 10px 16px;
   font-size: 12px;
   font-weight: 500;
@@ -471,6 +498,7 @@
 }
 
 .sp-ui-table td {
+  overflow-wrap: anywhere;
   padding: 12px 16px;
   border-bottom: 1px solid var(--sp-border);
   vertical-align: middle;
@@ -517,7 +545,7 @@
 
 .sp-ui-cell-code {
   display: inline-block;
-  max-width: 26ch;
+  max-width: min(100%, 26ch);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -529,7 +557,7 @@
 
 .sp-ui-cell-truncate {
   display: inline-block;
-  max-width: 30ch;
+  max-width: min(100%, 30ch);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

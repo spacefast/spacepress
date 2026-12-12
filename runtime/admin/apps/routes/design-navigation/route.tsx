@@ -12,21 +12,18 @@ async function getHeaderTemplatePart(): Promise< { id: string } | null > {
 		TEMPLATE_PART_POST_TYPE,
 		{ area: 'header', per_page: -1 }
 	);
-	let fallback: { id: string } | null = null;
 	for ( const part of parts ?? [] ) {
 		if (
 			part &&
 			typeof part === 'object' &&
 			'id' in part &&
-			typeof part.id === 'string'
+			typeof part.id === 'string' &&
+			part.id.endsWith( '//header' )
 		) {
-			if ( part.id.endsWith( '//header' ) ) {
-				return { id: part.id };
-			}
-			fallback ??= { id: part.id };
+			return { id: part.id };
 		}
 	}
-	return fallback;
+	return null;
 }
 
 export const route = {

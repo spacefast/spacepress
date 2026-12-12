@@ -276,7 +276,7 @@ function InstalledFonts() {
 											{
 												/* translators: Heading for a list of fonts provided by the theme. */
 												_x(
-													'Theme',
+													'Included',
 													'font source',
 													'spacepress-admin'
 												)

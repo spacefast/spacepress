@@ -27,6 +27,12 @@ async function login(page: Page, role: 'admin' | 'editor' | 'subscriber') {
 		page.locator('.spacepress-admin-sidebar__content').getByRole('link', { name: 'Posts', exact: true }).last()
 	).toBeVisible();
 }
+// Gutenberg remembers this preference across sessions and screen sizes.
+async function openInspector(page: Page) {
+	const toggle = page.getByRole('button', { name: 'Settings', exact: true });
+	await expect(toggle).toBeVisible();
+	if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+}
 test('normal WordPress login reaches the shipped admin and root navigation', async ({
 	page,
 }) => {
@@ -333,6 +339,7 @@ if (!subdir) {
 		expect(event.status(), await event.text()).toBe(201);
 		const eventId = (await event.json()).data.id;
 		await page.goto(`${site}/wp-admin/new/collections/dossier/${eventId}`);
+		await openInspector(page);
 		const jsonFields = page.getByRole('button', { name: 'Fields', exact: true });
 		await expect(jsonFields).toBeVisible();
 		if ((await jsonFields.getAttribute('aria-expanded')) !== 'true') await jsonFields.click();
@@ -727,11 +734,13 @@ test('restored native WordPress routes persist settings and published content an
     const post = await created.json();
     const nativeType = await request.get(`${site}/wp-json/wp/v2/types/post?context=edit`, { headers });
     expect(nativeType.status()).toBe(200);
-    expect(await nativeType.json()).toMatchObject({
+    const postConfig = await nativeType.json();
+    expect(postConfig).toMatchObject({
         default_view: { type: 'table', titleField: 'title' },
         default_layouts: { grid: { mediaField: 'featured_mixed' } },
-        quick_edit_form: { layout: { type: 'panel' } },
+        quick_edit_form: { layout: { type: 'panel' }, fields: expect.arrayContaining(['title', 'slug']) },
     });
+    expect(postConfig.quick_edit_form.fields).not.toContainEqual(expect.objectContaining({ id: 'template' }));
     await login(page, 'admin');
     await page.goto(`${site}/wp-admin/new/types/post/list/all`);
     await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
@@ -799,15 +808,11 @@ test('restored native WordPress routes persist settings and published content an
     await page.goto(`${site}/wp-admin/new/`);
     await home.getByRole('link', { name: 'Navigation', exact: true }).click();
     await expect(page.getByRole('region', { name: 'Editor content', exact: true })).toBeVisible();
-    // Gutenberg remembers the inspector state across sessions and narrow viewports.
-    const openInspector = async () => {
-        const toggle = page.getByRole('button', { name: 'Settings', exact: true });
-        await expect(toggle).toBeVisible();
-        if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
-    };
-    await openInspector();
-    await expect(page.getByRole('tab', { name: 'Template Part', exact: true })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('heading', { name: 'Header · Template Part', exact: true })).toBeVisible();
+    await openInspector(page);
+    await expect(page.getByRole('tab', { name: 'Section', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('heading', { name: 'Header · Section', exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Go back', exact: true }))
+        .toHaveAttribute('href', /design(?:%2F|\/)navigation(?:%2F|\/)list$/);
 
     await page.goto(`${site}/wp-admin/new/`);
     await home.getByRole('link', { name: title, exact: true }).click();
@@ -838,7 +843,7 @@ test('restored native WordPress routes persist settings and published content an
     const siteFont = await titleStyles();
     await page.emulateMedia({ colorScheme: 'dark' });
     await expect(editorHeader).toHaveCSS('background-color', 'rgb(20, 20, 20)');
-    await openInspector();
+    await openInspector(page);
     await expect(page.locator('.editor-sidebar')).toHaveCSS('background-color', 'rgb(20, 20, 20)');
     await expect(save).toHaveCSS('color', 'rgb(20, 20, 20)');
     expect(await titleStyles()).toBe(siteFont);
@@ -866,6 +871,8 @@ test('restored native WordPress routes persist settings and published content an
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.emulateMedia({ colorScheme: 'light' });
     await page.getByRole('button', { name: 'View', exact: true }).click();
+    await expect(page.getByRole('menuitem', { name: 'Preview in new tab' })).toBeVisible();
+    await expect(page.getByText('Show template', { exact: true })).toHaveCount(0);
     const opened = page.context().waitForEvent('page');
     await page.getByRole('menuitem', { name: 'Preview in new tab' }).click();
     const preview = await opened;

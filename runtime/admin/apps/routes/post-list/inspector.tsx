@@ -1,5 +1,5 @@
 import { Link, useParams, useSearch } from '@wordpress/route';
-import { Page, unlock } from '@spacepress-admin/admin-toolkit';
+import { Page } from '@spacepress-admin/admin-toolkit';
 import { Button, IconButton } from '@wordpress/ui';
 import { usePostFields } from '@spacepress-admin/fields-next';
 import { __ } from '@wordpress/i18n';
@@ -11,16 +11,10 @@ import { Notice } from '@wordpress/components';
 import type {
 	Field,
 	Form as FormType,
-	DataFormControlProps,
 	DataViewRenderFieldProps,
 } from '@spacepress-admin/dataviews';
 import type { Post, Updatable } from '@wordpress/core-data';
 import { close } from '@wordpress/icons';
-import { store as editorStore } from '@wordpress/editor';
-// @ts-expect-error Block editor is not typed yet.
-import { privateApis as blockEditorPrivateApis } from '@wordpress/block-editor';
-
-const { ExperimentalBlockEditorProvider } = unlock( blockEditorPrivateApis );
 
 function SaveButton( {
 	isSaving,
@@ -44,33 +38,6 @@ function SaveButton( {
 	);
 }
 
-/**
- * The template field depends on the block editor settings.
- * This is a workaround to ensure that the block editor settings are available.
- * For more information, see: https://github.com/WordPress/gutenberg/issues/67521
- * @param field
- * @param editorSettings
- */
-function filterTemplateField(
-	field: Field< Updatable< Post > >,
-	editorSettings: Object | undefined
-) {
-	if ( field.id === 'template' && typeof field.Edit === 'function' ) {
-		const EditComponent = field.Edit as React.ComponentType<
-			DataFormControlProps< Updatable< Post > >
-		>;
-		return {
-			...field,
-			Edit: ( props: DataFormControlProps< Updatable< Post > > ) => (
-				<ExperimentalBlockEditorProvider settings={ editorSettings }>
-					<EditComponent { ...props } />
-				</ExperimentalBlockEditorProvider>
-			),
-		};
-	}
-	return field;
-}
-
 function SingleEdit( {
 	postId,
 	quickEditForm,
@@ -79,7 +46,7 @@ function SingleEdit( {
 	quickEditForm: FormType;
 } ) {
 	const { type: postType } = useParams( { from: '/types/$type/list/$slug' } );
-	const { data, isDirty, isSaving, editorSettings } = useSelect(
+	const { data, isDirty, isSaving } = useSelect(
 		( select ) => {
 			if ( ! postId ) {
 				return {};
@@ -101,7 +68,6 @@ function SingleEdit( {
 					postId
 				),
 				isDirty: edits && Object.keys( edits ).length > 0,
-				editorSettings: select( editorStore ).getEditorSettings(),
 			};
 		},
 		[ postType, postId ]
@@ -122,12 +88,6 @@ function SingleEdit( {
 			setIsSuccess( undefined );
 		}
 	}, [ isDirty ] );
-
-	const mappedFields = useMemo( () => {
-		return fields.map( ( field ) =>
-			filterTemplateField( field, editorSettings )
-		);
-	}, [ fields, editorSettings ] );
 
 	if ( ! data || isPostFieldsLoading ) {
 		return null;
@@ -163,7 +123,7 @@ function SingleEdit( {
 		>
 			<DataForm
 				data={ data }
-				fields={ mappedFields }
+				fields={ fields }
 				form={ quickEditForm }
 				onChange={ ( value ) => {
 					editEntityRecord( 'postType', postType, postId, value );
@@ -195,13 +155,12 @@ function BulkEdit( {
 	quickEditForm: FormType;
 } ) {
 	const { type: postType } = useParams( { from: '/types/$type/list/$slug' } );
-	const { isDirty, isSaving, editorSettings, ...data } = useSelect(
+	const { isDirty, isSaving, ...data } = useSelect(
 		( select ) => {
 			if ( ! postIds.length ) {
 				return {
 					isDirty: false,
 					isSaving: false,
-					editorSettings: undefined,
 				};
 			}
 			return {
@@ -245,7 +204,6 @@ function BulkEdit( {
 					);
 					return edits && Object.keys( edits ).length > 0;
 				} ),
-				editorSettings: select( editorStore ).getEditorSettings(),
 			};
 		},
 		[ postType, postIds ]
@@ -269,7 +227,6 @@ function BulkEdit( {
 
 	const mappedFields = useMemo( () => {
 		return fields
-			.map( ( field ) => filterTemplateField( field, editorSettings ) )
 			.map( ( field ) => {
 				return {
 					...field,
@@ -291,7 +248,7 @@ function BulkEdit( {
 				};
 			} )
 			.filter( ( field ) => field.id !== 'slug' );
-	}, [ fields, editorSettings ] );
+	}, [ fields ] );
 
 	if ( ! data || isPostFieldsLoading ) {
 		return null;

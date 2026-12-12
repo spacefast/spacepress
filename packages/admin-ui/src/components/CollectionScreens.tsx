@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { AdminApiError } from "../client.js";
 import { allowed, defaults, singularLabel, type Collection, type Row } from "../model.js";
 import { DocumentForm, type DocumentChangeHandle } from "./DocumentForm.js";
-import { LoadingState, useAdminClient, useAsyncLoad } from "./context.js";
+import { LoadingState, useAdminClient, useAsyncLoad, type LoadState } from "./context.js";
 
 function BackLink({ href, label, onBack }: { href?: string; label: string; onBack: () => void }) {
   if (href) {
@@ -192,15 +192,7 @@ export function NewDocumentView({
   );
 }
 
-export function EditDocumentView({
-  collection: c,
-  id,
-  onBack,
-  backHref,
-  onNativeEditorRequired,
-  onChangeState,
-  headerActions,
-}: {
+export type EditDocumentProps = {
   collection: Collection;
   id: string;
   /** Omit when the host already supplies a link back to the collection. */
@@ -210,9 +202,30 @@ export function EditDocumentView({
   onNativeEditorRequired?: (row: Row) => ReactNode;
   onChangeState?: (state: DocumentChangeHandle) => void;
   headerActions?: ReactNode;
-}) {
+};
+
+export function EditDocumentView(props: EditDocumentProps) {
   const client = useAdminClient();
-  const state = useAsyncLoad(() => client.read(c, id), [client, c, id]);
+  const { collection, id } = props;
+  const state = useAsyncLoad(
+    (signal) => client.read(collection, id, signal),
+    [client, collection, id],
+  );
+  return <EditDocumentContent {...props} state={state} />;
+}
+
+/** Hosts with a query cache can supply the record used to choose the editor. */
+export function EditDocumentContent({
+  collection: c,
+  id,
+  onBack,
+  backHref,
+  onNativeEditorRequired,
+  onChangeState,
+  headerActions,
+  state,
+}: EditDocumentProps & { state: LoadState<{ row: Row; editable: boolean }> }) {
+  const client = useAdminClient();
   const submit = useCallback((changes: Row) => client.save(c, changes, id), [client, c, id]);
 
   if (state.kind !== "ready") {

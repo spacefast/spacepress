@@ -82,7 +82,7 @@ export default function ShadowsPanel() {
 					) }
 					{ themeShadows && themeShadows.length > 0 && (
 						<ShadowList
-							label={ __( 'Theme', 'spacepress-admin' ) }
+							label={ __( 'Included', 'spacepress-admin' ) }
 							shadows={ themeShadows || [] }
 							category="theme"
 						/>

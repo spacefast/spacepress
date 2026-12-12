@@ -206,7 +206,7 @@ function FontSizes() {
 					<VStack spacing={ 8 }>
 						{ !! themeFontSizes?.length && (
 							<FontSizeGroup
-								label={ __( 'Theme', 'spacepress-admin' ) }
+								label={ __( 'Included', 'spacepress-admin' ) }
 								origin="theme"
 								sizes={ themeFontSizes }
 								handleAddFontSize={ handleAddFontSize }

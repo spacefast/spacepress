@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 
 import { SpacepressAdminClient, type AdminRequest, type AdminResponse } from "./client.js";
-import { CollectionList, type CollectionListQuery } from "./components/CollectionList.js";
+import { CollectionList, CollectionListView, type CollectionListQuery } from "./components/CollectionList.js";
 import {
   CollectionOverview,
   EditDocumentView,
@@ -601,8 +601,10 @@ describe("@spacepress/admin-ui components", () => {
 
   test("CollectionList keeps search input mounted and focused while reloading", async () => {
     let resolveSearch!: (res: AdminResponse) => void;
+    const filters: (string | null)[] = [];
     const client = makeClient((req) => {
       if (req.path.includes("where=")) {
+        filters.push(new URL(req.path, "https://example.test").searchParams.get("where"));
         return new Promise<AdminResponse>((resolve) => {
           resolveSearch = resolve;
         });
@@ -635,10 +637,14 @@ describe("@spacepress/admin-ui components", () => {
     await screen.findByRole("button", { name: "Alpha" });
     const searchInput = screen.getByRole("searchbox", { name: "Search Articles" });
     await user.click(searchInput);
-    await user.type(searchInput, "B");
+    const heading = screen.getByRole("columnheader", { name: "Title" });
+    await user.type(searchInput, "Beta");
+    expect(searchInput).toHaveValue("Beta");
 
-    // While loading, the loading indicator is shown AND focus stays on the same search input.
-    expect(screen.getByRole("status")).toHaveTextContent("Loading");
+    expect(await screen.findByRole("status")).toHaveTextContent("Loading");
+    expect(filters).toEqual([JSON.stringify({ title: { like: "%Beta%" } })]);
+    expect(screen.getByRole("table")).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("columnheader", { name: "Title" })).toBe(heading);
     expect(document.activeElement).toBe(searchInput);
 
     await act(async () => {
@@ -651,7 +657,64 @@ describe("@spacepress/admin-ui components", () => {
 
     await screen.findByRole("button", { name: "Beta" });
     expect(document.activeElement).toBe(searchInput);
-    expect(searchInput).toHaveValue("B");
+    expect(searchInput).toHaveValue("Beta");
+    expect(screen.getByRole("table")).toHaveAttribute("aria-busy", "false");
+    expect(screen.getByRole("columnheader", { name: "Title" })).toBe(heading);
+  });
+
+  test("CollectionList keeps newer typing when the host applies an earlier search", () => {
+    jest.useFakeTimers();
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const searches: string[] = [];
+    const list = (search: string) => (
+      <AdminClientProvider client={client}>
+        <CollectionListView
+          collection={SAMPLE_COLLECTION}
+          query={{ search }}
+          onQueryChange={(next) => searches.push(next.search ?? "")}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+          onRefresh={() => undefined}
+          state={{ kind: "ready", value: { rows: [], hasMore: false } }}
+        />
+      </AdminClientProvider>
+    );
+    try {
+      const { rerender } = render(list(""));
+      const input = screen.getByRole("searchbox", { name: "Search Articles" });
+      const debounce = () => act(() => { jest.advanceTimersByTime(250); });
+      fireEvent.change(input, { target: { value: "co" } });
+      debounce();
+      expect(searches).toEqual(["co"]);
+
+      fireEvent.change(input, { target: { value: "coast" } });
+      rerender(list("co"));
+      expect(input).toHaveValue("coast");
+      debounce();
+      fireEvent.change(input, { target: { value: "" } });
+      debounce();
+      expect(searches).toEqual(["co", "coast", ""]);
+      rerender(list("coast"));
+      expect(input).toHaveValue("");
+      rerender(list(""));
+
+      // The host ignores navigation to its current URL, so wait for the pending search.
+      fireEvent.change(input, { target: { value: "bay" } });
+      debounce();
+      fireEvent.change(input, { target: { value: "" } });
+      debounce();
+      expect(searches.at(-1)).toBe("bay");
+      rerender(list("bay"));
+      expect(input).toHaveValue("");
+      debounce();
+      expect(searches.at(-1)).toBe("");
+      rerender(list(""));
+      // A search restored by browser history is authoritative.
+      rerender(list("coast"));
+      expect(input).toHaveValue("coast");
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("FileField exposes a keyboard-focusable upload button and rejects unsafe file URLs", async () => {

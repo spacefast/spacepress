@@ -62,7 +62,7 @@ export default function ColorPalettePanel( { name }: ColorPalettePanelProps ) {
 						canOnlyChangeValues
 						colors={ themeColors }
 						onChange={ setThemeColors }
-						paletteLabel={ __( 'Theme', 'spacepress-admin' ) }
+						paletteLabel={ __( 'Included', 'spacepress-admin' ) }
 						paletteLabelHeadingLevel={ 3 }
 						popoverProps={ popoverProps }
 					/>

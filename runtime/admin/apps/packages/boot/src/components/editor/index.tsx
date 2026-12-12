@@ -86,6 +86,15 @@ function EditorNavigation( { to }: { to: string } ) {
 	);
 }
 
+function backPath( postType: string, postId: string, editLink: string ) {
+	if ( postType === 'wp_template_part' ) {
+		return postId.endsWith( '//header' ) ? '/design/navigation/list' : '/';
+	}
+	if ( postType === 'wp_navigation' ) return '/design/navigation/list';
+	if ( editLink.startsWith( '/types/' ) ) return `/types/${ encodeURIComponent( postType ) }`;
+	return editLink.slice( 0, editLink.lastIndexOf( '/' ) ) || '/';
+}
+
 function SiteEditor( {
 	settings,
 	postType,
@@ -146,13 +155,21 @@ function SiteEditor( {
 		isPreview,
 		entityEditorPath
 	);
+	// Keep layout previews and saved template URLs working. Content editors
+	// should only edit the document, including when a block theme is active.
+	const contentOnly = ! isPreview && postType !== 'wp_template';
 	const allEditorSettings = useMemo( () => {
 		return {
 			...settings,
 			...navigationEditorSettings,
+			...( contentOnly && {
+				supportsTemplateMode: false,
+				availableTemplates: {},
+				defaultRenderingMode: 'post-only',
+			} ),
 			isPreviewMode: isPreview,
 		};
-	}, [ settings, isPreview, navigationEditorSettings ] );
+	}, [ settings, isPreview, contentOnly, navigationEditorSettings ] );
 
 	if ( ! postType || ! postId ) {
 		return null;
@@ -162,7 +179,7 @@ function SiteEditor( {
 			<Editor
 				postType={ postType }
 				postId={ postId }
-				templateId={ templateId }
+				templateId={ contentOnly ? undefined : templateId }
 				settings={ allEditorSettings }
 				styles={ settings.styles }
 				forceDisableBlockTools={ isPreview }
@@ -171,11 +188,7 @@ function SiteEditor( {
 			>
 				{ ! isPreview && (
 					<BackButton>
-						<EditorNavigation
-							to={
-								editLink.startsWith('/types/') ? `/types/${encodeURIComponent(postType)}` : editLink.slice(0, editLink.lastIndexOf('/')) || '/'
-							}
-						/>
+						<EditorNavigation to={ backPath( postType, postId, editLink ) } />
 					</BackButton>
 				) }
 				<PreferencesModal />

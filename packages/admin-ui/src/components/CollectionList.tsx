@@ -12,7 +12,7 @@ import {
 } from "@wordpress/ui";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { formatErrorMessage } from "../client.js";
+import { formatErrorMessage, type ListResult, type SpacepressAdminClient } from "../client.js";
 import {
   allowed,
   defaultListColumns,
@@ -24,7 +24,7 @@ import {
   type Column,
   type Row,
 } from "../model.js";
-import { LoadingState, useAdminClient, useAsyncLoad } from "./context.js";
+import { LoadingState, useAdminClient, useAsyncLoad, type LoadState } from "./context.js";
 
 export type CollectionListQuery = {
   page?: number;
@@ -52,17 +52,19 @@ export type CollectionListProps = {
   headerActions?: ReactNode;
 };
 
+const dateFormatter = new Intl.DateTimeFormat(undefined, {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+});
+
 function formatDate(value: unknown): string {
   if (typeof value !== "string" || !value) return "—";
   const normalized =
     value.includes("T") && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? `${value}Z` : value;
   const parsed = new Date(normalized);
   if (Number.isNaN(parsed.getTime())) return value;
-  return new Intl.DateTimeFormat(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  }).format(parsed);
+  return dateFormatter.format(parsed);
 }
 
 function statusIntent(status: string) {
@@ -205,7 +207,118 @@ function renderCellValue(id: string, col: Column | undefined, value: unknown): R
   );
 }
 
-export function CollectionList({
+/** Normalize the URL once for both the REST request and the host's query key. */
+export function collectionListOptions(
+  client: SpacepressAdminClient,
+  c: Collection,
+  query: CollectionListQuery,
+) {
+  const page = Math.max(1, query.page ?? 1);
+  const perPage = Math.min(100, Math.max(1, query.perPage ?? 20));
+  const search = query.search ?? "";
+  const statuses = ["all", ...(c.columns.status?.options ?? [])];
+  const statusFilter = query.status && statuses.includes(query.status) ? query.status : "all";
+  const orderBy = query.orderBy ?? c.primaryKey;
+  const direction = query.direction ?? "desc";
+
+  const isNative = Boolean(client.nativeConfig(c.name));
+  const canFilterStatus = Boolean(
+    c.columns.status?.options?.length &&
+    c.columns.status.options.length > 1 &&
+    (!isNative ||
+      (allowed(c.access.update, client.role) &&
+        ["author", "editor", "admin"].includes(client.role))),
+  );
+
+  return {
+    page,
+    perPage,
+    search,
+    status: canFilterStatus ? statusFilter : undefined,
+    orderBy,
+    direction,
+  };
+}
+
+export function CollectionList(props: CollectionListProps) {
+  const client = useAdminClient();
+  const [revision, setRevision] = useState(0);
+  const c = props.collection;
+  const options = collectionListOptions(client, c, props.query);
+  const { page, perPage, search, status, orderBy, direction } = options;
+  const state = useAsyncLoad(
+    (signal) => client.list(c, options, signal),
+    [client, c, page, perPage, search, status, orderBy, direction, revision],
+  );
+  return (
+    <CollectionListView {...props} state={state} onRefresh={() => setRevision((n) => n + 1)} />
+  );
+}
+
+// Keep typing local so each keystroke doesn't render all rows or start a navigation.
+function ListSearch({
+  label,
+  search,
+  onSearch,
+}: {
+  label: string;
+  search: string;
+  onSearch: (search: string) => void;
+}) {
+  const [draft, setDraft] = useState(search);
+  const pending = useRef<string[]>([]);
+  const commit = useRef(onSearch);
+  commit.current = onSearch;
+  useEffect(() => {
+    // The router can apply or coalesce earlier searches after more typing.
+    // Only an external navigation should replace the user's current draft.
+    const applied = pending.current.lastIndexOf(search);
+    if (applied !== -1) {
+      pending.current.splice(0, applied + 1);
+    } else {
+      pending.current = [];
+      setDraft(search);
+    }
+  }, [search]);
+  useEffect(() => {
+    if (draft === search || draft === pending.current.at(-1)) return;
+    const timer = setTimeout(() => {
+      pending.current.push(draft);
+      commit.current(draft);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [draft, search]);
+  return (
+    <Input
+      type="search"
+      className="sp-ui-search"
+      placeholder={`Search ${label.toLowerCase()}…`}
+      aria-label={`Search ${label}`}
+      value={draft}
+      onValueChange={setDraft}
+    />
+  );
+}
+
+export function CollectionListLoading({ title }: { title: string }) {
+  return (
+    <div className="sp-ui-root sp-ui-page" aria-busy="true">
+      <header className="sp-ui-header">
+        <h1 className="sp-ui-title">{title}</h1>
+        <span className="sp-ui-placeholder sp-ui-placeholder-action" />
+      </header>
+      <div className="sp-ui-toolbar">
+        <span className="sp-ui-placeholder sp-ui-search" />
+        <span className="sp-ui-placeholder sp-ui-placeholder-action" />
+      </div>
+      <div role="status" className="sp-ui-sr-only">
+        Loading…
+      </div>
+    </div>
+  );
+}
+
+export function CollectionListView({
   collection: c,
   query,
   onQueryChange,
@@ -217,49 +330,39 @@ export function CollectionList({
   onResetView,
   isViewModified,
   headerActions,
-}: CollectionListProps) {
+  state,
+  onRefresh,
+}: CollectionListProps & {
+  state: LoadState<ListResult>;
+  onRefresh: () => void;
+}) {
   const client = useAdminClient();
-  const [revision, setRevision] = useState(0);
   const [actionError, setActionError] = useState("");
+  const [loaded, setLoaded] = useState<Collection>();
+  useEffect(() => {
+    if (state.kind === "ready") setLoaded(c);
+    if (state.kind === "error") setLoaded(undefined);
+  }, [state.kind, c]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [deleteDialog, setDeleteDialog] = useState<{ open: boolean; items: Row[] }>({ open: false, items: [] });
+  const [deleteDialog, setDeleteDialog] = useState<{ open: boolean; items: Row[] }>({
+    open: false,
+    items: [],
+  });
   const deleteItems = deleteDialog.items;
   const deleteTriggerRef = useRef<HTMLElement | null>(null);
 
-  const page = Math.max(1, query.page ?? 1);
-  const perPage = Math.min(100, Math.max(1, query.perPage ?? 20));
-  const search = query.search ?? "";
+  const { page, perPage, search, status, orderBy, direction } = collectionListOptions(
+    client,
+    c,
+    query,
+  );
+  const canFilterStatus = status !== undefined;
+  const statusFilter = status ?? "all";
   const statuses = ["all", ...(c.columns.status?.options ?? [])];
-  const statusFilter = query.status && statuses.includes(query.status) ? query.status : "all";
-  const orderBy = query.orderBy ?? c.primaryKey;
-  const direction = query.direction ?? "desc";
-
   const singular = singularLabel(c);
   const isNative = Boolean(client.nativeConfig(c.name));
   const canCreate = allowed(c.access.create, client.role);
   const canDelete = allowed(c.access.delete, client.role);
-  const canFilterStatus = Boolean(
-    c.columns.status?.options?.length &&
-    c.columns.status.options.length > 1 &&
-    (!isNative ||
-      (allowed(c.access.update, client.role) &&
-        ["author", "editor", "admin"].includes(client.role))),
-  );
-
-  const state = useAsyncLoad(
-    async () => ({
-      ...(await client.list(c, {
-        page,
-        perPage,
-        search,
-        status: canFilterStatus ? statusFilter : undefined,
-        orderBy,
-        direction,
-      })),
-      page,
-    }),
-    [client, c, page, perPage, search, statusFilter, canFilterStatus, orderBy, direction, revision],
-  );
 
   const titleField = c.title && c.title in c.columns ? c.title : c.primaryKey;
   const defaultSecondaryColumns = useMemo(() => {
@@ -300,7 +403,7 @@ export function CollectionList({
   const steppedBackValueRef = useRef<object | null>(null);
 
   useEffect(() => {
-    if (state.kind !== "ready" || state.value.page !== page) return;
+    if (state.kind !== "ready") return;
     if (state.value.rows.length > 0 || page <= 1) {
       steppedBackValueRef.current = null;
       return;
@@ -310,10 +413,11 @@ export function CollectionList({
     onQueryChangeRef.current({ ...queryRef.current, page: page - 1 });
   }, [state, page]);
 
-  const isCurrentReady = state.kind === "ready" && state.value.page === page;
+  const isCurrentReady = state.kind === "ready";
   const rows = isCurrentReady ? state.value.rows : [];
   const rowId = (row: Row) => String(row[c.primaryKey]);
-  const visibleSelected = selectedIds.filter((id) => rows.some((r) => rowId(r) === id));
+  const selected = new Set(selectedIds);
+  const visibleSelected = rows.map(rowId).filter((id) => selected.has(id));
   const allSelected = rows.length > 0 && visibleSelected.length === rows.length;
 
   const toggleSort = (field: string) => {
@@ -351,7 +455,7 @@ export function CollectionList({
       if (clearedPage) {
         onQueryChangeRef.current({ ...queryRef.current, page: page - 1 });
       }
-      setRevision((r) => r + 1);
+      onRefresh();
     }
     if (firstError !== null) {
       setActionError(formatErrorMessage(firstError));
@@ -373,15 +477,10 @@ export function CollectionList({
     <>
       <div className="sp-ui-toolbar">
         {c.title ? (
-          <Input
-            type="search"
-            className="sp-ui-search"
-            placeholder={`Search ${c.label.toLowerCase()}…`}
-            aria-label={`Search ${c.label}`}
-            value={search}
-            onValueChange={(value) =>
-              onQueryChange({ ...query, page: 1, search: value || undefined })
-            }
+          <ListSearch
+            label={c.label}
+            search={search}
+            onSearch={(value) => onQueryChange({ ...query, page: 1, search: value || undefined })}
           />
         ) : (
           <div />
@@ -396,7 +495,7 @@ export function CollectionList({
               className="sp-ui-btn sp-ui-btn-danger sp-ui-btn-sm"
               onClick={(e) =>
                 openConfirmDelete(
-                  rows.filter((r) => visibleSelected.includes(rowId(r))),
+                  rows.filter((r) => selected.has(rowId(r))),
                   e.currentTarget,
                 )
               }
@@ -516,9 +615,9 @@ export function CollectionList({
         </div>
       ) : null}
 
-      {!isCurrentReady ? (
-        <LoadingState state={state.kind === "error" ? state : { kind: "loading" }} />
-      ) : rows.length === 0 ? (
+      {state.kind === "error" ? (
+        <LoadingState state={state} />
+      ) : isCurrentReady && rows.length === 0 ? (
         <EmptyState.Root className="sp-ui-empty">
           <EmptyState.Description>
             {page > 1
@@ -542,7 +641,11 @@ export function CollectionList({
       ) : (
         <>
           <div className="sp-ui-table-wrap">
-            <table className="sp-ui-table">
+            <table
+              className="sp-ui-table"
+              aria-busy={!isCurrentReady}
+              style={{ minWidth: 320 + secondaryColumns.length * 140 + (canDelete ? 120 : 0) }}
+            >
               <thead>
                 <tr>
                   {canDelete ? (
@@ -550,6 +653,7 @@ export function CollectionList({
                       <Checkbox
                         className="sp-ui-checkbox"
                         aria-label={`Select all ${c.label}`}
+                        disabled={!isCurrentReady}
                         checked={allSelected}
                         indeterminate={visibleSelected.length > 0 && !allSelected}
                         onCheckedChange={(checked) =>
@@ -623,13 +727,28 @@ export function CollectionList({
                       </th>
                     );
                   })}
-                  <th style={{ textAlign: "right" }}>Actions</th>
+                  <th style={{ textAlign: "right", width: canDelete ? 204 : 140 }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
+                {!isCurrentReady &&
+                  Array.from({ length: Math.min(5, perPage) }, (_, index) => (
+                    <tr key={index} aria-hidden="true" className="sp-ui-placeholder-row">
+                      {canDelete && <td />}
+                      <td>
+                        <span className="sp-ui-placeholder" />
+                      </td>
+                      {secondaryColumns.map((id) => (
+                        <td key={id}>
+                          <span className="sp-ui-placeholder" />
+                        </td>
+                      ))}
+                      <td />
+                    </tr>
+                  ))}
                 {rows.map((row) => {
                   const id = rowId(row);
-                  const checked = visibleSelected.includes(id);
+                  const checked = selected.has(id);
                   const titleText = formatCellText(row[titleField]);
                   const href = safeHref(getRowHref?.(row));
                   const link = safeHref(row._link);
@@ -730,37 +849,43 @@ export function CollectionList({
             </table>
           </div>
 
-          <div className="sp-ui-pagination">
-            <span>
-              {state.value.total !== undefined
-                ? `${state.value.total} item${state.value.total === 1 ? "" : "s"} · Page ${page} of ${totalPages}`
-                : `Page ${page}`}
-            </span>
-            <div className="sp-ui-pagination-controls">
-              <Button
-                tone="neutral"
-                size="compact"
-                focusableWhenDisabled={false}
-                type="button"
-                className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
-                disabled={page <= 1}
-                onClick={() => onQueryChange({ ...query, page: Math.max(1, page - 1) })}
-              >
-                Previous
-              </Button>
-              <Button
-                tone="neutral"
-                size="compact"
-                focusableWhenDisabled={false}
-                type="button"
-                className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
-                disabled={!hasNext}
-                onClick={() => onQueryChange({ ...query, page: page + 1 })}
-              >
-                Next
-              </Button>
+          {!isCurrentReady ? (
+            <div className="sp-ui-sr-only" role="status">
+              Loading…
             </div>
-          </div>
+          ) : (
+            <div className="sp-ui-pagination">
+              <span>
+                {state.value.total !== undefined
+                  ? `${state.value.total} item${state.value.total === 1 ? "" : "s"} · Page ${page} of ${totalPages}`
+                  : `Page ${page}`}
+              </span>
+              <div className="sp-ui-pagination-controls">
+                <Button
+                  tone="neutral"
+                  size="compact"
+                  focusableWhenDisabled={false}
+                  type="button"
+                  className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
+                  disabled={page <= 1}
+                  onClick={() => onQueryChange({ ...query, page: Math.max(1, page - 1) })}
+                >
+                  Previous
+                </Button>
+                <Button
+                  tone="neutral"
+                  size="compact"
+                  focusableWhenDisabled={false}
+                  type="button"
+                  className="sp-ui-btn sp-ui-btn-secondary sp-ui-btn-sm"
+                  disabled={!hasNext}
+                  onClick={() => onQueryChange({ ...query, page: page + 1 })}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
         </>
       )}
     </>
@@ -775,7 +900,9 @@ export function CollectionList({
         </div>
         <div className="sp-ui-header-actions">
           {headerActions}
-          {state.kind === "ready" ? (
+          {state.kind === "loading" && loaded !== c ? (
+            <span className="sp-ui-placeholder sp-ui-placeholder-action" />
+          ) : state.kind !== "error" ? (
             <Button
               focusableWhenDisabled={false}
               type="button"

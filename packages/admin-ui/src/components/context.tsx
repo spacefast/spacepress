@@ -1,5 +1,5 @@
 import { Notice, Spinner } from "@wordpress/ui";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { formatErrorMessage, type SpacepressAdminClient } from "../client.js";
 
@@ -8,24 +8,32 @@ export type LoadState<T> =
   | { kind: "error"; message: string; error: unknown }
   | { kind: "ready"; value: T };
 
-export function useAsyncLoad<T>(load: () => Promise<T>, deps: readonly unknown[]): LoadState<T> {
-  const [state, setState] = useState<LoadState<T>>({ kind: "loading" });
+export function useAsyncLoad<T>(
+  load: (signal: AbortSignal) => Promise<T>,
+  deps: readonly unknown[],
+): LoadState<T> {
+  const request = useMemo(() => (signal: AbortSignal) => load(signal), deps);
+  const [result, setResult] = useState<{ request: typeof request; state: LoadState<T> }>();
   useEffect(() => {
-    let active = true;
-    setState({ kind: "loading" });
-    load().then(
+    const controller = new AbortController();
+    const { signal } = controller;
+    request(signal).then(
       (value) => {
-        if (active) setState({ kind: "ready", value });
+        if (!signal.aborted) setResult({ request, state: { kind: "ready", value } });
       },
       (error: unknown) => {
-        if (active) setState({ kind: "error", message: formatErrorMessage(error), error });
+        if (!signal.aborted) {
+          setResult({
+            request,
+            state: { kind: "error", message: formatErrorMessage(error), error },
+          });
+        }
       },
     );
-    return () => {
-      active = false;
-    };
-  }, deps);
-  return state;
+    return () => controller.abort();
+  }, [request]);
+  // Never paint the previous collection's rows before the effect runs.
+  return result?.request === request ? result.state : { kind: "loading" };
 }
 
 const AdminClientContext = createContext<SpacepressAdminClient | null>(null);

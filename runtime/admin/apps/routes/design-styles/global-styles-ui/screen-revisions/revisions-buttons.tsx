@@ -68,7 +68,7 @@ function getRevisionLabel(
 	areStylesEqual: boolean
 ): string {
 	if ( 'parent' === id ) {
-		return __( 'Reset the styles to the theme defaults', 'spacepress-admin' );
+		return __( 'Reset to default styles', 'spacepress-admin' );
 	}
 
 	if ( 'unsaved' === id ) {
@@ -121,15 +121,10 @@ function RevisionsButtons( {
 	canApplyRevision,
 	onApplyRevision,
 }: RevisionButtonsProps ) {
-	const { currentThemeName, currentUser } = useSelect( ( select ) => {
-		const { getCurrentTheme, getCurrentUser } = select( coreStore );
-		const currentTheme = getCurrentTheme();
-		return {
-			currentThemeName:
-				currentTheme?.name?.rendered || currentTheme?.stylesheet,
-			currentUser: getCurrentUser(),
-		};
-	}, [] );
+	const currentUser = useSelect(
+		( select ) => select( coreStore ).getCurrentUser(),
+		[]
+	);
 	const dateNowInMs = getDate( null ).getTime();
 	const { datetimeAbbreviated } = getSettings().formats;
 
@@ -191,9 +186,6 @@ function RevisionsButtons( {
 							{ isReset ? (
 								<span className="spacepress-admin-global-styles-screen-revisions__description">
 									{ __( 'Default styles', 'spacepress-admin' ) }
-									<span className="spacepress-admin-global-styles-screen-revisions__meta">
-										{ currentThemeName }
-									</span>
 								</span>
 							) : (
 								<span className="spacepress-admin-global-styles-screen-revisions__description">

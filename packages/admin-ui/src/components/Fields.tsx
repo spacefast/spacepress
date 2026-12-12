@@ -162,12 +162,20 @@ function ReferenceField({
 }) {
   const client = useAdminClient();
   const [query, setQuery] = useState<string | null>(null);
-  const search = query ?? "";
-  const options = useAsyncLoad(async () => {
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    if (!query) {
+      setSearch("");
+      return;
+    }
+    const timer = setTimeout(() => setSearch(query), 250);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const options = useAsyncLoad(async (signal) => {
     if (column.reference) {
       const ref = column.reference;
       const target = await client.collectionSpec(ref.collection);
-      const result = await client.list(target, { page: 1, perPage: 30, search });
+      const result = await client.list(target, { page: 1, perPage: 30, search }, signal);
       return result.rows.flatMap((r) => {
         const key = r[ref.column];
         if (typeof key !== "string" && typeof key !== "number") return [];
@@ -182,11 +190,11 @@ function ReferenceField({
         ];
       });
     }
-    return client.searchMedia(search);
+    return client.searchMedia(search, signal);
   }, [client, column.reference?.collection, column.reference?.column, search]);
 
   const selected = scalar(value);
-  const choices = options.kind === "ready" ? options.value : [];
+  const choices = options.kind === "ready" && search === (query ?? "") ? options.value : [];
   const all =
     value != null && !choices.some((o) => o.value === selected)
       ? [{ value: selected, label: `#${selected} (current)` }, ...choices]
@@ -238,7 +246,7 @@ function ReferenceField({
         </Combobox.InputGroup>
         <Combobox.Popup className="sp-ui-root sp-ui-menu">
           <Combobox.Empty>
-            {options.kind === "loading" ? "Searching…" : "No matching records"}
+            {options.kind === "loading" || search !== (query ?? "") ? "Searching…" : "No matching records"}
           </Combobox.Empty>
           <Combobox.List aria-label={column.label}>
             {(option: { value: string; label: string }) => (

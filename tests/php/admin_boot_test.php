@@ -11,6 +11,7 @@ $site  = wpSite(
 	array(
 		'schema'    => array(
 			'name'        => 'admin-boot',
+			'frontend'    => 'https://frontend.example.test',
 			'collections' => array(
 				'events'   => array(
 					'primaryKey' => 'id',
@@ -95,6 +96,7 @@ $wp_admin_bar->initialize();
 wp_set_current_user( 1 );
 do_action( 'sp_admin_init' );
 $items = array_column( sp_admin_get_admin_menu_items(), null, 'id' );
+eq( 'an external frontend owns design and the homepage', array_intersect_key( $items, array_flip( array( 'design', 'design-styles', 'design-navigation', 'settings-reading' ) ) ), array() );
 eq( 'a collection without a configured icon has a text-only item', isset( $items['collection-articles'] ) && ! isset( $items['collection-articles']['icon'] ), true );
 eq( 'table menus carry their configured icon', $items['collection-events']['icon'] ?? null, 'calendar' );
 eq( 'native media keeps its own icon', $items['media']['icon'] ?? null, 'image' );

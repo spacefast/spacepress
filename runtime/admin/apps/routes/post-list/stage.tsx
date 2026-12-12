@@ -139,6 +139,9 @@ function PostList() {
 	const fields = useMemo( () => {
 		return allFields
 			.filter( ( field: { id: string } ) => {
+				if ( field.id === 'template' ) {
+					return false;
+				}
 				// Hide status column in specific status tabs
 				if ( field.id === 'status' && slug !== 'all' ) {
 					return false;

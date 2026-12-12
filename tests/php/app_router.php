@@ -409,12 +409,17 @@ $home_post       = fetch( "$url/", 'POST', $form_headers, 'title=Fixture' );
 $rest_query_post = fetch( "$url/?rest_route=/wp/v2/posts/", 'POST', $form_headers, 'title=Fixture' );
 $rest_body_post  = fetch( "$url/", 'POST', $form_headers, 'rest_route=%2Fwp%2Fv2%2Fposts%2F&title=Fixture' );
 
-$home = fetch( "$url/" );
-$out  = array(
+$home      = fetch( "$url/" );
+$downloads = fetch( "$url/downloads/" );
+$out       = array(
 	'base'                => $url,
 	'page access'         => $access,
 	'home'                => page( $home ),
-	'downloads'           => page( fetch( "$url/downloads/" ) ),
+	'downloads'           => page( $downloads ),
+	'file list styles'    => array(
+		'downloads' => substr_count( explode( '</head>', $downloads['body'] )[0], '.sp-file-list > ul {' ),
+		'home'      => substr_count( explode( '</head>', $home['body'] )[0], '.sp-file-list > ul {' ),
+	),
 	'home description'    => str_contains( $home['body'], '<meta name="description" content="Notes.">' ),
 	'home cache'          => $home['headers']['cache-control'] ?? null,
 	'router module'       => str_contains( $home['body'], 'sp/Render/client/router.js' ),

@@ -153,7 +153,22 @@ fn app_router_serves_pages_on_wordpress() {
             "</ul>",
         )
     );
-    assert!(downloads.contains(&expected_downloads), "{downloads}");
+    let tiles = downloads
+        .split_once(r#"<div class="sp-file-list">"#)
+        .and_then(|(_, rest)| rest.split_once("</div>"))
+        .expect("authored FileList")
+        .0;
+    let pdf = r#"<span aria-hidden="true"><span>pdf</span></span>"#;
+    let csv = r#"<span aria-hidden="true"><span>csv</span></span>"#;
+    assert_eq!(
+        tiles,
+        expected_downloads
+            .replace(">résumé", &format!(">{pdf}résumé"))
+            .replace(">price", &format!(">{csv}price"))
+    );
+    assert!(downloads.contains(r#"<span aria-hidden="true"></span>README</a>"#));
+    assert!(downloads.contains(r#"<ul><li><a href="/about/">About</a></li></ul>"#));
+    assert_eq!(seen["file list styles"], serde_json::json!({"downloads": 1, "home": 0}));
     let access = &seen["page access"];
     for (link, path) in [
         ("Office", "/office/?view=todo#queue"),

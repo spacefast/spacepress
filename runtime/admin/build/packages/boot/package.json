@@ -28,6 +28,7 @@
 		"@wordpress/block-editor": "catalog:",
 		"@wordpress/block-library": "catalog:",
 		"@wordpress/block-serialization-default-parser": "catalog:",
+		"@wordpress/blocks": "catalog:",
 		"@wordpress/commands": "catalog:",
 		"@wordpress/components": "catalog:",
 		"@wordpress/compose": "catalog:",

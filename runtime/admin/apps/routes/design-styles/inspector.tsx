@@ -1,3 +1,4 @@
+import { canPreviewHome } from './home-preview';
 import { useNavigate, useSearch } from '@wordpress/route';
 import { Page } from '@spacepress-admin/admin-toolkit';
 import { IconButton } from '@wordpress/ui';
@@ -89,7 +90,7 @@ export default function DesignStylesInspector() {
 	return (
 		<Page
 			title={ __( 'Styles', 'spacepress-admin' ) }
-			actions={
+			actions={ canPreviewHome() && (
 				<IconButton
 					aria-pressed={ isStyleBookOpened }
 					variant="minimal"
@@ -98,7 +99,7 @@ export default function DesignStylesInspector() {
 					onClick={ togglePreview }
 					size="compact"
 				/>
-			}
+			) }
 			saveButton={ { isVisible: true } }
 			hasPadding={ false }
 		>

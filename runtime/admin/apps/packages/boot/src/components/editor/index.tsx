@@ -1,10 +1,15 @@
 import clsx from 'clsx';
-import { lazy, useEffect, useMemo, useRef } from 'react';
+import { IconButton } from '@wordpress/ui';
+import { arrowLeft, external, search } from '@wordpress/icons';
+import { reportEditor, requestNavigation, useNavigationHost } from '../../host-navigation';
+import { lazy, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useNavigate, useLinkProps } from '@wordpress/route';
 import { unlock, SiteIconBackButton } from '@spacepress-admin/admin-toolkit';
-import { privateApis as editorPrivateApis } from '@wordpress/editor';
+import { store as coreStore } from '@wordpress/core-data';
+import { useDispatch, useSelect } from '@wordpress/data';
+import { PluginMoreMenuItem, store as editorStore, privateApis as editorPrivateApis } from '@wordpress/editor';
 import { __ } from '@wordpress/i18n';
-import { useMergeRefs, useRefEffect, usePrevious } from '@wordpress/compose';
+import { useMediaQuery, useMergeRefs, useRefEffect, usePrevious } from '@wordpress/compose';
 import '../media-modal';
 import './content-fields-panel';
 import './style.scss';
@@ -25,6 +30,70 @@ type SiteEditorProps = {
 	isPreview?: boolean;
 	editLink?: string | null;
 };
+
+function PublishedLink() {
+	const { permalink, label } = useSelect( ( select ) => {
+		const editor = select( editorStore );
+		const type = select( coreStore ).getPostType( editor.getCurrentPostType() );
+		return {
+			permalink: type && editor.isCurrentPostPublished() && editor.getPermalink(),
+			label: type?.labels?.view_item,
+		};
+	}, [] );
+	if ( ! permalink ) return null;
+	const link = { href: permalink, target: '_blank', rel: 'noopener noreferrer' };
+	return (
+		<PluginMoreMenuItem icon={ external } { ...link }>
+			{ label || __( 'View post', 'spacepress-admin' ) }
+		</PluginMoreMenuItem>
+	);
+}
+
+function EditorNavigation( { to }: { to: string } ) {
+	const host = useNavigationHost();
+	const showPublishedLink = useMediaQuery(
+		host?.compact ? '(max-width: 600px)' : '(max-width: 360px)'
+	);
+	useEffect( () => {
+		if ( ! host ) return;
+		reportEditor( true );
+		return () => reportEditor( false );
+	}, [ host ] );
+
+	// The narrow toolbar moves the permalink into Options even without a host.
+	if ( ! host?.compact ) {
+		return (
+			<>
+				{ ! host && <SiteIconBackButton to={ to } /> }
+				{ showPublishedLink && <PublishedLink /> }
+			</>
+		);
+	}
+	return (
+		<nav className="spacepress-editor-navigation" aria-label={ __( 'Dashboard', 'spacepress-admin' ) }>
+			<IconButton
+				variant="minimal"
+				tone="neutral"
+				icon={ arrowLeft }
+				label={ __( 'Go back', 'spacepress-admin' ) }
+				onClick={ () => requestNavigation( 'admin' ) }
+			/>
+			<PluginMoreMenuItem icon={ search } onClick={ () => requestNavigation( 'palette' ) }>
+				{ __( 'Search', 'spacepress-admin' ) }
+			</PluginMoreMenuItem>
+			{ showPublishedLink && <PublishedLink /> }
+		</nav>
+	);
+}
+
+function backPath( postType: string, postId: string, editLink: string ) {
+	if ( postType === 'wp_template_part' ) {
+		return postId.endsWith( '//header' ) ? '/design/navigation/list' : '/';
+	}
+	if ( postType === 'wp_navigation' ) return '/design/navigation/list';
+	if ( editLink.startsWith( '/types/' ) ) return `/types/${ encodeURIComponent( postType ) }`;
+	return editLink.slice( 0, editLink.lastIndexOf( '/' ) ) || '/';
+}
 
 function SiteEditor( {
 	settings,
@@ -86,13 +155,31 @@ function SiteEditor( {
 		isPreview,
 		entityEditorPath
 	);
+	// Keep layout previews and saved template URLs working. Content editors
+	// should only edit the document, including when a block theme is active.
+	const contentOnly = Boolean( postType && postId && ! isPreview && postType !== 'wp_template' );
+	// A retained preview can still be rendering template blocks. With no
+	// template to load, core waits instead of applying the saved mode again.
+	const needsPostMode = useSelect(
+		( select ) => contentOnly && select( editorStore ).getRenderingMode() === 'template-locked',
+		[ contentOnly ]
+	);
+	const { setRenderingMode } = useDispatch( editorStore );
+	useLayoutEffect( () => {
+		if ( needsPostMode ) void setRenderingMode( 'post-only' );
+	}, [ needsPostMode, setRenderingMode ] );
 	const allEditorSettings = useMemo( () => {
 		return {
 			...settings,
 			...navigationEditorSettings,
+			...( contentOnly && {
+				supportsTemplateMode: false,
+				availableTemplates: {},
+				defaultRenderingMode: 'post-only',
+			} ),
 			isPreviewMode: isPreview,
 		};
-	}, [ settings, isPreview, navigationEditorSettings ] );
+	}, [ settings, isPreview, contentOnly, navigationEditorSettings ] );
 
 	if ( ! postType || ! postId ) {
 		return null;
@@ -102,20 +189,18 @@ function SiteEditor( {
 			<Editor
 				postType={ postType }
 				postId={ postId }
-				templateId={ templateId }
+				templateId={ contentOnly ? undefined : templateId }
 				settings={ allEditorSettings }
 				styles={ settings.styles }
 				forceDisableBlockTools={ isPreview }
 				contentRef={ contentRef }
 				iframeProps={ { tabIndex: isPreview ? -1 : 0 } }
 			>
-				<BackButton>
-					<SiteIconBackButton
-						to={
-							editLink.startsWith('/types/') ? `/types/${encodeURIComponent(postType)}` : editLink.slice(0, editLink.lastIndexOf('/')) || '/'
-						}
-					/>
-				</BackButton>
+				{ ! isPreview && (
+					<BackButton>
+						<EditorNavigation to={ backPath( postType, postId, editLink ) } />
+					</BackButton>
+				) }
 				<PreferencesModal />
 			</Editor>
 			<FullscreenMode isActive={ ! isPreview } />

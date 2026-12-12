@@ -12,7 +12,7 @@ const { AdvancedPanel: StylesAdvancedPanel } = unlock( blockEditorPrivateApis );
 
 function ScreenCSS() {
 	const description = __(
-		'Add your own CSS to customize the appearance and layout of your site.',
+		'Add CSS to change the appearance and layout.',
 		'spacepress-admin'
 	);
 
@@ -40,7 +40,7 @@ function ScreenCSS() {
 			<div className="spacepress-admin-global-styles-screen-css">
 				<Link
 					href={ __(
-						'https://developer.wordpress.org/advanced-administration/wordpress/css/',
+						'https://developer.mozilla.org/docs/Web/CSS',
 						'spacepress-admin'
 					) }
 					openInNewTab

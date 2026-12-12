@@ -1,1 +1,1 @@
-<?php return array('name' => 'theme-list', 'dependencies' => array('wp-core-data', 'wp-data'), 'moduleDependencies' => array('@spacepress-admin/core-data-next', '@spacepress-admin/views'), 'version' => 'a98bdf8abe3557a93a03');
+<?php return array('name' => 'theme-list', 'dependencies' => array(), 'moduleDependencies' => array('@wordpress/route'), 'version' => '76db64e2a2f1be60d28e');

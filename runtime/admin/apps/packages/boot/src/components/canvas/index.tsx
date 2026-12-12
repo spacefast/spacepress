@@ -14,7 +14,7 @@ import type {
 import Editor from '../editor';
 import EditorPreview from '../editor-preview';
 import FrontEndPreview from '../front-end-preview';
-import { canvasLoader } from '../app/canvas-loader';
+import { canvasLoader, EditorAssetError } from '../app/canvas-loader';
 
 // unlock() returns `any` — useLoaderData is untyped until @wordpress/route exports proper types.
 // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
@@ -106,7 +106,14 @@ const getCanvasData = async (
 	// Await the canvasLoader promise that was started during route loading.
 	// Falls back to calling canvasLoader directly if no promise was provided
 	// (e.g., for routes that don't go through the standard loader path).
-	await ( canvasLoaded ?? canvasLoader( canvas ) );
+	try {
+		await ( canvasLoaded ?? canvasLoader( canvas ) );
+	} catch ( error ) {
+		// A rejected route preload stays in loader data across Try Again.
+		// Retry it once when mounting the canvas, before resolving any post.
+		if ( ! canvasLoaded || ! ( error instanceof EditorAssetError ) ) throw error;
+		await canvasLoader( canvas );
+	}
 	const template =
 		canvas && 'getTemplate' in canvas
 			? await canvas.getTemplate?.()
@@ -132,6 +139,7 @@ export default function Canvas( {
 		from: currentRouteId,
 	} ) ?? {} ) as CanvasLoaderData;
 
+	const [ assetError, setAssetError ] = useState< EditorAssetError >();
 	const [ canvasData, setCanvasData ] = useState< {
 		isLoaded: boolean;
 		template: Record< string, unknown >[] | undefined;
@@ -152,7 +160,13 @@ export default function Canvas( {
 						} );
 					}
 				} )
-				.catch( () => {
+				.catch( ( error ) => {
+					// Mounting without block adapters can cache empty or invalid
+					// blocks. Keep the document closed until the user retries.
+					if ( error instanceof EditorAssetError ) {
+						if ( ! ignore ) setAssetError( error );
+						return;
+					}
 					// Canvas loading failed (network error, missing data,
 					// etc.). Mark as loaded so the user isn't stuck on an
 					// infinite progress bar.
@@ -168,6 +182,8 @@ export default function Canvas( {
 			ignore = true;
 		};
 	}, [ canvas, canvasLoaded ] );
+
+	if ( assetError ) throw assetError;
 
 	const { component, ...canvasProps } = ( canvas ?? {} ) as {
 		component?: typeof DefaultCanvas;

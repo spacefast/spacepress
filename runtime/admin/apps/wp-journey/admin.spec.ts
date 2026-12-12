@@ -27,6 +27,12 @@ async function login(page: Page, role: 'admin' | 'editor' | 'subscriber') {
 		page.locator('.spacepress-admin-sidebar__content').getByRole('link', { name: 'Posts', exact: true }).last()
 	).toBeVisible();
 }
+// Gutenberg remembers this preference across sessions and screen sizes.
+async function openInspector(page: Page) {
+	const toggle = page.getByRole('button', { name: 'Settings', exact: true });
+	await expect(toggle).toBeVisible();
+	if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+}
 test('normal WordPress login reaches the shipped admin and root navigation', async ({
 	page,
 }) => {
@@ -45,7 +51,7 @@ test('normal WordPress login reaches the shipped admin and root navigation', asy
 	// wp-admin's menu (which this page reads, as a wp-admin page) lists SpacePress's post types too; the
 	// sidebar shows each collection once as a flat top-level item.
 	await expect(sidebar.getByRole('link', { name: 'Events', exact: true })).toHaveCount(1);
-	await sidebar.getByRole('link', { name: 'Posts', exact: true }).click();
+	await page.getByRole('navigation', { name: 'SpacePress', exact: true }).getByRole('link', { name: 'Posts', exact: true }).click();
 	await expect(page).toHaveURL(adminAt(site, `/collections/posts`));
 	await expect(
 		page.getByRole('heading', { name: 'Posts', exact: true })
@@ -320,6 +326,8 @@ if (!subdir) {
 		page,
 		request,
 	}) => {
+		// Resizing during the return transition cancels Chromium's view snapshot.
+		await page.setViewportSize({ width: 1280, height: 800 });
 		const errors: string[] = [];
 		page.on('pageerror', (e) => errors.push(e.message));
 		const adminHeaders = {
@@ -333,6 +341,7 @@ if (!subdir) {
 		expect(event.status(), await event.text()).toBe(201);
 		const eventId = (await event.json()).data.id;
 		await page.goto(`${site}/wp-admin/new/collections/dossier/${eventId}`);
+		await openInspector(page);
 		const jsonFields = page.getByRole('button', { name: 'Fields', exact: true });
 		await expect(jsonFields).toBeVisible();
 		if ((await jsonFields.getAttribute('aria-expanded')) !== 'true') await jsonFields.click();
@@ -356,7 +365,8 @@ if (!subdir) {
 		const configuration = sections.locator('textarea');
 		await configuration.fill('unfinished layout');
 		await expect(eventSave).toBeDisabled();
-		await sections.getByRole('combobox', { name: 'Layout' }).selectOption('second');
+		await sections.getByRole('combobox', { name: 'Layout' }).click();
+		await page.getByRole('option', { name: 'second', exact: true }).click();
 		await expect(configuration).toHaveValue('null');
 		await expect(configuration).toHaveAttribute('aria-invalid', 'false');
 		await expect(eventSave).toBeEnabled();
@@ -447,6 +457,10 @@ if (!subdir) {
 		await page.getByRole('dialog').getByRole('button', { name: 'Save changes', exact: true }).click();
 		expect((await plainSaved).status()).toBe(200);
 		await expect(page).toHaveURL(adminAt(site, `/collections/events`));
+		const table = page.getByRole('table');
+		await expect(table.getByRole('columnheader', { name: 'Actions' })).toBeInViewport({ ratio: 1 });
+		await expect(table.getByRole('button', { name: 'Delete', exact: true }).first()).toBeInViewport({ ratio: 1 });
+		expect(await table.evaluate((el) => el.parentElement?.scrollWidth === el.parentElement?.clientWidth)).toBe(true);
 		const plainRead = await request.get(`${site}/wp-json/spacepress/v1/events/${plainId}`, { headers: adminHeaders });
 		expect((await plainRead.json()).data).toMatchObject({ title: 'Plain saved on leave', extra: { saved: true } });
 		expect(errors).toEqual([]);
@@ -713,6 +727,38 @@ if (!subdir) {
 		expect((await request.get(`${site}/wp-json/spacepress/v1/media/${editedImage.id}`, { headers })).status()).toBe(200);
 	});
 
+test('editing a page from its layout preview shows the document and preserves the preview preference', async ({ page, request }) => {
+    const headers = { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` };
+    const title = `Journal page ${Date.now()}`;
+    const body = 'The harbor at sunrise';
+    const created = await request.post(`${site}/wp-json/wp/v2/pages`, {
+        headers, data: { title, content: `<!-- wp:paragraph --><p>${body}</p><!-- /wp:paragraph -->`, status: 'publish' },
+    });
+    expect(created.status()).toBe(201);
+    const { id } = await created.json();
+    await login(page, 'admin');
+    await page.goto(`${site}/wp-admin/new/types/page/list/all`);
+    await page.getByRole('button', { name: title, exact: true }).click();
+    const canvas = page.frameLocator('iframe[name="editor-canvas"]');
+    const paragraph = canvas.locator('[data-type="core/paragraph"]').filter({ hasText: body });
+    await expect(paragraph).toBeVisible();
+    await page.evaluate(`wp.data.dispatch('core/preferences').set('core', 'renderingModes', {
+        [wp.data.select('core').getCurrentTheme().stylesheet]: { page: 'template-locked' }
+    })`);
+    const mode = () => page.evaluate<string>(`wp.data.select('core/editor').getRenderingMode()`);
+    await expect.poll(mode).toBe('template-locked');
+    await page.getByRole('row').filter({ hasText: title }).getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(page).toHaveURL(adminAt(site, `/types/page/edit/${id}`));
+    await expect.poll(mode).toBe('post-only');
+    await expect(paragraph).toBeEditable();
+    await paragraph.fill('The harbor at sunset');
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(paragraph).toBeVisible();
+    await page.getByRole('link', { name: 'Go back', exact: true }).click();
+    await expect.poll(mode).toBe('template-locked');
+});
+
 test('restored native WordPress routes persist settings and published content and keep classic pages reachable in SpacePress Admin', async ({ page, request }) => {
     test.setTimeout(180_000);
     const errors: string[] = [];
@@ -726,11 +772,13 @@ test('restored native WordPress routes persist settings and published content an
     const post = await created.json();
     const nativeType = await request.get(`${site}/wp-json/wp/v2/types/post?context=edit`, { headers });
     expect(nativeType.status()).toBe(200);
-    expect(await nativeType.json()).toMatchObject({
+    const postConfig = await nativeType.json();
+    expect(postConfig).toMatchObject({
         default_view: { type: 'table', titleField: 'title' },
         default_layouts: { grid: { mediaField: 'featured_mixed' } },
-        quick_edit_form: { layout: { type: 'panel' } },
+        quick_edit_form: { layout: { type: 'panel' }, fields: expect.arrayContaining(['title', 'slug']) },
     });
+    expect(postConfig.quick_edit_form.fields).not.toContainEqual(expect.objectContaining({ id: 'template' }));
     await login(page, 'admin');
     await page.goto(`${site}/wp-admin/new/types/post/list/all`);
     await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
@@ -746,14 +794,27 @@ test('restored native WordPress routes persist settings and published content an
     await page.screenshot({ path: test.info().outputPath('native-dashboard-widgets.png') });
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    const widgets = await page.goto(`${site}/wp-admin/new/?embed=1`);
+    if (!widgets) throw new Error('Missing widgets response');
+    const beforeScripts = await page.evaluate(html => {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        return { title: doc.title, shortcuts: doc.querySelectorAll('#spacepress-admin-app .sp-home').length };
+    }, await widgets.text());
+    expect(beforeScripts).toEqual({ title: 'Widgets', shortcuts: 0 });
+    await expect(page.getByRole('heading', { name: 'Widgets', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Customize', exact: true })).toBeVisible();
+    await expect(page.locator('.sp-home')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Events', exact: true })).toHaveAttribute('href', /collections(?:%2F|\/)events/);
+    await expect(page.locator('.sp-widget__loading')).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath('embedded-widgets.png'), animations: 'disabled' });
     await page.goto(`${site}/wp-admin/new/settings/general`);
     const description = `Saved through native settings ${Date.now()}`;
-    await page.getByRole('textbox', { name: 'Site description', exact: true }).fill(description);
+    await page.getByRole('textbox', { name: 'Description', exact: true }).fill(description);
     const savedSettings = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/wp/v2/settings') && response.request().method() === 'POST');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     expect((await savedSettings).status()).toBe(200);
     await page.reload();
-    await expect(page.getByRole('textbox', { name: 'Site description', exact: true })).toHaveValue(description);
+    await expect(page.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(description);
     const settings = await request.get(`${site}/wp-json/wp/v2/settings`, { headers });
     expect((await settings.json()).description).toBe(description);
     await page.screenshot({ path: test.info().outputPath('native-settings.png') });
@@ -766,26 +827,164 @@ test('restored native WordPress routes persist settings and published content an
     await expect(page.getByRole('row').filter({ hasText: 'SpacePress Admin' })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('native-plugins.png') });
     await page.goto(`${site}/wp-admin/new/design/themes`);
-    await expect(page.getByText('Twenty Twenty-Five', { exact: true }).first()).toBeVisible();
-    await page.goto(`${site}/wp-admin/new/design/styles`);
+    await expect(page).toHaveURL(adminAt(site, '/'));
+    await expect(page.getByRole('link', { name: 'Themes', exact: true })).toHaveCount(0);
+    const home = page.getByRole('navigation', { name: 'SpacePress', exact: true });
+    await page.goto(`${site}/wp-admin/new/`);
+    await expect(home.getByRole('region', { name: 'Collections' }).getByRole('link', { name: 'Events', exact: true })).toBeVisible();
+    await page.locator('.sp-home-header').getByRole('button', { name: 'Create', exact: true }).click();
+    const createEvent = page.getByRole('link', { name: 'New Event', exact: true });
+    await expect(createEvent).toHaveAttribute('href', /collections(?:%2F|\/)events(?:%2F|\/)-(?:%2F|\/)new/);
+    await page.keyboard.press('Escape');
+    await expect(createEvent).toBeHidden();
+    await expect(home.getByRole('link', { name: 'Styles', exact: true })).toBeInViewport();
+    await expect(page.getByRole('link', { name: 'Templates', exact: true })).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath('admin-home.png') });
+    await home.getByRole('link', { name: 'Styles', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Typography', exact: true })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('native-design.png') });
-    await page.goto(`${site}/wp-admin/new/design/navigation`);
+    await page.goto(`${site}/wp-admin/new/`);
+    await home.getByRole('link', { name: 'Navigation', exact: true }).click();
     await expect(page.getByRole('region', { name: 'Editor content', exact: true })).toBeVisible();
-    await expect(page.getByRole('tab', { name: 'Template Part', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await openInspector(page);
+    await expect(page.getByRole('tab', { name: 'Section', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('heading', { name: 'Header · Section', exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Go back', exact: true }))
+        .toHaveAttribute('href', /design(?:%2F|\/)navigation(?:%2F|\/)list$/);
 
-    await page.goto(`${site}/wp-admin/new/types/post/edit/${post.id}`);
+    await page.goto(`${site}/wp-admin/new/`);
+    await home.getByRole('link', { name: title, exact: true }).click();
+    await expect(page).toHaveURL(adminAt(site, `/types/post/edit/${post.id}`));
+    await expect(page).toHaveTitle(/^Edit Post — /);
+    const back = page.getByRole('link', { name: 'Go back', exact: true });
+    await expect(back).toBeVisible();
     const canvas = page.frameLocator('iframe[name="editor-canvas"]');
+    const paragraph = canvas.locator('[data-type="core/paragraph"]').filter({ hasText: 'Native WordPress public body' });
+    await expect(paragraph).toBeVisible();
+    await expect(canvas.getByText(/deprecated Classic block/)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    await paragraph.fill('Native WordPress edited body');
     await canvas.getByRole('textbox', { name: 'Add title', exact: true }).fill(`${title} saved`);
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    await expect(save).toBeEnabled();
+    await expect(save).toHaveCSS('color', 'rgb(20, 20, 20)');
+    await expect(save).toHaveCSS('background-color', 'rgb(30, 254, 87)');
+    const editorHeader = page.locator('.editor-header');
+    await editorHeader.locator('.editor-document-bar__command').click();
+    const commands = page.getByRole('dialog', { name: 'Command palette' });
+    await commands.getByRole('combobox').fill('Posts');
+    await expect(commands.getByRole('option').first()).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(commands).toBeHidden();
+    const titleStyles = () => canvas.getByRole('textbox', { name: 'Add title', exact: true })
+        .evaluate(element => getComputedStyle(element).fontFamily);
+    const siteFont = await titleStyles();
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect(editorHeader).toHaveCSS('background-color', 'rgb(20, 20, 20)');
+    await openInspector(page);
+    await expect(page.locator('.editor-sidebar')).toHaveCSS('background-color', 'rgb(20, 20, 20)');
+    await expect(save).toHaveCSS('color', 'rgb(20, 20, 20)');
+    expect(await titleStyles()).toBe(siteFont);
+    // Resizing mid-transition aborts the browser's snapshot of the old viewport.
+    await page.waitForFunction(() => !('activeViewTransition' in document && document.activeViewTransition));
+    for (const width of [320, 360]) {
+        await page.setViewportSize({ width, height: 844 });
+        await expect(save).toBeInViewport({ ratio: 1 });
+        await expect(page.getByRole('link', { name: /^Preview/ })).toBeInViewport({ ratio: 1 });
+        const options = page.getByRole('button', { name: 'Options', exact: true });
+        await expect(options).toBeInViewport({ ratio: 1 });
+        await options.click();
+        await expect(page.getByRole('menuitem', { name: 'View Post', exact: true })).toHaveAttribute('href', post.link);
+        await options.click();
+        await expect(options).toHaveAttribute('aria-expanded', 'false');
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    // Trial clicks check that the narrow toolbar doesn't cover adjacent actions.
+    await page.getByRole('button', { name: 'Document Overview', exact: true }).click({ trial: true });
+    await save.click({ trial: true });
+    await back.click();
+    await expect(page.getByRole('dialog', { name: 'Save changes before leaving?' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(canvas.getByRole('textbox', { name: 'Add title', exact: true })).toHaveText(`${title} saved`);
+    await page.waitForFunction(() => !('activeViewTransition' in document && document.activeViewTransition));
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.getByRole('button', { name: 'View', exact: true }).click();
+    await expect(page.getByRole('menuitem', { name: 'Preview in new tab' })).toBeVisible();
+    await expect(page.getByText('Show template', { exact: true })).toHaveCount(0);
+    const opened = page.context().waitForEvent('page');
+    await page.getByRole('menuitem', { name: 'Preview in new tab' }).click();
+    const preview = await opened;
+    await expect(preview.getByRole('heading', { name: `${title} saved`, exact: true })).toBeVisible();
+    const previewUrl = new URL(preview.url());
+    expect(previewUrl.origin + previewUrl.pathname).toBe(post.link);
+    expect(previewUrl.searchParams.get('preview_id')).toBe(String(post.id));
+    expect(previewUrl.searchParams.has('preview_nonce')).toBe(true);
+    await preview.close();
+    const published = await request.get(post.link);
+    expect(published.status()).toBe(200);
+    expect(await published.text()).not.toContain(`${title} saved`);
     const savedPost = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(`/wp/v2/posts/${post.id}`) && ['POST', 'PUT'].includes(response.request().method()));
     await page.getByRole('button', { name: /^(Save|Update)$/ }).last().click();
     expect((await savedPost).status()).toBe(200);
     await page.reload();
     await expect(canvas.getByRole('textbox', { name: 'Add title', exact: true })).toHaveText(`${title} saved`);
+    await expect(canvas.locator('[data-type="core/paragraph"]')).toHaveText('Native WordPress edited body');
     const publicPage = await request.get(post.link);
     expect(publicPage.status()).toBe(200);
     expect(await publicPage.text()).toContain(`${title} saved`);
     await page.screenshot({ path: test.info().outputPath('native-wordpress-editor.png') });
+
+    // An embedding dashboard supplies the sole back control and opens its own search.
+    const host = await page.context().newPage();
+    await host.setViewportSize({ width: 390, height: 844 });
+    await host.route(`${site}/editor-host`, route => route.fulfill({
+        contentType: 'text/html',
+        body: `<style>body{margin:0}iframe{width:100%;height:100%;border:0}</style>
+            <script>
+                window.addEventListener('message', ({source,origin,data}) => {
+                    if (source !== window.frames[0] || origin !== location.origin) return;
+                    if (data.type === 'spacepress:ready') {
+                        source.postMessage({type:'spacepress:shell',compact:true}, origin);
+                    }
+                    if (data.type === 'spacepress:navigate') document.title = data.action;
+                });
+            </script>
+            <iframe src="${site}/wp-admin/admin.php?page=spacepress-admin&amp;p=/types/post/edit/${post.id}&amp;embed=1"></iframe>`,
+    }));
+    await host.goto(`${site}/editor-host`);
+    const embedded = host.frameLocator('iframe');
+    const navigation = embedded.getByRole('navigation', { name: 'Dashboard', exact: true });
+    const options = embedded.getByRole('button', { name: 'Options', exact: true });
+    await options.click();
+    const publishedLink = embedded.getByRole('menuitem', { name: 'View Post', exact: true });
+    await expect(publishedLink).toHaveAttribute('href', post.link);
+    await expect(publishedLink).toHaveAttribute('target', '_blank');
+    await embedded.getByRole('menuitem', { name: 'Search', exact: true }).click();
+    await expect(host).toHaveTitle('palette');
+    await expect(embedded.getByRole('link', { name: 'Go back' })).toHaveCount(0);
+    for (const width of [430, 390, 375, 360, 320]) {
+        await host.setViewportSize({ width, height: 844 });
+        await expect(options).toBeInViewport({ ratio: 1 });
+        await expect(embedded.getByRole('link', { name: /^Preview/ })).toBeInViewport({ ratio: 1 });
+        await expect(navigation.getByRole('button', { name: 'Go back' })).toBeInViewport({ ratio: 1 });
+        await expect(embedded.getByRole('button', { name: 'Save', exact: true })).toBeInViewport({ ratio: 1 });
+    }
+    await navigation.getByRole('button', { name: 'Go back' }).click();
+    await expect(host).toHaveTitle('admin');
+    await host.close();
+
+    // A saved WordPress template URL still works without a menu entry.
+    await page.goto(`${site}/wp-admin/new/types/wp_template`);
+    await page.getByRole('link', { name: 'Single Posts', exact: true }).click();
+    await page.reload();
+    const credit = canvas.getByText('Written by', { exact: true });
+    await credit.click();
+    await credit.fill('Written for this test by');
+    const saveTemplate = page.getByRole('button', { name: 'Save', exact: true });
+    await expect(saveTemplate).toBeEnabled();
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(credit).toBeVisible();
 
     // Classic Settings pages SpacePress Admin has no screen for are in its sidebar, framed at /classic/<slug>.
     await page.goto(`${site}/wp-admin/new/`);

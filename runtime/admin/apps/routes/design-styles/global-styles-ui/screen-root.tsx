@@ -89,7 +89,7 @@ function ScreenRoot() {
 					marginBottom={ 4 }
 				>
 					{ __(
-						'Customize the appearance of specific blocks for the whole site.',
+						'Set default styles for each block type.',
 						'spacepress-admin'
 					) }
 				</Spacer>
@@ -118,7 +118,7 @@ function ScreenRoot() {
 							marginBottom={ 4 }
 						>
 							{ __(
-								'Add your own CSS to customize the appearance and layout of your site.',
+								'Add CSS to change the appearance and layout.',
 								'spacepress-admin'
 							) }
 						</Spacer>

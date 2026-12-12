@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Button, Notice, Stack, Text } from "@wordpress/ui";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { formatErrorMessage } from "../client.js";
-import { EditingObjects, type Columns, type Row } from "../model.js";
+import { EditingObjects, type Collection, type Columns, type Row } from "../model.js";
+import { instant } from "./DateTimeField.js";
 import { Fields, useFieldDrafts } from "./Fields.js";
 import { useAdminClient } from "./context.js";
+
+// Block navigation before the browser paints an edited value.
+const useClientLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 export type DocumentChangeHandle = {
   dirty: boolean;
@@ -12,8 +17,48 @@ export type DocumentChangeHandle = {
   save: () => Promise<Row | void>;
 };
 
+type DocumentHeaderProps = {
+  title: string;
+  back?: ReactNode;
+  actions?: ReactNode;
+};
+
+export function DocumentHeader({ title, back, actions }: DocumentHeaderProps) {
+  return (
+    <Stack
+      render={<header />}
+      direction="row"
+      align="center"
+      justify="space-between"
+      className="sp-ui-document-header"
+    >
+      <Stack direction="row" align="center" className="sp-ui-document-title">
+        {back}
+        <Text render={<h1 />} variant="heading-xl">
+          {title}
+        </Text>
+      </Stack>
+      {actions && (
+        <Stack
+          direction="row"
+          align="center"
+          role="group"
+          aria-label="Document actions"
+          className="sp-ui-header-actions"
+        >
+          {actions}
+        </Stack>
+      )}
+    </Stack>
+  );
+}
+
 export type DocumentFormProps = {
   fields: Columns;
+  kindType?: Collection["kindType"];
+  header?: DocumentHeaderProps;
+  group?: { legend: string; keys: readonly string[] };
+  notice?: ReactNode;
   initial: Row;
   editing: boolean;
   omit?: string[];
@@ -27,6 +72,10 @@ export type DocumentFormProps = {
 
 export function DocumentForm({
   fields,
+  kindType,
+  header,
+  group,
+  notice,
   initial,
   editing,
   omit = [],
@@ -45,8 +94,36 @@ export function DocumentForm({
   const [saved, setSaved] = useState(false);
   const [pendingSaved, setPendingSaved] = useState<Row | null>(null);
   const [objects] = useState(() => new EditingObjects());
-  const drafts = useFieldDrafts({ fields, values, objects, editing, omit, role: client.role });
+  const drafts = useFieldDrafts({
+    fields,
+    values,
+    objects,
+    editing,
+    omit,
+    role: client.role,
+  });
   const dirty = Object.keys(changes).length > 0;
+  const canSchedule = fields.status?.system && fields.publishedAt?.system;
+  const scheduleError = useCallback(
+    (row: Row, patch: Row) => {
+      if (!canSchedule || row.status !== "scheduled") return "";
+      // An unrelated edit leaves the existing schedule untouched, even if it has elapsed.
+      if (editing && !("publishedAt" in patch) && !("status" in patch)) return "";
+      const date = instant(row.publishedAt);
+      if (kindType === "table") {
+        return date && date.getTime() > Date.now()
+          ? ""
+          : "Choose a future date and time to schedule publication.";
+      }
+      // Core publishes immediately if the post date is less than one minute away.
+      return date && date.getTime() >= Date.now() + 60_000
+        ? ""
+        : "Choose a date and time at least one minute in the future to schedule publication.";
+    },
+    [canSchedule, editing, kindType],
+  );
+  const scheduleMessage = scheduleError(values, changes);
+  const valid = drafts.valid && !scheduleMessage;
   const hasPendingUploads = pendingUploads > 0;
   const saving = useRef(false);
   const pendingUploadsRef = useRef(0);
@@ -83,6 +160,12 @@ export function DocumentForm({
     }
     if (disabledRef.current || !validRef.current) throw new Error("Fix errors before saving.");
     if (saving.current) throw new Error("A save is already in progress.");
+    // The clock may have advanced since the last render, including in a host's navigation guard.
+    const message = scheduleError(valuesRef.current, changesRef.current);
+    if (message) {
+      setError(message);
+      throw new Error(message);
+    }
     saving.current = true;
     setBusy(true);
     setError("");
@@ -114,19 +197,26 @@ export function DocumentForm({
       saving.current = false;
       setBusy(false);
     }
-  }, []);
+  }, [scheduleError]);
 
-  useLayoutEffect(() => {
+  useClientLayoutEffect(() => {
     onChangeStateRef.current?.({
       dirty: dirty || hasPendingUploads || !drafts.valid,
-      valid: drafts.valid,
+      valid,
       saving: busy || hasPendingUploads,
       save: saveChanges,
     });
-  }, [dirty, drafts.valid, busy, hasPendingUploads, saveChanges]);
+  }, [dirty, drafts.valid, valid, busy, hasPendingUploads, saveChanges]);
 
   useEffect(() => {
-    if (!pendingSaved || !onSavedRef.current || dirty || busy || hasPendingUploads || !drafts.valid) {
+    if (
+      !pendingSaved ||
+      !onSavedRef.current ||
+      dirty ||
+      busy ||
+      hasPendingUploads ||
+      !drafts.valid
+    ) {
       return;
     }
     if (handledSavedRef.current === pendingSaved) return;
@@ -137,12 +227,24 @@ export function DocumentForm({
       .catch((err: unknown) => setError(formatErrorMessage(err)));
   }, [pendingSaved, dirty, busy, hasPendingUploads, drafts.valid]);
 
+  const action = (
+    <Button
+      focusableWhenDisabled={false}
+      type="submit"
+      className="sp-ui-btn sp-ui-btn-primary"
+      loading={busy}
+      loadingAnnouncement="Saving…"
+      disabled={disabled || busy || hasPendingUploads || !valid || (editing && !dirty)}
+    >
+      {label}
+    </Button>
+  );
   return (
     <form
-      className="sp-ui-form"
+      className={header ? "sp-ui-form sp-ui-document" : "sp-ui-form"}
       onSubmit={(e) => {
         e.preventDefault();
-        if (disabled || busy || pendingUploadsRef.current > 0 || !drafts.valid) return;
+        if (disabled || busy || pendingUploadsRef.current > 0 || !valid) return;
         void saveChanges()
           .then((result) => {
             if (result && onSaved) setPendingSaved(result);
@@ -150,44 +252,75 @@ export function DocumentForm({
           .catch(() => undefined);
       }}
     >
-      {error ? (
-        <div role="alert" className="sp-ui-notice sp-ui-notice-error">
-          <span>{error}</span>
-        </div>
-      ) : null}
-      {saved ? (
-        <div role="status" className="sp-ui-notice sp-ui-notice-success">
-          <span>Saved.</span>
-        </div>
-      ) : null}
-      <Fields
-        fields={fields}
-        values={values}
-        objects={objects}
-        jsonDrafts={drafts}
-        editing={editing}
-        omit={omit}
-        disabled={disabled || busy}
-        onUploadPendingChange={handleUploadPendingChange}
-        onChange={(key, v) => {
-          const nextValues = { ...valuesRef.current, [key]: v };
-          valuesRef.current = nextValues;
-          const nextChanges = { ...changesRef.current, [key]: v };
-          changesRef.current = nextChanges;
-          setValues(nextValues);
-          setChanges(nextChanges);
-          setSaved(false);
-        }}
-      />
-      <div className="sp-ui-form-actions">
-        <button
-          type="submit"
-          className="sp-ui-btn sp-ui-btn-primary"
-          disabled={disabled || busy || hasPendingUploads || !drafts.valid || (editing && !dirty)}
-        >
-          {busy ? "Saving…" : label}
-        </button>
+      {header && (
+        <DocumentHeader
+          {...header}
+          actions={
+            <>
+              {saved && (
+                <Notice.Root
+                  intent="success"
+                  icon={null}
+                  spokenMessage={null}
+                  role="status"
+                  className="sp-ui-notice sp-ui-saved"
+                >
+                  <span>Saved.</span>
+                </Notice.Root>
+              )}
+              {header.actions}
+              {action}
+            </>
+          }
+        />
+      )}
+      <div className={header ? "sp-ui-document-content" : "sp-ui-form-content"}>
+        {notice}
+        {scheduleMessage || error ? (
+          <Notice.Root
+            intent="error"
+            spokenMessage={null}
+            icon={null}
+            role="alert"
+            className="sp-ui-notice sp-ui-notice-error"
+          >
+            <span>{scheduleMessage || error}</span>
+          </Notice.Root>
+        ) : null}
+        {saved && !header ? (
+          <Notice.Root
+            intent="success"
+            spokenMessage={null}
+            icon={null}
+            role="status"
+            className="sp-ui-notice sp-ui-notice-success"
+          >
+            <span>Saved.</span>
+          </Notice.Root>
+        ) : null}
+        <Fields
+          fields={fields}
+          group={group}
+          values={values}
+          objects={objects}
+          jsonDrafts={drafts}
+          editing={editing}
+          omit={omit}
+          disabled={disabled || busy}
+          onUploadPendingChange={handleUploadPendingChange}
+          onChange={(key, v) => {
+            const nextValues = { ...valuesRef.current, [key]: v };
+            valuesRef.current = nextValues;
+            const nextChanges = { ...changesRef.current, [key]: v };
+            changesRef.current = nextChanges;
+            setValues(nextValues);
+            setChanges(nextChanges);
+            if (scheduleMessage) setError("");
+            setSaved(false);
+          }}
+        />
       </div>
+      {!header && <div className="sp-ui-form-actions">{action}</div>}
     </form>
   );
 }

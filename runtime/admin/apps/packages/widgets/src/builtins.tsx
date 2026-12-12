@@ -9,10 +9,7 @@ import {
 	store as storeIcon,
 } from '@wordpress/icons';
 import { RouterLink } from '@spacepress-admin/admin-toolkit';
-import {
-	store as spAdminStore,
-	type StoreSelectors,
-} from '@spacepress-admin/boot';
+import { store as spAdminStore } from '@spacepress-admin/boot';
 import type {
 	DashboardWidgetType,
 	WidgetRenderProps,
@@ -381,13 +378,15 @@ function DraftsQueueWidget({ setBadge, setError }: WidgetRenderProps) {
 }
 
 /**
- * 4. App & Site Status: live schema summary + quick links to Design, Globals, Identity, Settings.
+ * 4. App Status: live schema summary + quick links to Design, Globals, Identity, Settings.
  */
 function AppStatusWidget() {
-	const context = useSelect(
-		(select) =>
-			(select(spAdminStore) as StoreSelectors).getDashboardContext(),
-		[]
+	const { context, menu } = useSelect((select) => {
+		const admin = select(spAdminStore);
+		return { context: admin.getDashboardContext(), menu: admin.getMenuItems() };
+	}, []);
+	const links = menu.filter(({ id, to }) =>
+		to && ['design-styles', 'users-identity', 'settings'].includes(id)
 	);
 	const [summary, setSummary] = useState<{
 		collections: number;
@@ -441,7 +440,7 @@ function AppStatusWidget() {
 			<dl className="sp-widget__summary">
 				<div className="sp-widget__summary-row">
 					<dt>Runtime</dt>
-					<dd>{context?.managed ? 'SpaceFast Managed' : 'Self-Hosted'}</dd>
+					<dd>{context?.managed ? 'Spacefast Managed' : 'Self-Hosted'}</dd>
 				</div>
 				{Array.isArray(context?.dashboards) && context.dashboards.length > 0 && (
 					<div className="sp-widget__summary-row">
@@ -451,22 +450,16 @@ function AppStatusWidget() {
 				)}
 			</dl>
 			<div className="sp-widget__quick-links">
-				<RouterLink className="sp-widget__link-chip" to="/styles">
-					Design
-				</RouterLink>
+				{links.map(({ id, to, label }) => (
+					<RouterLink key={id} className="sp-widget__link-chip" to={to}>
+						{label}
+					</RouterLink>
+				))}
 				{summary && summary.globals > 0 && (
 					<RouterLink className="sp-widget__link-chip" to="/globals">
 						Globals
 					</RouterLink>
 				)}
-				{context?.identity_active && (
-					<RouterLink className="sp-widget__link-chip" to="/identity">
-						Identity
-					</RouterLink>
-				)}
-				<RouterLink className="sp-widget__link-chip" to="/settings/general">
-					Settings
-				</RouterLink>
 			</div>
 		</div>
 	);
@@ -603,8 +596,8 @@ export const BUILTIN_WIDGET_TYPES: DashboardWidgetType<unknown>[] = [
 	},
 	{
 		name: 'sp/app-status',
-		title: 'Site & App Status',
-		description: 'Schema overview and shortcuts to site settings.',
+		title: 'App Status',
+		description: 'Schema overview and shortcuts to settings.',
 		icon: globe,
 		example: {},
 		defaults: { width: 2, height: 2 },

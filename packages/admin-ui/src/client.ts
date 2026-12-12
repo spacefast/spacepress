@@ -122,6 +122,8 @@ export type SpacepressAdminClientOptions = {
   readable?: string[];
   /** Optional preloaded `/wp-json/spacepress/v1` describe payload. */
   initialSchema?: unknown;
+  /** Already validated bootstrap for hosts that cache the parsed schema. */
+  parsedSchema?: Schema;
 };
 
 /**
@@ -146,7 +148,9 @@ export class SpacepressAdminClient {
     this.nativeMap = options.native ?? {};
     this.inferNativePostEditor = options.inferNativePostEditor ?? false;
     this.readable = options.readable;
-    if (options.initialSchema !== undefined) {
+    if (options.parsedSchema) {
+      this.schemaPromise = Promise.resolve(options.parsedSchema);
+    } else if (options.initialSchema !== undefined) {
       try {
         this.schemaPromise = Promise.resolve(parseDescribedSchema(options.initialSchema));
       } catch {
@@ -329,7 +333,7 @@ export class SpacepressAdminClient {
     );
   }
 
-  async list(c: Collection, opts: ListOptions): Promise<ListResult> {
+  async list(c: Collection, opts: ListOptions, signal?: AbortSignal): Promise<ListResult> {
     const q = new URLSearchParams();
     const isNative = Boolean(this.nativeConfig(c.name));
     if (isNative) {
@@ -373,10 +377,26 @@ export class SpacepressAdminClient {
         q.set("orderBy", `${opts.direction === "asc" ? "" : "-"}${opts.orderBy}`);
       }
     }
-    const result = await this.requestRaw({
-      path: this.targetPath(c.name, `?${q}`),
-      ...(isNative ? { needsHeaders: true } : {}),
-    });
+    let result: AdminResponse;
+    try {
+      result = await this.requestRaw({
+        signal,
+        path: this.targetPath(c.name, `?${q}`),
+        ...(isNative ? { needsHeaders: true } : {}),
+      });
+    } catch (error) {
+      // A deleted last page is empty on the facade but out of range on the posts API.
+      if (
+        isNative &&
+        opts.page > 1 &&
+        error instanceof AdminApiError &&
+        error.status === 400 &&
+        error.code === "rest_post_invalid_page_number"
+      ) {
+        return { rows: [], hasMore: false };
+      }
+      throw error;
+    }
     const envelope = !isNative && isRow(result.body) ? result.body : null;
     const cursor = envelope ? (text(envelope.cursor) ?? text(envelope.nextCursor)) : undefined;
     const rows = isNative ? result.body : unwrapEnvelope(result.body);
@@ -400,24 +420,25 @@ export class SpacepressAdminClient {
     };
   }
 
-  async read(c: Collection, id: string): Promise<{ row: Row; editable: boolean }> {
+  async read(c: Collection, id: string, signal?: AbortSignal): Promise<{ row: Row; editable: boolean }> {
     const one = `/${encodeURIComponent(id)}`;
     let editable = allowed(c.access.update, this.currentRole);
     const nativeTransport = this.nativeConfig(c.name);
     if (!nativeTransport) {
-      const payload = await this.requestJson({ path: this.targetPath(c.name, one) });
+      const payload = await this.requestJson({ path: this.targetPath(c.name, one), signal });
       return { row: object(unwrapEnvelope(payload)), editable };
     }
     const basePath = `${nativeTransport.path}${one}`;
     let value: unknown;
     try {
       value = await this.requestJson({
+        signal,
         path: `${basePath}?context=${editable ? "edit" : "view"}`,
       });
     } catch (error: unknown) {
       const status = error instanceof AdminApiError ? error.status : undefined;
       if (!editable || (status !== 401 && status !== 403)) throw error;
-      value = await this.requestJson({ path: `${basePath}?context=view` });
+      value = await this.requestJson({ path: `${basePath}?context=view`, signal });
       editable = false;
     }
     return { row: this.fromNative(c, value), editable };
@@ -456,8 +477,9 @@ export class SpacepressAdminClient {
     return object(unwrapEnvelope(payload));
   }
 
-  async searchMedia(search: string): Promise<Array<{ value: string; label: string }>> {
+  async searchMedia(search: string, signal?: AbortSignal): Promise<Array<{ value: string; label: string }>> {
     const response = await this.requestJson({
+      signal,
       path: `/wp/v2/media?per_page=30&search=${encodeURIComponent(search)}`,
     });
     if (!Array.isArray(response)) throw new Error("Expected media results.");

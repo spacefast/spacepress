@@ -64,7 +64,7 @@ export default function ShadowsPanel() {
 			<ScreenHeader
 				title={ __( 'Shadows', 'spacepress-admin' ) }
 				description={ __(
-					'Manage and create shadow styles for use across the site.',
+					'Create and edit shadow styles.',
 					'spacepress-admin'
 				) }
 			/>
@@ -82,7 +82,7 @@ export default function ShadowsPanel() {
 					) }
 					{ themeShadows && themeShadows.length > 0 && (
 						<ShadowList
-							label={ __( 'Theme', 'spacepress-admin' ) }
+							label={ __( 'Included', 'spacepress-admin' ) }
 							shadows={ themeShadows || [] }
 							category="theme"
 						/>

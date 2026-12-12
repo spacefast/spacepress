@@ -45,8 +45,9 @@ import {
 import { store as noticesStore, SnackbarNotices } from '@wordpress/notices';
 import { PluginArea } from '@wordpress/plugins';
 import Sidebar from '../sidebar';
-import { useCommands } from '../commands';
+import { useCommands, useHostCommands } from '../commands';
 import './style.scss';
+import './admin-theme.scss';
 import { ErrorBoundary } from '../error-boundary';
 import { buildSitemapData, preloadSitemapData } from '../../utils/sitemap-context';
 import { store as rootStore } from '../../store';
@@ -84,13 +85,22 @@ function useDocumentTitleManager( currentRouteId: string ) {
 
 	// eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call
 	const loaderData = useLoaderData( { from: currentRouteId } ) as
-		| { title?: unknown }
+		| { title?: unknown; canvas?: { postType?: string } }
 		| undefined;
 	const rawTitle: unknown = loaderData?.title;
-	const routeTitle = typeof rawTitle === 'string' ? rawTitle : undefined;
+	// Post list menu links end in /list, so they cannot label sibling
+	// edit and create routes. Use the registered, localized action label.
+	const editorType = /^\/types\/[^/]+\/(new$|edit\/)/.test( pathname )
+		? loaderData?.canvas?.postType
+		: undefined;
 
 	const { fullTitle, leafTitle } = useSelect(
 		( select ) => {
+			let routeTitle = typeof rawTitle === 'string' ? rawTitle : undefined;
+			if ( ! routeTitle && editorType ) {
+				const labels = select( coreStore ).getPostType( editorType )?.labels;
+				routeTitle = pathname.endsWith( '/new' ) ? labels?.add_new_item : labels?.edit_item;
+			}
 			const menuItems = select( rootStore ).getMenuItems();
 			const match = findClosestMenuItem( pathname, menuItems );
 			const base = select( coreStore ).getEntityRecord< UnstableBase >(
@@ -106,7 +116,7 @@ function useDocumentTitleManager( currentRouteId: string ) {
 				// If the closest menu match's label differs from the route title,
 				// use it as the parent breadcrumb section.
 				let pageTitle = routeTitle;
-				if ( match?.label && match.label !== routeTitle ) {
+				if ( match?.label && match.to !== '/' && match.label !== routeTitle ) {
 					pageTitle = `${ routeTitle } \u2039 ${ match.label }`;
 				}
 				return {
@@ -133,7 +143,7 @@ function useDocumentTitleManager( currentRouteId: string ) {
 				leafTitle: match.label,
 			};
 		},
-		[ pathname, routeTitle ]
+		[ pathname, rawTitle, editorType ]
 	);
 
 	useLayoutEffect( () => {
@@ -170,6 +180,7 @@ function Root() {
 	const currentRouteId = String( matches.at( -1 )?.routeId ?? '' );
 	useDocumentTitleManager( currentRouteId );
 	useCommands();
+	useHostCommands();
 
 	// eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
 	const { createErrorNotice } = useDispatch( noticesStore );
@@ -199,6 +210,7 @@ function Root() {
 
 	// Embed mode: the host frame shows its own navigation, so the admin shows none.
 	const embedded = isEmbedded();
+	const showCanvasDrawer = canvas?.isPreview && isMobileViewport && ! embedded;
 	useEffect( () => {
 		announceRoute( location.pathname );
 	}, [ location.pathname ] );
@@ -233,20 +245,7 @@ function Root() {
 	const content = (
 		<>
 			<EntityValidityProvider>
-				{
-					// The outer theme provider sets all the settings, but hardcodes the
-					// the background to `#f8f8f8`. Because of the `isRoot` property,
-					// ThemeProvider affects all portalled content that is not wrapped in
-					// a ThemeProvider itself (such as legacy wp components), forcing it to
-					// appear in a "light" color scheme.
-				 }
-				<ThemeProvider
-					isRoot
-					color={ {
-						...themeColorSettings.sidebar,
-						background: '#f8f8f8',
-					} }
-				>
+				<ThemeProvider isRoot color={ themeColorSettings.app } cornerRadius="moderate">
 					<NavigationProgressBar />
 					{
 						// The inner ThemeProvider applies the chosen scheme to its children
@@ -372,8 +371,7 @@ function Root() {
 										color={ themeColorSettings.app }
 									>
 										<div className="spacepress-admin-layout__canvas-container">
-											{ canvas.isPreview &&
-												isMobileViewport && (
+											{ showCanvasDrawer && (
 													<div className="spacepress-admin-layout__mobile-sidebar-drawer">
 														<IconButton
 															variant="minimal"
@@ -399,8 +397,7 @@ function Root() {
 														'is-full-canvas':
 															! canvas.isPreview,
 														'has-mobile-drawer':
-															canvas.isPreview &&
-															isMobileViewport,
+															showCanvasDrawer,
 													}
 												) }
 											>

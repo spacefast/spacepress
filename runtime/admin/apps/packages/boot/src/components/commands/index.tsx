@@ -1,9 +1,10 @@
 import { useNavigate } from '@wordpress/route';
 // @ts-expect-error Commands package is not typed yet.
-import { useCommandLoader } from '@wordpress/commands';
-import { useMemo } from '@wordpress/element';
+import { useCommandLoader, store as commandsStore } from '@wordpress/commands';
+import { useMemo, useLayoutEffect, useRef } from '@wordpress/element';
 import { __, _x, sprintf } from '@wordpress/i18n';
-import { useSelect } from '@wordpress/data';
+import { connectNavigation, requestNavigation, useNavigationHost } from '../../host-navigation';
+import { useRegistry, useSelect } from '@wordpress/data';
 import { wrapIcon } from '../items';
 import { store as spAdminStore } from '../../store';
 
@@ -100,4 +101,28 @@ export function useCommands() {
 		hook: useNavigateLoader,
 	} );
 	return null;
+}
+
+// Observe the command store so both the document bar and Gutenberg's own
+// shortcut use the host palette. Gutenberg still owns inline link shortcuts.
+export function useHostCommands() {
+	const registry = useRegistry();
+	const host = useNavigationHost();
+	const local = useRef( false );
+	useLayoutEffect( () => connectNavigation( () => {
+		local.current = true;
+		registry.dispatch( commandsStore ).open();
+	} ), [ registry ] );
+
+	useLayoutEffect( () => {
+		if ( ! host ) return;
+		return registry.subscribe( () => {
+			if ( ! registry.select( commandsStore ).isOpen() ) {
+				local.current = false;
+			} else if ( ! local.current ) {
+				registry.dispatch( commandsStore ).close();
+				requestNavigation( 'palette' );
+			}
+		}, commandsStore );
+	}, [ host, registry ] );
 }

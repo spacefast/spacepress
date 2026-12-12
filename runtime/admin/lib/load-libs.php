@@ -79,6 +79,7 @@ require_once __DIR__ . '/classic-route.php';
 // Default SpacePress Admin menu registration.
 require_once __DIR__ . '/spacepress-admin-menu.php';
 require_once __DIR__ . '/menu.php';
+require_once __DIR__ . '/home.php';
 
 // Screens declared once for both admins.
 require_once __DIR__ . '/screens.php';

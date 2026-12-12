@@ -34,6 +34,28 @@ function sp_admin_register_default_view_arg_for_post_type( $args, $post_type ) {
 	);
 
 	$quick_edit_form = (object) array();
+	if ( in_array( $post_type, array( 'post', 'page', 'wp_template' ), true ) ) {
+		$quick_edit_form = array(
+			'layout' => array( 'type' => 'panel' ),
+			'fields' => array(
+				'title',
+				array(
+					'id'     => 'featured_media',
+					'layout' => array( 'type' => 'regular' ),
+				),
+				array(
+					'id'       => 'status',
+					'label'    => __( 'Status & Visibility', 'spacepress-admin' ),
+					'children' => array( 'status', 'password' ),
+				),
+				'author',
+				'date',
+				'slug',
+				'parent',
+				'comment_status',
+			),
+		);
+	}
 
 	// Configure post type specific layouts.
 	switch ( $post_type ) {
@@ -54,34 +76,6 @@ function sp_admin_register_default_view_arg_for_post_type( $args, $post_type ) {
 					'fields'       => array( 'author', 'status' ),
 					'mediaField'   => 'featured_media',
 					'groupByField' => null,
-				),
-			);
-			$quick_edit_form        = array(
-				'layout' => array( 'type' => 'panel' ),
-				'fields' => array(
-					'title',
-					array(
-						'id'     => 'featured_media',
-						'layout' => array( 'type' => 'regular' ),
-					),
-					array(
-						'id'       => 'status',
-						'label'    => __( 'Status & Visibility', 'spacepress-admin' ),
-						'children' => array( 'status', 'password' ),
-					),
-					'author',
-					'date',
-					'slug',
-					'parent',
-					'comment_status',
-					array(
-						'id'     => 'template',
-						'label'  => __( 'Template', 'spacepress-admin' ),
-						'layout' => array(
-							'type'          => 'regular',
-							'labelPosition' => 'side',
-						),
-					),
 				),
 			);
 			break;
@@ -106,34 +100,6 @@ function sp_admin_register_default_view_arg_for_post_type( $args, $post_type ) {
 				),
 				'grid'  => array( 'fields' => array() ),
 				'list'  => array( 'fields' => array( 'status' ) ),
-			);
-			$quick_edit_form        = array(
-				'layout' => array( 'type' => 'panel' ),
-				'fields' => array(
-					'title',
-					array(
-						'id'     => 'featured_media',
-						'layout' => array( 'type' => 'regular' ),
-					),
-					array(
-						'id'       => 'status',
-						'label'    => __( 'Status & Visibility', 'spacepress-admin' ),
-						'children' => array( 'status', 'password' ),
-					),
-					'author',
-					'date',
-					'slug',
-					'parent',
-					'comment_status',
-					array(
-						'id'     => 'template',
-						'label'  => __( 'Template', 'spacepress-admin' ),
-						'layout' => array(
-							'type'          => 'regular',
-							'labelPosition' => 'side',
-						),
-					),
-				),
 			);
 			break;
 
@@ -369,35 +335,7 @@ function sp_admin_register_default_view_arg_for_post_type( $args, $post_type ) {
 	} elseif ( 'wp_template' === $post_type ) {
 		$args['default_view']    = $default_view;
 		$args['default_layouts'] = $default_layouts;
-		// TODO: we need to define the right fields for the quick edit form for wp_template.
-		$args['quick_edit_form'] = array(
-			'layout' => array( 'type' => 'panel' ),
-			'fields' => array(
-				'title',
-				array(
-					'id'     => 'featured_media',
-					'layout' => array( 'type' => 'regular' ),
-				),
-				array(
-					'id'       => 'status',
-					'label'    => __( 'Status & Visibility', 'spacepress-admin' ),
-					'children' => array( 'status', 'password' ),
-				),
-				'author',
-				'date',
-				'slug',
-				'parent',
-				'comment_status',
-				array(
-					'id'     => 'template',
-					'label'  => __( 'Template', 'spacepress-admin' ),
-					'layout' => array(
-						'type'          => 'regular',
-						'labelPosition' => 'side',
-					),
-				),
-			),
-		);
+		$args['quick_edit_form'] = $quick_edit_form;
 	} else {
 		$args['default_view']    = array();
 		$args['default_layouts'] = array();

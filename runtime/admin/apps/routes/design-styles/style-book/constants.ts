@@ -4,13 +4,13 @@ import type { Category, ColorGroup } from './types';
 export const STYLE_BOOK_COLOR_GROUPS: ColorGroup[] = [
 	{
 		slug: 'theme-colors',
-		title: __( 'Theme Colors', 'spacepress-admin' ),
+		title: __( 'Included Colors', 'spacepress-admin' ),
 		origin: 'theme',
 		type: 'colors',
 	},
 	{
 		slug: 'theme-gradients',
-		title: __( 'Theme Gradients', 'spacepress-admin' ),
+		title: __( 'Included Gradients', 'spacepress-admin' ),
 		origin: 'theme',
 		type: 'gradients',
 	},
@@ -52,7 +52,7 @@ export const STYLE_BOOK_THEME_SUBCATEGORIES: Omit<
 >[] = [
 	{
 		slug: 'site-identity',
-		title: __( 'Site Identity', 'spacepress-admin' ),
+		title: __( 'Identity', 'spacepress-admin' ),
 		blocks: [ 'core/site-logo', 'core/site-title', 'core/site-tagline' ],
 	},
 	{
@@ -121,7 +121,7 @@ export const STYLE_BOOK_CATEGORIES: Category[] = [
 	},
 	{
 		slug: 'theme',
-		title: __( 'Theme', 'spacepress-admin' ),
+		title: __( 'Page Elements', 'spacepress-admin' ),
 		subcategories: STYLE_BOOK_THEME_SUBCATEGORIES,
 	},
 	{

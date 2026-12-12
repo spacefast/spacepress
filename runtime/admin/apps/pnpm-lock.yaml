@@ -242,6 +242,13 @@ importers:
         version: 5.9.3
 
   ../../../packages/admin-ui:
+    dependencies:
+      '@wordpress/icons':
+        specifier: 15.5.0
+        version: 15.5.0(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@wordpress/ui':
+        specifier: 0.21.0
+        version: 0.21.0(@date-fns/tz@1.5.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(esbuild@0.25.12)(postcss@8.5.32)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
     devDependencies:
       '@types/react':
         specifier: 18.3.27
@@ -691,6 +698,9 @@ importers:
       '@wordpress/block-serialization-default-parser':
         specifier: 5.54.0
         version: 5.54.0
+      '@wordpress/blocks':
+        specifier: 15.27.0
+        version: 15.27.0(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@wordpress/commands':
         specifier: 1.54.0
         version: 1.54.0(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(esbuild@0.25.12)(postcss@8.5.32)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -1433,6 +1443,9 @@ importers:
       '@spacepress-admin/widgets':
         specifier: workspace:*
         version: link:../../packages/widgets
+      '@spacepress/admin-ui':
+        specifier: workspace:*
+        version: link:../../../../../packages/admin-ui
       '@wordpress/components':
         specifier: 40.0.0
         version: 40.0.0(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(esbuild@0.25.12)(postcss@8.5.32)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -5420,6 +5433,7 @@ packages:
   glob@13.0.6:
     resolution: {integrity: sha512-Wjlyrolmm8uDpm/ogGyXZXb1Z+Ca2B8NbJwqBVg0axK9GbBeoS7yGV6vjXnYdGm6X53iehEuxxbyiKp8QmN4Vw==}
     engines: {node: 18 || 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   graceful-fs@4.2.11:
     resolution: {integrity: sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==}

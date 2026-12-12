@@ -8,6 +8,7 @@ type Style = {
 type InlineStyle = string | string[];
 
 type Script = {
+	type?: 'module';
 	src: string;
 	deps?: string[];
 	version?: string;
@@ -191,6 +192,25 @@ async function performScriptLoad(
 	parallel = [];
 }
 
+// Browsers cache failed module fetches for the life of a document. Give
+// only failed entry points a fresh URL on the next attempt, preserving the
+// site's content version and the identity of already evaluated modules.
+const failedImports = new Map< string, number >();
+
+async function loadBlockAdapter( script: Script ) {
+	const url = new URL( script.src, document.baseURI );
+	if ( script.version ) url.searchParams.set( 'ver', script.version );
+	const key = url.href;
+	const attempt = failedImports.get( key ) ?? 0;
+	if ( attempt ) url.searchParams.set( 'sp-retry', String( attempt ) );
+	try {
+		await import( /* webpackIgnore: true */ url.href );
+	} catch ( error ) {
+		failedImports.set( key, attempt + 1 );
+		throw error;
+	}
+}
+
 // Main async function to load all assets and return editor settings
 async function loadAssets(
 	scriptsData: Record< string, Script >,
@@ -219,8 +239,13 @@ async function loadAssets(
 
 	// Load scripts in dependency order
 	const scriptElements: HTMLScriptElement[] = [];
+	const adapters: Promise< void >[] = [];
 
 	for ( const handle of orderedScripts ) {
+		if ( scriptsData[ handle ].type === 'module' ) {
+			adapters.push( loadBlockAdapter( scriptsData[ handle ] ) );
+			continue;
+		}
 		const beforeInline = inlineScripts.before?.[ handle ];
 		if ( beforeInline ) {
 			scriptElements.push(
@@ -238,6 +263,10 @@ async function loadAssets(
 		}
 	}
 
+	// The editor endpoint emits self-contained block adapters. Don't run
+	// registration scripts or parse saved HTML until every adapter can
+	// reproduce it. This also keeps retries from executing classic scripts twice.
+	await Promise.all( adapters );
 	const scriptsPromise = performScriptLoad( scriptElements, document.body );
 
 	await Promise.all( [ Promise.all( stylePromises ), scriptsPromise ] );

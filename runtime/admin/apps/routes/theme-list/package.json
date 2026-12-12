@@ -4,6 +4,7 @@
 	"private": true,
 	"route": {
 		"path": "/design/themes",
+		"beforeLoad": true,
 		"staticData": {
 			"telemetry": {
 				"surfaceArea": "theme_list",

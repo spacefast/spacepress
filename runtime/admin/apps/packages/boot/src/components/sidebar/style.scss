@@ -41,3 +41,10 @@
 	padding: variables.$grid-unit * 2.5 variables.$grid-unit-20
 		variables.$grid-unit-20 variables.$grid-unit-20;
 }
+
+// Align the text in mixed sections. Text-only sections need no icon gutter.
+.spacepress-admin-sidebar__section:has(.spacepress-admin-sidebar__item-label:not(:first-child)) {
+	.spacepress-admin-sidebar__item-label:first-child {
+		padding-inline-start: variables.$grid-unit-40;
+	}
+}

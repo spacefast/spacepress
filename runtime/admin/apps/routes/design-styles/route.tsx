@@ -1,3 +1,4 @@
+import { canPreviewHome } from './home-preview';
 import { resolveSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 import StyleBook from './style-book';
@@ -13,9 +14,7 @@ export const route = {
 			await resolveSelect(
 				coreStore
 			).__experimentalGetCurrentGlobalStylesId();
-		// A classic theme may not have a global styles ID, in which case we
-		// default to the StyleBook canvas.
-		if ( search.preview === 'stylebook' || ! globalStylesId ) {
+		if ( ! canPreviewHome() || search.preview === 'stylebook' || ! globalStylesId ) {
 			return {
 				postType: 'wp_global_styles',
 				postId: globalStylesId,
@@ -23,8 +22,8 @@ export const route = {
 				isPreview: true,
 			};
 		}
-		// Default to homepage preview
-		return { isPreview: true };
+		// The preview reflects style changes without opening the underlying template.
+		return { isPreview: true, editLink: null };
 	},
 	inspector: async () => {
 		// Only display the inspector if the theme has a global styles ID.

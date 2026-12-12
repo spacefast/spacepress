@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 
 import { SpacepressAdminClient, type AdminRequest, type AdminResponse } from "./client.js";
-import { CollectionList, type CollectionListQuery } from "./components/CollectionList.js";
+import { CollectionList, CollectionListView, type CollectionListQuery } from "./components/CollectionList.js";
 import {
   CollectionOverview,
   EditDocumentView,
@@ -50,6 +50,26 @@ const SAMPLE_COLLECTION: Collection = {
     featured: { type: "boolean", default: { value: false } },
     authorId: { type: "integer", references: { collection: "authors", column: "id" } },
     meta: { type: "json" },
+  }),
+};
+
+const NOTES: Collection = {
+  name: "notes",
+  label: "Notes",
+  primaryKey: "id",
+  title: "title",
+  kindType: "post",
+  access: { create: "editor", update: "editor" },
+  columns: columns({
+    title: { type: "text" },
+    status: {
+      type: "text",
+      system: true,
+      notNull: true,
+      enum: ["draft", "published", "scheduled"],
+      default: { value: "published" },
+    },
+    publishedAt: { type: "timestamp", system: true },
   }),
 };
 
@@ -120,12 +140,283 @@ describe("@spacepress/admin-ui components", () => {
       featured: false,
     });
 
-    await user.click(screen.getByRole("button", { name: "Clear Author Id" }));
+    await user.click(combo);
+    await user.keyboard("{Control>}a{/Control}Grace");
+    const replacement = await screen.findByRole("option", { name: "Grace Hopper" });
+    expect(combo).toHaveValue("Grace");
+    await user.click(replacement);
+    expect(combo).toHaveValue("Grace Hopper");
+    expect(JSON.parse(screen.getByTestId("values").textContent ?? "").authorId).toBe(7);
+
+    const clear = screen.getByRole("button", { name: "Clear Author Id" });
+    await user.click(combo);
+    await user.keyboard("{Control>}a{/Control}Ada");
+    expect(combo).toHaveValue("Ada");
+    await user.click(clear);
     expect(combo).toHaveValue("");
     expect(JSON.parse(screen.getByTestId("values").textContent ?? "")).toEqual({
       authorId: null,
       featured: false,
     });
+  });
+
+  test("DocumentForm submits scalar, boolean and multi-value choices as schema values", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const saved: Row[] = [];
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <DocumentForm
+          fields={columns({
+            status: { type: "text", enum: ["draft", "published"] },
+            featured: { type: "boolean" },
+            tags: { type: "select", multiple: true, enum: ["news", "guide"] },
+          })}
+          initial={{ status: "draft", featured: false, tags: ["news"] }}
+          editing
+          disabled={false}
+          submit={async (changes) => { saved.push(changes); }}
+        />
+      </AdminClientProvider>,
+    );
+
+    await user.click(screen.getByRole("checkbox", { name: "Featured" }));
+    await user.click(screen.getByRole("combobox", { name: "Status" }));
+    await user.click(await screen.findByRole("option", { name: "published" }));
+    expect(screen.getByRole("combobox", { name: "Status" })).toHaveTextContent("published");
+    const tags = screen.getByRole("combobox", { name: "Tags" });
+    await user.type(tags, "gui");
+    await user.click(await screen.findByRole("option", { name: "guide" }));
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(saved).toEqual([
+      { status: "published", featured: true, tags: ["news", "guide"] },
+    ]));
+  });
+
+  test("Published At shows local time and changes the UTC value only on explicit edits", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const changes: unknown[] = [];
+    const user = userEvent.setup();
+    const utc = "2026-07-12T23:15:39";
+    const local = new Date(utc + "Z");
+    render(
+      <AdminClientProvider client={client}>
+        <Fields
+          fields={columns({ publishedAt: { type: "timestamp", system: true } })}
+          values={{ publishedAt: utc }}
+          onChange={(_, value) => changes.push(value)}
+        />
+      </AdminClientProvider>,
+    );
+    const trigger = screen.getByRole("button", { name: /Published At/ });
+    expect(trigger).toHaveTextContent(
+      local.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }),
+    );
+    await user.click(trigger);
+    const time = await screen.findByLabelText("Time");
+    expect(time).toHaveValue(local.toTimeString().slice(0, 8));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(screen.queryByLabelText("Time")).not.toBeInTheDocument());
+    expect(changes).toEqual([]);
+    await user.click(trigger);
+    const staged = await screen.findByLabelText("Time");
+    await user.click(staged);
+    fireEvent.change(staged, { target: { value: "16:37:29" } });
+    expect(fireEvent.keyDown(staged, { key: "Enter" })).toBe(false);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByLabelText("Time")).not.toBeInTheDocument());
+    expect(changes).toEqual([]);
+    await user.click(trigger);
+    const clock = await screen.findByLabelText("Time");
+    expect(clock).toHaveValue(local.toTimeString().slice(0, 8));
+    await user.click(within(screen.getByRole("application")).getByText("21"));
+    fireEvent.change(clock, { target: { value: "16:37:29" } });
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    local.setDate(21);
+    local.setHours(16, 37, 29);
+    expect(changes).toEqual([local.toISOString()]);
+  });
+
+  test("editing minutes keeps the saved occurrence of a repeated local hour", async () => {
+    // With TZ=America/New_York, this is the second 01:30 after the clocks fall back.
+    const saved = "2017-11-05T06:30:00.123Z";
+    const edited = "2017-11-05T06:45:00.123Z";
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const changes: unknown[] = [];
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <Fields
+          fields={NOTES.columns}
+          values={{ publishedAt: saved }}
+          onChange={(_, value) => changes.push(value)}
+        />
+      </AdminClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: /Published At/ }));
+    fireEvent.change(await screen.findByLabelText("Time"), {
+      target: { value: new Date(edited).toTimeString().slice(0, 8) },
+    });
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(changes).toEqual([edited]);
+  });
+
+  test("an overdue schedule permits a title patch but clearing the date requires leaving Scheduled", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const sent: Row[] = [];
+    const states: DocumentChangeHandle[] = [];
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <DocumentForm
+          fields={NOTES.columns}
+          kindType="table"
+          initial={{ title: "Old", status: "scheduled", publishedAt: "2017-11-05T06:30:00Z" }}
+          editing
+          disabled={false}
+          submit={async (changes) => { sent.push(changes); }}
+          onChangeState={(state) => states.push(state)}
+        />
+      </AdminClientProvider>,
+    );
+    const save = screen.getByRole("button", { name: "Save changes" });
+    await user.type(screen.getByRole("textbox", { name: "Title" }), " news");
+    expect(save).toBeEnabled();
+    await act(async () => { await states.at(-1)?.save(); });
+    expect(sent).toEqual([{ title: "Old news" }]);
+
+    await user.click(screen.getByRole("button", { name: /Published At/ }));
+    await user.click(await screen.findByRole("button", { name: "Clear" }));
+    expect(screen.getByRole("button", { name: /Published At/ })).toHaveTextContent("Set date and time");
+    expect(screen.getByRole("alert")).toHaveTextContent("Choose a future date and time");
+    expect(save).toBeDisabled();
+    await act(async () => {
+      await expect(states.at(-1)?.save()).rejects.toThrow("schedule publication");
+    });
+    await user.click(screen.getByRole("combobox", { name: "Status" }));
+    await user.click(await screen.findByRole("option", { name: "Draft" }));
+    await user.click(save);
+    await waitFor(() => expect(sent).toEqual([
+      { title: "Old news" }, { status: "draft", publishedAt: null },
+    ]));
+  });
+
+  test.each(["post", "table"])("new %s notes start as drafts and cannot schedule without a date", async (kindType) => {
+    const sent: unknown[] = [];
+    const native = kindType === "post";
+    const client = makeClient((req) => {
+      sent.push(req.body);
+      const row = { id: 1, title: "Private", status: "draft" };
+      return { status: 201, headers: {}, body: native ? row : { data: row } };
+    }, native ? { native: { notes: { path: "/wp/v2/sp_notes", postType: "sp_notes", terms: {} } } } : {});
+    const states: DocumentChangeHandle[] = [];
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <NewDocumentView
+          collection={{ ...NOTES, kindType }}
+          onCreated={() => {}}
+          onChangeState={(state) => states.push(state)}
+        />
+      </AdminClientProvider>,
+    );
+    const status = screen.getByRole("combobox", { name: "Status" });
+    const save = screen.getByRole("button", { name: "Create Note" });
+    expect(status).toHaveTextContent("Draft");
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Private");
+    await user.click(status);
+    await user.click(await screen.findByRole("option", { name: "Scheduled" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/future to schedule publication|future date and time/);
+    expect(save).toBeDisabled();
+    expect(states.at(-1)).toMatchObject({ valid: false, dirty: true });
+    await act(async () => {
+      await expect(states.at(-1)?.save()).rejects.toThrow("schedule publication");
+    });
+    expect(sent).toEqual([]);
+    await user.click(status);
+    await user.click(await screen.findByRole("option", { name: "Draft" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(states.at(-1)).toMatchObject({ valid: true });
+    await user.click(save);
+    await waitFor(() => expect(sent).toEqual([{ title: "Private", status: "draft" }]));
+  });
+
+  test("a post schedule is rechecked at save time, even through the navigation guard", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const states: DocumentChangeHandle[] = [];
+    const sent: Row[] = [];
+    const when = Date.now() + 120_000;
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <DocumentForm
+          fields={NOTES.columns}
+          kindType="post"
+          initial={{ title: "Old", status: "draft", publishedAt: new Date(when).toISOString().slice(0, 19) }}
+          editing
+          disabled={false}
+          submit={async (changes) => { sent.push(changes); }}
+          onChangeState={(state) => states.push(state)}
+        />
+      </AdminClientProvider>,
+    );
+    const status = screen.getByRole("combobox", { name: "Status" });
+    await user.click(status);
+    await user.click(await screen.findByRole("option", { name: "Scheduled" }));
+    const save = screen.getByRole("button", { name: "Save changes" });
+    expect(save).toBeEnabled();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(when - 30_000);
+    try {
+      fireEvent.click(save);
+      expect(screen.getByRole("alert")).toHaveTextContent("at least one minute in the future");
+      expect(save).toBeDisabled();
+      await act(async () => {
+        await expect(states.at(-1)?.save()).rejects.toThrow("at least one minute");
+      });
+      expect(sent).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+    await user.click(status);
+    await user.click(await screen.findByRole("option", { name: "Draft" }));
+    await user.click(status);
+    await user.click(await screen.findByRole("option", { name: "Scheduled" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(save);
+    await waitFor(() => expect(sent).toEqual([{ status: "scheduled" }]));
+  });
+
+  test("authored status and publishedAt fields retain their own defaults and optional controls", async () => {
+    const sent: unknown[] = [];
+    const client = makeClient((req) => {
+      sent.push(req.body);
+      return { status: 201, headers: {}, body: { data: { id: 1 } } };
+    });
+    const user = userEvent.setup();
+    const custom = {
+      ...NOTES,
+      kindType: "table",
+      columns: columns({
+        title: { type: "text" },
+        status: { type: "text", enum: ["draft", "scheduled"], default: { value: "scheduled" } },
+        publishedAt: { type: "timestamp" },
+      }),
+    };
+    render(
+      <AdminClientProvider client={client}>
+        <NewDocumentView collection={custom} onCreated={() => {}} />
+      </AdminClientProvider>,
+    );
+    expect(screen.queryByText("Publishing")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Published At")).toHaveAttribute("type", "datetime-local");
+    const status = screen.getByRole("combobox", { name: "Status" });
+    expect(status).toHaveTextContent("scheduled");
+    await user.click(status);
+    expect(await screen.findByRole("option", { name: "—" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Create Note" }));
+    await waitFor(() => expect(sent).toEqual([{ status: "scheduled" }]));
   });
 
   test("DocumentForm tracks dirty/invalid JSON, sends only diffs on edit, and reports onChangeState", async () => {
@@ -243,6 +534,16 @@ describe("@spacepress/admin-ui components", () => {
     await user.click(screen.getByRole("button", { name: "New Article" }));
     expect(createdCount).toBe(1);
 
+    const status = screen.getByRole("tab", { name: "Draft" });
+    await user.click(status);
+    expect(status).toHaveAttribute("aria-selected", "true");
+    const panel = await screen.findByRole("tabpanel", { name: "Draft" });
+    expect(await within(panel).findByRole("link", { name: "Beta" })).toHaveAttribute(
+      "href", "/collections/articles/2",
+    );
+    await user.click(screen.getByRole("tab", { name: "All" }));
+    await screen.findByRole("link", { name: "Alpha" });
+
     // Column visibility toggle & reset
     expect(screen.getByRole("columnheader", { name: "Featured" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "View options" }));
@@ -255,7 +556,7 @@ describe("@spacepress/admin-ui components", () => {
     // Delete with confirmation dialog
     const betaRow = screen.getByRole("row", { name: /Beta/ });
     await user.click(within(betaRow).getByRole("button", { name: "Delete" }));
-    const dialog = screen.getByRole("dialog");
+    const dialog = screen.getByRole("alertdialog");
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(deleted).toEqual(["2"]));
     await waitFor(() => expect(screen.queryByRole("link", { name: "Beta" })).not.toBeInTheDocument());
@@ -526,7 +827,7 @@ describe("@spacepress/admin-ui components", () => {
     });
 
     // The late upload must survive on the form, keep it dirty, and not be wiped as Saved.
-    expect(await screen.findByRole("link", { name: "late.pdf" })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: /late\.pdf/ })).toHaveAttribute(
       "href",
       "https://example.test/late.pdf",
     );
@@ -546,8 +847,10 @@ describe("@spacepress/admin-ui components", () => {
 
   test("CollectionList keeps search input mounted and focused while reloading", async () => {
     let resolveSearch!: (res: AdminResponse) => void;
+    const filters: (string | null)[] = [];
     const client = makeClient((req) => {
       if (req.path.includes("where=")) {
+        filters.push(new URL(req.path, "https://example.test").searchParams.get("where"));
         return new Promise<AdminResponse>((resolve) => {
           resolveSearch = resolve;
         });
@@ -580,10 +883,14 @@ describe("@spacepress/admin-ui components", () => {
     await screen.findByRole("button", { name: "Alpha" });
     const searchInput = screen.getByRole("searchbox", { name: "Search Articles" });
     await user.click(searchInput);
-    await user.type(searchInput, "B");
+    const heading = screen.getByRole("columnheader", { name: "Title" });
+    await user.type(searchInput, "Beta");
+    expect(searchInput).toHaveValue("Beta");
 
-    // While loading, the loading indicator is shown AND focus stays on the same search input.
-    expect(screen.getByRole("status")).toHaveTextContent("Loading");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Loading"));
+    expect(filters).toEqual([JSON.stringify({ title: { like: "%Beta%" } })]);
+    expect(screen.getByRole("table")).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("columnheader", { name: "Title" })).toBe(heading);
     expect(document.activeElement).toBe(searchInput);
 
     await act(async () => {
@@ -596,7 +903,145 @@ describe("@spacepress/admin-ui components", () => {
 
     await screen.findByRole("button", { name: "Beta" });
     expect(document.activeElement).toBe(searchInput);
-    expect(searchInput).toHaveValue("B");
+    expect(searchInput).toHaveValue("Beta");
+    expect(screen.getByRole("table")).toHaveAttribute("aria-busy", "false");
+    expect(screen.getByRole("columnheader", { name: "Title" })).toBe(heading);
+  });
+
+  test("CollectionList keeps newer typing when the host applies an earlier search", () => {
+    jest.useFakeTimers();
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const searches: string[] = [];
+    const list = (search: string) => (
+      <AdminClientProvider client={client}>
+        <CollectionListView
+          collection={SAMPLE_COLLECTION}
+          query={{ search }}
+          onQueryChange={(next) => searches.push(next.search ?? "")}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+          onRefresh={() => undefined}
+          state={{ kind: "ready", value: { rows: [], hasMore: false } }}
+        />
+      </AdminClientProvider>
+    );
+    try {
+      const { rerender } = render(list(""));
+      const input = screen.getByRole("searchbox", { name: "Search Articles" });
+      const debounce = () => act(() => { jest.advanceTimersByTime(250); });
+      fireEvent.change(input, { target: { value: "co" } });
+      debounce();
+      expect(searches).toEqual(["co"]);
+
+      fireEvent.change(input, { target: { value: "coast" } });
+      rerender(list("co"));
+      expect(input).toHaveValue("coast");
+      debounce();
+      fireEvent.change(input, { target: { value: "" } });
+      debounce();
+      expect(searches).toEqual(["co", "coast", ""]);
+      rerender(list("coast"));
+      expect(input).toHaveValue("");
+      rerender(list(""));
+
+      // The host ignores navigation to its current URL, so wait for the pending search.
+      fireEvent.change(input, { target: { value: "bay" } });
+      debounce();
+      fireEvent.change(input, { target: { value: "" } });
+      debounce();
+      expect(searches.at(-1)).toBe("bay");
+      rerender(list("bay"));
+      expect(input).toHaveValue("");
+      debounce();
+      expect(searches.at(-1)).toBe("");
+      rerender(list(""));
+
+      // Reusing a search while the router is behind must not consume its later occurrence.
+      for (const value of ["co", "coast", "co"]) {
+        fireEvent.change(input, { target: { value } });
+        debounce();
+      }
+      expect(searches.slice(-3)).toEqual(["co", "coast", "co"]);
+      rerender(list("co"));
+      rerender(list("coast"));
+      expect(input).toHaveValue("co");
+      rerender(list("co"));
+
+      // A search restored by browser history is authoritative.
+      rerender(list("coast"));
+      expect(input).toHaveValue("coast");
+
+      // The router can coalesce three requests into a single matching URL.
+      for (const value of ["a", "ab", "a"]) {
+        fireEvent.change(input, { target: { value } });
+        debounce();
+      }
+      rerender(list("a"));
+      act(() => { window.dispatchEvent(new PopStateEvent("popstate")); });
+      rerender(list("ab"));
+      expect(screen.getByRole("searchbox", { name: "Search Articles" })).toHaveValue("ab");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("CollectionList keeps a pending search when switching status before the debounce", () => {
+    jest.useFakeTimers();
+    const client = makeClient(() => ({ status: 200, headers: {}, body: {} }));
+    const queries: CollectionListQuery[] = [];
+    const list = (query: CollectionListQuery) => (
+      <AdminClientProvider client={client}>
+        <CollectionListView
+          collection={SAMPLE_COLLECTION}
+          query={query}
+          onQueryChange={(next) => queries.push(next)}
+          onCreate={() => undefined}
+          onEdit={() => undefined}
+          onRefresh={() => undefined}
+          state={{ kind: "ready", value: { rows: [{ id: 1, title: "Coast" }], hasMore: false } }}
+        />
+      </AdminClientProvider>
+    );
+
+    try {
+      const { rerender } = render(list({ page: 2, perPage: 50 }));
+      const input = screen.getByRole("searchbox", { name: "Search Articles" });
+      fireEvent.change(input, { target: { value: "co" } });
+      act(() => { jest.advanceTimersByTime(200); });
+      const draftTab = screen.getByRole("tab", { name: "Draft" });
+      fireEvent.click(draftTab);
+      rerender(list(queries[0]));
+      expect(screen.getByRole("searchbox", { name: "Search Articles" })).toBe(input);
+      expect(input).toHaveValue("co");
+      const panel = screen.getByRole("tabpanel", { name: "Draft" });
+      expect(draftTab).toHaveAttribute("aria-controls", panel.id);
+      expect(within(panel).queryByRole("searchbox")).not.toBeInTheDocument();
+      expect(within(panel).getByRole("table")).toBeInTheDocument();
+      act(() => { jest.advanceTimersByTime(50); });
+      expect(queries.at(-1)).toEqual({ page: 1, perPage: 50, status: "draft", search: "co" });
+
+      // The next status may take longer than the debounce to reach the address bar.
+      fireEvent.click(screen.getByRole("tab", { name: "Published" }));
+      expect(queries.at(-1)).toMatchObject({ status: "published", search: "co" });
+      fireEvent.change(input, { target: { value: "coast" } });
+      // The first search arrives while Published is still pending.
+      rerender(list(queries[1]));
+      act(() => { jest.advanceTimersByTime(250); });
+      expect(queries.at(-1)).toEqual({ page: 1, perPage: 50, status: "published", search: "coast" });
+
+      // Sorting while the router is catching up must keep both filters.
+      fireEvent.click(screen.getByRole("button", { name: "Title" }));
+      expect(queries.at(-1)).toEqual({
+        page: 1,
+        perPage: 50,
+        status: "published",
+        search: "coast",
+        orderBy: "title",
+        direction: "desc",
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("FileField exposes a keyboard-focusable upload button and rejects unsafe file URLs", async () => {
@@ -625,7 +1070,7 @@ describe("@spacepress/admin-ui components", () => {
 
     // Unsafe javascript: URL must render as plain text, not an anchor tag.
     expect(await screen.findByText("evil.pdf")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "evil.pdf" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /evil\.pdf/ })).not.toBeInTheDocument();
 
     const uploadButton = screen.getByRole("button", { name: "Replace file" });
     uploadButton.focus();
@@ -739,29 +1184,29 @@ describe("@spacepress/admin-ui components", () => {
     );
 
     const alphaRow = await screen.findByRole("row", { name: /Alpha/ });
-    expect(within(alphaRow).getByRole("link", { name: "View" })).toHaveAttribute(
+    expect(within(alphaRow).getByRole("link", { name: /^View\b/ })).toHaveAttribute(
       "href",
       "https://example.test/alpha",
     );
     const betaRow = screen.getByRole("row", { name: /Beta/ });
-    expect(within(betaRow).queryByRole("link", { name: "View" })).not.toBeInTheDocument();
+    expect(within(betaRow).queryByRole("link", { name: /^View\b/ })).not.toBeInTheDocument();
 
     // Open delete confirmation dialog: Cancel receives focus, Escape closes and restores focus.
     const deleteTrigger = within(betaRow).getByRole("button", { name: "Delete" });
     await user.click(deleteTrigger);
 
-    const dialog = screen.getByRole("dialog", { name: "Delete Article" });
+    const dialog = screen.getByRole("alertdialog", { name: "Delete Article" });
     const cancelBtn = within(dialog).getByRole("button", { name: "Cancel" });
-    expect(document.activeElement).toBe(cancelBtn);
+    await waitFor(() => expect(cancelBtn).toHaveFocus());
 
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Delete Article" })).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(deleteTrigger);
+    await waitFor(() => expect(screen.queryByRole("alertdialog", { name: "Delete Article" })).not.toBeInTheDocument());
+    await waitFor(() => expect(deleteTrigger).toHaveFocus());
 
     // Partial bulk delete: item 1 succeeds, item 2 fails -> error shown AND list reloads without item 1.
     await user.click(screen.getByRole("checkbox", { name: "Select all Articles" }));
     await user.click(screen.getByRole("button", { name: "Delete 2 selected" }));
-    const bulkDialog = screen.getByRole("dialog", { name: "Delete 2 Articles" });
+    const bulkDialog = screen.getByRole("alertdialog", { name: "Delete 2 Articles" });
     await user.click(within(bulkDialog).getByRole("button", { name: "Delete" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Locked record");
@@ -866,16 +1311,15 @@ describe("@spacepress/admin-ui components", () => {
     expect(postBodies).toHaveLength(1);
   });
 
-  test("CollectionList steps back from page 2 to page 1 when the last item on page 2 is deleted", async () => {
-    let page1Rows: Row[] = [
+  test("CollectionList stays on a refilled page and steps back only after deleting the last item", async () => {
+    let rows = [
       { id: 1, title: "First", slug: "first", status: "published" },
-    ];
-    let page2Rows: Row[] = [
-      { id: 2, title: "Only On Page Two", slug: "second", status: "draft" },
+      { id: 2, title: "Second", slug: "second", status: "draft" },
+      { id: 3, title: "Third", slug: "third", status: "draft" },
     ];
     const client = makeClient((req) => {
-      if (req.method === "DELETE" && req.path.endsWith("/2")) {
-        page2Rows = [];
+      if (req.method === "DELETE") {
+        rows = rows.filter((row) => req.path !== `/spacepress/v1/articles/${row.id}`);
         return { status: 204, headers: {}, body: null };
       }
       if (req.path.startsWith("/spacepress/v1/articles?")) {
@@ -884,7 +1328,7 @@ describe("@spacepress/admin-ui components", () => {
         return {
           status: 200,
           headers: {},
-          body: { data: offset === 0 ? page1Rows : page2Rows },
+          body: { data: rows.slice(offset, offset + Number(params.get("limit"))) },
         };
       }
       return { status: 404, headers: {}, body: {} };
@@ -909,13 +1353,24 @@ describe("@spacepress/admin-ui components", () => {
     const user = userEvent.setup();
     render(<PagedHarness />);
 
-    const row = await screen.findByRole("row", { name: /Only On Page Two/ });
-    await user.click(within(row).getByRole("button", { name: "Delete" }));
-    const dialog = screen.getByRole("dialog", { name: "Delete Article" });
-    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    const deleteRow = async (row: HTMLElement) => {
+      await user.click(within(row).getByRole("button", { name: "Delete" }));
+      const dialog = screen.getByRole("alertdialog", { name: "Delete Article" });
+      await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    };
+    const second = await screen.findByRole("row", { name: /Second/ });
+    expect(screen.getByRole("button", { name: "Previous" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
+    await deleteRow(second);
+    const third = await screen.findByRole("row", { name: /Third/ });
+    expect(screen.getByTestId("current-page")).toHaveTextContent("2");
+    expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
+    await deleteRow(third);
 
     await waitFor(() => expect(screen.getByTestId("current-page")).toHaveTextContent("1"));
     expect(await screen.findByRole("button", { name: "First" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Pagination" })).not.toBeInTheDocument();
+    expect(screen.getByText("1 item shown")).toHaveAttribute("role", "status");
   });
 
   test("CollectionList empty page > 1 still renders a Previous page button if host does not change page", async () => {
@@ -970,25 +1425,26 @@ describe("@spacepress/admin-ui components", () => {
 
     const row = await screen.findByRole("row", { name: /Alpha/ });
     await user.click(within(row).getByRole("button", { name: "Delete" }));
-    const dialogBackdrop = screen.getByRole("dialog", { name: "Delete Article" });
+    const dialogBackdrop = screen.getByRole("alertdialog", { name: "Delete Article" });
     await user.click(within(dialogBackdrop).getByRole("button", { name: "Delete" }));
 
-    // While deleting, both buttons are disabled and focus moves to the dialog container.
-    expect(within(dialogBackdrop).getByRole("button", { name: "Cancel" })).toBeDisabled();
-    expect(within(dialogBackdrop).getByRole("button", { name: "Deleting…" })).toBeDisabled();
-    expect(dialogBackdrop.contains(document.activeElement)).toBe(true);
+    // WPDS keeps disabled actions focusable while the request is pending.
+    expect(within(dialogBackdrop).getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(dialogBackdrop).getByRole("button", { name: "Delete" })).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(dialogBackdrop).toContainElement(document.activeElement));
 
     // Tab and Shift+Tab must remain trapped inside the dialog while deleting.
     await user.tab();
-    expect(dialogBackdrop.contains(document.activeElement)).toBe(true);
+    await waitFor(() => expect(dialogBackdrop).toContainElement(document.activeElement));
     await user.tab({ shift: true });
-    expect(dialogBackdrop.contains(document.activeElement)).toBe(true);
+    await waitFor(() => expect(dialogBackdrop).toContainElement(document.activeElement));
 
     await act(async () => {
       resolveDelete({ status: 204, headers: {}, body: null });
     });
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Delete Article" })).not.toBeInTheDocument(),
+      expect(screen.queryByRole("alertdialog", { name: "Delete Article" })).not.toBeInTheDocument(),
     );
   });
 
@@ -1059,7 +1515,7 @@ describe("@spacepress/admin-ui components", () => {
     });
 
     expect(captionInput).toHaveValue("Updated caption");
-    expect(await screen.findByRole("link", { name: "hero.png" })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: /hero\.png/ })).toHaveAttribute(
       "href",
       "https://example.test/hero.png",
     );
@@ -1175,13 +1631,27 @@ describe("@spacepress/admin-ui components", () => {
 
     await user.click(screen.getByRole("button", { name: "View options" }));
     const popover = screen.getByRole("dialog", { name: "View options" });
-    await user.click(within(popover).getByRole("radio", { name: "50" }));
+    const sizes = within(popover).getByRole("radiogroup", { name: "Items per page" });
+    const twenty = within(sizes).getByRole("radio", { name: "20" });
+    const fifty = within(sizes).getByRole("radio", { name: "50" });
+    expect(twenty).toBeChecked();
+    twenty.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(fifty).toHaveFocus();
+    expect(fifty).toBeChecked();
+    expect(twenty).not.toBeChecked();
 
     expect(JSON.parse(screen.getByTestId("query-out").textContent ?? "")).toMatchObject({
       page: 1,
       perPage: 50,
     });
     await waitFor(() => expect(requestedLimits).toContain("51"));
+    await user.click(twenty);
+    expect(twenty).toBeChecked();
+    expect(JSON.parse(screen.getByTestId("query-out").textContent ?? "")).toMatchObject({
+      page: 1,
+      perPage: 20,
+    });
   });
 
   test("CollectionList restricts sorting to SQL-sortable columns, formats array values as item counts, and renders null booleans as em dash", async () => {

@@ -1,6 +1,6 @@
 import { resolveSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
-import { store as preferencesStore } from '@wordpress/preferences';
+import { settingsCanvas } from './canvas';
 
 export const route = {
 	loader: async () => {
@@ -11,20 +11,5 @@ export const route = {
 			} ),
 		] );
 	},
-	canvas: async () => {
-		const showCanvas = await resolveSelect( preferencesStore ).get(
-			'core/settings-route',
-			'showCanvas'
-		);
-		if ( showCanvas === false ) {
-			return;
-		}
-		const theme = await resolveSelect( coreStore ).getCurrentTheme();
-		// If a theme is not a block theme, it won't have block templates
-		// and won't respond to entities.
-		if ( ! theme.is_block_theme ) {
-			return;
-		}
-		return { isPreview: true, editLink: null };
-	},
+	canvas: settingsCanvas,
 };

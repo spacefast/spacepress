@@ -1,7 +1,6 @@
 import { isValidElement } from 'react';
 import { Icon } from '@wordpress/ui';
 import { Dashicon } from '@wordpress/components';
-import { page } from '@wordpress/icons';
 import { SVG } from '@wordpress/primitives';
 import { resolveNamedIcon } from '../../icons';
 import type { IconType } from '../../store/types';
@@ -26,14 +25,10 @@ function isSvg( element: unknown ): element is DesignSystemIcon {
  * - a data URL into an `<img>`,
  * - a JSX SVG element into a Design System Icon component.
  *
- * @param icon                  The icon to convert.
- * @param shouldShowPlaceholder Whether to show placeholder when no icon is provided.
+ * @param icon The icon to convert.
  * @return The converted icon as a JSX element.
  */
-export function wrapIcon(
-	icon?: IconType,
-	shouldShowPlaceholder: boolean = true
-) {
+export function wrapIcon( icon?: IconType ) {
 	if ( isSvg( icon ) ) {
 		return <Icon icon={ icon } />;
 	}
@@ -76,26 +71,8 @@ export function wrapIcon(
 			);
 		}
 
-		if ( icon.trim().length > 0 ) {
-			return <Icon icon={ page } />;
-		}
+		return null;
 	}
 
-	// If icon is provided and valid, return it as-is
-	if ( icon ) {
-		return icon;
-	}
-
-	// Return empty 24px placeholder for alignment when no icon is provided
-	// Only if shouldShowPlaceholder is true
-	if ( shouldShowPlaceholder ) {
-		return (
-			<div
-				style={ { width: '24px', height: '24px' } }
-				aria-hidden="true"
-			/>
-		);
-	}
-
-	return null;
+	return icon ?? null;
 }

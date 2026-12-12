@@ -276,7 +276,7 @@ function InstalledFonts() {
 											{
 												/* translators: Heading for a list of fonts provided by the theme. */
 												_x(
-													'Theme',
+													'Included',
 													'font source',
 													'spacepress-admin'
 												)
@@ -414,7 +414,7 @@ function InstalledFonts() {
 							<Spacer margin={ 4 } />
 							<Text>
 								{ __(
-									'Choose font variants. Keep in mind that too many variants could make your site slower.',
+									'Choose font variants. Too many variants can slow down page loads.',
 									'spacepress-admin'
 								) }
 							</Text>

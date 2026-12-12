@@ -7,6 +7,8 @@ export type Column = {
   help: string;
   required: boolean;
   generated: boolean;
+  /** Supplied by the schema, distinct from an app field with the same name. */
+  system?: boolean;
   multiple: boolean;
   multiline: boolean;
   options: string[];
@@ -179,6 +181,7 @@ export function columns(value: unknown): Columns {
           required:
             c.notNull === true && c.default === undefined && c.autoIncrement !== true,
           generated:
+            c.readOnly === true ||
             c.autoIncrement === true ||
             c.onUpdate !== undefined ||
             d.now === true ||
@@ -199,6 +202,7 @@ export function columns(value: unknown): Columns {
           create: summary(access.create),
           write: summary(access.update),
           initial: d.value,
+          ...(c.system === true ? { system: true } : {}),
           ...(c.commerceMeta === true ? { commerceMeta: true } : {}),
         },
       ];
@@ -343,12 +347,14 @@ const HEAVY_COLUMN_TYPES = new Set([
  * Never includes `titleField` and skips raw HTML / blob columns unless explicitly
  * selected in `ui.defaultColumns`.
  */
-export function defaultListColumns(c: Collection, titleField: string): string[] {
+export function defaultListColumns(c: Collection, titleField: string, isNative = false): string[] {
   if (c.ui?.defaultColumns?.length) {
     return c.ui.defaultColumns.filter((id) => id !== titleField && id in c.columns);
   }
   const candidates = Object.entries(c.columns).filter(([id, col]) => {
     if (id === titleField || id === c.primaryKey) return false;
+    // Core REST supplies modified_gmt instead of the collection's audit columns.
+    if (isNative && col.generated) return false;
     if (id === c.content || id === c.excerpt) return false;
     if (HEAVY_COLUMN_TYPES.has(col.type) || col.multiline) return false;
     return true;
@@ -370,10 +376,12 @@ export function defaultListColumns(c: Collection, titleField: string): string[] 
     }
     return 7;
   };
-  return [...candidates]
+  const fields = candidates
     .sort(([idA, colA], [idB, colB]) => priority(idA, colA) - priority(idB, colB))
     .slice(0, 4)
     .map(([id]) => id);
+  if (isNative && fields.length < 4) fields.push("_modified");
+  return fields;
 }
 
 /** Strip HTML tags and normalize whitespace for table cell previews. */

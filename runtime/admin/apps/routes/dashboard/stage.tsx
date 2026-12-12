@@ -3,7 +3,11 @@
  */
 import { Dashboard } from '@spacepress-admin/dashboard';
 import { useSpacePressWidgetTypes } from '@spacepress-admin/widgets';
-import { Page } from '@spacepress-admin/admin-toolkit';
+import { SpacePressAdmin, type AdminDestination, type AdminAction, type AdminHomeLabels } from '@spacepress/admin-ui';
+import '@spacepress/admin-ui/styles.css';
+import '@spacepress/admin-ui/home.css';
+import { useNavigate } from '@wordpress/route';
+import { Page, useRouter } from '@spacepress-admin/admin-toolkit';
 import {
 	store as spAdminStore,
 	type StoreSelectors,
@@ -95,6 +99,30 @@ function trackWidgetAttributeChanges(
 			} );
 		}
 	}
+}
+
+function AdminHome( { nested = false } ) {
+	const navigate = useNavigate();
+	const router = useRouter();
+	const { homeItems, homeActions, homeLabels, homeTitle } = window.spAdmin as {
+		homeTitle?: string;
+		homeItems?: AdminDestination[];
+		homeActions?: AdminAction[];
+		homeLabels?: AdminHomeLabels;
+	};
+	if ( ! homeItems ) return null;
+
+	return (
+		<SpacePressAdmin
+			title={ homeTitle }
+			nested={ nested }
+			items={ homeItems }
+			actions={ homeActions }
+			labels={ homeLabels }
+			href={ ( to ) => router.history.createHref( router.buildLocation( { to } ).href ) }
+			onNavigate={ ( to ) => void navigate( { to } ) }
+		/>
+	);
 }
 
 export default function DashboardRoute() {
@@ -189,8 +217,18 @@ export default function DashboardRoute() {
 		[ depsKey ]
 	);
 
+	const title = homeDashboard?.title || ( dashboardContext?.embed
+		? __( 'Widgets', 'spacepress-admin' )
+		: __( 'Home', 'spacepress-admin' ) );
+
 	if ( ! widgetTypes.length ) {
-		return null;
+		return dashboardContext?.embed ? (
+			<Page title={ title }>
+				<p>{ __( 'No widgets available.', 'spacepress-admin' ) }</p>
+			</Page>
+		) : (
+			<Page><AdminHome /></Page>
+		);
 	}
 
 	// Filter and sort notices, converting to display format
@@ -236,9 +274,7 @@ export default function DashboardRoute() {
 			onNoticeAction={ handleNoticeAction }
 		>
 			<Page
-				title={
-					homeDashboard?.title || __( 'Home', 'spacepress-admin' )
-				}
+				title={ title }
 				subTitle={ homeDashboard?.description || undefined }
 				actions={
 					<>
@@ -260,6 +296,7 @@ export default function DashboardRoute() {
 				hasBorder={ true }
 			>
 				<Dashboard.Notices />
+				{ ! dashboardContext?.embed && <AdminHome nested /> }
 				<Dashboard.Widgets />
 
 				<RestoreDefaultsModal

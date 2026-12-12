@@ -170,7 +170,7 @@ function ScreenBlockList() {
 			<ScreenHeader
 				title={ __( 'Blocks', 'spacepress-admin' ) }
 				description={ __(
-					'Customize the appearance of specific blocks and for the whole site.',
+					'Set default styles for each block type.',
 					'spacepress-admin'
 				) }
 			/>

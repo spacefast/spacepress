@@ -229,6 +229,13 @@ describe("@spacepress/admin-ui client & transports", () => {
 
     const { calls, transport } = mockTransport((req) => {
       if (req.path.startsWith("/wp/v2/sp_posts?")) {
+        const page = new URLSearchParams(req.path.split("?")[1]).get("page");
+        if (page === "3") {
+          return { status: 400, headers: {}, body: { code: "rest_post_invalid_page_number" } };
+        }
+        if (page === "2") {
+          return { status: 400, headers: {}, body: { code: "rest_invalid_param" } };
+        }
         return {
           status: 200,
           headers: { "X-WP-Total": "12" },
@@ -312,6 +319,13 @@ describe("@spacepress/admin-ui client & transports", () => {
     expect(calls[0].path).toContain("status=draft%2Cpublish%2Cfuture");
     expect(calls[0].path).toContain("orderby=modified");
     expect(calls[0].needsHeaders).toBe(true);
+    await expect(client.list(posts, { page: 3, perPage: 10 })).resolves.toEqual({
+      rows: [],
+      hasMore: false,
+    });
+    await expect(client.list(posts, { page: 2, perPage: 10 })).rejects.toMatchObject({
+      code: "rest_invalid_param",
+    });
 
     const fallbackRead = await client.read(posts, "9");
     expect(fallbackRead).toEqual({

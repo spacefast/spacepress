@@ -197,7 +197,7 @@ export function ApplicationPasswordsCard() {
 					label={ __( 'New password name', 'spacepress-admin' ) }
 					value={ name }
 					onChange={ setName }
-					placeholder="SpacePress CLI or MCP agent"
+					placeholder="CLI or MCP agent"
 					disabled={ busy }
 				/>
 				<Button

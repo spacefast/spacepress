@@ -266,6 +266,9 @@ describe( 'return link', () => {
 
 			await router.load();
 
+			const href = router.history.createHref( router.buildLocation( { to: '/media' } ).href );
+			expect( new URL( href, window.location.origin ).searchParams.get( 'return' ) ).toBe( '/posts/hello' );
+
 			// 1. Push navigation to /media: assert history.state BEFORE releasing the pending loader.
 			const pushNav = router.navigate( { to: '/media' } );
 			await mediaStarted;
@@ -277,6 +280,7 @@ describe( 'return link', () => {
 			expect(
 				( window.history.state as Record< string, unknown > | null )?.spAdminReturnPath
 			).toBe( '/posts/hello' );
+			expect( new URLSearchParams( window.location.search ).get( 'return' ) ).toBe( '/posts/hello' );
 			const reloadedDuringPush = loadModules();
 			reloadedDuringPush.returnLink.configureReturnPath( {} );
 			expect( reloadedDuringPush.returnLink.returnPath() ).toBe( '/posts/hello' );
@@ -294,6 +298,7 @@ describe( 'return link', () => {
 			expect(
 				( window.history.state as Record< string, unknown > | null )?.spAdminReturnPath
 			).toBe( '/posts/hello' );
+			expect( new URLSearchParams( window.location.search ).get( 'return' ) ).toBe( '/posts/hello' );
 			const reloadedDuringReplace = loadModules();
 			reloadedDuringReplace.returnLink.configureReturnPath( {} );
 			expect( reloadedDuringReplace.returnLink.returnPath() ).toBe( '/posts/hello' );

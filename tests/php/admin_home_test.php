@@ -1,0 +1,142 @@
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/wp.php';
+require __DIR__ . '/harness.php';
+
+$admin = var_export( dirname( __DIR__, 2 ) . '/runtime/admin/spacepress-admin.php', true );
+$site  = wpSite(
+	'admin-home',
+	array(
+		'base'      => '/blog',
+		'schema'    => array(
+			'name'        => 'admin-home',
+			'collections' => array(
+				'events' => array(
+					'primaryKey' => 'id',
+					'label'      => 'Events',
+					'columns'    => array( 'id' => array( 'type' => 'integer', 'autoIncrement' => true ) ),
+					'ui'         => array( 'singularLabel' => 'Appointment' ),
+					'access'     => array( 'read' => array( 'role' => 'anyone' ), 'create' => array( 'role' => 'author' ) ),
+				),
+			),
+		),
+		'muPlugins' => array( 'admin' => "<?php require_once $admin;" ),
+	)
+);
+require_once ABSPATH . 'wp-admin/includes/admin.php';
+
+wp_set_current_user( 1 );
+$own   = wp_insert_post(
+	array(
+		'post_author' => $site->userId( 'author' ),
+		'post_title'  => 'Writing & editing',
+		'post_status' => 'draft',
+	)
+);
+$other = wp_insert_post(
+	array(
+		'post_title'  => 'Private draft',
+		'post_status' => 'draft',
+	)
+);
+
+$posts = array( array( 'to' => '/types/post', 'label' => 'Posts' ) );
+$empty = array( 'homeItems' => array(), 'homeActions' => array() );
+eq( 'removing the posts menu also removes native post actions and recent titles', sp_admin_home_data( array() ), $empty );
+$site->actAs( 'subscriber' );
+eq( 'a reader has no post links', sp_admin_home_data( $posts ), $empty );
+$events = array( array( 'to' => '/collections/events', 'label' => 'Events' ) );
+eq( 'read-only access offers no creation', sp_admin_home_data( $events )['homeActions'], array() );
+ob_start();
+sp_admin_render_home( $empty, array() );
+$reader = (string) ob_get_clean();
+check( 'a reader sees an empty state without the new post action', str_contains( $reader, 'no tools' ) && ! str_contains( $reader, '<a ' ) );
+$site->actAs( 'author' );
+$author = sp_admin_home_data( $posts );
+eq( 'an author only sees editable recent posts', array_column( $author['homeItems'], 'path' ), array( '/types/post', "/types/post/edit/$own" ) );
+eq( 'an author can write a new post', $author['homeActions'], array( array( 'path' => '/types/post/new', 'label' => 'New Post' ) ) );
+$calendar = sp_admin_home_data( $events );
+eq( 'a collection works without native posts', $calendar['homeActions'], array( array( 'path' => '/collections/events/-/new', 'label' => 'New Appointment' ) ) );
+ob_start();
+sp_admin_render_home( $calendar, array( 'return_path' => '/calendar' ) );
+$single = (string) ob_get_clean();
+check( 'a single create link preserves the standalone return path', str_contains( $single, esc_url( sp_admin_url( '/collections/events/-/new?return=%2Fcalendar' ) ) ) && str_contains( $single, 'New Appointment' ) );
+add_filter( 'gettext_spacepress-admin', static fn( $translated, $text ) => 'Collections' === $text ? 'Arts & Crafts' : $translated, 10, 2 );
+
+wp_set_current_user( 1 );
+$menu_id = wp_insert_post(
+	array(
+		'post_type'    => 'wp_navigation',
+		'post_status'  => 'publish',
+		'post_title'   => 'Header links',
+		'post_content' => '<!-- wp:navigation-link {"label":"Calendar","url":"/calendar","kind":"custom"} /-->',
+	)
+);
+eq( 'an unused menu does not make the default title-only header editable as navigation', sp_admin_navigation_relevant(), false );
+register_block_pattern(
+	'home/links',
+	array(
+		'title'   => 'Header links',
+		'content' => '<!-- wp:group --><div class="wp-block-group"><!-- wp:navigation {"ref":' . $menu_id . '} /--></div><!-- /wp:group -->',
+	)
+);
+$header = new WP_REST_Request( 'POST', '/wp/v2/template-parts/' . get_stylesheet() . '//header' );
+$header->set_param( 'content', '<!-- wp:pattern {"slug":"home/links"} /-->' );
+eq( 'owners can put a navigation pattern into the rendered header', rest_do_request( $header )->get_status(), 200 );
+$_GET['page']           = 'spacepress-admin';
+$_GET['p']              = '/';
+$_SERVER['REQUEST_URI'] = '/blog/wp-admin/admin.php?page=spacepress-admin&p=%2F';
+ob_start();
+require dirname( __DIR__, 2 ) . '/runtime/admin/lib/pages/admin.php';
+$html = (string) ob_get_clean();
+$doc  = new DOMDocument();
+$doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING | LIBXML_NONET );
+$root = $doc->getElementById( 'spacepress-admin-app' );
+check( 'the app root contains one server-rendered heading before scripts run', 1 === $root->getElementsByTagName( 'h1' )->length && 'SpacePress' === $root->getElementsByTagName( 'h1' )[0]->textContent );
+$links = array();
+foreach ( $root->getElementsByTagName( 'a' ) as $link ) {
+	$links[ $link->getAttribute( 'href' ) ] = trim( $link->textContent );
+}
+foreach ( array(
+	'/types/post/new'       => 'New Post',
+	"/types/post/edit/$own" => 'Writing & editing',
+	"/types/post/edit/$other" => 'Private draft',
+	'/design/styles'        => 'Styles',
+	'/design/navigation'    => 'Navigation',
+	'/settings/reading'     => 'Reading',
+) as $path => $label ) {
+	eq( "the server renders $path under the standalone mount", $links[ sp_admin_url( $path ) ] ?? null, $label );
+}
+check( 'the server includes home styles before the client script runs', str_contains( $html, 'build/home.css' ) );
+preg_match( '/window\.spAdmin = (\{[^\n]*\});/', $html, $matches );
+$boot = json_decode( $matches[1], true, 512, JSON_THROW_ON_ERROR );
+eq( 'the homepage selected in Reading settings can preview styles', $boot['canPreviewHome'], true );
+eq( 'the client receives translated headings', $boot['homeLabels']['collections'], 'Arts & Crafts' );
+check( 'the server escapes translated headings and landmarks', str_contains( $html, 'aria-label="Arts &amp; Crafts"' ) && str_contains( $html, 'Arts &amp; Crafts</h2>' ) );
+check( 'the server renders the custom create destination', in_array( 'New Appointment', $links, true ) );
+eq( 'the standalone client uses the server heading', $boot['homeTitle'], $root->getElementsByTagName( 'h1' )[0]->textContent );
+eq( 'the standalone landmark uses the same name', $root->getElementsByTagName( 'nav' )[0]->getAttribute( 'aria-label' ), $boot['homeTitle'] );
+eq( 'the standalone document keeps the admin title', $doc->getElementsByTagName( 'title' )[0]->textContent, 'SpacePress Admin' );
+$design = array_filter( $sp_admin_menu, static fn( $item ) => 'design' === ( $item['parent'] ?? null ) );
+eq( 'the sidebar and command palette offer styles and navigation', array_column( $design, 'to' ), array( '/design/styles', '/design/navigation' ) );
+$home_design = array_filter( $boot['homeItems'], static fn( $item ) => 'design' === $item['section'] );
+eq( 'home offers the same design tools', array_column( $home_design, 'path' ), array_column( $design, 'to' ) );
+$client_links = array();
+foreach ( array_merge( $boot['homeItems'], $boot['homeActions'] ) as $item ) {
+	$client_links[ sp_admin_url( $item['path'] ) ] = $item['label'];
+}
+ksort( $links );
+ksort( $client_links );
+eq( 'all server-rendered shortcuts match the interactive admin', $links, $client_links );
+
+$rendered = \SpacePress\Wp\BlockTemplates::part( 'header', 'header', null )->html();
+check( 'the rendered header uses the menu in the nested pattern', str_contains( $rendered, 'href="/calendar"' ) && str_contains( $rendered, 'Calendar' ) );
+$front_page = new WP_REST_Request( 'POST', '/wp/v2/templates' );
+$front_page->set_param( 'slug', 'front-page' );
+$front_page->set_param( 'content', '<!-- wp:post-content /-->' );
+eq( 'the owner can remove the header from the homepage', rest_do_request( $front_page )->get_status(), 201 );
+eq( 'a saved header that the homepage does not render has no Navigation shortcut', sp_admin_navigation_relevant(), false );
+
+finish( 'admin_home' );

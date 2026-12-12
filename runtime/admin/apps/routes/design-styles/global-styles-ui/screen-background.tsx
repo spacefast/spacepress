@@ -19,7 +19,7 @@ function ScreenBackground() {
 				description={
 					<Text>
 						{ __(
-							"Set styles for the site's background.",
+							'Set the default background.',
 							'spacepress-admin'
 						) }
 					</Text>

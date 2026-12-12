@@ -196,7 +196,7 @@ function FontSizes() {
 			<ScreenHeader
 				title={ __( 'Font size presets', 'spacepress-admin' ) }
 				description={ __(
-					'Create and edit the presets used for font sizes across the site.',
+					'Create and edit font size presets.',
 					'spacepress-admin'
 				) }
 			/>
@@ -206,7 +206,7 @@ function FontSizes() {
 					<VStack spacing={ 8 }>
 						{ !! themeFontSizes?.length && (
 							<FontSizeGroup
-								label={ __( 'Theme', 'spacepress-admin' ) }
+								label={ __( 'Included', 'spacepress-admin' ) }
 								origin="theme"
 								sizes={ themeFontSizes }
 								handleAddFontSize={ handleAddFontSize }

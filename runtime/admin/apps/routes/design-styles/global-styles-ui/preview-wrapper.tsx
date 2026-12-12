@@ -34,6 +34,7 @@ function PreviewWrapper( {
 }: PreviewWrapperProps ) {
 	const [ backgroundColor = 'white' ] =
 		useStyle< string >( 'color.background' );
+	const [ textColor = 'black' ] = useStyle< string >( 'color.text' );
 	const [ gradientValue ] = useStyle< string >( 'color.gradient' );
 	const disableMotion = useReducedMotion();
 	const [ isHovered, setIsHovered ] = useState( false );
@@ -104,6 +105,7 @@ function PreviewWrapper( {
 							height: normalizedHeight * ratio,
 							width: '100%',
 							background: gradientValue ?? backgroundColor,
+							color: textColor,
 							cursor: withHoverView ? 'pointer' : undefined,
 						} }
 						initial="start"

@@ -5,21 +5,23 @@ import { redirect } from '@wordpress/route';
 const TEMPLATE_PART_POST_TYPE = 'wp_template_part';
 
 async function getHeaderTemplatePart(): Promise< { id: string } | null > {
-	// eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- getEntityRecords returns any-typed value for unknown post types
-	const parts = await resolveSelect( coreStore ).getEntityRecords(
+	// SpacePress's default app page renders the theme's "header" part.
+	// Themes can also register variations ahead of it in the REST result.
+	const parts: readonly unknown[] | null = await resolveSelect( coreStore ).getEntityRecords(
 		'postType',
 		TEMPLATE_PART_POST_TYPE,
-		{ area: 'header', per_page: 1 }
+		{ area: 'header', per_page: -1 }
 	);
-
-	const part: unknown = parts?.[ 0 ];
-	if (
-		part &&
-		typeof part === 'object' &&
-		'id' in part &&
-		typeof part.id === 'string'
-	) {
-		return { id: part.id };
+	for ( const part of parts ?? [] ) {
+		if (
+			part &&
+			typeof part === 'object' &&
+			'id' in part &&
+			typeof part.id === 'string' &&
+			part.id.endsWith( '//header' )
+		) {
+			return { id: part.id };
+		}
 	}
 	return null;
 }

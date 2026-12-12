@@ -174,6 +174,8 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 		}
 
 		// Remove unwanted scripts/styles.
+		// The admin shell mounts CommandMenu. Core's second modal dismisses it on open.
+		remove_action( 'admin_enqueue_scripts', 'wp_enqueue_command_palette_assets' );
 		remove_action( 'admin_enqueue_scripts', 'gutenberg_enqueue_command_palette_assets', 9 );
 		remove_action( 'admin_enqueue_scripts', 'gutenberg_enqueue_command_palette_assets' );
 		remove_action( 'admin_enqueue_scripts', 'wp_auth_check_load' );
@@ -379,6 +381,23 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 				if ( ! empty( $after_script ) ) {
 					$inline_scripts['after'][ $handle ] = trim( $after_script );
 				}
+			}
+		}
+
+		// Component block adapters are self-contained ES modules. WordPress keeps
+		// these in a different queue from WP_Scripts. Load them before Gutenberg
+		// parses the saved block so its save function can validate the markup.
+		$modules = wp_script_modules();
+		foreach ( $modules->get_queue() as $id ) {
+			if ( ! str_starts_with( $id, 'spacepress-block-editor-' ) ) {
+				continue;
+			}
+			$module = $modules->get_registered( $id );
+			if ( ! empty( $module['src'] ) ) {
+				$scripts_data[ $id ] = array(
+					'src'  => $this->asset_url( $module['src'], $wp_scripts->base_url ),
+					'type' => 'module',
+				);
 			}
 		}
 

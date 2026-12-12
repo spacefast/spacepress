@@ -2,6 +2,7 @@ import { resolveSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 import { parse } from '@wordpress/block-serialization-default-parser';
 import { unlock } from '@spacepress-admin/admin-toolkit';
+import { prepareLegacyContent } from './legacy-content';
 import type { RouteCanvas } from '../../store/types';
 
 // packages/block-serialization-default-parser/src/index.ts
@@ -45,13 +46,19 @@ function getPostStylesId( post: unknown ): string | undefined {
 	return undefined;
 }
 
-async function preloadBlockContent( content?: string ) {
+async function preloadBlockContent(
+	content?: string,
+	post?: { postType: string; postId: string }
+) {
 	if ( ! content ) {
 		return;
 	}
 
 	const promises: Promise< unknown >[] = [];
 	const blocks = parse( content );
+	if ( post && blocks.some( ( block ) => ! block.blockName && block.innerHTML.trim() ) ) {
+		prepareLegacyContent( post.postType, post.postId, content );
+	}
 	for ( const block of flattenBlocks( blocks ) ) {
 		if ( block.blockName === 'core/template-part' && block.attrs ) {
 			const theme = block.attrs.theme;
@@ -250,6 +257,8 @@ async function resolveTemplatePosts( routeCanvas: RouteCanvas ) {
 	return postsToPreload;
 }
 
+export class EditorAssetError extends Error {}
+
 /**
  * Given a route's canvas object, resolves and preloads all the necessary
  * data to render the correpsonding editor component for that route.
@@ -270,8 +279,12 @@ export async function canvasLoader(
 
 	// Core-data parses and caches a post's blocks when resolving its record.
 	// Register editor blocks before that first parse, including on direct loads.
-	const { loadEditorAssets } = await import( '@spacepress-admin/lazy-editor' );
-	await loadEditorAssets();
+	try {
+		const { loadEditorAssets } = await import( '@spacepress-admin/lazy-editor' );
+		await loadEditorAssets();
+	} catch ( cause ) {
+		throw new EditorAssetError( 'Could not load editor assets', { cause } );
+	}
 
 	let postsToPreload: { postType: string; postId: string }[];
 
@@ -298,7 +311,7 @@ export async function canvasLoader(
 				.getEntityRecord( 'postType', postType, postId )
 				.then( ( post ) => {
 					return Promise.all( [
-						preloadBlockContent( getPostContentRaw( post ) ),
+						preloadBlockContent( getPostContentRaw( post ), { postType, postId } ),
 						preloadStylesPost( getPostStylesId( post ) ),
 					] );
 				} )

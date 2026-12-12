@@ -6,6 +6,7 @@ import { Tooltip } from '@spacepress-admin/design-system';
 import { privateApis as componentsPrivateApis } from '@wordpress/components';
 import { commentAuthorAvatar } from '@wordpress/icons';
 import { __ } from '@wordpress/i18n';
+import { useState } from '@wordpress/element';
 import { useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 import { store as spAdminStore } from '../../store';
@@ -22,7 +23,8 @@ function UserMenuButton() {
 			logoutUrl: getDashboardContext().logout_url,
 		};
 	}, [] );
-	const hasAvatar = currentUser?.avatar_urls?.[ '48' ];
+	const avatar = currentUser?.avatar_urls?.[ '48' ];
+	const [ failedAvatar, setFailedAvatar ] = useState< string >();
 
 	return (
 		<Tooltip.Provider delay={ 0 }>
@@ -41,9 +43,10 @@ function UserMenuButton() {
 								}
 								className="spacepress-admin-user-menu-button__button"
 							>
-								{ hasAvatar ? (
+								{ avatar && avatar !== failedAvatar ? (
 									<img
-										src={ currentUser.avatar_urls[ '48' ] }
+										src={ avatar }
+										onError={ () => setFailedAvatar( avatar ) }
 										alt=""
 										width={ 22 }
 										height={ 22 }

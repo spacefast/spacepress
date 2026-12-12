@@ -41,16 +41,80 @@ function sp_admin_pages_relevant() {
 }
 
 /**
- * Whether the site renders a public frontend / block theme (so Design is relevant).
- *
- * @return bool
+ * Use the router's own match, including guarded pages and optional catch-alls.
+ * A handler at / also takes precedence over WordPress's front-page settings.
  */
-function sp_admin_design_relevant() {
-	$plugin = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
-	if ( $plugin && false === $plugin->schema->frontend() ) {
+function sp_admin_home_route(): ?array {
+	$app = \SpacePress\Wp\Runtime::plugin()?->schema->app();
+	if ( null === $app ) {
+		return null;
+	}
+	return \SpacePress\Wp\AppRouter::match( $app['routes'], '/', $app['routeIndex'] )['route'] ?? null;
+}
+
+/** Reading chooses which WordPress page or posts list appears at /. */
+function sp_admin_reading_relevant(): bool {
+	return null === \SpacePress\Wp\Runtime::plugin()?->schema->frontend() && null === sp_admin_home_route();
+}
+
+/** Even a page with a code-owned header loads global styles. Raw HTTP handlers do not. */
+function sp_admin_styles_relevant(): bool {
+	return null === \SpacePress\Wp\Runtime::plugin()?->schema->frontend()
+		&& wp_is_block_theme() && ! isset( sp_admin_home_route()['handler'] );
+}
+
+/** Inspect the blocks, including nested groups and patterns, without rendering a menu or creating a fallback. */
+function sp_admin_layout_contains( string $content, string $name, ?string $slug = null ): bool {
+	$blocks = resolve_pattern_blocks( parse_blocks( $content ) );
+	while ( $blocks ) {
+		$block = array_pop( $blocks );
+		array_push( $blocks, ...$block['innerBlocks'] );
+		if ( $name !== $block['blockName'] ) {
+			continue;
+		}
+		if ( null === $slug ) {
+			return true;
+		}
+		$attrs = $block['attrs'];
+		if ( ( $attrs['slug'] ?? null ) === $slug && ( ! isset( $attrs['theme'] ) || get_stylesheet() === $attrs['theme'] ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/** The Navigation editor opens the active //header part, never links written in an app layout. */
+function sp_admin_navigation_relevant(): bool {
+	if ( ! sp_admin_styles_relevant() ) {
 		return false;
 	}
-	return true;
+	$header = get_block_template( get_stylesheet() . '//header', 'wp_template_part' );
+	if ( ! $header || 'publish' !== $header->status || 'header' !== $header->area
+		|| ! sp_admin_layout_contains( $header->content, 'core/navigation' ) ) {
+		return false;
+	}
+	$route = sp_admin_home_route();
+	if ( null !== $route ) {
+		$template = \SpacePress\Wp\BlockTemplates::resolve( \SpacePress\Wp\BlockTemplates::slug( $route['template'] ) );
+	} else {
+		$hierarchy = get_template_hierarchy( 'front-page' );
+		$front     = (int) get_option( 'page_on_front' );
+		if ( $front && 'page' === get_option( 'show_on_front' ) ) {
+			$hierarchy = array_filter(
+				array(
+					'front-page',
+					get_page_template_slug( $front ),
+					'page-' . get_post_field( 'post_name', $front ),
+					"page-$front",
+					'page',
+					'singular',
+					'index',
+				)
+			);
+		}
+		$template = resolve_block_template( 'front-page', $hierarchy, '' );
+	}
+	return $template && sp_admin_layout_contains( $template->content, 'core/template-part', 'header' );
 }
 
 /**
@@ -99,6 +163,10 @@ function sp_admin_register_menu_items() {
 	$native_pos        = 200;
 	$commerce_pos      = 310;
 	foreach ( $public_post_types as $post_type ) {
+		// Old template URLs remain routable, but templates are not SpacePress content.
+		if ( in_array( $post_type->name, array( 'wp_template', 'wp_template_part' ), true ) ) {
+			continue;
+		}
 		if ( 'page' === $post_type->name && ! sp_admin_pages_relevant() ) {
 			continue;
 		}
@@ -161,8 +229,8 @@ function sp_admin_register_menu_items() {
 		}
 	}
 
-	// Design menu for theme & template customization (shown whenever the site has a frontend).
-	if ( sp_admin_design_relevant() && ( current_user_can( 'edit_theme_options' ) || current_user_can( 'switch_themes' ) ) ) {
+	// Offer only the design tools supported by the frontend.
+	if ( current_user_can( 'edit_theme_options' ) && sp_admin_styles_relevant() ) {
 		sp_admin_register_menu_item(
 			'design',
 			array(
@@ -174,17 +242,17 @@ function sp_admin_register_menu_items() {
 			)
 		);
 
-		if ( current_user_can( 'edit_theme_options' ) ) {
-			sp_admin_register_menu_item(
-				'design-styles',
-				array(
-					'to'       => '/design/styles',
-					'label'    => __( 'Styles', 'spacepress-admin' ),
-					'parent'   => 'design',
-					'position' => 10,
-				)
-			);
+		sp_admin_register_menu_item(
+			'design-styles',
+			array(
+				'to'       => '/design/styles',
+				'label'    => __( 'Styles', 'spacepress-admin' ),
+				'parent'   => 'design',
+				'position' => 10,
+			)
+		);
 
+		if ( sp_admin_navigation_relevant() ) {
 			sp_admin_register_menu_item(
 				'design-navigation',
 				array(
@@ -192,30 +260,6 @@ function sp_admin_register_menu_items() {
 					'label'    => __( 'Navigation', 'spacepress-admin' ),
 					'parent'   => 'design',
 					'position' => 20,
-				)
-			);
-
-			if ( current_theme_supports( 'block-templates' ) ) {
-				sp_admin_register_menu_item(
-					'design-templates',
-					array(
-						'to'       => '/types/wp_template',
-						'label'    => __( 'Templates', 'spacepress-admin' ),
-						'parent'   => 'design',
-						'position' => 30,
-					)
-				);
-			}
-		}
-
-		if ( current_user_can( 'switch_themes' ) ) {
-			sp_admin_register_menu_item(
-				'design-themes',
-				array(
-					'to'       => '/design/themes',
-					'label'    => __( 'Themes', 'spacepress-admin' ),
-					'parent'   => 'design',
-					'position' => 40,
 				)
 			);
 		}
@@ -370,15 +414,17 @@ function sp_admin_register_settings_menu_items() {
 				'position' => 10,
 			)
 		);
-		sp_admin_register_menu_item(
-			'settings-reading',
-			array(
-				'to'       => '/settings/reading',
-				'label'    => __( 'Reading', 'spacepress-admin' ),
-				'parent'   => 'settings',
-				'position' => 20,
-			)
-		);
+		if ( sp_admin_reading_relevant() ) {
+			sp_admin_register_menu_item(
+				'settings-reading',
+				array(
+					'to'       => '/settings/reading',
+					'label'    => __( 'Reading', 'spacepress-admin' ),
+					'parent'   => 'settings',
+					'position' => 20,
+				)
+			);
+		}
 
 		$skip_settings = array( 'options-general.php', 'options-reading.php' );
 		if ( ! sp_admin_discussion_relevant() ) {

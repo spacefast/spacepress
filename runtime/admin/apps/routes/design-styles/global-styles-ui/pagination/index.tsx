@@ -51,7 +51,7 @@ export default function Pagination( {
 					onClick={ () => changePage( 1 ) }
 					accessibleWhenDisabled
 					disabled={ disabled || currentPage === 1 }
-					label={ __( 'SpacePress page', 'spacepress-admin' ) }
+					label={ __( 'First page', 'spacepress-admin' ) }
 					icon={ isRTL() ? next : previous }
 					size="compact"
 				/>

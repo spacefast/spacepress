@@ -297,7 +297,9 @@ wp_enqueue_style( 'wp-components' );
 wp_enqueue_style( 'wp-commands' );
 $sp_admin_render_home = '/' === $sp_admin_initial_route['path']
 	&& 'spacepress-admin-dashboard' === ( $sp_admin_matched_route['content_module'] ?? null )
-	&& ( empty( $sp_admin_context['overrideRoute'] ) || '/' === $sp_admin_context['overrideRoute'] );
+	&& ( empty( $sp_admin_context['overrideRoute'] ) || '/' === $sp_admin_context['overrideRoute'] )
+	&& is_readable( SP_ADMIN_PLUGIN_DIR . 'build/home.php' )
+	&& is_readable( SP_ADMIN_PLUGIN_DIR . 'build/home.css' );
 if ( $sp_admin_render_home ) {
 	wp_enqueue_style( 'spacepress-admin-home', SP_ADMIN_PLUGIN_URL . 'build/home.css', array(), SP_ADMIN_VERSION );
 }

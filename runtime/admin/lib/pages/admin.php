@@ -157,19 +157,19 @@ if ( null === $sp_admin_plugin->unavailable() && sp_admin_route_uses_schema( $sp
 	$sp_admin_schema = \SpacePress\Wp\Kinds::describe_admin( $sp_admin_plugin );
 }
 $sp_admin_bootstrap = array(
-	'native'    => $sp_admin_native,
-	'readable'  => $sp_admin_readable,
-	'role'      => $sp_admin_role,
-	'mount'     => sp_admin_url(),
+	'native'   => $sp_admin_native,
+	'readable' => $sp_admin_readable,
+	'role'     => $sp_admin_role,
+	'mount'    => sp_admin_url(),
 	// SpacePress's API (/wp-json/spacepress/v1): the admin's own reads and writes go through it, as every client's do.
-	'api'       => \SpacePress\Wp\Facade::url(),
+	'api'      => \SpacePress\Wp\Facade::url(),
 );
 // The host supplies navigation. Its embedded dashboard only displays widgets.
 if ( $sp_admin_embed['embed'] ) {
 	$sp_admin_document_title = '/' === $sp_admin_initial_route['path'] ? __( 'Widgets', 'spacepress-admin' ) : __( 'Content', 'spacepress-admin' );
 } else {
-	$sp_admin_document_title = 'SpacePress Admin';
-	$sp_admin_bootstrap     += sp_admin_home_data( $sp_admin_menu );
+	$sp_admin_document_title          = 'SpacePress Admin';
+	$sp_admin_bootstrap              += sp_admin_home_data( $sp_admin_menu );
 	$sp_admin_bootstrap['homeLabels'] = sp_admin_home_labels();
 	$sp_admin_bootstrap['homeTitle']  = 'SpacePress';
 }

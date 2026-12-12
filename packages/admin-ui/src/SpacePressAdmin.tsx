@@ -1,4 +1,4 @@
-import { brush, chevronRight, pencil, plus, postList, settings } from "@wordpress/icons";
+import { brush, chevronRight, grid, pencil, plus, postList, settings } from "@wordpress/icons";
 import { Icon, Link, LinkButton, Stack } from "@wordpress/ui";
 import type { MouseEvent, ReactNode } from "react";
 
@@ -7,9 +7,10 @@ export const adminSections = {
   recent: "Recently Edited",
   design: "Design",
   manage: "Manage",
+  collections: "Collections",
 };
 
-const sectionIcons = { Content: postList, "Recently Edited": pencil, Design: brush, Manage: settings };
+const sectionIcons = { Content: postList, "Recently Edited": pencil, Design: brush, Manage: settings, Collections: grid };
 export type AdminDestination = {
   section: keyof typeof adminSections;
   label: string;

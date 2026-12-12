@@ -15,7 +15,7 @@ import "@spacepress/admin-ui/home.css";
 />
 ```
 
-Each item has a `label`, a mount-relative `path`, and a `section` of `content`, `recent`, `design`, or `manage`. Set `newPostPath` for a collection-owned post type. The host resolves links for keyboard navigation, new tabs and server rendering. Omit `onNavigate` for regular links.
+Each item has a `label`, a mount-relative `path`, and a `section` of `content`, `recent`, `design`, `manage`, or `collections`. Set `newPostPath` for a collection-owned post type. The host resolves links for keyboard navigation, new tabs and server rendering. Omit `onNavigate` for regular links.
 
 The WordPress build compiles the home layout, sections, and links to a PHP template. WordPress supplies authorized items and escapes titles and site URLs at request time. The interactive router takes over on boot. Collection lists, document forms and globals use `AdminClientProvider` with a host transport. Gutenberg and plugin screens run in WordPress.
 

@@ -25,7 +25,9 @@ function sp_admin_home_data( array $menu ) {
 				continue;
 			}
 			$section = 'content';
-		} elseif ( str_starts_with( $path, '/collections/' ) || ( '/media' === $path && current_user_can( 'upload_files' ) ) ) {
+		} elseif ( str_starts_with( $path, '/collections/' ) ) {
+			$section = 'collections';
+		} elseif ( '/media' === $path && current_user_can( 'upload_files' ) ) {
 			$section = 'content';
 		} elseif ( str_starts_with( $path, '/design/' ) || '/types/wp_template' === $path ) {
 			$section = 'design';

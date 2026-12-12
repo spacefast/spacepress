@@ -768,14 +768,22 @@ test('restored native WordPress routes persist settings and published content an
     await page.screenshot({ path: test.info().outputPath('native-plugins.png') });
     await page.goto(`${site}/wp-admin/new/design/themes`);
     await expect(page.getByText('Twenty Twenty-Five', { exact: true }).first()).toBeVisible();
-    await page.goto(`${site}/wp-admin/new/design/styles`);
+    const home = page.getByRole('navigation', { name: 'SpacePress', exact: true });
+    await page.goto(`${site}/wp-admin/new/`);
+    await expect(home.getByRole('region', { name: 'Collections' }).getByRole('link', { name: 'Events', exact: true })).toBeVisible();
+    await expect(home.getByRole('link', { name: 'Styles', exact: true })).toBeInViewport();
+    await page.screenshot({ path: test.info().outputPath('admin-home.png') });
+    await home.getByRole('link', { name: 'Styles', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Typography', exact: true })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('native-design.png') });
-    await page.goto(`${site}/wp-admin/new/design/navigation`);
+    await page.goto(`${site}/wp-admin/new/`);
+    await home.getByRole('link', { name: 'Navigation', exact: true }).click();
     await expect(page.getByRole('region', { name: 'Editor content', exact: true })).toBeVisible();
     await expect(page.getByRole('tab', { name: 'Template Part', exact: true })).toHaveAttribute('aria-selected', 'true');
 
-    await page.goto(`${site}/wp-admin/new/types/post/edit/${post.id}`);
+    await page.goto(`${site}/wp-admin/new/`);
+    await home.getByRole('link', { name: title, exact: true }).click();
+    await expect(page).toHaveURL(adminAt(site, `/types/post/edit/${post.id}`));
     const canvas = page.frameLocator('iframe[name="editor-canvas"]');
     await canvas.getByRole('textbox', { name: 'Add title', exact: true }).fill(`${title} saved`);
     const savedPost = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(`/wp/v2/posts/${post.id}`) && ['POST', 'PUT'].includes(response.request().method()));

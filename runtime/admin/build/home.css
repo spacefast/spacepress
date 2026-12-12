@@ -952,3 +952,14 @@
 .sp-home .sp-home-link svg { color: var(--sp-muted-fg); }
 .sp-home .sp-home-link:hover { background: var(--sp-muted); }
 .sp-home a:focus-visible { outline: 2px solid var(--sp-ring); outline-offset: 2px; }
+
+@container (min-width: 39rem) {
+  .sp-home-section:has(li:nth-child(7)) {
+    grid-column: 1 / -1;
+  }
+  .sp-home-section ul:has(li:nth-child(7)) {
+    columns: 2;
+    column-gap: 16px;
+  }
+  .sp-home-section li { break-inside: avoid; }
+}

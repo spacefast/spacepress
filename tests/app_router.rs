@@ -4309,15 +4309,34 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
         ]),
         "{seen}"
     );
+    // A link a filter changed after SpacePress noted it: the child was linked at `/old/` earlier,
+    // and a last filter added mid-call gives the parent `/old/`. The parent's feed link is core's
+    // for that address, never the child's feed, and its own again on the next call.
+    assert_eq!(
+        seen["changed after"],
+        json!(["/old/feed/", "/whats-new/areas/runtime/feed/rss2/"]),
+        "{seen}"
+    );
+    // A filter that throws while another term's link is built, caught by the plugin that asked:
+    // the outer term's feed link is its own each time, and no filter is left on the hook.
+    assert_eq!(
+        seen["thrown"],
+        json!([["/whats-new/areas/runtime/feed/rss2/"], 0]),
+        "{seen}"
+    );
     // A filter that runs last of all, moves every term's page to another site and asks for the
     // parent's feed link while the child's link is built: each feed link is its own term's, on
-    // this site, and each term's link was built once (parent; child, then the parent it asked for).
+    // this site. A feed link asks for its term's link twice (core's call, then the check), so
+    // the filter saw the parent twice, then the child and the parent it asked for twice over,
+    // and no more.
     assert_eq!(
         seen["asked last"],
         json!([
             "/whats-new/areas/runtime/feed/rss2/",
             "/whats-new/areas/runtime/feed/feed/",
-            ["runtime", "feed", "runtime"]
+            [
+                "runtime", "runtime", "feed", "runtime", "runtime", "feed", "runtime", "runtime"
+            ]
         ]),
         "{seen}"
     );

@@ -246,12 +246,14 @@ With an external front end (`frontend: "https://…"`) a term's page is on that 
 stays on WordPress, which serves it: `get_term_feed_link()` is built from the term's path under
 WordPress's own home URL, also when WordPress lives below a path (`/site`) the front end's
 addresses don't have. Core hands the feed link's filter a finished link and no term, and asks for
-the term's own link right before. Each `term_link` call for a SpacePress term notes the link it
-ended with, after every filter registered when the call began, and the feed link belongs to the
-term whose call ended with exactly that link before `feed/`. A plugin that asks for another term's
-link or feed link in between, or for the same term's again inside the call, changes nothing, and
-no link is asked for twice. A filter that adds another last-priority `term_link` filter while the
-call runs is after the note; a feed link built from what it returns is left as core built it.
+the term's own link right before. SpacePress keeps the link each SpacePress term's `term_link` call
+ends with, by that link, with one filter that it keeps last on the hook. For a feed link it takes
+the term kept under the link before `feed/` and asks for that term's link once more: the feed link
+is that term's only when the answer is still the same link. So a plugin that asks for other terms'
+links in between, a filter that changes a link after it was kept, and a filter that throws all
+leave either the right term or none, and with none core's feed link stands. A feed link costs one
+more `get_term_link()` call. Two terms a filter gives the same link can't be told apart, since the
+link is all core passes: the one linked last is taken.
 
 The same holds for the feeds core serves on its own, which these addresses don't cover: a search's
 feed, a date or author archive's, a feed of several post types, and comments feeds. Each keeps

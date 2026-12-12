@@ -33,11 +33,10 @@ final class KindUrls {
 	private array $terms           = array();
 	private static ?self $instance = null;
 
-	/** @var array<string, array<string, int>> taxonomy => the link a `term_link` call ended with (with its trailing slash) => its term ({@see linked()}) */
+	/** @var array<string, array<string, int>> taxonomy => a link a term's `term_link` call ended with (with its trailing slash) => that term ({@see remember()}) */
 	private array $links = array();
-	/** @var array<int, \Closure> the `term_link` calls under way, outermost first, each with the filter that ends it ({@see watch()}) */
-	private array $calls = array();
-	private int $serial  = 0;
+	/** @var array<int, true> the terms whose link {@see linked()} is asking for again */
+	private array $confirming = array();
 
 	public static function instance(): ?self {
 		return self::$instance;
@@ -561,7 +560,9 @@ final class KindUrls {
 	public function termLink( string $link, mixed $term, string $taxonomy ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		foreach ( $this->terms as $name => $kind ) {
 			if ( $kind['taxonomy'] === $taxonomy && $term instanceof \WP_Term ) {
-				$this->watch( $term );
+				// After every filter registered by now, for this call and the ones after it.
+				remove_filter( 'term_link', array( $this, 'remember' ), PHP_INT_MAX );
+				add_filter( 'term_link', array( $this, 'remember' ), PHP_INT_MAX, 2 );
 
 				return user_trailingslashit( home_url( $this->termPath( $name, $term ) ) );
 			}
@@ -570,54 +571,46 @@ final class KindUrls {
 	}
 
 	/**
-	 * Keeps the link this `term_link` call ends with for `$term`, by that link ({@see linked()}). A
-	 * filter added now, last, runs after every filter registered for this call, whatever its
-	 * priority, and takes itself off. Each call has its own: one made inside this one, for
-	 * another term or for this term again, finishes first and leaves this call's in place.
+	 * `term_link`, last of the filters registered when a call began ({@see termLink()} puts it
+	 * there): the link a SpacePress term's call ends with, kept by that link. It only says which
+	 * term to ask in {@see linked()}, which checks the answer.
 	 */
-	private function watch( \WP_Term $term ): void {
-		// The outermost call: no other is under way, so a filter still here belongs to a call that
-		// never finished (one of its filters threw).
-		if ( 1 === count( array_keys( $GLOBALS['wp_current_filter'] ?? array(), 'term_link', true ) ) ) {
-			foreach ( $this->calls as $unfinished ) {
-				remove_filter( 'term_link', $unfinished, PHP_INT_MAX );
-			}
-			$this->calls = array();
+	public function remember( mixed $link, mixed $term = null ): mixed {
+		if ( is_string( $link ) && $term instanceof \WP_Term && in_array( $term->taxonomy, array_column( $this->terms, 'taxonomy' ), true ) ) {
+			$this->links[ $term->taxonomy ][ trailingslashit( $link ) ] = $term->term_id;
 		}
-		$id       = $term->term_id;
-		$taxonomy = $term->taxonomy;
-		$call     = ++$this->serial;
 
-		$last = function ( mixed $link, mixed $given = null ) use ( $id, $taxonomy, $call ): mixed {
-			// Only the innermost call's own filter is this call's.
-			if ( array_key_last( $this->calls ) !== $call || ! $given instanceof \WP_Term || $given->term_id !== $id ) {
-				return $link;
-			}
-			remove_filter( 'term_link', $this->calls[ $call ], PHP_INT_MAX );
-			unset( $this->calls[ $call ] );
-			if ( is_string( $link ) ) {
-				$this->links[ $taxonomy ][ trailingslashit( $link ) ] = $id;
-			}
-
-			return $link;
-		};
-
-		$this->calls[ $call ] = $last;
-		add_filter( 'term_link', $last, PHP_INT_MAX, 2 );
+		return $link;
 	}
 
 	/**
 	 * The term whose feed link core built as `$link`. `get_term_feed_link()` hands its filter the
-	 * finished link and no term: the link is the term's own (`term_link`), then `feed/` or
-	 * `feed/<format>/`, so the term is the one whose `term_link` call ended with exactly that
-	 * link ({@see watch()}). Null when there is none, and core's link stands.
+	 * finished link and no term: the link is the term's own (`get_term_link()`), then `feed/` or
+	 * `feed/<format>/`. The term is one whose link was that ({@see remember()}) and still is,
+	 * asked once more: what a filter did to the link after it was kept, or since, is in the answer.
+	 * Null when no term's link is that one, and core's feed link stands.
 	 */
 	public function linked( string $link, string $feed, string $taxonomy ): ?\WP_Term {
 		$suffix = user_trailingslashit( '' === $feed || get_default_feed() === $feed ? 'feed' : 'feed/' . $feed, 'feed' );
-		$id     = str_ends_with( $link, '/' . $suffix ) ? ( $this->links[ $taxonomy ][ substr( $link, 0, -strlen( $suffix ) ) ] ?? null ) : null;
-		$term   = null === $id ? null : get_term( $id, $taxonomy );
+		if ( ! str_ends_with( $link, '/' . $suffix ) ) {
+			return null;
+		}
+		$own = substr( $link, 0, -strlen( $suffix ) );
+		$id  = $this->links[ $taxonomy ][ $own ] ?? null;
+		// A filter that asks for a term's feed link while that term's link is being asked for here
+		// gets core's: the question is not asked inside itself.
+		$term = null === $id || isset( $this->confirming[ $id ] ) ? null : get_term( $id, $taxonomy );
+		if ( ! $term instanceof \WP_Term ) {
+			return null;
+		}
+		$this->confirming[ $id ] = true;
+		try {
+			$now = get_term_link( $term );
+		} finally {
+			unset( $this->confirming[ $id ] );
+		}
 
-		return $term instanceof \WP_Term ? $term : null;
+		return is_string( $now ) && trailingslashit( $now ) === $own ? $term : null;
 	}
 
 	public function termPath( string $name, \WP_Term $term ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.

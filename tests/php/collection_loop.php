@@ -570,10 +570,59 @@ $twice  = static function ( string $link, WP_Term $term ) use ( $area, $url, &$i
 add_filter( 'term_link', $twice, 20, 2 );
 $out['asked again'] = array( $after_other, str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas' ) ), feed( fetch( $url . $after_other ), $url )['type'] );
 remove_filter( 'term_link', $twice, 20 );
+// A term's link that a filter changed after SpacePress noted it never borrows another term's feed.
+// The child was linked at `/old/` once. A filter added while the parent's link is being built, last
+// of all, then gives the parent `/old/` and the child `/new/`: the parent's feed link is core's for
+// that address, not the child's feed, and its own again once the new filter is one it knows of.
+$stage = 1;
+$once  = static fn ( string $link, WP_Term $term ): string => 1 === $stage && $term->term_id === $feed_child ? "$url/old/" : $link;
+$moved = static fn ( string $link, WP_Term $term ): string => $term->term_id === $area ? "$url/old/" : ( $term->term_id === $feed_child ? "$url/new/" : $link );
+$adds  = static function ( string $link ) use ( &$stage, $moved ): string {
+	if ( 2 === $stage ) {
+		$stage = 3;
+		add_filter( 'term_link', $moved, PHP_INT_MAX, 2 );
+	}
+	return $link;
+};
+add_filter( 'term_link', $once, 20, 2 );
+add_filter( 'term_link', $adds, 20 );
+get_term_link( $feed_child, 'sp_areas' );
+$stage                  = 2;
+$out['changed after'] = array( str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas' ) ), str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas' ) ) );
+foreach ( array( array( $once, 20 ), array( $adds, 20 ), array( $moved, PHP_INT_MAX ) ) as [$filter, $priority] ) {
+	remove_filter( 'term_link', $filter, $priority );
+}
+// A filter that throws while a term's link is built, caught by the filter of another term's link
+// that asked for it: the outer term's feed link is its own, and nothing is left on the hook.
+$throws = static function ( string $link, WP_Term $term ) use ( $area, $feed_child ): string {
+	if ( $term->term_id === $feed_child ) {
+		throw new RuntimeException( 'no link' );
+	}
+	if ( $term->term_id === $area ) {
+		try {
+			get_term_link( $feed_child, 'sp_areas' );
+		} catch ( RuntimeException ) {
+			// The plugin carries on without the other term's link.
+		}
+	}
+	return $link;
+};
+$hooked = static fn (): int => array_sum( array_map( 'count', $GLOBALS['wp_filter']['term_link']->callbacks ) );
+$before = $hooked();
+$nested = $GLOBALS['wp_current_filter'];
+add_filter( 'term_link', $throws, 20, 2 );
+$thrown = array();
+for ( $n = 0; $n < 3; $n++ ) {
+	$thrown[] = str_replace( $url, '', (string) get_term_feed_link( $area, 'sp_areas' ) );
+}
+remove_filter( 'term_link', $throws, 20 );
+// Core leaves the hook it was in on its list when a filter throws.
+$GLOBALS['wp_current_filter'] = $nested;
+$out['thrown']                = array( array_values( array_unique( $thrown ) ), $hooked() - $before );
 // The same for a filter that runs last of all: one that moves every term's page to another site and
-// asks for the parent's feed link while the child's link is built (each link is built once, with no
-// further asking), and one that moves the parent's page elsewhere and gives the child the address
-// the parent had.
+// asks for the parent's feed link while the child's link is built (each feed link asks for its
+// term's link twice, and that is the end of it), and one that moves the parent's page elsewhere and
+// gives the child the address the parent had.
 $asked = array();
 $late  = static function ( string $link, WP_Term $term ) use ( $area, $url, &$asked ): string {
 	$asked[] = $term->slug;

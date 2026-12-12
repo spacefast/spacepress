@@ -128,7 +128,11 @@ describe("@spacepress/admin-ui components", () => {
     expect(combo).toHaveValue("Grace Hopper");
     expect(JSON.parse(screen.getByTestId("values").textContent ?? "").authorId).toBe(7);
 
-    await user.click(screen.getByRole("button", { name: "Clear Author Id" }));
+    const clear = screen.getByRole("button", { name: "Clear Author Id" });
+    await user.click(combo);
+    await user.keyboard("{Control>}a{/Control}Ada");
+    expect(combo).toHaveValue("Ada");
+    await user.click(clear);
     expect(combo).toHaveValue("");
     expect(JSON.parse(screen.getByTestId("values").textContent ?? "")).toEqual({
       authorId: null,

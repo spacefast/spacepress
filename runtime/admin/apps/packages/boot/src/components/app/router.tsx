@@ -339,6 +339,16 @@ const createRouteTree = ( routes: Route[] = [] ) => {
 	return rootRoute.addChildren( tanstackRoutes );
 };
 
+// Browser history uses its original createHref for push and replace. Include
+// the validated return destination there so a reload can render links before boot.
+function withReturnQuery( href: string ) {
+	const back = returnPath();
+	if ( ! back || isEmbedded() ) return href;
+	const url = new URL( href, window.location.origin );
+	url.searchParams.set( 'return', back );
+	return `${ url.pathname }${ url.search }${ url.hash }`;
+}
+
 // Off the mount (the wp-admin redirect page) the route travels in a `p` query parameter.
 // In embed mode `embed` and `theme` stay on the page URL, outside the route.
 function createPathHistory( mountPath: string ) {
@@ -362,7 +372,7 @@ function createPathHistory( mountPath: string ) {
 			for ( const [ key, value ] of embedQuery() ) {
 				searchParams.set( key, value );
 			}
-			return `${ window.location.pathname }?${ searchParams }`;
+			return withReturnQuery( `${ window.location.pathname }?${ searchParams }` );
 		},
 	} );
 }
@@ -378,7 +388,7 @@ function createMountHistory() {
 			);
 			return parseHref( cleaned, window.history.state );
 		},
-		...( embedded ? { createHref: withEmbedQuery } : {} ),
+		createHref: embedded ? withEmbedQuery : withReturnQuery,
 	} );
 }
 
@@ -391,13 +401,6 @@ function withReturnHistory(
 	if ( isEmbedded() || ! back ) {
 		return history;
 	}
-	// A link opened in another tab cannot inherit the current history state.
-	const createHref = history.createHref.bind( history );
-	history.createHref = ( path: string ) => {
-		const url = new URL( createHref( path ), window.location.origin );
-		url.searchParams.set( 'return', back );
-		return `${ url.pathname }${ url.search }${ url.hash }`;
-	};
 	const push = history.push.bind( history );
 	const replace = history.replace.bind( history );
 	history.push = ( path: string, state?: unknown, navigateOpts?: unknown ) =>

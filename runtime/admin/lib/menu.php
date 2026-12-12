@@ -109,17 +109,16 @@ add_action(
 			$is_commerce = ! empty( $collection['commerce'] );
 			$is_post     = isset( $collection['wp']['postType'] );
 
+			$default_icon = null;
 			if ( $is_commerce ) {
 				$default_section = 'commerce';
 				$default_icon    = 'order' === $collection['commerce'] ? 'box' : 'store';
 				$pos             = $commerce_pos++;
 			} elseif ( $is_post ) {
 				$default_section = 'content';
-				$default_icon    = 'post';
 				$pos             = $content_pos++;
 			} else {
 				$default_section = 'data';
-				$default_icon    = 'table';
 				$pos             = $data_pos++;
 			}
 
@@ -130,7 +129,7 @@ add_action(
 				array(
 					'to'       => '/collections/' . rawurlencode( $name ),
 					'label'    => $collection['label'] ?? $name,
-					'icon'     => ! empty( $ui['icon'] ) ? (string) $ui['icon'] : $default_icon,
+					'icon'     => $ui['icon'] ?? $default_icon,
 					'section'  => $section,
 					'position' => $pos,
 				)
@@ -174,7 +173,7 @@ add_action(
 					array(
 						'to'       => '/globals/' . rawurlencode( $name ),
 						'label'    => $global['label'] ?? $name,
-						'icon'     => ! empty( $ui['icon'] ) ? (string) $ui['icon'] : 'globe',
+						'icon'     => $ui['icon'] ?? null,
 						'section'  => ! empty( $ui['group'] ) ? (string) $ui['group'] : 'site',
 						'position' => $g_pos++,
 					)
@@ -196,6 +195,7 @@ add_action(
 					'global-' . $name,
 					array(
 						'to'     => '/globals/' . rawurlencode( $name ),
+						'icon'   => $global['ui']['icon'] ?? null,
 						'label'  => $global['label'] ?? $name,
 						'parent' => 'globals',
 					)

@@ -1,5 +1,5 @@
 import { brush, chevronRight, grid, pencil, plus, postList, settings } from "@wordpress/icons";
-import { Icon, Link, LinkButton, Stack } from "@wordpress/ui";
+import { Button, Icon, Link, LinkButton, Popover, Stack } from "@wordpress/ui";
 import type { MouseEvent, ReactNode } from "react";
 
 export const adminSections = {
@@ -10,9 +10,13 @@ export const adminSections = {
   collections: "Collections",
 };
 
-const sectionIcons = { Content: postList, "Recently Edited": pencil, Design: brush, Manage: settings, Collections: grid };
+const sectionIcons: Record<string, typeof postList> = { content: postList, recent: pencil, design: brush, manage: settings, collections: grid };
+
+export type AdminAction = { label: string; path: string };
+export type AdminHomeLabels = typeof adminSections & { create: string; empty: string };
 export type AdminDestination = {
   section: keyof typeof adminSections;
+  icon?: string;
   label: string;
   path: string;
 };
@@ -24,8 +28,8 @@ type Navigation = {
 
 export type SpacePressAdminProps = Navigation & {
   items: readonly AdminDestination[];
-  canCreatePost?: boolean;
-  newPostPath?: string;
+  actions?: readonly AdminAction[];
+  labels?: AdminHomeLabels;
   className?: string;
   nested?: boolean;
   title?: string;
@@ -43,7 +47,7 @@ function linkProps(path: string, { href, onNavigate }: Navigation) {
   };
 }
 
-export function AdminItem({ item, ...navigation }: Navigation & { item: AdminDestination }) {
+export function AdminItem({ item, ...navigation }: Navigation & { item: AdminAction }) {
   return (
     <li>
       <Link variant="unstyled" className="sp-home-link" {...linkProps(item.path, navigation)}>
@@ -54,9 +58,9 @@ export function AdminItem({ item, ...navigation }: Navigation & { item: AdminDes
   );
 }
 
-export function AdminSection({ title, children, nested }: { title: string; children: ReactNode; nested?: boolean }) {
+export function AdminSection({ section, title, children, nested }: { section: string; title: string; children: ReactNode; nested?: boolean }) {
   const Heading = nested ? "h3" : "h2";
-  const icon = Object.entries(sectionIcons).find(([label]) => label === title)?.[1];
+  const icon = sectionIcons[section];
   return (
     <section className="sp-home-section" aria-label={title}>
       <Heading>{icon && <Icon icon={icon} size={22} aria-hidden />}{title}</Heading>
@@ -65,24 +69,44 @@ export function AdminSection({ title, children, nested }: { title: string; child
   );
 }
 
-export function AdminEmpty() {
-  return <p>There are no tools available for your account.</p>;
+export function AdminEmpty({ label = "There are no tools available for your account." }: { label?: string }) {
+  return <p>{label}</p>;
+}
+
+export function AdminActions({ actions, label, ...navigation }: Navigation & { actions: readonly AdminAction[]; label: string }) {
+  const first = actions[0];
+  if (!first) return null;
+  if (actions.length === 1) {
+    return (
+      <LinkButton variant="unstyled" className="sp-home-new" {...linkProps(first.path, navigation)}>
+        <Icon icon={plus} size={20} aria-hidden />
+        {first.label}
+      </LinkButton>
+    );
+  }
+  return (
+    <Popover.Root>
+      <Popover.Trigger render={<Button className="sp-home-new" variant="unstyled" />}>
+        <Icon icon={plus} size={20} aria-hidden />
+        {label}
+      </Popover.Trigger>
+      <Popover.Popup className="sp-ui-root sp-home-actions" positioner={<Popover.Positioner align="end" />}>
+        <Popover.Title className="sp-ui-sr-only">{label}</Popover.Title>
+        <ul>{actions.map(item => <AdminItem key={item.path} item={item} {...navigation} />)}</ul>
+      </Popover.Popup>
+    </Popover.Root>
+  );
 }
 
 export function AdminHomeLayout({
-  canCreatePost, newPostPath = "/types/post/new", className, children, nested, title = "SpacePress", ...navigation
-}: Omit<SpacePressAdminProps, "items"> & { children: ReactNode }) {
+  className, children, nested, title = "SpacePress", actionSlot
+}: Pick<SpacePressAdminProps, "className" | "nested" | "title"> & { children: ReactNode; actionSlot: ReactNode }) {
   const Heading = nested ? "h2" : "h1";
   return (
     <div className={["sp-ui-root", "sp-home", className].filter(Boolean).join(" ")}>
       <Stack direction="row" justify="space-between" align="center" className="sp-home-header">
         <Heading>{title}</Heading>
-        {canCreatePost && (
-          <LinkButton variant="unstyled" className="sp-home-new" {...linkProps(newPostPath, navigation)}>
-            <Icon icon={plus} size={20} aria-hidden />
-            New Post
-          </LinkButton>
-        )}
+        {actionSlot}
       </Stack>
       <nav className="sp-home-sections" aria-label={title}>{children}</nav>
     </div>
@@ -92,19 +116,22 @@ export function AdminHomeLayout({
 /** Host adapters supply authorized destinations and own history, including modified clicks. */
 export function SpacePressAdmin({ items, ...props }: SpacePressAdminProps) {
   return (
-    <AdminHomeLayout {...props}>
-      {Object.entries(adminSections).map(([section, title]) => {
+    <AdminHomeLayout {...props} actionSlot={
+      <AdminActions actions={props.actions ?? []} label={props.labels?.create ?? "Create"} href={props.href} onNavigate={props.onNavigate} />
+    }>
+      {Object.entries(adminSections).map(([section, fallback]) => {
         const links = items.filter((item) => item.section === section);
-        if (!links.length) return null;
+        const first = links[0];
+        if (!first) return null;
         return (
-          <AdminSection key={section} title={title} nested={props.nested}>
+          <AdminSection key={section} section={section} title={props.labels?.[first.section] ?? fallback} nested={props.nested}>
             {links.map((item) => (
               <AdminItem key={item.path} item={item} href={props.href} onNavigate={props.onNavigate} />
             ))}
           </AdminSection>
         );
       })}
-      {!items.length && <AdminEmpty />}
+      {!items.length && <AdminEmpty label={props.labels?.empty} />}
     </AdminHomeLayout>
   );
 }

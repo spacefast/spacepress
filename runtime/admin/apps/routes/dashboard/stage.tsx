@@ -3,7 +3,7 @@
  */
 import { Dashboard } from '@spacepress-admin/dashboard';
 import { useSpacePressWidgetTypes } from '@spacepress-admin/widgets';
-import { SpacePressAdmin, type AdminDestination } from '@spacepress/admin-ui';
+import { SpacePressAdmin, type AdminDestination, type AdminAction, type AdminHomeLabels } from '@spacepress/admin-ui';
 import '@spacepress/admin-ui/styles.css';
 import '@spacepress/admin-ui/home.css';
 import { useNavigate } from '@wordpress/route';
@@ -104,10 +104,11 @@ function trackWidgetAttributeChanges(
 function AdminHome( { nested = false } ) {
 	const navigate = useNavigate();
 	const router = useRouter();
-	const { homeItems, canCreatePost, homeTitle } = window.spAdmin as {
+	const { homeItems, homeActions, homeLabels, homeTitle } = window.spAdmin as {
 		homeTitle?: string;
 		homeItems?: AdminDestination[];
-		canCreatePost?: boolean;
+		homeActions?: AdminAction[];
+		homeLabels?: AdminHomeLabels;
 	};
 	if ( ! homeItems ) return null;
 
@@ -116,7 +117,8 @@ function AdminHome( { nested = false } ) {
 			title={ homeTitle }
 			nested={ nested }
 			items={ homeItems }
-			canCreatePost={ canCreatePost }
+			actions={ homeActions }
+			labels={ homeLabels }
 			href={ ( to ) => router.history.createHref( router.buildLocation( { to } ).href ) }
 			onNavigate={ ( to ) => void navigate( { to } ) }
 		/>

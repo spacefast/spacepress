@@ -1,1 +1,1 @@
-<?php return array('name' => '@spacepress-admin/load-assets', 'dependencies' => array(), 'moduleDependencies' => array(), 'version' => '42147072e8f85e13acad');
+<?php return array('name' => '@spacepress-admin/load-assets', 'dependencies' => array(), 'moduleDependencies' => array(), 'version' => '8d6ade7ea7a67424e102');

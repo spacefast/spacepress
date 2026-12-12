@@ -51,16 +51,24 @@ function PublishedLink() {
 
 function EditorNavigation( { to }: { to: string } ) {
 	const host = useNavigationHost();
-	const narrow = useMediaQuery( '(max-width: 600px)' );
+	const showPublishedLink = useMediaQuery(
+		host?.compact ? '(max-width: 600px)' : '(max-width: 360px)'
+	);
 	useEffect( () => {
 		if ( ! host ) return;
 		reportEditor( true );
 		return () => reportEditor( false );
 	}, [ host ] );
 
-	if ( ! host ) return <SiteIconBackButton to={ to } />;
-	// On larger screens the dashboard itself displays the breadcrumb and search.
-	if ( ! host.compact ) return null;
+	// The narrow toolbar moves the permalink into Options even without a host.
+	if ( ! host?.compact ) {
+		return (
+			<>
+				{ ! host && <SiteIconBackButton to={ to } /> }
+				{ showPublishedLink && <PublishedLink /> }
+			</>
+		);
+	}
 	return (
 		<nav className="spacepress-editor-navigation" aria-label={ __( 'Dashboard', 'spacepress-admin' ) }>
 			<IconButton
@@ -73,7 +81,7 @@ function EditorNavigation( { to }: { to: string } ) {
 			<PluginMoreMenuItem icon={ search } onClick={ () => requestNavigation( 'palette' ) }>
 				{ __( 'Search', 'spacepress-admin' ) }
 			</PluginMoreMenuItem>
-			{ narrow && <PublishedLink /> }
+			{ showPublishedLink && <PublishedLink /> }
 		</nav>
 	);
 }

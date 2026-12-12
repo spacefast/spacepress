@@ -147,7 +147,6 @@ function Sidebar() {
 		[ menuItems, parentId ]
 	);
 
-	const hasRealIcons = items.some( ( item ) => !! item.icon );
 	const backMenuItem = useMemo(
 		() =>
 			parent?.parent !== undefined
@@ -166,7 +165,6 @@ function Sidebar() {
 					className="spacepress-admin-sidebar-navigation-item"
 					icon={ item.icon }
 					badge={ item.badge }
-					shouldShowPlaceholder={ hasRealIcons }
 					isExpanded={ parentDropdownId === item.id }
 					onToggle={ () => handleDropdownToggle( item.id ) }
 				>
@@ -182,7 +180,6 @@ function Sidebar() {
 					id={ item.id }
 					icon={ item.icon }
 					badge={ item.badge }
-					shouldShowPlaceholder={ hasRealIcons }
 					onNavigate={ handleNavigate }
 				>
 					{ item.label }
@@ -198,7 +195,6 @@ function Sidebar() {
 					to={ item.to }
 					icon={ item.icon }
 					badge={ item.badge }
-					shouldShowPlaceholder={ hasRealIcons }
 					onNavigate={ handleNavigate }
 					className="spacepress-admin-sidebar-navigation-item"
 				>
@@ -213,7 +209,6 @@ function Sidebar() {
 				to={ item.to }
 				icon={ item.icon }
 				badge={ item.badge }
-				shouldShowPlaceholder={ hasRealIcons }
 			>
 				{ item.label }
 			</SidebarNavigationItem>

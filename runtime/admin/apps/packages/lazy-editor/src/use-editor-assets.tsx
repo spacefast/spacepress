@@ -3,7 +3,7 @@ import loadAssets from '@spacepress-admin/load-assets';
 import { useState, useEffect } from '@wordpress/element';
 import { resolveSelect, useSelect } from '@wordpress/data';
 
-let loadAssetsPromise: Promise< void >;
+let loadAssetsPromise: Promise< void > | undefined;
 let hostLoader: (() => Promise<void>) | undefined;
 
 export function configureEditorAssets( load: () => Promise<void> ): void {
@@ -24,7 +24,10 @@ export async function loadEditorAssets() {
 	};
 
 	if ( ! loadAssetsPromise ) {
-		loadAssetsPromise = load();
+		loadAssetsPromise = load().catch( ( error ) => {
+			loadAssetsPromise = undefined;
+			throw error;
+		} );
 	}
 
 	return loadAssetsPromise;
@@ -41,6 +44,7 @@ export function useEditorAssets() {
 	}, [] );
 
 	const [ assetsLoaded, setAssetsLoaded ] = useState( false );
+	const [ loadError, setLoadError ] = useState< Error >();
 
 	useEffect( () => {
 		if ( (hostLoader || editorAssets) && ! assetsLoaded ) {
@@ -48,12 +52,13 @@ export function useEditorAssets() {
 				.then( () => {
 					setAssetsLoaded( true );
 				} )
-				.catch( ( error: Error ) => {
-					// eslint-disable-next-line no-console
-					console.error( 'Failed to load editor assets:', error );
-				} );
+				.catch( setLoadError );
 		}
 	}, [ editorAssets, assetsLoaded ] );
+
+	// Surface a failure to the canvas error boundary so Try Again can
+	// remount this hook and request the missing adapters in the same tab.
+	if ( loadError ) throw loadError;
 
 	return {
 		isReady: ( !! hostLoader || !! editorAssets ) && assetsLoaded,

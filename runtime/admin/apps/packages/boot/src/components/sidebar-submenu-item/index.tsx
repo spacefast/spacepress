@@ -24,10 +24,6 @@ interface SidebarSubmenuItemProps {
 	 */
 	icon?: IconType;
 	/**
-	 * Whether to show placeholder icons for alignment.
-	 */
-	shouldShowPlaceholder?: boolean;
-	/**
 	 * Content to display inside the navigation item.
 	 */
 	children: ReactNode;
@@ -55,7 +51,6 @@ export default function SidebarSubmenuItem( {
 	className,
 	id,
 	icon,
-	shouldShowPlaceholder = true,
 	children,
 	badge,
 	to,
@@ -73,8 +68,8 @@ export default function SidebarSubmenuItem( {
 			align="center"
 			style={ { flexGrow: '1' } }
 		>
-			{ wrapIcon( icon, shouldShowPlaceholder ) }
-			<FlexBlock>{ children }</FlexBlock>
+			{ wrapIcon( icon ) }
+			<FlexBlock className="spacepress-admin-sidebar__item-label">{ children }</FlexBlock>
 			<MenuBadge badge={ badge } />
 			<Icon icon={ isRTL() ? chevronLeftSmall : chevronRightSmall } />
 		</Stack>

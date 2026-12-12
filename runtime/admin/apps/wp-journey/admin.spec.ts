@@ -772,6 +772,11 @@ test('restored native WordPress routes persist settings and published content an
     const home = page.getByRole('navigation', { name: 'SpacePress', exact: true });
     await page.goto(`${site}/wp-admin/new/`);
     await expect(home.getByRole('region', { name: 'Collections' }).getByRole('link', { name: 'Events', exact: true })).toBeVisible();
+    await page.locator('.sp-home-header').getByRole('button', { name: 'Create', exact: true }).click();
+    const createEvent = page.getByRole('link', { name: 'New Event', exact: true });
+    await expect(createEvent).toHaveAttribute('href', /collections(?:%2F|\/)events(?:%2F|\/)-(?:%2F|\/)new/);
+    await page.keyboard.press('Escape');
+    await expect(createEvent).toBeHidden();
     await expect(home.getByRole('link', { name: 'Styles', exact: true })).toBeInViewport();
     await page.screenshot({ path: test.info().outputPath('admin-home.png') });
     await home.getByRole('link', { name: 'Styles', exact: true }).click();
@@ -825,6 +830,16 @@ test('restored native WordPress routes persist settings and published content an
     expect(await titleStyles()).toBe(siteFont);
     // Resizing mid-transition aborts the browser's snapshot of the old viewport.
     await page.waitForFunction(() => !('activeViewTransition' in document && document.activeViewTransition));
+    for (const width of [320, 360]) {
+        await page.setViewportSize({ width, height: 844 });
+        await expect(save).toBeInViewport({ ratio: 1 });
+        await expect(page.getByRole('link', { name: /^Preview/ })).toBeInViewport({ ratio: 1 });
+        const options = page.getByRole('button', { name: 'Options', exact: true });
+        await expect(options).toBeInViewport({ ratio: 1 });
+        await options.click();
+        await expect(page.getByRole('menuitem', { name: 'View Post', exact: true })).toHaveAttribute('href', post.link);
+        await page.keyboard.press('Escape');
+    }
     await page.setViewportSize({ width: 390, height: 844 });
     // Trial clicks check that the narrow toolbar doesn't cover adjacent actions.
     await page.getByRole('button', { name: 'Document Overview', exact: true }).click({ trial: true });

@@ -12,6 +12,12 @@ $site  = wpSite(
 		'schema'    => array(
 			'name'        => 'admin-boot',
 			'collections' => array(
+				'events'   => array(
+					'primaryKey' => 'id',
+					'columns'    => array( 'id' => array( 'type' => 'integer', 'autoIncrement' => true ) ),
+					'access'     => array( 'read' => array( 'role' => 'anyone' ) ),
+					'ui'         => array( 'icon' => 'calendar' ),
+				),
 				'articles' => array(
 					'primaryKey' => 'id',
 					'title'      => 'title',
@@ -86,7 +92,12 @@ global $wp_admin_bar;
 require_once ABSPATH . WPINC . '/class-wp-admin-bar.php';
 $wp_admin_bar = new WP_Admin_Bar();
 $wp_admin_bar->initialize();
+wp_set_current_user( 1 );
 do_action( 'sp_admin_init' );
+$items = array_column( sp_admin_get_admin_menu_items(), null, 'id' );
+eq( 'a collection without a configured icon has a text-only item', isset( $items['collection-articles'] ) && ! isset( $items['collection-articles']['icon'] ), true );
+eq( 'table menus carry their configured icon', $items['collection-events']['icon'] ?? null, 'calendar' );
+eq( 'native media keeps its own icon', $items['media']['icon'] ?? null, 'image' );
 $registered_routes = sp_admin_get_admin_routes();
 check( 'sp_admin_init registers pre-discovered routes', count( $registered_routes ) >= 20 );
 eq( 'build/index.php pre-discovers built dashboard widgets', count( wp_plugin_build_apps_discover_dashboard_widgets() ), 3 );

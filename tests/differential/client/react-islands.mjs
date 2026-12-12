@@ -83,8 +83,23 @@ try {
     new URL(response.url()).pathname.endsWith("/wp/v2/posts/1") && ["POST", "PUT"].includes(response.request().method())
   );
   await editor.getByRole("button", { name: "Save", exact: true }).click();
-  result.saveStatus = (await saved).status();
+  const savedPost = await saved;
+  result.saveStatus = savedPost.status();
+  if (!(await savedPost.json()).content.raw.includes('data-sp-ssr="1"')) {
+    throw new Error("Missing rendered React block body");
+  }
+  // An unavailable adapter must never let Gutenberg offer to recover the
+  // stored markup as invalid. Retry without reloading the document.
+  const adapter = (requestUrl) => requestUrl.pathname.includes("/entrypoints/block-");
+  await editor.route(adapter, (route) => route.abort());
   await editor.reload();
+  const retry = editor.getByRole("button", { name: "Try Again", exact: true });
+  await retry.waitFor();
+  if (await editor.locator('iframe[name="editor-canvas"]').count()) {
+    throw new Error("Opened editor without its React adapter");
+  }
+  await editor.unroute(adapter);
+  await retry.click();
   await counter("Visitors: 0").click();
   await counter("Visitors: 1").waitFor();
   result.savedBlock = await editor.evaluate(() => {

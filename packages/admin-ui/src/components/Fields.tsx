@@ -211,6 +211,7 @@ function ReferenceField({
         isItemEqualToValue={(a, b) => a.value === b.value}
         onInputValueChange={(next, { reason }) => {
           if (reason === "input-change") setQuery(next);
+          else if (reason === "clear-press") setQuery(null);
         }}
         onOpenChange={(open) => {
           if (!open) setQuery(null);

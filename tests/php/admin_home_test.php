@@ -12,7 +12,15 @@ $site  = wpSite(
 		'base'      => '/blog',
 		'schema'    => array(
 			'name'        => 'admin-home',
-			'collections' => array(),
+			'collections' => array(
+				'events' => array(
+					'primaryKey' => 'id',
+					'label'      => 'Events',
+					'columns'    => array( 'id' => array( 'type' => 'integer', 'autoIncrement' => true ) ),
+					'ui'         => array( 'singularLabel' => 'Appointment' ),
+					'access'     => array( 'read' => array( 'role' => 'anyone' ), 'create' => array( 'role' => 'author' ) ),
+				),
+			),
 		),
 		'muPlugins' => array( 'admin' => "<?php require_once $admin;" ),
 	)
@@ -35,10 +43,12 @@ $other = wp_insert_post(
 );
 
 $posts = array( array( 'to' => '/types/post', 'label' => 'Posts' ) );
-$empty = array( 'homeItems' => array(), 'canCreatePost' => false );
+$empty = array( 'homeItems' => array(), 'homeActions' => array() );
 eq( 'removing the posts menu also removes native post actions and recent titles', sp_admin_home_data( array() ), $empty );
 $site->actAs( 'subscriber' );
 eq( 'a reader has no post links', sp_admin_home_data( $posts ), $empty );
+$events = array( array( 'to' => '/collections/events', 'label' => 'Events' ) );
+eq( 'read-only access offers no creation', sp_admin_home_data( $events )['homeActions'], array() );
 ob_start();
 sp_admin_render_home( $empty, array() );
 $reader = (string) ob_get_clean();
@@ -46,7 +56,14 @@ check( 'a reader sees an empty state without the new post action', str_contains(
 $site->actAs( 'author' );
 $author = sp_admin_home_data( $posts );
 eq( 'an author only sees editable recent posts', array_column( $author['homeItems'], 'path' ), array( '/types/post', "/types/post/edit/$own" ) );
-eq( 'an author can write a new post', $author['canCreatePost'], true );
+eq( 'an author can write a new post', $author['homeActions'], array( array( 'path' => '/types/post/new', 'label' => 'New Post' ) ) );
+$calendar = sp_admin_home_data( $events );
+eq( 'a collection works without native posts', $calendar['homeActions'], array( array( 'path' => '/collections/events/-/new', 'label' => 'New Appointment' ) ) );
+ob_start();
+sp_admin_render_home( $calendar, array( 'return_path' => '/calendar' ) );
+$single = (string) ob_get_clean();
+check( 'a single create link preserves the standalone return path', str_contains( $single, esc_url( sp_admin_url( '/collections/events/-/new?return=%2Fcalendar' ) ) ) && str_contains( $single, 'New Appointment' ) );
+add_filter( 'gettext_spacepress-admin', static fn( $translated, $text ) => 'Collections' === $text ? 'Arts & Crafts' : $translated, 10, 2 );
 
 wp_set_current_user( 1 );
 $_GET['page']           = 'spacepress-admin';
@@ -75,15 +92,16 @@ foreach ( array(
 check( 'the server includes home styles before the client script runs', str_contains( $html, 'build/home.css' ) );
 preg_match( '/window\.spAdmin = (\{[^\n]*\});/', $html, $matches );
 $boot = json_decode( $matches[1], true, 512, JSON_THROW_ON_ERROR );
-eq( 'the client receives the new post action', $boot['canCreatePost'], true );
+eq( 'the client receives translated headings', $boot['homeLabels']['collections'], 'Arts & Crafts' );
+check( 'the server escapes translated headings and landmarks', str_contains( $html, 'aria-label="Arts &amp; Crafts"' ) && str_contains( $html, 'Arts &amp; Crafts</h2>' ) );
+check( 'the server renders the custom create destination', in_array( 'New Appointment', $links, true ) );
 eq( 'the embedded client uses the server heading', $boot['homeTitle'], $root->getElementsByTagName( 'h1' )[0]->textContent );
 eq( 'the embedded landmark uses the same name', $root->getElementsByTagName( 'nav' )[0]->getAttribute( 'aria-label' ), $boot['homeTitle'] );
 eq( 'the embedded document uses the same name', $doc->getElementsByTagName( 'title' )[0]->textContent, $boot['homeTitle'] );
 $client_links = array();
-foreach ( $boot['homeItems'] as $item ) {
+foreach ( array_merge( $boot['homeItems'], $boot['homeActions'] ) as $item ) {
 	$client_links[ sp_admin_url( $item['path'] . '?embed=1&theme=dark' ) ] = $item['label'];
 }
-unset( $links[ sp_admin_url( '/types/post/new?embed=1&theme=dark' ) ] );
 ksort( $links );
 ksort( $client_links );
 eq( 'all server-rendered shortcuts match the interactive admin', $links, $client_links );

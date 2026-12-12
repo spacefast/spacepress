@@ -5,6 +5,52 @@
  * @package SpacePress_Admin
  */
 
+/** Shared by the PHP template and its interactive replacement. */
+function sp_admin_home_labels(): array {
+	return array(
+		'content'     => __( 'Content', 'spacepress-admin' ),
+		'recent'      => __( 'Recently Edited', 'spacepress-admin' ),
+		'design'      => __( 'Design', 'spacepress-admin' ),
+		'manage'      => __( 'Manage', 'spacepress-admin' ),
+		'collections' => __( 'Collections', 'spacepress-admin' ),
+		'create'      => __( 'Create', 'spacepress-admin' ),
+		'empty'       => __( 'There are no tools available for your account.', 'spacepress-admin' ),
+	);
+}
+
+/** Return a create shortcut only for a visible collection the viewer can write to. */
+function sp_admin_collection_action( string $name, string $path, string $label ): ?array {
+	$collection = \SpacePress\Wp\Runtime::plugin()->schema->collections()[ $name ] ?? null;
+	$viewer     = \SpacePress\Wp\CoreAccess::viewer();
+	if ( ! $collection || ! $viewer || ! empty( $collection['commerce'] ) || ! empty( $collection['auth'] ) || ! empty( $collection['ui']['hidden'] ) ) {
+		return null;
+	}
+	$rule = \SpacePress\Access::collectionRules( $collection )['create'];
+	// Data-dependent policies run when the record is submitted.
+	if ( ! isset( $rule['fn'] ) && false === \SpacePress\Access::evaluate( $rule, $viewer, 'create' ) ) {
+		return null;
+	}
+	$singular = $collection['ui']['singularLabel'] ?? $collection['singularLabel'] ?? null;
+	if ( ! $singular ) {
+		// Match the collection editor's singularLabel for multi-word titles.
+		$words    = explode( ' ', trim( $label ) );
+		$last     = end( $words );
+		$singular = $label;
+		if ( preg_match( '/[^aeiou]ies$/i', $last ) ) {
+			$singular = substr( $label, 0, -3 ) . ( str_ends_with( $last, 'IES' ) ? 'Y' : 'y' );
+		} elseif ( strlen( $last ) > 4 && preg_match( '/(ses|xes|zes|ches|shes)$/i', $last ) ) {
+			$singular = substr( $label, 0, -2 );
+		} elseif ( strlen( $last ) > 2 && preg_match( '/[^sui]s$/i', $last ) ) {
+			$singular = substr( $label, 0, -1 );
+		}
+	}
+	return array(
+		'path'  => $path . '/-/new',
+		/* translators: %s: Singular collection label. */
+		'label' => sprintf( __( 'New %s', 'spacepress-admin' ), $singular ),
+	);
+}
+
 /**
  * Use the final menu so plugins can remove links and SpacePress-owned post
  * types, hidden collections and disabled frontend features stay out of Home.
@@ -13,7 +59,8 @@
  * @return array
  */
 function sp_admin_home_data( array $menu ) {
-	$items = array();
+	$items   = array();
+	$actions = array();
 	foreach ( $menu as $entry ) {
 		$path = $entry['to'] ?? '';
 		if ( ! is_string( $path ) || empty( $entry['label'] ) ) {
@@ -25,8 +72,20 @@ function sp_admin_home_data( array $menu ) {
 				continue;
 			}
 			$section = 'content';
+			if ( current_user_can( $type->cap->create_posts ) ) {
+				$target             = '/types/' . $type->name . '/new';
+				$actions[ $target ] = array(
+					'path'  => $target,
+					/* translators: %s: Singular content type label. */
+					'label' => sprintf( __( 'New %s', 'spacepress-admin' ), $type->labels->singular_name ),
+				);
+			}
 		} elseif ( str_starts_with( $path, '/collections/' ) ) {
 			$section = 'collections';
+			$action  = sp_admin_collection_action( rawurldecode( substr( $path, strlen( '/collections/' ) ) ), $path, $entry['label'] );
+			if ( $action ) {
+				$actions[ $action['path'] ] = $action;
+			}
 		} elseif ( '/media' === $path && current_user_can( 'upload_files' ) ) {
 			$section = 'content';
 		} elseif ( str_starts_with( $path, '/design/' ) || '/types/wp_template' === $path ) {
@@ -44,8 +103,8 @@ function sp_admin_home_data( array $menu ) {
 	}
 	$has_posts = isset( $items['/types/post'] ) || isset( $items['/types/post/list'] );
 	return array(
-		'homeItems'     => $has_posts ? array_merge( array_values( $items ), sp_admin_recent_posts() ) : array_values( $items ),
-		'canCreatePost' => $has_posts && current_user_can( get_post_type_object( 'post' )->cap->create_posts ),
+		'homeItems'   => $has_posts ? array_merge( array_values( $items ), sp_admin_recent_posts() ) : array_values( $items ),
+		'homeActions' => array_values( $actions ),
 	);
 }
 

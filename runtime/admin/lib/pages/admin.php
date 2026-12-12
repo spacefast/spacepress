@@ -157,6 +157,7 @@ if ( null === $sp_admin_plugin->unavailable() && sp_admin_route_uses_schema( $sp
 	$sp_admin_schema = \SpacePress\Wp\Kinds::describe_admin( $sp_admin_plugin );
 }
 $sp_admin_bootstrap = sp_admin_home_data( $sp_admin_menu ) + array(
+	'homeLabels' => sp_admin_home_labels(),
 	'homeTitle' => $sp_admin_embed['embed'] ? __( 'Site Tools', 'spacepress-admin' ) : 'SpacePress',
 	'native'    => $sp_admin_native,
 	'readable'  => $sp_admin_readable,

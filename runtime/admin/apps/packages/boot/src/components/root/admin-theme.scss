@@ -208,7 +208,7 @@ body.spacepress-admin .spacepress-editor-navigation {
 }
 
 @media (max-width: 360px) {
-	body.spacepress-admin .editor-header__settings:has(.editor-header__post-preview-button) > a.has-icon {
+	body.spacepress-admin .editor-header__settings:has(.editor-header__post-preview-button) > a.has-icon[target="_blank"] {
 		display: none;
 	}
 }

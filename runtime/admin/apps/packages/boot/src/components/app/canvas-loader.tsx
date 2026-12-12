@@ -257,6 +257,8 @@ async function resolveTemplatePosts( routeCanvas: RouteCanvas ) {
 	return postsToPreload;
 }
 
+export class EditorAssetError extends Error {}
+
 /**
  * Given a route's canvas object, resolves and preloads all the necessary
  * data to render the correpsonding editor component for that route.
@@ -277,8 +279,12 @@ export async function canvasLoader(
 
 	// Core-data parses and caches a post's blocks when resolving its record.
 	// Register editor blocks before that first parse, including on direct loads.
-	const { loadEditorAssets } = await import( '@spacepress-admin/lazy-editor' );
-	await loadEditorAssets();
+	try {
+		const { loadEditorAssets } = await import( '@spacepress-admin/lazy-editor' );
+		await loadEditorAssets();
+	} catch ( cause ) {
+		throw new EditorAssetError( 'Could not load editor assets', { cause } );
+	}
 
 	let postsToPreload: { postType: string; postId: string }[];
 

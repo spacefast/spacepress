@@ -280,6 +280,7 @@ describe( 'return link', () => {
 			expect(
 				( window.history.state as Record< string, unknown > | null )?.spAdminReturnPath
 			).toBe( '/posts/hello' );
+			expect( new URLSearchParams( window.location.search ).get( 'return' ) ).toBe( '/posts/hello' );
 			const reloadedDuringPush = loadModules();
 			reloadedDuringPush.returnLink.configureReturnPath( {} );
 			expect( reloadedDuringPush.returnLink.returnPath() ).toBe( '/posts/hello' );
@@ -297,6 +298,7 @@ describe( 'return link', () => {
 			expect(
 				( window.history.state as Record< string, unknown > | null )?.spAdminReturnPath
 			).toBe( '/posts/hello' );
+			expect( new URLSearchParams( window.location.search ).get( 'return' ) ).toBe( '/posts/hello' );
 			const reloadedDuringReplace = loadModules();
 			reloadedDuringReplace.returnLink.configureReturnPath( {} );
 			expect( reloadedDuringReplace.returnLink.returnPath() ).toBe( '/posts/hello' );

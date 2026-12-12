@@ -35,10 +35,6 @@ interface SidebarDropdownItemProps {
 	 */
 	icon?: IconType;
 	/**
-	 * Whether to show placeholder icons for alignment.
-	 */
-	shouldShowPlaceholder?: boolean;
-	/**
 	 * Content to display inside the dropdown item.
 	 */
 	children: ReactNode;
@@ -60,7 +56,6 @@ export default function SidebarDropdownItem( {
 	className,
 	id,
 	icon,
-	shouldShowPlaceholder = true,
 	children,
 	badge,
 	isExpanded,
@@ -72,7 +67,6 @@ export default function SidebarDropdownItem( {
 	);
 	const items = menuItems.filter( ( item ) => item.parent === id );
 	const disableMotion = useReducedMotion();
-	const childHasRealIcons = items.some( ( item ) => !! item.icon );
 	return (
 		<div className="spacepress-admin-sidebar-dropdown-item">
 			<Item
@@ -94,8 +88,8 @@ export default function SidebarDropdownItem( {
 					align="center"
 					style={ { flexGrow: '1' } }
 				>
-					{ wrapIcon( icon, shouldShowPlaceholder ) }
-					<FlexBlock>{ children }</FlexBlock>
+					{ wrapIcon( icon ) }
+					<FlexBlock className="spacepress-admin-sidebar__item-label">{ children }</FlexBlock>
 					<MenuBadge badge={ badge } />
 					<Icon
 						icon={ chevronDownSmall }
@@ -125,7 +119,7 @@ export default function SidebarDropdownItem( {
 								key={ index }
 								to={ item.to }
 								badge={ item.badge }
-								shouldShowPlaceholder={ childHasRealIcons }
+								icon={ item.icon }
 							>
 								{ item.label }
 							</SidebarNavigationItem>

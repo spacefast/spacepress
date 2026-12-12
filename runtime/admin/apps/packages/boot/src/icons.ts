@@ -1,11 +1,14 @@
 import {
 	archive,
+	bell,
 	box,
 	brush,
+	calendar,
 	category,
 	chartBar,
 	code,
 	commentContent,
+	envelope,
 	file,
 	globe,
 	grid,
@@ -15,20 +18,25 @@ import {
 	layout,
 	listView,
 	lock,
+	mapMarker,
 	navigation,
 	page,
 	paragraph,
 	payment,
 	people,
+	pin,
 	plugins,
+	postAuthor,
 	postContent,
 	postList,
 	settings,
 	shield,
+	starEmpty,
 	store,
 	styles,
 	table,
 	tag,
+	time,
 	tool,
 	verse,
 	wordpress,
@@ -57,15 +65,25 @@ const NAMED_ICONS: Record< string, IconType > = {
 	image,
 	media: image,
 	brush,
+	calendar,
 	design: brush,
 	settings,
 	cog: settings,
+	gear: settings,
+	clock: time,
+	location: mapMarker,
+	star: starEmpty,
+	person: postAuthor,
+	mail: envelope,
 	people,
+	pin,
 	users: people,
 	plugins,
+	postAuthor,
 	comment: commentContent,
 	comments: commentContent,
 	commentContent,
+	envelope,
 	store,
 	commerce: store,
 	cart: store,
@@ -73,8 +91,10 @@ const NAMED_ICONS: Record< string, IconType > = {
 	globe,
 	globals: globe,
 	shield,
+	starEmpty,
 	identity: shield,
 	lock,
+	mapMarker,
 	key,
 	tool,
 	tools: tool,
@@ -83,7 +103,9 @@ const NAMED_ICONS: Record< string, IconType > = {
 	layout,
 	box,
 	archive,
+	bell,
 	tag,
+	time,
 	category,
 	code,
 	file,
@@ -140,12 +162,12 @@ export function resolveNamedIcon( name: string ): IconType | undefined {
 	if ( ! trimmed ) {
 		return undefined;
 	}
-	if ( trimmed in NAMED_ICONS ) {
+	if ( Object.hasOwn( NAMED_ICONS, trimmed ) ) {
 		return NAMED_ICONS[ trimmed ];
 	}
 	if ( trimmed.startsWith( 'dashicons-' ) ) {
 		const slug = trimmed.slice( 'dashicons-'.length );
-		if ( slug in NAMED_ICONS ) {
+		if ( Object.hasOwn( NAMED_ICONS, slug ) ) {
 			return NAMED_ICONS[ slug ];
 		}
 	}

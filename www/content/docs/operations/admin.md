@@ -13,6 +13,12 @@ SpacePress Admin uses the WordPress block editor, typed native REST fields, and 
 
 If a plugin hides a collection's taxonomy from core REST, SpacePress uses its own form and API to preserve the assignments.
 
+## Sidebar icons
+
+Set `ui: { icon: "calendar" }` in the options for a collection, table or global to add an icon beside its label. For example, use `calendar` for events, `people` for authors, `location` for venues and `postList` for articles. SpacePress Admin also accepts WordPress names such as `dashicons-admin-media`.
+
+Custom collections, tables and globals use text labels when you omit the icon. Built-in destinations and commerce items have their own icons.
+
 ## Enable experimental collaborative editing
 
 SpacePress Admin integrates Gutenberg 24.4.1's experimental collaborative editing on WordPress 7.1. Eligible editors can work on a document's title, blocks, and typed fields in the **Fields** panel together. Gutenberg supplies Yjs, cursors, presence, and HTTP sync. SpacePress handles saves, access checks, hooks, staged versions, and revisions.

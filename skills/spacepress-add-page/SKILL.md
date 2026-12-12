@@ -66,9 +66,10 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.1+, PHP 8.2+). Requires the 
    ```
 
    The kind needs a permalink (`permalinks: { recipes: "/recipes/[slug]" }` in `defineConfig()`).
-   On a page at a taxonomy's permalink the same loop lists that term's items. Do not write an RSS
-   route: the kind's feed is `/recipes/feed/`, and `feed: { date, description, size }` on the
-   collection says what it shows.
+   On a page at a taxonomy's permalink the same loop lists that term's items. If the page declares
+   its own `search.page`, make it `f.integer()`: the loop reads the same `?page=N`. Do not write
+   an RSS route: the kind's feed is `/recipes/feed/`, and `feed: { date, description, size }` on
+   the collection says what it shows. A feed lists what a signed-out visitor may read.
 
 4. Shared chrome goes in `layout.tsx`; it wraps every page below its folder. To require sign-in
    for a section, export `access` from its layout: `export const access = "subscriber";`.

@@ -139,6 +139,14 @@ final class Purges {
 			if ( self::listening() && $term instanceof \WP_Term ) {
 				$planned = self::planned_kind_urls( $plugin, 'taxonomy', $taxonomy );
 				self::add( $plugin, array( ...self::listings( self::term_urls( array( $term->term_taxonomy_id ), $taxonomy ) ), ...$planned ) );
+				// What read the term and is neither its archive nor a planned route: a page that
+				// shows its name, the feeds of the kinds that have it (their `<category>`). A write
+				// through the API reports itself; this is wp-admin's and core's.
+				$kind = CoreAccess::taxonomyKind( $taxonomy );
+				if ( null !== $kind && $plugin->unavailable() === null ) {
+					$plugin->app();
+					\SpacePress\Render\Cache::written( 'update', $kind, array( (string) ( $plugin->schema->collection( $kind )['primaryKey'] ?? 'id' ) => $termId ), null ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				}
 			}
 		};
 		add_action( 'edit_terms', $term, 10, 2 );
@@ -488,6 +496,11 @@ final class Purges {
 				$feed = get_term_feed_link( $term->term_id, $taxonomy );
 				if ( is_string( $feed ) && '' !== $feed ) {
 					$urls[] = str_replace( '&amp;', '&', $feed );
+				}
+				// Where the feed is when a child term named `feed` has that address.
+				$own = Feeds::term_link( $term );
+				if ( null !== $own && $own !== $feed ) {
+					$urls[] = $own;
 				}
 			}
 		}

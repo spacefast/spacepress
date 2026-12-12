@@ -26,6 +26,15 @@ add_action('sp_purge_urls', static function (array $paths): void {
 });
 // A plugin that knows nothing of SpacePress: core's loop hands it each post.
 add_filter('post_class', static fn (array $classes): array => in_array('wp-block-post', $classes, true) ? array(...$classes, 'seen-by-plugin') : $classes);
+// A plugin that adds a post to every query it sees: the loop still shows only what the kind's read selected.
+add_filter('the_posts', static function ($posts, $query) {
+    $extra = (int) ($_SERVER['HTTP_X_TEST_WIDEN'] ?? 0);
+    return $extra > 0 && is_array($posts) && 'sp_changes' === $query->get('post_type') ? array(...$posts, get_post($extra)) : $posts;
+}, 10, 2);
+// The block context a block rendered after the page's content would get.
+add_action('wp_footer', static function (): void {
+    echo '<i id="block-context" data-context="', esc_attr((string) json_encode(apply_filters('render_block_context', array(), array('blockName' => 'core/paragraph', 'attrs' => array()), null))), '"></i>';
+});
 PHP,
 		),
 	)
@@ -36,15 +45,29 @@ $tag = static fn ( string $name ): int => (int) $db->insert( 'tags', array( 'nam
 $cli = $tag( 'CLI' );
 $api = $tag( 'API' );
 $tag( 'Unused' );
+// A taxonomy only editors read.
+$core = (int) $db->insert( 'teams', array( 'name' => 'Core' ), true )[0]['id'];
+// A nested taxonomy with a child term named `feed`.
+$area = (int) $db->insert( 'areas', array( 'name' => 'Runtime' ), true )[0]['id'];
+$db->insert(
+	'areas',
+	array(
+		'name'   => 'Feed',
+		'parent' => $area,
+	),
+	true
+);
 $change = static fn ( array $row ): int => (int) $db->insert( 'changes', $row + array( 'status' => 'published' ), true )[0]['id'];
 $alpha  = $change(
 	array(
 		'title' => 'Alpha',
 		'date'  => '2026-12-01',
 		'tags'  => array( $cli ),
+		'teams' => array( $core ),
+		'areas' => array( $area ),
 	)
 );
-$change(
+$bravo = $change(
 	array(
 		'title'       => 'Bravo',
 		'date'        => '2026-12-03',
@@ -70,7 +93,7 @@ $change(
 	)
 );
 // Hidden by the kind's read rule, and a draft: neither reaches a visitor's loop or feed.
-$change(
+$echo = $change(
 	array(
 		'title'     => 'Echo',
 		'date'      => '2026-12-04',
@@ -108,6 +131,17 @@ foreach ( array( 'First post' => '2026-11-01', 'Second post' => '2026-11-02', 'T
 			'post_title'   => $title,
 			'post_excerpt' => "About the $title",
 			'post_date'    => "$day 10:00:00",
+		)
+	);
+}
+// An approved comment on a public item, and one on the item the read rule hides.
+foreach ( array( $bravo => 'Nice work on Bravo', $echo => 'A word about the embargoed one' ) as $post => $text ) {
+	wp_insert_comment(
+		array(
+			'comment_post_ID'  => $post,
+			'comment_content'  => $text,
+			'comment_author'   => 'Reader',
+			'comment_approved' => 1,
 		)
 	);
 }
@@ -166,6 +200,9 @@ function seen( array $r, string $base ): array {
 		'dates'    => $texts( "$loop//time" ),
 		'internal' => array_values( array_filter( $texts( "$loop//p[@class='internal']" ) ) ),
 		'pages'    => array_map( static fn ( $a ) => trim( $a->textContent ) . ' ' . $a->getAttribute( 'href' ), iterator_to_array( $x->query( "//nav[contains(@class,'spacepress-pagination')]//a" ) ) ),
+		// Classes core's loop put on an item that name a term: an item's terms are fields with rules.
+		'terms'    => array_values( array_filter( explode( ' ', implode( ' ', array_map( static fn ( $li ) => $li->getAttribute( 'class' ), iterator_to_array( $x->query( "$loop/ul/li" ) ) ) ) ), static fn ( string $c ): bool => str_starts_with( $c, 'sp_tags-' ) || str_starts_with( $c, 'sp_teams-' ) ) ),
+		'context'  => (string) $x->evaluate( 'string(//i[@id="block-context"]/@data-context)' ),
 		'feeds'    => array_map( static fn ( $l ) => $path( $l->getAttribute( 'href' ) ), iterator_to_array( $x->query( "//head/link[@rel='alternate'][@type='application/rss+xml']" ) ) ),
 	);
 }
@@ -209,6 +246,15 @@ $out['tag']         = seen( fetch( "$url/whats-new/tags/cli/" ), $url );
 $out['other tag']   = seen( fetch( "$url/whats-new/tags/api/" ), $url );
 $out['empty tag']   = seen( fetch( "$url/whats-new/tags/unused/" ), $url );
 $out['missing tag'] = fetch( "$url/whats-new/tags/nope/" )['status'];
+// A plugin that adds the embargoed post to the loop's query: the loop still shows the kind's read.
+$widened        = fetch( "$url/whats-new/", array( "X-Test-Widen: $echo" ) );
+$out['widened'] = array( seen( $widened, $url )['titles'], count( iterator_to_array( x( $widened['body'] )->query( "//li[contains(@class,'wp-block-post')]" ) ) ), str_contains( $widened['body'], "post-$echo" ) );
+// A taxonomy only editors read: its permalink is a 404 to a visitor even when the loop there
+// doesn't narrow by the term, and so is a term that doesn't exist, to anyone.
+$out['hidden term'] = fetch( "$url/whats-new/teams/core/" )['status'];
+// An item that stops the render: the app's 404, which links no feed and leaves no block context.
+$broken        = fetch( "$url/broken/" );
+$out['broken'] = array( $broken['status'], seen( $broken, $url )['feeds'], seen( $broken, $url )['context'] );
 // An explicit `where`, as `db.changes.list()` takes it.
 $out['where'] = seen( fetch( "$url/cli/" ), $url );
 // An item's page links its kind's feed; a page with no loop and no kind links only WordPress's posts feed.
@@ -225,6 +271,36 @@ $editor        = array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( wp_g
 $out['editor']          = seen( fetch( "$url/whats-new/", $editor ), $url );
 $out['editor page two'] = seen( fetch( "$url/whats-new/?page=2", $editor ), $url );
 $out['editor home']     = seen( fetch( "$url/", $editor ), $url )['titles'];
+// The editors' taxonomy: its page renders for them, and links no feed (a feed is a visitor's).
+$team               = seen( fetch( "$url/whats-new/teams/core/", $editor ), $url );
+$out['editor team'] = array( $team['status'], count( $team['titles'] ), $team['feeds'] );
+$out['no team']     = fetch( "$url/whats-new/teams/nope/", $editor )['status'];
+
+// A Live region's refresh of page two, at the term's permalink: the term and the page number are the URL's.
+$live = curl_init( "$url/wp-json/spacepress/v1/_live" );
+curl_setopt_array(
+	$live,
+	array(
+		CURLOPT_RETURNTRANSFER => true,
+		CURLOPT_TIMEOUT        => 30,
+		CURLOPT_HTTPHEADER     => array( 'Content-Type: application/json' ),
+		CURLOPT_POSTFIELDS     => json_encode(
+			array(
+				'queries' => array(
+					array(
+						'op'   => 'page',
+						'args' => array(
+							'url'    => '/whats-new/tags/cli/?page=2',
+							'region' => 'paged',
+						),
+					),
+				),
+			)
+		),
+	)
+);
+$refreshed   = json_decode( (string) curl_exec( $live ), true )['data']['results'][0] ?? array();
+$out['live'] = isset( $refreshed['data']['html'] ) && preg_match_all( '#<h4>([^<]*)</h4>#', $refreshed['data']['html'], $m ) ? $m[1] : $refreshed;
 
 // WordPress's own feeds: the kind's below its permalink, a term's below the term's, the posts' below theirs.
 $raw                  = fetch( "$url/whats-new/feed/" );
@@ -239,6 +315,31 @@ $out['posts feed']    = feed( fetch( "$url/blog/feed/" ), $url );
 $out['editor feed']   = array_column( feed( fetch( "$url/whats-new/feed/", $editor ), $url )['items'] ?? array(), 'title' );
 $out['no feed']       = fetch( "$url/notes/feed/" )['status'];
 $out['second page']   = array_column( feed( fetch( "$url/whats-new/feed/?paged=2" ), $url )['items'] ?? array(), 'title' );
+// Past the last page that is read, and a kind with `feed: false` at core's own address: no feed.
+$out['far page']      = fetch( "$url/whats-new/feed/?paged=21" )['status'];
+$out['off directly']  = fetch( "$url/?post_type=sp_notes&feed=rss2" )['status'];
+// A term only editors read has no feed, and is no item's `<category>`; an editor's cookie changes neither.
+$out['hidden feed']   = array( fetch( "$url/whats-new/teams/core/feed/" )['status'], fetch( "$url/whats-new/teams/core/feed/", $editor )['status'] );
+$out['editor term']   = array_column( feed( fetch( "$url/whats-new/tags/cli/feed/", $editor ), $url )['items'] ?? array(), 'title' );
+// Core's own feeds leave out what a visitor may not read: two post types at once, and the comments feed.
+$mixed                = feed( fetch( "$url/?post_type[]=sp_changes&post_type[]=post&feed=rss2", $editor ), $url );
+$out['mixed feed']    = array( $mixed['status'], array_values( array_intersect( array_column( $mixed['items'] ?? array(), 'title' ), array( 'Echo', 'Foxtrot', 'Alpha' ) ) ) );
+$comments             = fetch( "$url/comments/feed/", $editor );
+$out['comments feed'] = array( $comments['status'], str_contains( $comments['body'], 'Nice work on Bravo' ), str_contains( $comments['body'], 'embargoed one' ), str_contains( $comments['body'], 'Echo' ) );
+// A child term named `feed` has `<term>/feed/`: the parent's feed, and core's link to it, name the format.
+$child             = fetch( "$url/whats-new/areas/runtime/feed/" );
+$out['child term'] = array(
+	$child['status'],
+	strtok( $child['headers']['content-type'][0] ?? '', ';' ),
+	array_column( feed( fetch( "$url/whats-new/areas/runtime/feed/rss2/" ), $url )['items'] ?? array(), 'title' ),
+	str_replace( $url, '', (string) \SpacePress\Wp\Feeds::term_link( get_term( $area, 'sp_areas' ) ) ),
+);
+// A reader that sends a feed's ETag back gets 304 for as long as the feed is the same document.
+$etag                 = $raw['headers']['etag'][0] ?? '';
+$etag2                = fetch( "$url/whats-new/feed/?paged=2" )['headers']['etag'][0] ?? '';
+$out['etag']          = array( '' !== $etag && '' !== $etag2 && $etag !== $etag2, fetch( "$url/whats-new/feed/", array( "If-None-Match: $etag" ) )['status'], isset( $raw['headers']['last-modified'] ) );
+// A feed is not a page: it names no Markdown twin.
+$out['feed twin']     = str_contains( implode( ' ', $raw['headers']['link'] ?? array() ), 'text/markdown' );
 $out['links']         = array(
 	'posts' => str_replace( $url, '', get_feed_link() ),
 	'atom'  => str_replace( $url, '', get_feed_link( 'atom' ) ),
@@ -259,6 +360,44 @@ $out['purged'] = array(
 	'paths' => array_values( array_unique( $purged ) ),
 );
 $out['after edit'] = seen( fetch( "$url/whats-new/?page=2" ), $url )['titles'];
+// The edited item is on the feed's second page: that page's old ETag is no longer its own, and
+// the first page, which didn't change, still answers 304.
+$again             = fetch( "$url/whats-new/feed/?paged=2", array( "If-None-Match: $etag2" ) );
+$out['etag after'] = array( $again['status'], array_column( feed( $again, $url )['items'] ?? array(), 'title' ), fetch( "$url/whats-new/feed/", array( "If-None-Match: $etag" ) )['status'] );
+// Renaming a term in wp-admin: every feed that prints it as a `<category>`, in each format served.
+fetch( "$url/whats-new/feed/atom/" );
+fetch( "$url/whats-new/tags/api/feed/" );
+\SpacePress\Wp\Purges::flush();
+$GLOBALS['test_purges'] = array();
+wp_set_current_user( 1 );
+wp_update_term( $cli, 'sp_tags', array( 'name' => 'Command line' ) );
+\SpacePress\Wp\Purges::flush();
+wp_set_current_user( 0 );
+$renamed = array_values( array_unique( array_merge( ...$GLOBALS['test_purges'] ) ) );
+sort( $renamed );
+$out['renamed']       = $renamed;
+$out['renamed feed']  = array_values( array_unique( array_merge( ...array_column( feed( fetch( "$url/whats-new/feed/" ), $url )['items'] ?? array(), 'categories' ) ) ) );
+// An item named `feed` keeps its address: the kind's feed, and every link to it, names its format.
+wp_set_current_user( 1 );
+$named = (int) $db->insert(
+	'changes',
+	array(
+		'title'  => 'Feed',
+		'slug'   => 'feed',
+		'date'   => '2026-11-01',
+		'status' => 'published',
+	),
+	true
+)[0]['id'];
+wp_set_current_user( 0 );
+$own               = fetch( "$url/whats-new/feed/" );
+$out['named feed'] = array(
+	get_post( $named )->post_name,
+	$own['status'],
+	strtok( $own['headers']['content-type'][0] ?? '', ';' ),
+	feed( fetch( "$url/whats-new/feed/rss2/" ), $url )['self'] ?? null,
+	seen( fetch( "$url/whats-new/" ), $url )['feeds'],
+);
 // The page cache's read index holds the loop's later pages, so the edit reached them too.
 global $wpdb;
 $out['recorded'] = $wpdb->get_col( "SELECT DISTINCT url FROM {$wpdb->prefix}sp__app_reads WHERE kind = 'changes' AND item = '*' ORDER BY url" );

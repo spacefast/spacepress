@@ -25,8 +25,11 @@ use function SpacePress\db;
  * - The markup is core's: a `core/query` block holding a `core/post-template`, whose template is one
  *   SpacePress block that calls the page's function for the current post. Plugins see the loop through
  *   core's own hooks (`query_loop_block_query_vars`, `render_block`, `post_class`).
+ * - WordPress's loop shows the posts the kind's read selected and no others, whatever a query hook
+ *   adds, and its wrappers carry no taxonomy classes: an item's terms are fields with read rules of
+ *   their own, shown by the page's function when the visitor may read them.
  * - On a page that serves a taxonomy's permalink the loop lists that term's items (`inherit`, on by
- *   default), and a term that doesn't exist is the app's 404.
+ *   default). A URL that names no term the visitor may read is the app's 404, with `inherit` or not.
  * - Pages are `?page=N`, the parameter `<Pagination>` uses.
  */
 final class CollectionLoop {
@@ -42,7 +45,7 @@ final class CollectionLoop {
 	/**
 	 * The loops being rendered, by token: a loop's item may render another loop.
 	 *
-	 * @var array<string, array{rows: array<int, array{0: JsObject, 1: int}>, items: JsArray, item: \Closure, vars: array<string, mixed>}>
+	 * @var array<string, array{rows: array<int, array{0: JsObject, 1: int}>, items: JsArray, item: \Closure, vars: array<string, mixed>, error: ?\Throwable}>
 	 */
 	private static array $loops = array();
 
@@ -50,12 +53,13 @@ final class CollectionLoop {
 
 	private static bool $hooked = false;
 
-	/** @var ?array{kind: array{name: string, params: array<string, string>}, params: array<string, string|list<string>>} the kind route being rendered */
+	/** @var ?array{kind: array{name: string, params: array<string, string>}, params: array<string, string|list<string>>, term?: \WP_Term|false|null} the kind route being rendered, and the term its URL names once a loop asked */
 	private static ?array $route = null;
 
 	/**
 	 * Runs a page render with the kind its route serves (`$kind`, a route's `kind`) and the route's
-	 * parameters, so a loop on a taxonomy's permalink knows which term the URL names.
+	 * parameters, so a loop on a taxonomy's permalink knows which term the URL names. The feeds its
+	 * loops link belong to this render: one that fails links none.
 	 *
 	 * @param ?array{name: string, params: array<string, string>} $kind
 	 * @param array<string, string|list<string>> $params
@@ -67,7 +71,7 @@ final class CollectionLoop {
 			'params' => $params,
 		);
 		try {
-			return $render();
+			return Feeds::during( $render );
 		} finally {
 			self::$route = $previous;
 		}
@@ -91,17 +95,18 @@ final class CollectionLoop {
 		$opts  = Seam::query( $kind, $opts );
 		$opts  = is_array( $opts ) ? $opts : array();
 		$where = $opts['where'] ?? null;
-		$term  = $inherit ? self::term( $kind, $viewer ) : null;
+		$term  = self::term( $viewer );
 		if ( false === $term ) {
 			Halt::notFound();
 		}
-		if ( null !== $term ) {
-			$where = null === $where ? $term['where'] : array( 'AND' => array( $where, $term['where'] ) );
+		// Only a taxonomy this kind has a terms field for narrows the loop.
+		$narrow = $inherit && $term instanceof \WP_Term ? Feeds::term_filter( $kind, (string) self::$route['kind']['name'], $term->term_id ) : null;
+		if ( null !== $narrow ) {
+			$where = null === $where ? $narrow : array( 'AND' => array( $where, $narrow ) );
 		}
 		$all   = 'all' === $perPage; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$size  = is_int( $perPage ) || is_float( $perPage ) ? max( 1, min( 100, (int) $perPage ) ) : self::PER_PAGE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$given = $_GET[ self::PAGE ] ?? 1; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- A page number of a public listing.
-		$page  = $all || ! is_scalar( $given ) ? 1 : max( 1, (int) $given );
+		$page  = $all ? 1 : self::page();
 		$query = array_filter(
 			array(
 				'where'   => $where,
@@ -141,6 +146,7 @@ final class CollectionLoop {
 			'rows'  => $by_id,
 			'items' => $items,
 			'item'  => $item,
+			'error' => null,
 			// The posts the kind's read selected, in its order. Their status already passed the
 			// kind's draft visibility, so core's own status filter must not drop them again.
 			'vars'  => array(
@@ -160,9 +166,15 @@ final class CollectionLoop {
 		try {
 			$html = render_block( self::blocks( $token, $type, $class, $all ? max( 1, count( $ids ) ) : $size, $pages ) );
 		} finally {
+			$error = self::$loops[ $token ]['error'];
 			unset( self::$loops[ $token ] );
 		}
-		Feeds::advertise( $kind, null === $term ? null : $term['term'] );
+		// An item that stopped the render (`notFound()`, an error) stops it here, once core's loop has
+		// put back the block context it set for that item.
+		if ( null !== $error ) {
+			throw $error;
+		}
+		Feeds::advertise( $kind, null === $narrow ? null : $term );
 
 		return Html::raw( $html );
 	}
@@ -238,7 +250,23 @@ final class CollectionLoop {
 		if ( ! self::$hooked ) {
 			self::$hooked = true;
 			add_filter( 'query_loop_block_query_vars', self::vars( ... ), 10, 2 );
+			// After every other filter: the query still names its loop, so selected() sees it.
+			add_filter( 'query_loop_block_query_vars', self::mark( ... ), PHP_INT_MAX, 2 );
+			add_filter( 'the_posts', self::selected( ... ), PHP_INT_MAX, 2 );
+			add_filter( 'post_class_taxonomies', self::classes( ... ), PHP_INT_MAX );
 		}
+	}
+
+	/** The request's page number: the query string the page's typed `search` reads, a Live refresh's included. */
+	private static function page(): int {
+		$query = (string) ( $_SERVER['QUERY_STRING'] ?? ( wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_QUERY ) ?? '' ) );
+		foreach ( \SpacePress\QueryString::parse( $query ) as [$name, $value] ) {
+			if ( self::PAGE === $name ) {
+				return 1 === preg_match( '/\A[1-9]\d{0,8}\z/', $value ) ? (int) $value : 1;
+			}
+		}
+
+		return 1;
 	}
 
 	/** `query_loop_block_query_vars`: a SpacePress loop queries the posts its kind's read selected. */
@@ -248,6 +276,42 @@ final class CollectionLoop {
 		return is_string( $token ) && isset( self::$loops[ $token ] ) ? self::$loops[ $token ]['vars'] : $query;
 	}
 
+	/** `query_loop_block_query_vars`, last: the query carries its loop's name, whatever a plugin changed. */
+	public static function mark( mixed $query, mixed $block = null ): mixed {
+		$token = $block instanceof \WP_Block ? ( $block->context['query']['spLoop'] ?? null ) : null;
+
+		return is_string( $token ) && isset( self::$loops[ $token ] ) && is_array( $query ) ? array( 'sp_loop' => $token ) + $query : $query;
+	}
+
+	/**
+	 * `the_posts`, last: a SpacePress loop's query gives the posts its kind's read selected, in that
+	 * order, and no other. A post a query hook added never reaches core's wrappers.
+	 */
+	public static function selected( mixed $posts, mixed $query = null ): mixed {
+		$token = $query instanceof \WP_Query ? $query->get( 'sp_loop' ) : null;
+		if ( ! is_string( $token ) || ! isset( self::$loops[ $token ] ) || ! is_array( $posts ) ) {
+			return $posts;
+		}
+		$kept = array();
+		foreach ( $posts as $post ) {
+			$place = $post instanceof \WP_Post ? ( self::$loops[ $token ]['rows'][ $post->ID ][1] ?? null ) : null;
+			if ( null !== $place ) {
+				$kept[ $place ] = $post;
+			}
+		}
+		ksort( $kept );
+
+		return array_values( $kept );
+	}
+
+	/**
+	 * `post_class_taxonomies`: inside a SpacePress loop core adds no `<taxonomy>-<term>` classes. It
+	 * reads a post's terms itself, past the terms field's read rule and the term's own.
+	 */
+	public static function classes( mixed $taxonomies ): mixed {
+		return array() === self::$loops ? $taxonomies : array();
+	}
+
 	/**
 	 * The item block: the page's function for the post WordPress's loop is on. A post the kind's read
 	 * didn't select (a plugin widened the query) renders nothing.
@@ -255,23 +319,41 @@ final class CollectionLoop {
 	 * @param array<string, mixed> $attributes
 	 */
 	public static function item( array $attributes, string $content = '', ?\WP_Block $block = null ): string {
-		$loop = self::$loops[ (string) ( $attributes['loop'] ?? '' ) ] ?? null;
-		$id   = (int) ( $block?->context['postId'] ?? get_the_ID() );
-		if ( null === $loop || ! isset( $loop['rows'][ $id ] ) ) {
+		$token = (string) ( $attributes['loop'] ?? '' );
+		$loop  = self::$loops[ $token ] ?? null;
+		$id    = (int) ( $block?->context['postId'] ?? get_the_ID() );
+		if ( null === $loop || null !== $loop['error'] || ! isset( $loop['rows'][ $id ] ) ) {
 			return '';
 		}
 		[$row, $index] = $loop['rows'][ $id ];
+		try {
+			return Html::child( ( $loop['item'] )( $row, $index, $loop['items'] ) );
+		} catch ( \Throwable $error ) {
+			// Thrown through core's loop it would leave the block context of this item installed
+			// for the rest of the request: render() throws it once the loop has unwound.
+			self::$loops[ $token ]['error'] = $error;
 
-		return Html::child( ( $loop['item'] )( $row, $index, $loop['items'] ) );
+			return '';
+		}
 	}
 
 	/**
-	 * The term the page's URL names, as a filter on `$kind`: null when the route serves no taxonomy
-	 * `$kind` has a terms field for, false when it does and the URL names no term the visitor may read.
-	 *
-	 * @return array{where: array<string, mixed>, term: \WP_Term}|false|null
+	 * The term the page's URL names, read as the visitor: null when the route serves no taxonomy's
+	 * permalink, false when it does and the URL names no term the visitor may read. Asked once a
+	 * render, by its first loop.
 	 */
-	private static function term( string $kind, Viewer $viewer ): array|false|null {
+	private static function term( Viewer $viewer ): \WP_Term|false|null {
+		if ( null === self::$route ) {
+			return null;
+		}
+		if ( ! array_key_exists( 'term', self::$route ) ) {
+			self::$route['term'] = self::route_term( $viewer );
+		}
+
+		return self::$route['term'];
+	}
+
+	private static function route_term( Viewer $viewer ): \WP_Term|false|null {
 		$taxonomy = self::$route['kind']['name'] ?? null;
 		$schema   = db()->schema();
 		if ( ! is_string( $taxonomy ) || ! $schema->hasCollection( $taxonomy ) ) {
@@ -279,10 +361,6 @@ final class CollectionLoop {
 		}
 		$spec = $schema->collection( $taxonomy );
 		if ( empty( $spec['taxonomy'] ) ) {
-			return null;
-		}
-		// Only a taxonomy this kind has a terms field for narrows the loop.
-		if ( null === Feeds::term_filter( $kind, $taxonomy, 0 ) ) {
 			return null;
 		}
 		$term = KindUrls::instance()?->route_term( self::$route['kind'], self::$route['params'] );
@@ -295,12 +373,7 @@ final class CollectionLoop {
 		} catch ( \SpacePress\HttpError ) {
 			return false;
 		}
-		if ( null === $row ) {
-			return false;
-		}
-		return array(
-			'where' => (array) Feeds::term_filter( $kind, $taxonomy, $term->term_id ),
-			'term'  => $term,
-		);
+
+		return null === $row ? false : $term;
 	}
 }

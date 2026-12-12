@@ -361,6 +361,18 @@ final class KindUrls {
 		if ( ! $term instanceof \WP_Term ) {
 			return array( 'error' => '404' );
 		}
+		// `/topics/a/feed/` is the child term `feed` of `a` when there is one: its page, as an item
+		// named `feed` keeps its own (Feeds::request). The feed of `a` is at `/topics/a/feed/rss2/`,
+		// unless that too is a term's (`a` > `feed` > `rss2`).
+		$format = $vars['feed'] ?? null;
+		$child  = is_string( $format ) ? $this->feed_child( $term ) : null;
+		if ( null !== $child && 'feed' !== $format ) {
+			$child = $this->child( $child, $format );
+		}
+		if ( null !== $child ) {
+			$term = $child;
+			unset( $vars['feed'] );
+		}
 
 		return array(
 			'taxonomy' => $kind['taxonomy'],
@@ -402,6 +414,33 @@ final class KindUrls {
 		}
 
 		return $term;
+	}
+
+	/**
+	 * The child of `$term` named `feed`, when the taxonomy's permalink is its terms' whole path: that
+	 * child has `<term>/feed/`, and the term's feed is at `<term>/feed/rss2/` (Feeds::term_link).
+	 */
+	public function feed_child( \WP_Term $term ): ?\WP_Term {
+		foreach ( $this->terms as $kind ) {
+			if ( $kind['taxonomy'] === $term->taxonomy && in_array( ':path', $kind['segments'], true ) ) {
+				return $this->child( $term, 'feed' );
+			}
+		}
+
+		return null;
+	}
+
+	private function child( \WP_Term $term, string $slug ): ?\WP_Term {
+		$children = get_terms(
+			array(
+				'taxonomy'   => $term->taxonomy,
+				'slug'       => $slug,
+				'parent'     => $term->term_id,
+				'hide_empty' => false,
+			)
+		);
+
+		return is_array( $children ) && ( $children[0] ?? null ) instanceof \WP_Term ? $children[0] : null;
 	}
 
 	/**
@@ -459,27 +498,36 @@ final class KindUrls {
 		if ( array() !== $clauses ) {
 			$conn   = $this->plugin->connection();
 			$filter = static function ( array $wp_clauses, \WP_Query $q ) use ( $query, $clauses, $conn, &$filter ): array {
-				global $wpdb;
 				if ( $q !== $query ) {
 					return $wp_clauses;
 				}
 				remove_filter( 'posts_clauses', $filter, 10 );
 				foreach ( $clauses as $type => $sp ) {
-					if ( '' === ( $sp['whereJoins'] ?? $sp['joins'] ?? '' ) ) {
-						$where                = $conn->inlineParams( $sp['where'], $sp['params'] );
-						$wp_clauses['where'] .= $wpdb->prepare( " AND ({$wpdb->posts}.post_type <> %s", $type ) . ' OR (' . $where . '))';
-					} else {
-						// Scope joins inside an EXISTS subquery so multiple post types never share conflicting joins.
-						$sub_w                = $conn->inlineParams( $sp['subWhere'], $sp['params'] );
-						$wp_clauses['where'] .= $wpdb->prepare( " AND ({$wpdb->posts}.post_type <> %s", $type )
-							. " OR EXISTS (SELECT 1 FROM `{$wpdb->posts}` {$sp['subAlias']}{$sp['subJoins']} WHERE {$sp['subAlias']}.ID = {$wpdb->posts}.ID AND ({$sub_w})))";
-					}
+					$wp_clauses['where'] .= self::scoped( $type, $sp, $conn );
 				}
 
 				return $wp_clauses;
 			};
 			add_filter( 'posts_clauses', $filter, 10, 2 );
 		}
+	}
+
+	/**
+	 * SQL for a query on the posts table that may hold several post types: of `$type`, only the rows
+	 * a read rule's clauses (CoreAccess::postClauses) cover. Other types pass.
+	 *
+	 * @param array<string, mixed> $sp
+	 */
+	public static function scoped( string $type, array $sp, Connection $conn ): string {
+		global $wpdb;
+		if ( '' === ( $sp['whereJoins'] ?? $sp['joins'] ?? '' ) ) {
+			return $wpdb->prepare( " AND ({$wpdb->posts}.post_type <> %s", $type ) . ' OR (' . $conn->inlineParams( $sp['where'], $sp['params'] ) . '))';
+		}
+		// Scope joins inside an EXISTS subquery so multiple post types never share conflicting joins.
+		$sub_w = $conn->inlineParams( $sp['subWhere'], $sp['params'] );
+
+		return $wpdb->prepare( " AND ({$wpdb->posts}.post_type <> %s", $type )
+			. " OR EXISTS (SELECT 1 FROM `{$wpdb->posts}` {$sp['subAlias']}{$sp['subJoins']} WHERE {$sp['subAlias']}.ID = {$wpdb->posts}.ID AND ({$sub_w})))";
 	}
 
 	/** @return list<string> the slugs from the root down to $term */

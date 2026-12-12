@@ -51,10 +51,13 @@ check (`order_by`) shared. The array form is a build error that says so.
 **Term archives use both the URL and `where`.** A page whose folders serve a taxonomy's permalink
 (`sp/app/whats-new/tags/[slug]/page.tsx` for `permalinks: { tags: "/whats-new/tags/[slug]" }`)
 already has a `kind` binding on its route. The loop reads the term from that binding and narrows
-itself to it, so the tag page is the index page's loop with nothing added. A term that does not
-exist is the app's 404. `inherit={false}` lists every item on such a page. An explicit `where`
-(`where={{ tags: { has: tag.id } }}`) costs nothing extra, since it is the filter `list()` takes,
-and combines with the term by `AND`.
+itself to it, so the tag page is the index page's loop with nothing added. `inherit={false}` lists
+every item on such a page. An explicit `where` (`where={{ tags: { has: tag.id } }}`) costs nothing
+extra, since it is the filter `list()` takes, and combines with the term by `AND`.
+
+A page at a taxonomy's permalink that renders a loop is the app's 404 when the URL names no term
+the visitor may read, whether the loop narrows by the term or not. `inherit` chooses the filter; it
+does not decide whether the page exists.
 
 The term narrows only a kind that has a `terms` field for that taxonomy. A loop over another kind
 on the same page is not narrowed.
@@ -72,7 +75,20 @@ Which posts the loop holds is decided before core runs: the kind's own read, the
 `db.<kind>.list()` makes for this visitor, returns the page of rows. That read applies the read
 rule, draft visibility and field read rules. The loop's query is then exactly those ids, in that
 order (`query_loop_block_query_vars` → `post__in`, `orderby: post__in`). A row the visitor may not
-read is never in the query, and a field they may not read is never in `item`. Pushing the rule
+read is never in the query, and a field they may not read is never in `item`.
+
+Two things core would add on its own are taken out, because they would show what the read hid:
+
+- A plugin's query hook can add posts to the loop's query. A last `the_posts` filter on that query
+  keeps the selected posts in their order and drops the rest, so core prints no wrapper for one.
+- `get_post_class()` reads a post's terms itself and adds a `<taxonomy>-<term>` class for each. An
+  item's terms are fields with read rules, and a term has its own. Inside a loop core adds no
+  taxonomy classes; the page's function shows the terms the visitor may read.
+
+An item function that stops the render (`notFound()`, an error) is caught at the item, so core's
+loop finishes and puts back the block context it set, and is thrown again once the loop is done.
+
+Pushing the rule
 into core's own query as SQL clauses (the REST controller's approach) was not used here: it would
 need the ordering, the term filter, draft visibility and the `onRead` extension fallback
 reimplemented for a second query shape, and the rows would still have to be read again for the
@@ -81,7 +97,10 @@ typed `item`.
 Pagination is `<Pagination>`'s: `?page=N`, rendered by the same code, inside the loop's wrapper.
 The count is the kind's own `count()` for the same filter and visitor. A route that renders a paged
 loop declares `page` as one of its query parameters, so `/whats-new/?page=2` is shared and purged
-like page one. `perPage="all"` renders no pagination and reads no page parameter.
+like page one, whether the loop is written in the page or in a component the page renders.
+`perPage="all"` renders no pagination and reads no page parameter. The page number is read from the
+request's query string, the one the page's typed `search` reads, so a `<Live>` region's refresh of
+`?page=2` renders page two.
 
 ### 3. Caching and purges
 
@@ -93,8 +112,14 @@ The compiler records a `List` dependency on the kind for the route, the same one
   and is purged from there, as are later pages (`/whats-new/?page=2`);
 - `<CollectionLoop>` no longer makes a route's cache class unknown, unlike other components.
 
-`Purges.php` adds the kind's own feed to the addresses a post's write purges. The term feed it
-already purged now exists.
+A feed is recorded in the same read index as a page. Serving a feed records its address
+(`/whats-new/feed/atom/`, `/whats-new/feed/?paged=2`) with the rows it read: the kind as a listing,
+and each taxonomy whose terms it printed. A write to an item, or to a term, purges every feed
+address that was served and read it. A term renamed in wp-admin reports itself to the index the
+same way (`edited_term`), so the feeds that print it as a `<category>` are purged too. `Purges.php`
+still names a post's kind feed and term feeds directly, for a host that listens before any feed was
+served. A feed address the index can't record (an undeclared query parameter) is sent
+`private, no-store`.
 
 ### 4. Feeds
 
@@ -108,17 +133,53 @@ A feed is WordPress's own (`feed-rss2.php`, `feed-atom.php`), reached by rewrite
 
 A pattern that starts with a placeholder (`/[year]/[slug]`) has no literal start, so that kind has
 no feed of its own. When two kinds have the same literal start, the first one declared has the
-feed. A route the app wrote at `<start>/feed` keeps that address, and so does a published item whose
-slug is `feed` (`/notes/feed/` is then the item; the kind's feed is still at `/notes/feed/rss2/`).
-The other formats are `<feed>/atom/`, `<feed>/rdf/` and `<feed>/rss2/`. Core's shorter `/atom/`
-form is not added, because below a kind's permalink it is an item's address.
+feed. A route the app wrote at `<start>/feed`, or one segment below it, keeps that address and the
+kind has no feed there. The other formats are `<feed>/atom/`, `<feed>/rdf/` and `<feed>/rss2/`.
+Core's shorter `/atom/` form is not added, because below a kind's permalink it is an item's address.
 
-What a feed lists is the kind's read for a signed-out visitor, whoever asks: published items only,
-under the kind's read rule and field read rules. A feed is one document at one address, so a
-signed-in editor's cookie does not change it. A term feed lists the term's items of every attached
-kind that has a permalink. When the kind's title, content or excerpt field has a read rule the
-visitor does not pass, that part of each item is empty in the feed: core prints those from the post
-itself, which would skip the field's rule.
+**An item or term named `feed` keeps its address.** A published item whose slug is `feed` is the
+page at `/notes/feed/`, and under a `[...path]` taxonomy permalink a child term named `feed` is the
+page at `<parent>/feed/`. The feed is then at `<feed>/rss2/`. One check decides this for routing,
+for the links to the feed (`get_feed_link()`, the head link, the feed's own `<atom:link rel="self">`)
+and for purges, so a link never points at the HTML page. Links are printed on every page, so the
+answer for items is kept in an autoloaded option (`sp_feed_items`) that a write to an item named
+`feed` updates; a page render asks the database nothing for it (`tests/read_budget.rs`).
+
+The check is one level deep. A site that has an item named `feed` and, below it, an item named
+`rss2` gives both their pages, and that kind's feed is then reachable only as `<feed>/atom/`.
+
+**A feed is a signed-out visitor's document, whoever asks.** A feed request runs with no user and
+no post-password cookie, as a sitemap request does, so an editor's cookie or an unlocked post
+changes nothing. A kind's feed and a term's feed list the kind's own read for that visitor:
+published items only, under the read rule and field read rules. A term feed lists the term's items
+of every attached kind that has a permalink.
+
+The same holds for the feeds core serves on its own, which these addresses don't cover: a search's
+feed, a date or author archive's, a feed of several post types, and comments feeds. Each keeps
+core's query, with every kind's read rule added to it as SQL, so an item a visitor may not read is
+not listed and its comments are not in the site's comments feed. The items it does list are read as
+the visitor, for the field rules below.
+
+When the kind's title, content or excerpt field has a read rule the visitor does not pass, that
+part of each item is empty in the feed: core prints those from the post itself, which would skip
+the field's rule.
+
+**A feed that does not exist is a 404, not an empty document:**
+
+| Request | Answer |
+| --- | --- |
+| A kind with `feed: false`, at any address (`?post_type=sp_notes&feed=rss2` included) | 404 |
+| A term a signed-out visitor may not read, or one that no kind with a feed has | 404, for an editor too |
+| A page past the last one a feed reads (`?paged=21`) | 404 |
+| A term with no items | 200, an empty feed |
+
+**Validators.** Core answers a feed's `If-None-Match` and `If-Modified-Since` from the newest post
+date of the post types registered `public`. A kind's post type is not `public`, and no post date
+changes when a term is renamed, so core answered `304 Not Modified` to a feed that had changed.
+Core's `ETag` and `Last-Modified` are removed from every feed. The `ETag` sent instead is a hash of
+the document, computed as it is sent, and a request that sends it back gets `304`. It changes
+exactly when the feed does, for any reason. The cost is that a `304` still renders the feed; a
+host's page cache in front (purged as above) is what saves the render.
 
 **A kind names its feed's date, description and size with one option:**
 
@@ -149,6 +210,11 @@ kind's or a taxonomy's permalink links that kind's or term's feed whether it ren
 WordPress's posts feed is linked by core on every page, as before, at its new address. A static
 export links no feed.
 
+A link belongs to the document whose render asked for it. A render that fails or calls `notFound()`
+links nothing, so the error page that replaces it has only its own links. A term's feed is linked
+only when a signed-out visitor may read the term, and with the name they read: an editor's page for
+an editors-only term links the kind's feed and no term feed.
+
 ### 5. Compiler errors
 
 Each is reported at the prop, with the fix:
@@ -164,6 +230,11 @@ Each is reported at the prop, with the fix:
 | no child, or markup for a child | ``` `<CollectionLoop>` needs a function that renders one item ``` |
 | in a `"use client"` component | ``` `<CollectionLoop>` is for server components ``` |
 | `feed: { date: "title" }` | ``` `feed.date` is a date() or timestamp() field, and `title` is not ``` |
+| a paged loop on a page whose `search` declares `page` as text | ``` `search.page` is not a whole number, and this page's <CollectionLoop> reads `?page=N` as its page number ``` |
+
+`feed.date` may name a timestamp every collection has without declaring it: `publishedAt`,
+`createdAt` or `updatedAt`. A page may declare `page: f.integer()` itself and read the same number
+the loop does.
 
 ## Costs
 
@@ -171,8 +242,13 @@ Each is reported at the prop, with the fix:
   a primary-key lookup of at most 100 posts.
 - `perPage="all"` reads the whole kind for the page. It is for lists that are one page by design
   (a changelog); the default is 20.
-- Each page of a feed reads the pages before it (`?paged=3` reads three pages of items), capped at
-  page 20.
+- Each page of a feed reads the pages before it (`?paged=3` reads three pages of items). Page 20 is
+  the last; a later one is a 404.
+- Every feed request, core's own included, runs as a signed-out visitor. A plugin that serves a
+  private feed to a signed-in user through WordPress's feed query no longer sees that user.
+- A conditional request for a feed renders the feed to compare its hash before answering `304`.
+- A loop's `<li>` wrappers have no `<taxonomy>-<term>` classes. A theme that styles posts by term
+  class inside a SpacePress loop styles them from the item function's own markup instead.
 - A page with a loop is purged on any write to the kind. That is the existing rule for a page that
   lists a kind.
 - The Site Editor does not show the loop as an editable block inside the app's page: the page is

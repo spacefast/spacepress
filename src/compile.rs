@@ -6258,6 +6258,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     .extend(dependencies);
             }
             self.route_effects.private.extend(added.private);
+            self.route_effects.paged.extend(added.paged);
             self.route_effects.literal_markup.extend(added.literal_markup);
         }
         if built.is_err() {

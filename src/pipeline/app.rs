@@ -43,6 +43,21 @@ fn export_at(program: &loader::Program, module: usize, name: &str) -> Span {
     at(program, module)
 }
 
+/// A page whose `search` declares `page` as something other than a whole number, with a paged
+/// `<CollectionLoop>` that reads the same parameter as its page number.
+pub(super) fn paged_search_clash(program: &loader::Program, file: &str) -> Diag {
+    let span = program
+        .app_files
+        .iter()
+        .find(|(path, _)| path == file)
+        .map_or(Span::NONE, |(_, module)| export_at(program, *module, "search"));
+    Diag::new(
+        span,
+        "`search.page` is not a whole number, and this page's <CollectionLoop> reads `?page=N` as its page number",
+    )
+    .help("declare it `page: f.integer().optional()`, give the field another name, or pass the loop `perPage=\"all\"`")
+}
+
 /// `export const route = { id: "notes.show" }` on a page: an ID that stays when the file moves.
 fn route_id(v: &Value, span: Span) -> Result<String, Diag> {
     let bad = || {

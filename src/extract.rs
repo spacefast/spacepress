@@ -4245,6 +4245,9 @@ fn reads_key(e: &crate::ir::Expr, param: &str, key: &str) -> bool {
 // they do not reinterpret builders or apply policy during schema loading.
 /// A kind's `comments` option (spec §2.3): `true` is the defaults, an object overrides them.
 /// `feed: false | { date?, description?, size? }` (docs/decisions/2026-12-11-collection-loop.md).
+/// The timestamps a collection() has without declaring them: `publishedAt` with its draft status.
+const SYSTEM_TIMESTAMPS: [&str; 3] = ["publishedAt", "createdAt", "updatedAt"];
+
 fn feed_options(
     v: Option<&Value>,
     ev: &Evaluator<'_>,
@@ -4292,14 +4295,19 @@ fn feed_options(
                     format!("`feed.{k}` is the name of {want}, not {}", val.describe()),
                 ));
             };
-            let found = columns.get(&**name).ok_or_else(|| {
-                let mut d = Diag::new(at, format!("`feed.{k}` names no field: there is no `{name}`"));
-                if let Some(s) = suggest(name, columns.keys().map(String::as_str)) {
-                    d = d.help(format!("did you mean `{s}`?"));
+            // The timestamps every collection has are added once its options are read (collection()).
+            let found = match columns.get(&**name) {
+                Some(found) => found.ty,
+                None if SYSTEM_TIMESTAMPS.contains(&&**name) => ColType::Timestamp,
+                None => {
+                    let mut d = Diag::new(at, format!("`feed.{k}` names no field: there is no `{name}`"));
+                    if let Some(s) = suggest(name, columns.keys().map(String::as_str).chain(SYSTEM_TIMESTAMPS)) {
+                        d = d.help(format!("did you mean `{s}`?"));
+                    }
+                    return Err(d);
                 }
-                d
-            })?;
-            if !kinds.contains(&found.ty) {
+            };
+            if !kinds.contains(&found) {
                 return Err(Diag::new(at, format!("`feed.{k}` is {want}, and `{name}` is not")));
             }
             Ok(name.to_string())

@@ -4,8 +4,15 @@ use crate::compile::RouteEffects;
 use crate::schema::{Access, AppRoute, CacheClass, RouteDependency, RoutePlan, Schema};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub(super) fn build(schema: &mut Schema, effects: &RouteEffects, calls: &HashMap<String, HashSet<String>>) {
-    let Some(app) = &mut schema.app else { return };
+/// Returns the pages whose paged `<CollectionLoop>` meets a `search.page` that is not a whole
+/// number: the loop reads `?page=N`, and the page would read the same parameter as something else.
+pub(super) fn build(
+    schema: &mut Schema,
+    effects: &RouteEffects,
+    calls: &HashMap<String, HashSet<String>>,
+) -> Vec<String> {
+    let mut clashes = Vec::new();
+    let Some(app) = &mut schema.app else { return clashes };
     let auto_prebuild = schema.store.is_none() && schema.wp_hooks.is_empty() && schema.locales.is_none();
     for (route, special) in app
         .routes
@@ -130,6 +137,14 @@ pub(super) fn build(schema: &mut Schema, effects: &RouteEffects, calls: &HashMap
         if immutable && auto_prebuild && page.is_some_and(|page| page.prerender.is_none() && page.methods.is_empty()) {
             route.prerender = true;
         }
+        if paged
+            && search
+                .and_then(|search| search.fields.get("page"))
+                .is_some_and(|field| field.ty != crate::schema::ColType::Integer)
+            && let Some(file) = &route.page
+        {
+            clashes.push(file.clone());
+        }
         route.plan = Some(RoutePlan {
             class,
             window,
@@ -147,6 +162,7 @@ pub(super) fn build(schema: &mut Schema, effects: &RouteEffects, calls: &HashMap
             fixed_purge,
         });
     }
+    clashes
 }
 
 fn literal(route: &AppRoute) -> bool {

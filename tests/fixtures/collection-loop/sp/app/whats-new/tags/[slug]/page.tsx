@@ -1,4 +1,4 @@
-import { CollectionLoop } from "spacepress/app";
+import { CollectionLoop, Live } from "spacepress/app";
 
 // No `where`: at the taxonomy's permalink the loop lists the term the URL names.
 export default function Tag() {
@@ -14,6 +14,11 @@ export default function Tag() {
           {(change) => <h3>{change.title}</h3>}
         </CollectionLoop>
       </section>
+      <Live id="paged">
+        <CollectionLoop kind="changes" orderBy={{ title: "asc" }} perPage={1}>
+          {(change) => <h4>{change.title}</h4>}
+        </CollectionLoop>
+      </Live>
     </main>
   );
 }

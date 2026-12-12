@@ -1,6 +1,10 @@
 import { collection, extend, taxonomy, f } from "spacepress";
 
 export const tags = taxonomy({});
+// Editors only: a team shows on no visitor's page, in no feed, and has no feed of its own.
+export const teams = taxonomy({}, { access: { read: "editor" } });
+// Nested, at its terms' whole path: a term named `feed` is a page like any other.
+export const areas = taxonomy({}, { hierarchical: true });
 
 export const changes = collection(
   {
@@ -15,6 +19,8 @@ export const changes = collection(
     body: f.richText().optional().access({ read: "editor" }),
     embargoed: f.boolean().default(false),
     tags: f.terms(tags),
+    teams: f.terms(teams),
+    areas: f.terms(areas),
   },
   {
     title: "title",

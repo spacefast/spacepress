@@ -146,7 +146,9 @@ export default defineConfig({
 </CollectionLoop>
 ```
 
-Pass `inherit={false}` to list every item on a term's page, or `where={{ tags: { has: tag.id } }}` to filter by a term anywhere else.
+Pass `inherit={false}` to list every item on a term's page, or `where={{ tags: { has: tag.id } }}` to filter by a term anywhere else. Either way the page is a 404 when the URL names no term the visitor may read.
+
+WordPress's wrappers around each item carry the post's id and type, not its terms: a term is a field with its own read rule, so show the terms you want in the item's markup. A page that declares its own `search.page` must make it a whole number (`f.integer()`), since the loop reads the same `?page=N`.
 
 ### Feeds
 
@@ -167,7 +169,11 @@ export const changes = collection(
 );
 ```
 
-Without `feed`, an item is dated when it was published, described by WordPress's excerpt, and a feed holds WordPress's own number of items (10). Every item lists its terms as `<category>`. A feed shows what a signed-out visitor may read: a title, content or excerpt field they may not read is empty in it. `feed: false` turns a collection's feed off. Atom is at `/whats-new/feed/atom/`.
+Without `feed`, an item is dated when it was published, described by WordPress's excerpt, and a feed holds WordPress's own number of items (10). `date` may also be `publishedAt`, `createdAt` or `updatedAt`. Every item lists its terms as `<category>`. Atom is at `/whats-new/feed/atom/`.
+
+A feed is the same document for everyone. It shows what a signed-out visitor may read, even when an editor asks for it: items they may not read are left out, a title, content or excerpt field they may not read is empty, and a term they may not read has no feed. This applies to every feed WordPress serves, including search and comments feeds. `feed: false` turns a collection's feed off; its address is then a 404.
+
+If an item's slug is `feed`, that item keeps `/whats-new/feed/` and the feed moves to `/whats-new/feed/rss2/`. Links to the feed follow.
 
 ### List public files
 

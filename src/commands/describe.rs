@@ -154,6 +154,9 @@ fn kind(c: &Collection, schema: &Schema) -> Value {
         // Whether the site's MCP endpoint lists this kind's operations as tools.
         "agents": c.agents,
     });
+    if let Some(ui) = &c.ui {
+        out["ui"] = ui.clone();
+    }
     if !c.relations.is_empty() {
         out["relations"] = Value::Object(
             c.relations
@@ -204,6 +207,7 @@ fn routes(app: &App, schema: &Schema, layout: &crate::layout::Layout) -> Vec<Val
             let compiled = file.and_then(|file| app.files.get(file));
             let mut out = json!({
                 "pattern": route.pattern,
+                "editing": route.editing_owner(),
                 "type": if route.page.is_some() { "page" } else { "route" },
             });
             if let Some(file) = file {
@@ -331,6 +335,41 @@ pub(super) fn project_with_layout(schema: &Schema, layout: &crate::layout::Layou
             "abilities": "/wp-json/wp-abilities/v1/abilities",
         },
     });
+    // Developer tooling can inspect the same controls the editor registered.
+    // These are build facts. The signed-in editing ability owns permissions.
+    if !schema.blocks.is_empty() {
+        out["blocks"] = Value::Object(
+            schema
+                .blocks
+                .iter()
+                .map(|block| {
+                    (
+                        block.name.clone(),
+                        json!({
+                            "tag": block.tag, "fields": block.fields, "required": block.required,
+                            "children": block.children, "interactive": block.react_island.is_some(),
+                        }),
+                    )
+                })
+                .collect(),
+        );
+    }
+    if let Some(style) = &schema.style {
+        let colors = |values: &crate::style::Colors| {
+            Value::Object(
+                values
+                    .iter()
+                    .map(|(name, value)| (name.clone(), json!(value)))
+                    .collect(),
+            )
+        };
+        out["style"] = json!({
+            "colors": { "light": colors(&style.light), "dark": colors(&style.dark) },
+            "fonts": { "sans": style.sans, "heading": style.heading, "mono": style.mono },
+            "radius": style.radius, "tokens": colors(&style.extra),
+            "contentWidth": style.content_width, "wideWidth": style.wide_width,
+        });
+    }
     if let Some(locales) = &schema.locales {
         out["locales"] = locales.clone();
     }

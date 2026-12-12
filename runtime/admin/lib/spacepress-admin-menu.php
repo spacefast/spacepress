@@ -18,26 +18,7 @@
  */
 function sp_admin_pages_relevant() {
 	$plugin = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
-	if ( $plugin ) {
-		$app = $plugin->schema->app();
-		if ( null === $app ) {
-			return true;
-		}
-		foreach ( (array) ( $app['routes'] ?? array() ) as $route ) {
-			if ( ! empty( $route['contentPage'] ) || str_ends_with( (string) ( $route['page'] ?? '' ), '.md' ) ) {
-				return true;
-			}
-		}
-	}
-	$counts = wp_count_posts( 'page' );
-	if ( is_object( $counts ) ) {
-		foreach ( array( 'publish', 'draft', 'future', 'pending', 'private' ) as $status ) {
-			if ( ! empty( $counts->$status ) ) {
-				return true;
-			}
-		}
-	}
-	return false;
+	return ! $plugin || \SpacePress\Wp\Editing::pages_relevant( $plugin );
 }
 
 /**
@@ -99,7 +80,7 @@ function sp_admin_register_menu_items() {
 	$native_pos        = 200;
 	$commerce_pos      = 310;
 	foreach ( $public_post_types as $post_type ) {
-		if ( 'page' === $post_type->name && ! sp_admin_pages_relevant() ) {
+		if ( ! current_user_can( $post_type->cap->edit_posts ) || ( 'page' === $post_type->name && ! sp_admin_pages_relevant() ) ) {
 			continue;
 		}
 		$is_commerce = in_array( $post_type->name, array( 'product', 'shop_order' ), true );

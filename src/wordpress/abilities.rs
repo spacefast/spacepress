@@ -378,7 +378,7 @@ fn own_readonly(schema: &Schema) -> Vec<String> {
                     .values()
                     .any(|a| a.readonly && *name == format!("{}/{}", kebab(&schema.name), kebab(&a.name)))
             } else {
-                READS.iter().any(|r| name.ends_with(r))
+                name.ends_with("/editing-describe") || READS.iter().any(|r| name.ends_with(r))
             }
         })
         .collect()
@@ -611,6 +611,38 @@ fn own(schema: &Schema) -> Own {
             (
                 schema_ty(&shape["input"], &mut Vec::new(), ""),
                 schema_ty(&shape["output"], &mut Vec::new(), ""),
+            ),
+        ));
+    }
+    // An existing app action with this name retains its own contract.
+    let editing = format!("{app}/editing-describe");
+    if !out.iter().any(|(name, _)| name == &editing) {
+        let actions = Ty::Array(Box::new(Ty::Str));
+        let current = opt(&[
+            ("kind", Ty::Str, false),
+            ("id", Ty::Num, false),
+            ("collection", Ty::Str.nullable(), false),
+            ("postType", Ty::Str, false),
+            ("actions", actions.clone(), false),
+        ]);
+        let destination = opt(&[
+            ("kind", Ty::Str, false),
+            ("id", Ty::Str, false),
+            ("label", Ty::Str, false),
+            ("actions", actions, false),
+            ("singularLabel", Ty::Str, true),
+            ("icon", Ty::Str, true),
+            ("postType", Ty::Str, true),
+            ("commerce", Ty::Bool, true),
+        ]);
+        out.push((
+            editing,
+            (
+                opt(&[("path", Ty::Str, true)]),
+                opt(&[
+                    ("current", current.nullable(), false),
+                    ("destinations", Ty::Array(Box::new(destination)), false),
+                ]),
             ),
         ));
     }

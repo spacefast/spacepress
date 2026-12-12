@@ -9361,3 +9361,60 @@ export default defineConfig({ name: "headpostscomments", admin: false });"#,
     assert_eq!(posts_with_comments["hasRsd"], false, "{posts_with_comments}");
     assert_eq!(posts_with_comments["hasShortlink"], false, "{posts_with_comments}");
 }
+
+#[test]
+fn editing_describes_only_the_viewers_canonical_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path();
+    for (file, source) in [
+        (
+            "spacepress.config.ts",
+            r#"import { collection, defineConfig, f, table } from "spacepress";
+export const notes = collection({ title: f.text(), slug: f.slug({ source: "title" }).optional() }, {
+  title: "title", label: "Notes", access: { read: "anyone", create: "editor", update: "editor" },
+});
+export const restricted = table({ title: f.text() }, { access: { read: ({user}) => user?.role === "admin" } });
+export default defineConfig({ name: "journal", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"import { db } from "spacepress/server";
+export default async function Index() { const note = await db.notes.get({ slug: "first" }); return <p>{note?.title}</p>; }"#,
+        ),
+        ("sp/app/about/page.md", "---\nid: company.about\n---\n# About\n"),
+        (
+            "sp/app/staff/layout.tsx",
+            r#"import type { LayoutProps } from "spacepress/app";
+export const access = "admin";
+export default function Staff({ children }: LayoutProps) { return <article>{children}</article>; }"#,
+        ),
+        ("sp/app/staff/contact/page.md", "# Contact\n"),
+        (
+            "sp/app/notes/[slug]/page.tsx",
+            r#"import { db } from "spacepress/server";
+import type { PageProps } from "spacepress/app";
+export default async function Note({ params }: PageProps<"notes/[slug]">) {
+  const item = await db.notes.get({ slug: params.slug });
+  return <p>{item?.title}</p>;
+}"#,
+        ),
+    ] {
+        let path = project.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    build(project);
+    let out = Command::new("php")
+        .arg(root().join("tests/php/editing.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    println!("{}", String::from_utf8_lossy(&out.stdout));
+}

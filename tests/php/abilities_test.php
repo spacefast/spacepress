@@ -16,6 +16,8 @@ require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
 $schema  = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
+// Preserve a pre-existing, authored editingDescribe action on a runtime upgrade.
+$schema['actions']['editingDescribe'] = $schema['actions']['publishedCount'];
 $wp      = wpSite(
 	'abilities',
 	array(
@@ -63,6 +65,8 @@ $problem = static function ( callable $fn ): string {
 	}
 };
 
+$collision = wp_get_ability( 'blog/editing-describe' )->get_meta_item( 'spacepress' );
+eq( 'Discovery never replaces an existing action', $collision['action'] ?? null, 'editingDescribe' );
 $wp->actAs( 'editor' );
 $out = Call::run(
 	'acme/greet',

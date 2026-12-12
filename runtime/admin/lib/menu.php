@@ -13,41 +13,19 @@
  *
  * @return string[]
  */
-function sp_admin_navigation() {
-	$plugin   = \SpacePress\Wp\Runtime::plugin();
-	$viewer   = \SpacePress\Wp\CoreAccess::viewer();
-	$readable = array();
-	if ( $viewer === null ) {
-		return $readable;
-	}
-	foreach ( $plugin->schema->collections() as $name => $collection ) {
-		$rule = \SpacePress\Access::collectionRules( $collection )['read'];
-		if ( isset( $rule['fn'] ) || \SpacePress\Access::evaluate( $rule, $viewer, 'read' ) !== false ) {
-			$readable[] = $name;
-		}
-	}
-	return $readable;
+function sp_admin_navigation( ?array $destinations = null ) {
+	$destinations ??= \SpacePress\Wp\Editing::describe()['destinations'];
+	return array_column( array_filter( $destinations, static fn ( $entry ) => 'collection' === $entry['kind'] ), 'id' );
 }
 
-/**
- * Readable globals for the current viewer.
- *
- * @return array<string, array>
- */
-function sp_admin_readable_globals() {
-	$plugin   = \SpacePress\Wp\Runtime::plugin();
-	$viewer   = \SpacePress\Wp\CoreAccess::viewer();
-	$readable = array();
-	if ( $viewer === null ) {
-		return $readable;
-	}
-	foreach ( $plugin->schema->globals() as $name => $global ) {
-		if ( ! empty( $global['ui']['hidden'] ) ) {
-			continue;
-		}
-		$rule = \SpacePress\Access::globalRules( $global )['read'];
-		if ( isset( $rule['fn'] ) || \SpacePress\Access::evaluate( $rule, $viewer, 'read' ) !== false ) {
-			$readable[ $name ] = $global;
+/** Readable globals for the current viewer, with local presentation metadata. */
+function sp_admin_readable_globals( ?array $destinations = null ) {
+	$destinations ??= \SpacePress\Wp\Editing::describe()['destinations'];
+	$globals        = \SpacePress\Wp\Runtime::plugin()->schema->globals();
+	$readable       = array();
+	foreach ( $destinations as $entry ) {
+		if ( 'global' === $entry['kind'] ) {
+			$readable[ $entry['id'] ] = $globals[ $entry['id'] ];
 		}
 	}
 	return $readable;
@@ -95,17 +73,10 @@ add_action(
 		$commerce_pos = 300;
 		$data_pos     = 400;
 
-		foreach ( sp_admin_navigation() as $name ) {
-			$collection = $plugin->schema->collection( $name );
-			$ui         = is_array( $collection['ui'] ?? null ) ? $collection['ui'] : array();
-			if ( ! empty( $ui['hidden'] ) ) {
-				continue;
-			}
-			// Skip userProjection kinds (managed under System → Users).
-			if ( ! empty( $collection['auth'] ) ) {
-				continue;
-			}
-
+		$destinations = \SpacePress\Wp\Editing::describe()['destinations'];
+		foreach ( sp_admin_navigation( $destinations ) as $name ) {
+			$collection  = $plugin->schema->collection( $name );
+			$ui          = is_array( $collection['ui'] ?? null ) ? $collection['ui'] : array();
 			$is_commerce = ! empty( $collection['commerce'] );
 			$is_post     = isset( $collection['wp']['postType'] );
 
@@ -137,7 +108,7 @@ add_action(
 			);
 		}
 
-		if ( sp_admin_media_relevant() ) {
+		if ( in_array( 'media', array_column( $destinations, 'kind' ), true ) ) {
 			sp_admin_register_menu_item(
 				'media',
 				array(
@@ -164,7 +135,7 @@ add_action(
 		}
 
 		// Globals: hide when none exist; promote directly into Site when 1–3, or group as dropdown for 4+.
-		$globals = sp_admin_readable_globals();
+		$globals = sp_admin_readable_globals( $destinations );
 		if ( count( $globals ) > 0 && count( $globals ) <= 3 ) {
 			$g_pos = 510;
 			foreach ( $globals as $name => $global ) {

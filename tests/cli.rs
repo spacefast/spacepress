@@ -1261,9 +1261,9 @@ fn mcp_schema_describes_the_projects_kinds_actions_jobs_and_routes() {
     assert_eq!(
         schema["routes"],
         serde_json::json!([
-            { "pattern": "/api/list", "type": "route", "file": "sp/app/api/list/route.ts", "methods": ["GET"], "guard": "anyone" },
-            { "pattern": "/events/:slug", "type": "page", "file": "sp/app/events/[slug]/page.tsx", "kind": "cookingEvents" },
-            { "pattern": "/", "type": "page", "file": "sp/app/page.tsx" },
+            { "pattern": "/api/list", "editing": "code", "type": "route", "file": "sp/app/api/list/route.ts", "methods": ["GET"], "guard": "anyone" },
+            { "pattern": "/events/:slug", "editing": "item", "type": "page", "file": "sp/app/events/[slug]/page.tsx", "kind": "cookingEvents" },
+            { "pattern": "/", "editing": "code", "type": "page", "file": "sp/app/page.tsx" },
         ])
     );
     let events = &schema["kinds"]["cookingEvents"];
@@ -1340,6 +1340,18 @@ fn mcp_schema_describes_the_projects_kinds_actions_jobs_and_routes() {
         mcp.refused("schema", serde_json::json!({ "kind": "recipes" })),
         "no kind recipes; this project's kinds are: cookingEvents, articles, shoppingList, substitutes"
     );
+    mcp.finish();
+}
+
+#[test]
+fn mcp_schema_reports_registered_component_controls() {
+    let mut mcp = Mcp::initialized(&root().join("tests/fixtures/docs-kind"), &[]);
+    let schema = mcp.ok("schema", serde_json::json!({}));
+    let callout = &schema["blocks"]["docskind/callout"];
+    assert_eq!(callout["tag"], "Callout");
+    assert_eq!(callout["children"], true);
+    assert_eq!(callout["required"], serde_json::json!(["type"]));
+    assert_eq!(callout["fields"]["type"]["kind"], "choice", "{callout}");
     mcp.finish();
 }
 

@@ -564,6 +564,12 @@ final class Register {
 			}
 		}
 
+		// Preserve authored operations with the same name on an existing installation.
+		if ( ! in_array( "$app/editing-describe", array_column( $ops, 'name' ), true ) ) {
+			$ops[]                                   = \SpacePress\Wp\Editing::operation( $app );
+			self::$client[ "$app/editing-describe" ] = true;
+		}
+
 		foreach ( $ops as &$op ) {
 			$first = $op['spacepress'] ?? array();
 			if ( isset( $first['action'] ) ) {

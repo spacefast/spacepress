@@ -1257,6 +1257,22 @@ pub struct AppRoute {
     pub kind: Option<(String, Vec<(String, String)>)>,
 }
 
+impl AppRoute {
+    /// Only a stored Markdown page or a canonical item owns a route. Layouts and
+    /// arbitrary data dependencies never transfer ownership to the editor.
+    pub fn editing_owner(&self) -> &'static str {
+        if self.page.is_none() || self.prerender {
+            "code"
+        } else if self.page.as_ref().is_some_and(|file| file.ends_with(".md")) {
+            "page"
+        } else if self.kind.is_some() {
+            "item"
+        } else {
+            "code"
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CacheClass {

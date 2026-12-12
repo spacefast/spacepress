@@ -695,7 +695,15 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     if let Some(app) = &schema.app {
         out.push_str("    ],\n    'app' => [\n");
         let opt = |v: &Option<String>| v.as_deref().map(php_str).unwrap_or_else(|| "null".into());
+        // The stored key can be an explicit front-matter ID, independent of both URL and route ID.
+        let content_keys: std::collections::HashMap<_, _> =
+            app.content.iter().map(|(key, page)| (&page.file, key)).collect();
         let route = |r: &crate::schema::AppRoute| {
+            let content = r
+                .page
+                .as_ref()
+                .and_then(|file| content_keys.get(file))
+                .map_or_else(String::new, |key| format!(", 'contentKey' => {}", php_str(key)));
             let kind = match &r.kind {
                 Some((kind, bound)) => format!(
                     "['name' => {}, 'params' => [{}]]",
@@ -755,7 +763,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 format!(", 'plan' => {}", php_json(&serde_json::json!(plan)))
             });
             format!(
-                "['id' => {}, 'pattern' => {}, 'page' => {}, 'handler' => {}, 'layouts' => [{}], 'error' => {}, 'styles' => [{}]{preloads}, 'kind' => {kind}{navigation}{plan}{}]",
+                "['id' => {}, 'pattern' => {}, 'page' => {}, 'handler' => {}, 'layouts' => [{}], 'error' => {}, 'styles' => [{}]{preloads}, 'kind' => {kind}, 'editing' => {}{content}{navigation}{plan}{}]",
                 php_str(&r.id),
                 php_str(&r.pattern),
                 opt(&r.page),
@@ -763,6 +771,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 r.layouts.iter().map(|l| php_str(l)).collect::<Vec<_>>().join(", "),
                 opt(&r.error),
                 r.styles.iter().map(|l| php_str(l)).collect::<Vec<_>>().join(", "),
+                php_str(r.editing_owner()),
                 if r.prerender { ", 'prerender' => true" } else { "" }
             )
         };

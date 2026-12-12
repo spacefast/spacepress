@@ -563,7 +563,7 @@ final class AgentScope {
 	}
 
 	/** @param list<string> $allowed exact names, or `<namespace>/*` */
-	private static function listed( string $name, array $allowed ): bool {
+	public static function listed( string $name, array $allowed ): bool {
 		foreach ( $allowed as $pattern ) {
 			if ( $pattern === $name || ( str_ends_with( $pattern, '/*' ) && strlen( $pattern ) > 2 && str_starts_with( $name, substr( $pattern, 0, -1 ) ) ) ) {
 				return true;

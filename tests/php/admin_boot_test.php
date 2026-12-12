@@ -42,6 +42,10 @@ function loadedControllers(): array {
 	return array_values( array_filter( get_declared_classes(), static fn ( string $class ) => str_starts_with( $class, 'SpacePress_Admin_REST_' ) ) );
 }
 
+$site->actAs( 'editor' );
+eq( 'Standalone navigation uses the active viewer’s collection destinations', sp_admin_navigation(), array( 'articles' ) );
+$site->actAs( null );
+eq( 'A signed-out request cannot reuse editor navigation', sp_admin_navigation(), array() );
 eq( 'WordPress boots without loading admin REST controllers', loadedControllers(), array() );
 eq(
 	'core can instantiate the configured attachment controller before REST initializes',

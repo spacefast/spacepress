@@ -4324,19 +4324,27 @@ fn collection_loops_and_feeds_answer_as_the_visitor() {
         json!([["/whats-new/areas/runtime/feed/rss2/"], 0]),
         "{seen}"
     );
+    // A plugin that asks for the feed of each term's parent, six terms deep: the deepest term's
+    // feed link is its own, and its filter ran 27 times (6 × 9 / 2), not 126 (2⁷ − 2).
+    assert_eq!(
+        seen["chain"],
+        json!([
+            "/whats-new/areas/runtime/level-1/level-2/level-3/level-4/level-5/feed/",
+            27
+        ]),
+        "{seen}"
+    );
     // A filter that runs last of all, moves every term's page to another site and asks for the
     // parent's feed link while the child's link is built: each feed link is its own term's, on
-    // this site. A feed link asks for its term's link twice (core's call, then the check), so
-    // the filter saw the parent twice, then the child and the parent it asked for twice over,
-    // and no more.
+    // this site. A feed link asks for its term's link twice (core's call, then the check), one
+    // check at a time: the filter saw the parent twice; then the child, the parent it asked for
+    // (twice), the child's check, and the parent that asked for (once: no check inside a check).
     assert_eq!(
         seen["asked last"],
         json!([
             "/whats-new/areas/runtime/feed/rss2/",
             "/whats-new/areas/runtime/feed/feed/",
-            [
-                "runtime", "runtime", "feed", "runtime", "runtime", "feed", "runtime", "runtime"
-            ]
+            ["runtime", "runtime", "feed", "runtime", "runtime", "feed", "runtime"]
         ]),
         "{seen}"
     );

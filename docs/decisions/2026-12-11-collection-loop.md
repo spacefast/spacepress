@@ -250,9 +250,13 @@ the term's own link right before. SpacePress keeps the link each SpacePress term
 ends with, by that link, with one filter that it keeps last on the hook. For a feed link it takes
 the term kept under the link before `feed/` and asks for that term's link once more: the feed link
 is that term's only when the answer is still the same link. So a plugin that asks for other terms'
-links in between, a filter that changes a link after it was kept, and a filter that throws all
-leave either the right term or none, and with none core's feed link stands. A feed link costs one
-more `get_term_link()` call. Two terms a filter gives the same link can't be told apart, since the
+links in between, a filter that changes a link after it was kept, and a filter whose exception
+the plugin catches all leave either the right term or none, and with none core's feed link stands.
+A feed link costs one more `get_term_link()` call. One link is asked for again at a time: a filter
+that asks for a feed link while that runs gets core's, so a plugin that asks for the feed of each
+term's parent does work that grows with the depth of the tree, not doubling at each level. A
+filter that throws only on that second call throws out of `get_term_feed_link()`, as it would out
+of any `get_term_link()`. Two terms a filter gives the same link can't be told apart, since the
 link is all core passes: the one linked last is taken.
 
 The same holds for the feeds core serves on its own, which these addresses don't cover: a search's

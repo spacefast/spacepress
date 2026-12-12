@@ -35,8 +35,8 @@ final class KindUrls {
 
 	/** @var array<string, array<string, int>> taxonomy => a link a term's `term_link` call ended with (with its trailing slash) => that term ({@see remember()}) */
 	private array $links = array();
-	/** @var array<int, true> the terms whose link {@see linked()} is asking for again */
-	private array $confirming = array();
+	/** {@see linked()} is asking for a term's link again. */
+	private bool $confirming = false;
 
 	public static function instance(): ?self {
 		return self::$instance;
@@ -597,17 +597,18 @@ final class KindUrls {
 		}
 		$own = substr( $link, 0, -strlen( $suffix ) );
 		$id  = $this->links[ $taxonomy ][ $own ] ?? null;
-		// A filter that asks for a term's feed link while that term's link is being asked for here
-		// gets core's: the question is not asked inside itself.
-		$term = null === $id || isset( $this->confirming[ $id ] ) ? null : get_term( $id, $taxonomy );
+		// One link is asked for again at a time. A filter that asks for a feed link while that
+		// runs gets core's: asking again inside the asking would double the work at each level of
+		// a filter that asks for a term's parent's feed.
+		$term = null === $id || $this->confirming ? null : get_term( $id, $taxonomy );
 		if ( ! $term instanceof \WP_Term ) {
 			return null;
 		}
-		$this->confirming[ $id ] = true;
+		$this->confirming = true;
 		try {
 			$now = get_term_link( $term );
 		} finally {
-			unset( $this->confirming[ $id ] );
+			$this->confirming = false;
 		}
 
 		return is_string( $now ) && trailingslashit( $now ) === $own ? $term : null;

@@ -619,10 +619,37 @@ remove_filter( 'term_link', $throws, 20 );
 // Core leaves the hook it was in on its list when a filter throws.
 $GLOBALS['wp_current_filter'] = $nested;
 $out['thrown']                = array( array_values( array_unique( $thrown ) ), $hooked() - $before );
+// A plugin that asks for the feed of a term's parent whenever a term is linked, six terms deep: the
+// links asked for grow with the depth, not by doubling at each level (126 if every check asked again).
+wp_set_current_user( 1 );
+$chain = array( $area );
+for ( $n = 1; $n < 6; $n++ ) {
+	$chain[] = (int) $db->insert(
+		'areas',
+		array(
+			'name'   => "Level $n",
+			'parent' => end( $chain ),
+		),
+		true
+	)[0]['id'];
+}
+wp_set_current_user( 0 );
+$calls = 0;
+$up    = static function ( string $link, WP_Term $term ) use ( &$calls ): string {
+	++$calls;
+	if ( $term->parent > 0 ) {
+		get_term_feed_link( $term->parent, $term->taxonomy );
+	}
+	return $link;
+};
+add_filter( 'term_link', $up, 20, 2 );
+$deepest      = str_replace( $url, '', (string) get_term_feed_link( end( $chain ), 'sp_areas' ) );
+$out['chain'] = array( $deepest, $calls );
+remove_filter( 'term_link', $up, 20 );
 // The same for a filter that runs last of all: one that moves every term's page to another site and
-// asks for the parent's feed link while the child's link is built (each feed link asks for its
-// term's link twice, and that is the end of it), and one that moves the parent's page elsewhere and
-// gives the child the address the parent had.
+// asks for the parent's feed link while the child's link is built (a feed link asks for its term's
+// link twice, one such check at a time, and that is the end of it), and one that moves the parent's
+// page elsewhere and gives the child the address the parent had.
 $asked = array();
 $late  = static function ( string $link, WP_Term $term ) use ( $area, $url, &$asked ): string {
 	$asked[] = $term->slug;

@@ -79,3 +79,13 @@ The admin reads messages only from the window that frames it. It posts `{ type: 
 The admin page sends `Content-Security-Policy: frame-ancestors 'self'` and never `X-Frame-Options`. Add the framing page's origin with the `sp_admin_frame_ancestors` filter. On a build a host mounts, the default list is empty and the host's own policy applies.
 
 Embed from a page on the same site as the admin (for example `my.example.com` framing `space.example.com`). WordPress's sign-in cookies are `SameSite=Lax`, so a frame from another site is never signed in, and its sign-in screen sends `X-Frame-Options: SAMEORIGIN`.
+
+## Find the editor for a page
+
+A signed-in viewer can call the read-only WordPress ability \`<app>/editing-describe\`. Omit the input path to list destinations, or pass a local path such as \`{"path":"/notes/first"}\` to resolve the current record too.
+
+The compiler binds a Markdown page to its stored Page, including a stable front matter ID. A canonical collection route uses the same lookup as the public page. A component that reads an article on the homepage does not give the article ownership of that page.
+
+A host can use the returned record ID and collection or post type to open its editor. When \`current\` is null, omit the contextual edit action. A viewer can have an empty destination list. Ask again when the viewer or build changes, and use the normal access checks for each read and save.
+
+Existing actions named \`editing-describe\` keep their behavior. Check for the ability metadata \`spacepress.editing\` equal to \`describe\` before using it as a discovery operation.

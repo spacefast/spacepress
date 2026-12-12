@@ -44,6 +44,10 @@ final class ThemeStyles {
 		return is_array( $data ) ? $data : null;
 	}
 
+	public static function has_layer(): bool {
+		return null !== self::$layer;
+	}
+
 	public static function register( Plugin $plugin ): void {
 		self::$data  = self::read( $plugin->dir . '/' . self::FILE );
 		self::$layer = self::read( $plugin->dir . '/' . self::LAYER ) ?? self::$data;

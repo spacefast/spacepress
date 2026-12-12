@@ -293,6 +293,55 @@ final class AppRouter {
 		return $this->linkPages[ $path ] = $route; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, Squiz.PHP.DisallowMultipleAssignments.Found -- Preserve the existing PHP property name. Keep the assignment and its test together.
 	}
 
+	/**
+	 * Resolve the owning record without running page code. A matched code route or
+	 * denied guard is final, even when WordPress has a Page at the same address.
+	 *
+	 * @return array{int, ?string}|null Post ID and optional collection.
+	 */
+	public function editing_record( string $path, Viewer $viewer ): ?array {
+		$route = $this->link_page( $path );
+		if ( null === $route ) {
+			// Only unmatched native permalinks fall through. Never use a second
+			// permalink to bypass the guards on an app-owned Page.
+			if ( $this->reserved( $path ) || null !== $this->match_path( $path ) || PublicFiles::serves( $this->plugin, $path ) ) {
+				return null;
+			}
+			$id = url_to_postid( home_url( $path ) );
+			return $id > 0 && ! metadata_exists( 'post', $id, ContentPages::META ) ? array( $id, null ) : null;
+		}
+		if ( ! empty( $route['prerender'] ) || ! $this->page_allowed( $route['guards'], $viewer ) ) {
+			return null;
+		}
+		$key = $route['contentKey'] ?? null;
+		// Older builds store explicit Markdown IDs only in the content map.
+		if ( ! isset( $route['editing'] ) && str_ends_with( $route['page'], '.md' ) ) {
+			foreach ( $this->app['content'] ?? array() as $candidate => $page ) {
+				if ( $page['path'] === $route['pattern'] ) {
+					$key = $candidate;
+					break;
+				}
+			}
+		}
+		$owner = $route['editing'] ?? ( null !== $key ? 'page' : 'item' );
+		if ( 'page' === $owner && null !== $key ) {
+			$id = ContentPages::pageId( $key );
+			return null === $id ? null : array( $id, null );
+		}
+		$kind = $route['kind'] ?? null;
+		if ( 'item' !== $owner || null === $kind || ! $this->plugin->schema->hasCollection( $kind['name'] ) ) {
+			return null;
+		}
+		$spec = $this->plugin->schema->collection( $kind['name'] );
+		if ( ! isset( $spec['wp']['postType'] ) || ! empty( $spec['ui']['hidden'] ) || ! empty( $spec['auth'] ) ) {
+			return null;
+		}
+		$params = $this->match_path( $path )['params'];
+		$row    = Seam::asViewer( $viewer, fn () => $this->item( $kind, $params, $path ) );
+		$id     = (int) ( $row->p[ $spec['primaryKey'] ] ?? 0 );
+		return $id > 0 ? array( $id, $kind['name'] ) : null;
+	}
+
 	/** A query at the home path can ask WordPress for a post, an archive or an endpoint. */
 	public static function wordPressHomeQuery( string $url ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		global $wp;

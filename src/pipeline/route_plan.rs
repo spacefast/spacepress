@@ -130,33 +130,10 @@ pub(super) fn build(
         // canonical redirect even when the active theme prevents an early file hit.
         let window = if private { 0 } else { 300 };
         let dependencies = dependencies.into_iter().collect::<Vec<_>>();
-        let is_literal = literal(route);
-        // Only enable `fixed_purge` on a dynamic item route when EVERY dependency is strictly the
-        // route's own `RouteItem` on a non-hierarchical, non-localized collection whose bound params
-        // are direct `id`/`slug` columns (so globals, lists, relations, or date/path params still
-        // record exact dependencies in `sp__app_reads`).
-        let item_route_covered = !is_literal
-            && !dependencies.is_empty()
-            && route.pattern.split('/').all(|s| !s.starts_with('*'))
-            && route.kind.as_ref().is_some_and(|(kind, bindings)| {
-                !bindings.is_empty()
-                    && bindings.iter().all(|(field, _)| field == "id" || field == "slug")
-                    && schema
-                        .collections
-                        .get(kind)
-                        .is_some_and(|spec| !spec.hierarchical && !spec.localized)
-            });
-        let fixed_purge = special.is_none()
+        let fixed_purge = literal(route)
+            && special.is_none()
             && matches!(class, CacheClass::Immutable | CacheClass::AnonymousPublic)
-            && ((is_literal && dependencies.iter().all(|dep| dep.purge_key().is_some()))
-                || (item_route_covered
-                    && dependencies.iter().all(|dep| {
-                        matches!(
-                            dep,
-                            RouteDependency::RouteItem { collection, .. }
-                                if route.kind.as_ref().is_some_and(|(k, _)| k == collection)
-                        )
-                    })));
+            && dependencies.iter().all(|dep| dep.purge_key().is_some());
         if immutable && auto_prebuild && page.is_some_and(|page| page.prerender.is_none() && page.methods.is_empty()) {
             route.prerender = true;
         }

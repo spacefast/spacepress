@@ -478,6 +478,7 @@ final class Sitemap {
 						)
 					);
 					try {
+						\SpacePress\App::ensureFunction( (string) $meta['fn'] );
 						$meta = \SpacePress\Seam::asViewer( new Viewer( null ), static fn () => \SpacePress\Seam::toPhp( ( '\\SpacePressApp\\' . $meta['fn'] )( $props ) ) );
 					} catch ( \Throwable ) {
 						return false; // metadata a visitor's render can't produce: not listed

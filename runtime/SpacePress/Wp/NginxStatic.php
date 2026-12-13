@@ -198,16 +198,23 @@ final class NginxStatic {
 			@unlink( $tmp );
 			return false;
 		}
+		$gz_target  = $dir_real . '/' . basename( $target ) . '.gz';
+		$wrote_gzip = false;
 		if ( function_exists( 'gzencode' ) && strlen( $html ) >= 512 ) {
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Optional pre-compressed gzip sibling.
 			$gz = @gzencode( $html, 6 );
 			if ( is_string( $gz ) && strlen( $gz ) < strlen( $html ) ) {
-				$tmp_gz = $dir_real . '/' . basename( $target ) . '.gz.tmp-' . getmypid() . '-' . bin2hex( random_bytes( 4 ) );
+				$tmp_gz = $gz_target . '.tmp-' . getmypid() . '-' . bin2hex( random_bytes( 4 ) );
 				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Optional atomic gzip sibling write.
-				if ( @file_put_contents( $tmp_gz, $gz ) === false || ! @rename( $tmp_gz, $dir_real . '/' . basename( $target ) . '.gz' ) ) {
+				if ( @file_put_contents( $tmp_gz, $gz ) === false || ! @rename( $tmp_gz, $gz_target ) ) {
 					@unlink( $tmp_gz );
+				} else {
+					$wrote_gzip = true;
 				}
 			}
+		}
+		if ( ! $wrote_gzip && is_file( $gz_target ) ) {
+			@unlink( $gz_target );
 		}
 		return true;
 	}
@@ -231,8 +238,13 @@ final class NginxStatic {
 			return false;
 		}
 		$c = $root . '/c';
-		// Never overwrite a non-symlink foreign directory at uploads/c.
-		if ( file_exists( $c ) && ! is_link( $c ) ) {
+		// Never overwrite a non-symlink or foreign symlink at uploads/c.
+		if ( is_link( $c ) ) {
+			$existing = readlink( $c );
+			if ( ! is_string( $existing ) || ! str_starts_with( $existing, 'v/' ) ) {
+				return false;
+			}
+		} elseif ( file_exists( $c ) ) {
 			return false;
 		}
 		$tmp = $root . '/.c-tmp-' . getmypid() . '-' . bin2hex( random_bytes( 4 ) );
@@ -258,9 +270,51 @@ final class NginxStatic {
 		}
 		$c = $root . '/c';
 		if ( is_link( $c ) ) {
+			$existing = readlink( $c );
+			if ( ! is_string( $existing ) || ! str_starts_with( $existing, 'v/' ) ) {
+				return false;
+			}
 			return @unlink( $c );
 		}
 		return true;
+	}
+
+	/**
+	 * Prune stale mirrored HTML files inside `<mirrorRoot>/v/<build>` whose URL paths are no
+	 * longer in `$listed` (e.g. when `staticParams` drops an item without changing `build_id()`).
+	 *
+	 * @param list<string> $listed
+	 */
+	public static function pruneBuild( string $build, array $listed ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$root = self::mirrorRoot();
+		if ( ! self::isValidBuildId( $build ) || null === $root ) {
+			return;
+		}
+		$v_root = $root . '/v';
+		if ( ! is_file( $v_root . '/' . self::OWNERSHIP_MARKER ) ) {
+			return;
+		}
+		$v_real     = realpath( $v_root );
+		$build_real = realpath( $v_root . '/' . $build );
+		if ( false === $v_real || false === $build_real || ! is_dir( $build_real )
+			|| ! str_starts_with( $build_real . DIRECTORY_SEPARATOR, $v_real . DIRECTORY_SEPARATOR ) ) {
+			return;
+		}
+		$keep = array();
+		foreach ( $listed as $path ) {
+			$trimmed = trim( (string) $path, '/' );
+			$rel     = '' === $trimmed ? 'index.html' : $trimmed . '/index.html';
+			if ( self::isSafeRelativePath( $rel ) ) {
+				$full                  = $build_real . '/' . $rel;
+				$keep[ $full ]         = true;
+				$keep[ $full . '.gz' ] = true;
+			}
+		}
+		foreach ( new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $build_real, \FilesystemIterator::SKIP_DOTS ) ) as $f ) {
+			if ( $f->isFile() && ! isset( $keep[ $f->getPathname() ] ) ) {
+				@unlink( $f->getPathname() );
+			}
+		}
 	}
 
 	/**
@@ -301,7 +355,7 @@ final class NginxStatic {
 				}
 				$from = $src_dir . '/' . $entry;
 				$to   = $dst_dir . '/' . $entry;
-				if ( ! is_file( $from ) || is_file( $to ) ) {
+				if ( is_link( $from ) || ! is_file( $from ) || is_file( $to ) ) {
 					continue;
 				}
 				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Prefer hardlink, fall back to copy across mounts.

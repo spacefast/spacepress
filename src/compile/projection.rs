@@ -35,6 +35,10 @@ pub(super) fn list_fields(f: &Func) -> Option<(Span, BTreeSet<String>)> {
             continue;
         }
         // Every other statement in the prefix must be a `const` declaration that doesn't escape `list`.
+        // Share one `Reads` accumulator across sibling `const` initializers and the returned JSX so
+        // fields read in a sibling `const` (e.g. `const bodies = posts.map(p => p.body)`) are never
+        // dropped from the projected column list.
+        let mut reads = Reads::new(list);
         let mut valid_prefix = true;
         for (other_idx, other) in prefix.iter().enumerate() {
             if other_idx == idx {
@@ -50,7 +54,7 @@ pub(super) fn list_fields(f: &Func) -> Option<(Span, BTreeSet<String>)> {
                 valid_prefix = false;
                 break;
             };
-            if Reads::new(list).expr(init).is_none() {
+            if reads.expr(init).is_none() {
                 valid_prefix = false;
                 break;
             }
@@ -58,8 +62,7 @@ pub(super) fn list_fields(f: &Func) -> Option<(Span, BTreeSet<String>)> {
         if !valid_prefix {
             continue;
         }
-        let mut reads = Reads::new(list);
-        if reads.expr(rendered).is_some() && reads.maps == 1 && !reads.fields.is_empty() {
+        if reads.expr(rendered).is_some() && reads.maps >= 1 && !reads.fields.is_empty() {
             return Some((query.span, reads.fields));
         }
     }

@@ -152,11 +152,8 @@ final class JsJobs {
 	 * outside a Fiber and no microtasks are queued, while preserving exact ES2019 semantics otherwise.
 	 */
 	public static function sync( mixed $value ): mixed {
-		if ( \Fiber::getCurrent() !== null ) {
+		if ( \Fiber::getCurrent() !== null || $value instanceof JsPromise || ( null !== self::$queue && ! self::$queue->isEmpty() ) ) {
 			return self::await( $value );
-		}
-		if ( null !== self::$queue && ! self::$queue->isEmpty() ) {
-			self::drain();
 		}
 		return $value;
 	}

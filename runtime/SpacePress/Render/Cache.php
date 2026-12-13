@@ -300,20 +300,6 @@ final class Cache {
 		foreach ( $rows as [$kind, $item] ) {
 			$wanted[ $kind . "\0" . $item ] = array( $kind, $item );
 		}
-		// On persistent object-cache hosts (WP Cloud Memcached), skip the `sp__app_reads` SELECT
-		// when a query-free URL's exact read-set digest matches what was already stored.
-		$use_oc      = ! $variant && function_exists( 'wp_using_ext_object_cache' ) && wp_using_ext_object_cache();
-		$oc_key      = null;
-		$wanted_hash = null;
-		if ( $use_oc ) {
-			$keys = array_keys( $wanted );
-			sort( $keys );
-			$wanted_hash = hash( 'xxh128', implode( "\n", $keys ) );
-			$oc_key      = 'reads:' . hash( 'xxh128', $url );
-			if ( wp_cache_get( $oc_key, 'sp_app_reads' ) === $wanted_hash ) {
-				return true;
-			}
-		}
 		$now = gmdate( 'Y-m-d\TH:i:s.000\Z' );
 		// The same reads as the URL's last render (the usual case: a page re-rendered after its cache
 		// window): nothing to write.
@@ -327,9 +313,6 @@ final class Cache {
 			// A query variant still being rendered keeps its place among its path's variants.
 			if ( $variant && null !== $seen && $seen < self::ago( self::window() ) ) {
 				self::run( 'UPDATE {reads} SET "seenAt" = ? WHERE "url" = ?', array( $now, $url ) );
-			}
-			if ( $use_oc && null !== $oc_key && null !== $wanted_hash ) {
-				wp_cache_set( $oc_key, $wanted_hash, 'sp_app_reads', 300 );
 			}
 			return true;
 		}
@@ -348,9 +331,6 @@ final class Cache {
 				array_push( $params, $kind, $item, $url, $now );
 			}
 			self::run( 'INSERT IGNORE INTO {reads} ("kind", "item", "url", "seenAt") VALUES ' . implode( ', ', array_fill( 0, count( $chunk ), '(?, ?, ?, ?)' ) ), $params );
-		}
-		if ( $use_oc && null !== $oc_key && null !== $wanted_hash ) {
-			wp_cache_set( $oc_key, $wanted_hash, 'sp_app_reads', 300 );
 		}
 
 		return true;
@@ -427,15 +407,9 @@ final class Cache {
 			'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND ("item" = ? OR "item" = ?)',
 			array( $collection, '*', (string) $id ),
 		);
-		$plugin    = Plugin::instance();
-		$item_urls = RoutePlan::itemUrls( $plugin, $collection, $row );
-		if ( is_array( $previous ) ) {
-			$item_urls = array( ...$item_urls, ...RoutePlan::itemUrls( $plugin, $collection, $previous ) );
-		}
 		\SpacePress\Wp\Purges::recorded(
 			array(
-				...RoutePlan::urls( $plugin, $collection ),
-				...$item_urls,
+				...RoutePlan::urls( Plugin::instance(), $collection ),
 				...array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found ),
 			)
 		);

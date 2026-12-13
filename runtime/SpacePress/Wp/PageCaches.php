@@ -56,8 +56,8 @@ final class PageCaches {
 			self::$batcache_varied = true;
 			vary_cache_on_function(
 				'return (isset($_SERVER["HTTP_ACCEPT"]) && stripos((string) $_SERVER["HTTP_ACCEPT"], "text/markdown") !== false ? "md" : "html")'
-				. ' . ":" . (isset($_COOKIE["pll_language"]) && preg_match("/\\A[a-zA-Z0-9_-]{2,16}\\z/", (string) $_COOKIE["pll_language"]) === 1 ? (string) $_COOKIE["pll_language"] : (isset($_COOKIE["pll_language"]) ? "other" : ""))'
-				. ' . ":" . (isset($_COOKIE["wp_lang"]) && preg_match("/\\A[a-zA-Z0-9_-]{2,16}\\z/", (string) $_COOKIE["wp_lang"]) === 1 ? (string) $_COOKIE["wp_lang"] : (isset($_COOKIE["wp_lang"]) ? "other" : ""))'
+				. ' . ":" . (isset($_COOKIE["pll_language"]) && preg_match("/\\A[a-z]{2,3}(?:[-_][a-zA-Z0-9]{2,4})?\\z/", (string) $_COOKIE["pll_language"]) === 1 ? (string) $_COOKIE["pll_language"] : (isset($_COOKIE["pll_language"]) ? "other" : ""))'
+				. ' . ":" . (isset($_COOKIE["wp_lang"]) && preg_match("/\\A[a-z]{2,3}(?:[-_][a-zA-Z0-9]{2,4})?\\z/", (string) $_COOKIE["wp_lang"]) === 1 ? (string) $_COOKIE["wp_lang"] : (isset($_COOKIE["wp_lang"]) ? "other" : ""))'
 				. ' . ":" . (isset($_COOKIE["zi_session"]) || isset($_COOKIE["__Host-zi_session"]) ? "id" : "")'
 				. ' . ":" . (($_SERVER["HTTP_AUTHORIZATION"] ?? "") !== "" || ($_SERVER["REDIRECT_HTTP_AUTHORIZATION"] ?? "") !== "" || isset($_SERVER["PHP_AUTH_USER"]) ? "auth" : "");'
 			);

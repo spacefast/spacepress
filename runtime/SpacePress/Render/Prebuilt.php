@@ -889,6 +889,7 @@ final class Prebuilt {
 				@unlink( $f->getPathname() );
 			}
 		}
+		\SpacePress\Wp\NginxStatic::pruneBuild( self::build_id(), $listed );
 	}
 
 	/** When a write last named this path (`stale()`), as a Unix time; 0 for never. */

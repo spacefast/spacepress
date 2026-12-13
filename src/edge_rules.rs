@@ -75,6 +75,8 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
         json!({ "field": "http.cookie", "key": "zi_session", "operator": "exists", "value": true }),
         json!({ "field": "http.cookie", "key": "__Host-zi_session", "operator": "exists", "value": true }),
         json!({ "field": "http.cookie", "key": "pll_language", "operator": "exists", "value": true }),
+        json!({ "field": "http.cookie", "key": "wp_lang", "operator": "exists", "value": true }),
+        json!({ "field": "http.header", "key": "authorization", "operator": "exists", "value": true }),
         json!({ "field": "http.header", "key": "accept", "operator": "contains", "value": "text/markdown" }),
         json!({ "field": "http.path", "operator": "starts_with", "value": "/wp-json/" }),
         json!({ "field": "http.path", "operator": "starts_with", "value": "/identity/" }),
@@ -162,6 +164,7 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
                 { "field": "http.path", "operator": "in", "value": [canonical_path] },
                 { "field": "http.query", "operator": "equals", "value": "" },
                 { "field": "http.header", "key": "authorization", "operator": "exists", "value": true, "negate": true },
+                { "field": "http.header", "key": "x-spacepress-prerender", "operator": "exists", "value": true, "negate": true },
                 { "field": "http.header", "key": "accept", "operator": "contains", "value": "text/markdown", "negate": true },
                 { "field": "http.cookie", "key": "zi_session", "operator": "exists", "value": true, "negate": true },
                 { "field": "http.cookie", "key": "__Host-zi_session", "operator": "exists", "value": true, "negate": true },
@@ -179,7 +182,9 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
     }
 
     // 4. HTML Cache-Control header rule (1 rule, ordered AFTER rewrites at 200): restores explicit
-    //    Cache-Control on Atomic Nginx static `.html` responses (which otherwise omit it).
+    //    Cache-Control ONLY on 200 static `.html` responses that omit Cache-Control (Atomic Nginx
+    //    direct static hits), never overwriting PHP's `Cache-Control: private, no-store` on a
+    //    `static_file_404=wordpress` rewritten miss or error response.
     if !static_literal_routes.is_empty() {
         rules.push(json!({
             "name": format!("sp-{}-html-cache-header", schema.name),
@@ -189,6 +194,8 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
             "conditions": [
                 { "field": "http.path", "operator": "starts_with", "value": "/wp-content/uploads/c/" },
                 { "field": "http.path.extension", "operator": "in", "value": ["html"] },
+                { "field": "http.response.status", "operator": "equals", "value": 200 },
+                { "field": "http.response.header", "key": "cache-control", "operator": "exists", "value": true, "negate": true },
             ],
             "input": {
                 "operation": "set",
@@ -233,8 +240,8 @@ pub(crate) fn render_nginx_conf(schema: &Schema) -> String {
     );
     out.push_str(
         r#"
-# 1. Never expose private uploads, build stores, or dotfiles (except .well-known).
-location ~* ^/wp-content/uploads/(?:sp-priv|spacepress-private|typedpress-private)(?:/|$) {
+# 1. Never expose private uploads, versioned mirror backing trees, build stores, or dotfiles (except .well-known).
+location ~* ^/wp-content/uploads/(?:sp-priv|spacepress-private|typedpress-private|v)(?:/|$) {
     deny all;
     return 403;
 }
@@ -259,6 +266,7 @@ if ($request_method !~ ^(GET|HEAD)$) { set $sp_bypass 1; }
 if ($query_string != "") { set $sp_bypass 1; }
 if ($http_cookie ~* "(wordpress_logged_in_|wordpress_sec_|wp-postpass_|comment_author_|wp_lang|zi_session|__Host-zi_session|pll_language)") { set $sp_bypass 1; }
 if ($http_authorization != "") { set $sp_bypass 1; }
+if ($http_x_spacepress_prerender != "") { set $sp_bypass 1; }
 if ($http_accept ~* "text/markdown") { set $sp_bypass 1; }
 "#,
     );
@@ -266,7 +274,7 @@ if ($http_accept ~* "text/markdown") { set $sp_bypass 1; }
         out,
         r#"location / {{
     gzip_static on;
-    set $sp_static "";
+    set $sp_static "/__sp_bypass__";
     if ($sp_bypass = 0) {{
         set $sp_static "/wp-content/uploads/c${{uri}}/index.html";
     }}
@@ -274,7 +282,7 @@ if ($http_accept ~* "text/markdown") { set $sp_bypass 1; }
         set $sp_static "/wp-content/uploads/c/index.html";
     }}
     if ($sp_bypass = 1) {{
-        set $sp_static "";
+        set $sp_static "/__sp_bypass__";
     }}
     try_files $sp_static $uri $uri/ /index.php?$args;
 }}"#

@@ -485,6 +485,7 @@ fn parse_top_items(src: &str) -> Option<Vec<TopItem>> {
             if depth == 0
                 && !seen_brace
                 && decl_name.is_none()
+                && (i == item_start || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
                 && bytes[i..].starts_with(b"function")
                 && bytes.get(i + 8).is_some_and(u8::is_ascii_whitespace)
             {

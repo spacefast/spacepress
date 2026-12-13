@@ -226,14 +226,14 @@ final class Db {
 
 	/** Run `$fn` with per-render read-query memoization enabled; frees the cache on exit. */
 	public static function withReadMemo( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound
-		$previous = self::$read_memo;
-		if ( null === self::$read_memo ) {
-			self::$read_memo = array();
+		if ( null !== self::$read_memo ) {
+			return $fn();
 		}
+		self::$read_memo = array();
 		try {
 			return $fn();
 		} finally {
-			self::$read_memo = $previous;
+			self::$read_memo = null;
 		}
 	}
 
@@ -252,6 +252,7 @@ final class Db {
 					$kind,
 					$collection,
 					$args,
+					null !== $viewer,
 					$viewer?->user,
 					$postpass,
 					$this->localized( $collection ) ? ( function_exists( 'pll_current_language' ) ? pll_current_language( 'slug' ) : '' ) : '',
@@ -271,6 +272,9 @@ final class Db {
 					$value[ $k ] = self::memo_clone( $v );
 				}
 			}
+			return $value;
+		}
+		if ( $value instanceof \UnitEnum ) {
 			return $value;
 		}
 		if ( is_object( $value ) ) {

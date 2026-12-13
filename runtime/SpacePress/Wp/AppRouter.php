@@ -263,7 +263,8 @@ final class AppRouter {
 	}
 
 	private function path(): ?string {
-		$path = self::requestPath();
+		$this->rewritten_miss = false;
+		$path                 = self::requestPath();
 		// When Atomic Nginx with `static_file_404=wordpress` falls back to PHP on a missing
 		// rewritten uploads static target (`/wp-content/uploads/c/...`), unwrap back to the
 		// canonical SpacePress route path so normal routing and access guards run.
@@ -953,7 +954,7 @@ final class AppRouter {
 		$guards         = $route['guards'];
 		$plan           = $route['plan'] ?? array();
 		$uri            = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
-		if ( null !== $moved && ( $plan['class'] ?? null ) === 'immutable'
+		if ( null !== $moved && ! $this->rewritten_miss && ( $plan['class'] ?? null ) === 'immutable'
 			&& null === $viewer->user
 			&& RoutePlan::requestAllowsSharing( $this->plugin ) && \SpacePress\Render\Cache::shareable( $uri, array() ) ) {
 			// This fixed page cannot reject the request or choose another response while rendering.
@@ -2115,11 +2116,13 @@ final class AppRouter {
 		if ( ! $sets_cookie && preg_grep( '/^set-cookie:/i', headers_list() ) !== array() ) {
 			$sets_cookie = true;
 		}
-		$method    = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
-		$has_auth  = ( $_SERVER['HTTP_AUTHORIZATION'] ?? '' ) !== ''
+		$method       = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
+		$has_auth     = ( $_SERVER['HTTP_AUTHORIZATION'] ?? '' ) !== ''
 			|| ( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '' ) !== ''
 			|| isset( $_SERVER['PHP_AUTH_USER'] );
-		$is_public = 200 === $status
+		$site_private = ( function_exists( 'get_option' )
+			&& ( (int) get_option( 'blog_public', 1 ) < 0 || get_option( 'wpcom_public_coming_soon' ) || get_option( 'wpcom_coming_soon' ) ) );
+		$is_public    = 200 === $status
 			&& ( 'GET' === $method || 'HEAD' === $method )
 			&& is_string( $cc )
 			&& str_starts_with( strtolower( trim( $cc ) ), 'public' )
@@ -2127,6 +2130,10 @@ final class AppRouter {
 			&& preg_match( '/(?:s-maxage|max-age)=([1-9]\d*)/i', $cc ) === 1
 			&& ! $sets_cookie
 			&& ! $has_auth
+			&& ! $site_private
+			&& ! ( function_exists( 'is_user_logged_in' ) && is_user_logged_in() )
+			&& ! isset( $_COOKIE['pll_language'] )
+			&& ! isset( $_COOKIE['wp_lang'] )
 			&& ! \SpacePress\Render\Cache::viewerCookie();
 		// On public cacheable GET/HEAD route.ts responses, emit ETag + edge-safe 304 Not Modified
 		// and advertise `A8C-Edge-Cache: cache` so WP Cloud Edge CDN caches them off PHP.
@@ -2135,6 +2142,12 @@ final class AppRouter {
 			if ( \SpacePress\Validator::matches( $etag ) ) {
 				status_header( 304 );
 				\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+				foreach ( $headers as $name => $value ) {
+					$lower = strtolower( (string) $name );
+					if ( 'vary' === $lower || str_starts_with( $lower, 'access-control-' ) ) {
+						header( $name . ': ' . $value, true );
+					}
+				}
 				header( 'ETag: ' . $etag, true );
 				exit;
 			}

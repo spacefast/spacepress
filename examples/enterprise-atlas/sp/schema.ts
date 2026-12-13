@@ -209,7 +209,7 @@ export const tickets = table({
 }, {
   access: {
     read: (ctx) => ctx.user ? (ctx.user.role === "admin" || ctx.user.role === "editor" ? true : { ownerId: ctx.user.id }) : false,
-    create: "authenticated",
+    create: "admin",
     update: "editor",
     delete: "admin",
   },
@@ -240,7 +240,7 @@ export const submitTicket = mutation({
   access: "authenticated",
 }, async ({ db, user }, input: { subject: string; priority: "low" | "normal" | "high" | "urgent"; notes?: string }) => {
   if (!user) throw new HttpError(401, "unauthenticated", "Sign in to open a ticket.");
-  const row = await db.tickets.create({
+  const row = await db.system.tickets.create({
     subject: input.subject,
     priority: input.priority,
     notes: input.notes,

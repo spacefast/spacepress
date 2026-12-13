@@ -834,7 +834,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         let mut dynamic_specs = Vec::new();
         let mut dynamic_by_prefix: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
         let mut dynamic_wildcard: Vec<usize> = Vec::new();
-        let mut literal_page_patterns: Vec<String> = Vec::new();
+        let mut literal_patterns: Vec<String> = Vec::new();
         for (position, route) in app.routes.iter().enumerate() {
             if route.pattern.split('/').any(|segment| segment.starts_with([':', '*'])) {
                 dynamic.push(position.to_string());
@@ -867,11 +867,8 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 }
             } else {
                 literal.push(format!("{} => {position}", php_str(&route.pattern)));
-                if route.page.is_some() {
-                    let trimmed = route.pattern.trim_matches('/').to_string();
-                    if !trimmed.is_empty() {
-                        literal_page_patterns.push(trimmed);
-                    }
+                if !route.pattern.is_empty() {
+                    literal_patterns.push(route.pattern.clone());
                 }
             }
         }
@@ -898,17 +895,25 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             dynamic_specs.join(", "),
             by_prefix_php.join(", "),
         );
-        // Precompute PublicFiles::routes_fingerprint() hash at compile time.
-        literal_page_patterns.sort();
-        literal_page_patterns.dedup();
-        let fp_json = serde_json::to_string(&literal_page_patterns).unwrap_or_else(|_| "[]".into());
+        // Precompute PublicFiles::routes_fingerprint() hash identically at compile time
+        // (sorted reserved paths + all literal app route patterns, JSON without escaped slashes).
+        let mut reserved_sorted: Vec<String> = crate::kind_url::app_reserved_segments(schema.has_native_posts())
+            .iter()
+            .map(|r| (*r).to_string())
+            .collect();
+        reserved_sorted.sort();
+        literal_patterns.sort();
+        let fp_json = serde_json::json!({
+            "reserved": reserved_sorted,
+            "literals": literal_patterns,
+        })
+        .to_string();
         let fp_hash = {
             use sha2::{Digest, Sha256};
             crate::hex(Sha256::digest(fp_json.as_bytes()))
         };
         let _ = writeln!(out, "        'routesFingerprint' => {},", php_str(&fp_hash));
         let mut purge_routes = std::collections::BTreeMap::<String, Vec<&str>>::new();
-        let mut purge_patterns = std::collections::BTreeMap::<String, Vec<serde_json::Value>>::new();
         let mut option_names = std::collections::BTreeSet::new();
         for route in &app.routes {
             let Some(plan) = &route.plan else { continue };
@@ -927,37 +932,12 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                     }
                 }
             }
-            // Dynamic single-item routes covered by fixedPurge: emit exact purgePatterns so writes
-            // expand old + new item URLs in O(1) without touching sp__app_reads.
-            if !is_literal
-                && plan.fixed_purge
-                && let Some((collection, bindings)) = &route.kind
-            {
-                let map: serde_json::Map<String, serde_json::Value> = bindings
-                    .iter()
-                    .map(|(field, param)| (field.clone(), serde_json::Value::String(param.clone())))
-                    .collect();
-                purge_patterns
-                    .entry(collection.clone())
-                    .or_default()
-                    .push(serde_json::json!({
-                        "pattern": route.pattern,
-                        "bindings": map,
-                    }));
-            }
         }
         if !purge_routes.is_empty() {
             let _ = writeln!(
                 out,
                 "        'purgeRoutes' => {},",
                 php_json(&serde_json::json!(purge_routes))
-            );
-        }
-        if !purge_patterns.is_empty() {
-            let _ = writeln!(
-                out,
-                "        'purgePatterns' => {},",
-                php_json(&serde_json::json!(purge_patterns))
             );
         }
         if !option_names.is_empty() {

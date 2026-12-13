@@ -48,7 +48,9 @@ if ( ! class_exists( Store::class, false ) ) {
 					&& ( $m['format'] ?? null ) === self::FORMAT
 					&& is_string( $m['name'] ?? null ) && preg_match( '/\A[a-z0-9-]+\z/D', $m['name'] ) === 1
 					&& self::validId( $m['runtime'] ?? null ) && self::validId( $m['app'] ?? null )
-					&& is_bool( $m['identity'] ?? null ) && is_bool( $m['admin'] ?? null ) ) {
+					&& is_bool( $m['identity'] ?? null ) && is_bool( $m['admin'] ?? null )
+					&& ( ! array_key_exists( 'sealed', $m ) || ( is_array( $m['sealed'] ) && array_is_list( $m['sealed'] )
+						&& array_filter( $m['sealed'], static fn ( $s ): bool => ! is_string( $s ) || preg_match( '/\A[a-z0-9._-]+\z/D', $s ) !== 1 ) === array() ) ) ) {
 					return $m;
 				}
 			}

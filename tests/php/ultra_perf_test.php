@@ -145,31 +145,6 @@ eq( 'oEmbed author_url masked to home URL under SpacePress author privacy', $oem
 wp_reset_postdata();
 wp_delete_post( $embed_post_id, true );
 
-// Persistent object-cache digest skip for sp__app_reads on warm query-free re-renders.
-$purge_listener = static function (): void {};
-add_action( 'sp_purge_urls', $purge_listener );
-$prev_ext_oc                        = wp_using_ext_object_cache( true );
-$reads_sql                          = array();
-\SpacePress\Wp\Connection::$observer = static function ( string $sql ) use ( &$reads_sql ): void {
-	if ( str_contains( $sql, 'sp__app_reads' ) ) {
-		$reads_sql[] = $sql;
-	}
-};
-$reads_sample = array(
-	'posts' => array(
-		'ids'    => array( 101 ),
-		'listed' => false,
-	),
-);
-eq( 'first Cache::record writes/checks sp__app_reads', Cache::record( '/oc-digest-check/', $reads_sample, array() ), true );
-$after_first = count( $reads_sql );
-check( 'first Cache::record hit sp__app_reads SQL', $after_first > 0 );
-eq( 'second Cache::record with identical reads succeeds from object cache', Cache::record( '/oc-digest-check/', $reads_sample, array() ), true );
-eq( 'second Cache::record issues 0 sp__app_reads SQL queries on warm Memcached', count( $reads_sql ), $after_first );
-\SpacePress\Wp\Connection::$observer = null;
-wp_using_ext_object_cache( $prev_ext_oc );
-remove_action( 'sp_purge_urls', $purge_listener );
-
 // ---------------------------------------------------------------------------
 // 1. NginxStatic: path unwrapping, safe paths, mirror lifecycle
 // ---------------------------------------------------------------------------
@@ -337,51 +312,21 @@ eq( 'Batcache vary key distinguishes Authorization header', $key_auth, 'html::::
 eq( 'Batcache vary key distinguishes html+default+anon', $key_html_en, 'html::::' );
 
 // ---------------------------------------------------------------------------
-// 3. RoutePlan dynamic item purgePatterns (fixed_purge without sp__app_reads)
+// 3. NginxStatic shrink (.html.gz cleanup) and pruneBuild()
 // ---------------------------------------------------------------------------
 
-$plan_schema = new Schema(
-	array(
-		'version'     => 5,
-		'reserved'    => array(),
-		'collections' => array(
-			'articles' => array( 'slug' => 'articles' ),
-		),
-		'globals'     => array(),
-		'app'         => array(
-			'purgePatterns' => array(
-				'articles' => array(
-					array(
-						'pattern'  => '/articles/:slug',
-						'bindings' => array( 'slug' => 'slug' ),
-					),
-				),
-			),
-			'routes'        => array(
-				array(
-					'pattern' => '/articles/:slug',
-					'plan'    => array(
-						'cache'        => 'public',
-						'window'       => 300,
-						'fixedPurge'   => true,
-						'dependencies' => array(
-							array( 'type' => 'routeItem', 'collection' => 'articles' ),
-						),
-					),
-				),
-			),
-		),
-	)
-);
-$plan_plugin = new Plugin( $mirror_tmp, $mirror_tmp . '/plugin.php', $plan_schema );
-$item_urls   = RoutePlan::itemUrls( $plan_plugin, 'articles', array( 'slug' => 'fast-php', 'id' => 7 ) );
-check( 'RoutePlan::itemUrls resolves dynamic item URL from slug', count( $item_urls ) === 1 && str_ends_with( $item_urls[0], '/articles/fast-php/' ), $item_urls );
-$item_plan = $plan_schema->app()['routes'][0]['plan'];
-eq( 'RoutePlan::covers returns true for fixedPurge item route', RoutePlan::covers( $item_plan, '/articles/:slug', '/articles/fast-php/', array( 'articles' => array( 7 => true ) ), array() ), true );
-eq( 'RoutePlan::covers returns false if unexpected collection read', RoutePlan::covers( $item_plan, '/articles/:slug', '/articles/fast-php/', array( 'articles' => array( 7 => true ), 'other' => array( 1 => true ) ), array() ), false );
-$mixed_plan = $item_plan;
-$mixed_plan['dependencies'][] = array( 'type' => 'global', 'name' => 'site' );
-eq( 'RoutePlan::covers returns false for dynamic route with extra global dep', RoutePlan::covers( $mixed_plan, '/articles/:slug', '/articles/fast-php/', array( 'articles' => array( 7 => true ) ), array( 'global:site' ) ), false );
+add_filter( 'sp_nginx_static_dir', $mirror_filter );
+add_filter( 'sp_nginx_static_mirror', $enable_mirror );
+eq( 'writePage writes large page with .gz', NginxStatic::writePage( $dummy_plugin, 'build-002', '/shrink', $big_html ), true );
+check( 'shrink/index.html.gz exists when large', is_file( $mirror_tmp . '/v/build-002/shrink/index.html.gz' ) );
+eq( 'writePage shrinks page below 512B', NginxStatic::writePage( $dummy_plugin, 'build-002', '/shrink', '<html><body>tiny</body></html>' ), true );
+check( 'stale shrink/index.html.gz removed on shrink', ! is_file( $mirror_tmp . '/v/build-002/shrink/index.html.gz' ) );
+eq( 'writePage writes keep page for pruneBuild', NginxStatic::writePage( $dummy_plugin, 'build-002', '/keep', $big_html ), true );
+NginxStatic::pruneBuild( 'build-002', array( '/keep' ) );
+check( 'pruneBuild keeps listed /keep/index.html', is_file( $mirror_tmp . '/v/build-002/keep/index.html' ) );
+check( 'pruneBuild removes unlisted /shrink/index.html', ! is_file( $mirror_tmp . '/v/build-002/shrink/index.html' ) );
+remove_filter( 'sp_nginx_static_mirror', $enable_mirror );
+remove_filter( 'sp_nginx_static_dir', $mirror_filter );
 
 // ---------------------------------------------------------------------------
 // 5. AppRouter O(1) prefix-bucketed route matching
@@ -432,10 +377,11 @@ eq( 'unknown route returns null', AppRouter::match( $routes, '/nonexistent/path/
 // ---------------------------------------------------------------------------
 
 eq( 'JsJobs::sync passes through value directly', JsJobs::sync( array( 'ok' => true ) ), array( 'ok' => true ) );
+eq( 'JsJobs::sync unwraps JsPromise outside Fiber', JsJobs::sync( JsPromise::from( 99 ) ), 99 );
 eq( 'JsJobs::await unwraps fulfilled JsPromise synchronously', JsJobs::await( JsPromise::from( 42 ) ), 42 );
 
 // ---------------------------------------------------------------------------
-// 7. Db::withReadMemo() per-render deduplication
+// 7. Db::withReadMemo() per-render deduplication & trusted-vs-anonymous viewer isolation
 // ---------------------------------------------------------------------------
 
 $sql_log = array();
@@ -452,6 +398,19 @@ Db::withReadMemo(
 		$n2      = count( $sql_log );
 		eq( 'Db::withReadMemo returns identical count on repeat read', $second, $first );
 		eq( 'Db::withReadMemo executes zero extra SQL on repeat read', $n2, $n1 );
+		// Trusted (null viewer) and anonymous (new Viewer(null)) MUST NOT share memo entries!
+		$anon = new \SpacePress\Viewer( null );
+		$db->count( 'posts', array(), $anon );
+		$n3 = count( $sql_log );
+		check( 'Db::withReadMemo separates trusted null viewer from anonymous Viewer(null)', $n3 > $n2 );
+		// Nested scope invalidation via clearReadCache() must not be undone when nested scope exits!
+		Db::withReadMemo(
+			static function (): void {
+				Db::clearReadCache();
+			}
+		);
+		$db->count( 'posts', array() );
+		check( 'Nested withReadMemo does not restore cleared outer memo entries', count( $sql_log ) > $n3 );
 	}
 );
 \SpacePress\Wp\Connection::$observer = null;

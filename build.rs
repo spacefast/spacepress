@@ -13,6 +13,7 @@ use std::io::Write as _;
 use std::path::Path;
 
 fn collect_skills(dir: &Path, root: &Path, out: &mut Vec<String>) {
+    println!("cargo:rerun-if-changed={}", dir.display());
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
     entries.sort_by_key(|e| e.file_name());
@@ -34,6 +35,7 @@ fn collect_skills(dir: &Path, root: &Path, out: &mut Vec<String>) {
 
 /// The pages under `dir` with one of `extensions`, as paths relative to the repository root.
 fn docs(dir: &Path, repo: &Path, recurse: bool, extensions: &[&str], out: &mut Vec<String>) {
+    println!("cargo:rerun-if-changed={}", dir.display());
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
     entries.sort_by_key(|e| e.file_name());
@@ -83,7 +85,6 @@ fn write_compressed_table(
 }
 
 fn embed_docs(manifest: &Path, out_dir: &Path) {
-    println!("cargo:rerun-if-changed=www/content/docs");
     let mut files = Vec::new();
     docs(
         &manifest.join("www/content/docs"),
@@ -102,7 +103,6 @@ fn embed_docs(manifest: &Path, out_dir: &Path) {
     write_compressed_table(out_dir, "docs_files.zlib", "docs_files.rs", "pub static DOCS", &entries);
 
     // `skills/<name>/…`: every file of every skill, as paths relative to `skills/`.
-    println!("cargo:rerun-if-changed=skills");
     let root = manifest.join("skills");
     let mut files = Vec::new();
     collect_skills(&root, &root, &mut files);
@@ -135,7 +135,6 @@ fn embed_editor_types(manifest: &Path, out_dir: &Path) {
         ("types/undici-types", "node_modules/undici-types", true),
     ] {
         let dir = manifest.join(source);
-        println!("cargo:rerun-if-changed={}", dir.display());
         let mut files = Vec::new();
         docs(&dir, &dir, recurse, &["ts", "json"], &mut files);
         for name in files

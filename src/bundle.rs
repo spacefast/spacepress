@@ -2755,6 +2755,22 @@ mod field_validation_conformance_tests {
         assert_eq!(err.0, "website must be an absolute http(s) URL");
         assert_eq!(err.1.as_deref(), Some("percent-encode spaces as %20"));
     }
+
+    #[test]
+    fn matches_js_pattern_supports_unicode_property_escapes() {
+        assert_eq!(super::matches_js_pattern(r"^(?:\p{L})+$", "u", "Привет"), Some(true));
+        assert_eq!(super::matches_js_pattern(r"^(?:\p{L})+$", "u", "123"), Some(false));
+        assert_eq!(
+            super::matches_js_pattern(r"^(?<word>\p{Script=Latin})+$", "u", "café"),
+            Some(true)
+        );
+        assert_eq!(
+            super::matches_js_pattern(r"^(?<word>\p{Script=Latin})+$", "u", "λ"),
+            Some(false)
+        );
+        assert_eq!(super::matches_js_pattern(r"^\p{Assigned}$", "u", "€"), Some(true));
+        assert_eq!(super::matches_js_pattern(r"^\P{Nd}$", "u", "a"), Some(true));
+    }
 }
 
 #[cfg(all(test, feature = "host"))]

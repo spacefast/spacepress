@@ -472,7 +472,7 @@ fn member_path(expression: &oxc_ast::ast::Expression<'_>) -> Option<Vec<String>>
 }
 
 /// Validates `opengraph-image.tsx` (and reads it through `read` so source capture records it)
-/// without decoding fonts or rasterizing a PNG.
+/// and any drawable logo bytes without decoding fonts or rasterizing a PNG.
 pub(crate) fn validate_card(
     meta: &Meta,
     style: &Style,
@@ -488,8 +488,18 @@ pub(crate) fn validate_card(
         if let Some(source) = read(&rel) {
             let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
             let _: Node = serde_json::from_value(tree).map_err(|e| format!("this isn't a takumi node tree: {e}"))?;
+            if let Some((file, bytes)) = drawable_logo(meta) {
+                ImageSource::from_bytes(bytes)
+                    .map_err(|e| format!("the card's image `asset:{file}` doesn't decode: {e}"))?;
+            }
             return Ok(());
         }
+    }
+    if meta.og_image.is_some() || meta.title.is_none() {
+        return Ok(());
+    }
+    if let Some((_, bytes)) = drawable_logo(meta) {
+        ImageSource::from_bytes(bytes).map_err(|e| format!("the card's image `logo` doesn't decode: {e}"))?;
     }
     Ok(())
 }
@@ -743,5 +753,50 @@ mod tests {
         assert_eq!(size(&png), (600, 315));
         let error = render_og_node_tree(&serde_json::json!({ "type": "video" }), 10, 10, Vec::new()).unwrap_err();
         assert!(error.contains("isn't a takumi node tree"), "{error}");
+    }
+
+    #[test]
+    fn validate_card_checks_drawable_logo_bytes_when_a_card_will_render() {
+        let (meta, style) = kitchen();
+        let corrupt_png = Meta {
+            logo: Some(Image::Asset {
+                file: "meta-logo-0.png".into(),
+                bytes: b"not a real png".to_vec(),
+            }),
+            ..meta.clone()
+        };
+        let err = validate_card(&corrupt_png, &style, "sp", |_| None).unwrap_err();
+        assert!(err.contains("the card's image `logo` doesn't decode"), "{err}");
+
+        let err = validate_card(&corrupt_png, &style, "sp", |p| {
+            (p == "opengraph-image.tsx").then(|| "export default (m) => <div>{m.title}</div>;".into())
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("the card's image `asset:meta-logo-0.png` doesn't decode"),
+            "{err}"
+        );
+
+        // No card is rendered when an og_image is already configured or title is absent.
+        let with_og = Meta {
+            og_image: Some(Image::Public("/og.png".into())),
+            ..corrupt_png.clone()
+        };
+        validate_card(&with_og, &style, "sp", |_| None).unwrap();
+        let untitled = Meta {
+            title: None,
+            ..corrupt_png
+        };
+        validate_card(&untitled, &style, "sp", |_| None).unwrap();
+
+        let valid_svg = Meta {
+            logo: Some(Image::Asset {
+                file: "meta-logo-0.svg".into(),
+                bytes: br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="10" height="10"><rect width="10" height="10" fill="#b4532a"/></svg>"##
+                    .to_vec(),
+            }),
+            ..meta
+        };
+        validate_card(&valid_svg, &style, "sp", |_| None).unwrap();
     }
 }

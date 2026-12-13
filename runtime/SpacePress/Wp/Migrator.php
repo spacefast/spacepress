@@ -1415,6 +1415,7 @@ final class Migrator {
 			$prefix . 'sp__search',
 			$prefix . 'sp__schema_versions',
 			$prefix . 'sp__app_reads',
+			$prefix . 'sp__deploy_parts',
 		);
 		if ( isset( $wpdb->base_prefix ) && '' !== (string) $wpdb->base_prefix && (string) $wpdb->base_prefix !== $prefix ) {
 			$names[] = (string) $wpdb->base_prefix . 'sp__locks';
@@ -1436,10 +1437,8 @@ final class Migrator {
 				}
 			}
 		}
-		if ( ( $this->schema->auth()['collection'] ?? null ) !== null ) {
-			foreach ( array( 'accounts', 'emails', 'providers', 'sessions', 'challenges', 'applications', 'codes', 'tokens', 'events', 'limits', 'organizations', 'members', 'passkeys', 'mfa', 'recovery_codes', 'deliveries' ) as $identity_table ) {
-				$names[] = $prefix . 'sp_identity_' . $identity_table;
-			}
+		foreach ( array( 'accounts', 'emails', 'providers', 'sessions', 'challenges', 'applications', 'codes', 'tokens', 'events', 'limits', 'organizations', 'members', 'passkeys', 'mfa', 'recovery_codes', 'deliveries' ) as $identity_table ) {
+			$names[] = $prefix . 'sp_identity_' . $identity_table;
 		}
 		$names        = array_values( array_unique( $names ) );
 		$placeholders = implode( ', ', array_fill( 0, count( $names ), '?' ) );

@@ -8082,4 +8082,30 @@ export default JSON.stringify(o);
             assert!(rendered.contains(&format!("--> {name}:1:1")), "{rendered}");
         }
     }
+
+    #[test]
+    fn build_regex_supports_unicode_property_escapes() {
+        let letter = super::build_regex(r"^(?:\p{L})+$", "u", crate::diag::Span::NONE)
+            .ok()
+            .expect("general category escape");
+        assert!(letter.is_match("Привет"));
+        assert!(!letter.is_match("123"));
+
+        let latin = super::build_regex(r"^(?<word>\p{Script=Latin})+$", "u", crate::diag::Span::NONE)
+            .ok()
+            .expect("script escape");
+        assert!(latin.is_match("café"));
+        assert!(!latin.is_match("λ"));
+
+        let assigned = super::build_regex(r"^\p{Assigned}$", "u", crate::diag::Span::NONE)
+            .ok()
+            .expect("boolean property escape");
+        assert!(assigned.is_match("€"));
+
+        let non_digit = super::build_regex(r"^\P{Nd}$", "u", crate::diag::Span::NONE)
+            .ok()
+            .expect("negated general category escape");
+        assert!(non_digit.is_match("a"));
+        assert!(!non_digit.is_match("5"));
+    }
 }

@@ -6,10 +6,12 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrayExpressionElement, ArrowFunctionBody, BindingPattern, Class, ClassElement, Declaration,
-    ExportDefaultDeclarationKind, Expression, ForStatementInit, ForStatementLeft, FormalParameters, Function,
-    FunctionBody, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXChild, JSXElement, JSXExpression,
-    ObjectPropertyKind, Program, PropertyKey, Statement, SwitchCase, VariableDeclaration,
+    ArrayExpressionElement, ArrowFunctionBody, AssignmentTarget, AssignmentTargetMaybeDefault, AssignmentTargetPattern,
+    AssignmentTargetProperty, BindingPattern, Class, ClassElement, Declaration, ExportDefaultDeclarationKind,
+    Expression, ForStatementInit, ForStatementLeft, FormalParameters, Function, FunctionBody, JSXAttributeItem,
+    JSXAttributeName, JSXAttributeValue, JSXChild, JSXElement, JSXExpression, ObjectPropertyKind, Program, PropertyKey,
+    SimpleAssignmentTarget, Statement, SwitchCase, TSNamespaceDeclaration, TSNamespaceDeclarationBody,
+    VariableDeclaration,
 };
 use oxc_parser::Parser;
 use oxc_span::SourceType;
@@ -236,6 +238,9 @@ impl<'a> CapitalPDangitVisitor<'a> {
                     self.visit_statement(st);
                 }
                 if let Some(handler) = &s.handler {
+                    if let Some(param) = &handler.param {
+                        self.visit_binding_pattern(&param.pattern);
+                    }
                     for st in &handler.body.body {
                         self.visit_statement(st);
                     }
@@ -271,8 +276,20 @@ impl<'a> CapitalPDangitVisitor<'a> {
                     }
                 }
             }
+            Statement::TSNamespaceDeclaration(m) => self.visit_ts_namespace(m),
             // Skip ImportDeclaration, ExportAllDeclaration, type-only declarations, and empty/jump statements.
             _ => {}
+        }
+    }
+
+    fn visit_ts_namespace(&mut self, m: &TSNamespaceDeclaration<'_>) {
+        match &m.body {
+            TSNamespaceDeclarationBody::TSModuleBlock(block) => {
+                for stmt in &block.body {
+                    self.visit_statement(stmt);
+                }
+            }
+            TSNamespaceDeclarationBody::TSNamespaceDeclaration(inner) => self.visit_ts_namespace(inner),
         }
     }
 
@@ -288,6 +305,7 @@ impl<'a> CapitalPDangitVisitor<'a> {
                     }
                 }
             }
+            Declaration::TSNamespaceDeclaration(m) => self.visit_ts_namespace(m),
             _ => {}
         }
     }
@@ -302,8 +320,78 @@ impl<'a> CapitalPDangitVisitor<'a> {
     }
 
     fn visit_for_left(&mut self, left: &ForStatementLeft<'_>) {
-        if let ForStatementLeft::VariableDeclaration(decl) = left {
-            self.visit_var_decl(decl);
+        match left {
+            ForStatementLeft::VariableDeclaration(decl) => self.visit_var_decl(decl),
+            other => {
+                if let Some(target) = other.as_assignment_target() {
+                    self.visit_assignment_target(target);
+                }
+            }
+        }
+    }
+
+    fn visit_assignment_target(&mut self, target: &AssignmentTarget<'_>) {
+        if let Some(simple) = target.as_simple_assignment_target() {
+            self.visit_simple_assignment_target(simple);
+            return;
+        }
+        if let Some(pattern) = target.as_assignment_target_pattern() {
+            match pattern {
+                AssignmentTargetPattern::ArrayAssignmentTarget(arr) => {
+                    for elem in arr.elements.iter().flatten() {
+                        self.visit_assignment_target_maybe_default(elem);
+                    }
+                    if let Some(rest) = &arr.rest {
+                        self.visit_assignment_target(&rest.target);
+                    }
+                }
+                AssignmentTargetPattern::ObjectAssignmentTarget(obj) => {
+                    for prop in &obj.properties {
+                        match prop {
+                            AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(id) => {
+                                if let Some(init) = &id.init {
+                                    self.visit_expression(init);
+                                }
+                            }
+                            AssignmentTargetProperty::AssignmentTargetPropertyProperty(pp) => {
+                                if pp.name.is_computed() {
+                                    self.visit_property_key(&pp.name);
+                                }
+                                self.visit_assignment_target_maybe_default(&pp.binding);
+                            }
+                        }
+                    }
+                    if let Some(rest) = &obj.rest {
+                        self.visit_assignment_target(&rest.target);
+                    }
+                }
+            }
+        }
+    }
+
+    fn visit_assignment_target_maybe_default(&mut self, target: &AssignmentTargetMaybeDefault<'_>) {
+        match target {
+            AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(d) => {
+                self.visit_assignment_target(&d.binding);
+                self.visit_expression(&d.init);
+            }
+            other => self.visit_assignment_target(other.to_assignment_target()),
+        }
+    }
+
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'_>) {
+        match target {
+            SimpleAssignmentTarget::ComputedMemberExpression(m) => {
+                self.visit_expression(&m.object);
+                self.visit_expression(&m.expression);
+            }
+            SimpleAssignmentTarget::StaticMemberExpression(m) => self.visit_expression(&m.object),
+            SimpleAssignmentTarget::PrivateFieldExpression(m) => self.visit_expression(&m.object),
+            SimpleAssignmentTarget::TSAsExpression(e) => self.visit_expression(&e.expression),
+            SimpleAssignmentTarget::TSSatisfiesExpression(e) => self.visit_expression(&e.expression),
+            SimpleAssignmentTarget::TSTypeAssertion(e) => self.visit_expression(&e.expression),
+            SimpleAssignmentTarget::TSNonNullExpression(e) => self.visit_expression(&e.expression),
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(_) => {}
         }
     }
 
@@ -558,7 +646,11 @@ impl<'a> CapitalPDangitVisitor<'a> {
                 self.visit_expression(&c.consequent);
                 self.visit_expression(&c.alternate);
             }
-            Expression::AssignmentExpression(a) => self.visit_expression(&a.right),
+            Expression::AssignmentExpression(a) => {
+                self.visit_assignment_target(&a.left);
+                self.visit_expression(&a.right);
+            }
+            Expression::UpdateExpression(u) => self.visit_simple_assignment_target(&u.argument),
             Expression::SequenceExpression(s) => {
                 for e in &s.expressions {
                     self.visit_expression(e);
@@ -802,5 +894,39 @@ export default defineConfig({ name: "demo" });
         let mut after = Vec::new();
         check_source(&file, "page.tsx", &updated, &mut after);
         assert!(after.is_empty());
+    }
+
+    #[test]
+    fn walks_assignment_target_lhs_expressions_and_defaults() {
+        let src = r#"
+let msg = "";
+let x = "";
+const obj: Record<string, any> = {};
+function label(s: string) { return s; }
+({ msg = "Built on Wordpress" } = obj);
+[x = "Spacepress"] = [];
+obj[label("Wordpress")] = 1;
+for ([x = "Spacepress"] of [[]]) {}
+for (obj[label("Wordpress")] of [1]) {}
+obj[label("Spacepress")]++;
+try {} catch ({ message = "Built on Wordpress" }: any) {}
+namespace Demo { export const note = "Spacepress"; }
+"#;
+        let warnings = lint_tsx(src);
+        let found: Vec<(&str, &str)> = warnings.iter().map(|w| (w.found.as_str(), w.replacement)).collect();
+        assert_eq!(
+            found,
+            vec![
+                ("Wordpress", "WordPress"),
+                ("Spacepress", "SpacePress"),
+                ("Wordpress", "WordPress"),
+                ("Spacepress", "SpacePress"),
+                ("Wordpress", "WordPress"),
+                ("Spacepress", "SpacePress"),
+                ("Wordpress", "WordPress"),
+                ("Spacepress", "SpacePress"),
+            ],
+            "unexpected warnings: {warnings:#?}"
+        );
     }
 }

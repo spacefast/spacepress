@@ -487,9 +487,15 @@ try {
 // ================================================================ 5. HyperDB / Pressable-safe Connection routing
 
 class TestFakeMysqliStmt extends \mysqli_stmt {
-	public function __construct( private readonly string $sql, private readonly \ArrayObject $log, private readonly string $role ) {}
+	public function __construct( private readonly string $sql, private readonly \ArrayObject $log, private readonly string $role, private readonly ?\ArrayObject $params_log = null ) {}
 	public function execute( ?array $params = null ): bool {
 		$this->log[] = $this->role . ':stmt:' . $this->sql;
+		if ( null !== $this->params_log ) {
+			$this->params_log[] = array(
+				'sql'    => $this->sql,
+				'params' => $params ?? array(),
+			);
+		}
 		return true;
 	}
 	public function get_result(): \mysqli_result|false {
@@ -501,13 +507,13 @@ class TestFakeMysqliStmt extends \mysqli_stmt {
 }
 
 class TestFakeMysqli extends \mysqli {
-	public function __construct( public readonly string $role, public readonly \ArrayObject $log ) {}
+	public function __construct( public readonly string $role, public readonly \ArrayObject $log, public readonly ?\ArrayObject $params_log = null ) {}
 	public function query( string $query, int $result_mode = MYSQLI_STORE_RESULT ): \mysqli_result|bool {
 		$this->log[] = $this->role . ':query:' . $query;
 		return true;
 	}
 	public function prepare( string $query ): \mysqli_stmt|false {
-		return new TestFakeMysqliStmt( $query, $this->log, $this->role );
+		return new TestFakeMysqliStmt( $query, $this->log, $this->role, $this->params_log );
 	}
 }
 
@@ -617,6 +623,39 @@ eq(
 	)
 );
 eq( 'each storage check ran while the primary was the active handle', $checked_on, array( 'primary', 'primary' ) );
+
+// 5c3. Migrator::nonInnoDb() inspects sp__deploy_parts and all 16 sp_identity_* tables even without an auth collection.
+$coverage_log    = new \ArrayObject();
+$coverage_params = new \ArrayObject();
+$coverage_wpdb   = new class( $coverage_log, $coverage_params ) extends \wpdb {
+	public TestFakeMysqli $primary;
+	public function __construct( \ArrayObject $log, \ArrayObject $params_log ) {
+		$this->prefix      = 'wp_';
+		$this->base_prefix = 'wp_';
+		$this->posts       = 'wp_posts';
+		$this->postmeta    = 'wp_postmeta';
+		$this->users       = 'wp_users';
+		$this->usermeta    = 'wp_usermeta';
+		$this->primary     = new TestFakeMysqli( 'primary', $log, $params_log );
+		$this->dbh         = $this->primary;
+	}
+};
+$no_auth_schema  = new \SpacePress\Schema(
+	array(
+		'version'     => 5,
+		'runtime'     => \SpacePress\Schema::SERIES,
+		'name'        => 'no-auth',
+		'collections' => array(),
+		'auth'        => array(),
+	)
+);
+$coverage_conn   = new Connection( $coverage_wpdb );
+( new \SpacePress\Wp\Migrator( $coverage_conn, sys_get_temp_dir(), $no_auth_schema ) )->nonInnoDb();
+$inspected_tables = $coverage_params[0]['params'] ?? array();
+check( 'nonInnoDb() includes sp__deploy_parts', in_array( 'wp_sp__deploy_parts', $inspected_tables, true ), $inspected_tables );
+$expected_identity = array( 'accounts', 'emails', 'providers', 'sessions', 'challenges', 'applications', 'codes', 'tokens', 'events', 'limits', 'organizations', 'members', 'passkeys', 'mfa', 'recovery_codes', 'deliveries' );
+$missing_identity  = array_values( array_filter( $expected_identity, static fn ( string $t ): bool => ! in_array( 'wp_sp_identity_' . $t, $inspected_tables, true ) ) );
+eq( 'nonInnoDb() unconditionally includes all 16 sp_identity_* tables even without an auth collection', $missing_identity, array() );
 
 // 5d. Primary handle replacement mid-transaction is STILL detected as 2006.
 $reconnect_code = null;

@@ -971,4 +971,15 @@ mod tests {
             "regenerate the runtime contract"
         );
     }
+
+    #[test]
+    fn unicode_property_escapes_work_in_regex_checks() {
+        assert!(consuming_group_body(r"?:\p{L}"));
+        assert!(consuming_group_body(r"?<word>\p{Script=Latin}"));
+        assert!(consuming_group_body(r"?:\p{Assigned}"));
+        assert!(consuming_group_body(r"?:\P{Nd}"));
+        check_regex(r"(?:\p{L})+", "u", Span::NONE).unwrap();
+        check_regex(r"(?:\p{Script=Latin})+", "u", Span::NONE).unwrap();
+        check_regex(r"(?<word>\p{Script=Latin})?", "u", Span::NONE).unwrap();
+    }
 }

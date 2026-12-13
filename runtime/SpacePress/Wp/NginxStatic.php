@@ -328,6 +328,7 @@ final class NginxStatic {
 			return $next;
 		}
 		@unlink( $tmp );
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Fallback fence write when atomic rename fails.
 		@file_put_contents( $path, (string) $next . "\n" );
 		return $next;
 	}
@@ -346,6 +347,7 @@ final class NginxStatic {
 		if ( false === $handle ) {
 			return false;
 		}
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Exclusive lock fails closed if unavailable.
 		if ( ! @flock( $handle, LOCK_EX ) ) {
 			fclose( $handle );
 			return false;
@@ -353,6 +355,7 @@ final class NginxStatic {
 		try {
 			return $callback();
 		} finally {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort unlock before close.
 			@flock( $handle, LOCK_UN );
 			fclose( $handle );
 		}
@@ -468,7 +471,7 @@ final class NginxStatic {
 			}
 			return true;
 		};
-		$v_root = $root . '/v';
+		$v_root   = $root . '/v';
 		if ( is_file( $v_root . '/' . self::OWNERSHIP_MARKER ) ) {
 			$v_real = realpath( $v_root );
 			if ( false !== $v_real ) {

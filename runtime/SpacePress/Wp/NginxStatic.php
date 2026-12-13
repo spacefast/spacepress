@@ -98,8 +98,8 @@ final class NginxStatic {
 		if ( is_string( $override ) && '' !== $override ) {
 			return rtrim( $override, '/\\' );
 		}
-		if ( function_exists( 'wp_upload_dir' ) ) {
-			$uploads = wp_upload_dir();
+		if ( function_exists( 'wp_get_upload_dir' ) ) {
+			$uploads = wp_get_upload_dir();
 			$base    = $uploads['basedir'] ?? '';
 			if ( is_string( $base ) && '' !== $base ) {
 				return rtrim( $base, '/\\' );

@@ -41,18 +41,6 @@ function sp_admin_boot() {
 		return;
 	}
 
-	// In managed mode on anonymous public frontend GET/HEAD requests, avoid loading 25+ admin PHP
-	// files that only serve wp-admin, /wp-admin/new, REST, or authenticated sessions. Keep
-	// lightweight routing hooks so `/wp-admin/new/*` rewrites still register cleanly.
-	if ( class_exists( \SpacePress\Wp\ManagedOptimizer::class )
-		&& \SpacePress\Wp\ManagedOptimizer::enabled()
-		&& \SpacePress\Wp\ManagedOptimizer::isAnonymousFrontendGet() ) {
-		add_action( 'init', 'sp_admin_add_rewrite_rule' );
-		add_filter( 'query_vars', 'sp_admin_query_vars' );
-		add_filter( 'do_parse_request', 'sp_admin_front_request', -10 );
-		return;
-	}
-
 	require_once __DIR__ . '/lib/load-libs.php';
 
 	if ( sp_admin_spacefast_hosted() ) {

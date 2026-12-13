@@ -135,24 +135,8 @@ final class Schema {
 		return $this->raw['collections'] ?? array();
 	}
 
-	/** @return array<string, bool> Compile-time capability flags for managed-mode optimization. */
-	public function capabilities(): array {
-		if ( is_array( $this->raw['capabilities'] ?? null ) ) {
-			return $this->raw['capabilities'];
-		}
-		return is_array( $this->raw['app']['capabilities'] ?? null ) ? $this->raw['app']['capabilities'] : array();
-	}
-
-	public function capability( string $name, bool $default = false ): bool {
-		$caps = $this->capabilities();
-		return (bool) ( $caps[ $name ] ?? $default );
-	}
-
 	/** Whether this app declares or uses WordPress's native `posts` collection. */
 	public function has_native_posts(): bool {
-		if ( isset( $this->raw['capabilities']['hasNativePosts'] ) ) {
-			return (bool) $this->raw['capabilities']['hasNativePosts'];
-		}
 		foreach ( $this->collections() as $collection ) {
 			if ( true === ( $collection['native'] ?? false ) && 'post' === ( $collection['wp']['postType'] ?? null ) ) {
 				return true;

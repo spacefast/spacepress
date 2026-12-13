@@ -90,8 +90,7 @@ final class PublicFiles {
 		}
 		// Sync root symlinks whenever the public manifest, source, root, literal routes, or policy change.
 		// Only live builds (never unactivated managed candidates or inspect runs) sync on `init`.
-		// In managed mode on anonymous frontend GETs, symlinks were already synced on deploy/activation.
-		if ( ! Runtime::inspecting() && ! ( Runtime::managed() && ManagedOptimizer::isAnonymousFrontendGet() ) ) {
+		if ( ! Runtime::inspecting() ) {
 			add_action(
 				'init',
 				static function () use ( $plugin ): void {

@@ -99,11 +99,6 @@ final class Prebuilt {
 		add_action(
 			'init',
 			static function (): void {
-				// Avoid querying the non-autoloaded `sp_prebuilt_<hash>` option on anonymous visitor GETs
-				// in managed mode; prebuilds are scheduled on deploy, admin, cron, or write requests.
-				if ( \SpacePress\Wp\ManagedOptimizer::enabled() && \SpacePress\Wp\ManagedOptimizer::isAnonymousFrontendGet() ) {
-					return;
-				}
 				if ( self::$plugin?->unavailable() !== null || ! function_exists( 'as_enqueue_async_action' ) ) {
 					return;
 				}
@@ -202,32 +197,12 @@ final class Prebuilt {
 			'app'     => $manifest['app'],
 			'runtime' => $manifest['runtime'],
 		);
-		// Read raw `active_plugins` from `wp_load_alloptions()` so request-time managed plugin
-		// pruning (`option_active_plugins`) never splits `build_id()` between CLI/cron prebuilds
-		// and anonymous frontend GET requests, while still invalidating on real plugin changes.
-		$alloptions   = wp_load_alloptions();
-		$raw_plugins  = isset( $alloptions['active_plugins'] ) ? (array) maybe_unserialize( $alloptions['active_plugins'] ) : (array) get_option( 'active_plugins', array() );
-		$raw_sitewide = (array) get_site_option( 'active_sitewide_plugins', array() );
-		// On managed live requests, the app + runtime trees are content-addressed SHA-256 hashes:
-		// avoid `wp_get_mu_plugins()` directory scanning while still keying on autoloaded plugins + theme version.
-		if ( null !== $trees && \SpacePress\Wp\Runtime::managed() ) {
-			$plugins = array( ...$raw_plugins, ...array_keys( $raw_sitewide ) );
-			sort( $plugins );
-			return $id = hash(
-				'sha256',
-				'app:' . $trees['app']
-				. "\nruntime:" . $trees['runtime']
-				. "\nwp:" . get_bloginfo( 'version' )
-				. "\ntheme:" . (string) get_option( 'stylesheet' ) . ':' . (string) wp_get_theme()->get( 'Version' )
-				. "\nplugins:" . implode( ',', $plugins )
-			); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found
-		}
 		$key      = array(
 			$trees ?? ( defined( 'SP_RUNTIME_HASH' ) ? SP_RUNTIME_HASH : '' ),
 			get_bloginfo( 'version' ),
 			get_option( 'stylesheet' ),
-			$raw_plugins,
-			$raw_sitewide,
+			get_option( 'active_plugins' ),
+			get_site_option( 'active_sitewide_plugins' ),
 			wp_get_mu_plugins(),
 		);
 		$map_hash = '-';
@@ -287,9 +262,7 @@ final class Prebuilt {
 		// WordPress, the theme and the active plugins write the document's head and assets.
 		hash_update( $hash, 'wp:' . get_bloginfo( 'version' ) . ':' . get_option( 'stylesheet' ) . ':' . (string) wp_get_theme()->get( 'Version' ) . "\n" );
 		// Network-activated plugins, must-use plugins and drop-ins write page heads too.
-		$alloptions = wp_load_alloptions();
-		$raw_active = isset( $alloptions['active_plugins'] ) ? (array) maybe_unserialize( $alloptions['active_plugins'] ) : (array) get_option( 'active_plugins', array() );
-		$plugins    = array( ...$raw_active, ...array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) );
+		$plugins = array( ...(array) get_option( 'active_plugins', array() ), ...array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) );
 		$plugins = array_values( array_unique( $plugins ) );
 		sort( $plugins );
 		foreach ( wp_get_mu_plugins() as $mu ) {

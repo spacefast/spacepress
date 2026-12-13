@@ -239,17 +239,13 @@ final class WpTableStore implements Store, Links {
 		$g      = $this->schema->global( $name );
 		$postId = $g['wp']['postId']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		wp_prime_option_caches( array_map( static fn ( $field ) => $postId . '_' . $field, array_keys( $g['fields'] ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$out     = array();
-		$has_scf = function_exists( 'get_field' );
+		$out = array();
 		foreach ( $g['fields'] as $field => $col ) {
 			$field_key = $g['wp']['fieldKeyPrefix'] . $field;
-			$raw       = get_option( $postId . '_' . $field, null ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			if ( null === $raw ) {
+			if ( get_option( $postId . '_' . $field, null ) === null ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				continue;
 			}
-			$needs_scf = in_array( (string) ( $col['type'] ?? '' ), array( 'group', 'repeater', 'blocks' ), true );
-			$value     = ( $needs_scf && $has_scf ) ? get_field( $field_key, $postId, false ) : $raw; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			$out[ $field ] = Scf::toStorage( $col, $value, $field_key );
+			$out[ $field ] = Scf::toStorage( $col, get_field( $field_key, $postId, false ), $field_key ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
 
 		return array() === $out ? null : $out;

@@ -60,8 +60,6 @@ final class AppRouter {
 		}
 		self::$instance = new self( $plugin, $app );
 		add_filter( 'do_parse_request', array( self::$instance, 'handlers' ), 0 );
-		// Late priority so PublicFiles (0), AgentSkills (1), and MarkdownTwins (1) run first.
-		add_filter( 'do_parse_request', array( self::$instance, 'skipMainQuery' ), PHP_INT_MAX );
 		// wp-login.php's sign-in view, once wp-login.php has decided what it shows: `login.tsx`, or
 		// the sign-in block template an owner edited in the Site Editor.
 		add_filter( 'wp_login_errors', array( self::$instance, 'login' ), PHP_INT_MAX, 2 );
@@ -108,8 +106,6 @@ final class AppRouter {
 	private array $preloads = array();
 	/** This response's `Cache-Control`: private unless serve() found it shareable. */
 	private string $cacheControl = 'private, no-store, max-age=0'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** Whether `skipMainQuery()` already short-circuited WordPress rewrite parsing + main WP_Query for this request. */
-	private bool $early_claimed = false;
 	/** Whether `path()` unwrapped an internal Atomic Nginx static-miss URI (`/wp-content/uploads/c/...`). */
 	private bool $rewritten_miss = false;
 
@@ -457,89 +453,6 @@ final class AppRouter {
 
 	// ------------------------------------------------------------------ HTTP handlers
 
-	/**
-	 * Whether a matched `sp/app/` GET/HEAD page can safely skip `WP::parse_request()` (rewrite-rule
-	 * regex scanning) and the wasted main `WP_Query` SQL round-trip before `template_redirect`.
-	 *
-	 * @param array<string, mixed> $route
-	 */
-	private function can_skip_main_query( string $path, array $route ): bool {
-		if ( is_admin() || wp_doing_ajax() || wp_doing_cron() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
-			return false;
-		}
-		if ( $this->root_kind( $route ) || null !== ( $route['kind'] ?? null ) ) {
-			return false;
-		}
-		if ( $this->plugin->schema->commerce() !== null || $this->plugin->schema->locales() !== null ) {
-			return false;
-		}
-		if ( str_starts_with( $path, '/.well-known/' ) || PublicFiles::serves( $this->plugin, $path ) ) {
-			return false;
-		}
-		if ( str_ends_with( $path, '.md' ) || str_ends_with( $path, '/feed' ) || str_ends_with( $path, '/feed/' )
-			|| str_ends_with( $path, '/embed' ) || str_ends_with( $path, '/embed/' )
-			|| str_ends_with( $path, '/trackback' ) || str_ends_with( $path, '/trackback/' )
-			|| '/robots.txt' === $path || '/favicon.ico' === $path ) {
-			return false;
-		}
-		// Never skip on Markdown content negotiation (MarkdownTwins strips `.md` in negotiate()).
-		if ( stripos( (string) ( $_SERVER['HTTP_ACCEPT'] ?? '' ), 'text/markdown' ) !== false ) {
-			return false;
-		}
-		// Any query parameter not explicitly declared by this page's `export const search` could be a
-		// WordPress core or plugin query var (`?p=`, `?s=`, `?post_type=`, `?sitemap=`, etc.): let WP parse it.
-		if ( array() !== $_GET ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-			$file     = $this->file( $route['page'] ?? null );
-			$declared = is_array( $file['search'] ?? null ) ? $file['search'] : array();
-			if ( array_diff_key( $_GET, $declared ) !== array() ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-				return false;
-			}
-		}
-		return true;
-	}
-
-	/** Late `do_parse_request` hook: skip WordPress rewrite scan + main WP_Query on clean `sp/app/` GET/HEAD pages. */
-	public function skipMainQuery( bool $parse ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
-		if ( ! $parse || ! empty( $_GET['rest_route'] ) || ! empty( $_POST['rest_route'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing
-			return $parse;
-		}
-		$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
-		if ( 'GET' !== $method && 'HEAD' !== $method ) {
-			return $parse;
-		}
-		$path = $this->path();
-		if ( null === $path || $this->reserved( $path ) ) {
-			return $parse;
-		}
-		$match = $this->match_path( $path );
-		if ( null === $match ) {
-			return $parse;
-		}
-		$route = $match['route'];
-		if ( ( $route['page'] ?? null ) === null || ! $this->can_skip_main_query( $path, $route ) ) {
-			return $parse;
-		}
-		$this->early_claimed = true;
-		$is_root             = '/' === $route['pattern'];
-		add_filter(
-			'posts_pre_query',
-			static function ( mixed $posts, \WP_Query $query ) use ( $is_root ): mixed {
-				if ( null === $posts && $query->is_main_query() ) {
-					$query->is_home       = $is_root;
-					$query->is_404        = false;
-					$query->found_posts   = 0;
-					$query->max_num_pages = 0;
-					return array();
-				}
-				return $posts;
-			},
-			PHP_INT_MAX,
-			2
-		);
-		add_filter( 'pre_handle_404', '__return_true', PHP_INT_MAX );
-		return false;
-	}
-
 	/** `route.ts` (every method) and a page's own handlers (methods other than GET/HEAD). */
 	public function handlers( bool $parse ): bool {
 		if ( ! $parse ) {
@@ -699,7 +612,7 @@ final class AppRouter {
 		}
 		// The root route is the front page only: `/` also carries `?p=`, `?s=` and other queries
 		// WordPress resolves itself.
-		if ( '/' === $match['route']['pattern'] && ! $this->early_claimed && ! ( is_front_page() || is_home() ) ) {
+		if ( '/' === $match['route']['pattern'] && ! ( is_front_page() || is_home() ) ) {
 			return;
 		}
 		// A page serving a kind at the site root (`url: "/:path"`) takes a path only when it names

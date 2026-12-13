@@ -3,20 +3,19 @@
 declare(strict_types=1);
 
 define( 'SP_TEST_HTTP_SAPI', true );
-define( 'SP_MANAGED_OPTIMIZE', true );
 
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
 $base_schema = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
-$wp          = wpSite(
+$site        = wpSite(
 	'ultra-perf',
 	array(
 		'schema'    => $base_schema,
 		'functions' => file_get_contents( dirname( __DIR__ ) . '/fixtures/blog/functions.php' ),
 	)
 );
-$wp->app();
+$site->app();
 
 use SpacePress\App;
 use SpacePress\Db;
@@ -26,10 +25,150 @@ use SpacePress\Render\Cache;
 use SpacePress\Render\RoutePlan;
 use SpacePress\Schema;
 use SpacePress\Wp\AppRouter;
-use SpacePress\Wp\ManagedOptimizer;
 use SpacePress\Wp\NginxStatic;
 use SpacePress\Wp\PageCaches;
 use SpacePress\Wp\Plugin;
+
+// ---------------------------------------------------------------------------
+// 0. Seamless WordPress feature preservation (oEmbed autodiscovery, discovery
+//    metadata, REST, styles, fonts, blocks, widgets, sitemaps, author privacy)
+//    Run against the real booted `$wp` site before any synthetic Plugin fixtures.
+// ---------------------------------------------------------------------------
+
+$_SERVER['REQUEST_METHOD'] = 'GET';
+$_SERVER['REQUEST_URI']    = '/about';
+unset( $_SERVER['HTTP_AUTHORIZATION'], $_COOKIE['zi_session'], $_COOKIE['wordpress_logged_in_abc'] );
+$_GET = array();
+wp_set_current_user( 0 );
+
+// All native WP features remain registered and intact for anonymous visitors.
+eq( 'oEmbed autodiscovery stays enabled', apply_filters( 'embed_oembed_discover', true ), true );
+check( 'wp_oembed_add_discovery_links remains registered', has_action( 'wp_head', 'wp_oembed_add_discovery_links' ) !== false );
+check( 'wp_oembed_add_host_js remains registered', has_action( 'wp_head', 'wp_oembed_add_host_js' ) !== false );
+check( 'rest_output_link_wp_head remains registered', has_action( 'wp_head', 'rest_output_link_wp_head' ) !== false );
+check( 'rest_output_link_header remains registered', has_action( 'template_redirect', 'rest_output_link_header' ) !== false );
+check( 'wp_oembed_register_route remains registered', has_action( 'rest_api_init', 'wp_oembed_register_route' ) !== false );
+check( 'wp_sitemaps_get_server remains registered', has_action( 'init', 'wp_sitemaps_get_server' ) !== false );
+check( 'wp_widgets_init remains registered', has_action( 'init', 'wp_widgets_init' ) !== false );
+check( 'wp_enqueue_global_styles remains registered', has_action( 'wp_enqueue_scripts', 'wp_enqueue_global_styles' ) !== false );
+check( 'wp_print_font_faces remains registered', has_action( 'wp_head', 'wp_print_font_faces' ) !== false );
+check( 'feed_links remains registered', has_action( 'wp_head', 'feed_links' ) !== false );
+
+// Anonymous visitor rendering a newly published post with an uncached discovery-only oEmbed URL
+// (no rebuild, no author opt-in, no dummy hooks).
+$embed_post_id = wp_insert_post(
+	array(
+		'post_title'   => 'Runtime Discovered Embed Post',
+		'post_status'  => 'publish',
+		'post_type'    => 'post',
+		'post_author'  => 1,
+		'post_content' => "Intro paragraph.\n\nhttps://embeds.example.test/cards/demo-42\n",
+	),
+	true
+);
+check( 'created runtime post for discovery-only oEmbed test', is_int( $embed_post_id ) && $embed_post_id > 0 );
+$allow_test_host = static function ( array $args ): array {
+	$args['reject_unsafe_urls'] = false;
+	return $args;
+};
+$embed_http_stub = static function ( mixed $pre, array $args, string $url ): mixed {
+	if ( 'https://embeds.example.test/cards/demo-42' === $url ) {
+		return array(
+			'headers'  => array( 'content-type' => 'text/html; charset=utf-8' ),
+			'body'     => '<!doctype html><html><head><link rel="alternate" type="application/json+oembed" href="https://embeds.example.test/oembed.json?url=demo-42" /></head><body>Demo</body></html>',
+			'response' => array(
+				'code'    => 200,
+				'message' => 'OK',
+			),
+		);
+	}
+	if ( str_starts_with( $url, 'https://embeds.example.test/oembed.json' ) ) {
+		return array(
+			'headers'  => array( 'content-type' => 'application/json; charset=utf-8' ),
+			'body'     => wp_json_encode(
+				array(
+					'version'       => '1.0',
+					'type'          => 'rich',
+					'provider_name' => 'Demo',
+					'html'          => '<blockquote class="wp-embedded-content"><a href="https://embeds.example.test/cards/demo-42">Live Discovered Embed 42</a></blockquote><iframe class="wp-embedded-content" sandbox="allow-scripts" security="restricted" src="https://embeds.example.test/cards/demo-42/embed/" width="600" height="300"></iframe>',
+					'width'         => 600,
+					'height'        => 300,
+				)
+			),
+			'response' => array(
+				'code'    => 200,
+				'message' => 'OK',
+			),
+		);
+	}
+	return $pre;
+};
+add_filter( 'http_request_args', $allow_test_host );
+add_filter( 'pre_http_request', $embed_http_stub, 10, 3 );
+$embed_post      = get_post( $embed_post_id );
+$GLOBALS['post'] = $embed_post;
+setup_postdata( $embed_post );
+wp_set_current_user( 0 );
+$rendered_embed_html = apply_filters( 'the_content', (string) $embed_post->post_content );
+remove_filter( 'pre_http_request', $embed_http_stub, 10 );
+remove_filter( 'http_request_args', $allow_test_host );
+check(
+	'anonymous visitor renders uncached discovery-only oEmbed via the_content without rebuild',
+	str_contains( $rendered_embed_html, 'Live Discovered Embed 42' )
+		&& str_contains( $rendered_embed_html, 'wp-embedded-content' )
+		&& str_contains( $rendered_embed_html, 'wp-embed' ),
+	$rendered_embed_html
+);
+
+// Public post oEmbed discovery links + REST /oembed/1.0/embed endpoint + Hardening author privacy.
+$prev_wp_query                    = $GLOBALS['wp_query'] ?? null;
+$GLOBALS['wp_query']              = new WP_Query( array( 'p' => $embed_post_id ) );
+$GLOBALS['wp_query']->is_singular = true;
+ob_start();
+wp_oembed_add_discovery_links();
+$discovery_links     = (string) ob_get_clean();
+$GLOBALS['wp_query'] = $prev_wp_query;
+check(
+	'public post emits oEmbed JSON discovery link in <head>',
+	str_contains( $discovery_links, 'type="application/json+oembed"' ) && str_contains( $discovery_links, 'oembed' ),
+	$discovery_links
+);
+
+$oembed_req = new WP_REST_Request( 'GET', '/oembed/1.0/embed' );
+$oembed_req->set_param( 'url', get_permalink( $embed_post_id ) );
+$oembed_res  = rest_do_request( $oembed_req );
+$oembed_data = $oembed_res->get_data();
+eq( 'anonymous /oembed/1.0/embed returns HTTP 200 for public post', $oembed_res->get_status(), 200 );
+eq( 'oEmbed response includes post title', $oembed_data['title'] ?? null, 'Runtime Discovered Embed Post' );
+eq( 'oEmbed author_name masked to site name under SpacePress author privacy', $oembed_data['author_name'] ?? null, get_bloginfo( 'name' ) );
+eq( 'oEmbed author_url masked to home URL under SpacePress author privacy', $oembed_data['author_url'] ?? null, get_home_url() );
+wp_reset_postdata();
+wp_delete_post( $embed_post_id, true );
+
+// Persistent object-cache digest skip for sp__app_reads on warm query-free re-renders.
+$purge_listener = static function (): void {};
+add_action( 'sp_purge_urls', $purge_listener );
+$prev_ext_oc                        = wp_using_ext_object_cache( true );
+$reads_sql                          = array();
+\SpacePress\Wp\Connection::$observer = static function ( string $sql ) use ( &$reads_sql ): void {
+	if ( str_contains( $sql, 'sp__app_reads' ) ) {
+		$reads_sql[] = $sql;
+	}
+};
+$reads_sample = array(
+	'posts' => array(
+		'ids'    => array( 101 ),
+		'listed' => false,
+	),
+);
+eq( 'first Cache::record writes/checks sp__app_reads', Cache::record( '/oc-digest-check/', $reads_sample, array() ), true );
+$after_first = count( $reads_sql );
+check( 'first Cache::record hit sp__app_reads SQL', $after_first > 0 );
+eq( 'second Cache::record with identical reads succeeds from object cache', Cache::record( '/oc-digest-check/', $reads_sample, array() ), true );
+eq( 'second Cache::record issues 0 sp__app_reads SQL queries on warm Memcached', count( $reads_sql ), $after_first );
+\SpacePress\Wp\Connection::$observer = null;
+wp_using_ext_object_cache( $prev_ext_oc );
+remove_action( 'sp_purge_urls', $purge_listener );
 
 // ---------------------------------------------------------------------------
 // 1. NginxStatic: path unwrapping, X-Accel safety, safe paths, mirror lifecycle
@@ -254,76 +393,6 @@ eq( 'RoutePlan::covers returns false if unexpected collection read', RoutePlan::
 $mixed_plan = $item_plan;
 $mixed_plan['dependencies'][] = array( 'type' => 'global', 'name' => 'site' );
 eq( 'RoutePlan::covers returns false for dynamic route with extra global dep', RoutePlan::covers( $mixed_plan, '/articles/:slug', '/articles/fast-php/', array( 'articles' => array( 7 => true ) ), array( 'global:site' ) ), false );
-
-// ---------------------------------------------------------------------------
-// 4. ManagedOptimizer: classification + capability-driven WP hook stripping
-// ---------------------------------------------------------------------------
-
-ManagedOptimizer::reset();
-$_SERVER['REQUEST_METHOD'] = 'GET';
-$_SERVER['REQUEST_URI']    = '/articles/fast-php';
-unset( $_SERVER['HTTP_AUTHORIZATION'], $_COOKIE['zi_session'], $_COOKIE['wordpress_logged_in_abc'] );
-$_GET = array();
-eq( 'isAnonymousFrontendGet true for clean GET /articles/fast-php', ManagedOptimizer::isAnonymousFrontendGet(), true );
-
-ManagedOptimizer::reset();
-$_SERVER['REQUEST_METHOD'] = 'POST';
-eq( 'isAnonymousFrontendGet false for POST', ManagedOptimizer::isAnonymousFrontendGet(), false );
-
-ManagedOptimizer::reset();
-$_SERVER['REQUEST_METHOD'] = 'GET';
-$_SERVER['REQUEST_URI']    = '/wp-json/wp/v2/posts';
-eq( 'isAnonymousFrontendGet false for /wp-json', ManagedOptimizer::isAnonymousFrontendGet(), false );
-
-ManagedOptimizer::reset();
-$_SERVER['REQUEST_URI']    = '/articles/fast-php';
-$_COOKIE['zi_session']     = 'abc';
-eq( 'isAnonymousFrontendGet false for zi_session cookie', ManagedOptimizer::isAnonymousFrontendGet(), false );
-unset( $_COOKIE['zi_session'] );
-
-ManagedOptimizer::reset();
-$_GET['preview'] = 'true';
-eq( 'isAnonymousFrontendGet false for ?preview=true', ManagedOptimizer::isAnonymousFrontendGet(), false );
-$_GET = array();
-
-// Verify hook stripping on an app with ownsFrontend=true, hasBlocks=false, hasThemeChrome=false, hasComments=false
-ManagedOptimizer::reset();
-$_SERVER['REQUEST_URI'] = '/about';
-add_action( 'wp_head', 'wp_generator' );
-add_action( 'wp_loaded', '_wp_cron' );
-add_action( 'init', 'wp_widgets_init', 1 );
-add_action( 'init', 'wp_sitemaps_get_server' );
-add_action( 'init', '_register_core_block_patterns_and_categories' );
-add_action( 'wp_enqueue_scripts', 'wp_enqueue_global_styles' );
-add_action( 'wp_head', 'wp_print_font_faces', 50 );
-add_action( 'wp_head', 'feed_links', 2 );
-
-$lean_schema = new Schema(
-	array(
-		'collections' => array(),
-		'globals'     => array(),
-		'app'         => array(
-			'capabilities' => array(
-				'ownsFrontend'   => true,
-				'hasBlocks'      => false,
-				'hasThemeChrome' => false,
-				'hasComments'    => false,
-				'hasFeeds'       => false,
-				'hasWpHooks'     => false,
-				'hasNativePosts' => false,
-			),
-		),
-	)
-);
-ManagedOptimizer::apply( $lean_schema );
-eq( 'ManagedOptimizer unhooks wp_generator', has_action( 'wp_head', 'wp_generator' ), false );
-eq( 'ManagedOptimizer unhooks _wp_cron on frontend', has_action( 'wp_loaded', '_wp_cron' ), false );
-eq( 'ManagedOptimizer unhooks wp_widgets_init', has_action( 'init', 'wp_widgets_init' ), false );
-eq( 'ManagedOptimizer unhooks wp_sitemaps_get_server on /about', has_action( 'init', 'wp_sitemaps_get_server' ), false );
-eq( 'ManagedOptimizer unhooks block patterns when !hasBlocks', has_action( 'init', '_register_core_block_patterns_and_categories' ), false );
-eq( 'ManagedOptimizer unhooks global styles when !hasBlocks && !hasThemeChrome', has_action( 'wp_enqueue_scripts', 'wp_enqueue_global_styles' ), false );
-eq( 'ManagedOptimizer unhooks font faces when !hasBlocks && !hasThemeChrome', has_action( 'wp_head', 'wp_print_font_faces' ), false );
-eq( 'ManagedOptimizer unhooks feed_links when !hasComments && !hasNativePosts', has_action( 'wp_head', 'feed_links' ), false );
 
 // ---------------------------------------------------------------------------
 // 5. AppRouter O(1) prefix-bucketed route matching

@@ -139,7 +139,7 @@ final class Assets {
 		$limit = apply_filters( 'sp_inline_stylesheet_limit', self::INLINE_LIMIT );
 		$limit = is_int( $limit ) ? max( 0, $limit ) : self::INLINE_LIMIT;
 		$inline_map = null;
-		if ( $limit > 0 && null !== $plugin ) {
+		if ( $limit > 0 && null !== $plugin && \SpacePress\Wp\Runtime::managed() ) {
 			static $inline_cache = array();
 			if ( ! array_key_exists( $plugin->dir, $inline_cache ) ) {
 				$php = $plugin->dir . '/sp/app/inline-styles.php';

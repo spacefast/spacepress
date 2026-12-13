@@ -329,7 +329,7 @@ final class Cache {
 				self::run( 'UPDATE {reads} SET "seenAt" = ? WHERE "url" = ?', array( $now, $url ) );
 			}
 			if ( $use_oc && null !== $oc_key && null !== $wanted_hash ) {
-				wp_cache_set( $oc_key, $wanted_hash, 'sp_app_reads', 900 );
+				wp_cache_set( $oc_key, $wanted_hash, 'sp_app_reads', 300 );
 			}
 			return true;
 		}
@@ -350,7 +350,7 @@ final class Cache {
 			self::run( 'INSERT IGNORE INTO {reads} ("kind", "item", "url", "seenAt") VALUES ' . implode( ', ', array_fill( 0, count( $chunk ), '(?, ?, ?, ?)' ) ), $params );
 		}
 		if ( $use_oc && null !== $oc_key && null !== $wanted_hash ) {
-			wp_cache_set( $oc_key, $wanted_hash, 'sp_app_reads', 900 );
+			wp_cache_set( $oc_key, $wanted_hash, 'sp_app_reads', 300 );
 		}
 
 		return true;

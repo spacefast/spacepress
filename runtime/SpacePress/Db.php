@@ -2979,7 +2979,7 @@ final class Db {
 				Render\Reads::global( $name );
 				$key = $this->read_memo_key( 'global', $name, null, $viewer );
 				if ( null !== $key && isset( self::$read_memo[ $key ] ) ) {
-					return self::$read_memo[ $key ]['value'];
+					return self::memo_clone( self::$read_memo[ $key ]['value'] );
 				}
 				$stored = $this->store->globalRead( $name ) ?? array();
 				$out    = array();
@@ -2992,7 +2992,7 @@ final class Db {
 				}
 				if ( null !== $key && null !== self::$read_memo ) {
 					self::$read_memo[ $key ] = array(
-						'value' => $out,
+						'value' => self::memo_clone( $out ),
 						'reads' => array(),
 						'also'  => array(),
 					);

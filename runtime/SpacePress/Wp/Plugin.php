@@ -65,25 +65,17 @@ final class Plugin {
 		$this->mainFile = $mainFile; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
 		if ( $this->schema->commerce() !== null ) {
 			\SpacePress\Commerce\Module::register( $this ); }
-		$fast_frontend = ManagedOptimizer::enabled() && ManagedOptimizer::isAnonymousFrontendGet();
-		if ( ! $fast_frontend ) {
-			DestructiveMigrations::registerFor( $this );
-		}
+		DestructiveMigrations::registerFor( $this );
 		Hardening::apply( $schema );
-		ManagedOptimizer::apply( $schema );
 		Sealed::apply( $schema );
 		if ( ! Runtime::managed() ) {
 			InstallMarker::register();
 		}
 		add_action( 'init', array( $this, 'registerPostTypes' ), 0 );
 		NativePosts::register( $schema );
-		if ( ! $fast_frontend || $schema->capability( 'usesScfOnFrontend', true ) ) {
-			add_action( 'acf/init', array( $this, 'registerFields' ), 5 );
-		}
+		add_action( 'acf/init', array( $this, 'registerFields' ), 5 );
 		if ( ( $this->schema->auth()['collection'] ?? null ) !== null ) {
-			if ( ! $fast_frontend ) {
-				add_action( 'acf/init', fn () => WpUserStore::registerFields( $this->schema ), 5 );
-			}
+			add_action( 'acf/init', fn () => WpUserStore::registerFields( $this->schema ), 5 );
 			add_action( self::BACKFILL_HOOK, array( $this, 'backfillMembersBatch' ), 10, 3 );
 			WpUserStore::trackRoles();
 			// Users created outside SpacePress become members with the collection's defaults.
@@ -97,11 +89,9 @@ final class Plugin {
 			);
 		}
 		CoreAccess::register();
-		if ( ! $fast_frontend ) {
-			Coediting::register();
-			AgentScope::register();
-			$this->register_editor_save();
-		}
+		Coediting::register();
+		AgentScope::register();
+		$this->register_editor_save();
 		if ( ( $this->schema->auth()['collection'] ?? null ) !== null ) {
 			ProfileForm::register();
 			UserMeta::register();
@@ -281,33 +271,21 @@ final class Plugin {
 		);
 		Facade::register( $this );
 		AppRouter::register( $this );
-		if ( ! $fast_frontend || $schema->capability( 'hasBlocks', true ) || $schema->capability( 'hasThemeChrome', true ) ) {
-			BlockTemplates::register( $this );
-		}
+		BlockTemplates::register( $this );
 		ThemeStyles::register( $this );
 		SiteMeta::register( $this );
 		\SpacePress\Render\Prebuilt::boot( $this );
 		PublicFiles::register( $this );
-		if ( ! $fast_frontend || $schema->capability( 'hasComments', true ) ) {
-			Comments::register( $this );
-		}
+		Comments::register( $this );
 		// Code blocks: highlighted with their title and marked lines, grouped into tabs (no script).
 		add_filter( 'render_block_core/code', array( \SpacePress\Content\Code::class, 'render' ), 10, 2 );
 		add_filter( 'the_content', array( \SpacePress\Content\Code::class, 'groups' ), 20 );
 		// Components content may use as blocks (sp/components: `export const blocks`).
-		if ( ! $fast_frontend || $schema->capability( 'hasBlocks', true ) ) {
-			add_action( 'init', array( \SpacePress\Content\Blocks::class, 'register' ), 5 );
-		}
-		if ( ! $fast_frontend || $schema->capability( 'hasContentPages', true ) ) {
-			ContentPages::register( $this );
-		}
+		add_action( 'init', array( \SpacePress\Content\Blocks::class, 'register' ), 5 );
+		ContentPages::register( $this );
 		RoutePages::register( $this );
 		// Before KindUrls, whose rewrite rules include each kind's feed.
-		// Always register Feeds when any post-backed collection exists so Feeds::authorize()
-		// still guards `/feed/?post_type=sp_<kind>` and `/comments/feed/` against private leaks.
-		if ( ! $fast_frontend || $schema->capability( 'hasFeeds', true ) || $schema->capability( 'hasPostBackedCollections', true ) ) {
-			Feeds::register( $this );
-		}
+		Feeds::register( $this );
 		add_action( 'init', array( \SpacePress\Render\CollectionLoop::class, 'register' ), 5 );
 		KindUrls::register( $this );
 		// Before the twins: `/.well-known/agent-skills/<slug>/SKILL.md` is a skill, never a twin path.
@@ -316,27 +294,18 @@ final class Plugin {
 			AgentSkills::register( $skills );
 		}
 		MarkdownTwins::register( $this->mainFile ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		$req_uri = strtolower( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ) );
-		if ( ! $fast_frontend || str_contains( $req_uri, 'sitemap' ) || str_ends_with( (string) ( parse_url( $req_uri, PHP_URL_PATH ) ?? '' ), '/robots.txt' ) ) {
-			Sitemap::register( $this );
-		}
-		if ( ! $fast_frontend || $schema->capability( 'hasSearch', true ) ) {
-			SearchHandler::register( $this );
-		}
+		Sitemap::register( $this );
+		SearchHandler::register( $this );
 		Purges::register( $this );
-		if ( ! $fast_frontend ) {
-			Staged::register( $this );
-			add_filter( 'rest_pre_dispatch', array( Rev::class, 'restLock' ), 20, 3 );
-		}
+		Staged::register( $this );
+		add_filter( 'rest_pre_dispatch', array( Rev::class, 'restLock' ), 20, 3 );
 		// A build mounted to inspect it (Loader::load `inspect`) runs none of the app's own code.
 		if ( ! Runtime::inspecting() ) {
 			Hooks::register( $this );
 		}
-		if ( ! $fast_frontend ) {
-			add_action( 'admin_menu', array( $this, 'adminMenu' ), 9 );
-			add_action( 'sp_admin_screens', array( $this, 'registerScreens' ) );
-			add_action( 'sp_admin_dashboards', array( $this, 'registerDashboards' ) );
-		}
+		add_action( 'admin_menu', array( $this, 'adminMenu' ), 9 );
+		add_action( 'sp_admin_screens', array( $this, 'registerScreens' ) );
+		add_action( 'sp_admin_dashboards', array( $this, 'registerDashboards' ) );
 		// A plugin updated by copying files in has no activation; the first request of any kind
 		// (REST, front end, cron, CLI, admin) applies its pending migrations before SpacePress serves it.
 		add_action( 'init', array( $this, 'maybeMigrate' ), 1 );

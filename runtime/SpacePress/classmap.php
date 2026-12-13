@@ -241,7 +241,6 @@ return array(
 	'SpacePress\\Wp\\Legacy' => __DIR__ . '/Wp/Legacy.php',
 	'SpacePress\\Wp\\LockBusy' => __DIR__ . '/Wp/LockBusy.php',
 	'SpacePress\\Wp\\Locked' => __DIR__ . '/Wp/Locked.php',
-	'SpacePress\\Wp\\ManagedOptimizer' => __DIR__ . '/Wp/ManagedOptimizer.php',
 	'SpacePress\\Wp\\MarkdownTwins' => __DIR__ . '/Wp/MarkdownTwins.php',
 	'SpacePress\\Wp\\MediaView' => __DIR__ . '/Wp/WpMedia.php',
 	'SpacePress\\Wp\\Media\\ImageCdn' => __DIR__ . '/Wp/Media/ImageCdn.php',

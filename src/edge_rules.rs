@@ -51,7 +51,7 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
         for route in &app.routes {
             let is_literal = !route.pattern.split('/').any(|s| s.starts_with([':', '*']));
             let class = route.plan.as_ref().map(|p| p.class);
-            if route.page.is_some() && is_literal && (route.prerender || matches!(class, Some(CacheClass::Immutable))) {
+            if route.page.is_some() && is_literal && route.prerender {
                 static_literal_routes.push(route.pattern.clone());
                 if route.pattern != "/" {
                     let trimmed = route.pattern.trim_end_matches('/');

@@ -19,37 +19,12 @@ use SpacePress\Render\RoutePlan;
  * - Single-unlink kill-switch (`revoke()`) when a site becomes private, coming-soon, or restricted.
  * - Rewritten-miss fallback (`unwrapRewrittenPath()`) when `static_file_404=wordpress` sends a
  *   missing `/wp-content/uploads/c/...` rewrite target back to PHP.
- * - Hard safety guards for Atomic's `X-Accel-Redirect` 5-header limit and 18-extension client-URL rewrite.
+ * Atomic forbids X-Accel-Redirect. Only public files served directly by Nginx bypass PHP.
  */
 final class NginxStatic {
 
 	public const OWNERSHIP_MARKER = '.spacepress-managed';
 	public const MARKER_CONTENTS  = "spacepress-nginx-v1\n";
-
-	/**
-	 * Exact 18 file extensions rewritten by Atomic/WP Cloud Nginx to 10-year public cache + `ACAO: *`
-	 * based on the CLIENT URL extension (even across `X-Accel-Redirect`).
-	 */
-	public const PROVIDER_ASSET_EXTENSIONS = array(
-		'avif',
-		'css',
-		'eot',
-		'gif',
-		'jpeg',
-		'jpg',
-		'js',
-		'mp3',
-		'mp4',
-		'otf',
-		'pdf',
-		'png',
-		'svg',
-		'ttf',
-		'webm',
-		'webp',
-		'woff',
-		'woff2',
-	);
 
 	/** Extensions that must never be materialized into web-served static trees. */
 	private const REFUSED_EXTENSIONS = array(
@@ -135,26 +110,6 @@ final class NginxStatic {
 			return '' === $stem ? '/' : $stem;
 		}
 		return $rest;
-	}
-
-	/**
-	 * Whether Atomic/WP Cloud Nginx `X-Accel-Redirect` is safe for this response:
-	 * - Never for HTML, XML, or SVG documents (Nginx drops CSP, X-Content-Type-Options, X-Robots-Tag, ETag).
-	 * - Never for private responses on any of the 18 provider asset extensions (Nginx rewrites client-URL
-	 *   matches to 10-year `max-age=315360000` + `ACAO: *` even across `X-Accel-Redirect`).
-	 */
-	public static function canUseXAccel( string $clientPath, string $contentType, bool $isPublic ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
-		$mime = strtolower( trim( explode( ';', $contentType, 2 )[0] ) );
-		if ( 'text/html' === $mime || 'application/xml' === $mime || 'text/xml' === $mime || str_ends_with( $mime, '+xml' ) ) {
-			return false;
-		}
-		if ( ! $isPublic ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
-			$ext = strtolower( pathinfo( (string) ( parse_url( $clientPath, PHP_URL_PATH ) ?? '' ), PATHINFO_EXTENSION ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
-			if ( '' !== $ext && in_array( $ext, self::PROVIDER_ASSET_EXTENSIONS, true ) ) {
-				return false;
-			}
-		}
-		return true;
 	}
 
 	/** Whether a relative path is safe to materialize into the web-served static mirror. */

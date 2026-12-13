@@ -17,8 +17,7 @@
 //!   cookies (`zi_session`, `__Host-zi_session`, `pll_language`), `Accept: text/markdown`, and
 //!   private/API paths require an explicit `managed.cache_bypass` rule (`condition_logic: "any"`).
 //! - All 18 `PROVIDER_ASSET_EXTENSIONS` receive 10-year `max-age=315360000` + `ACAO: *` based on
-//!   the CLIENT URL extension (even across `X-Accel-Redirect`), so private assets must never use
-//!   `X-Accel-Redirect` on raw provider-extension client URLs.
+//!   the client URL extension. Keep private assets off these URLs. Atomic forbids `X-Accel-Redirect`.
 //! - Hard WP Cloud quotas: 50 comparisons per rule, 1000 values per `in`, 20 rules per site,
 //!   1 MiB `opcache.max_file_size`.
 

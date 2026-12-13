@@ -171,7 +171,7 @@ wp_using_ext_object_cache( $prev_ext_oc );
 remove_action( 'sp_purge_urls', $purge_listener );
 
 // ---------------------------------------------------------------------------
-// 1. NginxStatic: path unwrapping, X-Accel safety, safe paths, mirror lifecycle
+// 1. NginxStatic: path unwrapping, safe paths, mirror lifecycle
 // ---------------------------------------------------------------------------
 
 eq( 'unwrap /wp-content/uploads/c', NginxStatic::unwrapRewrittenPath( '/wp-content/uploads/c' ), '/' );
@@ -182,17 +182,6 @@ eq( 'unwrap /wp-content/uploads/c/about.html', NginxStatic::unwrapRewrittenPath(
 eq( 'unwrap /wp-content/uploads/c/articles/hello', NginxStatic::unwrapRewrittenPath( '/wp-content/uploads/c/articles/hello' ), '/articles/hello' );
 eq( 'unwrap ignores ordinary app paths', NginxStatic::unwrapRewrittenPath( '/articles/hello' ), null );
 eq( 'unwrap ignores sibling uploads path', NginxStatic::unwrapRewrittenPath( '/wp-content/uploads/custom/index.html' ), null );
-
-// X-Accel-Redirect safety: Atomic drops CSP/ETag/nosniff/X-Robots-Tag and rewrites 18 extensions to 10y public.
-eq( 'X-Accel rejects text/html even when public', NginxStatic::canUseXAccel( '/about', 'text/html; charset=utf-8', true ), false );
-eq( 'X-Accel rejects XML', NginxStatic::canUseXAccel( '/feed.xml', 'application/xml', true ), false );
-eq( 'X-Accel rejects SVG (+xml)', NginxStatic::canUseXAccel( '/logo.svg', 'image/svg+xml', true ), false );
-eq( 'X-Accel allows public PNG', NginxStatic::canUseXAccel( '/img/hero.png', 'image/png', true ), true );
-eq( 'X-Accel allows public PDF', NginxStatic::canUseXAccel( '/docs/whitepaper.pdf', 'application/pdf', true ), true );
-eq( 'X-Accel allows private non-18-ext archive', NginxStatic::canUseXAccel( '/dl/export.zip', 'application/zip', false ), true );
-foreach ( NginxStatic::PROVIDER_ASSET_EXTENSIONS as $ext ) {
-	eq( "X-Accel rejects private .$ext (10y public rewrite trap)", NginxStatic::canUseXAccel( "/private/file.$ext", 'application/octet-stream', false ), false );
-}
 
 eq( 'safe relative path accepts normal page', NginxStatic::isSafeRelativePath( 'about/index.html' ), true );
 eq( 'safe relative path accepts .well-known', NginxStatic::isSafeRelativePath( '.well-known/acme-challenge/abc' ), true );

@@ -274,6 +274,67 @@ ob_start();
 \SpacePress\Wp\SiteMeta::favicon();
 eq( 'the favicon link', ob_get_clean(), "<link rel=\"icon\" href=\"https://cdn.example.test/icon.svg\">\n" );
 
+// A layout's generic links and the page's canonical share one document head.
+$head = \SpacePress\Wp\AppRouter::head(
+	array(
+		array(
+			'links' => array(
+				array(
+					'rel'  => 'CANONICAL',
+					'href' => '/old/',
+				),
+				array(
+					'rel'      => "alternate\tCanonical",
+					'href'     => '/fr/',
+					'hreflang' => 'fr',
+				),
+				array(
+					'rel'      => 'alternate',
+					'href'     => '/fr/',
+					'hreflang' => 'fr',
+				),
+			),
+		),
+		array( 'canonical' => '/guide/' ),
+	)
+);
+eq( 'a page owns the canonical', $head['canonical'], '/guide/' );
+eq(
+	'only the non-canonical relations survive, once',
+	$head['links'],
+	array(
+		array(
+			'rel'      => 'alternate',
+			'href'     => '/fr/',
+			'hreflang' => 'fr',
+		),
+	)
+);
+$head = \SpacePress\Wp\AppRouter::head(
+	array(
+		array(
+			'links' => array(
+				\SpacePress\JsUndefined::Value,
+				array(
+					'rel'  => 'canonical',
+					'href' => 'https://example.test/guide/',
+				),
+			),
+		),
+		array(
+			'links' => array(
+				array(
+					'rel'  => 'canonical',
+					'href' => 'https://example.test/page/',
+				),
+			),
+		),
+	)
+);
+eq( 'a link-only canonical follows page precedence', $head['canonical'] ?? null, 'https://example.test/page/' );
+check( 'the social card uses that URL', str_contains( \SpacePress\Wp\AppRouter::social( $head ), 'property="og:url" content="https://example.test/page/"' ) );
+eq( 'only the undefined slot remains in generic links', $head['links'], array( \SpacePress\JsUndefined::Value ) );
+
 // `style`'s sign-in fonts: only WordPress.com's font CDN, and only single CSS values.
 \SpacePress\Wp\ThemeStyles::login( \SpacePress\Wp\Runtime::plugin()->schema->login_fonts() );
 check( 'the CDN font loads', wp_style_is( 'spacepress-login-font-0', 'enqueued' ) );

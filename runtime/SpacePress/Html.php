@@ -295,18 +295,7 @@ final class Html {
 
 	/** `<Component {...props} />`: the props are already evaluated; the component runs when placed. */
 	public static function component( \Closure $component, mixed $props ): self {
-		return new self(
-			static fn (): string => JsJobs::run(
-				static function () use ( $component, $props ): string {
-					$result = $component( $props );
-					if ( $result instanceof JsPromise ) {
-						$result = JsJobs::settle( $result );
-					}
-					return self::child( $result );
-				},
-				array()
-			)
-		);
+		return new self( static fn (): string => JsJobs::runComponent( $component, $props ) );
 	}
 
 	/** `&`, `<`, `>`, `"` and `'`, spelled as react-dom/server spells them. */

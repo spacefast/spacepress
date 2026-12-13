@@ -928,7 +928,7 @@ final class Db {
 	 * @param list<array<string, mixed>> $raw storage rows
 	 * @return list<array<string, mixed>>
 	 */
-	private function with_links( string $collection, array $raw, ?array $only = null, bool $forUpdate = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	private function with_links( string $collection, array $raw, ?array $only = null, bool $forUpdate = false, bool $encode_json = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$spec = $this->schema->collection( $collection );
 		$pk   = $spec['primaryKey'];
 		foreach ( array() === $raw ? array() : $spec['columns'] as $name => $col ) {
@@ -940,7 +940,8 @@ final class Db {
 				$ids[ $link['owner_id'] ][] = $link['target_id'];
 			}
 			foreach ( $raw as &$row ) {
-				$row[ $name ] = (string) json_encode( $ids[ (int) $row[ $pk ] ] ?? array() );
+				$list         = $ids[ (int) $row[ $pk ] ] ?? array();
+				$row[ $name ] = $encode_json ? (string) json_encode( $list ) : $list;
 			}
 			unset( $row );
 		}
@@ -957,7 +958,7 @@ final class Db {
 	 * The field's own list keeps position order unless `orderBy` sorts it; a reverse list follows the
 	 * related rows' order. limit/offset apply per row.
 	 */
-	private function attach_through( array $rows, string $name, array $rel, array $opts, string $ptr, ?Viewer $viewer, callable $source_for, string $pk ): array {
+	private function attach_through( string $collection, array $rows, string $name, array $rel, array $opts, string $ptr, ?Viewer $viewer, callable $source_for, string $pk ): array {
 		['table' => $join, 'from' => $from, 'to' => $to] = $rel['through'];
 		foreach ( array( 'limit', 'offset' ) as $k ) {
 			if ( isset( $opts[ $k ] ) && ( ! Js::isInteger( $opts[ $k ] ) || $opts[ $k ] < 0 ) ) {
@@ -966,10 +967,28 @@ final class Db {
 		}
 		[$limit, $offset] = array( isset( $opts['limit'] ) ? (int) $opts['limit'] : null, (int) ( $opts['offset'] ?? 0 ) );
 		unset( $opts['limit'], $opts['offset'] );
-		$owners = array_values( array_unique( array_map( static fn ( array $row ) => (int) $source_for( $row )[ $pk ], $rows ) ) );
 		$linked = array();
-		foreach ( $this->links()->links( $join, $from, $owners ) as $link ) {
-			$linked[ $link[ $from ] ][] = $link[ $to ];
+		$spec   = $this->schema->collection( $collection );
+		$reused = false;
+		if ( 'owner_id' === $from && ( $spec['columns'][ $name ]['type'] ?? null ) === 'refList'
+			&& ( $spec['columns'][ $name ]['references']['join'] ?? null ) === $join ) {
+			$all_loaded = true;
+			foreach ( $rows as $row ) {
+				$src = $source_for( $row );
+				if ( ! array_key_exists( $name, $src ) || ! is_array( $src[ $name ] ) ) {
+					$all_loaded = false;
+					break;
+				}
+				$linked[ (int) $src[ $pk ] ] = array_map( 'intval', $src[ $name ] );
+			}
+			$reused = $all_loaded;
+		}
+		if ( ! $reused ) {
+			$linked = array();
+			$owners = array_values( array_unique( array_map( static fn ( array $row ) => (int) $source_for( $row )[ $pk ], $rows ) ) );
+			foreach ( $this->links()->links( $join, $from, $owners ) as $link ) {
+				$linked[ $link[ $from ] ][] = $link[ $to ];
+			}
 		}
 		$target   = $this->schema->collection( $rel['collection'] );
 		$child_pk = $target['primaryKey'];
@@ -1007,13 +1026,14 @@ final class Db {
 		// Read transforms may remove a foreign key; keep linkage private while attaching relations.
 		$sources    = array_column( $decoded, null, $spec['primaryKey'] );
 		$source_for = static fn ( array $row ): array => $sources[ $row[ $spec['primaryKey'] ] ];
+		$media_cols = array();
 		foreach ( $with as $name => $opts ) {
 			$name      = (string) $name;
 			$rptr      = $ptr . HttpError::seg( $name );
 			$media_col = $spec['columns'][ $name ] ?? null;
 			if ( null !== $media_col && in_array( $media_col['type'], array( 'media', 'mediaList' ), true ) ) {
 				if ( true === $opts ) {
-					$rows = $this->populate_media( $rows, $name, 'mediaList' === $media_col['type'] );
+					$media_cols[ $name ] = 'mediaList' === $media_col['type'];
 				} elseif ( false !== $opts && null !== $opts ) {
 					throw HttpError::invalidQuery( 'Media columns take `true`', $rptr );
 				}
@@ -1028,7 +1048,7 @@ final class Db {
 				throw HttpError::invalidQuery( 'Relation options must be true or an object', $rptr );
 			}
 			if ( isset( $rel['through'] ) ) {
-				$rows = $this->attach_through( $rows, $name, $rel, $opts, $rptr, $viewer, $source_for, $spec['primaryKey'] );
+				$rows = $this->attach_through( $collection, $rows, $name, $rel, $opts, $rptr, $viewer, $source_for, $spec['primaryKey'] );
 				continue;
 			}
 			// A `many` relation between localized collections resolves per parent (§7.3): a parent's
@@ -1091,6 +1111,9 @@ final class Db {
 			}
 			unset( $row );
 		}
+		if ( array() !== $media_cols ) {
+			$rows = $this->populate_media_columns( $rows, $media_cols );
+		}
 
 		return $rows;
 	}
@@ -1099,27 +1122,36 @@ final class Db {
 		return $this->schema->locales() !== null && ( $this->schema->collection( $collection )['localized'] ?? false );
 	}
 
-	private function populate_media( array $rows, string $col, bool $list ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.listFound -- Preserve the existing PHP parameter name.
+	/**
+	 * Batch-hydrate all requested media/mediaList columns across `$rows` in a single `getMany()` call.
+	 *
+	 * @param array<string, bool> $media_cols column name => true for mediaList, false for media
+	 */
+	private function populate_media_columns( array $rows, array $media_cols ): array {
 		$ids = array();
 		foreach ( $rows as $row ) {
-			if ( ! array_key_exists( $col, $row ) ) {
-				continue;
-			}
-			foreach ( $list ? ( $row[ $col ] ?? array() ) : array( $row[ $col ] ) as $id ) {
-				if ( null !== $id ) {
-					$ids[ $id ] = true;
+			foreach ( $media_cols as $col => $list ) {
+				if ( ! array_key_exists( $col, $row ) ) {
+					continue;
+				}
+				foreach ( $list ? ( $row[ $col ] ?? array() ) : array( $row[ $col ] ) as $id ) {
+					if ( null !== $id ) {
+						$ids[ $id ] = true;
+					}
 				}
 			}
 		}
 		$media = $this->media->getMany( array_keys( $ids ) );
 		foreach ( $rows as &$row ) {
-			if ( ! array_key_exists( $col, $row ) ) {
-				continue;
-			}
-			if ( $list ) {
-				$row[ $col ] = null === $row[ $col ] ? null : array_values( array_filter( array_map( static fn ( $id ) => $media[ $id ] ?? null, $row[ $col ] ) ) );
-			} else {
-				$row[ $col ] = null === $row[ $col ] ? null : ( $media[ $row[ $col ] ] ?? null );
+			foreach ( $media_cols as $col => $list ) {
+				if ( ! array_key_exists( $col, $row ) ) {
+					continue;
+				}
+				if ( $list ) {
+					$row[ $col ] = null === $row[ $col ] ? null : array_values( array_filter( array_map( static fn ( $id ) => $media[ $id ] ?? null, $row[ $col ] ) ) );
+				} else {
+					$row[ $col ] = null === $row[ $col ] ? null : ( $media[ $row[ $col ] ] ?? null );
+				}
 			}
 		}
 		unset( $row );
@@ -2591,7 +2623,7 @@ final class Db {
 			$opts['deleted'] = $deleted;
 		}
 		$q   = Sql::select( $this->schema, $this->store, $collection, $opts, forUpdate: $for_update );
-		$raw = $this->with_links( $collection, $this->store->select( $collection, $q ), forUpdate: $for_update )[0] ?? throw new \RuntimeException( "Row $collection/$pk vanished after write" );
+		$raw = $this->with_links( $collection, $this->store->select( $collection, $q ), forUpdate: $for_update, encode_json: true )[0] ?? throw new \RuntimeException( "Row $collection/$pk vanished after write" );
 		$raw = array_intersect_key( $raw, $spec['columns'] );
 
 		return array( Schema::decodeRow( $spec['columns'], $raw ), $raw );
@@ -3102,8 +3134,4 @@ final class Db {
 	private static function key( mixed $v ): string {
 		return is_string( $v ) ? 's' . $v : 'n' . Js::str( $v );
 	}
-}
-
-function db(): Db {
-	return Db::instance();
 }

@@ -18,6 +18,19 @@ final class ColumnRef {
 		public readonly string $kind,
 		/** Optional shared join key (e.g. 'meta'): columns with the same key share one JOIN and alias. */
 		public readonly string $join_key = '',
+		/** Optional raw column expression when `expr` wraps it in `NULLIF(col, 0)` (e.g. `{a}.post_author`). */
+		public readonly string $zero_is_null = '',
+		/**
+		 * Optional mapping for sargable CASE-mapped columns (e.g. `{a}.post_status`):
+		 * `['col' => string, 'map' => array<string, string>, 'else' => string]`.
+		 *
+		 * @var ?array{col: string, map: array<string, string>, else: string}
+		 */
+		public readonly ?array $case_map = null,
+		/** Optional sargable ORDER BY expression when the query already constrains `post_status = 'publish'`. */
+		public readonly string $published_order_expr = '',
+		/** Optional SELECT-only projection expression (e.g. `.000L` local-time sentinel decoded in PHP). */
+		public readonly string $select_expr = '',
 	) {
 	}
 

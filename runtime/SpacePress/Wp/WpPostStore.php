@@ -174,7 +174,16 @@ final class WpPostStore implements Store {
 			$this->visibility           = array();
 			$this->visibilityGeneration = CoreAccess::generation(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
-		$key = serialize( array( $collection, $viewer->user, $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null, $this->readPassword, $forSelect, $this->trashVisible, $this->passwordPostId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
+		$user_key   = null === $viewer->user ? '-' : ( (string) ( $viewer->user['id'] ?? '' ) . ':' . (string) ( $viewer->user['role'] ?? '' ) );
+		$raw_cookie = $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null;
+		$cookie_key = is_string( $raw_cookie ) ? 's:' . $raw_cookie : '-';
+		$proof      = $this->readPassword; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$proof_key  = null === $proof
+			? '-'
+			: ( $proof['collection'] . "\0" . ( $proof['viewer']->user === $viewer->user ? '1' : '0' ) . "\0" . $proof['password'] );
+		$key        = $collection . "\0" . $user_key . "\0" . $cookie_key . "\0" . $proof_key . "\0"
+			. ( $forSelect ? '1' : '0' ) . ( $this->trashVisible ? '1' : '0' ) . "\0" // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
+			. ( null === $this->passwordPostId ? '-' : (string) $this->passwordPostId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		if ( array_key_exists( $key, $this->visibility ) ) {
 			return $this->visibility[ $key ];
 		}
@@ -226,8 +235,8 @@ final class WpPostStore implements Store {
 		$editable          = array();
 		$acceptedPasswords = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$posts             = $this->db->run(
-			'SELECT ID, post_password FROM `' . $this->db->wpdb()->posts . '` WHERE post_type = ? AND ' . $statusFilter . ' AND HEX(post_password) NOT IN (?, ?)', // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			array( $type, ...$public->params ),
+			'SELECT ID, post_password FROM `' . $this->db->wpdb()->posts . '` WHERE post_type = ? AND ' . $statusFilter . " AND NOT ((post_password = '' AND LENGTH(post_password) = 0) OR (post_password = '0' AND LENGTH(post_password) = 1))", // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			array( $type ),
 		);
 		if ( array() === $posts && null !== $stamp ) {
 			wp_cache_set( $key, $stamp, 'posts', 5 * MINUTE_IN_SECONDS );
@@ -267,7 +276,7 @@ final class WpPostStore implements Store {
 		}
 		// A password proof still has to match the row when SQL reads it. Editors may read the
 		// rows they can edit independently of which password those rows hold.
-		$passwords = self::password_predicate( array( ...$public->params, ...array_map( 'strval', array_keys( array_filter( $acceptedPasswords ) ) ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$passwords = self::password_predicate( array( '', '30', ...array_map( 'strval', array_keys( array_filter( $acceptedPasswords ) ) ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( array() === $editable ) {
 			return array( $passwords );
 		}
@@ -397,6 +406,20 @@ final class WpPostStore implements Store {
 
 	/** @param list<string> $accepted */
 	private static function password_predicate( array $accepted ): \SpacePress\SqlPredicate {
+		// Byte-exact public checks avoid HEX() string allocation on every row while rejecting
+		// PAD-SPACE collation matches such as ' ' or '0 ' across MySQL collations and SQLite.
+		$public_sql = "({a}.post_password = '' AND LENGTH({a}.post_password) = 0) OR ({a}.post_password = '0' AND LENGTH({a}.post_password) = 1)";
+		$extras     = array_values( array_diff( $accepted, array( '', '30' ) ) );
+		if ( array() === $extras && in_array( '', $accepted, true ) && in_array( '30', $accepted, true ) ) {
+			return new \SpacePress\SqlPredicate( $public_sql, array() );
+		}
+		if ( in_array( '', $accepted, true ) && in_array( '30', $accepted, true ) ) {
+			return new \SpacePress\SqlPredicate(
+				$public_sql . ' OR HEX({a}.post_password) IN (' . implode( ', ', array_fill( 0, count( $extras ), '?' ) ) . ')',
+				$extras,
+			);
+		}
+
 		return new \SpacePress\SqlPredicate( 'HEX({a}.post_password) IN (' . implode( ', ', array_fill( 0, count( $accepted ), '?' ) ) . ')', $accepted );
 	}
 
@@ -480,22 +503,47 @@ final class WpPostStore implements Store {
 				$col === ( $spec['content'] ?? null ) => new ColumnRef( '{a}.post_content', '', '', 'scalar' ), // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 				$col === ( $spec['slug'] ?? null ) => new ColumnRef( '{a}.post_name', '', '', 'scalar' ), // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 				$col === ( $spec['excerpt'] ?? null ) => new ColumnRef( "NULLIF({a}.post_excerpt, '')", '', "NULLIF({a}.post_excerpt, '')", 'scalar' ), // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				$system && 'parent' === $col && ( $spec['hierarchical'] ?? false ) => new ColumnRef( 'NULLIF({a}.post_parent, 0)', '', 'NULLIF({a}.post_parent, 0)', 'scalar' ),
+				$system && 'parent' === $col && ( $spec['hierarchical'] ?? false ) => new ColumnRef( 'NULLIF({a}.post_parent, 0)', '', 'NULLIF({a}.post_parent, 0)', 'scalar', '', '{a}.post_parent' ),
 				$system && 'order' === $col && ( $spec['hierarchical'] ?? false ) => new ColumnRef( '{a}.menu_order', '', '{a}.menu_order', 'scalar' ),
-				$system && 'status' === $col => new ColumnRef( "CASE {a}.post_status WHEN 'publish' THEN 'published' WHEN 'future' THEN 'scheduled' ELSE 'draft' END", '', '', 'scalar' ),
+				$system && 'status' === $col => new ColumnRef(
+					"CASE {a}.post_status WHEN 'publish' THEN 'published' WHEN 'future' THEN 'scheduled' ELSE 'draft' END",
+					'',
+					'',
+					'scalar',
+					'',
+					'',
+					array(
+						'col'  => '{a}.post_status',
+						'map'  => array(
+							'published' => 'publish',
+							'scheduled' => 'future',
+						),
+						'else' => 'draft',
+					),
+				),
 				$system && 'uid' === $col => new ColumnRef( $v, "LEFT JOIN `$postmeta` {j} ON {j}.post_id = {a}.ID AND {j}.meta_key = '" . self::UID_META . "'", $v, 'scalar' ),
-				$system && 'author' === $col => new ColumnRef( 'NULLIF({a}.post_author, 0)', '', 'NULLIF({a}.post_author, 0)', 'scalar' ),
+				$system && 'author' === $col => new ColumnRef( 'NULLIF({a}.post_author, 0)', '', 'NULLIF({a}.post_author, 0)', 'scalar', '', '{a}.post_author' ),
 				$system && 'createdAt' === $col => new ColumnRef(
 					"CASE WHEN {a}.post_date_gmt <> '0000-00-00 00:00:00' THEN " . $this->dialect->isoTimestamp( '{a}.post_date_gmt' ) . ' ELSE ' . $this->dialect->isoTimestamp( '{a}.post_date' ) . ' END',
 					'',
 					"CASE WHEN {a}.post_date_gmt <> '0000-00-00 00:00:00' THEN {a}.post_date_gmt ELSE {a}.post_date END",
 					'scalar',
+					'',
+					'',
+					null,
+					'',
+					"CASE WHEN {a}.post_date_gmt <> '0000-00-00 00:00:00' THEN " . $this->dialect->isoTimestamp( '{a}.post_date_gmt' ) . ' ELSE ' . str_replace( '.000Z', '.000L', $this->dialect->isoTimestamp( '{a}.post_date' ) ) . ' END',
 				),
 				$system && 'updatedAt' === $col => new ColumnRef(
 					"CASE WHEN {a}.post_modified_gmt <> '0000-00-00 00:00:00' THEN " . $this->dialect->isoTimestamp( '{a}.post_modified_gmt' ) . ' ELSE ' . $this->dialect->isoTimestamp( '{a}.post_modified' ) . ' END',
 					'',
 					"CASE WHEN {a}.post_modified_gmt <> '0000-00-00 00:00:00' THEN {a}.post_modified_gmt ELSE {a}.post_modified END",
 					'scalar',
+					'',
+					'',
+					null,
+					'',
+					"CASE WHEN {a}.post_modified_gmt <> '0000-00-00 00:00:00' THEN " . $this->dialect->isoTimestamp( '{a}.post_modified_gmt' ) . ' ELSE ' . str_replace( '.000Z', '.000L', $this->dialect->isoTimestamp( '{a}.post_modified' ) ) . ' END',
 				),
 				$system && 'deletedAt' === $col => $includeDeleted // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					? new ColumnRef(
@@ -526,6 +574,10 @@ final class WpPostStore implements Store {
 					'',
 					"NULLIF({a}.post_date_gmt, '0000-00-00 00:00:00')",
 					'scalar',
+					'',
+					'',
+					null,
+					'{a}.post_date_gmt',
 				),
 				'integer' === $type, 'media' === $type, 'file' === $type => new ColumnRef( $v, $m( $col ), "CAST($v AS SIGNED)", 'scalar' ),
 				'real' === $type => new ColumnRef( $v, $m( $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
@@ -648,36 +700,31 @@ final class WpPostStore implements Store {
 				}
 			}
 		}
-		$needsGmtCheck = ( array_key_exists( 'createdAt', $rows[0] ) || array_key_exists( 'updatedAt', $rows[0] ) ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			&& ( '' !== (string) get_option( 'timezone_string', '' ) || 0.0 !== (float) get_option( 'gmt_offset', 0 ) );
-		if ( $needsGmtCheck ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			$ids = array_values( array_unique( array_map( 'intval', array_column( $rows, $pk ) ) ) );
-			if ( array() !== $ids ) {
-				$in   = implode( ', ', array_fill( 0, count( $ids ), '?' ) );
-				$zero = $this->db->run(
-					'SELECT ID, post_date, post_date_gmt, post_modified, post_modified_gmt FROM `' . $this->db->wpdb()->posts . "` WHERE ID IN ($in) AND (post_date_gmt = '0000-00-00 00:00:00' OR post_modified_gmt = '0000-00-00 00:00:00')",
-					$ids,
-				);
-				if ( array() !== $zero ) {
-					$byId = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					foreach ( $zero as $z ) {
-						$byId[ (int) $z['ID'] ] = $z; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$has_created = array_key_exists( 'createdAt', $rows[0] );
+		$has_updated = array_key_exists( 'updatedAt', $rows[0] );
+		if ( $has_created || $has_updated ) {
+			$non_utc = null;
+			foreach ( $rows as &$row ) {
+				if ( $has_created && is_string( $row['createdAt'] ?? null ) && str_ends_with( $row['createdAt'], 'L' ) ) {
+					$non_utc ??= '' !== (string) get_option( 'timezone_string', '' ) || 0.0 !== (float) get_option( 'gmt_offset', 0 );
+					if ( $non_utc && '0000-00-00T00:00:00.000L' !== $row['createdAt'] ) {
+						$local            = substr( $row['createdAt'], 0, 10 ) . ' ' . substr( $row['createdAt'], 11, 8 );
+						$row['createdAt'] = str_replace( ' ', 'T', get_gmt_from_date( $local ) ) . '.000Z';
+					} else {
+						$row['createdAt'] = substr( $row['createdAt'], 0, -1 ) . 'Z';
 					}
-					foreach ( $rows as &$row ) {
-						$z = $byId[ (int) ( $row[ $pk ] ?? 0 ) ] ?? null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-						if ( null === $z ) {
-							continue;
-						}
-						if ( array_key_exists( 'createdAt', $row ) && '0000-00-00 00:00:00' === $z['post_date_gmt'] && '0000-00-00 00:00:00' !== $z['post_date'] ) {
-							$row['createdAt'] = str_replace( ' ', 'T', get_gmt_from_date( (string) $z['post_date'] ) ) . '.000Z';
-						}
-						if ( array_key_exists( 'updatedAt', $row ) && '0000-00-00 00:00:00' === $z['post_modified_gmt'] && '0000-00-00 00:00:00' !== $z['post_modified'] ) {
-							$row['updatedAt'] = str_replace( ' ', 'T', get_gmt_from_date( (string) $z['post_modified'] ) ) . '.000Z';
-						}
+				}
+				if ( $has_updated && is_string( $row['updatedAt'] ?? null ) && str_ends_with( $row['updatedAt'], 'L' ) ) {
+					$non_utc ??= '' !== (string) get_option( 'timezone_string', '' ) || 0.0 !== (float) get_option( 'gmt_offset', 0 );
+					if ( $non_utc && '0000-00-00T00:00:00.000L' !== $row['updatedAt'] ) {
+						$local            = substr( $row['updatedAt'], 0, 10 ) . ' ' . substr( $row['updatedAt'], 11, 8 );
+						$row['updatedAt'] = str_replace( ' ', 'T', get_gmt_from_date( $local ) ) . '.000Z';
+					} else {
+						$row['updatedAt'] = substr( $row['updatedAt'], 0, -1 ) . 'Z';
 					}
-					unset( $row );
 				}
 			}
+			unset( $row );
 		}
 
 		return $rows;

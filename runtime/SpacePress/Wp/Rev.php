@@ -292,7 +292,7 @@ final class Rev {
 			}
 			$revs     = array();
 			$revTable = $db->prefix() . 'sp__revisions'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			if ( $db->run( 'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', array( $revTable ) ) !== array() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			if ( $db->hasTable( $revTable ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$strIds = array_map( 'strval', array_keys( $rows ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				foreach ( $db->run( "SELECT `pk`, MAX(`id`) AS id FROM `$revTable` WHERE `collection` = ? AND `pk` IN ({$in($strIds)}) GROUP BY `pk`", array( $collection, ...$strIds ) ) as $r ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.InterpolatedVariableNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					$k          = $intPk ? (int) $r['pk'] : (string) $r['pk']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -337,13 +337,13 @@ final class Rev {
 		// the item, told apart by the name they are stored under. Nothing is staged for most items.
 		// The names are listed too, so the database can find the rows by `post_name`'s index, as
 		// each item's own read did, whatever number of revisions an item has.
-		$names     = static fn ( array $of ): array => array( ...array_map( static fn ( int $id ): string => $id . '-revision-v1', $of ), ...array_map( array( WpPostStore::class, 'stagedName' ), $of ) );
+		$name_list = array( ...array_map( static fn ( int $id ): string => $id . '-revision-v1', $ids ), ...array_map( array( WpPostStore::class, 'stagedName' ), $ids ) );
 		$revisions = $holding = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 		foreach ( $db->run(
 			"SELECT post_parent, MAX(CASE WHEN post_name = CONCAT(post_parent, '-revision-v1') THEN ID ELSE 0 END) AS revision,"
 			. ' MAX(CASE WHEN post_name = CONCAT(post_parent, ?) THEN ID ELSE 0 END) AS staged'
-			. " FROM `{$wpdb->posts}` WHERE post_parent IN ({$in($ids)}) AND post_type = 'revision' AND post_name IN ({$in($names($ids))}) GROUP BY post_parent",
-			array( WpPostStore::STAGED_SUFFIX, ...$ids, ...$names( $ids ) ),
+			. " FROM `{$wpdb->posts}` WHERE post_parent IN ({$in($ids)}) AND post_type = 'revision' AND post_name IN ({$in($name_list)}) GROUP BY post_parent",
+			array( WpPostStore::STAGED_SUFFIX, ...$ids, ...$name_list ),
 		) as $row ) {
 			$revisions[ (int) $row['post_parent'] ] = (int) $row['revision'];
 			if ( (int) $row['staged'] > 0 ) {

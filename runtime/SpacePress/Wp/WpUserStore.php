@@ -342,7 +342,7 @@ final class WpUserStore implements Store {
 	}
 
 	private function identity_table( string $table ): bool {
-		return $this->db->run( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', array( $table ) ) !== array();
+		return $this->db->hasTable( $table );
 	}
 
 	public function select( string $collection, array $q ): array {

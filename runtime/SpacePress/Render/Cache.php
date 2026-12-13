@@ -290,6 +290,15 @@ final class Cache {
 		if ( ! $store instanceof CompositeStore ) {
 			return false;
 		}
+		// Fast path for already-recorded query variants whose read set is unchanged and whose
+		// freshness timestamp does not need bumping: avoids synchronous GET_LOCK/RELEASE_LOCK RTTs.
+		// Reads from primary so replica lag can never skip a needed write and lose a cache purge.
+		$wanted          = self::wanted_rows( $reads, $also, true );
+		[$stored, $seen] = self::stored_rows( $url, true );
+		if ( array() !== $stored && array_diff_key( $wanted, $stored ) === array() && array_diff_key( $stored, $wanted ) === array()
+			&& null !== $seen && $seen >= self::ago( self::window() ) ) {
+			return true;
+		}
 		// The limit counts URLs across rows. Admit variants under the same lock even when two
 		// requests with different query strings arrive at the last free slot. The limit is per
 		// path, so the lock is too: a variant of one page never waits on another page's. Paths
@@ -297,7 +306,7 @@ final class Cache {
 		$bucket = crc32( substr( $url, 0, (int) strpos( $url, '?' ) ) ) % self::LOCK_BUCKETS;
 		$lock   = 'sp:page-variants:' . substr( hash( 'sha256', DB_NAME . ':' . $store->db->prefix() . ':' . $bucket ), 0, 40 );
 		try {
-			return $store->db->locked( $lock, 0, static fn (): bool => self::record_url( $url, $reads, $also, true ) );
+			return $store->db->locked( $lock, 0, static fn (): bool => self::record_url( $url, $reads, $also, true, $wanted ) );
 		} catch ( LockBusy ) {
 			return false;
 		} catch ( \RuntimeException $error ) {
@@ -308,38 +317,54 @@ final class Cache {
 		}
 	}
 
-	private static function record_url( string $url, array $reads, array $also, bool $variant ): bool {
-		$rows = array();
+	/**
+	 * @param array<string, array{ids: list<int|string>, listed: bool}> $reads
+	 * @param list<string>                                             $also
+	 * @return array<string, array{string, string}>
+	 */
+	private static function wanted_rows( array $reads, array $also, bool $variant ): array {
+		$wanted = array();
 		foreach ( $reads as $kind => $read ) {
 			if ( $read['listed'] || count( $read['ids'] ) > self::MAX_IDS ) {
-				$rows[] = array( $kind, '*' );
+				$wanted[ $kind . "\0*" ] = array( (string) $kind, '*' );
 			}
 			if ( count( $read['ids'] ) <= self::MAX_IDS ) {
 				foreach ( $read['ids'] as $id ) {
-					$rows[] = array( $kind, (string) $id );
+					$item                           = (string) $id;
+					$wanted[ $kind . "\0" . $item ] = array( (string) $kind, $item );
 				}
 			}
 		}
 		foreach ( $also as $key ) {
-			$rows[] = array( $key, '*' );
+			$wanted[ $key . "\0*" ] = array( $key, '*' );
 		}
 		if ( $variant ) {
 			// Count an admitted query URL even if this render read no data.
-			$rows[] = array( '', '*' );
+			$wanted["\0*"] = array( '', '*' );
 		}
-		$wanted = array();
-		foreach ( $rows as [$kind, $item] ) {
-			$wanted[ $kind . "\0" . $item ] = array( $kind, $item );
-		}
-		$now = gmdate( 'Y-m-d\TH:i:s.000\Z' );
-		// The same reads as the URL's last render (the usual case: a page re-rendered after its cache
-		// window): nothing to write.
+
+		return $wanted;
+	}
+
+	/** @return array{array<string, true>, ?string} */
+	private static function stored_rows( string $url, bool $on_primary = false ): array {
 		$stored = array();
 		$seen   = null;
-		foreach ( self::run( 'SELECT "kind", "item", "seenAt" FROM {reads} WHERE "url" = ?', array( $url ) ) as $row ) {
+		foreach ( self::run( 'SELECT "kind", "item", "seenAt" FROM {reads} WHERE "url" = ?', array( $url ), $on_primary ) as $row ) {
 			$stored[ $row['kind'] . "\0" . $row['item'] ] = true;
 			$seen = null === $seen ? (string) $row['seenAt'] : min( $seen, (string) $row['seenAt'] );
 		}
+
+		return array( $stored, $seen );
+	}
+
+	/** @param ?array<string, array{string, string}> $wanted */
+	private static function record_url( string $url, array $reads, array $also, bool $variant, ?array $wanted = null ): bool {
+		$wanted ??= self::wanted_rows( $reads, $also, $variant );
+		$now      = gmdate( 'Y-m-d\TH:i:s.000\Z' );
+		// The same reads as the URL's last render (the usual case: a page re-rendered after its cache
+		// window): nothing to write.
+		[$stored, $seen] = self::stored_rows( $url, true );
 		if ( array_diff_key( $wanted, $stored ) === array() && array_diff_key( $stored, $wanted ) === array() ) {
 			// A query variant still being rendered keeps its place among its path's variants.
 			if ( $variant && null !== $seen && $seen < self::ago( self::window() ) ) {
@@ -490,12 +515,14 @@ final class Cache {
 	}
 
 	/** @param list<int|float|string|null> $params @return list<array<string, mixed>> */
-	private static function run( string $sql, array $params ): array {
+	private static function run( string $sql, array $params, bool $on_primary = false ): array {
 		$store = db()->store();
 		if ( ! $store instanceof CompositeStore ) {
 			return array();
 		}
-		$sql = str_replace( '{reads}', '"' . $store->db->prefix() . 'sp__app_reads"', $sql );
-		return $store->db->run( str_replace( '"', '`', $sql ), $params );
+		$table = $store->db->prefix() . 'sp__app_reads';
+		$sql   = str_replace( '"', '`', str_replace( '{reads}', '"' . $table . '"', $sql ) );
+
+		return $on_primary ? $store->db->run_on_primary( $sql, $params, $table ) : $store->db->run( $sql, $params );
 	}
 }

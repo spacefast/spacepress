@@ -52,6 +52,23 @@ function sp_admin_register_field_collection( $id, $kind, $name, $fields, $fields
 }
 
 /**
+ * Ensure built-in field collections are loaded and registered on demand.
+ */
+function sp_admin_ensure_field_collections() {
+	static $ensured = false;
+	if ( $ensured ) {
+		return;
+	}
+	$ensured = true;
+	if ( function_exists( 'sp_admin_load_build_index' ) ) {
+		sp_admin_load_build_index();
+	}
+	if ( function_exists( 'wp_plugin_build_apps_register_field_collections' ) ) {
+		wp_plugin_build_apps_register_field_collections();
+	}
+}
+
+/**
  * Get field collections for a specific entity kind and name.
  *
  * @param string $kind Entity kind (postType, taxonomy, user, etc.).
@@ -60,6 +77,7 @@ function sp_admin_register_field_collection( $id, $kind, $name, $fields, $fields
  */
 function sp_admin_get_field_collections( $kind, $name ) {
 	global $sp_admin_field_collections;
+	sp_admin_ensure_field_collections();
 
 	$matching_collections = array();
 
@@ -85,5 +103,6 @@ function sp_admin_get_field_collections( $kind, $name ) {
  */
 function sp_admin_get_all_field_collections() {
 	global $sp_admin_field_collections;
+	sp_admin_ensure_field_collections();
 	return $sp_admin_field_collections ?? array();
 }

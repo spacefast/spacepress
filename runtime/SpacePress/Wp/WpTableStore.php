@@ -266,30 +266,11 @@ final class WpTableStore implements Store, Links {
 
 	public function hasRevisionsTable(): bool {
 		// On the writer an open transaction uses: a replica may not have the table yet.
-		return $this->db->onTransactionHandle(
-			fn (): array => $this->db->run(
-				'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
-				array( $this->db->prefix() . 'sp__revisions' ),
-			)
-		) !== array();
+		return $this->db->hasTable( $this->db->prefix() . 'sp__revisions', true );
 	}
 
 	public function latestSchemaMigration(): ?string {
-		$ledger = $this->db->prefix() . 'sp__migrations';
-		if ( $this->db->run( 'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', array( $ledger ) ) === array() ) {
-			return null;
-		}
-		$has_kind    = $this->db->run(
-			'SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?',
-			array( $ledger, 'kind' ),
-		) !== array();
-		$kind_clause = $has_kind ? " AND `kind` = 'schema'" : '';
-		$rows        = $this->db->run(
-			"SELECT `id` FROM `$ledger` WHERE `app` = ? AND `id` NOT LIKE '%:%'{$kind_clause} ORDER BY `applied_at` DESC, `id` DESC LIMIT 1",
-			array( $this->schema->name() ),
-		);
-
-		return isset( $rows[0]['id'] ) ? (string) $rows[0]['id'] : null;
+		return $this->db->latestSchemaMigration( $this->db->prefix() . 'sp__migrations', $this->schema->name() );
 	}
 
 	public function revisions( string $collection, int|string $pk ): array {

@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+namespace SpacePress;
+
 $__sp_classmap = is_file( __DIR__ . '/classmap.php' ) ? require __DIR__ . '/classmap.php' : array();
 
 spl_autoload_register(
@@ -28,7 +30,11 @@ spl_autoload_register(
 );
 unset( $__sp_classmap );
 
-// Db.php also defines the function SpacePress\db(); functions cannot be autoloaded.
-require_once __DIR__ . '/Db.php';
+if ( ! function_exists( __NAMESPACE__ . '\\db' ) ) {
+	/** Returns the active SpacePress database instance (autoloads Db.php on first use). */
+	function db(): Db {
+		return Db::instance();
+	}
+}
 
-\SpacePress\Features::register();
+Features::register();

@@ -92,7 +92,8 @@ $rules_after_deactivate = get_option( 'rewrite_rules' );
 eq( 'deactivation removes admin rewrite rule from rewrite_rules', isset( $rules_after_deactivate[ SP_ADMIN_REWRITE_REGEX ] ), false );
 eq( 'deactivation clears sp_admin_rewrite option', get_option( SP_ADMIN_REWRITE_OPTION ), false );
 
-// Static build/index.php pre-discovery registers routes, widgets, and field collections without glob/json_decode.
+// Static build/index.php is deferred until sp_admin_init, classic screens, or field-collection reads.
+eq( 'build/index.php is not eagerly loaded before sp_admin_init', function_exists( 'wp_plugin_build_apps_discover_field_collections' ), false );
 global $wp_admin_bar;
 require_once ABSPATH . WPINC . '/class-wp-admin-bar.php';
 $wp_admin_bar = new WP_Admin_Bar();
@@ -206,5 +207,9 @@ check( 'admin.php does not modulepreload dynamic-only ai-agent on collection-lis
 check( 'admin.php does not modulepreload dynamic-only lazy-editor on collection-list', preg_match( '#<link[^>]+rel="modulepreload"[^>]+packages/lazy-editor/index\.js#', $admin_html ) === 0 );
 
 check( 'collection route does not flash the admin home', ! str_contains( $admin_html, '<h1>SpacePress</h1>' ) && ! str_contains( $admin_html, 'build/home.css' ) );
+
+// Lazy build/index.php and field-collection loading: rest_api_init does not eagerly include the 68 field files.
+eq( 'rest_api_init does not eagerly include field collections', has_action( 'rest_api_init', 'wp_plugin_build_apps_register_field_collections' ), false );
+check( 'sp_admin_get_field_collections resolves built-in collections on demand', count( sp_admin_get_field_collections( 'postType', 'post' ) ) >= 1 );
 
 finish( 'admin_boot' );

@@ -16,25 +16,44 @@ final class Seam {
 		};
 	}
 
+	/** @var ?\WeakMap<Schema, array<string, array{fields: array, hidden: list<string>, relations: array<string, array{shape: array{type: string, collection: string}, is_col: bool, is_ref_list: bool}>}>> */
+	private static ?\WeakMap $row_meta = null;
+
 	public static function toPhp( mixed $value, ?array $shape = null ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		self::acyclic( $value, new \SplObjectStorage(), new \SplObjectStorage() );
+		if ( null === $value || is_string( $value ) || is_int( $value ) || is_float( $value ) || is_bool( $value ) ) {
+			$type = is_string( $shape['type'] ?? null ) ? $shape['type'] : null;
+			if ( 'query' !== $type && 'sync' !== $type ) {
+				return $value;
+			}
+		}
+		$stack = null;
+		$done  = null;
+		self::acyclic( $value, $stack, $done );
 		return self::runtime_value( $value, $shape );
 	}
 
-	private static function acyclic( mixed $value, \SplObjectStorage $stack, \SplObjectStorage $done ): void {
+	private static function acyclic( mixed $value, ?\SplObjectStorage &$stack, ?\SplObjectStorage &$done ): void {
 		if ( $value instanceof JsObject || $value instanceof JsArray ) {
+			$stack ??= new \SplObjectStorage();
+			$done  ??= new \SplObjectStorage();
 			if ( $stack->offsetExists( $value ) ) {
 				throw HttpError::invalidInput( 'Value contains a cycle' ); }
 			if ( $done->offsetExists( $value ) ) {
 				return; }
 			$stack[ $value ] = true;
-			foreach ( self::container( $value ) as $item ) {
-				self::acyclic( $item, $stack, $done ); }
+			foreach ( $value instanceof JsObject ? $value->p : $value->a as $item ) {
+				if ( is_object( $item ) || is_array( $item ) ) {
+					self::acyclic( $item, $stack, $done );
+				}
+			}
 			unset( $stack[ $value ] );
 			$done[ $value ] = true;
 		} elseif ( is_array( $value ) ) {
 			foreach ( $value as $item ) {
-				self::acyclic( $item, $stack, $done ); }
+				if ( is_object( $item ) || is_array( $item ) ) {
+					self::acyclic( $item, $stack, $done );
+				}
+			}
 		}
 	}
 
@@ -193,28 +212,72 @@ final class Seam {
 	public static function rowToJs( string $collection, array $row, array $with = array() ): JsObject { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$schema = Db::instance()->schema();
 		if ( ! $schema->hasCollection( $collection ) ) {
-			return self::media( $row ); }
-		$spec   = $schema->collection( $collection );
-		$fields = $spec['columns'];
+			return self::media( $row );
+		}
+		self::$row_meta ??= new \WeakMap();
+		$per_schema       = self::$row_meta[ $schema ] ?? array();
+		if ( ! isset( $per_schema[ $collection ] ) ) {
+			$spec   = $schema->collection( $collection );
+			$fields = $spec['columns'];
+			$hidden = array();
+			foreach ( $fields as $name => $column ) {
+				if ( $column['hidden'] ?? false ) {
+					$hidden[] = (string) $name;
+				}
+			}
+			$rels = array();
+			foreach ( $spec['relations'] ?? array() as $name => $relation ) {
+				$name          = (string) $name;
+				$rels[ $name ] = array(
+					'shape'       => array(
+						'type'       => 'many' === $relation['kind'] ? 'rows' : 'row',
+						'collection' => $relation['collection'],
+					),
+					'is_col'      => isset( $fields[ $name ] ),
+					'is_ref_list' => ( $fields[ $name ]['type'] ?? null ) === 'refList',
+				);
+			}
+			if ( $spec['localized'] ?? false ) {
+				$fields['translations'] = array( 'type' => 'record' );
+			}
+			$per_schema[ $collection ] = array(
+				'fields'    => $fields,
+				'hidden'    => $hidden,
+				'relations' => $rels,
+			);
+			self::$row_meta[ $schema ] = $per_schema;
+		}
+		$meta = $per_schema[ $collection ];
 		// Compiled app rows follow the authored model. Internal PHP stores keep
 		// hidden metadata (for example translationGroup) for their own work.
-		foreach ( $fields as $name => $column ) {
-			if ( $column['hidden'] ?? false ) {
-				unset( $row[ $name ] ); }
+		foreach ( $meta['hidden'] as $name ) {
+			unset( $row[ $name ] );
 		}
-		foreach ( $spec['relations'] ?? array() as $name => $relation ) {
+		$fields = $meta['fields'];
+		foreach ( $meta['relations'] as $name => $rel ) {
 			// A `ref()` field is its id (a many-ref its ids) until `with` loads the row(s) in its place.
-			$loaded = is_array( $row[ $name ] ?? null ) && ( ( $fields[ $name ]['type'] ?? null ) !== 'refList' || is_array( $row[ $name ][0] ?? null ) );
-			if ( isset( $fields[ $name ] ) && ! $loaded ) {
-				continue; }
-			$fields[ $name ] = array(
-				'type'       => 'many' === $relation['kind'] ? 'rows' : 'row',
-				'collection' => $relation['collection'],
-			);
+			if ( ! array_key_exists( $name, $row ) ) {
+				continue;
+			}
+			$loaded = is_array( $row[ $name ] ) && ( ! $rel['is_ref_list'] || is_array( $row[ $name ][0] ?? null ) );
+			if ( $rel['is_col'] && ! $loaded ) {
+				continue;
+			}
+			$fields[ $name ] = $rel['shape'];
 		}
-		if ( $spec['localized'] ?? false ) {
-			$fields['translations'] = array( 'type' => 'record' ); }
-		return self::toJs( $row, $fields );
+		$out = new JsObject();
+		foreach ( $row as $key => $val ) {
+			if ( is_int( $key ) ) {
+				return self::toJs( $row, $fields );
+			}
+			if ( null === $val || is_string( $val ) || is_int( $val ) || is_float( $val ) || is_bool( $val ) ) {
+				$out->p[ $key ] = $val;
+			} else {
+				$out->p[ $key ] = self::js_value( $val, $fields[ $key ] ?? null, false );
+			}
+		}
+
+		return $out;
 	}
 
 	public static function rowToPhp( string $collection, JsObject|array $row ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.

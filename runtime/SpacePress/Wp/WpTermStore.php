@@ -81,10 +81,10 @@ final class WpTermStore implements Store, Links {
 			$refs[ $col ] = match ( true ) {
 				$col === $spec['primaryKey'] => new ColumnRef( '{a}.term_id', '', '', 'scalar' ),
 				'uid' === $col && ( $def['system'] ?? false ) => new ColumnRef( $v, "LEFT JOIN `{$wpdb->termmeta}` {j} ON {j}.term_id = {a}.term_id AND {j}.meta_key = '_sp_uid'", $v, 'scalar' ),
-				'name' === $col => new ColumnRef( '{j}.name', $terms, '', 'scalar' ),
-				'slug' === $col => new ColumnRef( '{j}.slug', $terms, '', 'scalar' ),
+				'name' === $col => new ColumnRef( '{j}.name', $terms, '', 'scalar', 'terms' ),
+				'slug' === $col => new ColumnRef( '{j}.slug', $terms, '', 'scalar', 'terms' ),
 				'description' === $col => new ColumnRef( '{a}.description', '', '', 'scalar' ),
-				'parent' === $col => new ColumnRef( 'NULLIF({a}.parent, 0)', '', 'NULLIF({a}.parent, 0)', 'scalar' ),
+				'parent' === $col => new ColumnRef( 'NULLIF({a}.parent, 0)', '', 'NULLIF({a}.parent, 0)', 'scalar', '', '{a}.parent' ),
 				'count' === $col => new ColumnRef( '{a}.count', '', '', 'scalar' ),
 				'url' === $col => new ColumnRef( 'NULL', '', '', 'scalar' ), // filled after the query
 				'integer' === $type, 'media' === $type => new ColumnRef( $v, $meta( $col ), "CAST($v AS SIGNED)", 'scalar' ),
@@ -115,7 +115,7 @@ final class WpTermStore implements Store, Links {
 		// A read that selected some columns (`columns`) finishes only those.
 		$lists  = array_keys( array_filter( $spec['columns'], static fn ( array $d, string|int $c ) => 'select' === $d['type'] && array_key_exists( $c, $rows[0] ), ARRAY_FILTER_USE_BOTH ) );
 		$linked = is_string( $spec['url'] ?? null );
-		if ( $linked && array_key_exists( 'url', $rows[0] ) && count( $rows ) > 1 ) {
+		if ( $linked && array_key_exists( 'url', $rows[0] ) && count( $rows ) >= 1 ) {
 			$this->primeLinkTerms( array_column( $rows, $pk ) );
 		}
 		foreach ( $rows as &$row ) {
@@ -313,12 +313,18 @@ final class WpTermStore implements Store, Links {
 		if ( array() === $ids ) {
 			return array();
 		}
-		$column = 'target_id' === $by ? 'l.`target_id`' : 'l.`owner_id`';
-		$rows   = $this->db->run(
-			'SELECT l.`owner_id`, l.`target_id`, l.`position` FROM ' . $this->linkTable( $join ) . " l WHERE $column IN ("
-			. implode( ', ', array_fill( 0, count( $ids ), '?' ) ) . ') ORDER BY l.`owner_id`, l.`position`, l.`target_id`'
+		$wpdb     = $this->db->wpdb();
+		$taxonomy = $this->linkTaxonomy( $join );
+		$column   = 'target_id' === $by ? 'tt.term_id' : 'tr.object_id';
+		$in       = implode( ', ', array_fill( 0, count( $ids ), '?' ) );
+		$rows     = $this->db->run(
+			'SELECT tr.object_id AS `owner_id`, tt.term_id AS `target_id`, tr.term_order AS `position`'
+			. " FROM `{$wpdb->term_relationships}` tr"
+			. " INNER JOIN `{$wpdb->term_taxonomy}` tt ON tt.term_taxonomy_id = tr.term_taxonomy_id"
+			. " WHERE tt.taxonomy = ? AND $column IN ($in)"
+			. ' ORDER BY tr.object_id, tr.term_order, tt.term_id'
 			. ( $forUpdate ? $this->dialect->writeLock() : '' ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			array_values( array_map( 'intval', $ids ) ),
+			array( $taxonomy, ...array_values( array_map( 'intval', $ids ) ) ),
 		);
 
 		return array_map(

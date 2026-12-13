@@ -834,16 +834,26 @@ fn indexes(t: &str, def: &Json) -> Vec<(String, bool, Vec<String>)> {
         ));
     }
     if def["join"].is_object() {
-        out.push(("target_id".into(), false, vec!["target_id".into()]));
+        out.push((
+            "owner_position".into(),
+            false,
+            vec!["owner_id".into(), "position".into(), "target_id".into()],
+        ));
+        out.push((
+            "target_id".into(),
+            false,
+            vec!["target_id".into(), "owner_id".into(), "position".into()],
+        ));
     }
     if def["system"].as_bool() == Some(true) && t == REVISIONS {
-        out.push(("row".into(), false, vec!["collection".into(), "pk".into()]));
         if cols.contains_key("version") {
             out.push((
                 "row_version".into(),
                 true,
                 vec!["collection".into(), "pk".into(), "version".into()],
             ));
+        } else {
+            out.push(("row".into(), false, vec!["collection".into(), "pk".into()]));
         }
     }
     for ix in def["indexes"].as_array().into_iter().flatten() {

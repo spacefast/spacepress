@@ -35,6 +35,8 @@ final class WpMedia implements Media {
 	private static array $failed = array();
 	/** @var array<int, array<string, string>> attachment → SpacePress rendition files core's full pass is about to forget */
 	private static array $replaced = array();
+	/** SpacePress's own `image_downsize` callback, so direct-resize checks detect only external hooks. */
+	private static ?\Closure $image_downsize_cb = null;
 
 	private const TABLE   = '__sp_media';
 	private const COLUMNS = array(
@@ -115,27 +117,23 @@ final class WpMedia implements Media {
 			}
 		);
 		// Native WP Cloud sizes have no local metadata. Let themes request them by name too.
-		add_filter(
-			'image_downsize',
-			static function ( $src, int $id, $name ) {
-				if ( $src || ! is_string( $name ) || ! str_starts_with( $name, 'sp_' ) ) {
-					return $src;
-				}
-				$size = self::sizes()[ substr( $name, 3 ) ] ?? null;
-				$cdn  = $size ? ImageCdn::for_attachment( $id, native_only: true ) : null;
-				if ( null === $cdn ) {
-					return $src;
-				}
-				$meta = wp_get_attachment_metadata( $id );
-				if ( ! isset( $meta['width'], $meta['height'] ) ) {
-					return $src;
-				}
-				$image = $cdn->size( (int) $meta['width'], (int) $meta['height'], $size, self::focalOf( $id ) );
-				return array( $image['url'], $image['width'], $image['height'], $image['width'] !== (int) $meta['width'] || $image['height'] !== (int) $meta['height'] );
-			},
-			10,
-			3
-		);
+		self::$image_downsize_cb ??= static function ( $src, int $id, $name ) {
+			if ( $src || ! is_string( $name ) || ! str_starts_with( $name, 'sp_' ) ) {
+				return $src;
+			}
+			$size = self::sizes()[ substr( $name, 3 ) ] ?? null;
+			$cdn  = $size ? ImageCdn::for_attachment( $id, native_only: true ) : null;
+			if ( null === $cdn ) {
+				return $src;
+			}
+			$meta = wp_get_attachment_metadata( $id );
+			if ( ! isset( $meta['width'], $meta['height'] ) ) {
+				return $src;
+			}
+			$image = $cdn->size( (int) $meta['width'], (int) $meta['height'], $size, self::focalOf( $id ) );
+			return array( $image['url'], $image['width'], $image['height'], $image['width'] !== (int) $meta['width'] || $image['height'] !== (int) $meta['height'] );
+		};
+		add_filter( 'image_downsize', self::$image_downsize_cb, 10, 3 );
 		add_filter(
 			'wp_calculate_image_srcset',
 			static function ( $sources, $dimensions, $src, $meta, $id ) {
@@ -405,11 +403,37 @@ final class WpMedia implements Media {
 		$rows = $this->db->run( $q['sql'], $q['params'] );
 
 		$ids = array_map( 'intval', array_column( $rows, 'id' ) );
-		if ( count( $ids ) > 1 && ! $this->db->inTransaction() ) {
+		if ( array() === $ids ) {
+			return array();
+		}
+		if ( ! $this->db->inTransaction() ) {
 			// row() uses core attachment and metadata APIs. Warm both caches in bulk.
 			_prime_post_caches( $ids, false, true );
+
+			return array_map( fn ( int $id ): array => $this->row( $id ), $ids );
 		}
-		return array_map( $this->row( ... ), $ids );
+		if ( has_filter( 'get_post_metadata' ) || has_filter( 'default_post_metadata' ) || has_filter( 'wp_get_attachment_metadata' ) || has_filter( 'image_get_intermediate_size' ) ) {
+			return array_map( fn ( int $id ): array => $this->row( $id ), $ids );
+		}
+		// Inside a transaction, avoid polluting WP's object cache with uncommitted reads while
+		// still batch-fetching wp_posts + wp_postmeta in 2 queries instead of 2N+1 per-row calls.
+		$wpdb  = $this->db->wpdb();
+		$in    = implode( ', ', array_fill( 0, count( $ids ), '?' ) );
+		$posts = array();
+		foreach ( $this->db->run( "SELECT * FROM `{$wpdb->posts}` WHERE ID IN ($in)", $ids ) as $post_row ) {
+			$posts[ (int) $post_row['ID'] ] = new \WP_Post( (object) $post_row );
+		}
+		$meta = array_fill_keys( $ids, array() );
+		foreach ( $this->db->run( "SELECT post_id, meta_key, meta_value FROM `{$wpdb->postmeta}` WHERE post_id IN ($in) ORDER BY meta_id ASC", $ids ) as $meta_row ) {
+			$meta[ (int) $meta_row['post_id'] ][ (string) $meta_row['meta_key'] ][] = $meta_row['meta_value'];
+		}
+		$uploads = wp_get_upload_dir();
+		$out     = array();
+		foreach ( $ids as $id ) {
+			$out[] = $this->row( $id, $posts[ $id ] ?? null, $meta[ $id ] ?? array(), $uploads );
+		}
+
+		return $out;
 	}
 
 	public function update( int $id, array $patch ): ?array {
@@ -475,21 +499,74 @@ final class WpMedia implements Media {
 		);
 	}
 
-	/** media row: { id, url, mime, size, width, height, alt, filename, createdAt, sizes, focal, author, caption } */
-	private function row( int $id ): array {
-		$post     = get_post( $id );
-		$meta     = wp_get_attachment_metadata( $id ) ?: array(); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-		$file     = (string) get_attached_file( $id, true );
-		$alt      = get_post_meta( $id, '_wp_attachment_image_alt', true );
-		$focal    = self::focalOf( $id );
+	/**
+	 * media row: { id, url, mime, size, width, height, alt, filename, createdAt, sizes, focal, author, caption }
+	 *
+	 * @param ?array<string, list<mixed>> $prefetched_meta
+	 * @param ?array<string, mixed>       $uploads
+	 */
+	private function row( int $id, ?\WP_Post $prefetched_post = null, ?array $prefetched_meta = null, ?array $uploads = null ): array {
+		if ( null !== $prefetched_meta ) {
+			$post       = $prefetched_post;
+			$meta_first = static fn ( string $key ): mixed => isset( $prefetched_meta[ $key ][0] ) ? maybe_unserialize( $prefetched_meta[ $key ][0] ) : '';
+			$raw_meta   = $meta_first( '_wp_attachment_metadata' );
+			$meta       = is_array( $raw_meta ) ? $raw_meta : array();
+			$alt        = $meta_first( '_wp_attachment_image_alt' );
+			$rel        = (string) $meta_first( '_wp_attached_file' );
+			$focal_raw  = $meta_first( self::FOCAL );
+			$focal_dec  = is_string( $focal_raw ) && '' !== $focal_raw ? json_decode( $focal_raw, true ) : null;
+			$focal      = is_array( $focal_dec ) && isset( $focal_dec['x'], $focal_dec['y'] )
+				? array(
+					'x' => $focal_dec['x'],
+					'y' => $focal_dec['y'],
+				)
+				: null;
+			$file       = $rel;
+			if ( '' !== $file && ! str_starts_with( $file, '/' ) && ! preg_match( '|^.:\\\\|', $file ) && is_string( $uploads['basedir'] ?? null ) && '' !== $uploads['basedir'] ) {
+				$file = $uploads['basedir'] . '/' . $file;
+			}
+			$url = '';
+			if ( $post instanceof \WP_Post && 'attachment' === $post->post_type ) {
+				if ( '' !== $rel && is_array( $uploads ) && false === ( $uploads['error'] ?? false ) ) {
+					$basedir = (string) ( $uploads['basedir'] ?? '' );
+					$baseurl = (string) ( $uploads['baseurl'] ?? '' );
+					if ( '' !== $basedir && str_starts_with( $rel, $basedir ) ) {
+						$url = str_replace( $basedir, $baseurl, $rel );
+					} elseif ( str_contains( $rel, 'wp-content/uploads' ) ) {
+						$url = trailingslashit( $baseurl . '/' . _wp_get_attachment_relative_path( $rel ) ) . wp_basename( $rel );
+					} else {
+						$url = $baseurl . '/' . $rel;
+					}
+				}
+				if ( '' === $url ) {
+					$url = (string) $post->guid;
+				}
+				if ( '' !== $url && is_ssl() && ! is_admin() && 'wp-login.php' !== ( $GLOBALS['pagenow'] ?? '' ) ) {
+					$url = set_url_scheme( $url );
+				}
+				$url = (string) apply_filters( 'wp_get_attachment_url', $url, $id );
+			}
+		} else {
+			$post  = get_post( $id );
+			$meta  = wp_get_attachment_metadata( $id ) ?: array(); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+			$file  = (string) get_attached_file( $id, true );
+			$alt   = get_post_meta( $id, '_wp_attachment_image_alt', true );
+			$focal = self::focalOf( $id );
+			$rel   = (string) get_post_meta( $id, '_wp_attached_file', true );
+			$url   = (string) wp_get_attachment_url( $id );
+		}
 		$mime     = (string) $post?->post_mime_type;
-		$rel      = (string) get_post_meta( $id, '_wp_attached_file', true );
 		$object   = Uploads::active() ? ( Uploads::manifest( $id )[ $rel ] ?? null ) : null;
 		$animated = 'image/gif' === $mime && ! ( Uploads::active() ? ( $object['resizable'] ?? false ) : Images::resizable( $file, $mime ) );
-		$url      = (string) wp_get_attachment_url( $id );
 		$sizes    = array();
 		if ( isset( $meta['width'], $meta['height'] ) && in_array( $mime, Images::RESIZABLE, true ) && ! $animated ) {
-			$cdn = ImageCdn::for_attachment( $id, $url );
+			$cdn           = ImageCdn::for_attachment( $id, $url );
+			$direct_resize = null !== $prefetched_meta
+				&& ! Uploads::active()
+				&& ! self::has_external_image_downsize()
+				&& ! has_filter( 'image_get_intermediate_size' )
+				&& ! has_filter( 'wp_get_attachment_image_src' )
+				&& ! has_filter( 'editor_max_image_size' );
 			foreach ( self::sizes() as $name => $size ) {
 				if ( $cdn ) {
 					$sizes[ $name ] = $cdn->size( (int) $meta['width'], (int) $meta['height'], $size, $focal );
@@ -498,7 +575,9 @@ final class WpMedia implements Media {
 				$variant        = $meta['sizes'][ 'sp_' . $name ] ?? null;
 				$src            = null === $variant ? false : ( Uploads::active()
 					? array( Uploads::url( $id, dirname( $rel ) . '/' . $variant['file'] ), $variant['width'], $variant['height'] )
-					: wp_get_attachment_image_src( $id, 'sp_' . $name ) );
+					: ( $direct_resize
+						? array( path_join( dirname( $url ), (string) $variant['file'] ), (int) $variant['width'], (int) $variant['height'] )
+						: wp_get_attachment_image_src( $id, 'sp_' . $name ) ) );
 				$sizes[ $name ] = false === $src
 					? array(
 						'url'    => $url,
@@ -529,6 +608,24 @@ final class WpMedia implements Media {
 			'author'    => (int) $post?->post_author > 0 ? (int) $post->post_author : null,
 			'caption'   => (string) $post?->post_excerpt,
 		);
+	}
+
+	/** True when any callback other than SpacePress's own CDN callback is attached to `image_downsize`. */
+	private static function has_external_image_downsize(): bool {
+		global $wp_filter;
+		$hook = $wp_filter['image_downsize'] ?? null;
+		if ( ! $hook instanceof \WP_Hook || array() === $hook->callbacks ) {
+			return false;
+		}
+		foreach ( $hook->callbacks as $callbacks ) {
+			foreach ( $callbacks as $entry ) {
+				if ( null === self::$image_downsize_cb || $entry['function'] !== self::$image_downsize_cb ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 }
 

@@ -597,4 +597,22 @@ define( 'AT_PRIVACY_MODEL', 'wp_uploads' );
 $guarded = $upload( $png( 400, 200 ), 'protected.png' )[1];
 check( 'protected WP Cloud uploads keep local renditions', ! \SpacePress\Wp\Media\ImageCdn::active() && isset( wp_get_attachment_metadata( $guarded['id'] )['sizes']['sp_thumb'] ) && is_file( $on_disk( $guarded['sizes']['thumb']['url'] ) ) );
 
+// Finding 4: WpMedia::list() inside a transaction preserves WordPress filter equivalence and deterministic meta ordering.
+$conn         = \SpacePress\Wp\Plugin::instance()->connection();
+$guarded_id   = (int) $guarded['id'];
+$in_tx_normal = $conn->transaction( static fn () => \SpacePress\db()->media()->list( array( 'where' => array( 'id' => $guarded_id ) ) ) );
+eq( 'WpMedia::list() inside tx matches get() without external filters', $in_tx_normal[0]['sizes']['thumb']['url'], $guarded['sizes']['thumb']['url'] );
+
+$meta_filter = static fn ( mixed $value, int $object_id, string $meta_key ): mixed => ( $object_id === $guarded_id && '_wp_attachment_image_alt' === $meta_key ) ? 'filtered-alt' : $value;
+add_filter( 'get_post_metadata', $meta_filter, 10, 3 );
+$in_tx_meta = $conn->transaction( static fn () => \SpacePress\db()->media()->list( array( 'where' => array( 'id' => $guarded_id ) ) ) );
+remove_filter( 'get_post_metadata', $meta_filter, 10 );
+eq( 'WpMedia::list() inside tx honors get_post_metadata filter', $in_tx_meta[0]['alt'], 'filtered-alt' );
+
+$downsize_filter = static fn ( mixed $out, int $att_id, mixed $size ): mixed => ( $att_id === $guarded_id && 'sp_thumb' === $size ) ? array( 'https://override.example/custom-thumb.png', 111, 222, true ) : $out;
+add_filter( 'image_downsize', $downsize_filter, 10, 3 );
+$in_tx_downsize = $conn->transaction( static fn () => \SpacePress\db()->media()->list( array( 'where' => array( 'id' => $guarded_id ) ) ) );
+remove_filter( 'image_downsize', $downsize_filter, 10 );
+eq( 'WpMedia::list() inside tx honors external image_downsize filter', $in_tx_downsize[0]['sizes']['thumb']['url'], 'https://override.example/custom-thumb.png' );
+
 finish( 'media_test' );

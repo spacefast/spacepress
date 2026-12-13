@@ -12,6 +12,8 @@ $vendor_files = static fn (): array => array_values(
 	)
 );
 eq( 'boot does not load optional dependencies', $vendor_files(), array() );
+eq( 'boot defers Db.php to the autoloader', class_exists( \SpacePress\Db::class, false ), false );
+eq( 'SpacePress\\db function is registered at boot', function_exists( 'SpacePress\\db' ), true );
 eq( 'foreign class lookup has no effect', class_exists( 'UnrelatedPlugin\\Absent' ), false );
 eq( 'foreign lookup does not initialize the bundled loader', $vendor_files(), array() );
 $merge = new \SpacePress\Vendor\WordPress\Merge\MergeStrategy(

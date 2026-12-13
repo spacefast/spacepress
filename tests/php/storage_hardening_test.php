@@ -1321,4 +1321,201 @@ eq(
 	array( 200, 1, array( (int) $tag_b['id'] ) )
 );
 
+// ================================================================ 11. MySQLi prepared-statement LRU cache & request gating
+if ( class_exists( \mysqli::class ) ) {
+	final class FakeMysqliResult {
+		public bool $freed = false;
+		public function __construct( private readonly array $rows ) {}
+		public function fetch_all( int $mode = MYSQLI_ASSOC ): array {
+			return $this->rows;
+		}
+		public function free(): void {
+			$this->freed = true;
+		}
+	}
+
+	final class FakeMysqliStmt extends \mysqli_stmt {
+		public int $executes              = 0;
+		public int $resets                = 0;
+		public int $closes                = 0;
+		public bool $fail_once_1615       = false;
+		public bool $fail_always          = false;
+		public bool $fail_on_free_result  = false;
+		public bool $fail_on_close        = false;
+		private ?array $last_params       = null;
+
+		public function __construct( private readonly string $sql ) {
+			// Skip parent::__construct() which requires a live mysqli connection.
+		}
+
+		public function execute( ?array $params = null ): bool {
+			++$this->executes;
+			$this->last_params = $params;
+			if ( $this->fail_once_1615 ) {
+				$this->fail_once_1615 = false;
+				throw new \mysqli_sql_exception( 'Prepared statement needs to be re-prepared', 1615 );
+			}
+			if ( $this->fail_always ) {
+				throw new \mysqli_sql_exception( 'Simulated execution error', 1064 );
+			}
+			return true;
+		}
+
+		#[\ReturnTypeWillChange]
+		public function get_result(): FakeMysqliResult|false {
+			if ( str_starts_with( ltrim( $this->sql ), 'UPDATE ' ) || str_starts_with( ltrim( $this->sql ), 'ALTER ' ) ) {
+				return false;
+			}
+			return new FakeMysqliResult( array( array( 'sql' => $this->sql, 'params' => $this->last_params ) ) );
+		}
+
+		public function free_result(): void {
+			if ( $this->fail_on_free_result ) {
+				throw new \mysqli_sql_exception( 'Simulated free_result failure after commit', 2006 );
+			}
+		}
+
+		public function reset(): bool {
+			++$this->resets;
+			return true;
+		}
+
+		public function close(): true {
+			++$this->closes;
+			if ( $this->fail_on_close ) {
+				throw new \mysqli_sql_exception( 'Simulated close failure after commit', 2006 );
+			}
+			return true;
+		}
+	}
+
+	final class FakeMysqli extends \mysqli {
+		public int $prepares           = 0;
+		/** @var list<FakeMysqliStmt> */
+		public array $stmts            = array();
+		public bool $next_1615         = false;
+		public bool $next_fail         = false;
+		public bool $next_fail_free    = false;
+		public bool $next_fail_close   = false;
+
+		public function __construct() {
+			// Skip live socket connection.
+		}
+
+		public function prepare( string $query ): \mysqli_stmt|false {
+			++$this->prepares;
+			$stmt                      = new FakeMysqliStmt( $query );
+			$stmt->fail_once_1615      = $this->next_1615;
+			$this->next_1615           = false;
+			$stmt->fail_always         = $this->next_fail;
+			$this->next_fail           = false;
+			$stmt->fail_on_free_result = $this->next_fail_free;
+			$this->next_fail_free      = false;
+			$stmt->fail_on_close       = $this->next_fail_close;
+			$this->next_fail_close     = false;
+			$this->stmts[]             = $stmt;
+			return $stmt;
+		}
+	}
+
+	$fake_mysqli      = new FakeMysqli();
+	$fake_wpdb        = new class( $fake_mysqli ) extends \wpdb {
+		public function __construct( \mysqli $dbh ) {
+			$this->dbh    = $dbh;
+			$this->prefix = 'wp_';
+			$this->posts  = 'wp_posts';
+			$this->dbname = 'db_one';
+		}
+		public function set_dbname( string $name ): void {
+			$this->dbname = $name;
+		}
+	};
+	$mysqli_conn      = new Connection( $fake_wpdb );
+	$r1               = $mysqli_conn->run( 'SELECT * FROM wp_posts WHERE ID = ?', array( 1 ) );
+	$r2               = $mysqli_conn->run( 'SELECT * FROM wp_posts WHERE ID = ?', array( 2 ) );
+	$r3               = $mysqli_conn->run( 'SELECT * FROM wp_posts WHERE ID = ?', array( 3 ) );
+	eq( 'mysqli LRU cache prepares identical SQL once across 3 executions without COM_STMT_RESET', array( $fake_mysqli->prepares, $fake_mysqli->stmts[0]->executes, $fake_mysqli->stmts[0]->resets, $r1[0]['params'], $r2[0]['params'], $r3[0]['params'] ), array( 1, 3, 0, array( 1 ), array( 2 ), array( 3 ) ) );
+
+	// Empty-result DML reuses cached prepared statement too.
+	eq( 'mysqli LRU cache handles DML returning false from get_result()', $mysqli_conn->run( 'UPDATE wp_posts SET post_title = ? WHERE ID = ?', array( 'a', 1 ) ), array() );
+	eq( 'mysqli LRU cache reuses DML statement', array( $mysqli_conn->run( 'UPDATE wp_posts SET post_title = ? WHERE ID = ?', array( 'b', 2 ) ), $fake_mysqli->prepares ), array( array(), 2 ) );
+
+	// Post-commit cleanup failures (mysqli_sql_exception in free_result / close) never turn committed DML into DbError.
+	$fake_mysqli->next_fail_free = true;
+	eq( 'free_result mysqli_sql_exception after committed DML does not throw DbError', $mysqli_conn->run( 'UPDATE wp_posts SET post_status = ? WHERE ID = ?', array( 'publish', 7 ) ), array() );
+	$cleanup_stmt = end( $fake_mysqli->stmts );
+	eq( 'failed free_result evicts and closes the statement', $cleanup_stmt->closes, 1 );
+	$fake_mysqli->next_fail_close = true;
+	eq( 'close mysqli_sql_exception after non-cacheable DDL does not throw DbError', $mysqli_conn->run( 'ALTER TABLE wp_sp_items COMMENT = "ok"' ), array() );
+
+	// Re-prime SELECT cache after DDL above, then test ER_NEED_REPREPARE (1615).
+	$mysqli_conn->run( 'SELECT * FROM wp_posts WHERE ID = ?', array( 10 ) );
+	$reprep_stmt                 = end( $fake_mysqli->stmts );
+	$prepares_before_reprep      = $fake_mysqli->prepares;
+	$reprep_stmt->fail_once_1615 = true;
+	$r4                          = $mysqli_conn->run( 'SELECT * FROM wp_posts WHERE ID = ?', array( 4 ) );
+	eq( 'mysqli LRU cache recovers from ER_NEED_REPREPARE (1615)', array( $r4[0]['params'], $fake_mysqli->prepares - $prepares_before_reprep, $reprep_stmt->closes ), array( array( 4 ), 1, 1 ) );
+
+	// Execution errors evict and close the statement cleanly.
+	$fake_mysqli->next_fail = true;
+	$err_thrown             = false;
+	try {
+		$mysqli_conn->run( 'SELECT bad FROM wp_posts WHERE ID = ?', array( 9 ) );
+	} catch ( DbError ) {
+		$err_thrown = true;
+	}
+	$failed_stmt = end( $fake_mysqli->stmts );
+	eq( 'mysqli execution error throws DbError and closes statement without caching it', array( $err_thrown, $failed_stmt->closes ), array( true, 1 ) );
+
+	// DDL flushes the statement cache and is never cached itself.
+	$prepares_before_ddl = $fake_mysqli->prepares;
+	$mysqli_conn->run( 'ALTER TABLE wp_sp_items ADD COLUMN x INT' );
+	$mysqli_conn->run( 'SELECT * FROM wp_posts WHERE ID = ?', array( 5 ) );
+	eq( 'DDL flushes mysqli statement cache so subsequent SELECT re-prepares', $fake_mysqli->prepares - $prepares_before_ddl, 2 );
+
+	// Finding 5: schema_cache keys include dbname and external $wpdb query filter invalidates caches outside transactions.
+	$prepares_before_schema = $fake_mysqli->prepares;
+	$mysqli_conn->hasTable( 'wp_sp_items' );
+	$mysqli_conn->hasTable( 'wp_sp_items' );
+	eq( 'hasTable caches within same dbname', $fake_mysqli->prepares - $prepares_before_schema, 1 );
+	$fake_wpdb->set_dbname( 'db_two' );
+	$mysqli_conn->hasTable( 'wp_sp_items' );
+	eq( 'changing wpdb->dbname misses previous dbname schema_cache entry', $fake_mysqli->prepares - $prepares_before_schema, 1 ); // Same SQL prepared once in LRU, re-executed for new dbname.
+	$schema_stmt = end( $fake_mysqli->stmts );
+	eq( 'hasTable re-executed query for new dbname', $schema_stmt->executes, 2 );
+	apply_filters( 'query', 'DROP TABLE wp_sp_items' );
+	$mysqli_conn->hasTable( 'wp_sp_items' );
+	eq( 'external wpdb DDL via query filter invalidates schema_cache outside transactions', $fake_mysqli->prepares > $prepares_before_schema + 1, true );
+
+	// LRU capacity bound (64 entries): preparing 70 distinct queries evicts the oldest 6.
+	$before_prepares = $fake_mysqli->prepares;
+	$before_count    = count( $fake_mysqli->stmts );
+	for ( $i = 0; $i < 70; $i++ ) {
+		$mysqli_conn->run( "SELECT $i FROM wp_posts WHERE ID = ?", array( $i ) );
+	}
+	$evicted_closes = 0;
+	for ( $i = $before_count; $i < $before_count + 6; $i++ ) {
+		$evicted_closes += $fake_mysqli->stmts[ $i ]->closes;
+	}
+	eq( 'mysqli LRU cache caps at 64 entries and closes evicted statements', array( $fake_mysqli->prepares - $before_prepares, $evicted_closes ), array( 70, 6 ) );
+	$mysqli_conn->clearStatementCache();
+	unset( $mysqli_conn );
+}
+
+// Finding 5 (SQLite live test): external $wpdb->query() DDL & sp__migrations writes invalidate Connection caches outside transactions.
+$live_conn = Plugin::instance()->connection();
+$ext_table = $wpdb->prefix . 'sp_ext_ddl_probe';
+eq( 'hasTable is false before external CREATE TABLE', $live_conn->hasTable( $ext_table ), false );
+$wpdb->query( "CREATE TABLE `$ext_table` (id INT PRIMARY KEY)" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+eq( 'external $wpdb->query CREATE TABLE invalidates schema_cache outside tx', $live_conn->hasTable( $ext_table ), true );
+$wpdb->query( "DROP TABLE `$ext_table`" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+eq( 'external $wpdb->query DROP TABLE invalidates schema_cache outside tx', $live_conn->hasTable( $ext_table ), false );
+$ledger_tbl = $wpdb->prefix . 'sp__migrations';
+$before_mig = $live_conn->latestSchemaMigration( $ledger_tbl, 'probe_app' );
+eq( 'latestSchemaMigration is initially null for probe_app', $before_mig, null );
+$wpdb->query( $wpdb->prepare( "INSERT INTO `$ledger_tbl` (`id`, `app`, `applied_at`) VALUES (%s, %s, %s)", '20990101_probe', 'probe_app', '2099-01-01 00:00:00' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+eq( 'external $wpdb->query INSERT into sp__migrations invalidates migration_cache outside tx', $live_conn->latestSchemaMigration( $ledger_tbl, 'probe_app' ), '20990101_probe' );
+$wpdb->query( $wpdb->prepare( "DELETE FROM `$ledger_tbl` WHERE `app` = %s", 'probe_app' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+eq( 'external $wpdb->query DELETE from sp__migrations invalidates migration_cache outside tx', $live_conn->latestSchemaMigration( $ledger_tbl, 'probe_app' ), null );
+
 finish( 'storage_hardening' );

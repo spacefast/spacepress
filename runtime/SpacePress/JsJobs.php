@@ -32,7 +32,10 @@ final class JsJobs {
 
 	/** Runs queued jobs, including jobs they queue, until the queue is empty. */
 	public static function drain(): void {
-		$queue = self::$queue ??= new \SplQueue();
+		$queue = self::$queue;
+		if ( null === $queue ) {
+			return;
+		}
 		while ( ! $queue->isEmpty() ) {
 			( $queue->dequeue() )();
 		}
@@ -72,23 +75,80 @@ final class JsJobs {
 		if ( self::$depth > 0 ) {
 			++self::$depth;
 			try {
-				$exec = static function () use ( $root, $args ): mixed {
-					$result = $root( ...$args );
-					return $result instanceof JsPromise ? self::settle( $result ) : $result;
-				};
-				return class_exists( Jobs\Receipts::class, false )
-					? Jobs\Receipts::inFreshScope( $exec )
-					: $exec();
+				if ( class_exists( Jobs\Receipts::class, false ) ) {
+					return Jobs\Receipts::inFreshScope(
+						static function () use ( $root, $args ): mixed {
+							$result = $root( ...$args );
+							return $result instanceof JsPromise ? self::settle( $result ) : $result;
+						}
+					);
+				}
+				$result = $root( ...$args );
+				return $result instanceof JsPromise ? self::settle( $result ) : $result;
 			} finally {
 				--self::$depth;
 			}
 		}
-		self::$queue     = new \SplQueue();
+		self::$queue     = null;
 		self::$unhandled = null;
 		self::$last_site = '';
 		++self::$depth;
 		try {
 			return self::finish( $root( ...$args ) );
+		} finally {
+			--self::$depth;
+			self::$queue     = null;
+			self::$unhandled = null;
+			self::$last_site = '';
+			if ( class_exists( Fetch::class, false ) ) {
+				Fetch::reset();
+			}
+			if ( class_exists( Jobs\Receipts::class, false ) ) {
+				Jobs\Receipts::reset();
+			}
+		}
+	}
+
+	/**
+	 * Fast-path component invocation for {@see Html::component()}: avoids allocating an extra
+	 * wrapper closure and skips queue allocation for synchronous components that enqueue no jobs.
+	 */
+	public static function runComponent( \Closure $component, mixed $props ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing JsJobs camelCase naming.
+		if ( self::$depth > 0 ) {
+			++self::$depth;
+			try {
+				if ( class_exists( Jobs\Receipts::class, false ) ) {
+					return Jobs\Receipts::inFreshScope(
+						static function () use ( $component, $props ): string {
+							$result = $component( $props );
+							if ( $result instanceof JsPromise ) {
+								$result = self::settle( $result );
+							}
+							return Html::child( $result );
+						}
+					);
+				}
+				$result = $component( $props );
+				if ( $result instanceof JsPromise ) {
+					$result = self::settle( $result );
+				}
+				return Html::child( $result );
+			} finally {
+				--self::$depth;
+			}
+		}
+		self::$queue     = null;
+		self::$unhandled = null;
+		self::$last_site = '';
+		++self::$depth;
+		try {
+			$result = $component( $props );
+			if ( $result instanceof JsPromise ) {
+				$result = self::settle( $result );
+			}
+			$html = Html::child( $result );
+			self::finish( null );
+			return $html;
 		} finally {
 			--self::$depth;
 			self::$queue     = null;
@@ -250,7 +310,7 @@ final class JsJobs {
 
 	/** One macrotask from the timer seam (agent 6's Timers), if it exists and has one due. */
 	private static function run_timer(): bool {
-		return class_exists( Timers::class ) && Timers::runNext();
+		return class_exists( Timers::class, false ) && Timers::runNext();
 	}
 
 	private static function run_due_timer(): bool {
@@ -281,7 +341,7 @@ final class JsJobs {
 			$first = $unhandled->current();
 			throw Js::throwable( $first->result );
 		}
-		if ( class_exists( Timers::class ) ) {
+		if ( class_exists( Timers::class, false ) ) {
 			Timers::assertNonePending();
 		}
 		return $result;

@@ -199,13 +199,18 @@ final class Prebuilt {
 			'app'     => $manifest['app'],
 			'runtime' => $manifest['runtime'],
 		);
+		$mu_stat  = false;
+		if ( defined( 'WPMU_PLUGIN_DIR' ) ) {
+			clearstatcache( true, WPMU_PLUGIN_DIR );
+			$mu_stat = @stat( WPMU_PLUGIN_DIR ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Missing mu-plugins dir is valid.
+		}
 		$key      = array(
 			$trees ?? ( defined( 'SP_RUNTIME_HASH' ) ? SP_RUNTIME_HASH : '' ),
 			get_bloginfo( 'version' ),
 			get_option( 'stylesheet' ),
 			get_option( 'active_plugins' ),
 			get_site_option( 'active_sitewide_plugins' ),
-			wp_get_mu_plugins(),
+			false === $mu_stat ? false : array( (int) $mu_stat['mtime'], (int) $mu_stat['ctime'], (int) $mu_stat['ino'] ),
 		);
 		$map_hash = '-';
 		if ( null === $trees ) {

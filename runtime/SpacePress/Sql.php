@@ -43,6 +43,14 @@ final class Sql {
 	/** @var array<string, list<array>> */
 	private array $relationGuards = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	private bool $trusted         = false;
+	/** True while compiling top-level ANDed predicates for the current root alias (not inside OR/NOT/subquery). */
+	private bool $top_level = true;
+	/** Nesting depth inside SQL `NOT (...)` wrappers (reset inside 2-valued `EXISTS (...)` subqueries). */
+	private int $negated = 0;
+	/** @var array<string, true> aliases constrained at top-level AND to positive mapped post_status values (e.g. publish/future) */
+	private array $positive_status = array();
+	/** @var array<string, true> aliases constrained at top-level AND strictly to post_status = 'publish' */
+	private array $published_only = array();
 
 	/** @param ?\Closure(string): list<array|SqlPredicate> $guardsFor the viewer's read guards per relation target (null = trusted) */
 	private function __construct( private readonly Schema $schema, private readonly Store $store, private readonly ?\Closure $guardsFor, bool $forUpdate, string $aliasPrefix = 't' ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -120,6 +128,12 @@ final class Sql {
 		foreach ( $guards as $g ) {
 			$conds[] = $this->guard( $collection, $g, $sub );
 		}
+		if ( 'exclude' === $deleted && isset( $this->positive_status[ $sub ] ) && isset( $conds[0] ) ) {
+			$conds[0] = str_replace( " AND {$sub}.post_status NOT IN ('trash', 'auto-draft', 'inherit')", '', $conds[0] );
+		}
+		if ( isset( $this->published_only[ $sub ] ) ) {
+			$this->published_only[ $alias ] = true;
+		}
 		$sub_where   = array() === $conds ? '1 = 1' : implode( ' AND ', $conds );
 		$sub_joins   = $this->joins( $collection, $sub );
 		$where       = str_replace( $sub . '.', $alias . '.', $sub_where );
@@ -172,9 +186,27 @@ final class Sql {
 		foreach ( $guards as $g ) {
 			$conds[] = $this->guard( $collection, $g, $alias );
 		}
+		if ( 'exclude' === $deleted && isset( $this->positive_status[ $alias ] ) && isset( $conds[0] ) ) {
+			$conds[0] = str_replace( " AND {$alias}.post_status NOT IN ('trash', 'auto-draft', 'inherit')", '', $conds[0] );
+		}
 		if ( null !== $partition ) {
 			[$col, $values] = $partition;
-			if ( array() === $values ) {
+			$part_ref       = $src->columns[ $col ] ?? null;
+			if ( null !== $part_ref && '' !== $part_ref->zero_is_null ) {
+				$kept = array();
+				foreach ( $values as $v ) {
+					$encoded = $this->meta_param( $spec['columns'][ $col ], $part_ref, $v );
+					if ( null !== $encoded && 0 !== (int) $encoded ) {
+						$kept[] = $encoded;
+					}
+				}
+				if ( array() === $kept ) {
+					$conds[] = '0 = 1';
+				} else {
+					$conds[] = $this->sub( $part_ref->zero_is_null, $alias, '' ) . ' IN (' . self::placeholders( $kept ) . ')';
+					array_push( $this->params, ...$kept );
+				}
+			} elseif ( array() === $values ) {
 				$conds[] = '0 = 1';
 			} else {
 				$conds[] = $this->cmp_ref( $collection, $col, $alias ) . ' IN (' . self::placeholders( $values ) . ')';
@@ -217,7 +249,7 @@ final class Sql {
 			$expr = match ( true ) {
 				$col['derived'] ?? false => $this->translations( $collection, $alias ),
 				'refList' === $col['type'] => 'NULL',
-				default => $this->ref( $collection, (string) $name, $alias, false ),
+				default => $this->ref( $collection, (string) $name, $alias, false, true ),
 			};
 			$select[] = $expr . ' AS ' . $this->d->quote( (string) $name );
 		}
@@ -268,9 +300,13 @@ final class Sql {
 	}
 
 	/** Value expression (storage form) or comparison expression for a column; marks it used. */
-	private function ref( string $collection, string $col, string $alias, bool $cmp ): string {
+	private function ref( string $collection, string $col, string $alias, bool $cmp, bool $for_select = false ): string {
 		$r    = $this->source( $collection )->columns[ $col ] ?? throw new \LogicException( "Source for $collection has no column $col" );
-		$expr = $cmp && '' !== $r->cmpExpr ? $r->cmpExpr : $r->expr; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$expr = match ( true ) {
+			$cmp && '' !== $r->cmpExpr => $r->cmpExpr, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$for_select && '' !== $r->select_expr => $r->select_expr,
+			default => $r->expr,
+		};
 		if ( ! str_contains( $expr, '{j}' ) ) {
 			return str_replace( '{a}', $alias, $expr );
 		}
@@ -348,7 +384,11 @@ final class Sql {
 			if ( '' !== $this->source( $collection )->baseWhere && ( $spec['content'] ?? null ) === $col ) {
 				throw HttpError::invalidQuery( "`orderBy` on `$col` isn't supported on editor collections", $cptr );
 			}
-			$out[] = $this->cmp_ref( $collection, $col, $alias ) . ' ' . strtoupper( $dir );
+			$col_ref = $this->source( $collection )->columns[ $col ];
+			$expr    = isset( $this->published_only[ $alias ] ) && '' !== $col_ref->published_order_expr
+				? $this->sub( $col_ref->published_order_expr, $alias, '' )
+				: $this->cmp_ref( $collection, $col, $alias );
+			$out[]   = $expr . ' ' . strtoupper( $dir );
 		}
 
 		return $out;
@@ -384,7 +424,15 @@ final class Sql {
 			if ( 'OR' === $key || 'AND' === $key ) {
 				$parts[] = $this->combine( $key, $value, $kptr, fn ( $f, $p ) => $this->filter( $collection, $f, $alias, $p ) );
 			} elseif ( 'NOT' === $key ) {
-				$parts[] = 'NOT (' . $this->filter( $collection, $value, $alias, $kptr ) . ')';
+				$was             = $this->top_level;
+				$this->top_level = false;
+				++$this->negated;
+				try {
+					$parts[] = 'NOT (' . $this->filter( $collection, $value, $alias, $kptr ) . ')';
+				} finally {
+					--$this->negated;
+					$this->top_level = $was;
+				}
 			} elseif ( Schema::filtersRelation( $spec, $key, $value ) ) {
 				$parts[] = $this->relation_filter( $collection, $spec['relations'][ $key ], $value, $alias, $kptr );
 			} elseif ( ( $spec['columns'][ $key ]['type'] ?? null ) === 'refList' ) {
@@ -407,8 +455,16 @@ final class Sql {
 			return 'OR' === $op ? '0 = 1' : '1 = 1';
 		}
 		$sql = array();
-		foreach ( $list as $i => $f ) {
-			$sql[] = '(' . $compile( $f, $ptr . '/' . $i ) . ')';
+		$was = $this->top_level;
+		if ( 'OR' === $op ) {
+			$this->top_level = false;
+		}
+		try {
+			foreach ( $list as $i => $f ) {
+				$sql[] = '(' . $compile( $f, $ptr . '/' . $i ) . ')';
+			}
+		} finally {
+			$this->top_level = $was;
 		}
 
 		return '(' . implode( " $op ", $sql ) . ')';
@@ -457,7 +513,15 @@ final class Sql {
 
 		switch ( $op ) {
 			case 'NOT':
-				return 'NOT (' . $this->field_filter( $collection, $name, $arg, $alias, $ptr ) . ')';
+				$was             = $this->top_level;
+				$this->top_level = false;
+				++$this->negated;
+				try {
+					return 'NOT (' . $this->field_filter( $collection, $name, $arg, $alias, $ptr ) . ')';
+				} finally {
+					--$this->negated;
+					$this->top_level = $was;
+				}
 			case 'OR':
 			case 'AND':
 				return $this->combine( $op, $arg, $ptr, fn ( $f, $p ) => $this->field_filter( $collection, $name, $f, $alias, $p ) );
@@ -509,6 +573,9 @@ final class Sql {
 
 	private function null_test( string $collection, string $name, string $alias, bool $isNull ): string { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$ref = $this->source( $collection )->columns[ $name ];
+		if ( '' !== $ref->zero_is_null ) {
+			return $this->sub( $ref->zero_is_null, $alias, '' ) . ( $isNull ? ' = 0' : ' <> 0' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		}
 		// json kind may carry a cmpExpr meaning "empty" (post-backed group/repeater/blocks); scalars test expr.
 		$expr = $this->ref( $collection, $name, $alias, 'json' === $ref->kind );
 
@@ -523,9 +590,98 @@ final class Sql {
 				default => throw HttpError::invalidQuery( "$op does not accept null", $ptr ),
 			};
 		}
-		$this->params[] = $this->param( $collection, $name, $arg, $ptr );
+		$ref = $this->source( $collection )->columns[ $name ];
+		$val = $this->param( $collection, $name, $arg, $ptr );
+		if ( '' !== $ref->zero_is_null && 0 === $this->negated ) {
+			$raw = $this->sub( $ref->zero_is_null, $alias, '' );
+			$n   = (int) $val;
+			if ( 'eq' === $op ) {
+				if ( 0 === $n ) {
+					return '0 = 1';
+				}
+				$this->params[] = $val;
+
+				return "$raw = ?";
+			}
+			if ( 'ne' === $op ) {
+				if ( 0 === $n ) {
+					return "$raw <> 0";
+				}
+				$this->params[] = $val;
+
+				return "($raw <> 0 AND $raw <> ?)";
+			}
+			$this->params[] = $val;
+			$sql_op         = self::CMP[ $op ];
+			$excludes_zero  = match ( $op ) {
+				'gt' => $n >= 0,
+				'gte' => $n > 0,
+				'lt' => $n <= 0,
+				'lte' => $n < 0,
+				default => false,
+			};
+
+			return $excludes_zero ? "$raw $sql_op ?" : "($raw <> 0 AND $raw $sql_op ?)";
+		}
+		if ( null !== $ref->case_map && ( 'eq' === $op || 'ne' === $op ) ) {
+			$s = (string) $val;
+			// On MySQL, non-exact strings (e.g. 'PUBLISHED' or 'published ') may match under CI / PAD SPACE collations.
+			if ( $this->d->translated || isset( $ref->case_map['map'][ $s ] ) || $s === $ref->case_map['else'] ) {
+				return $this->compare_case_map( $ref->case_map, $op, $s, $alias );
+			}
+		}
+		$this->params[] = $val;
 
 		return $this->cmp_ref( $collection, $name, $alias ) . ' ' . self::CMP[ $op ] . ' ?';
+	}
+
+	/**
+	 * Sargable comparison for a CASE-mapped status column (e.g. `wp_posts.post_status`).
+	 *
+	 * @param array{col: string, map: array<string, string>, else: string} $case_map
+	 */
+	private function compare_case_map( array $case_map, string $op, string $val, string $alias ): string {
+		$raw  = $this->sub( $case_map['col'], $alias, '' );
+		$map  = $case_map['map'];
+		$else = $case_map['else'];
+		if ( 'eq' === $op ) {
+			if ( isset( $map[ $val ] ) ) {
+				$db_val = $map[ $val ];
+				if ( $this->top_level ) {
+					$this->positive_status[ $alias ] = true;
+					if ( 'publish' === $db_val ) {
+						$this->published_only[ $alias ] = true;
+					}
+				}
+				$this->params[] = $db_val;
+
+				return "$raw = ?";
+			}
+			if ( $val === $else ) {
+				$vals = array_values( $map );
+				array_push( $this->params, ...$vals );
+
+				return "$raw NOT IN (" . self::placeholders( $vals ) . ')';
+			}
+
+			return '0 = 1';
+		}
+		if ( isset( $map[ $val ] ) ) {
+			$this->params[] = $map[ $val ];
+
+			return "$raw <> ?";
+		}
+		if ( $val === $else ) {
+			$vals = array_values( $map );
+			if ( $this->top_level ) {
+				$this->positive_status[ $alias ] = true;
+			}
+			array_push( $this->params, ...$vals );
+
+			return "$raw IN (" . self::placeholders( $vals ) . ')';
+		}
+
+		return '1 = 1';
 	}
 
 	private function in_list( string $collection, string $name, bool $negate, mixed $list, string $alias, string $ptr ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.listFound -- Preserve the existing PHP parameter name.
@@ -535,14 +691,165 @@ final class Sql {
 		if ( array() === $list ) {
 			return $negate ? '1 = 1' : '0 = 1';
 		}
+		$encoded = array();
 		foreach ( $list as $i => $v ) {
 			if ( JsUndefined::Value === $v ) {
 				throw HttpError::invalidInput( "Filter value in list on '$name' cannot be undefined", $ptr . '/' . $i );
 			}
-			$this->params[] = $this->param( $collection, $name, $v, $ptr . '/' . $i );
+			$encoded[] = $this->param( $collection, $name, $v, $ptr . '/' . $i );
 		}
+		$ref = $this->source( $collection )->columns[ $name ];
+		if ( '' !== $ref->zero_is_null && 0 === $this->negated ) {
+			$raw = $this->sub( $ref->zero_is_null, $alias, '' );
+			if ( ! $negate ) {
+				$kept = array_values( array_filter( $encoded, static fn ( mixed $v ): bool => null !== $v && 0 !== (int) $v ) );
+				if ( array() === $kept ) {
+					return '0 = 1';
+				}
+				array_push( $this->params, ...$kept );
+
+				return "$raw IN (" . self::placeholders( $kept ) . ')';
+			}
+			$has_zero = false;
+			foreach ( $encoded as $v ) {
+				if ( null !== $v && 0 === (int) $v ) {
+					$has_zero = true;
+					break;
+				}
+			}
+			array_push( $this->params, ...$encoded );
+
+			return $has_zero
+				? "$raw NOT IN (" . self::placeholders( $encoded ) . ')'
+				: "($raw <> 0 AND $raw NOT IN (" . self::placeholders( $encoded ) . '))';
+		}
+		if ( null !== $ref->case_map && self::can_rewrite_case_map_in( $ref->case_map, $negate, $encoded, $this->negated > 0, $this->d->translated ) ) {
+			return $this->in_case_map( $ref->case_map, $negate, $encoded, $alias );
+		}
+		array_push( $this->params, ...$encoded );
 
 		return $this->cmp_ref( $collection, $name, $alias ) . ( $negate ? ' NOT IN (' : ' IN (' ) . self::placeholders( $list ) . ')';
+	}
+
+	/**
+	 * Whether `IN` / `NOT IN` on a CASE-mapped status column can be safely rewritten to sargable
+	 * `post_status` predicates without changing SQL 3VL (under `NOT` / `NOT IN (..., NULL)`) or
+	 * MySQL CI/PAD SPACE collation matching.
+	 *
+	 * @param array{col: string, map: array<string, string>, else: string} $case_map
+	 * @param list<int|float|string|null>                                  $encoded
+	 */
+	private static function can_rewrite_case_map_in( array $case_map, bool $negate, array $encoded, bool $in_not, bool $translated ): bool {
+		if ( ( $negate || $in_not ) && in_array( null, $encoded, true ) ) {
+			return false;
+		}
+		if ( ! $translated ) {
+			$map  = $case_map['map'];
+			$else = $case_map['else'];
+			foreach ( $encoded as $v ) {
+				if ( null === $v ) {
+					continue;
+				}
+				$s = (string) $v;
+				if ( ! isset( $map[ $s ] ) && $s !== $else ) {
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Sargable IN / NOT IN for a CASE-mapped status column.
+	 *
+	 * @param array{col: string, map: array<string, string>, else: string} $case_map
+	 * @param list<int|float|string|null>                                  $encoded
+	 */
+	private function in_case_map( array $case_map, bool $negate, array $encoded, string $alias ): string {
+		$raw      = $this->sub( $case_map['col'], $alias, '' );
+		$map      = $case_map['map'];
+		$else     = $case_map['else'];
+		$has_else = false;
+		$mapped   = array();
+		foreach ( $encoded as $v ) {
+			if ( null === $v ) {
+				if ( $negate ) {
+					return '0 = 1';
+				}
+				continue;
+			}
+			$s = (string) $v;
+			if ( $s === $else ) {
+				$has_else = true;
+			} elseif ( isset( $map[ $s ] ) ) {
+				$mapped[ $map[ $s ] ] = true;
+			}
+		}
+		$in_vals  = array_keys( $mapped );
+		$out_vals = array_values( array_diff( array_values( $map ), $in_vals ) );
+		if ( ! $negate ) {
+			if ( $has_else ) {
+				if ( array() === $out_vals ) {
+					return '1 = 1';
+				}
+				if ( 1 === count( $out_vals ) ) {
+					$this->params[] = $out_vals[0];
+
+					return "$raw <> ?";
+				}
+				array_push( $this->params, ...$out_vals );
+
+				return "$raw NOT IN (" . self::placeholders( $out_vals ) . ')';
+			}
+			if ( array() === $in_vals ) {
+				return '0 = 1';
+			}
+			if ( $this->top_level ) {
+				$this->positive_status[ $alias ] = true;
+				if ( array( 'publish' ) === $in_vals ) {
+					$this->published_only[ $alias ] = true;
+				}
+			}
+			if ( 1 === count( $in_vals ) ) {
+				$this->params[] = $in_vals[0];
+
+				return "$raw = ?";
+			}
+			array_push( $this->params, ...$in_vals );
+
+			return "$raw IN (" . self::placeholders( $in_vals ) . ')';
+		}
+		if ( $has_else ) {
+			if ( array() === $out_vals ) {
+				return '0 = 1';
+			}
+			if ( $this->top_level ) {
+				$this->positive_status[ $alias ] = true;
+				if ( array( 'publish' ) === $out_vals ) {
+					$this->published_only[ $alias ] = true;
+				}
+			}
+			if ( 1 === count( $out_vals ) ) {
+				$this->params[] = $out_vals[0];
+
+				return "$raw = ?";
+			}
+			array_push( $this->params, ...$out_vals );
+
+			return "$raw IN (" . self::placeholders( $out_vals ) . ')';
+		}
+		if ( array() === $in_vals ) {
+			return '1 = 1';
+		}
+		if ( 1 === count( $in_vals ) ) {
+			$this->params[] = $in_vals[0];
+
+			return "$raw <> ?";
+		}
+		array_push( $this->params, ...$in_vals );
+
+		return "$raw NOT IN (" . self::placeholders( $in_vals ) . ')';
 	}
 
 	private function like( string $collection, string $name, string $op, mixed $pattern, string $alias, string $ptr ): string {
@@ -657,18 +964,36 @@ final class Sql {
 		} elseif ( ( $this->schema->collection( $target )['softDelete'] ?? false ) && isset( $src->columns['_live'] ) ) {
 			$conds[] = $this->cmp_ref( $target, '_live', $inner ) . ' = 1';
 		}
-		$conds[] = isset( $rel['through'] )
+		$to_ref      = $src->columns[ $rel['to'] ] ?? null;
+		$from_pk     = $this->schema->collection( $collection )['primaryKey'];
+		$to_expr     = null !== $to_ref && '' !== $to_ref->zero_is_null && $rel['from'] === $from_pk
+			? $this->sub( $to_ref->zero_is_null, $inner, '' )
+			: $this->cmp_ref( $target, $rel['to'], $inner );
+		$conds[]     = isset( $rel['through'] )
 			? $this->cmp_ref( $target, $this->schema->collection( $target )['primaryKey'], $inner ) . ' IN (' . $this->linked( $collection, $rel['through'], $alias ) . $this->lock . ')'
-			: $this->cmp_ref( $target, $rel['to'], $inner ) . ' = ' . $this->cmp_ref( $collection, $rel['from'], $alias );
-		if ( ! $this->trusted && null !== $this->guardsFor ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			foreach ( $this->relationGuards[ $target ] ??= ( $this->guardsFor )( $target ) as $g ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				$conds[] = $this->guard( $target, $g, $inner );
+			: $to_expr . ' = ' . $this->cmp_ref( $collection, $rel['from'], $alias );
+		$was         = $this->top_level;
+		$was_negated = $this->negated;
+		// Inside EXISTS, top-level ANDs apply to $inner (not the outer alias), and EXISTS is 2-valued.
+		$this->top_level = true;
+		$this->negated   = 0;
+		try {
+			if ( ! $this->trusted && null !== $this->guardsFor ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				foreach ( $this->relationGuards[ $target ] ??= ( $this->guardsFor )( $target ) as $g ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					$conds[] = $this->guard( $target, $g, $inner );
+				}
 			}
-		}
-		if ( is_array( $value ) ) {
-			$conds[] = $this->filter( $target, $value, $inner, $ptr );
-		} elseif ( true !== $value && false !== $value ) {
-			throw HttpError::invalidQuery( 'Relation filter must be true, false or a filter object', $ptr );
+			if ( is_array( $value ) ) {
+				$conds[] = $this->filter( $target, $value, $inner, $ptr );
+			} elseif ( true !== $value && false !== $value ) {
+				throw HttpError::invalidQuery( 'Relation filter must be true, false or a filter object', $ptr );
+			}
+			if ( isset( $this->positive_status[ $inner ] ) && isset( $conds[0] ) && '' !== $src->baseWhere ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				$conds[0] = str_replace( " AND {$inner}.post_status NOT IN ('trash', 'auto-draft', 'inherit')", '', $conds[0] );
+			}
+		} finally {
+			$this->negated   = $was_negated;
+			$this->top_level = $was;
 		}
 		// Joins are assembled after the inner filter so nested EXISTS can mark this alias's columns.
 		$sql = 'EXISTS (SELECT 1 FROM ' . $src->table . ' ' . $inner . $this->joins( $target, $inner ) . ' WHERE ' . implode( ' AND ', $conds ) . $this->lock . ')';

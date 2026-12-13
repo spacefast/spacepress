@@ -311,6 +311,9 @@ add_action( 'admin_menu', 'sp_admin_register_classic_screens' );
  */
 function sp_admin_enqueue_classic_screen( $id ) {
 	// The build registers its modules for the SpacePress Admin page; a classic page needs the same ones.
+	if ( function_exists( 'sp_admin_load_build_index' ) ) {
+		sp_admin_load_build_index();
+	}
 	if ( function_exists( 'wp_plugin_build_apps_register_wp_modules' ) ) {
 		wp_plugin_build_apps_register_wp_modules();
 	}

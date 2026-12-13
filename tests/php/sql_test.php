@@ -601,4 +601,244 @@ eq( 'shadow table: Sql::clauses emits exactly 1 LEFT JOIN across multiple where 
 eq( 'shadow table: Sql::clauses emits exactly 1 LEFT JOIN in EXISTS subJoins across multiple meta columns', substr_count( $wc['subJoins'], 'LEFT JOIN' ), 1 );
 eq( 'shadow table: Sql::clauses emits exactly 1 LEFT JOIN across multiple orderBy meta columns', substr_count( $wc['orderJoins'], 'LEFT JOIN' ), 1 );
 
+// ================================================================ Sargable post_status, zero_is_null, and published orderBy
+
+$sarg_schema = new Schema(
+	array(
+		'name'        => 'sarg',
+		'collections' => array(
+			'articles' => array(
+				'primaryKey' => 'id',
+				'columns'    => array(
+					'id'          => array( 'type' => 'integer' ),
+					'status'      => array(
+						'type'   => 'text',
+						'system' => true,
+						'enum'   => array( 'draft', 'scheduled', 'published' ),
+					),
+					'author'      => array( 'type' => 'integer', 'system' => true ),
+					'parent'      => array( 'type' => 'integer', 'system' => true ),
+					'createdAt'   => array( 'type' => 'timestamp', 'system' => true ),
+					'publishedAt' => array( 'type' => 'timestamp', 'system' => true ),
+				),
+			),
+		),
+	)
+);
+$sarg_source = new Source(
+	'`wp_posts`',
+	"{a}.post_type = 'sp_articles' AND {a}.post_status NOT IN ('trash', 'auto-draft', 'inherit')",
+	array(
+		'id'          => new ColumnRef( '{a}.ID', '', '', 'scalar' ),
+		'status'      => new ColumnRef(
+			"CASE {a}.post_status WHEN 'publish' THEN 'published' WHEN 'future' THEN 'scheduled' ELSE 'draft' END",
+			'',
+			'',
+			'scalar',
+			'',
+			'',
+			array(
+				'col'  => '{a}.post_status',
+				'map'  => array(
+					'published' => 'publish',
+					'scheduled' => 'future',
+				),
+				'else' => 'draft',
+			),
+		),
+		'author'      => new ColumnRef( 'NULLIF({a}.post_author, 0)', '', 'NULLIF({a}.post_author, 0)', 'scalar', '', '{a}.post_author' ),
+		'parent'      => new ColumnRef( 'NULLIF({a}.post_parent, 0)', '', 'NULLIF({a}.post_parent, 0)', 'scalar', '', '{a}.post_parent' ),
+		'createdAt'   => new ColumnRef(
+			"CASE WHEN {a}.post_date_gmt <> '0000-00-00 00:00:00' THEN DATE_FORMAT({a}.post_date_gmt, '%Y-%m-%dT%H:%i:%s.000Z') ELSE DATE_FORMAT({a}.post_date, '%Y-%m-%dT%H:%i:%s.000Z') END",
+			'',
+			"CASE WHEN {a}.post_date_gmt <> '0000-00-00 00:00:00' THEN {a}.post_date_gmt ELSE {a}.post_date END",
+			'scalar',
+			'',
+			'',
+			null,
+			'',
+			"CASE WHEN {a}.post_date_gmt <> '0000-00-00 00:00:00' THEN DATE_FORMAT({a}.post_date_gmt, '%Y-%m-%dT%H:%i:%s.000Z') ELSE DATE_FORMAT({a}.post_date, '%Y-%m-%dT%H:%i:%s.000L') END",
+		),
+		'publishedAt' => new ColumnRef(
+			"CASE WHEN {a}.post_date_gmt = '0000-00-00 00:00:00' THEN NULL ELSE DATE_FORMAT({a}.post_date_gmt, '%Y-%m-%dT%H:%i:%s.000Z') END",
+			'',
+			"NULLIF({a}.post_date_gmt, '0000-00-00 00:00:00')",
+			'scalar',
+			'',
+			'',
+			null,
+			'{a}.post_date_gmt',
+		),
+	),
+);
+$sarg_store  = new CompileOnlyStore( $mysql, array( 'articles' => $sarg_source ) );
+$sarg_sql    = static fn ( array $opts, array $guards = array() ): array => Sql::select( $sarg_schema, $sarg_store, 'articles', $opts, guards: $guards, only: array( 'id' => true ) );
+
+$q_pub = $sarg_sql( array( 'orderBy' => array( 'publishedAt' => 'desc' ) ), array( array( 'status' => 'published' ) ) );
+eq(
+	'sargable status=published strips redundant NOT IN and sorts publishedAt directly on post_date_gmt',
+	$q_pub,
+	array(
+		'sql'    => "SELECT t0.ID AS `id` FROM `wp_posts` t0 WHERE t0.post_type = 'sp_articles' AND (t0.post_status = ?) ORDER BY t0.post_date_gmt DESC",
+		'params' => array( 'publish' ),
+	)
+);
+$q_pub_created = $sarg_sql( array( 'orderBy' => array( 'createdAt' => 'desc' ) ), array( array( 'status' => 'published' ) ) );
+check(
+	'status=published keeps createdAt zero-GMT fallback CASE in ORDER BY',
+	str_contains( $q_pub_created['sql'], "ORDER BY CASE WHEN t0.post_date_gmt <> '0000-00-00 00:00:00' THEN t0.post_date_gmt ELSE t0.post_date END DESC" )
+	&& ! str_contains( $q_pub_created['sql'], 'NOT IN' ),
+	$q_pub_created
+);
+$q_not_in_null = $sarg_sql( array( 'where' => array( 'status' => array( 'notIn' => array( 'published', null ) ) ) ) );
+check(
+	'status NOT IN with NULL falls back to CASE expression to preserve SQL 3VL (including under NOT)',
+	str_contains( $q_not_in_null['sql'], "CASE t0.post_status WHEN 'publish' THEN 'published' WHEN 'future' THEN 'scheduled' ELSE 'draft' END NOT IN (?, ?)" )
+	&& $q_not_in_null['params'] === array( 'published', null ),
+	$q_not_in_null
+);
+$q_draft = $sarg_sql( array( 'where' => array( 'status' => 'draft' ), 'orderBy' => array( 'createdAt' => 'desc' ) ) );
+check(
+	'sargable status=draft preserves baseWhere NOT IN and draft CASE orderBy',
+	str_contains( $q_draft['sql'], "t0.post_status NOT IN ('trash', 'auto-draft', 'inherit') AND t0.post_status NOT IN (?, ?) ORDER BY CASE WHEN t0.post_date_gmt <> '0000-00-00 00:00:00'" )
+	&& $q_draft['params'] === array( 'publish', 'future' ),
+	$q_draft
+);
+$q_in_ps = $sarg_sql( array( 'where' => array( 'status' => array( 'in' => array( 'published', 'scheduled' ) ) ) ) );
+eq(
+	'sargable status IN (published, scheduled) compiles to post_status IN and strips baseWhere NOT IN',
+	$q_in_ps,
+	array(
+		'sql'    => "SELECT t0.ID AS `id` FROM `wp_posts` t0 WHERE t0.post_type = 'sp_articles' AND t0.post_status IN (?, ?)",
+		'params' => array( 'publish', 'future' ),
+	)
+);
+$q_in_ds = $sarg_sql( array( 'where' => array( 'status' => array( 'in' => array( 'draft', 'scheduled' ) ) ) ) );
+eq(
+	'sargable status IN (draft, scheduled) compiles to post_status <> publish',
+	$q_in_ds,
+	array(
+		'sql'    => "SELECT t0.ID AS `id` FROM `wp_posts` t0 WHERE t0.post_type = 'sp_articles' AND t0.post_status NOT IN ('trash', 'auto-draft', 'inherit') AND t0.post_status <> ?",
+		'params' => array( 'publish' ),
+	)
+);
+$q_or_pub = $sarg_sql( array( 'where' => array( 'OR' => array( array( 'status' => 'published' ), array( 'author' => 5 ) ) ) ) );
+check(
+	'status=published inside OR does NOT strip baseWhere NOT IN',
+	str_contains( $q_or_pub['sql'], "NOT IN ('trash', 'auto-draft', 'inherit')" )
+	&& str_contains( $q_or_pub['sql'], '((t0.post_status = ?) OR (t0.post_author = ?))' )
+	&& $q_or_pub['params'] === array( 'publish', 5 ),
+	$q_or_pub
+);
+$q_auth_null = $sarg_sql( array( 'where' => array( 'author' => null, 'parent' => array( 'isNotNull' => true ) ) ) );
+check(
+	'zero_is_null maps IS NULL to = 0 and IS NOT NULL to <> 0',
+	str_ends_with( $q_auth_null['sql'], 'AND t0.post_author = 0 AND t0.post_parent <> 0' ) && array() === $q_auth_null['params'],
+	$q_auth_null
+);
+$q_auth_ne = $sarg_sql( array( 'where' => array( 'author' => array( 'ne' => 7 ), 'parent' => array( 'in' => array( 0, 3, 9 ) ) ) ) );
+check(
+	'zero_is_null preserves NULL semantics on ne and strips 0 from IN',
+	str_ends_with( $q_auth_ne['sql'], 'AND (t0.post_author <> 0 AND t0.post_author <> ?) AND t0.post_parent IN (?, ?)' )
+	&& $q_auth_ne['params'] === array( 7, 3, 9 ),
+	$q_auth_ne
+);
+$q_auth_zero = $sarg_sql( array( 'where' => array( 'author' => 0 ) ) );
+check(
+	'zero_is_null eq 0 is always false (matching NULLIF(col, 0) = 0)',
+	str_ends_with( $q_auth_zero['sql'], 'AND 0 = 1' ) && array() === $q_auth_zero['params'],
+	$q_auth_zero
+);
+
+// Finding 2: zero_is_null under NOT (...) must preserve SQL 3-valued logic on post_author = 0 rows.
+foreach ( array(
+	'NOT { author: 5 }'               => array( 'NOT' => array( 'author' => 5 ) ),
+	'NOT { author: 0 }'               => array( 'NOT' => array( 'author' => 0 ) ),
+	'NOT { author: { ne: 5 } }'       => array( 'NOT' => array( 'author' => array( 'ne' => 5 ) ) ),
+	'NOT { author: { in: [5, 7] } }'  => array( 'NOT' => array( 'author' => array( 'in' => array( 5, 7 ) ) ) ),
+	'NOT { author: { notIn: [5,7] } }'=> array( 'NOT' => array( 'author' => array( 'notIn' => array( 5, 7 ) ) ) ),
+	'field-level { author: { NOT: 5 } }' => array( 'author' => array( 'NOT' => 5 ) ),
+) as $label => $where ) {
+	$q_neg = $sarg_sql( array( 'where' => $where ) );
+	check(
+		"zero_is_null falls back to NULLIF under $label",
+		str_contains( $q_neg['sql'], 'NULLIF(t0.post_author, 0)' ),
+		$q_neg
+	);
+}
+
+// Finding 3: case_map MySQL CI/PAD SPACE fallback for non-exact strings and 3VL NOT(notIn/in with null).
+foreach ( array(
+	'PUBLISHED'  => array( 'status' => 'PUBLISHED' ),
+	'published ' => array( 'status' => 'published ' ),
+	'ne DRAFT'   => array( 'status' => array( 'ne' => 'DRAFT' ) ),
+	'in upper'   => array( 'status' => array( 'in' => array( 'PUBLISHED', 'draft' ) ) ),
+	'NOT in null' => array( 'NOT' => array( 'status' => array( 'in' => array( 'published', null ) ) ) ),
+) as $label => $where ) {
+	$q_ci = $sarg_sql( array( 'where' => $where ) );
+	check(
+		"case_map falls back to CASE on MySQL for $label",
+		str_contains( $q_ci['sql'], "CASE t0.post_status WHEN 'publish' THEN 'published' WHEN 'future' THEN 'scheduled' ELSE 'draft' END" ),
+		$q_ci
+	);
+}
+
+// Finding 10: .000L non-UTC sentinel stays SELECT-only and never leaks into LIKE/ilike predicates.
+$q_like_z = Sql::select( $sarg_schema, $sarg_store, 'articles', array( 'where' => array( 'createdAt' => array( 'like' => '%Z' ) ) ), only: array( 'id' => true, 'createdAt' => true ) );
+check(
+	'createdAt SELECT emits .000L sentinel while WHERE LIKE compares against .000Z',
+	str_contains( $q_like_z['sql'], '.000L' )
+	&& ! str_contains( substr( $q_like_z['sql'], (int) strpos( $q_like_z['sql'], ' WHERE ' ) ), '.000L' )
+	&& str_contains( substr( $q_like_z['sql'], (int) strpos( $q_like_z['sql'], ' WHERE ' ) ), '.000Z' ),
+	$q_like_z
+);
+
+// Executable SQLite 3VL verification for zero_is_null + case_map under NOT (...).
+$sqlite_dialect = Dialect::mysqlOnSqlite();
+$sqlite_source  = new Source(
+	'`wp_posts`',
+	"{a}.post_type = 'sp_articles' AND {a}.post_status NOT IN ('trash', 'auto-draft', 'inherit')",
+	array(
+		'id'     => new ColumnRef( '{a}.ID', '', '', 'scalar' ),
+		'status' => new ColumnRef(
+			"CASE {a}.post_status WHEN 'publish' THEN 'published' WHEN 'future' THEN 'scheduled' ELSE 'draft' END",
+			'',
+			'',
+			'scalar',
+			'',
+			'',
+			array(
+				'col'  => '{a}.post_status',
+				'map'  => array(
+					'published' => 'publish',
+					'scheduled' => 'future',
+				),
+				'else' => 'draft',
+			),
+		),
+		'author' => new ColumnRef( 'NULLIF({a}.post_author, 0)', '', 'NULLIF({a}.post_author, 0)', 'scalar', '', '{a}.post_author' ),
+	),
+);
+$sqlite_store   = new CompileOnlyStore( $sqlite_dialect, array( 'articles' => $sqlite_source ) );
+$pdo_3vl        = new \PDO( 'sqlite::memory:' );
+$pdo_3vl->exec( "CREATE TABLE wp_posts (ID INTEGER PRIMARY KEY, post_type TEXT, post_status TEXT, post_author INTEGER)" );
+$pdo_3vl->exec( "INSERT INTO wp_posts VALUES (1, 'sp_articles', 'publish', 0), (2, 'sp_articles', 'publish', 5), (3, 'sp_articles', 'draft', 7), (4, 'sp_articles', 'future', 9)" );
+$run_3vl = static function ( array $where ) use ( $sarg_schema, $sqlite_store, $pdo_3vl ): array {
+	$q    = Sql::select( $sarg_schema, $sqlite_store, 'articles', array( 'where' => $where, 'orderBy' => array( 'id' => 'asc' ) ), only: array( 'id' => true ) );
+	$stmt = $pdo_3vl->prepare( $q['sql'] );
+	foreach ( $q['params'] as $i => $p ) {
+		$type = is_int( $p ) ? \PDO::PARAM_INT : ( null === $p ? \PDO::PARAM_NULL : \PDO::PARAM_STR );
+		$stmt->bindValue( $i + 1, $p, $type );
+	}
+	$stmt->execute();
+	return array_map( 'intval', array_column( $stmt->fetchAll( \PDO::FETCH_ASSOC ), 'id' ) );
+};
+eq( '3VL NOT { author: 5 } excludes post_author = 0 row', $run_3vl( array( 'NOT' => array( 'author' => 5 ) ) ), array( 3, 4 ) );
+eq( '3VL NOT { author: 0 } excludes post_author = 0 row', $run_3vl( array( 'NOT' => array( 'author' => 0 ) ) ), array( 2, 3, 4 ) );
+eq( '3VL NOT { author: { ne: 5 } } excludes post_author = 0 row', $run_3vl( array( 'NOT' => array( 'author' => array( 'ne' => 5 ) ) ) ), array( 2 ) );
+eq( '3VL NOT { author: { in: [5, 7] } } excludes post_author = 0 row', $run_3vl( array( 'NOT' => array( 'author' => array( 'in' => array( 5, 7 ) ) ) ) ), array( 4 ) );
+eq( '3VL NOT { author: { notIn: [5, 7] } } excludes post_author = 0 row', $run_3vl( array( 'NOT' => array( 'author' => array( 'notIn' => array( 5, 7 ) ) ) ) ), array( 2, 3 ) );
+eq( '3VL NOT { status: { notIn: ["published", null] } } returns only published rows', $run_3vl( array( 'NOT' => array( 'status' => array( 'notIn' => array( 'published', null ) ) ) ) ), array( 1, 2 ) );
+eq( '3VL NOT { status: { in: ["published", null] } } returns no rows', $run_3vl( array( 'NOT' => array( 'status' => array( 'in' => array( 'published', null ) ) ) ) ), array() );
+
 finish( 'sql_test' );

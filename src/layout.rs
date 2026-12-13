@@ -112,19 +112,20 @@ impl Layout {
         let Expression::ObjectExpression(obj) = config_expr else {
             return Ok(Self::default());
         };
+        let shape = |span| {
+            Diag::new(
+                span_of(span),
+                "`dir` in defineConfig() must be a static string literal (e.g. \"sp\", \"cms\", or \".\")",
+            )
+            .help("set `dir` directly to a relative path string so SpacePress knows which folder to scan")
+            .code(Code::Schema)
+        };
         for prop in &obj.properties {
-            let ObjectPropertyKind::ObjectProperty(prop) = prop else {
-                continue;
-            };
-            let is_dir = match &prop.key {
-                PropertyKey::StaticIdentifier(id) => id.name == "dir",
-                PropertyKey::StaticStringLiteral(s) | PropertyKey::StringLiteral(s) => s.value == "dir",
-                _ => false,
-            };
-            if !is_dir {
+            if !has_config_key(prop, "dir") {
                 continue;
             }
-            let val = unwrap_expr(&prop.value);
+            let property = prop.as_property().ok_or_else(|| shape(prop.span()))?;
+            let val = unwrap_expr(&property.value);
             if matches!(val, Expression::Identifier(id) if id.name == "undefined") {
                 return Ok(Self::default());
             }
@@ -140,14 +141,7 @@ impl Layout {
                         .unwrap_or("");
                     return Self::from_dir(raw, span_of(tpl.span()));
                 }
-                other => {
-                    return Err(Diag::new(
-                        span_of(other.span()),
-                        "`dir` in defineConfig() must be a static string literal (e.g. \"sp\", \"cms\", or \".\")",
-                    )
-                    .help("set `dir` directly to a relative path string so SpacePress knows which folder to scan")
-                    .code(Code::Schema));
-                }
+                other => return Err(shape(other.span())),
             }
         }
         Ok(Self::default())
@@ -399,18 +393,11 @@ impl Browser {
             .code(Code::Schema)
         };
         for prop in &obj.properties {
-            let ObjectPropertyKind::ObjectProperty(prop) = prop else {
-                continue;
-            };
-            let is_browser = match &prop.key {
-                PropertyKey::StaticIdentifier(id) => id.name == "browser",
-                PropertyKey::StaticStringLiteral(s) | PropertyKey::StringLiteral(s) => s.value == "browser",
-                _ => false,
-            };
-            if !is_browser {
+            if !has_config_key(prop, "browser") {
                 continue;
             }
-            return match unwrap_expr(&prop.value) {
+            let property = prop.as_property().ok_or_else(|| shape(prop.span()))?;
+            return match unwrap_expr(&property.value) {
                 Expression::BooleanLiteral(b) if b.value => {
                     Ok(Self::Entries(vec![("main".into(), BROWSER_ENTRY.into())]))
                 }
@@ -525,6 +512,15 @@ pub fn validate_dir(raw: &str, span: Span) -> Result<String> {
         .code(Code::Schema));
     }
     Ok(raw.to_string())
+}
+
+// Match methods too, so a non-literal option gets a diagnostic instead of silently defaulting.
+fn has_config_key(prop: &ObjectPropertyKind<'_>, name: &str) -> bool {
+    match prop.key() {
+        Some(PropertyKey::StaticIdentifier(id)) => id.name == name,
+        Some(PropertyKey::StaticStringLiteral(s) | PropertyKey::StringLiteral(s)) => s.value == name,
+        _ => false,
+    }
 }
 
 fn unwrap_expr<'a>(mut expr: &'a Expression<'a>) -> &'a Expression<'a> {
@@ -692,6 +688,19 @@ pub fn old_in_checkout_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_methods_cannot_supply_literal_options() {
+        let path = Path::new(CONFIG);
+        let source = "export default defineConfig({ dir() { return 'cms'; }, browser() { return true; } });";
+        let dir = Layout::from_config_source(path, source).unwrap_err();
+        assert!(
+            dir.message
+                .contains("`dir` in defineConfig() must be a static string literal")
+        );
+        let browser = Browser::from_config_source(path, source).unwrap_err();
+        assert!(browser.message.contains("`browser` in defineConfig() must be"));
+    }
 
     #[test]
     fn validate_dir_accepts_root_and_clean_relative_paths() {

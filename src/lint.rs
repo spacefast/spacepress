@@ -338,7 +338,11 @@ impl<'a> CapitalPDangitVisitor<'a> {
         if let Some(pattern) = target.as_assignment_target_pattern() {
             match pattern {
                 AssignmentTargetPattern::ArrayAssignmentTarget(arr) => {
-                    for elem in arr.elements.iter().flatten() {
+                    for elem in arr
+                        .elements
+                        .iter()
+                        .filter_map(|elem| elem.as_assignment_target_maybe_default())
+                    {
                         self.visit_assignment_target_maybe_default(elem);
                     }
                     if let Some(rest) = &arr.rest {
@@ -434,7 +438,7 @@ impl<'a> CapitalPDangitVisitor<'a> {
                 }
             }
             BindingPattern::ArrayPattern(arr) => {
-                for elem in arr.elements.iter().flatten() {
+                for elem in arr.elements.iter().filter_map(|elem| elem.as_binding_pattern()) {
                     self.visit_binding_pattern(elem);
                 }
                 if let Some(rest) = &arr.rest {
@@ -597,6 +601,12 @@ impl<'a> CapitalPDangitVisitor<'a> {
             Expression::ObjectExpression(obj) => {
                 for prop in &obj.properties {
                     match prop {
+                        ObjectPropertyKind::MethodProperty(m) => {
+                            if m.key.is_computed() {
+                                self.visit_property_key(&m.key);
+                            }
+                            self.visit_function(&m.value);
+                        }
                         ObjectPropertyKind::ObjectProperty(p) => {
                             if p.key.is_computed() {
                                 self.visit_property_key(&p.key);
@@ -873,6 +883,15 @@ export default defineConfig({ name: "demo" });
 "#;
         let warnings = lint_tsx(src);
         assert!(warnings.is_empty(), "expected no warnings, got: {warnings:#?}");
+    }
+
+    #[test]
+    fn ignores_quoted_method_names_but_checks_computed_keys_and_method_bodies() {
+        let warnings = lint_tsx(r#"const obj = { "Wordpress"() { return "Spacepress"; }, ["Wordpress"]() {} };"#);
+        assert_eq!(
+            warnings.iter().map(|w| w.found.as_str()).collect::<Vec<_>>(),
+            ["Spacepress", "Wordpress"]
+        );
     }
 
     #[test]

@@ -289,8 +289,8 @@ fn run(
     if let Some(files) = browser_files {
         jsx::configure(&mut options, files, fs.use_case_sensitive_file_names());
     }
-    let program = tsrs_compiler::new_program(options);
     let ctx = tsrs_compiler::Context::default();
+    let program = tsrs_compiler::new_program(&ctx, options).expect("the default context cannot be cancelled");
     errors.extend(tsrs_compiler::get_diagnostics_of_any_program(
         &ctx,
         program,

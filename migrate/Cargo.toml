@@ -7,16 +7,16 @@ license = "MIT AND GPL-2.0-or-later"
 
 [dependencies]
 spacepress = { path = "..", default-features = false }
-indexmap = "2.14.2"
-oxc_allocator = "=0.160.0"
-oxc_ast = "=0.160.0"
-oxc_codegen = "=0.160.0"
-oxc_parser = "=0.160.0"
-oxc_semantic = "=0.160.0"
-oxc_span = "=0.160.0"
-oxc_transformer = "=0.160.0"
-regex = "1.13.1"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
-sha2 = "0.11.1"
+indexmap = "2.15.0"
+oxc_allocator = "=0.162.0"
+oxc_ast = "=0.162.0"
+oxc_codegen = "=0.162.0"
+oxc_parser = "=0.162.0"
+oxc_semantic = "=0.162.0"
+oxc_span = "=0.162.0"
+oxc_transformer = "=0.162.0"
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.11.3"
 tempfile = "3.27.0"

@@ -378,6 +378,7 @@ fn object_keys(expression: &Expression) -> Vec<String> {
             .iter()
             .filter_map(|property| match property {
                 ObjectPropertyKind::ObjectProperty(property) => key_name(&property.key),
+                ObjectPropertyKind::MethodProperty(property) => key_name(&property.key),
                 ObjectPropertyKind::SpreadProperty(_) => None,
             })
             .collect(),

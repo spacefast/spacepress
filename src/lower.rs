@@ -99,6 +99,16 @@ impl Lowerer {
         key.static_name().map(|name| self.utf8(name.as_str(), key.span()))
     }
 
+    fn property_key(&self, key: &a::PropertyKey<'_>, span: oxc_span::Span) -> Result<PropKey> {
+        if key.is_computed() {
+            return Ok(PropKey::Computed(self.expr(key.to_expression())?));
+        }
+        match self.static_name(key) {
+            Some(name) => name.map(PropKey::Static),
+            None => self.unsupported(span, "this property key", "use a string, number or identifier key"),
+        }
+    }
+
     /// Class member names; private names keep their `#` so they can never collide with public
     /// keys. `None` for a computed key.
     fn class_member_name(&self, key: &a::PropertyKey<'_>) -> Option<Result<String>> {
@@ -1603,7 +1613,7 @@ impl Lowerer {
             a::BindingPattern::ArrayPattern(arr) => {
                 let mut elems = Vec::new();
                 for e in &arr.elements {
-                    elems.push(e.as_ref().map(|e| self.pattern(e)).transpose()?);
+                    elems.push(e.as_binding_pattern().map(|e| self.pattern(e)).transpose()?);
                 }
                 let rest = match &arr.rest {
                     None => None,
@@ -1943,57 +1953,32 @@ impl Lowerer {
                 for p in &o.properties {
                     match p {
                         a::ObjectPropertyKind::SpreadProperty(s) => props.push(Prop::Spread(self.expr(&s.argument)?)),
-                        a::ObjectPropertyKind::ObjectProperty(p) => {
-                            if p.kind != a::PropertyKind::Init {
+                        a::ObjectPropertyKind::MethodProperty(p) => {
+                            if p.kind != a::ObjectMethodKind::Method {
                                 return self.unsupported(
                                     p.span,
                                     "getters and setters",
                                     "use a plain property or a function",
                                 );
                             }
-                            if !p.key.is_computed() && p.key.is_specific_static_name("__proto__") {
-                                // `__proto__: null` makes a null-prototype object. Any other
-                                // value would install a prototype, which SpacePress doesn't model;
-                                // shorthand and methods define an own property only in name.
-                                if !p.shorthand && !p.method && matches!(p.value, a::Expression::NullLiteral(_)) {
+                            let key = self.property_key(&p.key, p.span)?;
+                            let func = self.function(&p.value)?;
+                            let value = Expr {
+                                span: func.span,
+                                kind: ExprKind::Func(func),
+                            };
+                            props.push(Prop::KV(key, value));
+                        }
+                        a::ObjectPropertyKind::ObjectProperty(p) => {
+                            // Only a non-computed, explicit `__proto__: value` sets the prototype.
+                            if !p.shorthand && !p.key.is_computed() && p.key.is_specific_static_name("__proto__") {
+                                if matches!(p.value, a::Expression::NullLiteral(_)) {
                                     props.push(Prop::NullPrototype);
                                     continue;
                                 }
-                                if !p.shorthand && !p.method {
-                                    return self.unsupported(p.span, "prototype setter syntax", "only `__proto__: null` is supported; use a computed ['__proto__'] key for an own data property; custom prototypes aren't supported");
-                                }
+                                return self.unsupported(p.span, "prototype setter syntax", "only `__proto__: null` is supported; use a computed ['__proto__'] key for an own data property; custom prototypes aren't supported");
                             }
-                            let key = if p.key.is_computed() {
-                                PropKey::Computed(self.expr(p.key.to_expression())?)
-                            } else {
-                                match self.static_name(&p.key) {
-                                    Some(n) => PropKey::Static(n?),
-                                    None => {
-                                        return self.unsupported(
-                                            p.span,
-                                            "this property key",
-                                            "use a string, number or identifier key",
-                                        );
-                                    }
-                                }
-                            };
-                            let value = if p.method {
-                                let a::Expression::FunctionExpression(f) = &p.value else {
-                                    return self.unsupported(
-                                        p.span,
-                                        "this method",
-                                        "write the method as `name(...) { ... }` or `name: function (...) { ... }`",
-                                    );
-                                };
-                                let func = self.function(f)?;
-                                Expr {
-                                    span: func.span,
-                                    kind: ExprKind::Func(func),
-                                }
-                            } else {
-                                self.expr(&p.value)?
-                            };
-                            props.push(Prop::KV(key, value));
+                            props.push(Prop::KV(self.property_key(&p.key, p.span)?, self.expr(&p.value)?));
                         }
                     }
                 }
@@ -2448,7 +2433,11 @@ impl Lowerer {
             a::AssignmentTargetPattern::ArrayAssignmentTarget(arr) => {
                 let mut elems = Vec::new();
                 for e in &arr.elements {
-                    elems.push(e.as_ref().map(|e| self.assign_maybe_default(e)).transpose()?);
+                    elems.push(
+                        e.as_assignment_target_maybe_default()
+                            .map(|e| self.assign_maybe_default(e))
+                            .transpose()?,
+                    );
                 }
                 Ok(AssignPat::Arr {
                     elems,
@@ -2472,20 +2461,7 @@ impl Lowerer {
                             props.push((PropKey::Static(id.binding.name.to_string()), pattern));
                         }
                         a::AssignmentTargetProperty::AssignmentTargetPropertyProperty(pp) => {
-                            let key = if pp.name.is_computed() {
-                                PropKey::Computed(self.expr(pp.name.to_expression())?)
-                            } else {
-                                match self.static_name(&pp.name) {
-                                    Some(n) => PropKey::Static(n?),
-                                    None => {
-                                        return self.unsupported(
-                                            pp.span,
-                                            "this property key",
-                                            "use a string, number or identifier key",
-                                        );
-                                    }
-                                }
-                            };
+                            let key = self.property_key(&pp.name, pp.span)?;
                             props.push((key, self.assign_maybe_default(&pp.binding)?));
                         }
                     }

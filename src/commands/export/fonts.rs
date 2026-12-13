@@ -274,7 +274,7 @@ impl Export<'_> {
         };
         let mut edits = Vec::new();
         let mut originals = BTreeSet::new();
-        self.visit(&sheet.statements, css, base, &mut edits, &mut originals)?;
+        self.visit(sheet.statements, css, base, &mut edits, &mut originals)?;
         Ok(Sheet {
             css: format!("{bom}{}", crate::css::rewrite_ranges(css, &edits)),
             originals,
@@ -293,7 +293,7 @@ impl Export<'_> {
             let ast::Statement::AtRule(at) = rule else { continue };
             let Some(block) = &at.block else { continue };
             if !at.name.name.eq_ignore_ascii_case("font-face") {
-                self.visit(&block.statements, css, base, edits, originals)?;
+                self.visit(block.statements, css, base, edits, originals)?;
                 continue;
             }
             let Some((src, raw)) = font_source(block) else { continue };
@@ -352,7 +352,7 @@ fn name(ext: &str, bytes: &[u8]) -> String {
 // author-supplied Unicode ranges, or a browser-dependent fallback list.
 fn font_source<'a>(block: &'a ast::SimpleBlock<'a>) -> Option<(&'a ast::Declaration<'a>, &'a str)> {
     let mut src = None;
-    for rule in &block.statements {
+    for rule in block.statements {
         let ast::Statement::Declaration(decl) = rule else {
             return None;
         };
@@ -383,7 +383,7 @@ fn font_source<'a>(block: &'a ast::SimpleBlock<'a>) -> Option<(&'a ast::Declarat
                 if !id.name.eq_ignore_ascii_case("format") || values.next().is_some() {
                     return None;
                 }
-                let [arg] = f.args.as_slice() else {
+                let [arg] = f.args else {
                     return None;
                 };
                 let format = match arg {

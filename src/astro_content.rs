@@ -341,22 +341,22 @@ impl<'s> Reader<'s> {
         else {
             return Err(fail(call.span, "this collection", "pass `defineCollection` one object"));
         };
-        let (mut loader, mut schema) = (None, None);
-        for prop in &options.properties {
-            if let a::ObjectPropertyKind::ObjectProperty(p) = prop {
-                match p.key.static_name().as_ref().and_then(|n| n.as_str()) {
-                    Some("loader") => loader = Some(&p.value),
-                    Some("schema") => schema = Some(&p.value),
-                    _ => {}
-                }
-            }
-        }
-        let Some(loader) = loader else {
+        let option = |name: &str| {
+            options
+                .properties
+                .iter()
+                .rfind(|prop| prop.key().is_some_and(|key| key.is_specific_static_name(name)))
+        };
+        let Some(loader) = option("loader") else {
             return Err(fail(
                 call.span,
                 &format!("collection `{name}` without a loader"),
                 "add `loader: glob({ pattern: \"**/*.md\", base: \"./src/content/<name>\" })`",
             ));
+        };
+        // A loader method, like a loader arrow function, belongs to Astro.
+        let Some(loader) = loader.as_property().map(|p| &p.value) else {
+            return Ok(None);
         };
         if let a::Expression::Identifier(id) = loader.get_inner_expression() {
             return Err(fail(
@@ -369,14 +369,21 @@ impl<'s> Reader<'s> {
             return Ok(None);
         }
         let (sync, nested) = self.glob(loader, name)?;
-        let Some(schema) = schema else {
+        let Some(schema) = option("schema") else {
             return Err(fail(
                 call.span,
                 &format!("collection `{name}` without a schema"),
                 "add `schema: z.object({ title: z.string() })`: SpacePress needs the fields to make a kind",
             ));
         };
-        let schema = match schema.get_inner_expression() {
+        let schema = schema.as_property().ok_or_else(|| {
+            fail(
+                schema.span(),
+                "a schema method",
+                "write the schema as `schema: z.object({ ... })`",
+            )
+        })?;
+        let schema = match schema.value.get_inner_expression() {
             // `schema: ({ image }) => z.object(...)`: a helper it uses fails at that field.
             a::Expression::ArrowFunctionExpression(f) => match f.get_expression() {
                 Some(e) => e,
@@ -916,4 +923,11 @@ struct Mapped {
     /// The field's name in the schema.
     key: oxc_span::Span,
     span: oxc_span::Span,
+}
+
+#[test]
+fn loader_methods_stay_with_astro() {
+    let source = "export const collections = { feed: defineCollection({ async loader() { return []; } }) };";
+    let file = diag::register_file(Path::new(CONFIG), source);
+    assert!(read(source, file).unwrap().is_empty());
 }

@@ -72,7 +72,7 @@ pub fn scan(text: &str, module: bool) -> Result<Scanned, Refusal> {
     })?;
     let mut out = Scanned::default();
     let mut font_faces = 0usize;
-    walk_statements(text, &sheet.statements, module, None, &mut font_faces, &mut out)?;
+    walk_statements(text, sheet.statements, module, None, &mut font_faces, &mut out)?;
     // Sort edits by start offset so downstream splices are always strictly ascending.
     out.classes.sort_by_key(|(s, _, _)| *s);
     out.urls.sort_by_key(|u| u.start);
@@ -172,14 +172,14 @@ fn walk_statements(
                     }
                 }
                 if let Some(block) = &at.block {
-                    walk_statements(text, &block.statements, module, next_font_face, font_faces, out)?;
+                    walk_statements(text, block.statements, module, next_font_face, font_faces, out)?;
                 }
             }
             ast::Statement::QualifiedRule(rule) => {
                 if module {
                     walk_selector_list(&rule.selector, out)?;
                 }
-                walk_statements(text, &rule.block.statements, module, font_face, font_faces, out)?;
+                walk_statements(text, rule.block.statements, module, font_face, font_faces, out)?;
             }
             ast::Statement::Declaration(decl) => {
                 if module
@@ -192,10 +192,10 @@ fn walk_statements(
                         help: "list both classes on the element instead: `className={`${styles.a} ${styles.b}`}`",
                     });
                 }
-                walk_values(&decl.value, font_face, out);
+                walk_values(decl.value, font_face, out);
             }
             ast::Statement::KeyframeBlock(kf) => {
-                walk_statements(text, &kf.block.statements, module, font_face, font_faces, out)?;
+                walk_statements(text, kf.block.statements, module, font_face, font_faces, out)?;
             }
             _ => {}
         }
@@ -216,14 +216,14 @@ fn import_href(href: &ast::ImportPreludeHref<'_>) -> Option<String> {
 }
 
 fn walk_selector_list(list: &ast::SelectorList<'_>, out: &mut Scanned) -> Result<(), Refusal> {
-    for complex in &list.selectors {
+    for complex in list.selectors {
         walk_complex_selector(complex, out)?;
     }
     Ok(())
 }
 
 fn walk_complex_selector(complex: &ast::ComplexSelector<'_>, out: &mut Scanned) -> Result<(), Refusal> {
-    for child in &complex.children {
+    for child in complex.children {
         if let ast::ComplexSelectorChild::CompoundSelector(compound) = child {
             walk_compound_selector(compound, out)?;
         }
@@ -232,7 +232,7 @@ fn walk_complex_selector(complex: &ast::ComplexSelector<'_>, out: &mut Scanned) 
 }
 
 fn walk_compound_selector(compound: &ast::CompoundSelector<'_>, out: &mut Scanned) -> Result<(), Refusal> {
-    for simple in &compound.children {
+    for simple in compound.children {
         match simple {
             ast::SimpleSelector::Class(cls) => {
                 if let ast::InterpolableIdent::Literal(ident) = &cls.name {
@@ -257,12 +257,12 @@ fn walk_compound_selector(compound: &ast::CompoundSelector<'_>, out: &mut Scanne
                     match &arg.kind {
                         ast::PseudoClassSelectorArgKind::SelectorList(list) => walk_selector_list(list, out)?,
                         ast::PseudoClassSelectorArgKind::CompoundSelectorList(list) => {
-                            for compound in &list.selectors {
+                            for compound in list.selectors {
                                 walk_compound_selector(compound, out)?;
                             }
                         }
                         ast::PseudoClassSelectorArgKind::RelativeSelectorList(list) => {
-                            for rel in &list.selectors {
+                            for rel in list.selectors {
                                 walk_complex_selector(&rel.complex_selector, out)?;
                             }
                         }
@@ -280,8 +280,8 @@ fn walk_values(values: &[ast::ComponentValue<'_>], font_face: Option<usize>, out
     for value in values {
         match value {
             ast::ComponentValue::Url(u) => record_url(u, font_face, out),
-            ast::ComponentValue::Function(f) => walk_values(&f.args, font_face, out),
-            ast::ComponentValue::BracketBlock(b) => walk_values(&b.value, font_face, out),
+            ast::ComponentValue::Function(f) => walk_values(f.args, font_face, out),
+            ast::ComponentValue::BracketBlock(b) => walk_values(b.value, font_face, out),
             _ => {}
         }
     }

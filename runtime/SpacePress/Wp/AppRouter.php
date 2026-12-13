@@ -922,7 +922,6 @@ final class AppRouter {
 		$guards         = $route['guards'];
 		$plan           = $route['plan'] ?? array();
 		$uri            = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
-		$missingItem    = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null !== $moved && ( $plan['class'] ?? null ) === 'immutable'
 			&& null === $viewer->user
 			&& RoutePlan::requestAllowsSharing( $this->plugin ) && \SpacePress\Render\Cache::shareable( $uri, array() ) ) {
@@ -968,11 +967,10 @@ final class AppRouter {
 			[$head, $body] = \SpacePress\Render\Live::page(
 				$app->db,
 				200 === $status ? $viewer : null,
-				function () use ( $route, $params, $viewer, $props, $page, $layouts, &$missingItem ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				function () use ( $route, $params, $viewer, $props, $page, $layouts ): array {
 					if ( null !== ( $route['kind'] ?? null ) && $this->root_kind( $route ) ) {
 						$item = Seam::asViewer( $viewer, fn () => $this->item( $route['kind'], $params ) );
 						if ( null === $item ) {
-							$missingItem = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 							throw Halt::notFoundSignal();
 						}
 					}
@@ -981,22 +979,23 @@ final class AppRouter {
 				$reads,
 				$also
 			);
-		} catch ( Halt $halt ) {
-			if ( null !== $halt->location ) {
+		} catch ( Halt | \SpacePress\HttpError $error ) {
+			if ( $error instanceof Halt && null !== $error->location ) {
 				self::private_response();
-				wp_redirect( str_starts_with( $halt->location, '/' ) && ! str_starts_with( $halt->location, '//' ) ? home_url( self::href( $halt->location ) ) : $halt->location, $halt->status );
+				wp_redirect( str_starts_with( $error->location, '/' ) && ! str_starts_with( $error->location, '//' ) ? home_url( self::href( $error->location ) ) : $error->location, $error->status );
 				exit;
 			}
+			if ( $error instanceof \SpacePress\HttpError && ! in_array( $error->status, array( 401, 403, 404 ), true ) ) {
+				$this->failed( $route, $error, $viewer );
+			}
+			// A denied read acts like notFound(). The 404 layout can make the same read, so never retry it.
 			if ( 404 === $status ) {
 				$this->document( 404, array( 'title' => __( 'Page not found' ) ), '<h1>' . esc_html__( 'Page not found' ) . '</h1>' );
 			}
-			$this->notFound( ( $missingItem || null !== ( $route['kind'] ?? null ) ) && null === $moved && $this->shareable_item_miss( $route, $params, $viewer, $uri ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		} catch ( \SpacePress\HttpError $error ) {
-			// A read the visitor may not make (a guarded query) is not found for them.
-			if ( 401 === $error->status || 403 === $error->status || 404 === $error->status ) {
-				$this->notFound();
-			}
-			$this->failed( $route, $error, $viewer );
+			$this->notFound(
+				$error instanceof Halt && isset( $route['kind'] ) && null === $moved
+				&& $this->shareable_item_miss( $route, $params, $viewer, $uri )
+			);
 		} catch ( \Throwable $error ) {
 			$this->failed( $route, $error, $viewer );
 		}

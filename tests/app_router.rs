@@ -8741,6 +8741,16 @@ fn page_reads_run_as_the_visitor() {
     let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let public = serde_json::json!(["Public one"]);
     let both = serde_json::json!(["Public one", "Secret draft"]);
+    // Both the page and its custom 404 read the same editor-only global. A second denial
+    // must end in a plain 404, without retrying the custom page or exposing the notice.
+    assert_eq!(
+        seen["anonymous"]["desk"],
+        serde_json::json!({ "status": 404, "plain": true, "notice": false })
+    );
+    assert_eq!(
+        seen["editor"]["desk"],
+        serde_json::json!({ "status": 200, "plain": false, "notice": true })
+    );
     for surface in ["page", "kind api", "route"] {
         assert_eq!(seen["anonymous"][surface], public, "{surface}: {seen}");
         assert_eq!(seen["editor"][surface], both, "{surface}: {seen}");

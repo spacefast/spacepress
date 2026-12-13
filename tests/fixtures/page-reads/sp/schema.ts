@@ -1,4 +1,8 @@
-import { collection, f } from "spacepress";
+import { collection, f, global } from "spacepress";
+
+export const desk = global({
+  notice: f.text().default("Staff notice"),
+}, { access: { read: "editor", update: "editor" } });
 
 const STAFF = ["author", "editor", "admin"];
 

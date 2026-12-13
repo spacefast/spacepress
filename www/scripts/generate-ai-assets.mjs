@@ -279,6 +279,7 @@ export async function generateAiAssets() {
     "",
     "- Set explicit access rules. Read the user from context. Filter owned records by that user's ID and restrict private fields with `.access()`.",
     "- Use the visitor-scoped `db` from the handler context or page props. Check authorization before using `db.system`, which bypasses those rules.",
+    "- A layout's `db.site.get()` checks the visitor's read access to the `site` global. Put public settings in a separate global with `read: \"anyone\"` and restrict updates. A denied read renders a 404.",
     "- Export `access` or `signature` from HTTP route handlers. Mark destructive operations with `destructive: true` and use `agents: false` to limit agent discovery.",
     "",
     "## Pages and components",

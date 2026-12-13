@@ -87,10 +87,16 @@ foreach ( array(
 	'editor'    => $editor,
 ) as $who => $headers ) {
 	$home = fetch( "$url/", headers: $headers );
+	$desk = fetch( "$url/desk/", headers: $headers );
 	preg_match( '#layout (\d+)#', $home['body'], $count );
 	$call                = static fn ( string $name ): array => fetch( "$url/wp-json/spacepress/v1/actions/$name", 'POST', array( ...$headers, 'Content-Type: application/json', ...( 'editor' === $who ? array( "X-WP-Nonce: $nonce" ) : array() ) ), '{}' );
 	[$trusted, $visitor] = array( $call( 'trustedTitles' ), $call( 'visitorTitles' ) );
 	$out[ $who ]         = array(
+		'desk'            => array(
+			'status' => $desk['status'],
+			'plain'  => str_contains( $desk['body'], '<h1>Page not found</h1>' ),
+			'notice' => str_contains( $desk['body'], 'Staff notice' ),
+		),
 		'page'            => $titles( $home['body'] ),
 		'page cache'      => $home['headers']['cache-control'][0] ?? null,
 		'layout'          => (int) ( $count[1] ?? -1 ),

@@ -21,6 +21,11 @@ export const recentNotes = query({ access: "anyone" }, async ({ db }) => {
 A server component or helper without a context can import `{ db }` from
 `"spacepress/server"`. The imported handle applies the same visitor rules.
 
+`db.site.get()` checks the `site` global's `access.read` rule. If a page or
+layout can't read it, SpacePress renders the 404 page. If that page also
+fails a read check, SpacePress returns a plain 404. Keep settings a public
+layout needs in a separate global with `read: "anyone"` and restrict updates.
+
 <Warning title="System reads bypass access rules">
 `db.system` bypasses visitor permissions. Check who can call the function
 before you use it, and return only fields the caller may see. Jobs and

@@ -483,7 +483,7 @@ while (true) {
 				} elseif ($route === '/gzip') {
 					$plain = 'decoded-gzip-payload-for-route-forwarding';
 					$gz = gzencode($plain);
-					$resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: " . strlen($gz) . "\r\nX-Upstream: kept\r\nConnection: close\r\n\r\n" . $gz;
+					$resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: " . strlen($gz) . "\r\nX-Upstream: kept\r\nX-Accel-Redirect: /internal/file\r\nConnection: close\r\n\r\n" . $gz;
 					$c['queue'][] = [$now, $resp];
 				} elseif ($route === '/no-content') {
 					$resp = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
@@ -1017,7 +1017,8 @@ try {
 	eq( 'App::serveRoute returns 200 for a route returning an in-flight streaming FetchResponse', $proxy_status, 200 );
 	eq( 'App::serveRoute preserves raw binary bytes and UTF-8 BOM without UTF-8 decoding', bin2hex( $proxy_b ), bin2hex( "\xEF\xBB\xBF\xFF\xFE\x00\x80\x81" ) );
 
-	// 8b. Routed gzip responses strip content-encoding and content-length while keeping JS response.headers intact.
+	// 8b. Atomic filters forwarded headers without changing the headers visible to fetch().
+	define( 'IS_ATOMIC', true );
 	$gzip_direct = JsJobs::run(
 		static fn () => JsJobs::async(
 			static function () use ( $test_origin ): array {
@@ -1026,6 +1027,7 @@ try {
 					'encoding' => $res->headers->get( 'content-encoding' ),
 					'length'   => $res->headers->get( 'content-length' ),
 					'upstream' => $res->headers->get( 'x-upstream' ),
+					'redirect' => $res->headers->get( 'x-accel-redirect' ),
 					'body'     => JsJobs::await( $res->text() ),
 				);
 			}
@@ -1038,9 +1040,10 @@ try {
 			$gzip_direct['encoding'],
 			ctype_digit( (string) $gzip_direct['length'] ),
 			$gzip_direct['upstream'],
+			$gzip_direct['redirect'],
 			$gzip_direct['body'],
 		),
-		array( 'gzip', true, 'kept', 'decoded-gzip-payload-for-route-forwarding' )
+		array( 'gzip', true, 'kept', '/internal/file', 'decoded-gzip-payload-for-route-forwarding' )
 	);
 	[$gz_status, $gz_headers, $gz_body] = $route_app->serveRoute(
 		array(
@@ -1061,16 +1064,17 @@ try {
 	);
 	$gz_headers_lower                   = array_change_key_case( $gz_headers, CASE_LOWER );
 	eq(
-		'App::serveRoute strips content-encoding and content-length when forwarding a fetched gzip response',
+		'Atomic routes strip internal redirects and stale gzip headers when forwarding a fetched response',
 		array(
 			$gz_status,
 			$gz_body,
+			array_key_exists( 'x-accel-redirect', $gz_headers_lower ),
 			array_key_exists( 'content-encoding', $gz_headers_lower ),
 			array_key_exists( 'content-length', $gz_headers_lower ),
 			$gz_headers_lower['content-type'] ?? null,
 			$gz_headers_lower['x-upstream'] ?? null,
 		),
-		array( 200, 'decoded-gzip-payload-for-route-forwarding', false, false, 'text/plain', 'kept' )
+		array( 200, 'decoded-gzip-payload-for-route-forwarding', false, false, false, 'text/plain', 'kept' )
 	);
 	$authored_route = FetchResponse::from(
 		'hello',

@@ -519,7 +519,17 @@ eq( 'S3 egress pins a host name but hands an IP literal no resolve entry', $hand
 
 // WP Cloud's public uploads edge accepts Photon arguments on the original site's URL.
 eq( 'ordinary WordPress uses local files without Jetpack', \SpacePress\Wp\Media\ImageCdn::active(), false );
+$download_headers = array(
+	'X-aCcEl-ReDiReCt'  => '/internal/file',
+	'X-Accel-Buffering' => 'no',
+);
+eq( 'self-hosted downloads retain Nginx headers', \SpacePress\Response::raw( 'file', 200, $download_headers )->headers, $download_headers );
 define( 'ATOMIC_SITE_ID', '12345' );
+eq(
+	'WP Cloud removes internal redirects before WordPress reads operation headers',
+	\SpacePress\Response::raw( 'file', 200, $download_headers )->headers,
+	array( 'X-Accel-Buffering' => 'no' )
+);
 eq( 'WP Cloud advertises image transforms without Jetpack', \SpacePress\Wp\Media\ImageCdn::active(), true );
 add_image_size( 'theme_square', 120, 120, true );
 [$s, $native] = $upload( $png( 400, 200 ), 'native.png' );

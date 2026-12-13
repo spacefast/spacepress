@@ -142,7 +142,7 @@ final class Assets {
 		if ( $limit > 0 && null !== $plugin && \SpacePress\Wp\Runtime::managed() ) {
 			static $inline_cache = array();
 			if ( ! array_key_exists( $plugin->dir, $inline_cache ) ) {
-				$php = $plugin->dir . '/sp/app/inline-styles.php';
+				$php                          = $plugin->dir . '/sp/app/inline-styles.php';
 				$inline_cache[ $plugin->dir ] = is_file( $php ) ? ( require $php ) : null;
 			}
 			$inline_map = is_array( $inline_cache[ $plugin->dir ] ) ? $inline_cache[ $plugin->dir ] : null;

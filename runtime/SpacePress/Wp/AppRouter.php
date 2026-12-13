@@ -170,7 +170,7 @@ final class AppRouter {
 			if ( is_array( $specs ) && isset( $specs[ $candidate ] ) ) {
 				$spec     = $specs[ $candidate ];
 				$catchAll = (bool) $spec['catchAll']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
-				if ( $seg_count < (int) $spec['minSegs'] || ( ! $catchAll && $seg_count !== count( $spec['segments'] ) ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
+				if ( $seg_count < (int) $spec['minSegs'] || ( ! $catchAll && count( $spec['segments'] ) !== $seg_count ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
 					continue;
 				}
 				$pattern = $spec['segments'];
@@ -2115,11 +2115,11 @@ final class AppRouter {
 		if ( ! $sets_cookie && preg_grep( '/^set-cookie:/i', headers_list() ) !== array() ) {
 			$sets_cookie = true;
 		}
-		$method     = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
-		$has_auth   = ( $_SERVER['HTTP_AUTHORIZATION'] ?? '' ) !== ''
+		$method    = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
+		$has_auth  = ( $_SERVER['HTTP_AUTHORIZATION'] ?? '' ) !== ''
 			|| ( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '' ) !== ''
 			|| isset( $_SERVER['PHP_AUTH_USER'] );
-		$is_public  = 200 === $status
+		$is_public = 200 === $status
 			&& ( 'GET' === $method || 'HEAD' === $method )
 			&& is_string( $cc )
 			&& str_starts_with( strtolower( trim( $cc ) ), 'public' )

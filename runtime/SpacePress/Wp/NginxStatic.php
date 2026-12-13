@@ -45,8 +45,9 @@ final class NginxStatic {
 
 	/** Whether this site is eligible to expose public static files via the Nginx uploads mirror. */
 	public static function allowsPublicMirror( ?Plugin $plugin = null ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$env_raw     = getenv( 'SP_NGINX_STATIC_MIRROR' );
 		$env_enabled = ( defined( 'SP_NGINX_STATIC_MIRROR' ) && SP_NGINX_STATIC_MIRROR )
-			|| in_array( strtolower( (string) ( getenv( 'SP_NGINX_STATIC_MIRROR' ) ?: '' ) ), array( '1', 'true', 'yes' ), true );
+			|| in_array( strtolower( is_string( $env_raw ) ? $env_raw : '' ), array( '1', 'true', 'yes' ), true );
 		$enabled     = function_exists( 'apply_filters' )
 			? (bool) apply_filters( 'sp_nginx_static_mirror', $env_enabled, $plugin )
 			: $env_enabled;
@@ -63,7 +64,8 @@ final class NginxStatic {
 		if ( (int) get_option( 'blog_public', 1 ) < 0 || get_option( 'wpcom_public_coming_soon' ) || get_option( 'wpcom_coming_soon' ) ) {
 			return false;
 		}
-		$privacy = defined( 'AT_PRIVACY_MODEL' ) ? strtolower( (string) AT_PRIVACY_MODEL ) : strtolower( (string) ( getenv( 'AT_PRIVACY_MODEL' ) ?: '' ) );
+		$privacy_env = getenv( 'AT_PRIVACY_MODEL' );
+		$privacy     = defined( 'AT_PRIVACY_MODEL' ) ? strtolower( (string) AT_PRIVACY_MODEL ) : strtolower( is_string( $privacy_env ) ? $privacy_env : '' );
 		if ( '' !== $privacy && 'public' !== $privacy ) {
 			return false;
 		}
@@ -147,6 +149,7 @@ final class NginxStatic {
 		if ( ! @mkdir( $dir, 0755, true ) && ! is_dir( $dir ) ) {
 			return false;
 		}
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort marker write on host storage.
 		return false !== @file_put_contents( $dir . '/' . self::OWNERSHIP_MARKER, self::MARKER_CONTENTS );
 	}
 
@@ -190,14 +193,17 @@ final class NginxStatic {
 			return false;
 		}
 		$tmp = $dir_real . '/' . basename( $target ) . '.tmp-' . getmypid() . '-' . bin2hex( random_bytes( 4 ) );
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Atomic temp-file write + rename fails closed on read-only storage.
 		if ( @file_put_contents( $tmp, $html ) === false || ! @rename( $tmp, $dir_real . '/' . basename( $target ) ) ) {
 			@unlink( $tmp );
 			return false;
 		}
 		if ( function_exists( 'gzencode' ) && strlen( $html ) >= 512 ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Optional pre-compressed gzip sibling.
 			$gz = @gzencode( $html, 6 );
 			if ( is_string( $gz ) && strlen( $gz ) < strlen( $html ) ) {
 				$tmp_gz = $dir_real . '/' . basename( $target ) . '.gz.tmp-' . getmypid() . '-' . bin2hex( random_bytes( 4 ) );
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Optional atomic gzip sibling write.
 				if ( @file_put_contents( $tmp_gz, $gz ) === false || ! @rename( $tmp_gz, $dir_real . '/' . basename( $target ) . '.gz' ) ) {
 					@unlink( $tmp_gz );
 				}
@@ -230,6 +236,7 @@ final class NginxStatic {
 			return false;
 		}
 		$tmp = $root . '/.c-tmp-' . getmypid() . '-' . bin2hex( random_bytes( 4 ) );
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Symlink creation may be restricted by host filesystem.
 		if ( ! @symlink( 'v/' . $build, $tmp ) ) {
 			return false;
 		}
@@ -273,8 +280,12 @@ final class NginxStatic {
 		if ( ! self::ensureOwnedDir( $a_dir ) || ! self::ensureOwnedDir( $sp_dir ) ) {
 			return 0;
 		}
-		$count = 0;
-		foreach ( array( 'assets' => 'sp/app/assets', 'client' => 'sp/app/client' ) as $bucket => $rel_src ) {
+		$count   = 0;
+		$buckets = array(
+			'assets' => 'sp/app/assets',
+			'client' => 'sp/app/client',
+		);
+		foreach ( $buckets as $bucket => $rel_src ) {
 			$src_dir = $plugin->dir . '/' . $rel_src;
 			if ( ! is_dir( $src_dir ) ) {
 				continue;
@@ -283,7 +294,8 @@ final class NginxStatic {
 			if ( ! is_dir( $dst_dir ) && ! @mkdir( $dst_dir, 0755, true ) && ! is_dir( $dst_dir ) ) {
 				continue;
 			}
-			foreach ( @scandir( $src_dir ) ?: array() as $entry ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found
+			$scanned = @scandir( $src_dir );
+			foreach ( is_array( $scanned ) ? $scanned : array() as $entry ) {
 				if ( '.' === $entry || '..' === $entry || ! self::isSafeRelativePath( $entry ) ) {
 					continue;
 				}
@@ -292,6 +304,7 @@ final class NginxStatic {
 				if ( ! is_file( $from ) || is_file( $to ) ) {
 					continue;
 				}
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Prefer hardlink, fall back to copy across mounts.
 				if ( @link( $from, $to ) || @copy( $from, $to ) ) {
 					++$count;
 				}
@@ -338,7 +351,8 @@ final class NginxStatic {
 				continue;
 			}
 			if ( '' !== $base && ( $path === $base || str_starts_with( $path, $base . '/' ) ) ) {
-				$path = substr( $path, strlen( $base ) ) ?: '/';
+				$stripped = substr( $path, strlen( $base ) );
+				$path     = '' !== $stripped ? $stripped : '/';
 			}
 			$trimmed = trim( $path, '/' );
 			$rel     = '' === $trimmed ? 'index.html' : $trimmed . '/index.html';

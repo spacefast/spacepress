@@ -212,7 +212,8 @@ final class Prebuilt {
 				$key[] = array( @filesize( $root . $file ), @filemtime( $root . $file ) );
 			}
 			if ( is_dir( $root . 'chunks' ) ) {
-				$chunks = glob( $root . 'chunks/*.php' ) ?: array();
+				$glob   = glob( $root . 'chunks/*.php' );
+				$chunks = is_array( $glob ) ? $glob : array();
 				sort( $chunks );
 				foreach ( $chunks as $chunk ) {
 					$key[] = array( basename( $chunk ), @filesize( $chunk ), @filemtime( $chunk ) );
@@ -250,7 +251,8 @@ final class Prebuilt {
 			}
 			$chunks_dir = self::$plugin->dir . '/sp/app/chunks';
 			if ( is_dir( $chunks_dir ) ) {
-				$chunks = glob( $chunks_dir . '/*.php' ) ?: array();
+				$glob   = glob( $chunks_dir . '/*.php' );
+				$chunks = is_array( $glob ) ? $glob : array();
 				sort( $chunks );
 				foreach ( $chunks as $chunk ) {
 					hash_update( $hash, 'chunks/' . basename( $chunk ) . ':' . (string) hash_file( 'sha256', $chunk ) . "\n" );

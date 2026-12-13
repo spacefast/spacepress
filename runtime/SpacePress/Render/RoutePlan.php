@@ -48,7 +48,7 @@ final class RoutePlan {
 			if ( '' === $pattern || array() === $bindings ) {
 				continue;
 			}
-			$ok       = true;
+			$ok        = true;
 			$param_map = array();
 			foreach ( $bindings as $field => $param ) {
 				$val = $row[ $field ] ?? null;
@@ -92,7 +92,7 @@ final class RoutePlan {
 		} else {
 			// For dynamic fixedPurge routes, verify `$uri` matches canonical trailing-slash address
 			// AND that every dependency is strictly a `routeItem` (no globals/lists/relations/options).
-			if ( $uri !== user_trailingslashit( $uri ) ) {
+			if ( user_trailingslashit( $uri ) !== $uri ) {
 				return false;
 			}
 			foreach ( $plan['dependencies'] as $dep ) {

@@ -418,7 +418,7 @@ final class Hardening {
 		return is_array( $stored ) && array() !== $stored && self::fingerprint( $stored ) === $recorded;
 	}
 
-	private static ?array $last_rules       = null;
+	private static ?array $last_rules        = null;
 	private static ?string $last_fingerprint = null;
 
 	private static function fingerprint( array $rules ): string {

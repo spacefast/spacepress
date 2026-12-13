@@ -99,7 +99,7 @@ final class Cache {
 			$window = max( 0, (int) apply_filters( 'sp_app_cache_window', $window ) );
 			// Optional stale-while-revalidate (e.g. via `sp_app_stale_while_revalidate` filter).
 			// Placed BEFORE `s-maxage` so Batcache's greedy `.*max-?age=(\d+)` regex still parses `$window`.
-			$swr = max( 0, (int) apply_filters( 'sp_app_stale_while_revalidate', 0, $window ) );
+			$swr      = max( 0, (int) apply_filters( 'sp_app_stale_while_revalidate', 0, $window ) );
 			$swr_part = $swr > 0 ? " stale-while-revalidate=$swr," : '';
 			return array( "public, max-age=0,{$swr_part} s-maxage=$window, must-revalidate", true );
 		}
@@ -302,9 +302,9 @@ final class Cache {
 		}
 		// On persistent object-cache hosts (WP Cloud Memcached), skip the `sp__app_reads` SELECT
 		// when a query-free URL's exact read-set digest matches what was already stored.
-		$use_oc       = ! $variant && function_exists( 'wp_using_ext_object_cache' ) && wp_using_ext_object_cache();
-		$oc_key       = null;
-		$wanted_hash  = null;
+		$use_oc      = ! $variant && function_exists( 'wp_using_ext_object_cache' ) && wp_using_ext_object_cache();
+		$oc_key      = null;
+		$wanted_hash = null;
 		if ( $use_oc ) {
 			$keys = array_keys( $wanted );
 			sort( $keys );
@@ -427,8 +427,8 @@ final class Cache {
 			'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND ("item" = ? OR "item" = ?)',
 			array( $collection, '*', (string) $id ),
 		);
-		$plugin      = Plugin::instance();
-		$item_urls   = RoutePlan::itemUrls( $plugin, $collection, $row );
+		$plugin    = Plugin::instance();
+		$item_urls = RoutePlan::itemUrls( $plugin, $collection, $row );
 		if ( is_array( $previous ) ) {
 			$item_urls = array( ...$item_urls, ...RoutePlan::itemUrls( $plugin, $collection, $previous ) );
 		}

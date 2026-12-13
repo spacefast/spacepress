@@ -52,15 +52,15 @@ final class App {
 		// `chunks/index.php` from shadowing a newer unchunked `functions.php` after an in-place shrink).
 		$use_chunks = is_file( $chunk_index ) && ( ! is_file( $functions ) || (int) @filesize( $functions ) <= 1024 );
 		if ( $use_chunks ) {
-			if ( ! isset( self::$chunks[ $appRoot ] ) ) {
+			if ( ! isset( self::$chunks[ $appRoot ] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$index  = require $chunk_index;
 				$loaded = array();
 				foreach ( (array) ( $index['shared'] ?? array() ) as $rel ) {
-					require_once $appRoot . '/sp/app/' . $rel;
+					require_once $appRoot . '/sp/app/' . $rel; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					$loaded[ $rel ] = true;
 				}
-				self::$chunks[ $appRoot ] = array(
-					'root'   => $appRoot . '/sp/app/',
+				self::$chunks[ $appRoot ] = array( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+					'root'   => $appRoot . '/sp/app/', // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					'map'    => is_array( $index['functions'] ?? null ) ? $index['functions'] : array(),
 					'loaded' => $loaded,
 				);
@@ -74,9 +74,9 @@ final class App {
 		return new self( $appRoot, $schema, $db, $store, $auth ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	/** Ensure the chunk defining compiled function `$fn` (in `SpacePressApp\`) is loaded. */
-	public static function ensureFunction( string $fn ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
-		$norm = ltrim( $fn, '\\' );
+	/** Ensure the chunk defining compiled function `$name` (in `SpacePressApp\`) is loaded. */
+	public static function ensureFunction( string $name ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$norm = ltrim( $name, '\\' );
 		$bare = str_starts_with( $norm, 'SpacePressApp\\' ) ? substr( $norm, strlen( 'SpacePressApp\\' ) ) : $norm;
 		foreach ( self::$chunks as $root => &$entry ) {
 			$rel = $entry['map'][ $bare ] ?? null;

@@ -1,5 +1,7 @@
 import { Link, notFound, type PageProps } from "spacepress/app";
 
+export const prerender = true;
+
 export async function metadata({ db, params }: PageProps<"/guides/[slug]">) {
   const row = await db.guides.get({ slug: String(params.slug) });
   return { title: row ? row.title : "Not found" };

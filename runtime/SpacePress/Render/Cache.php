@@ -97,13 +97,44 @@ final class Cache {
 				return array( self::PRIVATE, false );
 			}
 			$window = max( 0, (int) apply_filters( 'sp_app_cache_window', $window ) );
-			// Optional stale-while-revalidate (e.g. via `sp_app_stale_while_revalidate` filter).
+			// Stale-while-revalidate: enabled by default on WP Cloud edge hosts (where
+			// `edge_cache_purge_uris` is active) or via `SP_APP_STALE_WHILE_REVALIDATE`,
+			// and overridable (including 0 to disable) via `sp_app_stale_while_revalidate`.
 			// Placed BEFORE `s-maxage` so Batcache's greedy `.*max-?age=(\d+)` regex still parses `$window`.
-			$swr      = max( 0, (int) apply_filters( 'sp_app_stale_while_revalidate', 0, $window ) );
+			$swr      = max( 0, (int) apply_filters( 'sp_app_stale_while_revalidate', self::default_swr( $window ), $window ) );
 			$swr_part = $swr > 0 ? " stale-while-revalidate=$swr," : '';
 			return array( "public, max-age=0,{$swr_part} s-maxage=$window, must-revalidate", true );
 		}
 		return array( self::PRIVATE, false );
+	}
+
+	/** Default stale-while-revalidate seconds for public cacheable routes. */
+	private static function default_swr( int $window ): int {
+		if ( $window <= 0 ) {
+			return 0;
+		}
+		if ( defined( 'SP_APP_STALE_WHILE_REVALIDATE' ) ) {
+			$const = SP_APP_STALE_WHILE_REVALIDATE;
+			if ( false === $const || '' === $const ) {
+				return 0;
+			}
+			if ( is_numeric( $const ) ) {
+				return max( 0, (int) $const );
+			}
+		}
+		$env = getenv( 'SP_APP_STALE_WHILE_REVALIDATE' );
+		if ( is_string( $env ) && '' !== $env ) {
+			if ( in_array( strtolower( trim( $env ) ), array( 'false', 'off', 'no' ), true ) ) {
+				return 0;
+			}
+			if ( is_numeric( $env ) ) {
+				return max( 0, (int) $env );
+			}
+		}
+		if ( function_exists( 'has_action' ) && has_action( 'edge_cache_purge_uris' ) !== false ) {
+			return min( $window, 60 );
+		}
+		return 0;
 	}
 
 	/**

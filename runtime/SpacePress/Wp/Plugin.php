@@ -275,6 +275,7 @@ final class Plugin {
 		ThemeStyles::register( $this );
 		SiteMeta::register( $this );
 		\SpacePress\Render\Prebuilt::boot( $this );
+		NginxStatic::register();
 		PublicFiles::register( $this );
 		Comments::register( $this );
 		// Code blocks: highlighted with their title and marked lines, grouped into tabs (no script).

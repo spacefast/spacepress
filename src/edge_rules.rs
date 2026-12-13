@@ -7,11 +7,12 @@
 //! - Root `/` ALWAYS prefers `index.php` over `index.html` in docroot; an edge `managed.rewrite`
 //!   from `/` to `/wp-content/uploads/c/index.html` is the only way `/` bypasses PHP completely.
 //! - Bare directories (`/about` without trailing slash) cause Atomic Nginx to emit `301 http://...`
-//!   (downgrading to `http://`); a folded `managed.redirect` (`308`, `preserve_query: true`,
-//!   up to 1000 paths in one `http.path in [...]` rule) fixes it before Nginx.
-//! - Direct `.html` files served by Atomic Nginx have NO `Cache-Control` and `Content-Type: text/html`
-//!   (no charset); a `managed.response_header` rule on `http.path.extension in ["html"]` restores
-//!   `Cache-Control`, while emitted HTML always places `<meta charset="utf-8">` first in `<head>`.
+//!   (downgrading to `http://`); `uploadsMirror.bareDirPaths` records every bare path so the
+//!   control plane or custom Nginx config can canonicalize them cleanly.
+//! - Direct `.html` files served by Atomic Nginx omit `Cache-Control` and emit `Content-Type: text/html`
+//!   (no charset), so emitted HTML always places `<meta charset="utf-8">` first in `<head>`.
+//! - Every emitted rule conforms strictly to WP Cloud's `edge-rule-catalog.json` schema (`rule_key`,
+//!   `definition: { version: 1, input: { condition_logic, conditions, ... } }`, `op`, `values`).
 //! - WP Cloud edge only bypasses cache automatically for WordPress cookies (`wordpress_*`,
 //!   `comment_author_*`, `wp-postpass_*`) and ignores `Vary` beyond `Accept-Encoding`; custom
 //!   cookies (`zi_session`, `__Host-zi_session`, `pll_language`), `Accept: text/markdown`, and
@@ -44,18 +45,23 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
     let mut rules: Vec<Value> = Vec::new();
     let mut static_literal_routes: Vec<String> = Vec::new();
     let mut private_prefixes: BTreeSet<String> = BTreeSet::new();
-    let mut bare_dir_redirects: Vec<String> = Vec::new();
+    let mut parameter_first_private_routes: Vec<String> = Vec::new();
+    let mut bare_dir_redirects: BTreeSet<String> = BTreeSet::new();
 
     if let Some(app) = &schema.app {
         for route in &app.routes {
             let is_literal = !route.pattern.split('/').any(|s| s.starts_with([':', '*']));
             let class = route.plan.as_ref().map(|p| p.class);
-            if route.page.is_some() && is_literal && route.prerender {
+            if route.page.is_some()
+                && is_literal
+                && route.prerender
+                && !matches!(class, Some(CacheClass::RequestPrivate))
+            {
                 static_literal_routes.push(route.pattern.clone());
                 if route.pattern != "/" {
                     let trimmed = route.pattern.trim_end_matches('/');
                     if !trimmed.is_empty() {
-                        bare_dir_redirects.push(trimmed.to_string());
+                        bare_dir_redirects.insert(trimmed.to_string());
                     }
                 }
             }
@@ -63,23 +69,27 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
                 let prefix = private_prefix(&route.pattern);
                 if !prefix.is_empty() {
                     private_prefixes.insert(prefix);
+                } else {
+                    parameter_first_private_routes.push(route.pattern.clone());
                 }
             }
         }
     }
 
     // 1. Cache bypass rule (always 1 rule, `condition_logic: "any"`, safely within 50 conditions):
+    //    Matches WP Cloud's `edge-rule-catalog.json` schema (`op`, `values`, `exists` without `value`).
     //    Bypasses WP Cloud edge cache for custom non-WP session/locale cookies, Markdown content
     //    negotiation, SpacePress REST/live APIs, and private route prefixes.
     let mut bypass_conditions: Vec<Value> = vec![
-        json!({ "field": "http.cookie", "key": "zi_session", "operator": "exists", "value": true }),
-        json!({ "field": "http.cookie", "key": "__Host-zi_session", "operator": "exists", "value": true }),
-        json!({ "field": "http.cookie", "key": "pll_language", "operator": "exists", "value": true }),
-        json!({ "field": "http.cookie", "key": "wp_lang", "operator": "exists", "value": true }),
-        json!({ "field": "http.header", "key": "authorization", "operator": "exists", "value": true }),
-        json!({ "field": "http.header", "key": "accept", "operator": "contains", "value": "text/markdown" }),
-        json!({ "field": "http.path", "operator": "starts_with", "value": "/wp-json/" }),
-        json!({ "field": "http.path", "operator": "starts_with", "value": "/identity/" }),
+        json!({ "field": "http.cookie", "key": "zi_session", "op": "exists" }),
+        json!({ "field": "http.cookie", "key": "__Host-zi_session", "op": "exists" }),
+        json!({ "field": "http.cookie", "key": "pll_language", "op": "exists" }),
+        json!({ "field": "http.cookie", "key": "wp_lang", "op": "exists" }),
+        json!({ "field": "http.header", "key": "authorization", "op": "exists" }),
+        json!({ "field": "http.header", "key": "x-spacepress-prerender", "op": "exists" }),
+        json!({ "field": "http.header", "key": "accept", "op": "contains", "value": "text/markdown" }),
+        json!({ "field": "http.path", "op": "starts_with", "value": "/wp-json/" }),
+        json!({ "field": "http.path", "op": "starts_with", "value": "/identity/" }),
     ];
     // Deduplicate redundant child prefixes (e.g. `/portal/` already covers `/portal/tickets/`)
     // to conserve WP Cloud's 50-condition rule budget.
@@ -92,58 +102,53 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
             minimal_private_prefixes.push(prefix.clone());
         }
     }
+    let mut covered_private_prefixes: Vec<String> = Vec::new();
+    let mut omitted_private_prefixes: Vec<String> = Vec::new();
     for prefix in &minimal_private_prefixes {
         if bypass_conditions.len() >= WP_CLOUD_MAX_CONDITIONS_PER_RULE {
-            break;
+            omitted_private_prefixes.push(prefix.clone());
+            continue;
         }
+        covered_private_prefixes.push(prefix.clone());
         bypass_conditions.push(json!({
             "field": "http.path",
-            "operator": "starts_with",
+            "op": "starts_with",
             "value": prefix,
         }));
     }
     rules.push(json!({
         "name": format!("sp-{}-cache-bypass", schema.name),
-        "rule_type": "managed.cache_bypass",
+        "rule_key": "managed.cache_bypass",
         "rule_order": 10,
-        "condition_logic": "any",
-        "conditions": bypass_conditions,
-        "input": {},
+        "definition": {
+            "version": 1,
+            "input": {
+                "condition_logic": "any",
+                "conditions": bypass_conditions,
+            },
+        },
     }));
 
-    // 2. Folded 308 trailing-slash redirect for bare directory paths (1 rule, up to 1000 paths):
-    //    prevents Atomic Nginx's default `301 http://...` HTTPS downgrade on bare directories.
     let bare_paths: Vec<String> = bare_dir_redirects.into_iter().take(WP_CLOUD_MAX_IN_VALUES).collect();
-    if !bare_paths.is_empty() {
-        rules.push(json!({
-            "name": format!("sp-{}-bare-dir-slash", schema.name),
-            "rule_type": "managed.redirect",
-            "rule_order": 50,
-            "condition_logic": "all",
-            "conditions": [
-                { "field": "http.method", "operator": "in", "value": ["GET", "HEAD"] },
-                { "field": "http.path", "operator": "in", "value": bare_paths },
-            ],
-            "input": {
-                "status_code": 308,
-                "append_trailing_slash": true,
-                "preserve_query_string": true,
-            },
-        }));
-    }
 
-    // 3. Literal `managed.rewrite` rules for static/prebuilt pages (starting with `/`, since
+    // 2. Literal `managed.rewrite` rules for static/prebuilt pages (starting with `/`, since
     //    `index.php` always wins over `index.html` in Atomic docroot!). Strictly literal canonical
     //    paths, restricted to anonymous query-free GET/HEAD requests (never matching logged-in WP
     //    users, previews, searches, `?rest_route=`, `Authorization`, `pll_language`, or Markdown
     //    negotiation), and never exceeding WP Cloud's 20-rule site quota.
-    //    Reserve 2 slots for host/platform rules + 1 slot for the HTML Cache-Control header rule.
-    let max_rewrite_budget = WP_CLOUD_MAX_RULES_PER_SITE.saturating_sub(3);
+    //    Reserve 2 slots for host/platform rules.
+    let reserved_platform_slots = 2usize;
+    let max_rewrite_budget = WP_CLOUD_MAX_RULES_PER_SITE.saturating_sub(reserved_platform_slots);
     static_literal_routes.sort_by_key(|p| (p != "/", p.matches('/').count(), p.clone()));
+    static_literal_routes.dedup();
+    let mut covered_static_routes: Vec<String> = Vec::new();
+    let mut omitted_static_routes: Vec<String> = Vec::new();
     for (idx, pattern) in static_literal_routes.iter().enumerate() {
         if rules.len() >= max_rewrite_budget {
-            break;
+            omitted_static_routes.push(pattern.clone());
+            continue;
         }
+        covered_static_routes.push(pattern.clone());
         let target = if pattern == "/" {
             "/wp-content/uploads/c/index.html".to_string()
         } else {
@@ -156,55 +161,35 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
         };
         rules.push(json!({
             "name": format!("sp-{}-static-{idx}", schema.name),
-            "rule_type": "managed.rewrite",
+            "rule_key": "managed.rewrite",
             "rule_order": 100 + idx,
-            "condition_logic": "all",
-            "conditions": [
-                { "field": "http.method", "operator": "in", "value": ["GET", "HEAD"] },
-                { "field": "http.path", "operator": "in", "value": [canonical_path] },
-                { "field": "http.query", "operator": "equals", "value": "" },
-                { "field": "http.header", "key": "authorization", "operator": "exists", "value": true, "negate": true },
-                { "field": "http.header", "key": "x-spacepress-prerender", "operator": "exists", "value": true, "negate": true },
-                { "field": "http.header", "key": "accept", "operator": "contains", "value": "text/markdown", "negate": true },
-                { "field": "http.cookie", "key": "zi_session", "operator": "exists", "value": true, "negate": true },
-                { "field": "http.cookie", "key": "__Host-zi_session", "operator": "exists", "value": true, "negate": true },
-                { "field": "http.cookie", "key": "pll_language", "operator": "exists", "value": true, "negate": true },
-                { "field": "http.header", "key": "cookie", "operator": "contains", "value": "wordpress_logged_in_", "negate": true },
-                { "field": "http.header", "key": "cookie", "operator": "contains", "value": "wordpress_sec_", "negate": true },
-                { "field": "http.header", "key": "cookie", "operator": "contains", "value": "wp-postpass_", "negate": true },
-                { "field": "http.header", "key": "cookie", "operator": "contains", "value": "comment_author_", "negate": true },
-                { "field": "http.header", "key": "cookie", "operator": "contains", "value": "wp_lang", "negate": true },
-            ],
-            "input": {
-                "path": target,
+            "definition": {
+                "version": 1,
+                "input": {
+                    "path": target,
+                    "condition_logic": "all",
+                    "conditions": [
+                        { "field": "http.method", "op": "in", "values": ["GET", "HEAD"] },
+                        { "field": "http.path", "op": "eq", "value": canonical_path },
+                        { "field": "http.query", "op": "eq", "value": "" },
+                        { "field": "http.header", "key": "authorization", "op": "exists", "negate": true },
+                        { "field": "http.header", "key": "x-spacepress-prerender", "op": "exists", "negate": true },
+                        { "field": "http.header", "key": "accept", "op": "contains", "value": "text/markdown", "negate": true },
+                        { "field": "http.cookie", "key": "zi_session", "op": "exists", "negate": true },
+                        { "field": "http.cookie", "key": "__Host-zi_session", "op": "exists", "negate": true },
+                        { "field": "http.cookie", "key": "pll_language", "op": "exists", "negate": true },
+                        { "field": "http.header", "key": "cookie", "op": "contains", "value": "wordpress_logged_in_", "negate": true },
+                        { "field": "http.header", "key": "cookie", "op": "contains", "value": "wordpress_sec_", "negate": true },
+                        { "field": "http.header", "key": "cookie", "op": "contains", "value": "wp-postpass_", "negate": true },
+                        { "field": "http.header", "key": "cookie", "op": "contains", "value": "comment_author_", "negate": true },
+                        { "field": "http.header", "key": "cookie", "op": "contains", "value": "wp_lang", "negate": true },
+                    ],
+                },
             },
         }));
     }
 
-    // 4. HTML Cache-Control header rule (1 rule, ordered AFTER rewrites at 200): restores explicit
-    //    Cache-Control ONLY on 200 static `.html` responses that omit Cache-Control (Atomic Nginx
-    //    direct static hits), never overwriting PHP's `Cache-Control: private, no-store` on a
-    //    `static_file_404=wordpress` rewritten miss or error response.
-    if !static_literal_routes.is_empty() {
-        rules.push(json!({
-            "name": format!("sp-{}-html-cache-header", schema.name),
-            "rule_type": "managed.response_header",
-            "rule_order": 200,
-            "condition_logic": "all",
-            "conditions": [
-                { "field": "http.path", "operator": "starts_with", "value": "/wp-content/uploads/c/" },
-                { "field": "http.path.extension", "operator": "in", "value": ["html"] },
-                { "field": "http.response.status", "operator": "equals", "value": 200 },
-                { "field": "http.response.header", "key": "cache-control", "operator": "exists", "value": true, "negate": true },
-            ],
-            "input": {
-                "operation": "set",
-                "name": "Cache-Control",
-                "value": "public, max-age=0, s-maxage=3600, must-revalidate",
-            },
-        }));
-    }
-
+    let rules_used = rules.len();
     let doc = json!({
         "format": "spacepress.edge-rules.v1",
         "app": schema.name,
@@ -215,6 +200,16 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
             "ownershipMarker": ".spacepress-managed",
             "staticLiteralRoutes": static_literal_routes,
             "bareDirPaths": bare_paths,
+        },
+        "coverage": {
+            "coveredStaticRoutes": covered_static_routes,
+            "omittedStaticRoutes": omitted_static_routes,
+            "coveredPrivatePrefixes": covered_private_prefixes,
+            "omittedPrivatePrefixes": omitted_private_prefixes,
+            "parameterFirstPrivateRoutes": parameter_first_private_routes,
+            "rulesUsed": rules_used,
+            "rulesBudget": WP_CLOUD_MAX_RULES_PER_SITE,
+            "reservedPlatformSlots": reserved_platform_slots,
         },
         "limits": {
             "maxRulesPerSite": WP_CLOUD_MAX_RULES_PER_SITE,
@@ -369,6 +364,16 @@ mod tests {
         assert!(raw.contains("/wp-content/uploads/c/index.html"));
         assert!(raw.contains("zi_session"));
         assert!(raw.contains("/dashboard/"));
+        assert!(!raw.contains("\"operator\""));
+        assert!(!raw.contains("http.response.status"));
+        assert!(!raw.contains("append_trailing_slash"));
+        assert_eq!(rules[0]["rule_key"], json!("managed.cache_bypass"));
+        assert_eq!(rules[0]["definition"]["version"], json!(1));
+        assert_eq!(rules[1]["rule_key"], json!("managed.rewrite"));
+        assert_eq!(doc["coverage"]["coveredStaticRoutes"], json!(["/"]));
+        assert_eq!(doc["coverage"]["omittedStaticRoutes"], json!([]));
+        assert_eq!(doc["coverage"]["coveredPrivatePrefixes"], json!(["/dashboard/"]));
+        assert_eq!(doc["coverage"]["rulesBudget"], json!(WP_CLOUD_MAX_RULES_PER_SITE));
 
         let nginx = render_nginx_conf(&schema);
         assert!(nginx.contains("gzip_static on;"));

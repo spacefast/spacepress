@@ -152,6 +152,8 @@ wp_delete_post( $embed_post_id, true );
 eq( 'unwrap /wp-content/uploads/c', NginxStatic::unwrapRewrittenPath( '/wp-content/uploads/c' ), '/' );
 eq( 'unwrap /wp-content/uploads/c/', NginxStatic::unwrapRewrittenPath( '/wp-content/uploads/c/' ), '/' );
 eq( 'unwrap /wp-content/uploads/c/index.html', NginxStatic::unwrapRewrittenPath( '/wp-content/uploads/c/index.html' ), '/' );
+eq( 'unwrap /wp-content/uploads/sp/c/index.html', NginxStatic::unwrapRewrittenPath( '/wp-content/uploads/sp/c/index.html' ), '/' );
+eq( 'unwrap /wp-content/uploads/sp/c/about/index.html', NginxStatic::unwrapRewrittenPath( '/wp-content/uploads/sp/c/about/index.html' ), '/about/' );
 eq( 'unwrap /wp-content/uploads/c/about/index.html', NginxStatic::unwrapRewrittenPath( '/wp-content/uploads/c/about/index.html' ), '/about/' );
 eq( 'unwrap /wp-content/uploads/c/about.html', NginxStatic::unwrapRewrittenPath( '/wp-content/uploads/c/about.html' ), '/about' );
 eq( 'unwrap /wp-content/uploads/c/articles/hello', NginxStatic::unwrapRewrittenPath( '/wp-content/uploads/c/articles/hello' ), '/articles/hello' );
@@ -271,6 +273,25 @@ $batcache_match = array();
 preg_match( '/^Cache-Control:.*max-?age=(\d+)/i', 'Cache-Control: ' . $swr_cc, $batcache_match );
 eq( 'Batcache greedy max-age regex still extracts s-maxage=300', (int) ( $batcache_match[1] ?? 0 ), 300 );
 
+// Automatic WP Cloud edge SWR default (when `edge_cache_purge_uris` is active) + env/filter overrides
+$edge_purge_noop = static function (): void {};
+add_action( 'edge_cache_purge_uris', $edge_purge_noop );
+[$wpcloud_swr_cc] = Cache::policy( 200, true, false, 300 );
+eq( 'WP Cloud edge host enables default stale-while-revalidate=60', $wpcloud_swr_cc, 'public, max-age=0, stale-while-revalidate=60, s-maxage=300, must-revalidate' );
+[$wpcloud_short_cc] = Cache::policy( 200, true, false, 30 );
+eq( 'WP Cloud default SWR clamps to short window', $wpcloud_short_cc, 'public, max-age=0, stale-while-revalidate=30, s-maxage=30, must-revalidate' );
+$disable_swr = static fn (): int => 0;
+add_filter( 'sp_app_stale_while_revalidate', $disable_swr );
+[$wpcloud_off_cc] = Cache::policy( 200, true, false, 300 );
+remove_filter( 'sp_app_stale_while_revalidate', $disable_swr );
+eq( 'sp_app_stale_while_revalidate filter=0 disables WP Cloud default SWR', $wpcloud_off_cc, 'public, max-age=0, s-maxage=300, must-revalidate' );
+remove_action( 'edge_cache_purge_uris', $edge_purge_noop );
+
+putenv( 'SP_APP_STALE_WHILE_REVALIDATE=45' );
+[$env_swr_cc] = Cache::policy( 200, true, false, 300 );
+putenv( 'SP_APP_STALE_WHILE_REVALIDATE' );
+eq( 'SP_APP_STALE_WHILE_REVALIDATE env configures default SWR', $env_swr_cc, 'public, max-age=0, stale-while-revalidate=45, s-maxage=300, must-revalidate' );
+
 // Identity cookie cancels Batcache early & vary_cache_on_function registers once
 $batcache_cancelled = 0;
 $batcache_vary_fns  = array();
@@ -325,6 +346,36 @@ eq( 'writePage writes keep page for pruneBuild', NginxStatic::writePage( $dummy_
 NginxStatic::pruneBuild( 'build-002', array( '/keep' ) );
 check( 'pruneBuild keeps listed /keep/index.html', is_file( $mirror_tmp . '/v/build-002/keep/index.html' ) );
 check( 'pruneBuild removes unlisted /shrink/index.html', ! is_file( $mirror_tmp . '/v/build-002/shrink/index.html' ) );
+
+// Publication fence: a concurrent revoke() between build start and activateBuild() blocks stale activation
+$fence_before = NginxStatic::fenceToken();
+eq( 'writePage writes fenced build-003', NginxStatic::writePage( $dummy_plugin, 'build-003', '/', $big_html ), true );
+eq( 'revoke() succeeds and bumps fence token', NginxStatic::revoke(), true );
+check( 'fenceToken incremented by revoke()', NginxStatic::fenceToken() > $fence_before );
+eq( 'activateBuild refuses stale fence token after concurrent revoke()', NginxStatic::activateBuild( 'build-003', $fence_before, $dummy_plugin ), false );
+eq( 'uploads/c stays unlinked after blocked stale activation', NginxStatic::hasActiveMirror(), false );
+
+// Matching fence activates build-003 AND sweeps old build-001/build-002 directories
+$fresh_fence = NginxStatic::fenceToken();
+eq( 'activateBuild succeeds with current fence token', NginxStatic::activateBuild( 'build-003', $fresh_fence, $dummy_plugin ), true );
+eq( 'uploads/c points to v/build-003', readlink( $mirror_tmp . '/c' ), 'v/build-003' );
+check( 'old v/build-001 directory swept after activation', ! is_dir( $mirror_tmp . '/v/build-001' ) );
+check( 'old v/build-002 directory swept after activation', ! is_dir( $mirror_tmp . '/v/build-002' ) );
+check( 'active v/build-003 directory kept', is_dir( $mirror_tmp . '/v/build-003' ) );
+
+// sp_prebuilt_serve veto blocks allowsPublicMirror() and activateBuild()
+$veto = static fn (): bool => false;
+add_filter( 'sp_prebuilt_serve', $veto );
+eq( 'sp_prebuilt_serve veto disables allowsPublicMirror', NginxStatic::allowsPublicMirror( $dummy_plugin ), false );
+eq( 'activateBuild refuses activation when sp_prebuilt_serve vetoes', NginxStatic::activateBuild( 'build-003', NginxStatic::fenceToken(), $dummy_plugin ), false );
+remove_filter( 'sp_prebuilt_serve', $veto );
+
+// Immediate revocation hook on blog_public transition
+NginxStatic::register();
+update_option( 'blog_public', -1 );
+eq( 'update_option(blog_public, -1) immediately revokes uploads/c symlink', NginxStatic::hasActiveMirror(), false );
+update_option( 'blog_public', 1 );
+
 remove_filter( 'sp_nginx_static_mirror', $enable_mirror );
 remove_filter( 'sp_nginx_static_dir', $mirror_filter );
 

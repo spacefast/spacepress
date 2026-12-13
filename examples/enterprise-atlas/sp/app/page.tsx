@@ -1,6 +1,8 @@
 import { Link, type PageProps } from "spacepress/app";
 import { ArticleCard, CaseStudyCard, ChangelogCard, EventCard, MetricCard, ProductCard } from "../components/Cards";
 
+export const prerender = true;
+
 export async function metadata({ db }: PageProps) {
   const s = await db.site.get();
   return { title: s.brandName, description: s.tagline };

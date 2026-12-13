@@ -25,6 +25,8 @@ final class NginxStatic {
 
 	public const OWNERSHIP_MARKER = '.spacepress-managed';
 	public const MARKER_CONTENTS  = "spacepress-nginx-v1\n";
+	public const LOCK_FILE        = '.spacepress-lock';
+	public const FENCE_FILE       = '.spacepress-fence';
 
 	/** Extensions that must never be materialized into web-served static trees. */
 	private const REFUSED_EXTENSIONS = array(
@@ -42,6 +44,40 @@ final class NginxStatic {
 		'ini',
 		'user.ini',
 	);
+
+	/**
+	 * Wire immediate revocation hooks so flipping a site private or coming-soon revokes the live
+	 * Nginx symlink immediately and bumps the publication fence against any in-flight build.
+	 * Registers callbacks only; adds zero SQL queries to frontend requests.
+	 */
+	public static function register(): void {
+		if ( ! function_exists( 'add_action' ) ) {
+			return;
+		}
+		foreach (
+			array(
+				'update_option_blog_public',
+				'update_option_wpcom_public_coming_soon',
+				'add_option_wpcom_public_coming_soon',
+				'update_option_wpcom_coming_soon',
+				'add_option_wpcom_coming_soon',
+			) as $hook
+		) {
+			add_action( $hook, array( self::class, 'onVisibilityChange' ), 10, 0 );
+		}
+	}
+
+	/** Option hook callback: revoke immediately whenever the site is no longer publicly mirrorable. */
+	public static function onVisibilityChange(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$root = self::mirrorRoot();
+		if ( null === $root ) {
+			return;
+		}
+		$has_mirror = is_link( $root . '/c' ) || is_file( $root . '/v/' . self::OWNERSHIP_MARKER );
+		if ( $has_mirror && ! self::allowsPublicMirror() ) {
+			self::revoke();
+		}
+	}
 
 	/** Whether this site is eligible to expose public static files via the Nginx uploads mirror. */
 	public static function allowsPublicMirror( ?Plugin $plugin = null ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
@@ -69,6 +105,40 @@ final class NginxStatic {
 		if ( '' !== $privacy && 'public' !== $privacy ) {
 			return false;
 		}
+		// Honor site-gating / membership plugins that veto prebuilt static serving via `sp_prebuilt_serve`.
+		if ( function_exists( 'has_filter' ) && has_filter( 'sp_prebuilt_serve' ) !== false && ! apply_filters( 'sp_prebuilt_serve', true, '/' ) ) {
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Read visibility options directly from `$wpdb` (bypassing PHP's in-process `alloptions`
+	 * cache) so a long-running background build sees a concurrent private/coming-soon toggle
+	 * made by another request even on the very first build before `v/` exists.
+	 */
+	private static function isPublicInDatabase(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		global $wpdb;
+		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) || ! isset( $wpdb->options ) || ! method_exists( $wpdb, 'get_results' ) ) {
+			return (int) get_option( 'blog_public', 1 ) >= 0 && ! get_option( 'wpcom_public_coming_soon' ) && ! get_option( 'wpcom_coming_soon' );
+		}
+		$rows = $wpdb->get_results(
+			"SELECT option_name, option_value FROM {$wpdb->options} WHERE option_name IN ('blog_public', 'wpcom_public_coming_soon', 'wpcom_coming_soon')",
+			ARRAY_A
+		);
+		if ( ! is_array( $rows ) ) {
+			return false;
+		}
+		foreach ( $rows as $row ) {
+			$name  = (string) ( $row['option_name'] ?? '' );
+			$value = $row['option_value'] ?? '';
+			if ( 'blog_public' === $name && (int) $value < 0 ) {
+				return false;
+			}
+			if ( ( 'wpcom_public_coming_soon' === $name || 'wpcom_coming_soon' === $name ) && ! empty( $value ) ) {
+				return false;
+			}
+		}
 		return true;
 	}
 
@@ -89,21 +159,28 @@ final class NginxStatic {
 	}
 
 	/**
-	 * Unwrap a rewritten Atomic Nginx miss (`/wp-content/uploads/c/...`) back to its canonical
-	 * SpacePress app path when `static_file_404=wordpress` falls back to PHP.
+	 * Unwrap a rewritten Atomic Nginx miss (`/wp-content/uploads/c/...` or Spacefast's isolated
+	 * `/wp-content/uploads/sp/c/...`) back to its canonical SpacePress app path when
+	 * `static_file_404=wordpress` falls back to PHP.
 	 *
 	 * Handles:
 	 * - `/wp-content/uploads/c/index.html` -> `/`
+	 * - `/wp-content/uploads/sp/c/index.html` -> `/`
 	 * - `/wp-content/uploads/c/about/index.html` -> `/about/`
 	 * - `/wp-content/uploads/c/about.html` -> `/about`
 	 * - `/wp-content/uploads/c/blog/post` -> `/blog/post`
 	 */
 	public static function unwrapRewrittenPath( string $path ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
-		$prefix = '/wp-content/uploads/c';
-		if ( $path !== $prefix && ! str_starts_with( $path, $prefix . '/' ) ) {
+		$rest = null;
+		foreach ( array( '/wp-content/uploads/sp/c', '/wp-content/uploads/c' ) as $prefix ) {
+			if ( $path === $prefix || str_starts_with( $path, $prefix . '/' ) ) {
+				$rest = substr( $path, strlen( $prefix ) );
+				break;
+			}
+		}
+		if ( null === $rest ) {
 			return null;
 		}
-		$rest = substr( $path, strlen( $prefix ) );
 		if ( '' === $rest || '/' === $rest || '/index.html' === $rest ) {
 			return '/';
 		}
@@ -163,7 +240,7 @@ final class NginxStatic {
 	 * (plus `.html.gz` for Nginx `gzip_static on`), using atomic temp-file + `rename(2)`.
 	 */
 	public static function writePage( Plugin $plugin, string $build, string $urlPath, string $html ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
-		if ( ! self::allowsPublicMirror( $plugin ) || ! self::isValidBuildId( $build ) ) {
+		if ( ! self::allowsPublicMirror( $plugin ) || ! self::isPublicInDatabase() || ! self::isValidBuildId( $build ) ) {
 			return false;
 		}
 		$root = self::mirrorRoot();
@@ -220,9 +297,76 @@ final class NginxStatic {
 	}
 
 	/**
-	 * Atomically point `<mirrorRoot>/c` at `v/<build>` using a relative symlink + single `rename(2)`.
+	 * Monotonic revocation fence token stored in `<mirrorRoot>/v/.spacepress-fence`.
+	 * Captured before a build starts and verified under `LOCK_EX` inside `activateBuild()` so a
+	 * concurrent `revoke()` (e.g. site toggled private) can never be undone by an in-flight build.
 	 */
-	public static function activateBuild( string $build ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+	public static function fenceToken(): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$root = self::mirrorRoot();
+		if ( null === $root ) {
+			return 0;
+		}
+		return self::readFence( $root . '/v' );
+	}
+
+	private static function readFence( string $v_root ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$path = $v_root . '/' . self::FENCE_FILE;
+		if ( ! is_file( $path ) ) {
+			return 0;
+		}
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Missing or unreadable fence defaults to 0.
+		$raw = @file_get_contents( $path );
+		return is_string( $raw ) && is_numeric( trim( $raw ) ) ? (int) trim( $raw ) : 0;
+	}
+
+	private static function bumpFence( string $v_root ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$next = self::readFence( $v_root ) + 1;
+		$path = $v_root . '/' . self::FENCE_FILE;
+		$tmp  = $path . '.tmp-' . getmypid() . '-' . bin2hex( random_bytes( 4 ) );
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Atomic fence update under LOCK_EX.
+		if ( @file_put_contents( $tmp, (string) $next . "\n" ) !== false && @rename( $tmp, $path ) ) {
+			return $next;
+		}
+		@unlink( $tmp );
+		@file_put_contents( $path, (string) $next . "\n" );
+		return $next;
+	}
+
+	/**
+	 * Execute `$callback` while holding an exclusive `flock(LOCK_EX)` on `<v_root>/.spacepress-lock`.
+	 * Fails closed (returns `false`) if the lock file cannot be opened or locked.
+	 *
+	 * @template T
+	 * @param callable(): T $callback
+	 * @return T|false
+	 */
+	private static function withLock( string $v_root, callable $callback ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Lock file open fails closed on read-only storage.
+		$handle = @fopen( $v_root . '/' . self::LOCK_FILE, 'c+b' );
+		if ( false === $handle ) {
+			return false;
+		}
+		if ( ! @flock( $handle, LOCK_EX ) ) {
+			fclose( $handle );
+			return false;
+		}
+		try {
+			return $callback();
+		} finally {
+			@flock( $handle, LOCK_UN );
+			fclose( $handle );
+		}
+	}
+
+	/**
+	 * Atomically point `<mirrorRoot>/c` at `v/<build>` using a relative symlink + single `rename(2)`,
+	 * synchronized with `revoke()` via `flock(LOCK_EX)` and `.spacepress-fence`.
+	 *
+	 * When `$expected_fence` is supplied, activation is refused if a concurrent `revoke()` bumped the
+	 * fence since the build began. When `$plugin` is supplied, public-mirror eligibility is re-checked
+	 * under the lock right before flipping the symlink.
+	 */
+	public static function activateBuild( string $build, ?int $expected_fence = null, ?Plugin $plugin = null ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
 		$root = self::mirrorRoot();
 		if ( ! self::isValidBuildId( $build ) || null === $root ) {
 			return false;
@@ -237,46 +381,131 @@ final class NginxStatic {
 			|| ! str_starts_with( $build_real . DIRECTORY_SEPARATOR, $v_real . DIRECTORY_SEPARATOR ) ) {
 			return false;
 		}
-		$c = $root . '/c';
-		// Never overwrite a non-symlink or foreign symlink at uploads/c.
-		if ( is_link( $c ) ) {
-			$existing = readlink( $c );
-			if ( ! is_string( $existing ) || ! str_starts_with( $existing, 'v/' ) ) {
-				return false;
+		$activated = self::withLock(
+			$v_real,
+			static function () use ( $root, $v_real, $build, $expected_fence, $plugin ): bool {
+				if ( null !== $expected_fence && self::readFence( $v_real ) !== $expected_fence ) {
+					return false;
+				}
+				if ( ! self::isPublicInDatabase() ) {
+					return false;
+				}
+				if ( null !== $plugin && ! self::allowsPublicMirror( $plugin ) ) {
+					return false;
+				}
+				$c = $root . '/c';
+				// Never overwrite a non-symlink or foreign symlink at uploads/c.
+				if ( is_link( $c ) ) {
+					$existing = readlink( $c );
+					if ( ! is_string( $existing ) || ! str_starts_with( $existing, 'v/' ) ) {
+						return false;
+					}
+				} elseif ( file_exists( $c ) ) {
+					return false;
+				}
+				$tmp = $root . '/.c-tmp-' . getmypid() . '-' . bin2hex( random_bytes( 4 ) );
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Symlink creation may be restricted by host filesystem.
+				if ( ! @symlink( 'v/' . $build, $tmp ) ) {
+					return false;
+				}
+				if ( ! @rename( $tmp, $c ) ) {
+					@unlink( $tmp );
+					return false;
+				}
+				self::sweepOldBuilds( $v_real, $build, $c );
+				return true;
 			}
-		} elseif ( file_exists( $c ) ) {
-			return false;
+		);
+		return true === $activated;
+	}
+
+	/**
+	 * Remove a specific `<mirrorRoot>/v/<build>` directory under `LOCK_EX` (used by `Prebuilt::forget()`
+	 * so subsequent single-path `stale()` runs can never re-activate stale pre-`forget()` HTML files).
+	 */
+	public static function purgeBuild( string $build ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$root = self::mirrorRoot();
+		if ( ! self::isValidBuildId( $build ) || null === $root ) {
+			return;
 		}
-		$tmp = $root . '/.c-tmp-' . getmypid() . '-' . bin2hex( random_bytes( 4 ) );
-		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Symlink creation may be restricted by host filesystem.
-		if ( ! @symlink( 'v/' . $build, $tmp ) ) {
-			return false;
+		$v_root = $root . '/v';
+		if ( ! is_file( $v_root . '/' . self::OWNERSHIP_MARKER ) ) {
+			return;
 		}
-		if ( ! @rename( $tmp, $c ) ) {
-			@unlink( $tmp );
-			return false;
+		$v_real = realpath( $v_root );
+		if ( false === $v_real ) {
+			return;
 		}
-		return true;
+		self::withLock(
+			$v_real,
+			static function () use ( $v_real, $build ): void {
+				$target = $v_real . '/' . $build;
+				if ( is_dir( $target ) && ! is_link( $target ) ) {
+					self::removeTree( $target );
+				}
+			}
+		);
 	}
 
 	/**
 	 * Atomic single-unlink kill-switch: immediately revokes live Nginx static HTML delivery by
-	 * unlinking `<mirrorRoot>/c` (e.g. when a site transitions to private or coming-soon).
+	 * incrementing `.spacepress-fence` and unlinking `<mirrorRoot>/c` under `LOCK_EX` so no
+	 * concurrent `activateBuild()` can re-publish a stale build afterward.
 	 */
 	public static function revoke(): bool {
 		$root = self::mirrorRoot();
 		if ( null === $root ) {
 			return false;
 		}
-		$c = $root . '/c';
-		if ( is_link( $c ) ) {
-			$existing = readlink( $c );
-			if ( ! is_string( $existing ) || ! str_starts_with( $existing, 'v/' ) ) {
-				return false;
+		$c        = $root . '/c';
+		$unlink_c = static function () use ( $c ): bool {
+			if ( is_link( $c ) ) {
+				$existing = readlink( $c );
+				if ( ! is_string( $existing ) || ! str_starts_with( $existing, 'v/' ) ) {
+					return false;
+				}
+				return @unlink( $c );
 			}
-			return @unlink( $c );
+			return true;
+		};
+		$v_root = $root . '/v';
+		if ( is_file( $v_root . '/' . self::OWNERSHIP_MARKER ) ) {
+			$v_real = realpath( $v_root );
+			if ( false !== $v_real ) {
+				return true === self::withLock(
+					$v_real,
+					static function () use ( $v_real, $unlink_c ): bool {
+						self::bumpFence( $v_real );
+						return $unlink_c();
+					}
+				);
+			}
 		}
-		return true;
+		return $unlink_c();
+	}
+
+	/** Remove superseded `<mirrorRoot>/v/<old-build>` directories while holding `LOCK_EX`. */
+	private static function sweepOldBuilds( string $v_real, string $keep_build, string $c_link ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$live_target = is_link( $c_link ) ? readlink( $c_link ) : false;
+		$live_build  = is_string( $live_target ) && str_starts_with( $live_target, 'v/' ) ? substr( $live_target, 2 ) : '';
+		$scanned     = @scandir( $v_real );
+		foreach ( is_array( $scanned ) ? $scanned : array() as $entry ) {
+			if ( '.' === $entry || '..' === $entry || $entry === $keep_build || $entry === $live_build || str_starts_with( $entry, '.' ) || ! self::isValidBuildId( $entry ) ) {
+				continue;
+			}
+			$dir = $v_real . '/' . $entry;
+			if ( is_link( $dir ) || ! is_dir( $dir ) ) {
+				continue;
+			}
+			self::removeTree( $dir );
+		}
+	}
+
+	private static function removeTree( string $dir ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		foreach ( new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $dir, \FilesystemIterator::SKIP_DOTS ), \RecursiveIteratorIterator::CHILD_FIRST ) as $f ) {
+			$f->isDir() ? @rmdir( $f->getPathname() ) : @unlink( $f->getPathname() );
+		}
+		@rmdir( $dir );
 	}
 
 	/**
@@ -369,6 +598,16 @@ final class NginxStatic {
 
 	/** Whether a live `<mirrorRoot>/c` static symlink currently exists on disk. */
 	public static function hasActiveMirror(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		// Avoid calling wp_get_upload_dir() (which queries non-autoloaded upload_path /
+		// upload_url_path options on cold requests) on single-site installs without a custom filter.
+		if ( ! ( function_exists( 'has_filter' ) && has_filter( 'sp_nginx_static_dir' ) !== false )
+			&& ! ( function_exists( 'is_multisite' ) && is_multisite() ) ) {
+			if ( ! defined( 'WP_CONTENT_DIR' ) ) {
+				return false;
+			}
+			$uploads = rtrim( (string) WP_CONTENT_DIR, '/\\' ) . '/uploads';
+			return is_link( $uploads . '/c' ) || is_link( $uploads . '/sp/c' );
+		}
 		$root = self::mirrorRoot();
 		return null !== $root && is_link( $root . '/c' );
 	}

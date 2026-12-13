@@ -1,6 +1,7 @@
 import type { PageProps } from "spacepress/app";
 import { ChangelogCard } from "../../components/Cards";
 
+export const prerender = true;
 export const metadata = { title: "Changelog" };
 
 export default async function ChangelogPage({ db }: PageProps) {

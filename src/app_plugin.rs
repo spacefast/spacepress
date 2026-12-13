@@ -45,6 +45,7 @@ register_deactivation_hook(
 		class_exists( \SpacePress\Wp\Hardening::class ) && \SpacePress\Wp\Hardening::deactivate();
 		class_exists( \SpacePress\Wp\InstallMarker::class ) && \SpacePress\Wp\InstallMarker::forget();
 		class_exists( \SpacePress\Wp\PublicFiles::class ) && \SpacePress\Wp\PublicFiles::removeSymlinks();
+		class_exists( \SpacePress\Wp\NginxStatic::class ) && \SpacePress\Wp\NginxStatic::revoke();
 	}}
 );
 add_action(

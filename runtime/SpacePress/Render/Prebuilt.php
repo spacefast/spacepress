@@ -127,6 +127,7 @@ final class Prebuilt {
 		add_action( 'upgrader_process_complete', self::forget( ... ), 10, 0 );
 		add_action( 'activated_plugin', self::forget( ... ), 10, 0 );
 		add_action( 'deactivated_plugin', self::forget( ... ), 10, 0 );
+		\SpacePress\Wp\NginxStatic::register();
 	}
 
 	/** Every prebuilt file goes, and the next request schedules a full build. */
@@ -142,6 +143,7 @@ final class Prebuilt {
 		}
 		delete_option( self::option() );
 		\SpacePress\Wp\NginxStatic::revoke();
+		\SpacePress\Wp\NginxStatic::purgeBuild( self::build_id() );
 	}
 
 	/** Prebuilt files are served here and kept current: the build is `output: "server"` with a prebuilt page. */
@@ -718,6 +720,7 @@ final class Prebuilt {
 		}
 		$all    = array() === $paths;
 		$began  = microtime( true );
+		$fence  = \SpacePress\Wp\NginxStatic::fenceToken();
 		$listed = array_column( self::urls( $plugin )['urls'], 'path' );
 		if ( $all ) {
 			self::sweep();
@@ -759,11 +762,12 @@ final class Prebuilt {
 				return;
 			}
 		}
-		// Flip the Atomic/Nginx static symlink only after the batch completes so visitors never see
-		// a half-populated `v/<build>` directory.
-		if ( array() === $rest && self::forgotten() < $began && \SpacePress\Wp\NginxStatic::allowsPublicMirror( $plugin ) ) {
-			\SpacePress\Wp\NginxStatic::activateBuild( self::build_id() );
-			\SpacePress\Wp\NginxStatic::publishAssetPool( $plugin );
+		// Flip the Atomic/Nginx static symlink only after a full build (or when updating an
+		// already-active mirror) and only if no concurrent `revoke()` bumped the publication fence.
+		if ( array() === $rest && self::forgotten() < $began && ( $all || \SpacePress\Wp\NginxStatic::hasActiveMirror() ) && \SpacePress\Wp\NginxStatic::allowsPublicMirror( $plugin ) ) {
+			if ( \SpacePress\Wp\NginxStatic::activateBuild( self::build_id(), $fence, $plugin ) ) {
+				\SpacePress\Wp\NginxStatic::publishAssetPool( $plugin );
+			}
 		}
 		// A forget() since this build began dropped its files and state: the next request schedules
 		// a full build again, so nothing is recorded.

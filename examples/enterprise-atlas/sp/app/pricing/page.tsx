@@ -1,6 +1,7 @@
 import type { PageProps } from "spacepress/app";
 import { PlanToggle } from "../../components/PlanToggle";
 
+export const prerender = true;
 export const metadata = { title: "Pricing" };
 
 export default async function PricingPage({ db }: PageProps) {

@@ -1,6 +1,7 @@
 import type { PageProps } from "spacepress/app";
 import { DocCard } from "../../components/Cards";
 
+export const prerender = true;
 export const metadata = { title: "Documentation" };
 
 export default async function DocsPage({ db }: PageProps) {

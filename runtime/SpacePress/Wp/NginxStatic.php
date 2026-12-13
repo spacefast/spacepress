@@ -45,6 +45,14 @@ final class NginxStatic {
 
 	/** Whether this site is eligible to expose public static files via the Nginx uploads mirror. */
 	public static function allowsPublicMirror( ?Plugin $plugin = null ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$env_enabled = ( defined( 'SP_NGINX_STATIC_MIRROR' ) && SP_NGINX_STATIC_MIRROR )
+			|| in_array( strtolower( (string) ( getenv( 'SP_NGINX_STATIC_MIRROR' ) ?: '' ) ), array( '1', 'true', 'yes' ), true );
+		$enabled     = function_exists( 'apply_filters' )
+			? (bool) apply_filters( 'sp_nginx_static_mirror', $env_enabled, $plugin )
+			: $env_enabled;
+		if ( ! $enabled ) {
+			return false;
+		}
 		if ( Runtime::inspecting() ) {
 			return false;
 		}
@@ -59,12 +67,7 @@ final class NginxStatic {
 		if ( '' !== $privacy && 'public' !== $privacy ) {
 			return false;
 		}
-		$env_enabled = ( defined( 'SP_NGINX_STATIC_MIRROR' ) && SP_NGINX_STATIC_MIRROR )
-			|| in_array( strtolower( (string) ( getenv( 'SP_NGINX_STATIC_MIRROR' ) ?: '' ) ), array( '1', 'true', 'yes' ), true );
-		$enabled     = function_exists( 'apply_filters' )
-			? (bool) apply_filters( 'sp_nginx_static_mirror', $env_enabled, $plugin )
-			: $env_enabled;
-		return $enabled;
+		return true;
 	}
 
 	/** Base directory for the `{a/sp, v/<build>, c}` mirror (defaults to `wp-content/uploads`). */

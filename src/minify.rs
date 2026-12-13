@@ -5,6 +5,7 @@
 /// expressions compressed. Exports, imports and top-level names a module exposes keep their names;
 /// function and class names are kept too, since the client reads `error.name`-style values. A source
 /// that doesn't parse is returned unchanged (the build would have refused it already).
+#[cfg(feature = "minify")]
 pub fn module(source: &str) -> String {
     use oxc_allocator::Allocator;
     use oxc_codegen::{Codegen, CodegenOptions};
@@ -34,7 +35,12 @@ pub fn module(source: &str) -> String {
         .code
 }
 
-#[cfg(test)]
+#[cfg(not(feature = "minify"))]
+pub fn module(source: &str) -> String {
+    source.to_string()
+}
+
+#[cfg(all(test, feature = "minify"))]
 mod tests {
     #[test]
     fn a_module_keeps_its_exports_and_names_and_loses_its_spaces() {

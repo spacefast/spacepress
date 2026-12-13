@@ -18,7 +18,7 @@ pub(super) fn uri(path: &str) -> String {
 /// The page a resource URI or a path names.
 pub(super) fn find(name: &str) -> Option<(&'static str, &'static str)> {
     let path = name.strip_prefix(SCHEME).unwrap_or(name).trim_start_matches("./");
-    DOCS.iter().copied().find(|(doc, _)| *doc == path)
+    DOCS.entries().iter().copied().find(|(doc, _)| *doc == path)
 }
 
 /// A page without its front matter, and the front matter's `title` and `description`.
@@ -103,7 +103,8 @@ fn title(path: &str, body: &str, front: Option<&str>) -> String {
 
 /// Every page, for `resources/list`.
 pub(super) fn pages() -> Vec<Value> {
-    DOCS.iter()
+    DOCS.entries()
+        .iter()
         .map(|(path, text)| {
             let (body, front_title, description) = parts(text);
             let mut page = json!({
@@ -166,7 +167,7 @@ pub(super) fn search(query: &str, limit: usize) -> Vec<Value> {
         return Vec::new();
     }
     let mut hits: Vec<(f64, Value)> = Vec::new();
-    for (path, text) in DOCS {
+    for (path, text) in DOCS.entries() {
         let (body, front_title, _) = parts(text);
         let page_title = title(path, body, front_title);
         let page_words = words(&format!("{path} {page_title}"));

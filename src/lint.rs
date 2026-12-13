@@ -6,10 +6,11 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ExportAllDeclaration, ExportFromDeclaration, ImportDeclaration, JSXAttribute, JSXAttributeName, JSXText,
-    ObjectProperty, StringLiteral, TemplateElement,
+    ArrayExpressionElement, ArrowFunctionBody, BindingPattern, Class, ClassElement, Declaration,
+    ExportDefaultDeclarationKind, Expression, ForStatementInit, ForStatementLeft, FormalParameters, Function,
+    FunctionBody, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXChild, JSXElement, JSXExpression,
+    ObjectPropertyKind, Program, PropertyKey, Statement, SwitchCase, VariableDeclaration,
 };
-use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 use serde::Serialize;
@@ -57,7 +58,7 @@ pub fn check_project_with_layout(root: &Path, layout: &crate::layout::Layout) ->
             continue;
         }
         let rel_str = rel.to_string_lossy().replace('\\', "/");
-        check_source(&path, &rel_str, &source, &mut warnings);
+        check_source_unsorted(&path, &rel_str, &source, &mut warnings);
     }
     warnings.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.start.cmp(&b.start)));
     warnings
@@ -78,6 +79,17 @@ fn should_lint(rel: &Path, layout: &crate::layout::Layout) -> bool {
 
 /// Lints one TypeScript/TSX source file using the OXC AST parser and visitor.
 pub fn check_source(path: &Path, display_file: &str, source: &str, out: &mut Vec<Warning>) {
+    let before = out.len();
+    check_source_unsorted(path, display_file, source, out);
+    if out.len() > before + 1 {
+        out[before..].sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.start.cmp(&b.start)));
+    }
+}
+
+fn check_source_unsorted(path: &Path, display_file: &str, source: &str, out: &mut Vec<Warning>) {
+    if !source.contains("Wordpress") && !source.contains("Spacepress") {
+        return;
+    }
     let allocator = Allocator::default();
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
     let parsed = Parser::new(&allocator, source, source_type).parse();
@@ -88,7 +100,6 @@ pub fn check_source(path: &Path, display_file: &str, source: &str, out: &mut Vec
         warnings: out,
     };
     visitor.visit_program(&parsed.program);
-    out.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.start.cmp(&b.start)));
 }
 
 struct CapitalPDangitVisitor<'a> {
@@ -144,50 +155,462 @@ impl<'a> CapitalPDangitVisitor<'a> {
     }
 }
 
-impl<'a> Visit<'a> for CapitalPDangitVisitor<'_> {
-    fn visit_import_declaration(&mut self, _it: &ImportDeclaration<'a>) {
-        // Module specifiers are paths/package identifiers, never user-facing copy.
-    }
-
-    fn visit_export_all_declaration(&mut self, _it: &ExportAllDeclaration<'a>) {
-        // Re-export module specifiers are paths, never user-facing copy.
-    }
-
-    fn visit_export_from_declaration(&mut self, _it: &ExportFromDeclaration<'a>) {
-        // Re-export module specifiers are paths, never user-facing copy.
-    }
-
-    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
-        if it.key.is_computed() {
-            self.visit_property_key(&it.key);
+impl<'a> CapitalPDangitVisitor<'a> {
+    fn visit_program(&mut self, program: &Program<'_>) {
+        for stmt in &program.body {
+            self.visit_statement(stmt);
         }
-        self.visit_expression(&it.value);
     }
 
-    fn visit_jsx_attribute(&mut self, it: &JSXAttribute<'a>) {
-        if let JSXAttributeName::Identifier(ident) = &it.name {
-            let name = ident.name.as_str();
-            if is_technical_jsx_attr(name) {
-                return;
+    fn visit_statement(&mut self, stmt: &Statement<'_>) {
+        match stmt {
+            Statement::BlockStatement(block) => {
+                for s in &block.body {
+                    self.visit_statement(s);
+                }
+            }
+            Statement::ExpressionStatement(expr) => self.visit_expression(&expr.expression),
+            Statement::IfStatement(s) => {
+                self.visit_expression(&s.test);
+                self.visit_statement(&s.consequent);
+                if let Some(alt) = &s.alternate {
+                    self.visit_statement(alt);
+                }
+            }
+            Statement::ReturnStatement(s) => {
+                if let Some(arg) = &s.argument {
+                    self.visit_expression(arg);
+                }
+            }
+            Statement::ThrowStatement(s) => self.visit_expression(&s.argument),
+            Statement::WhileStatement(s) => {
+                self.visit_expression(&s.test);
+                self.visit_statement(&s.body);
+            }
+            Statement::DoWhileStatement(s) => {
+                self.visit_statement(&s.body);
+                self.visit_expression(&s.test);
+            }
+            Statement::ForStatement(s) => {
+                if let Some(init) = &s.init {
+                    match init {
+                        ForStatementInit::VariableDeclaration(decl) => self.visit_var_decl(decl),
+                        other => {
+                            if let Some(expr) = other.as_expression() {
+                                self.visit_expression(expr);
+                            }
+                        }
+                    }
+                }
+                if let Some(test) = &s.test {
+                    self.visit_expression(test);
+                }
+                if let Some(update) = &s.update {
+                    self.visit_expression(update);
+                }
+                self.visit_statement(&s.body);
+            }
+            Statement::ForInStatement(s) => {
+                self.visit_for_left(&s.left);
+                self.visit_expression(&s.right);
+                self.visit_statement(&s.body);
+            }
+            Statement::ForOfStatement(s) => {
+                self.visit_for_left(&s.left);
+                self.visit_expression(&s.right);
+                self.visit_statement(&s.body);
+            }
+            Statement::SwitchStatement(s) => {
+                self.visit_expression(&s.discriminant);
+                for SwitchCase { test, consequent, .. } in &s.cases {
+                    if let Some(t) = test {
+                        self.visit_expression(t);
+                    }
+                    for c in consequent {
+                        self.visit_statement(c);
+                    }
+                }
+            }
+            Statement::TryStatement(s) => {
+                for st in &s.block.body {
+                    self.visit_statement(st);
+                }
+                if let Some(handler) = &s.handler {
+                    for st in &handler.body.body {
+                        self.visit_statement(st);
+                    }
+                }
+                if let Some(finalizer) = &s.finalizer {
+                    for st in &finalizer.body {
+                        self.visit_statement(st);
+                    }
+                }
+            }
+            Statement::LabeledStatement(s) => self.visit_statement(&s.body),
+            Statement::WithStatement(s) => {
+                self.visit_expression(&s.object);
+                self.visit_statement(&s.body);
+            }
+            Statement::VariableDeclaration(decl) => self.visit_var_decl(decl),
+            Statement::FunctionDeclaration(func) => self.visit_function(func),
+            Statement::ClassDeclaration(class) => self.visit_class(class),
+            Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(func) => self.visit_function(func),
+                ExportDefaultDeclarationKind::ClassDeclaration(class) => self.visit_class(class),
+                other => {
+                    if let Some(expr) = other.as_expression() {
+                        self.visit_expression(expr);
+                    }
+                }
+            },
+            Statement::ExportDeclaration(export) => self.visit_declaration(&export.declaration),
+            Statement::TSEnumDeclaration(en) => {
+                for member in &en.body.members {
+                    if let Some(init) = &member.initializer {
+                        self.visit_expression(init);
+                    }
+                }
+            }
+            // Skip ImportDeclaration, ExportAllDeclaration, type-only declarations, and empty/jump statements.
+            _ => {}
+        }
+    }
+
+    fn visit_declaration(&mut self, decl: &Declaration<'_>) {
+        match decl {
+            Declaration::VariableDeclaration(v) => self.visit_var_decl(v),
+            Declaration::FunctionDeclaration(f) => self.visit_function(f),
+            Declaration::ClassDeclaration(c) => self.visit_class(c),
+            Declaration::TSEnumDeclaration(en) => {
+                for member in &en.body.members {
+                    if let Some(init) = &member.initializer {
+                        self.visit_expression(init);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn visit_var_decl(&mut self, decl: &VariableDeclaration<'_>) {
+        for d in &decl.declarations {
+            self.visit_binding_pattern(&d.id);
+            if let Some(init) = &d.init {
+                self.visit_expression(init);
             }
         }
-        walk::walk_jsx_attribute(self, it);
     }
 
-    fn visit_jsx_text(&mut self, it: &JSXText<'a>) {
-        self.scan_span(it.span.start as usize, it.span.end as usize, false);
-    }
-
-    fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
-        let start = it.span.start as usize;
-        let end = it.span.end as usize;
-        if end >= start + 2 {
-            self.scan_span(start + 1, end - 1, true);
+    fn visit_for_left(&mut self, left: &ForStatementLeft<'_>) {
+        if let ForStatementLeft::VariableDeclaration(decl) = left {
+            self.visit_var_decl(decl);
         }
     }
 
-    fn visit_template_element(&mut self, it: &TemplateElement<'a>) {
-        self.scan_span(it.span.start as usize, it.span.end as usize, false);
+    fn visit_function(&mut self, func: &Function<'_>) {
+        self.visit_formal_params(&func.params);
+        if let Some(body) = &func.body {
+            self.visit_function_body(body);
+        }
+    }
+
+    fn visit_formal_params(&mut self, params: &FormalParameters<'_>) {
+        for param in &params.items {
+            self.visit_binding_pattern(&param.pattern);
+            if let Some(init) = &param.initializer {
+                self.visit_expression(init);
+            }
+        }
+        if let Some(rest) = &params.rest {
+            self.visit_binding_pattern(&rest.rest.argument);
+        }
+    }
+
+    fn visit_function_body(&mut self, body: &FunctionBody<'_>) {
+        for stmt in &body.statements {
+            self.visit_statement(stmt);
+        }
+    }
+
+    fn visit_binding_pattern(&mut self, pattern: &BindingPattern<'_>) {
+        match pattern {
+            BindingPattern::ObjectPattern(obj) => {
+                for prop in &obj.properties {
+                    if prop.key.is_computed() {
+                        self.visit_property_key(&prop.key);
+                    }
+                    self.visit_binding_pattern(&prop.value);
+                }
+                if let Some(rest) = &obj.rest {
+                    self.visit_binding_pattern(&rest.argument);
+                }
+            }
+            BindingPattern::ArrayPattern(arr) => {
+                for elem in arr.elements.iter().flatten() {
+                    self.visit_binding_pattern(elem);
+                }
+                if let Some(rest) = &arr.rest {
+                    self.visit_binding_pattern(&rest.argument);
+                }
+            }
+            BindingPattern::AssignmentPattern(assign) => {
+                self.visit_binding_pattern(&assign.left);
+                self.visit_expression(&assign.right);
+            }
+            BindingPattern::BindingIdentifier(_) => {}
+        }
+    }
+
+    fn visit_class(&mut self, class: &Class<'_>) {
+        if let Some(heritage) = &class.heritage {
+            self.visit_expression(&heritage.expression);
+        }
+        for elem in &class.body.body {
+            match elem {
+                ClassElement::StaticBlock(block) => {
+                    for s in &block.body {
+                        self.visit_statement(s);
+                    }
+                }
+                ClassElement::MethodDefinition(m) => {
+                    if m.key.is_computed() {
+                        self.visit_property_key(&m.key);
+                    }
+                    self.visit_function(&m.value);
+                }
+                ClassElement::PropertyDefinition(p) => {
+                    if p.key.is_computed() {
+                        self.visit_property_key(&p.key);
+                    }
+                    if let Some(val) = &p.value {
+                        self.visit_expression(val);
+                    }
+                }
+                ClassElement::AccessorProperty(p) => {
+                    if p.key.is_computed() {
+                        self.visit_property_key(&p.key);
+                    }
+                    if let Some(val) = &p.value {
+                        self.visit_expression(val);
+                    }
+                }
+                ClassElement::TSIndexSignature(_) => {}
+            }
+        }
+    }
+
+    fn visit_property_key(&mut self, key: &PropertyKey<'_>) {
+        if let Some(expr) = key.as_expression() {
+            self.visit_expression(expr);
+        }
+    }
+
+    fn visit_jsx_element(&mut self, elem: &JSXElement<'_>) {
+        for attr in &elem.opening_element.attributes {
+            match attr {
+                JSXAttributeItem::Attribute(it) => {
+                    if let JSXAttributeName::Identifier(ident) = &it.name
+                        && is_technical_jsx_attr(ident.name.as_str())
+                    {
+                        continue;
+                    }
+                    if let Some(val) = &it.value {
+                        match val {
+                            JSXAttributeValue::StringLiteral(s) => {
+                                let start = s.span.start as usize;
+                                let end = s.span.end as usize;
+                                if end >= start + 2 {
+                                    self.scan_span(start + 1, end - 1, true);
+                                }
+                            }
+                            JSXAttributeValue::ExpressionContainer(c) => self.visit_jsx_expr(&c.expression),
+                            JSXAttributeValue::Element(e) => self.visit_jsx_element(e),
+                            JSXAttributeValue::Fragment(f) => {
+                                for child in &f.children {
+                                    self.visit_jsx_child(child);
+                                }
+                            }
+                        }
+                    }
+                }
+                JSXAttributeItem::SpreadAttribute(s) => self.visit_expression(&s.argument),
+            }
+        }
+        for child in &elem.children {
+            self.visit_jsx_child(child);
+        }
+    }
+
+    fn visit_jsx_child(&mut self, child: &JSXChild<'_>) {
+        match child {
+            JSXChild::Text(t) => self.scan_span(t.span.start as usize, t.span.end as usize, false),
+            JSXChild::ExpressionContainer(c) => self.visit_jsx_expr(&c.expression),
+            JSXChild::Element(e) => self.visit_jsx_element(e),
+            JSXChild::Fragment(f) => {
+                for ch in &f.children {
+                    self.visit_jsx_child(ch);
+                }
+            }
+            JSXChild::Spread(s) => self.visit_expression(&s.expression),
+        }
+    }
+
+    fn visit_jsx_expr(&mut self, expr: &JSXExpression<'_>) {
+        if let Some(e) = expr.as_expression() {
+            self.visit_expression(e);
+        }
+    }
+
+    fn visit_expression(&mut self, expr: &Expression<'_>) {
+        match expr {
+            Expression::StringLiteral(s) => {
+                let start = s.span.start as usize;
+                let end = s.span.end as usize;
+                if end >= start + 2 {
+                    self.scan_span(start + 1, end - 1, true);
+                }
+            }
+            Expression::TemplateLiteral(t) => {
+                for (i, q) in t.quasis.iter().enumerate() {
+                    self.scan_span(q.span.start as usize, q.span.end as usize, false);
+                    if let Some(e) = t.expressions.get(i) {
+                        self.visit_expression(e);
+                    }
+                }
+            }
+            Expression::TaggedTemplateExpression(t) => {
+                self.visit_expression(&t.tag);
+                for (i, q) in t.quasi.quasis.iter().enumerate() {
+                    self.scan_span(q.span.start as usize, q.span.end as usize, false);
+                    if let Some(e) = t.quasi.expressions.get(i) {
+                        self.visit_expression(e);
+                    }
+                }
+            }
+            Expression::JSXElement(e) => self.visit_jsx_element(e),
+            Expression::JSXFragment(f) => {
+                for child in &f.children {
+                    self.visit_jsx_child(child);
+                }
+            }
+            Expression::ArrayExpression(arr) => {
+                for elem in &arr.elements {
+                    match elem {
+                        ArrayExpressionElement::SpreadElement(s) => self.visit_expression(&s.argument),
+                        ArrayExpressionElement::Elision(_) => {}
+                        other => {
+                            if let Some(e) = other.as_expression() {
+                                self.visit_expression(e);
+                            }
+                        }
+                    }
+                }
+            }
+            Expression::ObjectExpression(obj) => {
+                for prop in &obj.properties {
+                    match prop {
+                        ObjectPropertyKind::ObjectProperty(p) => {
+                            if p.key.is_computed() {
+                                self.visit_property_key(&p.key);
+                            }
+                            self.visit_expression(&p.value);
+                        }
+                        ObjectPropertyKind::SpreadProperty(s) => self.visit_expression(&s.argument),
+                    }
+                }
+            }
+            Expression::CallExpression(c) => {
+                self.visit_expression(&c.callee);
+                for arg in &c.arguments {
+                    if let Some(e) = arg.as_expression() {
+                        self.visit_expression(e);
+                    } else if let oxc_ast::ast::Argument::SpreadElement(s) = arg {
+                        self.visit_expression(&s.argument);
+                    }
+                }
+            }
+            Expression::NewExpression(n) => {
+                self.visit_expression(&n.callee);
+                for arg in &n.arguments {
+                    if let Some(e) = arg.as_expression() {
+                        self.visit_expression(e);
+                    } else if let oxc_ast::ast::Argument::SpreadElement(s) = arg {
+                        self.visit_expression(&s.argument);
+                    }
+                }
+            }
+            Expression::ComputedMemberExpression(m) => {
+                self.visit_expression(&m.object);
+                self.visit_expression(&m.expression);
+            }
+            Expression::StaticMemberExpression(m) => self.visit_expression(&m.object),
+            Expression::PrivateFieldExpression(m) => self.visit_expression(&m.object),
+            Expression::BinaryExpression(b) => {
+                self.visit_expression(&b.left);
+                self.visit_expression(&b.right);
+            }
+            Expression::LogicalExpression(l) => {
+                self.visit_expression(&l.left);
+                self.visit_expression(&l.right);
+            }
+            Expression::ConditionalExpression(c) => {
+                self.visit_expression(&c.test);
+                self.visit_expression(&c.consequent);
+                self.visit_expression(&c.alternate);
+            }
+            Expression::AssignmentExpression(a) => self.visit_expression(&a.right),
+            Expression::SequenceExpression(s) => {
+                for e in &s.expressions {
+                    self.visit_expression(e);
+                }
+            }
+            Expression::UnaryExpression(u) => self.visit_expression(&u.argument),
+            Expression::AwaitExpression(a) => self.visit_expression(&a.argument),
+            Expression::YieldExpression(y) => {
+                if let Some(arg) = &y.argument {
+                    self.visit_expression(arg);
+                }
+            }
+            Expression::ParenthesizedExpression(p) => self.visit_expression(&p.expression),
+            Expression::ArrowFunctionExpression(f) => {
+                self.visit_formal_params(&f.params);
+                match &f.body {
+                    ArrowFunctionBody::FunctionBody(body) => self.visit_function_body(body),
+                    other => {
+                        if let Some(expr) = other.as_expression() {
+                            self.visit_expression(expr);
+                        }
+                    }
+                }
+            }
+            Expression::FunctionExpression(f) => self.visit_function(f),
+            Expression::ClassExpression(c) => self.visit_class(c),
+            Expression::ChainExpression(c) => match &c.expression {
+                oxc_ast::ast::ChainElement::CallExpression(call) => {
+                    self.visit_expression(&call.callee);
+                    for arg in &call.arguments {
+                        if let Some(e) = arg.as_expression() {
+                            self.visit_expression(e);
+                        } else if let oxc_ast::ast::Argument::SpreadElement(s) = arg {
+                            self.visit_expression(&s.argument);
+                        }
+                    }
+                }
+                oxc_ast::ast::ChainElement::ComputedMemberExpression(m) => {
+                    self.visit_expression(&m.object);
+                    self.visit_expression(&m.expression);
+                }
+                oxc_ast::ast::ChainElement::StaticMemberExpression(m) => self.visit_expression(&m.object),
+                oxc_ast::ast::ChainElement::PrivateFieldExpression(m) => self.visit_expression(&m.object),
+                oxc_ast::ast::ChainElement::TSNonNullExpression(n) => self.visit_expression(&n.expression),
+            },
+            Expression::TSAsExpression(e) => self.visit_expression(&e.expression),
+            Expression::TSSatisfiesExpression(e) => self.visit_expression(&e.expression),
+            Expression::TSTypeAssertion(e) => self.visit_expression(&e.expression),
+            Expression::TSNonNullExpression(e) => self.visit_expression(&e.expression),
+            Expression::TSInstantiationExpression(e) => self.visit_expression(&e.expression),
+            _ => {}
+        }
     }
 }
 

@@ -1387,25 +1387,67 @@ final class Migrator {
 	}
 
 	/**
-	 * Tables that must be InnoDB but aren't: core posts/postmeta and every `{prefix}sp_*` table.
+	 * Tables that must be InnoDB with utf8mb4: core posts/postmeta/users/usermeta, SpacePress
+	 * system tables, and this app's declared tables (including adopted, shadow, join, and identity
+	 * tables). Uses an explicit `TABLE_NAME IN (...)` lookup so MySQL resolves every table via the
+	 * `(TABLE_SCHEMA, TABLE_NAME)` index instead of scanning `information_schema.TABLES`.
 	 *
 	 * @return list<string>
 	 */
 	public function nonInnoDb(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$wpdb = $this->db->wpdb();
+		$wpdb   = $this->db->wpdb();
+		$prefix = $this->db->prefix();
 		// Users join SpacePress's transactions too (auth collections and guests, §6.2): check them always.
-		$names = array( $wpdb->posts, $wpdb->postmeta, $wpdb->users, $wpdb->usermeta );
-		foreach ( $this->schema->collections() as $spec ) {
+		$names = array(
+			$wpdb->posts,
+			$wpdb->postmeta,
+			$wpdb->users,
+			$wpdb->usermeta,
+			$prefix . 'sp__migrations',
+			$prefix . 'sp__locks',
+			$prefix . 'sp__revisions',
+			$prefix . 'sp__jobs',
+			$prefix . 'sp__receipts',
+			$prefix . 'sp__files',
+			$prefix . 'sp__file_state',
+			$prefix . 'sp__rates',
+			$prefix . 'sp__versions',
+			$prefix . 'sp__search',
+			$prefix . 'sp__schema_versions',
+			$prefix . 'sp__app_reads',
+		);
+		if ( isset( $wpdb->base_prefix ) && '' !== (string) $wpdb->base_prefix && (string) $wpdb->base_prefix !== $prefix ) {
+			$names[] = (string) $wpdb->base_prefix . 'sp__locks';
+		}
+		foreach ( $this->schema->collections() as $collection => $spec ) {
 			if ( isset( $spec['existingTable'] ) ) {
 				$names[] = $spec['existingTable'];
+			} elseif ( isset( $spec['table'] ) && '' !== (string) $spec['table'] ) {
+				$names[] = $prefix . $spec['table'];
+			}
+			$shadow = $this->schema->meta_table( (string) $collection );
+			if ( null !== $shadow ) {
+				$names[] = $prefix . $shadow;
+			}
+			foreach ( (array) ( $spec['columns'] ?? array() ) as $col ) {
+				$join = $col['references']['join'] ?? null;
+				if ( is_string( $join ) && '' !== $join && ! str_starts_with( $join, 'term:' ) ) {
+					$names[] = $prefix . 'sp__join_' . $join;
+				}
 			}
 		}
+		if ( ( $this->schema->auth()['collection'] ?? null ) !== null ) {
+			foreach ( array( 'accounts', 'emails', 'providers', 'sessions', 'challenges', 'applications', 'codes', 'tokens', 'events', 'limits', 'organizations', 'members', 'passkeys', 'mfa', 'recovery_codes', 'deliveries' ) as $identity_table ) {
+				$names[] = $prefix . 'sp_identity_' . $identity_table;
+			}
+		}
+		$names        = array_values( array_unique( $names ) );
 		$placeholders = implode( ', ', array_fill( 0, count( $names ), '?' ) );
 		// On the server the open transaction writes to (HyperDB routes `information_schema` reads elsewhere).
 		$rows = $this->db->onTransactionHandle(
 			fn (): array => $this->db->run(
-				'SELECT TABLE_NAME AS t, ENGINE AS e, TABLE_COLLATION AS c FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND (TABLE_NAME IN (' . $placeholders . ') OR TABLE_NAME LIKE ?)',
-				array( ...$names, $wpdb->esc_like( $this->db->prefix() . 'sp_' ) . '%' ),
+				'SELECT TABLE_NAME AS t, ENGINE AS e, TABLE_COLLATION AS c FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (' . $placeholders . ')',
+				$names,
 			)
 		);
 		$bad  = array();

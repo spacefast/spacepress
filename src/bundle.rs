@@ -130,6 +130,8 @@ struct Recording {
     /// The canonical project: every listing and read stays inside it.
     project: crate::project_root::ProjectRoot,
     files: RefCell<BTreeSet<String>>,
+    /// Cached file bytes by canonical project-relative path so `capture()` never reads any file twice.
+    cached: RefCell<BTreeMap<String, Vec<u8>>>,
     canonical: RefCell<BTreeMap<String, String>>,
     fs: Rc<dyn Fs>,
     packages: bool,
@@ -144,16 +146,36 @@ impl Fs for Recording {
     }
     fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
         let real = self.canonicalize(path)?;
-        let text = self.fs.read_to_string(&real)?;
-        self.files.borrow_mut().insert(relative(self.project.real(), path)?);
-        self.files.borrow_mut().insert(relative(self.project.real(), &real)?);
+        let path_rel = relative(self.project.real(), path)?;
+        let real_rel = relative(self.project.real(), &real)?;
+        let text = if let Some(bytes) = self.cached.borrow().get(&real_rel).cloned() {
+            String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?
+        } else {
+            let text = self.fs.read_to_string(&real)?;
+            self.cached
+                .borrow_mut()
+                .insert(real_rel.clone(), text.as_bytes().to_vec());
+            text
+        };
+        let mut files = self.files.borrow_mut();
+        files.insert(path_rel);
+        files.insert(real_rel);
         Ok(text)
     }
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
         let real = self.canonicalize(path)?;
-        let bytes = self.fs.read(&real)?;
-        self.files.borrow_mut().insert(relative(self.project.real(), path)?);
-        self.files.borrow_mut().insert(relative(self.project.real(), &real)?);
+        let path_rel = relative(self.project.real(), path)?;
+        let real_rel = relative(self.project.real(), &real)?;
+        let bytes = if let Some(bytes) = self.cached.borrow().get(&real_rel).cloned() {
+            bytes
+        } else {
+            let bytes = self.fs.read(&real)?;
+            self.cached.borrow_mut().insert(real_rel.clone(), bytes.clone());
+            bytes
+        };
+        let mut files = self.files.borrow_mut();
+        files.insert(path_rel);
+        files.insert(real_rel);
         Ok(bytes)
     }
     fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
@@ -210,13 +232,20 @@ pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture
     let recording = Rc::new(Recording {
         project: root,
         files: RefCell::new(BTreeSet::new()),
+        cached: RefCell::new(BTreeMap::new()),
         canonical: RefCell::new(BTreeMap::new()),
         fs: fs.clone(),
         packages,
     });
     let entry = project.join(crate::layout::CONFIG);
     let program = loader::load_from(recording.clone(), &entry)?;
-    let built = pipeline::build(&project, &program, || Ok(pipeline::Previous::none()), |_| None)?;
+    let built = pipeline::build_with_options(
+        &project,
+        &program,
+        || Ok(pipeline::Previous::none()),
+        |_| None,
+        pipeline::BuildOptions { emit: false },
+    )?;
     capture_after_build(fs, &project, recording, &program, &built).map_err(|d| vec![d])
 }
 
@@ -267,16 +296,25 @@ fn capture_after_build(
             }
         }
     }
-    for path in recording.files.borrow().iter() {
-        safe_input(path)?;
-        let bundle = if is_vendor(path) { &mut vendor } else { &mut app };
-        let bytes = scoped.read(&project.join(path)).map_err(io)?;
-        match String::from_utf8(bytes) {
-            Ok(text) => {
-                bundle.files.insert(path.clone(), text);
-            }
-            Err(err) => {
-                bundle.binary.insert(path.clone(), base64_encode(&err.into_bytes()));
+    {
+        let cached = recording.cached.borrow();
+        let canonical_map = recording.canonical.borrow();
+        for path in recording.files.borrow().iter() {
+            safe_input(path)?;
+            let bundle = if is_vendor(path) { &mut vendor } else { &mut app };
+            let canonical_key = canonical_map.get(path).map_or(path.as_str(), String::as_str);
+            let bytes = if let Some(bytes) = cached.get(canonical_key).or_else(|| cached.get(path.as_str())) {
+                bytes.clone()
+            } else {
+                scoped.read(&project.join(path)).map_err(io)?
+            };
+            match String::from_utf8(bytes) {
+                Ok(text) => {
+                    bundle.files.insert(path.clone(), text);
+                }
+                Err(err) => {
+                    bundle.binary.insert(path.clone(), base64_encode(&err.into_bytes()));
+                }
             }
         }
     }
@@ -523,6 +561,26 @@ impl CapturedFs {
     fn key(&self, path: &Path) -> Option<String> {
         relative(&self.root, path).ok()
     }
+
+    fn map_has_prefix<V>(map: &BTreeMap<String, V>, prefix: &str) -> bool {
+        map.range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
+            .next()
+            .is_some_and(|(k, _)| k.starts_with(prefix))
+    }
+
+    fn collect_prefix_children<V>(map: &BTreeMap<String, V>, prefix: &str, dir: &Path, out: &mut BTreeSet<PathBuf>) {
+        for (key, _) in map
+            .range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
+            .take_while(|(k, _)| k.starts_with(prefix))
+        {
+            if let Some(rest) = key.strip_prefix(prefix)
+                && let Some(child) = rest.split('/').next()
+                && !child.is_empty()
+            {
+                out.insert(dir.join(child));
+            }
+        }
+    }
 }
 #[cfg(feature = "host")]
 impl Fs for CapturedFs {
@@ -535,16 +593,10 @@ impl Fs for CapturedFs {
             .key(path)
             .ok_or_else(|| std::io::Error::other("input escapes source bundle"))?;
         let prefix = if prefix.is_empty() { prefix } else { prefix + "/" };
-        let children: BTreeSet<_> = self
-            .sources
-            .files
-            .keys()
-            .chain(self.sources.binary.keys())
-            .chain(self.sources.canonical.keys())
-            .filter_map(|p| p.strip_prefix(&prefix))
-            .filter_map(|p| p.split('/').next())
-            .map(|p| path.join(p))
-            .collect();
+        let mut children = BTreeSet::new();
+        Self::collect_prefix_children(&self.sources.files, &prefix, path, &mut children);
+        Self::collect_prefix_children(&self.sources.binary, &prefix, path, &mut children);
+        Self::collect_prefix_children(&self.sources.canonical, &prefix, path, &mut children);
         Ok(children.into_iter().collect())
     }
 
@@ -594,11 +646,7 @@ impl Fs for CapturedFs {
                 return true;
             }
             let prefix = p + "/";
-            self.sources
-                .files
-                .keys()
-                .chain(self.sources.binary.keys())
-                .any(|f| f.starts_with(&prefix))
+            Self::map_has_prefix(&self.sources.files, &prefix) || Self::map_has_prefix(&self.sources.binary, &prefix)
         })
     }
     fn exists(&self, path: &Path) -> bool {

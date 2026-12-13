@@ -56,6 +56,8 @@ test('includeSourcePath keeps compiler/runtime inputs and drops site, docs, and 
     'runtime/admin/.gitignore',
     'runtime/SpacePress/vendor-prefixed/pkg/README.md',
     'runtime/SpacePress/vendor-prefixed/pkg/tests/FooTest.php',
+    'runtime/client/index.test.ts',
+    'runtime/client/commerce.test.ts',
   ]) {
     assert.equal(includeSourcePath(excluded), false, excluded);
   }

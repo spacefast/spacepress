@@ -76,9 +76,14 @@ pub(crate) fn extract(formatted_php: &str, files: &[String]) -> (String, String)
         }
     }
 
-    // Re-run layout to align any adjacent assignment lines that were separated by stripped markers.
-    // Assignment alignment only adds horizontal padding before `=`, preserving exact line numbers.
-    let final_php = crate::php_layout::format(&clean);
+    while clean.ends_with("\n\n") {
+        clean.pop();
+    }
+
+    // Align any adjacent assignment lines that were separated by stripped markers.
+    // The input is already token-formatted and array-reflowed, so only assignment alignment is needed,
+    // which only adds horizontal padding before `=` and preserves exact line numbers.
+    let final_php = crate::php_layout::align_assignments(&clean);
     debug_assert_eq!(
         final_php.lines().count(),
         clean.lines().count(),

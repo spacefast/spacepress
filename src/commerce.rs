@@ -68,8 +68,15 @@ fn country(c: &str) -> bool {
 }
 const COUNTRIES: &str = "AF AX AL DZ AS AD AO AI AQ AG AR AM AW AU AT AZ BS BH BD BB BY BE BZ BJ BM BT BO BQ BA BW BV BR IO BN BG BF BI CV KH CM CA KY CF TD CL CN CX CC CO KM CG CD CK CR CI HR CU CW CY CZ DK DJ DM DO EC EG SV GQ ER EE SZ ET FK FO FJ FI FR GF PF TF GA GM GE DE GH GI GR GL GD GP GU GT GG GN GW GY HT HM VA HN HK HU IS IN ID IR IQ IE IM IL IT JM JP JE JO KZ KE KI KP KR KW KG LA LV LB LS LR LY LI LT LU MO MG MW MY MV ML MT MH MQ MR MU YT MX FM MD MC MN ME MS MA MZ MM NA NR NP NL NC NZ NI NE NG NU NF MK MP NO OM PK PW PS PA PG PY PE PH PN PL PT PR QA RE RO RU RW BL SH KN LC MF PM VC WS SM ST SA SN RS SC SL SG SX SK SI SB SO ZA GS SS ES LK SD SR SJ SE CH SY TW TJ TZ TH TL TG TK TO TT TN TR TM TC TV UG UA AE GB US UM UY UZ VU VE VN VG VI WF EH YE ZM ZW";
 fn money(v: &Json) -> bool {
-    v.as_str()
-        .is_some_and(|s| regex::Regex::new(r"^[0-9]+(?:\.[0-9]+)?$").unwrap().is_match(s))
+    v.as_str().is_some_and(|s| match s.split_once('.') {
+        Some((whole, frac)) => {
+            !whole.is_empty()
+                && !frac.is_empty()
+                && whole.bytes().all(|b| b.is_ascii_digit())
+                && frac.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()),
+    })
 }
 fn has_percent_escape(name: &str) -> bool {
     name.as_bytes()
@@ -690,21 +697,33 @@ fn has_checkout_block(body: &str) -> bool {
             _ => html.push('\n'),
         }
     }
-    let comments = regex::Regex::new(r"(?s)<!--(.*?)-->").unwrap();
-    let delimiter =
-        regex::Regex::new(r"(?s)^\s+(/?)wp:([a-z][a-z0-9_-]*(?:/[a-z][a-z0-9_-]*)?)\s+(?:\{.*\}\s+)?(/?)$").unwrap();
+    static COMMENTS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?s)<!--(.*?)-->").unwrap());
+    static DELIMITER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?s)^\s+(/?)wp:([a-z][a-z0-9_-]*(?:/[a-z][a-z0-9_-]*)?)\s+(?:\{.*\}\s+)?(/?)$").unwrap()
+    });
     // Woo 11.3 expands the legacy empty wrapper. Newer templates serialize checkout controls.
-    let legacy = regex::Regex::new(
-        r#"(?i)^<div class="(?:[a-z0-9_-]+ +)*wp-block-woocommerce-checkout(?: +[a-z0-9_-]+)*"></div>$"#,
-    )
-    .unwrap();
-    let wrapper = regex::Regex::new(
-        r#"(?i)<div\s+(?:[^<>]*?\s)?class\s*=\s*["'](?:[^"'<>]*\s)?wp-block-woocommerce-checkout(?:\s[^"'<>]*)?["']"#,
-    )
-    .unwrap();
-    let action_tag =
+    static LEGACY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)^<div class="(?:[a-z0-9_-]+ +)*wp-block-woocommerce-checkout(?: +[a-z0-9_-]+)*"></div>$"#,
+        )
+        .unwrap()
+    });
+    static WRAPPER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)<div\s+(?:[^<>]*?\s)?class\s*=\s*["'](?:[^"'<>]*\s)?wp-block-woocommerce-checkout(?:\s[^"'<>]*)?["']"#,
+        )
+        .unwrap()
+    });
+    static ACTION_TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r#"(?i)<div\s+[^<>]*?\bdata-block-name="woocommerce/checkout-actions-block"(?:\s|>)"#)
-            .unwrap();
+            .unwrap()
+    });
+    let comments = &*COMMENTS;
+    let delimiter = &*DELIMITER;
+    let legacy = &*LEGACY;
+    let wrapper = &*WRAPPER;
+    let action_tag = &*ACTION_TAG;
     let mut open = Vec::new();
     let mut found = false;
     for comment in comments.captures_iter(&html) {

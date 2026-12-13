@@ -81,6 +81,7 @@ export function includeSourcePath(name) {
   }
   if (!name.startsWith('runtime/')) return false;
   const parts = name.slice(8).split('/');
+  if (parts[0] === 'client' && name.endsWith('.test.ts')) return false;
   return !parts.some(
     (part) =>
       (part.startsWith('.') && part !== '.manifest.json') ||

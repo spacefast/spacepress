@@ -81,6 +81,9 @@ pub mod theme;
 #[cfg(target_arch = "wasm32")]
 mod wasm_host_fs;
 
+#[cfg(any(feature = "cli", feature = "typecheck"))]
+pub(crate) mod embedded_table;
+
 #[cfg(feature = "cli")]
 mod docs_files {
     include!(concat!(env!("OUT_DIR"), "/docs_files.rs"));

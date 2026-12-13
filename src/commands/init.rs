@@ -249,7 +249,7 @@ fn section(project: &Value) -> String {
         s.push('\n');
     }
     s.push_str("### Skills\n\n");
-    for (path, text) in SKILLS.iter().filter(|(path, _)| path.ends_with("/SKILL.md")) {
+    for (path, text) in SKILLS.entries().iter().filter(|(path, _)| path.ends_with("/SKILL.md")) {
         if let (Some(name), Some(description)) = front_matter(text) {
             let _ = writeln!(s, "- `{name}` (`{}/{path}`): {description}", SKILL_DIRS[0]);
         }
@@ -409,7 +409,7 @@ fn pending(project: &Path, described: &Value, github: bool) -> Result<Vec<(PathB
         used
     };
     for dir in dirs {
-        for (path, text) in SKILLS {
+        for (path, text) in SKILLS.entries() {
             let rel = Path::new(dir).join(path);
             if read(&rel)?.as_deref() != Some(*text) {
                 out.push((rel, text.to_string()));

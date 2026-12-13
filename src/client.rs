@@ -987,10 +987,12 @@ pub fn files(
         ("types.ts".to_string(), types_ts(schema, results).into_bytes()),
         ("schema.ts".to_string(), schema_ts(schema).into_bytes()),
     ];
-    let source = browser_source(schema, results);
-    out.push(("client.js".into(), browser_javascript(&source).into_bytes()));
+    out.push(("client.js".into(), browser_javascript(schema).into_bytes()));
     #[cfg(feature = "host")]
-    out.push(("client.d.ts".into(), browser_declarations(&source).into_bytes()));
+    {
+        let source = browser_source(schema, results);
+        out.push(("client.d.ts".into(), browser_declarations(&source).into_bytes()));
+    }
     // The copied runtime half of the client is MIT; its notice travels with it. `react.ts` is the
     // optional hooks entry point: it imports no React, so it type-checks in a project without one.
     for f in ["index.ts", "react.ts", "README.md", "LICENSE"] {
@@ -1043,8 +1045,12 @@ pub fn embedded_file(rel: &str) -> Option<&'static [u8]> {
     }
 }
 
+const CLIENT_RUNTIME_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/client_runtime.js"));
+const COMMERCE_RUNTIME_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/commerce_runtime.js"));
+
 /// The canonical client as one TypeScript module: the app's types and schema, then the runtime
 /// half without its imports (`runtime/client/index.ts`).
+#[cfg(feature = "host")]
 fn browser_source(schema: &Schema, results: &HashMap<String, Ty>) -> String {
     let body = CLIENT_RUNTIME
         .lines()
@@ -1089,39 +1095,37 @@ fn browser_declarations(source: &str) -> String {
 }
 
 /// A dependency-free browser module from the canonical client: its TypeScript stripped, nothing
-/// else changed. The app plugin serves it as the script module `@spacepress/client`, so pages that keep
-/// data live use the same client, protocol and polling as every other caller.
-fn browser_javascript(source: &str) -> String {
-    use oxc_allocator::Allocator;
-    use oxc_codegen::Codegen;
-    use oxc_parser::Parser;
-    use oxc_semantic::SemanticBuilder;
-    use oxc_span::SourceType;
-    use oxc_transformer::{TransformOptions, Transformer};
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::ts()).parse();
-    assert!(
-        parsed.diagnostics.is_empty(),
-        "invalid generated client: {:?}",
-        parsed.diagnostics
-    );
-    let mut program = parsed.program;
-    let semantic = SemanticBuilder::new().with_excess_capacity(2.0).build(&program);
-    assert!(
-        semantic.diagnostics.is_empty(),
-        "invalid client semantics: {:?}",
-        semantic.diagnostics
-    );
-    let transformed = Transformer::new(
-        &allocator,
-        std::path::Path::new("client.ts"),
-        &TransformOptions::default(),
-    )
-    .build_with_scoping(semantic.semantic.into_scoping(), &mut program);
-    assert!(
-        transformed.diagnostics.is_empty(),
-        "invalid browser client: {:?}",
-        transformed.diagnostics
-    );
-    Codegen::new().build(&program).code
+/// else changed. The static client runtime (`runtime/client/index.ts` and commerce modules) is
+/// pre-stripped once in `build.rs`, so only the small per-app `SCHEMA` declaration is emitted here.
+fn browser_javascript(schema: &Schema) -> String {
+    let schema_stmt = schema_ts(schema).replace(" as const;\n\nexport type SchemaDescriptor = typeof SCHEMA;\n", ";\n");
+    #[cfg(feature = "host")]
+    let schema_js = {
+        use oxc_allocator::Allocator;
+        use oxc_codegen::Codegen;
+        use oxc_parser::Parser;
+        use oxc_span::SourceType;
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, &schema_stmt, SourceType::mjs()).parse();
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "invalid generated schema: {:?}",
+            parsed.diagnostics
+        );
+        Codegen::new().build(&parsed.program).code
+    };
+    #[cfg(not(feature = "host"))]
+    let schema_js = schema_stmt;
+    let extra = if schema.store.is_some() {
+        COMMERCE_RUNTIME_JS.len()
+    } else {
+        0
+    };
+    let mut out = String::with_capacity(schema_js.len() + CLIENT_RUNTIME_JS.len() + extra);
+    out.push_str(&schema_js);
+    out.push_str(CLIENT_RUNTIME_JS);
+    if schema.store.is_some() {
+        out.push_str(COMMERCE_RUNTIME_JS);
+    }
+    out
 }

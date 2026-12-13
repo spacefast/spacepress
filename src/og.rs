@@ -8,6 +8,7 @@
 
 use crate::meta::{Image, Resolved as Meta};
 use crate::style::Resolved as Style;
+use std::sync::OnceLock;
 use takumi::prelude::{FontResource, FontSource, Fonts, ImageSource, Node, OutputFormat, RenderOptions, Viewport};
 
 type Result<T> = std::result::Result<T, String>;
@@ -19,14 +20,20 @@ pub const HEIGHT: u32 = 630;
 const INTER_REGULAR: &[u8] = include_bytes!("og-fonts/Inter-Regular.woff2");
 const INTER_BOLD: &[u8] = include_bytes!("og-fonts/Inter-Bold.woff2");
 
-fn fonts() -> Result<Fonts> {
-    let mut fonts = Fonts::default();
-    for bytes in [INTER_REGULAR, INTER_BOLD] {
-        fonts
-            .register(FontResource::new(FontSource::from_static(bytes)))
-            .map_err(|e| format!("the bundled Inter font doesn't load: {e}"))?;
-    }
-    Ok(fonts)
+fn fonts() -> Result<&'static Fonts> {
+    static FONTS: OnceLock<Result<Fonts>> = OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut fonts = Fonts::default();
+            for bytes in [INTER_REGULAR, INTER_BOLD] {
+                fonts
+                    .register(FontResource::new(FontSource::from_static(bytes)))
+                    .map_err(|e| format!("the bundled Inter font doesn't load: {e}"))?;
+            }
+            Ok(fonts)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 fn css(css: &str) -> Result<takumi::prelude::Style> {
@@ -45,7 +52,7 @@ fn png(node: Node, width: u32, height: u32, images: Vec<(String, Vec<u8>)>) -> R
     let options = RenderOptions::builder()
         .viewport(Viewport::new((width, height)))
         .node(node)
-        .fonts(&fonts)
+        .fonts(fonts)
         .images(sources)
         .build();
     let bitmap = takumi::render(options).map_err(|e| format!("the card doesn't render: {e}"))?;
@@ -462,6 +469,29 @@ fn member_path(expression: &oxc_ast::ast::Expression<'_>) -> Option<Vec<String>>
         },
         _ => None,
     }
+}
+
+/// Validates `opengraph-image.tsx` (and reads it through `read` so source capture records it)
+/// without decoding fonts or rasterizing a PNG.
+pub(crate) fn validate_card(
+    meta: &Meta,
+    style: &Style,
+    dir: &str,
+    read: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
+    for candidate in OG_SOURCES {
+        let rel = if dir == "." {
+            candidate.replace("{dir}/", "").replace("{dir}", ".")
+        } else {
+            candidate.replace("{dir}", dir)
+        };
+        if let Some(source) = read(&rel) {
+            let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
+            let _: Node = serde_json::from_value(tree).map_err(|e| format!("this isn't a takumi node tree: {e}"))?;
+            return Ok(());
+        }
+    }
+    Ok(())
 }
 
 /// The card a build ships for the site, if it ships one: the project's `opengraph-image.tsx` drawn

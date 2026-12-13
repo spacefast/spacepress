@@ -401,10 +401,11 @@ impl Overlay {
     }
 
     fn from_parts(os: &'static dyn FS, case_sensitive: bool, project: &str, generated: Vec<(String, String)>) -> Self {
+        let editor_types = EDITOR_TYPES.entries();
         let mut files = BTreeMap::new();
-        let mut original_paths = Vec::with_capacity(EDITOR_TYPES.len() + generated.len());
+        let mut original_paths = Vec::with_capacity(editor_types.len() + generated.len());
         let mut generated_files = Vec::with_capacity(generated.len());
-        for (name, text) in EDITOR_TYPES {
+        for (name, text) in editor_types {
             let full = normalize_path_no_trailing(&tspath::combine_paths(project, &[".sp", name]));
             files.insert(overlay_key(&full, case_sensitive), (*text).to_string());
             original_paths.push(full);

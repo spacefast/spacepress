@@ -1,12 +1,15 @@
 //! Embeds the MIT-licensed documentation `spacepress mcp` searches and reads (`docs_files.rs`:
 //! the pages under `www/content/docs/`, so an answer matches the binary that gave it) and the
 //! agent skills under `skills/` (`skills_files.rs`), which `spacepress init` writes into a project.
+//! Also pre-strips the static TypeScript client runtime (`runtime/client/`) into JS once at build
+//! time so builds never re-run `oxc_transformer` on static runtime code.
 //!
 //! GPL-2.0-or-later PHP runtime plugins under `runtime/` are intentionally NOT embedded in the
 //! compiled binary. They are packaged as a separate versioned, SHA-256-pinned archive
 //! (`spacepress-runtime-v<version>.tar.gz`) and loaded on demand by `src/runtime_assets.rs`.
 
-use std::fmt::Write as _;
+use flate2::{Compression, write::ZlibEncoder};
+use std::io::Write as _;
 use std::path::Path;
 
 fn collect_skills(dir: &Path, root: &Path, out: &mut Vec<String>) {
@@ -50,6 +53,35 @@ fn docs(dir: &Path, repo: &Path, recurse: bool, extensions: &[&str], out: &mut V
     }
 }
 
+/// Encodes `(path, text)` entries into a single zlib-compressed binary blob:
+/// `[count: u32 LE][for each: path_len u32 LE, text_len u32 LE][concatenated UTF-8 path+text bytes]`.
+fn write_compressed_table(
+    out_dir: &Path,
+    bin_name: &str,
+    rs_name: &str,
+    vis_and_name: &str,
+    entries: &[(String, String)],
+) {
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for (path, text) in entries {
+        raw.extend_from_slice(&(path.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    }
+    for (path, text) in entries {
+        raw.extend_from_slice(path.as_bytes());
+        raw.extend_from_slice(text.as_bytes());
+    }
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&raw).expect("compress embedded table");
+    let compressed = encoder.finish().expect("finish compressed embedded table");
+    std::fs::write(out_dir.join(bin_name), compressed).expect("write compressed table");
+    let rs = format!(
+        "{vis_and_name}: crate::embedded_table::EmbeddedTable = crate::embedded_table::EmbeddedTable::new(include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{bin_name}\")));\n"
+    );
+    std::fs::write(out_dir.join(rs_name), rs).expect("write table rs");
+}
+
 fn embed_docs(manifest: &Path, out_dir: &Path) {
     println!("cargo:rerun-if-changed=www/content/docs");
     let mut files = Vec::new();
@@ -60,35 +92,40 @@ fn embed_docs(manifest: &Path, out_dir: &Path) {
         &["md", "mdx"],
         &mut files,
     );
-    let mut src =
-        String::from("/// (path relative to the repository root, contents)\npub const DOCS: &[(&str, &str)] = &[\n");
+    let mut entries = Vec::with_capacity(files.len());
     for f in &files {
         let abs = manifest.join(f);
         println!("cargo:rerun-if-changed={}", abs.display());
-        let _ = writeln!(src, "    ({f:?}, include_str!({:?})),", abs.display().to_string());
+        let text = std::fs::read_to_string(&abs).expect("read doc file");
+        entries.push((f.clone(), text));
     }
-    src.push_str("];\n");
-    std::fs::write(out_dir.join("docs_files.rs"), src).expect("write docs_files.rs");
+    write_compressed_table(out_dir, "docs_files.zlib", "docs_files.rs", "pub static DOCS", &entries);
 
     // `skills/<name>/…`: every file of every skill, as paths relative to `skills/`.
     println!("cargo:rerun-if-changed=skills");
     let root = manifest.join("skills");
     let mut files = Vec::new();
     collect_skills(&root, &root, &mut files);
-    let mut src = String::from("/// (path relative to skills/, contents)\npub const SKILLS: &[(&str, &str)] = &[\n");
+    let mut entries = Vec::with_capacity(files.len());
     for f in &files {
         let abs = root.join(f);
         println!("cargo:rerun-if-changed={}", abs.display());
-        let _ = writeln!(src, "    ({f:?}, include_str!({:?})),", abs.display().to_string());
+        let text = std::fs::read_to_string(&abs).expect("read skill file");
+        entries.push((f.clone(), text));
     }
-    src.push_str("];\n");
-    std::fs::write(out_dir.join("skills_files.rs"), src).expect("write skills_files.rs");
+    write_compressed_table(
+        out_dir,
+        "skills_files.zlib",
+        "skills_files.rs",
+        "pub static SKILLS",
+        &entries,
+    );
 }
 
 /// Public TypeScript declarations for projects that use the native binary without npm: the type
 /// checker (`spacepress check`, src/typecheck.rs) serves them from memory.
 fn embed_editor_types(manifest: &Path, out_dir: &Path) {
-    let mut src = String::from("const EDITOR_TYPES: &[(&str, &str)] = &[\n");
+    let mut entries = Vec::new();
     // The Node declarations type the host globals and `node:` modules handlers use (docs/reference/
     // language-support.md, "Host globals"); `@types/node` reaches `undici-types` as a package.
     for (source, target, recurse) in [
@@ -106,11 +143,84 @@ fn embed_editor_types(manifest: &Path, out_dir: &Path) {
             .filter(|name| name.ends_with(".d.ts") || (recurse && name.as_str() == "package.json"))
         {
             let path = dir.join(name);
-            let _ = writeln!(src, "    ({:?}, include_str!({:?})),", format!("{target}/{name}"), path);
+            println!("cargo:rerun-if-changed={}", path.display());
+            let text = std::fs::read_to_string(&path).expect("read editor type file");
+            entries.push((format!("{target}/{name}"), text));
         }
     }
-    src.push_str("];\n");
-    std::fs::write(out_dir.join("editor_types.rs"), src).expect("write editor_types.rs");
+    write_compressed_table(
+        out_dir,
+        "editor_types.zlib",
+        "editor_types.rs",
+        "static EDITOR_TYPES",
+        &entries,
+    );
+}
+
+fn strip_ts_to_js(source: &str, filename: &str) -> String {
+    use oxc_allocator::Allocator;
+    use oxc_codegen::Codegen;
+    use oxc_parser::Parser;
+    use oxc_semantic::SemanticBuilder;
+    use oxc_span::SourceType;
+    use oxc_transformer::{TransformOptions, Transformer};
+
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, SourceType::ts()).parse();
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "invalid {filename}: {:?}",
+        parsed.diagnostics
+    );
+    let mut program = parsed.program;
+    let semantic = SemanticBuilder::new().with_excess_capacity(2.0).build(&program);
+    assert!(
+        semantic.diagnostics.is_empty(),
+        "invalid {filename} semantics: {:?}",
+        semantic.diagnostics
+    );
+    let transformed = Transformer::new(&allocator, Path::new(filename), &TransformOptions::default())
+        .build_with_scoping(semantic.semantic.into_scoping(), &mut program);
+    assert!(
+        transformed.diagnostics.is_empty(),
+        "invalid transformed {filename}: {:?}",
+        transformed.diagnostics
+    );
+    Codegen::new().build(&program).code
+}
+
+/// Pre-strips the static TypeScript client runtime into JS once at build time so `client::files`
+/// never re-parses or re-transforms 130+ KB of static TypeScript, and WASM needs neither
+/// `oxc_transformer` nor `oxc_semantic`.
+fn embed_client_js(manifest: &Path, out_dir: &Path) {
+    let index_path = manifest.join("runtime/client/index.ts");
+    let commerce_path = manifest.join("runtime/client/commerce.ts");
+    let cart_store_path = manifest.join("runtime/client/cart-store.ts");
+    println!("cargo:rerun-if-changed={}", index_path.display());
+    println!("cargo:rerun-if-changed={}", commerce_path.display());
+    println!("cargo:rerun-if-changed={}", cart_store_path.display());
+
+    let client_ts = std::fs::read_to_string(&index_path).expect("read runtime/client/index.ts");
+    let client_body = client_ts
+        .lines()
+        .filter(|line| {
+            !line.starts_with("import ") && !line.starts_with("export type *") && *line != "export { SCHEMA };"
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let client_js = strip_ts_to_js(&client_body, "client.ts");
+    std::fs::write(out_dir.join("client_runtime.js"), client_js).expect("write client_runtime.js");
+
+    let commerce_ts = std::fs::read_to_string(&commerce_path).expect("read runtime/client/commerce.ts");
+    let cart_store_ts = std::fs::read_to_string(&cart_store_path).expect("read runtime/client/cart-store.ts");
+    let mut commerce_source = String::with_capacity(commerce_ts.len() + cart_store_ts.len() + 16);
+    commerce_source.push_str(&commerce_ts);
+    for line in cart_store_ts.lines().filter(|line| !line.starts_with("import ")) {
+        commerce_source.push_str(line);
+        commerce_source.push('\n');
+    }
+    let commerce_js = strip_ts_to_js(&commerce_source, "commerce.ts");
+    std::fs::write(out_dir.join("commerce_runtime.js"), commerce_js).expect("write commerce_runtime.js");
 }
 
 fn main() {
@@ -124,6 +234,8 @@ fn main() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir");
     let out_dir = std::env::var("OUT_DIR").expect("out dir");
     let out_dir = Path::new(&out_dir);
-    embed_docs(Path::new(&manifest), out_dir);
-    embed_editor_types(Path::new(&manifest), out_dir);
+    let manifest = Path::new(&manifest);
+    embed_docs(manifest, out_dir);
+    embed_editor_types(manifest, out_dir);
+    embed_client_js(manifest, out_dir);
 }

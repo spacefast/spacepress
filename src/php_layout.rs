@@ -68,8 +68,13 @@ fn tokenize(source: &str) -> Vec<std::ops::Range<usize>> {
     tokens
 }
 
+pub(crate) fn format_without_alignment(source: &str) -> String {
+    multiline_arrays(&format_tokens(source))
+}
+
+#[cfg(test)]
 pub(crate) fn format(source: &str) -> String {
-    let out = multiline_arrays(&format_tokens(source));
+    let out = format_without_alignment(source);
     align_assignments(&out)
 }
 
@@ -450,7 +455,7 @@ fn multiline_arrays(source: &str) -> String {
     out
 }
 
-fn align_assignments(source: &str) -> String {
+pub(crate) fn align_assignments(source: &str) -> String {
     let tokens = tokenize(source);
     let gaps = assignment_gaps(source, &tokens);
     let mut out = String::with_capacity(source.len());

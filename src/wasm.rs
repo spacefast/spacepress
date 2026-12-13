@@ -33,7 +33,7 @@
 use crate::loader::{self, Fs};
 use crate::{diag, pipeline};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -89,6 +89,8 @@ struct Response<'a> {
 pub struct Memory {
     files: BTreeMap<PathBuf, String>,
     binary: BTreeMap<PathBuf, Vec<u8>>,
+    /// Precomputed directory -> direct children index so `dir_at` and `read_dir` are O(log D).
+    dirs: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
 }
 
 /// Reads like Linux's ENOENT, so the envelope for a missing file is the command line's.
@@ -97,15 +99,39 @@ fn not_found() -> std::io::Error {
 }
 
 impl Memory {
+    fn build_dirs<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> BTreeMap<PathBuf, BTreeSet<PathBuf>> {
+        let mut dirs: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+        for path in paths {
+            let mut child = path.as_path();
+            while let Some(parent) = child.parent() {
+                if parent == child {
+                    break;
+                }
+                let inserted = dirs
+                    .entry(parent.to_path_buf())
+                    .or_default()
+                    .insert(child.to_path_buf());
+                if !inserted {
+                    break;
+                }
+                child = parent;
+            }
+        }
+        dirs
+    }
+
     pub fn new(files: BTreeMap<PathBuf, String>) -> Self {
+        let dirs = Self::build_dirs(files.keys());
         Memory {
             files,
             binary: BTreeMap::new(),
+            dirs,
         }
     }
 
     pub(crate) fn with_binary(files: BTreeMap<PathBuf, String>, binary: BTreeMap<PathBuf, Vec<u8>>) -> Self {
-        Memory { files, binary }
+        let dirs = Self::build_dirs(files.keys().chain(binary.keys()));
+        Memory { files, binary, dirs }
     }
 
     /// Plain keys: absolute, no `.` or `..`, as the request's paths are joined.
@@ -128,10 +154,7 @@ impl Memory {
     }
 
     fn dir_at(&self, key: &Path) -> bool {
-        self.files
-            .keys()
-            .chain(self.binary.keys())
-            .any(|file| file.starts_with(key) && file != key)
+        self.dirs.contains_key(key)
     }
 
     /// Walks `path` the way the operating system does: every component but the last must be a
@@ -168,18 +191,10 @@ impl Memory {
 impl Fs for Memory {
     fn read_dir(&self, path: &Path) -> std::io::Result<Vec<PathBuf>> {
         let key = self.canonicalize(path)?;
-        if !self.is_dir(&key) {
+        let Some(children) = self.dirs.get(&key) else {
             return Err(std::io::Error::other("not a directory"));
-        }
-        let mut entries = std::collections::BTreeSet::new();
-        for file in self.files.keys().chain(self.binary.keys()) {
-            if let Ok(relative) = file.strip_prefix(&key)
-                && let Some(component) = relative.components().next()
-            {
-                entries.insert(key.join(component));
-            }
-        }
-        Ok(entries.into_iter().collect())
+        };
+        Ok(children.iter().cloned().collect())
     }
 
     fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
@@ -428,7 +443,7 @@ pub fn operation(operation: &str, request: &str) -> String {
             } else {
                 #[cfg(target_arch = "wasm32")]
                 {
-                    Rc::new(crate::wasm_host_fs::Host)
+                    Rc::new(crate::wasm_host_fs::Host::new())
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -458,7 +473,7 @@ pub fn operation(operation: &str, request: &str) -> String {
                     let root = fs.canonicalize(&project).map_err(|e| e.to_string())?;
                     let built = loader::load_from(fs.clone(), &root.join("spacepress.config.ts")).and_then(|program| {
                         let scoped = program.project.scoped(&*fs);
-                        pipeline::build(
+                        pipeline::build_with_options(
                             &root,
                             &program,
                             || {
@@ -489,6 +504,7 @@ pub fn operation(operation: &str, request: &str) -> String {
                                 Ok(previous)
                             },
                             |_| None,
+                            pipeline::BuildOptions { emit: false },
                         )
                     });
                     let check = match built {

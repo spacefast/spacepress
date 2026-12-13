@@ -4496,15 +4496,65 @@ fn env_value(v: Option<&Value>, span: Span) -> Result<Json> {
     }
 }
 
+fn is_http_header_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+fn is_valid_locale(s: &str) -> bool {
+    let mut parts = s.split('-');
+    let Some(first) = parts.next() else { return false };
+    if !(2..=3).contains(&first.len()) || !first.bytes().all(|b| b.is_ascii_lowercase()) {
+        return false;
+    }
+    parts.all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+fn is_valid_media_size_name(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn is_mime_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'!' | b'#' | b'$' | b'&' | b'^' | b'_' | b'.' | b'+' | b'-')
+        })
+}
+
+fn is_valid_mime(s: &str) -> bool {
+    let Some((kind, sub)) = s.split_once('/') else {
+        return false;
+    };
+    is_mime_token(kind) && (sub == "*" || is_mime_token(sub))
+}
+
 pub(crate) fn signature_config(v: &Value, span: Span) -> Result<Json> {
     let o = object(v, span, "signature")?;
     keys(&o, &["secret", "header", "scheme"], span, "signature")?;
     let secret = env_value(o.get("secret"), span)?;
     let header = string(o.get("header"), span, "signature.header")?;
-    if !regex::Regex::new(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
-        .unwrap()
-        .is_match(&header)
-    {
+    if !is_http_header_name(&header) {
         return Err(Diag::new(span, "signature.header must be an HTTP header name")
             .help("use stripe-signature or spacepress-signature"));
     }
@@ -4587,10 +4637,9 @@ fn phase2_config(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span, 
             return Err(Diag::new(span, "locales.all must be an array").help("list the supported locales"));
         };
         let mut locales = Vec::new();
-        let valid = regex::Regex::new(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$").unwrap();
         for l in all.borrow().iter() {
             let l = string(Some(l), span, "locale")?;
-            if !valid.is_match(&l) || locales.contains(&l) {
+            if !is_valid_locale(&l) || locales.contains(&l) {
                 return Err(Diag::new(span, format!("invalid or duplicate locale {l:?}"))
                     .help("use distinct locale tags such as en, de, or pt-BR"));
             }
@@ -4614,9 +4663,8 @@ fn phase2_config(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span, 
             if definitions.len() > 12 {
                 return Err(Diag::new(span, "media supports at most 12 sizes").help("remove unused sizes"));
             }
-            let valid_name = regex::Regex::new(r"^[a-z][a-z0-9_]*$").unwrap();
             for (name, v) in definitions {
-                if !valid_name.is_match(&name) {
+                if !is_valid_media_size_name(&name) {
                     return Err(Diag::new(span, format!("invalid media size name {name:?}"))
                         .help("use lowercase letters, digits, and underscores, starting with a letter"));
                 }
@@ -4643,7 +4691,6 @@ fn phase2_config(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span, 
         out.schema.media = serde_json::json!({"sizes": sizes});
     }
     if let Some(v) = cfg.get("files").filter(|v| !matches!(v, Value::Undef)) {
-        let valid_mime = regex::Regex::new(r"^[A-Za-z0-9!#$&^_.+-]+/(\*|[A-Za-z0-9!#$&^_.+-]+)$").unwrap();
         for (name, value) in object(v, span, "files")? {
             let Value::FileBucket(bucket) = value else {
                 return Err(Diag::new(span, "files entries must use files()").help(
@@ -4664,7 +4711,7 @@ fn phase2_config(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span, 
             let mut mime = Vec::new();
             for v in accept.borrow().iter() {
                 let s = string(Some(v), sp, "accept entry")?;
-                if !valid_mime.is_match(&s) {
+                if !is_valid_mime(&s) {
                     return Err(Diag::new(sp, "accept entries must be type/subtype or type/*")
                         .help("use application/pdf or image/*"));
                 }

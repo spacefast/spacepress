@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# Every example under examples/ that commits files under sp/_generated/ commits what this
-# compiler builds. Each one is built again (`spacepress build`, its wp-content into a temporary --out),
-# after its committed outputs are deleted, and git must then see no change, deletion or new file
-# under its sp/_generated/. That covers the whole client (the copied runtime files, client.js,
-# client.d.ts, schema.ts, types.ts), db.d.ts, routes.d.ts and openapi.json, a migration the
-# compiler would add, and an output it no longer writes. Committed migrations and plugin locks are
-# inputs the build reads, so they are kept: an edit to an existing migration is not caught.
-# runtime/client/committed.test.ts checks only the copied client files, without building, on PRs.
+# Build examples and check that their migrations and locks are current.
+# Reproducible outputs are ignored and may be absent on a fresh checkout.
 #
 #   scripts/check-generated.sh [path/to/spacepress]
 set -euo pipefail
@@ -19,12 +13,8 @@ first=$(realpath -- "${1:-target/debug/spacepress}")
 out=$(mktemp -d)
 trap 'rm -rf -- "$out"' EXIT
 
-projects=()
-while IFS= read -r config; do
-	dir=$(dirname "$config")
-	[[ -n $(git ls-files -- "$dir/sp/_generated") ]] && projects+=("$dir")
-done < <(git ls-files -- 'examples/**/spacepress.config.ts' 'examples/*/spacepress.config.ts' 'tests/showcase/spacepress.config.ts' 'tests/site/spacepress.config.ts' | sort -u)
-((${#projects[@]})) || { echo "no example commits sp/_generated/" >&2; exit 2; }
+mapfile -t projects < <(git ls-files -- 'examples/*/spacepress.config.ts' 'tests/site/spacepress.config.ts' 'tests/showcase/spacepress.config.ts' | sed 's|/spacepress.config.ts$||')
+((${#projects[@]})) || { echo "no example projects found" >&2; exit 2; }
 
 failed=()
 for dir in "${projects[@]}"; do
@@ -34,8 +24,6 @@ for dir in "${projects[@]}"; do
 			npm ci --prefix "$lockdir" --ignore-scripts --no-audit --no-fund --silent
 		fi
 	done
-	# Outputs only: what the build doesn't write again shows as deleted.
-	git ls-files -- "$dir/sp/_generated" | { grep -v -e '/migrations/' -e 'lock\.json$' || true; } | while IFS= read -r file; do rm -f -- "$file"; done
 	if ! log=$("$first" build "$dir" --out "$out/$dir" --quiet 2>&1); then
 		echo "FAIL  $dir: spacepress build failed"
 		echo "$log" | sed 's/^/      /'
@@ -56,6 +44,6 @@ done
 
 if ((${#failed[@]})); then
 	git diff --stat -- "${failed[@]/%//sp/_generated}"
-	echo "${#failed[@]} example(s) commit a stale sp/_generated/: run \`spacepress build <dir>\` in ${failed[*]} and commit the result"
+	echo "${#failed[@]} example(s) have stale migrations or locks: run \`spacepress build <dir>\` in ${failed[*]} and review the migrations and locks"
 	exit 1
 fi

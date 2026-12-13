@@ -1011,9 +1011,9 @@ pub fn files(
         }
     }
     if schema.store.is_some() {
-        out.push(("commerce.ts".into(), COMMERCE_RUNTIME.as_bytes().to_vec()));
-        out.push(("cart-store.ts".into(), CART_STORE_RUNTIME.as_bytes().to_vec()));
-        out.push(("cart-react.ts".into(), CART_REACT_RUNTIME.as_bytes().to_vec()));
+        for (name, source) in COMMERCE_FILES {
+            out.push((name.into(), source.as_bytes().to_vec()));
+        }
     }
     out
 }
@@ -1032,6 +1032,11 @@ const CLIENT_LICENSE: &[u8] = include_bytes!("../runtime/client/LICENSE");
 const COMMERCE_RUNTIME: &str = include_str!("../runtime/client/commerce.ts");
 const CART_STORE_RUNTIME: &str = include_str!("../runtime/client/cart-store.ts");
 const CART_REACT_RUNTIME: &str = include_str!("../runtime/client/cart-react.ts");
+pub(crate) const COMMERCE_FILES: [(&str, &str); 3] = [
+    ("commerce.ts", COMMERCE_RUNTIME),
+    ("cart-store.ts", CART_STORE_RUNTIME),
+    ("cart-react.ts", CART_REACT_RUNTIME),
+];
 const COMMERCE_NOTICE: &str = "\nPortions are adapted from Spacefast's Woo Store SDK (@woo/storefront-core),\nhttps://github.com/spacefast/woo-store-sdk, under the MIT License above.\n";
 
 /// Looks up one of the MIT-licensed `runtime/client/` files copied into `sp/_generated/client/`.

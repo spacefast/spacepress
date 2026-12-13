@@ -5673,7 +5673,7 @@ fn the_openapi_document_describes_what_the_api_answers() {
         }
     }
 
-    // Running twice writes the same bytes: the document is committed, so it must not churn.
+    // Running twice writes the same OpenAPI document.
     let again = first().arg("build").arg(&project).output().unwrap();
     assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
     assert_eq!(

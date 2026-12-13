@@ -22,6 +22,9 @@ npm installs the prebuilt native compiler for your OS and CPU as an optional dep
 # Start local WordPress + SQLite dev server with watch rebuilds
 npx spacepress dev
 
+# Recreate editor types and the client after cloning a project
+npx spacepress generate
+
 # Validate TypeScript schemas, hooks, actions, pages, and locks
 npx spacepress check
 

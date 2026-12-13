@@ -18,9 +18,8 @@ your app queries belongs in a table.
 - `sp/tables.ts`: example tables. Any `.ts` file under `sp/` works; a `table()` registers
   under its export name.
 - `tables.client.ts`: the example tables from a frontend, through the generated client.
-- `tsconfig.json` is yours and is not changed. For `tsc` to check the two files above, its
-  `include` needs `"sp/**/*.ts"` and `"*.client.ts"`. A project from
-  `npm create spacepress` already has both.
+- Run `spacepress check` to lint and type-check both files. The checker supplies the
+  generated client in memory and leaves your `tsconfig.json` unchanged.
 - `sp/_generated/migrations/`: each migration has `ops.json` and `migration.sql`.
   Commit these files. The next build uses the previous operations to plan schema changes.
 

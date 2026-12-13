@@ -1,3 +1,2 @@
-# Only db.d.ts is committed here; build-app.mjs regenerates the rest.
-/sp/_generated/*
-!/sp/_generated/db.d.ts
+# The showcase creates a fresh schema and locks for each build.
+/sp/_generated/

@@ -219,8 +219,8 @@ fn parse_args(command: String, mut it: impl Iterator<Item = String>) -> Result<A
             "--json" if matches!(command.as_str(), "doctor" | "check") => args.json = true,
             "--fix" if command == "check" => args.fix = true,
             "--links" if command == "doctor" => args.links = true,
-            "--frozen" if matches!(command.as_str(), "build" | "check") => args.frozen = true,
-            "--out" if command != "check" => {
+            "--frozen" if matches!(command.as_str(), "build" | "check" | "generate") => args.frozen = true,
+            "--out" if !matches!(command.as_str(), "check" | "generate") => {
                 args.out = Some(PathBuf::from(
                     it.next().ok_or_else(|| fail("--out needs a directory".into()))?,
                 ))
@@ -232,7 +232,7 @@ fn parse_args(command: String, mut it: impl Iterator<Item = String>) -> Result<A
                     .filter(|p| *p != 0)
                     .ok_or_else(|| fail("--port needs a number between 1 and 65535".into()))?;
             }
-            "--quiet" | "-q" if command == "build" => args.quiet = true,
+            "--quiet" | "-q" if matches!(command.as_str(), "build" | "generate") => args.quiet = true,
             other if other.starts_with('-') => {
                 return Err(fail(format!("unknown option {other} for spacepress {command}")));
             }

@@ -111,6 +111,7 @@ fn a_build_command_with_help_prints_what_help_prints_for_it() {
         (&["sync", "--help"], &["sync"]),
         (&["sync", "status", "--json", "--help"], &["sync"]),
         (&["build", "--quiet", "--help"], &["build"]),
+        (&["generate", "--help"], &["generate"]),
         (&["abilities", "pull", "--help"], &["abilities", "pull"]),
         (&["styles", "--help"], &["styles"]),
         (&["add", "--help"], &["add"]),
@@ -639,6 +640,52 @@ const CONFIG: &str = r#"import { defineConfig, table, f, job } from "spacepress"
 const notes = table({ title: f.text() }, { access: { read: "anyone" } });
 export { notes }; export const stamp = job({}, async (_ctx, _input: { n?: number }) => {}); export default defineConfig({ name: "clilane" });
 "#;
+
+#[test]
+fn generate_recreates_local_files_without_persisting_a_build() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::write(
+        dir.join("spacepress.config.ts"),
+        CONFIG.replace("defineConfig({", r#"defineConfig({ dir: "cms","#),
+    )
+    .unwrap();
+    let generated = dir.join("cms/_generated");
+    let run = || {
+        first()
+            .args(["generate", "--quiet", "--frozen"])
+            .arg(dir)
+            .output()
+            .unwrap()
+    };
+    for _ in 0..2 {
+        let out = run();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(out.stdout.is_empty());
+        for file in [
+            "api.js",
+            "api.d.ts",
+            "db.d.ts",
+            "client/index.ts",
+            "client/types.ts",
+            "openapi.json",
+            "theme.css",
+        ] {
+            assert!(generated.join(file).is_file(), "{file}");
+        }
+        for file in ["migrations", "plugins.lock.json", "wp-plugins.lock.json"] {
+            assert!(!generated.join(file).exists(), "{file}");
+        }
+        assert!(!dir.join("cms/dist").exists());
+        assert!(!dir.join("sp").exists());
+        std::fs::remove_file(generated.join("db.d.ts")).unwrap();
+    }
+    let out = first().args(["generate", "--out", "dist"]).arg(dir).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    std::fs::write(dir.join("spacepress.config.ts"), "export default { broken: ;").unwrap();
+    assert_eq!(run().status.code(), Some(1));
+    assert!(!generated.join("db.d.ts").exists());
+}
 
 #[test]
 fn build_quiet_prints_nothing_on_success() {

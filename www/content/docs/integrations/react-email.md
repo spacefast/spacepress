@@ -10,7 +10,7 @@ publishedAt: 2026-11-21T09:11:00.000Z
 
 Save this template as `emails/invitation.tsx` at the project root. SpacePress compiles the `Html`, `Body`, `Text`, and `Button` components. The built-in checker supplies their types.
 
-For the starter's separate `npm run typecheck` step, add the following entry next to `react` in `compilerOptions.paths` in `tsconfig.json`.
+Run `npm run check` in the starter to check templates. For editor autocomplete, add the `react-email` entry next to `react` in `compilerOptions.paths` in `tsconfig.json`.
 
 ```json
 {

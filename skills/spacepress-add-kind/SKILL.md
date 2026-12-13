@@ -71,8 +71,8 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.1+, PHP 8.2+). Requires the 
    and preserves its data.
 
 6. Run `spacepress check`, then `spacepress build`. The build writes the SQL change to
-   `sp/_generated/migrations/` and the types to `sp/_generated/db.d.ts`. Commit both; never
-   edit them.
+   `sp/_generated/migrations/` and the types to `sp/_generated/db.d.ts`. Commit the migration with
+   the source change. Keep the types local and recreate them with `spacepress generate`.
 
 ## Verification
 

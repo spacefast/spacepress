@@ -48,6 +48,10 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --lib --bins
       - run: cargo test --locked --test kitchen_sink -- --skip kitchen_sink_renders_every_route_on_wordpress
+      - name: Generate and type-check examples
+        run: |
+          npm install --global typescript@5.9.3
+          scripts/check-example-types.sh
       - name: Install generated PHP layout tooling
         run: |
           sudo apt-get update
@@ -162,10 +166,11 @@ jobs:
       # Every app under examples/ compiles.
       - if: matrix.shard == 'rest'
         run: scripts/check-examples.sh target/debug/spacepress
-      # Every example's committed sp/_generated/ (client, db.d.ts, openapi.json, a migration the
-      # compiler would add) is what this compiler builds. This job runs after merging, on main;
-      # on PRs, runtime/client/committed.test.ts checks only the copied client files.
-      - if: matrix.shard == 'rest'
+      - name: Generate and type-check examples
+        if: matrix.shard == 'rest'
+        run: scripts/check-example-types.sh
+      - name: Check example migrations and plugin locks
+        if: matrix.shard == 'rest'
         run: scripts/check-generated.sh target/debug/spacepress
       - name: Migration tool checks
         if: matrix.shard == 'rest'
@@ -427,11 +432,6 @@ jobs:
           path: tests/wp/cache/catalog
           key: wordpress-catalog-${{ hashFiles('scripts/wordpress-catalog.py') }}
       - run: python3 scripts/wordpress-catalog.py --check
-      - run: tsc -p examples/pantry
-      - run: tsc -p examples/kitchen-sink
-      - run: tsc -p examples/blog
-      - run: tsc -p tests/showcase
-      - run: tsc -p examples/blog/client-tests
       - run: node --test runtime/client/*.test.ts
       - run: node --test tests/showcase/build-app.test.mjs tests/showcase/rebuild-service.test.mjs
       - run: node --test scripts/dev/studio.test.mjs

@@ -83,8 +83,8 @@ try {
   await assert.rejects(run(scaffold, [project, '--no-install']), (error) => /already exists/.test(error.stderr));
   const first = join(project, 'node_modules/.bin/spacepress');
   const offline = { ...env, SP_OFFLINE: '1', SP_RELEASE_BASE_URL: 'http://127.0.0.1:1/' };
-  await run(first, ['check'], { env: offline });
-  await run('npm', ['run', 'typecheck']);
+  await run('npm', ['run', 'typecheck'], { env: offline });
+  await run('npm', ['run', 'generate'], { env: offline });
   const generated = await readdir(join(project, 'sp/_generated/client'));
   assert.ok(generated.includes('index.ts') && generated.includes('types.ts'));
   const server = createServer();
@@ -145,7 +145,7 @@ try {
   }
   assert.equal(JSON.parse(await run('npm', ['run', '--silent', 'status'])).isOnline, false);
   await writeFile(join(work, 'dev-output.txt'), redacted().replaceAll(password, '[redacted]'));
-  await writeFile(join(work, 'result.json'), JSON.stringify({ passed: true, sourceHead: head.trim(), target: releaseTarget(), node: process.version, checks: ['no cargo/rustc/docker/host PHP on PATH', 'npm pack/install', 'automatic scaffold install', 'offline cached compiler', 'typecheck generated client', 'npm run dev foreground', 'WordPress renders starter pages and seeded notes', 'SQLite schema ready', 'anonymous write rejected', 'native WordPress write visible through typed client', 'SP_BIN override', 'site stopped'] }, null, 2) + '\n');
+  await writeFile(join(work, 'result.json'), JSON.stringify({ passed: true, sourceHead: head.trim(), target: releaseTarget(), node: process.version, checks: ['no cargo/rustc/docker/host PHP on PATH', 'npm pack/install', 'automatic scaffold install', 'offline cached compiler', 'app type check and client generation', 'npm run dev foreground', 'WordPress renders starter pages and seeded notes', 'SQLite schema ready', 'anonymous write rejected', 'native WordPress write visible through typed client', 'SP_BIN override', 'site stopped'] }, null, 2) + '\n');
 } catch (error) { primary = error; throw error; }
 finally {
   const cleanup = [];

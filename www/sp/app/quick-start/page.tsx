@@ -45,8 +45,8 @@ export default function QuickStartPage() {
             <span className="sp-step-num">3</span>
             <h2>Check your changes</h2>
           </div>
-          <p>In another terminal, run the checker and TypeScript from <code>my-app</code>. The second command also builds the WordPress plugins in <code>sp/dist/wp-content/plugins/</code>.</p>
-          <Cmd command="npm run check && npm run typecheck" />
+          <p>In another terminal, run the built-in linter and type checker from <code>my-app</code>.</p>
+          <Cmd command="npm run check" />
           <p>Next, <Link href="/handbook#data-modeling">add a table</Link> or <Link href="/docs/integrations/markdown-sync">sync your notes with WordPress</Link>. Run <code>npm run stop</code> when you finish.</p>
         </section>
       </div>

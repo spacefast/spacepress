@@ -19,6 +19,24 @@ fn success(out: Output) -> Output {
     );
     out
 }
+
+#[test]
+fn generate_drops_store_modules_when_switching_to_a_project_without_a_store() {
+    let project = tempfile::tempdir().unwrap();
+    let config = project.path().join("spacepress.config.ts");
+    let client = project.path().join("sp/_generated/client");
+    let base = "import {defineConfig} from 'spacepress'; export default defineConfig({name:'commerce'});";
+    let store = "import {store} from 'spacepress/commerce'; export const shop = store({currency:'EUR',country:'PL'});";
+    for (source, has_store) in [(format!("{base} {store}"), true), (base.into(), false)] {
+        std::fs::write(&config, source).unwrap();
+        success(cli("generate", project.path()));
+        assert!(client.join("index.ts").is_file());
+        for file in ["commerce.ts", "cart-store.ts", "cart-react.ts"] {
+            assert_eq!(client.join(file).exists(), has_store, "{file}");
+        }
+    }
+}
+
 #[test]
 fn commerce_is_declared_by_exports_and_rejects_unsupported_settings() {
     let project = tempfile::tempdir().unwrap();

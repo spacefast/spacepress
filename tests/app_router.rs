@@ -9961,13 +9961,13 @@ fn fixed_script_modules_carry_a_build_version() {
             .all(|(_, ver)| ver.is_null()),
         "{seen}"
     );
-    // The shipped modules are minified; the committed client stays as generated.
-    let committed = std::fs::read(project.join("sp/_generated/client/client.js")).unwrap();
+    // The shipped modules are minified; the local client stays readable.
+    let unminified = std::fs::read(project.join("sp/_generated/client/client.js")).unwrap();
     assert!(
-        client.len() * 2 < committed.len(),
+        client.len() * 2 < unminified.len(),
         "{} vs {}",
         client.len(),
-        committed.len()
+        unminified.len()
     );
     assert!(
         !String::from_utf8_lossy(&client).contains("\n  "),

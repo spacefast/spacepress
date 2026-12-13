@@ -70,7 +70,7 @@ The [starter](/docs/getting-started/installation) defines its collections in `sp
 | `sp/*.ts` | SpacePress loads TypeScript modules outside the reserved folders automatically. Use `schema.ts` for [data definitions](/docs/core/schema-and-storage) and `server.ts` for [queries, mutations, and jobs](/docs/core/actions-jobs-routes). |
 | `sp/app/` | File-based TSX pages and layouts, and `route.ts` handlers. |
 | `sp/components/` | Server components, `"use client"` islands, and block components for Markdown. |
-| `sp/_generated/` | What the compiler writes and you commit: `api`, `db.d.ts`, `routes.d.ts`, per-route `types/`, the typed `client/`, `openapi.json`, migrations, and locks. |
+| `sp/_generated/` | Local compiler output alongside [migration history and locks](#what-to-commit). |
 | `sp/dist/wp-content/` | The compiled WordPress plugins. The starter excludes this directory from Git. |
 | `content/` | [Markdown and JSON content](/docs/integrations/markdown-sync) that syncs with WordPress. |
 | `emails/` | [React Email templates](/docs/integrations/react-email). |
@@ -160,11 +160,22 @@ Pages and layouts receive a visitor-scoped `db` in their props. Queries and muta
 
 ## What to commit
 
-Commit everything you write (`spacepress.config.ts`, `sp/`, `content/`, `emails/`, `public/`) and the generated files under `sp/_generated/`, in particular:
+After cloning, run `npx spacepress generate` to recreate the types, API references, typed client, OpenAPI document and theme CSS locally. This leaves migrations and locks unchanged. Both `spacepress build` and `spacepress dev` also generate these files.
+
+Commit your source files. Under `sp/_generated/`, keep the following inputs in Git.
 
 - `sp/_generated/migrations/`: one folder per migration, each with `ops.json` and `migration.sql`. It is the schema history every deploy upgrades from.
 - `sp/_generated/wp-plugins.lock.json`: WordPress plugin versions and SHA-256 checksums.
 - `sp/_generated/plugins.lock.json`: the capabilities granted to `use` plugin packages, including the islands they ship.
 - `sp/_generated/abilities.json` and `sp/_generated/runtime-schema.json`, when you pull Abilities or runtime schema versions.
 
-The starter excludes `sp/dist/` and local WordPress state under `.sp/` from Git.
+The starter ignores local compiler output, `sp/dist/` and local WordPress state under `.sp/`. For an existing app, add these rules to `.gitignore` and untrack any previously committed local outputs. Adjust `sp/` if you configured a different app directory.
+
+```gitignore
+sp/_generated/*
+!sp/_generated/migrations/
+!sp/_generated/wp-plugins.lock.json
+!sp/_generated/plugins.lock.json
+!sp/_generated/abilities.json
+!sp/_generated/runtime-schema.json
+```

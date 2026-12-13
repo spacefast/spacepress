@@ -6,8 +6,12 @@ node_modules/
 .DS_Store
 *.log
 
-# sp/_generated/ is committed; sp/dist/ is build output.
 sp/dist/
-# The frontend build's lock and staging, while a build runs.
-sp/_generated/.spacepress-*-lock*
-sp/_generated/.spacepress-*-build-*/
+.wp-plugins.build.lock
+# Recreate local outputs with spacepress generate. Keep schema history and locks.
+sp/_generated/*
+!sp/_generated/migrations/
+!sp/_generated/wp-plugins.lock.json
+!sp/_generated/plugins.lock.json
+!sp/_generated/abilities.json
+!sp/_generated/runtime-schema.json

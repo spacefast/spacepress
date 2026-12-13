@@ -106,7 +106,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             "the project does not compile; {theme_rel} was left as it was\n{diagnostic}"
         ));
     }
-    println!("pulled the site's styles -> {theme_rel} and {tokens_rel}; commit both, then build and deploy");
+    println!("pulled the site's styles -> {theme_rel} and {tokens_rel}; commit {theme_rel}, then build and deploy");
     Ok(ExitCode::SUCCESS)
 }
 

@@ -5,8 +5,8 @@
 //! `defineConfig({ dir: "..." })` in `spacepress.config.ts` so SpacePress coexists cleanly in repos
 //! that already host another app at the root.
 //!
-//! - `<dir>/_generated/` is written by SpacePress and committed: the migration ledger, the type
-//!   declarations, the typed client and the locks.
+//! - `<dir>/_generated/` holds committed migrations and locks alongside local outputs that
+//!   `spacepress generate` recreates from a checkout.
 //! - `<dir>/dist/` is written by `spacepress build` and ignored by git: the deployable output.
 
 use crate::diag::{self, Code, Diag, Result, Span};

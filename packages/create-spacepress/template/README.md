@@ -16,7 +16,7 @@ The first run needs network access to download WordPress Studio, WordPress, and 
 - `sp/server.ts` — the `greet` mutation called by the home page form
 - `sp/app/` — TSX pages and layouts read through the visitor-scoped `db` in their props. Edit `site.css` to change their styles.
 - `content/notes/` — Markdown notes synchronized with WordPress via `npx spacepress sync`
-- `sp/_generated/` — compiler-emitted `db.d.ts`, `routes.d.ts`, migrations, OpenAPI spec, and typed client
+- `sp/_generated/` — commit only migrations, plugin locks, and any pulled `abilities.json` or `runtime-schema.json`. Run `npm run generate` after cloning for the local files.
 
 ## Useful Scripts
 
@@ -25,8 +25,9 @@ The first run needs network access to download WordPress Studio, WordPress, and 
 | `npm run dev` | Start local WordPress + SQLite and rebuild on change |
 | `npm run stop` | Stop the local dev server while preserving data |
 | `npm run status` | Check local dev server status |
-| `npm run check` | Validate schemas, handlers, and pages without writing output |
-| `npm run typecheck` | Run `spacepress build --quiet && tsc --noEmit` |
+| `npm run check` | Lint and type-check the app in memory with the SpacePress CLI |
+| `npm run generate` | Recreate types, API references, the typed client, OpenAPI and theme CSS |
+| `npm run typecheck` | Alias for `npm run check` |
 | `npm run build` | Emit WordPress plugins to `sp/dist/wp-content/plugins/` |
 | `npm run wp -- <args>` | Run any WP-CLI command against the local site |
 

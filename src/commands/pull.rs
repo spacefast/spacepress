@@ -107,6 +107,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             println!("  {name}: on the site, now also in the project");
         }
     }
-    println!("commit {lock_rel} and {}/, then build and deploy", layout.generated());
+    println!(
+        "commit {lock_rel} and any new migrations in {}/, then build and deploy",
+        layout.migrations()
+    );
     Ok(ExitCode::SUCCESS)
 }

@@ -129,10 +129,10 @@ async function main() {
       imports: { '#sp/*': `./${appDir}/_generated/*` },
       scripts: {
         dev: 'spacepress dev', build: 'spacepress build', check: 'spacepress check',
-        typecheck: 'spacepress build --quiet && tsc --noEmit',
+        generate: 'spacepress generate', typecheck: 'spacepress check',
         stop: 'spacepress dev stop', status: 'spacepress dev status', wp: 'spacepress wp',
       },
-      devDependencies: { 'spacepress': process.env.SP_CLI_PACKAGE || metadata.version, '@types/node': '22.19.17', typescript: '5.9.3' },
+      devDependencies: { 'spacepress': process.env.SP_CLI_PACKAGE || metadata.version, '@types/node': '22.19.17' },
     }, null, 2) + '\n', { flag: 'wx' });
   } catch (error) {
     await rm(destination, { recursive: true });

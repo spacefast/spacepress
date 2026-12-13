@@ -110,7 +110,7 @@ fn section(project: &Value) -> String {
          - Use `.column(\"old_name\")` when renaming a field and `storageName: \"old_table\"` when renaming a table export to keep its physical SQL name.\n\
          - Set explicit `access` rules on kinds, server functions, pages, and routes (`export const access = ...`). Use `db.<kind>.*` for visitor-scoped queries (`db.system.<kind>.*` only when intentionally bypassing access) and `destructive: true` on mutations that perform destructive work.\n\
          - Run `spacepress check` after every edit to `spacepress.config.ts` or {check_scope} (`spacepress check --fix` applies lint fixes such as `capital_P_dangit`).\n\
-         - Never edit `{generated_dir}/` or `{dist_dir}/`: `spacepress build` writes them. Commit `{generated_dir}/`.\n\
+         - Never edit `{generated_dir}/` or `{dist_dir}/`: `spacepress build` writes them. Run `spacepress generate` to recreate local types and clients.\n\
          - Look an API up before using it: the `docs_search` and `docs_read` tools of the `spacepress` MCP server \
          (`.mcp.json`) answer from the documentation this compiler was built with.\n\
          - `spacepress dev` runs the project on a local WordPress site; site commands such as `spacepress find <storage name>` read it (the `API` column below gives each kind's).\n\n\
@@ -118,7 +118,7 @@ fn section(project: &Value) -> String {
          - `spacepress.config.ts`: `export default defineConfig({{ ... }})`, the app's name and options (including optional `dir`, currently `\"{dir}\"`). It may export kinds, actions and jobs too.\n\
          - {source_bullet}: kinds, actions and jobs, in any file. Each registers under its export name (`export const posts = collection({{ ... }})`); `defineConfig` doesn't list them, and a kind's hooks are `.on({{ ... }})` on its declaration.\n\
          - `{app_dir}/`: pages (`page.tsx`, `layout.tsx`) and HTTP routes (`route.ts`), by folder.\n\
-         - `{generated_dir}/`: migrations, types and the typed client. Written by `spacepress build`.\n\
+         - `{generated_dir}/`: commit `migrations/`, plugin locks and any pulled `abilities.json` or `runtime-schema.json` here.\n\
          - `{dist_dir}/` and `.sp/`: build output and the local dev site. Not committed.\n\n"
     );
     let kinds = project["kinds"].as_object().filter(|kinds| !kinds.is_empty());

@@ -3,6 +3,7 @@
     { "name": "dev", "args": "[dir] [--port n] [--url address | --host address] [--no-watch | --detach | --foreground] [--allow-destructive]", "summary": "start the local WordPress site and rebuild on change; --url is the address a proxy serves it at, --host an address of this machine to listen on" },
     { "name": "dev stop", "args": "[dir]", "summary": "stop the local site, keeping its data" },
     { "name": "dev status", "args": "[dir] [--json]", "summary": "report the local site" },
+    { "name": "generate", "args": "[dir] [--quiet] [--frozen]", "summary": "regenerate types, API references, client, OpenAPI and theme CSS without writing migrations, locks or WordPress plugins" },
     { "name": "build", "args": "[dir] [--out dir] [--quiet] [--preserve-data snapshot.json] [--frozen]", "summary": "write the WordPress plugins to sp/dist/wp-content" },
     { "name": "export", "args": "[dir] [--out dir] [--site url] [--base /path] [--site-url https://example.com] [--subset-fonts]", "summary": "write sp/app/ as a static site to sp/dist/static (output: \"static\"); --site renders a hosted site's content, signed in as an editor" },
     { "name": "frontend", "args": "[dir]", "summary": "build the browser entries and Tailwind stylesheets (`browser` in spacepress.config.ts) into public/ with the bundled Vite; build, dev, push and export run it first" },

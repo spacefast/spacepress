@@ -28,6 +28,10 @@ test('scaffolder explains usage and creates a portable app without touching occu
   const manifest = JSON.parse(await readFile(join(app, 'package.json'), 'utf8'));
   assert.equal(manifest.name, 'my-app');
   assert.equal(manifest.scripts.dev, 'spacepress dev');
+  assert.equal(manifest.scripts.generate, 'spacepress generate');
+  assert.equal(manifest.scripts.check, 'spacepress check');
+  assert.equal(manifest.scripts.typecheck, manifest.scripts.check);
+  assert.ok(!('typescript' in manifest.devDependencies));
   assert.equal(manifest.private, true);
   await writeFile(join(app, 'keep.txt'), 'user data');
   await assert.rejects(run([app]), (error) => error.code === 1 && /nothing was overwritten/.test(error.stderr));
@@ -87,6 +91,12 @@ test('scaffolder supports --dir to place the SpacePress app root in a custom fol
   assert.ok(tsconfig.exclude.includes('cms/dist'));
   const gitignore = await readFile(join(app, '.gitignore'), 'utf8');
   assert.match(gitignore, /cms\/dist\//);
+  await exec('git', ['init', '--quiet'], { cwd: app });
+  const local = ['api.js', 'db.d.ts', 'client/index.ts', 'types/cms/app/$types.d.ts', 'openapi.json', 'theme.css'];
+  const inputs = ['migrations/id/ops.json', 'plugins.lock.json', 'wp-plugins.lock.json', 'abilities.json', 'runtime-schema.json'];
+  const paths = [...local, ...inputs].map((path) => `cms/_generated/${path}`);
+  const ignored = await exec('git', ['check-ignore', '--', ...paths], { cwd: app });
+  assert.deepEqual(ignored.stdout.trim().split('\n'), paths.slice(0, local.length));
   const files = (await readdir(join(app, 'cms'), { recursive: true, withFileTypes: true }))
     .filter((entry) => entry.isFile())
     .map((entry) => relative(join(app, 'cms'), join(entry.parentPath, entry.name)).split(sep).join('/'))

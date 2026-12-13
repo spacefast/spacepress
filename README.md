@@ -145,12 +145,14 @@ Add `"use client"` to any component in `sp/components/` to compile it to a WordP
 
 ## Project Layout & Build Output
 
-SpacePress keeps authored code, committed generated artifacts, and deployable build output clearly separated (the `sp/` root is configurable via `defineConfig({ dir })`):
+After cloning an app, run `spacepress generate` for editor types, API references, the typed client, OpenAPI and theme CSS. Both `spacepress dev` and `spacepress build` regenerate these files automatically.
+
+In `sp/_generated/`, commit only migrations, plugin locks and any pulled `abilities.json` or `runtime-schema.json`. Set `defineConfig({ dir })` to change the `sp/` root.
 
 ```text
 Authored                                 Emitted by `spacepress build`
 ───────────────────────────────────────  ─────────────────────────────────────────────────────
-spacepress.config.ts   Config & schema   sp/_generated/                 (commit to Git)
+spacepress.config.ts   Config & schema   sp/_generated/
 sp/                                        migrations/<id>/
   schema.ts            Kinds & tables        ops.json                   Schema ops
   server.ts            Actions & jobs        migration.sql              Forward-only SQL
@@ -198,6 +200,7 @@ Build and local commands run directly in the `spacepress` binary; site commands 
 |---|---|
 | `spacepress dev` / `dev stop` / `dev status [--json]` | Start, stop, or inspect the local WordPress + SQLite dev server with watch rebuilds |
 | `spacepress check [--json] [--frozen] [--fix]` | Type-check and validate schemas, handlers, pages, and locks without writing output |
+| `spacepress generate [dir] [--quiet] [--frozen]` | Recreate local types, API references, client, OpenAPI and theme CSS |
 | `spacepress build [--out dir] [--frozen]` | Emit `sp/_generated/` artifacts and `sp/dist/wp-content/` WordPress plugins |
 | `spacepress export [--site url] [--subset-fonts]` | Render `output: "static"` apps to `sp/dist/static/` (HTML, `.md` twins, `llms.txt`, assets) |
 | `spacepress add <db \| api-reference \| shop>` | Scaffold optional modules as source files you own |

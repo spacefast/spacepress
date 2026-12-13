@@ -165,7 +165,7 @@ export async function GET(request: RouteRequest, { db }: RouteCtx): Promise<Rout
 - `await connectors.enqueue(role, tool, args?, { key?, delay? })` queues the call in the current transaction. It runs after commit, outside any transaction, and retries with backoff. A queued call runs at least once and may repeat.
 - `await connectors.crm.deals.list(args?)` is the same call written as a path: the first name is the role and the rest, joined with dots, is the tool, so it compiles to `connectors.call("crm", "deals.list", args)`. `connectors.crm.deals.list.enqueue(args?, { key?, delay? })` queues it the same way.
 
-A host can declare its roles and tools so the editor checks the arguments and types the answers. Put the declaration in a `.d.ts` file your `tsconfig.json` includes, such as `sp/_generated/connectors.d.ts`.
+A host can declare its roles and tools so the editor checks the arguments and types the answers. Put the declaration in a `.d.ts` file your `tsconfig.json` includes, such as `sp/connectors.d.ts`.
 
 ```ts
 import "spacepress";

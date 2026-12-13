@@ -1317,7 +1317,7 @@ type ConnectorToolTree<Tools> = {
 
 /**
  * Connector roles and their tools, declared by the host (for example in
- * `sp/_generated/connectors.d.ts`):
+ * `sp/connectors.d.ts`):
  *
  * ```ts
  * import "spacepress";

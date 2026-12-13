@@ -105,12 +105,16 @@ owns (`src/commands/add.rs`). A module is one row in `MODULES` there plus its fi
 `src/commands/add/<module>/`, which are embedded in the binary. `db` is the first one. See
 `docs/decisions/2026-11-13-first-add.md` for the rules every module keeps.
 
-`spacepress build` writes new migrations to `sp/_generated/migrations/`, the typed client to
-`sp/_generated/client/`, `sp/_generated/db.d.ts`, `sp/_generated/openapi.json`,
-`sp/_generated/wp-plugins.lock.json` and, with plugin
-packages, `sp/_generated/plugins.lock.json` (all committed; `--frozen` or `CI` refuses
-plugin grants the lock doesn't hold),
-and the artifact to `sp/dist/wp-content`: plugin folders, ZIPs, pinned
+Run `cargo run --locked --bin spacepress -- generate examples/blog` to get the blog's
+types, API references, typed client, OpenAPI document and theme CSS locally.
+Use the same command with another project directory before running `tsc`.
+`scripts/check-example-types.sh` does this for the examples checked in CI.
+
+`spacepress build` also writes new migrations to `sp/_generated/migrations/` and
+updates `wp-plugins.lock.json` and, for plugin packages, `plugins.lock.json` in
+`sp/_generated/`. Commit the migrations and locks. Keep pulled `abilities.json`
+and `runtime-schema.json` in Git too. `--frozen` or `CI` refuses plugin grants the lock doesn't hold.
+The build writes the artifact to `sp/dist/wp-content` with plugin folders, ZIPs, pinned
 dependencies and one `spacepress-manifest.json`. `spacepress dev` installs that artifact
 into a persistent Studio site at `<project>/.sp/dev/wordpress`, activates
 its manifest plugins, and watches TypeScript, config and public files. It

@@ -15,11 +15,11 @@ export SP_WP_PROJECT="${SP_WP_PROJECT:-spacepress-system}" SP_WP_PORT="${SP_WP_P
 export SP_WP_PLUGIN_CACHE="${SP_WP_PLUGIN_CACHE:-$repo/.sp/cache/plugins}"
 
 cargo build -q
-# The committed client and migrations must be what this compiler produces: the journey imports them.
+# Generate the client for the journey and check that migrations and locks are current.
 "${CARGO_TARGET_DIR:-target}/debug/spacepress" build tests/site --out "$here/.work/check" --quiet >/dev/null
 if [[ -n $(git status --porcelain -- tests/site) ]]; then
   git status --short -- tests/site >&2
-  echo 'tests/site is stale: commit the output of `spacepress build tests/site`' >&2
+  echo 'tests/site is stale: review migrations and locks from `spacepress build tests/site`' >&2
   exit 1
 fi
 

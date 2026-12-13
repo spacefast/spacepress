@@ -65,7 +65,7 @@ fn build_program(
 }
 
 /// A build that ships its synced files as the seed checks them, so a file the seed would refuse
-/// on the site is a diagnostic at that file. Only `build` and `check` run it: commands that compile
+/// on the site is a diagnostic at that file. Only `build`, `generate` and `check` run it: commands that compile
 /// for another reason (`add`, `pull`, `styles`, `init`) aren't blocked by a content typo.
 fn check_seed(project: &Path, built: &Built) -> Result<(), Diag> {
     if built.schema.ships_seed() {
@@ -192,8 +192,7 @@ pub(super) fn refresh(project: &Path) -> Result<(), String> {
     emit_project(project, &built).map_err(|e| e.to_string())
 }
 
-/// Writes `sp/_generated/` (committed): immutable `<id>/{ops.json,migration.sql}` folders,
-/// `db.d.ts`, locks, typed client, and `openapi.json`. No global `snapshot.json` is written.
+/// Persist new migrations and plugin grants alongside the reproducible outputs.
 pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()> {
     let layout = &built.layout;
     let migrations = migrations_dir(project, layout);
@@ -222,6 +221,18 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
             return Err(e);
         }
     }
+    if let Some(lock) = &built.plugin_lock {
+        write(
+            &project.join(layout.plugins_lock()),
+            serde_json::to_string_pretty(lock)? + "\n",
+        )?;
+    }
+    emit_generated(project, built)
+}
+
+/// Only the files a fresh checkout can recreate without updating schema history or grants.
+fn emit_generated(project: &Path, built: &Built) -> std::io::Result<()> {
+    let layout = &built.layout;
     write(&project.join(layout.db_types()), &built.gen_ts)?;
     match &built.routes_ts {
         Some(routes) => {
@@ -238,12 +249,6 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
     }
     write(&project.join(layout.api_js()), &built.api_js)?;
     write(&project.join(layout.api_types()), &built.api_d_ts)?;
-    if let Some(lock) = &built.plugin_lock {
-        write(
-            &project.join(layout.plugins_lock()),
-            serde_json::to_string_pretty(lock)? + "\n",
-        )?;
-    }
     write(&project.join(layout.openapi()), crate::openapi::render(&built.openapi))?;
     write(&project.join(layout.theme_tokens()), &built.theme_css)?;
     match &built.schema.style {
@@ -260,6 +265,16 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
     let client_dir = project.join(layout.client());
     for (name, content) in &built.client_files {
         write(&client_dir.join(name), content)?;
+    }
+    // Git no longer removes these optional modules when switching to a branch without a store.
+    if built.schema.store.is_none() {
+        for (name, _) in crate::client::COMMERCE_FILES {
+            if let Err(e) = std::fs::remove_file(client_dir.join(name))
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(e);
+            }
+        }
     }
     Ok(())
 }
@@ -688,7 +703,7 @@ pub(crate) fn frozen(flag: bool) -> bool {
 
 pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     let project = args.project.canonicalize().unwrap_or(args.project.clone());
-    if !matches!(args.command.as_str(), "build" | "check") {
+    if !matches!(args.command.as_str(), "build" | "check" | "generate") {
         eprintln!("no command {}\n{}", args.command, crate::cli::help());
         return ExitCode::from(2);
     }
@@ -813,6 +828,17 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             return ExitCode::from(1);
         }
         println!("ok: {} ({:.0?})", built.summary(), started.elapsed());
+        return ExitCode::SUCCESS;
+    }
+
+    if args.command == "generate" {
+        if let Err(e) = emit_generated(&project, &built) {
+            eprintln!("error: couldn't write generated files: {e}");
+            return ExitCode::from(1);
+        }
+        if !args.quiet {
+            println!("generated {} -> {}/", built.summary(), built.layout.generated());
+        }
         return ExitCode::SUCCESS;
     }
 

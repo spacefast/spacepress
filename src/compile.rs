@@ -8996,7 +8996,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     && matches!(v.ty, Ty::Promise(_))
                     && let Some(inner) = unwrap_settled_promise(&v.php)
                 {
-                    return Ok(Out::atom(format!("\\SpacePress\\JsJobs::sync({inner})"), ty));
+                    self.mark_uses_jobs();
+                    return Ok(Out::atom(format!("\\SpacePress\\JsJobs::await({inner}, {site})"), ty));
                 }
                 self.mark_uses_jobs();
                 Ok(Out::atom(format!("\\SpacePress\\JsJobs::await({}, {site})", v.php), ty))

@@ -166,11 +166,13 @@ final class JsJobs {
 		if ( '' !== $site ) {
 			self::$last_site = $site;
 		}
-		if ( \Fiber::getCurrent() === null
-			&& ( null === self::$queue || self::$queue->isEmpty() )
-			&& $value instanceof JsPromise
-			&& JsPromise::FULFILLED === $value->state ) {
-			return $value->result;
+		if ( \Fiber::getCurrent() === null && ( null === self::$queue || self::$queue->isEmpty() ) ) {
+			if ( ! $value instanceof JsPromise ) {
+				return $value;
+			}
+			if ( JsPromise::FULFILLED === $value->state ) {
+				return $value->result;
+			}
 		}
 		$promise = JsPromise::from( $value );
 		if ( \Fiber::getCurrent() !== null ) {

@@ -70,7 +70,9 @@ final class PublicFiles {
 	private const REFUSED = array( 'php', 'phtml', 'phar', 'php3', 'php4', 'php5', 'php7', 'php8', 'phps', 'htaccess', 'htpasswd', 'ini', 'user.ini' );
 
 	public static function register( Plugin $plugin ): void {
-		if ( is_dir( $plugin->dir . '/public/.well-known' ) || self::manifest( $plugin ) !== array() ) {
+		$php_bundle     = self::php_bundle( $plugin->dir );
+		$has_well_known = null !== $php_bundle ? (bool) ( $php_bundle['hasWellKnown'] ?? false ) : is_dir( $plugin->dir . '/public/.well-known' );
+		if ( $has_well_known || self::manifest( $plugin ) !== array() ) {
 			// After the facade (0) and the app router's handlers (0), before the Markdown twins (1):
 			// serves `/.well-known/*`, `/index.html`, legacy root generated asset URLs, and any
 			// `public/` child whose parent directory would shadow a literal app route.
@@ -88,7 +90,8 @@ final class PublicFiles {
 		}
 		// Sync root symlinks whenever the public manifest, source, root, literal routes, or policy change.
 		// Only live builds (never unactivated managed candidates or inspect runs) sync on `init`.
-		if ( ! Runtime::inspecting() ) {
+		// In managed mode on anonymous frontend GETs, symlinks were already synced on deploy/activation.
+		if ( ! Runtime::inspecting() && ! ( Runtime::managed() && ManagedOptimizer::isAnonymousFrontendGet() ) ) {
 			add_action(
 				'init',
 				static function () use ( $plugin ): void {
@@ -128,8 +131,26 @@ final class PublicFiles {
 		return self::manifest_for_dir( $plugin->dir );
 	}
 
+	/** @return ?array{hash?: string, hasWellKnown?: bool, files?: array<string, string>} */
+	private static function php_bundle( string $dir ): ?array {
+		if ( ! Runtime::managed() ) {
+			return null;
+		}
+		static $bundles = array();
+		if ( ! array_key_exists( $dir, $bundles ) ) {
+			$file            = $dir . '/sp/app/public-files.php';
+			$loaded          = is_file( $file ) ? ( require $file ) : null;
+			$bundles[ $dir ] = is_array( $loaded ) ? $loaded : null;
+		}
+		return $bundles[ $dir ];
+	}
+
 	/** @return array<string, string> */
 	private static function manifest_for_dir( string $dir ): array {
+		$bundle = self::php_bundle( $dir );
+		if ( null !== $bundle && is_array( $bundle['files'] ?? null ) ) {
+			return $bundle['files'];
+		}
 		static $parsed = array();
 		if ( ! isset( $parsed[ $dir ] ) ) {
 			$raw            = self::manifest_raw( $dir );
@@ -141,6 +162,10 @@ final class PublicFiles {
 	}
 
 	public static function manifestHash( Plugin $plugin ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$bundle = self::php_bundle( $plugin->dir );
+		if ( null !== $bundle && is_string( $bundle['hash'] ?? null ) && '' !== $bundle['hash'] ) {
+			return $bundle['hash'];
+		}
 		$raw = self::manifest_raw( $plugin->dir );
 
 		return '' === $raw ? null : hash( 'sha256', $raw );
@@ -321,10 +346,13 @@ final class PublicFiles {
 
 	/** Fingerprint of reserved paths and literal app routes that affect symlink eligibility. */
 	private static function routes_fingerprint( \SpacePress\Schema $schema ): string {
+		$app = $schema->app();
+		if ( is_array( $app ) && is_string( $app['routesFingerprint'] ?? null ) && '' !== $app['routesFingerprint'] ) {
+			return $app['routesFingerprint'];
+		}
 		$reserved = $schema->reserved();
 		sort( $reserved );
 		$literals = array();
-		$app      = $schema->app();
 		if ( is_array( $app ) ) {
 			foreach ( $app['routes'] ?? array() as $route ) {
 				$pattern = (string) ( $route['pattern'] ?? '' );

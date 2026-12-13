@@ -1,0 +1,12 @@
+:root{--bg:#0b1020;--surface:#121931;--border:#243157;--text:#eef2ff;--muted:#9aa7cc;--accent:#60a5fa}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);line-height:1.55}
+a{color:var(--accent);text-decoration:none}
+.atlas-shell{max-width:1200px;margin:0 auto;padding:0 24px}
+.atlas-header{display:flex;align-items:center;justify-content:space-between;padding:18px 0;border-bottom:1px solid var(--border)}
+.atlas-nav{display:flex;gap:14px;flex-wrap:wrap;font-size:14px}
+.atlas-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin:20px 0}
+.atlas-card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:18px}
+.atlas-meta{color:var(--muted);font-size:13px}
+.atlas-badge{display:inline-block;padding:2px 8px;border-radius:999px;background:#1e293b;color:#93c5fd;font-size:12px}
+.atlas-footer{margin-top:48px;padding:24px 0;border-top:1px solid var(--border);color:var(--muted);font-size:13px}

@@ -29,10 +29,77 @@ final class RoutePlan {
 		return array_map( static fn ( string $path ): string => home_url( AppRouter::address( $path ) ), $paths );
 	}
 
+	/**
+	 * Compute exact item URLs for a write using compiled `purgePatterns` (for dynamic single-item
+	 * routes covered by `fixedPurge`), avoiding `sp__app_reads` DB tracking on single-item misses.
+	 *
+	 * @param array<string, mixed> $row
+	 * @return list<string>
+	 */
+	public static function itemUrls( ?Plugin $plugin, string $collection, array $row ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$patterns = $plugin?->schema->app()['purgePatterns'][ $collection ] ?? array();
+		if ( array() === $patterns ) {
+			return array();
+		}
+		$out = array();
+		foreach ( $patterns as $entry ) {
+			$pattern  = (string) ( $entry['pattern'] ?? '' );
+			$bindings = is_array( $entry['bindings'] ?? null ) ? $entry['bindings'] : array();
+			if ( '' === $pattern || array() === $bindings ) {
+				continue;
+			}
+			$ok       = true;
+			$param_map = array();
+			foreach ( $bindings as $field => $param ) {
+				$val = $row[ $field ] ?? null;
+				if ( ! is_scalar( $val ) || '' === (string) $val ) {
+					$ok = false;
+					break;
+				}
+				$param_map[ (string) $param ] = rawurlencode( (string) $val );
+			}
+			if ( ! $ok ) {
+				continue;
+			}
+			$resolved = (string) preg_replace_callback(
+				'/:([a-zA-Z0-9_]+)/',
+				static function ( array $m ) use ( $param_map, &$ok ): string {
+					if ( ! isset( $param_map[ $m[1] ] ) ) {
+						$ok = false;
+						return $m[0];
+					}
+					return $param_map[ $m[1] ];
+				},
+				$pattern
+			);
+			if ( $ok && ! str_contains( $resolved, ':' ) && ! str_contains( $resolved, '*' ) ) {
+				$out[] = home_url( AppRouter::address( $resolved ) );
+			}
+		}
+		return $out;
+	}
+
 	/** Does the plan already cover every observed dependency at this exact, query-free URL? */
 	public static function covers( array $plan, string $pattern, string $uri, array $reads, array $also ): bool {
-		if ( ! ( $plan['fixedPurge'] ?? false ) || $uri !== wp_parse_url( home_url( AppRouter::address( $pattern ) ), PHP_URL_PATH ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+		if ( ! ( $plan['fixedPurge'] ?? false ) || str_contains( $uri, '?' ) ) {
 			return false;
+		}
+		$is_literal = ! str_contains( $pattern, ':' ) && ! str_contains( $pattern, '*' );
+		if ( $is_literal ) {
+			if ( $uri !== wp_parse_url( home_url( AppRouter::address( $pattern ) ), PHP_URL_PATH ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+				return false;
+			}
+		} else {
+			// For dynamic fixedPurge routes, verify `$uri` matches canonical trailing-slash address
+			// AND that every dependency is strictly a `routeItem` (no globals/lists/relations/options).
+			if ( $uri !== user_trailingslashit( $uri ) ) {
+				return false;
+			}
+			foreach ( $plan['dependencies'] as $dep ) {
+				if ( 'routeItem' !== ( $dep['type'] ?? null ) ) {
+					return false;
+				}
+			}
 		}
 		$kinds = array();
 		$other = array();
@@ -42,6 +109,11 @@ final class RoutePlan {
 				case 'count':
 				case 'search':
 					$kinds[ $dep['collection'] ] = true;
+					break;
+				case 'routeItem':
+					if ( ! $is_literal ) {
+						$kinds[ $dep['collection'] ] = true;
+					}
 					break;
 				case 'relation':
 					$kinds[ $dep['target'] ] = true;

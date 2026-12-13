@@ -41,16 +41,51 @@ final class App {
 	) {
 	}
 
+	/** @var array<string, array{root: string, map: array<string, string>, loaded: array<string, true>}> */
+	private static array $chunks = array();
+
 	/** Boot an app root (`sp/app/{schema.php,functions.php}`) on the services the plugin provides. */
 	public static function boot( string $appRoot, Schema $schema, Store $store, Auth $auth, Media $media ): self { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$functions = $appRoot . '/sp/app/functions.php'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		if ( is_file( $functions ) ) {
+		$functions   = $appRoot . '/sp/app/functions.php'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$chunk_index = $appRoot . '/sp/app/chunks/index.php'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
+		// Only use lazy chunks when `functions.php` is the tiny generated chunk stub (prevents stale
+		// `chunks/index.php` from shadowing a newer unchunked `functions.php` after an in-place shrink).
+		$use_chunks = is_file( $chunk_index ) && ( ! is_file( $functions ) || (int) @filesize( $functions ) <= 1024 );
+		if ( $use_chunks ) {
+			if ( ! isset( self::$chunks[ $appRoot ] ) ) {
+				$index  = require $chunk_index;
+				$loaded = array();
+				foreach ( (array) ( $index['shared'] ?? array() ) as $rel ) {
+					require_once $appRoot . '/sp/app/' . $rel;
+					$loaded[ $rel ] = true;
+				}
+				self::$chunks[ $appRoot ] = array(
+					'root'   => $appRoot . '/sp/app/',
+					'map'    => is_array( $index['functions'] ?? null ) ? $index['functions'] : array(),
+					'loaded' => $loaded,
+				);
+			}
+		} elseif ( is_file( $functions ) ) {
 			require_once $functions;
 		}
 		$db = new Db( $store, $schema, $media );
 		Db::setInstance( $db );
 
 		return new self( $appRoot, $schema, $db, $store, $auth ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/** Ensure the chunk defining compiled function `$fn` (in `SpacePressApp\`) is loaded. */
+	public static function ensureFunction( string $fn ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$norm = ltrim( $fn, '\\' );
+		$bare = str_starts_with( $norm, 'SpacePressApp\\' ) ? substr( $norm, strlen( 'SpacePressApp\\' ) ) : $norm;
+		foreach ( self::$chunks as $root => &$entry ) {
+			$rel = $entry['map'][ $bare ] ?? null;
+			if ( null !== $rel && ! isset( $entry['loaded'][ $rel ] ) ) {
+				require_once $entry['root'] . $rel;
+				$entry['loaded'][ $rel ] = true;
+				return;
+			}
+		}
 	}
 
 	/** Validate input against an action's schema, check its access, run its handler. */
@@ -77,6 +112,7 @@ final class App {
 		$slot  = $action['handler'];
 		$fn    = $slot;
 		if ( is_string( $slot ) ) {
+			self::ensureFunction( $slot );
 			$fn    = '\\SpacePressApp\\' . $slot;
 			$input = Seam::toJs( $input, $action['input'] ?? array() );
 			$ctx   = Seam::ctx( $ctx );
@@ -132,6 +168,7 @@ final class App {
 								'body'    => $body,
 							)
 						);
+						self::ensureFunction( (string) $route['handler'] );
 						$fn      = '\\SpacePressApp\\' . $route['handler'];
 						// `once()` in a handler is keyed to this exact request body, as in actions.
 						$visitor = ( $route['signature'] ?? null ) !== null ? null : $viewer;

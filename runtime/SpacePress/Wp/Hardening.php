@@ -418,8 +418,16 @@ final class Hardening {
 		return is_array( $stored ) && array() !== $stored && self::fingerprint( $stored ) === $recorded;
 	}
 
+	private static ?array $last_rules       = null;
+	private static ?string $last_fingerprint = null;
+
 	private static function fingerprint( array $rules ): string {
-		return self::PERMALINKS . ':' . md5( serialize( $rules ) );
+		if ( null !== self::$last_fingerprint && self::$last_rules === $rules ) {
+			return self::$last_fingerprint;
+		}
+		self::$last_rules       = $rules;
+		self::$last_fingerprint = self::PERMALINKS . ':' . md5( serialize( $rules ) );
+		return self::$last_fingerprint;
 	}
 
 	/** The Space's timezone, when the host sets SP_SITE_TIMEZONE; the owner's setting otherwise. */

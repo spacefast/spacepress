@@ -401,9 +401,14 @@ final class Runtime {
 				throw new \RuntimeException( 'only one SpacePress app can be active; deactivate the other app first' );
 			}
 			$schema ??= \SpacePress\Schema::load( $dir . '/sp/app/schema.php' );
-			$problems = Platform::problems( $schema->locales() !== null );
-			if ( array() !== $problems ) {
-				throw new \RuntimeException( implode( '; ', $problems ) );
+			// Managed builds (and sites opting into SP_MANAGED_OPTIMIZE on anonymous frontend GETs)
+			// validate platform versions at deploy/initialize or admin/CLI; skip per-request
+			// `$wpdb->db_server_info()` and `get_file_data()` plugin header scans on live traffic.
+			if ( ! self::$managed && ! ( ManagedOptimizer::enabled() && ManagedOptimizer::isAnonymousFrontendGet() ) ) {
+				$problems = Platform::problems( $schema->locales() !== null );
+				if ( array() !== $problems ) {
+					throw new \RuntimeException( implode( '; ', $problems ) );
+				}
 			}
 			// A plugin-installed site moves storage it kept under the pre-release name before the app
 			// reads any of it; a managed build does it when the host initializes it.

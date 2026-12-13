@@ -138,11 +138,27 @@ final class Assets {
 		/** Upper size in bytes of a stylesheet embedded in HTML. Zero always uses a link. */
 		$limit = apply_filters( 'sp_inline_stylesheet_limit', self::INLINE_LIMIT );
 		$limit = is_int( $limit ) ? max( 0, $limit ) : self::INLINE_LIMIT;
+		$inline_map = null;
+		if ( $limit > 0 && null !== $plugin ) {
+			static $inline_cache = array();
+			if ( ! array_key_exists( $plugin->dir, $inline_cache ) ) {
+				$php = $plugin->dir . '/sp/app/inline-styles.php';
+				$inline_cache[ $plugin->dir ] = is_file( $php ) ? ( require $php ) : null;
+			}
+			$inline_map = is_array( $inline_cache[ $plugin->dir ] ) ? $inline_cache[ $plugin->dir ] : null;
+		}
 		foreach ( $files as $file ) {
 			$handle = 'spacepress-app-' . sanitize_key( str_replace( '.', '-', $file ) );
 			if ( str_starts_with( $file, '/spacepress-styles/' ) || str_starts_with( $file, '/typedpress-styles/assets/' ) ) {
 				$href = null !== $plugin ? Wp\PublicFiles::url( $plugin, $file ) : null;
 				wp_enqueue_style( $handle, $href ?? home_url( $file ), array(), null );
+				continue;
+			}
+			if ( $limit > 0 && null !== $inline_map && isset( $inline_map[ $file ] ) && strlen( (string) $inline_map[ $file ] ) <= $limit ) {
+				$css = self::resolve_inline_urls( (string) $inline_map[ $file ] );
+				wp_register_style( $handle, false, array(), null );
+				wp_enqueue_style( $handle );
+				wp_add_inline_style( $handle, $css );
 				continue;
 			}
 			$disk = null !== $plugin ? $plugin->dir . '/' . self::DIR . $file : null;

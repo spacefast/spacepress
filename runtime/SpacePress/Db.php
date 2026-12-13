@@ -208,11 +208,106 @@ final class Db {
 
 	// ================================================================ reads
 
+	/**
+	 * Per-render read-query memoization (active only inside {@see withReadMemo()}, cleared immediately
+	 * on any write/rollback via {@see clearReadCache()}). Deduplicates identical `findMany`, `count`,
+	 * and `globalGet` calls across layouts, `generateMetadata()`, and page components while replaying
+	 * exact `Render\Reads` dependencies on every hit.
+	 *
+	 * @var ?array<string, array{value: mixed, reads: array<string, array{ids: list<int|string>, listed: bool}>, also: list<string>}>
+	 */
+	private static ?array $read_memo = null;
+
+	public static function clearReadCache(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		if ( null !== self::$read_memo ) {
+			self::$read_memo = array();
+		}
+	}
+
+	/** Run `$fn` with per-render read-query memoization enabled; frees the cache on exit. */
+	public static function withReadMemo( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound
+		$previous = self::$read_memo;
+		if ( null === self::$read_memo ) {
+			self::$read_memo = array();
+		}
+		try {
+			return $fn();
+		} finally {
+			self::$read_memo = $previous;
+		}
+	}
+
+	private function read_memo_key( string $kind, string $collection, mixed $args, ?Viewer $viewer ): ?string {
+		if ( null === self::$read_memo ) {
+			return null;
+		}
+		if ( $this->store instanceof Wp\CompositeStore && $this->store->db->inTransaction() ) {
+			return null;
+		}
+		$postpass = defined( 'COOKIEHASH' ) ? (string) ( $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? '' ) : '';
+		try {
+			$encoded = serialize(
+				array(
+					spl_object_id( $this ),
+					$kind,
+					$collection,
+					$args,
+					$viewer?->user,
+					$postpass,
+					$this->localized( $collection ) ? ( function_exists( 'pll_current_language' ) ? pll_current_language( 'slug' ) : '' ) : '',
+				)
+			);
+		} catch ( \Throwable ) {
+			return null;
+		}
+		return hash( 'xxh128', $encoded );
+	}
+
+	/** Deep-clone nested objects so callers mutating returned rows cannot corrupt the memo cache. */
+	private static function memo_clone( mixed $value ): mixed {
+		if ( is_array( $value ) ) {
+			foreach ( $value as $k => $v ) {
+				if ( is_array( $v ) || is_object( $v ) ) {
+					$value[ $k ] = self::memo_clone( $v );
+				}
+			}
+			return $value;
+		}
+		if ( is_object( $value ) ) {
+			return clone $value;
+		}
+		return $value;
+	}
+
 	/** @return list<array> */
 	public function findMany( string $collection, array|JsObject $opts = array(), ?Viewer $viewer = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $this->current(
 			function () use ( $collection, $opts, $viewer ): array {
 				$opts = Seam::query( $collection, $opts, $this->schema );
+				$key  = $this->read_memo_key( 'many', $collection, $opts, $viewer );
+				if ( null !== $key && isset( self::$read_memo[ $key ] ) ) {
+					$hit = self::$read_memo[ $key ];
+					Render\Reads::replay( $hit['reads'], $hit['also'] );
+					return self::memo_clone( $hit['value'] );
+				}
+				if ( null !== $key ) {
+					$sub_reads = array();
+					$sub_also  = array();
+					$result    = Render\Reads::during(
+						fn (): array => $this->project( $this->fetch( $collection, $opts, '', $viewer ), $collection, $opts, '' ),
+						$sub_reads,
+						$sub_also
+					);
+					Render\Reads::replay( $sub_reads, $sub_also );
+					if ( null !== self::$read_memo ) {
+						self::$read_memo[ $key ] = array(
+							'value' => self::memo_clone( $result ),
+							'reads' => $sub_reads,
+							'also'  => $sub_also,
+						);
+					}
+					return $result;
+				}
 				$rows = $this->fetch( $collection, $opts, '', $viewer );
 
 				return $this->project( $rows, $collection, $opts, '' );
@@ -267,13 +362,17 @@ final class Db {
 		if ( $this->localized( $collection ) ) {
 			return null;
 		}
-		$spec   = $this->schema->collection( $collection );
-		$pk     = (string) $spec['primaryKey'];
-		$unique = array();
-		if ( ! ( $spec['hierarchical'] ?? false ) ) {
-			foreach ( $spec['columns'] as $name => $column ) {
-				if ( ( $column['unique'] ?? false ) && (string) $name !== $pk ) {
-					$unique[ (string) $name ] = true;
+		$spec = $this->schema->collection( $collection );
+		$pk   = (string) $spec['primaryKey'];
+		if ( array_key_exists( 'uniqueColumns', $spec ) ) {
+			$unique = $spec['uniqueColumns'];
+		} else {
+			$unique = array();
+			if ( ! ( $spec['hierarchical'] ?? false ) ) {
+				foreach ( $spec['columns'] as $name => $column ) {
+					if ( ( $column['unique'] ?? false ) && (string) $name !== $pk ) {
+						$unique[ (string) $name ] = true;
+					}
 				}
 			}
 		}
@@ -418,7 +517,20 @@ final class Db {
 		// depends on every write to it (its purges, and live regions).
 		Render\Reads::listed( $collection );
 
-		return (int) ( $store->db->run( $q['sql'], $q['params'] )[0]['n'] ?? 0 );
+		$key = $this->read_memo_key( 'count', $collection, array( $q['sql'], $q['params'] ), $viewer );
+		if ( null !== $key && isset( self::$read_memo[ $key ] ) ) {
+			return (int) self::$read_memo[ $key ]['value'];
+		}
+
+		$n = (int) ( $store->db->run( $q['sql'], $q['params'] )[0]['n'] ?? 0 );
+		if ( null !== $key && null !== self::$read_memo ) {
+			self::$read_memo[ $key ] = array(
+				'value' => $n,
+				'reads' => array(),
+				'also'  => array(),
+			);
+		}
+		return $n;
 	}
 
 	/**
@@ -1604,6 +1716,7 @@ final class Db {
 				throw $this->store->mapError( $e );
 			}
 			$this->deleted[ $collection ][ $pk_value ] = ++$this->deleteSequence; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			Access::clearCache();
 			$this->hook( $collection, $spec, 'afterPurge', $row );
 			Extensions::written( 'delete', $collection, $row, $existing );
 		} finally {
@@ -2864,6 +2977,10 @@ final class Db {
 					Access::require( Access::globalRules( $g )['read'], $viewer, 'read', null, "read $name" );
 				}
 				Render\Reads::global( $name );
+				$key = $this->read_memo_key( 'global', $name, null, $viewer );
+				if ( null !== $key && isset( self::$read_memo[ $key ] ) ) {
+					return self::$read_memo[ $key ]['value'];
+				}
 				$stored = $this->store->globalRead( $name ) ?? array();
 				$out    = array();
 				foreach ( $g['fields'] as $field => $f ) {
@@ -2872,6 +2989,13 @@ final class Db {
 					} else {
 						$out[ $field ] = isset( $f['default'] ) ? Schema::normalize( $f, Schema::generate( $f['default'], $f ), (string) $field, '' ) : null;
 					}
+				}
+				if ( null !== $key && null !== self::$read_memo ) {
+					self::$read_memo[ $key ] = array(
+						'value' => $out,
+						'reads' => array(),
+						'also'  => array(),
+					);
 				}
 
 				return $out;

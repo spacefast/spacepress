@@ -38,7 +38,30 @@ final class PageCaches {
 	/** VIP queues at most this many URL purges per request (WPCOM_VIP_Cache_Manager::MAX_PURGE_URLS). */
 	public const VIP_URLS = 100;
 
+	private static bool $batcache_varied = false;
+
 	public static function register(): void {
+		// Cancel Batcache immediately when a non-WP viewer cookie (e.g. SpacePress Identity
+		// `zi_session` / `__Host-zi_session`) or Authorization header is present, before
+		// set_current_user runs, and teach Batcache to vary on Accept: text/markdown + bounded
+		// locale/Identity/Auth signals so anonymous HTML is never replayed to signed-in users
+		// and attacker-controlled cookies cannot flood cache variants.
+		$has_auth_header = ( $_SERVER['HTTP_AUTHORIZATION'] ?? '' ) !== ''
+			|| ( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '' ) !== ''
+			|| isset( $_SERVER['PHP_AUTH_USER'] );
+		if ( ( \SpacePress\Render\Cache::viewerCookie() || $has_auth_header ) && function_exists( 'batcache_cancel' ) ) {
+			batcache_cancel();
+		}
+		if ( ! self::$batcache_varied && function_exists( 'vary_cache_on_function' ) ) {
+			self::$batcache_varied = true;
+			vary_cache_on_function(
+				'return (isset($_SERVER["HTTP_ACCEPT"]) && stripos((string) $_SERVER["HTTP_ACCEPT"], "text/markdown") !== false ? "md" : "html")'
+				. ' . ":" . (isset($_COOKIE["pll_language"]) && preg_match("/\\A[a-zA-Z0-9_-]{2,16}\\z/", (string) $_COOKIE["pll_language"]) === 1 ? (string) $_COOKIE["pll_language"] : (isset($_COOKIE["pll_language"]) ? "other" : ""))'
+				. ' . ":" . (isset($_COOKIE["wp_lang"]) && preg_match("/\\A[a-zA-Z0-9_-]{2,16}\\z/", (string) $_COOKIE["wp_lang"]) === 1 ? (string) $_COOKIE["wp_lang"] : (isset($_COOKIE["wp_lang"]) ? "other" : ""))'
+				. ' . ":" . (isset($_COOKIE["zi_session"]) || isset($_COOKIE["__Host-zi_session"]) ? "id" : "")'
+				. ' . ":" . (($_SERVER["HTTP_AUTHORIZATION"] ?? "") !== "" || ($_SERVER["REDIRECT_HTTP_AUTHORIZATION"] ?? "") !== "" || isset($_SERVER["PHP_AUTH_USER"]) ? "auth" : "");'
+			);
+		}
 		add_action( 'set_current_user', array( self::class, 'private' ), 0, 0 );
 		// A plugin that loaded first may have signed the request in already (the deploy plugin does).
 		if ( did_action( 'set_current_user' ) > 0 ) {
@@ -80,6 +103,7 @@ final class PageCaches {
 					'vip'           => function_exists( 'wpvip_purge_edge_cache_for_url' ) || function_exists( 'wpcom_vip_purge_edge_cache_for_url' ),
 					'jetpack-boost' => has_action( 'jetpack_boost_clear_page_cache_url' ) !== false,
 					'wpcloud-edge'  => has_action( 'edge_cache_purge_uris' ) !== false,
+					'nginx-static'  => NginxStatic::hasActiveMirror() || NginxStatic::allowsPublicMirror(),
 				)
 			)
 		);
@@ -125,6 +149,8 @@ final class PageCaches {
 		if ( array() !== $edge && ! in_array( '/*', $paths, true ) ) {
 			self::purge_edge( $edge );
 		}
+		// Keep Atomic/Nginx static HTML mirror synchronized with cache invalidation.
+		NginxStatic::purgePaths( $paths );
 	}
 
 	private static function batcache(): bool {

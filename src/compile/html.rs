@@ -4,11 +4,12 @@
 //! it can't reproduce exactly (`None`) stays on the runtime path. The tables are copies of
 //! Html.php's, and a test checks they still are.
 
-/// A literal attribute value: `name="text"`, a bare `name` or `name={true}`, `name={false}`.
+/// A literal attribute value: `name="text"`, `name={42}`, a bare `name` or `name={true}`, `name={false}`.
 #[derive(Clone, Copy)]
 pub(super) enum Lit<'a> {
     Str(&'a str),
     Bool(bool),
+    Num(f64),
 }
 
 /// Whether `Html::element` renders `tag` from its attributes and children alone. Form controls
@@ -81,22 +82,39 @@ pub(super) fn open_tag(tag: &str, attrs: &[(&str, Lit)]) -> Option<String> {
 /// Html::attribute: one attribute of an HTML or SVG element.
 fn attribute(name: &str, value: Lit, tag: &str) -> Option<String> {
     // Js::str and Js::truthy of the value.
-    let text = match value {
+    let num_buf: String;
+    let text: &str = match value {
         Lit::Str(s) => s,
         Lit::Bool(true) => "true",
         Lit::Bool(false) => "false",
+        Lit::Num(n) => {
+            if !n.is_finite() {
+                return None;
+            }
+            num_buf = if n == 0.0 {
+                "0".to_string()
+            } else if n.fract() == 0.0 && n.abs() < 1e15 {
+                format!("{}", n as i64)
+            } else {
+                return None;
+            };
+            &num_buf
+        }
     };
     let truthy = match value {
         Lit::Str(s) => !s.is_empty(),
         Lit::Bool(b) => b,
+        Lit::Num(n) => n != 0.0 && !n.is_nan(),
     };
     let escape = super::jsx_escape;
     if name.eq_ignore_ascii_case("style") {
         return None;
     }
     if matches!(name, "href" | "src" | "action" | "formAction" | "xlinkHref") {
-        let Lit::Str(url) = value else {
-            return Some(String::new());
+        let url = match value {
+            Lit::Str(url) => url,
+            Lit::Bool(_) => return Some(String::new()),
+            Lit::Num(_) => return None,
         };
         if url.is_empty() && (name == "src" || (name == "href" && tag != "a")) {
             return Some(String::new());
@@ -121,11 +139,12 @@ fn attribute(name: &str, value: Lit, tag: &str) -> Option<String> {
         return Some(format!(" {name}=\"{}\"", escape(text)));
     }
     if matches!(name, "capture" | "download") {
-        return Some(match value {
-            Lit::Bool(true) => format!(" {name}=\"\""),
-            Lit::Bool(false) => String::new(),
-            Lit::Str(s) => format!(" {name}=\"{}\"", escape(s)),
-        });
+        return match value {
+            Lit::Bool(true) => Some(format!(" {name}=\"\"")),
+            Lit::Bool(false) => Some(String::new()),
+            Lit::Str(s) => Some(format!(" {name}=\"{}\"", escape(s))),
+            Lit::Num(_) => None,
+        };
     }
     // Numeric attributes go through JavaScript's ToNumber: left to the runtime.
     if matches!(name, "cols" | "rows" | "size" | "span" | "rowSpan" | "start") {
@@ -473,6 +492,7 @@ mod tests {
                     let value = match value {
                         Lit::Str(s) => super::super::php_str(s),
                         Lit::Bool(b) => b.to_string(),
+                        Lit::Num(n) => format!("{n}"),
                     };
                     format!("{} => {value}", super::super::php_str(name))
                 })

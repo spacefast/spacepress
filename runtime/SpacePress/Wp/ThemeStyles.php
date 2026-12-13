@@ -31,8 +31,9 @@ final class ThemeStyles {
 	/** @var array<string, mixed>|null the layer merged into the theme origin: `LAYER`, else `FILE` */
 	private static ?array $layer = null;
 
-	/** The app plugin's `TOKENS` file, when the build wrote one. */
-	private static ?string $tokens = null;
+	/** The app plugin's `TOKENS` file (or inline CSS string when loaded from OPcache PHP bundle). */
+	private static ?string $tokens        = null;
+	private static ?string $tokens_inline = null;
 
 	/** @return array<string, mixed>|null */
 	private static function read( string $file ): ?array {
@@ -49,14 +50,30 @@ final class ThemeStyles {
 	}
 
 	public static function register( Plugin $plugin ): void {
-		self::$data  = self::read( $plugin->dir . '/' . self::FILE );
-		self::$layer = self::read( $plugin->dir . '/' . self::LAYER ) ?? self::$data;
+		self::$data          = null;
+		self::$layer         = null;
+		self::$tokens        = null;
+		self::$tokens_inline = null;
+		$bundle              = $plugin->dir . '/sp/app/theme-styles.php';
+		if ( Runtime::managed() && is_file( $bundle ) ) {
+			$loaded = require $bundle;
+			if ( is_array( $loaded ) ) {
+				self::$data          = is_array( $loaded['data'] ?? null ) ? $loaded['data'] : null;
+				self::$layer         = is_array( $loaded['layer'] ?? null ) ? $loaded['layer'] : self::$data;
+				self::$tokens_inline = is_string( $loaded['tokens'] ?? null ) ? $loaded['tokens'] : null;
+			}
+		} else {
+			self::$data  = self::read( $plugin->dir . '/' . self::FILE );
+			self::$layer = self::read( $plugin->dir . '/' . self::LAYER ) ?? self::$data;
+			$tokens      = $plugin->dir . '/' . self::TOKENS;
+			if ( is_readable( $tokens ) ) {
+				self::$tokens = $tokens;
+			}
+		}
 		if ( null !== self::$layer ) {
 			add_filter( 'wp_theme_json_data_theme', array( self::class, 'merge' ) );
 		}
-		$tokens = $plugin->dir . '/' . self::TOKENS;
-		if ( is_readable( $tokens ) ) {
-			self::$tokens = $tokens;
+		if ( null !== self::$tokens || null !== self::$tokens_inline ) {
 			// `enqueue_block_assets` runs on the site and inside the block editor's canvas, so both
 			// render with the same variables. App pages also add it with their own styles (`enqueue`).
 			add_action( 'enqueue_block_assets', array( self::class, 'tokens' ) );
@@ -73,10 +90,10 @@ final class ThemeStyles {
 
 	/** The build's token sheet, inline. Its values were checked at build time to be single CSS values. */
 	public static function tokens(): void {
-		if ( null === self::$tokens || wp_style_is( self::TOKENS_HANDLE, 'enqueued' ) ) {
+		if ( ( null === self::$tokens && null === self::$tokens_inline ) || wp_style_is( self::TOKENS_HANDLE, 'enqueued' ) ) {
 			return;
 		}
-		$css = (string) file_get_contents( self::$tokens );
+		$css = self::$tokens_inline ?? (string) file_get_contents( (string) self::$tokens );
 		wp_register_style( self::TOKENS_HANDLE, false, array(), null );
 		wp_enqueue_style( self::TOKENS_HANDLE );
 		wp_add_inline_style( self::TOKENS_HANDLE, $css );

@@ -25,6 +25,36 @@ if ( ! class_exists( Store::class, false ) ) {
 			return is_string( $id ) && preg_match( '/\A[0-9a-f]{64}\z/D', $id ) === 1;
 		}
 
+		/**
+		 * Fast-path manifest reader for live managed requests: uses the OPcache-resident
+		 * `build/<id>.php` twin emitted alongside `build/<id>.json` (zero file_get_contents,
+		 * zero SHA-256, zero json_decode) while still verifying `.json` presence; falls back to
+		 * full SHA-256 verification via {@see manifest()}.
+		 */
+		public static function manifestFast( string $root, string $build ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+			if ( ! self::validId( $build ) ) {
+				throw new \InvalidArgumentException( 'Invalid SpacePress build ID' );
+			}
+			$php  = $root . '/build/' . $build . '.php';
+			$json = $root . '/build/' . $build . '.json';
+			if ( is_file( $php ) && is_file( $json ) ) {
+				$cached = require $php;
+				$m      = is_array( $cached ) ? ( $cached['manifest'] ?? null ) : null;
+				if ( is_array( $cached )
+					&& ( $cached['_id'] ?? null ) === $build
+					&& is_int( $cached['_jsonBytes'] ?? null )
+					&& @filesize( $json ) === $cached['_jsonBytes']
+					&& is_array( $m )
+					&& ( $m['format'] ?? null ) === self::FORMAT
+					&& is_string( $m['name'] ?? null ) && preg_match( '/\A[a-z0-9-]+\z/D', $m['name'] ) === 1
+					&& self::validId( $m['runtime'] ?? null ) && self::validId( $m['app'] ?? null )
+					&& is_bool( $m['identity'] ?? null ) && is_bool( $m['admin'] ?? null ) ) {
+					return $m;
+				}
+			}
+			return self::manifest( $root, $build );
+		}
+
 		/** The build's manifest, refused unless its bytes still hash to its ID. */
 		public static function manifest( string $root, string $build ): array {
 			if ( ! self::validId( $build ) ) {
@@ -102,8 +132,12 @@ if ( ! class_exists( Store::class, false ) ) {
 					foreach ( $entries as $name ) {
 						if ( 'ready' === $dir && str_ends_with( $name, '.progress.json' ) ) {
 							$id = substr( $name, 0, -14 );
+						} elseif ( str_ends_with( $name, '.json' ) ) {
+							$id = substr( $name, 0, -5 );
+						} elseif ( 'build' === $dir && str_ends_with( $name, '.php' ) ) {
+							$id = substr( $name, 0, -4 );
 						} else {
-							$id = str_ends_with( $name, '.json' ) ? substr( $name, 0, -5 ) : $name;
+							$id = $name;
 						}
 						if ( self::validId( $id ) && ! isset( $names[ $id ] ) ) {
 							if ( 'build' === $dir && str_ends_with( $name, '.json' ) && self::is_legacy_manifest( $root . '/build/' . $name, $id ) ) {
@@ -240,7 +274,7 @@ if ( ! class_exists( Store::class, false ) ) {
 			if ( null !== $before && ! is_callable( $before ) ) {
 				throw new \InvalidArgumentException( 'beforeIdentity must be callable' );
 			}
-			$manifest = Store::manifest( $root, $build );
+			$manifest = Store::manifestFast( $root, $build );
 			$runtime  = $root . '/runtime/' . $manifest['runtime'];
 			$app      = $root . '/app/' . $manifest['app'] . '/plugins/spacepress-app-' . $manifest['name'];
 			if ( ! is_file( $runtime . '/spacepress-runtime/sp/bootstrap.php' ) || ! is_file( $app . '/sp/app/schema.php' ) ) {
@@ -626,9 +660,115 @@ if ( ! class_exists( Store::class, false ) ) {
 		 * ensuring an action that raced before activation, was dropped, or was restored via rollback
 		 * is never silently lost.
 		 */
+		/**
+		 * Managed-mode plugin pruning helper for host mu-plugins (`option_active_plugins`):
+		 * drops heavy plugins that this build's compiled `capabilities` manifest proves are unused
+		 * on anonymous public frontend GET/HEAD requests (e.g. SCF when `!usesScfOnFrontend`,
+		 * Action Scheduler, MCP Adapter, and Two Factor on live visitor GETs, Polylang when
+		 * `!hasLocales`, WooCommerce when `!hasCommerce`). Pair with {@see keepUnlisted()} on
+		 * `pre_update_option_active_plugins`.
+		 *
+		 * @param list<string> $active
+		 * @return list<string>
+		 */
+		public static function filterPluginsForRequest( array $active, string $root, string $build ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+			if ( class_exists( \SpacePress\Wp\ManagedOptimizer::class, false ) ) {
+				if ( ! \SpacePress\Wp\ManagedOptimizer::isAnonymousFrontendGet() ) {
+					return $active;
+				}
+			} elseif ( ! self::isAnonymousFrontendGetEarly() ) {
+				return $active;
+			}
+			$root     = rtrim( $root, '/' );
+			$manifest = Store::manifestFast( $root, $build );
+			$schema   = $root . '/app/' . $manifest['app'] . '/plugins/spacepress-app-' . $manifest['name'] . '/sp/app/schema.php';
+			if ( ! is_file( $schema ) ) {
+				return $active;
+			}
+			$raw  = require $schema;
+			$caps = is_array( $raw['capabilities'] ?? null ) ? $raw['capabilities'] : array();
+			if ( array() === $caps ) {
+				return $active;
+			}
+			$skip = array(
+				'action-scheduler' => true,
+				'mcp-adapter'      => true,
+				'two-factor'       => true,
+			);
+			if ( ! ( $caps['usesScfOnFrontend'] ?? true ) ) {
+				$skip['secure-custom-fields']       = true;
+				$skip['advanced-custom-fields']     = true;
+				$skip['advanced-custom-fields-pro'] = true;
+			}
+			if ( ! ( $caps['hasLocales'] ?? true ) ) {
+				$skip['polylang']     = true;
+				$skip['polylang-pro'] = true;
+			}
+			if ( ! ( $caps['hasCommerce'] ?? true ) ) {
+				$skip['woocommerce'] = true;
+			}
+			return array_values(
+				array_filter(
+					$active,
+					static function ( $plugin ) use ( $skip ): bool {
+						if ( ! is_string( $plugin ) ) {
+							return false;
+						}
+						$slug = strstr( $plugin, '/', true );
+						return false === $slug || ! isset( $skip[ $slug ] );
+					}
+				)
+			);
+		}
+
+		/** Zero-dependency early check usable before `spacepress-runtime` loads. */
+		private static function isAnonymousFrontendGetEarly(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+			if ( PHP_SAPI === 'cli' || ( defined( 'WP_CLI' ) && WP_CLI )
+				|| ( defined( 'DOING_CRON' ) && DOING_CRON )
+				|| ( defined( 'DOING_AJAX' ) && DOING_AJAX )
+				|| ( defined( 'REST_REQUEST' ) && REST_REQUEST )
+				|| ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST )
+				|| ( function_exists( 'is_admin' ) && is_admin() ) ) {
+				return false;
+			}
+			$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
+			if ( 'GET' !== $method && 'HEAD' !== $method ) {
+				return false;
+			}
+			if ( ( $_SERVER['HTTP_AUTHORIZATION'] ?? '' ) !== ''
+				|| ( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '' ) !== ''
+				|| isset( $_SERVER['PHP_AUTH_USER'] ) ) {
+				return false;
+			}
+			foreach ( $_COOKIE as $name => $_ ) {
+				if ( 'zi_session' === $name || '__Host-zi_session' === $name
+					|| str_starts_with( (string) $name, 'wordpress_logged_in_' )
+					|| str_starts_with( (string) $name, 'wp-postpass_' )
+					|| str_starts_with( (string) $name, 'comment_author_' ) ) {
+					return false;
+				}
+			}
+			$uri  = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+			$path = strtolower( (string) ( parse_url( '/' . ltrim( $uri, '/' ), PHP_URL_PATH ) ?? '/' ) );
+			if ( preg_match( '#/(wp-admin|wp-json|wp-login\.php|wp-cron\.php|xmlrpc\.php|identity|__spacefast|__sp|feed)(/|$)#', $path ) === 1 ) {
+				return false;
+			}
+			return empty( $_GET['rest_route'] ) && empty( $_GET['preview'] ) && empty( $_GET['sp_preview'] ) && empty( $_GET['na_site_preview'] ) && empty( $_GET['p'] ) && empty( $_GET['page_id'] ) && empty( $_GET['s'] ) && empty( $_GET['feed'] ) && empty( $_GET['robots'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		}
+
 		public static function ensureDeferredSeed(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
 			if ( null === self::$loaded || ! empty( self::$loaded['inspect'] ) || ! self::can_defer_seed() ) {
 				return;
+			}
+			// On anonymous frontend GETs, check autoloaded options first so a clean site with no
+			// pending deploy seed avoids a cache miss / DB lookup on every single request.
+			if ( class_exists( \SpacePress\Wp\ManagedOptimizer::class, false )
+				&& \SpacePress\Wp\ManagedOptimizer::isAnonymousFrontendGet()
+				&& function_exists( 'wp_load_alloptions' ) ) {
+				$all = wp_load_alloptions();
+				if ( ! array_key_exists( self::PENDING_SEED_OPTION, $all ) ) {
+					return;
+				}
 			}
 			$entries = self::read_pending_seeds();
 			$key     = self::pending_seed_key( (string) self::$loaded['root'], (string) self::$loaded['build'] );

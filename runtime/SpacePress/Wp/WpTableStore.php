@@ -239,13 +239,17 @@ final class WpTableStore implements Store, Links {
 		$g      = $this->schema->global( $name );
 		$postId = $g['wp']['postId']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		wp_prime_option_caches( array_map( static fn ( $field ) => $postId . '_' . $field, array_keys( $g['fields'] ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$out = array();
+		$out     = array();
+		$has_scf = function_exists( 'get_field' );
 		foreach ( $g['fields'] as $field => $col ) {
 			$field_key = $g['wp']['fieldKeyPrefix'] . $field;
-			if ( get_option( $postId . '_' . $field, null ) === null ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$raw       = get_option( $postId . '_' . $field, null ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			if ( null === $raw ) {
 				continue;
 			}
-			$out[ $field ] = Scf::toStorage( $col, get_field( $field_key, $postId, false ), $field_key ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$needs_scf = in_array( (string) ( $col['type'] ?? '' ), array( 'group', 'repeater', 'blocks' ), true );
+			$value     = ( $needs_scf && $has_scf ) ? get_field( $field_key, $postId, false ) : $raw; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$out[ $field ] = Scf::toStorage( $col, $value, $field_key );
 		}
 
 		return array() === $out ? null : $out;

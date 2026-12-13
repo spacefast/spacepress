@@ -528,8 +528,12 @@ final class Purges {
 			return;
 		}
 		$plugin->app();
-		$pk = $plugin->schema->collection( $kind )['primaryKey'] ?? 'id';
-		\SpacePress\Render\Cache::written( 'update', $kind, array( $pk => $term->term_id ), null );
+		$pk  = $plugin->schema->collection( $kind )['primaryKey'] ?? 'id';
+		$row = array( $pk => $term->term_id );
+		if ( '' !== $term->slug ) {
+			$row['slug'] = $term->slug;
+		}
+		\SpacePress\Render\Cache::written( 'update', $kind, $row, null );
 		// /parent/feed/ and /parent/feed/rss2/ can both belong to terms. The parent
 		// itself did not change, but even its cached later pages link the displaced feed.
 		if ( $term->parent > 0 && preg_match( '/^' . Feeds::TYPES . '$/', $term->slug ) ) {

@@ -463,6 +463,24 @@ fn collection(out: &mut String, c: &Collection) {
         }
         let _ = writeln!(out, "            'table' => {},", php_str(&format!("sp_{}", c.table)));
     }
+    // Precomputed column alias map and non-PK unique columns so runtime queries avoid scanning columns.
+    let mut alias_entries = Vec::new();
+    let mut unique_cols = Vec::new();
+    for (col_name, col) in &c.columns {
+        for alias in &col.aliases {
+            alias_entries.push(format!("{} => {}", php_str(alias), php_str(col_name)));
+        }
+        let is_pk = c.primary_key().is_some_and(|pk| pk.name == *col_name);
+        if col.unique && !is_pk && !c.hierarchical {
+            unique_cols.push(format!("{} => true", php_str(col_name)));
+        }
+    }
+    if !alias_entries.is_empty() {
+        let _ = writeln!(out, "            'aliasMap' => [{}],", alias_entries.join(", "));
+    }
+    if !unique_cols.is_empty() {
+        let _ = writeln!(out, "            'uniqueColumns' => [{}],", unique_cols.join(", "));
+    }
     let _ = writeln!(out, "        ],");
 }
 
@@ -809,40 +827,123 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             app.not_found.as_ref().map(route).unwrap_or_else(|| "null".into())
         );
         // App routes have unique literal paths with precedence over parameter matches.
+        // Dynamic routes also carry pre-split segment descriptors and first-segment prefix buckets
+        // so AppRouter::match() avoids per-candidate explode() and linear scanning on large apps.
         let mut literal = Vec::new();
         let mut dynamic = Vec::new();
+        let mut dynamic_specs = Vec::new();
+        let mut dynamic_by_prefix: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+        let mut dynamic_wildcard: Vec<usize> = Vec::new();
+        let mut literal_page_patterns: Vec<String> = Vec::new();
         for (position, route) in app.routes.iter().enumerate() {
             if route.pattern.split('/').any(|segment| segment.starts_with([':', '*'])) {
                 dynamic.push(position.to_string());
+                let segs: Vec<&str> = if route.pattern == "/" {
+                    Vec::new()
+                } else {
+                    route.pattern.trim_matches('/').split('/').collect()
+                };
+                let catch_all = segs.last().is_some_and(|s| s.starts_with('*'));
+                let opt_catch_all = segs.last().is_some_and(|s| s.starts_with("**"));
+                let min_segs = if opt_catch_all {
+                    segs.len().saturating_sub(1)
+                } else {
+                    segs.len()
+                };
+                let seg_php = segs.iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", ");
+                dynamic_specs.push(format!(
+                    "{position} => ['segments' => [{seg_php}], 'catchAll' => {}, 'minSegs' => {min_segs}]",
+                    if catch_all { "true" } else { "false" }
+                ));
+                if let Some(first) = segs.first()
+                    && !first.starts_with([':', '*'])
+                {
+                    dynamic_by_prefix
+                        .entry((*first).to_string())
+                        .or_default()
+                        .push(position);
+                } else {
+                    dynamic_wildcard.push(position);
+                }
             } else {
                 literal.push(format!("{} => {position}", php_str(&route.pattern)));
+                if route.page.is_some() {
+                    let trimmed = route.pattern.trim_matches('/').to_string();
+                    if !trimmed.is_empty() {
+                        literal_page_patterns.push(trimmed);
+                    }
+                }
             }
         }
+        // Preserve global compile-time specificity order inside each prefix bucket by interleaving
+        // wildcard candidates with matching prefix candidates.
+        let mut by_prefix_php = Vec::new();
+        for (prefix, mut indices) in dynamic_by_prefix {
+            indices.extend(dynamic_wildcard.iter().copied());
+            indices.sort_unstable();
+            indices.dedup();
+            let list = indices.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+            by_prefix_php.push(format!("{} => [{list}]", php_str(&prefix)));
+        }
+        let wildcard_php = dynamic_wildcard
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
         let _ = writeln!(
             out,
-            "        'routeIndex' => ['literal' => [{}], 'dynamic' => [{}]],",
+            "        'routeIndex' => ['literal' => [{}], 'dynamic' => [{}], 'dynamicSpecs' => [{}], 'dynamicByPrefix' => [{}], 'dynamicWildcard' => [{wildcard_php}]],",
             literal.join(", "),
-            dynamic.join(", ")
+            dynamic.join(", "),
+            dynamic_specs.join(", "),
+            by_prefix_php.join(", "),
         );
+        // Precompute PublicFiles::routes_fingerprint() hash at compile time.
+        literal_page_patterns.sort();
+        literal_page_patterns.dedup();
+        let fp_json = serde_json::to_string(&literal_page_patterns).unwrap_or_else(|_| "[]".into());
+        let fp_hash = {
+            use sha2::{Digest, Sha256};
+            crate::hex(Sha256::digest(fp_json.as_bytes()))
+        };
+        let _ = writeln!(out, "        'routesFingerprint' => {},", php_str(&fp_hash));
         let mut purge_routes = std::collections::BTreeMap::<String, Vec<&str>>::new();
+        let mut purge_patterns = std::collections::BTreeMap::<String, Vec<serde_json::Value>>::new();
         let mut option_names = std::collections::BTreeSet::new();
         for route in &app.routes {
             let Some(plan) = &route.plan else { continue };
             if matches!(plan.class, crate::schema::CacheClass::RequestPrivate) {
                 continue;
             }
+            let is_literal = route.pattern.split('/').all(|part| !part.starts_with([':', '*']));
             for dep in &plan.dependencies {
                 if let crate::schema::RouteDependency::Option { name } = dep {
                     option_names.insert(name);
                 }
-                if route.pattern.split('/').all(|part| !part.starts_with([':', '*']))
-                    && let Some(key) = dep.purge_key()
-                {
+                if is_literal && let Some(key) = dep.purge_key() {
                     let routes = purge_routes.entry(key).or_default();
                     if !routes.contains(&route.pattern.as_str()) {
                         routes.push(&route.pattern);
                     }
                 }
+            }
+            // Dynamic single-item routes covered by fixedPurge: emit exact purgePatterns so writes
+            // expand old + new item URLs in O(1) without touching sp__app_reads.
+            if !is_literal
+                && plan.fixed_purge
+                && let Some((collection, bindings)) = &route.kind
+            {
+                let map: serde_json::Map<String, serde_json::Value> = bindings
+                    .iter()
+                    .map(|(field, param)| (field.clone(), serde_json::Value::String(param.clone())))
+                    .collect();
+                purge_patterns
+                    .entry(collection.clone())
+                    .or_default()
+                    .push(serde_json::json!({
+                        "pattern": route.pattern,
+                        "bindings": map,
+                    }));
             }
         }
         if !purge_routes.is_empty() {
@@ -850,6 +951,13 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 out,
                 "        'purgeRoutes' => {},",
                 php_json(&serde_json::json!(purge_routes))
+            );
+        }
+        if !purge_patterns.is_empty() {
+            let _ = writeln!(
+                out,
+                "        'purgePatterns' => {},",
+                php_json(&serde_json::json!(purge_patterns))
             );
         }
         if !option_names.is_empty() {
@@ -1049,6 +1157,126 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             let _ = writeln!(out, "        {} => {},", php_str(id), php_json(dashboard));
         }
         out.push_str("    ],\n");
+    }
+    // Compile-time capabilities manifest: lets managed mode disable unused WordPress internals,
+    // skip cold hooks/plugins on anonymous frontend GETs, and avoid runtime schema scans.
+    if let Some(app) = &schema.app {
+        let has_app = true;
+        let has_post_backed = schema
+            .collections
+            .values()
+            .any(|c| c.taxonomy.is_none() && c.editor && !c.auth);
+        let has_taxonomies = schema.collections.values().any(|c| c.taxonomy.is_some());
+        let has_comments = schema.collections.values().any(|c| c.comments);
+        let has_feeds = schema.has_native_posts() || schema.collections.values().any(|c| c.url.is_some());
+        let has_content_pages = !app.content.is_empty();
+        let has_search = schema.collections.values().any(|c| {
+            c.columns.values().any(|col| {
+                col.searchable == Some(true)
+                    || (col.searchable.is_none()
+                        && !col.system
+                        && col.enum_values.is_none()
+                        && matches!(col.ty, crate::schema::ColType::Text | crate::schema::ColType::RichText))
+            })
+        });
+        let has_blocks = !schema.blocks.is_empty()
+            || has_content_pages
+            || schema.collections.values().any(|c| {
+                c.columns.values().any(|col| {
+                    matches!(
+                        col.ty,
+                        crate::schema::ColType::Blocks | crate::schema::ColType::RichText
+                    )
+                })
+            });
+        let has_theme_chrome = app
+            .routes
+            .iter()
+            .chain(app.not_found.iter())
+            .chain(app.login.iter())
+            .any(|r| {
+                if r.page.is_none() {
+                    return false;
+                }
+                let mut template = "theme";
+                for p in r.layouts.iter().chain(r.page.iter()) {
+                    if let Some(t) = app.files.get(p).and_then(|f| f.template.as_deref()) {
+                        template = t;
+                    }
+                }
+                template != "blank"
+            });
+        let uses_scf_on_frontend = schema.runtime_schema.is_some()
+            || schema.collections.values().any(|c| {
+                c.editor
+                    && !c.auth
+                    && c.columns.values().any(|col| {
+                        matches!(
+                            col.ty,
+                            crate::schema::ColType::Group
+                                | crate::schema::ColType::Repeater
+                                | crate::schema::ColType::Blocks
+                        )
+                    })
+            })
+            || schema.globals.values().any(|g| {
+                g.fields.values().any(|col| {
+                    matches!(
+                        col.ty,
+                        crate::schema::ColType::Group
+                            | crate::schema::ColType::Repeater
+                            | crate::schema::ColType::Blocks
+                    )
+                })
+            });
+        let has_scalar_only_globals = !schema.globals.is_empty()
+            && schema.globals.values().all(|g| {
+                !g.fields.values().any(|col| {
+                    matches!(
+                        col.ty,
+                        crate::schema::ColType::Group
+                            | crate::schema::ColType::Repeater
+                            | crate::schema::ColType::Blocks
+                    )
+                })
+            });
+        let has_prebuilt = app.routes.iter().any(|r| r.prerender);
+        let has_media = !schema.files.is_empty()
+            || schema.collections.values().any(|c| {
+                c.columns.values().any(|col| {
+                    matches!(
+                        col.ty,
+                        crate::schema::ColType::Media | crate::schema::ColType::MediaList
+                    )
+                })
+            });
+        let has_auth = schema.collections.values().any(|c| c.auth);
+        let caps = serde_json::json!({
+            "hasApp": has_app,
+            "ownsFrontend": has_app && schema.frontend.is_none(),
+            "hasPostBackedCollections": has_post_backed,
+            "hasTaxonomies": has_taxonomies,
+            "hasGlobals": !schema.globals.is_empty(),
+            "hasScalarOnlyGlobals": has_scalar_only_globals,
+            "hasAuth": has_auth,
+            "hasCommerce": schema.store.is_some(),
+            "hasLocales": schema.locales.is_some(),
+            "hasComments": has_comments,
+            "hasFeeds": has_feeds,
+            "hasSearch": has_search,
+            "hasBlocks": has_blocks,
+            "hasThemeChrome": has_theme_chrome,
+            "hasWpHooks": !schema.wp_hooks.is_empty(),
+            "hasJobs": !schema.jobs.is_empty(),
+            "hasPrebuilt": has_prebuilt,
+            "hasMedia": has_media,
+            "hasIslands": !schema.islands.is_empty(),
+            "hasReactIslands": !schema.react_islands.is_empty(),
+            "hasContentPages": has_content_pages,
+            "hasNativePosts": schema.has_native_posts(),
+            "usesScfOnFrontend": uses_scf_on_frontend,
+        });
+        let _ = writeln!(out, "    'capabilities' => {},", php_json(&caps));
     }
     out.push_str("];\n");
     out

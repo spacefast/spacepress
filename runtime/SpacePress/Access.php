@@ -33,6 +33,7 @@ final class Access {
 	public static function clearCache(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		self::$cache = array();
 		Seam::clear_cache();
+		Db::clearReadCache();
 	}
 
 	/** @return array{read: array, create: array, update: array, delete: array, restore: array, purge: array} */
@@ -87,6 +88,9 @@ final class Access {
 
 					return $cached['result'];
 				}
+			}
+			if ( is_string( $slot ) ) {
+				App::ensureFunction( $slot );
 			}
 			$fn  = is_string( $slot ) ? '\\SpacePressApp\\' . $slot : $slot;
 			$ctx = array(

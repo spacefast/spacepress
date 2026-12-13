@@ -7,9 +7,13 @@ use std::collections::BTreeSet;
 
 pub(super) fn list_fields(f: &Func) -> Option<(Span, BTreeSet<String>)> {
     let FnBody::Block(stmts) = &f.body else { return None };
-    let [
-        before @ ..,
-        Stmt::Decl {
+    let (Stmt::Return(Some(rendered), _), prefix) = stmts.split_last()? else {
+        return None;
+    };
+    // Find a `const list = await db.<kind>.list(...)` anywhere in the top-level const prefix
+    // (allowing sibling `const` queries like `const settings = await db.globals.site.get()`).
+    for (idx, stmt) in prefix.iter().enumerate() {
+        let Stmt::Decl {
             kind: DeclKind::Const,
             pat: Pat::Id(list, _),
             init: Some(Expr {
@@ -17,40 +21,49 @@ pub(super) fn list_fields(f: &Func) -> Option<(Span, BTreeSet<String>)> {
                 ..
             }),
             ..
-        },
-        Stmt::Return(Some(rendered), _),
-    ] = stmts.as_slice()
-    else {
-        return None;
-    };
-    let ExprKind::Call { callee, .. } = &query.kind else {
-        return None;
-    };
-    let ExprKind::Member { prop, .. } = &callee.kind else {
-        return None;
-    };
-    if !matches!(prop.as_str(), "list" | "findMany") {
-        return None;
-    }
-    // In particular, no closure created before the query may capture the array.
-    for stmt in before {
-        let Stmt::Decl {
-            kind: DeclKind::Const,
-            pat: Pat::Id(_, _),
-            init: Some(init),
-            ..
         } = stmt
         else {
-            return None;
+            continue;
         };
-        Reads::new(list).expr(init)?;
+        let ExprKind::Call { callee, .. } = &query.kind else {
+            continue;
+        };
+        let ExprKind::Member { prop, .. } = &callee.kind else {
+            continue;
+        };
+        if !matches!(prop.as_str(), "list" | "findMany") {
+            continue;
+        }
+        // Every other statement in the prefix must be a `const` declaration that doesn't escape `list`.
+        let mut valid_prefix = true;
+        for (other_idx, other) in prefix.iter().enumerate() {
+            if other_idx == idx {
+                continue;
+            }
+            let Stmt::Decl {
+                kind: DeclKind::Const,
+                pat: Pat::Id(_, _),
+                init: Some(init),
+                ..
+            } = other
+            else {
+                valid_prefix = false;
+                break;
+            };
+            if Reads::new(list).expr(init).is_none() {
+                valid_prefix = false;
+                break;
+            }
+        }
+        if !valid_prefix {
+            continue;
+        }
+        let mut reads = Reads::new(list);
+        if reads.expr(rendered).is_some() && reads.maps == 1 && !reads.fields.is_empty() {
+            return Some((query.span, reads.fields));
+        }
     }
-    let mut reads = Reads::new(list);
-    reads.expr(rendered)?;
-    if reads.maps != 1 || reads.fields.is_empty() {
-        return None;
-    }
-    Some((query.span, reads.fields))
+    None
 }
 
 struct Reads<'a> {

@@ -102,6 +102,7 @@ fn two_builds_share_one_runtime_tree_and_collect_only_unreferenced_trees() {
         doomed,
         vec![
             root.join("build").join(format!("{}.json", first.build_id)),
+            root.join("build").join(format!("{}.php", first.build_id)),
             root.join("app").join(&first.app_hash),
         ]
     );
@@ -113,7 +114,10 @@ fn two_builds_share_one_runtime_tree_and_collect_only_unreferenced_trees() {
         runtime.is_dir(),
         "the shared runtime stays while a kept build references it"
     );
-    assert_eq!(entries(&root.join("build")), vec![format!("{}.json", second.build_id)]);
+    assert_eq!(
+        entries(&root.join("build")),
+        vec![format!("{}.json", second.build_id), format!("{}.php", second.build_id),]
+    );
 
     // An unknown or tampered kept build fails instead of collecting around it.
     assert!(spacepress::host::store_gc(&root, &["0".repeat(64).as_str()], true).is_err());

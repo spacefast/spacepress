@@ -543,7 +543,10 @@ impl Compiler<'_, '_> {
         if name == "LoginForm" {
             self.route_private();
         }
-        if !matches!(name, "CollectionLoop" | "FileList" | "Link" | "Pagination" | "Search") {
+        if !matches!(
+            name,
+            "CollectionLoop" | "FileList" | "Html" | "Image" | "Link" | "Pagination" | "Search"
+        ) {
             self.route_opaque(name);
         }
         let ExprKind::Object(fields) = &props.kind else {

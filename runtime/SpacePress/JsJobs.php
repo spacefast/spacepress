@@ -147,14 +147,35 @@ final class JsJobs {
 	}
 
 	/**
+	 * Fast-path `await` for synchronous runtime calls (`db.*`, `globals.*`, etc.) that produce a
+	 * directly settled value: avoids allocating `JsPromise`, `Closure`, and `SplQueue` entries when
+	 * outside a Fiber and no microtasks are queued, while preserving exact ES2019 semantics otherwise.
+	 */
+	public static function sync( mixed $value ): mixed {
+		if ( \Fiber::getCurrent() !== null ) {
+			return self::await( $value );
+		}
+		if ( null !== self::$queue && ! self::$queue->isEmpty() ) {
+			self::drain();
+		}
+		return $value;
+	}
+
+	/**
 	 * `await value`. Inside an async body this suspends its fiber until the promise settles
 	 * (one job for a non-promise, as specified since ES2019). At the root it drives the queue.
 	 */
 	public static function await( mixed $value, string $site = '' ): mixed {
-		$promise = JsPromise::from( $value );
 		if ( '' !== $site ) {
 			self::$last_site = $site;
 		}
+		if ( \Fiber::getCurrent() === null
+			&& ( null === self::$queue || self::$queue->isEmpty() )
+			&& $value instanceof JsPromise
+			&& JsPromise::FULFILLED === $value->state ) {
+			return $value->result;
+		}
+		$promise = JsPromise::from( $value );
 		if ( \Fiber::getCurrent() !== null ) {
 			[$rejected, $result] = \Fiber::suspend( $promise );
 			if ( $rejected ) {

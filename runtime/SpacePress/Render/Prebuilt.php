@@ -74,7 +74,7 @@ final class Prebuilt {
 	public static function boot( Plugin $plugin ): void {
 		$app = $plugin->schema->app();
 		// A build mounted to inspect serves no page and schedules no build of them.
-		if ( ! is_array( $app ) || ! $app['hasPrebuilt'] || \SpacePress\Wp\Runtime::inspecting() ) {
+		if ( ! is_array( $app ) || ! ( $app['hasPrebuilt'] ?? false ) || \SpacePress\Wp\Runtime::inspecting() ) {
 			return;
 		}
 		self::$plugin = $plugin;
@@ -99,6 +99,11 @@ final class Prebuilt {
 		add_action(
 			'init',
 			static function (): void {
+				// Avoid querying the non-autoloaded `sp_prebuilt_<hash>` option on anonymous visitor GETs
+				// in managed mode; prebuilds are scheduled on deploy, admin, cron, or write requests.
+				if ( \SpacePress\Wp\ManagedOptimizer::enabled() && \SpacePress\Wp\ManagedOptimizer::isAnonymousFrontendGet() ) {
+					return;
+				}
 				if ( self::$plugin?->unavailable() !== null || ! function_exists( 'as_enqueue_async_action' ) ) {
 					return;
 				}
@@ -141,6 +146,7 @@ final class Prebuilt {
 			self::remove( self::dir() );
 		}
 		delete_option( self::option() );
+		\SpacePress\Wp\NginxStatic::revoke();
 	}
 
 	/** Prebuilt files are served here and kept current: the build is `output: "server"` with a prebuilt page. */
@@ -196,12 +202,32 @@ final class Prebuilt {
 			'app'     => $manifest['app'],
 			'runtime' => $manifest['runtime'],
 		);
+		// Read raw `active_plugins` from `wp_load_alloptions()` so request-time managed plugin
+		// pruning (`option_active_plugins`) never splits `build_id()` between CLI/cron prebuilds
+		// and anonymous frontend GET requests, while still invalidating on real plugin changes.
+		$alloptions   = wp_load_alloptions();
+		$raw_plugins  = isset( $alloptions['active_plugins'] ) ? (array) maybe_unserialize( $alloptions['active_plugins'] ) : (array) get_option( 'active_plugins', array() );
+		$raw_sitewide = (array) get_site_option( 'active_sitewide_plugins', array() );
+		// On managed live requests, the app + runtime trees are content-addressed SHA-256 hashes:
+		// avoid `wp_get_mu_plugins()` directory scanning while still keying on autoloaded plugins + theme version.
+		if ( null !== $trees && \SpacePress\Wp\Runtime::managed() ) {
+			$plugins = array( ...$raw_plugins, ...array_keys( $raw_sitewide ) );
+			sort( $plugins );
+			return $id = hash(
+				'sha256',
+				'app:' . $trees['app']
+				. "\nruntime:" . $trees['runtime']
+				. "\nwp:" . get_bloginfo( 'version' )
+				. "\ntheme:" . (string) get_option( 'stylesheet' ) . ':' . (string) wp_get_theme()->get( 'Version' )
+				. "\nplugins:" . implode( ',', $plugins )
+			); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found
+		}
 		$key      = array(
 			$trees ?? ( defined( 'SP_RUNTIME_HASH' ) ? SP_RUNTIME_HASH : '' ),
 			get_bloginfo( 'version' ),
 			get_option( 'stylesheet' ),
-			get_option( 'active_plugins' ),
-			get_site_option( 'active_sitewide_plugins' ),
+			$raw_plugins,
+			$raw_sitewide,
 			wp_get_mu_plugins(),
 		);
 		$map_hash = '-';
@@ -209,6 +235,13 @@ final class Prebuilt {
 			$root = self::$plugin->dir . '/sp/app/';
 			foreach ( self::COMPILED_FILES as $file ) {
 				$key[] = array( @filesize( $root . $file ), @filemtime( $root . $file ) );
+			}
+			if ( is_dir( $root . 'chunks' ) ) {
+				$chunks = glob( $root . 'chunks/*.php' ) ?: array();
+				sort( $chunks );
+				foreach ( $chunks as $chunk ) {
+					$key[] = array( basename( $chunk ), @filesize( $chunk ), @filemtime( $chunk ) );
+				}
 			}
 			$map_hash = PublicFiles::manifestHash( self::$plugin ) ?? '-';
 			$key[]    = $map_hash;
@@ -240,13 +273,23 @@ final class Prebuilt {
 				$path = self::$plugin->dir . '/sp/app/' . $file;
 				hash_update( $hash, $file . ':' . ( is_file( $path ) ? (string) hash_file( 'sha256', $path ) : '-' ) . "\n" );
 			}
+			$chunks_dir = self::$plugin->dir . '/sp/app/chunks';
+			if ( is_dir( $chunks_dir ) ) {
+				$chunks = glob( $chunks_dir . '/*.php' ) ?: array();
+				sort( $chunks );
+				foreach ( $chunks as $chunk ) {
+					hash_update( $hash, 'chunks/' . basename( $chunk ) . ':' . (string) hash_file( 'sha256', $chunk ) . "\n" );
+				}
+			}
 			hash_update( $hash, 'public-files:' . $map_hash . "\n" );
 			hash_update( $hash, 'runtime:' . ( defined( 'SP_RUNTIME_HASH' ) ? SP_RUNTIME_HASH : \SpacePress\Wp\Runtime::VERSION ) . "\n" );
 		}
 		// WordPress, the theme and the active plugins write the document's head and assets.
 		hash_update( $hash, 'wp:' . get_bloginfo( 'version' ) . ':' . get_option( 'stylesheet' ) . ':' . (string) wp_get_theme()->get( 'Version' ) . "\n" );
 		// Network-activated plugins, must-use plugins and drop-ins write page heads too.
-		$plugins = array( ...(array) get_option( 'active_plugins', array() ), ...array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) );
+		$alloptions = wp_load_alloptions();
+		$raw_active = isset( $alloptions['active_plugins'] ) ? (array) maybe_unserialize( $alloptions['active_plugins'] ) : (array) get_option( 'active_plugins', array() );
+		$plugins    = array( ...$raw_active, ...array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) );
 		$plugins = array_values( array_unique( $plugins ) );
 		sort( $plugins );
 		foreach ( wp_get_mu_plugins() as $mu ) {
@@ -369,6 +412,7 @@ final class Prebuilt {
 			if ( ! is_string( $fn ) ) {
 				continue;
 			}
+			\SpacePress\App::ensureFunction( $fn );
 			$callable = '\\SpacePressApp\\' . $fn;
 			$list     = Seam::asViewer( $anonymous, static fn () => Seam::toPhp( \SpacePress\JsJobs::await( $callable( new \SpacePress\JsObject() ) ) ) );
 			foreach ( is_array( $list ) ? $list : array() as $i => $params ) {
@@ -649,6 +693,16 @@ final class Prebuilt {
 			fclose( $handle );
 			return;
 		}
+		// Check conditional ETag BEFORE sending public/edge cache headers: WP Cloud edge & Batcache
+		// must never store an empty 304 and replay it to visitors without If-None-Match.
+		if ( \SpacePress\Validator::matches( $etag ) ) {
+			fclose( $handle );
+			http_response_code( 304 );
+			Cache::send( Cache::PRIVATE );
+			header( 'X-SpacePress-Prebuilt: 1' );
+			header( 'ETag: ' . $etag );
+			exit;
+		}
 		[$control] = Cache::policy( 200, true, false );
 		Cache::send( $control );
 		header( 'X-SpacePress-Prebuilt: 1' );
@@ -664,14 +718,7 @@ final class Prebuilt {
 		if ( '' !== $signal ) {
 			header( 'Content-Signal: ' . $signal );
 		}
-		// The content's own validator: a client (or edge) that holds it gets an empty 304. The gates
-		// above already decided the file is what this request would get.
 		header( 'ETag: ' . $etag );
-		if ( \SpacePress\Validator::matches( $etag ) ) {
-			fclose( $handle );
-			http_response_code( 304 );
-			exit;
-		}
 		header( 'Content-Length: ' . (string) $stat['size'] );
 		if ( ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) !== 'HEAD' ) {
 			// PHP 8.5 can allocate the entire file in fpassthru(), exceeding a bounded request's memory.
@@ -704,10 +751,15 @@ final class Prebuilt {
 		} else {
 			// A path no longer listed (an unpublished item, a value staticParams dropped) loses
 			// its files and is not built again.
+			$removed = array();
 			foreach ( array_diff( $paths, $listed ) as $gone ) {
+				$removed[] = (string) $gone;
 				foreach ( self::files( (string) $gone ) as $file ) {
 					@unlink( $file );
 				}
+			}
+			if ( array() !== $removed ) {
+				\SpacePress\Wp\NginxStatic::purgePaths( $removed );
 			}
 			$paths = array_values( array_intersect( $paths, $listed ) );
 		}
@@ -731,6 +783,12 @@ final class Prebuilt {
 				);
 				return;
 			}
+		}
+		// Flip the Atomic/Nginx static symlink only after the batch completes so visitors never see
+		// a half-populated `v/<build>` directory.
+		if ( array() === $rest && self::forgotten() < $began && \SpacePress\Wp\NginxStatic::allowsPublicMirror( $plugin ) ) {
+			\SpacePress\Wp\NginxStatic::activateBuild( self::build_id() );
+			\SpacePress\Wp\NginxStatic::publishAssetPool( $plugin );
 		}
 		// A forget() since this build began dropped its files and state: the next request schedules
 		// a full build again, so nothing is recorded.
@@ -783,6 +841,7 @@ final class Prebuilt {
 		if ( 200 !== $code || '' !== $refused || wp_remote_retrieve_header( $page, 'set-cookie' ) !== '' ) {
 			@unlink( $html );
 			@unlink( $md );
+			\SpacePress\Wp\NginxStatic::purgePaths( array( $path ) );
 			if ( self::UNRECORDED === $refused ) {
 				error_log( "SpacePress: $path is prebuilt, but the page cache's read index could not record its render (an address longer than the index holds?), so no write would rebuild its file; it renders per request instead" );
 			} elseif ( '' !== $refused ) {
@@ -807,8 +866,12 @@ final class Prebuilt {
 			&& wp_remote_retrieve_header( $markdown, 'x-spacepress-prerendered' ) === '1'
 			&& wp_remote_retrieve_header( $markdown, strtolower( self::REFUSED ) ) === ''
 			&& wp_remote_retrieve_header( $markdown, 'set-cookie' ) === '';
-		if ( ! self::write( $html, (string) wp_remote_retrieve_body( $page ), $path, $started ) ) {
+		$body_html = (string) wp_remote_retrieve_body( $page );
+		if ( ! self::write( $html, $body_html, $path, $started ) ) {
 			return true;
+		}
+		if ( null !== self::$plugin && \SpacePress\Wp\NginxStatic::allowsPublicMirror( self::$plugin ) ) {
+			\SpacePress\Wp\NginxStatic::writePage( self::$plugin, self::build_id(), $path, $body_html );
 		}
 		if ( ! $twin_ok || ! self::write( $md, (string) wp_remote_retrieve_body( $markdown ), $path, $started ) ) {
 			@unlink( $md );

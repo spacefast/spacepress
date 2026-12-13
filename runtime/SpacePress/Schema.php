@@ -98,10 +98,17 @@ final class Schema {
 	 * @return array<string, mixed>
 	 */
 	public static function resolveAliases( array $spec, array $data, string $ptr = '' ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$map = array();
-		foreach ( $spec['columns'] ?? array() as $name => $col ) {
-			foreach ( $col['aliases'] ?? array() as $alias ) {
-				$map[ (string) $alias ] = (string) $name;
+		if ( array() === $data ) {
+			return $data;
+		}
+		if ( array_key_exists( 'aliasMap', $spec ) ) {
+			$map = $spec['aliasMap'];
+		} else {
+			$map = array();
+			foreach ( $spec['columns'] ?? array() as $name => $col ) {
+				foreach ( $col['aliases'] ?? array() as $alias ) {
+					$map[ (string) $alias ] = (string) $name;
+				}
 			}
 		}
 		if ( array() === $map ) {
@@ -128,8 +135,24 @@ final class Schema {
 		return $this->raw['collections'] ?? array();
 	}
 
+	/** @return array<string, bool> Compile-time capability flags for managed-mode optimization. */
+	public function capabilities(): array {
+		if ( is_array( $this->raw['capabilities'] ?? null ) ) {
+			return $this->raw['capabilities'];
+		}
+		return is_array( $this->raw['app']['capabilities'] ?? null ) ? $this->raw['app']['capabilities'] : array();
+	}
+
+	public function capability( string $name, bool $default = false ): bool {
+		$caps = $this->capabilities();
+		return (bool) ( $caps[ $name ] ?? $default );
+	}
+
 	/** Whether this app declares or uses WordPress's native `posts` collection. */
 	public function has_native_posts(): bool {
+		if ( isset( $this->raw['capabilities']['hasNativePosts'] ) ) {
+			return (bool) $this->raw['capabilities']['hasNativePosts'];
+		}
 		foreach ( $this->collections() as $collection ) {
 			if ( true === ( $collection['native'] ?? false ) && 'post' === ( $collection['wp']['postType'] ?? null ) ) {
 				return true;

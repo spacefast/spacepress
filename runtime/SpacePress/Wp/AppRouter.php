@@ -60,6 +60,8 @@ final class AppRouter {
 		}
 		self::$instance = new self( $plugin, $app );
 		add_filter( 'do_parse_request', array( self::$instance, 'handlers' ), 0 );
+		// Late priority so PublicFiles (0), AgentSkills (1), and MarkdownTwins (1) run first.
+		add_filter( 'do_parse_request', array( self::$instance, 'skipMainQuery' ), PHP_INT_MAX );
 		// wp-login.php's sign-in view, once wp-login.php has decided what it shows: `login.tsx`, or
 		// the sign-in block template an owner edited in the Site Editor.
 		add_filter( 'wp_login_errors', array( self::$instance, 'login' ), PHP_INT_MAX, 2 );
@@ -106,6 +108,10 @@ final class AppRouter {
 	private array $preloads = array();
 	/** This response's `Cache-Control`: private unless serve() found it shareable. */
 	private string $cacheControl = 'private, no-store, max-age=0'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** Whether `skipMainQuery()` already short-circuited WordPress rewrite parsing + main WP_Query for this request. */
+	private bool $early_claimed = false;
+	/** Whether `path()` unwrapped an internal Atomic Nginx static-miss URI (`/wp-content/uploads/c/...`). */
+	private bool $rewritten_miss = false;
 
 	public static function instance(): ?self {
 		return self::$instance;
@@ -150,12 +156,35 @@ final class AppRouter {
 				'params' => array(),
 			);
 		}
-		// The compiler preserves specificity order in the dynamic list.
-		foreach ( $index['dynamic'] as $candidate ) {
-			$route   = $routes[ $candidate ];
-			$pattern = '/' === $route['pattern'] ? array() : explode( '/', trim( (string) $route['pattern'], '/' ) );
-			$params  = array();
-			$ok      = true;
+		// The compiler preserves specificity order in the dynamic list and emits pre-split
+		// `dynamicSpecs` + first-segment `dynamicByPrefix` buckets so large apps match in O(1)
+		// bucket lookup without per-candidate explode().
+		$specs      = $index['dynamicSpecs'] ?? null;
+		$by_prefix  = $index['dynamicByPrefix'] ?? null;
+		$candidates = $index['dynamic'];
+		if ( is_array( $by_prefix ) ) {
+			$first      = $segments[0] ?? null;
+			$candidates = null !== $first && isset( $by_prefix[ $first ] )
+				? $by_prefix[ $first ]
+				: ( $index['dynamicWildcard'] ?? $index['dynamic'] );
+		}
+		$seg_count = count( $segments );
+		foreach ( $candidates as $candidate ) {
+			$route = $routes[ $candidate ];
+			if ( is_array( $specs ) && isset( $specs[ $candidate ] ) ) {
+				$spec     = $specs[ $candidate ];
+				$catchAll = (bool) $spec['catchAll']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
+				if ( $seg_count < (int) $spec['minSegs'] || ( ! $catchAll && $seg_count !== count( $spec['segments'] ) ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
+					continue;
+				}
+				$pattern = $spec['segments'];
+			} else {
+				$pattern  = '/' === $route['pattern'] ? array() : explode( '/', trim( (string) $route['pattern'], '/' ) );
+				$last     = end( $pattern );
+				$catchAll = is_string( $last ) && str_starts_with( $last, '*' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			}
+			$params = array();
+			$ok     = true;
 			foreach ( $pattern as $i => $part ) {
 				if ( str_starts_with( $part, '**' ) || str_starts_with( $part, '*' ) ) {
 					$rest = array_slice( $segments, $i );
@@ -176,9 +205,7 @@ final class AppRouter {
 					break;
 				}
 			}
-			$last     = end( $pattern );
-			$catchAll = is_string( $last ) && str_starts_with( $last, '*' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			if ( $ok && ( $catchAll || count( $pattern ) === count( $segments ) ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			if ( $ok && ( $catchAll || count( $pattern ) === $seg_count ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				return array(
 					'route'  => $route,
 					'params' => $params,
@@ -241,6 +268,14 @@ final class AppRouter {
 
 	private function path(): ?string {
 		$path = self::requestPath();
+		// When Atomic Nginx with `static_file_404=wordpress` falls back to PHP on a missing
+		// rewritten uploads static target (`/wp-content/uploads/c/...`), unwrap back to the
+		// canonical SpacePress route path so normal routing and access guards run.
+		$unwrapped = NginxStatic::unwrapRewrittenPath( $path );
+		if ( null !== $unwrapped ) {
+			$this->rewritten_miss = true;
+			$path                 = $unwrapped;
+		}
 		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
 		if ( '' !== $base ) {
 			if ( $path !== $base && ! str_starts_with( $path, $base . '/' ) ) {
@@ -422,6 +457,89 @@ final class AppRouter {
 
 	// ------------------------------------------------------------------ HTTP handlers
 
+	/**
+	 * Whether a matched `sp/app/` GET/HEAD page can safely skip `WP::parse_request()` (rewrite-rule
+	 * regex scanning) and the wasted main `WP_Query` SQL round-trip before `template_redirect`.
+	 *
+	 * @param array<string, mixed> $route
+	 */
+	private function can_skip_main_query( string $path, array $route ): bool {
+		if ( is_admin() || wp_doing_ajax() || wp_doing_cron() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
+			return false;
+		}
+		if ( $this->root_kind( $route ) || null !== ( $route['kind'] ?? null ) ) {
+			return false;
+		}
+		if ( $this->plugin->schema->commerce() !== null || $this->plugin->schema->locales() !== null ) {
+			return false;
+		}
+		if ( str_starts_with( $path, '/.well-known/' ) || PublicFiles::serves( $this->plugin, $path ) ) {
+			return false;
+		}
+		if ( str_ends_with( $path, '.md' ) || str_ends_with( $path, '/feed' ) || str_ends_with( $path, '/feed/' )
+			|| str_ends_with( $path, '/embed' ) || str_ends_with( $path, '/embed/' )
+			|| str_ends_with( $path, '/trackback' ) || str_ends_with( $path, '/trackback/' )
+			|| '/robots.txt' === $path || '/favicon.ico' === $path ) {
+			return false;
+		}
+		// Never skip on Markdown content negotiation (MarkdownTwins strips `.md` in negotiate()).
+		if ( stripos( (string) ( $_SERVER['HTTP_ACCEPT'] ?? '' ), 'text/markdown' ) !== false ) {
+			return false;
+		}
+		// Any query parameter not explicitly declared by this page's `export const search` could be a
+		// WordPress core or plugin query var (`?p=`, `?s=`, `?post_type=`, `?sitemap=`, etc.): let WP parse it.
+		if ( array() !== $_GET ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$file     = $this->file( $route['page'] ?? null );
+			$declared = is_array( $file['search'] ?? null ) ? $file['search'] : array();
+			if ( array_diff_key( $_GET, $declared ) !== array() ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** Late `do_parse_request` hook: skip WordPress rewrite scan + main WP_Query on clean `sp/app/` GET/HEAD pages. */
+	public function skipMainQuery( bool $parse ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		if ( ! $parse || ! empty( $_GET['rest_route'] ) || ! empty( $_POST['rest_route'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing
+			return $parse;
+		}
+		$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
+		if ( 'GET' !== $method && 'HEAD' !== $method ) {
+			return $parse;
+		}
+		$path = $this->path();
+		if ( null === $path || $this->reserved( $path ) ) {
+			return $parse;
+		}
+		$match = $this->match_path( $path );
+		if ( null === $match ) {
+			return $parse;
+		}
+		$route = $match['route'];
+		if ( ( $route['page'] ?? null ) === null || ! $this->can_skip_main_query( $path, $route ) ) {
+			return $parse;
+		}
+		$this->early_claimed = true;
+		$is_root             = '/' === $route['pattern'];
+		add_filter(
+			'posts_pre_query',
+			static function ( mixed $posts, \WP_Query $query ) use ( $is_root ): mixed {
+				if ( null === $posts && $query->is_main_query() ) {
+					$query->is_home       = $is_root;
+					$query->is_404        = false;
+					$query->found_posts   = 0;
+					$query->max_num_pages = 0;
+					return array();
+				}
+				return $posts;
+			},
+			PHP_INT_MAX,
+			2
+		);
+		add_filter( 'pre_handle_404', '__return_true', PHP_INT_MAX );
+		return false;
+	}
+
 	/** `route.ts` (every method) and a page's own handlers (methods other than GET/HEAD). */
 	public function handlers( bool $parse ): bool {
 		if ( ! $parse ) {
@@ -581,7 +699,7 @@ final class AppRouter {
 		}
 		// The root route is the front page only: `/` also carries `?p=`, `?s=` and other queries
 		// WordPress resolves itself.
-		if ( '/' === $match['route']['pattern'] && ! ( is_front_page() || is_home() ) ) {
+		if ( '/' === $match['route']['pattern'] && ! $this->early_claimed && ! ( is_front_page() || is_home() ) ) {
 			return;
 		}
 		// A page serving a kind at the site root (`url: "/:path"`) takes a path only when it names
@@ -974,7 +1092,9 @@ final class AppRouter {
 							throw Halt::notFoundSignal();
 						}
 					}
-					return Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
+					return \SpacePress\Db::withReadMemo(
+						fn (): array => Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() ) )
+					);
 				},
 				$reads,
 				$also
@@ -1011,7 +1131,7 @@ final class AppRouter {
 		// purge its URL.
 		// A page a form came back to (`?_flash=`), or one that ran a search, shows that visitor's
 		// result: never shared, never recorded for purges.
-		$anonymous                     = null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
+		$anonymous                     = ! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
 			&& ! \SpacePress\Render\Forms::marked() && ! \SpacePress\Render\SearchView::marked() && ! \SpacePress\Render\LoginView::private()
 			&& \SpacePress\Render\Cache::shareable( $uri, $declared );
 		[$this->cacheControl, $shared] = \SpacePress\Render\Cache::policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -1465,11 +1585,13 @@ final class AppRouter {
 		foreach ( $wrap ? array( ...$layouts, $page ) : array( $page ) as $file ) {
 			$meta = $file['metadata'] ?? null;
 			if ( is_array( $meta ) && isset( $meta['fn'] ) ) {
+				\SpacePress\App::ensureFunction( (string) $meta['fn'] );
 				$fn   = '\\SpacePressApp\\' . $meta['fn'];
 				$meta = self::metadata_value( $fn( $props ) );
 			}
 			$metadata[] = is_array( $meta ) ? self::resolve_metadata_assets( $meta ) : array();
 		}
+		\SpacePress\App::ensureFunction( (string) $page['component'] );
 		$fn   = '\\SpacePressApp\\' . $page['component'];
 		$html = Html::component( $fn( ... ), $props );
 		foreach ( $wrap ? array_reverse( $layouts ) : array() as $layout ) {
@@ -1483,6 +1605,7 @@ final class AppRouter {
 					'children' => $html,
 				)
 			);
+			\SpacePress\App::ensureFunction( (string) $layout['component'] );
 			$layoutFn    = '\\SpacePressApp\\' . $layout['component']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$html        = Html::component( $layoutFn( ... ), $layoutProps ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
@@ -1500,6 +1623,7 @@ final class AppRouter {
 	private function render_region( array $page, array $layouts, JsObject $props ): void {
 		Navigation::reset();
 		\SpacePress\Render\Forms::reset();
+		\SpacePress\App::ensureFunction( (string) $page['component'] );
 		$fn   = '\\SpacePressApp\\' . $page['component'];
 		$html = Html::component( $fn( ... ), $props );
 		Html::child( $html );
@@ -1517,6 +1641,7 @@ final class AppRouter {
 					'children' => Html::raw( '' ),
 				)
 			);
+			\SpacePress\App::ensureFunction( (string) $layout['component'] );
 			$layout_fn    = '\\SpacePressApp\\' . $layout['component'];
 			Html::child( Html::component( $layout_fn( ... ), $layout_props ) );
 			if ( \SpacePress\Render\Live::captured_found() ) {
@@ -2058,11 +2183,63 @@ final class AppRouter {
 
 	/** @param array<string, string> $headers */
 	private function emit( int $status, array $headers, string $body ): never {
+		$cc          = null;
+		$has_edge    = false;
+		$has_etag    = false;
+		$sets_cookie = false;
+		foreach ( $headers as $name => $value ) {
+			$lower = strtolower( (string) $name );
+			if ( 'cache-control' === $lower ) {
+				$cc = (string) $value;
+			} elseif ( strtolower( \SpacePress\Render\Cache::EDGE_HEADER ) === $lower ) {
+				$has_edge = true;
+			} elseif ( 'etag' === $lower ) {
+				$has_etag = true;
+			} elseif ( 'set-cookie' === $lower ) {
+				$sets_cookie = true;
+			}
+		}
+		if ( ! $sets_cookie && preg_grep( '/^set-cookie:/i', headers_list() ) !== array() ) {
+			$sets_cookie = true;
+		}
+		$method     = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
+		$has_auth   = ( $_SERVER['HTTP_AUTHORIZATION'] ?? '' ) !== ''
+			|| ( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '' ) !== ''
+			|| isset( $_SERVER['PHP_AUTH_USER'] );
+		$is_public  = 200 === $status
+			&& ( 'GET' === $method || 'HEAD' === $method )
+			&& is_string( $cc )
+			&& str_starts_with( strtolower( trim( $cc ) ), 'public' )
+			&& preg_match( '/(?:private|no-store|no-cache)/i', $cc ) !== 1
+			&& preg_match( '/(?:s-maxage|max-age)=([1-9]\d*)/i', $cc ) === 1
+			&& ! $sets_cookie
+			&& ! $has_auth
+			&& ! \SpacePress\Render\Cache::viewerCookie();
+		// On public cacheable GET/HEAD route.ts responses, emit ETag + edge-safe 304 Not Modified
+		// and advertise `A8C-Edge-Cache: cache` so WP Cloud Edge CDN caches them off PHP.
+		if ( $is_public && '' !== $body && ! $has_etag ) {
+			$etag = \SpacePress\Validator::bytes( $body );
+			if ( \SpacePress\Validator::matches( $etag ) ) {
+				status_header( 304 );
+				\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+				header( 'ETag: ' . $etag, true );
+				exit;
+			}
+			$headers['ETag'] = $etag;
+		}
 		status_header( $status );
 		foreach ( $headers as $name => $value ) {
 			header( $name . ': ' . $value, true );
 		}
-		echo $body;
+		if ( ! $has_edge ) {
+			header( \SpacePress\Render\Cache::EDGE_HEADER . ': ' . ( $is_public ? 'cache' : 'no-cache' ), true );
+		}
+		if ( ! $is_public && function_exists( 'batcache_cancel' ) ) {
+			batcache_cancel();
+		}
+		if ( 'HEAD' !== $method ) {
+			echo $body;
+		}
 		exit;
 	}
 
@@ -2219,6 +2396,31 @@ final class AppRouter {
 		if ( str_starts_with( $this->cacheControl, 'public' ) && ! headers_sent() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			// Core or a plugin can enqueue a nonce or set a cookie while the document is printed.
 			\SpacePress\Render\Cache::finishPage( $this->cacheControl, $status ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			// Emit a fast xxh128 ETag on buffered 200 public HTML responses and answer conditional
+			// `If-None-Match` with 304 Not Modified. Mark the 304 itself private/no-cache so WP Cloud
+			// edge never caches a 304 and replays it to visitors without If-None-Match.
+			if ( 200 === $status && ob_get_level() > 0 && ! \SpacePress\Render\Prebuilt::prerendering() ) {
+				$still_public = false;
+				foreach ( headers_list() as $h ) {
+					if ( stripos( $h, 'Cache-Control:' ) === 0 ) {
+						$still_public = str_starts_with( trim( substr( $h, 14 ) ), 'public' );
+					}
+				}
+				if ( $still_public ) {
+					$buf = ob_get_contents();
+					if ( is_string( $buf ) && '' !== $buf ) {
+						$etag = \SpacePress\Validator::bytes( $buf );
+						header( 'ETag: ' . $etag );
+						if ( \SpacePress\Validator::matches( $etag ) ) {
+							ob_end_clean();
+							status_header( 304 );
+							\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+							header( 'ETag: ' . $etag );
+							exit;
+						}
+					}
+				}
+			}
 		}
 	}
 

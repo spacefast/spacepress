@@ -704,7 +704,9 @@ fn literal_markup(f: &Func, layout: bool) -> bool {
     };
     match &f.body {
         FnBody::Expr(expr) => markup(expr, children),
-        FnBody::Block(stmts) => matches!(stmts.as_slice(), [Stmt::Return(Some(expr), _)] if markup(expr, children)),
+        FnBody::Block(stmts) => {
+            matches!(stmts.as_slice(), [Stmt::Return(Some(expr), _)] if markup(expr, children))
+        }
     }
 }
 
@@ -2003,7 +2005,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 self.route_opaque("JavaScript module");
             } else if literal_markup(
                 &f,
-                matches!(slot, Some(Slot::AppPage { file }) if file.ends_with("/layout.tsx")),
+                matches!(slot, Some(Slot::AppPage { file }) if file == "layout.tsx" || file.ends_with("/layout.tsx")),
             ) {
                 self.route_effects.literal_markup.insert(name.to_string());
             }
@@ -8795,6 +8797,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             let literal = match &value.kind {
                 ExprKind::Str(text) => html::Lit::Str(text),
                 ExprKind::Bool(b) => html::Lit::Bool(*b),
+                ExprKind::Num(n) => html::Lit::Num(*n),
                 _ => return None,
             };
             attrs.push((name.as_str(), literal));
@@ -8988,6 +8991,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         match awaited_ty {
             Some(ty) => {
+                if !self.javascript_module(module)
+                    && v.atomic
+                    && matches!(v.ty, Ty::Promise(_))
+                    && let Some(inner) = unwrap_settled_promise(&v.php)
+                {
+                    return Ok(Out::atom(format!("\\SpacePress\\JsJobs::sync({inner})"), ty));
+                }
                 self.mark_uses_jobs();
                 Ok(Out::atom(format!("\\SpacePress\\JsJobs::await({}, {site})", v.php), ty))
             }
@@ -11304,7 +11314,61 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Ty::Promise(Box::new(inner)),
         )
     }
+}
 
+/// If `php` is a single `\\SpacePress\\JsPromise::from(<inner>)` expression whose outer parens
+/// span the entire string, return `<inner>`.
+fn unwrap_settled_promise(php: &str) -> Option<&str> {
+    let prefix = "\\SpacePress\\JsPromise::from(";
+    let rest = php.strip_prefix(prefix)?.strip_suffix(')')?;
+    let bytes = rest.as_bytes();
+    let mut depth: i32 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else if bytes[i] == b'\'' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            b'"' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (depth == 0).then_some(rest)
+}
+
+impl<'a, 'p> Compiler<'a, 'p> {
     fn promise_static_call(&mut self, m: &str, args: &[ArrEl], type_args: &[TyAnn], span: Span) -> Result<Out> {
         self.mark_uses_jobs();
         let module = self.fx().module;

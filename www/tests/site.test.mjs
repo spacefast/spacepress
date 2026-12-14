@@ -305,7 +305,7 @@ test("the homepage keeps each early reaction with its author on wide and narrow 
     {
       name: "James LePage", handle: "jameswlepage", profile: "jameswlepage576d19b1f7",
       role: "Co-founder, Parisi Labs · ex-Head of AI, Automattic",
-      quote: "“duuuude no fucking way [..] This is so exciting. [..] it's going to be a literally absurd”",
+      quote: "“duuuude no f**king way [..] This is so exciting.”",
     },
   ];
   for (const [index, { name, handle, profile, role, quote }] of authors.entries()) {

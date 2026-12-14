@@ -101,7 +101,7 @@ export default function HomePage() {
             </figcaption>
           </figure>
           <figure>
-            <blockquote>“duuuude no fucking way [..] This is so exciting. [..] it's going to be a literally absurd”</blockquote>
+            <blockquote>“duuuude no f**king way [..] This is so exciting.”</blockquote>
             <figcaption>
               <img src="https://1.gravatar.com/avatar/629816b02cf290becaead8afbfb01622c182c0059ce2497ffe33685757d715f6?s=160" alt="" width={44} height={44} loading="lazy" decoding="async" />
               <div>

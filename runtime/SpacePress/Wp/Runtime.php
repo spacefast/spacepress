@@ -6,7 +6,7 @@ namespace SpacePress\Wp;
 final class Runtime {
 
 	public const SERIES              = \SpacePress\Schema::SERIES;
-	public const VERSION             = '1.0.1';
+	public const VERSION             = '1.0.2';
 	private static ?Plugin $plugin   = null;
 	private static ?string $app_file = null;
 	private static bool $booted      = false;

@@ -563,7 +563,7 @@ trait JsDynamic {
 		}
 		if ( $value instanceof JsConstructor || $value instanceof Node\Dispatch ) {
 			return new JsArray(); }
-		if ( $value instanceof RegExp || $value instanceof JsSet || $value instanceof JsMap || $value instanceof JsIterator || $value instanceof JsAbortSignal || $value instanceof JsAbortController || $value instanceof JsTimeout || $value instanceof JsUrl || $value instanceof JsUrlSearchParams || $value instanceof JsFormData || $value instanceof FetchResponse || $value instanceof FetchHeaders || $value instanceof JsWeakMap || $value instanceof JsWeakSet || $value instanceof JsSymbol || $value instanceof JsDate || $value instanceof JsIntl || $value instanceof JsNamespace || $value instanceof JsError || is_scalar( $value ) || $value instanceof \Closure ) {
+		if ( $value instanceof RegExp || $value instanceof JsSet || $value instanceof JsMap || $value instanceof JsIterator || $value instanceof JsAbortSignal || $value instanceof JsAbortController || $value instanceof JsTimeout || $value instanceof JsUrl || $value instanceof JsUrlSearchParams || $value instanceof JsFormData || $value instanceof FetchResponse || $value instanceof FetchHeaders || $value instanceof JsWeakMap || $value instanceof JsWeakSet || $value instanceof JsSymbol || $value instanceof JsBigInt || $value instanceof JsDate || $value instanceof JsIntl || $value instanceof JsNamespace || $value instanceof JsError || is_scalar( $value ) || $value instanceof \Closure ) {
 			return new JsArray(); }
 		throw new JsError( 'Unsupported object enumeration', 'TypeError' );
 	}
@@ -1362,21 +1362,37 @@ trait JsDynamic {
 		if ( 'String' === $owner && 'fromCodePoint' === $method ) {
 			return self::fromCodePoint( ...$a ); }
 		if ( 'Reflect' === $owner && 'ownKeys' === $method ) {
-			// Own keys of a plain object: integer-like keys ascending, then other strings in
-			// insertion order, then symbols. Arrays add "length". Every compiled string key is an
-			// own enumerable data property, so this is the object's full key list.
 			$target = $get( 0 );
 			if ( $target instanceof JsPrototype ) {
-				throw new JsError( 'Reflect.ownKeys on a prototype is not supported', 'TypeError' ); }
+				throw new JsError( 'Reflect.ownKeys on a prototype is not supported', 'TypeError' );
+			}
 			if ( $target instanceof JsObject ) {
-				$keys = array_map( 'strval', self::ownKeys( $target->p ) );
+				$properties = $target->hidden + $target->p;
+				if ( Js::isError( $target ) && array_key_exists( 'stack', $properties ) ) {
+					$properties = array( 'stack' => $properties['stack'] ) + $properties;
+				}
+				$keys = array_map( 'strval', self::ownKeys( $properties ) );
 				foreach ( $target->symbols as [$symbol] ) {
-					$keys[] = $symbol; }
+					$keys[] = $symbol;
+				}
+				return new JsArray( $keys );
+			}
+			if ( $target instanceof JsError ) {
+				$keys = array( 'stack' );
+				if ( null !== $target->node_code ) {
+					$keys[] = 'code';
+				}
+				if ( $target->hasMessage ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Access the existing PHP property.
+					$keys[] = 'message';
+				}
+				if ( null !== $target->errors ) {
+					$keys[] = 'errors';
+				}
 				return new JsArray( $keys );
 			}
 			if ( $target instanceof JsArray ) {
-				$keys   = self::dynamicKeys( $target )->a;
-				$keys[] = 'length';
+				$keys = self::dynamicKeys( $target )->a;
+				array_splice( $keys, count( $target->a ), 0, array( 'length' ) );
 				return new JsArray( $keys );
 			}
 			throw new JsError( 'Reflect.ownKeys needs an object', 'TypeError' );

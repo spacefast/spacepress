@@ -763,6 +763,43 @@ $cases = array(
 	),
 	// ---- objects
 	array(
+		'[Object.fromEntries([new Uint8Array([1, 7])]), "undefined" in Object.fromEntries([new Date(0)])]',
+		fn () => array( Js::fromEntries( new JsArray( array( \SpacePress\JsTypedArray::of( 'Uint8Array', array( 1, 7 ) ) ) ) ), Js::hasOwn( Js::fromEntries( new JsArray( array( new \SpacePress\JsDate( 0 ) ) ) ), 'undefined' ) ),
+	),
+	array(
+		'[Object.keys(3n), Object.values(3n), Object.entries(3n), Object.hasOwn(3n, "toString")]',
+		function () {
+			$args = new JsArray( array( \SpacePress\JsBigInt::of( '3' ) ) );
+			return array( Js::dynamicStaticCall( 'Object', 'keys', $args ), Js::dynamicStaticCall( 'Object', 'values', $args ), Js::dynamicStaticCall( 'Object', 'entries', $args ), Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( $args->a[0], 'toString' ) ) ) );
+		},
+	),
+	array(
+		'(() => { const array = [1, 2]; array.extra = 3; array["4294967295"] = 4; return [Reflect.ownKeys(array), Object.keys(array)]; })()',
+		function () {
+			$array = new JsArray( array( 1, 2 ) );
+			Js::dynamicSet( $array, 'extra', 3 );
+			Js::dynamicSet( $array, '4294967295', 4 );
+			return array( Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( $array ) ) ), Js::dynamicKeys( $array ) );
+		},
+	),
+	array(
+		'(() => { class E extends Error {} const e = new E("m", { cause: 1 }); e.note = 1; e[2] = true; return [Reflect.ownKeys(e), Object.keys(e), Reflect.ownKeys(new Error("m"))]; })()',
+		function () {
+			$error            = \SpacePress\JsClass::builtin( 'Error' )->construct( 'm', new JsObject( array( 'cause' => 1 ) ) );
+			$error->p['note'] = 1;
+			$error->p[2]      = true;
+			return array( Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( $error ) ) ), Js::dynamicKeys( $error ), Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( new JsError( 'm' ) ) ) ) );
+		},
+	),
+	array(
+		'(() => { const key = Symbol("key"); const object = Object.fromEntries([[key, 1], ["key", 2], [key, 3]]); return [Object.keys(object), Reflect.ownKeys(object)[1] === key, object[key], object.key]; })()',
+		function () {
+			$key    = \SpacePress\JsSymbol::create( new JsArray( array( 'key' ) ) );
+			$object = Js::fromEntries( new JsArray( array( new JsArray( array( $key, 1 ) ), new JsArray( array( 'key', 2 ) ), new JsArray( array( $key, 3 ) ) ) ) );
+			return array( Js::dynamicKeys( $object ), Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( $object ) ) )->a[1] === $key, Js::dynamicGet( $object, $key ), Js::dynamicGet( $object, 'key' ) );
+		},
+	),
+	array(
 		'(() => { const o = {b: 1, 2: "two", a: [1], 1: "one"}; return [Object.keys(o), Object.values(o), Object.entries(o)]; })()',
 		function () {
 			$o = jsValue(

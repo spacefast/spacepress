@@ -2253,11 +2253,15 @@ final class Js {
 	public static function fromEntries( mixed $entries ): JsObject {
 		$out = new JsObject();
 		foreach ( self::dynamicIterator( $entries ) as $entry ) {
-			if ( ! $entry instanceof JsArray && ! $entry instanceof JsArguments && ! $entry instanceof JsObject ) {
+			if ( null === $entry || ! in_array( self::typeOf( $entry ), array( 'object', 'function' ), true ) ) {
 				throw new JsError( 'Iterator value is not an entry object', 'TypeError' ); }
-			$key                         = self::dynamicGet( $entry, '0' );
-			$value                       = self::dynamicGet( $entry, '1' );
-			$out->p[ self::key( $key ) ] = $value;
+			$key   = self::dynamicGet( $entry, '0' );
+			$value = self::dynamicGet( $entry, '1' );
+			if ( $key instanceof JsSymbol ) {
+				$out->define_symbol( $key, $value );
+			} else {
+				$out->p[ self::key( $key ) ] = $value;
+			}
 		}
 		return $out;
 	}

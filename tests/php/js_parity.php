@@ -796,6 +796,64 @@ $cases = array(
 		),
 	),
 
+	array(
+		'["café", "ÿ", "Ā", "snow ☃", "😀"].map(value => { try { return new Headers({ label: value }).get("label"); } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $value ) {
+				try {
+					return ( new \SpacePress\FetchHeaders( array( 'label' => $value ) ) )->get( 'label' );
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( 'café', 'ÿ', 'Ā', 'snow ☃', '😀' )
+		),
+	),
+	array(
+		'(() => { const headers = new Headers({ a: "1" }); const ctx = {}; let seen; headers.forEach(function (value, name, owner) { seen = [this === ctx, value, name, owner === headers]; }, ctx); return seen; })()',
+		function () {
+			$headers = new \SpacePress\FetchHeaders( array( 'a' => '1' ) );
+			$ctx     = new JsObject();
+			$seen    = null;
+			$visit   = Js::receiverFunction(
+				static function ( $receiver, $value, $name, $owner ) use ( &$seen, $ctx, $headers ): void {
+					$seen = array( $receiver === $ctx, $value, $name, $owner === $headers );
+				}
+			);
+			Js::dynamicCallMethod( $headers, 'forEach', new JsArray( array( $visit, $ctx ) ) );
+			return $seen;
+		},
+	),
+	array(
+		'[null, undefined, {x: "v"}].map(init => { try { return new Headers(init).get("x"); } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $init ) {
+				try {
+					return Js::dynamicConstruct( 'Headers', new JsArray( array( $init ) ) )->get( 'x' );
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( null, Js::undefined(), new JsObject( array( 'x' => 'v' ) ) )
+		),
+	),
+	array(
+		'(() => { const headers = new Headers([["b", "2"], ["a", "1"]]); const seen = []; headers.forEach((value, name) => { if (name === "a") { headers.delete("b"); headers.set("c", "3"); } seen.push([name, value]); }); return seen; })()',
+		function () {
+			$headers = new \SpacePress\FetchHeaders( array( 'b' => '2', 'a' => '1' ) );
+			$seen    = array();
+			$headers->forEach(
+				static function ( $value, $name, $owner ) use ( &$seen ): void {
+					if ( 'a' === $name ) {
+						$owner->delete( 'b' );
+						$owner->set( 'c', '3' );
+					}
+					$seen[] = array( $name, $value );
+				}
+			);
+			return $seen;
+		},
+	),
 	// ---- JSON
 	array(
 		'JSON.stringify({a: [1, {b: 2}], c: "x/é \"", d: 1.0, e: NaN, f: -0, g: [], h: 1e21, i: () => 1, j: [() => 1, Infinity]}, null, 2)',

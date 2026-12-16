@@ -970,6 +970,49 @@ $cases = array(
 			return array( mb_strlen( Js::dynamicGet( $v, '0' ) ), ( static fn ( $z ) => is_float( $z ) && 0.0 === $z && fdiv( 1.0, $z ) < 0 )( Js::dynamicGet( $v, '1' ) ), Js::dynamicGet( $v, '2' ) ); },
 	),
 
+	array(
+		'["Created", "café", "snow ☃", "line\nnext", null, undefined].map(statusText => { try { return new Response(null, {statusText}).statusText; } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $status_text ) {
+				try {
+					return \SpacePress\FetchResponse::from( '', new JsObject( array( 'statusText' => $status_text ) ) )->statusText;
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( 'Created', 'café', 'snow ☃', "line\nnext", null, Js::undefined() )
+		),
+	),
+	array(
+		'[Response.json(null).headers.get("content-type"), Response.json(null, { headers: {"Content-Type": "application/problem+json"} }).headers.get("content-type")]',
+		fn () => array( \SpacePress\FetchResponse::from_json( null )->headers->get( 'content-type' ), \SpacePress\FetchResponse::from_json( null, array( 'headers' => array( 'Content-Type' => 'application/problem+json' ) ) )->headers->get( 'content-type' ) ),
+	),
+	array(
+		'[undefined, null, NaN, () => 1, Symbol("x")].map(value => { try { return Response.json(value).ok; } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $value ) {
+				try {
+					return \SpacePress\FetchResponse::from_json( $value )->ok;
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( Js::undefined(), null, NAN, static fn () => 1, \SpacePress\JsSymbol::create( new JsArray( array( 'x' ) ) ) )
+		),
+	),
+	array(
+		'[199, 200, 201.9, 65736, -65336, 599, 600, null, NaN].map(status => { try { return new Response(null, {status}).status; } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $status ) {
+				try {
+					return \SpacePress\FetchResponse::from( '', new JsObject( array( 'status' => $status ) ) )->status;
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( 199, 200, 201.9, 65736, -65336, 599, 600, null, NAN )
+		),
+	),
 	// ---- dates
 	array(
 		'["2020-01-01", "2020-01-01T10:00", "2020-02", "2021-02-30", "2020-13-01", "2020-01-01T24:00:00Z", "2020-01-01T24:00:01Z", "2020-01-01T24:00:00.0000Z", "2020-01-01T24:00:00.0001Z", "+002020-01-01", "-000001-01-01T00:00:00Z", "2020-01-01T10:00:00.123456Z", "2020-01-01T10:00:00+05:30"].map(s => new Date(s).getTime())',

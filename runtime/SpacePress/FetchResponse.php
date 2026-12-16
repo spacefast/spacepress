@@ -152,10 +152,13 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 
 	/** Build a JSON response from a route handler. */
 	public static function from_json( mixed $data, mixed $init = null ): self {
-		$body     = Js::jsonStringify( JsBinary::refuseWire( $data, 'Response.json' ) ) ?? 'null';
+		$body = Js::jsonStringify( JsBinary::refuseWire( $data, 'Response.json' ) );
+		if ( null === $body ) {
+			throw new JsError( 'Response.json value is not JSON serializable', 'TypeError' );
+		}
 		$response = self::from( $body, $init );
 		if ( ! $response->headers->has( 'content-type' ) ) {
-			$response->headers->set( 'content-type', 'application/json; charset=utf-8' );
+			$response->headers->set( 'content-type', 'application/json' );
 		}
 		return $response;
 	}
@@ -163,16 +166,31 @@ final class FetchResponse implements \JsonSerializable, \Stringable {
 	/** Construct a Response from authored route code. */
 	public static function from( string $body = '', mixed $init = null ): self {
 		$options     = is_array( $init ) ? $init : ( $init instanceof JsObject ? $init->p : array() );
-		$status      = $options['status'] ?? 200;
-		$status_text = $options['statusText'] ?? '';
+		$status      = $init instanceof JsObject
+			? Js::dynamicGet( $init, 'status' )
+			: ( array_key_exists( 'status', $options ) ? $options['status'] : JsUndefined::Value );
+		$status_text = $init instanceof JsObject
+			? Js::dynamicGet( $init, 'statusText' )
+			: ( array_key_exists( 'statusText', $options ) ? $options['statusText'] : JsUndefined::Value );
 		$raw_headers = $options['headers'] ?? null;
 		$headers     = $raw_headers instanceof FetchHeaders
 			? new FetchHeaders( $raw_headers->sorted() )
 			: new FetchHeaders( JsUndefined::Value === $raw_headers ? null : $raw_headers );
 
+		$status = JsUndefined::Value === $status ? 200 : Js::toInteger( Js::toNumber( $status ) );
+		$status = is_finite( $status ) ? (int) fmod( $status, 65536 ) : 0;
+		if ( $status < 200 || $status > 599 ) {
+			throw new JsError( 'Response status must be between 200 and 599', 'RangeError' );
+		}
+
+		$status_text = JsUndefined::Value === $status_text ? '' : Js::str( $status_text );
+		if ( 0 !== preg_match( '/[\x00-\x08\x0A-\x1F\x7F]|[^\x00-\x{00FF}]/u', $status_text ) ) {
+			throw new JsError( 'Response statusText contains an invalid reason-phrase character', 'TypeError' );
+		}
+
 		return new self(
-			JsUndefined::Value === $status ? 200 : (int) $status,
-			JsUndefined::Value === $status_text ? '' : (string) $status_text,
+			$status,
+			$status_text,
 			'',
 			false,
 			$headers,

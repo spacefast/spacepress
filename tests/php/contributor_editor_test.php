@@ -198,6 +198,22 @@ $bad_takeover = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->ex
 	)
 );
 eq( 'contributor cannot use takeover via stage-markdown (403)', is_wp_error( $bad_takeover ) ? $bad_takeover->get_error_data()['status'] ?? null : null, 403 );
+$bad_doc_field = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+	array(
+		'id'       => $md_guide_id,
+		'_rev'     => $writer_rev,
+		'document' => "---\nsummary: Blocked via frontmatter\n---\n\n## Attempt\n",
+	)
+);
+eq( 'contributor cannot stage disallowed field via document frontmatter (403)', is_wp_error( $bad_doc_field ) ? $bad_doc_field->get_error_data()['status'] ?? null : null, 403 );
+$stale_bomb = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+	array(
+		'id'       => $md_guide_id,
+		'_rev'     => 'stale-rev',
+		'document' => "---\na: &a [\"x\"]\nb: [*a]\n---\n\nBody\n",
+	)
+);
+eq( 'contributor stale _rev is checked (409) before YAML frontmatter parsing', is_wp_error( $stale_bomb ) ? $stale_bomb->get_error_data()['status'] ?? null : null, 409 );
 
 // Contributor stages valid Markdown+JSX proposal with <Callout> via PATCH .../staged?format=markdown.
 [$code, , $raw_resp] = \SpacePress\Wp\Facade::route(

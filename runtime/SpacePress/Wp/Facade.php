@@ -356,10 +356,13 @@ final class Facade {
 			if ( 'POST' === $method ) {
 				$input = self::body( $body );
 				$md    = LiveMarkdown::request_format( $kind, $query, $input );
-				if ( $md ) {
-					$input = LiveMarkdown::prepare_input( $kind['spec'], $input );
-				}
-				$row = self::dispatch( 'POST', $base, self::context( $kind ), Kinds::input( $kind, $input, create: true ), 201 );
+				$row   = $md
+					? LiveMarkdown::with_write(
+						(string) $kind['name'],
+						$input,
+						fn () => self::dispatch( 'POST', $base, self::context( $kind ), array(), 201 )
+					)
+					: self::dispatch( 'POST', $base, self::context( $kind ), Kinds::input( $kind, $input, create: true ), 201 );
 
 				return self::record( 201, $kind, $row, $query, $md );
 			}
@@ -424,16 +427,25 @@ final class Facade {
 			// `_rev` and `takeover` are the write's conditions ({@see Rev}), not fields.
 			[$patch, $rev, $takeover] = in_array( $kind['type'], array( 'post', 'table' ), true ) ? Rev::split( $raw ) : array( $raw, null, false );
 			$md                       = LiveMarkdown::request_format( $kind, $query, $patch );
-			if ( $md ) {
-				$patch = LiveMarkdown::prepare_input( $kind['spec'], $patch );
-			}
-			$row = Rev::guarded(
+			$row                      = Rev::guarded(
 				(string) $kind['name'],
 				$id,
 				$rev,
 				$takeover,
 				CoreAccess::viewer(),
-				fn () => self::outside( $kind, 'update', $id, fn () => self::dispatch( 'POST', $item, self::context( $kind ), Kinds::input( $kind, $patch ) ), $patch ),
+				fn () => self::outside(
+					$kind,
+					'update',
+					$id,
+					fn () => $md
+						? LiveMarkdown::with_write(
+							(string) $kind['name'],
+							$patch,
+							fn () => self::dispatch( 'POST', $item, self::context( $kind ), array() )
+						)
+						: self::dispatch( 'POST', $item, self::context( $kind ), Kinds::input( $kind, $patch ) ),
+					$patch
+				),
 				$patch
 			);
 
@@ -536,10 +548,11 @@ final class Facade {
 		$row  = self::rev( $kind, Kinds::row( $kind, $item ) );
 		$body = array( 'data' => $row );
 		if ( $markdown && is_array( $row ) ) {
-			[$formatted, $document] = LiveMarkdown::format_row( $kind['spec'], $row );
-			$body['data']           = $formatted;
-			$body['format']         = 'markdown';
-			$body['document']       = $document;
+			[$formatted, $document, $lossless] = LiveMarkdown::format_row( $kind['spec'], $row );
+			$body['data']                      = $formatted;
+			$body['format']                    = 'markdown';
+			$body['lossless']                  = $lossless;
+			$body['document']                  = $document;
 		}
 		if ( '1' === ( $query['viewPath'] ?? null ) && 'post' === $kind['type'] && is_array( $row ) && 'published' === ( $row['status'] ?? null ) && is_user_logged_in() ) {
 			try {
@@ -624,6 +637,9 @@ final class Facade {
 
 	/** A list: SpacePress's `where`/`orderBy`/`with`/`search`, `limit` and an opaque `cursor` (the next page). */
 	private static function list( array $kind, array $query ): array {
+		if ( ( $query['format'] ?? null ) === 'markdown' ) {
+			throw HttpError::invalidQuery( 'format=markdown is only supported on single-item and staged routes', '/format' );
+		}
 		[$limit, $offset] = self::paging( $query );
 		$paging           = array( 'per_page' => $limit ) + ( $offset > 0 ? array( 'offset' => $offset ) : array() );
 		if ( Kinds::first( $kind ) ) {

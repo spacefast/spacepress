@@ -667,7 +667,7 @@ final class Register {
 					),
 					'output'      => array(
 						'type'       => 'object',
-						'required'   => array( 'id', 'format', 'fields', 'content', 'document' ),
+						'required'   => array( 'id', 'format', 'lossless', 'fields', 'content', 'document' ),
 						'properties' => array(
 							'id'                      => JsonSchema::nullable( $pk ),
 							'slug'                    => array( 'type' => array( 'string', 'null' ) ),
@@ -677,6 +677,7 @@ final class Register {
 								'type' => 'string',
 								'enum' => array( 'markdown' ),
 							),
+							'lossless'                => array( 'type' => 'boolean' ),
 							'fields'                  => array( 'type' => 'object' ),
 							'content'                 => array( 'type' => array( 'string', 'null' ) ),
 							'document'                => array( 'type' => 'string' ),
@@ -976,8 +977,10 @@ final class Register {
 				'type' => 'string',
 				'enum' => array( 'markdown' ),
 			);
+			$markdown_version['properties']['lossless'] = array( 'type' => 'boolean' );
 			$markdown_version['properties']['document'] = array( 'type' => 'string' );
 			$markdown_version['required'][]             = 'format';
+			$markdown_version['required'][]             = 'lossless';
 			$markdown_version['required'][]             = 'document';
 			$blocks[]                                   = $op(
 				'stage-markdown',
@@ -994,7 +997,7 @@ final class Register {
 					array( 'id', \SpacePress\Wp\Rev::FIELD )
 				),
 				$markdown_version,
-				array( 'idempotent' => true ),
+				array(),
 				static fn ( int|string $id, array $in, \SpacePress\Viewer $viewer ): array => \SpacePress\Wp\LiveMarkdown::stage_ability( $name, $id, $in, $viewer )
 			);
 		}

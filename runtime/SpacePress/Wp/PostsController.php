@@ -339,10 +339,20 @@ final class PostsController extends \WP_REST_Posts_Controller {
 			|| ( Plugin::instance()?->schema->collection( $this->collection )['native'] ?? false ) ) {
 			return $allowed;
 		}
-		$post   = $this->get_post( $request['id'] );
-		$viewer = CoreAccess::viewer();
+		$post     = $this->get_post( $request['id'] );
+		$viewer   = CoreAccess::viewer();
+		$peek     = LiveMarkdown::peek_write( $this->collection );
+		$incoming = null !== $peek
+			? array_diff_key(
+				$peek,
+				array(
+					'format'   => true,
+					'document' => true,
+				)
+			)
+			: CoreAccess::incoming( $this->collection, $request )[0];
 		if ( ! $post instanceof \WP_Post || null === $viewer || null === $viewer->user || ! in_array( $post->post_status, array( 'publish', 'future', 'draft', 'pending', 'private' ), true )
-			|| ! CoreAccess::mayUpdateWith( $this->collection, $post->ID, CoreAccess::incoming( $this->collection, $request )[0], $viewer ) ) {
+			|| ! CoreAccess::mayUpdateWith( $this->collection, $post->ID, $incoming, $viewer ) ) {
 			return $allowed;
 		}
 
@@ -368,9 +378,34 @@ final class PostsController extends \WP_REST_Posts_Controller {
 	 * The answer is core's item shape, as the users route answers its creates ({@see UserMeta}).
 	 */
 	private function sp_write( \WP_REST_Request $request, ?int $id ): mixed {
-		$plugin = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
-		$spec   = $plugin->schema->collection( $this->collection );
-		$data   = array();
+		$plugin  = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
+		$spec    = $plugin->schema->collection( $this->collection );
+		$pending = LiveMarkdown::take_write( $this->collection );
+		if ( null !== $pending ) {
+			try {
+				$prepared = LiveMarkdown::prepare_input( $spec, $pending );
+				$mapped   = Kinds::input(
+					array(
+						'name' => $this->collection,
+						'type' => 'post',
+						'spec' => $spec,
+					),
+					$prepared,
+					create: null === $id
+				);
+			} catch ( \SpacePress\HttpError | \SpacePress\JsError $e ) {
+				$problem = \SpacePress\App::problem( $e );
+
+				return CoreAccess::error( new \SpacePress\HttpError( $problem['status'], $problem['code'], $problem['detail'], $problem['pointer'] ?? null ) );
+			}
+			$rewritten = new \WP_REST_Request( $request->get_method(), $request->get_route() );
+			$rewritten->set_url_params( $request->get_url_params() );
+			$rewritten->set_query_params( $request->get_query_params() );
+			$rewritten->set_header( 'content-type', 'application/json' );
+			$rewritten->set_body( (string) \SpacePress\Js::jsonStringify( $mapped ) );
+			$request = $rewritten;
+		}
+		$data = array();
 		foreach ( array(
 			'title'   => $spec['title'] ?? null,
 			'content' => $spec['content'] ?? null,

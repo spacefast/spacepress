@@ -139,7 +139,7 @@ final class Staged {
 	 * Save $patch into the item's staged version (created by the first stage). Each call adds to
 	 * what is staged; a field staged again takes the new value.
 	 */
-	public static function stage( string $collection, int|string $pk, mixed $patch, ?Viewer $viewer, bool $markdown = false, ?string $content_pointer = null ): array {
+	public static function stage( string $collection, int|string $pk, mixed $patch, ?Viewer $viewer, bool $markdown = false, ?string $content_pointer = null, ?string $document = null, bool $unpack_wire = true ): array {
 		[$db, $posts, $spec] = self::kind( $collection );
 		$patch               = Seam::container( $patch );
 		if ( ! is_array( $patch ) || ( array() !== $patch && array_is_list( $patch ) ) ) {
@@ -150,23 +150,45 @@ final class Staged {
 			if ( ! LiveMarkdown::enabled( $spec ) ) {
 				throw HttpError::invalidInput( "$collection does not support format=markdown", '/format' );
 			}
-			$patch = LiveMarkdown::prepare_input( $spec, $patch, convert_content: false );
+			if ( $unpack_wire ) {
+				[$patch, $wire_doc] = LiveMarkdown::split_wire( $spec, $patch );
+				$document         ??= $wire_doc;
+			}
 		}
-		$patch = Seam::toPhp( $patch, $spec['columns'] );
-		if ( array() === $patch ) {
+		if ( array() === $patch && null === $document ) {
 			throw HttpError::invalidInput( 'Name at least one field to stage', '' );
 		}
 
 		return $db->transaction(
 			static fn (): array => Js::atInstant(
-				static function () use ( $db, $posts, $spec, $collection, $pk, $patch, $rev, $takeover, $viewer, $markdown, $content_pointer ): array {
+				static function () use ( $db, $posts, $spec, $collection, $pk, $patch, $rev, $takeover, $viewer, $markdown, $content_pointer, $document ): array {
 				$writer      = null !== $viewer && Access::contributes( $spec['access']['update'] ?? array(), $viewer );
 				$live        = self::item( $db, $spec, $collection, $pk, $viewer, $writer );
 				$id          = (int) $pk;
 				$content_col = $markdown ? (string) $spec['content'] : null;
+				$unpack      = static function ( array $raw ) use ( $spec, $markdown, $document, $content_col, $content_pointer ): array {
+					if ( ! $markdown ) {
+						return Seam::toPhp( $raw, $spec['columns'] );
+					}
+					$from_document = null !== $document && ! array_key_exists( (string) $content_col, $raw );
+					if ( null !== $document ) {
+						$raw = LiveMarkdown::merge_document( $spec, $raw, $document );
+					}
+					$raw = Seam::toPhp( $raw, $spec['columns'] );
+					if ( array() === $raw ) {
+						throw HttpError::invalidInput( 'Name at least one field to stage', '' );
+					}
+					if ( null !== $content_col && array_key_exists( $content_col, $raw ) && is_string( $raw[ $content_col ] ) ) {
+						$pointer             = $content_pointer ?? ( $from_document ? '/document' : HttpError::seg( $content_col ) );
+						$raw[ $content_col ] = LiveMarkdown::to_blocks( $raw[ $content_col ], $pointer );
+					}
+
+					return $raw;
+				};
+				$unpacked = false;
+				$admitted = null === $viewer;
 				if ( ! $writer && null !== $viewer ) {
-					$rule     = Access::collectionRules( $spec )['update'];
-					$admitted = false;
+					$rule = Access::collectionRules( $spec )['update'];
 					try {
 						$admitted = $db->permits( $collection, 'update', $id, $viewer, null );
 					} catch ( \Throwable ) {
@@ -175,27 +197,25 @@ final class Staged {
 					if ( ! $admitted && ! isset( $rule['fn'] ) ) {
 						throw self::missing( $spec, $collection, $pk );
 					}
-					if ( null !== $content_col && array_key_exists( $content_col, $patch ) && is_string( $patch[ $content_col ] ) ) {
+					if ( ! $admitted ) {
 						try {
-							$patch[ $content_col ] = LiveMarkdown::to_blocks( $patch[ $content_col ], $content_pointer ?? HttpError::seg( $content_col ) );
+							$patch    = $unpack( $patch );
+							$unpacked = true;
 						} catch ( HttpError $e ) {
-							if ( ! $admitted ) {
+							$with_raw = false;
+							try {
+								$with_raw = $db->permits( $collection, 'update', $id, $viewer, Seam::toPhp( $patch, $spec['columns'] ) );
+							} catch ( \Throwable ) {
 								$with_raw = false;
-								try {
-									$with_raw = $db->permits( $collection, 'update', $id, $viewer, $patch );
-								} catch ( \Throwable ) {
-									$with_raw = false;
-								}
-								if ( ! $with_raw ) {
-									throw self::missing( $spec, $collection, $pk );
-								}
+							}
+							if ( ! $with_raw ) {
+								throw self::missing( $spec, $collection, $pk );
 							}
 							throw $e;
 						}
-						$content_col = null;
-					}
-					if ( ! $db->permits( $collection, 'update', $id, $viewer, $patch ) ) {
-						throw self::missing( $spec, $collection, $pk );
+						if ( ! $db->permits( $collection, 'update', $id, $viewer, $patch ) ) {
+							throw self::missing( $spec, $collection, $pk );
+						}
 					}
 				}
 				$rid   = $posts->stagedLock( $id );
@@ -207,17 +227,26 @@ final class Staged {
 						throw Access::deny( $viewer->user, 'propose these changes' );
 					}
 					Rev::proposal( $collection, $id, $rev, $rid );
+					$patch    = $unpack( $patch );
+					$unpacked = true;
+					if ( array_diff( array_keys( $patch ), $editable ) ) {
+						throw Access::deny( $viewer->user, 'propose these changes' );
+					}
 				} else {
-					Rev::require( $collection, $id, $rev, $takeover, $viewer, staged: true, data: $patch, revision: $rid );
+					Rev::require( $collection, $id, $rev, $takeover, $viewer, staged: true, data: $unpacked ? $patch : null, revision: $rid );
 					if ( null !== $state ) {
 						self::require_review( $state, $rev );
 					}
 					if ( isset( $state['meta']['proposal'], $state['meta']['promoteAt'] ) ) {
 						throw new HttpError( 409, 'conflict', 'Cancel the scheduled publication before editing this proposal' );
 					}
-				}
-				if ( null !== $content_col && array_key_exists( $content_col, $patch ) && is_string( $patch[ $content_col ] ) ) {
-					$patch[ $content_col ] = LiveMarkdown::to_blocks( $patch[ $content_col ], $content_pointer ?? HttpError::seg( $content_col ) );
+					if ( ! $unpacked ) {
+						$patch    = $unpack( $patch );
+						$unpacked = true;
+					}
+					if ( null !== $viewer && ! $db->permits( $collection, 'update', $id, $viewer, $patch ) ) {
+						throw self::missing( $spec, $collection, $pk );
+					}
 				}
 				$norm = self::checked( $db, $spec, $collection, $patch, $live, array_replace( $live, $state['values'] ?? array() ), $viewer );
 				if ( isset( $state['meta']['promoteAt'] ) ) {

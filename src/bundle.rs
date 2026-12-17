@@ -1891,9 +1891,7 @@ pub(crate) fn seed_records(
     schema: &crate::schema::Schema,
     check: bool,
 ) -> Result<Vec<(String, serde_json::Value)>, Diag> {
-    let only_shipped =
-        check && !schema.seed && schema.store.is_none() && schema.collections.values().any(|c| c.seed_only);
-    seed_records_inner(fs, root, schema, check, only_shipped)
+    seed_records_inner(fs, root, schema, check, false)
 }
 
 #[cfg(feature = "host")]

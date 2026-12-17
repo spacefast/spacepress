@@ -1466,6 +1466,32 @@ impl<'p> Analyzer<'p> {
                 Val::Other
             }
             JsxKind::Component(call) => {
+                // `<Content value={row.content} />` infers `row.id` for WordPress post context:
+                // ensure `id` is projected whenever `value` is a property access on a query row.
+                if let ExprKind::Call { callee, args, .. } = &call.kind
+                    && matches!(
+                        self.resolve_static_value(callee),
+                        Some(Value::Builtin(Builtin::App("Content")))
+                    )
+                    && let [ArrEl::Item(props_expr)] = args.as_slice()
+                    && let ExprKind::Object(props) = &props_expr.kind
+                {
+                    for prop in props {
+                        if let Prop::KV(PropKey::Static(k), val_expr) = prop
+                            && k == "value"
+                        {
+                            let mut inner = val_expr;
+                            while let ExprKind::Chain(next) = &inner.kind {
+                                inner = next;
+                            }
+                            if let ExprKind::Member { obj, .. } = &inner.kind
+                                && let Val::Item(qs) = self.eval_expr(obj)
+                            {
+                                self.record_field(&qs, "id");
+                            }
+                        }
+                    }
+                }
                 for attr in &jsx.attrs {
                     let e = match attr {
                         JsxAttr::Named { value, .. } | JsxAttr::Spread(value) => value,

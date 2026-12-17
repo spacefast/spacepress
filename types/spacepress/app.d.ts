@@ -259,8 +259,70 @@ export declare function LoginForm(props: { className?: string; submitLabel?: str
  * template unless it exports a `template` of its own.
  */
 export declare function TemplatePart(props: { slug: string; tagName?: string; className?: string }): JSX.Element;
-/** A post body (block markup) rendered through `the_content`. */
-export declare function Content(props: { value: string | null | undefined }): JSX.Element;
+/** Props passed to a `<Content components={{ code }} />` renderer. */
+export interface CodeComponentProps {
+  code: string;
+  language: string;
+  title?: string;
+  highlight?: string;
+  group?: string;
+  html: string;
+}
+
+/** Props passed to a `<Content components={{ footnotes }} />` renderer. */
+export interface FootnotesComponentProps {
+  items: Footnote[];
+  html: string;
+}
+
+/** Props passed to a `<Content components={{ accordion }} />` renderer. */
+export interface AccordionComponentProps {
+  items: AccordionItem[];
+  html: string;
+}
+
+/** Props passed to a `<Content components={{ quote }} />` renderer. */
+export interface QuoteComponentProps {
+  html: string;
+  citation?: string;
+}
+
+/** Props passed to a `<Content components={{ table }} />` renderer. */
+export interface TableComponentProps {
+  html: string;
+  caption?: string;
+}
+
+/** Props passed to a `<Content components={{ "namespace/name": ... }} />` renderer for other blocks. */
+export interface BlockComponentProps {
+  name: string;
+  attrs: Record<string, unknown>;
+  innerHtml: string;
+  html: string;
+}
+
+type CoreBlockOverride<K extends string> =
+  K extends "code" | "core/code" ? (props: CodeComponentProps) => JSX.Children :
+  K extends "footnotes" | "core/footnotes" ? (props: FootnotesComponentProps) => JSX.Children :
+  K extends "accordion" | "core/accordion" ? (props: AccordionComponentProps) => JSX.Children :
+  K extends "quote" | "core/quote" ? (props: QuoteComponentProps) => JSX.Children :
+  K extends "table" | "core/table" ? (props: TableComponentProps) => JSX.Children :
+  K extends `${string}/${string}` ? (props: BlockComponentProps) => JSX.Children :
+  never;
+
+type ContentComponentOverrides<C> = {
+  [K in keyof C & string]: CoreBlockOverride<K>;
+};
+
+/**
+ * A post body (block markup) rendered through `the_content`, with optional block render overrides
+ * and optional `for` item to scope WordPress post context (automatically inferred for `value={row.content}`).
+ */
+export declare function Content<C extends Record<string, unknown> = {}>(props: {
+  value: string | null | undefined;
+  for?: { id: number } | null | undefined;
+  components?: C & ContentComponentOverrides<C>;
+}): JSX.Element;
 /** Trusted markup: a literal is placed as written; any other value goes through `wp_kses_post`. */
 export declare function Html(props: { value: string | null | undefined }): JSX.Element;
 /**
@@ -393,6 +455,58 @@ export interface Heading {
 
 /** The item's `##` and `###` headings, for a table of contents. */
 export declare function headings(item: unknown): Heading[];
+
+/** One native WordPress footnote stored in the post's `footnotes` meta. */
+export interface Footnote {
+  id: string;
+  content: string;
+}
+
+/** One item inside a `core/accordion` block. */
+export interface AccordionItem {
+  id: string;
+  heading: string;
+  content: string;
+}
+
+/** A parsed `core/accordion` block returned by `blocks(item, "core/accordion")`. */
+export interface AccordionBlock {
+  items: AccordionItem[];
+}
+
+/** A parsed `core/code` block returned by `blocks(item, "core/code")`. */
+export interface CodeBlock {
+  code: string;
+  language: string;
+  title?: string;
+  highlight?: string;
+  group?: string;
+}
+
+/** A parsed block returned by `blocks(item, "namespace/name")` for any other block name. */
+export interface ParsedBlock {
+  name: string;
+  attrs: Record<string, unknown>;
+  innerHtml: string;
+}
+
+/** Props extracted from a component block by `blocks(item, Component)`. */
+type ComponentBlockData<P> = "children" extends keyof NonNullable<P>
+  ? Omit<NonNullable<P>, "children"> & { innerHtml?: string }
+  : NonNullable<P>;
+
+/** Extract typed block instances from an item's content (recursively across nested blocks). */
+export declare function blocks(item: unknown, target: "core/accordion"): AccordionBlock[];
+export declare function blocks(item: unknown, target: "core/code"): CodeBlock[];
+export declare function blocks(item: unknown, target: `${string}/${string}`): ParsedBlock[];
+export declare function blocks<P extends Record<string, any>>(
+  item: unknown,
+  target: (props: P) => JSX.Children,
+): ComponentBlockData<P>[];
+export declare function blocks(item: unknown, target: () => JSX.Children): Record<string, never>[];
+
+/** Native WordPress footnotes stored on the item (`footnotes` post meta). */
+export declare function footnotes(item: unknown): Footnote[];
 
 /** One parameter or property of an operation. `depth` is how far it is nested. */
 export interface ApiField {

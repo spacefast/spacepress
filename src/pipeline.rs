@@ -814,6 +814,7 @@ struct BlockRoot {
     tag: String,
     module: usize,
     span: Span,
+    closure: std::rc::Rc<crate::value::Closure>,
 }
 
 /// Every function exported from a `sp/components/` file under a capitalized name becomes a
@@ -881,9 +882,18 @@ fn components(
                 );
             }
             for name in names.into_iter().flatten() {
-                if !matches!(exports.get(&name), Some(Value::Closure(_)))
-                    || !name.starts_with(|c: char| c.is_ascii_uppercase())
-                {
+                let Some(Value::Closure(closure)) = exports.get(&name) else {
+                    diagnostics.push(
+                        Diag::new(
+                            span,
+                            format!("`blocks` names `{name}`, which {path} doesn't export as a component"),
+                        )
+                        .help("list components this file exports, by their capitalized name")
+                        .phase(diag::Code::Schema),
+                    );
+                    continue;
+                };
+                if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
                     diagnostics.push(
                         Diag::new(
                             span,
@@ -899,6 +909,7 @@ fn components(
                     tag: name,
                     module: *module,
                     span,
+                    closure: closure.clone(),
                 });
             }
         }
@@ -919,7 +930,7 @@ fn components(
                 continue;
             }
             if tags.contains(name) && !exports.contains_key("blocks") && closure.func.module == *module {
-                candidates.push((name.to_owned(), path, closure.func.clone()));
+                candidates.push((name.to_owned(), path, closure.clone()));
             }
             let stem = path.trim_end_matches(".tsx");
             let roots = if program.modules[*module].is_browser_component() {
@@ -939,7 +950,8 @@ fn components(
     }
     let explicit: std::collections::HashSet<_> = blocks.iter().map(|block| block.tag.clone()).collect();
     let mut owners = std::collections::HashMap::new();
-    for (tag, path, func) in candidates {
+    for (tag, path, closure) in candidates {
+        let func = &closure.func;
         if explicit.contains(&tag) {
             continue;
         }
@@ -969,7 +981,15 @@ fn components(
             tag,
             module: func.module,
             span: func.span,
+            closure,
         });
+    }
+    for block in &blocks {
+        let block_name = format!("{}/{}", ext.schema.name, crate::content_blocks::kebab(&block.tag));
+        ext.block_components.insert(
+            std::rc::Rc::as_ptr(&block.closure) as usize,
+            (block_name, block.component.clone()),
+        );
     }
     // A `"use client"` component an installed package exports compiles too, though no file in
     // sp/components/ re-exports it: a page may import it from the package directly.

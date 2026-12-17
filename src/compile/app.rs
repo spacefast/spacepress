@@ -513,12 +513,12 @@ impl Compiler<'_, '_> {
 
     /// `notFound()` and `redirect(url, status?)`: they never return.
     pub(super) fn app_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {
-        if !matches!(name, "notFound" | "headings" | "apiReference") {
+        if !matches!(name, "notFound" | "headings" | "blocks" | "footnotes" | "apiReference") {
             self.route_opaque(name);
         }
         match name {
             "useFormState" => self.use_form_state(args, span),
-            "headings" | "apiReference" => self.content_call(name, args, span),
+            "headings" | "blocks" | "footnotes" | "apiReference" => self.content_call(name, args, span),
             "notFound" => {
                 if !args.is_empty() {
                     return err_help(span, "`notFound()` takes no arguments", "call `notFound()`");
@@ -613,7 +613,8 @@ impl Compiler<'_, '_> {
             "EmailHtml" => &["lang", "children"],
             "EmailBody" | "EmailText" => &["children"],
             "EmailButton" => &["href", "children"],
-            "Content" | "Html" => &["value"],
+            "Content" => &["value", "components", "for"],
+            "Html" => &["value"],
             "FileList" => &["paths"],
             "CollectionLoop" => &[
                 "kind",
@@ -897,11 +898,152 @@ impl Compiler<'_, '_> {
                         format!("`<{name} value>` takes a string, not {}", v.ty.describe()),
                     );
                 }
-                let f = match (name, trusted) {
-                    ("Content", _) => "content",
-                    (_, true) => "trusted",
-                    _ => "kses",
-                };
+                if name == "Content" {
+                    let post_id_php: Option<String> = if let Some(for_expr) = get("for") {
+                        let f_out = self.expr(for_expr)?;
+                        let f_out = self.finish_value(f_out, for_expr.span)?;
+                        let matched_collection = self.schema.collections.values().find(|c| {
+                            let row = types::row(self.schema, &c.table);
+                            assignable(&f_out.ty, &row) || assignable(&f_out.ty, &row.nullable())
+                        });
+                        if let Some(c) = matched_collection {
+                            if !c.editor {
+                                return err_help(
+                                    for_expr.span,
+                                    format!(
+                                        "`<Content for>` takes a post-backed collection item, not custom table `{}`",
+                                        c.key
+                                    ),
+                                    "pass a row from a collection backed by WordPress posts",
+                                );
+                            }
+                            Some(format!("\\SpacePress\\Content\\Nav::id({})", f_out.php))
+                        } else {
+                            let mut id_fields = IndexMap::new();
+                            id_fields.insert("id".to_string(), (Ty::Num, false));
+                            let id_obj = Ty::union([Ty::Obj(id_fields), Ty::Null, Ty::Undefined]);
+                            if assignable(&f_out.ty, &id_obj) {
+                                Some(format!("\\SpacePress\\Content\\Nav::id({})", f_out.php))
+                            } else {
+                                return err_help(
+                                    for_expr.span,
+                                    format!(
+                                        "`<Content for>` takes a post-backed collection item, not {}",
+                                        f_out.ty.describe()
+                                    ),
+                                    "pass the loaded item, e.g. `<Content value={body} for={item} />`",
+                                );
+                            }
+                        }
+                    } else if let ExprKind::Member { obj, prop, .. } = &unwrap_chain(value).kind
+                        && is_pure_ref_expr(obj)
+                    {
+                        self.attempt(|this| {
+                            let obj_out = this.expr(obj)?;
+                            this.finish_value(obj_out, obj.span)
+                        })
+                        .ok()
+                        .and_then(|obj_out| {
+                            let is_post_content = self.schema.collections.values().any(|c| {
+                                c.editor && c.content.as_deref() == Some(prop.as_str()) && {
+                                    let row = types::row(self.schema, &c.table);
+                                    assignable(&obj_out.ty, &row) || assignable(&obj_out.ty, &row.nullable())
+                                }
+                            });
+                            is_post_content.then(|| format!("\\SpacePress\\Content\\Nav::id({})", obj_out.php))
+                        })
+                    } else {
+                        None
+                    };
+
+                    let mut compiled_entries: Vec<String> = Vec::new();
+                    if let Some(components_expr) = get("components") {
+                        if self.client.is_some() {
+                            return err_help(
+                                components_expr.span,
+                                "`<Content components>` is for server components",
+                                "render `<Content value={…} components={{ … }} />` in a server page or component",
+                            );
+                        }
+                        let ExprKind::Object(entries) = &components_expr.kind else {
+                            return err_help(
+                                components_expr.span,
+                                "`<Content components>` must be an object literal",
+                                "write `<Content value={item.content} components={{ code: CodeBlock, accordion: FaqAccordion }} />`",
+                            );
+                        };
+                        let mut seen: HashSet<String> = HashSet::new();
+                        for prop in entries {
+                            let (key, val_expr) = match prop {
+                                Prop::KV(PropKey::Static(k), val) => (k.as_str(), val),
+                                Prop::Spread(x) => {
+                                    return err_help(
+                                        x.span,
+                                        "`<Content components>` doesn't support spread properties",
+                                        "list each block override directly in the object literal",
+                                    );
+                                }
+                                Prop::KV(PropKey::Computed(k), _) => {
+                                    return err_help(
+                                        k.span,
+                                        "`<Content components>` keys must be static names",
+                                        "use `code`, `footnotes`, `accordion`, `quote`, `table`, or a literal block name like `\"core/code\"`",
+                                    );
+                                }
+                                Prop::NullPrototype => {
+                                    return err_help(
+                                        components_expr.span,
+                                        "`<Content components>` doesn't support `__proto__`",
+                                        "list each block override by name",
+                                    );
+                                }
+                            };
+                            let Some((block_name, props_ty)) = content::content_component_spec(key) else {
+                                return err_help(
+                                    val_expr.span,
+                                    format!("`<Content components>` doesn't recognize `{key}`"),
+                                    "use `code`, `footnotes`, `accordion`, `quote`, `table`, or a full block name like `\"core/code\"`",
+                                );
+                            };
+                            if !seen.insert(block_name.clone()) {
+                                return err_help(
+                                    val_expr.span,
+                                    format!("`<Content components>` overrides `{block_name}` more than once"),
+                                    "keep one entry per block",
+                                );
+                            }
+                            let cb = self.callback(val_expr, &[props_ty])?;
+                            if let Ty::Fn(_, ret) = &cb.ty {
+                                if matches!(ret.as_ref(), Ty::Promise(_)) {
+                                    return err_help(
+                                        val_expr.span,
+                                        format!("`<Content components>` renderer for `{key}` can't be async"),
+                                        "WordPress renders blocks synchronously; remove `async` and `await`",
+                                    );
+                                }
+                                self.jsx_child_type(ret, val_expr.span)?;
+                            }
+                            compiled_entries.push(format!("{} => {}", php_str(&block_name), cb.php));
+                        }
+                    }
+
+                    let call = match (compiled_entries.is_empty(), post_id_php) {
+                        (false, Some(pid)) => format!(
+                            "\\SpacePress\\Render\\Markup::content({}, [{}], {pid})",
+                            v.php,
+                            compiled_entries.join(", ")
+                        ),
+                        (false, None) => format!(
+                            "\\SpacePress\\Render\\Markup::content({}, [{}])",
+                            v.php,
+                            compiled_entries.join(", ")
+                        ),
+                        (true, Some(pid)) => format!("\\SpacePress\\Render\\Markup::content({}, null, {pid})", v.php),
+                        (true, None) => format!("\\SpacePress\\Render\\Markup::content({})", v.php),
+                    };
+                    return Ok(Out::atom(call, Ty::Html));
+                }
+                let f = if trusted { "trusted" } else { "kses" };
                 Ok(Out::atom(
                     format!("\\SpacePress\\Render\\Markup::{f}({})", v.php),
                     Ty::Html,
@@ -1010,5 +1152,22 @@ impl Compiler<'_, '_> {
             }
             _ => unreachable!("only components reach here"),
         }
+    }
+}
+
+/// Unwraps `ExprKind::Chain` wrappers produced by optional chaining (`row?.content`).
+fn unwrap_chain(mut e: &Expr) -> &Expr {
+    while let ExprKind::Chain(inner) = &e.kind {
+        e = inner;
+    }
+    e
+}
+
+/// Whether `e` is a side-effect-free identifier or property chain (`row`, `data.row`).
+fn is_pure_ref_expr(e: &Expr) -> bool {
+    match &unwrap_chain(e).kind {
+        ExprKind::Ident(_) => true,
+        ExprKind::Member { obj, .. } => is_pure_ref_expr(obj),
+        _ => false,
     }
 }

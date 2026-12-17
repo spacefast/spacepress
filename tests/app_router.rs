@@ -10947,3 +10947,573 @@ export default function Page() { return <main>Members</main>; }"#,
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn document_queries_and_content_components_compile_and_render_on_wordpress() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path();
+    for (file, source) in [
+        (
+            "spacepress.config.ts",
+            r#"import { collection, defineConfig, f } from "spacepress";
+export const guides = collection(
+  {
+    title: f.text(),
+    slug: f.slug({ source: "title" }),
+    content: f.richText().optional(),
+  },
+  {
+    title: "title",
+    content: "content",
+    access: { read: "anyone", create: "editor", update: "editor" },
+  },
+);
+export const secrets = collection(
+  {
+    title: f.text(),
+    slug: f.slug({ source: "title" }),
+    content: f.richText().optional().access({ read: "editor" }),
+  },
+  {
+    title: "title",
+    content: "content",
+    access: { read: "anyone", create: "editor", update: "editor" },
+  },
+);
+export default defineConfig({ name: "docsite", admin: false, permalinks: { guides: "/guides/:slug" } });
+"#,
+        ),
+        (
+            "sp/components/Faq.tsx",
+            r#"export const blocks = ["Faq", "DefaultedFaq"];
+export function Faq({ items }: { items: { q: string; a: string }[] }) {
+  return (
+    <dl className="faq-block">
+      {items.map((item) => (
+        <div>
+          <dt>{item.q}</dt>
+          <dd>{item.a}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+export function DefaultedFaq({ heading = "Default", items = [] }: { heading?: string; items?: { q: string; a: string }[] } = {}) {
+  return (
+    <section className="defaulted-faq">
+      <h4>{heading}</h4>
+      <p>{items.length}</p>
+    </section>
+  );
+}
+"#,
+        ),
+        (
+            "sp/components/Callout.tsx",
+            r#"import type { ReactNode } from "spacepress/app";
+export const blocks = ["Callout"];
+export function Callout({ type, title, children }: { type: "note" | "warning"; title?: string; children?: ReactNode }) {
+  return (
+    <aside className={`callout-${type}`}>
+      {title ? <strong>{title}</strong> : null}
+      <div>{children}</div>
+    </aside>
+  );
+}
+"#,
+        ),
+        (
+            "sp/components/CodeCard.tsx",
+            r#"import type { CodeComponentProps } from "spacepress/app";
+export function CodeCard({ code, language, title, highlight, group }: CodeComponentProps) {
+  return (
+    <div className="sp-custom-code" data-lang={language} data-title={title ?? ""} data-highlight={highlight ?? ""} data-group={group ?? ""}>
+      <button type="button" className="copy-button" aria-label="Copy">
+        <svg viewBox="0 0 16 16" width="16" height="16"><path d="M2 2h12v12H2z" /></svg>
+      </button>
+      <span className="raw-marker">[sp_e2e_sc] "straight" -- 'raw'</span>
+      <pre><code>{code}</code></pre>
+    </div>
+  );
+}
+"#,
+        ),
+        (
+            "sp/app/guides/[slug]/page.tsx",
+            r#"import {
+  Content,
+  Html,
+  blocks,
+  footnotes,
+  notFound,
+  type PageProps,
+  type AccordionBlock,
+  type CodeBlock,
+  type ParsedBlock,
+  type Footnote,
+} from "spacepress/app";
+import * as FaqModule from "../../../components/Faq";
+import { DefaultedFaq } from "../../../components/Faq";
+import { Callout } from "../../../components/Callout";
+import { CodeCard } from "../../../components/CodeCard";
+
+export const canonical = "guides";
+
+export default async function GuidePage({ params, db }: PageProps<"guides/[slug]">) {
+  const guide = await db.guides.get({ slug: params.slug });
+  if (!guide) notFound();
+  const second = await db.guides.get({ slug: "second" });
+  const secret = await db.secrets.get({ slug: "memo" });
+
+  const faqs = blocks(guide, FaqModule.Faq);
+  const defaultedFaqs = blocks(guide, DefaultedFaq);
+  const callouts = blocks(guide, Callout);
+  const accordions: AccordionBlock[] = blocks(guide, "core/accordion");
+  const codes: CodeBlock[] = blocks(guide, "core/code");
+  const badges: ParsedBlock[] = blocks(guide, "vendor/badge");
+  const notes: Footnote[] = footnotes(guide);
+  const secretNotes: Footnote[] = footnotes(secret);
+
+  const firstFaq = faqs[0]?.items?.[0];
+  const firstDefaulted = defaultedFaqs[0];
+  const firstDefaultedItem = firstDefaulted?.items?.[0];
+  const firstCallout = callouts[0];
+  const firstAcc = accordions[0]?.items?.[0];
+  const firstCode = codes[0];
+  const firstBadge = badges[0];
+  const firstNote = notes[0];
+
+  return (
+    <article>
+      <section data-section="queries">
+        <p data-faq-q={firstFaq?.q ?? ""}>{firstFaq?.a ?? ""}</p>
+        <p data-defaulted-heading={firstDefaulted?.heading ?? ""}>{firstDefaultedItem?.a ?? ""}</p>
+        <p data-callout-type={firstCallout?.type ?? ""} data-callout-title={firstCallout?.title ?? ""}>
+          <Html value={firstCallout?.innerHtml ?? ""} />
+        </p>
+        <p data-acc-id={firstAcc?.id ?? ""} data-acc-heading={firstAcc?.heading ?? ""}>
+          <Html value={firstAcc?.content ?? ""} />
+        </p>
+        <p data-code-lang={firstCode?.language ?? ""} data-code-title={firstCode?.title ?? ""}>
+          {firstCode?.code ?? ""}
+        </p>
+        <p data-badge-name={firstBadge?.name ?? ""} data-badge-label={String(firstBadge?.attrs?.["label"] ?? "")} />
+        <p data-fn-id={firstNote?.id ?? ""}>
+          <Html value={firstNote?.content ?? ""} />
+        </p>
+        <p data-secret-fn-count={String(secretNotes.length)} />
+      </section>
+      <section data-section="overridden">
+        <Content
+          value={guide.content}
+          components={{
+            code: CodeCard,
+            accordion: ({ items }) => (
+              <div className="mdx-accordion">
+                {items.map((it) => (
+                  <details id={it.id}>
+                    <summary>{it.heading}</summary>
+                    <Html value={it.content} />
+                  </details>
+                ))}
+              </div>
+            ),
+            footnotes: ({ items }) => (
+              <footer className="mdx-footnotes">
+                <ol>
+                  {items.map((fn) => (
+                    <li id={`mdx-${fn.id}`}><Html value={fn.content} /></li>
+                  ))}
+                </ol>
+              </footer>
+            ),
+            quote: ({ html, citation }) => (
+              <figure className="mdx-quote" data-cite={citation ?? ""}>
+                <Html value={html} />
+              </figure>
+            ),
+            table: ({ html, caption }) => (
+              <div className="mdx-table" data-caption={caption ?? ""}>
+                <Html value={html} />
+              </div>
+            ),
+            "vendor/badge": ({ name, attrs }) => (
+              <span className="mdx-badge" data-block={name}>{String(attrs["label"] ?? "")}</span>
+            ),
+          }}
+        />
+      </section>
+      <section data-section="cross-post">
+        <Content
+          value={second?.content}
+          components={{
+            footnotes: ({ items }) => (
+              <ol className="cross-post-fn">
+                {items.map((fn) => (
+                  <li data-cross-fn={fn.id}><Html value={fn.content} /></li>
+                ))}
+              </ol>
+            ),
+          }}
+        />
+      </section>
+      <section data-section="default">
+        <Content value={guide.content} />
+      </section>
+    </article>
+  );
+}
+"#,
+        ),
+        (
+            "sp/app/overview/page.tsx",
+            r#"import { Content, Html, type PageProps } from "spacepress/app";
+
+export default async function OverviewPage({ db }: PageProps) {
+  const first = await db.guides.get({ slug: "welcome" });
+  const second = await db.guides.get({ slug: "second" });
+  const secondBody = second?.content ?? "";
+  return (
+    <main>
+      <div data-overview="first">
+        <Content
+          value={first?.content}
+          components={{
+            footnotes: ({ items }) => (
+              <ol className="ov-first">
+                {items.map((fn) => (
+                  <li data-ov-fn={fn.id}><Html value={fn.content} /></li>
+                ))}
+              </ol>
+            ),
+          }}
+        />
+      </div>
+      <div data-overview="second">
+        <Content
+          value={secondBody}
+          for={second}
+          components={{
+            footnotes: ({ items }) => (
+              <ol className="ov-second">
+                {items.map((fn) => (
+                  <li data-ov-fn={fn.id}><Html value={fn.content} /></li>
+                ))}
+              </ol>
+            ),
+          }}
+        />
+      </div>
+    </main>
+  );
+}
+"#,
+        ),
+    ] {
+        let path = project.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+
+    build(project);
+
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/document_blocks_e2e.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
+    assert_eq!(seen["guide"]["status"], 200, "{seen}");
+    let body = seen["guide"]["body"].as_str().unwrap();
+
+    // 1. Typed document queries (`blocks()` with namespace member + defaulted props + `footnotes()` + field access).
+    assert!(
+        body.contains(r#"data-faq-q="Does blocks() work?">Yes, typed end to end.</p>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"data-defaulted-heading="Quick FAQ">Preserved.</p>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"data-callout-type="warning" data-callout-title="Watch out""#),
+        "{body}"
+    );
+    assert!(body.contains("Check your <strong>config</strong>."), "{body}");
+    assert!(
+        body.contains(r#"data-acc-id="setup-faq" data-acc-heading="How to start?""#),
+        "{body}"
+    );
+    assert!(body.contains("Run the build command."), "{body}");
+    assert!(
+        body.contains(r#"data-code-lang="ts" data-code-title="index.ts">export const ready = &quot;[sp_e2e_sc] -- &#x27;ok&#x27;&quot;;</p>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"data-badge-name="vendor/badge" data-badge-label="Beta""#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"data-fn-id="fn-1">Backed by <strong>WordPress</strong> meta.</p>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"data-secret-fn-count="0""#),
+        "secret footnotes must not leak: {body}"
+    );
+    assert!(
+        !body.contains("LEAKED_SECRET_FOOTNOTE"),
+        "secret footnote leaked: {body}"
+    );
+
+    // 2. Overridden `<Content components={{ ... }} />` section.
+    let (_, after_overridden) = body
+        .split_once(r#"data-section="overridden">"#)
+        .expect("overridden section");
+    let (overridden, after_cross) = after_overridden
+        .split_once(r#"data-section="cross-post">"#)
+        .expect("cross-post section");
+    let (cross_post, after_default) = after_cross
+        .split_once(r#"data-section="default">"#)
+        .expect("default section");
+
+    assert!(overridden.contains("Outside shortcode: SC_EXPANDED"), "{overridden}");
+    assert!(
+        overridden.contains(
+            r#"<div class="sp-custom-code" data-lang="ts" data-title="index.ts" data-highlight="1" data-group="start">"#
+        ),
+        "{overridden}"
+    );
+    assert!(
+        overridden.contains(r#"<svg viewBox="0 0 16 16" width="16" height="16"><path d="M2 2h12v12H2z"></path></svg>"#),
+        "{overridden}"
+    );
+    assert!(
+        overridden.contains(r#"<span class="raw-marker">[sp_e2e_sc] &quot;straight&quot; -- &#x27;raw&#x27;</span>"#),
+        "override HTML must not be mutated by do_shortcode or wptexturize: {overridden}"
+    );
+    assert!(
+        overridden
+            .contains(r#"<pre><code>export const ready = &quot;[sp_e2e_sc] -- &#x27;ok&#x27;&quot;;</code></pre>"#),
+        "{overridden}"
+    );
+    assert!(
+        !overridden.contains("spacepress-code-block"),
+        "code override must not double-wrap: {overridden}"
+    );
+    assert!(
+        overridden.contains(r#"<div class="mdx-accordion"><details id="setup-faq"><summary>How to start?</summary>"#),
+        "{overridden}"
+    );
+    assert!(overridden.contains(r#"<footer class="mdx-footnotes"><ol><li id="mdx-fn-1">Backed by <strong>WordPress</strong> meta.</li></ol></footer>"#), "{overridden}");
+    assert!(
+        overridden.contains(r#"<figure class="mdx-quote" data-cite="Ada Lovelace">"#),
+        "{overridden}"
+    );
+    assert!(
+        overridden.contains(r#"<div class="mdx-table" data-caption="Key Metrics">"#),
+        "{overridden}"
+    );
+    assert!(
+        overridden.contains(r#"<span class="mdx-badge" data-block="vendor/badge">Beta</span>"#),
+        "{overridden}"
+    );
+
+    // 3. Cross-post `<Content value={second?.content} />` inside canonical `/guides/welcome/` uses `second`'s footnotes!
+    assert!(
+        cross_post
+            .contains(r#"<ol class="cross-post-fn"><li data-cross-fn="fn-second">Note from second guide.</li></ol>"#),
+        "cross-post Content must resolve target post footnotes: {cross_post}"
+    );
+    assert!(
+        !cross_post.contains("fn-1"),
+        "must not read main-loop post footnotes: {cross_post}"
+    );
+
+    // 4. Subsequent default `<Content value={guide.content} />` has NO leftover overrides and sees `guide`'s restored post context.
+    assert!(
+        after_default.contains("spacepress-code-block"),
+        "default Content should use Code::render: {after_default}"
+    );
+    assert!(
+        !after_default.contains("sp-custom-code"),
+        "override must not leak into default Content: {after_default}"
+    );
+    assert!(
+        after_default.contains(r#"id="fn-1""#),
+        "restored post context renders guide's footnotes: {after_default}"
+    );
+
+    // 5. Non-canonical `/overview/` page (no WP main-loop `$post`): both inferred `value={first?.content}` and explicit `for={second}` work!
+    assert_eq!(seen["overview"]["status"], 200, "{seen}");
+    let overview = seen["overview"]["body"].as_str().unwrap();
+    assert!(
+        overview.contains(
+            r#"<ol class="ov-first"><li data-ov-fn="fn-1">Backed by <strong>WordPress</strong> meta.</li></ol>"#
+        ),
+        "non-canonical Content with inferred post ID: {overview}"
+    );
+    assert!(
+        overview.contains(r#"<ol class="ov-second"><li data-ov-fn="fn-second">Note from second guide.</li></ol>"#),
+        "non-canonical Content with explicit `for` prop: {overview}"
+    );
+}
+
+#[test]
+fn document_queries_and_content_components_reject_invalid_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let base_config = r#"import { collection, defineConfig, f, table } from "spacepress";
+export const guides = collection(
+  { title: f.text(), slug: f.slug({ source: "title" }), content: f.richText().optional() },
+  { title: "title", content: "content", access: { read: "anyone" } },
+);
+export const tags = collection(
+  { name: f.text() },
+  { title: "name", access: { read: "anyone" } },
+);
+export const logs = table(
+  { title: f.text(), body: f.richText().optional() },
+  { access: { read: "anyone" } },
+);
+export default defineConfig({ name: "checkdoc", admin: false });
+"#;
+    let plain_component = r#"export function Plain({ label }: { label: string }) { return <span>{label}</span>; }
+export function BadCode({ bogus }: { bogus: number }) { return <span>{bogus}</span>; }
+export async function AsyncCode({ code }: { code: string }) { return <pre>{code}</pre>; }
+export function GoodCode({ code }: { code: string }) { return <pre>{code}</pre>; }
+"#;
+
+    let cases: &[(&str, &str)] = &[
+        (
+            r#"import { blocks, type PageProps } from "spacepress/app";
+import { Plain } from "../components/Plain";
+export default async function Page({ db }: PageProps) {
+  const g = await db.guides.get({ slug: "x" });
+  return <div>{blocks(g, Plain).length}</div>;
+}"#,
+            "`Plain` isn't registered as a content block",
+        ),
+        (
+            r#"import { blocks, type PageProps } from "spacepress/app";
+export default async function Page({ db }: PageProps) {
+  const g = await db.guides.get({ slug: "x" });
+  return <div>{blocks(g, "accordion").length}</div>;
+}"#,
+            "`accordion` isn't a valid block name",
+        ),
+        (
+            r#"import { blocks, type PageProps } from "spacepress/app";
+export default async function Page({ db }: PageProps) {
+  const t = await db.tags.get({ id: 1 });
+  return <div>{blocks(t, "core/code").length}</div>;
+}"#,
+            "`blocks()` takes an item with a richText content field",
+        ),
+        (
+            r#"import { footnotes, type PageProps } from "spacepress/app";
+export default async function Page({ db }: PageProps) {
+  const t = await db.tags.get({ id: 1 });
+  return <div>{footnotes(t).length}</div>;
+}"#,
+            "`footnotes()` takes an item with a richText content field",
+        ),
+        (
+            r#"import { footnotes, type PageProps } from "spacepress/app";
+export default async function Page({ db }: PageProps) {
+  const row = await db.logs.get({ id: 1 });
+  return <div>{footnotes(row).length}</div>;
+}"#,
+            "`footnotes()` takes an item with a richText content field",
+        ),
+        (
+            r#"import { Content, type PageProps } from "spacepress/app";
+export default async function Page({ db }: PageProps) {
+  const row = await db.logs.get({ id: 1 });
+  return <Content value={row?.body} for={row} />;
+}"#,
+            "`<Content for>` takes a post-backed collection item, not custom table `logs`",
+        ),
+        (
+            r#"import { Content, type PageProps } from "spacepress/app";
+export default async function Page({ db }: PageProps) {
+  const g = await db.guides.get({ slug: "x" });
+  const map = {};
+  return <Content value={g?.content} components={map} />;
+}"#,
+            "`<Content components>` must be an object literal",
+        ),
+        (
+            r#"import { Content, type PageProps } from "spacepress/app";
+export default async function Page({ db }: PageProps) {
+  const g = await db.guides.get({ slug: "x" });
+  return <Content value={g?.content} components={{ bogus: () => <div /> }} />;
+}"#,
+            "`<Content components>` doesn't recognize `bogus`",
+        ),
+        (
+            r#"import { Content, type PageProps } from "spacepress/app";
+import { GoodCode } from "../components/Plain";
+export default async function Page({ db }: PageProps) {
+  const g = await db.guides.get({ slug: "x" });
+  return <Content value={g?.content} components={{ code: GoodCode, "core/code": GoodCode }} />;
+}"#,
+            "`<Content components>` overrides `core/code` more than once",
+        ),
+        (
+            r#"import { Content, type PageProps } from "spacepress/app";
+import { AsyncCode } from "../components/Plain";
+export default async function Page({ db }: PageProps) {
+  const g = await db.guides.get({ slug: "x" });
+  return <Content value={g?.content} components={{ code: AsyncCode }} />;
+}"#,
+            "`<Content components>` renderer for `code` can't be async",
+        ),
+        (
+            r#"import { Content, type PageProps } from "spacepress/app";
+import { BadCode } from "../components/Plain";
+export default async function Page({ db }: PageProps) {
+  const g = await db.guides.get({ slug: "x" });
+  return <Content value={g?.content} components={{ code: BadCode }} />;
+}"#,
+            "bogus",
+        ),
+        (
+            r#"import { Content, type PageProps } from "spacepress/app";
+export default async function Page({ db }: PageProps) {
+  const g = await db.guides.get({ slug: "x" });
+  return <Content value={g?.content} components={{ code: "not-a-fn" }} />;
+}"#,
+            "expected a function",
+        ),
+    ];
+
+    for (idx, (page_src, expected)) in cases.iter().enumerate() {
+        let case_dir = dir.path().join(format!("case-{idx}"));
+        std::fs::create_dir_all(case_dir.join("sp/components")).unwrap();
+        std::fs::create_dir_all(case_dir.join("sp/app")).unwrap();
+        std::fs::write(case_dir.join("spacepress.config.ts"), base_config).unwrap();
+        std::fs::write(case_dir.join("sp/components/Plain.tsx"), plain_component).unwrap();
+        std::fs::write(case_dir.join("sp/app/page.tsx"), page_src).unwrap();
+
+        let out = first().arg("check").arg(&case_dir).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "case {idx} ({expected}) should fail:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(expected),
+            "case {idx}: expected {expected:?} in:\n{stderr}"
+        );
+    }
+}

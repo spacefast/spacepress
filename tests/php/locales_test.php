@@ -215,6 +215,26 @@ $schema                            = array(
 				'label' => array( 'type' => 'text' ),
 			),
 		),
+		'attested' => array(
+			'primaryKey' => 'id',
+			'access'     => $open,
+			'api'        => $api,
+			'relations'  => array(),
+			'columns'    => array(
+				'id'     => $id,
+				'title'  => array(
+					'type'    => 'text',
+					'notNull' => true,
+				),
+				'review' => array(
+					'type'        => 'attestation',
+					'attestation' => array(
+						'by'     => 'pages',
+						'tracks' => array( 'title' ),
+					),
+				),
+			),
+		),
 		'chapters' => array(
 			'primaryKey' => 'id',
 			'localized'  => true,
@@ -1591,5 +1611,92 @@ problem( 'a hidden synced value is refused whatever it is (right guess)', $guess
 problem( '… exactly like a wrong guess', $guess( 5 ), 422, 'invalid_input', '/price' );
 $hidePrice = false;
 eq( 'a hidden synced column is copied at create (no repair update, one revision)', array( $db->findFirst( 'pages', array( 'where' => array( 'id' => $de['id'] ) ) )['price'], count( $db->revisions( 'pages', $de['id'] ) ) ), array( 4, 1 ) );
+
+// Attestation `with` resolves a non-default-locale target row while preserving viewer read guards.
+$de_pub    = $db->insert(
+	'pages',
+	array(
+		'title'  => 'Deutscher Prüfer',
+		'locale' => 'de',
+		'status' => 'published',
+	),
+	true,
+	$editor
+)[0];
+$de_draft  = $db->insert(
+	'pages',
+	array(
+		'title'  => 'Geheimer Entwurf',
+		'locale' => 'de',
+		'status' => 'draft',
+	),
+	true,
+	$editor
+)[0];
+$att_pub   = $db->insert(
+	'attested',
+	array(
+		'title'  => 'Doc with published de reviewer',
+		'review' => array( 'by' => $de_pub['id'] ),
+	),
+	true,
+	$editor
+)[0];
+$att_draft = $db->insert(
+	'attested',
+	array(
+		'title'  => 'Doc with draft de reviewer',
+		'review' => array( 'by' => $de_draft['id'] ),
+	),
+	true,
+	$editor
+)[0];
+$anon            = new \SpacePress\Viewer( null );
+$loaded_pub_anon = $db->findFirst(
+	'attested',
+	array(
+		'where' => array( 'id' => $att_pub['id'] ),
+		'with'  => array( 'review' => true ),
+	),
+	$anon
+);
+check(
+	'attach_attestation resolves non-default-locale target row for public viewer',
+	is_array( $loaded_pub_anon['review']['by'] ?? null )
+		&& $de_pub['id'] === ( $loaded_pub_anon['review']['by']['id'] ?? null )
+		&& 'de' === ( $loaded_pub_anon['review']['by']['locale'] ?? null )
+		&& true === ( $loaded_pub_anon['review']['current'] ?? null ),
+	$loaded_pub_anon['review'] ?? $loaded_pub_anon
+);
+$loaded_draft_anon = $db->findFirst(
+	'attested',
+	array(
+		'where' => array( 'id' => $att_draft['id'] ),
+		'with'  => array( 'review' => true ),
+	),
+	$anon
+);
+check(
+	'attach_attestation preserves viewer read guards on localized target (draft hidden from anonymous)',
+	is_array( $loaded_draft_anon['review'] ?? null )
+		&& array_key_exists( 'by', $loaded_draft_anon['review'] )
+		&& null === $loaded_draft_anon['review']['by']
+		&& true === ( $loaded_draft_anon['review']['current'] ?? null ),
+	$loaded_draft_anon['review'] ?? $loaded_draft_anon
+);
+$loaded_draft_editor = $db->findFirst(
+	'attested',
+	array(
+		'where' => array( 'id' => $att_draft['id'] ),
+		'with'  => array( 'review' => true ),
+	),
+	$editor
+);
+check(
+	'attach_attestation resolves localized draft target for editor viewer',
+	is_array( $loaded_draft_editor['review']['by'] ?? null )
+		&& $de_draft['id'] === ( $loaded_draft_editor['review']['by']['id'] ?? null ),
+	$loaded_draft_editor['review'] ?? $loaded_draft_editor
+);
 
 finish( 'locales_test' );

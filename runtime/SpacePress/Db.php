@@ -1242,7 +1242,10 @@ final class Db {
 				$ids[ self::key( $by ) ] = $by;
 			}
 		}
-		$values    = array_map( static fn ( mixed $id ) => Schema::encode( $target['columns'][ $child_pk ], $id, $child_pk, '' ), array_values( $ids ) );
+		$values = array_map( static fn ( mixed $id ) => Schema::encode( $target['columns'][ $child_pk ], $id, $child_pk, '' ), array_values( $ids ) );
+		if ( $this->localized( $target_collection ) ) {
+			$opts['locale'] = '*';
+		}
 		$children  = $this->fetch( $target_collection, $opts, $ptr, $viewer, array( $child_pk, $values ) );
 		$projected = $this->project( $children, $target_collection, $opts, $ptr );
 		$by_id     = array();

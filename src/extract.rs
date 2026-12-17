@@ -1142,45 +1142,6 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                 coll.columns.insert("_live".into(), live);
             }
         }
-        // Validate attestation columns' `tracks` against this collection's finalized columns.
-        for (col_name, col) in &coll.columns {
-            if let Some(att) = &col.attestation {
-                let sp = c.columns.get(col_name).map_or(c.span, |b| b.span);
-                if att.tracks.is_empty() {
-                    return Err(Diag::new(
-                        sp,
-                        format!("attestation `{col_name}` requires a non-empty `tracks` list"),
-                    )
-                    .help(
-                        "list at least one column name on the same collection, e.g. `tracks: [\"title\", \"content\"]`",
-                    ));
-                }
-                for tracked in &att.tracks {
-                    if tracked == col_name {
-                        return Err(Diag::new(sp, format!("attestation `{col_name}` cannot track itself"))
-                            .help("list content or metadata columns on the same collection instead"));
-                    }
-                    match coll.columns.get(tracked) {
-                        None => return Err(no_column(&coll.table, tracked, &coll.columns, sp, "attestation tracks")),
-                        Some(target_col) if target_col.ty == ColType::Attestation => {
-                            return Err(Diag::new(
-                                sp,
-                                format!("attestation `{col_name}` cannot track another attestation column `{tracked}`"),
-                            )
-                            .help("track the underlying content or metadata columns instead"));
-                        }
-                        Some(target_col) if target_col.hidden => {
-                            return Err(Diag::new(
-                                sp,
-                                format!("attestation `{col_name}` cannot track internal column `{tracked}`"),
-                            )
-                            .help("list authored or public columns on the same collection"));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
         // Validate declared unique indexes against MySQL indexability rules so a unique constraint
         // is never silently omitted during migration planning.
         validate_unique_indexes(coll, &c.indexes.borrow())?;
@@ -1285,6 +1246,49 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         }
     }
     phase2_collections(ev, &mut out)?;
+    // Validate attestation columns' `tracks` after `phase2_collections` adds system columns such as
+    // `uid`, `locale`, and implicit `email` on `extend("users")`.
+    for c in &out.collections {
+        let coll = &out.schema.collections[c.table()];
+        for (col_name, col) in &coll.columns {
+            if let Some(att) = &col.attestation {
+                let sp = c.columns.get(col_name).map_or(c.span, |b| b.span);
+                if att.tracks.is_empty() {
+                    return Err(Diag::new(
+                        sp,
+                        format!("attestation `{col_name}` requires a non-empty `tracks` list"),
+                    )
+                    .help(
+                        "list at least one column name on the same collection, e.g. `tracks: [\"title\", \"content\"]`",
+                    ));
+                }
+                for tracked in &att.tracks {
+                    if tracked == col_name {
+                        return Err(Diag::new(sp, format!("attestation `{col_name}` cannot track itself"))
+                            .help("list content or metadata columns on the same collection instead"));
+                    }
+                    match coll.columns.get(tracked) {
+                        None => return Err(no_column(&coll.table, tracked, &coll.columns, sp, "attestation tracks")),
+                        Some(target_col) if target_col.ty == ColType::Attestation => {
+                            return Err(Diag::new(
+                                sp,
+                                format!("attestation `{col_name}` cannot track another attestation column `{tracked}`"),
+                            )
+                            .help("track the underlying content or metadata columns instead"));
+                        }
+                        Some(target_col) if target_col.hidden => {
+                            return Err(Diag::new(
+                                sp,
+                                format!("attestation `{col_name}` cannot track internal column `{tracked}`"),
+                            )
+                            .help("list authored or public columns on the same collection"));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
     postmeta_hints(&mut out);
 
     // Each `ref()` field and its reverse list.
@@ -6281,6 +6285,34 @@ export default defineConfig({ name: "demo" });
 "#,
                 "propose",
             ),
+            (
+                "reusing attestation column across collections",
+                r#"
+import { collection, defineConfig, f } from "spacepress";
+export const articles = collection({
+  title: f.text(),
+  reviewed: f.attestation({ tracks: ["title"] }).optional(),
+});
+export const copies = collection({
+  title: f.text(),
+  reviewed: articles.reviewed,
+});
+export default defineConfig({ name: "demo" });
+"#,
+                "cannot reuse an attestation column",
+            ),
+            (
+                "tracking hidden internal system column",
+                r#"
+import { defineConfig, f, table } from "spacepress";
+export const logs = table({
+  title: f.text(),
+  verified: f.attestation({ tracks: ["_live"] }).optional(),
+}, { softDelete: true });
+export default defineConfig({ name: "demo" });
+"#,
+                "cannot track internal column `_live`",
+            ),
         ];
 
         for (label, src, needle) in cases {
@@ -6292,6 +6324,105 @@ export default defineConfig({ name: "demo" });
                 err.message.contains(needle),
                 "{label}: expected error containing '{needle}', got: {}",
                 err.message
+            );
+        }
+    }
+
+    #[test]
+    fn attestation_tracks_finalized_system_columns() {
+        let extracted = extract_source(
+            r#"
+import { collection, defineConfig, extend, f } from "spacepress";
+
+export const articles = collection({
+  title: f.text(),
+  verified: f.attestation({ tracks: ["uid", "title"] }).optional(),
+}, { uid: true });
+
+export const users = extend("users", {
+  fields: {
+    emailVerified: f.attestation({ tracks: ["email"] }).optional(),
+  },
+});
+
+export default defineConfig({ name: "demo" });
+"#,
+        )
+        .expect("attestation tracking uid and implicit users.email should extract");
+        assert_eq!(
+            extracted.schema.collections["articles"].columns["verified"]
+                .attestation
+                .as_ref()
+                .map(|a| a.tracks.clone()),
+            Some(vec!["uid".into(), "title".into()])
+        );
+        assert_eq!(
+            extracted.schema.collections["users"].columns["emailVerified"]
+                .attestation
+                .as_ref()
+                .map(|a| a.tracks.clone()),
+            Some(vec!["email".into()])
+        );
+    }
+
+    #[test]
+    fn attestation_validate_compiles_with_write_shape() {
+        let compile_ts = |ts: &str| -> Result<(), Vec<crate::diag::Diag>> {
+            let project = tempfile::tempdir().unwrap();
+            let entry = project.path().join("spacepress.config.ts");
+            std::fs::write(&entry, ts).unwrap();
+            let program = crate::loader::load(&entry).map_err(|d| vec![d])?;
+            let mut evaluator = crate::eval::Evaluator::new(&program);
+            let config = evaluator.run().map_err(|d| vec![d])?;
+            let mut diagnostics = Vec::new();
+            crate::pipeline::exports::register(&program, &mut evaluator, &config, &mut diagnostics);
+            if !diagnostics.is_empty() {
+                return Err(diagnostics);
+            }
+            let extracted =
+                super::extract(&config, &mut evaluator, crate::diag::Span::NONE, "demo").map_err(|d| vec![d])?;
+            let mut compiler = crate::compile::Compiler::new(&extracted.schema, &mut evaluator, &extracted, &program);
+            compiler.compile_roots(&extracted.roots)?;
+            Ok(())
+        };
+
+        compile_ts(
+            r#"
+import { collection, defineConfig, f } from "spacepress";
+
+export const articles = collection({
+  title: f.text(),
+  verified: f.attestation({ tracks: ["title"] })
+    .optional()
+    .validate((v) => (v.at ? v.at.startsWith("2026") : v.by !== 0)),
+});
+
+export default defineConfig({ name: "demo" });
+"#,
+        )
+        .expect("attestation validate with write shape should compile");
+
+        let errs = compile_ts(
+            r#"
+import { collection, defineConfig, f } from "spacepress";
+
+export const articles = collection({
+  title: f.text(),
+  verified: f.attestation({ tracks: ["title"] })
+    .optional()
+    .validate((v) => v.current === true),
+});
+
+export default defineConfig({ name: "demo" });
+"#,
+        );
+        // Verify Slot::Validate infers the write shape (`by`/`at`) rather than read shape (`current`):
+        // either rejected as unknown property or never typed as boolean read-shape `current`.
+        if let Err(errs) = errs {
+            assert!(
+                errs.iter()
+                    .any(|d| d.message.contains("current") || d.message.contains("property")),
+                "unexpected diagnostics: {errs:?}"
             );
         }
     }

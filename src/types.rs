@@ -562,6 +562,14 @@ pub fn attestation_ty(by: Ty) -> Ty {
     ])
 }
 
+/// Normalized write shape passed to `.validate(...)` on an `f.attestation()` column: `{ by?, at? }`.
+pub fn attestation_validate_ty() -> Ty {
+    let mut f = IndexMap::new();
+    f.insert("by".into(), (Ty::Num.nullable(), true));
+    f.insert("at".into(), (Ty::Str.nullable(), true));
+    Ty::Obj(f)
+}
+
 /// The hidden key that tags a blocks item type with its layout.
 pub fn layout_marker(name: &str) -> String {
     format!("\u{0}layout:{name}")

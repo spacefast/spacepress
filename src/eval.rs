@@ -3928,6 +3928,14 @@ impl<'p> Evaluator<'p> {
                             "declare a new f.ref(kind).many() or f.terms(taxonomy), or use f.json<number[]>() for IDs",
                         ));
                     }
+                    // An attestation tracks specific columns on its owning collection.
+                    if source.ty == ColType::Attestation {
+                        return Err(Diag::new(
+                            self.key_span(v, key).unwrap_or(span),
+                            format!("field `{key}` cannot reuse an attestation column"),
+                        )
+                        .help("declare a new f.attestation({ tracks: [...] }) on this collection"));
+                    }
                     source.projected()
                 }
                 _ => {

@@ -829,6 +829,15 @@ pub fn schema_ts(schema: &Schema) -> String {
             .filter(|col| col.ty == ColType::File)
             .map(|col| serde_json::json!(col.name))
             .collect();
+        let mut attestations = serde_json::Map::new();
+        for col in c.columns.values() {
+            if col.ty == ColType::Attestation
+                && let Some(target_table) = col.attestation.as_ref().and_then(|a| a.by.as_deref())
+                && let Some(target_coll) = schema.collections.get(target_table)
+            {
+                attestations.insert(col.name.clone(), serde_json::json!(target_coll.key));
+            }
+        }
         let mut entry = serde_json::json!({
             "path": c.table,
             "primaryKey": c.primary_key().map(|p| p.name.clone()).unwrap_or_else(|| "id".into()),
@@ -840,6 +849,7 @@ pub fn schema_ts(schema: &Schema) -> String {
             "media": media,
             "mediaList": media_multiple,
             "files": files,
+            "attestations": attestations,
         });
         // The kind's abilities, `<app>/<ability>-list`, `-get`, `-create`, … (runtime
         // `Abilities\Register::collection`). A taxonomy has none: the client uses its REST route.
@@ -1171,5 +1181,106 @@ mod tests {
             },
         );
         assert_eq!(names(&schema).globals["pageOptions"], "PageOptionsRow");
+    }
+
+    #[test]
+    fn attestation_with_metadata_emits_schema_and_types_row_with() {
+        let project = tempfile::tempdir().unwrap();
+        let entry = project.path().join("spacepress.config.ts");
+        std::fs::write(
+            &entry,
+            r#"
+import { collection, defineConfig, f } from "spacepress";
+
+export const people = collection({
+  name: f.text(),
+}, { title: "name" });
+
+export const articles = collection({
+  title: f.text(),
+  review: f.attestation({ by: people, tracks: ["title"] }).optional(),
+  requiredReview: f.attestation({ by: people, tracks: ["title"] }),
+  userReview: f.attestation({ tracks: ["title"] }).optional(),
+});
+
+export default defineConfig({ name: "demo" });
+"#,
+        )
+        .unwrap();
+        let program = crate::loader::load(&entry).expect("load");
+        let mut evaluator = crate::eval::Evaluator::new(&program);
+        let config = evaluator.run().expect("eval");
+        let mut diagnostics = Vec::new();
+        crate::pipeline::exports::register(&program, &mut evaluator, &config, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let extracted =
+            crate::extract::extract(&config, &mut evaluator, crate::diag::Span::NONE, "demo").expect("extract");
+        let generated_schema = schema_ts(&extracted.schema);
+        assert!(
+            generated_schema.contains("\"attestations\"")
+                && generated_schema.contains("\"review\": \"people\"")
+                && generated_schema.contains("\"requiredReview\": \"people\""),
+            "schema_ts missing attestation metadata:\n{generated_schema}"
+        );
+        assert!(
+            !generated_schema.contains("\"userReview\":"),
+            "attestation without `by` target should not be in `attestations`:\n{generated_schema}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let results = HashMap::new();
+        for (rel, bytes) in files(&extracted.schema, &results, embedded_file) {
+            let dest = dir.path().join(rel);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(dest, bytes).unwrap();
+        }
+        std::fs::write(
+            dir.path().join("check.ts"),
+            r#"
+import { createClient, type Collections } from "./index.ts";
+
+type Person = Collections["people"]["row"];
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+function expectType<T extends true>() {}
+
+async function check() {
+  const client = createClient({ url: "https://example.test/wp-json/spacepress/v1" });
+  const row = await client.articles.get(1, { with: { review: true, requiredReview: true } });
+  expectType<Equal<typeof row.review, { by: Person | null; at: string; revision: number | null; current: boolean } | null>>();
+  expectType<Equal<typeof row.requiredReview, { by: Person | null; at: string; revision: number | null; current: boolean }>>();
+  if (row.review && row.review.by) {
+    const reviewerName: string = row.review.by.name;
+    void reviewerName;
+  }
+  const current: boolean = row.requiredReview.current;
+  void current;
+}
+void check;
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("tsconfig.json"),
+            r#"{"compilerOptions":{"target":"ES2022","module":"ESNext","moduleResolution":"bundler","strict":true,"noEmit":true,"allowImportingTsExtensions":true},"include":["index.ts","types.ts","schema.ts","check.ts"]}"#,
+        )
+        .unwrap();
+        let tsc = std::process::Command::new(std::env::var_os("TSC").unwrap_or_else(|| "tsc".into()))
+            .args(["--noEmit", "-p"])
+            .arg(dir.path().join("tsconfig.json"))
+            .output();
+        match tsc {
+            Ok(out) => {
+                assert!(
+                    out.status.success(),
+                    "generated client attestation with-typing failed tsc:\nstdout:\n{}\nstderr:\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr),
+                );
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => panic!("failed to invoke tsc: {err}"),
+        }
     }
 }

@@ -78,6 +78,7 @@ fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Re
                     && def.get("onUpdate").is_none()
                     && def["hidden"] != true
                     && def["readOnly"] != true
+                    && def["type"] != "attestation"
                     && (def["derived"] != true || (*c == "translations" && spec["localized"] == true))
             })
             .map(|(c, _)| c.clone())

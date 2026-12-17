@@ -385,6 +385,17 @@ $schema['collections']['guestReferences']           = array(
 		),
 	),
 );
+$schema['collections']['attestedNotes']                      = $schema['collections']['notes'];
+$schema['collections']['attestedNotes']['sync']['dir']       = 'content/attestedNotes';
+$schema['collections']['attestedNotes']['hooks']             = array();
+$schema['collections']['attestedNotes']['access']            = $editor;
+$schema['collections']['attestedNotes']['columns']['review'] = array(
+	'type'        => 'attestation',
+	'attestation' => array(
+		'by'     => 'people',
+		'tracks' => array( 'title', 'body' ),
+	),
+);
 $wp  = wpSite(
 	'sync',
 	array(
@@ -2761,6 +2772,49 @@ eq(
 	array( 1, 'Created in WP' )
 );
 unlink( "$seedDir/notes.json" );
+
+// Attestation columns are runtime revision stamps, never emitted into sync records or accepted on sync decode.
+$attNote = $db->insert(
+	'attestedNotes',
+	array(
+		'title'  => 'Synced With Attestation',
+		'slug'   => 'synced-with-attestation',
+		'body'   => '<p>Verified body.</p>',
+		'status' => 'published',
+		'review' => array( 'by' => $ada['id'] ),
+	),
+	true
+)[0];
+$encodedAttNotes = \SpacePress\Sync\Wire::encode( 'attestedNotes', array( $attNote ) );
+$encodedFields   = $encodedAttNotes[0]['record']['fields'] ?? array();
+$encodedFields   = $encodedFields instanceof \stdClass ? get_object_vars( $encodedFields ) : (array) $encodedFields;
+check(
+	'Wire::encode omits attestation columns from synced record fields',
+	! in_array( 'review', \SpacePress\Sync\Wire::fieldNames( $db->schema()->collection( 'attestedNotes' ) ), true )
+		&& ! array_key_exists( 'review', $encodedFields ),
+	$encodedFields
+);
+problem(
+	'Wire::decode rejects attestation columns in sync records',
+	static fn () => \SpacePress\Sync\Wire::decode(
+		'attestedNotes',
+		array(
+			'uid'    => $attNote['uid'],
+			'fields' => array(
+				'title'  => 'Attempt',
+				'review' => array(
+					'by'       => $ada['id'],
+					'at'       => '2026-06-15T00:00:00.000Z',
+					'revision' => 1,
+					'current'  => true,
+				),
+			),
+		)
+	),
+	422,
+	'invalid_input',
+	'/fields/review'
+);
 
 rmdir( $seedDir );
 finish( 'sync' );

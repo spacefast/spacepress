@@ -331,7 +331,10 @@ export interface ColumnBuilder<
    * Throwing `HttpError` also works.
    */
   validate(
-    fn: (value: NonNullable<TData>, ctx: ValidateCtx) => true | string | void,
+    fn: (
+      value: TKind extends "attestation" ? { by?: number | null; at?: string | null } : NonNullable<TData>,
+      ctx: ValidateCtx,
+    ) => true | string | void,
   ): ColumnBuilder<TKind, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite, TAttestBy>;
 }
 
@@ -368,8 +371,8 @@ export interface Column<
 
 export type AnyColumn = Column<ColumnKind, unknown, boolean, boolean, string, string, any, any>;
 
-/** Mix builders with value columns. Each list of relationships needs its own builder. */
-export type FieldsConfig = Record<string, AnyColumnBuilder | Column<Exclude<ColumnKind, "refList">>>;
+/** Mix builders with value columns. Each list of relationships or attestation needs its own builder. */
+export type FieldsConfig = Record<string, AnyColumnBuilder | Column<Exclude<ColumnKind, "refList" | "attestation">>>;
 
 /** Copy value constraints without inheriting storage identity or slug generation. */
 type FieldBuilder<C> = C extends Column<infer K, infer D, infer N, infer H, string, string, infer W, infer A>

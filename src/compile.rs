@@ -1771,10 +1771,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     Owner::Job(name) => &self.schema.jobs[name].input,
                     Owner::FileBucket(_) => unreachable!("file buckets have no validator fields"),
                 };
-                vec![
-                    types::col_base(col, &types::json_ty, false),
-                    types::data_ctx(types::action_input(fields, &types::json_ty)),
-                ]
+                let value_ty = if col.ty == ColType::Attestation {
+                    types::attestation_validate_ty()
+                } else {
+                    types::col_base(col, &types::json_ty, false)
+                };
+                vec![value_ty, types::data_ctx(types::action_input(fields, &types::json_ty))]
             }
             Slot::Default { .. } | Slot::OnUpdate { .. } => vec![],
         }

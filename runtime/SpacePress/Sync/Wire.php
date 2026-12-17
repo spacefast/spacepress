@@ -29,7 +29,9 @@ final class Wire {
 		foreach ( $spec['columns'] as $name => $col ) {
 			$name = (string) $name;
 			if ( $name === $spec['primaryKey'] || $name === ( $spec['content'] ?? null ) || 'uid' === $name // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				|| ( $col['readOnly'] ?? false ) || isset( $col['onUpdate'] ) || ( $col['hidden'] ?? false ) || ( ( $col['derived'] ?? false ) && ! self::is_translations( $spec, $name ) ) ) {
+				|| ( $col['readOnly'] ?? false ) || isset( $col['onUpdate'] ) || ( $col['hidden'] ?? false )
+				|| 'attestation' === ( $col['type'] ?? null )
+				|| ( ( $col['derived'] ?? false ) && ! self::is_translations( $spec, $name ) ) ) {
 				continue;
 			}
 			$names[] = $name;

@@ -1140,11 +1140,11 @@ final class WpPostStore implements Store {
 				if ( 'attestation' === ( $def['type'] ?? null ) ) {
 					$meta_key = $spec['wp']['metaPrefix'] . $col;
 					$this->db->core(
-						static function () use ( $id, $meta_key, $stored ): void {
+						function () use ( $id, $meta_key, $stored ): void {
 							if ( null === $stored ) {
-								delete_metadata( 'post', $id, $meta_key );
+								$this->delete_post_metadata( $id, $meta_key );
 							} else {
-								update_metadata( 'post', $id, $meta_key, wp_slash( (string) $stored ) );
+								$this->write_post_metadata( $id, $meta_key, (string) $stored );
 							}
 						}
 					);
@@ -1426,17 +1426,37 @@ final class WpPostStore implements Store {
 			$meta_key = $spec['wp']['metaPrefix'] . $col;
 			if ( metadata_exists( 'post', $postId, $meta_key ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$val = get_metadata( 'post', $postId, $meta_key, true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				update_metadata( 'post', $revisionId, $meta_key, wp_slash( is_string( $val ) ? $val : (string) $val ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$this->write_post_metadata( $revisionId, $meta_key, is_string( $val ) ? $val : (string) $val ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			}
 		}
 		if ( metadata_exists( 'post', $postId, 'footnotes' ) && ! metadata_exists( 'post', $revisionId, 'footnotes' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$footnotes = get_metadata( 'post', $postId, 'footnotes', true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			if ( is_string( $footnotes ) && '' !== $footnotes ) {
-				update_metadata( 'post', $revisionId, 'footnotes', wp_slash( $footnotes ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$this->write_post_metadata( $revisionId, 'footnotes', $footnotes ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			}
 		}
 		$parent = array_intersect_key( $this->rows_where( $collection, 'r.ID = ?', array( $postId ) )[0] ?? array(), $this->snapshot_keys( $spec ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		update_metadata( 'post', $revisionId, '_sp_system', wp_slash( Js::jsonStringify( $parent ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/** Persist post metadata and throw if WordPress failed to write (allowing unchanged-value no-ops). */
+	private function write_post_metadata( int $post_id, string $meta_key, string $value ): void {
+		$res = update_metadata( 'post', $post_id, $meta_key, wp_slash( $value ) );
+		if ( false === $res ) {
+			$exists  = metadata_exists( 'post', $post_id, $meta_key );
+			$current = $exists ? get_metadata( 'post', $post_id, $meta_key, true ) : null;
+			if ( ! $exists || ! is_string( $current ) || $current !== $value ) {
+				throw new \RuntimeException( "Failed to persist metadata '$meta_key' for post $post_id" );
+			}
+		}
+	}
+
+	/** Delete post metadata and throw if WordPress failed to remove an existing key. */
+	private function delete_post_metadata( int $post_id, string $meta_key ): void {
+		$res = delete_metadata( 'post', $post_id, $meta_key );
+		if ( false === $res && metadata_exists( 'post', $post_id, $meta_key ) ) {
+			throw new \RuntimeException( "Failed to delete metadata '$meta_key' for post $post_id" );
+		}
 	}
 
 	/** Update meta columns on an already-recorded revision post (e.g. anchored attestation revision ID & digest). */

@@ -56,7 +56,12 @@ type WithValue<K extends CollectionKey, P, V> = P extends keyof Rels<K>
       ? Media | null
       : P extends CollectionDescriptors[K]["files"][number]
         ? PrivateFile | number | (null extends Row<K>[P & keyof Row<K>] ? null : never)
-        : never;
+        : P extends keyof CollectionDescriptors[K]["attestations"]
+          ? (CollectionDescriptors[K]["attestations"][P] extends infer T extends CollectionKey
+              ? { by: Row<T> | null; at: string; revision: number | null; current: boolean }
+              : never)
+            | (null extends Row<K>[P & keyof Row<K>] ? null : never)
+          : never;
 
 /**
  * A row of collection `K` loaded with `with: W`: `one` relations become the related row or null,

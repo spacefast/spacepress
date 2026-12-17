@@ -10,10 +10,24 @@ $grant = array( 'role' => 'editor', 'contributor' => 'sp_contribute_guides' );
 $site  = wpSite(
 	'contributor-editor',
 	array(
-		'muPlugins' => array( 'admin' => "<?php require_once $admin;" ),
+		'muPlugins' => array(
+			'admin' => "<?php require_once $admin;",
+			'rules' => '<?php namespace SpacePressApp; function bulletins__verifiedBadge_read( $ctx ) { $fc = $ctx->p["data"]->p["factChecked"] ?? null; return $fc instanceof \SpacePress\JsObject && true === ( $fc->p["current"] ?? null ); }',
+		),
 		'users'     => array( 'writer' => 'subscriber', 'peer' => 'subscriber', 'reviewer' => 'editor' ),
 		'schema'    => array(
 			'name'        => 'contributor-editor',
+			'files'       => array(
+				'decks' => array(
+					'accept'   => array( 'text/plain' ),
+					'maxBytes' => 1048576,
+					'access'   => array(
+						'read'   => array( 'role' => 'anyone' ),
+						'create' => array( 'role' => 'editor' ),
+						'delete' => array( 'role' => 'editor' ),
+					),
+				),
+			),
 			'blocks'      => array(
 				'contributor-editor/callout' => array(
 					'tag'        => 'Callout',
@@ -85,6 +99,33 @@ $site  = wpSite(
 								'update' => array( 'role' => 'editor' ),
 							),
 						),
+						'deck'          => array(
+							'type'   => 'file',
+							'bucket' => 'decks',
+						),
+						'deckReviewed'  => array(
+							'type'        => 'attestation',
+							'attestation' => array(
+								'by'     => 'people',
+								'tracks' => array( 'deck' ),
+							),
+							'access'      => array(
+								'create' => array( 'role' => 'editor' ),
+								'update' => array( 'role' => 'editor' ),
+							),
+						),
+						'reviewedAt'    => array( 'type' => 'timestamp' ),
+						'metaCheck'     => array(
+							'type'        => 'attestation',
+							'attestation' => array(
+								'by'     => 'people',
+								'tracks' => array( 'body', 'reviewedAt' ),
+							),
+							'access'      => array(
+								'create' => array( 'role' => 'editor' ),
+								'update' => array( 'role' => 'editor' ),
+							),
+						),
 						'status'        => array( 'type' => 'text', 'enum' => array( 'draft', 'pending', 'published' ), 'system' => true ),
 						'publishedAt'   => array( 'type' => 'timestamp', 'system' => true ),
 						'author'        => array( 'type' => 'integer', 'readOnly' => true, 'system' => true ),
@@ -108,8 +149,25 @@ $site  = wpSite(
 								'propose' => array( 'allow' => false ),
 							),
 						),
-						'body'        => array( 'type' => 'richText' ),
-						'status'      => array( 'type' => 'text', 'enum' => array( 'draft', 'pending', 'published' ), 'system' => true ),
+						'body'          => array( 'type' => 'richText' ),
+						'factChecked'   => array(
+							'type'        => 'attestation',
+							'attestation' => array(
+								'by'     => 'people',
+								'tracks' => array( 'title', 'body' ),
+							),
+							'access'      => array(
+								'create' => array( 'role' => 'editor' ),
+								'update' => array( 'role' => 'editor' ),
+							),
+						),
+						'verifiedBadge' => array(
+							'type'   => 'text',
+							'access' => array(
+								'read' => array( 'fn' => 'bulletins__verifiedBadge_read' ),
+							),
+						),
+						'status'        => array( 'type' => 'text', 'enum' => array( 'draft', 'pending', 'published' ), 'system' => true ),
 						'publishedAt' => array( 'type' => 'timestamp', 'system' => true ),
 						'author'      => array( 'type' => 'integer', 'readOnly' => true, 'system' => true ),
 					),
@@ -743,6 +801,186 @@ check(
 		&& false === ( $restored_guide['factChecked']['current'] ?? null ),
 	$restored_guide['factChecked'] ?? $restored_guide
 );
+
+// 13. Attestation tracking an f.file() column stays current: true when queried with `with: { deck: true }`.
+$deck1_id = \SpacePress\Media\Files::storage()->insert(
+	array(
+		'bucket'    => 'decks',
+		'filename'  => 'deck-v1.txt',
+		'mime'      => 'text/plain',
+		'size'      => 7,
+		'sha256'    => hash( 'sha256', 'deck v1' ),
+		'path'      => 'decks/deck-v1.txt',
+		'ownerId'   => $site->userId( 'reviewer' ),
+		'createdAt' => '2026-06-15T00:00:00.000Z',
+	)
+);
+$deck2_id = \SpacePress\Media\Files::storage()->insert(
+	array(
+		'bucket'    => 'decks',
+		'filename'  => 'deck-v2.txt',
+		'mime'      => 'text/plain',
+		'size'      => 7,
+		'sha256'    => hash( 'sha256', 'deck v2' ),
+		'path'      => 'decks/deck-v2.txt',
+		'ownerId'   => $site->userId( 'reviewer' ),
+		'createdAt' => '2026-06-15T00:00:01.000Z',
+	)
+);
+[, $deck_stamped] = $site->call(
+	'PATCH',
+	"/guides/$att_id",
+	array(
+		'deck'         => $deck1_id,
+		'deckReviewed' => array( 'by' => $person_id ),
+	),
+	'reviewer'
+);
+$with_deck = $site->plugin()->db()->findFirst(
+	'guides',
+	array(
+		'where' => array( 'id' => $att_id ),
+		'with'  => array( 'deck' => true ),
+	),
+	\SpacePress\Wp\CoreAccess::viewer()
+);
+check(
+	'attestation tracking f.file() stays current: true when queried with with: { deck: true }',
+	is_array( $with_deck['deck'] ?? null )
+		&& $deck1_id === ( $with_deck['deck']['id'] ?? null )
+		&& true === ( $with_deck['deckReviewed']['current'] ?? null ),
+	array( 'deck' => $with_deck['deck'] ?? null, 'deckReviewed' => $with_deck['deckReviewed'] ?? null )
+);
+$site->call( 'PATCH', "/guides/$att_id", array( 'deck' => $deck2_id ), 'reviewer' );
+$with_deck2 = $site->plugin()->db()->findFirst(
+	'guides',
+	array(
+		'where' => array( 'id' => $att_id ),
+		'with'  => array( 'deck' => true ),
+	),
+	\SpacePress\Wp\CoreAccess::viewer()
+);
+check(
+	'changing tracked f.file() flips attestation current: false even with with: { deck: true }',
+	is_array( $with_deck2['deck'] ?? null )
+		&& $deck2_id === ( $with_deck2['deck']['id'] ?? null )
+		&& false === ( $with_deck2['deckReviewed']['current'] ?? null ),
+	$with_deck2['deckReviewed'] ?? null
+);
+
+// 14. Core REST /wp/v2/<type> update anchors attestation to the NEWLY created revision ID and hashes
+//     the finalized persisted row (including normalized timestamp milliseconds), without mutating earlier revisions.
+$site->actAs( 'reviewer' );
+$revs_before_core = $site->plugin()->db()->revisions( 'guides', $att_id, \SpacePress\Wp\CoreAccess::viewer() );
+$prev_core_rev_id = (int) ( $revs_before_core[0]['id'] ?? 0 );
+$prev_core_snap   = $site->plugin()->db()->revision( 'guides', $att_id, $prev_core_rev_id, \SpacePress\Wp\CoreAccess::viewer() );
+$core_update_resp = editor_request(
+	'POST',
+	"sp_guides/$att_id",
+	array(
+		'content' => '<!-- wp:paragraph --><p>Updated via /wp/v2 with ms timestamp.</p><!-- /wp/v2 -->',
+		'meta'    => array(
+			'reviewedAt' => '2026-06-15T12:34:56.789Z',
+			'metaCheck'  => array( 'by' => $person_id ),
+		),
+	)
+);
+$revs_after_core = $site->plugin()->db()->revisions( 'guides', $att_id, \SpacePress\Wp\CoreAccess::viewer() );
+$new_core_rev_id = (int) ( $revs_after_core[0]['id'] ?? 0 );
+$core_att_after  = json_decode( (string) wp_json_encode( $core_update_resp->get_data()['meta']['metaCheck'] ?? null ), true );
+$new_core_snap   = $site->plugin()->db()->revision( 'guides', $att_id, $new_core_rev_id, \SpacePress\Wp\CoreAccess::viewer() );
+$prev_core_after = $site->plugin()->db()->revision( 'guides', $att_id, $prev_core_rev_id, \SpacePress\Wp\CoreAccess::viewer() );
+check(
+	'core REST /wp/v2 update anchors attestation to newly created revision ID and hashes finalized timestamp with milliseconds',
+	200 === $core_update_resp->get_status()
+		&& $new_core_rev_id > $prev_core_rev_id
+		&& is_array( $core_att_after )
+		&& $new_core_rev_id === ( $core_att_after['revision'] ?? null )
+		&& true === ( $core_att_after['current'] ?? null )
+		&& $new_core_rev_id === ( $new_core_snap['metaCheck']['revision'] ?? null )
+		&& true === ( $new_core_snap['metaCheck']['current'] ?? null )
+		&& ( $prev_core_snap['metaCheck'] ?? null ) === ( $prev_core_after['metaCheck'] ?? null ),
+	array(
+		'status'          => $core_update_resp->get_status(),
+		'prev_rev_id'     => $prev_core_rev_id,
+		'new_rev_id'      => $new_core_rev_id,
+		'response_att'    => $core_att_after,
+		'new_rev_att'     => $new_core_snap['metaCheck'] ?? null,
+		'prev_rev_before' => $prev_core_snap['metaCheck'] ?? null,
+		'prev_rev_after'  => $prev_core_after['metaCheck'] ?? null,
+	)
+);
+
+// 15. CoreAccess hydrates attestations BEFORE evaluating FieldAccess read rules (ctx.data.<att>.current).
+[, $bulletin_row] = $site->call(
+	'POST',
+	'/bulletins',
+	array(
+		'title'         => 'Verified Bulletin',
+		'body'          => '<!-- wp:paragraph --><p>Original bulletin.</p><!-- /wp:paragraph -->',
+		'verifiedBadge' => 'gold-seal',
+		'factChecked'   => array( 'by' => $person_id ),
+		'status'        => 'published',
+	),
+	'reviewer'
+);
+$bulletin_id    = (int) $bulletin_row['id'];
+$site->actAs( 'reviewer' );
+$bulletin_fresh = editor_request( 'GET', "sp_bulletins/$bulletin_id" );
+check(
+	'CoreAccess evaluates FieldAccess read rule against hydrated attestation current: true',
+	200 === $bulletin_fresh->get_status()
+		&& 'gold-seal' === ( $bulletin_fresh->get_data()['meta']['verifiedBadge'] ?? null ),
+	$bulletin_fresh->get_data()['meta'] ?? $bulletin_fresh->get_data()
+);
+$site->call(
+	'PATCH',
+	"/bulletins/$bulletin_id",
+	array( 'body' => '<!-- wp:paragraph --><p>Edited after review.</p><!-- /wp:paragraph -->' ),
+	'reviewer'
+);
+$site->actAs( 'reviewer' );
+$bulletin_stale = editor_request( 'GET', "sp_bulletins/$bulletin_id" );
+check(
+	'CoreAccess strips field when read rule sees hydrated attestation current: false',
+	200 === $bulletin_stale->get_status()
+		&& ! array_key_exists( 'verifiedBadge', $bulletin_stale->get_data()['meta'] ?? array() ),
+	$bulletin_stale->get_data()['meta'] ?? $bulletin_stale->get_data()
+);
+
+// 16. WpPostStore verifies attestation metadata persistence (throws on failed write/delete, allows unchanged no-op).
+$store_posts    = $site->plugin()->db()->store()->posts;
+$raw_att_before = (string) get_metadata( 'post', $att_id, 'sp_factChecked', true );
+$store_posts->update( 'guides', $att_id, array( 'factChecked' => $raw_att_before ) );
+check( 'WpPostStore allows unchanged attestation metadata value as a no-op', true );
+
+$block_update = static function ( mixed $check, int $object_id, string $meta_key ) use ( $att_id ): mixed {
+	return $object_id === $att_id && 'sp_factChecked' === $meta_key ? false : $check;
+};
+add_filter( 'update_post_metadata', $block_update, 10, 3 );
+$update_threw = false;
+try {
+	$store_posts->update( 'guides', $att_id, array( 'factChecked' => '{"by":1,"at":"2026-06-15T00:00:00.000Z","digest":"' . str_repeat( 'a', 64 ) . '","revision":null}' ) );
+} catch ( \RuntimeException ) {
+	$update_threw = true;
+} finally {
+	remove_filter( 'update_post_metadata', $block_update, 10 );
+}
+check( 'WpPostStore throws RuntimeException when attestation metadata update fails', $update_threw );
+
+$block_delete = static function ( mixed $check, int $object_id, string $meta_key ) use ( $att_id ): mixed {
+	return $object_id === $att_id && 'sp_factChecked' === $meta_key ? false : $check;
+};
+add_filter( 'delete_post_metadata', $block_delete, 10, 3 );
+$delete_threw = false;
+try {
+	$store_posts->update( 'guides', $att_id, array( 'factChecked' => null ) );
+} catch ( \RuntimeException ) {
+	$delete_threw = true;
+} finally {
+	remove_filter( 'delete_post_metadata', $block_delete, 10 );
+}
+check( 'WpPostStore throws RuntimeException when attestation metadata delete fails', $delete_threw );
 
 $site->actAs( 'writer' );
 $writer->remove_cap( 'sp_contribute' );

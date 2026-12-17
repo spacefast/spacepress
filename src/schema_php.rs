@@ -300,6 +300,16 @@ fn collection(out: &mut String, c: &Collection) {
         "            'sync' => {},",
         c.sync.as_ref().map(php_json).unwrap_or_else(|| "null".into())
     );
+    if let Some(template) = &c.template {
+        let _ = writeln!(
+            out,
+            "            'template' => {},",
+            php_json(&serde_json::Value::Array(template.clone()))
+        );
+    }
+    if let Some(lock) = c.template_lock {
+        let _ = writeln!(out, "            'templateLock' => {},", lock.php());
+    }
     let _ = writeln!(out, "            'auth' => {},", c.auth);
     let _ = writeln!(out, "            'agents' => {},", c.agents);
     let _ = writeln!(out, "            'localized' => {},", c.localized);

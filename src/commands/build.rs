@@ -802,7 +802,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     emit_lint_warnings(&built.lint_warnings);
     if built.schema.seed && built.schema.collections.values().all(|c| c.sync.is_none()) {
         eprintln!(
-            "warning: `seed: true` imports the files of synced kinds, and no kind has `sync`: nothing is seeded. Add `sync: \"content/<kind>/*.md\"` to a kind, or remove `seed`."
+            "warning: `seed: true` imports the files of synced or seeded kinds, and no kind has `seed` or `sync`: nothing is seeded. Add `seed: \"content/<kind>/*.md\"` or `sync: \"content/<kind>/*.md\"` to a kind, or remove `seed`."
         );
     }
     // A project that ran `spacepress init`: its agent files follow the config and the compiler.

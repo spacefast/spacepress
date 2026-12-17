@@ -529,6 +529,32 @@ export interface GlobalUi {
   hidden?: boolean;
 }
 
+/** Project-relative file pattern for bidirectional `sync` or initial `seed`. */
+export type SyncPattern =
+  | `${string}/*.md`
+  | `${string}/*.json`
+  | `${string}.md`
+  | `${string}.json`
+  | `${string}/*/${string}.md`;
+
+/** Initial `sourceHash`-tracked seed files: a file pattern or `{ path, format? }`. */
+export type SeedOption =
+  | SyncPattern
+  | {
+      path: SyncPattern;
+      format?: "md" | "json";
+    };
+
+/** WordPress starter block template entry: a block/component name or `[name, attrs?, innerBlocks?]`. */
+export type BlockTemplateEntry =
+  | string
+  | readonly [string]
+  | readonly [string, Record<string, unknown>]
+  | readonly [string, Record<string, unknown> | undefined, readonly BlockTemplateEntry[]];
+
+/** WordPress starter block template lock mode for a collection's editor canvas. */
+export type BlockTemplateLock = "all" | "insert" | "contentOnly" | false;
+
 /** Options shared by the `collection()` signatures; `T` is the collection being defined. */
 export interface CollectionOptions<T extends AnyCollection = AnyCollection> {
   /** Physical resource name, without prefixes. Defaults to the registry key in snake_case.
@@ -538,7 +564,13 @@ export interface CollectionOptions<T extends AnyCollection = AnyCollection> {
    * The first migration checks its columns; it never creates or copies this table. */
   existingTable?: string;
   /** Project-relative Markdown/JSON files; implies uid: true. A `**` folder before the file pattern (`content/docs/` then `**` then `/*.md`) reads a folder tree into a hierarchical collection. One named file (`AGENTS.md`) holds exactly one record. A folder pattern (`skills/` then `*` then `/SKILL.md`) makes each folder one record named by its slug, with the folder's other files in a `files` json field. */
-  sync?: `${string}/*.md` | `${string}/*.json` | `${string}.md` | `${string}.json` | `${string}/*/${string}.md`;
+  sync?: SyncPattern;
+  /** Project-relative Markdown/JSON files for initial `sourceHash`-tracked seeding; implies uid: true. Cannot be combined with `sync`. */
+  seed?: SeedOption;
+  /** Starter blocks pre-populated in Gutenberg when creating a new item. collection() only. */
+  template?: "collection" extends T[typeof collectionBrand]["storage"] ? readonly BlockTemplateEntry[] : never;
+  /** Lock mode for the starter block template (`"all"`, `"insert"`, `"contentOnly"`, or `false`). collection() only. */
+  templateLock?: "collection" extends T[typeof collectionBrand]["storage"] ? BlockTemplateLock : never;
   /** Items nest like WordPress Pages: adds `parent` and `order`, and `:path` in `url` is the parent chain. collection() only. */
   hierarchical?: boolean;
   uid?: boolean;
@@ -678,10 +710,22 @@ type LocaleColumns<TCols> = {
   translations: ColumnBuilder<"json", Partial<Record<Locale, RowId<TCols>>>, true, true>;
 };
 type AuthColumns = { role: ColumnBuilder<"text", Role, true, true> };
-type IdentityOptions<TUid extends boolean, TSync extends string | undefined> = { uid?: TUid; sync?: TSync };
-type IdentityColumns<TUid extends boolean, TSync extends string | undefined> = TUid extends true
+type IdentityOptions<
+  TUid extends boolean,
+  TSync extends string | undefined,
+  TSeed extends SeedOption | undefined = undefined,
+> = { uid?: TUid; sync?: TSync; seed?: TSeed };
+type IdentityColumns<
+  TUid extends boolean,
+  TSync extends string | undefined,
+  TSeed extends SeedOption | undefined = undefined,
+> = TUid extends true
   ? { uid: ColumnBuilder<"text", string, true, true> }
-  : TSync extends string ? { uid: ColumnBuilder<"text", string, true, true> } : {};
+  : TSync extends string
+    ? { uid: ColumnBuilder<"text", string, true, true> }
+    : TSeed extends SeedOption
+      ? { uid: ColumnBuilder<"text", string, true, true> }
+      : {};
 type TranslatedColumns<TCols> = HasLocalized<TCols> extends true ? LocaleColumns<TCols> : {};
 
 /** Automatic system fields present on every collection() and table() unless declared explicitly. */
@@ -704,7 +748,8 @@ type WithId<TCols extends ColumnsConfig> = [PrimaryKeyOf<TCols>] extends [never]
 type StoredColumns<
   TCols extends ColumnsConfig, TUid extends boolean, TSync extends string | undefined,
   TExisting extends string | undefined = undefined,
-> = WithId<TCols> & IdentityColumns<TUid, TSync> & TranslatedColumns<TCols>
+  TSeed extends SeedOption | undefined = undefined,
+> = WithId<TCols> & IdentityColumns<TUid, TSync, TSeed> & TranslatedColumns<TCols>
   & (TExisting extends string ? {} : Omit<SystemColumns, keyof TCols> & Omit<SoftDeleteColumns, keyof TCols>);
 
 type HierarchicalColumns = {
@@ -719,30 +764,33 @@ export declare function collection<
   TSync extends string | undefined = undefined,
   THierarchical extends boolean = false,
   TContributors extends boolean = false,
+  TSeed extends SeedOption | undefined = undefined,
 >(
   fields: TCols,
-  options?: NoInfer<CollectionOptions<Collection<string, StoredColumns<TCols, TUid, TSync> & DraftColumns<TContributors> & (THierarchical extends true ? HierarchicalColumns : {}), false, "collection", THierarchical>>> & {
+  options?: NoInfer<CollectionOptions<Collection<string, StoredColumns<TCols, TUid, TSync, undefined, TSeed> & DraftColumns<TContributors> & (THierarchical extends true ? HierarchicalColumns : {}), false, "collection", THierarchical>>> & {
     /** Grant sp_contribute_<collection> in WordPress to allow writing own drafts and submitting them as pending. Editors publish. */
     contributors?: TContributors;
     drafts?: true;
     revisions?: true;
     hierarchical?: THierarchical;
-  } & IdentityOptions<TUid, TSync>,
-): Collection<string, StoredColumns<TCols, TUid, TSync> & DraftColumns<TContributors> & (THierarchical extends true ? HierarchicalColumns : {}), false, "collection", THierarchical>;
+  } & IdentityOptions<TUid, TSync, TSeed>,
+): Collection<string, StoredColumns<TCols, TUid, TSync, undefined, TSeed> & DraftColumns<TContributors> & (THierarchical extends true ? HierarchicalColumns : {}), false, "collection", THierarchical>;
 
 /** Relational application data in its own SQL table, regardless of field names. */
 export declare function table<
   TCols extends ColumnsConfig, TUid extends boolean = false, TSync extends string | undefined = undefined,
   TExisting extends string | undefined = undefined,
+  TSeed extends SeedOption | undefined = undefined,
 >(fields: TCols,
-  options: NoInfer<CollectionOptions<Collection<string, StoredColumns<TCols, TUid, TSync, TExisting> & DraftColumns, false, "table">>> & { drafts: true; existingTable?: TExisting } & IdentityOptions<TUid, TSync>,
-): Collection<string, StoredColumns<TCols, TUid, TSync, TExisting> & DraftColumns, false, "table">;
+  options: NoInfer<CollectionOptions<Collection<string, StoredColumns<TCols, TUid, TSync, TExisting, TSeed> & DraftColumns, false, "table">>> & { drafts: true; existingTable?: TExisting } & IdentityOptions<TUid, TSync, TSeed>,
+): Collection<string, StoredColumns<TCols, TUid, TSync, TExisting, TSeed> & DraftColumns, false, "table">;
 export declare function table<
   TCols extends ColumnsConfig, TUid extends boolean = false, TSync extends string | undefined = undefined,
   TExisting extends string | undefined = undefined,
+  TSeed extends SeedOption | undefined = undefined,
 >(fields: TCols,
-  options?: NoInfer<CollectionOptions<Collection<string, StoredColumns<TCols, TUid, TSync, TExisting>, false, "table">>> & { drafts?: false; existingTable?: TExisting } & IdentityOptions<TUid, TSync>,
-): Collection<string, StoredColumns<TCols, TUid, TSync, TExisting>, false, "table">;
+  options?: NoInfer<CollectionOptions<Collection<string, StoredColumns<TCols, TUid, TSync, TExisting, TSeed>, false, "table">>> & { drafts?: false; existingTable?: TExisting } & IdentityOptions<TUid, TSync, TSeed>,
+): Collection<string, StoredColumns<TCols, TUid, TSync, TExisting, TSeed>, false, "table">;
 
 /** The fields built into WordPress native `posts` and `pages`. */
 type PostColumns = {
@@ -755,26 +803,40 @@ type UserBaseColumns = {
   email: ColumnBuilder<"email", string, true, false>;
 };
 type PostFields = ColumnsConfig & { [K in keyof PostColumns | keyof DraftColumns | "id"]?: never };
-type PostKind<TCols extends ColumnsConfig, TUid extends boolean, TSync extends string | undefined, THierarchical extends boolean = false> =
-  Collection<string, StoredColumns<PostColumns & TCols, TUid, TSync> & DraftColumns & (THierarchical extends true ? HierarchicalColumns : {}), false, "collection", THierarchical>;
+type PostKind<
+  TCols extends ColumnsConfig,
+  TUid extends boolean,
+  TSync extends string | undefined,
+  THierarchical extends boolean = false,
+  TSeed extends SeedOption | undefined = undefined,
+> =
+  Collection<string, StoredColumns<PostColumns & TCols, TUid, TSync, undefined, TSeed> & DraftColumns & (THierarchical extends true ? HierarchicalColumns : {}), false, "collection", THierarchical>;
 type UserKind<TCols extends ColumnsConfig, TUid extends boolean> =
   Collection<string, WithId<Omit<UserBaseColumns, keyof TCols> & TCols> & AuthColumns & IdentityColumns<TUid, undefined>, true, "userProjection">;
 /** Options for `extend("posts" | "pages", options?)`. */
-type PostOptions<T extends AnyCollection> = Pick<CollectionOptions<T>, "comments" | "access" | "label" | "ui" | "sync" | "uid" | "agents" | "api" | "staged" | "softDelete" | "retention">;
+type PostOptions<T extends AnyCollection> = Pick<CollectionOptions<T>, "comments" | "access" | "label" | "ui" | "sync" | "seed" | "uid" | "agents" | "api" | "staged" | "softDelete" | "retention">;
 type NativePostOptions<T extends AnyCollection> = PostOptions<T> & { feed?: FeedOptions<T> };
 
 /**
  * Extend a built-in WordPress kind (`"posts"`, `"pages"`, or `"users"`) with custom fields,
- * sync patterns, hooks, or access rules. All three are already available on `db` without calling `extend()`.
+ * sync or seed patterns, hooks, or access rules. All three are already available on `db` without calling `extend()`.
  */
-export declare function extend<TCols extends PostFields = {}, TSync extends string | undefined = undefined>(
+export declare function extend<
+  TCols extends PostFields = {},
+  TSync extends string | undefined = undefined,
+  TSeed extends SeedOption | undefined = undefined,
+>(
   target: "posts",
-  options?: NoInfer<NativePostOptions<PostKind<TCols, TSync extends string ? true : false, TSync, false>>> & { fields?: TCols; sync?: TSync },
-): PostKind<TCols, TSync extends string ? true : false, TSync, false>;
-export declare function extend<TCols extends PostFields = {}, TSync extends string | undefined = undefined>(
+  options?: NoInfer<NativePostOptions<PostKind<TCols, TSync extends string ? true : TSeed extends SeedOption ? true : false, TSync, false, TSeed>>> & { fields?: TCols; sync?: TSync; seed?: TSeed },
+): PostKind<TCols, TSync extends string ? true : TSeed extends SeedOption ? true : false, TSync, false, TSeed>;
+export declare function extend<
+  TCols extends PostFields = {},
+  TSync extends string | undefined = undefined,
+  TSeed extends SeedOption | undefined = undefined,
+>(
   target: "pages",
-  options?: NoInfer<PostOptions<PostKind<TCols, TSync extends string ? true : false, TSync, true>>> & { fields?: TCols; sync?: TSync },
-): PostKind<TCols, TSync extends string ? true : false, TSync, true>;
+  options?: NoInfer<PostOptions<PostKind<TCols, TSync extends string ? true : TSeed extends SeedOption ? true : false, TSync, true, TSeed>>> & { fields?: TCols; sync?: TSync; seed?: TSeed },
+): PostKind<TCols, TSync extends string ? true : TSeed extends SeedOption ? true : false, TSync, true, TSeed>;
 export declare function extend<TCols extends ColumnsConfig = {}, TUid extends boolean = false>(
   target: "users",
   options?: NoInfer<CollectionOptions<UserKind<TCols, TUid>>> & { fields?: TCols; drafts?: false; revisions?: false; uid?: TUid },
@@ -799,6 +861,8 @@ type TermFields = Record<string,
 export interface TaxonomyOptions<T extends AnyCollection = AnyCollection, THierarchical extends boolean = boolean> {
   /** Markdown/JSON source with persistent term UIDs, using the normal seed and sync workflow. */
   sync?: string;
+  /** Markdown/JSON source for initial `sourceHash`-tracked term seeding. Cannot be combined with `sync`. */
+  seed?: SeedOption;
   agents?: boolean;
   /** Stored as `sp_<storageName>`: at most 26 characters. Defaults to the export name in snake_case. */
   storageName?: string;

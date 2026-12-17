@@ -113,6 +113,8 @@ pub struct Extracted {
     pub uses: Vec<crate::plugins::Plugin>,
     /// Source spans for each entry in `defineConfig({ permalinks })`.
     pub permalink_spans: IndexMap<String, Span>,
+    /// Source spans for each collection's `template` option (keyed by storage table name), for resolving component block names in `pipeline::build`.
+    pub template_spans: IndexMap<String, Span>,
     /// `defineConfig({ meta })` as written, and its span, for `pipeline::build` to resolve its images.
     pub meta: Option<(crate::meta::Config, Span)>,
     /// `ref()` fields, for their relations once every kind is extracted.
@@ -170,6 +172,7 @@ const POST_OPTIONS: &[&str] = &[
     "label",
     "ui",
     "sync",
+    "seed",
     "uid",
     "agents",
     "api",
@@ -205,6 +208,9 @@ const COLLECTION_OPTIONS: &[&str] = &[
     "access",
     "api",
     "sync",
+    "seed",
+    "template",
+    "templateLock",
     "uid",
     "agents",
     "hierarchical",
@@ -246,6 +252,7 @@ const TAXONOMY_OPTIONS: &[&str] = &[
     "on",
     "translations",
     "sync",
+    "seed",
     "agents",
 ];
 /// A term row's own fields (ruling 27), and the names no authored term field may take.
@@ -764,6 +771,9 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                     access: IndexMap::new(),
                     uid: false,
                     sync: None,
+                    seed_only: false,
+                    template: None,
+                    template_lock: None,
                     auth: false,
                     agents: true,
                     localized: false,
@@ -988,6 +998,12 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         coll.api = opts.api;
         coll.uid = opts.uid;
         coll.sync = opts.sync;
+        coll.seed_only = opts.seed_only;
+        coll.template = opts.template;
+        coll.template_lock = opts.template_lock;
+        if let Some(sp) = opts.template_span {
+            out.template_spans.insert(c.table().to_string(), sp);
+        }
         coll.hierarchical = opts.hierarchical;
         coll.indexes = c.indexes.borrow().iter().map(|(f, u, _)| (f.clone(), *u)).collect();
         coll.auth = opts.auth;
@@ -2016,6 +2032,10 @@ struct CollOpts {
     api: Api,
     uid: bool,
     sync: Option<Json>,
+    seed_only: bool,
+    template: Option<Vec<Json>>,
+    template_lock: Option<TemplateLock>,
+    template_span: Option<Span>,
     auth: bool,
     agents: bool,
     /// The pattern, its segments (`kind_url::check`) and where it was written.
@@ -2376,18 +2396,10 @@ fn taxonomy_kind(
     coll.revisions = false;
     coll.staged = false;
     coll.agents = flag("agents")?.unwrap_or(false);
-    let sync = match o.get("sync") {
-        None | Some(Value::Undef) => None,
-        Some(Value::Str(pattern)) => Some(sync_config(pattern, span("sync"))?),
-        _ => {
-            return Err(Diag::new(
-                span("sync"),
-                "sync must be a project-relative *.md or *.json pattern",
-            ));
-        }
-    };
+    let (sync, seed_only) = extract_sync_or_seed(&o, &opts_val, c.span, ev)?;
     if let Some(sync) = sync {
         coll.sync = Some(sync);
+        coll.seed_only = seed_only;
         coll.uid = true;
         coll.content = Some("description".into());
         let mut uid = system_column("uid", ColType::Text);
@@ -2632,19 +2644,15 @@ fn collection_options(
         )));
     }
 
-    let sync = match o.get("sync") {
-        None | Some(Value::Undef) => None,
-        Some(Value::Str(s)) => Some(sync_config(s, span("sync"))?),
-        _ => {
-            return Err(
-                Diag::new(span("sync"), "sync must be a project-relative *.md or *.json pattern")
-                    .help("use content/posts/*.md"),
-            );
-        }
-    };
+    let (sync, seed_only) = extract_sync_or_seed(&o, &opts_val, c.span, ev)?;
+    let sync_opt_name = if seed_only { "seed" } else { "sync" };
     let uid = flag("uid")?.unwrap_or(sync.is_some());
     if sync.is_some() && !uid {
-        return Err(Diag::new(span("uid"), "uid: false cannot be combined with sync").help("remove uid: false"));
+        return Err(Diag::new(
+            span("uid"),
+            format!("uid: false cannot be combined with {sync_opt_name}"),
+        )
+        .help("remove uid: false"));
     }
     let agents = flag("agents")?.unwrap_or(true);
 
@@ -2776,12 +2784,66 @@ fn collection_options(
     // files beside it. Only a hierarchical kind has parents, and only a slug names a folder.
     if sync.as_ref().is_some_and(|s| s["nested"] == true) {
         if !hierarchical {
-            return Err(Diag::new(span("sync"), "a `**` sync pattern needs a hierarchical kind")
-                .help("add `hierarchical: true`: each folder's index file becomes the parent of the files beside it"));
+            return Err(Diag::new(
+                span(sync_opt_name),
+                format!("a `**` {sync_opt_name} pattern needs a hierarchical kind"),
+            )
+            .help("add `hierarchical: true`: each folder's index file becomes the parent of the files beside it"));
         }
         if !columns.values().any(|c| c.ty == ColType::Slug) {
-            return Err(Diag::new(span("sync"), "a folder tree of files needs a slug field")
+            return Err(Diag::new(span(sync_opt_name), "a folder tree of files needs a slug field")
                 .help("add `slug: f.slug({ source: \"title\" })`: a file's name is its slug, and a folder's name its index file's"));
+        }
+    }
+
+    // Starter block template (`template` & `templateLock`): WordPress CPT `template` / `template_lock`.
+    let template_lock = match o.get("templateLock") {
+        None | Some(Value::Undef) => None,
+        Some(Value::Bool(false)) => Some(TemplateLock::None),
+        Some(Value::Str(s)) => match s.as_ref() {
+            "all" => Some(TemplateLock::All),
+            "insert" => Some(TemplateLock::Insert),
+            "contentOnly" => Some(TemplateLock::ContentOnly),
+            _ => {
+                return Err(Diag::new(
+                    span("templateLock"),
+                    format!("`templateLock` must be \"all\", \"insert\", \"contentOnly\", or false, not \"{s}\""),
+                )
+                .help("use \"all\", \"insert\", \"contentOnly\", or false"));
+            }
+        },
+        Some(other) => {
+            return Err(Diag::new(
+                span("templateLock"),
+                format!(
+                    "`templateLock` must be \"all\", \"insert\", \"contentOnly\", or false, not {}",
+                    other.describe()
+                ),
+            )
+            .help("use \"all\", \"insert\", \"contentOnly\", or false"));
+        }
+    };
+    let (template, template_span) = match o.get("template") {
+        None | Some(Value::Undef) => (None, None),
+        Some(val) => {
+            let sp = span("template");
+            (Some(extract_template(val, sp)?), Some(sp))
+        }
+    };
+    if template.is_some() || template_lock.is_some() {
+        let opt_name = if template.is_some() { "template" } else { "templateLock" };
+        if !editor {
+            return Err(
+                Diag::new(span(opt_name), format!("only collection() kinds support `{opt_name}`"))
+                    .help("starter block templates apply to WordPress post-backed collections with a block editor"),
+            );
+        }
+        if content.is_none() {
+            return Err(Diag::new(
+                span(opt_name),
+                format!("`{opt_name}` requires a `richText()` content field"),
+            )
+            .help("add `content: f.richText()` (or set `content: \"<field>\"`) to use starter block templates"));
         }
     }
 
@@ -2900,6 +2962,10 @@ fn collection_options(
         api,
         uid,
         sync,
+        seed_only,
+        template,
+        template_lock,
+        template_span,
         auth,
         agents,
         url,
@@ -4790,6 +4856,205 @@ fn phase2_config(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span, 
         }
     }
     Ok(())
+}
+
+fn extract_sync_or_seed(
+    o: &IndexMap<String, Value>,
+    opts_val: &Value,
+    fallback: Span,
+    ev: &Evaluator<'_>,
+) -> Result<(Option<Json>, bool)> {
+    let span = |k: &str| ev.key_span(opts_val, k).unwrap_or(fallback);
+    let sync_val = o.get("sync").filter(|v| !matches!(v, Value::Undef));
+    let seed_val = o.get("seed").filter(|v| !matches!(v, Value::Undef));
+    if sync_val.is_some() && seed_val.is_some() {
+        return Err(
+            Diag::new(span("seed"), "a collection cannot specify both `seed` and `sync`")
+                .help("use `seed` for initial sourceHash-tracked seeding, or `sync` for bidirectional file sync"),
+        );
+    }
+    if let Some(v) = sync_val {
+        return match v {
+            Value::Str(s) => Ok((Some(sync_config(s, span("sync"))?), false)),
+            _ => Err(
+                Diag::new(span("sync"), "sync must be a project-relative *.md or *.json pattern")
+                    .help("use content/posts/*.md"),
+            ),
+        };
+    }
+    if let Some(v) = seed_val {
+        let sp = span("seed");
+        return match v {
+            Value::Str(s) => Ok((Some(sync_config(s, sp)?), true)),
+            Value::Object(obj) => {
+                let map = obj.borrow();
+                for key in map.keys() {
+                    if !matches!(key.as_str(), "path" | "format") {
+                        let kspan = ev.key_span(v, key).unwrap_or(sp);
+                        return Err(Diag::new(kspan, format!("`seed` has no option `{key}`"))
+                            .help("use `seed: \"content/guides/*.md\"` or `seed: { path: \"content/guides/*.md\", format?: \"md\" | \"json\" }`"));
+                    }
+                }
+                let path_span = ev.key_span(v, "path").unwrap_or(sp);
+                let Some(Value::Str(path)) = map.get("path") else {
+                    return Err(Diag::new(
+                        path_span,
+                        "`seed.path` must be a project-relative *.md or *.json pattern",
+                    )
+                    .help("use `seed: { path: \"content/guides/*.md\" }`"));
+                };
+                let cfg = sync_config(path, path_span)?;
+                if let Some(fmt_val) = map.get("format").filter(|v| !matches!(v, Value::Undef)) {
+                    let fmt_span = ev.key_span(v, "format").unwrap_or(sp);
+                    let Value::Str(fmt) = fmt_val else {
+                        return Err(Diag::new(
+                            fmt_span,
+                            format!("`seed.format` must be \"md\" or \"json\", not {}", fmt_val.describe()),
+                        ));
+                    };
+                    if !matches!(fmt.as_ref(), "md" | "json") {
+                        return Err(Diag::new(
+                            fmt_span,
+                            format!("`seed.format` must be \"md\" or \"json\", not \"{fmt}\""),
+                        ));
+                    }
+                    let inferred = cfg["format"].as_str().unwrap_or("");
+                    if inferred != fmt.as_ref() {
+                        return Err(Diag::new(
+                            fmt_span,
+                            format!("`seed.format` (\"{fmt}\") does not match `seed.path` (\"{path}\")"),
+                        )
+                        .help(format!(
+                            "use `format: \"{inferred}\"` or match the file extension in `path`"
+                        )));
+                    }
+                }
+                Ok((Some(cfg), true))
+            }
+            other => Err(Diag::new(
+                sp,
+                format!(
+                    "`seed` must be a project-relative *.md or *.json pattern or {{ path, format? }}, not {}",
+                    other.describe()
+                ),
+            )
+            .help("use `seed: \"content/guides/*.md\"` or `seed: { path: \"content/guides/*.md\", format: \"md\" }`")),
+        };
+    }
+    Ok((None, false))
+}
+
+fn validate_template_block_ref(name: &str, span: Span) -> Result<()> {
+    let valid_part = |s: &str| {
+        !s.is_empty()
+            && s.starts_with(|c: char| c.is_ascii_lowercase())
+            && s.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    if let Some((ns, block)) = name.split_once('/') {
+        if valid_part(ns) && valid_part(block) {
+            return Ok(());
+        }
+        return Err(Diag::new(span, format!("invalid block name `{name}` in `template`"))
+            .help("use a valid WordPress block name like \"core/paragraph\" or a registered component name like \"Callout\""));
+    }
+    if !name.is_empty()
+        && name.starts_with(|c: char| c.is_ascii_uppercase())
+        && name.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return Ok(());
+    }
+    Err(Diag::new(span, format!("invalid block name `{name}` in `template`"))
+        .help("use a namespaced block name like \"core/paragraph\" or a registered `export const blocks` component name like \"Callout\""))
+}
+
+fn parse_template_entry(val: &Value, span: Span) -> Result<Json> {
+    match val {
+        Value::Str(name) => {
+            validate_template_block_ref(name, span)?;
+            Ok(Json::Array(vec![Json::String(name.to_string())]))
+        }
+        Value::Array(tuple) => {
+            let items = tuple.borrow();
+            if items.is_empty() || items.len() > 3 {
+                return Err(Diag::new(
+                    span,
+                    "each `template` tuple must be `[blockName, attrs?, innerBlocks?]`",
+                ));
+            }
+            let Value::Str(name) = &items[0] else {
+                return Err(Diag::new(
+                    span,
+                    format!(
+                        "`template` tuple block name must be a string or component name, not {}",
+                        items[0].describe()
+                    ),
+                ));
+            };
+            validate_template_block_ref(name, span)?;
+            let attrs = match items.get(1) {
+                None | Some(Value::Undef) => None,
+                Some(v) => {
+                    let json = plain_json(v, span, "template block attributes")?;
+                    if !json.is_object() {
+                        return Err(Diag::new(
+                            span,
+                            format!("template block attributes must be an object, not {}", v.describe()),
+                        ));
+                    }
+                    Some(json)
+                }
+            };
+            let inner = match items.get(2) {
+                None | Some(Value::Undef) => None,
+                Some(Value::Array(children)) => {
+                    let mut parsed = Vec::with_capacity(children.borrow().len());
+                    for child in children.borrow().iter() {
+                        parsed.push(parse_template_entry(child, span)?);
+                    }
+                    Some(Json::Array(parsed))
+                }
+                Some(other) => {
+                    return Err(Diag::new(
+                        span,
+                        format!("template innerBlocks must be an array, not {}", other.describe()),
+                    ));
+                }
+            };
+            let mut out = vec![Json::String(name.to_string())];
+            if let Some(inner_arr) = inner {
+                out.push(attrs.unwrap_or_else(|| Json::Object(Default::default())));
+                out.push(inner_arr);
+            } else if let Some(attrs_obj) = attrs {
+                out.push(attrs_obj);
+            }
+            Ok(Json::Array(out))
+        }
+        other => Err(Diag::new(
+            span,
+            format!(
+                "each `template` entry must be a block name string, component name, or `[block, attrs?, innerBlocks?]` tuple, not {}",
+                other.describe()
+            ),
+        )),
+    }
+}
+
+fn extract_template(val: &Value, span: Span) -> Result<Vec<Json>> {
+    let Value::Array(items) = val else {
+        return Err(Diag::new(
+            span,
+            format!(
+                "`template` must be an array of block names or `[block, attrs?, innerBlocks?]` tuples, not {}",
+                val.describe()
+            ),
+        ));
+    };
+    let mut out = Vec::with_capacity(items.borrow().len());
+    for item in items.borrow().iter() {
+        out.push(parse_template_entry(item, span)?);
+    }
+    Ok(out)
 }
 
 pub(crate) fn sync_config(pattern: &str, span: Span) -> Result<Json> {

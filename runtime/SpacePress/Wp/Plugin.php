@@ -1113,45 +1113,49 @@ final class Plugin {
 				PostMeta::registerFootnotes( $spec );
 				continue;
 			}
-			$label = (string) ( $spec['label'] ?? $name );
-			$type  = $spec['wp']['postType'];
-			register_post_type(
-				$type,
-				array(
-					'label'                 => $label,
-					'labels'                => array(
-						'name'          => $label,
-						'singular_name' => $label,
-						'menu_name'     => $label,
-						'all_items'     => $label,
-					),
-					'public'                => false,
-					'show_ui'               => true,
-					'show_in_menu'          => true,
-					'show_in_rest'          => true,
-					'rest_base'             => $type,
-					'menu_icon'             => 'dashicons-database',
-					'supports'              => array_values( array_filter( array( 'title', ( $spec['content'] ?? null ) !== null ? 'editor' : null, ( $spec['revisions'] ?? false ) ? 'revisions' : null, ( $spec['comments'] ?? false ) ? 'comments' : null, 'author', 'custom-fields', ( $spec['hierarchical'] ?? false ) ? 'page-attributes' : null ) ) ),
-					// Singular differs from plural so `edit_<type>` stays a primitive cap. Every cap of the type
-					// is answered from the collection's access rules (CoreAccess::mapMetaCap), not from roles.
-					'capability_type'       => array( $type . '_item', $type ),
-					'capabilities'          => array( 'create_posts' => 'create_' . $type ),
-					'map_meta_cap'          => true,
-					'rest_controller_class' => PostsController::class,
-					// A hierarchical kind's items nest (`parent`, `order`), so the editor offers a parent and an order.
-					'hierarchical'          => (bool) ( $spec['hierarchical'] ?? false ),
-					'has_archive'           => false,
-					'rewrite'               => false,
-					'query_var'             => false,
-					// A kind with a `url` has public items: WordPress resolves its URLs (KindUrls) and the
-					// theme renders them; access rules still decide who reads which item.
-					'publicly_queryable'    => is_string( $spec['url'] ?? null ),
-					// Core's content abilities (core/content-query, WordPress 7.2) read a post type's posts
-					// directly, without the kind's access rules or field permissions. A kind's items reach
-					// agents through the app's own abilities only.
-					'show_in_abilities'     => false,
-				)
+			$label          = (string) ( $spec['label'] ?? $name );
+			$type           = $spec['wp']['postType'];
+			$post_type_args = array(
+				'label'                 => $label,
+				'labels'                => array(
+					'name'          => $label,
+					'singular_name' => $label,
+					'menu_name'     => $label,
+					'all_items'     => $label,
+				),
+				'public'                => false,
+				'show_ui'               => true,
+				'show_in_menu'          => true,
+				'show_in_rest'          => true,
+				'rest_base'             => $type,
+				'menu_icon'             => 'dashicons-database',
+				'supports'              => array_values( array_filter( array( 'title', ( $spec['content'] ?? null ) !== null ? 'editor' : null, ( $spec['revisions'] ?? false ) ? 'revisions' : null, ( $spec['comments'] ?? false ) ? 'comments' : null, 'author', 'custom-fields', ( $spec['hierarchical'] ?? false ) ? 'page-attributes' : null ) ) ),
+				// Singular differs from plural so `edit_<type>` stays a primitive cap. Every cap of the type
+				// is answered from the collection's access rules (CoreAccess::mapMetaCap), not from roles.
+				'capability_type'       => array( $type . '_item', $type ),
+				'capabilities'          => array( 'create_posts' => 'create_' . $type ),
+				'map_meta_cap'          => true,
+				'rest_controller_class' => PostsController::class,
+				// A hierarchical kind's items nest (`parent`, `order`), so the editor offers a parent and an order.
+				'hierarchical'          => (bool) ( $spec['hierarchical'] ?? false ),
+				'has_archive'           => false,
+				'rewrite'               => false,
+				'query_var'             => false,
+				// A kind with a `url` has public items: WordPress resolves its URLs (KindUrls) and the
+				// theme renders them; access rules still decide who reads which item.
+				'publicly_queryable'    => is_string( $spec['url'] ?? null ),
+				// Core's content abilities (core/content-query, WordPress 7.2) read a post type's posts
+				// directly, without the kind's access rules or field permissions. A kind's items reach
+				// agents through the app's own abilities only.
+				'show_in_abilities'     => false,
 			);
+			if ( isset( $spec['template'] ) && is_array( $spec['template'] ) ) {
+				$post_type_args['template'] = $spec['template'];
+			}
+			if ( array_key_exists( 'templateLock', $spec ) && null !== $spec['templateLock'] ) {
+				$post_type_args['template_lock'] = $spec['templateLock'];
+			}
+			register_post_type( $type, $post_type_args );
 			if ( isset( $spec['content'], $spec['access']['update']['contributor'] ) ) {
 				add_post_type_support( $type, 'editor', array( 'notes' => true ) );
 				add_filter( 'rest_endpoints', array( ContributorEditor::class, 'endpoints' ) );

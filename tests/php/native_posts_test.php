@@ -497,14 +497,17 @@ eq( 'the save still applies update rules', $edit_field( 'imprint', 'Overwrite' )
 $before = wp_scripts()->get_data( 'spacepress-field-bindings', 'before' );
 $fields = json_decode( substr( end( $before ), strlen( 'window.spFieldBindings = ' ), -1 ), true );
 eq( 'the catalogue includes no hidden fields or values', $fields['post'], array(
-	'tagline' => array( 'label' => 'tagline', 'writable' => true ),
-	'imprint' => array( 'label' => 'imprint', 'writable' => false ),
+	'tagline' => array( 'label' => 'tagline', 'type' => 'text', 'writable' => true ),
+	'imprint' => array( 'label' => 'imprint', 'type' => 'text', 'writable' => false ),
+	'minutes' => array( 'label' => 'minutes', 'type' => 'integer', 'writable' => false ),
 ) );
+update_post_meta( $apiId, 'sp_minutes', '7' );
 wp_set_current_user( 0 );
 eq( 'an anonymous visitor sees escaped text', $bound( $apiId, 'tagline' ), 'New &amp; &lt;b&gt;literal&lt;/b&gt;' );
 eq( 'a write-restricted field is readable', $bound( $apiId, 'imprint' ), 'Imprint' );
 eq( 'a hidden field uses the fallback', $bound( $apiId, 'internal' ), 'Fallback' );
-eq( 'a non-text field uses the fallback', $bound( $apiId, 'minutes' ), 'Fallback' );
+eq( 'an integer scalar field binds cleanly', $bound( $apiId, 'minutes' ), '7' );
+eq( 'a non-scalar media field uses the fallback', $bound( $apiId, 'cover' ), 'Fallback' );
 eq( 'the context must match the type', $bound( $apiId, 'tagline', array( 'postType' => 'sp_notes' ) ), 'Fallback' );
 eq( 'query-loop records are outside current-post bindings', $bound( $apiId, 'tagline', array( 'queryId' => 0 ) ), 'Fallback' );
 wp_set_current_user( $wp->userId( 'ed' ) );

@@ -337,15 +337,6 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 				throw new \LogicException( 'SpacePress post meta needs the WordPress store' );
 			}
 			$store->posts->update( $this->collection, (int) $object_id, $values );
-			$att_values = array();
-			foreach ( $values as $col => $stored_val ) {
-				if ( 'attestation' === ( $fields[ $col ]['type'] ?? null ) ) {
-					$att_values[ $col ] = $stored_val;
-				}
-			}
-			if ( null !== $rev_id && array() !== $att_values ) {
-				$store->posts->updateRevisionFields( $this->collection, $rev_id, $att_values );
-			}
 		}
 
 		return $rest_result;

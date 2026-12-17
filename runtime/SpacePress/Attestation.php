@@ -53,32 +53,6 @@ final class Attestation {
 		return $value;
 	}
 
-	/**
-	 * Columns read by {@see hydrate()} so `columns` projections still fetch every tracked column
-	 * needed to compute `current`.
-	 *
-	 * @return list<string>
-	 */
-	public static function read_columns( string $collection, ?Viewer $viewer ): array {
-		unset( $viewer );
-		$schema = db()->schema();
-		if ( ! $schema->hasCollection( $collection ) ) {
-			return array();
-		}
-		$spec  = $schema->collection( $collection );
-		$extra = array();
-		foreach ( $spec['columns'] ?? array() as $def ) {
-			if ( 'attestation' !== ( $def['type'] ?? null ) ) {
-				continue;
-			}
-			foreach ( $def['attestation']['tracks'] ?? array() as $tracked ) {
-				$extra[] = (string) $tracked;
-			}
-		}
-
-		return array_values( array_unique( $extra ) );
-	}
-
 	/** True when `$spec` declares at least one attestation column. */
 	public static function has_columns( array $spec ): bool {
 		foreach ( $spec['columns'] ?? array() as $def ) {

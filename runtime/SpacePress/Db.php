@@ -1136,11 +1136,10 @@ final class Db {
 				if ( false === $opts || null === $opts ) {
 					continue;
 				}
-				$att_opts = true === $opts ? array() : $opts;
-				if ( ! is_array( $att_opts ) ) {
-					throw HttpError::invalidQuery( 'Attestation relation options must be true or an object', $rptr );
+				if ( true !== $opts ) {
+					throw HttpError::invalidQuery( 'Attestation relation options must be true', $rptr );
 				}
-				$rows = $this->attach_attestation( $rows, $name, $media_col['attestation']['by'], $att_opts, $rptr, $viewer );
+				$rows = $this->attach_attestation( $rows, $name, $media_col['attestation']['by'], array(), $rptr, $viewer );
 				continue;
 			}
 			$rel = $relations[ $name ] ?? throw HttpError::invalidQuery( "Unknown relation '$name'", $rptr );
@@ -1706,9 +1705,9 @@ final class Db {
 				continue;
 			}
 			if ( 'attestation' === $columns[ $name ]['type'] && is_array( $v ) ) {
-				$v                               = Attestation::stamp( $spec, $columns[ $name ], $v, $post_row, $this->actor, null );
-				$stamped_attestations[ $name ]   = $v;
-				$norm[ $name ]                   = $v;
+				$v                             = Attestation::stamp( $spec, $columns[ $name ], $v, $post_row, $this->actor, null );
+				$stamped_attestations[ $name ] = $v;
+				$norm[ $name ]                 = $v;
 			}
 			if ( ! ( $publishing && $name === $slug_col ) && $this->unchangedReadableUnique( $collection, (string) $name, $v, $previous, $viewer ?? $errorViewer ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				continue; // WordPress meta uniqueness checks must not inspect competitors for a no-op.

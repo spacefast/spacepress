@@ -97,7 +97,7 @@ export interface StyleConfig {
   /** The base radius: a size name, or any length. Default `0.625rem`. */
   radius?: "none" | "sm" | "md" | "lg" | "xl" | "full" | (string & {});
   /** Font stacks and optional bundled fonts (local files or WordPress.com CDN families). `heading` defaults to `sans`. */
-  fonts?: { sans?: string; heading?: string; mono?: string; bundle?: Array<string | BundledFontFace> };
+  fonts?: { sans?: string; heading?: string; mono?: string; bundle?: (string | BundledFontFace)[] };
   /** Content and wide widths. Default `40rem` and `64rem`. */
   layout?: { contentWidth?: string; wideWidth?: string };
   /** More CSS variables, the same in both modes. Lowercase names. */

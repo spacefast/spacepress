@@ -6,6 +6,11 @@
 //! "style": "…", "children": [...] }`), so a host renders its own cards with the same renderer and
 //! fonts. Inter (SIL OFL 1.1, `src/og-fonts/`) is bundled; it is the only font the cards use.
 
+mod dynamic;
+mod serve;
+pub use dynamic::render_image;
+pub use serve::{PngCache, PngResponse, image_extension};
+
 use crate::meta::{Image, Resolved as Meta};
 use crate::style::Resolved as Style;
 use std::sync::OnceLock;
@@ -42,7 +47,17 @@ fn css(css: &str) -> Result<takumi::prelude::Style> {
 }
 
 fn png(node: Node, width: u32, height: u32, images: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
-    let fonts = fonts()?;
+    png_with_fonts(node, width, height, images, fonts()?)
+}
+
+/// Hosts can supply their existing font set without changing previously published cards.
+pub fn png_with_fonts(
+    node: Node,
+    width: u32,
+    height: u32,
+    images: Vec<(String, Vec<u8>)>,
+    fonts: &Fonts,
+) -> Result<Vec<u8>> {
     let mut sources = std::collections::HashMap::new();
     for (src, bytes) in images {
         let source =
@@ -518,7 +533,7 @@ pub fn card(meta: &Meta, style: &Style, dir: &str, read: impl Fn(&str) -> Option
 mod tests {
     use super::*;
 
-    fn size(png: &[u8]) -> (u32, u32) {
+    pub(super) fn size(png: &[u8]) -> (u32, u32) {
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         let word = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
         (word(16), word(20))

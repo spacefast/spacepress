@@ -87,7 +87,7 @@ pub(crate) fn split(schema: &Schema, functions_php: &str, force: bool) -> Option
             }
         }
         for (file_path, file) in &app.files {
-            if layout_files.contains(file_path.as_str()) {
+            if layout_files.contains(file_path.as_str()) || crate::app::is_image_template(file_path) {
                 collect_file_fns(file, &mut |name| {
                     shared_pins.insert(name.to_string());
                 });

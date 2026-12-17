@@ -622,6 +622,12 @@ pub(crate) fn build_with_options(
     } else {
         (String::new(), String::new())
     };
+    if let Some(app) = &mut schema.app
+        && app.files.keys().any(|file| crate::app::is_image_template(file))
+    {
+        use sha2::Digest;
+        app.image_revision = Some(crate::hex(sha2::Sha256::digest(functions_php.as_bytes())));
+    }
     let previous = previous_value;
     let snapshot = migrate::snapshot_with(&schema, &queried);
     for (stored, prev_def) in &previous.folded.tables {

@@ -5,6 +5,7 @@ pub(crate) mod danger;
 pub(crate) mod deploy;
 mod describe;
 mod dev;
+pub(crate) mod dev_proxy;
 mod doctor;
 pub(crate) mod export;
 pub(crate) mod init;

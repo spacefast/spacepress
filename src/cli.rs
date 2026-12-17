@@ -288,6 +288,30 @@ pub fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         // The hosted pipeline's internal steps; not author commands, so not in the table.
+        "dev-capabilities" if rest.is_empty() => {
+            println!("spacepress-dev-v1");
+            ExitCode::SUCCESS
+        }
+        "compile-json" if rest.is_empty() => match std::io::read_to_string(std::io::stdin().lock()) {
+            Ok(input) => {
+                println!("{}", crate::wasm::compile(&input));
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("compile-json: {error}");
+                ExitCode::FAILURE
+            }
+        },
+        "render-image" if rest.is_empty() => {
+            match crate::og::render_image(std::io::stdin().lock(), std::io::stdout().lock()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("render-image: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "dev-proxy" => crate::commands::dev_proxy::run(&rest),
         "sources" => crate::bundle::sources_cli(&rest),
         "compile-sources" => crate::bundle::compile_cli(&rest),
         "compile-to-store" => crate::bundle::compile_to_store_cli(&rest),

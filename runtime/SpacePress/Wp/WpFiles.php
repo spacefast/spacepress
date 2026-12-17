@@ -124,6 +124,11 @@ final class WpFiles implements FileStorage {
 		return self::hosted() ?? WP_CONTENT_DIR . '/uploads/' . self::dir();
 	}
 
+	/** A private local store only where the host or the runtime's HTTP probe verifies it. */
+	public static function private_root(): ?string {
+		return self::hosted() ?? ( '1' === get_option( self::OK ) ? WP_CONTENT_DIR . '/uploads/' . self::dir() : null );
+	}
+
 	/** The directory a host keeps private files in, outside anything its web server serves. */
 	private static function hosted(): ?string {
 		$dir = apply_filters( 'sp_private_dir', null );
@@ -233,7 +238,7 @@ final class WpFiles implements FileStorage {
 			Uploads::store();
 			return null;
 		}
-		if ( null !== self::hosted() || get_option( self::OK ) === '1' ) {
+		if ( null !== self::private_root() ) {
 			return null;
 		}
 

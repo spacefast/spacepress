@@ -11,6 +11,7 @@ use SpacePress\JsArray;
 use SpacePress\JsObject;
 use SpacePress\JsUndefined;
 use SpacePress\Render\Halt;
+use SpacePress\Render\Images;
 use SpacePress\Render\Navigation;
 use SpacePress\Render\Reads;
 use SpacePress\Render\RoutePlan;
@@ -60,6 +61,9 @@ final class AppRouter {
 			return;
 		}
 		self::$instance = new self( $plugin, $app );
+		if ( isset( $app['imageRevision'] ) ) {
+			Images::register( $app['imagePaths'] ?? array() );
+		}
 		add_filter( 'do_parse_request', array( self::$instance, 'handlers' ), 0 );
 		// wp-login.php's sign-in view, once wp-login.php has decided what it shows: `login.tsx`, or
 		// the sign-in block template an owner edited in the Site Editor.
@@ -512,6 +516,9 @@ final class AppRouter {
 			return $parse;
 		}
 		$path = $this->path( false );
+		if ( isset( $this->app['imageRevision'] ) && null !== $path && ( str_starts_with( $path, '/__sp/og/' ) || null !== Images::source( $path ) ) ) {
+			$this->image( $path );
+		}
 		// A root catch-all never answers WordPress's, SpacePress's or the host's own paths (the host's
 		// `/__spacefast/connectors/*` and `/__spacefast/client.js` among them), as `claim()` doesn't.
 		if ( null === $path || $this->reserved( $path ) ) {
@@ -764,36 +771,110 @@ final class AppRouter {
 		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
 			return false;
 		}
-		$this->plugin->app();
-		$page    = $this->file( $route['page'] );
-		$layouts = array_map( fn ( string $l ): array => $this->file( $l ) + array( 'path' => $l ), $route['layouts'] );
 		try {
-			return Reads::during(
-				function () use ( $route, $params, $path, $viewer, $page, $layouts ): bool {
-					$props = new JsObject(
-						array(
-							'params' => new JsObject( array_map( static fn ( $v ) => is_array( $v ) ? new \SpacePress\JsArray( $v ) : $v, $params ) ),
-							'user'   => self::user_prop( $viewer ),
-						)
-					);
-					if ( ( $page['search'] ?? null ) !== null ) {
-						$props->p['search'] = $this->search( $page['search'] );
-					}
-					if ( null !== ( $route['kind'] ?? null ) && $this->root_kind( $route ) ) {
-						$item = Seam::asViewer( $viewer, fn () => $this->item( $route['kind'], $params, $path ) );
-						if ( null === $item ) {
-							return false;
-						}
-					}
-					Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
-					return true;
-				}
-			);
+			return Reads::during( fn (): bool => null !== $this->page_head( $route, $params, $path, $viewer ) );
 		} catch ( Halt $halt ) {
 			return null !== $halt->location;
 		} catch ( \Throwable ) {
 			return false;
 		}
+	}
+
+
+	/** Resolve missing records, notFound() and redirects through the same page code a visitor runs. */
+	private function page_head( array $route, array $params, string $path, Viewer $viewer ): ?array {
+		$this->plugin->app();
+		$page  = $this->file( $route['page'] );
+		$props = self::page_props( $params, $viewer );
+		if ( isset( $page['search'] ) ) {
+			$props->p['search'] = $this->search( $page['search'] );
+		}
+		if ( isset( $route['kind'] ) && $this->root_kind( $route )
+			&& null === Seam::asViewer( $viewer, fn () => $this->item( $route['kind'], $params, $path ) ) ) {
+			return null;
+		}
+		$layouts = $this->layouts( $route );
+		[$head]  = Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $params, fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
+		return $head;
+	}
+
+	private static function page_props( array $params, Viewer $viewer ): JsObject {
+		return new JsObject(
+			array(
+				'params' => new JsObject( array_map( static fn ( $v ) => is_array( $v ) ? new JsArray( $v ) : $v, $params ) ),
+				'user'   => self::user_prop( $viewer ),
+			)
+		);
+	}
+
+	/** Managed cards have a separate, extensionless address. They never inherit a viewer's privileges. */
+	private function image( string $path ): never {
+		$source = Images::source( $path );
+		$match  = null === $source ? null : $this->twin_route( home_url( $source ) );
+		$route  = $match['route'] ?? null;
+		if ( ! isset( $route['image'] ) || null === $this->link_page( $source ) || 'request-private' === ( $route['plan']['class'] ?? null ) ) {
+			self::private_response();
+			status_header( 404 );
+			exit;
+		}
+		MarkdownTwins::anonymous();
+		$viewer = new Viewer( null );
+		$params = $match['params'];
+		$base   = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+		$page   = self::address( $source );
+		$head   = null;
+		Images::serve(
+			$base . $path,
+			$base . $page,
+			! empty( $route['uncachedImage'] ) ? '' : $this->plugin->buildHash(),
+			function () use ( $route, $params, $source, $viewer ): bool {
+				if ( isset( $route['contentKey'] ) ) {
+					$id   = ContentPages::pageId( $route['contentKey'] );
+					$post = null === $id ? null : get_post( $id );
+					if ( ! $post instanceof \WP_Post || 'publish' !== $post->post_status || '' !== $post->post_password ) {
+						return false;
+					}
+				}
+				if ( ! isset( $route['kind'] ) ) {
+					return true;
+				}
+				$this->plugin->app();
+				$item = Seam::asViewer( $viewer, fn () => $this->item( $route['kind'], $params, $source ) );
+				if ( null === $item ) {
+					return false;
+				}
+				$spec = $this->plugin->schema->collection( $route['kind']['name'] );
+				if ( isset( $spec['wp']['postType'] ) && ! isset( $spec['taxonomy'] ) ) {
+					$post = get_post( (int) ( $item->p[ $spec['primaryKey'] ] ?? 0 ) );
+					return $post instanceof \WP_Post && '' === $post->post_password && KindUrls::published( $post );
+				}
+				return true;
+			},
+			function () use ( $route, $page, $params, $viewer, &$head ): ?array {
+				if ( null === $head ) {
+					return null;
+				}
+				$props             = self::page_props( $params, $viewer );
+				$props->p['path']  = $page;
+				$props->p['style'] = Js::jsonParse( json_encode( $this->app['imageStyle'], JSON_THROW_ON_ERROR ) );
+				$props->p['meta']  = new JsObject(
+					array(
+						'title'       => $head['title'],
+						'description' => $head['description'] ?? '',
+						'logo'        => SiteMeta::url( 'logo' ) ?? '',
+					)
+				);
+				$name              = $this->file( $route['image'] )['component'];
+				\SpacePress\App::ensureFunction( $name );
+				$fn   = '\\SpacePressApp\\' . $name;
+				$html = Seam::asViewer( $viewer, static fn (): string => Html::component( $fn( ... ), $props )->html() );
+				return ImageAssets::spec( $this->plugin, $html );
+			},
+			function () use ( $route, $params, $source, $viewer, &$head ): bool {
+				$head = $this->page_head( $route, $params, $source, $viewer );
+				return null !== $head;
+			}
+		);
 	}
 
 	/**
@@ -1057,12 +1138,11 @@ final class AppRouter {
 
 			$layouts = $this->layouts( $route );
 			$app     = $this->plugin->app(); // the compiled page functions live in the app's functions.php
-			$props   = new JsObject(
-				array(
-					'params' => new JsObject( array_map( static fn ( $v ) => is_array( $v ) ? new \SpacePress\JsArray( $v ) : $v, $params ) ),
-					'user'   => self::user_prop( $viewer ),
-				)
-			);
+			$props   = self::page_props( $params, $viewer );
+			if ( 200 === $status && null === $native && isset( $route['image'] ) && Images::available() && array() === $guards
+				&& 'request-private' !== ( $plan['class'] ?? null ) && ! \SpacePress\Commerce\Module::privatePath( $this->plugin, (string) $this->path() ) ) {
+				$page['imagePath'] = Images::path( (string) $this->path() );
+			}
 			if ( ( $page['search'] ?? null ) !== null ) {
 				$props->p['search'] = $this->search( $page['search'] );
 			}
@@ -1599,12 +1679,34 @@ final class AppRouter {
 			// Rendering runs every component now, so their reads happen inside the visitor binding.
 			$body = Html::child( $html );
 			$head = self::head( $metadata );
+			if ( isset( $page['imagePath'] ) ) {
+				self::image_metadata( $head, $metadata, $page['imagePath'] );
+			}
 		} finally {
 			$assets = Blocks::end_style_capture( $this->plugin->schema->contentBlocks() );
 		}
 		// A listener may render another page's Markdown twin before document() prints this head.
 		$head['block_assets'] = $assets;
 		return array( $head, $body );
+	}
+
+	/** An explicit layout or page image wins. The site-wide fallback remains available on other pages. */
+	private static function image_metadata( array &$head, array $metadata, string $path ): void {
+		foreach ( $metadata as $meta ) {
+			if ( isset( $meta['ogImage'] ) || isset( $meta['openGraph']['image'] ) ) {
+				return;
+			}
+		}
+		// Do not run providers while rendering the page, or advertise the native renderer's defaults for their output.
+		$custom                     = Images::customized();
+		$head['openGraph']          = array(
+			'image'       => home_url( $path ),
+			'imageType'   => $custom ? null : 'image/png',
+			'imageWidth'  => $custom ? null : 1200,
+			'imageHeight' => $custom ? null : 630,
+		) + ( $head['openGraph'] ?? array() );
+		$head['twitter']['image'] ??= $head['openGraph']['image'];
+		$head['twitter']['card']  ??= 'summary_large_image';
 	}
 
 	/** Both the public page and the editor apply the same layout chain, inside out. */
@@ -1946,6 +2048,10 @@ final class AppRouter {
 					continue;
 				}
 				if ( ( 'openGraph' === $key || 'twitter' === $key || 'robots' === $key ) && is_array( $value ) ) {
+					// Descriptors belong to the specific asset. A layout can still supply defaults without naming an image.
+					if ( isset( $out[ $key ]['image'], $value['image'] ) && $value['image'] !== $out[ $key ]['image'] && JsUndefined::Value !== $value['image'] ) {
+						unset( $out[ $key ]['imageWidth'], $out[ $key ]['imageHeight'], $out[ $key ]['imageType'], $out[ $key ]['imageAlt'] );
+					}
 					// A page sets only what it changes: its image, say, under the layout's type.
 					$out[ $key ] = array_filter( $value, static fn ( $v ) => null !== $v && JsUndefined::Value !== $v ) + ( $out[ $key ] ?? array() );
 					continue;

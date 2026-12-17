@@ -1,0 +1,147 @@
+//! Request-time cards. A compiled component supplies escaped HTML using the normal JSX compiler.
+//! Only inline styles and explicitly supplied image bytes reach Takumi. No URL is fetched.
+use html5gum::{Token, Tokenizer};
+use serde::Deserialize;
+use serde_json::Value;
+use std::io::{Read, Write};
+use takumi::prelude::Node;
+
+const MAX_INPUT: u64 = 2 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct Request {
+    width: Option<u32>,
+    height: Option<u32>,
+    node: Option<Value>,
+    html: Option<String>,
+    #[serde(default)]
+    images: std::collections::BTreeMap<String, String>,
+}
+
+/// Shared stdin/stdout protocol of the standalone and hosted binaries.
+pub fn render_image(input: impl Read, mut output: impl Write) -> Result<(), String> {
+    let mut bytes = Vec::new();
+    input
+        .take(MAX_INPUT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_INPUT {
+        return Err("image request exceeds 2 MiB".into());
+    }
+    let req: Request = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let (width, height) = (req.width.unwrap_or(super::WIDTH), req.height.unwrap_or(super::HEIGHT));
+    if !(16..=2048).contains(&width) || !(16..=2048).contains(&height) {
+        return Err("image dimensions must be between 16 and 2048".into());
+    }
+    let tree = match (req.node, req.html) {
+        (Some(tree), None) => serde_json::from_value(tree).map_err(|e| e.to_string())?,
+        (None, Some(html)) => markup(&html)?,
+        _ => return Err("provide a node tree or compiled card markup".into()),
+    };
+    let images = req
+        .images
+        .into_iter()
+        .map(|(src, data)| {
+            let bytes = crate::assets::base64_decode(&data).ok_or("invalid card asset")?;
+            Ok((src, bytes))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let png = super::png(tree, width, height, images)?;
+    output.write_all(&png).map_err(|e| e.to_string())
+}
+
+#[derive(Default)]
+struct Element {
+    tag: String,
+    style: String,
+    children: Vec<Node>,
+    text: String,
+}
+
+impl Element {
+    fn flush(&mut self) {
+        if !self.text.trim().is_empty() {
+            self.children.push(Node::text(std::mem::take(&mut self.text)));
+        }
+        self.text.clear();
+    }
+}
+
+fn markup(html: &str) -> Result<Node, String> {
+    let mut stack = Vec::new();
+    let mut parent = Element::default();
+    for token in Tokenizer::new(html) {
+        match token.map_err(|_| "invalid markup")? {
+            Token::StartTag(tag) => {
+                if stack.len() >= 48 {
+                    return Err("card markup nested too deeply".into());
+                }
+                parent.flush();
+                let name = String::from_utf8_lossy(&tag.name).into_owned();
+                let attr = |key: &[u8]| tag.attributes.get(key).map(|s| String::from_utf8_lossy(s).into_owned());
+                let style = attr(b"style").unwrap_or_default();
+                match name.as_str() {
+                    "img" => {
+                        let src = attr(b"src").ok_or("missing image src")?;
+                        parent.children.push(Node::image(src).with_style(super::css(&style)?));
+                    }
+                    "div" | "section" | "main" | "header" | "footer" | "span" | "p" | "h1" | "h2" | "h3" | "h4"
+                    | "h5" | "h6" => {
+                        stack.push(std::mem::replace(
+                            &mut parent,
+                            Element {
+                                tag: name,
+                                style,
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                    _ => return Err(format!("unsupported card element {name}")),
+                }
+            }
+            Token::String(text) => parent.text.push_str(&String::from_utf8_lossy(&text)),
+            Token::EndTag(tag) => {
+                if parent.tag.as_bytes() != tag.name.as_slice() {
+                    return Err("mismatched card element".into());
+                }
+                let mut outer = stack.pop().ok_or("unexpected end tag")?;
+                let node = if parent.tag != "div" && parent.children.is_empty() && !parent.text.is_empty() {
+                    Node::text(parent.text)
+                } else {
+                    parent.flush();
+                    Node::container(parent.children)
+                };
+                outer.children.push(node.with_style(super::css(&parent.style)?));
+                parent = outer;
+            }
+            Token::Comment(_) => {}
+            _ => return Err("invalid card markup".into()),
+        }
+    }
+    if !stack.is_empty() || !parent.text.trim().is_empty() || parent.children.len() != 1 {
+        return Err("a card needs one root element".into());
+    }
+    Ok(parent.children.remove(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn compiled_card_round_trip() {
+        let html = r#"<div style="background-color:#112233;width:100%;height:100%"><span style="font-size:36px">Tea &amp; coffee</span></div>"#;
+
+        let mut bytes = vec![];
+        render_image(json!({"html":html}).to_string().as_bytes(), &mut bytes).unwrap();
+        assert_eq!(super::super::tests::size(&bytes), (1200, 630));
+        for req in [
+            json!({"width":99999,"html":html}),
+            json!({"html":"<script>bad</script>"}),
+            json!({"html":"<p>oops"}),
+            json!({"html":html,"node":{}}),
+        ] {
+            assert!(render_image(req.to_string().as_bytes(), &mut Vec::new()).is_err());
+        }
+    }
+}

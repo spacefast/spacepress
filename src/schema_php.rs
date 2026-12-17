@@ -731,6 +731,32 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     }
     if let Some(app) = &schema.app {
         out.push_str("    ],\n    'app' => [\n");
+        if let Some(revision) = &app.image_revision {
+            if !app.image_paths.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "        'imagePaths' => {},",
+                    php_json(&serde_json::json!(app.image_paths))
+                );
+            }
+            let style = schema
+                .style
+                .clone()
+                .unwrap_or_else(|| crate::style::Config::default().resolve());
+            let palette = if style.appearance == crate::style::Appearance::Dark {
+                style.dark
+            } else {
+                style.light
+            };
+            let colors: serde_json::Map<_, _> = palette
+                .into_iter()
+                .map(|(key, value)| (crate::style::color_key(&key), value.into()))
+                .collect();
+            let tokens = serde_json::json!({"colors":colors, "radius":style.radius,
+                "fonts":{"sans":style.sans,"mono":style.mono,"heading":style.heading}});
+            let _ = writeln!(out, "        'imageRevision' => {},", php_str(revision));
+            let _ = writeln!(out, "        'imageStyle' => {},", php_json(&tokens));
+        }
         let opt = |v: &Option<String>| v.as_deref().map(php_str).unwrap_or_else(|| "null".into());
         // The stored key can be an explicit front-matter ID, independent of both URL and route ID.
         let content_keys: std::collections::HashMap<_, _> =
@@ -776,6 +802,20 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                     template = choice;
                 }
             }
+            let image = r
+                .page
+                .as_deref()
+                .and_then(|page| crate::app::image_template(page, |f| app.files.contains_key(f)))
+                .filter(|file| !app.files[file].image_private)
+                .map_or_else(String::new, |file| {
+                    let opaque = app.files[&file]
+                        .image_dependencies
+                        .iter()
+                        .chain(r.plan.iter().flat_map(|plan| &plan.dependencies))
+                        .any(|dep| matches!(dep, crate::schema::RouteDependency::Opaque { .. }));
+                    let cache = if opaque { ", 'uncachedImage' => true" } else { "" };
+                    format!(", 'image' => {}{cache}", php_str(&file))
+                });
             let navigation = format!(
                 ", 'guards' => [{}], 'template' => {}{}",
                 guard_files.join(", "),
@@ -800,7 +840,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 format!(", 'plan' => {}", php_json(&serde_json::json!(plan)))
             });
             format!(
-                "['id' => {}, 'pattern' => {}, 'page' => {}, 'handler' => {}, 'layouts' => [{}], 'error' => {}, 'styles' => [{}]{preloads}, 'kind' => {kind}, 'editing' => {}{content}{navigation}{plan}{}]",
+                "['id' => {}, 'pattern' => {}, 'page' => {}, 'handler' => {}, 'layouts' => [{}], 'error' => {}, 'styles' => [{}]{preloads}, 'kind' => {kind}, 'editing' => {}{content}{navigation}{image}{plan}{}]",
                 php_str(&r.id),
                 php_str(&r.pattern),
                 opt(&r.page),
@@ -900,12 +940,13 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             by_prefix_php.join(", "),
         );
         // Precompute PublicFiles::routes_fingerprint() hash identically at compile time
-        // (sorted reserved paths + all literal app route patterns, JSON without escaped slashes).
+        // (reserved paths, literal app routes and managed image patterns).
         let mut reserved_sorted: Vec<String> = crate::kind_url::app_reserved_segments(schema.has_native_posts())
             .iter()
             .map(|r| (*r).to_string())
             .collect();
         reserved_sorted.sort();
+        literal_patterns.extend(app.image_paths.values().cloned());
         literal_patterns.sort();
         let fp_json = serde_json::json!({
             "reserved": reserved_sorted,
@@ -919,6 +960,13 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         let _ = writeln!(out, "        'routesFingerprint' => {},", php_str(&fp_hash));
         let mut purge_routes = std::collections::BTreeMap::<String, Vec<&str>>::new();
         let mut option_names = std::collections::BTreeSet::new();
+        for file in app.files.values().filter(|file| !file.image_private) {
+            for dep in &file.image_dependencies {
+                if let crate::schema::RouteDependency::Option { name } = dep {
+                    option_names.insert(name);
+                }
+            }
+        }
         for route in &app.routes {
             let Some(plan) = &route.plan else { continue };
             if matches!(plan.class, crate::schema::CacheClass::RequestPrivate) {

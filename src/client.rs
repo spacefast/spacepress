@@ -1004,7 +1004,7 @@ pub fn files(
     }
     // The copied runtime half of the client is MIT; its notice travels with it. `react.ts` is the
     // optional hooks entry point: it imports no React, so it type-checks in a project without one.
-    for f in ["index.ts", "react.ts", "README.md", "LICENSE"] {
+    for f in ["index.ts", "react.ts", "images.ts", "README.md", "LICENSE"] {
         if let Some(bytes) = runtime(&format!("client/{f}")) {
             let mut text = String::from_utf8_lossy(bytes).replace("{{name}}", &schema.name);
             if f == "index.ts" && schema.store.is_some() {
@@ -1053,6 +1053,7 @@ pub fn embedded_file(rel: &str) -> Option<&'static [u8]> {
     match rel {
         "client/index.ts" => Some(CLIENT_RUNTIME.as_bytes()),
         "client/react.ts" => Some(CLIENT_REACT),
+        "client/images.ts" => Some(include_bytes!("../runtime/client/images.ts")),
         "client/README.md" => Some(CLIENT_README),
         "client/LICENSE" => Some(CLIENT_LICENSE),
         _ => None,

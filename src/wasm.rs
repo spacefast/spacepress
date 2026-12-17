@@ -52,6 +52,9 @@ struct Request {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Output {
+    /// Explicit HTTP handlers a dev proxy must forward even beside a separate frontend.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    route_paths: Vec<String>,
     schema_php: String,
     functions_php: String,
     migrations: Vec<(String, String)>,
@@ -383,6 +386,21 @@ fn compile_request(request: Request) -> String {
                 .map(|(name, bytes)| (name, String::from_utf8_lossy(&bytes).into_owned()))
                 .collect();
             let output = Output {
+                route_paths: built
+                    .schema
+                    .app
+                    .iter()
+                    .flat_map(|app| &app.routes)
+                    .filter(|r| r.handler.is_some())
+                    .map(|r| r.pattern.clone())
+                    .chain(
+                        built
+                            .schema
+                            .app
+                            .iter()
+                            .flat_map(|app| app.image_paths.values().cloned()),
+                    )
+                    .collect(),
                 sp_plugins: crate::app_plugin::sp_plugins(&built.schema),
                 app_plugin,
                 app_plugin_binary,

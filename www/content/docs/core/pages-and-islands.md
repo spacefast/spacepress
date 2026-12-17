@@ -813,6 +813,106 @@ first parameter is `meta` (`title`, `description`, `logo`) and its second is the
 [takumi](https://github.com/kane50613/takumi) and needs no JavaScript runtime, so anything it can't
 work out at build time (a call, a variable it doesn't know) is a build error.
 
+### Render a social card per page
+
+Place `opengraph-image.tsx` next to a page. The nearest enclosing template
+also covers child pages. To set a dynamic default for the whole site, use
+`sp/app/opengraph-image.dynamic.tsx`. The two existing site card locations
+above keep their build-time behavior.
+
+```tsx
+// sp/app/notes/[slug]/opengraph-image.tsx
+import type { ImageProps } from "spacepress/app";
+
+export const imagePath = "/cards/:slug/image";
+
+export default function Card({ meta, params, style }: ImageProps<"notes/[slug]">) {
+  return (
+    <div style={{ width: "100%", height: "100%", padding: 80,
+                  backgroundColor: style.colors.background, color: style.colors.foreground,
+                  display: "flex", flexDirection: "column" }}>
+      <span style={{ fontSize: 32 }}>{params.slug}</span>
+      <h1 style={{ fontSize: 76 }}>{meta.title}</h1>
+    </div>
+  );
+}
+```
+
+For `/notes/first/`, both the Open Graph and Twitter tags now point to
+`/cards/first/image`. An explicit page or layout image still wins. Omit
+`imagePath` to use `/__sp/og/notes/first/image`. Custom paths belong to the
+page in the template's folder. Give them a literal prefix and use each
+`:parameter` once as a whole segment. Keep them separate from page and handler
+routes. Catch-all pages and slugs that would end the card URL with a file
+extension use the built-in address. This avoids host rules that make image
+files publicly cacheable for long periods.
+
+The component receives the canonical `path`, route `params`, public `meta`,
+style tokens and a read-only `db`. It runs as a signed-out visitor. Use inline
+styles and import local PNG, SVG, JPEG or WebP assets for `img`. The renderer
+makes no network requests. It returns a 1200×630 PNG.
+
+SpacePress checks access before returning an image, including a cached one.
+It tracks the page and card reads separately. Changes to tracked data or the
+compiled template invalidate the card. Calls with untracked inputs such as
+`fetch` disable reuse. The image address stays stable. Clients can check the
+`ETag` on a later request. Other sites may retain images they have downloaded.
+
+Local development and local static export supply the native renderer. Run
+`spacepress export --site-url https://example.com` to write local social
+images alongside the HTML. On your own WordPress host, set `SP_IMAGE_BINARY`
+to the absolute path of a compatible SpacePress executable or supply a
+renderer with `sp_render_image`. Set `SP_IMAGE_CACHE_DIR` to a writable
+directory outside the web root if your host has no private storage. A host
+can use `sp_image_allowed` to deny access to either path.
+
+### Provide your own image renderer
+
+A WordPress plugin can replace a managed image template for selected paths with
+`sp_image_provider`. The filter receives the previous provider, the page path and
+the image path. Both include the WordPress home subdirectory, if any. SpacePress
+checks public access to the page and the image before serving cached bytes.
+
+This example uses PHP's GD extension to draw the path on cards for notes.
+
+```php
+add_filter( 'sp_image_provider', static function ( $provider, $page ) {
+    if ( ! str_starts_with( $page, '/notes/' ) || ! extension_loaded( 'gd' ) ) {
+        return $provider;
+    }
+    return array(
+        'revision' => 'notes-v1',
+        'render'   => static function ( $page, $image ) {
+            $card = imagecreatetruecolor( 1200, 630 );
+            $ink  = imagecolorallocate( $card, 255, 255, 255 );
+            imagestring( $card, 5, 80, 300, $page, $ink );
+            ob_start();
+            imagepng( $card );
+            return ob_get_clean();
+        },
+    );
+}, 10, 2 );
+```
+
+Keep the filter cheap. SpacePress checks it on every request and calls `render`
+only when it needs fresh bytes. Change `revision` when the renderer or its
+external inputs change. For time-sensitive data, supply a positive `ttl` in
+seconds. SpacePress caps reuse at a day. Omitting both settings or setting
+`ttl` to zero renders on every request. A provider must produce the same public
+card for every visitor.
+
+For a prebuilt image already in memory, return `array( 'bytes' => $cover )`
+instead of a `render` callback. SpacePress hashes the bytes, so replacing them
+changes the cache key even without a revision. It never interprets the bytes as
+a file name or fetches a URL. Use a revision and a lazy callback when loading
+the image is expensive.
+
+Both provider forms and the `sp_render_image` filter accept a PNG, JPEG or WebP
+up to 4 MiB. SpacePress determines the response type from the bytes and exports
+the original image with the matching file extension. With either filter installed,
+page metadata omits the native renderer's size and format hints. For complete
+control over delivery and caching, point `ogImage` at your own route instead.
+
 ### `style`
 
 | Key | What |

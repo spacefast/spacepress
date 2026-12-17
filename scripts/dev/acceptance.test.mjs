@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { get } from 'node:http';
 import { connect, createServer } from 'node:net';
 import { chromiumPath } from '../../tests/differential/client/chromium.mjs';
+import './proxy.test.mjs';
 
 const require = createRequire(new URL('../../tests/differential/client/package.json', import.meta.url));
 const { chromium } = require('playwright-core');
@@ -82,6 +83,21 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
   const pageSource = (title) => `export default function Page() { return <h1>${title}</h1>; }\n`;
   await mkdir(join(project, 'sp/app'), { recursive: true });
   await writeFile(pageFile, pageSource('Original dev page'));
+  const posts = join(project, 'sp/app/posts/[slug]');
+  await mkdir(posts, { recursive: true });
+  await writeFile(join(posts, 'page.tsx'), `import type { PageProps } from 'spacepress/app';
+export function metadata({ params }: PageProps<"posts/[slug]">) {
+  return { title: "Article " + params.slug };
+}
+export default function Page({ params }: PageProps<"posts/[slug]">) {
+  return <h1>{params.slug}</h1>;
+}
+`);
+  await writeFile(join(posts, 'opengraph-image.tsx'), `import type { ImageProps } from 'spacepress/app';
+export default function Card({ meta, params }: ImageProps<"posts/[slug]">) {
+  return <div style={{width:'100%',height:'100%',backgroundColor:'#053355'}}><span style={{fontSize:56,color:'#fff'}}>{meta.title} {params.slug}</span></div>;
+}
+`);
   const dbTypes = join(project, 'sp/_generated/db.d.ts');
   let session;
   let browser;
@@ -115,6 +131,38 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
   const status = JSON.parse(await command(['dev', 'status', project], env));
   assert.equal(status.isOnline, true);
   const base = status.siteUrl.replace(/\/$/, '');
+  await t.test('a route card renders in Studio and warm requests work without the renderer', async () => {
+    await writeFile(join(site, 'wp-content/mu-plugins/test-renderer.php'), `<?php
+if (isset($_SERVER['HTTP_X_TEST_OFFLINE'])) add_filter('sp_render_image', '__return_false');
+if (isset($_SERVER['HTTP_X_TEST_PRIVATE'])) add_filter('sp_image_allowed', '__return_false');`);
+    const url = `${base}/__sp/og/posts/hello/image`;
+    const html = await (await fetch(`${base}/posts/hello/`)).text();
+    assert.ok(html.includes(`<meta property="og:image" content="${url}">`), 'page metadata links to its image');
+    const card = await fetch(url);
+    assert.equal(card.status, 200);
+    assert.equal(card.headers.get('content-type'), 'image/png');
+    const etag = card.headers.get('etag');
+    assert.match(etag, /^".+"$/);
+    const bytes = Buffer.from(await card.arrayBuffer());
+    assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], [1200, 630]);
+    const headers = { 'x-test-offline': '1' };
+    const warm = await fetch(url, { headers });
+    assert.equal(warm.status, 200);
+    assert.deepEqual(Buffer.from(await warm.arrayBuffer()), bytes);
+    const head = await fetch(url, { method: 'HEAD', headers });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('etag'), etag);
+    assert.equal(await head.text(), '');
+    const conditional = { ...headers, 'if-none-match': etag };
+    assert.equal((await fetch(url, { headers: conditional })).status, 304);
+    assert.equal((await fetch(url, { headers: { ...conditional, 'x-test-private': '1' } })).status, 404);
+    const cold = `${base}/__sp/og/posts/world/image`;
+    assert.equal((await fetch(cold, { headers })).status, 503);
+    const other = await fetch(cold);
+    assert.equal(other.status, 200);
+    assert.notEqual(other.headers.get('etag'), etag);
+  });
   const originalTypes = await readFile(dbTypes, 'utf8');
   assert.match(originalTypes, /processed/);
   assert.doesNotMatch(await (await fetch(base)).text(), /spacepress-dev\/live-client/);

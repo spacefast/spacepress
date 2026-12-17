@@ -13,6 +13,22 @@ pub(super) fn build(
 ) -> Vec<String> {
     let mut clashes = Vec::new();
     let Some(app) = &mut schema.app else { return clashes };
+    for (path, file) in &mut app.files {
+        if crate::app::is_image_template(path)
+            && let Some(component) = file.component.as_deref()
+        {
+            let (deps, private, _) = analyze(
+                vec![component],
+                Vec::new(),
+                effects,
+                calls,
+                &schema.collections,
+                &schema.globals,
+            );
+            file.image_private = private;
+            file.image_dependencies = deps.into_iter().collect();
+        }
+    }
     let auto_prebuild = schema.store.is_none() && schema.wp_hooks.is_empty() && schema.locales.is_none();
     for (route, special) in app
         .routes
@@ -29,7 +45,6 @@ pub(super) fn build(
         let mut pending = Vec::new();
         let mut private = special == Some("login");
         let mut blank = false;
-        let mut paged = false;
         let mut pure = route.page.is_some();
         for file in files {
             if let Some(guard) = &file.guard {
@@ -52,9 +67,6 @@ pub(super) fn build(
         }
         let page = route.page.as_ref().and_then(|page| app.files.get(page));
         let search = page.and_then(|page| page.search.as_ref());
-        let mut seen = HashSet::new();
-        let mut seen_data = HashSet::new();
-        let mut dependencies = BTreeSet::new();
         let mut data = Vec::new();
         if let Some((collection, bindings)) = &route.kind {
             data.push(RouteDependency::RouteItem {
@@ -69,45 +81,9 @@ pub(super) fn build(
                 });
             }
         }
-        loop {
-            if let Some(name) = pending.pop() {
-                if seen.insert(name) {
-                    data.extend(effects.dependencies.get(name).into_iter().flatten().cloned());
-                    pending.extend(calls.get(name).into_iter().flatten().map(String::as_str));
-                    private |= effects.private.contains(name);
-                    paged |= effects.paged.contains(name);
-                }
-                continue;
-            }
-            let Some(dep) = data.pop() else { break };
-            let key = match &dep {
-                RouteDependency::List { collection }
-                | RouteDependency::Count { collection }
-                | RouteDependency::Search { collection }
-                | RouteDependency::Row { collection }
-                | RouteDependency::RouteItem { collection, .. } => Some((false, collection.as_str())),
-                RouteDependency::Relation { target, .. } => Some((false, target.as_str())),
-                RouteDependency::Global { name, .. } => Some((true, name.as_str())),
-                _ => None,
-            };
-            if let Some((global, key)) = key
-                && seen_data.insert((global, key.to_string()))
-            {
-                let rules = if global {
-                    schema.globals.get(key).map(|spec| (&spec.access, &spec.fields))
-                } else {
-                    schema.collections.get(key).map(|spec| (&spec.access, &spec.columns))
-                };
-                if let Some((rules, fields)) = rules {
-                    for access in std::iter::once(rules).chain(fields.values().map(|field| &field.access)) {
-                        if let Some(Access::Fn(name)) = access.get("read") {
-                            pending.push(name);
-                        }
-                    }
-                }
-            }
-            dependencies.insert(dep);
-        }
+        let (mut dependencies, reads_private, paged) =
+            analyze(pending, data, effects, calls, &schema.collections, &schema.globals);
+        private |= reads_private;
         if route.page.is_none() || special.is_some() {
             dependencies.insert(RouteDependency::opaque(special.unwrap_or("HTTP handler")));
         }
@@ -167,4 +143,75 @@ pub(super) fn build(
 
 fn literal(route: &AppRoute) -> bool {
     !route.pattern.split('/').any(|segment| segment.starts_with([':', '*']))
+}
+
+/// FieldAccess evaluates read rules recursively through groups, repeaters and every block layout.
+fn field_read_policies<'a>(fields: &'a indexmap::IndexMap<String, crate::schema::Column>, pending: &mut Vec<&'a str>) {
+    for field in fields.values() {
+        if let Some(Access::Fn(name)) = field.access.get("read") {
+            pending.push(name);
+        }
+        for nested in field
+            .fields
+            .iter()
+            .chain(field.layouts.iter().flat_map(|layouts| layouts.values()))
+        {
+            field_read_policies(nested, pending);
+        }
+    }
+}
+
+/// Follow the same helper calls and read policies for each independent render.
+fn analyze<'a>(
+    mut pending: Vec<&'a str>,
+    mut data: Vec<RouteDependency>,
+    effects: &RouteEffects,
+    calls: &'a HashMap<String, HashSet<String>>,
+    collections: &'a indexmap::IndexMap<String, crate::schema::Collection>,
+    globals: &'a indexmap::IndexMap<String, crate::schema::Global>,
+) -> (BTreeSet<RouteDependency>, bool, bool) {
+    let mut seen = HashSet::new();
+    let mut seen_data = HashSet::new();
+    let mut dependencies = BTreeSet::new();
+    let mut private = false;
+    let mut paged = false;
+    loop {
+        if let Some(name) = pending.pop() {
+            if seen.insert(name) {
+                data.extend(effects.dependencies.get(name).into_iter().flatten().cloned());
+                pending.extend(calls.get(name).into_iter().flatten().map(String::as_str));
+                private |= effects.private.contains(name);
+                paged |= effects.paged.contains(name);
+            }
+            continue;
+        }
+        let Some(dep) = data.pop() else { break };
+        let key = match &dep {
+            RouteDependency::List { collection }
+            | RouteDependency::Count { collection }
+            | RouteDependency::Search { collection }
+            | RouteDependency::Row { collection }
+            | RouteDependency::RouteItem { collection, .. } => Some((false, collection.as_str())),
+            RouteDependency::Relation { target, .. } => Some((false, target.as_str())),
+            RouteDependency::Global { name, .. } => Some((true, name.as_str())),
+            _ => None,
+        };
+        if let Some((global, key)) = key
+            && seen_data.insert((global, key.to_string()))
+        {
+            let rules = if global {
+                globals.get(key).map(|spec| (&spec.access, &spec.fields))
+            } else {
+                collections.get(key).map(|spec| (&spec.access, &spec.columns))
+            };
+            if let Some((rules, fields)) = rules {
+                if let Some(Access::Fn(name)) = rules.get("read") {
+                    pending.push(name);
+                }
+                field_read_policies(fields, &mut pending);
+            }
+        }
+        dependencies.insert(dep);
+    }
+    (dependencies, private, paged)
 }

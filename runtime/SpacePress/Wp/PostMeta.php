@@ -111,7 +111,7 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 					$sentinel = 'update' === $op && null !== ( $stored[ $content_col ] ?? null )
 						? ( (string) $stored[ $content_col ] ) . "\0"
 						: "\0";
-					$data     = ( null !== $stored ? $stored : array() );
+					$data                 = ( null !== $stored ? $stored : array() );
 					$data[ $content_col ] = $sentinel;
 					try {
 						$db->current(

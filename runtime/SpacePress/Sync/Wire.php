@@ -134,10 +134,10 @@ final class Wire {
 	 */
 	public static function decode( string $collection, array|\SpacePress\JsObject $record, bool $create = false, ?array &$missing = null, ?array $current = null, ?\SpacePress\Viewer $viewer = null, ?string &$footnotes = null ): array {
 		$footnotes = null;
-		$spec   = db()->schema()->collection( $collection );
-		$record = \SpacePress\Seam::sync( $collection, array( 'record' => $record ) )['record'];
-		$fields = $record['fields'] ?? array();
-		$fields = \SpacePress\Seam::container( $fields ); // `fields: {}`; nested json() values keep theirs
+		$spec      = db()->schema()->collection( $collection );
+		$record    = \SpacePress\Seam::sync( $collection, array( 'record' => $record ) )['record'];
+		$fields    = $record['fields'] ?? array();
+		$fields    = \SpacePress\Seam::container( $fields ); // `fields: {}`; nested json() values keep theirs
 		if ( ! is_array( $fields ) || ( array() !== $fields && array_is_list( $fields ) ) ) {
 			throw HttpError::invalidInput( 'fields must be an object', '/fields' );
 		}

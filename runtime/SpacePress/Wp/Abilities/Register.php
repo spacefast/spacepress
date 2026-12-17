@@ -533,7 +533,7 @@ final class Register {
 				$columns     = $schema->collection( $collection )['columns'];
 				$op['shape'] = match ( $op['op'] ) {
 					'stage-block' => array( 'path' => array( 'type' => 'repeater' ) ),
-					'read-markdown' => array(),
+					'read-markdown', 'attest' => array(),
 					'stage-markdown' => array( 'fields' => $columns ),
 					'create' => $columns,
 					'update', 'stage' => array(
@@ -709,7 +709,7 @@ final class Register {
 			) + ( array() === $guard ? array() : array( 'guard' => true ) );
 		}
 		if ( $api['update'] ?? true ) {
-			$ops[] = $base + array(
+			$ops[]         = $base + array(
 				'name'        => "$app/$k-update",
 				'op'          => 'update',
 				'label'       => "Update in $name",
@@ -729,6 +729,37 @@ final class Register {
 				'data'        => static fn ( array $in ): array => Invoke::object( $in['patch'] ?? null ) ?? throw new \InvalidArgumentException( 'patch' ),
 				'call'        => static fn ( array $in ): array => array( 'PATCH', $item()( $in ), array(), Invoke::object( $in['patch'] ?? false ) ?? throw HttpError::invalidInput( 'patch must be an object', '/patch' ) ),
 			) + ( array() === $guard ? array() : array( 'guard' => true ) );
+			$attest_fields = array();
+			foreach ( $spec['columns'] as $col_name => $col_def ) {
+				if ( 'attestation' === ( $col_def['type'] ?? null ) && ! ( $col_def['hidden'] ?? false ) ) {
+					$attest_fields[] = (string) $col_name;
+				}
+			}
+			if ( array() !== $attest_fields ) {
+				$ops[] = $base + array(
+					'name'        => "$app/$k-attest",
+					'op'          => 'attest',
+					'label'       => "Attest $name",
+					'description' => "Stamp an editorial attestation field on one $name row of the $app_label app at its current revision.",
+					'input'       => JsonSchema::input(
+						array(
+							'id'    => $pk,
+							'field' => array(
+								'type' => 'string',
+								'enum' => $attest_fields,
+							),
+							'by'    => array( 'type' => array( 'integer', 'null' ) ),
+							'at'    => array( 'type' => array( 'string', 'null' ) ),
+						) + $guard,
+						array( 'id', 'field' )
+					),
+					'output'      => $row,
+					'annotations' => array(),
+					'rule'        => array( $rules['update'], 'update', "attest $name rows" ),
+					'defer'       => true,
+					'run'         => static fn ( array $in ): array => \SpacePress\Attestation::ability( $name, $in, Invoke::viewer() ),
+				) + ( array() === $guard ? array() : array( 'guard' => true ) );
+			}
 		}
 		if ( $api['delete'] ?? true ) {
 			$ops[] = $base + array(
@@ -1346,7 +1377,8 @@ final class Register {
 
 	private static function has_media( array $spec ): bool {
 		foreach ( $spec['columns'] as $col ) {
-			if ( in_array( $col['type'], array( 'media', 'mediaList' ), true ) ) {
+			if ( in_array( $col['type'], array( 'media', 'mediaList' ), true )
+				|| ( 'attestation' === $col['type'] && is_string( $col['attestation']['by'] ?? null ) ) ) {
 				return true;
 			}
 		}

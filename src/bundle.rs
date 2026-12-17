@@ -1212,6 +1212,28 @@ fn validate_column_normalize(
             }
         }
         ColType::Json => {}
+        ColType::Attestation => {
+            let Value::Object(map) = value else {
+                return Some((format!("{name} must be an attestation object"), None));
+            };
+            for (k, v) in map {
+                match k.as_str() {
+                    "by" => {
+                        if !v.is_null() && safe_int_value(v).is_none() {
+                            return Some(("by must be an integer".into(), None));
+                        }
+                    }
+                    "at" => {
+                        if !v.is_null() && !is_valid_timestamp(v) {
+                            return Some(("at must be an ISO-8601 timestamp or epoch milliseconds".into(), None));
+                        }
+                    }
+                    other => {
+                        return Some((format!("Unknown field '{other}'"), None));
+                    }
+                }
+            }
+        }
         ColType::MediaList => {
             let Value::Array(items) = value else {
                 return Some((format!("{name} must be a list of media ids"), None));
@@ -1328,7 +1350,12 @@ fn validate_column_rules(column: &Column, value: &serde_json::Value, name: &str)
         ColType::Integer | ColType::Real | ColType::Media | ColType::File => {
             value.as_number().and_then(|n| n.as_f64()).map(|n| (n, ""))
         }
-        ColType::Boolean | ColType::Date | ColType::Timestamp | ColType::Json | ColType::Group => None,
+        ColType::Boolean
+        | ColType::Date
+        | ColType::Timestamp
+        | ColType::Json
+        | ColType::Group
+        | ColType::Attestation => None,
     };
     if let Some((size, unit)) = measured {
         let verb = if unit == "item" { "have" } else { "be" };
@@ -1401,7 +1428,8 @@ fn validate_column_rules(column: &Column, value: &serde_json::Value, name: &str)
         | ColType::File
         | ColType::MediaList
         | ColType::Select
-        | ColType::RefList => {}
+        | ColType::RefList
+        | ColType::Attestation => {}
     }
     None
 }
@@ -2644,6 +2672,7 @@ mod field_validation_conformance_tests {
             "group" => ColType::Group,
             "repeater" => ColType::Repeater,
             "blocks" => ColType::Blocks,
+            "attestation" => ColType::Attestation,
             other => panic!("unknown column type in fixture: {other}"),
         }
     }

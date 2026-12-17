@@ -254,6 +254,7 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 		$out    = array();
 		$row    = ( null !== $this->row && $this->row[0] === (int) $object_id ? $this->row[1]
 			: Plugin::instance()?->db()->editorRow( $this->collection, (int) $object_id ) ) ?? array();
+		$row    = \SpacePress\Attestation::hydrateRow( $spec, $row );
 		$fields = array_keys( self::fields( $spec ) );
 		$out    = array_fill_keys( $fields, null );
 		foreach ( self::values( $this->collection, $row, $fields ) as $col => $v ) {
@@ -267,7 +268,8 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 		if ( ! is_array( $meta ) ) {
 			return null;
 		}
-		$fields = self::fields( $this->spec() );
+		$spec   = $this->spec();
+		$fields = self::fields( $spec );
 		$values = $norms = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 		$first  = $this->input ?? $meta;
 		$db     = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
@@ -290,12 +292,33 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 		if ( array() !== $norms ) {
 			// Rules see the row as it will be, as Db::checkValues gives them: a rule may read another field.
 			$before ??= $db->editorRow( $this->collection, (int) $object_id ) ?? array();
-			$ctx      = array(
-				'data' => $norms + $before,
+			$full     = $norms + $before;
+			$rev_id   = null;
+			$has_att  = false;
+			foreach ( $norms as $col => $norm ) {
+				if ( 'attestation' === $fields[ $col ]['type'] && is_array( $norm ) ) {
+					$has_att = true;
+					break;
+				}
+			}
+			if ( $has_att && ( $spec['revisions'] ?? false ) ) {
+				$revs   = $db->store()->revisions( $this->collection, (int) $object_id );
+				$rev_id = isset( $revs[0]['id'] ) && is_numeric( $revs[0]['id'] ) ? (int) $revs[0]['id'] : null;
+			}
+			foreach ( $norms as $col => $norm ) {
+				if ( 'attestation' === $fields[ $col ]['type'] && is_array( $norm ) ) {
+					$stamped        = \SpacePress\Attestation::stamp( $spec, $fields[ $col ], $norm, $full, WpAuth::current(), $rev_id );
+					$norms[ $col ]  = $stamped;
+					$full[ $col ]   = $stamped;
+					$values[ $col ] = Schema::store( $fields[ $col ], $stamped );
+				}
+			}
+			$ctx = array(
+				'data' => $full,
 				'user' => WpAuth::current(),
 			);
 			foreach ( $norms as $col => $norm ) {
-				Schema::checkRules( $fields[ $col ], $norm, (string) $col, HttpError::seg( (string) $col ), $ctx, $this->spec()['columns'] );
+				Schema::checkRules( $fields[ $col ], $norm, (string) $col, HttpError::seg( (string) $col ), $ctx, $spec['columns'] );
 			}
 		}
 		// Media ids must name attachments (of an accepted kind), as every other write path checks.

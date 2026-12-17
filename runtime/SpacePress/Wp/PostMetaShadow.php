@@ -149,7 +149,7 @@ final class PostMetaShadow {
 				: ( is_string( $raw ) ? $raw : null ),
 			'timestamp' => self::normalize_timestamp( $raw ),
 			'select', 'mediaList' => WpPostStore::serializedToJson( $raw, 'mediaList' === $type ),
-			'json' => is_string( $raw ) ? $raw : Js::jsonStringify( $raw ),
+			'json', 'attestation' => is_string( $raw ) ? $raw : Js::jsonStringify( $raw ),
 			default => is_scalar( $raw ) ? (string) $raw : null,
 		};
 	}
@@ -181,7 +181,7 @@ final class PostMetaShadow {
 			'select', 'mediaList' => is_string( $stored )
 				? WpPostStore::serializedToJson( $stored, 'mediaList' === $type )
 				: Js::jsonStringify( $stored ),
-			'json' => is_string( $stored ) ? $stored : Js::jsonStringify( $stored ),
+			'json', 'attestation' => is_string( $stored ) ? $stored : Js::jsonStringify( $stored ),
 			'group', 'repeater', 'blocks' => self::normalize_structured_storage( $def, $stored ),
 			default => (string) $stored,
 		};

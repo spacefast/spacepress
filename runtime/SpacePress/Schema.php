@@ -22,7 +22,7 @@ final class Schema {
 
 	/** The role ladder, lowest first; guests (§6.2) sit below subscribers. */
 	public const ROLES         = array( 'guest', 'subscriber', 'author', 'editor', 'admin' );
-	private const JSON_TYPES   = array( 'json', 'mediaList', 'select', 'refList', 'group', 'repeater', 'blocks' );
+	private const JSON_TYPES   = array( 'json', 'mediaList', 'select', 'refList', 'group', 'repeater', 'blocks', 'attestation' );
 	private const STRING_TYPES = array( 'text', 'email', 'url', 'slug', 'richText' );
 	private const LIST_TYPES   = array( 'mediaList', 'select', 'refList', 'repeater', 'blocks' );
 	private const SLUG_RE      = '/^[a-z0-9]+(?:-[a-z0-9]+)*$/D';
@@ -705,6 +705,7 @@ final class Schema {
 			'group' => self::is_object( $v ) ? self::normalizeFields( $col['fields'] ?? array(), $v, $pointer ) : throw $bad(),
 			'repeater' => is_array( $v ) && array_is_list( $v ) ? self::repeater( $col, $v, $name, $pointer ) : throw $bad(),
 			'blocks' => is_array( $v ) && array_is_list( $v ) ? self::blocks( $col, $v, $name, $pointer ) : throw $bad(),
+			'attestation' => self::is_object( $v ) ? self::attestation( $v, $pointer ) : throw $bad(),
 			default => throw new \LogicException( "Unknown column type '$type'" ),
 		};
 		if ( isset( $col['enum'] ) && 'select' !== $type && ! in_array( $out, $col['enum'], true ) ) {
@@ -785,6 +786,46 @@ final class Schema {
 			}
 			unset( $item['layout'] );
 			$out[] = array( 'layout' => $layout ) + self::normalizeFields( $layouts[ $layout ], $item, "$pointer/$i" );
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Normalize an attestation write input (`{ by?: int|null, at?: timestamp|null }`).
+	 * `digest` and `revision` are computed and stamped by the write pipeline, never accepted from input.
+	 *
+	 * @return array{by?: ?int, at?: ?string}
+	 */
+	private static function attestation( mixed $v, string $pointer ): array {
+		$obj = Seam::container( $v );
+		if ( ! is_array( $obj ) || ( array() !== $obj && array_is_list( $obj ) ) ) {
+			throw HttpError::invalidInput( 'Expected an attestation object', $pointer );
+		}
+		foreach ( $obj as $k => $_ ) {
+			if ( ! in_array( (string) $k, array( 'by', 'at' ), true ) ) {
+				throw HttpError::invalidInput( "Unknown field '$k'", $pointer . HttpError::seg( (string) $k ) );
+			}
+		}
+		$out = array();
+		if ( array_key_exists( 'by', $obj ) ) {
+			$by = $obj['by'];
+			if ( null === $by || JsUndefined::Value === $by ) {
+				$out['by'] = null;
+			} elseif ( is_int( $by ) ) {
+				$out['by'] = $by;
+			} elseif ( is_float( $by ) && Js::isInteger( $by ) && abs( $by ) <= 9007199254740991 ) {
+				$out['by'] = (int) $by;
+			} else {
+				throw HttpError::invalidInput( 'by must be an integer', $pointer . '/by' );
+			}
+		}
+		if ( array_key_exists( 'at', $obj ) && JsUndefined::Value !== $obj['at'] ) {
+			if ( null === $obj['at'] ) {
+				$out['at'] = null;
+			} else {
+				$out['at'] = self::timestamp( $obj['at'] ) ?? throw HttpError::invalidInput( 'at must be an ISO-8601 timestamp or epoch milliseconds', $pointer . '/at' );
+			}
 		}
 
 		return $out;
@@ -877,6 +918,7 @@ final class Schema {
 			'select' => 'a list of options',
 			'group' => 'an object',
 			'repeater', 'blocks' => 'a list of objects',
+			'attestation' => 'an attestation object',
 			default => 'a JSON value',
 		};
 	}
@@ -1017,8 +1059,26 @@ final class Schema {
 					: $item,
 				(array) Seam::toPhp( is_string( $v ) ? self::json( $v ) : $v, $col ),
 			),
+			'attestation' => self::decode_attestation( is_string( $v ) ? self::json( $v ) : $v ),
 			default => (string) $v,
 		};
+	}
+
+	/** Decode a stored attestation JSON value into its PHP array form. */
+	private static function decode_attestation( mixed $v ): ?array {
+		$obj = Seam::container( $v );
+		if ( ! is_array( $obj ) ) {
+			return null;
+		}
+		$by       = $obj['by'] ?? null;
+		$revision = $obj['revision'] ?? null;
+
+		return array(
+			'by'       => is_int( $by ) ? $by : ( is_numeric( $by ) ? (int) $by : null ),
+			'at'       => is_string( $obj['at'] ?? null ) ? $obj['at'] : '',
+			'digest'   => is_string( $obj['digest'] ?? null ) ? $obj['digest'] : '',
+			'revision' => is_int( $revision ) ? $revision : ( is_numeric( $revision ) ? (int) $revision : null ),
+		);
 	}
 
 	/** Every sub-key present (post-backed stores may omit empty sub-fields). */

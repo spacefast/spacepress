@@ -55,6 +55,7 @@ final class Builtins {
 		'field.group'                     => null,
 		'field.repeater'                  => null,
 		'field.blocks'                    => null,
+		'field.attestation'               => null,
 		'column.optional'                 => null,
 		'column.localized'                => null,
 		'column.many'                     => null,

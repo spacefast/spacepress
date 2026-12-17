@@ -144,6 +144,13 @@ fn column(c: &Column, ctx: Ctx, indent: usize) -> String {
         let _ = write!(s, "{pad}]");
         parts.push(format!("'layouts' => {s}"));
     }
+    if let Some(att) = &c.attestation
+        && top
+    {
+        let by = att.by.as_deref().map(php_str).unwrap_or_else(|| "null".into());
+        let tracks = att.tracks.iter().map(|t| php_str(t)).collect::<Vec<_>>().join(", ");
+        parts.push(format!("'attestation' => ['by' => {by}, 'tracks' => [{tracks}]]"));
+    }
     if c.localized {
         parts.push("'localized' => true".into());
     }
@@ -1208,7 +1215,8 @@ pub fn gen_ts(schema: &Schema) -> String {
         } else {
             col.ty.builder_name()
         };
-        // Preserve the nested write type when a group member has a default or can be omitted.
+        // Preserve the nested write type when a group member has a default or can be omitted,
+        // or when an attestation column has a distinct write shape / target collection.
         let write = if col.ty.is_structured() {
             let input = crate::client::registry_value(col, true);
             if input == value {
@@ -1216,6 +1224,21 @@ pub fn gen_ts(schema: &Schema) -> String {
             } else {
                 format!(", {input}")
             }
+        } else if let Some(att) = &col.attestation {
+            let by_id = att
+                .by
+                .as_deref()
+                .and_then(|t| schema.collections.get(t))
+                .map(|target| format!("Id<{}>", php_str(&target.key)))
+                .unwrap_or_else(|| "number".into());
+            let input = format!("{{ by?: {by_id} | null; at?: string | Date }}");
+            let target = att
+                .by
+                .as_deref()
+                .and_then(|t| schema.collections.get(t))
+                .map(|target| php_str(&target.key))
+                .unwrap_or_else(|| "null".into());
+            format!(", {input}, {target}")
         } else {
             String::new()
         };
@@ -1262,6 +1285,14 @@ pub fn gen_ts(schema: &Schema) -> String {
                 && col.ty == crate::schema::ColType::RefList
             {
                 format!("Id<{}>[]", php_str(&target.key))
+            } else if let Some(att) = &col.attestation {
+                let by_id = att
+                    .by
+                    .as_deref()
+                    .and_then(|t| schema.collections.get(t))
+                    .map(|target| format!("Id<{}>", php_str(&target.key)))
+                    .unwrap_or_else(|| "number".into());
+                format!("{{ by: {by_id} | null; at: string; revision: number | null; current: boolean }}")
             } else {
                 crate::client::registry_value(col, false)
             };

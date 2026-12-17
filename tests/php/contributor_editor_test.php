@@ -29,7 +29,19 @@ $site  = wpSite(
 				),
 			),
 			'collections' => array(
-				'guides' => array(
+				'people'    => array(
+					'primaryKey' => 'id',
+					'title'      => 'name',
+					'wp'         => array( 'postType' => 'sp_people', 'groupKey' => 'group_sp_people', 'metaPrefix' => 'sp_', 'fieldKeyPrefix' => 'sp_' ),
+					'api'        => array( 'list' => true, 'get' => true, 'create' => true, 'update' => true, 'delete' => true ),
+					'columns'    => array(
+						'id'   => array( 'type' => 'integer', 'autoIncrement' => true ),
+						'name' => array( 'type' => 'text', 'notNull' => true ),
+						'role' => array( 'type' => 'text' ),
+					),
+					'access'     => array( 'read' => array( 'role' => 'anyone' ), 'create' => array( 'role' => 'editor' ), 'update' => array( 'role' => 'editor' ), 'delete' => array( 'role' => 'editor' ) ),
+				),
+				'guides'    => array(
 					'primaryKey' => 'id',
 					'title'      => 'title',
 					'content'    => 'body',
@@ -38,13 +50,66 @@ $site  = wpSite(
 					'revisions'  => true,
 					'api'        => array( 'list' => true, 'get' => true, 'create' => true, 'update' => true, 'delete' => true ),
 					'columns'    => array(
-						'id'     => array( 'type' => 'integer', 'autoIncrement' => true ),
-						'title'  => array( 'type' => 'text', 'notNull' => true ),
-						'body'   => array( 'type' => 'richText' ),
-						'summary' => array( 'type' => 'text' ),
-						'status' => array( 'type' => 'text', 'enum' => array( 'draft', 'pending', 'published' ), 'system' => true ),
+						'id'            => array( 'type' => 'integer', 'autoIncrement' => true ),
+						'title'         => array( 'type' => 'text', 'notNull' => true ),
+						'body'          => array( 'type' => 'richText' ),
+						'summary'       => array( 'type' => 'text' ),
+						'dek'           => array(
+							'type'   => 'text',
+							'access' => array(
+								'update'  => array( 'role' => 'editor' ),
+								'propose' => $grant,
+							),
+						),
+						'category'      => array( 'type' => 'text' ),
+						'factChecked'   => array(
+							'type'        => 'attestation',
+							'attestation' => array(
+								'by'     => 'people',
+								'tracks' => array( 'title', 'body' ),
+							),
+							'access'      => array(
+								'update'  => array( 'role' => 'editor' ),
+								'propose' => array( 'allow' => false ),
+							),
+						),
+						'legalApproved' => array(
+							'type'        => 'attestation',
+							'attestation' => array(
+								'by'     => null,
+								'tracks' => array( 'title' ),
+							),
+							'access'      => array(
+								'update' => array( 'role' => 'editor' ),
+							),
+						),
+						'status'        => array( 'type' => 'text', 'enum' => array( 'draft', 'pending', 'published' ), 'system' => true ),
+						'publishedAt'   => array( 'type' => 'timestamp', 'system' => true ),
+						'author'        => array( 'type' => 'integer', 'readOnly' => true, 'system' => true ),
+					),
+					'access'     => array( 'read' => array( 'role' => 'anyone' ), 'create' => $grant, 'update' => $grant, 'delete' => array( 'role' => 'editor' ) ),
+				),
+				'bulletins' => array(
+					'primaryKey' => 'id',
+					'title'      => 'title',
+					'content'    => 'body',
+					'wp'         => array( 'postType' => 'sp_bulletins', 'groupKey' => 'group_sp_bulletins', 'metaPrefix' => 'sp_', 'fieldKeyPrefix' => 'sp_' ),
+					'drafts'     => true,
+					'revisions'  => true,
+					'api'        => array( 'list' => true, 'get' => true, 'create' => true, 'update' => true, 'delete' => true ),
+					'columns'    => array(
+						'id'          => array( 'type' => 'integer', 'autoIncrement' => true ),
+						'title'       => array(
+							'type'    => 'text',
+							'notNull' => true,
+							'access'  => array(
+								'propose' => array( 'allow' => false ),
+							),
+						),
+						'body'        => array( 'type' => 'richText' ),
+						'status'      => array( 'type' => 'text', 'enum' => array( 'draft', 'pending', 'published' ), 'system' => true ),
 						'publishedAt' => array( 'type' => 'timestamp', 'system' => true ),
-						'author' => array( 'type' => 'integer', 'readOnly' => true, 'system' => true ),
+						'author'      => array( 'type' => 'integer', 'readOnly' => true, 'system' => true ),
 					),
 					'access'     => array( 'read' => array( 'role' => 'anyone' ), 'create' => $grant, 'update' => $grant, 'delete' => array( 'role' => 'editor' ) ),
 				),
@@ -297,6 +362,286 @@ check(
 		&& str_contains( (string) get_post( $md_guide_id )->post_content, '<!-- wp:contributor-editor/callout' )
 		&& 1 === preg_match( '/Refined <(b|strong)>change<\/\1>\./', (string) get_post( $md_guide_id )->post_content ),
 	get_post( $md_guide_id )->post_content
+);
+
+// ================================================================ Schema-driven Contributor propose + Attestations
+[$p_status, $person] = $site->call( 'POST', '/people', array( 'name' => 'Dr. Ada Lovelace', 'role' => 'Fact Checker' ), 'reviewer' );
+check( 'reviewer creates person for attestation reference', 201 === $p_status, $person );
+$person_id = $person['id'];
+
+[$a_status, $att_live] = $site->call(
+	'POST',
+	'/guides',
+	array(
+		'title'    => 'Verified Guide',
+		'body'     => \SpacePress\Sync\Markdown::toBlocks( "## Verified\n\nChecked facts.\n" ),
+		'dek'      => 'Original dek',
+		'category' => 'science',
+		'status'   => 'published',
+	),
+	'reviewer'
+);
+check( 'reviewer publishes guide for propose and attestation tests', 201 === $a_status, $att_live );
+$att_id = $att_live['id'];
+
+// 1. Contributor can propose a field with propose: "contributor" (`dek`), even though its update rule is "editor".
+$site->actAs( 'writer' );
+eq( 'contributor is NOT offered guides-attest ability', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/contributor-editor/guides-attest' ) )->get_status(), 404 );
+$att_rev              = \SpacePress\Wp\Rev::live( 'guides', $att_id );
+[$st_dek, , $dek_raw] = \SpacePress\Wp\Facade::route(
+	$site->plugin(),
+	'PATCH',
+	"/guides/$att_id/staged",
+	array(),
+	(string) json_encode(
+		array(
+			'_rev' => $att_rev,
+			'dek'  => 'Proposed clearer dek',
+		)
+	)
+);
+$dek_json             = json_decode( (string) $dek_raw, true );
+check(
+	'contributor can propose field with propose: "contributor" via PATCH /staged',
+	200 === $st_dek && 'Proposed clearer dek' === ( $dek_json['data']['row']['dek'] ?? null ),
+	$dek_json
+);
+
+// Contributor can also propose `dek` via stage-markdown (`fields` and `document` frontmatter) and see it in compare.
+$dek_rev     = (string) ( $dek_json['data']['_rev'] ?? '' );
+$md_dek_res  = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+	array(
+		'id'       => $att_id,
+		'_rev'     => $dek_rev,
+		'document' => "---\ndek: Proposed via frontmatter\n---\n\n## Verified\n\nChecked facts.\n",
+	)
+);
+$md_dek_json = is_wp_error( $md_dek_res ) ? $md_dek_res : json_decode( (string) wp_json_encode( $md_dek_res ), true );
+check(
+	'contributor can propose field with propose: "contributor" via stage-markdown document frontmatter',
+	is_array( $md_dek_json ) && 'Proposed via frontmatter' === ( $md_dek_json['row']['dek'] ?? null ),
+	$md_dek_json
+);
+$cmp_writer = \SpacePress\Wp\Staged::compare( 'guides', $att_id, \SpacePress\Wp\CoreAccess::viewer() );
+$cmp_fields = array_column( $cmp_writer['changes'] ?? array(), 'field' );
+check( 'Staged::compare includes proposed dek field', in_array( 'dek', $cmp_fields, true ), $cmp_writer );
+
+// Contributor CANNOT propose editor-only attestation field (`factChecked`, propose: false) or field omitting propose (`category`).
+$dek_rev2 = (string) ( $md_dek_json['_rev'] ?? '' );
+$route_status = static function ( string $method, string $path, array $body ) use ( $site ): int {
+	try {
+		[$code] = \SpacePress\Wp\Facade::route( $site->plugin(), $method, $path, array(), (string) json_encode( $body ) );
+
+		return $code;
+	} catch ( \SpacePress\HttpError $e ) {
+		return $e->status;
+	}
+};
+foreach ( array(
+	'factChecked (propose: false)' => array( '_rev' => $dek_rev2, 'factChecked' => array( 'by' => $person_id ) ),
+	'category (propose omitted)'   => array( '_rev' => $dek_rev2, 'category' => 'tampered' ),
+) as $label => $bad_patch ) {
+	eq( "contributor cannot propose $label (403)", $route_status( 'PATCH', "/guides/$att_id/staged", $bad_patch ), 403 );
+}
+
+// Explicit propose: false on `title` overrides the default title proposability.
+[$b_status, $bulletin] = $site->call(
+	'POST',
+	'/bulletins',
+	array(
+		'title'  => 'Locked Title',
+		'body'   => \SpacePress\Sync\Markdown::toBlocks( "Body.\n" ),
+		'status' => 'published',
+	),
+	'reviewer'
+);
+check( 'reviewer publishes bulletin with title propose: false', 201 === $b_status, $bulletin );
+$site->actAs( 'writer' );
+$b_rev = \SpacePress\Wp\Rev::live( 'bulletins', $bulletin['id'] );
+eq( 'propose: false on title rejects contributor proposal (403)', $route_status( 'PATCH', "/bulletins/{$bulletin['id']}/staged", array( '_rev' => $b_rev, 'title' => 'Blocked Title Change' ) ), 403 );
+eq( 'body without propose: false stays proposable on the same collection (200)', $route_status( 'PATCH', "/bulletins/{$bulletin['id']}/staged", array( '_rev' => $b_rev, 'body' => \SpacePress\Sync\Markdown::toBlocks( "Allowed body edit.\n" ) ) ), 200 );
+
+// Reviewer promotes contributor's dek proposal.
+$site->actAs( 'reviewer' );
+\SpacePress\Wp\Staged::promote( 'guides', $att_id, \SpacePress\Wp\CoreAccess::viewer(), $dek_rev2 );
+[, $after_dek] = $site->call( 'GET', "/guides/$att_id", null, 'reviewer' );
+eq( 'promoted dek proposal updates live post', $after_dek['dek'] ?? null, 'Proposed via frontmatter' );
+
+// 2. Attesting a post via PATCH sets current: true with by, at, revision (no digest leaked).
+[$st_att, $attested] = $site->call(
+	'PATCH',
+	"/guides/$att_id",
+	array(
+		'factChecked' => array( 'by' => $person_id ),
+	),
+	'reviewer'
+);
+check(
+	'PATCH attestation stamps current: true with by, at, revision and omits digest',
+	200 === $st_att
+		&& is_array( $attested['factChecked'] ?? null )
+		&& $person_id === ( $attested['factChecked']['by'] ?? null )
+		&& is_string( $attested['factChecked']['at'] ?? null )
+		&& '' !== $attested['factChecked']['at']
+		&& is_int( $attested['factChecked']['revision'] ?? null )
+		&& $attested['factChecked']['revision'] > 0
+		&& true === ( $attested['factChecked']['current'] ?? null )
+		&& ! array_key_exists( 'digest', $attested['factChecked'] ),
+	$attested['factChecked'] ?? $attested
+);
+$first_rev_id = $attested['factChecked']['revision'];
+$first_at     = $attested['factChecked']['at'];
+
+// Non-existent `by` ref target ID is rejected on write.
+[$bad_ref_status] = $site->call(
+	'PATCH',
+	"/guides/$att_id",
+	array(
+		'factChecked' => array( 'by' => 999999 ),
+	),
+	'reviewer'
+);
+eq( 'attestation rejects nonexistent by reference target (409)', $bad_ref_status, 409 );
+
+// `with: { factChecked: true }` populates `by` with the target `people` row, and `columns` projection still computes `current`.
+[, $with_att] = $site->call( 'GET', "/guides/$att_id", null, 'reviewer', array( 'with' => 'factChecked' ) );
+check(
+	'GET ?with=factChecked populates by with target person row and keeps current: true',
+	is_array( $with_att['factChecked']['by'] ?? null )
+		&& 'Dr. Ada Lovelace' === ( $with_att['factChecked']['by']['name'] ?? null )
+		&& true === ( $with_att['factChecked']['current'] ?? null ),
+	$with_att['factChecked'] ?? $with_att
+);
+$site->actAs( 'reviewer' );
+$projected_row = $site->plugin()->db()->findMany(
+	'guides',
+	array(
+		'where'   => array( 'id' => $att_id ),
+		'columns' => array( 'id' => true, 'factChecked' => true ),
+	),
+	\SpacePress\Wp\CoreAccess::viewer()
+)[0] ?? array();
+check(
+	'columns projection omitting tracked fields still computes current: true accurately',
+	true === ( $projected_row['factChecked']['current'] ?? null )
+		&& ! array_key_exists( 'body', $projected_row ),
+	$projected_row
+);
+
+// Core REST /wp/v2/sp_guides/<id> returns hydrated attestation (current, no digest).
+$core_att_resp = editor_request( 'GET', "sp_guides/$att_id" );
+$core_att_raw  = $core_att_resp->get_data()['meta']['factChecked'] ?? null;
+$core_att      = null === $core_att_raw ? null : json_decode( (string) wp_json_encode( $core_att_raw ), true );
+check(
+	'core REST /wp/v2 meta exposes hydrated attestation without digest',
+	200 === $core_att_resp->get_status()
+		&& is_array( $core_att )
+		&& $person_id === ( $core_att['by'] ?? null )
+		&& true === ( $core_att['current'] ?? null )
+		&& ! array_key_exists( 'digest', $core_att ),
+	$core_att
+);
+
+// 3. Editing a non-tracked field (`category`) keeps `current: true`.
+[$st_cat, $after_cat] = $site->call( 'PATCH', "/guides/$att_id", array( 'category' => 'physics' ), 'reviewer' );
+check(
+	'editing a non-tracked field keeps attestation current: true',
+	200 === $st_cat
+		&& 'physics' === ( $after_cat['category'] ?? null )
+		&& true === ( $after_cat['factChecked']['current'] ?? null )
+		&& $first_rev_id === ( $after_cat['factChecked']['revision'] ?? null ),
+	$after_cat['factChecked'] ?? $after_cat
+);
+
+// 4. Editing WordPress `footnotes` post meta flips `current: false` (because `body` is tracked) without losing history!
+update_post_meta( $att_id, 'footnotes', wp_slash( wp_json_encode( array( array( 'id' => 'fn-1', 'content' => 'New source citation' ) ) ) ) );
+[, $after_fn] = $site->call( 'GET', "/guides/$att_id", null, 'reviewer' );
+check(
+	'editing post footnotes flips current: false while preserving by, at, revision',
+	false === ( $after_fn['factChecked']['current'] ?? null )
+		&& $person_id === ( $after_fn['factChecked']['by'] ?? null )
+		&& $first_at === ( $after_fn['factChecked']['at'] ?? null )
+		&& $first_rev_id === ( $after_fn['factChecked']['revision'] ?? null ),
+	$after_fn['factChecked'] ?? $after_fn
+);
+delete_post_meta( $att_id, 'footnotes' );
+[, $restored_fn] = $site->call( 'GET', "/guides/$att_id", null, 'reviewer' );
+eq( 'restoring footnotes restores current: true', $restored_fn['factChecked']['current'] ?? null, true );
+
+// Editing a tracked field (`body`) flips `current: false` without losing attestation history.
+[$st_body, $after_body] = $site->call(
+	'PATCH',
+	"/guides/$att_id",
+	array( 'body' => \SpacePress\Sync\Markdown::toBlocks( "## Verified\n\nUpdated claim needing re-check.\n" ) ),
+	'reviewer'
+);
+check(
+	'editing a tracked field flips current: false while preserving by, at, revision',
+	200 === $st_body
+		&& false === ( $after_body['factChecked']['current'] ?? null )
+		&& $person_id === ( $after_body['factChecked']['by'] ?? null )
+		&& $first_at === ( $after_body['factChecked']['at'] ?? null )
+		&& $first_rev_id === ( $after_body['factChecked']['revision'] ?? null ),
+	$after_body['factChecked'] ?? $after_body
+);
+
+// 5. Re-attesting via `<app>/<kind>-attest` WordPress 7.2 Ability flips `current` back to `true` on the new revision,
+//    while anonymous (401) and contributor (403) callers fail closed.
+$site->actAs( null );
+$anon_att = wp_get_ability( 'contributor-editor/guides-attest' )->execute(
+	array(
+		'id'    => $att_id,
+		'field' => 'factChecked',
+		'by'    => $person_id,
+	)
+);
+eq( 'anonymous caller to guides-attest fails closed (401)', is_wp_error( $anon_att ) ? $anon_att->get_error_data()['status'] ?? null : null, 401 );
+
+$site->actAs( 'writer' );
+$writer_att = wp_get_ability( 'contributor-editor/guides-attest' )->execute(
+	array(
+		'id'    => $att_id,
+		'field' => 'factChecked',
+		'by'    => $person_id,
+	)
+);
+eq( 'contributor caller to guides-attest fails closed (403)', is_wp_error( $writer_att ) ? $writer_att->get_error_data()['status'] ?? null : null, 403 );
+
+$site->actAs( 'reviewer' );
+eq( 'editor is offered guides-attest ability', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/contributor-editor/guides-attest' ) )->get_status(), 200 );
+$reattest_raw = wp_get_ability( 'contributor-editor/guides-attest' )->execute(
+	array(
+		'id'    => $att_id,
+		'field' => 'factChecked',
+		'by'    => $person_id,
+	)
+);
+$reattest     = is_wp_error( $reattest_raw ) ? $reattest_raw : json_decode( (string) wp_json_encode( $reattest_raw ), true );
+check(
+	'guides-attest ability flips current back to true on the newer revision',
+	is_array( $reattest )
+		&& true === ( $reattest['factChecked']['current'] ?? null )
+		&& $person_id === ( $reattest['factChecked']['by'] ?? null )
+		&& is_int( $reattest['factChecked']['revision'] ?? null )
+		&& $reattest['factChecked']['revision'] > $first_rev_id
+		&& ! array_key_exists( 'digest', $reattest['factChecked'] ),
+	$reattest
+);
+
+// Attestation without `by` collection defaults `by` to acting WP user ID.
+$legal_raw = wp_get_ability( 'contributor-editor/guides-attest' )->execute(
+	array(
+		'id'    => $att_id,
+		'field' => 'legalApproved',
+	)
+);
+$legal     = is_wp_error( $legal_raw ) ? $legal_raw : json_decode( (string) wp_json_encode( $legal_raw ), true );
+check(
+	'attestation omitting by target defaults by to acting WP user ID',
+	is_array( $legal )
+		&& $site->userId( 'reviewer' ) === ( $legal['legalApproved']['by'] ?? null )
+		&& true === ( $legal['legalApproved']['current'] ?? null ),
+	$legal
 );
 
 $site->actAs( 'writer' );

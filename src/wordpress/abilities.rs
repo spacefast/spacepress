@@ -419,9 +419,10 @@ fn own(schema: &Schema) -> Own {
         // As Register::collection: `with` when there is something to load, `locale` when localized.
         let mut extra = Vec::new();
         if !c.relations.is_empty()
-            || c.columns
-                .values()
-                .any(|col| matches!(col.ty, ColType::Media | ColType::MediaList))
+            || c.columns.values().any(|col| {
+                matches!(col.ty, ColType::Media | ColType::MediaList)
+                    || (col.ty == ColType::Attestation && col.attestation.as_ref().is_some_and(|a| a.by.is_some()))
+            })
         {
             extra.push(("with", Ty::Unknown, true));
         }
@@ -467,6 +468,26 @@ fn own(schema: &Schema) -> Own {
                     row.clone(),
                 ),
             ));
+            let attest_fields: Vec<Ty> = c
+                .columns
+                .values()
+                .filter(|col| col.ty == ColType::Attestation && !col.hidden)
+                .map(|col| Ty::StrLit(col.name.clone()))
+                .collect();
+            if !attest_fields.is_empty() {
+                out.push((
+                    format!("{app}/{k}-attest"),
+                    (
+                        conditions(vec![
+                            ("id", pk.clone(), false),
+                            ("field", Ty::union(attest_fields), false),
+                            ("by", Ty::Num.nullable(), true),
+                            ("at", Ty::Str.nullable(), true),
+                        ]),
+                        row.clone(),
+                    ),
+                ));
+            }
         }
         if c.api.delete {
             out.push((

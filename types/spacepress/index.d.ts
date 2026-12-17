@@ -158,7 +158,22 @@ export type ColumnKind =
   | "refList"
   | "group"
   | "repeater"
-  | "blocks";
+  | "blocks"
+  | "attestation";
+
+/** Read shape of an `f.attestation()` column; `current` is computed dynamically from its tracked fields. */
+export interface AttestationValue<TBy = number> {
+  by: TBy | null;
+  at: string;
+  revision: number | null;
+  current: boolean;
+}
+
+/** Write input for an `f.attestation()` column; SpacePress stamps `digest` and `revision` automatically. */
+export interface AttestationInput {
+  by?: number | null;
+  at?: string | Date;
+}
 
 /** Values a `$onUpdate`/`$default` function may return: `Date` is accepted on time columns. */
 type GeneratedValue<TKind extends ColumnKind, TData> =
@@ -175,8 +190,8 @@ type PatternKind = "text" | "email" | "url" | "slug";
 type UniqueKind = "id" | "integer" | "number" | "text" | "email" | "url" | "slug" | "boolean" | "date" | "timestamp";
 /** `.searchable()`: text kinds (a `select()` is refused by the compiler). */
 type SearchableKind = "text" | "richText" | "email" | "url" | "slug";
-/** `.default()` and friends: every kind but media. */
-type DefaultKind = Exclude<ColumnKind, "media" | "refList">;
+/** `.default()` and friends: every kind but media, refList, and attestation. */
+type DefaultKind = Exclude<ColumnKind, "media" | "refList" | "attestation">;
 
 /** What `.validate` sees besides the value. */
 export interface ValidateCtx {
@@ -213,6 +228,7 @@ export interface ColumnBuilder<
   TLocalized extends boolean = false,
   TPrimary extends boolean = boolean,
   TWrite = TData,
+  TAttestBy = null,
 > {
   readonly [columnBrand]: {
     kind: TKind;
@@ -222,28 +238,29 @@ export interface ColumnBuilder<
     hasDefault: THasDefault;
     localized: TLocalized;
     primaryKey: TPrimary;
+    attestBy: TAttestBy;
   };
 
   /** Replace this field's presentation metadata. Does not affect storage or authorization. */
-  ui(options: FieldUi): ColumnBuilder<TKind, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite>;
+  ui(options: FieldUi): ColumnBuilder<TKind, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite, TAttestBy>;
 
-  /** Per-viewer field rules; omitted operations inherit collection access. */
+  /** Per-viewer field rules; omitted operations inherit collection access (and `propose` defaults to title/content on contributor collections). */
   access(
-    this: ColumnBuilder<Exclude<ColumnKind, "id">, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite>,
-    rules: { read?: FieldRule; create?: FieldRule; update?: FieldRule },
-  ): ColumnBuilder<TKind, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite>;
+    this: ColumnBuilder<Exclude<ColumnKind, "id">, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite, TAttestBy>,
+    rules: { read?: FieldRule; create?: FieldRule; update?: FieldRule; propose?: ProposeRule },
+  ): ColumnBuilder<TKind, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite, TAttestBy>;
   /** Editor visibility only; the compiler checks scalar siblings and operators. */
   showIf(
-    this: ColumnBuilder<Exclude<ColumnKind, "id">, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite>,
+    this: ColumnBuilder<Exclude<ColumnKind, "id">, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite, TAttestBy>,
     condition: SiblingFilter,
-  ): ColumnBuilder<TKind, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite>;
+  ): ColumnBuilder<TKind, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite, TAttestBy>;
   /** Translate this field per locale; other fields sync across the translation group. */
   localized(
-    this: ColumnBuilder<"text" | "richText" | "json" | "select" | "group" | "repeater" | "blocks", TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite>,
-  ): ColumnBuilder<TKind, TData, TNotNull, THasDefault, true, TPrimary, TWrite>;
+    this: ColumnBuilder<"text" | "richText" | "json" | "select" | "group" | "repeater" | "blocks", TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite, TAttestBy>,
+  ): ColumnBuilder<TKind, TData, TNotNull, THasDefault, true, TPrimary, TWrite, TAttestBy>;
 
   /** The value may be null or left out. Fields are required otherwise. */
-  optional(): ColumnBuilder<TKind, TData, false, THasDefault, TLocalized, TPrimary, TWrite>;
+  optional(): ColumnBuilder<TKind, TData, false, THasDefault, TLocalized, TPrimary, TWrite, TAttestBy>;
   /**
    * A list: any number of distinct `select()` options, of `media()` ids, or of `ref()` targets. A
    * many-ref holds the target ids in write order; writes replace the whole list.
@@ -256,9 +273,9 @@ export interface ColumnBuilder<
       ? ColumnBuilder<"refList", number[], TNotNull, THasDefault, TLocalized, TPrimary>
       : ColumnBuilder<"select", TData[], TNotNull, THasDefault, TLocalized, TPrimary>;
   /** Maps this TypeScript field to an existing physical SQL column name with zero DDL. */
-  column(physicalName: string): ColumnBuilder<TKind, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite>;
+  column(physicalName: string): ColumnBuilder<TKind, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite, TAttestBy>;
   /** Accepts an old API/filter field name as an alias during field renames. */
-  alias(oldName: string): ColumnBuilder<TKind, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite>;
+  alias(oldName: string): ColumnBuilder<TKind, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite, TAttestBy>;
   /** A null default is supplied to the handler when the caller omits the key. */
   default(
     this: ColumnBuilder<DefaultKind, TData, false, THasDefault, TLocalized, TPrimary, TWrite>,
@@ -315,10 +332,10 @@ export interface ColumnBuilder<
    */
   validate(
     fn: (value: NonNullable<TData>, ctx: ValidateCtx) => true | string | void,
-  ): ColumnBuilder<TKind, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite>;
+  ): ColumnBuilder<TKind, TData, TNotNull, THasDefault, TLocalized, TPrimary, TWrite, TAttestBy>;
 }
 
-export type AnyColumnBuilder = ColumnBuilder<ColumnKind, unknown, boolean, boolean, boolean, boolean>;
+export type AnyColumnBuilder = ColumnBuilder<ColumnKind, unknown, boolean, boolean, boolean, boolean, any, any>;
 
 /**
  * A column of a defined collection, e.g. `locations.id`.
@@ -333,6 +350,7 @@ export interface Column<
   TTable extends string = string,
   TName extends string = string,
   TWrite = TData,
+  TAttestBy = null,
 > {
   readonly [columnBrand]: {
     kind: TKind;
@@ -340,6 +358,7 @@ export interface Column<
     write: TWrite;
     notNull: TNotNull;
     hasDefault: THasDefault;
+    attestBy: TAttestBy;
   };
   /** Table name. */
   readonly table: TTable;
@@ -347,18 +366,18 @@ export interface Column<
   readonly name: TName;
 }
 
-export type AnyColumn = Column<ColumnKind, unknown, boolean, boolean, string, string>;
+export type AnyColumn = Column<ColumnKind, unknown, boolean, boolean, string, string, any, any>;
 
 /** Mix builders with value columns. Each list of relationships needs its own builder. */
 export type FieldsConfig = Record<string, AnyColumnBuilder | Column<Exclude<ColumnKind, "refList">>>;
 
 /** Copy value constraints without inheriting storage identity or slug generation. */
-type FieldBuilder<C> = C extends Column<infer K, infer D, infer N, infer H, string, string, infer W>
+type FieldBuilder<C> = C extends Column<infer K, infer D, infer N, infer H, string, string, infer W, infer A>
   ? K extends "id"
     ? ColumnBuilder<"integer", number, true, false>
     : K extends "slug"
       ? ColumnBuilder<"text", string, N, false, false, false>
-      : ColumnBuilder<K, D, N, H, false, false, W>
+      : ColumnBuilder<K, D, N, H, false, false, W, A>
   : C;
 type FieldBuilders<F extends FieldsConfig> = { [K in keyof F]: FieldBuilder<F[K]> };
 
@@ -409,6 +428,15 @@ export declare const f: {
   blocks<L extends Record<string, FieldsConfig>>(
     layouts: L,
   ): ColumnBuilder<"blocks", BlockValue<L>[], true, false, HasLocalized<L[keyof L]>, false, BlockInput<L>[]>;
+  /** Revision-anchored attestation tracking changes to specific columns on the same collection. */
+  attestation<TBy extends AnyCollection>(config: {
+    by: TBy | (() => TBy);
+    tracks: readonly [string, ...string[]];
+  }): ColumnBuilder<"attestation", AttestationValue<number>, true, false, false, false, AttestationInput, TBy>;
+  attestation(config: {
+    by?: undefined;
+    tracks: readonly [string, ...string[]];
+  }): ColumnBuilder<"attestation", AttestationValue<number>, true, false, false, false, AttestationInput, null>;
 };
 
 /** One `blocks()` item: discriminated by `layout`. */
@@ -623,9 +651,10 @@ type ColumnRefs<TName extends string, TCols extends ColumnsConfig> = {
     infer THasDefault,
     boolean,
     boolean,
-    infer TWrite
+    infer TWrite,
+    infer TAttestBy
   >
-    ? Column<TKind, TData, TNotNull, THasDefault, TName, K, TWrite>
+    ? Column<TKind, TData, TNotNull, THasDefault, TName, K, TWrite, TAttestBy>
     : never;
 };
 
@@ -789,8 +818,8 @@ type TermColumns<THierarchical extends boolean> = {
   url: ColumnBuilder<"text", string, false, true>;
 } & (THierarchical extends true ? { parent: ColumnBuilder<"integer", number, false, false> } : {});
 
-/** Field builders a term field takes in this release: no containers, rich text, files or lists of refs. */
-type TermFieldKind = Exclude<ColumnKind, "richText" | "file" | "group" | "repeater" | "blocks" | "slug" | "mediaList" | "refList">;
+/** Field builders a term field takes in this release: no containers, rich text, files, attestations, or lists of refs. */
+type TermFieldKind = Exclude<ColumnKind, "richText" | "file" | "group" | "repeater" | "blocks" | "attestation" | "slug" | "mediaList" | "refList">;
 type TermFields = Record<string,
   ColumnBuilder<TermFieldKind, any, boolean, boolean, false, boolean> | Column<TermFieldKind | "slug">
 >;
@@ -955,7 +984,7 @@ export type RelationsFilter<
 
 /** Columns that can be ordered: everything but list and JSON-valued columns. */
 type OrderableKeys<TCols> = {
-  [K in keyof TCols]: ColumnKindOf<TCols[K]> extends "mediaList" | "select" | "refList" | "json" | "group" | "repeater" | "blocks" ? never : K;
+  [K in keyof TCols]: ColumnKindOf<TCols[K]> extends "mediaList" | "select" | "refList" | "json" | "group" | "repeater" | "blocks" | "attestation" ? never : K;
 }[keyof TCols];
 
 export type OrderBy<T extends AnyCollection> = {
@@ -990,8 +1019,20 @@ export interface NestedQueryConfig<
 
 type RelationKind<R> = R extends { readonly [relationBrand]: { kind: infer K } } ? K : never;
 
-/** The `media()` and `file()` columns of kind `K`: `with` puts each one's row in place of its id. */
-type LoadableColumns<TSchema extends Schema, K extends keyof TSchema> = ColumnsOfKind<ColumnsOf<TSchema[K]>, "media" | "mediaList" | "file">;
+type AttestationTargetOf<C> = C extends { readonly [columnBrand]: { attestBy: infer T } } ? T : null;
+type LoadableAttestationColumns<TCols> = {
+  [K in keyof TCols]: [ColumnKindOf<TCols[K]>] extends ["attestation"]
+    ? [AttestationTargetOf<TCols[K]>] extends [null]
+      ? never
+      : K
+    : never;
+}[keyof TCols] &
+  string;
+
+/** The `media()`, `file()`, and collection-referenced `attestation()` columns of kind `K`: `with` populates their referenced row. */
+type LoadableColumns<TSchema extends Schema, K extends keyof TSchema> =
+  | ColumnsOfKind<ColumnsOf<TSchema[K]>, "media" | "mediaList" | "file">
+  | LoadableAttestationColumns<ColumnsOf<TSchema[K]>>;
 
 /** CollectionLoop accepts only literal true or nested options. Other callers keep their boolean flags. */
 export type WithConfig<TSchema extends Schema, TRels, K extends keyof TSchema, TFlag extends boolean = boolean> = {
@@ -1037,14 +1078,20 @@ export interface FileRow {
   url: string;
 }
 
-/** What `with` puts in place of a media or file column. A file stays its id for a visitor the bucket's read rule refuses. */
-type LoadedColumn<C, TMissing extends null> = ColumnKindOf<C> extends "mediaList"
+/** What `with` puts in place of a media, file, or collection-referenced attestation column. */
+type LoadedColumn<TSchema extends Schema, C, TMissing extends null> = ColumnKindOf<C> extends "mediaList"
   ? MediaRow[] | (ColumnNotNull<C> extends true ? never : null)
   : ColumnKindOf<C> extends "media"
     ? MediaRow | (ColumnNotNull<C> extends true ? TMissing : null)
     : ColumnKindOf<C> extends "file"
       ? FileRow | number | (ColumnNotNull<C> extends true ? never : null)
-      : never;
+      : ColumnKindOf<C> extends "attestation"
+        ? AttestationTargetOf<C> extends AnyCollection
+          ? AttestationValue<AttestationTargetOf<C>["$inferSelect"]> | (ColumnNotNull<C> extends true ? never : null)
+          : AttestationTargetOf<C> extends keyof TSchema
+            ? AttestationValue<TSchema[AttestationTargetOf<C>]["$inferSelect"]> | (ColumnNotNull<C> extends true ? never : null)
+            : never
+        : never;
 
 type TrueKeys<T> = { [K in keyof T]-?: T[K] extends true ? K : never }[keyof T];
 type FalseKeys<T> = { [K in keyof T]-?: T[K] extends false ? K : never }[keyof T];
@@ -1072,7 +1119,7 @@ type WithResult<TSchema extends Schema, TRels, K extends keyof TSchema, TWith, T
   >
     ? RelationResult<TSchema, TRels, RelationsOf<TRels, K>[W], TWith[W], TMissing>
     : W extends keyof ColumnsOf<TSchema[K]>
-      ? LoadedColumn<ColumnsOf<TSchema[K]>[W], TMissing>
+      ? LoadedColumn<TSchema, ColumnsOf<TSchema[K]>[W], TMissing>
       : never;
 };
 
@@ -1391,9 +1438,10 @@ export interface User {
 }
 
 export type FieldRule = AccessShorthand | ((ctx: FieldAccessCtx) => boolean);
+export type ProposeRule = FieldRule | "contributor";
 export interface FieldAccessCtx {
   user: User | null;
-  op: "read" | "create" | "update";
+  op: "read" | "create" | "update" | "propose";
   data: Record<string, unknown>;
 }
 /** Scalar sibling conditions (eq/ne/in/isNull/isNotNull), ANDed; top-level OR supported. */

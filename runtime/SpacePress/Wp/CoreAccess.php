@@ -590,7 +590,8 @@ final class CoreAccess {
 			// SpacePress values, judged on the same row: a revision's `meta` is its own snapshot, not the
 			// raw postmeta core's revisions controller would read.
 			$fields       = array_keys( PostMeta::fields( $spec ) );
-			$data['meta'] = PostMeta::values( $collection, $stored, $fields ) + array_fill_keys( $fields, null ) + $data['meta'];
+			$meta_row     = \SpacePress\Attestation::hydrateRow( $spec, $stored );
+			$data['meta'] = PostMeta::values( $collection, $meta_row, $fields ) + array_fill_keys( $fields, null ) + $data['meta'];
 		}
 		$visible = null === $viewer || null === $stored ? null : ( self::visible_fields( $stored, $collection, $viewer ) );
 		$dropped = false;

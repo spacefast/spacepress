@@ -180,7 +180,7 @@ final class LiveMarkdown {
 			if ( $name === $pk || $name === $content || 'uid' === $name ) {
 				continue;
 			}
-			if ( ( $col['hidden'] ?? false ) || ( $col['readOnly'] ?? false ) || ( $col['derived'] ?? false ) || isset( $col['onUpdate'] ) || ( $col['system'] ?? false ) ) {
+			if ( ( $col['hidden'] ?? false ) || ( $col['readOnly'] ?? false ) || ( $col['derived'] ?? false ) || isset( $col['onUpdate'] ) || ( $col['system'] ?? false ) || 'attestation' === ( $col['type'] ?? null ) ) {
 				continue;
 			}
 			if ( null === $row[ $name ] ) {

@@ -9,6 +9,7 @@ return array(
 	'SpacePress\\Access'                           => __DIR__ . '/Access.php',
 	'SpacePress\\App'                              => __DIR__ . '/App.php',
 	'SpacePress\\Assets'                           => __DIR__ . '/Assets.php',
+	'SpacePress\\Attestation'                      => __DIR__ . '/Attestation.php',
 	'SpacePress\\Auth'                             => __DIR__ . '/Auth.php',
 	'SpacePress\\Auth\\Issuer'                     => __DIR__ . '/Auth/Issuer.php',
 	'SpacePress\\Auth\\Module'                     => __DIR__ . '/Auth/Module.php',

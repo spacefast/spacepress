@@ -79,6 +79,25 @@ final class JsonSchema {
 				'type'  => 'array',
 				'items' => self::blocks( $col['layouts'] ?? array(), $output ),
 			),
+			'attestation' => $output ? array(
+				'type'       => 'object',
+				'properties' => array(
+					'by'       => array( 'type' => is_string( $col['attestation']['by'] ?? null ) ? array( 'integer', 'object', 'null' ) : array( 'integer', 'null' ) ),
+					'at'       => array(
+						'type'   => 'string',
+						'format' => 'date-time',
+					),
+					'revision' => array( 'type' => array( 'integer', 'null' ) ),
+					'current'  => array( 'type' => 'boolean' ),
+				),
+				'required'   => array( 'by', 'at', 'revision', 'current' ),
+			) : array(
+				'type'       => 'object',
+				'properties' => array(
+					'by' => array( 'type' => array( 'integer', 'null' ) ),
+					'at' => array( 'type' => array( 'string', 'integer', 'null' ) ),
+				),
+			),
 			default => throw new \LogicException( "Unknown column type '$type'" ),
 		};
 		if ( isset( $col['enum'] ) && 'select' !== $type ) {
@@ -254,7 +273,8 @@ final class JsonSchema {
 			$props[ (string) $name ] = array( 'type' => array( 'boolean', 'object' ) );
 		}
 		foreach ( $spec['columns'] as $name => $col ) {
-			if ( in_array( $col['type'], array( 'media', 'mediaList' ), true ) ) {
+			if ( in_array( $col['type'], array( 'media', 'mediaList' ), true )
+				|| ( 'attestation' === $col['type'] && is_string( $col['attestation']['by'] ?? null ) ) ) {
 				$props[ (string) $name ] = array(
 					'type' => 'boolean',
 					'enum' => array( true ),

@@ -131,6 +131,10 @@ fn value_ts_with(c: &Column, mode: impl Into<Mode>, json_type: &dyn Fn(&Column) 
                 .collect();
             format!("({})[]", items.join(" | "))
         }
+        ColType::Attestation => match insert {
+            Mode::Read => "{ by: number | null; at: string; revision: number | null; current: boolean }".into(),
+            Mode::Insert | Mode::Patch => "{ by?: number | null; at?: string }".into(),
+        },
     }
 }
 
@@ -707,7 +711,9 @@ fn collection_types(s: &mut String, c: &Collection, names: &IndexMap<String, Str
         ));
     }
     for col in columns() {
-        if matches!(col.ty, ColType::Media | ColType::MediaList | ColType::File) {
+        if matches!(col.ty, ColType::Media | ColType::MediaList | ColType::File)
+            || (col.ty == ColType::Attestation && col.attestation.as_ref().is_some_and(|a| a.by.is_some()))
+        {
             with.push(format!("{}?: true", key(&col.name)));
         }
     }

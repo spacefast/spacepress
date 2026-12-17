@@ -1123,6 +1123,17 @@ final class Db {
 				}
 				continue;
 			}
+			if ( null !== $media_col && 'attestation' === $media_col['type'] && is_string( $media_col['attestation']['by'] ?? null ) ) {
+				if ( false === $opts || null === $opts ) {
+					continue;
+				}
+				$att_opts = true === $opts ? array() : $opts;
+				if ( ! is_array( $att_opts ) ) {
+					throw HttpError::invalidQuery( 'Attestation relation options must be true or an object', $rptr );
+				}
+				$rows = $this->attach_attestation( $rows, $name, $media_col['attestation']['by'], $att_opts, $rptr, $viewer );
+				continue;
+			}
 			$rel = $relations[ $name ] ?? throw HttpError::invalidQuery( "Unknown relation '$name'", $rptr );
 			if ( false === $opts || null === $opts ) {
 				continue;
@@ -1204,6 +1215,39 @@ final class Db {
 
 	private function localized( string $collection ): bool {
 		return $this->schema->locales() !== null && ( $this->schema->collection( $collection )['localized'] ?? false );
+	}
+
+	/**
+	 * Batch-populate `by` on an `f.attestation({ by: target })` column across `$rows` in one query.
+	 *
+	 * @param list<array<string, mixed>> $rows
+	 * @param array<string, mixed>       $opts
+	 * @return list<array<string, mixed>>
+	 */
+	private function attach_attestation( array $rows, string $col, string $target_collection, array $opts, string $ptr, ?Viewer $viewer ): array {
+		$target   = $this->schema->collection( $target_collection );
+		$child_pk = (string) $target['primaryKey'];
+		$ids      = array();
+		foreach ( $rows as $row ) {
+			$by = is_array( $row[ $col ] ?? null ) ? ( $row[ $col ]['by'] ?? null ) : null;
+			if ( is_int( $by ) || is_string( $by ) ) {
+				$ids[ self::key( $by ) ] = $by;
+			}
+		}
+		$values   = array_map( static fn ( mixed $id ) => Schema::encode( $target['columns'][ $child_pk ], $id, $child_pk, '' ), array_values( $ids ) );
+		$children = $this->fetch( $target_collection, $opts, $ptr, $viewer, array( $child_pk, $values ), decoded: $child_decoded );
+		$by_id    = array();
+		foreach ( $this->project( $children, $target_collection, $opts, $ptr ) as $i => $child ) {
+			$by_id[ self::key( $child_decoded[ $i ][ $child_pk ] ) ] = $child;
+		}
+		foreach ( $rows as &$row ) {
+			if ( is_array( $row[ $col ] ?? null ) && null !== ( $row[ $col ]['by'] ?? null ) ) {
+				$row[ $col ]['by'] = $by_id[ self::key( $row[ $col ]['by'] ) ] ?? null;
+			}
+		}
+		unset( $row );
+
+		return $rows;
 	}
 
 	/**
@@ -1531,11 +1575,17 @@ final class Db {
 		$this->check_values( $columns, $norm, $full, $viewer );
 		$this->requireUniqueVisibility( $collection, $norm, $viewer );
 
-		$insert = $links = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+		$insert               = $links = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+		$stamped_attestations = array();
 		foreach ( $norm as $name => $v ) {
 			if ( 'refList' === $columns[ $name ]['type'] ) {
 				$links[ $name ] = $v ?? array();
 				continue;
+			}
+			if ( 'attestation' === $columns[ $name ]['type'] && is_array( $v ) ) {
+				$v                               = Attestation::stamp( $spec, $columns[ $name ], $v, $full, $this->actor, null );
+				$stamped_attestations[ $name ]   = $v;
+				$norm[ $name ]                   = $v;
 			}
 			$insert[ $name ] = Schema::store( $columns[ $name ], $v );
 		}
@@ -1550,6 +1600,9 @@ final class Db {
 		$pk_column    = $spec['primaryKey'];
 		$allocatedKey = ( $columns[ $pk_column ]['autoIncrement'] ?? false ) && ! array_key_exists( $pk_column, $insert ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$this->record_revision( $collection, $spec, $pk, $raw, 'create', null, $row, $allocatedKey ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( array() !== $stamped_attestations ) {
+			$this->anchor_attestations( $collection, $spec, $pk, $stamped_attestations, $row );
+		}
 		$this->hook( $collection, $spec, 'afterCreate', $row );
 		$this->published( $collection, $spec, $row, null );
 		Extensions::written( 'create', $collection, $row, null );
@@ -1632,11 +1685,18 @@ final class Db {
 		}
 		$this->check_values( $columns, $norm, $norm + $previous, $viewer ?? $errorViewer ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$this->requireUniqueVisibility( $collection, $norm, $viewer ?? $errorViewer, existing: $previous ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$set = $links = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+		$set                  = $links = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+		$stamped_attestations = array();
+		$post_row             = $norm + $previous;
 		foreach ( $norm as $name => $v ) {
 			if ( 'refList' === $columns[ $name ]['type'] ) {
 				$links[ $name ] = $v ?? array();
 				continue;
+			}
+			if ( 'attestation' === $columns[ $name ]['type'] && is_array( $v ) ) {
+				$v                               = Attestation::stamp( $spec, $columns[ $name ], $v, $post_row, $this->actor, null );
+				$stamped_attestations[ $name ]   = $v;
+				$norm[ $name ]                   = $v;
 			}
 			if ( ! ( $publishing && $name === $slug_col ) && $this->unchangedReadableUnique( $collection, (string) $name, $v, $previous, $viewer ?? $errorViewer ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				continue; // WordPress meta uniqueness checks must not inspect competitors for a no-op.
@@ -1655,11 +1715,39 @@ final class Db {
 		// An empty or link-only patch can leave the locked row outside the transaction's snapshot.
 		[$row, $raw] = $this->read_by_pk( $collection, $spec, $pk_value, for_update: $lock_rows );
 		$this->record_revision( $collection, $spec, $pk_value, $raw, 'update', $previous, $row );
+		if ( array() !== $stamped_attestations ) {
+			$this->anchor_attestations( $collection, $spec, $pk_value, $stamped_attestations, $row );
+		}
 		$this->hook( $collection, $spec, 'afterUpdate', $row, $previous );
 		$this->published( $collection, $spec, $row, $previous );
 		Extensions::written( 'update', $collection, $row, $previous, $viewer ?? $errorViewer ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 
 		return $row;
+	}
+
+	/**
+	 * Anchor written attestation columns to the finalized post-write digest and latest revision ID.
+	 *
+	 * @param array<string, array{by: ?int, at: string, digest: string, revision: ?int}> $stamped
+	 * @param array<string, mixed>                                                       $row
+	 */
+	private function anchor_attestations( string $collection, array $spec, int|string $pk, array $stamped, array &$row ): void {
+		$rev_id = null;
+		if ( $spec['revisions'] ?? false ) {
+			$revs   = $this->store->revisions( $collection, $pk );
+			$rev_id = isset( $revs[0]['id'] ) && is_numeric( $revs[0]['id'] ) ? (int) $revs[0]['id'] : null;
+		}
+		$patch = array();
+		foreach ( $stamped as $name => $att ) {
+			$col             = $spec['columns'][ $name ];
+			$tracks          = is_array( $col['attestation']['tracks'] ?? null ) ? $col['attestation']['tracks'] : array();
+			$att['digest']   = Attestation::digest( $spec, $row, $tracks );
+			$att['revision'] = $rev_id;
+			$patch[ $name ]  = Schema::store( $col, $att );
+			$row[ $name ]    = $att;
+		}
+		$this->store->update( $collection, $pk, $patch );
+		Access::clearCache();
 	}
 
 	/** A many-ref write replaces the row's whole list. @param array<string, list<int>> $links */
@@ -2467,7 +2555,7 @@ final class Db {
 				$columns = $this->schema->collection( $collection )['columns'];
 				$norm    = array();
 				foreach ( $data as $name => $value ) {
-					if ( isset( $columns[ $name ]['references'] ) ) {
+					if ( isset( $columns[ $name ]['references'] ) || ( 'attestation' === ( $columns[ $name ]['type'] ?? null ) && is_string( $columns[ $name ]['attestation']['by'] ?? null ) ) ) {
 						$norm[ $name ] = Schema::normalize( $columns[ $name ], $value, (string) $name, HttpError::seg( (string) $name ) );
 					}
 				}
@@ -2478,6 +2566,22 @@ final class Db {
 
 	private function check_references( array $columns, array $norm, ?Viewer $viewer ): void {
 		foreach ( $norm as $name => $v ) {
+			if ( 'attestation' === ( $columns[ $name ]['type'] ?? null ) && is_array( $v ) ) {
+				$by_target = $columns[ $name ]['attestation']['by'] ?? null;
+				if ( is_string( $by_target ) && isset( $v['by'] ) && null !== $v['by'] ) {
+					$this->check_reference(
+						array(
+							'collection' => $by_target,
+							'column'     => (string) $this->schema->collection( $by_target )['primaryKey'],
+						),
+						(string) $name . '.by',
+						$v['by'],
+						HttpError::seg( (string) $name ) . '/by',
+						$viewer
+					);
+				}
+				continue;
+			}
 			$ref = $columns[ $name ]['references'] ?? null;
 			if ( null === $ref || null === $v ) {
 				continue;

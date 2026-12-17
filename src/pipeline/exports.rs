@@ -252,7 +252,7 @@ fn builder(value: &Value) -> &'static str {
 
 /// Evaluates every app module, then adds the exports of `spacepress.config.ts` and of every module under
 /// `sp/` to `config`'s registries in place, so the spans the evaluator recorded still locate errors.
-pub(super) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value, diagnostics: &mut Vec<Diag>) {
+pub(crate) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value, diagnostics: &mut Vec<Diag>) {
     let Value::Object(cfg) = config else {
         return;
     };

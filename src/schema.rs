@@ -29,6 +29,7 @@ pub enum ColType {
     Group,
     Repeater,
     Blocks,
+    Attestation,
 }
 
 impl ColType {
@@ -53,6 +54,7 @@ impl ColType {
             ColType::Group => "group",
             ColType::Repeater => "repeater",
             ColType::Blocks => "blocks",
+            ColType::Attestation => "attestation",
         }
     }
 
@@ -74,7 +76,7 @@ impl ColType {
     pub fn is_json_kind(self) -> bool {
         matches!(
             self,
-            ColType::Json | ColType::Group | ColType::Repeater | ColType::Blocks
+            ColType::Json | ColType::Group | ColType::Repeater | ColType::Blocks | ColType::Attestation
         )
     }
 
@@ -174,6 +176,15 @@ pub struct FieldUi {
     pub width: Option<u8>,
 }
 
+/// Configuration for an `f.attestation({ by?, tracks })` column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attestation {
+    /// Target collection's storage name when `by` references a collection; `None` means WP user id.
+    pub by: Option<String>,
+    /// Non-empty list of column names on the same collection whose canonical digest is tracked.
+    pub tracks: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Column {
     pub name: String,
@@ -196,6 +207,8 @@ pub struct Column {
     pub fields: Option<IndexMap<String, Column>>,
     /// Layouts of a blocks column: layout name → sub-fields.
     pub layouts: Option<IndexMap<String, IndexMap<String, Column>>>,
+    /// `f.attestation({ by?, tracks })` configuration.
+    pub attestation: Option<Attestation>,
     /// Added by the compiler (drafts `status` / `publishedAt`).
     pub system: bool,
     pub localized: bool,
@@ -252,6 +265,7 @@ impl Column {
             rules: Rules::default(),
             fields: None,
             layouts: None,
+            attestation: None,
             system: false,
             localized: false,
             access: IndexMap::new(),

@@ -512,7 +512,7 @@ final class WpPostStore implements Store {
 					'real' === $type => new ColumnRef( 'NULL', $m( $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
 					'timestamp' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
 					'date' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
-					'json' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'json' ),
+					'json' === $type, 'attestation' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'json' ),
 					'select' === $type, 'mediaList' === $type => new ColumnRef( 'NULL', $m( $col ), '{j}.meta_value', 'serialized-list' ),
 					in_array( $type, array( 'group', 'repeater', 'blocks' ), true ) => new ColumnRef( 'NULL', $m( $col ), "NULLIF(NULLIF({j}.meta_value, ''), '0')", 'json' ),
 					default => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
@@ -606,7 +606,7 @@ final class WpPostStore implements Store {
 				'real' === $type => new ColumnRef( $v, $m( $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
 				'timestamp' === $type => new ColumnRef( "CONCAT(REPLACE($v, ' ', 'T'), '.000Z')", $m( $col ), $v, 'scalar' ),
 				'date' === $type => new ColumnRef( $this->dialect->isoDate( $v ), $m( $col ), $v, 'scalar' ),
-				'json' === $type => new ColumnRef( $v, $m( $col ), '', 'json' ),
+				'json' === $type, 'attestation' === $type => new ColumnRef( $v, $m( $col ), '', 'json' ),
 				'select' === $type, 'mediaList' === $type => new ColumnRef( $v, $m( $col ), '{j}.meta_value', 'serialized-list' ),
 				'refList' === $type => new ColumnRef( 'NULL', '', '', 'serialized-list' ), // read from the join table
 				in_array( $type, array( 'group', 'repeater', 'blocks' ), true ) => new ColumnRef( 'NULL', $m( $col ), "NULLIF(NULLIF({j}.meta_value, ''), '0')", 'json' ),

@@ -37,7 +37,7 @@ final class ColumnRef {
 	/** The §3.5 kind for a schema column type. */
 	public static function kindFor( string $type ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return match ( $type ) {
-			'json', 'group', 'repeater', 'blocks' => 'json',
+			'json', 'group', 'repeater', 'blocks', 'attestation' => 'json',
 			'mediaList', 'select' => 'serialized-list',
 			default => 'scalar',
 		};

@@ -411,6 +411,8 @@ pub struct ColBuilder {
     pub fields: Option<IndexMap<String, Rc<ColBuilder>>>,
     /// blocks layouts.
     pub layouts: Option<IndexMap<String, IndexMap<String, Rc<ColBuilder>>>>,
+    /// `f.attestation({ by?, tracks })`: optional `by` target collection and tracked column names.
+    pub attestation: Option<(Option<RefTarget>, Vec<String>)>,
     pub default: Option<DefaultVal>,
     pub on_update: Option<DefaultVal>,
     pub references: Option<RefBuilder>,
@@ -453,6 +455,7 @@ impl ColBuilder {
         b.unique = false;
         b.references = None;
         b.reverse = None;
+        b.attestation = None;
         b.default = b.default.or(b.on_update.take());
         b.access = None;
         b.show_if = None;

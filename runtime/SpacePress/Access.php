@@ -71,6 +71,9 @@ final class Access {
 			return null === $user ? false : array( 'id' => $user['id'] );
 		}
 		if ( isset( $rule['contributor'] ) && ! self::editor( $viewer ) ) {
+			if ( 'propose' === $op ) {
+				return self::contributes( $rule, $viewer );
+			}
 			if ( ! self::contributes( $rule, $viewer ) || ! in_array( $op, array( 'create', 'update' ), true ) ) {
 				return false;
 			}

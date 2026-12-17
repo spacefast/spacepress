@@ -714,7 +714,11 @@ impl Builder<'_> {
             .chain(
                 c.columns
                     .values()
-                    .filter(|col| matches!(col.ty, ColType::Media | ColType::MediaList | ColType::File))
+                    .filter(|col| {
+                        matches!(col.ty, ColType::Media | ColType::MediaList | ColType::File)
+                            || (col.ty == ColType::Attestation
+                                && col.attestation.as_ref().is_some_and(|a| a.by.is_some()))
+                    })
                     .map(|col| col.name.as_str()),
             )
             .collect();

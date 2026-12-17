@@ -539,7 +539,27 @@ pub fn col_base(c: &Column, json_ty: &dyn Fn(&Column) -> Ty, insert: bool) -> Ty
                 Ty::Obj(f)
             },
         )))),
+        ColType::Attestation => {
+            if insert {
+                let mut f = IndexMap::new();
+                f.insert("by".into(), (Ty::Num.nullable(), true));
+                f.insert("at".into(), (Ty::union([Ty::Str, Ty::Date]).nullable(), true));
+                Ty::Obj(f)
+            } else {
+                attestation_ty(Ty::Num)
+            }
+        }
     }
+}
+
+/// Read shape of an `f.attestation()` column: `{ by, at, revision, current }`.
+pub fn attestation_ty(by: Ty) -> Ty {
+    obj(&[
+        ("by", by.nullable()),
+        ("at", Ty::Str),
+        ("revision", Ty::Num.nullable()),
+        ("current", Ty::Bool),
+    ])
 }
 
 /// The hidden key that tags a blocks item type with its layout.
@@ -858,6 +878,7 @@ fn authored_column(col: &Column, insert: bool) -> Ty {
                 Ty::Obj(values)
             },
         )))),
+        ColType::Attestation => col_base(col, &json_authored_ty, insert),
         _ => col_base(col, &json_authored_ty, false),
     };
     if col.authored_not_null() { base } else { base.nullable() }
@@ -1132,7 +1153,7 @@ pub fn field_access_ctx() -> Ty {
     props.insert(
         "op".into(),
         (
-            Ty::union(["read", "create", "update"].map(|op| Ty::StrLit(op.into()))),
+            Ty::union(["read", "create", "update", "propose"].map(|op| Ty::StrLit(op.into()))),
             false,
         ),
     );
@@ -1212,13 +1233,17 @@ impl RowSource {
         }
     }
 
-    /// A media or file column populated in place by `with`.
-    pub(crate) fn loaded_column(self, col: &Column) -> Option<Ty> {
+    /// A media, file, or collection-referenced attestation column populated in place by `with`.
+    pub(crate) fn loaded_column(self, schema: &Schema, col: &Column) -> Option<Ty> {
         let ty = match col.ty {
             ColType::MediaList => Ty::Array(Box::new(media_row())),
             // The id stays an id for a visitor the bucket's read rule refuses.
             ColType::File => Ty::union([file_row(), Ty::Num]),
             ColType::Media => return Some(self.single(media_row(), col.not_null)),
+            ColType::Attestation => {
+                let target = col.attestation.as_ref()?.by.as_deref()?;
+                attestation_ty(row(schema, target))
+            }
             _ => return None,
         };
         Some(if col.not_null { ty } else { ty.nullable() })

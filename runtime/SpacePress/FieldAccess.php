@@ -39,6 +39,8 @@ final class FieldAccess {
 	private static ?\Closure $withheld = null;
 	/** @var ?\Closure(): HttpError the credential's own refusal for supplying a withheld field */
 	private static ?\Closure $withheld_refusal = null;
+	/** True while validating a contributor's staged proposal (uses field `propose` rules instead of `update`). */
+	private static bool $proposing = false;
 
 	/**
 	 * Fields this request's credential is not shown, whatever their rules say (a scoped application
@@ -143,8 +145,13 @@ final class FieldAccess {
 		}
 		$relations = $schema->collection( $collection )['relations'] ?? array();
 		foreach ( is_array( $opts['with'] ?? null ) ? $opts['with'] : array() as $name => $on ) {
-			if ( isset( $relations[ $name ] ) && false !== $on && null !== $on ) {
+			if ( false === $on || null === $on ) {
+				continue;
+			}
+			if ( isset( $relations[ $name ] ) ) {
 				self::check_link( $collection, $relations[ $name ], $viewer, $pointer . '/with' . HttpError::seg( $name ) );
+			} elseif ( isset( $columns[ $name ] ) && 'attestation' === ( $columns[ $name ]['type'] ?? null ) && self::mayHide( $columns[ $name ], $viewer ) ) {
+				throw self::hidden( (string) $name, $pointer . '/with' . HttpError::seg( $name ) );
 			}
 		}
 		if ( is_array( $opts['columns'] ?? null ) ) {
@@ -223,6 +230,76 @@ final class FieldAccess {
 		return false;
 	}
 
+	// ================================================================ propose
+
+	/**
+	 * Run `$fn` while marking field-write checks as a contributor proposal (so top-level
+	 * `propose` rules govern instead of `update` rules while read visibility still applies).
+	 */
+	public static function asProposal( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match SpacePress camelCase public API and helper convention.
+		$previous        = self::$proposing;
+		self::$proposing = true;
+		try {
+			return $fn();
+		} finally {
+			self::$proposing = $previous;
+		}
+	}
+
+	/**
+	 * Visible top-level column names that `$viewer` (a contributor) may include in a staged
+	 * proposal for a published item.
+	 *
+	 * Default when `access.propose` is omitted on a column: `title` and `content` only.
+	 * When `access.propose` is declared on a column, that rule decides (e.g. `propose: "contributor"`,
+	 * `propose: false`, a role rule, or a function rule).
+	 *
+	 * @param array<string, mixed>  $spec
+	 * @param array<string, mixed>  $visible Masked live row as `$viewer` reads it.
+	 * @param ?array<string, mixed> $patch   Optional incoming patch (for function rules).
+	 * @return list<string>
+	 */
+	public static function proposableFields( array $spec, array $visible, Viewer $viewer, ?array $patch = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match SpacePress camelCase public API.
+		$pk  = (string) ( $spec['primaryKey'] ?? 'id' );
+		$out = array();
+		foreach ( $spec['columns'] ?? array() as $name => $def ) {
+			$name = (string) $name;
+			if ( $name === $pk || ( $def['system'] ?? false ) || ( $def['readOnly'] ?? false ) || ( $def['derived'] ?? false ) || ( $def['hidden'] ?? false ) ) {
+				continue;
+			}
+			if ( ! array_key_exists( $name, $visible ) ) {
+				continue;
+			}
+			if ( self::canProposeField( $spec, $name, $def, $viewer, $patch ?? $visible ) ) {
+				$out[] = $name;
+			}
+		}
+
+		return $out;
+	}
+
+	/**
+	 * True when `$viewer` may propose a change to top-level column `$name`.
+	 *
+	 * @param array<string, mixed>  $spec
+	 * @param array<string, mixed>  $def
+	 * @param ?array<string, mixed> $ctx
+	 */
+	public static function canProposeField( array $spec, string $name, array $def, Viewer $viewer, ?array $ctx = null ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match SpacePress camelCase public API.
+		$rule = $def['access']['propose'] ?? null;
+		if ( null === $rule ) {
+			return $name === ( $spec['title'] ?? null ) || $name === ( $spec['content'] ?? null );
+		}
+		if ( 'contributor' === ( $rule['role'] ?? null ) ) {
+			return Access::editor( $viewer ) || Access::contributes( $spec['access']['update'] ?? array(), $viewer );
+		}
+		if ( isset( $rule['contributor'] ) ) {
+			return Access::editor( $viewer ) || Access::contributes( $rule, $viewer );
+		}
+
+		return self::allows( $rule, $viewer, 'propose', $ctx, $spec['columns'] ?? array() );
+	}
+
 	// ================================================================ write
 
 	/** $stored: an editor save supplies its persisted data separately from the input it must authorize. */
@@ -236,7 +313,7 @@ final class FieldAccess {
 		}
 		db()->requireUniqueVisibility( $collection, array_intersect_key( $data, $provided ), $viewer, 'create' === $op && ! $stored, $existing );
 		$columns = self::columns( $collection );
-		if ( ! self::has_rule( $columns, $op ) && ! self::has_rule( $columns, 'read' ) ) {
+		if ( ! self::has_rule( $columns, $op ) && ! self::has_rule( $columns, 'read' ) && ! ( self::$proposing && 'update' === $op && self::has_rule( $columns, 'propose' ) ) ) {
 			return;
 		}
 		$page     = array();
@@ -265,8 +342,13 @@ final class FieldAccess {
 			&& ( null === $stored_in ? self::may_hide_self( $def, $viewer ) : ! self::readable( $def, $stored_in, $viewer, $page, $shape ) ) ) {
 			throw self::denied( $viewer, $name, $ptr );
 		}
-		$rule = $def['access'][ $op ] ?? null;
-		if ( null !== $rule && ! self::allows( $rule, $viewer, $op, $ctx, $shape ) && ! self::unchanged_visible( $def, $name, $value, $stored_in, $viewer, $page, $shape ) ) {
+		$check_op = self::$proposing && 'update' === $op && isset( $def['access']['propose'] ) ? 'propose' : $op;
+		$rule     = $def['access'][ $check_op ] ?? null;
+		if ( 'propose' === $check_op && 'contributor' === ( $rule['role'] ?? null ) ) {
+			// Resolved by Staged::stage() against the collection's contributor capability.
+			$rule = null;
+		}
+		if ( null !== $rule && ! self::allows( $rule, $viewer, $check_op, $ctx, $shape ) && ! self::unchanged_visible( $def, $name, $value, $stored_in, $viewer, $page, $shape ) ) {
 			throw self::denied( $viewer, $name, $ptr );
 		}
 

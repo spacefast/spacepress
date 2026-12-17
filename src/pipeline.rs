@@ -3,7 +3,7 @@
 //! `wasm` hands it sources from a browser.
 
 mod app;
-mod exports;
+pub(crate) mod exports;
 mod route_plan;
 use crate::diag::{Diag, Span};
 use crate::extract::Slot;

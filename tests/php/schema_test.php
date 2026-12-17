@@ -622,4 +622,79 @@ eq(
 	)
 );
 
+// ================================================================ attestation codec
+$att_col = array(
+	'type'        => 'attestation',
+	'attestation' => array(
+		'by'     => 'people',
+		'tracks' => array( 'title', 'body' ),
+	),
+);
+eq( 'attestation normalize accepts null', Schema::normalize( $att_col, null, 'factChecked', '/factChecked' ), null );
+eq(
+	'attestation normalize accepts by and ISO at',
+	Schema::normalize(
+		$att_col,
+		array(
+			'by' => 7,
+			'at' => '2026-06-01T12:00:00Z',
+		),
+		'factChecked',
+		'/factChecked'
+	),
+	array(
+		'by' => 7,
+		'at' => '2026-06-01T12:00:00.000Z',
+	)
+);
+eq( 'attestation normalize accepts empty object', Schema::normalize( $att_col, array(), 'factChecked', '/factChecked' ), array() );
+problem(
+	'attestation normalize rejects unknown keys',
+	static fn () => Schema::normalize(
+		$att_col,
+		array(
+			'by'      => 7,
+			'current' => true,
+		),
+		'factChecked',
+		'/factChecked'
+	),
+	422,
+	'invalid_input',
+	'/factChecked/current'
+);
+problem(
+	'attestation normalize rejects non-integer by',
+	static fn () => Schema::normalize( $att_col, array( 'by' => 'alice' ), 'factChecked', '/factChecked' ),
+	422,
+	'invalid_input',
+	'/factChecked/by'
+);
+problem(
+	'attestation normalize rejects non-object',
+	static fn () => Schema::normalize( $att_col, 'verified', 'factChecked', '/factChecked' ),
+	422,
+	'invalid_input',
+	'/factChecked'
+);
+$stored_att = Schema::store(
+	$att_col,
+	array(
+		'by'       => 7,
+		'at'       => '2026-06-01T12:00:00.000Z',
+		'digest'   => str_repeat( 'a', 64 ),
+		'revision' => 42,
+	)
+);
+eq(
+	'attestation store/decode round-trip',
+	Schema::decode( $att_col, $stored_att ),
+	array(
+		'by'       => 7,
+		'at'       => '2026-06-01T12:00:00.000Z',
+		'digest'   => str_repeat( 'a', 64 ),
+		'revision' => 42,
+	)
+);
+
 finish( 'schema_test' );

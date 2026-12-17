@@ -330,6 +330,7 @@ pub const FIELD_EXPORTS: &[&str] = &[
     "group",
     "repeater",
     "blocks",
+    "attestation",
     "ref",
     "terms",
 ];
@@ -404,7 +405,10 @@ const SP_TYPES: &[&str] = &[
     "Global",
     "AnyGlobal",
     "FieldRule",
+    "ProposeRule",
     "FieldAccessCtx",
+    "AttestationValue",
+    "AttestationInput",
     "SiblingFilter",
     "AccessShorthand",
     "Job",
@@ -3964,6 +3968,7 @@ impl<'p> Evaluator<'p> {
             "group" => ColType::Group,
             "repeater" => ColType::Repeater,
             "blocks" => ColType::Blocks,
+            "attestation" => ColType::Attestation,
             _ => unreachable!("unknown builder {builder}"),
         };
         let mut c = ColBuilder::new(ty, span);
@@ -4033,6 +4038,97 @@ impl<'p> Evaluator<'p> {
                     );
                 }
                 c.layouts = Some(layouts);
+                return Ok(Value::Column(Rc::new(c)));
+            }
+            "attestation" => {
+                let Value::Object(opts) = &opts_val else {
+                    return err_help(
+                        span,
+                        format!("attestation() takes an options object, not {}", opts_val.describe()),
+                        "write `f.attestation({ tracks: [\"title\", \"content\"] })` or `f.attestation({ by: people, tracks: [\"title\", \"content\"] })`",
+                    );
+                };
+                let opts = opts.borrow().clone();
+                let mut by_target: Option<RefTarget> = None;
+                let mut tracks: Option<Vec<String>> = None;
+                for (k, v) in &opts {
+                    let ksp = self.key_span(&opts_val, k).unwrap_or(span);
+                    match k.as_str() {
+                        "by" => match v {
+                            Value::Undef => {}
+                            Value::Collection(_) => by_target = Some(RefTarget::Kind(v.clone())),
+                            Value::Closure(f) => by_target = Some(RefTarget::Thunk(f.clone())),
+                            other => {
+                                return err_help(
+                                    ksp,
+                                    format!(
+                                        "`by` must be a collection or `() => collection`, not {}",
+                                        other.describe()
+                                    ),
+                                    "pass an exported collection (e.g. `by: people`) or omit `by` to record a WordPress user id",
+                                );
+                            }
+                        },
+                        "tracks" => {
+                            let Value::Array(items) = v else {
+                                return err_help(
+                                    ksp,
+                                    format!(
+                                        "`tracks` must be a non-empty array of column names, not {}",
+                                        v.describe()
+                                    ),
+                                    "write `tracks: [\"title\", \"content\"]`",
+                                );
+                            };
+                            let mut list = Vec::new();
+                            for item in items.borrow().iter() {
+                                let Value::Str(name) = item else {
+                                    return err_help(
+                                        ksp,
+                                        format!("`tracks` items must be column name strings, not {}", item.describe()),
+                                        "list column names on the same collection, e.g. `tracks: [\"title\", \"content\"]`",
+                                    );
+                                };
+                                if name.is_empty() {
+                                    return err_help(
+                                        ksp,
+                                        "`tracks` cannot contain an empty column name",
+                                        "list column names on the same collection, e.g. `tracks: [\"title\", \"content\"]`",
+                                    );
+                                }
+                                let s = name.to_string();
+                                if !list.contains(&s) {
+                                    list.push(s);
+                                }
+                            }
+                            if list.is_empty() {
+                                return err_help(
+                                    ksp,
+                                    "attestation() requires a non-empty `tracks` array of column names",
+                                    "write `tracks: [\"title\", \"content\"]`",
+                                );
+                            }
+                            tracks = Some(list);
+                        }
+                        other => {
+                            let mut d = Diag::new(ksp, format!("attestation() has no option `{other}`"));
+                            if let Some(s) = suggest(other, ["by", "tracks"]) {
+                                d = d.help(format!("did you mean `{s}`?"));
+                            } else {
+                                d = d.help("attestation() accepts `tracks` (required) and `by` (optional)");
+                            }
+                            return Err(Ctl::Err(d));
+                        }
+                    }
+                }
+                let Some(tracks) = tracks else {
+                    return err_help(
+                        span,
+                        "attestation() requires a non-empty `tracks` array of column names",
+                        "write `f.attestation({ tracks: [\"title\", \"content\"] })`",
+                    );
+                };
+                c.attestation = Some((by_target, tracks));
                 return Ok(Value::Column(Rc::new(c)));
             }
             _ => {}
@@ -5177,6 +5273,7 @@ fn field_export(name: &str, span: Span) -> R<Value> {
         "group" => Builtin::Field("group"),
         "repeater" => Builtin::Field("repeater"),
         "blocks" => Builtin::Field("blocks"),
+        "attestation" => Builtin::Field("attestation"),
         "ref" => Builtin::Ref,
         "terms" => Builtin::Terms,
         _ => {
@@ -6593,14 +6690,15 @@ fn modifier_invalid(c: &ColBuilder, m: &str) -> Option<(String, String)> {
     let ok = match m {
         "min" | "max" => !matches!(
             ty,
-            T::Boolean | T::Date | T::Timestamp | T::Json | T::Media | T::File | T::Group
+            T::Boolean | T::Date | T::Timestamp | T::Json | T::Media | T::File | T::Group | T::Attestation
         ),
         "pattern" => ty.is_stringy(),
         "unique" => matches!(ty, T::Integer | T::Real | T::Date | T::Timestamp) || ty.is_stringy(),
         "searchable" => (ty.is_stringy() || ty == T::RichText) && c.enum_values.is_none(),
         "references" => matches!(ty, T::Integer | T::Real),
-        "default" | "$default" => ty != T::Media,
+        "default" | "$default" => !matches!(ty, T::Media | T::Attestation),
         "defaultNow" => matches!(ty, T::Timestamp | T::Date),
+        "onUpdate" | "$onUpdate" => ty != T::Attestation,
         _ => true,
     };
     if ok {
@@ -6645,6 +6743,7 @@ impl ColBuilder {
             validate: None,
             fields: None,
             layouts: None,
+            attestation: None,
             default: None,
             on_update: None,
             references: None,

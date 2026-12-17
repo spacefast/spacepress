@@ -69,7 +69,7 @@ final class Seam {
 			return self::query( $shape['collection'], $value ); }
 		if ( 'sync' === $type ) {
 			return self::sync( $shape['collection'], $value ); }
-		if ( null !== $shape && ( null === $type || 'group' === $type ) && $value instanceof JsArray ) {
+		if ( null !== $shape && ( null === $type || 'group' === $type || 'attestation' === $type ) && $value instanceof JsArray ) {
 			return $value; }
 		if ( in_array( $type, array( 'repeater', 'blocks', 'mediaList', 'select', 'refList' ), true ) && ( $value instanceof JsObject || $value instanceof \stdClass ) ) {
 			return self::json_js( $value ); }
@@ -89,6 +89,13 @@ final class Seam {
 		}
 		return match ( $type ) {
 			'group' => self::runtime_value( $value, $shape['fields'] ?? array() ),
+			'attestation' => self::runtime_value(
+				$value,
+				array(
+					'by' => array( 'type' => 'integer' ),
+					'at' => array( 'type' => 'timestamp' ),
+				)
+			),
 			'repeater' => array_map( static fn ( $item ) => self::runtime_value( $item, $shape['fields'] ?? array() ), $value ),
 			'blocks' => array_map(
 				static function ( $item ) use ( $shape ) {
@@ -172,6 +179,26 @@ final class Seam {
 			return new JsArray( array_map( static fn ( $row ) => self::rowToJs( $shape['collection'], $row ), $value ) ); }
 		if ( 'group' === $type ) {
 			return self::js_value( $value, $shape['fields'] ?? array(), $input ); }
+		if ( 'attestation' === $type ) {
+			$by_shape = is_string( $shape['attestation']['by'] ?? null ) && is_array( $value['by'] ?? null )
+				? array(
+					'type'       => 'row',
+					'collection' => $shape['attestation']['by'],
+				)
+				: array( 'type' => 'integer' );
+
+			return self::js_value(
+				$value,
+				array(
+					'by'       => $by_shape,
+					'at'       => array( 'type' => 'timestamp' ),
+					'revision' => array( 'type' => 'integer' ),
+					'current'  => array( 'type' => 'boolean' ),
+					'digest'   => array( 'type' => 'text' ),
+				),
+				$input
+			);
+		}
 		if ( in_array( $type, array( 'repeater', 'blocks', 'mediaList', 'select', 'refList' ), true ) ) {
 			if ( $input && ! array_is_list( $value ) ) {
 				return Js::detach( self::json_js( $value ) ); }

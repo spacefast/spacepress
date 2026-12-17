@@ -69,6 +69,30 @@ fn column_schema(c: &Column, output: bool, complete: bool) -> Value {
         ColType::Group => object(c.fields.as_ref(), output, complete),
         ColType::Repeater => json!({ "type": "array", "items": object(c.fields.as_ref(), output, !output) }),
         ColType::Blocks => json!({ "type": "array", "items": blocks(c.layouts.as_ref(), output) }),
+        ColType::Attestation if output => {
+            let by_type = if c.attestation.as_ref().is_some_and(|a| a.by.is_some()) {
+                json!(["integer", "object", "null"])
+            } else {
+                json!(["integer", "null"])
+            };
+            json!({
+                "type": "object",
+                "properties": {
+                    "by": { "type": by_type },
+                    "at": { "type": "string", "format": "date-time" },
+                    "revision": { "type": ["integer", "null"] },
+                    "current": { "type": "boolean" }
+                },
+                "required": ["by", "at", "revision", "current"]
+            })
+        }
+        ColType::Attestation => json!({
+            "type": "object",
+            "properties": {
+                "by": { "type": ["integer", "null"] },
+                "at": { "type": ["string", "integer", "null"] }
+            }
+        }),
     };
     if c.ty != ColType::Select
         && let Some(values) = &c.enum_values

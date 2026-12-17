@@ -800,7 +800,11 @@ impl Compiler<'_, '_> {
         };
         let source = RowSource::CollectionLoop;
         for (name, (opts, _)) in selection {
-            if let Some(loaded) = c.columns.get(name).and_then(|col| source.loaded_column(col)) {
+            if let Some(loaded) = c
+                .columns
+                .get(name)
+                .and_then(|col| source.loaded_column(self.schema, col))
+            {
                 if let Ty::Obj(fields) = &mut row {
                     fields.insert(name.clone(), (loaded, false));
                 }

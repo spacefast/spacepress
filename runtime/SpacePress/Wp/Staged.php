@@ -222,13 +222,15 @@ final class Staged {
 				$state = self::state( $posts, $spec, $collection, $id, $rid );
 				if ( $writer ) {
 					self::require_owner( $spec, $collection, $pk, $viewer, $state, $rid );
-					$editable = array_intersect( array_filter( array( $spec['title'] ?? null, $spec['content'] ?? null ) ), array_keys( self::masked( $spec, $collection, $live, $viewer ) ) );
+					$visible  = self::masked( $spec, $collection, $live, $viewer );
+					$editable = \SpacePress\FieldAccess::proposableFields( $spec, $visible, $viewer, $patch );
 					if ( $takeover || array_diff( array_keys( $patch ), $editable ) ) {
 						throw Access::deny( $viewer->user, 'propose these changes' );
 					}
 					Rev::proposal( $collection, $id, $rev, $rid );
 					$patch    = $unpack( $patch );
 					$unpacked = true;
+					$editable = \SpacePress\FieldAccess::proposableFields( $spec, $visible, $viewer, $patch );
 					if ( array_diff( array_keys( $patch ), $editable ) ) {
 						throw Access::deny( $viewer->user, 'propose these changes' );
 					}
@@ -248,7 +250,10 @@ final class Staged {
 						throw self::missing( $spec, $collection, $pk );
 					}
 				}
-				$norm = self::checked( $db, $spec, $collection, $patch, $live, array_replace( $live, $state['values'] ?? array() ), $viewer );
+				$merged = array_replace( $live, $state['values'] ?? array() );
+				$norm   = $writer
+					? \SpacePress\FieldAccess::asProposal( static fn (): array => self::checked( $db, $spec, $collection, $patch, $live, $merged, $viewer ) )
+					: self::checked( $db, $spec, $collection, $patch, $live, $merged, $viewer );
 				if ( isset( $state['meta']['promoteAt'] ) ) {
 					if ( Js::sameJson( $state['values'], array_replace( $state['values'], $norm ) ) ) {
 						return self::view( $spec, $collection, $live, $state, $viewer );
@@ -967,7 +972,7 @@ final class Staged {
 			if ( $op['name'] !== $name ) {
 				continue;
 			}
-			if ( ! in_array( $op['op'], array( 'stage', 'stage-block', 'stage-markdown', 'staged-get', 'staged-compare', 'staged-promote', 'staged-discard', 'staged-preview' ), true ) ) {
+			if ( ! in_array( $op['op'], array( 'stage', 'stage-block', 'stage-markdown', 'staged-get', 'staged-compare', 'staged-promote', 'staged-discard', 'staged-preview', 'attest' ), true ) ) {
 				return true;
 			}
 			$plugin     = Plugin::instance();

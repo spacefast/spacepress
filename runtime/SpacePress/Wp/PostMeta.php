@@ -50,6 +50,68 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 	}
 
 	/**
+	 * Register WordPress's native `footnotes` post meta for every non-native SpacePress collection with a
+	 * `richText` content field, so Gutenberg's Footnotes toolbar button and `core/footnotes` block work
+	 * natively even on collections without `revisions` enabled, with SpacePress access and sanitization.
+	 */
+	public static function registerFootnotes( array $spec ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match SpacePress camelCase public API.
+		$content = $spec['content'] ?? null;
+		if ( ( $spec['native'] ?? false ) || null === $content || ( $spec['columns'][ $content ]['type'] ?? null ) !== 'richText' ) {
+			return;
+		}
+		$type = (string) ( $spec['wp']['postType'] ?? '' );
+		if ( '' === $type || isset( $spec['columns']['footnotes'] ) ) {
+			return;
+		}
+		if ( registered_meta_key_exists( 'post', 'footnotes', $type ) ) {
+			unregister_post_meta( $type, 'footnotes' );
+		}
+		register_post_meta(
+			$type,
+			'footnotes',
+			array(
+				'show_in_rest'      => true,
+				'single'            => true,
+				'type'              => 'string',
+				'default'           => '',
+				'revisions_enabled' => post_type_supports( $type, 'revisions' ),
+				'sanitize_callback' => array( self::class, 'sanitizeFootnotes' ),
+				'auth_callback'     => static function ( bool $allowed, string $meta_key, int $object_id, int $user_id ) use ( $type, $content ): bool {
+					if ( $user_id <= 0 ) {
+						return false;
+					}
+					$can_edit = $object_id > 0
+						? user_can( $user_id, 'edit_post', $object_id )
+						: user_can( $user_id, 'edit_' . $type );
+					if ( ! $can_edit ) {
+						return false;
+					}
+					if ( $user_id === get_current_user_id() ) {
+						$collection = CoreAccess::collection( $type );
+						if ( null !== $collection ) {
+							$stored = $object_id > 0 ? Plugin::instance()?->db()->editorRow( $collection, $object_id ) : null;
+							if ( CoreAccess::nativeHiddenFor( $collection, (string) $content, $stored ) ) {
+								return false;
+							}
+						}
+					}
+
+					return true;
+				},
+			)
+		);
+	}
+
+	/** Sanitize the native WordPress `footnotes` JSON post meta array (`[{"id":"...","content":"..."}]`). */
+	public static function sanitizeFootnotes( mixed $value ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match SpacePress camelCase public API.
+		if ( ! is_string( $value ) || '' === trim( $value ) ) {
+			return '';
+		}
+
+		return \SpacePress\Sync\Markdown::encodeFootnotes( \SpacePress\Sync\Markdown::decodeFootnotes( $value ) );
+	}
+
+	/**
 	 * The request's `meta`, read from the JSON body with SpacePress's decoder when there is one: core's
 	 * parser turns `{}` into `[]`, which a json() field keeps apart.
 	 */

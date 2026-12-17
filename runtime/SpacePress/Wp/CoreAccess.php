@@ -614,6 +614,9 @@ final class CoreAccess {
 			};
 			if ( is_array( $data['meta'] ?? null ) ) {
 				unset( $data['meta'][ $col ] );
+				if ( $col === ( $spec['content'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+					unset( $data['meta']['footnotes'] );
+				}
 			}
 		}
 		$response->set_data( $data );
@@ -821,6 +824,9 @@ final class CoreAccess {
 				$spec['slug'] ?? null => self::unset( $prepared, array( 'post_name', 'link', 'guid' ) ),
 				default => $hidden_meta[] = strtolower( remove_accents( $spec['wp']['metaPrefix'] . $col ) ),
 			};
+			if ( $col === ( $spec['content'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+				$hidden_meta[] = 'footnotes';
+			}
 		}
 		if ( array() !== $hidden_taxonomies && is_array( $prepared['terms'] ?? null ) ) {
 			$prepared['terms'] = array_values(
@@ -1028,7 +1034,7 @@ final class CoreAccess {
 		foreach ( array_keys( $hidden ) as $col ) {
 			$ids[] = $spec['wp']['metaPrefix'] . $col;
 			if ( $col === ( $spec['content'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				array_push( $ids, 'post_content', 'post_excerpt' );
+				array_push( $ids, 'post_content', 'post_excerpt', 'footnotes' );
 			}
 			if ( $col === ( $spec['slug'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 				$ids[] = 'post_name';

@@ -148,12 +148,19 @@ final class Routes {
 			foreach ( $data as $field => $value ) {
 				$normalized = \SpacePress\Schema::normalize( $spec['columns'][ $field ], $value, $field, '/fields' . HttpError::seg( $field ) );
 				if ( Canon::json( $normalized ) !== Canon::json( $current['row'][ $field ] ?? null ) ) {
-					$same = false; }
+					$same = false;
+				}
+			}
+			if ( $same && self::footnotes_differ( $spec, $record, $current['row'] ) ) {
+				$same = false;
 			}
 			if ( $same ) {
-				return 'unchanged'; }
-			if ( ( $spec['editor'] ?? true ) || isset( $spec['commerce'] ) || ( $spec['taxonomy'] ?? false ) ) {
-				return 'skipped_existing'; }
+				return 'unchanged';
+			}
+			if ( ( ( $spec['editor'] ?? true ) || isset( $spec['commerce'] ) || ( $spec['taxonomy'] ?? false ) )
+				&& ! self::seed_untouched( $spec, $current ) ) {
+				return 'skipped_existing';
+			}
 		}
 		$decoded = array(
 			'record' => $record,
@@ -163,6 +170,11 @@ final class Routes {
 		if ( $result instanceof Response || $result[0] >= 400 ) {
 			throw new HttpError( 409, 'sync_stale', "Seed record $collection $uid changed while publishing; retry the publish." );
 		}
+		$stored = self::current( $collection, $uid, null );
+		if ( null !== $stored && isset( $stored['digest'] ) ) {
+			self::write_seed_digest( $spec, $stored['row'][ $spec['primaryKey'] ], $stored['digest'] );
+		}
+
 		return null === $current ? 'created' : 'updated';
 	}
 
@@ -259,10 +271,33 @@ final class Routes {
 			}
 			self::raise_missing( $missing );
 		}
+		$content_col     = $spec['content'] ?? null;
+		$write_footnotes = null !== $content_col
+			&& isset( $spec['wp']['postType'] )
+			&& Wire::markdown( $spec )
+			&& array_key_exists( 'body', $record )
+			&& ( null === $current || array_key_exists( $content_col, $data ) );
+		$footnotes_json  = '';
+		if ( $write_footnotes && is_string( $record['body'] ) && '' !== $record['body'] ) {
+			$footnotes_json = Markdown::encodeFootnotes( Markdown::toBlocksWithFootnotes( $record['body'] )['footnotes'] );
+		}
 		// The pipeline authorizes the write itself again.
-		null === $current
-			? db()->insert( $collection, array( 'uid' => $uid ) + $data, false, $viewer )
-			: ( db()->update( $collection, $data, array( $pk => $current['row'][ $pk ] ), true, $viewer )[0] ?? throw HttpError::notFound( "No such $collection row" ) );
+		db()->transaction(
+			static function () use ( $collection, $pk, $uid, $data, $current, $viewer, $write_footnotes, $footnotes_json ): void {
+				if ( null !== $current && $write_footnotes ) {
+					self::write_footnotes( (int) $current['row'][ $pk ], $footnotes_json );
+				}
+				if ( null === $current ) {
+					$inserted = db()->insert( $collection, array( 'uid' => $uid ) + $data, $write_footnotes && '' !== $footnotes_json, $viewer );
+					if ( $write_footnotes && '' !== $footnotes_json && isset( $inserted[0][ $pk ] ) ) {
+						self::write_footnotes( (int) $inserted[0][ $pk ], $footnotes_json );
+					}
+				} else {
+					db()->update( $collection, $data, array( $pk => $current['row'][ $pk ] ), true, $viewer )[0]
+						?? throw HttpError::notFound( "No such $collection row" );
+				}
+			}
+		);
 		// The answer is what a pull by this viewer returns: same read transforms, same digest.
 		$stored = self::current( $collection, $uid, $viewer ) ?? throw new \RuntimeException( "$collection $uid vanished after write" );
 		if ( ! isset( $stored['record'] ) ) {
@@ -356,12 +391,28 @@ final class Routes {
 	}
 
 	private static function convert( array $in, string $ptr ): array {
-		$text = self::text( $in, 'text', $ptr );
+		$text      = self::text( $in, 'text', $ptr );
+		$direction = $in['direction'] ?? null;
+		if ( 'toBlocks' === $direction ) {
+			$converted = Markdown::toBlocksWithFootnotes( $text );
+			$out       = array( 'text' => $converted['blocks'] );
+			if ( array() !== $converted['footnotes'] ) {
+				$out['footnotes'] = $converted['footnotes'];
+			}
+
+			return $out;
+		}
+		if ( 'toMarkdown' === $direction ) {
+			$footnotes = \SpacePress\Seam::toPhp( $in['footnotes'] ?? array() );
+			if ( ! is_array( $footnotes ) && ! is_string( $footnotes ) ) {
+				throw HttpError::invalidInput( 'footnotes must be an array or JSON string', "$ptr/footnotes" );
+			}
+
+			return array( 'text' => Markdown::fromBlocks( $text, $footnotes ) );
+		}
 
 		return array(
-			'text' => match ( $in['direction'] ?? null ) {
-				'toMarkdown' => Markdown::fromBlocks( $text ),
-				'toBlocks' => Markdown::toBlocks( $text ),
+			'text' => match ( $direction ) {
 				'toHtml' => Html::strip( $text ),
 				'fromHtml' => Html::fromHtml( $text ),
 				default => throw HttpError::invalidInput( 'direction must be toMarkdown, toBlocks, toHtml or fromHtml', "$ptr/direction" ),
@@ -499,5 +550,108 @@ final class Routes {
 		}
 
 		return (int) $v;
+	}
+
+	/** True when an incoming Markdown record's footnotes differ from the post's stored `footnotes` meta. */
+	private static function footnotes_differ( array $spec, array $record, array $current_row ): bool {
+		if ( ! isset( $spec['wp']['postType'] ) || ! Wire::markdown( $spec ) || ! array_key_exists( 'body', $record ) ) {
+			return false;
+		}
+		$body     = $record['body'];
+		$incoming = is_string( $body ) && '' !== $body
+			? Markdown::encodeFootnotes( Markdown::toBlocksWithFootnotes( $body )['footnotes'] )
+			: '';
+		$stored   = Markdown::encodeFootnotes( Markdown::decodeFootnotes( Wire::readFootnotes( $spec, $current_row ) ) );
+
+		return $incoming !== $stored;
+	}
+
+	/** Store or clear WordPress's native `footnotes` post meta inside the active write transaction. */
+	private static function write_footnotes( int $post_id, string $footnotes_json ): void {
+		if ( $post_id <= 0 || ! function_exists( 'update_post_meta' ) ) {
+			return;
+		}
+		$plugin = \SpacePress\Wp\Plugin::instance();
+		$write  = static function () use ( $post_id, $footnotes_json ): void {
+			if ( '' === $footnotes_json ) {
+				delete_post_meta( $post_id, 'footnotes' );
+			} else {
+				update_post_meta( $post_id, 'footnotes', wp_slash( $footnotes_json ) );
+			}
+		};
+		if ( null !== $plugin ) {
+			$plugin->connection()->touchPost( $post_id );
+			$plugin->connection()->core( $write );
+		} else {
+			$write();
+		}
+		clean_post_cache( $post_id );
+	}
+
+	/**
+	 * True when the live record still matches the digest written when seed last created or updated it
+	 * (meaning nobody has edited the record in WordPress since the last seed).
+	 *
+	 * @param array{record?: array, digest?: string, row: array} $current
+	 */
+	private static function seed_untouched( array $spec, array $current ): bool {
+		$digest = $current['digest'] ?? null;
+		if ( ! is_string( $digest ) || '' === $digest ) {
+			return false;
+		}
+		$last = self::read_seed_digest( $spec, $current['row'][ $spec['primaryKey'] ] ?? null );
+
+		return '' !== $last && hash_equals( $last, $digest );
+	}
+
+	private static function read_seed_digest( array $spec, mixed $id ): string {
+		if ( ! is_int( $id ) && ! is_numeric( $id ) ) {
+			return '';
+		}
+		$pk  = (int) $id;
+		$key = \SpacePress\Wp\WpPostStore::SEED_DIGEST_META;
+		if ( isset( $spec['wp']['postType'] ) && function_exists( 'get_post_meta' ) ) {
+			$raw = get_post_meta( $pk, $key, true );
+
+			return is_string( $raw ) ? $raw : '';
+		}
+		if ( ( $spec['taxonomy'] ?? false ) && function_exists( 'get_term_meta' ) ) {
+			$raw = get_term_meta( $pk, $key, true );
+
+			return is_string( $raw ) ? $raw : '';
+		}
+
+		return '';
+	}
+
+	private static function write_seed_digest( array $spec, mixed $id, string $digest ): void {
+		if ( ( ! is_int( $id ) && ! is_numeric( $id ) ) || '' === $digest ) {
+			return;
+		}
+		$pk     = (int) $id;
+		$key    = \SpacePress\Wp\WpPostStore::SEED_DIGEST_META;
+		$plugin = \SpacePress\Wp\Plugin::instance();
+		if ( isset( $spec['wp']['postType'] ) && function_exists( 'update_post_meta' ) ) {
+			$write = static fn () => update_post_meta( $pk, $key, $digest );
+			if ( null !== $plugin ) {
+				$plugin->connection()->touchPost( $pk );
+				$plugin->connection()->core( $write );
+			} else {
+				$write();
+			}
+			clean_post_cache( $pk );
+			return;
+		}
+		if ( ( $spec['taxonomy'] ?? false ) && function_exists( 'update_term_meta' ) ) {
+			$taxonomy = (string) ( $spec['wp']['taxonomy'] ?? '' );
+			$write    = static fn () => update_term_meta( $pk, $key, $digest );
+			if ( null !== $plugin ) {
+				$plugin->connection()->touchTerm( $pk, $taxonomy );
+				$plugin->connection()->core( $write );
+			} else {
+				$write();
+			}
+			clean_term_cache( $pk, $taxonomy );
+		}
 	}
 }

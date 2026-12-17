@@ -2405,5 +2405,249 @@ try {
 	kses_init();
 }
 
+// ================================================================ native footnotes meta + sync round-trip + sourceHash seed updates
+
+// 1. Native `footnotes` post meta on revisioned custom richText CPT (`sp_notes`), including REST schema, sanitization, and auth.
+$notes_meta_keys = get_registered_meta_keys( 'post', 'sp_notes' );
+check(
+	'native footnotes meta is registered on revisioned richText CPT with revisions_enabled=true',
+	isset( $notes_meta_keys['footnotes'] )
+	&& true === ( $notes_meta_keys['footnotes']['show_in_rest'] ?? null )
+	&& true === ( $notes_meta_keys['footnotes']['single'] ?? null )
+	&& 'string' === ( $notes_meta_keys['footnotes']['type'] ?? null )
+	&& '' === ( $notes_meta_keys['footnotes']['default'] ?? null )
+	&& true === ( $notes_meta_keys['footnotes']['revisions_enabled'] ?? null ),
+	$notes_meta_keys['footnotes'] ?? null
+);
+eq(
+	'PostMeta::sanitizeFootnotes strips XSS and preserves clean entries',
+	\SpacePress\Wp\PostMeta::sanitizeFootnotes(
+		wp_json_encode(
+			array(
+				array(
+					'id'      => 'fn-1',
+					'content' => 'Safe <script>alert(1)</script><strong>ok</strong>',
+				),
+				array(
+					'id'      => '!!!',
+					'content' => 'dropped',
+				),
+			)
+		)
+	),
+	'[{"id":"fn-1","content":"Safe ' . wp_kses_post( '<script>alert(1)</script>' ) . '<strong>ok</strong>"}]'
+);
+
+// 2. Sync push/pull/convert round-trip with GFM footnotes + native WordPress `footnotes` post meta.
+$fnSyncUid = \SpacePress\Sync\Uid::mint();
+$fnBodyV1  = "Opening sentence[^1] and second point[^src].\n\n[^1]: First footnote with **bold**.\n[^src]: Reference [link](https://example.com/a?x=1&y=2).\n";
+[$fnStatus, $fnCreated] = req(
+	'POST',
+	'/sync/notes',
+	array(
+		'record' => array(
+			'uid'    => $fnSyncUid,
+			'fields' => array(
+				'title'  => 'Footnotes sync',
+				'slug'   => 'footnotes-sync',
+				'status' => 'published',
+			),
+			'body'   => $fnBodyV1,
+		),
+		'expect' => 'absent',
+	)
+);
+eq( 'sync push creates note with GFM footnotes', $fnStatus, 201 );
+$fnRow = $db->findFirst( 'notes', array( 'where' => array( 'uid' => $fnSyncUid ) ) );
+check(
+	'sync push stores native core/footnotes markup and footnotes post meta',
+	str_contains( (string) ( $fnRow['body'] ?? '' ), '<sup data-fn="fn-1" class="fn">' )
+	&& str_contains( (string) ( $fnRow['body'] ?? '' ), '<!-- wp:footnotes /-->' )
+	&& str_contains( (string) get_post_meta( (int) $fnRow['id'], 'footnotes', true ), '"id":"fn-src"' ),
+	array( $fnRow['body'] ?? null, get_post_meta( (int) $fnRow['id'], 'footnotes', true ) )
+);
+$fnPulled = pull( 'notes' )[ $fnSyncUid ] ?? null;
+eq( 'sync pull reconstructs GFM footnotes verbatim with matching digest', array( $fnPulled['record']['body'] ?? null, $fnPulled['digest'] ?? null ), array( $fnBodyV1, $fnCreated['digest'] ?? null ) );
+
+// Updating ONLY the footnote text updates `footnotes` post meta and pulls back the new text.
+$fnBodyV2 = "Opening sentence[^1] and second point[^src].\n\n[^1]: Revised footnote with *italics*.\n[^src]: Reference [link](https://example.com/a?x=1&y=2).\n";
+[$fnUStatus, $fnUpdated] = req(
+	'POST',
+	'/sync/notes',
+	array(
+		'record' => array( 'body' => $fnBodyV2 ) + $fnPulled['record'],
+		'expect' => $fnPulled['digest'],
+	)
+);
+eq( 'sync push updates footnote-only edits cleanly', array( $fnUStatus, $fnUpdated['status'] ?? null ), array( 200, 'applied' ) );
+check( 'footnote-only edit updates stored footnotes post meta', str_contains( (string) get_post_meta( (int) $fnRow['id'], 'footnotes', true ), 'Revised footnote with <em>italics</em>.' ) );
+eq( 'pull returns updated footnote text', pull( 'notes' )[ $fnSyncUid ]['record']['body'] ?? null, $fnBodyV2 );
+
+// Removing footnotes clears `footnotes` post meta.
+[$fnClearStatus] = req(
+	'POST',
+	'/sync/notes',
+	array(
+		'record' => array( 'body' => "No footnotes left.\n" ) + $fnPulled['record'],
+		'expect' => $fnUpdated['digest'],
+	)
+);
+eq( 'removing footnotes via sync clears footnotes post meta', array( $fnClearStatus, get_post_meta( (int) $fnRow['id'], 'footnotes', true ) ), array( 200, '' ) );
+
+// `/sync/notes/convert` supports footnotes on both toBlocks and toMarkdown.
+$convToBlocks = $convert( 'toBlocks', $fnBodyV1 );
+check( 'convert toBlocks returns footnotes alongside blocks', 200 === $convToBlocks[0] && count( $convToBlocks[1]['footnotes'] ?? array() ) === 2, $convToBlocks );
+$convToMd = req(
+	'POST',
+	'/sync/notes/convert',
+	array(
+		'direction' => 'toMarkdown',
+		'text'      => $convToBlocks[1]['text'],
+		'footnotes' => $convToBlocks[1]['footnotes'],
+	)
+);
+eq( 'convert toMarkdown with footnotes round-trips back to GFM', array( $convToMd[0], $convToMd[1]['text'] ?? null ), array( 200, $fnBodyV1 ) );
+
+// Native footnotes meta capability & PostMeta read/write on revisioned custom CPT under CoreAccess.
+$wp->actAs( 'ed' );
+$notes_meta_handler = new \SpacePress\Wp\PostMeta( 'sp_notes', 'notes' );
+eq(
+	'PostMeta::get_value exposes default empty footnotes string on custom richText CPT',
+	$notes_meta_handler->get_value( (int) $fnRow['id'], new \WP_REST_Request( 'GET' ) )['footnotes'] ?? null,
+	''
+);
+eq( 'authorized editor passes edit_post_meta for footnotes', current_user_can( 'edit_post_meta', (int) $fnRow['id'], 'footnotes' ), true );
+$meta_updated = $notes_meta_handler->update_value(
+	array(
+		'footnotes' => wp_json_encode( array( array( 'id' => 'fn-rest', 'content' => 'From REST <em>editor</em>.' ) ) ),
+	),
+	(int) $fnRow['id']
+);
+eq(
+	'PostMeta::update_value writes sanitized footnotes for authorized editor',
+	array( is_wp_error( $meta_updated ), get_post_meta( (int) $fnRow['id'], 'footnotes', true ) ),
+	array( false, '[{"id":"fn-rest","content":"From REST <em>editor</em>."}]' )
+);
+$wp->actAs( null );
+eq( 'anonymous user is denied edit_post_meta for footnotes', current_user_can( 'edit_post_meta', (int) $fnRow['id'], 'footnotes' ), false );
+$wp->actAs( 'au' );
+eq( 'unauthorized author is denied edit_post_meta for footnotes on another row', current_user_can( 'edit_post_meta', (int) $fnRow['id'], 'footnotes' ), false );
+$wp->actAs( null );
+
+// 3. Unified sourceHash-based seeding in Routes::seedRecord(): untouched seeded records update, edited records skip.
+$shUid       = \SpacePress\Sync\Uid::mint();
+$writeShSeed = static function ( string $title, string $body ) use ( $seedDir, $shUid ): void {
+	file_put_contents(
+		"$seedDir/notes.json",
+		wp_json_encode(
+			array(
+				'collection' => 'notes',
+				'format'     => 'md',
+				'records'    => array(
+					array(
+						'uid'    => $shUid,
+						'fields' => array(
+							'title'  => $title,
+							'slug'   => 'seed-hash-note',
+							'status' => 'published',
+						),
+						'body'   => $body,
+					),
+				),
+			)
+		)
+	);
+};
+$shBodyV1 = "Initial seeded text[^a].\n\n[^a]: First seed note.\n";
+$writeShSeed( 'Seed Hash V1', $shBodyV1 );
+$shCreate = \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir );
+eq( 'initial seed creates editable record', $shCreate['notes']['created'] ?? null, 1 );
+$shRow    = $db->findFirst( 'notes', array( 'where' => array( 'uid' => $shUid ) ) );
+$shDigest = (string) get_post_meta( (int) $shRow['id'], \SpacePress\Wp\WpPostStore::SEED_DIGEST_META, true );
+check( 'initial seed records _sp_seed_digest post meta', str_starts_with( $shDigest, 'sha256:' ), $shDigest );
+eq( 're-seeding identical file is unchanged', \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir )['notes']['unchanged'] ?? null, 1 );
+
+// Changing ONLY the footnote definition on an untouched seeded record updates cleanly!
+$shBodyV2 = "Initial seeded text[^a].\n\n[^a]: Updated seed note.\n";
+$writeShSeed( 'Seed Hash V1', $shBodyV2 );
+$shDry = \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir, dry: true );
+eq( 'dry-run reports updated for untouched seeded record without mutating', array( $shDry['notes']['updated'] ?? null, get_post_meta( (int) $shRow['id'], 'footnotes', true ) ), array( 1, '[{"id":"fn-a","content":"First seed note."}]' ) );
+$shUpdateFn = \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir );
+eq(
+	'untouched seeded editable record updates cleanly when only footnote text changes',
+	array( $shUpdateFn['notes']['updated'] ?? null, $shUpdateFn['notes']['skipped_existing'] ?? null, pull( 'notes' )[ $shUid ]['record']['body'] ?? null ),
+	array( 1, 0, $shBodyV2 )
+);
+
+// Changing title and body on an untouched seeded record updates cleanly again!
+$shBodyV3 = "Second seeded body.\n";
+$writeShSeed( 'Seed Hash V3', $shBodyV3 );
+$shUpdateV3 = \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir );
+eq(
+	'untouched seeded editable record updates title/body and clears removed footnotes',
+	array(
+		$shUpdateV3['notes']['updated'] ?? null,
+		$db->findFirst( 'notes', array( 'where' => array( 'uid' => $shUid ) ) )['title'] ?? null,
+		get_post_meta( (int) $shRow['id'], 'footnotes', true ),
+	),
+	array( 1, 'Seed Hash V3', '' )
+);
+
+// Once edited in WordPress, a subsequent seed preserves WordPress's edit and returns skipped_existing!
+$db->update( 'notes', array( 'title' => 'Edited in WordPress' ), array( 'uid' => $shUid ) );
+$writeShSeed( 'Seed Hash V4', "Should not overwrite WP edit.\n" );
+$shSkipped = \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir );
+eq(
+	'edited seeded record is preserved with skipped_existing',
+	array(
+		$shSkipped['notes']['skipped_existing'] ?? null,
+		$shSkipped['notes']['updated'] ?? null,
+		$db->findFirst( 'notes', array( 'where' => array( 'uid' => $shUid ) ) )['title'] ?? null,
+	),
+	array( 1, 0, 'Edited in WordPress' )
+);
+
+// A pre-existing post created directly in WordPress (no _sp_seed_digest) is also preserved with skipped_existing.
+$manualUid = \SpacePress\Sync\Uid::mint();
+$db->insert(
+	'notes',
+	array(
+		'uid'    => $manualUid,
+		'title'  => 'Created in WP',
+		'slug'   => 'created-in-wp',
+		'status' => 'published',
+	)
+);
+file_put_contents(
+	"$seedDir/notes.json",
+	wp_json_encode(
+		array(
+			'collection' => 'notes',
+			'format'     => 'md',
+			'records'    => array(
+				array(
+					'uid'    => $manualUid,
+					'fields' => array(
+						'title'  => 'Seed tries to overwrite',
+						'slug'   => 'created-in-wp',
+						'status' => 'published',
+					),
+					'body'   => "Overwritten?\n",
+				),
+			),
+		)
+	)
+);
+$manualSeed = \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir );
+eq(
+	'record created in WordPress without _sp_seed_digest is preserved with skipped_existing',
+	array(
+		$manualSeed['notes']['skipped_existing'] ?? null,
+		$db->findFirst( 'notes', array( 'where' => array( 'uid' => $manualUid ) ) )['title'] ?? null,
+	),
+	array( 1, 'Created in WP' )
+);
+unlink( "$seedDir/notes.json" );
+
 rmdir( $seedDir );
 finish( 'sync' );

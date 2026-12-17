@@ -72,6 +72,9 @@ final class Plugin {
 			InstallMarker::register();
 		}
 		add_action( 'init', array( $this, 'registerPostTypes' ), 0 );
+		// Re-apply after WordPress core's `register_block_core_footnotes_post_meta` (priority 20)
+		// so every richText collection keeps SpacePress's footnotes default, sanitization, and auth.
+		add_action( 'init', array( $this, 'registerFootnotesMeta' ), 25 );
 		NativePosts::register( $schema );
 		add_action( 'acf/init', array( $this, 'registerFields' ), 5 );
 		if ( ( $this->schema->auth()['collection'] ?? null ) !== null ) {
@@ -1160,8 +1163,16 @@ final class Plugin {
 				$object->show_in_abilities = false;
 			}
 			PostMeta::register( $spec );
+			PostMeta::registerFootnotes( $spec );
 		}
 		$this->register_taxonomies();
+	}
+
+	/** Ensure native WordPress `footnotes` post meta is registered on every richText SpacePress CPT. */
+	public function registerFootnotesMeta(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method naming convention.
+		foreach ( $this->post_backed() as $spec ) {
+			PostMeta::registerFootnotes( $spec );
+		}
 	}
 
 	/**

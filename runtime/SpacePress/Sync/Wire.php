@@ -53,6 +53,9 @@ final class Wire {
 		$spec  = db()->schema()->collection( $collection );
 		$names = self::fieldNames( $spec );
 		$uids  = self::target_uids( $collection, $spec, $rows );
+		if ( self::markdown( $spec ) && isset( $spec['wp']['postType'] ) && array() !== $rows && function_exists( 'update_meta_cache' ) ) {
+			update_meta_cache( 'post', array_map( 'intval', array_column( $rows, $spec['primaryKey'] ) ) );
+		}
 		$out   = array();
 		foreach ( $rows as $row ) {
 			$fields = array();
@@ -239,10 +242,24 @@ final class Wire {
 		return null;
 	}
 
-	private static function markdown( array $spec ): bool {
+	public static function markdown( array $spec ): bool {
 		$content = $spec['content'] ?? null;
 
 		return ( $spec['sync']['format'] ?? null ) === 'md' && null !== $content && ( $spec['columns'][ $content ]['type'] ?? null ) === 'richText';
+	}
+
+	/** Raw stored WordPress `footnotes` post meta string for a post-backed row, or empty string. */
+	public static function readFootnotes( array $spec, array $row ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match fieldNames camelCase API.
+		if ( ( $spec['wp']['postType'] ?? null ) === null || ! function_exists( 'get_post_meta' ) ) {
+			return '';
+		}
+		$id = $row[ $spec['primaryKey'] ] ?? null;
+		if ( ! is_int( $id ) && ! is_numeric( $id ) ) {
+			return '';
+		}
+		$raw = get_post_meta( (int) $id, 'footnotes', true );
+
+		return is_string( $raw ) ? $raw : '';
 	}
 
 	private static function body_out( array $spec, array $row ): ?string {
@@ -250,7 +267,9 @@ final class Wire {
 		if ( null === $content || ! array_key_exists( $content, $row ) || null === $row[ $content ] || '' === $row[ $content ] ) {
 			return null;
 		}
-		$body = self::markdown( $spec ) ? Markdown::fromBlocks( (string) $row[ $content ] ) : (string) $row[ $content ];
+		$body = self::markdown( $spec )
+			? Markdown::fromBlocks( (string) $row[ $content ], self::readFootnotes( $spec, $row ) )
+			: (string) $row[ $content ];
 
 		return '' === $body ? null : $body;
 	}
@@ -266,12 +285,14 @@ final class Wire {
 
 	private static function body_in( array $spec, string $body ): string {
 		if ( ! self::markdown( $spec ) ) {
-			return $body; }
-		$blocks = Markdown::toBlocks( $body );
+			return $body;
+		}
+		$converted = Markdown::toBlocksWithFootnotes( $body );
 		// A Markdown sync record must be readable again before any write or hook runs.
 		// Native page.md blocks use toBlocks directly; nonrepresentable sync content uses *.html.
-		Markdown::fromBlocks( $blocks );
-		return $blocks;
+		Markdown::fromBlocks( $converted['blocks'], $converted['footnotes'] );
+
+		return $converted['blocks'];
 	}
 
 	/** uid of each referenced row, per reference column; rows without one get one now. */

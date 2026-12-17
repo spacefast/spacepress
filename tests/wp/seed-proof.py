@@ -58,7 +58,8 @@ assert rows('posts') == [post], 'spacepress sync after publish creates no duplic
 assert f'uid: {uid}' in (app / 'project/content/posts/hello.md').read_text()
 counts(seed(first), 'posts', unchanged=1)
 
-# A changed editable file is reported; the current site row remains authoritative.
+# An untouched seeded editable file updates cleanly on a later publish; once edited on the site,
+# the site row remains authoritative and the seed reports skipped_existing.
 changed = app / 'edited-seed'
 changed.mkdir()
 for path in first.glob('*.json'):
@@ -66,23 +67,34 @@ for path in first.glob('*.json'):
     value['records'][0]['body'] = 'Changed by a later publish.\n'
     (changed / path.name).write_text(json.dumps(value))
 receipt = seed(changed)
-counts(receipt, 'posts', skipped_existing=1)
+counts(receipt, 'posts', updated=1)
 counts(receipt, 'locked', updated=1)
-assert receipt['warnings'][0]['code'] == 'sp_seed_skipped_existing'
-assert 'spacepress sync' in receipt['warnings'][0]['detail']
-assert rows('posts') == [post]
+assert 'Changed by a later publish.' in rows('posts')[0]['body']
+assert rows('posts')[0]['id'] == post['id']
 assert 'Changed by a later publish.' in rows('locked')[0]['body']
 assert rows('locked')[0]['id'] == locked['id']
+counts(seed(changed), 'posts', unchanged=1)
 counts(seed(changed), 'locked', unchanged=1)
 
+# Once edited in WordPress, a later seed preserves the WordPress edit and emits the warning.
+run(harness, 'wp', 'post', 'update', str(post['id']), '--post_title=Edited on site')
+edited_post = rows('posts')[0]
+assert edited_post['title'] == 'Edited on site', edited_post
+receipt = seed(first)
+counts(receipt, 'posts', skipped_existing=1)
+assert receipt['warnings'][0]['code'] == 'sp_seed_skipped_existing'
+assert 'spacepress sync' in receipt['warnings'][0]['detail']
+assert rows('posts') == [edited_post]
+
 # Adding one file does not update/delete the first one. Removing it on publish deletes nothing.
-new = json.loads((first / 'posts.json').read_text())
+new = json.loads((changed / 'posts.json').read_text())
+new['records'][0]['fields']['title'] = 'Edited on site'
 new['records'].append({'uid': 'zr_00000000000000000002', 'fields': {'title': 'Second', 'slug': 'second'},
                        'body': 'Second post.\n', 'path': 'content/posts/second.md'})
 (changed / 'posts.json').write_text(json.dumps(new))
 counts(seed(changed), 'posts', created=1, unchanged=1)
 assert len(rows('posts')) == 2
-(changed / 'posts.json').write_text((first / 'posts.json').read_text())
+(changed / 'posts.json').write_text(json.dumps({**new, 'records': new['records'][:1]}))
 counts(seed(changed), 'posts', unchanged=1)
 assert len(rows('posts')) == 2, 'seed never deletes absent files'
 

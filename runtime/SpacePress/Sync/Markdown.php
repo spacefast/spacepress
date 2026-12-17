@@ -56,6 +56,114 @@ final class Markdown {
 	);
 
 	public static function toBlocks( string $markdown ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		return self::toBlocksWithFootnotes( $markdown )['blocks'];
+	}
+
+	/**
+	 * Convert Markdown (including GFM footnotes `[^label]` / `[^label]: ...`) into Gutenberg block
+	 * markup plus WordPress's native `footnotes` post meta entries (`[{"id":"...","content":"..."}]`).
+	 *
+	 * @return array{blocks: string, footnotes: list<array{id: string, content: string}>}
+	 */
+	public static function toBlocksWithFootnotes( string $markdown ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match toBlocks naming.
+		$markdown = str_replace( array( "\r\n", "\r" ), "\n", $markdown );
+		if ( trim( $markdown ) === '' ) {
+			return array(
+				'blocks'    => '',
+				'footnotes' => array(),
+			);
+		}
+		if ( ! str_contains( $markdown, '[^' ) ) {
+			return array(
+				'blocks'    => self::to_blocks_raw( $markdown ),
+				'footnotes' => array(),
+			);
+		}
+
+		$extracted = self::extract_gfm_footnotes( $markdown );
+		if ( array() === $extracted['footnotes'] ) {
+			return array(
+				'blocks'    => self::to_blocks_raw( $markdown ),
+				'footnotes' => array(),
+			);
+		}
+
+		$blocks = strtr( self::to_blocks_raw( $extracted['markdown'] ), $extracted['replacements'] );
+		if ( ! self::has_block_name( Blocks::parse( $blocks ), 'core/footnotes' ) ) {
+			$blocks = rtrim( $blocks, "\n" ) . "\n\n<!-- wp:footnotes /-->\n";
+		}
+
+		return array(
+			'blocks'    => $blocks,
+			'footnotes' => $extracted['footnotes'],
+		);
+	}
+
+	/**
+	 * Encode a list of footnote entries (`[['id' => ..., 'content' => ...]]`) into WordPress's native
+	 * `footnotes` post meta JSON string (empty string when empty).
+	 *
+	 * @param list<array{id: string, content: string}> $footnotes
+	 */
+	public static function encodeFootnotes( array $footnotes ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match toBlocks naming.
+		$clean = array();
+		foreach ( $footnotes as $entry ) {
+			if ( ! is_array( $entry ) || ! is_string( $entry['id'] ?? null ) || ! is_string( $entry['content'] ?? null ) ) {
+				continue;
+			}
+			$id = (string) preg_replace( '/[^A-Za-z0-9_:-]/', '', $entry['id'] );
+			if ( '' === $id ) {
+				continue;
+			}
+			$content = function_exists( 'wp_kses_post' ) ? wp_kses_post( $entry['content'] ) : $entry['content'];
+			$clean[] = array(
+				'id'      => $id,
+				'content' => $content,
+			);
+		}
+		if ( array() === $clean ) {
+			return '';
+		}
+		$flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
+
+		return function_exists( 'wp_json_encode' )
+			? (string) wp_json_encode( $clean, $flags )
+			: (string) json_encode( $clean, $flags );
+	}
+
+	/**
+	 * Normalize WordPress's native `footnotes` post meta (JSON string or decoded list) into a clean
+	 * list of `{id, content}` entries.
+	 *
+	 * @param array|string $footnotes
+	 * @return list<array{id: string, content: string}>
+	 */
+	public static function decodeFootnotes( array|string $footnotes ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match toBlocks naming.
+		if ( is_string( $footnotes ) ) {
+			if ( '' === trim( $footnotes ) ) {
+				return array();
+			}
+			$decoded = json_decode( $footnotes, true );
+			if ( ! is_array( $decoded ) ) {
+				return array();
+			}
+			$footnotes = $decoded;
+		}
+		$out = array();
+		foreach ( $footnotes as $entry ) {
+			if ( ! is_array( $entry ) || ! is_string( $entry['id'] ?? null ) || '' === $entry['id'] || ! is_string( $entry['content'] ?? null ) ) {
+				continue;
+			}
+			$out[] = array(
+				'id'      => $entry['id'],
+				'content' => $entry['content'],
+			);
+		}
+
+		return $out;
+	}
+
+	private static function to_blocks_raw( string $markdown ): string {
 		$markdown = str_replace( array( "\r\n", "\r" ), "\n", $markdown );
 		if ( trim( $markdown ) === '' ) {
 			return '';
@@ -84,7 +192,7 @@ final class Markdown {
 					'',
 					array_map(
 						static fn ( array $block ): string => null === $block['blockName']
-						? self::toBlocks( str_replace( $marker, '<!--', $block['innerHTML'] ) )
+						? self::to_blocks_raw( str_replace( $marker, '<!--', $block['innerHTML'] ) )
 						: serialize_block( self::hydrate_native_block( $block, $marker ) ),
 						$native
 					)
@@ -109,16 +217,32 @@ final class Markdown {
 	}
 
 	/**
-	 * Stored blocks → lossless Markdown.
+	 * Stored blocks (+ optional WordPress `footnotes` post meta) → lossless Markdown.
 	 *
 	 * Plain prose blocks convert to Markdown; core container blocks (`core/columns`, `core/column`,
 	 * `core/buttons`, `core/cover`, `core/gallery`, `core/group`, `core/details`, `core/media-text`)
 	 * preserve their wrapper markup/attributes while converting their inner blocks to editable Markdown;
 	 * `core/button`, `core/embed`, `core/html`, unknown/third-party blocks, and any block whose extra
 	 * attributes would be lost by pure Markdown syntax are preserved losslessly as verbatim
-	 * `<!-- wp:... -->` blocks.
+	 * `<!-- wp:... -->` blocks. When `$footnotes` is supplied, native `<sup data-fn="...">` references
+	 * and `core/footnotes` round-trip as GFM `[^label]` / `[^label]: ...` footnotes.
 	 */
-	public static function fromBlocks( string $blocks ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+	public static function fromBlocks( string $blocks, array|string $footnotes = array() ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( trim( $blocks ) === '' ) {
+			return '';
+		}
+		$fn_list = self::decodeFootnotes( $footnotes );
+		if ( array() !== $fn_list && str_contains( $blocks, 'data-fn=' ) ) {
+			$converted = self::from_blocks_with_footnotes( $blocks, $fn_list );
+			if ( null !== $converted ) {
+				return $converted;
+			}
+		}
+
+		return self::from_blocks_core( $blocks );
+	}
+
+	private static function from_blocks_core( string $blocks ): string {
 		if ( trim( $blocks ) === '' ) {
 			return '';
 		}
@@ -126,11 +250,11 @@ final class Markdown {
 		if ( \SpacePress\Content\Blocks::has( $parsed ) ) {
 			// Component blocks are tags; the Markdown around and inside them is written as usual,
 			// each run of other blocks through this same lossless conversion.
-			$markdown = \SpacePress\Content\Blocks::fromBlocks( $parsed, static fn ( string $run ): string => self::fromBlocks( $run ) );
+			$markdown = \SpacePress\Content\Blocks::fromBlocks( $parsed, static fn ( string $run ): string => self::from_blocks_core( $run ) );
 			// Compared with the blocks as written back: a required field a block saved before it was
 			// required lacks is filled with its empty value, which is no loss.
 			$expected = Blocks::serialize( \SpacePress\Content\Blocks::completed( $parsed ) );
-			$lost     = self::first_loss( self::key( self::toBlocks( $markdown ) ), self::key( self::normalize_toolkit_markup( $expected ) ) );
+			$lost     = self::first_loss( self::key( self::to_blocks_raw( $markdown ) ), self::key( self::normalize_toolkit_markup( $expected ) ) );
 			if ( null !== $lost ) {
 				throw new HttpError( 422, 'not_representable', "$lost can't be written as Markdown; use *.html" );
 			}
@@ -179,7 +303,7 @@ final class Markdown {
 			return '';
 		}
 		$markdown = implode( "\n\n", $pieces ) . "\n";
-		$reparsed = self::key( self::toBlocks( $markdown ) );
+		$reparsed = self::key( self::to_blocks_raw( $markdown ) );
 		if ( ! self::is_lossless( $reparsed, $blocks ) ) {
 			// Fall back to verbatim serialization only if it passes the same losslessness check.
 			$verbatim_pieces = array();
@@ -190,7 +314,7 @@ final class Markdown {
 				$verbatim_pieces[] = trim( serialize_block( $block ) );
 			}
 			$verbatim = implode( "\n\n", $verbatim_pieces ) . "\n";
-			$checked  = self::key( self::toBlocks( $verbatim ) );
+			$checked  = self::key( self::to_blocks_raw( $verbatim ) );
 			if ( self::is_lossless( $checked, $blocks ) ) {
 				return $verbatim;
 			}
@@ -222,7 +346,7 @@ final class Markdown {
 			// The producer ends on a blank line; a file ends on one newline. Both read back as the same blocks.
 			// The producer also closes every quote with empty `> ` lines; the gate below proves dropping them is lossless.
 			$markdown = rtrim( (string) preg_replace( '/(?:^>[> ]*\n)+(?=\n|\z)/m', '', self::produce( $blocks ) ), "\n" ) . "\n";
-			$reparsed = self::key( self::toBlocks( $markdown ) );
+			$reparsed = self::key( self::to_blocks_raw( $markdown ) );
 			if ( self::is_lossless( $reparsed, $blocks ) ) {
 				return $markdown;
 			}
@@ -266,7 +390,7 @@ final class Markdown {
 		if ( '' === $open || '' === $close ) {
 			return $verbatim;
 		}
-		$inner_md = trim( self::fromBlocks( Blocks::serialize( $inner ) ), "\n" );
+		$inner_md = trim( self::from_blocks_core( Blocks::serialize( $inner ) ), "\n" );
 		if ( '' === $inner_md ) {
 			return $verbatim;
 		}
@@ -276,7 +400,7 @@ final class Markdown {
 		$attr_json = array() === $attrs ? '' : ' ' . serialize_block_attributes( $attrs );
 		$candidate = "<!-- wp:{$short}{$attr_json} -->\n{$open}\n\n{$inner_md}\n\n{$close}\n<!-- /wp:{$short} -->";
 		// Verify this container representation round-trips losslessly; otherwise fall back verbatim.
-		$reparsed = self::key( self::toBlocks( $candidate ) );
+		$reparsed = self::key( self::to_blocks_raw( $candidate ) );
 		if ( ! self::is_lossless( $reparsed, $verbatim ) ) {
 			return $verbatim;
 		}
@@ -468,7 +592,7 @@ final class Markdown {
 	 * @return list<array>
 	 */
 	private static function parse_inner_markdown( string $markdown ): array {
-		$serialized = self::toBlocks( $markdown );
+		$serialized = self::to_blocks_raw( $markdown );
 		if ( '' === trim( $serialized ) ) {
 			return array();
 		}
@@ -993,5 +1117,569 @@ final class Markdown {
 		}
 
 		return $value;
+	}
+
+	// ================================================================ GFM footnotes ⇄ core/footnotes
+
+	/**
+	 * Extract GFM footnote definitions (`[^label]: ...`) and inline references (`[^label]`) outside
+	 * code fences, indented code blocks, inline code spans, and native `core/code`/`core/html` blocks.
+	 *
+	 * @return array{markdown: string, replacements: array<string, string>, footnotes: list<array{id: string, content: string}>}
+	 */
+	private static function extract_gfm_footnotes( string $markdown ): array {
+		$lines       = explode( "\n", $markdown );
+		$count       = count( $lines );
+		$definitions = array();
+		$def_lines   = array();
+		$fence       = null;
+		$opaque      = null;
+		$prev_blank  = true;
+		$in_indented = false;
+
+		for ( $i = 0; $i < $count; $i++ ) {
+			$line = $lines[ $i ];
+			$next = \SpacePress\Content\Code::fence( $line, $fence );
+			if ( null !== $fence || null !== $next ) {
+				$fence       = $next;
+				$prev_blank  = false;
+				$in_indented = false;
+				continue;
+			}
+			$opaque = self::track_opaque_block( $line, $opaque );
+			if ( null !== $opaque ) {
+				$prev_blank  = false;
+				$in_indented = false;
+				continue;
+			}
+			$is_blank = '' === trim( $line );
+			if ( $is_blank ) {
+				$prev_blank  = true;
+				$in_indented = false;
+				continue;
+			}
+			if ( ( $prev_blank || $in_indented ) && preg_match( '/^(?: {4}|\t)/', $line ) === 1 ) {
+				$in_indented = true;
+				$prev_blank  = false;
+				continue;
+			}
+			$in_indented = false;
+			$prev_blank  = false;
+
+			if ( preg_match( '/^ {0,3}\[\^([^\s\]]+)\]:(?:[ \t]+(.*)|[ \t]*)$/', $line, $m ) === 1 ) {
+				$label = $m[1];
+				$start = $i;
+				$body  = array( $m[2] ?? '' );
+				$end   = $i;
+				while ( $end + 1 < $count ) {
+					$peek = $lines[ $end + 1 ];
+					if ( preg_match( '/^(?: {2,}|\t)/', $peek ) === 1 ) {
+						++$end;
+						$body[] = (string) preg_replace( '/^(?: {1,4}|\t)/', '', $peek );
+						continue;
+					}
+					if ( '' === trim( $peek ) ) {
+						$look = $end + 1;
+						while ( $look < $count && '' === trim( $lines[ $look ] ) ) {
+							++$look;
+						}
+						if ( $look < $count && preg_match( '/^(?: {4}|\t)/', $lines[ $look ] ) === 1
+							&& preg_match( '/^ {0,3}\[\^([^\s\]]+)\]:/', $lines[ $look ] ) !== 1 ) {
+							for ( $b = $end + 1; $b < $look; $b++ ) {
+								$body[] = '';
+							}
+							$end    = $look;
+							$body[] = (string) preg_replace( '/^(?: {4}|\t)/', '', $lines[ $look ] );
+							continue;
+						}
+					}
+					break;
+				}
+				if ( ! isset( $definitions[ $label ] ) ) {
+					$definitions[ $label ] = array(
+						'start' => $start,
+						'end'   => $end,
+						'raw'   => trim( implode( "\n", $body ) ),
+					);
+				}
+				for ( $j = $start; $j <= $end; $j++ ) {
+					$def_lines[ $j ] = $label;
+				}
+				$i = $end;
+			}
+		}
+
+		if ( array() === $definitions ) {
+			return array(
+				'markdown'     => $markdown,
+				'replacements' => array(),
+				'footnotes'    => array(),
+			);
+		}
+
+		$prefix = 'SPFN' . substr( hash( 'sha256', $markdown ), 0, 12 ) . 'X';
+		while ( str_contains( $markdown, $prefix ) ) {
+			$prefix .= 'X';
+		}
+
+		$used_ids      = array();
+		$label_meta    = array();
+		$ordered       = array();
+		$replacements  = array();
+		$token_counter = 0;
+		$fence         = null;
+		$opaque        = null;
+		$prev_blank    = true;
+		$in_indented   = false;
+		$rewritten     = $lines;
+
+		for ( $i = 0; $i < $count; $i++ ) {
+			$line = $lines[ $i ];
+			if ( isset( $def_lines[ $i ] ) ) {
+				continue;
+			}
+			$next = \SpacePress\Content\Code::fence( $line, $fence );
+			if ( null !== $fence || null !== $next ) {
+				$fence       = $next;
+				$prev_blank  = false;
+				$in_indented = false;
+				continue;
+			}
+			$opaque = self::track_opaque_block( $line, $opaque );
+			if ( null !== $opaque ) {
+				$prev_blank  = false;
+				$in_indented = false;
+				continue;
+			}
+			if ( '' === trim( $line ) ) {
+				$prev_blank  = true;
+				$in_indented = false;
+				continue;
+			}
+			if ( ( $prev_blank || $in_indented ) && preg_match( '/^(?: {4}|\t)/', $line ) === 1 ) {
+				$in_indented = true;
+				$prev_blank  = false;
+				continue;
+			}
+			$in_indented = false;
+			$prev_blank  = false;
+
+			if ( ! str_contains( $line, '[^' ) ) {
+				continue;
+			}
+
+			// Mask inline code spans so `[^label]` inside backticks stays literal.
+			$code_spans = array();
+			$masked     = (string) preg_replace_callback(
+				'/(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/',
+				static function ( array $m ) use ( &$code_spans, $prefix ): string {
+					$key                = $prefix . 'CODE' . count( $code_spans ) . 'Z';
+					$code_spans[ $key ] = $m[0];
+
+					return $key;
+				},
+				$line
+			);
+
+			$replaced = (string) preg_replace_callback(
+				'/(?<!\\\\)\[\^([^\s\]]+)\](?!:|\()/',
+				static function ( array $m ) use ( $definitions, &$used_ids, &$label_meta, &$ordered, &$replacements, &$token_counter, $prefix ): string {
+					$label = $m[1];
+					if ( ! isset( $definitions[ $label ] ) ) {
+						return $m[0];
+					}
+					if ( ! isset( $label_meta[ $label ] ) ) {
+						$id                   = self::footnote_id( $label, $used_ids );
+						$used_ids[ $id ]      = true;
+						$num                  = count( $ordered ) + 1;
+						$label_meta[ $label ] = array(
+							'id'  => $id,
+							'num' => $num,
+						);
+						$ordered[]            = $label;
+					}
+					$meta                   = $label_meta[ $label ];
+					$token                  = $prefix . $token_counter . 'Z';
+					++$token_counter;
+					$replacements[ $token ] = '<sup data-fn="' . $meta['id'] . '" class="fn"><a href="#' . $meta['id'] . '" id="' . $meta['id'] . '-link">' . $meta['num'] . '</a></sup>';
+
+					return $token;
+				},
+				$masked
+			);
+
+			if ( array() !== $code_spans ) {
+				$replaced = strtr( $replaced, $code_spans );
+			}
+			$rewritten[ $i ] = $replaced;
+		}
+
+		if ( array() === $ordered ) {
+			return array(
+				'markdown'     => $markdown,
+				'replacements' => array(),
+				'footnotes'    => array(),
+			);
+		}
+
+		// Drop ONLY the definitions that were referenced; keep any unreferenced definitions verbatim.
+		$keep_lines = array();
+		for ( $i = 0; $i < $count; $i++ ) {
+			if ( isset( $def_lines[ $i ] ) && isset( $label_meta[ $def_lines[ $i ] ] ) ) {
+				continue;
+			}
+			$keep_lines[] = $rewritten[ $i ];
+		}
+		$body_md = rtrim( implode( "\n", $keep_lines ), "\n" );
+		if ( '' !== $body_md ) {
+			$body_md .= "\n";
+		}
+
+		$footnotes = array();
+		foreach ( $ordered as $label ) {
+			$footnotes[] = array(
+				'id'      => $label_meta[ $label ]['id'],
+				'content' => self::footnote_html( $definitions[ $label ]['raw'] ),
+			);
+		}
+
+		return array(
+			'markdown'     => $body_md,
+			'replacements' => $replacements,
+			'footnotes'    => $footnotes,
+		);
+	}
+
+	/** Track native opaque `core/code` and `core/html` comment ranges line by line. */
+	private static function track_opaque_block( string $line, ?string $current ): ?string {
+		if ( null !== $current ) {
+			return str_contains( $line, "<!-- /wp:$current -->" ) ? null : $current;
+		}
+		if ( preg_match( '/<!--\s+wp:(code|html)\b/', $line, $m ) === 1 ) {
+			$name = $m[1];
+			if ( ! str_contains( $line, "<!-- /wp:$name -->" ) && preg_match( '/\/-->/', $line ) !== 1 ) {
+				return $name;
+			}
+		}
+
+		return null;
+	}
+
+	/** @param array<string, true> $used_ids */
+	private static function footnote_id( string $label, array $used_ids ): string {
+		$base = preg_match( '/^[A-Za-z0-9_-]+$/', $label ) === 1
+			? 'fn-' . $label
+			: 'fn-' . substr( hash( 'sha256', $label ), 0, 12 );
+		$id   = $base;
+		$n    = 2;
+		while ( isset( $used_ids[ $id ] ) ) {
+			$id = $base . '-' . $n;
+			++$n;
+		}
+
+		return $id;
+	}
+
+	/** Convert a footnote definition's Markdown into sanitized inline HTML for WordPress `footnotes` meta. */
+	private static function footnote_html( string $markdown ): string {
+		$markdown = trim( $markdown );
+		if ( '' === $markdown ) {
+			return '';
+		}
+		$blocks = Blocks::parse( self::to_blocks_raw( $markdown ) );
+		$parts  = array();
+		foreach ( $blocks as $block ) {
+			$html = trim( Blocks::innerHtml( $block ) );
+			if ( '' === $html ) {
+				continue;
+			}
+			if ( 'core/paragraph' === ( $block['blockName'] ?? null ) && preg_match( '/\A<p(?:\s[^>]*)?>([\s\S]*)<\/p>\z/i', $html, $m ) === 1 ) {
+				$parts[] = $m[1];
+			} else {
+				$parts[] = $html;
+			}
+		}
+		$joined = implode( '<br><br>', $parts );
+
+		return function_exists( 'wp_kses_post' ) ? wp_kses_post( $joined ) : $joined;
+	}
+
+	/** Convert a WordPress `footnotes` meta HTML string back to GFM footnote definition Markdown. */
+	private static function footnote_markdown( string $html ): string {
+		$html = trim( $html );
+		if ( '' === $html ) {
+			return '';
+		}
+		$wrapped   = "<!-- wp:paragraph -->\n<p>" . $html . "</p>\n<!-- /wp:paragraph -->";
+		$candidate = self::try_pure_markdown( $wrapped );
+		$md        = null !== $candidate ? trim( $candidate ) : trim( HtmlMarkdown::convert( '<p>' . $html . '</p>' ) );
+
+		return str_replace( "\n", "\n    ", $md );
+	}
+
+	/** @param list<array{id: string, content: string}> $fn_list */
+	private static function from_blocks_with_footnotes( string $blocks, array $fn_list ): ?string {
+		$fn_map = array();
+		foreach ( $fn_list as $entry ) {
+			$fn_map[ $entry['id'] ] = $entry['content'];
+		}
+		$prefix = 'SPFNREF' . substr( hash( 'sha256', $blocks ), 0, 12 ) . 'X';
+		while ( str_contains( $blocks, $prefix ) ) {
+			$prefix .= 'X';
+		}
+
+		$used_labels    = array();
+		$ordered_labels = array();
+		$token_to_md    = array();
+		$token_counter  = 0;
+
+		$parsed     = Blocks::parse( $blocks );
+		$sub_parsed = array();
+		foreach ( $parsed as $block ) {
+			$sub_parsed[] = self::replace_footnote_sups(
+				$block,
+				$fn_map,
+				$prefix,
+				$used_labels,
+				$ordered_labels,
+				$token_to_md,
+				$token_counter
+			);
+		}
+		if ( array() === $ordered_labels ) {
+			return null;
+		}
+
+		// Drop a trailing default `<!-- wp:footnotes /-->` (with no custom attrs) because
+		// toBlocksWithFootnotes() re-emits it automatically. Keep positioned or styled footnotes blocks.
+		$last_non_empty = null;
+		foreach ( $sub_parsed as $idx => $block ) {
+			if ( null !== ( $block['blockName'] ?? null ) || '' !== trim( (string) ( $block['innerHTML'] ?? '' ) ) ) {
+				$last_non_empty = $idx;
+			}
+		}
+		if ( null !== $last_non_empty
+			&& 'core/footnotes' === ( $sub_parsed[ $last_non_empty ]['blockName'] ?? null )
+			&& array() === ( $sub_parsed[ $last_non_empty ]['attrs'] ?? array() ) ) {
+			unset( $sub_parsed[ $last_non_empty ] );
+			$sub_parsed = array_values( $sub_parsed );
+		}
+
+		$body_md = self::from_blocks_core( Blocks::serialize( $sub_parsed ) );
+		$body_md = strtr( $body_md, $token_to_md );
+
+		$defs = array();
+		foreach ( $ordered_labels as $id => $label ) {
+			$content = self::footnote_markdown( $fn_map[ $id ] );
+			$defs[]  = '' === $content ? "[^$label]:" : "[^$label]: $content";
+		}
+		$markdown = rtrim( $body_md, "\n" ) . "\n\n" . implode( "\n", $defs ) . "\n";
+
+		$reparsed = self::toBlocksWithFootnotes( $markdown );
+		if ( ! self::footnotes_lossless( $reparsed['blocks'], $reparsed['footnotes'], $blocks, $fn_map ) ) {
+			return null;
+		}
+
+		return $markdown;
+	}
+
+	/**
+	 * @param array<string, string> $fn_map
+	 * @param array<string, true>   $used_labels
+	 * @param array<string, string> $ordered_labels
+	 * @param array<string, string> $token_to_md
+	 */
+	private static function replace_footnote_sups(
+		array $block,
+		array $fn_map,
+		string $prefix,
+		array &$used_labels,
+		array &$ordered_labels,
+		array &$token_to_md,
+		int &$token_counter,
+	): array {
+		$name = $block['blockName'] ?? null;
+		if ( in_array( $name, array( 'core/code', 'core/html' ), true ) ) {
+			return $block;
+		}
+		$inner = array();
+		foreach ( $block['innerBlocks'] ?? array() as $child ) {
+			$inner[] = self::replace_footnote_sups(
+				$child,
+				$fn_map,
+				$prefix,
+				$used_labels,
+				$ordered_labels,
+				$token_to_md,
+				$token_counter
+			);
+		}
+		$block['innerBlocks'] = $inner;
+		if ( is_array( $block['innerContent'] ?? null ) ) {
+			$changed = false;
+			$chunks  = array();
+			foreach ( $block['innerContent'] as $chunk ) {
+				if ( ! is_string( $chunk ) || ! str_contains( $chunk, 'data-fn=' ) ) {
+					$chunks[] = $chunk;
+					continue;
+				}
+				$updated = (string) preg_replace_callback(
+					'/<sup\b[^>]*>[\s\S]*?<\/sup>/i',
+					static function ( array $m ) use ( $fn_map, $prefix, &$used_labels, &$ordered_labels, &$token_to_md, &$token_counter ): string {
+						$tags = new Tags( $m[0] );
+						if ( ! $tags->next_tag( 'SUP' ) ) {
+							return $m[0];
+						}
+						$id = $tags->get_attribute( 'data-fn' );
+						if ( ! is_string( $id ) || ! isset( $fn_map[ $id ] ) ) {
+							return $m[0];
+						}
+						if ( ! isset( $ordered_labels[ $id ] ) ) {
+							$ordered_labels[ $id ] = self::footnote_label( $id, $used_labels );
+						}
+						$token                 = $prefix . $token_counter . 'Z';
+						++$token_counter;
+						$token_to_md[ $token ] = '[^' . $ordered_labels[ $id ] . ']';
+
+						return $token;
+					},
+					$chunk
+				);
+				if ( $updated !== $chunk ) {
+					$changed = true;
+				}
+				$chunks[] = $updated;
+			}
+			if ( $changed ) {
+				$block['innerContent'] = $chunks;
+				$block['innerHTML']    = implode( '', array_filter( $chunks, 'is_string' ) );
+			}
+		}
+
+		return $block;
+	}
+
+	/** @param array<string, true> $used_labels */
+	private static function footnote_label( string $id, array &$used_labels ): string {
+		$candidate = str_starts_with( $id, 'fn-' ) ? substr( $id, 3 ) : $id;
+		$is_uuid   = preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $candidate ) === 1;
+		if ( ! $is_uuid && preg_match( '/^[A-Za-z0-9_-]+$/', $candidate ) === 1 && ! isset( $used_labels[ $candidate ] ) ) {
+			$used_labels[ $candidate ] = true;
+
+			return $candidate;
+		}
+		$n = 1;
+		while ( isset( $used_labels[ (string) $n ] ) ) {
+			++$n;
+		}
+		$label                 = (string) $n;
+		$used_labels[ $label ] = true;
+
+		return $label;
+	}
+
+	/**
+	 * True when `$reparsed_blocks` + `$reparsed_fns` preserve the same document structure and
+	 * footnote contents as `$orig_blocks` + `$orig_fn_map`, normalizing opaque footnote IDs
+	 * (such as Gutenberg UUIDs) by first-reference order.
+	 *
+	 * @param list<array{id: string, content: string}> $reparsed_fns
+	 * @param array<string, string>                    $orig_fn_map
+	 */
+	private static function footnotes_lossless( string $reparsed_blocks, array $reparsed_fns, string $orig_blocks, array $orig_fn_map ): bool {
+		[$canon_reparsed, $reparsed_order] = self::canonicalize_footnote_anchors( $reparsed_blocks );
+		[$canon_orig, $orig_order]         = self::canonicalize_footnote_anchors( $orig_blocks );
+
+		if ( ! self::is_lossless( self::key( $canon_reparsed ), $canon_orig ) ) {
+			return false;
+		}
+		if ( count( $reparsed_order ) !== count( $orig_order ) ) {
+			return false;
+		}
+		$reparsed_map = array();
+		foreach ( $reparsed_fns as $entry ) {
+			$reparsed_map[ $entry['id'] ] = $entry['content'];
+		}
+		foreach ( $orig_order as $i => $orig_id ) {
+			$reparsed_id = $reparsed_order[ $i ];
+			if ( ! isset( $reparsed_map[ $reparsed_id ], $orig_fn_map[ $orig_id ] ) ) {
+				return false;
+			}
+			if ( self::html_key( $reparsed_map[ $reparsed_id ] ) !== self::html_key( $orig_fn_map[ $orig_id ] ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Normalize `<sup data-fn="...">` anchors to deterministic slot IDs (`sp-fn-1`, `sp-fn-2`, ...)
+	 * by order of first reference, returning `[canonicalBlocks, orderedOriginalIds]`.
+	 *
+	 * @return array{0: string, 1: list<string>}
+	 */
+	private static function canonicalize_footnote_anchors( string $blocks ): array {
+		$slot_by_id = array();
+		$order      = array();
+		$parsed     = Blocks::parse( $blocks );
+		$walk       = static function ( array $block ) use ( &$walk, &$slot_by_id, &$order ): array {
+			if ( in_array( $block['blockName'] ?? null, array( 'core/code', 'core/html' ), true ) ) {
+				return $block;
+			}
+			$block['innerBlocks'] = array_map( $walk, $block['innerBlocks'] ?? array() );
+			if ( is_array( $block['innerContent'] ?? null ) ) {
+				$chunks = array();
+				foreach ( $block['innerContent'] as $chunk ) {
+					if ( ! is_string( $chunk ) || ! str_contains( $chunk, 'data-fn=' ) ) {
+						$chunks[] = $chunk;
+						continue;
+					}
+					$chunks[] = (string) preg_replace_callback(
+						'/<sup\b[^>]*>[\s\S]*?<\/sup>/i',
+						static function ( array $m ) use ( &$slot_by_id, &$order ): string {
+							$tags = new Tags( $m[0] );
+							if ( ! $tags->next_tag( 'SUP' ) ) {
+								return $m[0];
+							}
+							$id = $tags->get_attribute( 'data-fn' );
+							if ( ! is_string( $id ) || '' === $id ) {
+								return $m[0];
+							}
+							if ( ! isset( $slot_by_id[ $id ] ) ) {
+								$slot_by_id[ $id ] = count( $order ) + 1;
+								$order[]           = $id;
+							}
+							$slot = $slot_by_id[ $id ];
+							$sid  = 'sp-fn-' . $slot;
+
+							return '<sup data-fn="' . $sid . '" class="fn"><a href="#' . $sid . '" id="' . $sid . '-link">' . $slot . '</a></sup>';
+						},
+						$chunk
+					);
+				}
+				$block['innerContent'] = $chunks;
+				$block['innerHTML']    = implode( '', array_filter( $chunks, 'is_string' ) );
+			}
+
+			return $block;
+		};
+		$normalized = array_map( $walk, $parsed );
+
+		return array( Blocks::serialize( $normalized ), $order );
+	}
+
+	/** @param list<array> $blocks */
+	private static function has_block_name( array $blocks, string $target ): bool {
+		foreach ( $blocks as $block ) {
+			if ( ( $block['blockName'] ?? null ) === $target ) {
+				return true;
+			}
+			if ( self::has_block_name( $block['innerBlocks'] ?? array(), $target ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 }

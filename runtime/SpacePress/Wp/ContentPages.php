@@ -216,7 +216,9 @@ final class ContentPages {
 				continue;
 			}
 			try {
-				$content = Markdown::toBlocks( (string) ( $bodies[ $route ] ?? '' ) );
+				$converted = Markdown::toBlocksWithFootnotes( (string) ( $bodies[ $route ] ?? '' ) );
+				$content   = $converted['blocks'];
+				$footnotes = Markdown::encodeFootnotes( $converted['footnotes'] );
 			} catch ( \SpacePress\HttpError $error ) {
 				// The same file fails the same way on every request: report it once per build.
 				error_log( "[spacepress] $file was not stored: " . $error->getMessage() );
@@ -237,6 +239,11 @@ final class ContentPages {
 					'meta_input'     => array( self::META => $route ),
 				)
 			);
+			if ( '' !== $footnotes ) {
+				update_post_meta( $id, 'footnotes', wp_slash( $footnotes ) );
+			} elseif ( $post instanceof \WP_Post ) {
+				delete_post_meta( $id, 'footnotes' );
+			}
 			$state['pages'][ $route ] = array(
 				'post'       => $id,
 				'applied'    => $history,
@@ -317,7 +324,16 @@ final class ContentPages {
 
 	/** What an editor can change: any difference from the stored value means the site edited it. */
 	private static function fingerprint( ?\WP_Post $post ): string {
-		return null === $post ? '' : substr( hash( 'sha256', (string) wp_json_encode( array( $post->post_title, $post->post_excerpt, $post->post_content, $post->post_status ) ) ), 0, 16 );
+		if ( null === $post ) {
+			return '';
+		}
+		$parts     = array( $post->post_title, $post->post_excerpt, $post->post_content, $post->post_status );
+		$footnotes = (string) get_post_meta( $post->ID, 'footnotes', true );
+		if ( '' !== $footnotes ) {
+			$parts[] = $footnotes;
+		}
+
+		return substr( hash( 'sha256', (string) wp_json_encode( $parts ) ), 0, 16 );
 	}
 
 	/** Scope automatic source export to editable, published, unprotected app pages. */
@@ -361,13 +377,13 @@ final class ContentPages {
 		foreach ( $fields + $page['fixed'] as $name => $value ) {
 			$text .= $name . ': ' . wp_json_encode( $value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . "\n";
 		}
-		return $text . "---\n\n" . self::source_body( $post->post_content );
+		return $text . "---\n\n" . self::source_body( $post->post_content, (string) get_post_meta( $post->ID, 'footnotes', true ) );
 	}
 
 	/** Serialized blocks can contain Markdown too. Only use them if a rebuild preserves the document. */
-	private static function source_body( string $blocks ): string {
+	private static function source_body( string $blocks, string $footnotes = '' ): string {
 		try {
-			$body = Markdown::fromBlocks( $blocks );
+			$body = Markdown::fromBlocks( $blocks, $footnotes );
 			// The page compiler consumes an opening H1 equal to the title.
 			if ( ! preg_match( '/^\s*# /', $body ) ) {
 				return $body;

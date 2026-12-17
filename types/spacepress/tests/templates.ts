@@ -1,5 +1,5 @@
 // `export const template` and <TemplatePart> (docs/pages.md "Block templates").
-import { collection, extend, f, table, type BlockTemplateEntry, type BlockTemplateLock } from "spacepress";
+import { collection, extend, f, table, taxonomy, type BlockTemplateEntry, type BlockTemplateLock } from "spacepress";
 import { TemplatePart, type Template } from "spacepress/app";
 
 export const theme: Template = "theme";
@@ -12,10 +12,16 @@ export const header = TemplatePart({ slug: "header", tagName: "header" });
 // @ts-expect-error a part needs its slug
 export const missing = TemplatePart({ tagName: "header" });
 
+declare function QuickAnswer(props: { heading: string }): unknown;
+declare function Divider(): unknown;
+
 const starter: readonly BlockTemplateEntry[] = [
   "core/paragraph",
+  Divider,
+  QuickAnswer,
   ["core/heading", { level: 2, placeholder: "Overview" }],
-  ["Callout", { tone: "info" }, ["core/paragraph", ["core/footnotes"]]],
+  [QuickAnswer, { heading: "Summary" }],
+  ["Callout", { tone: "info" }, ["core/paragraph", [Divider], ["core/footnotes"]]],
 ];
 const lock: BlockTemplateLock = "insert";
 
@@ -40,8 +46,18 @@ export const seededObjectUid: string = ({} as typeof seededObjectArticles.$infer
 
 export const seededPosts = extend("posts", {
   seed: { path: "content/posts/*.md", format: "md" },
+  template: [QuickAnswer, "core/paragraph"],
+  templateLock: "insert",
 });
 export const seededPostUid: string = ({} as typeof seededPosts.$inferSelect).uid;
+
+export const templatedPages = extend("pages", {
+  template: [["core/heading", { level: 2 }], "core/paragraph"],
+  templateLock: false,
+});
+
+export const seededTopics = taxonomy({}, { seed: "content/topics/*.json" });
+export const seededTopicUid: string = ({} as typeof seededTopics.$inferSelect).uid;
 
 table(
   { title: f.text() },

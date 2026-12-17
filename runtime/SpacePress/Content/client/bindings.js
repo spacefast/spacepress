@@ -62,8 +62,8 @@
 			}
 			return values;
 		},
-		canUserEditValue({ select, context, args }) {
-			return current(select, context)?.writable(args?.key) ?? false;
+		canUserEditValue({ select, context, args, attribute, attributeName }) {
+			return current(select, context)?.writable(args?.key, attribute ?? attributeName) ?? false;
 		},
 		setValues({ select, dispatch, context, bindings }) {
 			const record = current(select, context);
@@ -74,7 +74,8 @@
 				if (!record.writable(args?.key, attribute)) continue;
 				const type = record.fieldType(args.key);
 				let next;
-				if (newValue instanceof RichTextData) next = newValue.toPlainText();
+				if (newValue == null) next = '';
+				else if (newValue instanceof RichTextData) next = newValue.toPlainText();
 				else if (typeof newValue === 'string') {
 					next = rich.has(attribute) ? RichTextData.fromHTMLString(newValue).toPlainText() : newValue;
 				} else {

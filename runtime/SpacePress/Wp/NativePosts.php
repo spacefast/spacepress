@@ -23,6 +23,55 @@ final class NativePosts {
 	public const TYPE = 'post';
 
 	public static function register( \SpacePress\Schema $schema ): void {
+		$native_templates = array();
+		foreach ( $schema->collections() as $spec ) {
+			if ( ! ( $spec['native'] ?? false ) ) {
+				continue;
+			}
+			$post_type = (string) ( $spec['wp']['postType'] ?? '' );
+			if ( '' === $post_type ) {
+				continue;
+			}
+			$has_template = isset( $spec['template'] ) && is_array( $spec['template'] );
+			$has_lock     = array_key_exists( 'templateLock', $spec ) && null !== $spec['templateLock'];
+			if ( $has_template || $has_lock ) {
+				$native_templates[ $post_type ] = array(
+					'template' => $has_template ? Plugin::normalize_template( $spec['template'] ) : null,
+					'lock'     => $has_lock ? $spec['templateLock'] : null,
+				);
+			}
+		}
+		if ( array() !== $native_templates ) {
+			add_filter(
+				'register_post_type_args',
+				static function ( array $args, string $type ) use ( $native_templates ): array {
+					$cfg = $native_templates[ $type ] ?? null;
+					if ( null === $cfg ) {
+						return $args;
+					}
+					if ( null !== $cfg['template'] ) {
+						$args['template'] = $cfg['template'];
+					}
+					if ( null !== $cfg['lock'] ) {
+						$args['template_lock'] = $cfg['lock'];
+					}
+					return $args;
+				},
+				PHP_INT_MAX,
+				2
+			);
+			foreach ( $native_templates as $post_type => $cfg ) {
+				$object = get_post_type_object( $post_type );
+				if ( $object instanceof \WP_Post_Type ) {
+					if ( null !== $cfg['template'] ) {
+						$object->template = $cfg['template'];
+					}
+					if ( null !== $cfg['lock'] ) {
+						$object->template_lock = $cfg['lock'];
+					}
+				}
+			}
+		}
 		if ( self::kind( $schema ) === null ) {
 			return;
 		}

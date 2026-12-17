@@ -69,7 +69,7 @@ fn build_program(
 /// for another reason (`add`, `pull`, `styles`, `init`) aren't blocked by a content typo.
 fn check_seed(project: &Path, built: &Built) -> Result<(), Diag> {
     if built.schema.ships_seed() {
-        crate::bundle::seed_records(&loader::Disk, project, &built.schema, true)?;
+        crate::bundle::shipped_seed_records(&loader::Disk, project, &built.schema, true)?;
     }
     Ok(())
 }
@@ -868,7 +868,11 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         return ExitCode::from(1);
     }
     // A project that syncs commits its sync bases, and nothing else under .sp (design §5.4).
-    if built.schema.collections.values().any(|c| c.sync.is_some())
+    if built
+        .schema
+        .collections
+        .values()
+        .any(|c| c.sync.is_some() && !c.seed_only)
         && let Err(e) = crate::sync::git::ignore_build_output(&project)
     {
         eprintln!("error: {e}");

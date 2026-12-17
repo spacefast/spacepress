@@ -1109,6 +1109,15 @@ final class Plugin {
 			if ( $spec['native'] ?? false ) {
 				// WordPress's own posts (`wp.posts.extend()`): core registers the type; the app's fields
 				// are its post meta, and NativePosts gives core's type SpacePress's REST controller.
+				$native_object = get_post_type_object( (string) $spec['wp']['postType'] );
+				if ( $native_object instanceof \WP_Post_Type ) {
+					if ( isset( $spec['template'] ) && is_array( $spec['template'] ) ) {
+						$native_object->template = self::normalize_template( $spec['template'] );
+					}
+					if ( array_key_exists( 'templateLock', $spec ) && null !== $spec['templateLock'] ) {
+						$native_object->template_lock = $spec['templateLock'];
+					}
+				}
 				PostMeta::register( $spec );
 				PostMeta::registerFootnotes( $spec );
 				continue;
@@ -1150,7 +1159,7 @@ final class Plugin {
 				'show_in_abilities'     => false,
 			);
 			if ( isset( $spec['template'] ) && is_array( $spec['template'] ) ) {
-				$post_type_args['template'] = $spec['template'];
+				$post_type_args['template'] = self::normalize_template( $spec['template'] );
 			}
 			if ( array_key_exists( 'templateLock', $spec ) && null !== $spec['templateLock'] ) {
 				$post_type_args['template_lock'] = $spec['templateLock'];
@@ -1171,6 +1180,36 @@ final class Plugin {
 			PostMeta::registerFootnotes( $spec );
 		}
 		$this->register_taxonomies();
+	}
+
+	/**
+	 * Normalize a WordPress CPT starter block template so empty attribute arrays serialize as JSON
+	 * `{}` (not `[]`) in REST responses and Gutenberg's `synchronizeBlocksWithTemplate`.
+	 *
+	 * @param array<int, mixed> $template
+	 * @return list<array<int, mixed>>
+	 */
+	public static function normalize_template( array $template ): array {
+		$out = array();
+		foreach ( $template as $entry ) {
+			if ( ! is_array( $entry ) || ! isset( $entry[0] ) || ! is_string( $entry[0] ) ) {
+				continue;
+			}
+			$tuple = array( $entry[0] );
+			if ( array_key_exists( 1, $entry ) ) {
+				$attrs   = $entry[1];
+				$tuple[] = array() === $attrs ? (object) array() : $attrs;
+			}
+			if ( isset( $entry[2] ) && is_array( $entry[2] ) ) {
+				if ( ! array_key_exists( 1, $tuple ) ) {
+					$tuple[] = (object) array();
+				}
+				$tuple[] = self::normalize_template( $entry[2] );
+			}
+			$out[] = $tuple;
+		}
+
+		return $out;
 	}
 
 	/** Ensure native WordPress `footnotes` post meta is registered on every richText SpacePress CPT. */

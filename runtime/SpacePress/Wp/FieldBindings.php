@@ -179,8 +179,13 @@ final class FieldBindings {
 			'content', 'caption', 'text' => esc_html( $value ),
 			'alt', 'title', 'rel', 'linkTarget' => $value,
 			'datetime' => in_array( $field_type, array( 'date', 'text' ), true ) ? $value : null,
-			'url' => in_array( $field_type, array( 'url', 'text' ), true ) ? esc_url_raw( $value ) : null,
+			'url' => in_array( $field_type, array( 'url', 'text' ), true ) ? self::sanitize_url( $value ) : null,
 			default => null,
 		};
+	}
+
+	private static function sanitize_url( string $value ): ?string {
+		$url = esc_url_raw( $value );
+		return '' === $url ? null : $url;
 	}
 }

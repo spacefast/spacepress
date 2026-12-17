@@ -17,6 +17,7 @@ require __DIR__ . '/harness.php';
 $starter_template = array(
 	array( 'core/heading', array( 'level' => 2, 'placeholder' => 'Overview' ) ),
 	array( 'core/paragraph' ),
+	array( 'core/group', array(), array( array( 'core/paragraph' ) ) ),
 	array( 'shape/callout', array( 'tone' => 'info' ), array( array( 'core/paragraph' ) ) ),
 );
 $public_editor    = array(
@@ -136,6 +137,12 @@ $site = wpSite(
 					'editor'       => true,
 					'drafts'       => true,
 					'revisions'    => true,
+					'uid'          => true,
+					'sync'         => array(
+						'dir'    => 'content/memos',
+						'format' => 'md',
+					),
+					'seedOnly'     => true,
 					'title'        => 'title',
 					'content'      => 'content',
 					'template'     => array( array( 'core/paragraph' ) ),
@@ -156,6 +163,17 @@ $site = wpSite(
 							'notNull' => true,
 						),
 						'content'     => array( 'type' => 'richText' ),
+						'uid'         => array(
+							'type'   => 'text',
+							'unique' => true,
+							'system' => true,
+							'rules'  => array(
+								'pattern' => array(
+									'source' => '^zr_[0-9a-f]{20}$',
+									'flags'  => '',
+								),
+							),
+						),
 						'status'      => array(
 							'type'    => 'text',
 							'notNull' => true,
@@ -320,14 +338,51 @@ if ( $wpdb->dbh instanceof PDO ) {
 
 $briefs_type = get_post_type_object( 'sp_briefs' );
 $memos_type  = get_post_type_object( 'sp_memos' );
-eq( 'register_post_type receives starter template from schema.php', $briefs_type?->template, $starter_template );
+$encoded_tpl = wp_json_encode( $briefs_type?->template );
+check(
+	'register_post_type normalizes empty template attrs to JSON {} (not [])',
+	is_string( $encoded_tpl ) && str_contains( $encoded_tpl, '["core\/group",{},[["core\/paragraph"]]]' ),
+	$encoded_tpl
+);
 eq( 'register_post_type receives template_lock from schema.php', $briefs_type?->template_lock, 'insert' );
 eq( 'register_post_type receives template_lock false', $memos_type?->template_lock, false );
 
 wp_set_current_user( $site->userId( 'ed' ) );
-$type_res = rest_do_request( new WP_REST_Request( 'GET', '/wp/v2/types/sp_briefs' ) );
-eq( 'REST /wp/v2/types exposes starter template', $type_res->get_data()['template'] ?? null, $starter_template );
+$type_res         = rest_do_request( new WP_REST_Request( 'GET', '/wp/v2/types/sp_briefs' ) );
+$encoded_rest_tpl = wp_json_encode( $type_res->get_data()['template'] ?? null );
+check(
+	'REST /wp/v2/types exposes starter template with {} attrs',
+	is_string( $encoded_rest_tpl ) && str_contains( $encoded_rest_tpl, '["core\/group",{},[["core\/paragraph"]]]' ),
+	$encoded_rest_tpl
+);
 eq( 'REST /wp/v2/types exposes template_lock', $type_res->get_data()['template_lock'] ?? null, 'insert' );
+
+// seedOnly collections refuse bidirectional /sync/<collection> routes and hide sync in describe_model(),
+// while Sync\Routes::seedRecord() still seeds them cleanly.
+$described = \SpacePress\Wp\Plugin::instance()->schema->describe_model();
+eq( 'seedOnly collection omits sync from describe_model', $described['collections']['memos']['sync'], null );
+eq( 'seedOnly collection sets seedOnly flag in describe_model', $described['collections']['memos']['seedOnly'] ?? null, true );
+$sync_refused = false;
+try {
+	\SpacePress\Sync\Routes::dispatch( 'GET', array( 'sync', 'memos' ), array(), '', new \SpacePress\Viewer( \SpacePress\Wp\WpAuth::current() ), array(), array() );
+} catch ( \SpacePress\HttpError $e ) {
+	$sync_refused = 404 === $e->status;
+}
+check( 'seedOnly collection refuses bidirectional /sync/<collection> route with 404', $sync_refused );
+$memo_spec = \SpacePress\Wp\Plugin::instance()->schema->collection( 'memos' );
+eq(
+	'Sync\Routes::seedRecord still seeds a seedOnly collection',
+	\SpacePress\Sync\Routes::seedRecord(
+		'memos',
+		$memo_spec,
+		array(
+			'uid'    => 'zr_11111111111111111111',
+			'fields' => array( 'title' => 'Seeded memo' ),
+			'body'   => "Hello seeded.\n",
+		)
+	),
+	'created'
+);
 
 // Verify WP 7.2 block bindings supported attributes include button, paragraph, heading, image.
 check(
@@ -456,6 +511,22 @@ $bad_url_html  = $render_bound(
 	$brief_id
 );
 check( 'numeric field bound to url attribute keeps fallback href', str_contains( $bad_url_html, 'href="https://fallback.test"' ), $bad_url_html );
+
+// Unsafe URL scheme (javascript:) or empty text bound to url returns null (keeps fallback href, never href="").
+update_post_meta( $brief_id, 'sp_editorLabel', 'javascript:alert(1)' );
+$unsafe_url_attrs = array(
+	'metadata' => array(
+		'bindings' => array(
+			'url' => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'editorLabel' ) ),
+		),
+	),
+);
+$unsafe_url_html  = $render_bound(
+	'<!-- wp:button ' . wp_json_encode( $unsafe_url_attrs ) . ' --><div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="https://fallback.test">Go</a></div><!-- /wp:button -->',
+	$brief_id
+);
+check( 'unsafe javascript: url bound to button keeps fallback href instead of empty href', str_contains( $unsafe_url_html, 'href="https://fallback.test"' ) && ! str_contains( $unsafe_url_html, 'href=""' ), $unsafe_url_html );
+update_post_meta( $brief_id, 'sp_editorLabel', 'Editorial' );
 
 // core/heading content binding.
 $heading_attrs = array(

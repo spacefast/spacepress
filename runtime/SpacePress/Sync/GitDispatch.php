@@ -65,7 +65,8 @@ final class GitDispatch {
 
 	/** Extensions::onWritten: inside the write's transaction, so a rollback drops the dispatch too. */
 	public static function written( string $op, string $collection, array $row, ?array $previous ): void {
-		if ( self::$quiet || ( \SpacePress\db()->schema()->collection( $collection )['sync'] ?? null ) === null || self::problem() !== null ) {
+		$spec = \SpacePress\db()->schema()->collection( $collection );
+		if ( self::$quiet || ( $spec['sync'] ?? null ) === null || ! empty( $spec['seedOnly'] ) || self::problem() !== null ) {
 			return;
 		}
 		$window = Env::get( 'SP_GITHUB_DISPATCH_WINDOW' );

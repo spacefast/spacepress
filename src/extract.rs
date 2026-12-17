@@ -115,6 +115,8 @@ pub struct Extracted {
     pub permalink_spans: IndexMap<String, Span>,
     /// Source spans for each collection's `template` option (keyed by storage table name), for resolving component block names in `pipeline::build`.
     pub template_spans: IndexMap<String, Span>,
+    /// Imported component closures referenced in collection `template:` options: synthetic token -> `(module_id, fn_name, func_span_key, call_span)`.
+    pub template_closures: HashMap<String, (usize, Option<String>, (u32, u32, u32), Span)>,
     /// `defineConfig({ meta })` as written, and its span, for `pipeline::build` to resolve its images.
     pub meta: Option<(crate::meta::Config, Span)>,
     /// `ref()` fields, for their relations once every kind is extracted.
@@ -173,6 +175,8 @@ const POST_OPTIONS: &[&str] = &[
     "ui",
     "sync",
     "seed",
+    "template",
+    "templateLock",
     "uid",
     "agents",
     "api",
@@ -2827,7 +2831,7 @@ fn collection_options(
         None | Some(Value::Undef) => (None, None),
         Some(val) => {
             let sp = span("template");
-            (Some(extract_template(val, sp)?), Some(sp))
+            (Some(extract_template(val, sp, out)?), Some(sp))
         }
     };
     if template.is_some() || template_lock.is_some() {
@@ -4968,11 +4972,26 @@ fn validate_template_block_ref(name: &str, span: Span) -> Result<()> {
         .help("use a namespaced block name like \"core/paragraph\" or a registered `export const blocks` component name like \"Callout\""))
 }
 
-fn parse_template_entry(val: &Value, span: Span) -> Result<Json> {
+fn record_template_closure(closure: &Rc<Closure>, span: Span, out: &mut Extracted) -> String {
+    let idx = out.template_closures.len();
+    let token = format!("__sp_closure:{idx}");
+    let f = &closure.func;
+    out.template_closures.insert(
+        token.clone(),
+        (f.module, f.name.clone(), (f.span.file, f.span.start, f.span.end), span),
+    );
+    token
+}
+
+fn parse_template_entry(val: &Value, span: Span, out: &mut Extracted) -> Result<Json> {
     match val {
         Value::Str(name) => {
             validate_template_block_ref(name, span)?;
             Ok(Json::Array(vec![Json::String(name.to_string())]))
+        }
+        Value::Closure(closure) => {
+            let token = record_template_closure(closure, span, out);
+            Ok(Json::Array(vec![Json::String(token)]))
         }
         Value::Array(tuple) => {
             let items = tuple.borrow();
@@ -4982,16 +5001,22 @@ fn parse_template_entry(val: &Value, span: Span) -> Result<Json> {
                     "each `template` tuple must be `[blockName, attrs?, innerBlocks?]`",
                 ));
             }
-            let Value::Str(name) = &items[0] else {
-                return Err(Diag::new(
-                    span,
-                    format!(
-                        "`template` tuple block name must be a string or component name, not {}",
-                        items[0].describe()
-                    ),
-                ));
+            let block_ref = match &items[0] {
+                Value::Str(name) => {
+                    validate_template_block_ref(name, span)?;
+                    name.to_string()
+                }
+                Value::Closure(closure) => record_template_closure(closure, span, out),
+                other => {
+                    return Err(Diag::new(
+                        span,
+                        format!(
+                            "`template` tuple block name must be a string or component reference, not {}",
+                            other.describe()
+                        ),
+                    ));
+                }
             };
-            validate_template_block_ref(name, span)?;
             let attrs = match items.get(1) {
                 None | Some(Value::Undef) => None,
                 Some(v) => {
@@ -5010,7 +5035,7 @@ fn parse_template_entry(val: &Value, span: Span) -> Result<Json> {
                 Some(Value::Array(children)) => {
                     let mut parsed = Vec::with_capacity(children.borrow().len());
                     for child in children.borrow().iter() {
-                        parsed.push(parse_template_entry(child, span)?);
+                        parsed.push(parse_template_entry(child, span, out)?);
                     }
                     Some(Json::Array(parsed))
                 }
@@ -5021,26 +5046,26 @@ fn parse_template_entry(val: &Value, span: Span) -> Result<Json> {
                     ));
                 }
             };
-            let mut out = vec![Json::String(name.to_string())];
+            let mut entries = vec![Json::String(block_ref)];
             if let Some(inner_arr) = inner {
-                out.push(attrs.unwrap_or_else(|| Json::Object(Default::default())));
-                out.push(inner_arr);
+                entries.push(attrs.unwrap_or_else(|| Json::Object(Default::default())));
+                entries.push(inner_arr);
             } else if let Some(attrs_obj) = attrs {
-                out.push(attrs_obj);
+                entries.push(attrs_obj);
             }
-            Ok(Json::Array(out))
+            Ok(Json::Array(entries))
         }
         other => Err(Diag::new(
             span,
             format!(
-                "each `template` entry must be a block name string, component name, or `[block, attrs?, innerBlocks?]` tuple, not {}",
+                "each `template` entry must be a block name string, component reference, or `[block, attrs?, innerBlocks?]` tuple, not {}",
                 other.describe()
             ),
         )),
     }
 }
 
-fn extract_template(val: &Value, span: Span) -> Result<Vec<Json>> {
+fn extract_template(val: &Value, span: Span, out: &mut Extracted) -> Result<Vec<Json>> {
     let Value::Array(items) = val else {
         return Err(Diag::new(
             span,
@@ -5050,11 +5075,11 @@ fn extract_template(val: &Value, span: Span) -> Result<Vec<Json>> {
             ),
         ));
     };
-    let mut out = Vec::with_capacity(items.borrow().len());
+    let mut entries = Vec::with_capacity(items.borrow().len());
     for item in items.borrow().iter() {
-        out.push(parse_template_entry(item, span)?);
+        entries.push(parse_template_entry(item, span, out)?);
     }
-    Ok(out)
+    Ok(entries)
 }
 
 pub(crate) fn sync_config(pattern: &str, span: Span) -> Result<Json> {
@@ -5826,7 +5851,7 @@ fn validate_phase2(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span
                 add(format!("{}-{op}", kebab(&c.table)))?;
             }
         }
-        if c.sync.is_some() {
+        if c.sync.is_some() && !c.seed_only {
             for op in ["read", "apply", "trash"] {
                 add(format!("{}-sync-{op}", kebab(&c.table)))?;
             }

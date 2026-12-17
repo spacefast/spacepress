@@ -248,6 +248,27 @@ fn retention_php(r: &crate::schema::Retention) -> String {
     format!("['deletedSeconds' => {deleted}, 'revisions' => {revisions}]")
 }
 
+/// Like `php_json`, except empty JSON objects serialize as `(object) []` so `wp_json_encode()`
+/// preserves `{}` instead of turning empty template attribute objects into JSON `[]`.
+fn php_template_json(v: &serde_json::Value) -> String {
+    use serde_json::Value as J;
+    match v {
+        J::Array(items) => format!(
+            "[{}]",
+            items.iter().map(php_template_json).collect::<Vec<_>>().join(", ")
+        ),
+        J::Object(map) if map.is_empty() => "(object) []".into(),
+        J::Object(map) => format!(
+            "[{}]",
+            map.iter()
+                .map(|(k, v)| format!("{} => {}", php_str(k), php_template_json(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        other => php_json(other),
+    }
+}
+
 fn collection(out: &mut String, c: &Collection) {
     let pk = c.primary_key().map(|p| p.name.as_str()).unwrap_or("id");
     let _ = writeln!(out, "        {} => [", php_str(&c.table));
@@ -300,11 +321,14 @@ fn collection(out: &mut String, c: &Collection) {
         "            'sync' => {},",
         c.sync.as_ref().map(php_json).unwrap_or_else(|| "null".into())
     );
+    if c.seed_only {
+        out.push_str("            'seedOnly' => true,\n");
+    }
     if let Some(template) = &c.template {
         let _ = writeln!(
             out,
             "            'template' => {},",
-            php_json(&serde_json::Value::Array(template.clone()))
+            php_template_json(&serde_json::Value::Array(template.clone()))
         );
     }
     if let Some(lock) = c.template_lock {

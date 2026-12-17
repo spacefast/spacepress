@@ -303,7 +303,7 @@ pub(crate) fn app_files(project: &Path, migrations: &Path, built: &Built) -> std
         ));
     }
     if built.schema.ships_seed() {
-        let seeds = crate::bundle::seed_records(&crate::loader::Disk, project, &built.schema, true)
+        let seeds = crate::bundle::shipped_seed_records(&crate::loader::Disk, project, &built.schema, true)
             .map_err(|e| std::io::Error::other(e.message))?;
         use sha2::{Digest, Sha256};
         let mut hashes = serde_json::Map::new();

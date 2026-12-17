@@ -1358,6 +1358,21 @@ pub const RESERVED_DIRS: &[&str] = &[
 /// or build tooling (`target/`), never server app modules.
 pub const ROOT_RESERVED_DIRS: &[&str] = &["emails", "target", "browser", "migrations"];
 
+/// Whether a component module statically exports `blocks` (`export const blocks = [...]` or `export { ... as blocks }`).
+fn exports_blocks(module: &crate::ir::Module) -> bool {
+    module.body.iter().any(|stmt| match stmt {
+        crate::ir::Stmt::Exported(inner) => match inner.as_ref() {
+            crate::ir::Stmt::Decl {
+                pat: crate::ir::Pat::Id(name, _),
+                ..
+            } => name == "blocks",
+            _ => false,
+        },
+        crate::ir::Stmt::ExportNames { names, .. } => names.iter().any(|(_, exported)| exported == "blocks"),
+        _ => false,
+    })
+}
+
 /// JSX belongs to components: a `.tsx` module that `spacepress.config.ts`, an app module or a
 /// `sp/wp-hooks/` handler reaches through its imports is refused, even if its JSX never runs at
 /// build time, and a `"use client"` file is refused until generator B compiles it.
@@ -1375,6 +1390,11 @@ fn jsx_reachability(program: &Program) -> Vec<Diag> {
         let module = &program.modules[id];
         // Handlers reference email templates for `mail.render()`; their imports stay inside emails/.
         if email_module(&program.root, &module.path) {
+            continue;
+        }
+        // Collections may import registered `export const blocks` components for starter `template: [...]`;
+        // their imports stay inside sp/components/.
+        if program.components.iter().any(|(_, cid)| *cid == id) && exports_blocks(module) {
             continue;
         }
         if module.jsx {

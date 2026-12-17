@@ -545,12 +545,15 @@ export type SeedOption =
       format?: "md" | "json";
     };
 
-/** WordPress starter block template entry: a block/component name or `[name, attrs?, innerBlocks?]`. */
+/** A registered component function or block/component name string for starter block templates. */
+export type BlockTemplateRef = string | ((props: never) => unknown);
+
+/** WordPress starter block template entry: a block/component ref or `[ref, attrs?, innerBlocks?]`. */
 export type BlockTemplateEntry =
-  | string
-  | readonly [string]
-  | readonly [string, Record<string, unknown>]
-  | readonly [string, Record<string, unknown> | undefined, readonly BlockTemplateEntry[]];
+  | BlockTemplateRef
+  | readonly [BlockTemplateRef]
+  | readonly [BlockTemplateRef, Record<string, unknown>]
+  | readonly [BlockTemplateRef, Record<string, unknown> | undefined, readonly BlockTemplateEntry[]];
 
 /** WordPress starter block template lock mode for a collection's editor canvas. */
 export type BlockTemplateLock = "all" | "insert" | "contentOnly" | false;
@@ -814,7 +817,7 @@ type PostKind<
 type UserKind<TCols extends ColumnsConfig, TUid extends boolean> =
   Collection<string, WithId<Omit<UserBaseColumns, keyof TCols> & TCols> & AuthColumns & IdentityColumns<TUid, undefined>, true, "userProjection">;
 /** Options for `extend("posts" | "pages", options?)`. */
-type PostOptions<T extends AnyCollection> = Pick<CollectionOptions<T>, "comments" | "access" | "label" | "ui" | "sync" | "seed" | "uid" | "agents" | "api" | "staged" | "softDelete" | "retention">;
+type PostOptions<T extends AnyCollection> = Pick<CollectionOptions<T>, "comments" | "access" | "label" | "ui" | "sync" | "seed" | "template" | "templateLock" | "uid" | "agents" | "api" | "staged" | "softDelete" | "retention">;
 type NativePostOptions<T extends AnyCollection> = PostOptions<T> & { feed?: FeedOptions<T> };
 
 /**
@@ -879,10 +882,15 @@ export interface TaxonomyOptions<T extends AnyCollection = AnyCollection, THiera
 }
 
 /** A taxonomy: terms in WordPress's term tables, with term meta fields, attached to collections. */
-export declare function taxonomy<TFields extends TermFields = {}, THierarchical extends boolean = false, TSync extends string | undefined = undefined>(
+export declare function taxonomy<
+  TFields extends TermFields = {},
+  THierarchical extends boolean = false,
+  TSync extends string | undefined = undefined,
+  TSeed extends SeedOption | undefined = undefined,
+>(
   fields?: TFields,
-  options?: NoInfer<TaxonomyOptions<Collection<string, WithId<TFields> & TermColumns<THierarchical> & IdentityColumns<false, TSync>, false, "taxonomy", THierarchical>>> & { hierarchical?: THierarchical; sync?: TSync },
-): Collection<string, WithId<TFields> & TermColumns<THierarchical> & IdentityColumns<false, TSync>, false, "taxonomy", THierarchical>;
+  options?: NoInfer<TaxonomyOptions<Collection<string, WithId<TFields> & TermColumns<THierarchical> & IdentityColumns<false, TSync, TSeed>, false, "taxonomy", THierarchical>>> & { hierarchical?: THierarchical; sync?: TSync; seed?: TSeed },
+): Collection<string, WithId<TFields> & TermColumns<THierarchical> & IdentityColumns<false, TSync, TSeed>, false, "taxonomy", THierarchical>;
 
 type ColumnsOf<T> = T extends { readonly [collectionBrand]: { columns: infer C } } ? C : never;
 

@@ -566,10 +566,12 @@ pub(crate) fn build_with_options(
         schema.react_islands.insert(namespace, entry);
     }
     // Components content may use as blocks, with their props as the block's attributes.
+    let mut block_closures: std::collections::HashMap<(u32, u32, u32), String> = std::collections::HashMap::new();
     for BlockRoot {
         component,
         span,
         module,
+        func_span,
         ..
     } in blocks
     {
@@ -582,12 +584,21 @@ pub(crate) fn build_with_options(
                 block.react_island = react_island_by_component.get(&component).cloned();
                 block.styles = crate::assets::stylesheets(program, &[module]);
                 block.preloads = crate::assets::preloads(program, &[module]);
+                if let Some(fspan) = func_span {
+                    block_closures.insert(fspan, block.name.clone());
+                }
                 schema.blocks.push(block);
             }
             Err(d) => diagnostics.push(d.phase(diag::Code::Compile)),
         }
     }
-    resolve_collection_templates(&mut schema, &ext.template_spans, &mut diagnostics);
+    resolve_collection_templates(
+        &mut schema,
+        &ext.template_spans,
+        &ext.template_closures,
+        &block_closures,
+        &mut diagnostics,
+    );
     if let Some(app) = &schema.app
         && let Err(d) = self::app::viewer_calls(program, app, &wordpress_uses)
     {
@@ -809,51 +820,94 @@ pub(crate) fn build_with_options(
     })
 }
 
-/// Resolves registered `export const blocks` component identifiers inside every collection's
-/// starter `template` (including nested `innerBlocks`) to their `"<app>/<kebab-name>"` block names.
+/// Resolves registered `export const blocks` component references (imported closures or string
+/// identifiers) inside every collection's starter `template` (including nested `innerBlocks`) to
+/// their `"<app>/<kebab-name>"` block names.
 fn resolve_collection_templates(
     schema: &mut schema::Schema,
     template_spans: &indexmap::IndexMap<String, Span>,
+    template_closures: &std::collections::HashMap<String, (usize, Option<String>, (u32, u32, u32), Span)>,
+    block_closures: &std::collections::HashMap<(u32, u32, u32), String>,
     diagnostics: &mut Vec<Diag>,
 ) {
     fn resolve_entries(
         entries: &mut [serde_json::Value],
-        by_tag: &std::collections::HashMap<&str, &str>,
+        by_tag: &std::collections::HashMap<&str, Vec<(&str, &str)>>,
+        template_closures: &std::collections::HashMap<String, (usize, Option<String>, (u32, u32, u32), Span)>,
+        block_closures: &std::collections::HashMap<(u32, u32, u32), String>,
         span: Span,
         diagnostics: &mut Vec<Diag>,
     ) {
         for entry in entries {
             let Some(tuple) = entry.as_array_mut() else { continue };
-            if let Some(name) = tuple.first().and_then(|v| v.as_str()).map(str::to_owned)
-                && !name.contains('/')
-            {
-                if let Some(resolved) = by_tag.get(name.as_str()) {
-                    tuple[0] = serde_json::Value::String((*resolved).to_string());
-                } else {
-                    diagnostics.push(
-                        Diag::new(span, format!("`template` references unknown block component `{name}`"))
+            if let Some(name) = tuple.first().and_then(|v| v.as_str()).map(str::to_owned) {
+                if let Some((_, fn_name, fspan, ref_span)) = template_closures.get(&name) {
+                    if let Some(resolved) = block_closures.get(fspan) {
+                        tuple[0] = serde_json::Value::String(resolved.clone());
+                    } else {
+                        let label = fn_name.as_deref().unwrap_or("component");
+                        diagnostics.push(
+                            Diag::new(
+                                *ref_span,
+                                format!("`template` references `{label}`, which is not registered in `export const blocks`"),
+                            )
                             .help(format!(
-                                "export `{name}` in `export const blocks = [\"{name}\"]` from a component in `sp/components/`, or use a namespaced block name like `core/paragraph`"
+                                "list `{label}` in `export const blocks = [\"{label}\"]` inside its `sp/components/*.tsx` file"
                             ))
                             .phase(diag::Code::Schema),
-                    );
+                        );
+                    }
+                } else if !name.contains('/') {
+                    match by_tag.get(name.as_str()).map(Vec::as_slice) {
+                        Some([(resolved, _)]) => {
+                            tuple[0] = serde_json::Value::String((*resolved).to_string());
+                        }
+                        Some(matches) if matches.len() > 1 => {
+                            let sources: Vec<&str> = matches.iter().map(|(_, comp)| *comp).collect();
+                            diagnostics.push(
+                                Diag::new(
+                                    span,
+                                    format!(
+                                        "`template` component name `{name}` is ambiguous: registered by {}",
+                                        sources.join(" and ")
+                                    ),
+                                )
+                                .help("import the component directly into `template` or give each block a distinct export name")
+                                .phase(diag::Code::Schema),
+                            );
+                        }
+                        _ => {
+                            diagnostics.push(
+                                Diag::new(span, format!("`template` references unknown block component `{name}`"))
+                                    .help(format!(
+                                        "export `{name}` in `export const blocks = [\"{name}\"]` from a component in `sp/components/`, or use a namespaced block name like `core/paragraph`"
+                                    ))
+                                    .phase(diag::Code::Schema),
+                            );
+                        }
+                    }
                 }
             }
             if let Some(inner) = tuple.get_mut(2).and_then(|v| v.as_array_mut()) {
-                resolve_entries(inner, by_tag, span, diagnostics);
+                resolve_entries(inner, by_tag, template_closures, block_closures, span, diagnostics);
             }
         }
     }
 
     let blocks = schema.blocks.clone();
-    let by_tag: std::collections::HashMap<&str, &str> =
-        blocks.iter().map(|b| (b.tag.as_str(), b.name.as_str())).collect();
+    let mut by_tag: std::collections::HashMap<&str, Vec<(&str, &str)>> = std::collections::HashMap::new();
+    for b in &blocks {
+        by_tag
+            .entry(b.tag.as_str())
+            .or_default()
+            .push((b.name.as_str(), b.component.as_str()));
+    }
     for coll in schema.collections.values_mut() {
         let Some(entries) = coll.template.as_mut() else {
             continue;
         };
         let span = template_spans.get(&coll.table).copied().unwrap_or(Span::NONE);
-        resolve_entries(entries, &by_tag, span, diagnostics);
+        resolve_entries(entries, &by_tag, template_closures, block_closures, span, diagnostics);
     }
 }
 
@@ -863,6 +917,7 @@ struct BlockRoot {
     tag: String,
     module: usize,
     span: Span,
+    func_span: Option<(u32, u32, u32)>,
 }
 
 /// Every function exported from a `sp/components/` file under a capitalized name becomes a
@@ -930,24 +985,28 @@ fn components(
                 );
             }
             for name in names.into_iter().flatten() {
-                if !matches!(exports.get(&name), Some(Value::Closure(_)))
-                    || !name.starts_with(|c: char| c.is_ascii_uppercase())
-                {
-                    diagnostics.push(
-                        Diag::new(
-                            span,
-                            format!("`blocks` names `{name}`, which {path} doesn't export as a component"),
-                        )
-                        .help("list components this file exports, by their capitalized name")
-                        .phase(diag::Code::Schema),
-                    );
-                    continue;
-                }
+                let func_span = match exports.get(&name) {
+                    Some(Value::Closure(closure)) if name.starts_with(|c: char| c.is_ascii_uppercase()) => {
+                        Some((closure.func.span.file, closure.func.span.start, closure.func.span.end))
+                    }
+                    _ => {
+                        diagnostics.push(
+                            Diag::new(
+                                span,
+                                format!("`blocks` names `{name}`, which {path} doesn't export as a component"),
+                            )
+                            .help("list components this file exports, by their capitalized name")
+                            .phase(diag::Code::Schema),
+                        );
+                        continue;
+                    }
+                };
                 blocks.push(BlockRoot {
                     component: format!("{path}#{name}"),
                     tag: name,
                     module: *module,
                     span,
+                    func_span,
                 });
             }
         }
@@ -1018,6 +1077,7 @@ fn components(
             tag,
             module: func.module,
             span: func.span,
+            func_span: Some((func.span.file, func.span.start, func.span.end)),
         });
     }
     // A `"use client"` component an installed package exports compiles too, though no file in
@@ -1409,8 +1469,164 @@ export const notes = collection({
         let php = crate::schema_php::render(&built.schema);
         assert!(php.contains("'template' => [['core/heading'"), "{php}");
         assert!(php.contains("'handbook/callout'"), "{php}");
+        assert!(php.contains("(object) []"), "empty attrs must emit (object) []: {php}");
         assert!(php.contains("'templateLock' => 'insert',"), "{php}");
         assert!(php.contains("'templateLock' => false,"), "{php}");
+    }
+
+    #[test]
+    fn collection_template_supports_imported_component_closures_and_native_posts() {
+        let built = build_mem(&[
+            (
+                "spacepress.config.ts",
+                r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "handbook" });
+"#,
+            ),
+            (
+                "sp/components/QuickAnswer.tsx",
+                r#"export const blocks = ["QuickAnswer"];
+export function QuickAnswer({ heading }: { heading?: string }) {
+  return <section>{heading}</section>;
+}
+export function UnlistedHelper() {
+  return <div />;
+}
+"#,
+            ),
+            (
+                "sp/components/Callout.tsx",
+                r#"export const blocks = ["Callout"];
+export function Callout({ tone, children }: { tone?: "info" | "warning"; children?: JSX.Element }) {
+  return <aside data-tone={tone ?? "info"}>{children}</aside>;
+}
+"#,
+            ),
+            (
+                "sp/schema.ts",
+                r#"import { collection, extend, f } from "spacepress";
+import { QuickAnswer } from "./components/QuickAnswer";
+import { Callout } from "./components/Callout";
+
+export const guides = collection({
+  title: f.text(),
+  content: f.richText().optional(),
+}, {
+  template: [
+    QuickAnswer,
+    [Callout, { tone: "info" }, [QuickAnswer, "core/paragraph"]],
+    ["core/group", {}, [QuickAnswer]],
+  ],
+  templateLock: "contentOnly",
+});
+
+export const posts = extend("posts", {
+  template: [[QuickAnswer, { heading: "TL;DR" }], "core/paragraph"],
+  templateLock: "insert",
+});
+"#,
+            ),
+        ])
+        .expect("build with imported component closures succeeds");
+
+        assert_eq!(
+            built.schema.collections["guides"].template.as_ref().unwrap(),
+            &vec![
+                json!(["handbook/quick-answer"]),
+                json!([
+                    "handbook/callout",
+                    { "tone": "info" },
+                    [["handbook/quick-answer"], ["core/paragraph"]]
+                ]),
+                json!(["core/group", {}, [["handbook/quick-answer"]]]),
+            ]
+        );
+        assert_eq!(
+            built.schema.collections["guides"].template_lock,
+            Some(crate::schema::TemplateLock::ContentOnly)
+        );
+        assert_eq!(
+            built.schema.collections["posts"].template.as_ref().unwrap(),
+            &vec![
+                json!(["handbook/quick-answer", { "heading": "TL;DR" }]),
+                json!(["core/paragraph"]),
+            ]
+        );
+        assert_eq!(
+            built.schema.collections["posts"].template_lock,
+            Some(crate::schema::TemplateLock::Insert)
+        );
+
+        let unlisted = build_mem(&[
+            (
+                "spacepress.config.ts",
+                r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "handbook" });
+"#,
+            ),
+            (
+                "sp/components/QuickAnswer.tsx",
+                r#"export const blocks = ["QuickAnswer"];
+export function QuickAnswer() { return <section />; }
+export function UnlistedHelper() { return <div />; }
+"#,
+            ),
+            (
+                "sp/schema.ts",
+                r#"import { collection, f } from "spacepress";
+import { UnlistedHelper } from "./components/QuickAnswer";
+export const guides = collection({
+  title: f.text(),
+  content: f.richText().optional(),
+}, {
+  template: [UnlistedHelper],
+});
+"#,
+            ),
+        ])
+        .err()
+        .expect("must reject imported component not listed in export const blocks");
+        assert!(
+            unlisted.iter().any(|d| d
+                .message
+                .contains("`UnlistedHelper`, which is not registered in `export const blocks`")),
+            "{unlisted:?}"
+        );
+
+        let ambiguous = build_mem(&[
+            (
+                "spacepress.config.ts",
+                r#"import { defineConfig, collection, f } from "spacepress";
+export const guides = collection({
+  title: f.text(),
+  content: f.richText().optional(),
+}, {
+  template: ["Banner"],
+});
+export default defineConfig({ name: "handbook" });
+"#,
+            ),
+            (
+                "sp/components/A.tsx",
+                r#"export const blocks = ["Banner"];
+export function Banner() { return <div />; }
+"#,
+            ),
+            (
+                "sp/components/B.tsx",
+                r#"export const blocks = ["Banner"];
+export function Banner() { return <section />; }
+"#,
+            ),
+        ])
+        .err()
+        .expect("must reject ambiguous duplicate block tag");
+        assert!(
+            ambiguous
+                .iter()
+                .any(|d| d.message.contains("`template` component name `Banner` is ambiguous")),
+            "{ambiguous:?}"
+        );
     }
 
     #[test]
@@ -1531,6 +1747,13 @@ export const releases = collection({
 }, {
   seed: { path: "content/releases/*.md", format: "md" },
 });
+export const notes = collection({
+  title: f.text(),
+  slug: f.slug({ source: "title" }),
+  content: f.richText().optional(),
+}, {
+  sync: "content/notes/*.md",
+});
 export const posts = extend("posts", {
   seed: "content/posts/*.md",
 });
@@ -1548,6 +1771,7 @@ export default defineConfig({ name: "handbook" });
         let articles = &built.schema.collections["articles"];
         assert!(articles.uid);
         assert!(articles.seed_only);
+        assert!(!built.schema.collections["notes"].seed_only);
         assert_eq!(
             articles.sync,
             Some(json!({ "dir": "content/articles", "format": "md" }))
@@ -1561,15 +1785,29 @@ export default defineConfig({ name: "handbook" });
             Some(json!({ "dir": "content/posts", "format": "md" }))
         );
 
-        // Compile seed records and verify the sourceHash-tracked manifest works identically to sync:.
+        let php = crate::schema_php::render(&built.schema);
+        assert!(php.contains("'seedOnly' => true,"), "{php}");
+        // OpenAPI emits /sync/notes (sync:) but NOT /sync/articles (seedOnly).
+        assert!(built.openapi["paths"].get("/sync/notes").is_some());
+        assert!(built.openapi["paths"].get("/sync/articles").is_none());
+
+        // Compile shipped seed records: must seed `articles` (seed:) and MUST NOT force-seed `notes` (sync:) when schema.seed is false.
         let mut map = std::collections::BTreeMap::new();
         map.insert(
             std::path::PathBuf::from("/app/content/articles/welcome.md"),
             "---\ntitle: Welcome\nslug: welcome\n---\n\nHello world.\n".to_string(),
         );
+        map.insert(
+            std::path::PathBuf::from("/app/content/notes/local.md"),
+            "---\ntitle: Unrelated Sync\nslug: local\n---\n\nNot seeded.\n".to_string(),
+        );
         let mem = crate::wasm::Memory::new(map);
-        let seeds =
-            crate::bundle::seed_records(&mem, std::path::Path::new("/app"), &built.schema, true).expect("seed_records");
+        let seeds = crate::bundle::shipped_seed_records(&mem, std::path::Path::new("/app"), &built.schema, true)
+            .expect("shipped_seed_records");
+        assert!(
+            seeds.iter().all(|(name, _)| name != "notes"),
+            "unrelated sync: collection must not be force-seeded when seed: false: {seeds:?}"
+        );
         let article_seed = seeds
             .iter()
             .find(|(name, _)| name == "articles")

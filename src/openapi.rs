@@ -1005,7 +1005,7 @@ impl Builder<'_> {
         if c.editor && c.revisions && c.staged && c.api.update {
             self.staged(&tag, key, table, &item, &id, &row, &patch, &update);
         }
-        if c.sync.is_some() {
+        if c.sync.is_some() && !c.seed_only {
             self.sync(c, &update, &delete);
         }
         // The users kind also answers at `/users` (`Wp\Kinds::all`), the spec's name for it.

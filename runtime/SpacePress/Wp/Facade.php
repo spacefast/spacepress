@@ -354,9 +354,17 @@ final class Facade {
 				);
 			}
 			if ( 'POST' === $method ) {
-				$row = self::dispatch( 'POST', $base, self::context( $kind ), Kinds::input( $kind, self::body( $body ), create: true ), 201 );
+				$input = self::body( $body );
+				$md    = LiveMarkdown::request_format( $kind, $query, $input );
+				$row   = $md
+					? LiveMarkdown::with_write(
+						(string) $kind['name'],
+						$input,
+						fn () => self::dispatch( 'POST', $base, self::context( $kind ), array(), 201 )
+					)
+					: self::dispatch( 'POST', $base, self::context( $kind ), Kinds::input( $kind, $input, create: true ), 201 );
 
-				return self::record( 201, $kind, $row, $query );
+				return self::record( 201, $kind, $row, $query, $md );
 			}
 
 			return self::list( $kind, $query );
@@ -370,8 +378,12 @@ final class Facade {
 			// A kind's staged versions ({@see Staged}): SpacePress's own, with no core route to map.
 			self::gate( $kind, 'update' );
 			[$status, $data] = Staged::route( (string) $kind['name'], self::id( $kind, $segments[1] ), $method, array_slice( $segments, 3 ), $query, self::body( $body ) );
+			$envelope        = array( 'data' => $data );
+			if ( is_array( $data ) && ( $data['format'] ?? null ) === 'markdown' ) {
+				$envelope['format'] = 'markdown';
+			}
 
-			return self::json( $status, array( 'data' => $data ) );
+			return self::json( $status, $envelope );
 		}
 		if ( Kinds::first( $kind ) && count( $segments ) === 3 && in_array( $segments[2], array( 'restore', 'purge' ), true ) ) {
 			$id = self::id( $kind, $segments[1] );
@@ -411,19 +423,33 @@ final class Facade {
 		);
 		$item = "$base/" . rawurlencode( (string) $id );
 		if ( 'PATCH' === $method ) {
+			$raw = self::body( $body );
 			// `_rev` and `takeover` are the write's conditions ({@see Rev}), not fields.
-			[$patch, $rev, $takeover] = in_array( $kind['type'], array( 'post', 'table' ), true ) ? Rev::split( self::body( $body ) ) : array( self::body( $body ), null, false );
+			[$patch, $rev, $takeover] = in_array( $kind['type'], array( 'post', 'table' ), true ) ? Rev::split( $raw ) : array( $raw, null, false );
+			$md                       = LiveMarkdown::request_format( $kind, $query, $patch );
 			$row                      = Rev::guarded(
 				(string) $kind['name'],
 				$id,
 				$rev,
 				$takeover,
 				CoreAccess::viewer(),
-				fn () => self::outside( $kind, 'update', $id, fn () => self::dispatch( 'POST', $item, self::context( $kind ), Kinds::input( $kind, $patch ) ), $patch ),
+				fn () => self::outside(
+					$kind,
+					'update',
+					$id,
+					fn () => $md
+						? LiveMarkdown::with_write(
+							(string) $kind['name'],
+							$patch,
+							fn () => self::dispatch( 'POST', $item, self::context( $kind ), array() )
+						)
+						: self::dispatch( 'POST', $item, self::context( $kind ), Kinds::input( $kind, $patch ) ),
+					$patch
+				),
 				$patch
 			);
 
-			return self::record( 200, $kind, $row, $query );
+			return self::record( 200, $kind, $row, $query, $md );
 		}
 		if ( 'DELETE' === $method ) {
 			// Soft-deletable First kinds go through SpacePress's soft-delete pipeline (Trash for posts,
@@ -512,14 +538,22 @@ final class Facade {
 				$markdown,
 			);
 		}
+		$md = LiveMarkdown::request_format( $kind, $query );
 
-		return self::record( 200, $kind, $row, $query );
+		return self::record( 200, $kind, $row, $query, $md );
 	}
 
 	/** Keep the editor destination outside the app's fields and revision data. */
-	private static function record( int $status, array $kind, mixed $item, array $query ): array {
+	private static function record( int $status, array $kind, mixed $item, array $query, bool $markdown = false ): array {
 		$row  = self::rev( $kind, Kinds::row( $kind, $item ) );
 		$body = array( 'data' => $row );
+		if ( $markdown && is_array( $row ) ) {
+			[$formatted, $document, $lossless] = LiveMarkdown::format_row( $kind['spec'], $row );
+			$body['data']                      = $formatted;
+			$body['format']                    = 'markdown';
+			$body['lossless']                  = $lossless;
+			$body['document']                  = $document;
+		}
 		if ( '1' === ( $query['viewPath'] ?? null ) && 'post' === $kind['type'] && is_array( $row ) && 'published' === ( $row['status'] ?? null ) && is_user_logged_in() ) {
 			try {
 				$path = Editing::view_path( $kind['name'], $row );
@@ -603,6 +637,9 @@ final class Facade {
 
 	/** A list: SpacePress's `where`/`orderBy`/`with`/`search`, `limit` and an opaque `cursor` (the next page). */
 	private static function list( array $kind, array $query ): array {
+		if ( ( $query['format'] ?? null ) === 'markdown' ) {
+			throw HttpError::invalidQuery( 'format=markdown is only supported on single-item and staged routes', '/format' );
+		}
 		[$limit, $offset] = self::paging( $query );
 		$paging           = array( 'per_page' => $limit ) + ( $offset > 0 ? array( 'offset' => $offset ) : array() );
 		if ( Kinds::first( $kind ) ) {

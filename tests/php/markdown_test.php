@@ -252,6 +252,145 @@ foreach ( array( 'Use `<!-- wp:woocommerce/checkout /-->` to add checkout.', '  
 }
 $native_with_code = '<!-- wp:group --><div>```html' . "\n<!-- wp:example /-->\n```" . '</div><!-- /wp:group -->';
 eq( 'code markers are restored inside serialized native blocks', Markdown::toBlocks( $native_with_code ), $native_with_code );
+
+// GFM footnotes ⇄ WordPress core/footnotes + footnotes post meta.
+$fn_md = "Hello world[^1] and see details[^note].\n\nSecond reference[^note].\n\n[^1]: First **bold** and *italic* with `code`.\n[^note]: See [Example](https://example.com/docs?a=1&b=2).\n";
+$fn_a  = Markdown::toBlocksWithFootnotes( $fn_md );
+$fn_b  = Markdown::toBlocksWithFootnotes( $fn_md );
+eq( 'GFM footnotes conversion is deterministic across calls', $fn_a, $fn_b );
+check(
+	'GFM footnotes emit native WordPress sup anchors with unique link IDs and core/footnotes block',
+	str_contains( $fn_a['blocks'], '<sup data-fn="fn-1" class="fn"><a href="#fn-1" id="fn-1-link">1</a></sup>' )
+	&& str_contains( $fn_a['blocks'], '<sup data-fn="fn-note" class="fn"><a href="#fn-note" id="fn-note-link">2</a></sup>' )
+	&& str_contains( $fn_a['blocks'], '<sup data-fn="fn-note" class="fn"><a href="#fn-note" id="fn-note-link-2">2</a></sup>' )
+	&& substr_count( $fn_a['blocks'], 'id="fn-note-link"' ) === 1
+	&& str_contains( $fn_a['blocks'], '<!-- wp:footnotes /-->' ),
+	$fn_a['blocks']
+);
+eq(
+	'GFM footnotes produce native WordPress footnotes meta entries in reference order',
+	$fn_a['footnotes'],
+	array(
+		array(
+			'id'      => 'fn-1',
+			'content' => 'First <b>bold</b> and <em>italic</em> with <code>code</code>.',
+		),
+		array(
+			'id'      => 'fn-note',
+			'content' => 'See <a href="https://example.com/docs?a=1&#38;b=2">Example</a>.',
+		),
+	)
+);
+$fn_back = Markdown::fromBlocks( $fn_a['blocks'], Markdown::encodeFootnotes( $fn_a['footnotes'] ) );
+eq( 'GFM footnotes round-trip back to Markdown losslessly', $fn_back, $fn_md );
+$fn_again = Markdown::toBlocksWithFootnotes( $fn_back );
+eq( 'GFM footnotes round-trip is a byte-stable fixed point', $fn_again, $fn_a );
+eq( 'fromBlocks accepts decoded footnotes array as well as JSON string', Markdown::fromBlocks( $fn_a['blocks'], $fn_a['footnotes'] ), $fn_md );
+
+// Gutenberg editor random UUID footnotes normalize to clean GFM labels and stay fixed-point stable.
+$gb_uuid   = 'fn-3d6f7b9a-1c2e-4f5a-8b9c-0d1e2f3a4b5c';
+$gb_blocks = "<!-- wp:paragraph -->\n<p>Editor note<sup data-fn=\"$gb_uuid\" class=\"fn\"><a href=\"#$gb_uuid\" id=\"$gb_uuid-link\">*</a></sup>.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:footnotes /-->\n";
+$gb_meta   = wp_json_encode(
+	array(
+		array(
+			'id'      => $gb_uuid,
+			'content' => 'From <b>Gutenberg</b> with <i>emphasis</i>.',
+		),
+	)
+);
+$gb_md     = Markdown::fromBlocks( $gb_blocks, $gb_meta );
+eq( 'Gutenberg UUID footnotes convert to clean GFM [^1] footnotes', $gb_md, "Editor note[^1].\n\n[^1]: From **Gutenberg** with *emphasis*.\n" );
+$gb_pass2 = Markdown::toBlocksWithFootnotes( $gb_md );
+eq( 'normalized Gutenberg footnotes reach a byte-stable fixed point on pass 2', Markdown::fromBlocks( $gb_pass2['blocks'], $gb_pass2['footnotes'] ), $gb_md );
+
+// Footnote syntax inside fenced code, indented code, inline code, and escaped brackets stays literal.
+$code_fn_md = "Use `[^1]` in inline code and \\[^1] escaped.\n\n```md\nFenced[^1].\n\n[^1]: Not a footnote.\n```\n\n    Indented[^1].\n\n    [^1]: Also not a footnote.\n";
+$code_fn    = Markdown::toBlocksWithFootnotes( $code_fn_md );
+eq( 'footnotes inside code fences, indented code, inline code, and escapes are never parsed', $code_fn['footnotes'], array() );
+check( 'no core/footnotes block emitted when footnotes only appear in code', ! str_contains( $code_fn['blocks'], 'wp:footnotes' ) && ! str_contains( $code_fn['blocks'], 'data-fn=' ), $code_fn['blocks'] );
+
+// Undefined references and unreferenced definitions stay literal; empty definitions and XSS sanitize safely.
+$orphan_fn = Markdown::toBlocksWithFootnotes( "Missing[^nope].\n\n[^unused]: Never cited.\n" );
+eq( 'undefined references and unreferenced definitions produce no footnotes meta', $orphan_fn['footnotes'], array() );
+$empty_fn = Markdown::toBlocksWithFootnotes( "Has empty[^e].\n\n[^e]:\n" );
+eq( 'empty footnote definition does not fail and round-trips cleanly', array( $empty_fn['footnotes'], Markdown::fromBlocks( $empty_fn['blocks'], $empty_fn['footnotes'] ) ), array( array( array( 'id' => 'fn-e', 'content' => '' ) ), "Has empty[^e].\n\n[^e]:\n" ) );
+$xss_fn = Markdown::toBlocksWithFootnotes( "Check[^xss].\n\n[^xss]: Safe <script>alert(1)</script><img src=\"x\" onerror=\"alert(2)\"> [bad](javascript:alert(3)) text.\n" );
+check(
+	'XSS inside footnote definitions is escaped or stripped by MarkdownConsumer + wp_kses_post',
+	! str_contains( strtolower( $xss_fn['footnotes'][0]['content'] ?? '' ), '<script' )
+	&& ! str_contains( strtolower( $xss_fn['footnotes'][0]['content'] ?? '' ), '<img' )
+	&& ! str_contains( strtolower( $xss_fn['footnotes'][0]['content'] ?? '' ), 'javascript:' )
+	&& str_contains( $xss_fn['footnotes'][0]['content'] ?? '', 'Safe' ),
+	$xss_fn['footnotes']
+);
+
+// Regression tests: blocker & high-severity footnote safety checks.
+// 1. Blocker: fromBlocks() refuses (422) instead of silently dropping unreferenced/unrepresentable footnotes.
+foreach ( array(
+	'no refs in blocks'      => array( "<!-- wp:paragraph -->\n<p>Plain.</p>\n<!-- /wp:paragraph -->", '[{"id":"fn-1","content":"Dropped?"}]' ),
+	'partial unreferenced'   => array( "<!-- wp:paragraph -->\n<p>One<sup data-fn=\"fn-1\" class=\"fn\"><a href=\"#fn-1\" id=\"fn-1-link\">1</a></sup>.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:footnotes /-->", '[{"id":"fn-1","content":"Kept."},{"id":"fn-2","content":"Orphan."}]' ),
+	'missing footnotes block' => array( "<!-- wp:paragraph -->\n<p>One<sup data-fn=\"fn-1\" class=\"fn\"><a href=\"#fn-1\" id=\"fn-1-link\">1</a></sup>.</p>\n<!-- /wp:paragraph -->", '[{"id":"fn-1","content":"No block."}]' ),
+) as $fn_case => [$fn_bad_blocks, $fn_bad_meta] ) {
+	$fn_err = null;
+	try {
+		Markdown::fromBlocks( $fn_bad_blocks, $fn_bad_meta );
+	} catch ( \SpacePress\HttpError $e ) {
+		$fn_err = array( $e->status, $e->errorCode );
+	}
+	eq( "fromBlocks refuses $fn_case instead of silently dropping footnotes", $fn_err, array( 422, 'not_representable' ) );
+}
+
+// 2. Never corrupt HTML attributes, image alt, link URLs, HTML comments, or single/multi-line opaque blocks.
+$safe_md = implode(
+	"\n\n",
+	array(
+		'Prose[^1] and ![alt[^1]](https://example.com/pic.png) and [link](https://example.com/[^1]) and <a href="https://example.com/[^1]">raw</a>.',
+		'<!-- comment [^1] -->',
+		"<!--\nmulti [^1]\n-->",
+		'<!-- wp:html --><div>[^1]</div><!-- /wp:html -->',
+		"<!-- wp:html -->\n<div>open</div>\n[^1] <!-- /wp:html -->",
+		"Escaped backtick \\`not code\\` cites[^1] while `multi\n[^1]\nline` stays code.",
+		"- Loose list item\n\n    Loose list continuation[^1].",
+		"[^1]: Footnote one.\n  [^2]: Indented second def.\n",
+	)
+);
+$safe_res = Markdown::toBlocksWithFootnotes( $safe_md );
+check(
+	'footnote extraction protects attributes, alt text, link URLs, comments, opaque blocks, and multi-line code while supporting escaped backticks and loose list continuations',
+	substr_count( $safe_res['blocks'], 'data-fn="fn-1"' ) === 3
+	&& str_contains( $safe_res['blocks'], 'alt="alt[^1]"' )
+	&& str_contains( $safe_res['blocks'], 'https://example.com/[^1]' )
+	&& str_contains( $safe_res['blocks'], '<!-- wp:html --><div>[^1]</div><!-- /wp:html -->' )
+	&& str_contains( $safe_res['blocks'], '[^1] <!-- /wp:html -->' )
+	&& str_contains( $safe_res['blocks'], 'id="fn-1-link"' )
+	&& str_contains( $safe_res['blocks'], 'id="fn-1-link-2"' )
+	&& str_contains( $safe_res['blocks'], 'id="fn-1-link-3"' )
+	&& count( $safe_res['footnotes'] ) === 1
+	&& 'Footnote one.' === $safe_res['footnotes'][0]['content'],
+	$safe_res
+);
+eq(
+	'encodeFootnotes deduplicates colliding sanitized IDs',
+	Markdown::encodeFootnotes(
+		array(
+			array( 'id' => 'fn-dup', 'content' => 'First' ),
+			array( 'id' => 'fn-dup!', 'content' => 'Second' ),
+		)
+	),
+	'[{"id":"fn-dup","content":"First"}]'
+);
+eq( 'footnotes post meta is protected from the Classic Editor Custom Fields metabox', is_protected_meta( 'footnotes', 'post' ), true );
+
+// ContentPages::source_body() never falls back to raw blocks when footnotes meta is non-empty.
+$cp_source_body = new ReflectionMethod( \SpacePress\Wp\ContentPages::class, 'source_body' );
+$cp_err         = null;
+try {
+	$cp_source_body->invoke( null, "<!-- wp:paragraph -->\n<p>Plain.</p>\n<!-- /wp:paragraph -->", '[{"id":"fn-1","content":"Keep me"}]' );
+} catch ( \SpacePress\HttpError $e ) {
+	$cp_err = array( $e->status, $e->errorCode );
+}
+eq( 'ContentPages::source_body refuses raw-block fallback when footnotes exist', $cp_err, array( 422, 'not_representable' ) );
+
 eq( 'a comparison is not a tag', md( '<!-- wp:html --><p>1 &lt; 2</p><!-- /wp:html -->' ), "1 < 2\n" );
 register_block_type( 'spacepress-test/broken', array( 'render_callback' => static fn (): never => throw new RuntimeException( 'broken block' ) ) );
 eq( 'a post whose rendering throws shows nothing, never a partial or unfiltered body', md( '<!-- wp:paragraph --><p>Before.</p><!-- /wp:paragraph --><!-- wp:spacepress-test/broken /--><!-- wp:html --><p>After.</p><!-- /wp:html -->' ), '' );
@@ -342,6 +481,71 @@ $note        = $insert(
 	)
 );
 check( 'the fixture content is in place', min( $hello, $second_post, $third, $draft, $private, $locked, $about, $note ) > 0 );
+// Native WordPress `footnotes` post meta is registered even on richText CPTs without `revisions: true`.
+$sp_notes_meta = get_registered_meta_keys( 'post', 'sp_notes' );
+check(
+	'native footnotes meta is registered on custom richText CPT without revisions',
+	isset( $sp_notes_meta['footnotes'] )
+	&& true === ( $sp_notes_meta['footnotes']['show_in_rest'] ?? null )
+	&& true === ( $sp_notes_meta['footnotes']['single'] ?? null )
+	&& 'string' === ( $sp_notes_meta['footnotes']['type'] ?? null )
+	&& '' === ( $sp_notes_meta['footnotes']['default'] ?? null )
+	&& false === ( $sp_notes_meta['footnotes']['revisions_enabled'] ?? null ),
+	$sp_notes_meta['footnotes'] ?? null
+);
+$fn_note_parsed = Markdown::toBlocksWithFootnotes( "Body with citation[^ref].\n\n[^ref]: Citation **source**.\n" );
+$fn_note_id     = $insert(
+	array(
+		'post_type'    => 'sp_notes',
+		'post_title'   => 'Footnote note',
+		'post_name'    => 'footnote-note',
+		'post_content' => $fn_note_parsed['blocks'],
+	)
+);
+update_post_meta( $fn_note_id, 'footnotes', wp_slash( Markdown::encodeFootnotes( $fn_note_parsed['footnotes'] ) ) );
+$fn_note_post = get_post( $fn_note_id );
+$GLOBALS['post'] = $fn_note_post;
+setup_postdata( $fn_note_post );
+$fn_rendered = (string) apply_filters( 'the_content', $fn_note_post->post_content );
+wp_reset_postdata();
+check(
+	'core/footnotes renders the footnote list cleanly via the_content on custom SpacePress CPT',
+	str_contains( $fn_rendered, '<ol class="wp-block-footnotes">' )
+	&& ( str_contains( $fn_rendered, '<li id="fn-ref">Citation <b>source</b>.' ) || str_contains( $fn_rendered, '<li id="fn-ref">Citation <strong>source</strong>.' ) )
+	&& str_contains( $fn_rendered, 'href="#fn-ref-link"' ),
+	$fn_rendered
+);
+// REST API on custom CPT exposes and updates `meta.footnotes` under CoreAccess.
+$rest_get_note = rest_do_request( new \WP_REST_Request( 'GET', '/wp/v2/sp_notes/' . $fn_note_id ) );
+eq(
+	'REST GET on custom richText CPT exposes meta.footnotes',
+	array( $rest_get_note->get_status(), str_contains( (string) ( $rest_get_note->get_data()['meta']['footnotes'] ?? '' ), '"id":"fn-ref"' ) ),
+	array( 200, true )
+);
+$rest_upd_note = new \WP_REST_Request( 'POST', '/wp/v2/sp_notes/' . $fn_note_id );
+$rest_upd_note->set_header( 'Content-Type', 'application/json' );
+$rest_upd_note->set_body(
+	wp_json_encode(
+		array(
+			'meta' => array(
+				'footnotes' => wp_json_encode( array( array( 'id' => 'fn-rest', 'content' => 'From REST <em>editor</em>.' ) ) ),
+			),
+		)
+	)
+);
+$rest_saved_note = rest_do_request( $rest_upd_note );
+eq(
+	'REST POST updates meta.footnotes for authorized editor on non-revisioned CPT',
+	array( $rest_saved_note->get_status(), get_post_meta( $fn_note_id, 'footnotes', true ) ),
+	array( 200, '[{"id":"fn-rest","content":"From REST <em>editor</em>."}]' )
+);
+wp_set_current_user( 0 );
+$rest_anon_note = new \WP_REST_Request( 'POST', '/wp/v2/sp_notes/' . $fn_note_id );
+$rest_anon_note->set_header( 'Content-Type', 'application/json' );
+$rest_anon_note->set_body( wp_json_encode( array( 'meta' => array( 'footnotes' => '[]' ) ) ) );
+check( 'unauthenticated REST write to meta.footnotes is refused', rest_do_request( $rest_anon_note )->get_status() >= 401 );
+wp_set_current_user( 1 );
+wp_delete_post( $fn_note_id, true );
 flush_rewrite_rules( false );
 $site->actAs( null );
 

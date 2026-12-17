@@ -23,6 +23,8 @@ final class WpPostStore implements Store {
 
 	/** The sync uid (§5.3): hidden meta, not an SCF field. */
 	public const UID_META           = '_sp_uid';
+	/** Last seeded canonical Wire digest, so untouched seeded posts update cleanly while site edits win. */
+	public const SEED_DIGEST_META   = '_sp_seed_digest';
 	public const CREATED_AT_META    = '_sp_created_at';
 	public const UPDATED_AT_META    = '_sp_updated_at';
 	public const DELETED_AT_META    = '_sp_deleted_at';

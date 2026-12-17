@@ -14,6 +14,20 @@ $site  = wpSite(
 		'users'     => array( 'writer' => 'subscriber', 'peer' => 'subscriber', 'reviewer' => 'editor' ),
 		'schema'    => array(
 			'name'        => 'contributor-editor',
+			'blocks'      => array(
+				'contributor-editor/callout' => array(
+					'tag'        => 'Callout',
+					'component'  => 'components/Callout.tsx#Callout',
+					'attributes' => array(
+						'type' => array(
+							'type' => 'string',
+							'enum' => array( 'info', 'warning' ),
+						),
+					),
+					'required'   => array( 'type' ),
+					'children'   => true,
+				),
+			),
 			'collections' => array(
 				'guides' => array(
 					'primaryKey' => 'id',
@@ -27,6 +41,7 @@ $site  = wpSite(
 						'id'     => array( 'type' => 'integer', 'autoIncrement' => true ),
 						'title'  => array( 'type' => 'text', 'notNull' => true ),
 						'body'   => array( 'type' => 'richText' ),
+						'summary' => array( 'type' => 'text' ),
 						'status' => array( 'type' => 'text', 'enum' => array( 'draft', 'pending', 'published' ), 'system' => true ),
 						'publishedAt' => array( 'type' => 'timestamp', 'system' => true ),
 						'author' => array( 'type' => 'integer', 'readOnly' => true, 'system' => true ),
@@ -135,6 +150,155 @@ eq( 'the reviewer can move the post back to drafts', editor_request( 'POST', "sp
 $changes = \SpacePress\Wp\Staged::compare( 'guides', $live_id, $reviewer );
 \SpacePress\Wp\Staged::promote( 'guides', $live_id, $reviewer, $changes['_rev'] );
 eq( 'accepting a suggestion preserves draft status', array( get_post( $live_id )->post_title, get_post_status( $live_id ) ), array( 'A correction', 'draft' ) );
+
+// Contributor Markdown+JSX staging via REST (?format=markdown) and WordPress 7.2 Abilities.
+[$status, $md_live] = $site->call(
+	'POST',
+	'/guides',
+	array(
+		'title'   => 'Contributor Guide',
+		'body'    => \SpacePress\Sync\Markdown::toBlocks( "## Original\n\nLive guide text.\n" ),
+		'summary' => 'Original summary',
+		'status'  => 'published',
+	),
+	'reviewer'
+);
+check( 'reviewer publishes guide for contributor Markdown tests', 201 === $status, $md_live );
+$md_guide_id = $md_live['id'];
+
+$site->actAs( 'writer' );
+eq( 'contributor is offered guides-stage-markdown', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/contributor-editor/guides-stage-markdown' ) )->get_status(), 200 );
+eq( 'contributor is NOT offered guides-staged-promote', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/contributor-editor/guides-staged-promote' ) )->get_status(), 404 );
+$writer_read = wp_get_ability( 'contributor-editor/guides-read-markdown' )->execute( array( 'id' => $md_guide_id ) );
+check(
+	'contributor reads published guide via guides-read-markdown',
+	is_array( $writer_read )
+		&& 'markdown' === ( $writer_read['format'] ?? null )
+		&& str_contains( (string) ( $writer_read['content'] ?? '' ), '## Original' ),
+	$writer_read
+);
+$writer_rev = (string) ( $writer_read['_rev'] ?? '' );
+
+// Contributor cannot set non-title/content field (`summary`) or `takeover` via stage-markdown or frontmatter.
+$bad_field = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+	array(
+		'id'      => $md_guide_id,
+		'_rev'    => $writer_rev,
+		'content' => "## Attempt\n",
+		'fields'  => array( 'summary' => 'Blocked' ),
+	)
+);
+eq( 'contributor cannot stage disallowed field via stage-markdown (403)', is_wp_error( $bad_field ) ? $bad_field->get_error_data()['status'] ?? null : null, 403 );
+$bad_takeover = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+	array(
+		'id'       => $md_guide_id,
+		'_rev'     => $writer_rev,
+		'content'  => "## Attempt\n",
+		'takeover' => true,
+	)
+);
+eq( 'contributor cannot use takeover via stage-markdown (403)', is_wp_error( $bad_takeover ) ? $bad_takeover->get_error_data()['status'] ?? null : null, 403 );
+$bad_doc_field = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+	array(
+		'id'       => $md_guide_id,
+		'_rev'     => $writer_rev,
+		'document' => "---\nsummary: Blocked via frontmatter\n---\n\n## Attempt\n",
+	)
+);
+eq( 'contributor cannot stage disallowed field via document frontmatter (403)', is_wp_error( $bad_doc_field ) ? $bad_doc_field->get_error_data()['status'] ?? null : null, 403 );
+$stale_bomb = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+	array(
+		'id'       => $md_guide_id,
+		'_rev'     => 'stale-rev',
+		'document' => "---\na: &a [\"x\"]\nb: [*a]\n---\n\nBody\n",
+	)
+);
+eq( 'contributor stale _rev is checked (409) before YAML frontmatter parsing', is_wp_error( $stale_bomb ) ? $stale_bomb->get_error_data()['status'] ?? null : null, 409 );
+
+// Contributor stages valid Markdown+JSX proposal with <Callout> via PATCH .../staged?format=markdown.
+[$code, , $raw_resp] = \SpacePress\Wp\Facade::route(
+	$site->plugin(),
+	'PATCH',
+	"/guides/$md_guide_id/staged",
+	array( 'format' => 'markdown' ),
+	(string) json_encode(
+		array(
+			'_rev'  => $writer_rev,
+			'title' => 'Contributor Proposed Guide',
+			'body'  => "## Proposed\n\n<Callout type=\"info\">\nSuggested **change**.\n</Callout>\n",
+		)
+	)
+);
+$staged_json = json_decode( (string) $raw_resp, true );
+check(
+	'contributor stages Markdown+JSX proposal via PATCH /guides/<id>/staged?format=markdown',
+	200 === $code
+		&& 'markdown' === ( $staged_json['format'] ?? null )
+		&& 'Contributor Proposed Guide' === ( $staged_json['data']['row']['title'] ?? null )
+		&& str_contains( (string) ( $staged_json['data']['row']['body'] ?? '' ), '<Callout type="info">' ),
+	$staged_json
+);
+check( 'live guide stays untouched during contributor proposal', str_contains( (string) get_post( $md_guide_id )->post_content, 'Live guide text.' ) );
+
+// Contributor updates their own proposal via guides-stage-markdown ability (must pass updated staged _rev).
+$stale_prop = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+	array(
+		'id'      => $md_guide_id,
+		'_rev'    => $writer_rev,
+		'content' => "## Stale\n",
+	)
+);
+eq( 'contributor stage-markdown rejects stale _rev (409)', is_wp_error( $stale_prop ) ? $stale_prop->get_error_data()['status'] ?? null : null, 409 );
+$prop_rev   = (string) ( $staged_json['data']['_rev'] ?? '' );
+$prop_stage_raw = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+	array(
+		'id'      => $md_guide_id,
+		'_rev'    => $prop_rev,
+		'content' => "## Proposed v2\n\n<Callout type=\"warning\">\nRefined **change**.\n</Callout>\n",
+	)
+);
+$prop_stage     = is_wp_error( $prop_stage_raw ) ? $prop_stage_raw : json_decode( (string) wp_json_encode( $prop_stage_raw ), true );
+check(
+	'contributor updates proposal via guides-stage-markdown ability',
+	is_array( $prop_stage )
+		&& str_contains( (string) ( $prop_stage['row']['body'] ?? '' ), '## Proposed v2' )
+		&& str_contains( (string) ( $prop_stage['row']['body'] ?? '' ), '<Callout type="warning">' ),
+	$prop_stage
+);
+
+// Another contributor cannot read or overwrite writer's proposal.
+$site->actAs( 'peer' );
+$peer_read = wp_get_ability( 'contributor-editor/guides-read-markdown' )->execute(
+	array(
+		'id'     => $md_guide_id,
+		'staged' => true,
+	)
+);
+eq( 'peer contributor cannot read another writer\'s staged proposal (404)', is_wp_error( $peer_read ) ? $peer_read->get_error_data()['status'] ?? null : null, 404 );
+
+// Reviewer reviews and promotes the contributor's Markdown+JSX proposal.
+$site->actAs( 'reviewer' );
+$review_md = wp_get_ability( 'contributor-editor/guides-read-markdown' )->execute(
+	array(
+		'id'     => $md_guide_id,
+		'staged' => true,
+	)
+);
+check(
+	'reviewer reads contributor proposal via guides-read-markdown (staged: true)',
+	is_array( $review_md )
+		&& str_contains( (string) ( $review_md['content'] ?? '' ), '## Proposed v2' ),
+	$review_md
+);
+\SpacePress\Wp\Staged::promote( 'guides', $md_guide_id, \SpacePress\Wp\CoreAccess::viewer(), $review_md['_rev'] );
+check(
+	'reviewer promoting contributor Markdown+JSX proposal publishes converted Gutenberg blocks',
+	'Contributor Proposed Guide' === get_post( $md_guide_id )->post_title
+		&& str_contains( (string) get_post( $md_guide_id )->post_content, '<!-- wp:contributor-editor/callout' )
+		&& 1 === preg_match( '/Refined <(b|strong)>change<\/\1>\./', (string) get_post( $md_guide_id )->post_content ),
+	get_post( $md_guide_id )->post_content
+);
+
 $site->actAs( 'writer' );
 $writer->remove_cap( 'sp_contribute' );
 eq( 'revocation blocks the next settings request', editor_request( 'GET', 'editor/settings', array( 'post' => $id ) )->get_status(), 403 );

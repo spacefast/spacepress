@@ -50,6 +50,95 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 	}
 
 	/**
+	 * Register WordPress's native `footnotes` post meta for every SpacePress post-backed collection
+	 * (custom CPTs and extended native posts) with a `richText` content field, so Gutenberg's
+	 * Footnotes toolbar button and `core/footnotes` block work natively with SpacePress field-level
+	 * read/write access enforcement and `wp_kses_post` sanitization.
+	 */
+	public static function registerFootnotes( array $spec ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match SpacePress camelCase public API.
+		$content = $spec['content'] ?? null;
+		if ( null === $content || 'richText' !== ( $spec['columns'][ $content ]['type'] ?? null ) ) {
+			return;
+		}
+		$type = (string) ( $spec['wp']['postType'] ?? '' );
+		if ( '' === $type || isset( $spec['columns']['footnotes'] ) ) {
+			return;
+		}
+		if ( registered_meta_key_exists( 'post', 'footnotes', $type ) ) {
+			unregister_post_meta( $type, 'footnotes' );
+		}
+		$content_col = (string) $content;
+		register_post_meta(
+			$type,
+			'footnotes',
+			array(
+				'show_in_rest'      => true,
+				'single'            => true,
+				'type'              => 'string',
+				'default'           => '',
+				'revisions_enabled' => post_type_supports( $type, 'revisions' ),
+				'sanitize_callback' => array( self::class, 'sanitizeFootnotes' ),
+				'auth_callback'     => static function ( bool $allowed, string $meta_key, int $object_id, int $user_id ) use ( $type, $content_col ): bool {
+					if ( $user_id <= 0 ) {
+						return false;
+					}
+					$type_obj = get_post_type_object( $type );
+					$edit_cap = is_string( $type_obj?->cap?->edit_posts ?? null ) ? $type_obj->cap->edit_posts : ( 'edit_' . $type );
+					$can_edit = $object_id > 0
+						? user_can( $user_id, 'edit_post', $object_id )
+						: user_can( $user_id, $edit_cap );
+					if ( ! $can_edit ) {
+						return false;
+					}
+					$collection = CoreAccess::collection( $type );
+					if ( null === $collection ) {
+						return true;
+					}
+					$viewer = CoreAccess::viewerFor( $user_id );
+					if ( null === $viewer || null === $viewer->user ) {
+						return false;
+					}
+					$plugin = Plugin::instance();
+					if ( null === $plugin ) {
+						return false;
+					}
+					$db       = $plugin->db();
+					$creating = $object_id <= 0 || EditorSave::isCreating( $collection, $object_id );
+					$stored   = $creating ? null : $db->editorRow( $collection, $object_id );
+					$op       = null === $stored ? 'create' : 'update';
+					// Pass a distinct sentinel for the content column so `unchanged_visible()` in
+					// FieldAccess::guard() cannot bypass an explicit write rule on `$content_col`.
+					$sentinel = 'update' === $op && null !== ( $stored[ $content_col ] ?? null )
+						? ( (string) $stored[ $content_col ] ) . "\0"
+						: "\0";
+					$data                 = ( null !== $stored ? $stored : array() );
+					$data[ $content_col ] = $sentinel;
+					try {
+						$db->current(
+							static function () use ( $op, $collection, &$data, $stored, $viewer, $content_col ): void {
+								\SpacePress\FieldAccess::checkWrite( $op, $collection, $data, $stored, $viewer, array( $content_col => true ) );
+							}
+						);
+					} catch ( HttpError ) {
+						return false;
+					}
+
+					return true;
+				},
+			)
+		);
+	}
+
+	/** Sanitize the native WordPress `footnotes` JSON post meta array (`[{"id":"...","content":"..."}]`). */
+	public static function sanitizeFootnotes( mixed $value ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match SpacePress camelCase public API.
+		if ( ! is_string( $value ) || '' === trim( $value ) ) {
+			return '';
+		}
+
+		return \SpacePress\Sync\Markdown::encodeFootnotes( \SpacePress\Sync\Markdown::decodeFootnotes( $value ) );
+	}
+
+	/**
 	 * The request's `meta`, read from the JSON body with SpacePress's decoder when there is one: core's
 	 * parser turns `{}` into `[]`, which a json() field keeps apart.
 	 */

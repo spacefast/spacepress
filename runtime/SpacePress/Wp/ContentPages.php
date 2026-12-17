@@ -216,27 +216,51 @@ final class ContentPages {
 				continue;
 			}
 			try {
-				$content = Markdown::toBlocks( (string) ( $bodies[ $route ] ?? '' ) );
+				$converted = Markdown::toBlocksWithFootnotes( (string) ( $bodies[ $route ] ?? '' ) );
+				$content   = $converted['blocks'];
+				$footnotes = Markdown::encodeFootnotes( $converted['footnotes'] );
 			} catch ( \SpacePress\HttpError $error ) {
 				// The same file fails the same way on every request: report it once per build.
 				error_log( "[spacepress] $file was not stored: " . $error->getMessage() );
 				continue;
 			}
-			$fields                   = array(
+			$fields   = array(
 				'post_title'   => $page['title'],
 				'post_excerpt' => (string) ( $page['description'] ?? '' ),
 				'post_content' => $content,
 				'post_status'  => $page['status'],
 			);
-			$id                       = self::save(
+			$prev_rev = $post instanceof \WP_Post ? self::latest_revision_id( $post->ID ) : 0;
+			$meta_in  = array( self::META => $route );
+			if ( '' !== $footnotes ) {
+				$meta_in['footnotes'] = $footnotes;
+			}
+			$id = self::save(
 				$post instanceof \WP_Post ? array( 'ID' => $post->ID ) + $fields : $fields + array(
 					'post_type'      => 'page',
 					'post_name'      => $page['slug'],
 					'comment_status' => 'closed',
 					'ping_status'    => 'closed',
-					'meta_input'     => array( self::META => $route ),
+					'meta_input'     => $meta_in,
 				)
 			);
+			if ( $post instanceof \WP_Post ) {
+				if ( '' !== $footnotes ) {
+					update_post_meta( $id, 'footnotes', wp_slash( $footnotes ) );
+				} else {
+					delete_post_meta( $id, 'footnotes' );
+				}
+				// Keep any new post-update revision in sync with the updated footnotes meta without
+				// touching the pre-update revision saved before the change.
+				$latest_rev = self::latest_revision_id( $id );
+				if ( $latest_rev > 0 && $latest_rev !== $prev_rev ) {
+					if ( '' !== $footnotes ) {
+						update_metadata( 'post', $latest_rev, 'footnotes', wp_slash( $footnotes ) );
+					} else {
+						delete_metadata( 'post', $latest_rev, 'footnotes' );
+					}
+				}
+			}
 			$state['pages'][ $route ] = array(
 				'post'       => $id,
 				'applied'    => $history,
@@ -315,9 +339,32 @@ final class ContentPages {
 		return (int) $id;
 	}
 
+	private static function latest_revision_id( int $post_id ): int {
+		$revs   = wp_get_post_revisions(
+			$post_id,
+			array(
+				'posts_per_page' => 1,
+				'orderby'        => 'ID',
+				'order'          => 'DESC',
+			)
+		);
+		$latest = reset( $revs );
+
+		return $latest instanceof \WP_Post ? (int) $latest->ID : 0;
+	}
+
 	/** What an editor can change: any difference from the stored value means the site edited it. */
 	private static function fingerprint( ?\WP_Post $post ): string {
-		return null === $post ? '' : substr( hash( 'sha256', (string) wp_json_encode( array( $post->post_title, $post->post_excerpt, $post->post_content, $post->post_status ) ) ), 0, 16 );
+		if ( null === $post ) {
+			return '';
+		}
+		$parts     = array( $post->post_title, $post->post_excerpt, $post->post_content, $post->post_status );
+		$footnotes = (string) get_post_meta( $post->ID, 'footnotes', true );
+		if ( '' !== $footnotes ) {
+			$parts[] = $footnotes;
+		}
+
+		return substr( hash( 'sha256', (string) wp_json_encode( $parts ) ), 0, 16 );
 	}
 
 	/** Scope automatic source export to editable, published, unprotected app pages. */
@@ -361,13 +408,13 @@ final class ContentPages {
 		foreach ( $fields + $page['fixed'] as $name => $value ) {
 			$text .= $name . ': ' . wp_json_encode( $value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . "\n";
 		}
-		return $text . "---\n\n" . self::source_body( $post->post_content );
+		return $text . "---\n\n" . self::source_body( $post->post_content, (string) get_post_meta( $post->ID, 'footnotes', true ) );
 	}
 
 	/** Serialized blocks can contain Markdown too. Only use them if a rebuild preserves the document. */
-	private static function source_body( string $blocks ): string {
+	private static function source_body( string $blocks, string $footnotes = '' ): string {
 		try {
-			$body = Markdown::fromBlocks( $blocks );
+			$body = Markdown::fromBlocks( $blocks, $footnotes );
 			// The page compiler consumes an opening H1 equal to the title.
 			if ( ! preg_match( '/^\s*# /', $body ) ) {
 				return $body;
@@ -380,7 +427,7 @@ final class ContentPages {
 			$failure = $error;
 		}
 		try {
-			if ( has_blocks( $blocks ) && ! preg_match( '/^\s*# /', $blocks ) && Markdown::key( Markdown::toBlocks( $blocks ) ) === Markdown::key( $blocks ) ) {
+			if ( array() === Markdown::decodeFootnotes( $footnotes ) && has_blocks( $blocks ) && ! preg_match( '/^\s*# /', $blocks ) && Markdown::key( Markdown::toBlocks( $blocks ) ) === Markdown::key( $blocks ) ) {
 				return $blocks;
 			}
 		} catch ( HttpError ) {

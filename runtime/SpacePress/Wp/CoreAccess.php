@@ -538,6 +538,11 @@ final class CoreAccess {
 		return self::viewer_for( get_current_user_id() );
 	}
 
+	/** Resolve the SpacePress Viewer for an explicit WordPress user ID (null when suspended/auth-failed). */
+	public static function viewerFor( int $userId ): ?Viewer { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Match CoreAccess camelCase public API.
+		return self::viewer_for( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
 	private static function viewer_for( int $userId ): ?Viewer { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( IdentityBridge::available() && ( \SpacePress\Identity\Plugin::authenticationError() !== null || \SpacePress\Identity\Bearer::failure() !== null ) ) {
 			return null;
@@ -614,6 +619,9 @@ final class CoreAccess {
 			};
 			if ( is_array( $data['meta'] ?? null ) ) {
 				unset( $data['meta'][ $col ] );
+				if ( $col === ( $spec['content'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+					unset( $data['meta']['footnotes'] );
+				}
 			}
 		}
 		$response->set_data( $data );
@@ -821,6 +829,9 @@ final class CoreAccess {
 				$spec['slug'] ?? null => self::unset( $prepared, array( 'post_name', 'link', 'guid' ) ),
 				default => $hidden_meta[] = strtolower( remove_accents( $spec['wp']['metaPrefix'] . $col ) ),
 			};
+			if ( $col === ( $spec['content'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+				$hidden_meta[] = 'footnotes';
+			}
 		}
 		if ( array() !== $hidden_taxonomies && is_array( $prepared['terms'] ?? null ) ) {
 			$prepared['terms'] = array_values(
@@ -1028,7 +1039,7 @@ final class CoreAccess {
 		foreach ( array_keys( $hidden ) as $col ) {
 			$ids[] = $spec['wp']['metaPrefix'] . $col;
 			if ( $col === ( $spec['content'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				array_push( $ids, 'post_content', 'post_excerpt' );
+				array_push( $ids, 'post_content', 'post_excerpt', 'footnotes' );
 			}
 			if ( $col === ( $spec['slug'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 				$ids[] = 'post_name';
@@ -1072,6 +1083,9 @@ final class CoreAccess {
 		}
 		// Compared as the database matches keys: its collation ignores letter case and accents.
 		$key = strtolower( remove_accents( $key ) );
+		if ( 'footnotes' === $key ) {
+			return true;
+		}
 		foreach ( self::post_backed() as $spec ) {
 			if ( str_starts_with( $key, $spec['wp']['metaPrefix'] ) || str_starts_with( $key, '_' . $spec['wp']['metaPrefix'] ) ) {
 				return true;

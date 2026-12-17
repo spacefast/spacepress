@@ -72,6 +72,9 @@ final class Plugin {
 			InstallMarker::register();
 		}
 		add_action( 'init', array( $this, 'registerPostTypes' ), 0 );
+		// Re-apply after WordPress core's `register_block_core_footnotes_post_meta` (priority 20)
+		// so every richText collection keeps SpacePress's footnotes default, sanitization, and auth.
+		add_action( 'init', array( $this, 'registerFootnotesMeta' ), 25 );
 		NativePosts::register( $schema );
 		add_action( 'acf/init', array( $this, 'registerFields' ), 5 );
 		if ( ( $this->schema->auth()['collection'] ?? null ) !== null ) {
@@ -1107,6 +1110,7 @@ final class Plugin {
 				// WordPress's own posts (`wp.posts.extend()`): core registers the type; the app's fields
 				// are its post meta, and NativePosts gives core's type SpacePress's REST controller.
 				PostMeta::register( $spec );
+				PostMeta::registerFootnotes( $spec );
 				continue;
 			}
 			$label = (string) ( $spec['label'] ?? $name );
@@ -1160,8 +1164,44 @@ final class Plugin {
 				$object->show_in_abilities = false;
 			}
 			PostMeta::register( $spec );
+			PostMeta::registerFootnotes( $spec );
 		}
 		$this->register_taxonomies();
+	}
+
+	/** Ensure native WordPress `footnotes` post meta is registered on every richText SpacePress CPT. */
+	public function registerFootnotesMeta(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method naming convention.
+		$managed = array();
+		foreach ( $this->post_backed() as $spec ) {
+			$type = (string) ( $spec['wp']['postType'] ?? '' );
+			if ( '' !== $type ) {
+				$managed[ $type ] = true;
+			}
+			PostMeta::registerFootnotes( $spec );
+		}
+		// CoreAccess::protectedMeta() hides raw `footnotes` JSON from the Classic Editor Custom Fields
+		// metabox, which causes core's `register_block_core_footnotes_post_meta()` (priority 20) to
+		// default its `auth_callback` to `__return_false` on unextended native post types (`post`, `page`).
+		// Restore core's `edit_post` authorization on those post types while keeping `footnotes` protected.
+		foreach ( get_post_types( array( 'show_in_rest' => true ) ) as $post_type ) {
+			if ( isset( $managed[ $post_type ] ) || ! registered_meta_key_exists( 'post', 'footnotes', $post_type ) ) {
+				continue;
+			}
+			$args = get_registered_meta_keys( 'post', $post_type )['footnotes'] ?? null;
+			if ( is_array( $args ) && '__return_false' === ( $args['auth_callback'] ?? null ) ) {
+				unregister_post_meta( $post_type, 'footnotes' );
+				$args['auth_callback'] = static function ( bool $allowed, string $meta_key, int $object_id, int $user_id ) use ( $post_type ): bool {
+					if ( $user_id <= 0 ) {
+						return false;
+					}
+					$type_obj = get_post_type_object( $post_type );
+					$edit_cap = is_string( $type_obj?->cap?->edit_posts ?? null ) ? $type_obj->cap->edit_posts : 'edit_posts';
+
+					return $object_id > 0 ? user_can( $user_id, 'edit_post', $object_id ) : user_can( $user_id, $edit_cap );
+				};
+				register_post_meta( $post_type, 'footnotes', $args );
+			}
+		}
 	}
 
 	/**

@@ -45,6 +45,7 @@ eq( 'unknown scoped classes are ordinary misses', class_exists( 'SpacePress\\Ven
 eq( 'unknown global classes are ordinary misses', class_exists( 'SpacePress_Vendor_Absent' ), false );
 eq( 'SpacePress\\Sync\\SeedRefused autoloads through the runtime autoloader', class_exists( \SpacePress\Sync\SeedRefused::class ), true );
 eq( 'SpacePress\\Content\\Document autoloads through the runtime autoloader', class_exists( \SpacePress\Content\Document::class ), true );
+eq( 'SpacePress\\Wp\\LiveMarkdown autoloads through the runtime autoloader', class_exists( \SpacePress\Wp\LiveMarkdown::class ), true );
 $files = $vendor_files();
 class_exists( 'SpacePress\\Vendor\\AbsentAgain' );
 eq( 'misses do not reload vendor function files', $vendor_files(), $files );

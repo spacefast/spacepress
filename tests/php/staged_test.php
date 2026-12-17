@@ -46,6 +46,21 @@ $kind['columns']['seo']['fields']['internal'] = array(
 );
 $kind['hooks']['afterUpdate']                 = 'posts__afterUpdate';
 unset( $kind );
+$schema['blocks'] = array(
+	'blog/callout' => array(
+		'tag'        => 'Callout',
+		'component'  => 'components/Callout.tsx#Callout',
+		'attributes' => array(
+			'type'  => array(
+				'type' => 'string',
+				'enum' => array( 'info', 'warning' ),
+			),
+			'title' => array( 'type' => 'string' ),
+		),
+		'required'   => array( 'type' ),
+		'children'   => true,
+	),
+);
 // A kind that turned staged versions off.
 $fixed                          = $schema['collections']['authors'];
 $fixed['key']                   = 'fixed';
@@ -779,7 +794,8 @@ eq( '… as an update by its scheduler, hooks included', array_slice( $notes( $p
 
 $names = array_values( array_filter( array_map( static fn ( $a ) => $a->get_name(), wp_get_abilities() ), static fn ( string $n ) => str_starts_with( $n, 'blog/posts-stage' ) ) );
 sort( $names );
-eq( 'each staged step is its own ability', $names, array( 'blog/posts-stage', 'blog/posts-staged-compare', 'blog/posts-staged-discard', 'blog/posts-staged-get', 'blog/posts-staged-preview', 'blog/posts-staged-promote' ) );
+eq( 'each staged step is its own ability', $names, array( 'blog/posts-stage', 'blog/posts-stage-markdown', 'blog/posts-staged-compare', 'blog/posts-staged-discard', 'blog/posts-staged-get', 'blog/posts-staged-preview', 'blog/posts-staged-promote' ) );
+eq( 'a richText post kind registers read-markdown and stage-markdown, while non-richText kinds do not', array( wp_has_ability( 'blog/posts-read-markdown' ), wp_has_ability( 'blog/posts-stage-markdown' ), wp_has_ability( 'blog/authors-read-markdown' ), wp_has_ability( 'blog/authors-stage-markdown' ), wp_has_ability( 'blog/comments-read-markdown' ) ), array( true, true, false, false, false ) );
 eq( 'a table kind has none', wp_has_ability( 'blog/comments-stage' ), false );
 // Who is offered them: core's abilities list, one ability's description and the MCP tools list show
 // a staged ability only to a caller whose update rule on the kind may allow something.
@@ -1677,5 +1693,730 @@ wp_set_current_user( 0 );
 remove_action( 'update_option', $spy );
 eq( 'a wp-admin save of the item runs no revision upgrade', $upgrades, array() );
 eq( '… and the staged version is as it was', api( 'GET', "/posts/$bare/staged", as: 'ed' )[1]['row']['title'] ?? null, 'Bare staged' );
+
+// ================================================================ live Markdown+JSX wire format & abilities
+
+$api_raw = static function ( string $method, string $path, mixed $body = null, ?string $as = null, array $query = array() ) use ( $site, $plugin ): array {
+	$site->actAs( $as );
+	try {
+		[$code, , $out] = Facade::route( $plugin, $method, $path, $query, null === $body ? '' : (string) json_encode( $body ) );
+
+		return array( $code, json_decode( (string) $out, true ) );
+	} catch ( HttpError | \SpacePress\JsError $e ) {
+		$problem = App::problem( $e );
+
+		return array( $problem['status'], $problem );
+	} finally {
+		wp_set_current_user( 0 );
+	}
+};
+
+$rich_md = <<<'MD'
+## Getting started
+
+Read the **guide** carefully.
+
+- First item
+- Second item
+
+```php
+echo "hello";
+```
+
+<Callout type="warning" title="Heads up">
+Mind the **gap**.
+</Callout>
+MD;
+$rich_blocks = \SpacePress\Sync\Markdown::toBlocks( $rich_md );
+$md_post_id  = $db->insert(
+	'posts',
+	array(
+		'title'   => 'Markdown Guide',
+		'slug'    => 'markdown-guide',
+		'excerpt' => 'Live Markdown round-trip',
+		'body'    => $rich_blocks,
+		'memo'    => 'Top secret admin memo',
+		'seo'     => array(
+			'metaTitle' => 'Guide SEO',
+			'noindex'   => false,
+			'internal'  => 'Admin only seo note',
+		),
+	),
+	true
+)[0]['id'];
+$live_raw_before = get_post( $md_post_id )->post_content;
+
+[$code, $ed_read] = $api_raw( 'GET', "/posts/$md_post_id", null, 'ed', array( 'format' => 'markdown' ) );
+eq( 'GET /posts/<id>?format=markdown answers 200 with format: markdown', array( $code, $ed_read['format'] ?? null ), array( 200, 'markdown' ) );
+$ed_body = (string) ( $ed_read['data']['body'] ?? '' );
+check(
+	'GET ?format=markdown returns clean Markdown+JSX with headings, lists, code, and <Callout> (zero wp:paragraph comments)',
+	str_contains( $ed_body, '## Getting started' )
+		&& str_contains( $ed_body, '- First item' )
+		&& str_contains( $ed_body, '```php' )
+		&& str_contains( $ed_body, '<Callout type="warning" title="Heads up">' )
+		&& str_contains( $ed_body, 'Mind the **gap**.' )
+		&& ! str_contains( $ed_body, '<!-- wp:paragraph' ),
+	$ed_body
+);
+check(
+	'GET ?format=markdown never leaks masked fields in data or YAML frontmatter document',
+	! array_key_exists( 'memo', $ed_read['data'] )
+		&& ! array_key_exists( 'internal', $ed_read['data']['seo'] ?? array() )
+		&& ! str_contains( (string) ( $ed_read['document'] ?? '' ), 'Top secret admin memo' )
+		&& ! str_contains( (string) ( $ed_read['document'] ?? '' ), 'Admin only seo note' )
+		&& str_contains( (string) ( $ed_read['document'] ?? '' ), 'title: \'Markdown Guide\'' ) || str_contains( (string) ( $ed_read['document'] ?? '' ), 'title: Markdown Guide' ),
+	$ed_read
+);
+eq( 'GET ?format=markdown never mutates live post content', get_post( $md_post_id )->post_content, $live_raw_before );
+
+// Non-lossless / unknown third-party block falls back cleanly instead of failing reads.
+$third_party = "<!-- wp:paragraph -->\n<p>Intro</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:acme/widget {\"id\":7} /-->";
+$hybrid_id   = $db->insert(
+	'posts',
+	array(
+		'title' => 'Hybrid Post',
+		'slug'  => 'hybrid-post',
+		'body'  => $third_party,
+	),
+	true
+)[0]['id'];
+[$code, $hybrid_read] = $api_raw( 'GET', "/posts/$hybrid_id", null, 'ed', array( 'format' => 'markdown' ) );
+check(
+	'unknown third-party blocks are preserved losslessly on ?format=markdown reads',
+	200 === $code
+		&& str_contains( (string) ( $hybrid_read['data']['body'] ?? '' ), 'Intro' )
+		&& str_contains( (string) ( $hybrid_read['data']['body'] ?? '' ), '<!-- wp:acme/widget {"id":7} /-->' )
+		&& ! str_contains( (string) ( $hybrid_read['data']['body'] ?? '' ), '<!-- wp:paragraph' ),
+	$hybrid_read
+);
+
+// Collection without a richText content field refuses ?format=markdown.
+$author_id = $db->insert(
+	'authors',
+	array(
+		'name'  => 'Ada',
+		'email' => 'ada-md@example.test',
+	),
+	true
+)[0]['id'];
+isProblem( 'authors rejects ?format=markdown', $api_raw( 'GET', "/authors/$author_id", null, 'admin', array( 'format' => 'markdown' ) ), 400, 'invalid_query', '/format' );
+
+// Staging with Markdown+JSX via PATCH .../staged?format=markdown.
+$live_rev  = (string) ( $ed_read['data']['_rev'] ?? '' );
+$staged_md = <<<'MD'
+## Updated heading
+
+Updated copy with *emphasis*.
+
+<Callout type="info" title="New note">
+Staged **callout** content.
+</Callout>
+MD;
+isProblem(
+	'PATCH .../staged?format=markdown rejects stale _rev with 409 stale_revision',
+	$api_raw(
+		'PATCH',
+		"/posts/$md_post_id/staged",
+		array(
+			'_rev' => 'stale-token',
+			'body' => $staged_md,
+		),
+		'ed',
+		array( 'format' => 'markdown' )
+	),
+	409,
+	'stale_revision',
+	'/_rev'
+);
+isProblem(
+	'PATCH .../staged?format=markdown rejects invalid component props with 422',
+	$api_raw(
+		'PATCH',
+		"/posts/$md_post_id/staged",
+		array(
+			'_rev' => $live_rev,
+			'body' => "<Callout type=\"bogus\">\nOops\n</Callout>\n",
+		),
+		'ed',
+		array( 'format' => 'markdown' )
+	),
+	422,
+	'invalid_input',
+	'/body'
+);
+isProblem(
+	'PATCH .../staged?format=markdown enforces field write masks on frontmatter document',
+	$api_raw(
+		'PATCH',
+		"/posts/$md_post_id/staged",
+		array(
+			'_rev'     => $live_rev,
+			'document' => "---\nmemo: Hacked\n---\n\nHello\n",
+		),
+		'ed',
+		array( 'format' => 'markdown' )
+	),
+	403,
+	'forbidden',
+	'/memo'
+);
+isProblem(
+	'PATCH .../staged?format=markdown as unauthorized subscriber is 404 (never leaks block schema)',
+	$api_raw(
+		'PATCH',
+		"/posts/$md_post_id/staged",
+		array(
+			'body' => "<NoSuchBlock />\n",
+		),
+		'sub',
+		array( 'format' => 'markdown' )
+	),
+	404,
+	'not_found'
+);
+
+[$code, $staged_resp] = $api_raw(
+	'PATCH',
+	"/posts/$md_post_id/staged",
+	array(
+		'_rev'  => $live_rev,
+		'title' => 'Staged Markdown Guide',
+		'body'  => $staged_md,
+	),
+	'ed',
+	array( 'format' => 'markdown' )
+);
+eq( 'PATCH .../staged?format=markdown succeeds', array( $code, $staged_resp['format'] ?? null, $staged_resp['data']['format'] ?? null, $staged_resp['data']['row']['title'] ?? null ), array( 200, 'markdown', 'markdown', 'Staged Markdown Guide' ) );
+eq( 'live post remains unchanged after staging Markdown', get_post( $md_post_id )->post_content, $live_raw_before );
+
+// Stored staged revision holds genuine Gutenberg blocks, not raw Markdown.
+[$code, $staged_blocks_resp] = $api_raw( 'GET', "/posts/$md_post_id/staged", null, 'ed' );
+check(
+	'staged revision stores converted Gutenberg blocks (including blog/callout)',
+	200 === $code
+		&& str_contains( (string) ( $staged_blocks_resp['data']['row']['body'] ?? '' ), '<!-- wp:heading' )
+		&& str_contains( (string) ( $staged_blocks_resp['data']['row']['body'] ?? '' ), '<!-- wp:blog/callout' )
+		&& ! array_key_exists( 'memo', $staged_blocks_resp['data']['row'] ),
+	$staged_blocks_resp
+);
+
+// Reading back staged edit with ?format=markdown round-trips cleanly.
+[$code, $staged_md_read] = $api_raw( 'GET', "/posts/$md_post_id/staged", null, 'ed', array( 'format' => 'markdown' ) );
+$round_body              = (string) ( $staged_md_read['data']['row']['body'] ?? '' );
+check(
+	'GET .../staged?format=markdown round-trips cleanly without wp:paragraph comments or masked fields',
+	200 === $code
+		&& 'markdown' === ( $staged_md_read['data']['format'] ?? null )
+		&& str_contains( $round_body, '## Updated heading' )
+		&& str_contains( $round_body, '<Callout type="info" title="New note">' )
+		&& str_contains( $round_body, 'Staged **callout** content.' )
+		&& ! str_contains( $round_body, '<!-- wp:paragraph' )
+		&& ! array_key_exists( 'memo', $staged_md_read['data']['row'] )
+		&& ! str_contains( (string) ( $staged_md_read['data']['document'] ?? '' ), 'Top secret admin memo' ),
+	$staged_md_read
+);
+
+// Compare in Markdown format.
+[$code, $compare_md] = $api_raw( 'GET', "/posts/$md_post_id/staged/compare", null, 'ed', array( 'format' => 'markdown' ) );
+$body_change         = array_values( array_filter( $compare_md['data']['changes'] ?? array(), static fn ( array $c ): bool => 'body' === $c['field'] ) )[0] ?? null;
+check(
+	'GET .../staged/compare?format=markdown renders both live and staged content as Markdown+JSX',
+	200 === $code
+		&& 'markdown' === ( $compare_md['data']['format'] ?? null )
+		&& str_contains( (string) ( $body_change['live'] ?? '' ), '## Getting started' )
+		&& str_contains( (string) ( $body_change['staged'] ?? '' ), '## Updated heading' ),
+	$compare_md
+);
+
+// Preview token with ?format=markdown respects anonymous masks.
+[, $preview_link]   = api( 'POST', "/posts/$md_post_id/staged/preview", null, 'ed' );
+[$code, $preview_md] = $api_raw(
+	'GET',
+	"/posts/$md_post_id/staged",
+	null,
+	null,
+	array(
+		'preview' => $preview_link['token'],
+		'format'  => 'markdown',
+	)
+);
+check(
+	'GET .../staged?preview=<token>&format=markdown works anonymously without leaking masked fields',
+	200 === $code
+		&& str_contains( (string) ( $preview_md['data']['row']['body'] ?? '' ), '## Updated heading' )
+		&& ! array_key_exists( 'memo', $preview_md['data']['row'] ),
+	$preview_md
+);
+
+// Promoting the staged edit publishes the converted Gutenberg blocks cleanly.
+$staged_rev       = (string) ( $staged_md_read['data']['_rev'] ?? '' );
+[$code, $promoted] = api( 'POST', "/posts/$md_post_id/staged/promote", array( '_rev' => $staged_rev ), 'ed' );
+check(
+	'promoting staged Markdown edit publishes the converted Gutenberg blocks cleanly',
+	200 === $code
+		&& 'Staged Markdown Guide' === ( $promoted['title'] ?? null )
+		&& str_contains( (string) get_post( $md_post_id )->post_content, '<!-- wp:heading' )
+		&& str_contains( (string) get_post( $md_post_id )->post_content, '<!-- wp:blog/callout' ),
+	array( $code, $promoted, get_post( $md_post_id )->post_content )
+);
+
+// Live create & update with format=markdown (including document frontmatter).
+[$code, $created_md] = $api_raw(
+	'POST',
+	'/posts',
+	array(
+		'format'   => 'markdown',
+		'document' => "---\ntitle: Created via Markdown\nslug: created-via-markdown\nexcerpt: Frontmatter excerpt\n---\n\n## Hello\n\nParagraph with **bold**.\n",
+	),
+	'ed'
+);
+$created_id = $created_md['data']['id'] ?? 0;
+check(
+	'POST /posts with format: markdown and YAML frontmatter document creates Gutenberg blocks cleanly',
+	201 === $code
+		&& 'markdown' === ( $created_md['format'] ?? null )
+		&& 'Created via Markdown' === ( $created_md['data']['title'] ?? null )
+		&& 'Frontmatter excerpt' === ( $created_md['data']['excerpt'] ?? null )
+		&& str_contains( (string) ( $created_md['document'] ?? '' ), 'tags: []' )
+		&& str_contains( (string) get_post( (int) $created_id )->post_content, '<!-- wp:heading' )
+		&& 1 === preg_match( '/<(b|strong)>bold<\/\1>/', (string) get_post( (int) $created_id )->post_content ),
+	$created_md
+);
+
+[$code, $patched_md] = $api_raw(
+	'PATCH',
+	"/posts/$created_id",
+	array(
+		'_rev' => $created_md['data']['_rev'],
+		'body' => "## Patched\n\nUpdated via PATCH.\n",
+	),
+	'ed',
+	array( 'format' => 'markdown' )
+);
+check(
+	'PATCH /posts/<id>?format=markdown updates live Gutenberg blocks cleanly',
+	200 === $code
+		&& 'markdown' === ( $patched_md['format'] ?? null )
+		&& str_contains( (string) ( $patched_md['data']['body'] ?? '' ), '## Patched' )
+		&& str_contains( (string) get_post( (int) $created_id )->post_content, 'Updated via PATCH.' ),
+	$patched_md
+);
+
+// WordPress 7.2 Abilities: blog/posts-read-markdown & blog/posts-stage-markdown.
+$ab_read_id   = $run( 'blog/posts-read-markdown', array( 'id' => $md_post_id ), 'ed' );
+$ab_read_slug = $run( 'blog/posts-read-markdown', array( 'slug' => 'markdown-guide' ), 'ed' );
+[$parsed_fm, $parsed_body] = \SpacePress\Wp\LiveMarkdown::parse_document( (string) ( $ab_read_id['document'] ?? '' ) );
+check(
+	'blog/posts-read-markdown reads by id and slug with exact shape and field masks',
+	( $ab_read_id['id'] ?? null ) === $md_post_id
+		&& 'markdown-guide' === ( $ab_read_id['slug'] ?? null )
+		&& 'Staged Markdown Guide' === ( $ab_read_id['title'] ?? null )
+		&& 'markdown' === ( $ab_read_id['format'] ?? null )
+		&& is_string( $ab_read_id['_rev'] ?? null )
+		&& str_contains( (string) ( $ab_read_id['content'] ?? '' ), '## Updated heading' )
+		&& 'Staged Markdown Guide' === ( $parsed_fm['title'] ?? null )
+		&& array() === ( $parsed_fm['tags'] ?? null )
+		&& str_contains( $parsed_body, '## Updated heading' )
+		&& ! array_key_exists( 'memo', $ab_read_id['fields'] ?? array() )
+		&& ! array_key_exists( 'internal', $ab_read_id['fields']['seo'] ?? array() )
+		&& ( $ab_read_slug['id'] ?? null ) === $md_post_id,
+	array( $ab_read_id, $ab_read_slug )
+);
+
+// Stage via blog/posts-stage-markdown ability.
+$ab_stage = $run(
+	'blog/posts-stage-markdown',
+	array(
+		'id'      => $md_post_id,
+		'_rev'    => $ab_read_id['_rev'],
+		'title'   => 'Ability Staged Title',
+		'content' => "## Ability Heading\n\n<Callout type=\"warning\">\nFrom ability.\n</Callout>\n",
+		'fields'  => array( 'excerpt' => 'Ability excerpt' ),
+	),
+	'ed'
+);
+check(
+	'blog/posts-stage-markdown stages Markdown+JSX with title and fields',
+	'markdown' === ( $ab_stage['format'] ?? null )
+		&& 'Ability Staged Title' === ( $ab_stage['row']['title'] ?? null )
+		&& 'Ability excerpt' === ( $ab_stage['row']['excerpt'] ?? null )
+		&& str_contains( (string) ( $ab_stage['row']['body'] ?? '' ), '## Ability Heading' )
+		&& str_contains( (string) ( $ab_stage['row']['body'] ?? '' ), '<Callout type="warning">' ),
+	$ab_stage
+);
+$ab_read_staged = $run(
+	'blog/posts-read-markdown',
+	array(
+		'id'     => $md_post_id,
+		'staged' => true,
+	),
+	'ed'
+);
+check(
+	'blog/posts-read-markdown with staged: true reads the staged Markdown+JSX version',
+	'Ability Staged Title' === ( $ab_read_staged['title'] ?? null )
+		&& str_contains( (string) ( $ab_read_staged['content'] ?? '' ), '## Ability Heading' )
+		&& ( $ab_read_staged['_rev'] ?? null ) === ( $ab_stage['_rev'] ?? null ),
+	$ab_read_staged
+);
+eq(
+	'blog/posts-stage-markdown fails with 409 on stale _rev',
+	$run(
+		'blog/posts-stage-markdown',
+		array(
+			'id'      => $md_post_id,
+			'_rev'    => $ab_read_id['_rev'],
+			'content' => 'Stale attempt',
+		),
+		'ed'
+	),
+	array( 409, 'sp_stale_revision' )
+);
+eq(
+	'blog/posts-stage-markdown fails closed (404) for unauthorized subscriber and anonymous',
+	array(
+		$run(
+			'blog/posts-stage-markdown',
+			array(
+				'id'      => $md_post_id,
+				'_rev'    => $ab_stage['_rev'],
+				'content' => 'Nope',
+			),
+			'sub'
+		),
+		$run(
+			'blog/posts-stage-markdown',
+			array(
+				'id'      => $md_post_id,
+				'_rev'    => $ab_stage['_rev'],
+				'content' => 'Nope',
+			),
+			null
+		),
+	),
+	array( array( 404, 'sp_not_found' ), array( 404, 'sp_not_found' ) )
+);
+eq(
+	'blog/posts-read-markdown with staged: true fails closed (404) for unauthorized subscriber and anonymous',
+	array(
+		$run(
+			'blog/posts-read-markdown',
+			array(
+				'id'     => $md_post_id,
+				'staged' => true,
+			),
+			'sub'
+		),
+		$run(
+			'blog/posts-read-markdown',
+			array(
+				'id'     => $md_post_id,
+				'staged' => true,
+			),
+			null
+		),
+	),
+	array( array( 404, 'sp_not_found' ), array( 404, 'sp_not_found' ) )
+);
+eq(
+	'blog/posts-stage-markdown rejects masked field writes (403)',
+	$run(
+		'blog/posts-stage-markdown',
+		array(
+			'id'      => $md_post_id,
+			'_rev'    => $ab_stage['_rev'],
+			'content' => 'Safe body',
+			'fields'  => array( 'memo' => 'Escalation attempt' ),
+		),
+		'ed'
+	),
+	array( 403, 'sp_forbidden' )
+);
+eq(
+	'promoting the ability-staged edit publishes the converted blocks',
+	$run(
+		'blog/posts-staged-promote',
+		array(
+			'id'   => $md_post_id,
+			'_rev' => $ab_stage['_rev'],
+		),
+		'ed'
+	)['title'] ?? null,
+	'Ability Staged Title'
+);
+check(
+	'promoted ability edit stored Gutenberg blocks in post_content',
+	str_contains( (string) get_post( $md_post_id )->post_content, '<!-- wp:blog/callout' )
+		&& str_contains( (string) get_post( $md_post_id )->post_content, 'From ability.' ),
+	get_post( $md_post_id )->post_content
+);
+
+// ================================================================ Live Markdown security & edge-case regressions
+
+// 1. Pre-auth / pre-_rev / pre-lock ordering on POST /posts and PATCH /posts/<id>.
+$alias_bomb = "---\na: &a [\"x\", \"x\"]\nb: [*a, *a]\n---\n\nBody\n";
+isProblem(
+	'unauthenticated POST /posts?format=markdown refuses 401 before block/YAML parsing',
+	$api_raw( 'POST', '/posts', array( 'title' => 'Nope', 'body' => "<NoSuchBlock />\n" ), null, array( 'format' => 'markdown' ) ),
+	401,
+	'unauthenticated'
+);
+isProblem(
+	'unauthorized subscriber POST /posts?format=markdown refuses 403 before block/YAML parsing',
+	$api_raw( 'POST', '/posts', array( 'document' => $alias_bomb ), 'sub', array( 'format' => 'markdown' ) ),
+	403,
+	'forbidden'
+);
+isProblem(
+	'unauthorized subscriber PATCH /posts/<id>?format=markdown refuses 404 before block/YAML parsing',
+	$api_raw( 'PATCH', "/posts/$md_post_id", array( 'body' => "<NoSuchBlock />\n" ), 'sub', array( 'format' => 'markdown' ) ),
+	404,
+	'not_found'
+);
+isProblem(
+	'PATCH non-existent post ?format=markdown refuses 404 before block/YAML parsing',
+	$api_raw( 'PATCH', '/posts/999999', array( 'body' => "<NoSuchBlock />\n" ), 'ed', array( 'format' => 'markdown' ) ),
+	404,
+	'not_found'
+);
+isProblem(
+	'PATCH /posts/<id>?format=markdown checks stale _rev (409) before block/YAML parsing',
+	$api_raw( 'PATCH', "/posts/$md_post_id", array( '_rev' => 'stale-token', 'body' => "<NoSuchBlock />\n" ), 'ed', array( 'format' => 'markdown' ) ),
+	409,
+	'stale_revision',
+	'/_rev'
+);
+isProblem(
+	'PATCH /posts/<id>/staged?format=markdown checks stale _rev (409) before YAML alias bomb',
+	$api_raw( 'PATCH', "/posts/$md_post_id/staged", array( '_rev' => 'stale-token', 'document' => $alias_bomb ), 'ed', array( 'format' => 'markdown' ) ),
+	409,
+	'stale_revision',
+	'/_rev'
+);
+isProblem(
+	'unauthorized subscriber PATCH /posts/<id>/staged?format=markdown refuses 404 before YAML alias bomb',
+	$api_raw( 'PATCH', "/posts/$md_post_id/staged", array( 'document' => $alias_bomb ), 'sub', array( 'format' => 'markdown' ) ),
+	404,
+	'not_found'
+);
+
+// 2. Edit lock ordering + takeover smuggling rejection.
+update_post_meta( $md_post_id, '_edit_lock', time() . ':' . $users['admin']['id'] );
+$cur_live_rev = \SpacePress\Wp\Rev::live( 'posts', $md_post_id );
+isProblem(
+	'PATCH /posts/<id>?format=markdown checks edit lock (409 locked) before block/YAML parsing',
+	$api_raw( 'PATCH', "/posts/$md_post_id", array( '_rev' => $cur_live_rev, 'body' => "<NoSuchBlock />\n" ), 'ed', array( 'format' => 'markdown' ) ),
+	409,
+	'locked'
+);
+eq(
+	'stage-markdown rejects takeover in fields (422) and cannot bypass edit lock',
+	$run(
+		'blog/posts-stage-markdown',
+		array(
+			'id'      => $md_post_id,
+			'_rev'    => $cur_live_rev,
+			'content' => 'Attempt',
+			'fields'  => array( 'takeover' => true ),
+		),
+		'ed'
+	),
+	array( 422, 'sp_invalid_input' )
+);
+eq(
+	'stage-markdown checks edit lock (409 locked) before parsing document frontmatter with takeover: true',
+	$run(
+		'blog/posts-stage-markdown',
+		array(
+			'id'       => $md_post_id,
+			'_rev'     => $cur_live_rev,
+			'document' => "---\ntakeover: true\n---\n\nAttempt\n",
+		),
+		'ed'
+	),
+	array( 409, 'sp_locked' )
+);
+delete_post_meta( $md_post_id, '_edit_lock' );
+
+// 3. YAML alias DoS, oversized frontmatter, reserved frontmatter keys, and safe quoted & / *.
+isProblem(
+	'YAML anchor/alias bomb is rejected with 422 invalid_input',
+	$api_raw( 'PATCH', "/posts/$md_post_id/staged", array( '_rev' => $cur_live_rev, 'document' => $alias_bomb ), 'ed', array( 'format' => 'markdown' ) ),
+	422,
+	'invalid_input',
+	'/document'
+);
+foreach ( array(
+	'apostrophe key'      => "---\nit's: &a [1, 1]\nb's: &b [*a, *a]\n---\n\nBody\n",
+	'multiline quote'     => "---\nx: [ \"hi\n\", &a [1, 1], &b [*a, *a] ]\n---\n\nBody\n",
+	'flow pipe sequence'  => "---\nx: [ plain |\n  , &a [1, 1], &b [*a, *a] ]\n---\n\nBody\n",
+) as $case => $bypass_doc ) {
+	isProblem(
+		"YAML anchor bypass ($case) is rejected with 422 invalid_input",
+		$api_raw( 'PATCH', "/posts/$md_post_id/staged", array( '_rev' => $cur_live_rev, 'document' => $bypass_doc ), 'ed', array( 'format' => 'markdown' ) ),
+		422,
+		'invalid_input',
+		'/document'
+	);
+}
+$oversized_fm = "---\ntitle: \"" . str_repeat( 'a', \SpacePress\Wp\LiveMarkdown::MAX_FRONTMATTER_BYTES + 16 ) . "\"\n---\n\nBody\n";
+isProblem(
+	'oversized YAML frontmatter (>64 KiB) is rejected with 422 invalid_input',
+	$api_raw( 'PATCH', "/posts/$md_post_id/staged", array( '_rev' => $cur_live_rev, 'document' => $oversized_fm ), 'ed', array( 'format' => 'markdown' ) ),
+	422,
+	'invalid_input',
+	'/document'
+);
+foreach ( array( '_rev', 'takeover', 'format', 'document' ) as $reserved_key ) {
+	isProblem(
+		"reserved frontmatter key '$reserved_key' is rejected with 422",
+		$api_raw( 'PATCH', "/posts/$md_post_id/staged", array( '_rev' => $cur_live_rev, 'document' => "---\n$reserved_key: true\n---\n\nBody\n" ), 'ed', array( 'format' => 'markdown' ) ),
+		422,
+		'invalid_input',
+		'/document'
+	);
+}
+[$safe_fm, $safe_body] = \SpacePress\Wp\LiveMarkdown::parse_document( "---\ntitle: Foo & Bar\nexcerpt: \"Quoted &a and *b\"\n---\n\nSafe body\n" );
+eq( 'quoted anchors/aliases and spaced ampersands remain valid YAML', array( $safe_fm['title'], $safe_fm['excerpt'], $safe_body ), array( 'Foo & Bar', 'Quoted &a and *b', "Safe body\n" ) );
+
+// 4. YAML dates/timestamps and empty object {} vs empty list [] preservation.
+$typed_spec           = array(
+	'columns' => array(
+		'day'      => array( 'type' => 'date' ),
+		'happened' => array( 'type' => 'timestamp' ),
+		'payload'  => array( 'type' => 'json' ),
+		'tags'     => array( 'type' => 'select' ),
+	),
+);
+[$typed_fm, ]         = \SpacePress\Wp\LiveMarkdown::parse_document(
+	"---\nday: 2026-12-17\nhappened: 2026-12-17T12:00:00+02:00\npayload:\n  emptyObj: {}\n  emptyArr: []\ntags: []\n---\n\nBody\n",
+	'/document',
+	$typed_spec
+);
+check(
+	'YAML date, timestamp, and json {} vs [] preserve exact types',
+	'2026-12-17' === ( $typed_fm['day'] ?? null )
+		&& '2026-12-17T10:00:00.000Z' === ( $typed_fm['happened'] ?? null )
+		&& ( $typed_fm['payload'] ?? null ) instanceof \stdClass
+		&& ( $typed_fm['payload']->emptyObj ?? null ) instanceof \stdClass
+		&& array() === ( $typed_fm['payload']->emptyArr ?? null )
+		&& array() === ( $typed_fm['tags'] ?? null ),
+	$typed_fm
+);
+
+// 5. read-markdown unknown key rejection, staged+slug draft read & no ID leak, lossless flag, with= collapse, list rejection, enabled() check, annotation check.
+eq(
+	'blog/posts-read-markdown rejects unknown top-level key (e.g. stage typo)',
+	$run(
+		'blog/posts-read-markdown',
+		array(
+			'id'    => $md_post_id,
+			'stage' => true,
+		),
+		'ed'
+	),
+	array( 422, 'sp_invalid_input' )
+);
+$draft_id = $db->insert(
+	'posts',
+	array(
+		'title'  => 'Draft Slug Post',
+		'slug'   => 'draft-slug-post',
+		'body'   => \SpacePress\Sync\Markdown::toBlocks( "Draft body.\n" ),
+		'status' => 'draft',
+	),
+	true
+)[0]['id'];
+$draft_rev = \SpacePress\Wp\Rev::live( 'posts', $draft_id );
+$run( 'blog/posts-stage-markdown', array( 'id' => $draft_id, '_rev' => $draft_rev, 'content' => "Staged draft body.\n" ), 'ed' );
+$draft_staged_slug = $run( 'blog/posts-read-markdown', array( 'slug' => 'draft-slug-post', 'staged' => true ), 'ed' );
+check(
+	'editor can read staged unpublished draft by slug via blog/posts-read-markdown',
+	( $draft_staged_slug['id'] ?? null ) === $draft_id
+		&& true === ( $draft_staged_slug['lossless'] ?? null )
+		&& str_contains( (string) ( $draft_staged_slug['content'] ?? '' ), 'Staged draft body.' ),
+	$draft_staged_slug
+);
+// Unauthorized subscriber reading staged by slug gets uniform 404 without leaking numeric post ID.
+$site->actAs( 'sub' );
+$sub_slug_err = wp_get_ability( 'blog/posts-read-markdown' )->execute(
+	array(
+		'slug'   => 'markdown-guide',
+		'staged' => true,
+	)
+);
+wp_set_current_user( 0 );
+check(
+	'staged+slug 404 never leaks internal numeric ID to unauthorized callers',
+	is_wp_error( $sub_slug_err )
+		&& 404 === ( $sub_slug_err->get_error_data()['status'] ?? null )
+		&& ! str_contains( $sub_slug_err->get_error_message(), (string) $md_post_id ),
+	$sub_slug_err
+);
+
+// Lossless flag on REST & fallback path.
+eq( 'GET /posts/<id>?format=markdown reports lossless: true on clean conversion', $ed_read['lossless'] ?? null, true );
+$lossless_flag = null;
+$fallback_in   = '<!-- wp:blog/callout {"type":"info"} --><!-- wp:paragraph --><p>x</p><!-- /wp:paragraph --><!-- wp:core/invalid-unclosed --><div>y<!-- /wp:blog/callout -->';
+$fallback_out  = \SpacePress\Wp\LiveMarkdown::from_blocks( $fallback_in, $lossless_flag );
+eq( 'from_blocks falls back verbatim with lossless: false instead of failing reads', array( $lossless_flag, $fallback_out ), array( false, $fallback_in ) );
+
+// Expanded ?with= authorId collapses back to scalar ID in YAML frontmatter document.
+$with_post_id = $db->insert(
+	'posts',
+	array(
+		'title'    => 'With Author',
+		'slug'     => 'with-author',
+		'authorId' => $author_id,
+		'body'     => \SpacePress\Sync\Markdown::toBlocks( "Body.\n" ),
+	),
+	true
+)[0]['id'];
+[$code, $with_read] = $api_raw( 'GET', "/posts/$with_post_id", null, 'ed', array( 'format' => 'markdown', 'with' => 'authorId' ) );
+[$with_fm, ]        = \SpacePress\Wp\LiveMarkdown::parse_document( (string) ( $with_read['document'] ?? '' ) );
+check(
+	'GET ?format=markdown&with=authorId keeps expanded object in data and collapses scalar ID in frontmatter document',
+	200 === $code
+		&& is_array( $with_read['data']['authorId'] ?? null )
+		&& ( $with_fm['authorId'] ?? null ) === $author_id,
+	array( $with_read['data']['authorId'] ?? null, $with_fm )
+);
+
+// Collection list rejects ?format=markdown cleanly.
+isProblem( 'GET /posts?format=markdown rejects list format with 400 invalid_query', $api_raw( 'GET', '/posts', null, 'ed', array( 'format' => 'markdown' ) ), 400, 'invalid_query', '/format' );
+
+// Error pointers on stage-markdown for content, fields.<col>, and document.
+$site->actAs( 'ed' );
+$bad_callout  = "<Callout type=\"bad\">\nx\n</Callout>\n";
+$ptr_content  = wp_get_ability( 'blog/posts-stage-markdown' )->execute( array( 'id' => $md_post_id, '_rev' => $cur_live_rev, 'content' => $bad_callout ) );
+$ptr_fields   = wp_get_ability( 'blog/posts-stage-markdown' )->execute( array( 'id' => $md_post_id, '_rev' => $cur_live_rev, 'fields' => array( 'body' => $bad_callout ) ) );
+$ptr_document = wp_get_ability( 'blog/posts-stage-markdown' )->execute( array( 'id' => $md_post_id, '_rev' => $cur_live_rev, 'document' => "---\ntitle: Ok\n---\n\n$bad_callout" ) );
+wp_set_current_user( 0 );
+eq(
+	'stage-markdown attaches accurate pointers for /content, /fields/body, and /document',
+	array(
+		is_wp_error( $ptr_content ) ? ( $ptr_content->get_error_data()['pointer'] ?? null ) : null,
+		is_wp_error( $ptr_fields ) ? ( $ptr_fields->get_error_data()['pointer'] ?? null ) : null,
+		is_wp_error( $ptr_document ) ? ( $ptr_document->get_error_data()['pointer'] ?? null ) : null,
+	),
+	array( '/content', '/fields/body', '/document' )
+);
+
+// stage-markdown does not advertise idempotent: true, and SQL table specs report LiveMarkdown::enabled() === false.
+$stage_md_annotations = (array) wp_get_ability( 'blog/posts-stage-markdown' )->get_meta_item( 'annotations', array() );
+eq( 'stage-markdown omits idempotent: true annotation', ! empty( $stage_md_annotations['idempotent'] ), false );
+eq(
+	'LiveMarkdown::enabled() returns false for SQL tables without wp config',
+	\SpacePress\Wp\LiveMarkdown::enabled(
+		array(
+			'editor'  => true,
+			'table'   => 'sp_custom',
+			'content' => 'body',
+			'columns' => array( 'body' => array( 'type' => 'richText' ) ),
+		)
+	),
+	false
+);
 
 finish( 'staged' );

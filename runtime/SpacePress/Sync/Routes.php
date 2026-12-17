@@ -143,17 +143,25 @@ final class Routes {
 			return 'trashed_skipped';
 		}
 		if ( null !== $current ) {
-			$data = Wire::decode( $collection, $record, false, current: $current['row'] );
-			$same = true;
+			$seed_footnotes = null;
+			$data           = Wire::decode( $collection, $record, false, current: $current['row'], footnotes: $seed_footnotes );
+			$same           = true;
 			foreach ( $data as $field => $value ) {
 				$normalized = \SpacePress\Schema::normalize( $spec['columns'][ $field ], $value, $field, '/fields' . HttpError::seg( $field ) );
 				if ( Canon::json( $normalized ) !== Canon::json( $current['row'][ $field ] ?? null ) ) {
-					$same = false; }
+					$same = false;
+				}
+			}
+			if ( $same && self::footnotes_differ( $spec, $seed_footnotes, $current['row'] ) ) {
+				$same = false;
 			}
 			if ( $same ) {
-				return 'unchanged'; }
-			if ( ( $spec['editor'] ?? true ) || isset( $spec['commerce'] ) || ( $spec['taxonomy'] ?? false ) ) {
-				return 'skipped_existing'; }
+				return 'unchanged';
+			}
+			if ( ( ( $spec['editor'] ?? true ) || isset( $spec['commerce'] ) || ( $spec['taxonomy'] ?? false ) )
+				&& ! self::seed_untouched( $spec, $current ) ) {
+				return 'skipped_existing';
+			}
 		}
 		$decoded = array(
 			'record' => $record,
@@ -163,6 +171,11 @@ final class Routes {
 		if ( $result instanceof Response || $result[0] >= 400 ) {
 			throw new HttpError( 409, 'sync_stale', "Seed record $collection $uid changed while publishing; retry the publish." );
 		}
+		$stored = self::current( $collection, $uid, null );
+		if ( null !== $stored && isset( $stored['digest'] ) ) {
+			self::write_seed_digest( $spec, $stored['row'][ $spec['primaryKey'] ], $stored['digest'] );
+		}
+
 		return null === $current ? 'created' : 'updated';
 	}
 
@@ -205,8 +218,9 @@ final class Routes {
 			throw Access::deny( $viewer->user, "$op $collection rows" );
 		}
 		// Reference lookups answer only after authorization, so they can't probe for uids either.
-		$missing = array();
-		$data    = Wire::decode( $collection, $record, null === $current, $missing, $current['row'] ?? null, $viewer );
+		$missing            = array();
+		$incoming_footnotes = null;
+		$data               = Wire::decode( $collection, $record, null === $current, $missing, $current['row'] ?? null, $viewer, $incoming_footnotes );
 		// Authorize with the values the pipeline will see, before answering anything about the row.
 		// Every stale answer comes before the first write: a returned 409 still commits the request.
 		if ( null !== $trashed ) {
@@ -222,7 +236,7 @@ final class Routes {
 			$current = self::current( $collection, $uid, $viewer );
 			// Decode again against the restored row, so a body it already holds isn't rewritten (and a
 			// read-only one doesn't refuse the restore).
-			$data = Wire::decode( $collection, $record, false, $missing, $current['row'] ?? null, $viewer );
+			$data = Wire::decode( $collection, $record, false, $missing, $current['row'] ?? null, $viewer, $incoming_footnotes );
 		} elseif ( null !== $soft_deleted ) {
 			if ( null !== $viewer && Access::evaluate( Access::collectionRules( $spec )['update'], $viewer, 'update', $data, $spec['columns'], $collection ) !== true ) {
 				throw Access::deny( $viewer->user, "restore $collection rows" );
@@ -230,7 +244,7 @@ final class Routes {
 			self::raise_missing( $missing );
 			db()->restore( $collection, array( $pk => $soft_deleted ), false, $viewer );
 			$current = self::current( $collection, $uid, $viewer );
-			$data    = Wire::decode( $collection, $record, false, $missing, $current['row'] ?? null, $viewer );
+			$data    = Wire::decode( $collection, $record, false, $missing, $current['row'] ?? null, $viewer, $incoming_footnotes );
 		} elseif ( null === $current ) {
 			if ( null !== $viewer ) {
 				Access::require( Access::collectionRules( $spec )['create'], $viewer, 'create', self::create_data( $collection, $spec, array( 'uid' => $uid ) + $data, $viewer ), "create $collection rows", $spec['columns'] );
@@ -259,10 +273,60 @@ final class Routes {
 			}
 			self::raise_missing( $missing );
 		}
+		$content_col       = $spec['content'] ?? null;
+		$can_store_fn      = null !== $content_col
+			&& isset( $spec['wp']['postType'] )
+			&& Wire::markdown( $spec )
+			&& null !== $incoming_footnotes;
+		$footnotes_json    = $can_store_fn ? $incoming_footnotes : '';
+		$stored_footnotes  = $can_store_fn && null !== $current
+			? Markdown::encodeFootnotes( Markdown::decodeFootnotes( Wire::readFootnotes( $spec, $current['row'] ) ) )
+			: '';
+		$footnotes_changed = $can_store_fn
+			&& ( null === $current ? '' !== $footnotes_json : $footnotes_json !== $stored_footnotes );
+		// Enforce field-level update access on `$content_col` when footnotes change, even if `post_content`
+		// itself is byte-identical (so `FieldAccess::guard()`'s `unchanged_visible()` cannot bypass it).
+		if ( null !== $viewer && null !== $current && $footnotes_changed ) {
+			$check_data                 = $data;
+			$existing_content           = $current['row'][ $content_col ] ?? null;
+			$check_data[ $content_col ] = null !== $existing_content ? ( (string) $existing_content ) . "\0" : "\0";
+			\SpacePress\FieldAccess::checkWrite( 'update', $collection, $check_data, $current['row'], $viewer, array( $content_col => true ) );
+		}
 		// The pipeline authorizes the write itself again.
-		null === $current
-			? db()->insert( $collection, array( 'uid' => $uid ) + $data, false, $viewer )
-			: ( db()->update( $collection, $data, array( $pk => $current['row'][ $pk ] ), true, $viewer )[0] ?? throw HttpError::notFound( "No such $collection row" ) );
+		db()->transaction(
+			static function () use ( $collection, $spec, $pk, $uid, $data, $current, $viewer, $footnotes_changed, $footnotes_json ): void {
+				if ( null === $current ) {
+					db()->insert( $collection, array( 'uid' => $uid ) + $data, false, $viewer );
+					if ( $footnotes_changed ) {
+						// Trusted lookup inside the transaction so create-only viewers still persist footnotes.
+						$created_id = Module::find(
+							$collection,
+							array(
+								'where' => array( 'uid' => $uid ),
+								'limit' => 1,
+							)
+						)[0][ $pk ] ?? null;
+						if ( null !== $created_id ) {
+							self::write_footnotes( (int) $created_id, $footnotes_json );
+						}
+					}
+					return;
+				}
+				$post_id  = (int) $current['row'][ $pk ];
+				$prev_rev = $footnotes_changed && ( $spec['revisions'] ?? false ) ? self::latest_revision_id( $post_id ) : 0;
+				db()->update( $collection, $data, array( $pk => $current['row'][ $pk ] ), true, $viewer )[0]
+					?? throw HttpError::notFound( "No such $collection row" );
+				if ( $footnotes_changed ) {
+					self::write_footnotes( $post_id, $footnotes_json );
+					if ( $spec['revisions'] ?? false ) {
+						$new_rev = self::latest_revision_id( $post_id );
+						if ( $new_rev > 0 && $new_rev !== $prev_rev ) {
+							self::write_revision_footnotes( $new_rev, $footnotes_json );
+						}
+					}
+				}
+			}
+		);
 		// The answer is what a pull by this viewer returns: same read transforms, same digest.
 		$stored = self::current( $collection, $uid, $viewer ) ?? throw new \RuntimeException( "$collection $uid vanished after write" );
 		if ( ! isset( $stored['record'] ) ) {
@@ -356,12 +420,28 @@ final class Routes {
 	}
 
 	private static function convert( array $in, string $ptr ): array {
-		$text = self::text( $in, 'text', $ptr );
+		$text      = self::text( $in, 'text', $ptr );
+		$direction = $in['direction'] ?? null;
+		if ( 'toBlocks' === $direction ) {
+			$converted = Markdown::toBlocksWithFootnotes( $text );
+			$out       = array( 'text' => $converted['blocks'] );
+			if ( array() !== $converted['footnotes'] ) {
+				$out['footnotes'] = $converted['footnotes'];
+			}
+
+			return $out;
+		}
+		if ( 'toMarkdown' === $direction ) {
+			$footnotes = \SpacePress\Seam::toPhp( $in['footnotes'] ?? array() );
+			if ( ! is_array( $footnotes ) && ! is_string( $footnotes ) ) {
+				throw HttpError::invalidInput( 'footnotes must be an array or JSON string', "$ptr/footnotes" );
+			}
+
+			return array( 'text' => Markdown::fromBlocks( $text, $footnotes ) );
+		}
 
 		return array(
-			'text' => match ( $in['direction'] ?? null ) {
-				'toMarkdown' => Markdown::fromBlocks( $text ),
-				'toBlocks' => Markdown::toBlocks( $text ),
+			'text' => match ( $direction ) {
 				'toHtml' => Html::strip( $text ),
 				'fromHtml' => Html::fromHtml( $text ),
 				default => throw HttpError::invalidInput( 'direction must be toMarkdown, toBlocks, toHtml or fromHtml', "$ptr/direction" ),
@@ -499,5 +579,143 @@ final class Routes {
 		}
 
 		return (int) $v;
+	}
+
+	/** True when an incoming Markdown record's footnotes differ from the post's stored `footnotes` meta. */
+	private static function footnotes_differ( array $spec, ?string $incoming_footnotes, array $current_row ): bool {
+		if ( ! isset( $spec['wp']['postType'] ) || ! Wire::markdown( $spec ) || null === $incoming_footnotes ) {
+			return false;
+		}
+		$stored = Markdown::encodeFootnotes( Markdown::decodeFootnotes( Wire::readFootnotes( $spec, $current_row ) ) );
+
+		return $incoming_footnotes !== $stored;
+	}
+
+	/** Store or clear WordPress's native `footnotes` post meta inside the active write transaction. */
+	private static function write_footnotes( int $post_id, string $footnotes_json ): void {
+		if ( $post_id <= 0 || ! function_exists( 'update_post_meta' ) ) {
+			return;
+		}
+		$plugin = \SpacePress\Wp\Plugin::instance();
+		$write  = static function () use ( $post_id, $footnotes_json ): void {
+			if ( '' === $footnotes_json ) {
+				delete_post_meta( $post_id, 'footnotes' );
+			} else {
+				update_post_meta( $post_id, 'footnotes', wp_slash( $footnotes_json ) );
+			}
+		};
+		if ( null !== $plugin ) {
+			$plugin->connection()->touchPost( $post_id );
+			$plugin->connection()->core( $write );
+		} else {
+			$write();
+		}
+		clean_post_cache( $post_id );
+	}
+
+	/** Sync `footnotes` meta on a newly created revision post inside the active write transaction. */
+	private static function write_revision_footnotes( int $revision_id, string $footnotes_json ): void {
+		if ( $revision_id <= 0 || ! function_exists( 'update_metadata' ) ) {
+			return;
+		}
+		$plugin = \SpacePress\Wp\Plugin::instance();
+		$write  = static function () use ( $revision_id, $footnotes_json ): void {
+			if ( '' === $footnotes_json ) {
+				delete_metadata( 'post', $revision_id, 'footnotes' );
+			} else {
+				update_metadata( 'post', $revision_id, 'footnotes', wp_slash( $footnotes_json ) );
+			}
+		};
+		if ( null !== $plugin ) {
+			$plugin->connection()->touchPost( $revision_id );
+			$plugin->connection()->core( $write );
+		} else {
+			$write();
+		}
+		clean_post_cache( $revision_id );
+	}
+
+	private static function latest_revision_id( int $post_id ): int {
+		if ( $post_id <= 0 || ! function_exists( 'wp_get_post_revisions' ) ) {
+			return 0;
+		}
+		$revs   = wp_get_post_revisions(
+			$post_id,
+			array(
+				'posts_per_page' => 1,
+				'orderby'        => 'ID',
+				'order'          => 'DESC',
+			)
+		);
+		$latest = reset( $revs );
+
+		return $latest instanceof \WP_Post ? (int) $latest->ID : 0;
+	}
+
+	/**
+	 * True when the live record still matches the digest written when seed last created or updated it
+	 * (meaning nobody has edited the record in WordPress since the last seed).
+	 *
+	 * @param array{record?: array, digest?: string, row: array} $current
+	 */
+	private static function seed_untouched( array $spec, array $current ): bool {
+		$digest = $current['digest'] ?? null;
+		if ( ! is_string( $digest ) || '' === $digest ) {
+			return false;
+		}
+		$last = self::read_seed_digest( $spec, $current['row'][ $spec['primaryKey'] ] ?? null );
+
+		return '' !== $last && hash_equals( $last, $digest );
+	}
+
+	private static function read_seed_digest( array $spec, mixed $id ): string {
+		if ( ! is_int( $id ) && ! is_numeric( $id ) ) {
+			return '';
+		}
+		$pk  = (int) $id;
+		$key = \SpacePress\Wp\WpPostStore::SEED_DIGEST_META;
+		if ( isset( $spec['wp']['postType'] ) && function_exists( 'get_post_meta' ) ) {
+			$raw = get_post_meta( $pk, $key, true );
+
+			return is_string( $raw ) ? $raw : '';
+		}
+		if ( ( $spec['taxonomy'] ?? false ) && function_exists( 'get_term_meta' ) ) {
+			$raw = get_term_meta( $pk, $key, true );
+
+			return is_string( $raw ) ? $raw : '';
+		}
+
+		return '';
+	}
+
+	private static function write_seed_digest( array $spec, mixed $id, string $digest ): void {
+		if ( ( ! is_int( $id ) && ! is_numeric( $id ) ) || '' === $digest ) {
+			return;
+		}
+		$pk     = (int) $id;
+		$key    = \SpacePress\Wp\WpPostStore::SEED_DIGEST_META;
+		$plugin = \SpacePress\Wp\Plugin::instance();
+		if ( isset( $spec['wp']['postType'] ) && function_exists( 'update_post_meta' ) ) {
+			$write = static fn () => update_post_meta( $pk, $key, $digest );
+			if ( null !== $plugin ) {
+				$plugin->connection()->touchPost( $pk );
+				$plugin->connection()->core( $write );
+			} else {
+				$write();
+			}
+			clean_post_cache( $pk );
+			return;
+		}
+		if ( ( $spec['taxonomy'] ?? false ) && function_exists( 'update_term_meta' ) ) {
+			$taxonomy = (string) ( $spec['wp']['taxonomy'] ?? '' );
+			$write    = static fn () => update_term_meta( $pk, $key, $digest );
+			if ( null !== $plugin ) {
+				$plugin->connection()->touchTerm( $pk, $taxonomy );
+				$plugin->connection()->core( $write );
+			} else {
+				$write();
+			}
+			clean_term_cache( $pk, $taxonomy );
+		}
 	}
 }

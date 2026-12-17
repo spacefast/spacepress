@@ -266,4 +266,215 @@ foreach ( array( 'first-', 'second-' ) as $escape_prefix ) {
 Code::cache_public_blocks( $html );
 eq( 'escaped fallbacks never enter the shared cache', array_keys( $code_cache['spacepress_code'] ), array( $key ) );
 
+// Document query extractors (Code::parse, Document::extractAccordion/Quote/Table/Footnotes/walk_blocks, Blocks::extractProps).
+use SpacePress\Content\Document;
+
+eq(
+	'Code::parse extracts code, language, title, highlight and group',
+	Code::parse(
+		array(
+			'blockName' => 'core/code',
+			'attrs'     => array(
+				'className' => 'language-TS',
+				'title'     => 'app.ts',
+				'highlight' => '1,3-4',
+				'group'     => 'setup',
+			),
+			'innerHTML' => '<pre class="wp-block-code"><code>const a = 1 &lt; 2;<br />const b = &quot;ok&quot;;</code></pre>',
+		)
+	),
+	array(
+		'code'      => "const a = 1 < 2;\nconst b = \"ok\";",
+		'language'  => 'ts',
+		'title'     => 'app.ts',
+		'highlight' => '1,3-4',
+		'group'     => 'setup',
+	)
+);
+
+eq(
+	'Code::parse is non-greedy across multiple code elements and reads attrs.language',
+	Code::parse(
+		array(
+			'blockName' => 'core/code',
+			'attrs'     => array( 'language' => 'Rust' ),
+			'innerHTML' => '<pre><code>fn a() {}</code></pre><figcaption>See <code>fn b()</code></figcaption>',
+		)
+	),
+	array(
+		'code'     => 'fn a() {}',
+		'language' => 'rust',
+	)
+);
+check(
+	'Code::render uses attrs.language consistently with Code::parse',
+	str_contains( Code::render( '<pre class="wp-block-code"><code>let x = 1;</code></pre>', array( 'attrs' => array( 'language' => 'rs' ) ) ), 'language-rs' )
+);
+
+eq(
+	'Document::extractAccordion parses heading toggle-title without icon and panel inner blocks',
+	Document::extractAccordion(
+		array(
+			'blockName'   => 'core/accordion',
+			'innerBlocks' => array(
+				array(
+					'blockName'   => 'core/accordion-item',
+					'attrs'       => array(),
+					'innerBlocks' => array(
+						array(
+							'blockName' => 'core/accordion-heading',
+							'attrs'     => array(),
+							'innerHTML' => '<h3 class="wp-block-accordion-heading"><button class="wp-block-accordion-heading__toggle"><span class="wp-block-accordion-heading__toggle-title">What is SpacePress?</span><span class="wp-block-accordion-heading__toggle-icon" aria-hidden="true">+</span></button></h3>',
+						),
+						array(
+							'blockName'   => 'core/accordion-panel',
+							'attrs'       => array(),
+							'innerBlocks' => array(
+								array(
+									'blockName' => 'core/paragraph',
+									'innerHTML' => '<p>A WordPress compiler.</p>',
+								),
+							),
+						),
+					),
+				),
+				array(
+					'blockName'   => 'core/accordion-item',
+					'attrs'       => array(),
+					'innerBlocks' => array(
+						array(
+							'blockName' => 'core/accordion-heading',
+							'attrs'     => array(),
+							'innerHTML' => '<h3 class="wp-block-accordion-heading"><button class="wp-block-accordion-heading__toggle"><span class="wp-block-accordion-heading__toggle-title">What is SpacePress?</span><span class="wp-block-accordion-heading__toggle-icon">+</span></button></h3>',
+						),
+						array(
+							'blockName' => 'core/accordion-panel',
+							'attrs'     => array(),
+							'innerHTML' => '<div class="wp-block-accordion-panel"><p>Second answer.</p></div>',
+						),
+					),
+				),
+			),
+		)
+	),
+	array(
+		array(
+			'id'      => 'what-is-spacepress',
+			'heading' => 'What is SpacePress?',
+			'content' => '<p>A WordPress compiler.</p>',
+		),
+		array(
+			'id'      => 'what-is-spacepress-1',
+			'heading' => 'What is SpacePress?',
+			'content' => '<p>Second answer.</p>',
+		),
+	)
+);
+
+eq(
+	'Document::extractQuote extracts plain-text citation and preserves html',
+	Document::extractQuote(
+		array( 'blockName' => 'core/quote' ),
+		'<blockquote class="wp-block-quote"><p>Simplicity is hard.</p><cite>Edsger &amp; <em>Friends</em></cite></blockquote>'
+	),
+	array(
+		'html'     => '<blockquote class="wp-block-quote"><p>Simplicity is hard.</p><cite>Edsger &amp; <em>Friends</em></cite></blockquote>',
+		'citation' => 'Edsger & Friends',
+	)
+);
+
+eq(
+	'Document::extractTable extracts plain-text caption and omits it when absent',
+	array(
+		Document::extractTable( array( 'blockName' => 'core/table' ), '<figure class="wp-block-table"><table><tr><td>1</td></tr></table><figcaption>Latency (ms)</figcaption></figure>' ),
+		Document::extractTable( array( 'blockName' => 'core/table' ), '<figure class="wp-block-table"><table><tr><td>1</td></tr></table></figure>' ),
+	),
+	array(
+		array(
+			'html'    => '<figure class="wp-block-table"><table><tr><td>1</td></tr></table><figcaption>Latency (ms)</figcaption></figure>',
+			'caption' => 'Latency (ms)',
+		),
+		array(
+			'html' => '<figure class="wp-block-table"><table><tr><td>1</td></tr></table></figure>',
+		),
+	)
+);
+
+eq(
+	'Document::extractFootnotes parses fallback li elements and strips back-reference links',
+	Document::extractFootnotes( 0, '<ol class="wp-block-footnotes"><li id="fn-1">First note <a href="#fn-1-link" aria-label="Jump">↩︎</a></li></ol>' ),
+	array(
+		array(
+			'id'      => 'fn-1',
+			'content' => 'First note',
+		),
+	)
+);
+
+eq(
+	'Document::extractFootnotes handles nested li elements and > inside attribute values without truncation',
+	Document::extractFootnotes(
+		0,
+		'<ol class="wp-block-footnotes"><li id="fn-nested" data-expr="a > b">Outer<ul><li>Nested item</li></ul> <a href="#fn-nested-link">↩︎</a></li><li id="fn-2">Second <a href="#fn-2-link">↩︎</a></li></ol>'
+	),
+	array(
+		array(
+			'id'      => 'fn-nested',
+			'content' => 'Outer<ul><li>Nested item</li></ul>',
+		),
+		array(
+			'id'      => 'fn-2',
+			'content' => 'Second',
+		),
+	)
+);
+
+eq(
+	'Document::walk_blocks descends recursively into nested innerBlocks',
+	array_column(
+		Document::walk_blocks(
+			array(
+				array(
+					'blockName'   => 'core/group',
+					'innerBlocks' => array(
+						array(
+							'blockName'   => 'core/columns',
+							'innerBlocks' => array(
+								array( 'blockName' => 'demo/faq', 'attrs' => array( 'id' => 1 ) ),
+							),
+						),
+					),
+				),
+				array( 'blockName' => 'demo/faq', 'attrs' => array( 'id' => 2 ) ),
+			),
+			'demo/faq'
+		),
+		'attrs'
+	),
+	array( array( 'id' => 1 ), array( 'id' => 2 ) )
+);
+
+$extracted_props = Blocks::extractProps(
+	array(
+		'attributes' => array(
+			'type'  => array(
+				'type' => 'string',
+				'enum' => array( 'note', 'warning' ),
+			),
+			'tiers' => $tiers,
+		),
+		'required'   => array( 'type' ),
+	),
+	array(
+		'tiers' => array( array( 'name' => 'Pro', 'price' => 9 ) ),
+	)
+);
+check(
+	'Blocks::extractProps fills required choice defaults and converts nested values to JsArray/JsObject',
+	'note' === $extracted_props['type']
+		&& $extracted_props['tiers'] instanceof JsArray
+		&& $extracted_props['tiers']->a[0] instanceof JsObject
+		&& 'Pro' === $extracted_props['tiers']->a[0]->p['name']
+);
+
 finish( "content blocks" );

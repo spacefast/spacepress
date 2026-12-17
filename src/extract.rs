@@ -108,6 +108,8 @@ pub struct Extracted {
     pub job_values: HashMap<usize, String>,
     /// Each registered `adminWidget()`'s value (its allocation) → its kebab-case widget id.
     pub widget_values: HashMap<usize, String>,
+    /// Each registered content block component closure (its allocation) → `(block_name, component_key)`.
+    pub block_components: HashMap<usize, (String, String)>,
     pub plugins: Option<crate::wp_plugins::Config>,
     /// `defineConfig({ use })`: plugin packages, in registration order.
     pub uses: Vec<crate::plugins::Plugin>,

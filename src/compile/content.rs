@@ -13,19 +13,6 @@
 //!   tags, operations and flat field lists a page maps over (`SpacePress\Content\ApiReference`).
 use super::*;
 
-pub const CONTENT_EXPORTS: &[&str] = &["nav", "pager", "headings", "apiReference"];
-/// Type-only exports of `"spacepress/content"`: importable, erased.
-pub const CONTENT_TYPES: &[&str] = &[
-    "NavItem",
-    "PagerLink",
-    "Heading",
-    "ApiReference",
-    "ApiTag",
-    "ApiOperation",
-    "ApiField",
-    "ApiResponse",
-];
-
 /// The levels of tree `nav()` returns: the type system has no recursive types, so the tree is as
 /// deep as this, and `nav()` stops there.
 pub const NAV_DEPTH: usize = 4;
@@ -138,6 +125,40 @@ impl Compiler<'_, '_> {
         )
     }
 
+    /// Validates an item with a `richText` content field and returns `(item_out, content_column, primary_key, is_post_backed, collection_key)`.
+    fn content_item_column(&mut self, e: &Expr, caller: &str) -> Result<(Out, String, String, bool, String)> {
+        let v = self.expr(e)?;
+        let v = self.finish_value(v, e.span)?;
+        let found = self
+            .schema
+            .collections
+            .values()
+            .filter(|c| c.content.is_some())
+            .find_map(|c| {
+                let row = types::row(self.schema, &c.table);
+                (assignable(&v.ty, &row) || assignable(&v.ty, &row.nullable())).then(|| {
+                    let pk = c
+                        .columns
+                        .iter()
+                        .find(|(_, col)| col.primary_key)
+                        .map(|(name, _)| name.clone())
+                        .unwrap_or_else(|| "id".to_string());
+                    (c.content.clone().unwrap_or_default(), pk, c.editor, c.key.clone())
+                })
+            });
+        let Some((column, primary_key, is_post_backed, collection_key)) = found else {
+            return err_help(
+                e.span,
+                format!(
+                    "`{caller}()` takes an item with a richText content field, not {}",
+                    v.ty.describe()
+                ),
+                "pass a loaded collection item",
+            );
+        };
+        Ok((v, column, primary_key, is_post_backed, collection_key))
+    }
+
     pub(super) fn content_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {
         for a in args {
             if let ArrEl::Spread(x) = a {
@@ -150,30 +171,122 @@ impl Compiler<'_, '_> {
                     return err_help(span, "`headings()` takes the item", "call `headings(item)`");
                 }
                 let e = self.arg(args, 0, span, "an item")?;
-                let v = self.expr(e)?;
-                let v = self.finish_value(v, e.span)?;
-                let content = self
-                    .schema
-                    .collections
-                    .values()
-                    .filter(|c| c.content.is_some())
-                    .find_map(|c| {
-                        let row = types::row(self.schema, &c.table);
-                        (assignable(&v.ty, &row) || assignable(&v.ty, &row.nullable())).then(|| c.content.clone())
-                    });
-                let Some(Some(column)) = content else {
-                    return err_help(
-                        e.span,
-                        format!(
-                            "`headings()` takes an item with a richText content field, not {}",
-                            v.ty.describe()
-                        ),
-                        "pass a loaded collection item",
-                    );
-                };
+                let (v, column, _, _, _) = self.content_item_column(e, "headings")?;
                 Ok(Out::atom(
                     format!("\\SpacePress\\Content\\Nav::headings({}, {})", v.php, php_str(&column)),
                     Ty::Array(Box::new(heading())),
+                ))
+            }
+            "blocks" => {
+                if args.len() != 2 {
+                    return err_help(
+                        span,
+                        "`blocks()` takes an item and a block component or block name",
+                        "call `blocks(item, Faq)` or `blocks(item, \"core/accordion\")`",
+                    );
+                }
+                let item_expr = self.arg(args, 0, span, "an item")?;
+                let target_expr = self.arg(args, 1, span, "a block component or block name")?;
+                let (item, column, _, _, _) = self.content_item_column(item_expr, "blocks")?;
+                match &target_expr.kind {
+                    ExprKind::Str(block_name) => {
+                        if !is_valid_block_name(block_name) {
+                            return err_help(
+                                target_expr.span,
+                                format!("`{block_name}` isn't a valid block name"),
+                                "use a `namespace/name` block name like `\"core/accordion\"` or `\"core/code\"`",
+                            );
+                        }
+                        let elem_ty = match block_name.as_str() {
+                            "core/accordion" => accordion_block(),
+                            "core/code" => code_block(),
+                            _ => parsed_block(),
+                        };
+                        Ok(Out::atom(
+                            format!(
+                                "\\SpacePress\\Content\\Document::blocks({}, {}, {})",
+                                item.php,
+                                php_str(&column),
+                                php_str(block_name)
+                            ),
+                            Ty::Array(Box::new(elem_ty)),
+                        ))
+                    }
+                    ExprKind::Ident(_) | ExprKind::Member { .. } => {
+                        let resolved = self.static_receiver(target_expr)?;
+                        let Some((display_name, Value::Closure(closure), _)) = resolved else {
+                            let label = match &target_expr.kind {
+                                ExprKind::Ident(ident) => format!("`{ident}`"),
+                                ExprKind::Member { prop, .. } => format!("`{prop}`"),
+                                _ => "that expression".to_string(),
+                            };
+                            return err_help(
+                                target_expr.span,
+                                format!("{label} isn't a registered content block component"),
+                                "pass a component listed in `export const blocks` or a literal block name like `\"core/accordion\"`",
+                            );
+                        };
+                        let Some((block_name, component_key)) =
+                            self.block_components.get(&closure_key(&closure)).cloned()
+                        else {
+                            let short_name = display_name.rsplit('.').next().unwrap_or(&display_name);
+                            return err_help(
+                                target_expr.span,
+                                format!("`{display_name}` isn't registered as a content block"),
+                                format!(
+                                    "export it in `export const blocks = [\"{short_name}\"]` in its component file"
+                                ),
+                            );
+                        };
+                        let props_ty = match self.component_props.get(&component_key).cloned() {
+                            Some(ty) => ty,
+                            None => match closure.func.params.first().and_then(|p| p.ann.as_ref()) {
+                                Some(ann) => self.resolve_runtime_ann(ann, closure.func.module)?,
+                                None => Ty::Obj(IndexMap::new()),
+                            },
+                        };
+                        let elem_ty = component_block_data_ty(props_ty);
+                        Ok(Out::atom(
+                            format!(
+                                "\\SpacePress\\Content\\Document::componentBlocks({}, {}, {})",
+                                item.php,
+                                php_str(&column),
+                                php_str(&block_name)
+                            ),
+                            Ty::Array(Box::new(elem_ty)),
+                        ))
+                    }
+                    _ => err_help(
+                        target_expr.span,
+                        "`blocks()` needs a registered block component or a literal block name",
+                        "call `blocks(item, Faq)` or `blocks(item, \"core/accordion\")`",
+                    ),
+                }
+            }
+            "footnotes" => {
+                if args.len() != 1 {
+                    return err_help(span, "`footnotes()` takes the item", "call `footnotes(item)`");
+                }
+                let e = self.arg(args, 0, span, "an item")?;
+                let (v, column, primary_key, is_post_backed, collection_key) =
+                    self.content_item_column(e, "footnotes")?;
+                if !is_post_backed {
+                    return err_help(
+                        e.span,
+                        format!(
+                            "`footnotes()` only works on post-backed collections; `{collection_key}` is a custom table"
+                        ),
+                        "remove `editor: false` or call `footnotes()` on a collection backed by WordPress posts",
+                    );
+                }
+                Ok(Out::atom(
+                    format!(
+                        "\\SpacePress\\Content\\Document::footnotes({}, {}, {})",
+                        v.php,
+                        php_str(&column),
+                        php_str(&primary_key)
+                    ),
+                    Ty::Array(Box::new(footnote())),
                 ))
             }
             "apiReference" => {
@@ -211,12 +324,69 @@ fn field(fields: &mut IndexMap<String, (Ty, bool)>, name: &str, ty: Ty) {
     fields.insert(name.to_string(), (ty, false));
 }
 
-/// A type `"spacepress/content"` exports, by name: `NavItem` is the tree's top level.
+fn opt_field(fields: &mut IndexMap<String, (Ty, bool)>, name: &str, ty: Ty) {
+    fields.insert(name.to_string(), (ty, true));
+}
+
+/// Whether `name` is a valid WordPress `namespace/name` block name (`[a-z][a-z0-9-]*/[a-z][a-z0-9-]*`).
+pub(super) fn is_valid_block_name(name: &str) -> bool {
+    let Some((ns, slug)) = name.split_once('/') else {
+        return false;
+    };
+    if slug.contains('/') {
+        return false;
+    }
+    let valid_part = |part: &str| {
+        let mut chars = part.chars();
+        chars.next().is_some_and(|c| c.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    valid_part(ns) && valid_part(slug)
+}
+
+/// Resolves a `<Content components={{ [key]: Component }} />` key to `(canonical_block_name, props_ty)`.
+pub(super) fn content_component_spec(key: &str) -> Option<(String, Ty)> {
+    match key {
+        "code" | "core/code" => Some(("core/code".to_string(), code_component_props())),
+        "footnotes" | "core/footnotes" => Some(("core/footnotes".to_string(), footnotes_component_props())),
+        "accordion" | "core/accordion" => Some(("core/accordion".to_string(), accordion_component_props())),
+        "quote" | "core/quote" => Some(("core/quote".to_string(), quote_component_props())),
+        "table" | "core/table" => Some(("core/table".to_string(), table_component_props())),
+        other if is_valid_block_name(other) => Some((other.to_string(), block_component_props())),
+        _ => None,
+    }
+}
+
+/// Props extracted from a registered component block by `blocks(item, Component)`:
+/// keeps all declared props (preserving optional/defaulted props objects), replacing `children` with `innerHtml?: string`.
+fn component_block_data_ty(props: Ty) -> Ty {
+    let mut fields = match props.non_null() {
+        Ty::Obj(fields) => fields,
+        _ => IndexMap::new(),
+    };
+    if fields.shift_remove("children").is_some() {
+        opt_field(&mut fields, "innerHtml", Ty::Str);
+    }
+    Ty::Obj(fields)
+}
+
+/// A type `"spacepress/content"` / `"spacepress/app"` exports, by name: `NavItem` is the tree's top level.
 pub(super) fn content_type(name: &str) -> Option<Ty> {
     match name {
         "NavItem" => Some(nav_item(NAV_DEPTH)),
         "PagerLink" => Some(pager_link()),
         "Heading" => Some(heading()),
+        "Footnote" => Some(footnote()),
+        "AccordionItem" => Some(accordion_item()),
+        "AccordionBlock" => Some(accordion_block()),
+        "CodeBlock" => Some(code_block()),
+        "ParsedBlock" => Some(parsed_block()),
+        "CodeComponentProps" => Some(code_component_props()),
+        "FootnotesComponentProps" => Some(footnotes_component_props()),
+        "AccordionComponentProps" => Some(accordion_component_props()),
+        "QuoteComponentProps" => Some(quote_component_props()),
+        "TableComponentProps" => Some(table_component_props()),
+        "BlockComponentProps" => Some(block_component_props()),
         "ApiReference" => Some(api_reference()),
         "ApiTag" => Some(api_tag()),
         "ApiOperation" => Some(api_operation()),
@@ -255,6 +425,104 @@ fn heading() -> Ty {
     field(&mut fields, "depth", Ty::Num);
     field(&mut fields, "text", Ty::Str);
     field(&mut fields, "id", Ty::Str);
+    Ty::Obj(fields)
+}
+
+/// `{ id, content }`.
+fn footnote() -> Ty {
+    let mut fields = IndexMap::new();
+    field(&mut fields, "id", Ty::Str);
+    field(&mut fields, "content", Ty::Str);
+    Ty::Obj(fields)
+}
+
+/// `{ id, heading, content }`.
+fn accordion_item() -> Ty {
+    let mut fields = IndexMap::new();
+    field(&mut fields, "id", Ty::Str);
+    field(&mut fields, "heading", Ty::Str);
+    field(&mut fields, "content", Ty::Str);
+    Ty::Obj(fields)
+}
+
+/// `{ items: AccordionItem[] }`.
+fn accordion_block() -> Ty {
+    let mut fields = IndexMap::new();
+    field(&mut fields, "items", Ty::Array(Box::new(accordion_item())));
+    Ty::Obj(fields)
+}
+
+/// `{ code, language, title?, highlight?, group? }`.
+fn code_block() -> Ty {
+    let mut fields = IndexMap::new();
+    field(&mut fields, "code", Ty::Str);
+    field(&mut fields, "language", Ty::Str);
+    opt_field(&mut fields, "title", Ty::Str);
+    opt_field(&mut fields, "highlight", Ty::Str);
+    opt_field(&mut fields, "group", Ty::Str);
+    Ty::Obj(fields)
+}
+
+/// `{ name, attrs, innerHtml }`.
+fn parsed_block() -> Ty {
+    let mut fields = IndexMap::new();
+    field(&mut fields, "name", Ty::Str);
+    field(&mut fields, "attrs", Ty::Map(Box::new(Ty::Unknown)));
+    field(&mut fields, "innerHtml", Ty::Str);
+    Ty::Obj(fields)
+}
+
+/// `{ code, language, title?, highlight?, group?, html }`.
+fn code_component_props() -> Ty {
+    let mut fields = IndexMap::new();
+    field(&mut fields, "code", Ty::Str);
+    field(&mut fields, "language", Ty::Str);
+    opt_field(&mut fields, "title", Ty::Str);
+    opt_field(&mut fields, "highlight", Ty::Str);
+    opt_field(&mut fields, "group", Ty::Str);
+    field(&mut fields, "html", Ty::Str);
+    Ty::Obj(fields)
+}
+
+/// `{ items: Footnote[], html }`.
+fn footnotes_component_props() -> Ty {
+    let mut fields = IndexMap::new();
+    field(&mut fields, "items", Ty::Array(Box::new(footnote())));
+    field(&mut fields, "html", Ty::Str);
+    Ty::Obj(fields)
+}
+
+/// `{ items: AccordionItem[], html }`.
+fn accordion_component_props() -> Ty {
+    let mut fields = IndexMap::new();
+    field(&mut fields, "items", Ty::Array(Box::new(accordion_item())));
+    field(&mut fields, "html", Ty::Str);
+    Ty::Obj(fields)
+}
+
+/// `{ html, citation? }`.
+fn quote_component_props() -> Ty {
+    let mut fields = IndexMap::new();
+    field(&mut fields, "html", Ty::Str);
+    opt_field(&mut fields, "citation", Ty::Str);
+    Ty::Obj(fields)
+}
+
+/// `{ html, caption? }`.
+fn table_component_props() -> Ty {
+    let mut fields = IndexMap::new();
+    field(&mut fields, "html", Ty::Str);
+    opt_field(&mut fields, "caption", Ty::Str);
+    Ty::Obj(fields)
+}
+
+/// `{ name, attrs, innerHtml, html }`.
+fn block_component_props() -> Ty {
+    let mut fields = IndexMap::new();
+    field(&mut fields, "name", Ty::Str);
+    field(&mut fields, "attrs", Ty::Map(Box::new(Ty::Unknown)));
+    field(&mut fields, "innerHtml", Ty::Str);
+    field(&mut fields, "html", Ty::Str);
     Ty::Obj(fields)
 }
 

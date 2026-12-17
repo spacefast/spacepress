@@ -24,6 +24,7 @@ return array(
 	'SpacePress\\Content\\ApiReference'            => __DIR__ . '/Content/ApiReference.php',
 	'SpacePress\\Content\\Blocks'                  => __DIR__ . '/Content/Blocks.php',
 	'SpacePress\\Content\\Code'                    => __DIR__ . '/Content/Code.php',
+	'SpacePress\\Content\\Document'                => __DIR__ . '/Content/Document.php',
 	'SpacePress\\Content\\Nav'                     => __DIR__ . '/Content/Nav.php',
 	'SpacePress\\Crypto'                           => __DIR__ . '/Crypto.php',
 	'SpacePress\\Csv'                              => __DIR__ . '/Csv.php',

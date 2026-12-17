@@ -76,20 +76,20 @@ final class Markup {
 
 		$scoped_post = false;
 		$previous    = null;
-		if ( null !== $target_post_id && function_exists( 'get_post' ) ) {
-			$subject = get_post( $target_post_id );
-			if ( $subject instanceof \WP_Post ) {
-				global $post;
-				$previous    = $post ?? null;
-				$post        = $subject;
-				$scoped_post = true;
-				if ( function_exists( 'setup_postdata' ) ) {
-					setup_postdata( $subject );
+		try {
+			if ( null !== $target_post_id && function_exists( 'get_post' ) ) {
+				$subject = get_post( $target_post_id );
+				if ( $subject instanceof \WP_Post ) {
+					global $post;
+					$previous    = $post ?? null;
+					$post        = $subject;
+					$scoped_post = true;
+					if ( function_exists( 'setup_postdata' ) ) {
+						setup_postdata( $subject );
+					}
 				}
 			}
-		}
 
-		try {
 			$html = (string) apply_filters( 'the_content', (string) $value );
 			$top  = array_key_last( self::$component_stack );
 			if ( null !== $top && array() !== self::$component_stack[ $top ]['placeholders'] ) {

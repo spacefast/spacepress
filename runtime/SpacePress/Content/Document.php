@@ -137,7 +137,7 @@ final class Document {
 	public static function extractBlockProps( string $block_name, array $block, string $rendered_html, mixed $instance = null ): JsObject { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches JS camelCase export convention.
 		if ( 'core/code' === $block_name ) {
 			$props         = self::extractCode( $block, $rendered_html );
-			$props['html'] = $rendered_html;
+			$props['html'] = self::sanitize_html( $rendered_html );
 			return new JsObject( $props );
 		}
 		if ( 'core/footnotes' === $block_name ) {
@@ -367,7 +367,7 @@ final class Document {
 		}
 		$prev = libxml_use_internal_errors( true );
 		$doc  = new \DOMDocument();
-		$doc->loadHTML( '<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body>' . $html . '</body></html>', LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD );
+		$doc->loadHTML( '<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body>' . $html . '</body></html>', LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD | LIBXML_NONET );
 		libxml_clear_errors();
 		libxml_use_internal_errors( $prev );
 

@@ -896,17 +896,22 @@ impl Compiler<'_, '_> {
                     } else if let ExprKind::Member { obj, prop, .. } = &unwrap_chain(value).kind
                         && is_pure_ref_expr(obj)
                     {
-                        let obj_out = self.expr(obj)?;
-                        let obj_out = self.finish_value(obj_out, obj.span)?;
-                        let is_post_content = self.schema.collections.values().any(|c| {
-                            c.editor
-                                && c.content.as_deref() == Some(prop.as_str())
-                                && {
-                                    let row = types::row(self.schema, &c.table);
-                                    assignable(&obj_out.ty, &row) || assignable(&obj_out.ty, &row.nullable())
-                                }
-                        });
-                        is_post_content.then(|| format!("\\SpacePress\\Content\\Nav::id({})", obj_out.php))
+                        self.attempt(|this| {
+                            let obj_out = this.expr(obj)?;
+                            this.finish_value(obj_out, obj.span)
+                        })
+                        .ok()
+                        .and_then(|obj_out| {
+                            let is_post_content = self.schema.collections.values().any(|c| {
+                                c.editor
+                                    && c.content.as_deref() == Some(prop.as_str())
+                                    && {
+                                        let row = types::row(self.schema, &c.table);
+                                        assignable(&obj_out.ty, &row) || assignable(&obj_out.ty, &row.nullable())
+                                    }
+                            });
+                            is_post_content.then(|| format!("\\SpacePress\\Content\\Nav::id({})", obj_out.php))
+                        })
                     } else {
                         None
                     };

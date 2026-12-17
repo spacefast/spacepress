@@ -17,40 +17,100 @@ final class Markup {
 
 	/**
 	 * Active `<Content components={{ ... }} />` override stacks.
-	 * Each frame maps canonical block name (`core/code`, …) => callable renderer.
-	 * An empty frame pauses outer overrides while rendering nested content or executing an override callback.
+	 * Each frame holds its block overrides, optional scoped post ID, deferred HTML placeholders,
+	 * and whether inner block extraction is currently running.
 	 *
-	 * @var list<array<string, callable>>
+	 * @var list<array{components: array<string, callable>, post_id: ?int, placeholders: array<string, string>, in_extract: bool}>
 	 */
 	private static array $component_stack = array();
+
+	/** Per-process nonce for inert override placeholders, preventing author collisions. */
+	private static ?string $placeholder_nonce = null;
+
+	/** Monotonic placeholder sequence counter. */
+	private static int $placeholder_seq = 0;
 
 	/** Whether the active `<Content>` render overrides `$block_name`. */
 	public static function overridesBlock( string $block_name ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches camelCase API.
 		$top = array_key_last( self::$component_stack );
-		return null !== $top && isset( self::$component_stack[ $top ][ $block_name ] );
+		return null !== $top && isset( self::$component_stack[ $top ]['components'][ $block_name ] );
+	}
+
+	/** Post ID explicitly scoped for the active `<Content>` render, if any. */
+	public static function activePostId(): ?int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches camelCase API.
+		$top = array_key_last( self::$component_stack );
+		return null !== $top ? self::$component_stack[ $top ]['post_id'] : null;
 	}
 
 	/**
-	 * `<Content value components?>`: runs a post body through `the_content`, optionally overriding
-	 * how matching blocks render for the duration of this call only (re-entrant safe).
+	 * `<Content value components? for?>`: runs a post body through `the_content`, optionally scoping
+	 * WordPress post context to `$post_id` and overriding how matching blocks render for the duration
+	 * of this call only (re-entrant safe).
 	 *
 	 * @param ?array<string, callable> $components
 	 */
-	public static function content( mixed $value, ?array $components = null ): Html {
+	public static function content( mixed $value, ?array $components = null, mixed $post_id = null ): Html {
 		if ( self::nullish( $value ) ) {
 			return Html::raw( '' );
 		}
-		if ( ( null === $components || array() === $components ) && array() === self::$component_stack ) {
+		$target_post_id = is_int( $post_id )
+			? $post_id
+			: ( is_numeric( $post_id ) ? (int) $post_id : \SpacePress\Content\Nav::id( $post_id ) );
+		if ( null !== $target_post_id && $target_post_id <= 0 ) {
+			$target_post_id = null;
+		}
+		$has_overrides = is_array( $components ) && array() !== $components;
+		if ( ! $has_overrides && array() === self::$component_stack && null === $target_post_id ) {
 			return Html::raw( (string) apply_filters( 'the_content', (string) $value ) );
 		}
 		$was_empty               = array() === self::$component_stack;
-		self::$component_stack[] = is_array( $components ) ? $components : array();
+		self::$component_stack[] = array(
+			'components'   => $has_overrides ? $components : array(),
+			'post_id'      => $target_post_id,
+			'placeholders' => array(),
+			'in_extract'   => false,
+		);
 		if ( $was_empty ) {
 			add_filter( 'render_block', array( self::class, 'filter_block' ), 10, 3 );
 		}
+
+		$scoped_post = false;
+		$previous    = null;
+		if ( null !== $target_post_id && function_exists( 'get_post' ) ) {
+			$subject = get_post( $target_post_id );
+			if ( $subject instanceof \WP_Post ) {
+				global $post;
+				$previous    = $post ?? null;
+				$post        = $subject;
+				$scoped_post = true;
+				if ( function_exists( 'setup_postdata' ) ) {
+					setup_postdata( $subject );
+				}
+			}
+		}
+
 		try {
-			return Html::raw( (string) apply_filters( 'the_content', (string) $value ) );
+			$html = (string) apply_filters( 'the_content', (string) $value );
+			$top  = array_key_last( self::$component_stack );
+			if ( null !== $top && array() !== self::$component_stack[ $top ]['placeholders'] ) {
+				$html = strtr( $html, self::$component_stack[ $top ]['placeholders'] );
+			}
+			return Html::raw( $html );
 		} finally {
+			if ( $scoped_post ) {
+				global $post;
+				if ( $previous instanceof \WP_Post ) {
+					$post = $previous;
+					if ( function_exists( 'setup_postdata' ) ) {
+						setup_postdata( $previous );
+					}
+				} else {
+					if ( function_exists( 'wp_reset_postdata' ) ) {
+						wp_reset_postdata();
+					}
+					$post = $previous;
+				}
+			}
 			array_pop( self::$component_stack );
 			if ( array() === self::$component_stack ) {
 				remove_filter( 'render_block', array( self::class, 'filter_block' ), 10 );
@@ -67,7 +127,7 @@ final class Markup {
 			return $block_content;
 		}
 		$block_name = is_string( $block['blockName'] ?? null ) ? $block['blockName'] : '';
-		if ( '' === $block_name || ! isset( self::$component_stack[ $top ][ $block_name ] ) ) {
+		if ( '' === $block_name || ! isset( self::$component_stack[ $top ]['components'][ $block_name ] ) ) {
 			return $block_content;
 		}
 		if ( 'core/footnotes' === $block_name ) {
@@ -76,16 +136,37 @@ final class Markup {
 				return '';
 			}
 		}
-		$renderer = self::$component_stack[ $top ][ $block_name ];
-		// Pause active overrides while extracting inner blocks and executing the override component,
-		// preventing infinite recursion or unintended inheritance by nested renders.
-		self::$component_stack[] = array();
+		$renderer     = self::$component_stack[ $top ]['components'][ $block_name ];
+		$prev_extract = self::$component_stack[ $top ]['in_extract'];
+		// Keep active overrides enabled while extracting inner blocks (e.g. `core/code` inside an
+		// overridden `core/accordion`), returning real HTML rather than deferred placeholders.
+		self::$component_stack[ $top ]['in_extract'] = true;
 		try {
 			$props = \SpacePress\Content\Document::extractBlockProps( $block_name, $block, $block_content, $instance );
-			return Html::child( Html::component( \Closure::fromCallable( $renderer ), $props ) );
+		} finally {
+			self::$component_stack[ $top ]['in_extract'] = $prev_extract;
+		}
+		// Pause outer overrides while executing the component callback so nested `<Content>` calls
+		// do not inherit outer overrides or infinitely recurse.
+		self::$component_stack[] = array(
+			'components'   => array(),
+			'post_id'      => null,
+			'placeholders' => array(),
+			'in_extract'   => false,
+		);
+		try {
+			$rendered = Html::child( Html::component( \Closure::fromCallable( $renderer ), $props ) );
 		} finally {
 			array_pop( self::$component_stack );
 		}
+		if ( $prev_extract ) {
+			return $rendered;
+		}
+		self::$placeholder_nonce ??= bin2hex( random_bytes( 8 ) );
+		$token                     = '<!--sp-block-override:' . self::$placeholder_nonce . ':' . ( ++self::$placeholder_seq ) . '-->';
+		self::$component_stack[ $top ]['placeholders'][ $token ] = $rendered;
+
+		return $token;
 	}
 
 	public static function trusted( mixed $value ): Html {

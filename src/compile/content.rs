@@ -13,30 +13,6 @@
 //!   tags, operations and flat field lists a page maps over (`SpacePress\Content\ApiReference`).
 use super::*;
 
-pub const CONTENT_EXPORTS: &[&str] = &["nav", "pager", "headings", "blocks", "footnotes", "apiReference"];
-/// Type-only exports of `"spacepress/content"`: importable, erased.
-pub const CONTENT_TYPES: &[&str] = &[
-    "NavItem",
-    "PagerLink",
-    "Heading",
-    "Footnote",
-    "AccordionItem",
-    "AccordionBlock",
-    "CodeBlock",
-    "ParsedBlock",
-    "CodeComponentProps",
-    "FootnotesComponentProps",
-    "AccordionComponentProps",
-    "QuoteComponentProps",
-    "TableComponentProps",
-    "BlockComponentProps",
-    "ApiReference",
-    "ApiTag",
-    "ApiOperation",
-    "ApiField",
-    "ApiResponse",
-];
-
 /// The levels of tree `nav()` returns: the type system has no recursive types, so the tree is as
 /// deep as this, and `nav()` stops there.
 pub const NAV_DEPTH: usize = 4;
@@ -149,8 +125,8 @@ impl Compiler<'_, '_> {
         )
     }
 
-    /// Validates an item with a `richText` content field and returns `(item_out, content_column, primary_key)`.
-    fn content_item_column(&mut self, e: &Expr, caller: &str) -> Result<(Out, String, String)> {
+    /// Validates an item with a `richText` content field and returns `(item_out, content_column, primary_key, is_post_backed, collection_key)`.
+    fn content_item_column(&mut self, e: &Expr, caller: &str) -> Result<(Out, String, String, bool, String)> {
         let v = self.expr(e)?;
         let v = self.finish_value(v, e.span)?;
         let found = self
@@ -167,10 +143,15 @@ impl Compiler<'_, '_> {
                         .find(|(_, col)| col.primary_key)
                         .map(|(name, _)| name.clone())
                         .unwrap_or_else(|| "id".to_string());
-                    (c.content.clone().unwrap_or_default(), pk)
+                    (
+                        c.content.clone().unwrap_or_default(),
+                        pk,
+                        c.editor,
+                        c.key.clone(),
+                    )
                 })
             });
-        let Some((column, primary_key)) = found else {
+        let Some((column, primary_key, is_post_backed, collection_key)) = found else {
             return err_help(
                 e.span,
                 format!(
@@ -180,7 +161,7 @@ impl Compiler<'_, '_> {
                 "pass a loaded collection item",
             );
         };
-        Ok((v, column, primary_key))
+        Ok((v, column, primary_key, is_post_backed, collection_key))
     }
 
     pub(super) fn content_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {
@@ -195,7 +176,7 @@ impl Compiler<'_, '_> {
                     return err_help(span, "`headings()` takes the item", "call `headings(item)`");
                 }
                 let e = self.arg(args, 0, span, "an item")?;
-                let (v, column, _) = self.content_item_column(e, "headings")?;
+                let (v, column, _, _, _) = self.content_item_column(e, "headings")?;
                 Ok(Out::atom(
                     format!("\\SpacePress\\Content\\Nav::headings({}, {})", v.php, php_str(&column)),
                     Ty::Array(Box::new(heading())),
@@ -211,7 +192,7 @@ impl Compiler<'_, '_> {
                 }
                 let item_expr = self.arg(args, 0, span, "an item")?;
                 let target_expr = self.arg(args, 1, span, "a block component or block name")?;
-                let (item, column, _) = self.content_item_column(item_expr, "blocks")?;
+                let (item, column, _, _, _) = self.content_item_column(item_expr, "blocks")?;
                 match &target_expr.kind {
                     ExprKind::Str(block_name) => {
                         if !is_valid_block_name(block_name) {
@@ -236,41 +217,48 @@ impl Compiler<'_, '_> {
                             Ty::Array(Box::new(elem_ty)),
                         ))
                     }
-                    ExprKind::Ident(ident) => match self.resolve(ident, target_expr.span)? {
-                        Resolved::Value(Value::Closure(closure), _) => {
-                            let Some((block_name, component_key)) =
-                                self.block_components.get(&closure_key(&closure)).cloned()
-                            else {
-                                return err_help(
-                                    target_expr.span,
-                                    format!("`{ident}` isn't registered as a content block"),
-                                    format!("export it in `export const blocks = [\"{ident}\"]` in its component file"),
-                                );
+                    ExprKind::Ident(_) | ExprKind::Member { .. } => {
+                        let resolved = self.static_receiver(target_expr)?;
+                        let Some((display_name, Value::Closure(closure), _)) = resolved else {
+                            let label = match &target_expr.kind {
+                                ExprKind::Ident(ident) => format!("`{ident}`"),
+                                ExprKind::Member { prop, .. } => format!("`{prop}`"),
+                                _ => "that expression".to_string(),
                             };
-                            let props_ty = match self.component_props.get(&component_key).cloned() {
-                                Some(ty) => ty,
-                                None => match closure.func.params.first().and_then(|p| p.ann.as_ref()) {
-                                    Some(ann) => self.resolve_runtime_ann(ann, closure.func.module)?,
-                                    None => Ty::Obj(IndexMap::new()),
-                                },
-                            };
-                            let elem_ty = component_block_data_ty(props_ty);
-                            Ok(Out::atom(
-                                format!(
-                                    "\\SpacePress\\Content\\Document::componentBlocks({}, {}, {})",
-                                    item.php,
-                                    php_str(&column),
-                                    php_str(&block_name)
-                                ),
-                                Ty::Array(Box::new(elem_ty)),
-                            ))
-                        }
-                        _ => err_help(
-                            target_expr.span,
-                            format!("`{ident}` isn't a registered content block component"),
-                            "pass a component listed in `export const blocks` or a literal block name like `\"core/accordion\"`",
-                        ),
-                    },
+                            return err_help(
+                                target_expr.span,
+                                format!("{label} isn't a registered content block component"),
+                                "pass a component listed in `export const blocks` or a literal block name like `\"core/accordion\"`",
+                            );
+                        };
+                        let Some((block_name, component_key)) =
+                            self.block_components.get(&closure_key(&closure)).cloned()
+                        else {
+                            let short_name = display_name.rsplit('.').next().unwrap_or(&display_name);
+                            return err_help(
+                                target_expr.span,
+                                format!("`{display_name}` isn't registered as a content block"),
+                                format!("export it in `export const blocks = [\"{short_name}\"]` in its component file"),
+                            );
+                        };
+                        let props_ty = match self.component_props.get(&component_key).cloned() {
+                            Some(ty) => ty,
+                            None => match closure.func.params.first().and_then(|p| p.ann.as_ref()) {
+                                Some(ann) => self.resolve_runtime_ann(ann, closure.func.module)?,
+                                None => Ty::Obj(IndexMap::new()),
+                            },
+                        };
+                        let elem_ty = component_block_data_ty(props_ty);
+                        Ok(Out::atom(
+                            format!(
+                                "\\SpacePress\\Content\\Document::componentBlocks({}, {}, {})",
+                                item.php,
+                                php_str(&column),
+                                php_str(&block_name)
+                            ),
+                            Ty::Array(Box::new(elem_ty)),
+                        ))
+                    }
                     _ => err_help(
                         target_expr.span,
                         "`blocks()` needs a registered block component or a literal block name",
@@ -283,11 +271,20 @@ impl Compiler<'_, '_> {
                     return err_help(span, "`footnotes()` takes the item", "call `footnotes(item)`");
                 }
                 let e = self.arg(args, 0, span, "an item")?;
-                let (v, _, primary_key) = self.content_item_column(e, "footnotes")?;
+                let (v, column, primary_key, is_post_backed, collection_key) =
+                    self.content_item_column(e, "footnotes")?;
+                if !is_post_backed {
+                    return err_help(
+                        e.span,
+                        format!("`footnotes()` only works on post-backed collections; `{collection_key}` is a custom table"),
+                        "remove `editor: false` or call `footnotes()` on a collection backed by WordPress posts",
+                    );
+                }
                 Ok(Out::atom(
                     format!(
-                        "\\SpacePress\\Content\\Document::footnotes({}, {})",
+                        "\\SpacePress\\Content\\Document::footnotes({}, {}, {})",
                         v.php,
+                        php_str(&column),
                         php_str(&primary_key)
                     ),
                     Ty::Array(Box::new(footnote())),
@@ -362,9 +359,9 @@ pub(super) fn content_component_spec(key: &str) -> Option<(String, Ty)> {
 }
 
 /// Props extracted from a registered component block by `blocks(item, Component)`:
-/// keeps all declared props, replacing `children` with `innerHtml?: string`.
+/// keeps all declared props (preserving optional/defaulted props objects), replacing `children` with `innerHtml?: string`.
 fn component_block_data_ty(props: Ty) -> Ty {
-    let mut fields = match props {
+    let mut fields = match props.non_null() {
         Ty::Obj(fields) => fields,
         _ => IndexMap::new(),
     };

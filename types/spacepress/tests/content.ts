@@ -25,6 +25,7 @@ import { db } from "spacepress/server";
 declare const item: { id: number; content: string | null };
 
 declare function Faq(props: { items: { q: string; a: string }[] }): ReactNode;
+declare function DefaultedFaq(props?: { title?: string; items?: { q: string; a: string }[] }): ReactNode;
 declare function Callout(props: { type: "note" | "warning"; title?: string; children?: ReactNode }): ReactNode;
 declare function CodeCard(props: CodeComponentProps): ReactNode;
 declare function AccordionCard(props: AccordionComponentProps): ReactNode;
@@ -55,10 +56,14 @@ export function documentQueries(): string[] {
   const codes: CodeBlock[] = blocks(item, "core/code");
   const quotes: ParsedBlock[] = blocks(item, "core/quote");
   const faqs = blocks(item, Faq);
+  const defaultedFaqs = blocks(item, DefaultedFaq);
   const callouts = blocks(item, Callout);
   const notes: Footnote[] = footnotes(item);
 
   const out: string[] = [];
+  for (const df of defaultedFaqs) {
+    out.push(df.title ?? "");
+  }
   for (const acc of accs) {
     for (const entry of acc.items) {
       out.push(`${entry.id}:${entry.heading}:${entry.content}`);
@@ -92,9 +97,10 @@ export function documentQueries(): string[] {
   // @ts-expect-error: footnotes() is not a promise
   void footnotes(item).then;
 
-  void Content({ value: item.content });
+  void Content({ value: item.content, for: item });
   void Content({
     value: item.content,
+    for: item,
     components: {
       code: CodeCard,
       accordion: AccordionCard,
@@ -102,7 +108,11 @@ export function documentQueries(): string[] {
       quote: QuoteCard,
       table: TableCard,
       "core/code": ({ code, language, html }) => `${language}:${code}:${html}`,
-      "vendor/card": ({ name, html }) => `${name}:${html}`,
+      "vendor/card": ({ name, attrs, innerHtml, html }) => {
+        const blockName: string = name;
+        const raw: Record<string, unknown> = attrs;
+        return `${blockName}:${innerHtml}:${html}:${String(raw.label ?? "")}`;
+      },
     },
   });
   void Content({

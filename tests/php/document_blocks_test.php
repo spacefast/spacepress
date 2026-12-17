@@ -372,4 +372,110 @@ check( 'throwing override propagates error and restores clean state', $caught &&
 
 wp_reset_postdata();
 
+// 9. Field-level access.read: footnotes() returns [] when content column is stripped from the row.
+eq( 'footnotes() returns empty array when content column is absent/stripped', Document::footnotes( new JsObject( array( 'id' => $post_id ) ), 'content', 'id' )->a, array() );
+eq( 'footnotes() returns items when content column is present', count( Document::footnotes( $row, 'content', 'id' )->a ), 2 );
+
+// 10. Scoped post context outside WordPress main loop AND when $GLOBALS['post'] points to a different post.
+$other_id = wp_insert_post(
+	array(
+		'post_type'    => 'post',
+		'post_status'  => 'publish',
+		'post_title'   => 'Other Post',
+		'post_content' => '<!-- wp:footnotes /-->',
+	),
+	true
+);
+update_post_meta( $other_id, 'footnotes', wp_slash( wp_json_encode( array( array( 'id' => 'other-fn', 'content' => 'Other post note.' ) ) ) ) );
+
+$fn_override = array(
+	'core/footnotes' => static function ( JsObject $props ): Html {
+		$lis = array();
+		foreach ( $props->p['items']->a as $fn ) {
+			$lis[] = Html::element( 'li', array( 'data-fn' => $fn->p['id'] ), Html::raw( $fn->p['content'] ) );
+		}
+		return Html::element( 'ol', array( 'className' => 'scoped-fn' ), new JsArray( $lis ) );
+	},
+);
+
+// Outside main loop ($GLOBALS['post'] is null).
+$post = null;
+$outside_override = Markup::content( '<!-- wp:footnotes /-->', $fn_override, $post_id )->html();
+check( 'footnotes override resolves post meta outside main loop via explicit post_id', str_contains( $outside_override, 'data-fn="fn-alpha"' ) && null === $post );
+$outside_default = Markup::content( '<!-- wp:footnotes /-->', null, $post_id )->html();
+check( 'default core/footnotes renders outside main loop via explicit post_id', str_contains( $outside_default, 'id="fn-alpha"' ) && null === $post );
+
+// With $GLOBALS['post'] pointing to $other_id, rendering $post_id uses $post_id's footnotes and restores $other_id.
+$post = get_post( $other_id );
+setup_postdata( $post );
+$cross_post = Markup::content( '<!-- wp:footnotes /-->', $fn_override, $post_id )->html();
+check( 'cross-post Content uses target post footnotes instead of global $post', str_contains( $cross_post, 'data-fn="fn-alpha"' ) && ! str_contains( $cross_post, 'other-fn' ) );
+eq( 'global $post is restored to previous post after cross-post Content', $post instanceof \WP_Post ? $post->ID : null, $other_id );
+
+// Password-protected target post must not leak footnotes even when global $post is a public post.
+$cross_secret = Markup::content( '<!-- wp:footnotes /-->', $fn_override, $secret_id )->html();
+eq( 'password-protected target post renders empty footnotes even when global $post is public', trim( $cross_secret ), '' );
+eq( 'global $post restored after password-protected Content', $post instanceof \WP_Post ? $post->ID : null, $other_id );
+wp_reset_postdata();
+$post = null;
+
+// 11. Placeholder protection: do_shortcode and wptexturize must NOT mutate override component HTML.
+add_shortcode( 'sp_test_sc', static fn (): string => 'SHORTCODE_EXPANDED' );
+$sc_content  = "<!-- wp:paragraph --><p>[sp_test_sc] \"outside\" -- text</p><!-- /wp:paragraph -->\n<!-- wp:code {\"className\":\"language-ts\"} --><pre class=\"wp-block-code\"><code>const s = \"[sp_test_sc] -- 'raw'\";</code></pre><!-- /wp:code -->";
+$sc_rendered = Markup::content(
+	$sc_content,
+	array(
+		'core/code' => static fn ( JsObject $props ): Html => Html::element(
+			'div',
+			array(
+				'className'     => 'island-code',
+				'data-sp-props' => wp_json_encode( array( 'code' => $props->p['code'], 'tag' => '[sp_test_sc] -- "quoted"' ) ),
+			),
+			'[sp_test_sc] "keep-straight" -- ' . $props->p['code']
+		),
+	)
+)->html();
+check( 'normal paragraph still runs do_shortcode outside overrides', str_contains( $sc_rendered, 'SHORTCODE_EXPANDED' ) );
+check( 'override component HTML is untouched by do_shortcode and wptexturize', str_contains( $sc_rendered, '[sp_test_sc] &quot;keep-straight&quot; -- const s = &quot;[sp_test_sc] -- &#x27;raw&#x27;&quot;;' ) && ! str_contains( $sc_rendered, 'data-sp-props="SHORTCODE' ) );
+remove_shortcode( 'sp_test_sc' );
+
+// 12. Nested override: core/code inside an overridden core/accordion panel applies BOTH overrides.
+$acc_with_code = <<<'HTML'
+<!-- wp:accordion -->
+<div role="group" class="wp-block-accordion">
+<!-- wp:accordion-item -->
+<div class="wp-block-accordion-item">
+<!-- wp:accordion-heading -->
+<h3 class="wp-block-accordion-heading"><button class="wp-block-accordion-heading__toggle"><span class="wp-block-accordion-heading__toggle-title">Code Example</span><span class="wp-block-accordion-heading__toggle-icon">+</span></button></h3>
+<!-- /wp:accordion-heading -->
+<!-- wp:accordion-panel -->
+<div role="region" class="wp-block-accordion-panel">
+<!-- wp:code {"className":"language-ts"} -->
+<pre class="wp-block-code language-ts"><code>const nested = 1;</code></pre>
+<!-- /wp:code -->
+</div>
+<!-- /wp:accordion-panel -->
+</div>
+<!-- /wp:accordion-item -->
+</div>
+<!-- /wp:accordion -->
+HTML;
+$nested_acc = Markup::content(
+	$acc_with_code,
+	array(
+		'core/code'      => static fn ( JsObject $c ): Html => Html::element( 'div', array( 'className' => 'nested-code-override' ), $c->p['code'] ),
+		'core/accordion' => static function ( JsObject $a ): Html {
+			$item = $a->p['items']->a[0];
+			return Html::element( 'section', array( 'className' => 'nested-acc-override' ), Html::raw( $item->p['content'] ) );
+		},
+	)
+)->html();
+check( 'code block inside overridden accordion applies both overrides cleanly', str_contains( $nested_acc, '<section class="nested-acc-override"><div class="nested-code-override">const nested = 1;</div></section>' ) );
+
+// 13. Sanitization of user-authored quote/table HTML extracted into props.
+$dirty_quote = Document::extractQuote( array(), '<blockquote><p>Hi</p><script>evil()</script><cite>Author</cite></blockquote>' );
+check( 'extractQuote sanitizes script tags from html prop', ! str_contains( $dirty_quote['html'], '<script>' ) && 'Author' === $dirty_quote['citation'] );
+$dirty_table = Document::extractTable( array(), '<figure><table><tr><td>1</td></tr></table><script>evil()</script><figcaption>Cap</figcaption></figure>' );
+check( 'extractTable sanitizes script tags from html prop', ! str_contains( $dirty_table['html'], '<script>' ) && 'Cap' === $dirty_table['caption'] );
+
 finish( 'document blocks' );

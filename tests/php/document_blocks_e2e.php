@@ -15,13 +15,23 @@ $site = wpSite(
 	'document-blocks-e2e',
 	array(
 		'wpContent' => $argv[1],
+		'muPlugins' => array(
+			'shortcodes' => <<<'PHP'
+<?php
+add_shortcode( 'sp_e2e_sc', static fn (): string => 'SC_EXPANDED' );
+PHP,
+		),
 	)
 );
 
 $content = <<<'HTML'
+<!-- wp:paragraph -->
+<p>Outside shortcode: [sp_e2e_sc]</p>
+<!-- /wp:paragraph -->
 <!-- wp:group -->
 <div class="wp-block-group">
 <!-- wp:docsite/faq {"items":[{"q":"Does blocks() work?","a":"Yes, typed end to end."}]} /-->
+<!-- wp:docsite/defaulted-faq {"heading":"Quick FAQ","items":[{"q":"Defaulted?","a":"Preserved."}]} /-->
 <!-- wp:docsite/callout {"type":"warning","title":"Watch out"} -->
 <!-- wp:paragraph --><p>Check your <strong>config</strong>.</p><!-- /wp:paragraph -->
 <!-- /wp:docsite/callout -->
@@ -42,7 +52,7 @@ $content = <<<'HTML'
 </div>
 <!-- /wp:accordion -->
 <!-- wp:code {"className":"language-ts","title":"index.ts","highlight":"1","group":"start"} -->
-<pre class="wp-block-code language-ts"><code>export const ready = true;</code></pre>
+<pre class="wp-block-code language-ts"><code>export const ready = "[sp_e2e_sc] -- 'ok'";</code></pre>
 <!-- /wp:code -->
 </div>
 <!-- /wp:group -->
@@ -87,24 +97,81 @@ update_post_meta(
 	)
 );
 
-$site->actAs( null );
-$site->startServer();
-$url = $site->url() . '/guides/welcome/';
-
-$ch = curl_init( $url );
-curl_setopt_array(
-	$ch,
+// Second guide with distinct footnotes (tested both cross-post on canonical route and on non-canonical /overview/).
+$second_id = wp_insert_post(
 	array(
-		CURLOPT_RETURNTRANSFER => true,
-		CURLOPT_TIMEOUT        => 60,
+		'post_type'    => 'sp_guides',
+		'post_status'  => 'publish',
+		'post_title'   => 'Second Guide',
+		'post_name'    => 'second',
+		'post_content' => '<!-- wp:footnotes /-->',
+	),
+	true
+);
+update_post_meta(
+	$second_id,
+	'footnotes',
+	wp_slash(
+		wp_json_encode(
+			array(
+				array(
+					'id'      => 'fn-second',
+					'content' => 'Note from second guide.',
+				),
+			)
+		)
 	)
 );
-$body   = (string) curl_exec( $ch );
-$status = (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
+
+// Post in `secrets` collection whose `content` field has `.access({ read: "editor" })`.
+$secret_id = wp_insert_post(
+	array(
+		'post_type'    => 'sp_secrets',
+		'post_status'  => 'publish',
+		'post_title'   => 'Internal Memo',
+		'post_name'    => 'memo',
+		'post_content' => '<!-- wp:paragraph --><p>Classified body.</p><!-- /wp:paragraph --><!-- wp:footnotes /-->',
+	),
+	true
+);
+update_post_meta(
+	$secret_id,
+	'footnotes',
+	wp_slash(
+		wp_json_encode(
+			array(
+				array(
+					'id'      => 'fn-secret',
+					'content' => 'LEAKED_SECRET_FOOTNOTE',
+				),
+			)
+		)
+	)
+);
+
+$site->actAs( null );
+$site->startServer();
+
+$fetch = static function ( string $path ) use ( $site ): array {
+	$ch = curl_init( $site->url() . $path );
+	curl_setopt_array(
+		$ch,
+		array(
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT        => 60,
+		)
+	);
+	$body   = (string) curl_exec( $ch );
+	$status = (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
+	return array(
+		'status' => $status,
+		'body'   => $body,
+	);
+};
 
 echo wp_json_encode(
 	array(
-		'status' => $status,
-		'body'   => $body,
+		'guide'    => $fetch( '/guides/welcome/' ),
+		'overview' => $fetch( '/overview/' ),
 	)
 ) . "\n";

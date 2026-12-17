@@ -10,7 +10,6 @@ mod annotations;
 mod app;
 mod async_lowering;
 mod content;
-pub use content::{CONTENT_EXPORTS, CONTENT_TYPES};
 mod classes;
 mod client;
 mod effects;

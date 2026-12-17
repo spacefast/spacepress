@@ -293,6 +293,25 @@ eq(
 );
 
 eq(
+	'Code::parse is non-greedy across multiple code elements and reads attrs.language',
+	Code::parse(
+		array(
+			'blockName' => 'core/code',
+			'attrs'     => array( 'language' => 'Rust' ),
+			'innerHTML' => '<pre><code>fn a() {}</code></pre><figcaption>See <code>fn b()</code></figcaption>',
+		)
+	),
+	array(
+		'code'     => 'fn a() {}',
+		'language' => 'rust',
+	)
+);
+check(
+	'Code::render uses attrs.language consistently with Code::parse',
+	str_contains( Code::render( '<pre class="wp-block-code"><code>let x = 1;</code></pre>', array( 'attrs' => array( 'language' => 'rs' ) ) ), 'language-rs' )
+);
+
+eq(
 	'Document::extractAccordion parses heading toggle-title without icon and panel inner blocks',
 	Document::extractAccordion(
 		array(
@@ -388,6 +407,24 @@ eq(
 		array(
 			'id'      => 'fn-1',
 			'content' => 'First note',
+		),
+	)
+);
+
+eq(
+	'Document::extractFootnotes handles nested li elements and > inside attribute values without truncation',
+	Document::extractFootnotes(
+		0,
+		'<ol class="wp-block-footnotes"><li id="fn-nested" data-expr="a > b">Outer<ul><li>Nested item</li></ul> <a href="#fn-nested-link">↩︎</a></li><li id="fn-2">Second <a href="#fn-2-link">↩︎</a></li></ol>'
+	),
+	array(
+		array(
+			'id'      => 'fn-nested',
+			'content' => 'Outer<ul><li>Nested item</li></ul>',
+		),
+		array(
+			'id'      => 'fn-2',
+			'content' => 'Second',
 		),
 	)
 );

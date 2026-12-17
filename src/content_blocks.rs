@@ -124,8 +124,8 @@ pub fn kebab(name: &str) -> String {
 /// hold.
 pub fn block(app: &str, component: &str, props: &Ty, span: Span) -> Result<Block, Diag> {
     let tag = component.rsplit('#').next().unwrap_or(component).to_string();
-    let fields = match props {
-        Ty::Obj(fields) => fields.clone(),
+    let fields = match props.non_null() {
+        Ty::Obj(fields) => fields,
         _ => Default::default(),
     };
     let mut attributes = Map::new();

@@ -287,29 +287,27 @@ export interface BlockComponentProps {
   html: string;
 }
 
-/** Built-in core block overrides supported by `<Content components={{ ... }} />`. */
-export interface KnownContentComponents {
-  code?: (props: CodeComponentProps) => JSX.Children;
-  "core/code"?: (props: CodeComponentProps) => JSX.Children;
-  footnotes?: (props: FootnotesComponentProps) => JSX.Children;
-  "core/footnotes"?: (props: FootnotesComponentProps) => JSX.Children;
-  accordion?: (props: AccordionComponentProps) => JSX.Children;
-  "core/accordion"?: (props: AccordionComponentProps) => JSX.Children;
-  quote?: (props: QuoteComponentProps) => JSX.Children;
-  "core/quote"?: (props: QuoteComponentProps) => JSX.Children;
-  table?: (props: TableComponentProps) => JSX.Children;
-  "core/table"?: (props: TableComponentProps) => JSX.Children;
-}
+type CoreBlockOverride<K extends string> =
+  K extends "code" | "core/code" ? (props: CodeComponentProps) => JSX.Children :
+  K extends "footnotes" | "core/footnotes" ? (props: FootnotesComponentProps) => JSX.Children :
+  K extends "accordion" | "core/accordion" ? (props: AccordionComponentProps) => JSX.Children :
+  K extends "quote" | "core/quote" ? (props: QuoteComponentProps) => JSX.Children :
+  K extends "table" | "core/table" ? (props: TableComponentProps) => JSX.Children :
+  K extends `${string}/${string}` ? (props: BlockComponentProps) => JSX.Children :
+  never;
 
-/** Map of block overrides passed to `<Content value={...} components={{ ... }} />`. */
-export type ContentComponents = KnownContentComponents & {
-  [blockName: `${string}/${string}`]: ((props: any) => JSX.Children) | undefined;
+type ContentComponentOverrides<C> = {
+  [K in keyof C & string]: CoreBlockOverride<K>;
 };
 
-/** A post body (block markup) rendered through `the_content`, with optional block render overrides. */
-export declare function Content(props: {
+/**
+ * A post body (block markup) rendered through `the_content`, with optional block render overrides
+ * and optional `for` item to scope WordPress post context (automatically inferred for `value={row.content}`).
+ */
+export declare function Content<C extends Record<string, unknown> = {}>(props: {
   value: string | null | undefined;
-  components?: ContentComponents;
+  for?: { id: number } | null | undefined;
+  components?: C & ContentComponentOverrides<C>;
 }): JSX.Element;
 /** Trusted markup: a literal is placed as written; any other value goes through `wp_kses_post`. */
 export declare function Html(props: { value: string | null | undefined }): JSX.Element;
@@ -479,9 +477,9 @@ export interface ParsedBlock {
 }
 
 /** Props extracted from a component block by `blocks(item, Component)`. */
-export type ComponentBlockData<P> = "children" extends keyof P
-  ? Omit<P, "children"> & { innerHtml?: string }
-  : P;
+type ComponentBlockData<P> = "children" extends keyof NonNullable<P>
+  ? Omit<NonNullable<P>, "children"> & { innerHtml?: string }
+  : NonNullable<P>;
 
 /** Extract typed block instances from an item's content (recursively across nested blocks). */
 export declare function blocks(item: unknown, target: "core/accordion"): AccordionBlock[];

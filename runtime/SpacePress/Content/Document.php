@@ -6,6 +6,7 @@ namespace SpacePress\Content;
 
 use SpacePress\JsArray;
 use SpacePress\JsObject;
+use SpacePress\Render\Markup;
 use SpacePress\Seam;
 
 /**
@@ -54,13 +55,14 @@ final class Document {
 			if ( is_array( $spec ) ) {
 				$props = Blocks::extractProps( $spec, $attrs );
 				if ( ! empty( $spec['children'] ) ) {
-					$props['innerHtml'] = self::block_inner_html( $block, true );
+					$props['innerHtml'] = self::sanitize_html( self::block_inner_html( $block, true ) );
 				}
 			} else {
-				$props = self::to_js_map( $attrs );
-				$inner = self::block_inner_html( $block, true );
-				if ( '' !== $inner ) {
-					$props['innerHtml'] = $inner;
+				$props     = self::to_js_map( $attrs );
+				$has_inner = ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) )
+					|| ( is_string( $block['innerHTML'] ?? null ) && '' !== trim( $block['innerHTML'] ) );
+				if ( $has_inner ) {
+					$props['innerHtml'] = self::sanitize_html( self::block_inner_html( $block, true ) );
 				}
 			}
 			$out[] = new JsObject( $props );
@@ -71,11 +73,18 @@ final class Document {
 
 	/**
 	 * `footnotes(item)`: reads WordPress's native `footnotes` post meta for `$row` and returns
-	 * `{ id: string, content: string }[]`.
+	 * `{ id: string, content: string }[]`. Returns `[]` if the item's content field was stripped
+	 * by field-level read access or if the post is password-protected.
 	 */
-	public static function footnotes( mixed $row, string $primary_key = 'id' ): JsArray {
+	public static function footnotes( mixed $row, ?string $column = null, string $primary_key = 'id' ): JsArray {
 		$row = Seam::container( $row );
-		$id  = is_array( $row ) && is_numeric( $row[ $primary_key ] ?? null ) ? (int) $row[ $primary_key ] : 0;
+		if ( ! is_array( $row ) ) {
+			return new JsArray( array() );
+		}
+		if ( null !== $column && ! is_string( $row[ $column ] ?? null ) ) {
+			return new JsArray( array() );
+		}
+		$id = is_numeric( $row[ $primary_key ] ?? null ) ? (int) $row[ $primary_key ] : 0;
 		if ( $id <= 0 ) {
 			return new JsArray( array() );
 		}
@@ -112,10 +121,9 @@ final class Document {
 			if ( ! is_array( $entry ) || ! is_string( $entry['id'] ?? null ) || ! is_string( $entry['content'] ?? null ) ) {
 				continue;
 			}
-			$content = function_exists( 'wp_kses_post' ) ? wp_kses_post( $entry['content'] ) : $entry['content'];
-			$out[]   = array(
+			$out[] = array(
 				'id'      => $entry['id'],
-				'content' => $content,
+				'content' => self::sanitize_html( $entry['content'] ),
 			);
 		}
 
@@ -141,7 +149,7 @@ final class Document {
 			return new JsObject(
 				array(
 					'items' => new JsArray( $items ),
-					'html'  => $rendered_html,
+					'html'  => self::sanitize_html( $rendered_html ),
 				)
 			);
 		}
@@ -153,7 +161,7 @@ final class Document {
 			return new JsObject(
 				array(
 					'items' => new JsArray( $items ),
-					'html'  => $rendered_html,
+					'html'  => self::sanitize_html( $rendered_html ),
 				)
 			);
 		}
@@ -164,7 +172,7 @@ final class Document {
 			return new JsObject( self::extractTable( $block, $rendered_html ) );
 		}
 		$generic         = self::extractGeneric( $block, $rendered_html, false );
-		$generic['html'] = $rendered_html;
+		$generic['html'] = self::sanitize_html( $rendered_html );
 		return self::to_generic_object( $generic );
 	}
 
@@ -230,7 +238,7 @@ final class Document {
 	}
 
 	/**
-	 * Extracts footnotes from post meta, falling back to `<li id="...">` elements in rendered HTML.
+	 * Extracts footnotes from post meta, falling back to balanced `<li id="...">` parsing on rendered HTML.
 	 *
 	 * @return list<array{id: string, content: string}>
 	 */
@@ -239,21 +247,8 @@ final class Document {
 		if ( array() !== $items || null === $rendered_html || '' === trim( $rendered_html ) ) {
 			return $items;
 		}
-		if ( preg_match_all( '/<li\b[^>]*\bid=["\']([^"\']+)["\'][^>]*>(.*?)<\/li>/si', $rendered_html, $matches, PREG_SET_ORDER ) ) {
-			foreach ( $matches as $m ) {
-				$body = (string) preg_replace( '/\s*<a\b[^>]*\bhref=["\']#' . preg_quote( $m[1], '/' ) . '-link["\'][^>]*>.*?<\/a>\s*$/si', '', $m[2] );
-				$body = trim( $body );
-				if ( function_exists( 'wp_kses_post' ) ) {
-					$body = wp_kses_post( $body );
-				}
-				$items[] = array(
-					'id'      => html_entity_decode( $m[1], ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
-					'content' => $body,
-				);
-			}
-		}
 
-		return $items;
+		return self::parse_footnote_list_html( $rendered_html );
 	}
 
 	/**
@@ -262,10 +257,10 @@ final class Document {
 	 * @return array{html: string, citation?: string}
 	 */
 	public static function extractQuote( array $block, string $rendered_html ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches JS camelCase export convention.
-		$out    = array( 'html' => $rendered_html );
+		$out    = array( 'html' => self::sanitize_html( $rendered_html ) );
 		$source = '' !== $rendered_html ? $rendered_html : ( is_string( $block['innerHTML'] ?? null ) ? $block['innerHTML'] : '' );
 		if ( preg_match( '/<cite\b[^>]*>(.*?)<\/cite>/si', $source, $m ) === 1 ) {
-			$citation = trim( (string) preg_replace( '/\s+/u', ' ', html_entity_decode( strip_tags( $m[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
+			$citation = trim( (string) preg_replace( '/\s+/u', ' ', html_entity_decode( self::strip_tags_plain( $m[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
 			if ( '' !== $citation ) {
 				$out['citation'] = $citation;
 			}
@@ -280,10 +275,10 @@ final class Document {
 	 * @return array{html: string, caption?: string}
 	 */
 	public static function extractTable( array $block, string $rendered_html ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches JS camelCase export convention.
-		$out    = array( 'html' => $rendered_html );
+		$out    = array( 'html' => self::sanitize_html( $rendered_html ) );
 		$source = '' !== $rendered_html ? $rendered_html : ( is_string( $block['innerHTML'] ?? null ) ? $block['innerHTML'] : '' );
 		if ( preg_match( '/<figcaption\b[^>]*>(.*?)<\/figcaption>/si', $source, $m ) === 1 ) {
-			$caption = trim( (string) preg_replace( '/\s+/u', ' ', html_entity_decode( strip_tags( $m[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
+			$caption = trim( (string) preg_replace( '/\s+/u', ' ', html_entity_decode( self::strip_tags_plain( $m[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
 			if ( '' !== $caption ) {
 				$out['caption'] = $caption;
 			}
@@ -302,6 +297,9 @@ final class Document {
 		if ( '' === $inner && null !== $rendered_html ) {
 			$inner = trim( $rendered_html );
 		}
+		if ( $without_highlight ) {
+			$inner = self::sanitize_html( $inner );
+		}
 
 		return array(
 			'name'      => is_string( $block['blockName'] ?? null ) ? $block['blockName'] : '',
@@ -311,9 +309,14 @@ final class Document {
 	}
 
 	/**
-	 * Resolves the post ID associated with a rendered `WP_Block` instance (or the current global post).
+	 * Resolves the post ID associated with the active `<Content>` render, rendered `WP_Block` instance,
+	 * or current global post.
 	 */
 	public static function resolve_block_post_id( mixed $instance ): int {
+		$active = Markup::activePostId();
+		if ( null !== $active && $active > 0 ) {
+			return $active;
+		}
 		if ( $instance instanceof \WP_Block && is_numeric( $instance->context['postId'] ?? null ) ) {
 			return (int) $instance->context['postId'];
 		}
@@ -350,6 +353,79 @@ final class Document {
 		}
 
 		return $found;
+	}
+
+	/**
+	 * Parses top-level `<li id="...">` elements from rendered `core/footnotes` HTML using `DOMDocument`,
+	 * preserving nested lists and attributes containing `>` without truncation.
+	 *
+	 * @return list<array{id: string, content: string}>
+	 */
+	private static function parse_footnote_list_html( string $html ): array {
+		if ( ! class_exists( \DOMDocument::class ) ) {
+			return array();
+		}
+		$prev = libxml_use_internal_errors( true );
+		$doc  = new \DOMDocument();
+		$doc->loadHTML( '<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body>' . $html . '</body></html>', LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD );
+		libxml_clear_errors();
+		libxml_use_internal_errors( $prev );
+
+		$body = $doc->getElementsByTagName( 'body' )->item( 0 );
+		if ( ! $body instanceof \DOMElement ) {
+			return array();
+		}
+
+		$list_items = array();
+		foreach ( $body->getElementsByTagName( 'ol' ) as $ol ) {
+			if ( ! $ol instanceof \DOMElement ) {
+				continue;
+			}
+			foreach ( $ol->childNodes as $child ) {
+				if ( $child instanceof \DOMElement && 'li' === strtolower( $child->tagName ) && $child->hasAttribute( 'id' ) ) {
+					$list_items[] = $child;
+				}
+			}
+			if ( array() !== $list_items ) {
+				break;
+			}
+		}
+		if ( array() === $list_items ) {
+			foreach ( $body->childNodes as $child ) {
+				if ( $child instanceof \DOMElement && 'li' === strtolower( $child->tagName ) && $child->hasAttribute( 'id' ) ) {
+					$list_items[] = $child;
+				}
+			}
+		}
+
+		$out = array();
+		foreach ( $list_items as $li ) {
+			$id = trim( $li->getAttribute( 'id' ) );
+			if ( '' === $id ) {
+				continue;
+			}
+			// Remove trailing WordPress back-reference link (`<a href="#<id>-link">↩︎</a>`).
+			$backref = '#' . $id . '-link';
+			for ( $node = $li->lastChild; null !== $node; $node = $node->previousSibling ) {
+				if ( $node instanceof \DOMText && '' === trim( $node->wholeText ) ) {
+					continue;
+				}
+				if ( $node instanceof \DOMElement && 'a' === strtolower( $node->tagName ) && $backref === $node->getAttribute( 'href' ) ) {
+					$li->removeChild( $node );
+				}
+				break;
+			}
+			$inner = '';
+			foreach ( $li->childNodes as $part ) {
+				$inner .= $doc->saveHTML( $part );
+			}
+			$out[] = array(
+				'id'      => $id,
+				'content' => self::sanitize_html( trim( $inner ) ),
+			);
+		}
+
+		return $out;
 	}
 
 	/**
@@ -414,15 +490,15 @@ final class Document {
 		if ( '' === trim( $title ) && '' !== $html ) {
 			$no_script = (string) preg_replace( '#<(script|style)\b[^>]*>.*?</\1>#si', '', $html );
 			if ( preg_match( '/<span\b[^>]*\bwp-block-accordion-heading__toggle-title\b[^>]*>(.*?)<\/span>/si', $no_script, $m ) === 1 ) {
-				$title = strip_tags( $m[1] );
+				$title = self::strip_tags_plain( $m[1] );
 			} else {
 				$cleaned = (string) preg_replace( '/<span\b[^>]*\bwp-block-accordion-heading__toggle-icon\b[^>]*>.*?<\/span>/si', '', $no_script );
-				$title   = strip_tags( $cleaned );
+				$title   = self::strip_tags_plain( $cleaned );
 			}
 			$title = html_entity_decode( $title, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 		}
 		if ( '' === trim( $title ) && is_string( $attrs['title'] ?? null ) ) {
-			$title = html_entity_decode( strip_tags( $attrs['title'] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+			$title = html_entity_decode( self::strip_tags_plain( $attrs['title'] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 		}
 		$title = trim( (string) preg_replace( '/\s+/u', ' ', $title ) );
 
@@ -434,17 +510,18 @@ final class Document {
 	 */
 	private static function extract_accordion_panel( array $block, bool $without_highlight ): string {
 		if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) ) {
-			return self::render_inner_blocks( $block['innerBlocks'], $without_highlight );
+			$rendered = self::render_inner_blocks( $block['innerBlocks'], $without_highlight );
+			return $without_highlight ? self::sanitize_html( $rendered ) : $rendered;
 		}
 		$html = is_string( $block['innerHTML'] ?? null ) ? trim( $block['innerHTML'] ) : '';
 		if ( '' === $html ) {
 			return '';
 		}
 		if ( preg_match( '/\A<div\b[^>]*\bwp-block-accordion-panel\b[^>]*>(.*)<\/div>\z/si', $html, $m ) === 1 ) {
-			return trim( $m[1] );
+			$html = trim( $m[1] );
 		}
 
-		return $html;
+		return self::sanitize_html( $html );
 	}
 
 	/**
@@ -494,6 +571,20 @@ final class Document {
 		}
 
 		return implode( "\n", $parts );
+	}
+
+	/** Sanitizes user-authored HTML with `wp_kses_post` when WordPress is loaded. */
+	private static function sanitize_html( string $html ): string {
+		return function_exists( 'wp_kses_post' ) ? wp_kses_post( $html ) : $html;
+	}
+
+	/** Strips HTML tags (and `<script>`/`<style>` contents), using `wp_strip_all_tags` when available. */
+	private static function strip_tags_plain( string $html ): string {
+		if ( function_exists( 'wp_strip_all_tags' ) ) {
+			return wp_strip_all_tags( $html );
+		}
+		$cleaned = (string) preg_replace( '#<(script|style)\b[^>]*>.*?</\1>#si', '', $html );
+		return strip_tags( $cleaned ); // phpcs:ignore WordPress.WP.AlternativeFunctions.strip_tags_strip_tags -- Fallback when WordPress is not loaded.
 	}
 
 	/** @param list<array{id: string, heading: string, content: string}> $items */

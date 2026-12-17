@@ -180,6 +180,38 @@ final class Code {
 	// ------------------------------------------------------------------ rendering
 
 	/**
+	 * Extracts the normalized language slug from block attributes or rendered `<pre>`/`<code>` classes.
+	 */
+	private static function extract_language( array $attrs, string $markup ): string {
+		if ( is_string( $attrs['language'] ?? null ) && '' !== trim( $attrs['language'] ) ) {
+			return strtolower( trim( $attrs['language'] ) );
+		}
+		$class = is_string( $attrs['className'] ?? null ) ? $attrs['className'] : '';
+		if ( preg_match( '/(?:^|\s)language-(\S+)/', $class, $m ) === 1 ) {
+			return strtolower( $m[1] );
+		}
+		if ( '' !== $markup ) {
+			if ( class_exists( \WP_HTML_Tag_Processor::class ) ) {
+				$tags = new \WP_HTML_Tag_Processor( $markup );
+				while ( $tags->next_tag() ) {
+					$tag = $tags->get_tag();
+					if ( 'PRE' !== $tag && 'CODE' !== $tag ) {
+						continue;
+					}
+					$tag_class = $tags->get_attribute( 'class' );
+					if ( is_string( $tag_class ) && preg_match( '/(?:^|\s)language-(\S+)/', $tag_class, $m ) === 1 ) {
+						return strtolower( $m[1] );
+					}
+				}
+			} elseif ( preg_match( '/\bclass=["\'][^"\']*(?:^|\s)language-([^\s"\']+)/', $markup, $m ) === 1 ) {
+				return strtolower( $m[1] );
+			}
+		}
+
+		return '';
+	}
+
+	/**
 	 * Extracts structured code block properties (`code`, `language`, and optional `title`, `highlight`, `group`).
 	 *
 	 * @return array{code: string, language: string, title?: string, highlight?: string, group?: string}
@@ -187,34 +219,9 @@ final class Code {
 	public static function parse( array $block, ?string $html = null ): array {
 		$attrs    = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
 		$markup   = null !== $html ? $html : ( is_string( $block['innerHTML'] ?? null ) ? $block['innerHTML'] : '' );
-		$language = '';
-		if ( is_string( $attrs['language'] ?? null ) && '' !== trim( $attrs['language'] ) ) {
-			$language = strtolower( trim( $attrs['language'] ) );
-		} else {
-			$class = is_string( $attrs['className'] ?? null ) ? $attrs['className'] : '';
-			if ( preg_match( '/(?:^|\s)language-(\S+)/', $class, $m ) === 1 ) {
-				$language = strtolower( $m[1] );
-			} elseif ( '' !== $markup ) {
-				if ( class_exists( \WP_HTML_Tag_Processor::class ) ) {
-					$tags = new \WP_HTML_Tag_Processor( $markup );
-					while ( $tags->next_tag() ) {
-						$tag = $tags->get_tag();
-						if ( 'PRE' !== $tag && 'CODE' !== $tag ) {
-							continue;
-						}
-						$tag_class = $tags->get_attribute( 'class' );
-						if ( is_string( $tag_class ) && preg_match( '/(?:^|\s)language-(\S+)/', $tag_class, $m ) === 1 ) {
-							$language = strtolower( $m[1] );
-							break;
-						}
-					}
-				} elseif ( preg_match( '/\bclass=["\'][^"\']*(?:^|\s)language-([^\s"\']+)/', $markup, $m ) === 1 ) {
-					$language = strtolower( $m[1] );
-				}
-			}
-		}
-		$source = '';
-		if ( preg_match( '#<code[^>]*>(.*)</code>#s', $markup, $code ) === 1 ) {
+		$language = self::extract_language( $attrs, $markup );
+		$source   = '';
+		if ( preg_match( '#<code[^>]*>(.*?)</code>#s', $markup, $code ) === 1 ) {
 			$source = html_entity_decode( str_replace( array( '<br>', '<br/>', '<br />' ), "\n", $code[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 			$source = rtrim( $source, "\n" );
 		}
@@ -236,16 +243,16 @@ final class Code {
 		if ( self::$suppress > 0 || \SpacePress\Render\Markup::overridesBlock( 'core/code' ) ) {
 			return $html;
 		}
-		$attrs    = $block['attrs'] ?? array();
-		$class    = (string) ( $attrs['className'] ?? '' );
-		$language = preg_match( '/(?:^|\s)language-(\S+)/', $class, $m ) === 1 ? strtolower( $m[1] ) : null;
-		if ( preg_match( '#<code[^>]*>(.*)</code>#s', $html, $code ) !== 1 ) {
+		$attrs = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+		if ( preg_match( '#<code[^>]*>(.*?)</code>#s', $html, $code ) !== 1 ) {
 			return $html;
 		}
-		$source = html_entity_decode( str_replace( array( '<br>', '<br/>', '<br />' ), "\n", $code[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
-		$source = rtrim( $source, "\n" );
-		$body   = self::highlight( $source, $language, (string) ( $attrs['highlight'] ?? '' ) );
-		$title = is_string( $attrs['title'] ?? null ) && '' !== $attrs['title'] ? $attrs['title'] : null;
+		$lang     = self::extract_language( $attrs, $html );
+		$language = '' !== $lang ? $lang : null;
+		$source   = html_entity_decode( str_replace( array( '<br>', '<br/>', '<br />' ), "\n", $code[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		$source   = rtrim( $source, "\n" );
+		$body     = self::highlight( $source, $language, (string) ( $attrs['highlight'] ?? '' ) );
+		$title    = is_string( $attrs['title'] ?? null ) && '' !== $attrs['title'] ? $attrs['title'] : null;
 		self::style();
 		$pre   = '<pre class="spacepress-code' . ( null !== $language ? ' language-' . esc_attr( $language ) : '' ) . '"><code>' . $body . '</code></pre>';
 		$label = null !== $title ? '<figcaption class="spacepress-code-title">' . esc_html( $title ) . '</figcaption>' : '';

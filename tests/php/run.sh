@@ -26,7 +26,7 @@ run_suite() {
                    "$PHP" -d zend.assertions=1 -d memory_limit=512M runtimeschema_test.php || status=1 ;;
     realtime) "$PHP" -d zend.assertions=1 -d memory_limit=512M realtime_test.php || status=1
               "$PHP" -d zend.assertions=1 -d memory_limit=512M realtime_comments_test.php || status=1 ;;
-    deployments|db|destructive_migrations|blog|auth|jobs|mail|abilities|search|searchable|webhooks|live|files|identity_callback|connectors|media|locales|sync|sync_notrash|markdown|spam|harness|staged|coediting|core_shape|guard|taxonomy|trash|git_dispatch|install_marker|brand_upgrade|brand_upgrade_identity|storage_engine|storage_hardening|postmeta_shadow|page_reads|columns|mcp_boot|admin_boot|contributor_editor|admin_home|admin_home_fallback|admin_screens|users_admin|theme_styles|security_hardening|ultra_perf) "$PHP" -d zend.assertions=1 -d memory_limit=512M "${s}_test.php" || status=1 ;;
+    deployments|db|destructive_migrations|blog|auth|jobs|mail|abilities|search|searchable|webhooks|live|files|identity_callback|connectors|media|locales|sync|sync_notrash|markdown|spam|harness|staged|coediting|core_shape|guard|taxonomy|trash|git_dispatch|install_marker|brand_upgrade|brand_upgrade_identity|storage_engine|storage_hardening|postmeta_shadow|page_reads|columns|mcp_boot|admin_boot|contributor_editor|admin_home|admin_home_fallback|admin_screens|users_admin|theme_styles|security_hardening|ultra_perf|document_blocks) "$PHP" -d zend.assertions=1 -d memory_limit=512M "${s}_test.php" || status=1 ;;
     admin_hosted)
       "$PHP" -d zend.assertions=1 -d memory_limit=512M admin_hosted_test.php || status=1
       "$PHP" -d zend.assertions=1 -d memory_limit=512M admin_hosted_test.php embedded || status=1 ;;
@@ -48,7 +48,7 @@ fi
 suites=("$@")
 # Slowest suites first so parallel workers stay balanced without a tail straggler.
 if [ ${#suites[@]} -eq 0 ]; then
-  suites=(auth staged db runtimeschema vendor install_marker sync fetch taxonomy blog markdown security_hardening locales search files harness realtime brand_upgrade_identity brand_upgrade coediting js bigint env crypto query content_blocks three_tier_frontend deployments destructive_migrations schema field_validation sql jobs mail abilities searchable webhooks live images identity_callback connectors media sync_notrash boundary spam core_shape guard trash git_dispatch brand_upgrade_cron storage_engine storage_hardening postmeta_shadow page_reads columns mcp_boot admin_boot contributor_editor admin_home admin_hosted admin_home_fallback admin_screens users_admin theme_styles ultra_perf)
+  suites=(auth staged db runtimeschema vendor install_marker sync fetch taxonomy blog markdown security_hardening locales search files harness realtime brand_upgrade_identity brand_upgrade coediting js bigint env crypto query content_blocks document_blocks three_tier_frontend deployments destructive_migrations schema field_validation sql jobs mail abilities searchable webhooks live images identity_callback connectors media sync_notrash boundary spam core_shape guard trash git_dispatch brand_upgrade_cron storage_engine storage_hardening postmeta_shadow page_reads columns mcp_boot admin_boot contributor_editor admin_home admin_hosted admin_home_fallback admin_screens users_admin theme_styles ultra_perf)
 fi
 
 jobs="${SP_PHP_JOBS:-}"

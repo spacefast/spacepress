@@ -267,6 +267,20 @@ final class Blocks {
 		return $props;
 	}
 
+	/**
+	 * Normalized block attributes converted to JavaScript runtime values (JsObject / JsArray / scalars).
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function extractProps( array $spec, array $attrs ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Blocks camelCase API.
+		$props = array();
+		foreach ( self::props( $spec, $attrs ) as $key => $value ) {
+			$props[ $key ] = self::js( $value, $spec['attributes'][ $key ] ?? array() );
+		}
+
+		return $props;
+	}
+
 	/** A stored list or object prop as the component reads it: a JavaScript array or object, by its schema. */
 	private static function js( mixed $value, array $schema ): mixed {
 		if ( ! is_array( $value ) ) {

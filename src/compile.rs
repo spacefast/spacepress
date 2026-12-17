@@ -576,6 +576,8 @@ pub struct Compiler<'a, 'p> {
     action_values: &'a HashMap<usize, String>,
     /// Each registered job's allocation → its registered name (`Extracted::job_values`).
     job_values: &'a HashMap<usize, String>,
+    /// Each registered content block component closure → `(block_name, component_key)`.
+    block_components: &'a HashMap<usize, (String, String)>,
     type_aliases: HashMap<(usize, String), (Vec<TypeParam>, TyAnn)>,
     duplicate_type_aliases: HashSet<(usize, String)>,
     annotation_depth: usize,
@@ -785,6 +787,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             collections: &ext.collections,
             action_values: &ext.action_values,
             job_values: &ext.job_values,
+            block_components: &ext.block_components,
             type_aliases,
             duplicate_type_aliases,
             annotation_depth: 0,

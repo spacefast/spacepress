@@ -471,12 +471,12 @@ impl Compiler<'_, '_> {
 
     /// `notFound()` and `redirect(url, status?)`: they never return.
     pub(super) fn app_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {
-        if !matches!(name, "notFound" | "headings" | "apiReference") {
+        if !matches!(name, "notFound" | "headings" | "blocks" | "footnotes" | "apiReference") {
             self.route_opaque(name);
         }
         match name {
             "useFormState" => self.use_form_state(args, span),
-            "headings" | "apiReference" => self.content_call(name, args, span),
+            "headings" | "blocks" | "footnotes" | "apiReference" => self.content_call(name, args, span),
             "notFound" => {
                 if !args.is_empty() {
                     return err_help(span, "`notFound()` takes no arguments", "call `notFound()`");
@@ -571,7 +571,8 @@ impl Compiler<'_, '_> {
             "EmailHtml" => &["lang", "children"],
             "EmailBody" | "EmailText" => &["children"],
             "EmailButton" => &["href", "children"],
-            "Content" | "Html" => &["value"],
+            "Content" => &["value", "components"],
+            "Html" => &["value"],
             "FileList" => &["paths"],
             "CollectionLoop" => &[
                 "kind",
@@ -854,6 +855,88 @@ impl Compiler<'_, '_> {
                         value.span,
                         format!("`<{name} value>` takes a string, not {}", v.ty.describe()),
                     );
+                }
+                if name == "Content"
+                    && let Some(components_expr) = get("components")
+                {
+                    if self.client.is_some() {
+                        return err_help(
+                            components_expr.span,
+                            "`<Content components>` is for server components",
+                            "render `<Content value={…} components={{ … }} />` in a server page or component",
+                        );
+                    }
+                    let ExprKind::Object(entries) = &components_expr.kind else {
+                        return err_help(
+                            components_expr.span,
+                            "`<Content components>` must be an object literal",
+                            "write `<Content value={item.content} components={{ code: CodeBlock, accordion: FaqAccordion }} />`",
+                        );
+                    };
+                    let mut seen: HashSet<String> = HashSet::new();
+                    let mut compiled_entries: Vec<String> = Vec::new();
+                    for prop in entries {
+                        let (key, val_expr) = match prop {
+                            Prop::KV(PropKey::Static(k), val) => (k.as_str(), val),
+                            Prop::Spread(x) => {
+                                return err_help(
+                                    x.span,
+                                    "`<Content components>` doesn't support spread properties",
+                                    "list each block override directly in the object literal",
+                                );
+                            }
+                            Prop::KV(PropKey::Computed(k), _) => {
+                                return err_help(
+                                    k.span,
+                                    "`<Content components>` keys must be static names",
+                                    "use `code`, `footnotes`, `accordion`, `quote`, `table`, or a literal block name like `\"core/code\"`",
+                                );
+                            }
+                            Prop::NullPrototype => {
+                                return err_help(
+                                    components_expr.span,
+                                    "`<Content components>` doesn't support `__proto__`",
+                                    "list each block override by name",
+                                );
+                            }
+                        };
+                        let Some((block_name, props_ty)) = content::content_component_spec(key) else {
+                            return err_help(
+                                val_expr.span,
+                                format!("`<Content components>` doesn't recognize `{key}`"),
+                                "use `code`, `footnotes`, `accordion`, `quote`, `table`, or a full block name like `\"core/code\"`",
+                            );
+                        };
+                        if !seen.insert(block_name.clone()) {
+                            return err_help(
+                                val_expr.span,
+                                format!("`<Content components>` overrides `{block_name}` more than once"),
+                                "keep one entry per block",
+                            );
+                        }
+                        let cb = self.callback(val_expr, &[props_ty])?;
+                        if let Ty::Fn(_, ret) = &cb.ty {
+                            if matches!(ret.as_ref(), Ty::Promise(_)) {
+                                return err_help(
+                                    val_expr.span,
+                                    format!("`<Content components>` renderer for `{key}` can't be async"),
+                                    "WordPress renders blocks synchronously; remove `async` and `await`",
+                                );
+                            }
+                            self.jsx_child_type(ret, val_expr.span)?;
+                        }
+                        compiled_entries.push(format!("{} => {}", php_str(&block_name), cb.php));
+                    }
+                    if !compiled_entries.is_empty() {
+                        return Ok(Out::atom(
+                            format!(
+                                "\\SpacePress\\Render\\Markup::content({}, [{}])",
+                                v.php,
+                                compiled_entries.join(", ")
+                            ),
+                            Ty::Html,
+                        ));
+                    }
                 }
                 let f = match (name, trusted) {
                     ("Content", _) => "content",

@@ -179,9 +179,61 @@ final class Code {
 
 	// ------------------------------------------------------------------ rendering
 
+	/**
+	 * Extracts structured code block properties (`code`, `language`, and optional `title`, `highlight`, `group`).
+	 *
+	 * @return array{code: string, language: string, title?: string, highlight?: string, group?: string}
+	 */
+	public static function parse( array $block, ?string $html = null ): array {
+		$attrs    = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+		$markup   = null !== $html ? $html : ( is_string( $block['innerHTML'] ?? null ) ? $block['innerHTML'] : '' );
+		$language = '';
+		if ( is_string( $attrs['language'] ?? null ) && '' !== trim( $attrs['language'] ) ) {
+			$language = strtolower( trim( $attrs['language'] ) );
+		} else {
+			$class = is_string( $attrs['className'] ?? null ) ? $attrs['className'] : '';
+			if ( preg_match( '/(?:^|\s)language-(\S+)/', $class, $m ) === 1 ) {
+				$language = strtolower( $m[1] );
+			} elseif ( '' !== $markup ) {
+				if ( class_exists( \WP_HTML_Tag_Processor::class ) ) {
+					$tags = new \WP_HTML_Tag_Processor( $markup );
+					while ( $tags->next_tag() ) {
+						$tag = $tags->get_tag();
+						if ( 'PRE' !== $tag && 'CODE' !== $tag ) {
+							continue;
+						}
+						$tag_class = $tags->get_attribute( 'class' );
+						if ( is_string( $tag_class ) && preg_match( '/(?:^|\s)language-(\S+)/', $tag_class, $m ) === 1 ) {
+							$language = strtolower( $m[1] );
+							break;
+						}
+					}
+				} elseif ( preg_match( '/\bclass=["\'][^"\']*(?:^|\s)language-([^\s"\']+)/', $markup, $m ) === 1 ) {
+					$language = strtolower( $m[1] );
+				}
+			}
+		}
+		$source = '';
+		if ( preg_match( '#<code[^>]*>(.*)</code>#s', $markup, $code ) === 1 ) {
+			$source = html_entity_decode( str_replace( array( '<br>', '<br/>', '<br />' ), "\n", $code[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+			$source = rtrim( $source, "\n" );
+		}
+		$out = array(
+			'code'     => $source,
+			'language' => $language,
+		);
+		foreach ( array( 'title', 'highlight', 'group' ) as $key ) {
+			if ( is_string( $attrs[ $key ] ?? null ) && '' !== $attrs[ $key ] ) {
+				$out[ $key ] = $attrs[ $key ];
+			}
+		}
+
+		return $out;
+	}
+
 	/** `render_block_core/code`: the block's code, highlighted, with its title and marked lines. */
 	public static function render( string $html, array $block ): string {
-		if ( self::$suppress > 0 ) {
+		if ( self::$suppress > 0 || \SpacePress\Render\Markup::overridesBlock( 'core/code' ) ) {
 			return $html;
 		}
 		$attrs    = $block['attrs'] ?? array();

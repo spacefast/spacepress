@@ -15,8 +15,77 @@ use SpacePress\JsUndefined;
  */
 final class Markup {
 
-	public static function content( mixed $value ): Html {
-		return Html::raw( self::nullish( $value ) ? '' : (string) apply_filters( 'the_content', (string) $value ) );
+	/**
+	 * Active `<Content components={{ ... }} />` override stacks.
+	 * Each frame maps canonical block name (`core/code`, …) => callable renderer.
+	 * An empty frame pauses outer overrides while rendering nested content or executing an override callback.
+	 *
+	 * @var list<array<string, callable>>
+	 */
+	private static array $component_stack = array();
+
+	/** Whether the active `<Content>` render overrides `$block_name`. */
+	public static function overridesBlock( string $block_name ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches camelCase API.
+		$top = array_key_last( self::$component_stack );
+		return null !== $top && isset( self::$component_stack[ $top ][ $block_name ] );
+	}
+
+	/**
+	 * `<Content value components?>`: runs a post body through `the_content`, optionally overriding
+	 * how matching blocks render for the duration of this call only (re-entrant safe).
+	 *
+	 * @param ?array<string, callable> $components
+	 */
+	public static function content( mixed $value, ?array $components = null ): Html {
+		if ( self::nullish( $value ) ) {
+			return Html::raw( '' );
+		}
+		if ( ( null === $components || array() === $components ) && array() === self::$component_stack ) {
+			return Html::raw( (string) apply_filters( 'the_content', (string) $value ) );
+		}
+		$was_empty               = array() === self::$component_stack;
+		self::$component_stack[] = is_array( $components ) ? $components : array();
+		if ( $was_empty ) {
+			add_filter( 'render_block', array( self::class, 'filter_block' ), 10, 3 );
+		}
+		try {
+			return Html::raw( (string) apply_filters( 'the_content', (string) $value ) );
+		} finally {
+			array_pop( self::$component_stack );
+			if ( array() === self::$component_stack ) {
+				remove_filter( 'render_block', array( self::class, 'filter_block' ), 10 );
+			}
+		}
+	}
+
+	/**
+	 * Scoped `render_block` filter active only while a `<Content components={{ ... }} />` render runs.
+	 */
+	public static function filter_block( string $block_content, array $block, mixed $instance = null ): string {
+		$top = array_key_last( self::$component_stack );
+		if ( null === $top ) {
+			return $block_content;
+		}
+		$block_name = is_string( $block['blockName'] ?? null ) ? $block['blockName'] : '';
+		if ( '' === $block_name || ! isset( self::$component_stack[ $top ][ $block_name ] ) ) {
+			return $block_content;
+		}
+		if ( 'core/footnotes' === $block_name ) {
+			$post_id = \SpacePress\Content\Document::resolve_block_post_id( $instance );
+			if ( $post_id > 0 && function_exists( 'post_password_required' ) && post_password_required( $post_id ) ) {
+				return '';
+			}
+		}
+		$renderer = self::$component_stack[ $top ][ $block_name ];
+		// Pause active overrides while extracting inner blocks and executing the override component,
+		// preventing infinite recursion or unintended inheritance by nested renders.
+		self::$component_stack[] = array();
+		try {
+			$props = \SpacePress\Content\Document::extractBlockProps( $block_name, $block, $block_content, $instance );
+			return Html::child( Html::component( \Closure::fromCallable( $renderer ), $props ) );
+		} finally {
+			array_pop( self::$component_stack );
+		}
 	}
 
 	public static function trusted( mixed $value ): Html {

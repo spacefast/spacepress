@@ -288,7 +288,7 @@ final class FieldAccess {
 	public static function canProposeField( array $spec, string $name, array $def, Viewer $viewer, ?array $ctx = null ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match SpacePress camelCase public API.
 		$rule = $def['access']['propose'] ?? null;
 		if ( null === $rule ) {
-			return $name === ( $spec['title'] ?? null ) || $name === ( $spec['content'] ?? null );
+			return ( $spec['title'] ?? null ) === $name || ( $spec['content'] ?? null ) === $name;
 		}
 		if ( 'contributor' === ( $rule['role'] ?? null ) ) {
 			return Access::editor( $viewer ) || Access::contributes( $spec['access']['update'] ?? array(), $viewer );

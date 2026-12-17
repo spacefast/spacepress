@@ -268,9 +268,9 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 		if ( ! is_array( $meta ) ) {
 			return null;
 		}
-		$spec        = $this->spec();
-		$fields      = self::fields( $spec );
-		$rest        = array_diff_key( $meta, $fields );
+		$spec   = $this->spec();
+		$fields = self::fields( $spec );
+		$rest   = array_diff_key( $meta, $fields );
 		// Persist non-SpacePress registered meta (including WordPress `footnotes`) first so any
 		// attestation stamped in the same request hashes the updated footnotes value.
 		$rest_result = array() === $rest ? null : $this->others( fn () => parent::update_value( $rest, $object_id ) );

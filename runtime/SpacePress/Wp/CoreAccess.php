@@ -538,6 +538,11 @@ final class CoreAccess {
 		return self::viewer_for( get_current_user_id() );
 	}
 
+	/** Resolve the SpacePress Viewer for an explicit WordPress user ID (null when suspended/auth-failed). */
+	public static function viewerFor( int $userId ): ?Viewer { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Match CoreAccess camelCase public API.
+		return self::viewer_for( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
 	private static function viewer_for( int $userId ): ?Viewer { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( IdentityBridge::available() && ( \SpacePress\Identity\Plugin::authenticationError() !== null || \SpacePress\Identity\Bearer::failure() !== null ) ) {
 			return null;
@@ -1078,6 +1083,9 @@ final class CoreAccess {
 		}
 		// Compared as the database matches keys: its collation ignores letter case and accents.
 		$key = strtolower( remove_accents( $key ) );
+		if ( 'footnotes' === $key ) {
+			return true;
+		}
 		foreach ( self::post_backed() as $spec ) {
 			if ( str_starts_with( $key, $spec['wp']['metaPrefix'] ) || str_starts_with( $key, '_' . $spec['wp']['metaPrefix'] ) ) {
 				return true;

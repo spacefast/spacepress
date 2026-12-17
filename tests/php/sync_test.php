@@ -348,6 +348,21 @@ $schema['collections']['guestPosts']                = $schema['collections']['no
 $schema['collections']['guestPosts']['access']      = array( 'delete' => array( 'role' => 'anyone' ) ) + $editor;
 $schema['collections']['guestPosts']['sync']['dir'] = 'content/guestPosts';
 $schema['collections']['guestPosts']['hooks']       = array();
+$schema['collections']['locked_bodies']              = $schema['collections']['notes'];
+$schema['collections']['locked_bodies']['sync']['dir'] = 'content/locked_bodies';
+$schema['collections']['locked_bodies']['hooks']     = array();
+$schema['collections']['locked_bodies']['access']    = array(
+	'read'   => array( 'role' => 'editor' ),
+	'create' => array( 'role' => 'author' ),
+	'update' => array( 'role' => 'author' ),
+	'delete' => array( 'role' => 'editor' ),
+);
+$schema['collections']['locked_bodies']['columns']['body']['access'] = array(
+	'read'   => array( 'role' => 'author' ),
+	'create' => array( 'role' => 'author' ),
+	'update' => array( 'role' => 'admin' ),
+);
+unset( $schema['collections']['locked_bodies']['columns']['authorId'], $schema['collections']['locked_bodies']['columns']['slug']['unique'] );
 $schema['collections']['guestReferences']           = array(
 	'primaryKey' => 'id',
 	'editor'     => false,
@@ -2533,6 +2548,104 @@ eq( 'anonymous user is denied edit_post_meta for footnotes', current_user_can( '
 $wp->actAs( 'au' );
 eq( 'unauthorized author is denied edit_post_meta for footnotes on another row', current_user_can( 'edit_post_meta', (int) $fnRow['id'], 'footnotes' ), false );
 $wp->actAs( null );
+
+// Field-level write access on `body` is enforced for footnotes in BOTH Core REST (`edit_post_meta`,
+// including cross-user `user_can()` calls) AND Sync (including footnote-only updates where
+// `post_content` is unchanged), while component props keep literal `[^1]` untouched.
+$cardFnMd  = "<Card title=\"Note[^1]\" href=\"/docs\">\nCard body[^1].\n</Card>\n\n[^1]: Component footnote.\n";
+$cardFnRes = \SpacePress\Sync\Markdown::toBlocksWithFootnotes( $cardFnMd );
+check(
+	'component block JSX props keep literal [^1] while inner body expands footnote',
+	str_contains( $cardFnRes['blocks'], '"title":"Note[^1]"' )
+	&& str_contains( $cardFnRes['blocks'], '<sup data-fn="fn-1" class="fn">' ),
+	$cardFnRes['blocks']
+);
+eq( 'component block with footnote round-trips cleanly', \SpacePress\Sync\Markdown::fromBlocks( $cardFnRes['blocks'], $cardFnRes['footnotes'] ), $cardFnMd );
+
+$lockedUid = \SpacePress\Sync\Uid::mint();
+$lockedMd1 = "Locked body[^1].\n\n[^1]: Initial locked footnote.\n";
+$lockedMd2 = "Locked body[^1].\n\n[^1]: Tampered locked footnote.\n";
+// Editor creates (body create allows author+, read allows editor+).
+[$lbStatus, $lbCreated] = req(
+	'POST',
+	'/sync/locked_bodies',
+	array(
+		'record' => array(
+			'uid'    => $lockedUid,
+			'fields' => array(
+				'title'  => 'Locked body',
+				'slug'   => 'locked-body',
+				'status' => 'published',
+			),
+			'body'   => $lockedMd1,
+		),
+		'expect' => 'absent',
+	),
+	as: 'ed'
+);
+eq( 'locked_bodies create stores footnotes meta', $lbStatus, 201 );
+$lbRow = $db->findFirst( 'locked_bodies', array( 'where' => array( 'uid' => $lockedUid ) ) );
+// Editor cannot update `body` (requires admin) -> footnote-only Sync update MUST be refused with 403!
+$lbBlocked = req(
+	'POST',
+	'/sync/locked_bodies',
+	array(
+		'record' => array(
+			'uid'    => $lockedUid,
+			'fields' => array(
+				'title'  => 'Locked body',
+				'slug'   => 'locked-body',
+				'status' => 'published',
+			),
+			'body'   => $lockedMd2,
+		),
+		'expect' => $lbCreated['digest'],
+	),
+	as: 'ed'
+);
+isProblem( 'Sync footnote-only update enforces FieldAccess update rule on content column', $lbBlocked, 403, 'forbidden', '/body' );
+check( 'refused Sync footnote-only update leaves stored footnotes unchanged', str_contains( (string) get_post_meta( (int) $lbRow['id'], 'footnotes', true ), 'Initial locked footnote.' ) );
+// Cross-user `user_can()` check for `edit_post_meta` evaluates target user's Viewer (not current user).
+$edUserId = (int) get_user_by( 'login', 'ed' )->ID;
+$wp->actAs( null );
+wp_set_current_user( 1 ); // Admin is current user, but checking editor `$edUserId`!
+eq( 'cross-user user_can(ed, edit_post_meta, footnotes) enforces editor FieldAccess update denial', user_can( $edUserId, 'edit_post_meta', (int) $lbRow['id'], 'footnotes' ), false );
+eq( 'admin user_can(1, edit_post_meta, footnotes) passes FieldAccess update rule', user_can( 1, 'edit_post_meta', (int) $lbRow['id'], 'footnotes' ), true );
+// Unextended native WordPress `post` still permits `edit_post_meta` for `footnotes` while staying protected from Custom Fields.
+$nativePostId = (int) wp_insert_post(
+	array(
+		'post_type'   => 'post',
+		'post_status' => 'publish',
+		'post_title'  => 'Native post footnotes auth',
+	)
+);
+eq( 'native WP post still passes edit_post_meta for footnotes', array( is_protected_meta( 'footnotes', 'post' ), user_can( 1, 'edit_post_meta', $nativePostId, 'footnotes' ) ), array( true, true ) );
+wp_delete_post( $nativePostId, true );
+wp_set_current_user( 0 );
+// Create-only author (whose `read` rule hides locked_bodies rows) still persists footnotes on Sync create.
+$createOnlyUid = \SpacePress\Sync\Uid::mint();
+$coRes         = req(
+	'POST',
+	'/sync/locked_bodies',
+	array(
+		'record' => array(
+			'uid'    => $createOnlyUid,
+			'fields' => array(
+				'title'  => 'Create only',
+				'status' => 'published',
+			),
+			'body'   => $lockedMd1,
+		),
+		'expect' => 'absent',
+	),
+	as: 'au'
+);
+$coRow = $db->findFirst( 'locked_bodies', array( 'where' => array( 'uid' => $createOnlyUid ) ) );
+check(
+	'create-only viewer persists footnotes meta even when read rule hides created row',
+	null !== $coRow && str_contains( (string) get_post_meta( (int) $coRow['id'], 'footnotes', true ), 'Initial locked footnote.' ),
+	array( $coRes, $coRow, null !== $coRow ? get_post_meta( (int) $coRow['id'], 'footnotes', true ) : null )
+);
 
 // 3. Unified sourceHash-based seeding in Routes::seedRecord(): untouched seeded records update, edited records skip.
 $shUid       = \SpacePress\Sync\Uid::mint();

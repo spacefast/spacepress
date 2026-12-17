@@ -67,7 +67,7 @@ final class Markdown {
 	 */
 	public static function toBlocksWithFootnotes( string $markdown ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match toBlocks naming.
 		$markdown = str_replace( array( "\r\n", "\r" ), "\n", $markdown );
-		if ( trim( $markdown ) === '' ) {
+		if ( '' === trim( $markdown ) ) {
 			return array(
 				'blocks'    => '',
 				'footnotes' => array(),
@@ -88,7 +88,7 @@ final class Markdown {
 			);
 		}
 
-		$blocks = strtr( self::to_blocks_raw( $extracted['markdown'] ), $extracted['replacements'] );
+		$blocks = self::substitute_footnote_tokens( self::to_blocks_raw( $extracted['markdown'] ), $extracted['replacements'] );
 		if ( ! self::has_block_name( Blocks::parse( $blocks ), 'core/footnotes' ) ) {
 			$blocks = rtrim( $blocks, "\n" ) . "\n\n<!-- wp:footnotes /-->\n";
 		}
@@ -106,17 +106,19 @@ final class Markdown {
 	 * @param list<array{id: string, content: string}> $footnotes
 	 */
 	public static function encodeFootnotes( array $footnotes ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match toBlocks naming.
-		$clean = array();
+		$clean    = array();
+		$seen_ids = array();
 		foreach ( $footnotes as $entry ) {
 			if ( ! is_array( $entry ) || ! is_string( $entry['id'] ?? null ) || ! is_string( $entry['content'] ?? null ) ) {
 				continue;
 			}
 			$id = (string) preg_replace( '/[^A-Za-z0-9_:-]/', '', $entry['id'] );
-			if ( '' === $id ) {
+			if ( '' === $id || isset( $seen_ids[ $id ] ) ) {
 				continue;
 			}
-			$content = function_exists( 'wp_kses_post' ) ? wp_kses_post( $entry['content'] ) : $entry['content'];
-			$clean[] = array(
+			$seen_ids[ $id ] = true;
+			$content         = function_exists( 'wp_kses_post' ) ? wp_kses_post( $entry['content'] ) : $entry['content'];
+			$clean[]         = array(
 				'id'      => $id,
 				'content' => $content,
 			);
@@ -228,15 +230,17 @@ final class Markdown {
 	 * and `core/footnotes` round-trip as GFM `[^label]` / `[^label]: ...` footnotes.
 	 */
 	public static function fromBlocks( string $blocks, array|string $footnotes = array() ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( trim( $blocks ) === '' ) {
+		if ( '' === trim( $blocks ) ) {
 			return '';
 		}
 		$fn_list = self::decodeFootnotes( $footnotes );
-		if ( array() !== $fn_list && str_contains( $blocks, 'data-fn=' ) ) {
+		if ( array() !== $fn_list ) {
 			$converted = self::from_blocks_with_footnotes( $blocks, $fn_list );
-			if ( null !== $converted ) {
-				return $converted;
+			if ( null === $converted ) {
+				throw new HttpError( 422, 'not_representable', "footnotes can't be written as Markdown; use *.html" );
 			}
+
+			return $converted;
 		}
 
 		return self::from_blocks_core( $blocks );
@@ -1123,49 +1127,23 @@ final class Markdown {
 
 	/**
 	 * Extract GFM footnote definitions (`[^label]: ...`) and inline references (`[^label]`) outside
-	 * code fences, indented code blocks, inline code spans, and native `core/code`/`core/html` blocks.
+	 * code fences, indented code blocks, inline/multi-line code spans, HTML comments, HTML/JSX tags,
+	 * Markdown image/link destinations, and native `core/code`/`core/html` blocks.
 	 *
 	 * @return array{markdown: string, replacements: array<string, string>, footnotes: list<array{id: string, content: string}>}
 	 */
 	private static function extract_gfm_footnotes( string $markdown ): array {
 		$lines       = explode( "\n", $markdown );
 		$count       = count( $lines );
+		$inert       = self::scan_markdown_lines( $lines );
 		$definitions = array();
 		$def_lines   = array();
-		$fence       = null;
-		$opaque      = null;
-		$prev_blank  = true;
-		$in_indented = false;
 
 		for ( $i = 0; $i < $count; $i++ ) {
+			if ( $inert[ $i ] ) {
+				continue;
+			}
 			$line = $lines[ $i ];
-			$next = \SpacePress\Content\Code::fence( $line, $fence );
-			if ( null !== $fence || null !== $next ) {
-				$fence       = $next;
-				$prev_blank  = false;
-				$in_indented = false;
-				continue;
-			}
-			$opaque = self::track_opaque_block( $line, $opaque );
-			if ( null !== $opaque ) {
-				$prev_blank  = false;
-				$in_indented = false;
-				continue;
-			}
-			$is_blank = '' === trim( $line );
-			if ( $is_blank ) {
-				$prev_blank  = true;
-				$in_indented = false;
-				continue;
-			}
-			if ( ( $prev_blank || $in_indented ) && preg_match( '/^(?: {4}|\t)/', $line ) === 1 ) {
-				$in_indented = true;
-				$prev_blank  = false;
-				continue;
-			}
-			$in_indented = false;
-			$prev_blank  = false;
-
 			if ( preg_match( '/^ {0,3}\[\^([^\s\]]+)\]:(?:[ \t]+(.*)|[ \t]*)$/', $line, $m ) === 1 ) {
 				$label = $m[1];
 				$start = $i;
@@ -1173,7 +1151,8 @@ final class Markdown {
 				$end   = $i;
 				while ( $end + 1 < $count ) {
 					$peek = $lines[ $end + 1 ];
-					if ( preg_match( '/^(?: {2,}|\t)/', $peek ) === 1 ) {
+					if ( preg_match( '/^(?: {2,}|\t)/', $peek ) === 1
+						&& preg_match( '/^ {0,3}\[\^([^\s\]]+)\]:/', $peek ) !== 1 ) {
 						++$end;
 						$body[] = (string) preg_replace( '/^(?: {1,4}|\t)/', '', $peek );
 						continue;
@@ -1183,8 +1162,7 @@ final class Markdown {
 						while ( $look < $count && '' === trim( $lines[ $look ] ) ) {
 							++$look;
 						}
-						if ( $look < $count && preg_match( '/^(?: {4}|\t)/', $lines[ $look ] ) === 1
-							&& preg_match( '/^ {0,3}\[\^([^\s\]]+)\]:/', $lines[ $look ] ) !== 1 ) {
+						if ( $look < $count && preg_match( '/^(?: {4}|\t)/', $lines[ $look ] ) === 1 ) {
 							for ( $b = $end + 1; $b < $look; $b++ ) {
 								$body[] = '';
 							}
@@ -1227,91 +1205,54 @@ final class Markdown {
 		$ordered       = array();
 		$replacements  = array();
 		$token_counter = 0;
-		$fence         = null;
-		$opaque        = null;
-		$prev_blank    = true;
-		$in_indented   = false;
 		$rewritten     = $lines;
 
-		for ( $i = 0; $i < $count; $i++ ) {
-			$line = $lines[ $i ];
-			if ( isset( $def_lines[ $i ] ) ) {
+		$replace_ref = static function ( string $label, string $raw ) use ( $definitions, &$used_ids, &$label_meta, &$ordered, &$replacements, &$token_counter, $prefix ): string {
+			if ( ! isset( $definitions[ $label ] ) ) {
+				return $raw;
+			}
+			if ( ! isset( $label_meta[ $label ] ) ) {
+				$id                   = self::footnote_id( $label, $used_ids );
+				$used_ids[ $id ]      = true;
+				$num                  = count( $ordered ) + 1;
+				$label_meta[ $label ] = array(
+					'id'   => $id,
+					'num'  => $num,
+					'uses' => 0,
+				);
+				$ordered[]            = $label;
+			}
+			++$label_meta[ $label ]['uses'];
+			$meta                   = $label_meta[ $label ];
+			$link_id                = 1 === $meta['uses'] ? $meta['id'] . '-link' : $meta['id'] . '-link-' . $meta['uses'];
+			$token                  = $prefix . $token_counter . 'Z';
+			++$token_counter;
+			$replacements[ $token ] = '<sup data-fn="' . $meta['id'] . '" class="fn"><a href="#' . $meta['id'] . '" id="' . $link_id . '">' . $meta['num'] . '</a></sup>';
+
+			return $token;
+		};
+
+		// Scan contiguous runs of active (non-inert, non-definition) lines together so multi-line
+		// code spans, HTML comments, and multi-line tags are masked cleanly across line breaks.
+		$i = 0;
+		while ( $i < $count ) {
+			if ( $inert[ $i ] || isset( $def_lines[ $i ] ) ) {
+				++$i;
 				continue;
 			}
-			$next = \SpacePress\Content\Code::fence( $line, $fence );
-			if ( null !== $fence || null !== $next ) {
-				$fence       = $next;
-				$prev_blank  = false;
-				$in_indented = false;
+			$run_start = $i;
+			while ( $i < $count && ! $inert[ $i ] && ! isset( $def_lines[ $i ] ) ) {
+				++$i;
+			}
+			$run_lines = array_slice( $lines, $run_start, $i - $run_start );
+			$chunk     = implode( "\n", $run_lines );
+			if ( ! str_contains( $chunk, '[^' ) ) {
 				continue;
 			}
-			$opaque = self::track_opaque_block( $line, $opaque );
-			if ( null !== $opaque ) {
-				$prev_blank  = false;
-				$in_indented = false;
-				continue;
+			$updated = explode( "\n", self::replace_refs_in_chunk( $chunk, $replace_ref ) );
+			foreach ( $updated as $offset => $updated_line ) {
+				$rewritten[ $run_start + $offset ] = $updated_line;
 			}
-			if ( '' === trim( $line ) ) {
-				$prev_blank  = true;
-				$in_indented = false;
-				continue;
-			}
-			if ( ( $prev_blank || $in_indented ) && preg_match( '/^(?: {4}|\t)/', $line ) === 1 ) {
-				$in_indented = true;
-				$prev_blank  = false;
-				continue;
-			}
-			$in_indented = false;
-			$prev_blank  = false;
-
-			if ( ! str_contains( $line, '[^' ) ) {
-				continue;
-			}
-
-			// Mask inline code spans so `[^label]` inside backticks stays literal.
-			$code_spans = array();
-			$masked     = (string) preg_replace_callback(
-				'/(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/',
-				static function ( array $m ) use ( &$code_spans, $prefix ): string {
-					$key                = $prefix . 'CODE' . count( $code_spans ) . 'Z';
-					$code_spans[ $key ] = $m[0];
-
-					return $key;
-				},
-				$line
-			);
-
-			$replaced = (string) preg_replace_callback(
-				'/(?<!\\\\)\[\^([^\s\]]+)\](?!:|\()/',
-				static function ( array $m ) use ( $definitions, &$used_ids, &$label_meta, &$ordered, &$replacements, &$token_counter, $prefix ): string {
-					$label = $m[1];
-					if ( ! isset( $definitions[ $label ] ) ) {
-						return $m[0];
-					}
-					if ( ! isset( $label_meta[ $label ] ) ) {
-						$id                   = self::footnote_id( $label, $used_ids );
-						$used_ids[ $id ]      = true;
-						$num                  = count( $ordered ) + 1;
-						$label_meta[ $label ] = array(
-							'id'  => $id,
-							'num' => $num,
-						);
-						$ordered[]            = $label;
-					}
-					$meta                   = $label_meta[ $label ];
-					$token                  = $prefix . $token_counter . 'Z';
-					++$token_counter;
-					$replacements[ $token ] = '<sup data-fn="' . $meta['id'] . '" class="fn"><a href="#' . $meta['id'] . '" id="' . $meta['id'] . '-link">' . $meta['num'] . '</a></sup>';
-
-					return $token;
-				},
-				$masked
-			);
-
-			if ( array() !== $code_spans ) {
-				$replaced = strtr( $replaced, $code_spans );
-			}
-			$rewritten[ $i ] = $replaced;
 		}
 
 		if ( array() === $ordered ) {
@@ -1350,19 +1291,354 @@ final class Markdown {
 		);
 	}
 
-	/** Track native opaque `core/code` and `core/html` comment ranges line by line. */
-	private static function track_opaque_block( string $line, ?string $current ): ?string {
-		if ( null !== $current ) {
-			return str_contains( $line, "<!-- /wp:$current -->" ) ? null : $current;
+	/**
+	 * Classify Markdown lines as inert (true) when inside a fenced code block, an opaque native
+	 * `core/code`/`core/html` block (single-line or multi-line including its closing line), a
+	 * multi-line HTML comment, or a true indented code block (excluding loose list continuations).
+	 *
+	 * @param list<string> $lines
+	 * @return list<bool>
+	 */
+	private static function scan_markdown_lines( array $lines ): array {
+		$inert       = array();
+		$fence       = null;
+		$opaque      = null;
+		$in_comment  = false;
+		$prev_blank  = true;
+		$in_indented = false;
+		$in_list     = false;
+
+		foreach ( $lines as $i => $line ) {
+			$next = \SpacePress\Content\Code::fence( $line, $fence );
+			if ( null !== $fence || null !== $next ) {
+				$fence       = $next;
+				$prev_blank  = false;
+				$in_indented = false;
+				$inert[ $i ] = true;
+				continue;
+			}
+			if ( null !== $opaque ) {
+				$inert[ $i ] = true;
+				if ( str_contains( $line, "<!-- /wp:$opaque -->" ) ) {
+					$opaque = null;
+				}
+				$prev_blank  = false;
+				$in_indented = false;
+				continue;
+			}
+			if ( preg_match( '/<!--\s+wp:(code|html)\b/', $line, $m ) === 1 ) {
+				$inert[ $i ] = true;
+				if ( ! str_contains( $line, "<!-- /wp:{$m[1]} -->" ) && preg_match( '/\/-->/', $line ) !== 1 ) {
+					$opaque = $m[1];
+				}
+				$prev_blank  = false;
+				$in_indented = false;
+				continue;
+			}
+			if ( $in_comment ) {
+				$inert[ $i ] = true;
+				if ( str_contains( $line, '-->' ) ) {
+					$in_comment = false;
+				}
+				$prev_blank  = false;
+				$in_indented = false;
+				continue;
+			}
+			if ( preg_match( '/<!--(?!\s*\/?wp:)/', $line ) === 1 && ! str_contains( $line, '-->' ) ) {
+				$in_comment  = true;
+				$inert[ $i ] = true;
+				$prev_blank  = false;
+				$in_indented = false;
+				continue;
+			}
+			if ( '' === trim( $line ) ) {
+				$prev_blank  = true;
+				$in_indented = false;
+				$inert[ $i ] = false;
+				continue;
+			}
+			if ( preg_match( '/^(?: {4}|\t)/', $line ) === 1 ) {
+				if ( ! $in_list && ( $prev_blank || $in_indented ) ) {
+					$in_indented = true;
+					$prev_blank  = false;
+					$inert[ $i ] = true;
+					continue;
+				}
+				$prev_blank  = false;
+				$inert[ $i ] = false;
+				continue;
+			}
+			$in_indented = false;
+			$prev_blank  = false;
+			if ( preg_match( '/^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/', $line ) === 1 ) {
+				$in_list = true;
+			} elseif ( preg_match( '/^ {1,3}\S/', $line ) !== 1 ) {
+				$in_list = false;
+			}
+			$inert[ $i ] = false;
 		}
-		if ( preg_match( '/<!--\s+wp:(code|html)\b/', $line, $m ) === 1 ) {
-			$name = $m[1];
-			if ( ! str_contains( $line, "<!-- /wp:$name -->" ) && preg_match( '/\/-->/', $line ) !== 1 ) {
-				return $name;
+
+		return $inert;
+	}
+
+	/**
+	 * Scan a Markdown chunk replacing GFM `[^label]` references while skipping backslash escapes
+	 * (including `\`` and `\[^1]`), inline/multi-line code spans, HTML comments, HTML/JSX tags
+	 * (including quoted attributes), Markdown image syntax (`![...](...)`), and link destinations
+	 * (`](...)`).
+	 *
+	 * @param callable(string, string): string $replace_ref
+	 */
+	private static function replace_refs_in_chunk( string $chunk, callable $replace_ref ): string {
+		$len = strlen( $chunk );
+		$out = '';
+		$pos = 0;
+
+		while ( $pos < $len ) {
+			$ch = $chunk[ $pos ];
+
+			// Backslash escape: skip the escaped character (`\``, `\[^1]`, `\<`, etc.).
+			if ( '\\' === $ch && $pos + 1 < $len ) {
+				$out .= substr( $chunk, $pos, 2 );
+				$pos += 2;
+				continue;
+			}
+
+			// Inline or multi-line code span: match exact backtick run length (CommonMark spec).
+			if ( '`' === $ch ) {
+				$run = strspn( $chunk, '`', $pos );
+				$end = self::find_closing_backticks( $chunk, $pos + $run, $run );
+				if ( null !== $end ) {
+					$out .= substr( $chunk, $pos, $end - $pos );
+					$pos  = $end;
+				} else {
+					$out .= substr( $chunk, $pos, $run );
+					$pos += $run;
+				}
+				continue;
+			}
+
+			// HTML / WordPress block comment (`<!-- ... -->`).
+			if ( '<' === $ch && substr_compare( $chunk, '<!--', $pos, 4 ) === 0 ) {
+				$close = strpos( $chunk, '-->', $pos + 4 );
+				if ( false !== $close ) {
+					$out .= substr( $chunk, $pos, $close + 3 - $pos );
+					$pos  = $close + 3;
+					continue;
+				}
+			}
+
+			// HTML or JSX tag (`<Tag attr="...">` / `</Tag>`): respect quoted attribute values.
+			if ( '<' === $ch && $pos + 1 < $len && 1 === preg_match( '/\G<\/?[A-Za-z][A-Za-z0-9:._-]*(?=[\s\/>])/', $chunk, $tm, 0, $pos ) ) {
+				$tag_end = self::find_tag_end( $chunk, $pos + strlen( $tm[0] ) );
+				if ( null !== $tag_end ) {
+					$out .= substr( $chunk, $pos, $tag_end - $pos );
+					$pos  = $tag_end;
+					continue;
+				}
+			}
+
+			// Markdown image (`![alt](url)` or `![alt][ref]`): never expand footnotes inside alt/url.
+			if ( '!' === $ch && $pos + 1 < $len && '[' === $chunk[ $pos + 1 ] ) {
+				$img_end = self::find_markdown_image_end( $chunk, $pos );
+				if ( null !== $img_end ) {
+					$out .= substr( $chunk, $pos, $img_end - $pos );
+					$pos  = $img_end;
+					continue;
+				}
+			}
+
+			// Markdown link destination (`](url "title")`): never expand footnotes inside URL/title.
+			if ( ']' === $ch && $pos + 1 < $len && '(' === $chunk[ $pos + 1 ] ) {
+				$dest_end = self::find_paren_end( $chunk, $pos + 1 );
+				if ( null !== $dest_end ) {
+					$out .= substr( $chunk, $pos, $dest_end - $pos );
+					$pos  = $dest_end;
+					continue;
+				}
+			}
+
+			// GFM footnote reference `[^label]` (not followed by `:` or `(`).
+			if ( '[' === $ch && $pos + 1 < $len && '^' === $chunk[ $pos + 1 ]
+				&& 1 === preg_match( '/\G\[\^([^\s\]]+)\](?!:|\()/', $chunk, $fm, 0, $pos ) ) {
+				$out .= $replace_ref( $fm[1], $fm[0] );
+				$pos += strlen( $fm[0] );
+				continue;
+			}
+
+			$out .= $ch;
+			++$pos;
+		}
+
+		return $out;
+	}
+
+	private static function find_closing_backticks( string $text, int $offset, int $run ): ?int {
+		$len = strlen( $text );
+		$pos = $offset;
+		while ( $pos < $len ) {
+			$tick = strpos( $text, '`', $pos );
+			if ( false === $tick ) {
+				return null;
+			}
+			$found = strspn( $text, '`', $tick );
+			if ( $found === $run ) {
+				return $tick + $found;
+			}
+			$pos = $tick + $found;
+		}
+
+		return null;
+	}
+
+	private static function find_tag_end( string $text, int $offset ): ?int {
+		$len   = strlen( $text );
+		$quote = null;
+		for ( $i = $offset; $i < $len; $i++ ) {
+			$c = $text[ $i ];
+			if ( null !== $quote ) {
+				if ( $c === $quote ) {
+					$quote = null;
+				}
+				continue;
+			}
+			if ( '"' === $c || "'" === $c ) {
+				$quote = $c;
+				continue;
+			}
+			if ( '>' === $c ) {
+				return $i + 1;
 			}
 		}
 
 		return null;
+	}
+
+	private static function find_markdown_image_end( string $text, int $offset ): ?int {
+		$len   = strlen( $text );
+		$depth = 0;
+		$i     = $offset + 1;
+		while ( $i < $len ) {
+			$c = $text[ $i ];
+			if ( '\\' === $c && $i + 1 < $len ) {
+				$i += 2;
+				continue;
+			}
+			if ( '[' === $c ) {
+				++$depth;
+			} elseif ( ']' === $c ) {
+				--$depth;
+				if ( 0 === $depth ) {
+					$after = $i + 1;
+					if ( $after < $len && '(' === $text[ $after ] ) {
+						return self::find_paren_end( $text, $after ) ?? $after;
+					}
+					if ( $after < $len && '[' === $text[ $after ] ) {
+						$close_ref = strpos( $text, ']', $after + 1 );
+						return false !== $close_ref ? $close_ref + 1 : $after;
+					}
+
+					return $after;
+				}
+			}
+			++$i;
+		}
+
+		return null;
+	}
+
+	private static function find_paren_end( string $text, int $offset ): ?int {
+		$len   = strlen( $text );
+		$depth = 0;
+		$quote = null;
+		for ( $i = $offset; $i < $len; $i++ ) {
+			$c = $text[ $i ];
+			if ( '\\' === $c && $i + 1 < $len ) {
+				++$i;
+				continue;
+			}
+			if ( null !== $quote ) {
+				if ( $c === $quote ) {
+					$quote = null;
+				}
+				continue;
+			}
+			if ( '"' === $c || "'" === $c ) {
+				$quote = $c;
+				continue;
+			}
+			if ( '(' === $c ) {
+				++$depth;
+			} elseif ( ')' === $c ) {
+				--$depth;
+				if ( 0 === $depth ) {
+					return $i + 1;
+				}
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Substitute footnote placeholder tokens ONLY in HTML text nodes of non-code, non-html blocks,
+	 * never touching block attribute JSON comments, HTML/JSX attributes, comments, or script/style.
+	 *
+	 * @param array<string, string> $replacements
+	 */
+	private static function substitute_footnote_tokens( string $blocks, array $replacements ): string {
+		if ( array() === $replacements ) {
+			return $blocks;
+		}
+		$parsed = Blocks::parse( $blocks );
+		$walk   = static function ( array $block ) use ( &$walk, $replacements ): array {
+			$name = $block['blockName'] ?? null;
+			if ( in_array( $name, array( 'core/code', 'core/html' ), true ) ) {
+				return $block;
+			}
+			$block['innerBlocks'] = array_map( $walk, $block['innerBlocks'] ?? array() );
+			if ( is_array( $block['innerContent'] ?? null ) ) {
+				$changed = false;
+				$chunks  = array();
+				foreach ( $block['innerContent'] as $chunk ) {
+					if ( ! is_string( $chunk ) || '' === $chunk ) {
+						$chunks[] = $chunk;
+						continue;
+					}
+					$updated = self::replace_in_html_text_nodes( $chunk, $replacements );
+					if ( $updated !== $chunk ) {
+						$changed = true;
+					}
+					$chunks[] = $updated;
+				}
+				if ( $changed ) {
+					$block['innerContent'] = $chunks;
+					$block['innerHTML']    = implode( '', array_filter( $chunks, 'is_string' ) );
+				}
+			}
+
+			return $block;
+		};
+
+		return Blocks::serialize( array_map( $walk, $parsed ) );
+	}
+
+	/** @param array<string, string> $replacements */
+	private static function replace_in_html_text_nodes( string $html, array $replacements ): string {
+		$parts = preg_split(
+			'/(<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|<(?:\/?[A-Za-z][A-Za-z0-9:-]*(?:\s+(?:[^>"\']|"[^"]*"|\'[^\']*\')*)?\/?)>)/i',
+			$html,
+			-1,
+			PREG_SPLIT_DELIM_CAPTURE
+		);
+		if ( false === $parts ) {
+			return $html;
+		}
+		for ( $i = 0, $n = count( $parts ); $i < $n; $i += 2 ) {
+			$parts[ $i ] = strtr( $parts[ $i ], $replacements );
+		}
+
+		return implode( '', $parts );
 	}
 
 	/** @param array<string, true> $used_ids */
@@ -1446,7 +1722,7 @@ final class Markdown {
 				$token_counter
 			);
 		}
-		if ( array() === $ordered_labels ) {
+		if ( array() === $ordered_labels || count( $ordered_labels ) !== count( $fn_map ) ) {
 			return null;
 		}
 
@@ -1587,6 +1863,10 @@ final class Markdown {
 	 * @param array<string, string>                    $orig_fn_map
 	 */
 	private static function footnotes_lossless( string $reparsed_blocks, array $reparsed_fns, string $orig_blocks, array $orig_fn_map ): bool {
+		$parsed_orig = Blocks::parse( $orig_blocks );
+		if ( \SpacePress\Content\Blocks::has( $parsed_orig ) ) {
+			$orig_blocks = Blocks::serialize( \SpacePress\Content\Blocks::completed( $parsed_orig ) );
+		}
 		[$canon_reparsed, $reparsed_order] = self::canonicalize_footnote_anchors( $reparsed_blocks );
 		[$canon_orig, $orig_order]         = self::canonicalize_footnote_anchors( $orig_blocks );
 
@@ -1621,9 +1901,10 @@ final class Markdown {
 	 */
 	private static function canonicalize_footnote_anchors( string $blocks ): array {
 		$slot_by_id = array();
+		$slot_uses  = array();
 		$order      = array();
 		$parsed     = Blocks::parse( $blocks );
-		$walk       = static function ( array $block ) use ( &$walk, &$slot_by_id, &$order ): array {
+		$walk       = static function ( array $block ) use ( &$walk, &$slot_by_id, &$slot_uses, &$order ): array {
 			if ( in_array( $block['blockName'] ?? null, array( 'core/code', 'core/html' ), true ) ) {
 				return $block;
 			}
@@ -1637,7 +1918,7 @@ final class Markdown {
 					}
 					$chunks[] = (string) preg_replace_callback(
 						'/<sup\b[^>]*>[\s\S]*?<\/sup>/i',
-						static function ( array $m ) use ( &$slot_by_id, &$order ): string {
+						static function ( array $m ) use ( &$slot_by_id, &$slot_uses, &$order ): string {
 							$tags = new Tags( $m[0] );
 							if ( ! $tags->next_tag( 'SUP' ) ) {
 								return $m[0];
@@ -1648,12 +1929,15 @@ final class Markdown {
 							}
 							if ( ! isset( $slot_by_id[ $id ] ) ) {
 								$slot_by_id[ $id ] = count( $order ) + 1;
+								$slot_uses[ $id ]  = 0;
 								$order[]           = $id;
 							}
-							$slot = $slot_by_id[ $id ];
-							$sid  = 'sp-fn-' . $slot;
+							++$slot_uses[ $id ];
+							$slot    = $slot_by_id[ $id ];
+							$sid     = 'sp-fn-' . $slot;
+							$link_id = 1 === $slot_uses[ $id ] ? $sid . '-link' : $sid . '-link-' . $slot_uses[ $id ];
 
-							return '<sup data-fn="' . $sid . '" class="fn"><a href="#' . $sid . '" id="' . $sid . '-link">' . $slot . '</a></sup>';
+							return '<sup data-fn="' . $sid . '" class="fn"><a href="#' . $sid . '" id="' . $link_id . '">' . $slot . '</a></sup>';
 						},
 						$chunk
 					);

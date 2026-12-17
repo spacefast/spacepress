@@ -56,7 +56,7 @@ final class Wire {
 		if ( self::markdown( $spec ) && isset( $spec['wp']['postType'] ) && array() !== $rows && function_exists( 'update_meta_cache' ) ) {
 			update_meta_cache( 'post', array_map( 'intval', array_column( $rows, $spec['primaryKey'] ) ) );
 		}
-		$out   = array();
+		$out = array();
 		foreach ( $rows as $row ) {
 			$fields = array();
 			foreach ( $names as $name ) {
@@ -132,7 +132,8 @@ final class Wire {
 	 * @param ?array $current the stored row being updated: a body that reads back as the same text is
 	 *        left out of the write, so its stored blocks (and any field rule guarding them) are untouched
 	 */
-	public static function decode( string $collection, array|\SpacePress\JsObject $record, bool $create = false, ?array &$missing = null, ?array $current = null, ?\SpacePress\Viewer $viewer = null ): array {
+	public static function decode( string $collection, array|\SpacePress\JsObject $record, bool $create = false, ?array &$missing = null, ?array $current = null, ?\SpacePress\Viewer $viewer = null, ?string &$footnotes = null ): array {
+		$footnotes = null;
 		$spec   = db()->schema()->collection( $collection );
 		$record = \SpacePress\Seam::sync( $collection, array( 'record' => $record ) )['record'];
 		$fields = $record['fields'] ?? array();
@@ -197,8 +198,15 @@ final class Wire {
 			if ( ! $same ) {
 				// The wire spells an empty body null; a content column that can't be null (a term's
 				// description) stores that as the empty text it read back as.
-				$empty            = ( $spec['columns'][ $content ]['notNull'] ?? false ) ? '' : null;
-				$data[ $content ] = null === $body ? $empty : self::body_in( $spec, $body );
+				$empty = ( $spec['columns'][ $content ]['notNull'] ?? false ) ? '' : null;
+				if ( null === $body ) {
+					$data[ $content ] = $empty;
+					if ( self::markdown( $spec ) ) {
+						$footnotes = '';
+					}
+				} else {
+					$data[ $content ] = self::body_in( $spec, $body, $footnotes );
+				}
 			}
 		}
 
@@ -245,7 +253,7 @@ final class Wire {
 	public static function markdown( array $spec ): bool {
 		$content = $spec['content'] ?? null;
 
-		return ( $spec['sync']['format'] ?? null ) === 'md' && null !== $content && ( $spec['columns'][ $content ]['type'] ?? null ) === 'richText';
+		return 'md' === ( $spec['sync']['format'] ?? null ) && null !== $content && 'richText' === ( $spec['columns'][ $content ]['type'] ?? null );
 	}
 
 	/** Raw stored WordPress `footnotes` post meta string for a post-backed row, or empty string. */
@@ -283,7 +291,7 @@ final class Wire {
 		}
 	}
 
-	private static function body_in( array $spec, string $body ): string {
+	private static function body_in( array $spec, string $body, ?string &$footnotes = null ): string {
 		if ( ! self::markdown( $spec ) ) {
 			return $body;
 		}
@@ -291,6 +299,7 @@ final class Wire {
 		// A Markdown sync record must be readable again before any write or hook runs.
 		// Native page.md blocks use toBlocks directly; nonrepresentable sync content uses *.html.
 		Markdown::fromBlocks( $converted['blocks'], $converted['footnotes'] );
+		$footnotes = Markdown::encodeFootnotes( $converted['footnotes'] );
 
 		return $converted['blocks'];
 	}

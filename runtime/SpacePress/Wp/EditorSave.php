@@ -486,6 +486,27 @@ final class EditorSave {
 		return array() !== self::$stack;
 	}
 
+	/**
+	 * True when the active EditorSave frame for `$collection` / `$post_id` is creating a new post
+	 * (`before === null`), so meta auth callbacks evaluate `create` rather than `update` field rules.
+	 */
+	public static function isCreating( string $collection, int $post_id ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match EditorSave camelCase public API.
+		for ( $i = count( self::$stack ) - 1; $i >= 0; $i-- ) {
+			$frame = self::$stack[ $i ];
+			if ( $frame['collection'] !== $collection ) {
+				continue;
+			}
+			if ( null === $frame['before'] && ( null === $frame['postId'] || $frame['postId'] === $post_id ) ) {
+				return true;
+			}
+			if ( $frame['postId'] === $post_id ) {
+				return false;
+			}
+		}
+
+		return false;
+	}
+
 	public static function endRestore( mixed $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$top = self::top();
 		if ( null !== $top && 'restore' === $top['owner'] && $top['postId'] === (int) $postId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

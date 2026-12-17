@@ -259,9 +259,11 @@ $fn_a  = Markdown::toBlocksWithFootnotes( $fn_md );
 $fn_b  = Markdown::toBlocksWithFootnotes( $fn_md );
 eq( 'GFM footnotes conversion is deterministic across calls', $fn_a, $fn_b );
 check(
-	'GFM footnotes emit native WordPress sup anchors and core/footnotes block',
+	'GFM footnotes emit native WordPress sup anchors with unique link IDs and core/footnotes block',
 	str_contains( $fn_a['blocks'], '<sup data-fn="fn-1" class="fn"><a href="#fn-1" id="fn-1-link">1</a></sup>' )
-	&& substr_count( $fn_a['blocks'], '<sup data-fn="fn-note" class="fn"><a href="#fn-note" id="fn-note-link">2</a></sup>' ) === 2
+	&& str_contains( $fn_a['blocks'], '<sup data-fn="fn-note" class="fn"><a href="#fn-note" id="fn-note-link">2</a></sup>' )
+	&& str_contains( $fn_a['blocks'], '<sup data-fn="fn-note" class="fn"><a href="#fn-note" id="fn-note-link-2">2</a></sup>' )
+	&& substr_count( $fn_a['blocks'], 'id="fn-note-link"' ) === 1
 	&& str_contains( $fn_a['blocks'], '<!-- wp:footnotes /-->' ),
 	$fn_a['blocks']
 );
@@ -321,6 +323,73 @@ check(
 	&& str_contains( $xss_fn['footnotes'][0]['content'] ?? '', 'Safe' ),
 	$xss_fn['footnotes']
 );
+
+// Regression tests: blocker & high-severity footnote safety checks.
+// 1. Blocker: fromBlocks() refuses (422) instead of silently dropping unreferenced/unrepresentable footnotes.
+foreach ( array(
+	'no refs in blocks'      => array( "<!-- wp:paragraph -->\n<p>Plain.</p>\n<!-- /wp:paragraph -->", '[{"id":"fn-1","content":"Dropped?"}]' ),
+	'partial unreferenced'   => array( "<!-- wp:paragraph -->\n<p>One<sup data-fn=\"fn-1\" class=\"fn\"><a href=\"#fn-1\" id=\"fn-1-link\">1</a></sup>.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:footnotes /-->", '[{"id":"fn-1","content":"Kept."},{"id":"fn-2","content":"Orphan."}]' ),
+	'missing footnotes block' => array( "<!-- wp:paragraph -->\n<p>One<sup data-fn=\"fn-1\" class=\"fn\"><a href=\"#fn-1\" id=\"fn-1-link\">1</a></sup>.</p>\n<!-- /wp:paragraph -->", '[{"id":"fn-1","content":"No block."}]' ),
+) as $fn_case => [$fn_bad_blocks, $fn_bad_meta] ) {
+	$fn_err = null;
+	try {
+		Markdown::fromBlocks( $fn_bad_blocks, $fn_bad_meta );
+	} catch ( \SpacePress\HttpError $e ) {
+		$fn_err = array( $e->status, $e->errorCode );
+	}
+	eq( "fromBlocks refuses $fn_case instead of silently dropping footnotes", $fn_err, array( 422, 'not_representable' ) );
+}
+
+// 2. Never corrupt HTML attributes, image alt, link URLs, HTML comments, or single/multi-line opaque blocks.
+$safe_md = implode(
+	"\n\n",
+	array(
+		'Prose[^1] and ![alt[^1]](https://example.com/pic.png) and [link](https://example.com/[^1]) and <a href="https://example.com/[^1]">raw</a>.',
+		'<!-- comment [^1] -->',
+		"<!--\nmulti [^1]\n-->",
+		'<!-- wp:html --><div>[^1]</div><!-- /wp:html -->',
+		"<!-- wp:html -->\n<div>open</div>\n[^1] <!-- /wp:html -->",
+		"Escaped backtick \\`not code\\` cites[^1] while `multi\n[^1]\nline` stays code.",
+		"- Loose list item\n\n    Loose list continuation[^1].",
+		"[^1]: Footnote one.\n  [^2]: Indented second def.\n",
+	)
+);
+$safe_res = Markdown::toBlocksWithFootnotes( $safe_md );
+check(
+	'footnote extraction protects attributes, alt text, link URLs, comments, opaque blocks, and multi-line code while supporting escaped backticks and loose list continuations',
+	substr_count( $safe_res['blocks'], 'data-fn="fn-1"' ) === 3
+	&& str_contains( $safe_res['blocks'], 'alt="alt[^1]"' )
+	&& str_contains( $safe_res['blocks'], 'https://example.com/[^1]' )
+	&& str_contains( $safe_res['blocks'], '<!-- wp:html --><div>[^1]</div><!-- /wp:html -->' )
+	&& str_contains( $safe_res['blocks'], '[^1] <!-- /wp:html -->' )
+	&& str_contains( $safe_res['blocks'], 'id="fn-1-link"' )
+	&& str_contains( $safe_res['blocks'], 'id="fn-1-link-2"' )
+	&& str_contains( $safe_res['blocks'], 'id="fn-1-link-3"' )
+	&& count( $safe_res['footnotes'] ) === 1
+	&& 'Footnote one.' === $safe_res['footnotes'][0]['content'],
+	$safe_res
+);
+eq(
+	'encodeFootnotes deduplicates colliding sanitized IDs',
+	Markdown::encodeFootnotes(
+		array(
+			array( 'id' => 'fn-dup', 'content' => 'First' ),
+			array( 'id' => 'fn-dup!', 'content' => 'Second' ),
+		)
+	),
+	'[{"id":"fn-dup","content":"First"}]'
+);
+eq( 'footnotes post meta is protected from the Classic Editor Custom Fields metabox', is_protected_meta( 'footnotes', 'post' ), true );
+
+// ContentPages::source_body() never falls back to raw blocks when footnotes meta is non-empty.
+$cp_source_body = new ReflectionMethod( \SpacePress\Wp\ContentPages::class, 'source_body' );
+$cp_err         = null;
+try {
+	$cp_source_body->invoke( null, "<!-- wp:paragraph -->\n<p>Plain.</p>\n<!-- /wp:paragraph -->", '[{"id":"fn-1","content":"Keep me"}]' );
+} catch ( \SpacePress\HttpError $e ) {
+	$cp_err = array( $e->status, $e->errorCode );
+}
+eq( 'ContentPages::source_body refuses raw-block fallback when footnotes exist', $cp_err, array( 422, 'not_representable' ) );
 
 eq( 'a comparison is not a tag', md( '<!-- wp:html --><p>1 &lt; 2</p><!-- /wp:html -->' ), "1 < 2\n" );
 register_block_type( 'spacepress-test/broken', array( 'render_callback' => static fn (): never => throw new RuntimeException( 'broken block' ) ) );

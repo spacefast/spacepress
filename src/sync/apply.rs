@@ -53,6 +53,9 @@ fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Re
     let mut synced: IndexMap<String, Collection> = IndexMap::new();
     for (name, spec) in all {
         let Some(sync) = spec["sync"].as_object() else { continue };
+        if spec["seedOnly"] == true {
+            continue;
+        }
         if only.as_ref().is_some_and(|o| !o.contains(name)) {
             continue;
         }

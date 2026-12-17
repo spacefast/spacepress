@@ -1109,49 +1109,62 @@ final class Plugin {
 			if ( $spec['native'] ?? false ) {
 				// WordPress's own posts (`wp.posts.extend()`): core registers the type; the app's fields
 				// are its post meta, and NativePosts gives core's type SpacePress's REST controller.
+				$native_object = get_post_type_object( (string) $spec['wp']['postType'] );
+				if ( $native_object instanceof \WP_Post_Type ) {
+					if ( isset( $spec['template'] ) && is_array( $spec['template'] ) ) {
+						$native_object->template = self::normalize_template( $spec['template'] );
+					}
+					if ( array_key_exists( 'templateLock', $spec ) && null !== $spec['templateLock'] ) {
+						$native_object->template_lock = $spec['templateLock'];
+					}
+				}
 				PostMeta::register( $spec );
 				PostMeta::registerFootnotes( $spec );
 				continue;
 			}
-			$label = (string) ( $spec['label'] ?? $name );
-			$type  = $spec['wp']['postType'];
-			register_post_type(
-				$type,
-				array(
-					'label'                 => $label,
-					'labels'                => array(
-						'name'          => $label,
-						'singular_name' => $label,
-						'menu_name'     => $label,
-						'all_items'     => $label,
-					),
-					'public'                => false,
-					'show_ui'               => true,
-					'show_in_menu'          => true,
-					'show_in_rest'          => true,
-					'rest_base'             => $type,
-					'menu_icon'             => 'dashicons-database',
-					'supports'              => array_values( array_filter( array( 'title', ( $spec['content'] ?? null ) !== null ? 'editor' : null, ( $spec['revisions'] ?? false ) ? 'revisions' : null, ( $spec['comments'] ?? false ) ? 'comments' : null, 'author', 'custom-fields', ( $spec['hierarchical'] ?? false ) ? 'page-attributes' : null ) ) ),
-					// Singular differs from plural so `edit_<type>` stays a primitive cap. Every cap of the type
-					// is answered from the collection's access rules (CoreAccess::mapMetaCap), not from roles.
-					'capability_type'       => array( $type . '_item', $type ),
-					'capabilities'          => array( 'create_posts' => 'create_' . $type ),
-					'map_meta_cap'          => true,
-					'rest_controller_class' => PostsController::class,
-					// A hierarchical kind's items nest (`parent`, `order`), so the editor offers a parent and an order.
-					'hierarchical'          => (bool) ( $spec['hierarchical'] ?? false ),
-					'has_archive'           => false,
-					'rewrite'               => false,
-					'query_var'             => false,
-					// A kind with a `url` has public items: WordPress resolves its URLs (KindUrls) and the
-					// theme renders them; access rules still decide who reads which item.
-					'publicly_queryable'    => is_string( $spec['url'] ?? null ),
-					// Core's content abilities (core/content-query, WordPress 7.2) read a post type's posts
-					// directly, without the kind's access rules or field permissions. A kind's items reach
-					// agents through the app's own abilities only.
-					'show_in_abilities'     => false,
-				)
+			$label          = (string) ( $spec['label'] ?? $name );
+			$type           = $spec['wp']['postType'];
+			$post_type_args = array(
+				'label'                 => $label,
+				'labels'                => array(
+					'name'          => $label,
+					'singular_name' => $label,
+					'menu_name'     => $label,
+					'all_items'     => $label,
+				),
+				'public'                => false,
+				'show_ui'               => true,
+				'show_in_menu'          => true,
+				'show_in_rest'          => true,
+				'rest_base'             => $type,
+				'menu_icon'             => 'dashicons-database',
+				'supports'              => array_values( array_filter( array( 'title', ( $spec['content'] ?? null ) !== null ? 'editor' : null, ( $spec['revisions'] ?? false ) ? 'revisions' : null, ( $spec['comments'] ?? false ) ? 'comments' : null, 'author', 'custom-fields', ( $spec['hierarchical'] ?? false ) ? 'page-attributes' : null ) ) ),
+				// Singular differs from plural so `edit_<type>` stays a primitive cap. Every cap of the type
+				// is answered from the collection's access rules (CoreAccess::mapMetaCap), not from roles.
+				'capability_type'       => array( $type . '_item', $type ),
+				'capabilities'          => array( 'create_posts' => 'create_' . $type ),
+				'map_meta_cap'          => true,
+				'rest_controller_class' => PostsController::class,
+				// A hierarchical kind's items nest (`parent`, `order`), so the editor offers a parent and an order.
+				'hierarchical'          => (bool) ( $spec['hierarchical'] ?? false ),
+				'has_archive'           => false,
+				'rewrite'               => false,
+				'query_var'             => false,
+				// A kind with a `url` has public items: WordPress resolves its URLs (KindUrls) and the
+				// theme renders them; access rules still decide who reads which item.
+				'publicly_queryable'    => is_string( $spec['url'] ?? null ),
+				// Core's content abilities (core/content-query, WordPress 7.2) read a post type's posts
+				// directly, without the kind's access rules or field permissions. A kind's items reach
+				// agents through the app's own abilities only.
+				'show_in_abilities'     => false,
 			);
+			if ( isset( $spec['template'] ) && is_array( $spec['template'] ) ) {
+				$post_type_args['template'] = self::normalize_template( $spec['template'] );
+			}
+			if ( array_key_exists( 'templateLock', $spec ) && null !== $spec['templateLock'] ) {
+				$post_type_args['template_lock'] = $spec['templateLock'];
+			}
+			register_post_type( $type, $post_type_args );
 			if ( isset( $spec['content'], $spec['access']['update']['contributor'] ) ) {
 				add_post_type_support( $type, 'editor', array( 'notes' => true ) );
 				add_filter( 'rest_endpoints', array( ContributorEditor::class, 'endpoints' ) );
@@ -1167,6 +1180,36 @@ final class Plugin {
 			PostMeta::registerFootnotes( $spec );
 		}
 		$this->register_taxonomies();
+	}
+
+	/**
+	 * Normalize a WordPress CPT starter block template so empty attribute arrays serialize as JSON
+	 * `{}` (not `[]`) in REST responses and Gutenberg's `synchronizeBlocksWithTemplate`.
+	 *
+	 * @param array<int, mixed> $template
+	 * @return list<array<int, mixed>>
+	 */
+	public static function normalize_template( array $template ): array {
+		$out = array();
+		foreach ( $template as $entry ) {
+			if ( ! is_array( $entry ) || ! isset( $entry[0] ) || ! is_string( $entry[0] ) ) {
+				continue;
+			}
+			$tuple = array( $entry[0] );
+			if ( array_key_exists( 1, $entry ) ) {
+				$attrs   = $entry[1];
+				$tuple[] = array() === $attrs ? (object) array() : $attrs;
+			}
+			if ( isset( $entry[2] ) && is_array( $entry[2] ) ) {
+				if ( ! array_key_exists( 1, $tuple ) ) {
+					$tuple[] = (object) array();
+				}
+				$tuple[] = self::normalize_template( $entry[2] );
+			}
+			$out[] = $tuple;
+		}
+
+		return $out;
 	}
 
 	/** Ensure native WordPress `footnotes` post meta is registered on every richText SpacePress CPT. */

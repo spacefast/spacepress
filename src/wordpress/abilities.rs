@@ -629,7 +629,7 @@ fn own(schema: &Schema) -> Own {
                 (opt(&[("id", pk.clone(), false), ("ttl", Ty::Num, true)]), preview),
             ));
         }
-        if c.sync.is_some() {
+        if c.sync.is_some() && !c.seed_only {
             out.push((
                 format!("{app}/{k}-sync-read"),
                 (

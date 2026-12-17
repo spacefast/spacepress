@@ -1,8 +1,11 @@
-// Map the current record's text fields to Gutenberg's normal entity edits.
+// Map the current record's bindable scalar fields to Gutenberg's normal entity edits.
 // The source stores only a key. Query loops and other records are out of scope.
 (function (wp, catalogue) {
 	const { RichTextData } = wp.richText;
 	const rich = new Set(['content', 'caption', 'text']);
+	const inlineWritable = new Set(['text', 'url', 'email']);
+	const urlCompatible = new Set(['url', 'text']);
+	const dateCompatible = new Set(['date', 'text']);
 
 	function current(select, context) {
 		if (!context?.postId || !context.postType || context.query != null || context.queryId != null) return;
@@ -20,10 +23,20 @@
 		const base = historical ? revision : core.getEntityRecord(...entity);
 		if (!base?.meta) return;
 		const fields = catalogue[postType];
+		const fieldType = (key) => fields[key]?.type ?? 'text';
 		const visible = (key) => typeof key === 'string' && Object.hasOwn(fields, key) && Object.hasOwn(base.meta, key);
-		const writable = (key) => !historical && !preview && visible(key) && fields[key].writable &&
-			core.canUser('update', { kind: 'postType', name: postType, id: postId }) === true;
-		return { core, entity, fields, visible, writable, base, historical };
+		const compatible = (key, attribute) => {
+			if (attribute === 'url') return urlCompatible.has(fieldType(key));
+			if (attribute === 'datetime') return dateCompatible.has(fieldType(key));
+			return true;
+		};
+		const writable = (key, attribute) => {
+			if (historical || preview || !visible(key) || !fields[key].writable) return false;
+			if (!inlineWritable.has(fieldType(key))) return false;
+			if (attribute !== undefined && !compatible(key, attribute)) return false;
+			return core.canUser('update', { kind: 'postType', name: postType, id: postId }) === true;
+		};
+		return { core, entity, fields, fieldType, visible, compatible, writable, base, historical };
 	}
 
 	wp.blocks.registerBlockBindingsSource({
@@ -42,14 +55,15 @@
 			const meta = record.historical ? base.meta : { ...base.meta, ...core.getEditedEntityRecord(...entity)?.meta };
 			const values = {};
 			for (const [attribute, { args }] of Object.entries(bindings)) {
-				if (!record.visible(args?.key)) continue;
-				const value = meta[args.key] ?? '';
+				if (!record.visible(args?.key) || !record.compatible(args.key, attribute)) continue;
+				const raw = meta[args.key];
+				const value = raw == null ? '' : String(raw);
 				values[attribute] = rich.has(attribute) ? RichTextData.fromPlainText(value).toHTMLString() : value;
 			}
 			return values;
 		},
-		canUserEditValue({ select, context, args }) {
-			return current(select, context)?.writable(args?.key) ?? false;
+		canUserEditValue({ select, context, args, attribute, attributeName }) {
+			return current(select, context)?.writable(args?.key, attribute ?? attributeName) ?? false;
 		},
 		setValues({ select, dispatch, context, bindings }) {
 			const record = current(select, context);
@@ -57,11 +71,17 @@
 			const { core, entity } = record;
 			const patch = {};
 			for (const [attribute, { args, newValue }] of Object.entries(bindings)) {
-				if (!record.writable(args?.key)) continue;
-				if (newValue instanceof RichTextData) patch[args.key] = newValue.toPlainText();
+				if (!record.writable(args?.key, attribute)) continue;
+				const type = record.fieldType(args.key);
+				let next;
+				if (newValue == null) next = '';
+				else if (newValue instanceof RichTextData) next = newValue.toPlainText();
 				else if (typeof newValue === 'string') {
-					patch[args.key] = rich.has(attribute) ? RichTextData.fromHTMLString(newValue).toPlainText() : newValue;
+					next = rich.has(attribute) ? RichTextData.fromHTMLString(newValue).toPlainText() : newValue;
+				} else {
+					continue;
 				}
+				patch[args.key] = next === '' && (type === 'url' || type === 'email') ? null : next;
 			}
 			if (!Object.keys(patch).length) return;
 			const pending = core.getEntityRecordEdits(...entity)?.meta;

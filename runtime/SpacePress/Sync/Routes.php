@@ -31,7 +31,7 @@ final class Routes {
 		}
 		$collection = $segments[1];
 		$spec       = db()->schema()->collection( $collection );
-		if ( ( $spec['sync'] ?? null ) === null ) {
+		if ( ( $spec['sync'] ?? null ) === null || ! empty( $spec['seedOnly'] ) ) {
 			throw HttpError::notFound( "$collection does not sync with files" );
 		}
 		$action = $segments[2] ?? null;

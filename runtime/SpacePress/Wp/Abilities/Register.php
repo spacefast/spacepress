@@ -827,7 +827,7 @@ final class Register {
 			array_push( $ops, ...self::staged( $app, $app_label, $name, $base, $rules['update'], $row, $pk, $spec ) );
 		}
 		// Content sync (§5.3) rides its `/sync` routes: these exist exactly when the sync feature does.
-		if ( ( $spec['sync'] ?? null ) !== null && Extensions::routeHandler( 'sync' ) !== null ) {
+		if ( ( $spec['sync'] ?? null ) !== null && empty( $spec['seedOnly'] ) && Extensions::routeHandler( 'sync' ) !== null ) {
 			// Apply is a create or an update depending on `expect`; only the sync route can tell, so it decides.
 			$sync  = static fn ( string $op, string $label, string $description, array $input, array $annotations, \Closure $call, bool $defer = false ): array => $base + array(
 				'name'        => "$app/$k-sync-$op",

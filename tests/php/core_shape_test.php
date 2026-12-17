@@ -14,12 +14,180 @@ declare(strict_types=1);
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
+$starter_template = array(
+	array( 'core/heading', array( 'level' => 2, 'placeholder' => 'Overview' ) ),
+	array( 'core/paragraph' ),
+	array( 'core/group', array(), array( array( 'core/paragraph' ) ) ),
+	array( 'shape/callout', array( 'tone' => 'info' ), array( array( 'core/paragraph' ) ) ),
+);
+$public_editor    = array(
+	'read'   => array( 'role' => 'anyone' ),
+	'create' => array( 'role' => 'editor' ),
+	'update' => array( 'role' => 'editor' ),
+	'delete' => array( 'role' => 'editor' ),
+);
+$all_api          = array(
+	'list'   => true,
+	'get'    => true,
+	'create' => true,
+	'update' => true,
+	'delete' => true,
+);
+
 $site = wpSite(
 	'core-shape',
 	array(
+		'users'  => array(
+			'ed'    => 'editor',
+			'alice' => 'author',
+		),
 		'schema' => array(
 			'name'        => 'shape',
-			'collections' => array(),
+			'collections' => array(
+				'briefs' => array(
+					'primaryKey'   => 'id',
+					'editor'       => true,
+					'drafts'       => true,
+					'revisions'    => true,
+					'title'        => 'title',
+					'content'      => 'content',
+					'url'          => '/briefs/:slug',
+					'slug'         => 'slug',
+					'template'     => $starter_template,
+					'templateLock' => 'insert',
+					'access'       => array(
+						'read'   => array( 'role' => 'anyone' ),
+						'create' => array( 'role' => 'author' ),
+						'update' => array( 'role' => 'author' ),
+						'delete' => array( 'role' => 'editor' ),
+					),
+					'api'          => $all_api,
+					'relations'    => array(),
+					'hooks'        => array(),
+					'columns'      => array(
+						'id'            => array(
+							'type'          => 'integer',
+							'primaryKey'    => true,
+							'autoIncrement' => true,
+							'notNull'       => true,
+						),
+						'title'         => array(
+							'type'    => 'text',
+							'notNull' => true,
+						),
+						'slug'          => array(
+							'type'   => 'slug',
+							'source' => 'title',
+						),
+						'content'       => array( 'type' => 'richText' ),
+						'summary'       => array(
+							'type' => 'text',
+							'ui'   => array( 'label' => 'Summary' ),
+						),
+						'sourceUrl'     => array(
+							'type' => 'url',
+							'ui'   => array( 'label' => 'Source URL' ),
+						),
+						'contact'       => array( 'type' => 'email' ),
+						'publishedDate' => array( 'type' => 'date' ),
+						'readMinutes'   => array( 'type' => 'integer' ),
+						'rating'        => array( 'type' => 'real' ),
+						'level'         => array(
+							'type' => 'text',
+							'enum' => array( 'intro', 'advanced' ),
+						),
+						'secretNote'    => array(
+							'type'   => 'text',
+							'access' => array( 'read' => array( 'role' => 'editor' ) ),
+						),
+						'editorLabel'   => array(
+							'type'   => 'text',
+							'access' => array( 'update' => array( 'role' => 'editor' ) ),
+						),
+						'hiddenCode'    => array(
+							'type'   => 'text',
+							'hidden' => true,
+						),
+						'cover'         => array(
+							'type'   => 'media',
+							'accept' => 'image',
+						),
+						'parentRef'     => array(
+							'type'       => 'integer',
+							'references' => array(
+								'collection' => 'briefs',
+								'column'     => 'id',
+							),
+						),
+						'status'        => array(
+							'type'    => 'text',
+							'notNull' => true,
+							'enum'    => array( 'draft', 'published', 'scheduled' ),
+							'default' => array( 'value' => 'published' ),
+							'system'  => true,
+						),
+						'publishedAt'   => array(
+							'type'   => 'timestamp',
+							'system' => true,
+						),
+					),
+				),
+				'memos'  => array(
+					'primaryKey'   => 'id',
+					'editor'       => true,
+					'drafts'       => true,
+					'revisions'    => true,
+					'uid'          => true,
+					'sync'         => array(
+						'dir'    => 'content/memos',
+						'format' => 'md',
+					),
+					'seedOnly'     => true,
+					'title'        => 'title',
+					'content'      => 'content',
+					'template'     => array( array( 'core/paragraph' ) ),
+					'templateLock' => false,
+					'access'       => $public_editor,
+					'api'          => $all_api,
+					'relations'    => array(),
+					'hooks'        => array(),
+					'columns'      => array(
+						'id'          => array(
+							'type'          => 'integer',
+							'primaryKey'    => true,
+							'autoIncrement' => true,
+							'notNull'       => true,
+						),
+						'title'       => array(
+							'type'    => 'text',
+							'notNull' => true,
+						),
+						'content'     => array( 'type' => 'richText' ),
+						'uid'         => array(
+							'type'   => 'text',
+							'unique' => true,
+							'system' => true,
+							'rules'  => array(
+								'pattern' => array(
+									'source' => '^zr_[0-9a-f]{20}$',
+									'flags'  => '',
+								),
+							),
+						),
+						'status'      => array(
+							'type'    => 'text',
+							'notNull' => true,
+							'enum'    => array( 'draft', 'published', 'scheduled' ),
+							'default' => array( 'value' => 'published' ),
+							'system'  => true,
+						),
+						'publishedAt' => array(
+							'type'   => 'timestamp',
+							'system' => true,
+						),
+					),
+				),
+			),
 		),
 	)
 );
@@ -165,6 +333,249 @@ if ( $wpdb->dbh instanceof PDO ) {
 		check( 'its parser keeps its tokens in $tokens (Connection::tokens)', property_exists( $parser, 'tokens' ), get_class( $parser ) );
 	}
 }
+
+// ---------------------------------------------------------------- CPT starter templates & WP 7.2 Block Bindings
+
+$briefs_type = get_post_type_object( 'sp_briefs' );
+$memos_type  = get_post_type_object( 'sp_memos' );
+$encoded_tpl = wp_json_encode( $briefs_type?->template );
+check(
+	'register_post_type normalizes empty template attrs to JSON {} (not [])',
+	is_string( $encoded_tpl ) && str_contains( $encoded_tpl, '["core\/group",{},[["core\/paragraph"]]]' ),
+	$encoded_tpl
+);
+eq( 'register_post_type receives template_lock from schema.php', $briefs_type?->template_lock, 'insert' );
+eq( 'register_post_type receives template_lock false', $memos_type?->template_lock, false );
+
+wp_set_current_user( $site->userId( 'ed' ) );
+$type_res         = rest_do_request( new WP_REST_Request( 'GET', '/wp/v2/types/sp_briefs' ) );
+$encoded_rest_tpl = wp_json_encode( $type_res->get_data()['template'] ?? null );
+check(
+	'REST /wp/v2/types exposes starter template with {} attrs',
+	is_string( $encoded_rest_tpl ) && str_contains( $encoded_rest_tpl, '["core\/group",{},[["core\/paragraph"]]]' ),
+	$encoded_rest_tpl
+);
+eq( 'REST /wp/v2/types exposes template_lock', $type_res->get_data()['template_lock'] ?? null, 'insert' );
+
+// seedOnly collections refuse bidirectional /sync/<collection> routes and hide sync in describe_model(),
+// while Sync\Routes::seedRecord() still seeds them cleanly.
+$described = \SpacePress\Wp\Plugin::instance()->schema->describe_model();
+eq( 'seedOnly collection omits sync from describe_model', $described['collections']['memos']['sync'], null );
+eq( 'seedOnly collection sets seedOnly flag in describe_model', $described['collections']['memos']['seedOnly'] ?? null, true );
+$sync_refused = false;
+try {
+	\SpacePress\Sync\Routes::dispatch( 'GET', array( 'sync', 'memos' ), array(), '', new \SpacePress\Viewer( \SpacePress\Wp\WpAuth::current() ), array(), array() );
+} catch ( \SpacePress\HttpError $e ) {
+	$sync_refused = 404 === $e->status;
+}
+check( 'seedOnly collection refuses bidirectional /sync/<collection> route with 404', $sync_refused );
+$memo_spec = \SpacePress\Wp\Plugin::instance()->schema->collection( 'memos' );
+eq(
+	'Sync\Routes::seedRecord still seeds a seedOnly collection',
+	\SpacePress\Sync\Routes::seedRecord(
+		'memos',
+		$memo_spec,
+		array(
+			'uid'    => 'zr_11111111111111111111',
+			'fields' => array( 'title' => 'Seeded memo' ),
+			'body'   => "Hello seeded.\n",
+		)
+	),
+	'created'
+);
+
+// Verify WP 7.2 block bindings supported attributes include button, paragraph, heading, image.
+check(
+	'WP 7.2 supports block bindings on button, paragraph, heading, and image',
+	in_array( 'url', get_block_bindings_supported_attributes( 'core/button' ), true )
+	&& in_array( 'text', get_block_bindings_supported_attributes( 'core/button' ), true )
+	&& in_array( 'content', get_block_bindings_supported_attributes( 'core/paragraph' ), true )
+	&& in_array( 'content', get_block_bindings_supported_attributes( 'core/heading' ), true )
+	&& in_array( 'url', get_block_bindings_supported_attributes( 'core/image' ), true )
+	&& in_array( 'alt', get_block_bindings_supported_attributes( 'core/image' ), true )
+	&& in_array( 'title', get_block_bindings_supported_attributes( 'core/image' ), true )
+);
+
+// Catalogue enqueue: respects FieldAccess, excludes hidden/media/ref fields, restricts inline writable.
+wp_set_current_user( $site->userId( 'alice' ) );
+\SpacePress\Wp\FieldBindings::enqueue();
+$before_scripts = wp_scripts()->get_data( 'spacepress-field-bindings', 'before' );
+$catalogue      = json_decode( substr( end( $before_scripts ), strlen( 'window.spFieldBindings = ' ), -1 ), true );
+eq(
+	'FieldBindings::enqueue exposes scalar types with correct writable flags and hides restricted fields',
+	$catalogue['sp_briefs'] ?? null,
+	array(
+		'summary'       => array( 'label' => 'Summary', 'type' => 'text', 'writable' => true ),
+		'sourceUrl'     => array( 'label' => 'Source URL', 'type' => 'url', 'writable' => true ),
+		'contact'       => array( 'label' => 'contact', 'type' => 'email', 'writable' => true ),
+		'publishedDate' => array( 'label' => 'publishedDate', 'type' => 'date', 'writable' => false ),
+		'readMinutes'   => array( 'label' => 'readMinutes', 'type' => 'integer', 'writable' => false ),
+		'rating'        => array( 'label' => 'rating', 'type' => 'number', 'writable' => false ),
+		'level'         => array( 'label' => 'level', 'type' => 'enum', 'writable' => false ),
+		'editorLabel'   => array( 'label' => 'editorLabel', 'type' => 'text', 'writable' => false ),
+	)
+);
+
+// Create a published brief and a draft brief via SpacePress API.
+[$brief_status, $brief_row] = $site->call(
+	'POST',
+	'/briefs',
+	array(
+		'title'         => 'Binding Test',
+		'summary'       => 'Clean & <b>escaped</b>',
+		'sourceUrl'     => 'https://example.com/guide?a=1&b=2',
+		'contact'       => 'team@example.com',
+		'publishedDate' => '2026-12-17',
+		'readMinutes'   => 12,
+		'rating'        => 4.5,
+		'level'         => 'advanced',
+		'secretNote'    => 'Eyes only',
+		'editorLabel'   => 'Editorial',
+		'hiddenCode'    => 'HUSH-99',
+	),
+	'ed'
+);
+eq( 'creates published brief for binding checks', $brief_status, 201 );
+$brief_id = (int) $brief_row['id'];
+
+[$draft_status, $draft_row] = $site->call(
+	'POST',
+	'/briefs',
+	array(
+		'title'   => 'Draft Brief',
+		'summary' => 'Unpublished secret',
+		'status'  => 'draft',
+	),
+	'ed'
+);
+eq( 'creates draft brief for binding isolation check', $draft_status, 201 );
+$draft_brief_id = (int) $draft_row['id'];
+
+$render_bound = static function ( string $markup, int $post_id, array $context = array() ): string {
+	$parsed = parse_blocks( $markup )[0];
+	return ( new WP_Block( $parsed, $context + array( 'postId' => $post_id, 'postType' => 'sp_briefs' ) ) )->render();
+};
+$para_bound   = static function ( int $post_id, string $key, array $context = array(), array $extra_args = array() ) use ( $render_bound ): string {
+	$attrs = array(
+		'metadata' => array(
+			'bindings' => array(
+				'content' => array(
+					'source' => 'spacepress/field',
+					'args'   => array( 'key' => $key ) + $extra_args,
+				),
+			),
+		),
+	);
+	return wp_strip_all_tags( $render_bound( '<!-- wp:paragraph ' . wp_json_encode( $attrs ) . ' --><p>Fallback</p><!-- /wp:paragraph -->', $post_id, $context ) );
+};
+
+wp_set_current_user( 0 );
+eq( 'binds text with HTML escaping', $para_bound( $brief_id, 'summary' ), 'Clean &amp; &lt;b&gt;escaped&lt;/b&gt;' );
+eq( 'binds url as text content', $para_bound( $brief_id, 'sourceUrl' ), 'https://example.com/guide?a=1&amp;b=2' );
+eq( 'binds email as text content', $para_bound( $brief_id, 'contact' ), 'team@example.com' );
+eq( 'binds date as text content', $para_bound( $brief_id, 'publishedDate' ), '2026-12-17' );
+eq( 'binds integer as text content', $para_bound( $brief_id, 'readMinutes' ), '12' );
+eq( 'binds real number as text content', $para_bound( $brief_id, 'rating' ), '4.5' );
+eq( 'binds enum select as text content', $para_bound( $brief_id, 'level' ), 'advanced' );
+
+// core/button url + text bindings.
+$button_attrs = array(
+	'metadata' => array(
+		'bindings' => array(
+			'url'  => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'sourceUrl' ) ),
+			'text' => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'level' ) ),
+		),
+	),
+);
+$button_html  = $render_bound(
+	'<!-- wp:button ' . wp_json_encode( $button_attrs ) . ' --><div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="https://fallback.test">Fallback</a></div><!-- /wp:button -->',
+	$brief_id
+);
+check(
+	'core/button binds url and text cleanly',
+	( str_contains( $button_html, 'href="https://example.com/guide?a=1&#038;b=2"' ) || str_contains( $button_html, 'href="https://example.com/guide?a=1&amp;b=2"' ) )
+	&& str_contains( $button_html, '>advanced</a>' ),
+	$button_html
+);
+
+// Non-URL scalar fields (integer) must not coerce into http://12 on a button url attribute.
+$bad_url_attrs = array(
+	'metadata' => array(
+		'bindings' => array(
+			'url' => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'readMinutes' ) ),
+		),
+	),
+);
+$bad_url_html  = $render_bound(
+	'<!-- wp:button ' . wp_json_encode( $bad_url_attrs ) . ' --><div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="https://fallback.test">Go</a></div><!-- /wp:button -->',
+	$brief_id
+);
+check( 'numeric field bound to url attribute keeps fallback href', str_contains( $bad_url_html, 'href="https://fallback.test"' ), $bad_url_html );
+
+// Unsafe URL scheme (javascript:) or empty text bound to url returns null (keeps fallback href, never href="").
+update_post_meta( $brief_id, 'sp_editorLabel', 'javascript:alert(1)' );
+$unsafe_url_attrs = array(
+	'metadata' => array(
+		'bindings' => array(
+			'url' => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'editorLabel' ) ),
+		),
+	),
+);
+$unsafe_url_html  = $render_bound(
+	'<!-- wp:button ' . wp_json_encode( $unsafe_url_attrs ) . ' --><div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="https://fallback.test">Go</a></div><!-- /wp:button -->',
+	$brief_id
+);
+check( 'unsafe javascript: url bound to button keeps fallback href instead of empty href', str_contains( $unsafe_url_html, 'href="https://fallback.test"' ) && ! str_contains( $unsafe_url_html, 'href=""' ), $unsafe_url_html );
+update_post_meta( $brief_id, 'sp_editorLabel', 'Editorial' );
+
+// core/heading content binding.
+$heading_attrs = array(
+	'metadata' => array(
+		'bindings' => array(
+			'content' => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'editorLabel' ) ),
+		),
+	),
+);
+$heading_html  = $render_bound(
+	'<!-- wp:heading ' . wp_json_encode( $heading_attrs ) . ' --><h2 class="wp-block-heading">Fallback</h2><!-- /wp:heading -->',
+	$brief_id
+);
+check( 'core/heading binds scalar field content', str_contains( $heading_html, '>Editorial</h2>' ), $heading_html );
+
+// core/image url, alt, title bindings.
+$image_attrs = array(
+	'metadata' => array(
+		'bindings' => array(
+			'url'   => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'sourceUrl' ) ),
+			'alt'   => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'editorLabel' ) ),
+			'title' => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'level' ) ),
+		),
+	),
+);
+$image_html  = $render_bound(
+	'<!-- wp:image ' . wp_json_encode( $image_attrs ) . ' --><figure class="wp-block-image"><img src="https://fallback.test/a.png" alt="Fallback" title="Fallback"/></figure><!-- /wp:image -->',
+	$brief_id
+);
+check(
+	'core/image binds url, alt, and title cleanly',
+	( str_contains( $image_html, 'src="https://example.com/guide?a=1&#038;b=2"' ) || str_contains( $image_html, 'src="https://example.com/guide?a=1&amp;b=2"' ) )
+	&& str_contains( $image_html, 'alt="Editorial"' )
+	&& str_contains( $image_html, 'title="advanced"' ),
+	$image_html
+);
+
+// Access control, hidden/ref/media fields, cross-post args, and query-loop refusal.
+eq( 'FieldAccess read mask hides secretNote from guests', $para_bound( $brief_id, 'secretNote' ), 'Fallback' );
+eq( 'hidden field never resolves', $para_bound( $brief_id, 'hiddenCode' ), 'Fallback' );
+eq( 'media field never resolves as scalar binding', $para_bound( $brief_id, 'cover' ), 'Fallback' );
+eq( 'ref field never resolves as scalar binding', $para_bound( $brief_id, 'parentRef' ), 'Fallback' );
+eq( 'refuses cross-post args against unpublished draft', $para_bound( $draft_brief_id, 'summary', array(), array( 'postId' => $brief_id ) ), 'Fallback' );
+eq( 'refuses query-loop context', $para_bound( $brief_id, 'summary', array( 'queryId' => 1 ) ), 'Fallback' );
+eq( 'refuses mismatched postType context', $para_bound( $brief_id, 'summary', array( 'postType' => 'sp_memos' ) ), 'Fallback' );
+
+wp_set_current_user( $site->userId( 'ed' ) );
+eq( 'authorized editor reads FieldAccess-restricted field', $para_bound( $brief_id, 'secretNote' ), 'Eyes only' );
+wp_set_current_user( 0 );
 
 // Polylang's internals (Wp/Polylang.php, Runtime's pll_context) are checked where Polylang runs:
 // tests/wp/core-shape.test.ts, on the Docker lane.

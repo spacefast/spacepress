@@ -69,7 +69,7 @@ fn build_program(
 /// for another reason (`add`, `pull`, `styles`, `init`) aren't blocked by a content typo.
 fn check_seed(project: &Path, built: &Built) -> Result<(), Diag> {
     if built.schema.ships_seed() {
-        crate::bundle::seed_records(&loader::Disk, project, &built.schema, true)?;
+        crate::bundle::shipped_seed_records(&loader::Disk, project, &built.schema, true)?;
     }
     Ok(())
 }
@@ -802,7 +802,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     emit_lint_warnings(&built.lint_warnings);
     if built.schema.seed && built.schema.collections.values().all(|c| c.sync.is_none()) {
         eprintln!(
-            "warning: `seed: true` imports the files of synced kinds, and no kind has `sync`: nothing is seeded. Add `sync: \"content/<kind>/*.md\"` to a kind, or remove `seed`."
+            "warning: `seed: true` imports the files of synced or seeded kinds, and no kind has `seed` or `sync`: nothing is seeded. Add `seed: \"content/<kind>/*.md\"` or `sync: \"content/<kind>/*.md\"` to a kind, or remove `seed`."
         );
     }
     // A project that ran `spacepress init`: its agent files follow the config and the compiler.
@@ -868,7 +868,11 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         return ExitCode::from(1);
     }
     // A project that syncs commits its sync bases, and nothing else under .sp (design §5.4).
-    if built.schema.collections.values().any(|c| c.sync.is_some())
+    if built
+        .schema
+        .collections
+        .values()
+        .any(|c| c.sync.is_some() && !c.seed_only)
         && let Err(e) = crate::sync::git::ignore_build_output(&project)
     {
         eprintln!("error: {e}");

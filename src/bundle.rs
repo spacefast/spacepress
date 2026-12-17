@@ -1899,12 +1899,36 @@ fn resolve_record_references(
 /// field ([`seed_field_problem`], [`markdown_html_block`]): what a project built from disk gets,
 /// where the author can fix the file. A captured source bundle is compiled without it, as before:
 /// the site answers for each record there, and one it already has is kept whatever its file says.
+/// Compiles seed records for collections that ship in the standalone plugin's seed manifest:
+/// all file-backed collections when `schema.seed` or `schema.store` is enabled, otherwise only
+/// collections explicitly configured with `seed:`.
+#[cfg(feature = "host")]
+pub(crate) fn shipped_seed_records(
+    fs: &dyn Fs,
+    root: &Path,
+    schema: &crate::schema::Schema,
+    check: bool,
+) -> Result<Vec<(String, serde_json::Value)>, Diag> {
+    seed_records_inner(fs, root, schema, check, true)
+}
+
 #[cfg(feature = "host")]
 pub(crate) fn seed_records(
     fs: &dyn Fs,
     root: &Path,
     schema: &crate::schema::Schema,
     check: bool,
+) -> Result<Vec<(String, serde_json::Value)>, Diag> {
+    seed_records_inner(fs, root, schema, check, false)
+}
+
+#[cfg(feature = "host")]
+fn seed_records_inner(
+    fs: &dyn Fs,
+    root: &Path,
+    schema: &crate::schema::Schema,
+    check: bool,
+    only_shipped: bool,
 ) -> Result<Vec<(String, serde_json::Value)>, Diag> {
     let project = crate::project_root::ProjectRoot::new(fs, root).map_err(io)?;
     let scoped = project.scoped(fs);
@@ -1916,6 +1940,9 @@ pub(crate) fn seed_records(
     let mut indexes: BTreeMap<String, CollectionIndex> = BTreeMap::new();
 
     for (name, collection) in &schema.collections {
+        if only_shipped && !(schema.seed || collection.seed_only || schema.store.is_some()) {
+            continue;
+        }
         let Some(sync) = &collection.sync else { continue };
         let mut records: Vec<PendingRecord> = Vec::new();
         // uid → the file that has it, so a copied file's error names both.

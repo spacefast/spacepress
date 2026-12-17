@@ -475,11 +475,11 @@ final class Schema {
 				'drafts'    => $c['drafts'] ?? false,
 				'revisions' => $c['revisions'] ?? false,
 				'uid'       => $c['uid'] ?? false,
-				'sync'      => $c['sync'] ?? null,
+				'sync'      => ! empty( $c['seedOnly'] ) ? null : ( $c['sync'] ?? null ),
 				'auth'      => $c['auth'] ?? false,
 				'agents'    => $c['agents'] ?? true,
 				'localized' => $c['localized'] ?? false,
-			) + ( isset( $c['commerce'] ) ? array( 'commerce' => $c['commerce'] ) : array() ) + ( ( $c['taxonomy'] ?? false ) ? array(
+			) + ( ! empty( $c['seedOnly'] ) ? array( 'seedOnly' => true ) : array() ) + ( isset( $c['commerce'] ) ? array( 'commerce' => $c['commerce'] ) : array() ) + ( ( $c['taxonomy'] ?? false ) ? array(
 				'taxonomy'     => true,
 				'hierarchical' => (bool) ( $c['hierarchical'] ?? false ),
 			) : array() ) + array(

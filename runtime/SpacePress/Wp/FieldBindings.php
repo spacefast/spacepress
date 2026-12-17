@@ -20,6 +20,9 @@ final class FieldBindings {
 		'height' => 'integer',
 	);
 
+	private const BINDABLE_TYPES = array( 'text', 'url', 'email', 'date', 'integer', 'real', 'number' );
+	private const WRITABLE_TYPES = array( 'text', 'url', 'email' );
+
 	/**
 	 * The canvas route already checks read_post and edit_post for this record.
 	 * A media selection replaces the whole group, so every member must be editable.
@@ -62,6 +65,32 @@ final class FieldBindings {
 		return ! isset( $def['onUpdate'] ) && empty( $def['readOnly'] ) && empty( $def['hidden'] ) && empty( $def['derived'] ) && empty( $def['system'] );
 	}
 
+	private static function bindable( array $def ): bool {
+		$type = $def['type'] ?? null;
+		return is_string( $type )
+			&& in_array( $type, self::BINDABLE_TYPES, true )
+			&& empty( $def['hidden'] )
+			&& ! isset( $def['references'] );
+	}
+
+	private static function binding_type( array $def ): string {
+		$type = (string) ( $def['type'] ?? 'text' );
+		if ( 'text' === $type && isset( $def['enum'] ) ) {
+			return 'enum';
+		}
+		if ( 'real' === $type ) {
+			return 'number';
+		}
+
+		return $type;
+	}
+
+	private static function writable_binding( array $def, \SpacePress\Viewer $viewer ): bool {
+		return in_array( self::binding_type( $def ), self::WRITABLE_TYPES, true )
+			&& self::editable( $def )
+			&& ! FieldAccess::unwritable( 'update', $def, $viewer );
+	}
+
 	public static function register(): void {
 		register_block_bindings_source(
 			'spacepress/field',
@@ -87,12 +116,13 @@ final class FieldBindings {
 				continue;
 			}
 			foreach ( PostMeta::fields( $spec ) as $key => $def ) {
-				if ( 'text' !== $def['type'] || FieldAccess::mayHide( $def, $viewer ) ) {
+				if ( ! self::bindable( $def ) || FieldAccess::mayHide( $def, $viewer ) ) {
 					continue;
 				}
 				$fields[ $type ][ $key ] = array(
 					'label'    => $def['ui']['label'] ?? $key,
-					'writable' => ! isset( $def['onUpdate'] ) && ! FieldAccess::unwritable( 'update', $def, $viewer ),
+					'type'     => self::binding_type( $def ),
+					'writable' => self::writable_binding( $def, $viewer ),
 				);
 			}
 		}
@@ -120,7 +150,7 @@ final class FieldBindings {
 		}
 		$spec = $plugin->schema->collection( $collection );
 		$def  = PostMeta::fields( $spec )[ $key ] ?? null;
-		if ( 'text' !== ( $def['type'] ?? null ) || FieldAccess::mayHide( $def, $viewer ) ) {
+		if ( ! is_array( $def ) || ! self::bindable( $def ) || FieldAccess::mayHide( $def, $viewer ) ) {
 			return null;
 		}
 		$post = get_post( (int) $id );
@@ -134,15 +164,28 @@ final class FieldBindings {
 		} catch ( HttpError ) {
 			return null;
 		}
-		if ( ! is_string( $row[ $key ] ?? null ) ) {
+		$raw = $row[ $key ] ?? null;
+		if ( is_string( $raw ) ) {
+			$value = $raw;
+		} elseif ( is_int( $raw ) ) {
+			$value = (string) $raw;
+		} elseif ( is_float( $raw ) && is_finite( $raw ) ) {
+			$value = (string) $raw;
+		} else {
 			return null;
 		}
-		$value = $row[ $key ];
+		$field_type = self::binding_type( $def );
 		return match ( $attribute ) {
 			'content', 'caption', 'text' => esc_html( $value ),
 			'alt', 'title', 'rel', 'linkTarget' => $value,
-			'url' => esc_url_raw( $value ),
+			'datetime' => in_array( $field_type, array( 'date', 'text' ), true ) ? $value : null,
+			'url' => in_array( $field_type, array( 'url', 'text' ), true ) ? self::sanitize_url( $value ) : null,
 			default => null,
 		};
+	}
+
+	private static function sanitize_url( string $value ): ?string {
+		$url = esc_url_raw( $value );
+		return '' === $url ? null : $url;
 	}
 }

@@ -1223,9 +1223,9 @@ final class Markdown {
 				$ordered[]            = $label;
 			}
 			++$label_meta[ $label ]['uses'];
-			$meta                   = $label_meta[ $label ];
-			$link_id                = 1 === $meta['uses'] ? $meta['id'] . '-link' : $meta['id'] . '-link-' . $meta['uses'];
-			$token                  = $prefix . $token_counter . 'Z';
+			$meta    = $label_meta[ $label ];
+			$link_id = 1 === $meta['uses'] ? $meta['id'] . '-link' : $meta['id'] . '-link-' . $meta['uses'];
+			$token   = $prefix . $token_counter . 'Z';
 			++$token_counter;
 			$replacements[ $token ] = '<sup data-fn="' . $meta['id'] . '" class="fn"><a href="#' . $meta['id'] . '" id="' . $link_id . '">' . $meta['num'] . '</a></sup>';
 
@@ -1813,7 +1813,7 @@ final class Markdown {
 						if ( ! isset( $ordered_labels[ $id ] ) ) {
 							$ordered_labels[ $id ] = self::footnote_label( $id, $used_labels );
 						}
-						$token                 = $prefix . $token_counter . 'Z';
+						$token = $prefix . $token_counter . 'Z';
 						++$token_counter;
 						$token_to_md[ $token ] = '[^' . $ordered_labels[ $id ] . ']';
 

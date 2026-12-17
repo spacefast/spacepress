@@ -13,23 +13,58 @@ pub(super) fn compile(project: &Path) -> Result<crate::schema::Schema, Diag> {
 
 /// Runs the whole pipeline in memory.
 pub(super) fn build(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
-    build_with(project, frozen, false)
-}
-
-/// [`build`] for a command that writes the site (`build`, `export`): every stylesheet
-/// `@spacepress/frontend` builds must be in `public/`. `check`, `init` and `add` compile without
-/// them, so a fresh clone checks before its first frontend build.
-pub(super) fn build_site(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
-    build_with(project, frozen, true)
-}
-
-fn build_with(project: &Path, frozen: bool, site: bool) -> Result<Built, Vec<Diag>> {
     let (program, generated) = load(project)?;
-    if site {
-        crate::assets::require_frontend_styles(&program, |file| project.join("public").join(file).is_file())
-            .map_err(|d| vec![d])?;
-    }
     build_program(project, &program, &generated, frozen)
+}
+
+/// Browser entries and stylesheets feed the compiler. React islands can instead
+/// import its generated client. Bundle them after compilation, before publishing
+/// migrations or plugins, and keep the frontend lock until public/ has been read.
+pub(super) fn build_site(
+    project: &Path,
+    frozen: bool,
+) -> Result<(Built, Option<crate::frontend::Prepared>), Vec<Diag>> {
+    build_site_with(project, frozen, crate::frontend::build_react_islands)
+}
+
+fn build_site_with(
+    project: &Path,
+    frozen: bool,
+    bundle: impl FnOnce(&Path, &str, &[loader::ReactIslandInput]) -> Result<(), Diag>,
+) -> Result<(Built, Option<crate::frontend::Prepared>), Vec<Diag>> {
+    let frontend = crate::frontend::prepare_build(project)?;
+    let islands = frontend.as_ref().map_or(&[][..], |assets| assets.islands.as_slice());
+    let (program, generated) = if islands.is_empty() {
+        load(project)?
+    } else {
+        (loader::load_for_islands(project)?, Default::default())
+    };
+    crate::assets::require_frontend_styles(&program, |file| project.join("public").join(file).is_file())
+        .map_err(|d| vec![d])?;
+    let mut built = build_program(project, &program, &generated, frozen)?;
+    if !islands.is_empty() {
+        emit_browser_modules(project, &built).map_err(|e| {
+            vec![Diag::new(
+                Span::NONE,
+                format!("couldn't write the browser modules: {e}"),
+            )]
+        })?;
+        bundle(project, built.layout.root(), islands).map_err(|d| vec![d])?;
+        let mut manifest =
+            loader::read_react_islands(&program.project.scoped(&loader::Disk), &program.root, &built.layout)
+                .map_err(|d| vec![d])?;
+        for (name, entry) in &mut built.schema.react_islands {
+            let Some(mut bundled) = manifest.remove(name) else {
+                return Err(vec![Diag::new(
+                    Span::NONE,
+                    format!("missing React island `{name}` in the frontend build"),
+                )]);
+            };
+            bundled.loading = bundled.loading.or_else(|| entry.loading.take());
+            *entry = bundled;
+        }
+    }
+    Ok((built, frontend))
 }
 
 /// The project's program: its `spacepress.config.ts`, or the site SpacePress writes for a folder of
@@ -247,8 +282,6 @@ fn emit_generated(project: &Path, built: &Built) -> std::io::Result<()> {
     for (rel, content) in &built.route_type_files {
         write(&route_types_root.join(rel), content)?;
     }
-    write(&project.join(layout.api_js()), &built.api_js)?;
-    write(&project.join(layout.api_types()), &built.api_d_ts)?;
     write(&project.join(layout.openapi()), crate::openapi::render(&built.openapi))?;
     write(&project.join(layout.theme_tokens()), &built.theme_css)?;
     match &built.schema.style {
@@ -262,6 +295,14 @@ fn emit_generated(project: &Path, built: &Built) -> std::io::Result<()> {
             let _ = std::fs::remove_file(project.join(layout.theme_host_tokens()));
         }
     }
+    emit_browser_modules(project, built)
+}
+
+/// The modules an island may import. Unchanged files keep their timestamps.
+fn emit_browser_modules(project: &Path, built: &Built) -> std::io::Result<()> {
+    let layout = &built.layout;
+    write(&project.join(layout.api_js()), &built.api_js)?;
+    write(&project.join(layout.api_types()), &built.api_d_ts)?;
     let client_dir = project.join(layout.client());
     // The last generated images.ts (72078ddb4) was a verbatim copy of runtime/client/images.ts.
     retire_client_file(
@@ -757,39 +798,28 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             }
         }
     };
-    let _frontend = if args.command == "build" {
-        match crate::frontend::prepare_styles(&project) {
-            Ok(guard) => guard,
+    let compiled = if args.command == "build" {
+        build_site(&project, frozen)
+    } else {
+        build(&project, frozen).map(|built| (built, None))
+    };
+    let (mut built, _frontend) =
+        match compiled.and_then(|output| check_seed(&project, &output.0).map(|()| output).map_err(|d| vec![d])) {
+            Ok(b) => b,
             Err(diagnostics) => {
                 report(&diagnostics);
+                // `build` names the code in the heading; `check` keeps the plain `error:` others match on.
+                let render = if args.command == "build" {
+                    diag::render_with_code
+                } else {
+                    diag::render
+                };
                 for d in &diagnostics {
-                    eprint!("{}", diag::render_with_code(d, &project));
+                    eprint!("{}", render(d, &project));
                 }
                 return ExitCode::from(1);
             }
-        }
-    } else {
-        None
-    };
-    let compile = if args.command == "build" { build_site } else { build };
-    let mut built = match compile(&project, frozen)
-        .and_then(|built| check_seed(&project, &built).map(|()| built).map_err(|d| vec![d]))
-    {
-        Ok(b) => b,
-        Err(diagnostics) => {
-            report(&diagnostics);
-            // `build` names the code in the heading; `check` keeps the plain `error:` others match on.
-            let render = if args.command == "build" {
-                diag::render_with_code
-            } else {
-                diag::render
-            };
-            for d in &diagnostics {
-                eprint!("{}", render(d, &project));
-            }
-            return ExitCode::from(1);
-        }
-    };
+        };
     if args.command == "check" && args.fix && !built.lint_warnings.is_empty() {
         match crate::lint::apply_fixes(&built.lint_warnings) {
             Ok((fixes, files)) if fixes > 0 => {
@@ -950,6 +980,79 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::read_previous;
+
+    #[test]
+    fn islands_bundle_with_the_new_client_and_publish_the_new_manifest() {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path();
+        fs::create_dir_all(project.join("sp/components")).unwrap();
+        fs::write(
+            project.join("spacepress.config.ts"),
+            r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "books" });"#,
+        )
+        .unwrap();
+        fs::write(
+            project.join("sp/components/Books.tsx"),
+            r#""use client";
+            import { SCHEMA } from "../_generated/client/client.js";
+            import { api } from "../_generated/api.js";
+            export const islandRuntime = "react";
+            export const islandLoading = "visible";
+            export const blocks = ["Books"];
+            export function Books() { return <p>{SCHEMA.app}{Object.keys(api).length}</p>; }"#,
+        )
+        .unwrap();
+        for action in ["firstBook", "secondBook"] {
+            fs::write(
+                project.join("sp/server.ts"),
+                format!(
+                    r#"import {{ query }} from "spacepress";
+                export const {action} = query({{ access: "admin" }}, async () => 1);"#
+                ),
+            )
+            .unwrap();
+            let script = format!("/{action}.js");
+            let (built, _lock) = super::build_site_with(project, false, |root, dir, islands| {
+                assert_eq!(islands[0].namespace, "books/Books");
+                assert!(islands[0].is_block);
+                let generated = root.join(dir).join("_generated");
+                for file in ["client/client.js", "api.js"] {
+                    assert!(fs::read_to_string(generated.join(file)).unwrap().contains(action));
+                }
+                fs::write(
+                    generated.join("react-islands.json"),
+                    serde_json::json!({
+                        "islands": {"books/Books": {
+                            "scripts": [script], "ssr": {"key": action},
+                            "blockScripts": [format!("/editor-{action}.js")],
+                            "blockLinks": [{"rel": "stylesheet", "href": format!("/{action}.css")}],
+                        }}
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap_or_else(|ds| panic!("{}", crate::diag::render(&ds[0], project)));
+            let entry = &built.schema.react_islands["books/Books"];
+            assert_eq!(entry.loading.as_deref(), Some("visible"));
+            assert_eq!(entry.scripts, [script]);
+            assert_eq!(entry.ssr["key"], action);
+            assert_eq!(entry.block_scripts, [format!("/editor-{action}.js")]);
+            assert_eq!(entry.block_links[0].href, format!("/{action}.css"));
+            // A second compile reading the finished manifest must produce the
+            // same client and complete WordPress app, including the SSR markup.
+            let replay =
+                super::build(project, false).unwrap_or_else(|ds| panic!("{}", crate::diag::render(&ds[0], project)));
+            assert_eq!(built.client_files, replay.client_files);
+            assert_eq!(
+                crate::app_plugin::package(&built, [], Vec::new()),
+                crate::app_plugin::package(&replay, [], Vec::new())
+            );
+            assert!(crate::frontend::prepare_build(project).is_err(), "lock released early");
+        }
+    }
 
     #[test]
     fn retiring_a_generated_client_file_preserves_local_edits() {

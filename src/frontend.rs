@@ -532,7 +532,23 @@ pub(crate) fn module_url() -> Result<String> {
 
 /// Builds the project's frontend assets and answers the lock that keeps another build from
 /// rewriting them: keep it alive until the caller has read `public/`.
-pub(crate) fn prepare_styles(project: &Path) -> std::result::Result<Option<File>, Vec<Diag>> {
+pub(crate) fn prepare_styles(project: &Path) -> std::result::Result<Option<Prepared>, Vec<Diag>> {
+    prepare(project, false)
+}
+
+/// A site build keeps this lock across compilation, bundling and publication.
+/// Unlike styles and browser entries, React islands consume compiler outputs
+/// but their manifest is only needed when writing the WordPress plugin.
+pub(crate) struct Prepared {
+    _lock: File,
+    pub islands: Vec<crate::loader::ReactIslandInput>,
+}
+
+pub(crate) fn prepare_build(project: &Path) -> std::result::Result<Option<Prepared>, Vec<Diag>> {
+    prepare(project, true)
+}
+
+fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Prepared>, Vec<Diag>> {
     let one = |d: Diag| vec![d];
     if !project.join(crate::layout::CONFIG).is_file() {
         return Ok(None);
@@ -559,11 +575,17 @@ pub(crate) fn prepare_styles(project: &Path) -> std::result::Result<Option<File>
         Ok(lock)
     })()
     .map_err(|e| vec![error(format!("can't lock frontend assets for this build: {e}"))])?;
-    if !react_islands.is_empty() || stale_islands {
-        build_react_islands(project, layout.root(), &react_islands).map_err(one)?;
-    }
+    let islands = if defer_islands && !react_islands.is_empty() {
+        react_islands
+    } else {
+        if !react_islands.is_empty() || stale_islands {
+            build_react_islands(project, layout.root(), &react_islands).map_err(one)?;
+        }
+        Vec::new()
+    };
+    let prepared = Prepared { _lock: guard, islands };
     if !enabled {
-        return Ok(Some(guard));
+        return Ok(Some(prepared));
     }
     // The app directory as the compiler resolved and checked it: every build below writes its
     // metadata under `<dir>/_generated/`.
@@ -579,7 +601,7 @@ pub(crate) fn prepare_styles(project: &Path) -> std::result::Result<Option<File>
     let styles = crate::loader::stylesheet_inputs(project)?;
     if styles.is_empty() && !project.join(layout.frontend_styles()).is_file() {
         // The browser entries were just rebuilt into public/: the lock still covers reading them.
-        return Ok(Some(guard));
+        return Ok(Some(prepared));
     }
 
     let input = serde_json::to_vec(
@@ -616,7 +638,7 @@ await buildStyles({ root: process.cwd(), styles: payload.styles, dir: payload.di
             "can't send stylesheet imports to the frontend build: {e}"
         ))]
     })?;
-    Ok(Some(guard))
+    Ok(Some(prepared))
 }
 
 /// `spacepress dev` sets this for the builds it runs: it serves the browser entries' sources through
@@ -626,7 +648,11 @@ pub(crate) const DEV_SERVES_ENTRIES: &str = "SP_DEV_SERVES_FRONTEND";
 /// Bundles discovered Tier 3 `"use client"` React 19 islands into `public/spacepress-islands/`
 /// (plus optional build-time `renderToString` SSR and Gutenberg editor bundles) and writes
 /// `<dir>/_generated/react-islands.json`.
-fn build_react_islands(project: &Path, dir: &str, islands: &[crate::loader::ReactIslandInput]) -> Result<()> {
+pub(crate) fn build_react_islands(
+    project: &Path,
+    dir: &str,
+    islands: &[crate::loader::ReactIslandInput],
+) -> Result<()> {
     let input = serde_json::to_vec(&serde_json::json!({
         "dir": dir,
         "islands": islands,

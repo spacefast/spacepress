@@ -462,13 +462,13 @@ pub fn load_all(entry: &Path) -> std::result::Result<Program, Vec<Diag>> {
 }
 
 pub fn load_from(fs: Rc<dyn Fs>, entry: &Path) -> std::result::Result<Program, Vec<Diag>> {
-    load_with_styles(fs, entry, false)
+    load_with_styles(fs, entry, Frontend::Built)
 }
 
 #[cfg(feature = "cli")]
 pub(crate) fn stylesheet_inputs(project: &Path) -> std::result::Result<Vec<String>, Vec<Diag>> {
     let entry = project.join(crate::layout::CONFIG);
-    let program = load_with_styles(Rc::new(Disk), &entry, true)?;
+    let program = load_with_styles(Rc::new(Disk), &entry, Frontend::Discover)?;
     let layout = program.layout.clone();
     let mut styles: Vec<_> = program
         .assets
@@ -851,7 +851,7 @@ pub fn react_island_inputs(project: &Path) -> std::result::Result<Vec<ReactIslan
     if !entry.is_file() {
         return Ok(Vec::new());
     }
-    let program = load_with_styles(Rc::new(Disk), &entry, true)?;
+    let program = load_with_styles(Rc::new(Disk), &entry, Frontend::Discover)?;
     let has_react_islands = program.modules.iter().any(|m| m.react_island);
     if !has_react_islands {
         return Ok(Vec::new());
@@ -1074,7 +1074,42 @@ fn unbuilt_frontend_metadata(entries: &[(String, String)]) -> String {
     out
 }
 
-fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std::result::Result<Program, Vec<Diag>> {
+#[derive(PartialEq)]
+enum Frontend {
+    Built,
+    Discover,
+    #[cfg(feature = "cli")]
+    PendingIslands,
+}
+
+/// Load a site after styles and browser entries have been built. Vite will
+/// replace the previous island manifest once it has this build's client.
+#[cfg(feature = "cli")]
+pub(crate) fn load_for_islands(project: &Path) -> std::result::Result<Program, Vec<Diag>> {
+    load_with_styles(
+        Rc::new(Disk),
+        &project.join(crate::layout::CONFIG),
+        Frontend::PendingIslands,
+    )
+}
+
+pub(crate) fn read_react_islands(
+    fs: &dyn Fs,
+    root: &Path,
+    layout: &crate::layout::Layout,
+) -> Result<HashMap<String, crate::schema::ReactIsland>> {
+    let path = layout.react_islands();
+    fs.read_to_string(&root.join(&path))
+        .and_then(|text| {
+            serde_json::from_str::<ReactIslandsManifest>(&text)
+                .map(|manifest| manifest.islands)
+                .map_err(std::io::Error::other)
+        })
+        .map_err(|error| Diag::new(Span::NONE, format!("can't read {path}: {error}")).code(diag::Code::Import))
+}
+
+fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::result::Result<Program, Vec<Diag>> {
+    let discover_styles = assets == Frontend::Discover;
     let import_error = |e: std::io::Error| vec![Diag::new(Span::NONE, e.to_string()).code(diag::Code::Import)];
     let parent = entry
         .parent()
@@ -1124,19 +1159,8 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, discover_styles: bool) -> std:
     } else {
         HashMap::new()
     };
-    let react_islands_rel = layout.react_islands();
-    let react_islands_manifest_path = root.join(&react_islands_rel);
-    let react_islands_manifest = if !discover_styles && fs.is_file(&react_islands_manifest_path) {
-        scoped
-            .read_to_string(&react_islands_manifest_path)
-            .and_then(|text| {
-                serde_json::from_str::<ReactIslandsManifest>(&text)
-                    .map(|manifest| manifest.islands)
-                    .map_err(std::io::Error::other)
-            })
-            .map_err(|error| {
-                vec![Diag::new(Span::NONE, format!("can't read {react_islands_rel}: {error}")).code(diag::Code::Import)]
-            })?
+    let react_islands_manifest = if assets == Frontend::Built && fs.is_file(&root.join(layout.react_islands())) {
+        read_react_islands(&scoped, &root, &layout).map_err(|d| vec![d])?
     } else {
         HashMap::new()
     };

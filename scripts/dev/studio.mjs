@@ -675,13 +675,14 @@ const appRel = (appDir, sub) => (appDir === '.' ? sub : `${appDir}/${sub}`);
 
 // Directory names never watched anywhere, and the project paths SpacePress writes itself.
 const IGNORED_NAMES = new Set(['.sp', '.git', 'node_modules']);
-// public/spacepress-assets is the compiler's output too: a build writes the browser entries' bundle
-// there again, which must not read as a source change and start the next build.
+// The frontend replaces these public bundles during a build. Watching the
+// resulting files would start a second build after a source edit.
 const generatedFor = (appDir) => new Set([
   appRel(appDir, '_generated'),
   appRel(appDir, 'dist'),
   'public/spacepress-styles',
   'public/spacepress-assets',
+  'public/spacepress-islands',
   ...(appDir === '.' ? ['target'] : []),
 ]);
 const ignoredPathFor = (generated) => (name) => IGNORED_NAMES.has(name.split('/').at(-1)) || generated.has(name);

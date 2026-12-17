@@ -458,10 +458,11 @@ test('watch inputs include imported TypeScript, public files and Markdown pages 
     await rename(staged, generated);
     await rm(previous, { recursive: true });
   }
-  for (const ignored of ['.git', 'node_modules', 'sp/node_modules', 'sp/dist', 'sp/_generated/client', 'public/spacepress-styles', 'public/spacepress-assets']) {
+  for (const ignored of ['.git', 'node_modules', 'sp/node_modules', 'sp/dist', 'sp/_generated/client', 'public/spacepress-styles', 'public/spacepress-assets', 'public/spacepress-islands']) {
     const directory = join(project, ignored, 'nested/generated');
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, 'output.ts'), 'generated');
+    assert.equal(await sourceDigest(project), second, `generated output in ${ignored} changed the digest`);
     await rm(join(project, ignored), { recursive: true });
   }
   assert.equal(await sourceDigest(project), second);

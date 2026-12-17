@@ -2247,6 +2247,19 @@ isProblem(
 	'invalid_input',
 	'/document'
 );
+foreach ( array(
+	'apostrophe key'      => "---\nit's: &a [1, 1]\nb's: &b [*a, *a]\n---\n\nBody\n",
+	'multiline quote'     => "---\nx: [ \"hi\n\", &a [1, 1], &b [*a, *a] ]\n---\n\nBody\n",
+	'flow pipe sequence'  => "---\nx: [ plain |\n  , &a [1, 1], &b [*a, *a] ]\n---\n\nBody\n",
+) as $case => $bypass_doc ) {
+	isProblem(
+		"YAML anchor bypass ($case) is rejected with 422 invalid_input",
+		$api_raw( 'PATCH', "/posts/$md_post_id/staged", array( '_rev' => $cur_live_rev, 'document' => $bypass_doc ), 'ed', array( 'format' => 'markdown' ) ),
+		422,
+		'invalid_input',
+		'/document'
+	);
+}
 $oversized_fm = "---\ntitle: \"" . str_repeat( 'a', \SpacePress\Wp\LiveMarkdown::MAX_FRONTMATTER_BYTES + 16 ) . "\"\n---\n\nBody\n";
 isProblem(
 	'oversized YAML frontmatter (>64 KiB) is rejected with 422 invalid_input',

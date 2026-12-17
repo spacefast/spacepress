@@ -225,7 +225,7 @@ final class LiveMarkdown {
 				$out[ $k ] = isset( $fields[ $k ] ) ? self::collapse_frontmatter_value( $v, $fields[ $k ] ) : $v;
 			}
 
-			return $out;
+			return array() === $out && $value instanceof \stdClass ? new \stdClass() : $out;
 		}
 		if ( 'repeater' === $type && is_array( $value ) ) {
 			$fields = $col['fields'] ?? array();
@@ -406,6 +406,8 @@ final class LiveMarkdown {
 	private static function has_yaml_alias_or_anchor( string $yaml ): bool {
 		$lines        = explode( "\n", $yaml );
 		$block_indent = null;
+		$in_quote     = null;
+		$flow_depth   = 0;
 		foreach ( $lines as $line ) {
 			$trimmed = trim( $line );
 			if ( null !== $block_indent ) {
@@ -421,9 +423,8 @@ final class LiveMarkdown {
 			if ( '' === $trimmed ) {
 				continue;
 			}
-			$len      = strlen( $line );
-			$in_quote = null;
-			$code     = '';
+			$len  = strlen( $line );
+			$code = '';
 			for ( $i = 0; $i < $len; $i++ ) {
 				$ch = $line[ $i ];
 				if ( null !== $in_quote ) {
@@ -440,13 +441,19 @@ final class LiveMarkdown {
 					}
 					continue;
 				}
-				if ( '"' === $ch || "'" === $ch ) {
+				if ( ( '"' === $ch || "'" === $ch )
+					&& ( 0 === $i || false !== strpos( " \t:-,[{", $line[ $i - 1 ] ) ) ) {
 					$in_quote = $ch;
 					$code    .= ' ';
 					continue;
 				}
 				if ( '#' === $ch && ( 0 === $i || ' ' === $line[ $i - 1 ] || "\t" === $line[ $i - 1 ] ) ) {
 					break;
+				}
+				if ( '[' === $ch || '{' === $ch ) {
+					++$flow_depth;
+				} elseif ( ( ']' === $ch || '}' === $ch ) && $flow_depth > 0 ) {
+					--$flow_depth;
 				}
 				if ( ( '&' === $ch || '*' === $ch )
 					&& ( 0 === $i || false !== strpos( " \t:-,[{", $line[ $i - 1 ] ) )
@@ -456,7 +463,7 @@ final class LiveMarkdown {
 				}
 				$code .= $ch;
 			}
-			if ( null === $in_quote && 1 === preg_match( '/(?:^|[:\-\s])[|>][+-]?\d*[ \t]*$/', $code ) ) {
+			if ( 0 === $flow_depth && null === $in_quote && 1 === preg_match( '/(?:^|[:\-])[ \t]+[|>][+-]?\d*[ \t]*$/', $code ) ) {
 				$block_indent = strspn( $line, ' ' );
 			}
 		}

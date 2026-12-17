@@ -272,4 +272,67 @@ eq( 'the shared result stays warm', $fetch( '' )[1], $winner );
 foreach ( $requests as $ch ) {
 	curl_multi_remove_handle( $multi, $ch );
 }
+
+// Bounded TTL (`maxAge`) caches cards on private disk and expires cleanly when past its timestamp.
+$ttl_renders = 0;
+$ttl_image   = '/__sp/og/docs/getting-started/image';
+$ttl_bytes   = \SpacePress\Render\ImageCache::remember(
+	$ttl_image,
+	'rev-ttl-1',
+	static function () use ( &$ttl_renders, $black ): ?string {
+		++$ttl_renders;
+		return $black;
+	},
+	3600
+);
+eq( 'ttl card renders once on cold miss', array( $ttl_renders, $ttl_bytes ), array( 1, $black ) );
+$ttl_hit = \SpacePress\Render\ImageCache::remember(
+	$ttl_image,
+	'rev-ttl-1',
+	static function () use ( &$ttl_renders, $white ): ?string {
+		++$ttl_renders;
+		return $white;
+	},
+	3600
+);
+eq( 'ttl card serves from private disk cache within maxAge', array( $ttl_renders, $ttl_hit ), array( 1, $black ) );
+$offset = strlen( $ttl_image ) + 1 + 64;
+foreach ( glob( $wp->dir . '/private/images/site-*/*.card' ) ?: array() as $card_file ) {
+	$raw = file_get_contents( $card_file );
+	if ( is_string( $raw ) && str_starts_with( $raw, $ttl_image . "\n" ) ) {
+		file_put_contents( $card_file, substr( $raw, 0, $offset ) . pack( 'N', time() - 1 ) . substr( $raw, $offset + 4 ) );
+	}
+}
+$ttl_expired = \SpacePress\Render\ImageCache::remember(
+	$ttl_image,
+	'rev-ttl-1',
+	static function () use ( &$ttl_renders, $white ): ?string {
+		++$ttl_renders;
+		return $white;
+	},
+	3600
+);
+eq( 'expired ttl card re-renders after maxAge', array( $ttl_renders, $ttl_expired ), array( 2, $white ) );
+$ttl_zero = \SpacePress\Render\ImageCache::remember(
+	$ttl_image,
+	'rev-ttl-1',
+	static function () use ( &$ttl_renders, $black ): ?string {
+		++$ttl_renders;
+		return $black;
+	},
+	0
+);
+eq( 'zero ttl bypasses private disk cache', array( $ttl_renders, $ttl_zero ), array( 3, $black ) );
+
+// ImageAssets::fonts_revision() changes when font stamps change and stays empty when no fonts are active.
+eq( 'empty font list yields empty revision suffix', \SpacePress\Wp\ImageAssets::fonts_revision( array() ), '' );
+$rev_a = \SpacePress\Wp\ImageAssets::fonts_revision(
+	array( array( 'path' => '/fonts/brand.woff2', 'family' => 'Brand', 'weight' => 600.0, 'stamp' => '100:1000' ) )
+);
+$rev_b = \SpacePress\Wp\ImageAssets::fonts_revision(
+	array( array( 'path' => '/fonts/brand.woff2', 'family' => 'Brand', 'weight' => 600.0, 'stamp' => '100:2000' ) )
+);
+check( 'font revision has :fonts- prefix', str_starts_with( $rev_a, ':fonts-' ) );
+check( 'font revision changes when stamp changes', $rev_a !== $rev_b );
+
 finish( 'image_cache' );

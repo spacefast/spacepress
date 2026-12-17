@@ -2685,8 +2685,9 @@ fn managed_cards_support_explicit_max_age_and_bundled_fonts() {
     let app = dir.path();
     let font_bytes = include_bytes!("../src/og-fonts/Inter-Bold.woff2");
     std::fs::create_dir_all(app.join("assets/fonts")).unwrap();
+    std::fs::create_dir_all(app.join("sp/assets/fonts")).unwrap();
     std::fs::write(app.join("assets/fonts/brand.woff2"), font_bytes).unwrap();
-    std::fs::write(app.join("assets/fonts/theme-face.woff2"), font_bytes).unwrap();
+    std::fs::write(app.join("sp/assets/fonts/theme-face.woff2"), font_bytes).unwrap();
     write_app(
         app.join("spacepress.config.ts"),
         r#"import { defineConfig } from "spacepress";

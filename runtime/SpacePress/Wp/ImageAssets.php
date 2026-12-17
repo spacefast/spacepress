@@ -22,35 +22,43 @@ final class ImageAssets {
 		$out  = array();
 		$seen = array();
 		$app  = $plugin->schema->app();
-		$dir  = $plugin->dir . '/' . Assets::DIR;
-		foreach ( (array) ( $app['imageFonts'] ?? array() ) as $entry ) {
-			if ( count( $out ) >= self::MAX_FONTS || ! is_array( $entry ) ) {
-				break;
+		$assets_dir    = realpath( $plugin->dir . '/' . Assets::DIR );
+		$assets_prefix = is_string( $assets_dir ) && '' !== $assets_dir
+			? rtrim( $assets_dir, '/\\' ) . DIRECTORY_SEPARATOR
+			: '';
+		if ( '' !== $assets_prefix ) {
+			foreach ( (array) ( $app['imageFonts'] ?? array() ) as $entry ) {
+				if ( count( $out ) >= self::MAX_FONTS ) {
+					break;
+				}
+				if ( ! is_array( $entry ) ) {
+					continue;
+				}
+				$file = $entry['file'] ?? null;
+				if ( ! is_string( $file ) || preg_match( '/\A[a-zA-Z0-9._-]+\.(?:woff2|ttf|otf)\z/i', $file ) !== 1 ) {
+					continue;
+				}
+				$real = realpath( $assets_dir . DIRECTORY_SEPARATOR . $file );
+				if ( false === $real || ! str_starts_with( $real, $assets_prefix ) || isset( $seen[ $real ] ) || ! is_file( $real ) ) {
+					continue;
+				}
+				$seen[ $real ] = true;
+				$item          = array(
+					'path'  => $real,
+					'stamp' => (string) ( $entry['hash'] ?? '' ),
+				);
+				if ( is_string( $entry['family'] ?? null ) && '' !== $entry['family'] ) {
+					$item['family'] = $entry['family'];
+				}
+				$weight = self::static_weight( $entry['weight'] ?? null );
+				if ( null !== $weight ) {
+					$item['weight'] = $weight;
+				}
+				if ( in_array( $entry['style'] ?? null, array( 'normal', 'italic' ), true ) ) {
+					$item['style'] = $entry['style'];
+				}
+				$out[] = $item;
 			}
-			$file = $entry['file'] ?? null;
-			if ( ! is_string( $file ) || preg_match( '/\A[a-zA-Z0-9._-]+\.(?:woff2|ttf|otf)\z/i', $file ) !== 1 ) {
-				continue;
-			}
-			$path = $dir . $file;
-			if ( isset( $seen[ $path ] ) || ! is_file( $path ) ) {
-				continue;
-			}
-			$seen[ $path ] = true;
-			$item          = array(
-				'path'  => $path,
-				'stamp' => (string) ( $entry['hash'] ?? '' ),
-			);
-			if ( is_string( $entry['family'] ?? null ) && '' !== $entry['family'] ) {
-				$item['family'] = $entry['family'];
-			}
-			$weight = self::static_weight( $entry['weight'] ?? null );
-			if ( null !== $weight ) {
-				$item['weight'] = $weight;
-			}
-			if ( in_array( $entry['style'] ?? null, array( 'normal', 'italic' ), true ) ) {
-				$item['style'] = $entry['style'];
-			}
-			$out[] = $item;
 		}
 		if ( count( $out ) < self::MAX_FONTS && function_exists( 'wp_get_font_dir' ) && class_exists( '\WP_Theme_JSON_Resolver' ) ) {
 			$font_dir = wp_get_font_dir();
@@ -61,21 +69,30 @@ final class ImageAssets {
 				$settings = \WP_Theme_JSON_Resolver::get_merged_data( 'custom' )->get_settings();
 				$custom   = $settings['typography']['fontFamilies']['custom'] ?? array();
 				foreach ( (array) $custom as $family_entry ) {
-					if ( count( $out ) >= self::MAX_FONTS || ! is_array( $family_entry ) ) {
+					if ( count( $out ) >= self::MAX_FONTS ) {
 						break;
+					}
+					if ( ! is_array( $family_entry ) ) {
+						continue;
 					}
 					$fallback = is_string( $family_entry['name'] ?? null ) ? $family_entry['name'] : '';
 					foreach ( (array) ( $family_entry['fontFace'] ?? array() ) as $face ) {
-						if ( count( $out ) >= self::MAX_FONTS || ! is_array( $face ) ) {
+						if ( count( $out ) >= self::MAX_FONTS ) {
 							break;
+						}
+						if ( ! is_array( $face ) ) {
+							continue;
 						}
 						$family = is_string( $face['fontFamily'] ?? null ) ? trim( $face['fontFamily'], " \t\n\r\0\x0B'\"" ) : $fallback;
 						$srcs   = is_array( $face['src'] ?? null ) ? $face['src'] : array( $face['src'] ?? null );
 						foreach ( $srcs as $src ) {
-							if ( count( $out ) >= self::MAX_FONTS || ! is_string( $src ) || ! str_starts_with( $src, $base_url . '/' ) ) {
+							if ( count( $out ) >= self::MAX_FONTS ) {
+								break;
+							}
+							if ( ! is_string( $src ) || ! str_starts_with( $src, $base_url . '/' ) ) {
 								continue;
 							}
-							$rel = rawurldecode( substr( $src, strlen( $base_url ) + 1 ) );
+							$rel = rawurldecode( (string) preg_replace( '/[?#].*\z/', '', substr( $src, strlen( $base_url ) + 1 ) ) );
 							if ( preg_match( '/\.(?:woff2|ttf|otf)\z/i', $rel ) !== 1 || str_contains( $rel, '..' ) ) {
 								continue;
 							}
@@ -83,7 +100,7 @@ final class ImageAssets {
 							if ( false === $real || ! str_starts_with( $real, $prefix ) || isset( $seen[ $real ] ) || ! is_file( $real ) ) {
 								continue;
 							}
-							$stat = @stat( $real );
+							$stat = @stat( $real ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Font file may vanish concurrently.
 							if ( ! is_array( $stat ) ) {
 								continue;
 							}
@@ -122,10 +139,20 @@ final class ImageAssets {
 	/** Static numeric weight for FontOverride; variable ranges leave weight null so Takumi reads the wght axis. */
 	private static function static_weight( mixed $weight ): ?float {
 		if ( is_int( $weight ) || is_float( $weight ) ) {
-			return (float) $weight;
+			$num = (float) $weight;
+			return ( is_finite( $num ) && $num >= 1.0 && $num <= 1000.0 ) ? $num : null;
 		}
-		if ( is_string( $weight ) && preg_match( '/\A\d{3}\z/', trim( $weight ) ) === 1 ) {
-			return (float) trim( $weight );
+		if ( is_string( $weight ) ) {
+			$trimmed = trim( $weight );
+			if ( 'normal' === strtolower( $trimmed ) ) {
+				return 400.0;
+			}
+			if ( 'bold' === strtolower( $trimmed ) ) {
+				return 700.0;
+			}
+			if ( preg_match( '/\A(?:[1-9]\d{0,2}|1000)\z/', $trimmed ) === 1 ) {
+				return (float) $trimmed;
+			}
 		}
 		return null;
 	}

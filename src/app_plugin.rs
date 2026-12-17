@@ -284,10 +284,13 @@ fn build_files(
         crate::edge_rules::render_nginx_conf(schema).into_bytes(),
     ));
     // The project's styles (`sp/theme.json`), which the runtime merges over the active theme's
-    // theme.json, below the site owner's Global Styles (SpacePress\Wp\ThemeStyles).
-    let mut theme_layer_for_php: Option<serde_json::Value> = built.theme.clone();
+    // theme.json, below the site owner's Global Styles (SpacePress\Wp\ThemeStyles). Local
+    // `file:./...` fontFace sources have already been bundled into `ThemeStyles`, so strip them
+    // from the shipped theme.json to avoid duplicate broken theme-relative `@font-face` rules.
+    let shipped_theme = built.theme.as_ref().map(crate::theme::strip_bundled_local_font_faces);
+    let mut theme_layer_for_php: Option<serde_json::Value> = shipped_theme.clone();
     let mut theme_tokens_for_php: Option<String> = None;
-    if let Some(theme) = &built.theme {
+    if let Some(theme) = &shipped_theme {
         files.push((
             at(crate::theme::SHIPPED),
             (serde_json::to_string_pretty(theme).expect("JSON") + "\n").into_bytes(),
@@ -297,7 +300,7 @@ fn build_files(
     // variables and dark variant the runtime inlines on the site and in the editor canvas, and the
     // build-time token sheet a host loads for its own UI.
     if let Some(style) = &schema.style {
-        let layer = crate::theme::combine(Some(crate::theme::theme_json(style)), built.theme.clone())
+        let layer = crate::theme::combine(Some(crate::theme::theme_json(style)), shipped_theme.clone())
             .expect("a generated layer");
         let light = crate::theme::site_palette(style, built.theme.as_ref());
         let runtime_css = crate::theme::runtime_css(style, &light);

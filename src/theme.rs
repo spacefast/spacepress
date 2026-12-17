@@ -104,33 +104,26 @@ pub fn local_font_faces(doc: &Value) -> Result<Vec<crate::style::FontBundleSpec>
             continue;
         };
         for face in faces {
-            let family = face["fontFamily"]
-                .as_str()
-                .unwrap_or(fallback_family)
-                .trim()
-                .trim_matches(['\'', '"'])
-                .to_string();
-            if family.is_empty() {
+            let raw_family = face["fontFamily"].as_str().unwrap_or(fallback_family);
+            if raw_family.trim().is_empty() {
                 continue;
             }
-            let style = match face["fontStyle"].as_str() {
-                Some("italic") => "italic".to_string(),
-                _ => "normal".to_string(),
-            };
-            let weight = match &face["fontWeight"] {
-                Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-                Value::Number(n) => Some(n.to_string()),
-                _ => None,
-            };
             let srcs: Vec<&str> = match &face["src"] {
                 Value::String(s) => vec![s.as_str()],
                 Value::Array(arr) => arr.iter().filter_map(Value::as_str).collect(),
                 _ => Vec::new(),
             };
-            for raw in srcs {
-                let Some(rel) = raw.strip_prefix("file:./") else {
-                    continue;
-                };
+            let local_srcs: Vec<&str> = srcs.into_iter().filter_map(|raw| raw.strip_prefix("file:./")).collect();
+            if local_srcs.is_empty() {
+                continue;
+            }
+            let family = crate::style::clean_font_family(raw_family, "sp/theme.json fontFace.fontFamily")?;
+            let style = match face["fontStyle"].as_str() {
+                Some("italic") => "italic".to_string(),
+                _ => "normal".to_string(),
+            };
+            let weight = crate::style::parse_font_weight(face.get("fontWeight"), "sp/theme.json fontFace.fontWeight")?;
+            for rel in local_srcs {
                 let normalized = crate::style::validate_font_src(rel, "sp/theme.json fontFace.src")?;
                 out.push(crate::style::FontBundleSpec {
                     family: family.clone(),
@@ -144,6 +137,40 @@ pub fn local_font_faces(doc: &Value) -> Result<Vec<crate::style::FontBundleSpec>
         }
     }
     Ok(out)
+}
+
+/// Removes `file:./...` fontFace sources from a shipped `theme.json` document once SpacePress has
+/// bundled those faces into `ThemeStyles`, so WordPress does not also emit broken theme-relative
+/// `@font-face` rules for them.
+pub fn strip_bundled_local_font_faces(doc: &Value) -> Value {
+    let mut cloned = doc.clone();
+    let Some(families) = cloned
+        .get_mut("settings")
+        .and_then(|s| s.get_mut("typography"))
+        .and_then(|t| t.get_mut("fontFamilies"))
+        .and_then(Value::as_array_mut)
+    else {
+        return cloned;
+    };
+    for family_obj in families {
+        let Some(faces) = family_obj.get_mut("fontFace").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        faces.retain_mut(|face| {
+            let Some(src) = face.get_mut("src") else {
+                return true;
+            };
+            match src {
+                Value::String(s) => !s.starts_with("file:./"),
+                Value::Array(arr) => {
+                    arr.retain(|item| !item.as_str().is_some_and(|s| s.starts_with("file:./")));
+                    !arr.is_empty()
+                }
+                _ => true,
+            }
+        });
+    }
+    cloned
 }
 
 /// Checks `sp/theme.json`'s text: a theme.json object with only settings and styles.
@@ -499,7 +526,7 @@ pub fn host_css(style: &Resolved, light: &Colors) -> String {
 
 /// The `style` entry of `spacepress-manifest.json`: what a host needs without parsing CSS, with the
 /// sign-in screen's fonts ([`crate::style::login_fonts`]).
-pub fn summary(style: &Resolved, light: &Colors, css: &str) -> Value {
+pub fn summary(style: &Resolved, light: &Colors, css: &str, bundled_fonts: &[crate::fonts::BundledFont]) -> Value {
     let map = |colors: &Colors| -> Value {
         Value::Object(
             colors
@@ -515,7 +542,7 @@ pub fn summary(style: &Resolved, light: &Colors, css: &str) -> Value {
         "fonts": { "sans": style.sans, "heading": style.heading, "mono": style.mono },
         "layout": { "contentWidth": style.content_width, "wideWidth": style.wide_width },
         "colors": { "light": map(light), "dark": map(&style.dark) },
-        "loginFonts": crate::style::login_fonts(style),
+        "loginFonts": crate::style::login_fonts(style, bundled_fonts),
         "css": css,
     });
     if !style.extra.is_empty() {
@@ -692,5 +719,67 @@ mod tests {
         let css = tokens(&project, None);
         assert_eq!(css.matches("--color-wp-background:").count(), 1);
         assert!(css.contains("--color-wp-background: var(--sp--color--background);"));
+    }
+
+    #[test]
+    fn local_font_faces_validates_and_strips_shipped_file_sources() {
+        let doc = json!({
+            "version": 3,
+            "settings": {
+                "typography": {
+                    "fontFamilies": [{
+                        "name": "Strichpunkt Sans",
+                        "slug": "brand",
+                        "fontFace": [
+                            {
+                                "fontFamily": "Strichpunkt Sans",
+                                "fontWeight": "400 1000",
+                                "fontStyle": "normal",
+                                "src": ["file:./assets/fonts/brand.woff2"]
+                            },
+                            {
+                                "fontFamily": "Strichpunkt Sans",
+                                "fontWeight": "bold",
+                                "fontStyle": "italic",
+                                "src": "https://cdn.example/remote.woff2"
+                            }
+                        ]
+                    }]
+                }
+            }
+        });
+        let faces = local_font_faces(&doc).expect("valid local face");
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0].family, "Strichpunkt Sans");
+        assert_eq!(
+            faces[0].source,
+            crate::style::FontSourceSpec::File {
+                src: "assets/fonts/brand.woff2".into(),
+                weight: Some("400 1000".into()),
+            }
+        );
+
+        let stripped = strip_bundled_local_font_faces(&doc);
+        let remaining = stripped["settings"]["typography"]["fontFamilies"][0]["fontFace"]
+            .as_array()
+            .unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0]["src"], "https://cdn.example/remote.woff2");
+
+        let bad_family = json!({
+            "version": 3,
+            "settings": { "typography": { "fontFamilies": [{
+                "fontFace": [{ "fontFamily": "Bad;color:red", "src": ["file:./a.woff2"] }]
+            }]}}
+        });
+        assert!(local_font_faces(&bad_family).is_err());
+
+        let bad_weight = json!({
+            "version": 3,
+            "settings": { "typography": { "fontFamilies": [{
+                "fontFace": [{ "fontFamily": "Brand", "fontWeight": "heavy", "src": ["file:./a.woff2"] }]
+            }]}}
+        });
+        assert!(local_font_faces(&bad_weight).is_err());
     }
 }

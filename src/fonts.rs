@@ -85,18 +85,22 @@ pub fn wpcom_css2_url(family: &str, weights: &[u16], style: &str) -> String {
 /// combined weight range.
 pub fn parse_wpcom_css2(css: &str) -> Vec<ParsedWpComFace> {
     let mut out: Vec<ParsedWpComFace> = Vec::new();
-    let mut subset: Option<String> = None;
     let mut rest = css;
     while let Some(idx) = rest.find("@font-face") {
         let before = &rest[..idx];
+        let mut subset: Option<String> = None;
         if let Some(comment_start) = before.rfind("/*")
             && let Some(comment_end) = before[comment_start + 2..].find("*/")
         {
-            subset = Some(
-                before[comment_start + 2..comment_start + 2 + comment_end]
-                    .trim()
-                    .to_string(),
-            );
+            let tag = before[comment_start + 2..comment_start + 2 + comment_end].trim();
+            if !tag.is_empty()
+                && tag.len() <= 32
+                && tag
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            {
+                subset = Some(tag.to_string());
+            }
         }
         let after = &rest[idx + "@font-face".len()..];
         let Some(open) = after.find('{') else { break };
@@ -215,6 +219,7 @@ pub fn fetch_wpcom_fonts(specs: &[FontBundleSpec]) -> Result<Vec<ResolvedFontFac
     let cache_dir = font_cache_dir();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(20)))
+        .max_redirects(0)
         .build()
         .into();
     let mut faces = Vec::new();
@@ -317,10 +322,19 @@ fn fetch_cached(
     if bytes.is_empty() || bytes.len() > max_bytes {
         return Err(format!("font download from {url} was empty or exceeded size limit"));
     }
+    if ext == "woff2" && !bytes.starts_with(b"wOF2") {
+        return Err(format!("font download from {url} is not a valid WOFF2 file"));
+    }
     if std::fs::create_dir_all(cache_dir).is_ok() {
-        let tmp = cache_dir.join(format!("{key}.{ext}.tmp.{}", std::process::id()));
-        if std::fs::write(&tmp, &bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, &cached);
+        use std::io::Write as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = cache_dir.join(format!("{key}.{ext}.tmp.{}.{seq}", std::process::id()));
+        if let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            if file.write_all(&bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &cached);
+            }
             let _ = std::fs::remove_file(&tmp);
         }
     }
@@ -383,5 +397,35 @@ mod tests {
             wpcom_css2_url("Geist", &[400, 600], "italic"),
             "https://fonts-api.wp.com/css2?family=Geist:ital,wght@1,400;1,600&display=swap"
         );
+    }
+
+    #[test]
+    fn parse_wpcom_css2_ignores_header_comments_and_resets_subset_per_block() {
+        let css = r#"
+/* WordPress.com Fonts API stylesheet */
+@font-face {
+  font-family: 'Brand';
+  font-style: normal;
+  font-weight: 400;
+  src: url(https://fonts.wp.com/s/brand/v1/all.woff2) format('woff2');
+}
+/* cyrillic */
+@font-face {
+  font-family: 'Brand';
+  font-style: normal;
+  font-weight: 400;
+  src: url(https://fonts.wp.com/s/brand/v1/cyr.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'Brand';
+  font-style: normal;
+  font-weight: 700;
+  src: url(https://fonts.wp.com/s/brand/v1/bold.woff2) format('woff2');
+}
+"#;
+        let faces = parse_wpcom_css2(css);
+        assert_eq!(faces.len(), 2);
+        assert_eq!(faces[0].url, "https://fonts.wp.com/s/brand/v1/all.woff2");
+        assert_eq!(faces[1].url, "https://fonts.wp.com/s/brand/v1/bold.woff2");
     }
 }

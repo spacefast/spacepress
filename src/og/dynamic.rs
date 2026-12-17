@@ -72,13 +72,18 @@ pub fn render_image(input: impl Read, mut output: impl Write) -> Result<(), Stri
         let mut loaded: Vec<LoadedFont> = Vec::with_capacity(req.fonts.len());
         let mut total = 0usize;
         for font in req.fonts {
-            let meta = std::fs::symlink_metadata(&font.path).map_err(|_| "font file unavailable".to_string())?;
+            if let Some(weight) = font.weight
+                && (!weight.is_finite() || !(1.0..=1000.0).contains(&weight))
+            {
+                return Err("font weight must be between 1 and 1000".into());
+            }
+            let file = std::fs::File::open(&font.path).map_err(|_| "font file unavailable".to_string())?;
+            let meta = file.metadata().map_err(|_| "font file unavailable".to_string())?;
             if !meta.file_type().is_file() {
                 return Err("font path must be a regular file".into());
             }
             let remaining = crate::fonts::MAX_TOTAL_FONT_BYTES.saturating_sub(total);
             let limit = remaining.min(crate::fonts::MAX_FONT_FILE_BYTES) as u64;
-            let file = std::fs::File::open(&font.path).map_err(|_| "font file unavailable".to_string())?;
             let mut buf = Vec::new();
             file.take(limit + 1)
                 .read_to_end(&mut buf)

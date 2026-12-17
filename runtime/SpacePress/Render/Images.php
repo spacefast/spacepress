@@ -113,7 +113,7 @@ final class Images {
 			exit;
 		}
 		status_header( 200 );
-		if ( 'HEAD' !== $_SERVER['REQUEST_METHOD'] ) {
+		if ( 'HEAD' !== strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ) ) {
 			echo $bytes;
 		}
 		exit;

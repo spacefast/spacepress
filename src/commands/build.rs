@@ -510,7 +510,7 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     // The Space's look and public identity for a host's own UI and sign-in screen: no key without one.
     if let Some(style) = &built.schema.style {
         let sheet = format!("spacepress-app-{}/{}", built.schema.name, crate::theme::HOST_SHIPPED);
-        manifest["style"] = crate::theme::summary(style, &built.light_palette(), &sheet);
+        manifest["style"] = crate::theme::summary(style, &built.light_palette(), &sheet, &built.schema.bundled_fonts);
     }
     if let Some(meta) = &built.schema.meta {
         manifest["meta"] = meta.json();

@@ -571,7 +571,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         let _ = writeln!(
             out,
             "    'loginFonts' => {},",
-            crate::compile::php_json(&crate::style::login_fonts(style))
+            crate::compile::php_json(&crate::style::login_fonts(style, &schema.bundled_fonts))
         );
     }
     // `xmlrpc` is off by default (written only when enabled); `pings` is WordPress's own unless off.

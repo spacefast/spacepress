@@ -1324,27 +1324,33 @@ fn resolve_fonts(
     ext: &mut extract::Extracted,
     emit: bool,
 ) -> Result<(), Diag> {
-    let mut specs = ext
+    let config_specs = ext
         .schema
         .style
         .as_ref()
         .map(|s| s.font_bundle.clone())
         .unwrap_or_default();
-    if let Some(doc) = theme {
-        let from_theme =
-            crate::theme::local_font_faces(doc).map_err(|e| Diag::new(Span::NONE, e).phase(diag::Code::Schema))?;
-        specs.extend(from_theme);
-    }
-    if specs.is_empty() {
+    let theme_specs = if let Some(doc) = theme {
+        crate::theme::local_font_faces(doc).map_err(|e| Diag::new(Span::NONE, e).phase(diag::Code::Schema))?
+    } else {
+        Vec::new()
+    };
+    if config_specs.is_empty() && theme_specs.is_empty() {
         return Ok(());
     }
+    let theme_path = root.join(program.layout.theme_file());
+    let theme_dir = theme_path.parent().unwrap_or(root);
     let mut resolved = Vec::new();
     let mut total_bytes = 0usize;
-    for spec in &specs {
+    let local_entries = config_specs
+        .iter()
+        .map(|spec| (root, spec))
+        .chain(theme_specs.iter().map(|spec| (theme_dir, spec)));
+    for (base_dir, spec) in local_entries {
         let crate::style::FontSourceSpec::File { src, weight } = &spec.source else {
             continue;
         };
-        let path = root.join(src);
+        let path = base_dir.join(src);
         let bytes = program.project.read(&*program.fs, &path).map_err(|e| {
             Diag::new(Span::NONE, format!("bundled font `{src}` couldn't be read: {e}")).phase(diag::Code::Schema)
         })?;
@@ -1377,8 +1383,8 @@ fn resolve_fonts(
     }
     #[cfg(feature = "cli")]
     if emit {
-        let wpcom =
-            crate::fonts::fetch_wpcom_fonts(&specs).map_err(|e| Diag::new(Span::NONE, e).phase(diag::Code::Schema))?;
+        let wpcom = crate::fonts::fetch_wpcom_fonts(&config_specs)
+            .map_err(|e| Diag::new(Span::NONE, e).phase(diag::Code::Schema))?;
         for face in wpcom {
             total_bytes += face.bytes.len();
             if resolved.len() >= crate::fonts::MAX_BUNDLED_FACES || total_bytes > crate::fonts::MAX_TOTAL_FONT_BYTES {
@@ -1391,7 +1397,17 @@ fn resolve_fonts(
         }
     }
     #[cfg(not(feature = "cli"))]
-    let _ = emit;
+    if emit
+        && config_specs
+            .iter()
+            .any(|s| matches!(s.source, crate::style::FontSourceSpec::WpCom { .. }))
+    {
+        return Err(Diag::new(
+            Span::NONE,
+            "WordPress.com CDN entries in `style.fonts.bundle` require the native SpacePress CLI; use a local font file (`{ family, src }`) in WASM or host builds",
+        )
+        .phase(diag::Code::Schema));
+    }
 
     for face in resolved {
         let (file, hash) = crate::fonts::asset_filename(&face.family, &face.bytes, &face.ext);

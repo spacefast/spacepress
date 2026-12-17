@@ -120,10 +120,13 @@ final class ThemeStyles {
 			if ( null === $format ) {
 				continue;
 			}
-			$url   = \SpacePress\Assets::url( $file );
+			$url = \SpacePress\Assets::url( $file );
+			if ( '' === $url ) {
+				continue;
+			}
 			$style = ( 'italic' === ( $face['style'] ?? 'normal' ) ) ? 'italic' : 'normal';
 			$rule  = "@font-face{font-family:'" . $family . "';font-style:" . $style . ';font-display:swap;';
-			if ( is_string( $face['weight'] ?? null ) && '' !== $face['weight'] && preg_match( '/\A\d{3}(?: \d{3})?\z/', $face['weight'] ) === 1 ) {
+			if ( is_string( $face['weight'] ?? null ) && '' !== $face['weight'] && preg_match( '/\A(?:[1-9]\d{0,2}|1000)(?: (?:[1-9]\d{0,2}|1000))?\z/', $face['weight'] ) === 1 ) {
 				$rule .= 'font-weight:' . $face['weight'] . ';';
 			}
 			$rule .= "src:url('" . $url . "') format('" . $format . "');";

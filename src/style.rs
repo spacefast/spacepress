@@ -447,7 +447,7 @@ fn parse_font_bundle(value: &Value) -> Result<Vec<FontBundleSpec>, String> {
     Ok(out)
 }
 
-fn clean_font_family(raw: &str, what: &str) -> Result<String, String> {
+pub(crate) fn clean_font_family(raw: &str, what: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_matches(['\'', '"']).trim();
     if trimmed.is_empty()
         || trimmed.len() > 80
@@ -494,20 +494,27 @@ pub(crate) fn validate_font_src(src: &str, what: &str) -> Result<String, String>
     Ok(rel.to_string())
 }
 
-fn parse_font_weight(value: Option<&Value>, what: &str) -> Result<Option<String>, String> {
+pub(crate) fn parse_font_weight(value: Option<&Value>, what: &str) -> Result<Option<String>, String> {
     match value {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Number(n)) => {
-            let w = n.as_u64().filter(|w| (100..=900).contains(w));
+            let w = n.as_u64().filter(|w| (100..=1000).contains(w));
             w.map(|v| Some(v.to_string()))
-                .ok_or_else(|| format!("{what} must be an integer from 100 to 900"))
+                .ok_or_else(|| format!("{what} must be an integer from 100 to 1000"))
         }
         Some(Value::String(s)) => {
-            let parts: Vec<&str> = s.split_whitespace().collect();
+            let trimmed = s.trim();
+            if trimmed.eq_ignore_ascii_case("normal") {
+                return Ok(Some("400".to_string()));
+            }
+            if trimmed.eq_ignore_ascii_case("bold") {
+                return Ok(Some("700".to_string()));
+            }
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
             if matches!(parts.len(), 1 | 2)
                 && parts
                     .iter()
-                    .all(|p| p.parse::<u16>().is_ok_and(|w| (100..=900).contains(&w)))
+                    .all(|p| p.parse::<u16>().is_ok_and(|w| (100..=1000).contains(&w)))
             {
                 Ok(Some(parts.join(" ")))
             } else {
@@ -821,7 +828,7 @@ fn first_family(stack: &str) -> &str {
 
 /// What the sign-in screen loads for the style's fonts: one `fonts-api.wp.com` stylesheet per
 /// allowed family, and each slot's stack, which is the system fallback when its family isn't allowed.
-pub fn login_fonts(style: &Resolved) -> Value {
+pub fn login_fonts(style: &Resolved, bundled_fonts: &[crate::fonts::BundledFont]) -> Value {
     let mut stylesheets: Vec<String> = Vec::new();
     let mut families = serde_json::Map::new();
     for (slot, stack, fallback) in [
@@ -830,8 +837,7 @@ pub fn login_fonts(style: &Resolved) -> Value {
         ("mono", &style.mono, "ui-monospace, monospace"),
     ] {
         let family = first_family(stack);
-        let bundled = style
-            .font_bundle
+        let bundled = bundled_fonts
             .iter()
             .find(|b| b.family.eq_ignore_ascii_case(family))
             .map(|b| b.family.as_str());
@@ -1052,7 +1058,7 @@ mod tests {
             "mono": "\"Berkeley Mono\", monospace"
         } }))
         .resolve();
-        let fonts = login_fonts(&style);
+        let fonts = login_fonts(&style, &[]);
         assert_eq!(
             fonts["stylesheets"],
             json!([
@@ -1069,27 +1075,42 @@ mod tests {
             fonts["families"]["mono"], "ui-monospace, monospace",
             "a font the CDN doesn't serve falls back"
         );
-        let system = login_fonts(&Config::default().resolve());
+        let system = login_fonts(&Config::default().resolve(), &[]);
         assert_eq!(system["stylesheets"], json!([]));
         assert_eq!(system["families"]["sans"], "system-ui, -apple-system, sans-serif");
         // The same family in two slots loads once.
-        let inter = login_fonts(&config(json!({ "fonts": { "sans": "Inter", "heading": "Inter" } })).resolve());
+        let inter = login_fonts(
+            &config(json!({ "fonts": { "sans": "Inter", "heading": "Inter" } })).resolve(),
+            &[],
+        );
         assert_eq!(inter["stylesheets"].as_array().unwrap().len(), 1);
         assert_eq!(
             inter["families"]["heading"],
             "'Inter', system-ui, -apple-system, sans-serif"
         );
-        // Bundled fonts are served locally by ThemeStyles, so login_fonts skips the external CDN link.
+        // Bundled fonts are served locally by ThemeStyles, so login_fonts skips the external CDN link
+        // only when the family was actually bundled into the build.
+        let bundled_style = config(json!({
+            "fonts": {
+                "sans": "Geist, sans-serif",
+                "bundle": ["Geist", { "family": "Brand", "src": "./fonts/brand.woff2", "weight": "400 700" }]
+            }
+        }))
+        .resolve();
         let bundled = login_fonts(
-            &config(json!({
-                "fonts": {
-                    "sans": "Geist, sans-serif",
-                    "bundle": ["Geist", { "family": "Brand", "src": "./fonts/brand.woff2", "weight": "400 700" }]
-                }
-            }))
-            .resolve(),
+            &bundled_style,
+            &[crate::fonts::BundledFont {
+                family: "Geist".into(),
+                weight: Some("400 700".into()),
+                style: "normal".into(),
+                unicode_range: None,
+                file: "font-geist-1234567890ab.woff2".into(),
+                hash: "1234567890ab".into(),
+            }],
         );
         assert_eq!(bundled["stylesheets"], json!([]));
+        let unbundled = login_fonts(&bundled_style, &[]);
+        assert_eq!(unbundled["stylesheets"].as_array().unwrap().len(), 1);
         assert_eq!(
             bundled["families"]["sans"],
             "'Geist', system-ui, -apple-system, sans-serif"

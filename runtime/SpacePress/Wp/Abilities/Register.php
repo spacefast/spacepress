@@ -533,6 +533,8 @@ final class Register {
 				$columns     = $schema->collection( $collection )['columns'];
 				$op['shape'] = match ( $op['op'] ) {
 					'stage-block' => array( 'path' => array( 'type' => 'repeater' ) ),
+					'read-markdown' => array(),
+					'stage-markdown' => array( 'fields' => $columns ),
 					'create' => $columns,
 					'update', 'stage' => array(
 						'id'    => null,
@@ -651,6 +653,44 @@ final class Register {
 				'defer'       => true,
 				'call'        => static fn ( array $in ): array => array( 'GET', $item()( $in ), Invoke::listQuery( array_diff_key( $in, array( 'id' => 1 ) ) ), null ),
 			) + ( array() === $guard ? array() : array( 'guard' => true ) );
+			if ( \SpacePress\Wp\LiveMarkdown::enabled( $spec ) ) {
+				$ops[] = $base + array(
+					'name'        => "$app/$k-read-markdown",
+					'op'          => 'read-markdown',
+					'label'       => "Read $name as Markdown",
+					'description' => "Read one $name row of the $app_label app as lossless Markdown+JSX, with visible fields and YAML frontmatter. Pass id or slug, and staged: true to read the staged version.",
+					'input'       => JsonSchema::input(
+						array(
+							'id'     => $pk,
+							'staged' => array( 'type' => 'boolean' ),
+						) + ( is_string( $spec['slug'] ?? null ) ? array( 'slug' => array( 'type' => 'string' ) ) : array() ) + $locale
+					),
+					'output'      => array(
+						'type'       => 'object',
+						'required'   => array( 'id', 'format', 'fields', 'content', 'document' ),
+						'properties' => array(
+							'id'                      => JsonSchema::nullable( $pk ),
+							'slug'                    => array( 'type' => array( 'string', 'null' ) ),
+							'title'                   => array( 'type' => array( 'string', 'null' ) ),
+							\SpacePress\Wp\Rev::FIELD => array( 'type' => array( 'string', 'null' ) ),
+							'format'                  => array(
+								'type' => 'string',
+								'enum' => array( 'markdown' ),
+							),
+							'fields'                  => array( 'type' => 'object' ),
+							'content'                 => array( 'type' => array( 'string', 'null' ) ),
+							'document'                => array( 'type' => 'string' ),
+						),
+					),
+					'annotations' => array(
+						'readonly'   => true,
+						'idempotent' => true,
+					),
+					'rule'        => array( $rules['read'], 'read', "read $name" ),
+					'defer'       => true,
+					'run'         => static fn ( array $in ): array => \SpacePress\Wp\LiveMarkdown::read_ability( $name, $in, Invoke::viewer() ),
+				);
+			}
 		}
 		if ( $api['create'] ?? true ) {
 			$ops[] = $base + array(
@@ -928,6 +968,34 @@ final class Register {
 				$version,
 				array(),
 				static fn ( int|string $id, array $in, \SpacePress\Viewer $viewer ): array => \SpacePress\Wp\Staged::stage_block( $name, $id, $in, $viewer )
+			);
+		}
+		if ( \SpacePress\Wp\LiveMarkdown::enabled( $spec ) ) {
+			$markdown_version                           = $version;
+			$markdown_version['properties']['format']   = array(
+				'type' => 'string',
+				'enum' => array( 'markdown' ),
+			);
+			$markdown_version['properties']['document'] = array( 'type' => 'string' );
+			$markdown_version['required'][]             = 'format';
+			$markdown_version['required'][]             = 'document';
+			$blocks[]                                   = $op(
+				'stage-markdown',
+				'stage-markdown',
+				"Stage a Markdown change to $name",
+				"Stage a Markdown+JSX change to one $name row of the $app_label app for review. Send the _rev of the version you read and updated Markdown+JSX content (with optional title, fields, or full YAML frontmatter document). Live content stays unchanged until promoted.",
+				JsonSchema::input(
+					array(
+						'id'       => $pk,
+						'content'  => array( 'type' => 'string' ),
+						'document' => array( 'type' => 'string' ),
+						'fields'   => JsonSchema::patch( $spec ),
+					) + ( is_string( $spec['title'] ?? null ) ? array( 'title' => array( 'type' => 'string' ) ) : array() ) + $guard,
+					array( 'id', \SpacePress\Wp\Rev::FIELD )
+				),
+				$markdown_version,
+				array( 'idempotent' => true ),
+				static fn ( int|string $id, array $in, \SpacePress\Viewer $viewer ): array => \SpacePress\Wp\LiveMarkdown::stage_ability( $name, $id, $in, $viewer )
 			);
 		}
 

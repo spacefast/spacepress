@@ -18,6 +18,20 @@ require __DIR__ . '/harness.php';
 $schema  = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
 // Preserve a pre-existing, authored editingDescribe action on a runtime upgrade.
 $schema['actions']['editingDescribe'] = $schema['actions']['publishedCount'];
+$schema['blocks']                     = array(
+	'blog/callout' => array(
+		'tag'        => 'Callout',
+		'component'  => 'components/Callout.tsx#Callout',
+		'attributes' => array(
+			'type' => array(
+				'type' => 'string',
+				'enum' => array( 'info', 'warning' ),
+			),
+		),
+		'required'   => array( 'type' ),
+		'children'   => true,
+	),
+);
 $wp      = wpSite(
 	'abilities',
 	array(
@@ -113,6 +127,65 @@ problem(
 );
 $wp->actAs( null );
 eq( 'and its own errors come back as SpacePress problems', $problem( static fn () => Call::run( 'blog/posts-create', new JsObject( array( 'title' => 'x' ) ) ) ), '401 unauthenticated' );
+
+// WordPress 7.2 Markdown abilities via Call::run and REST /wp-abilities/v1/abilities/.../run.
+$wp->actAs( 'editor' );
+$md_created = Call::run(
+	'blog/posts-create',
+	new JsObject(
+		array(
+			'title'  => 'Ability Markdown Post',
+			'slug'   => 'ability-markdown-post',
+			'body'   => \SpacePress\Sync\Markdown::toBlocks( "## Intro\n\n<Callout type=\"info\">\nHello **world**.\n</Callout>\n" ),
+			'status' => 'draft',
+		)
+	)
+);
+$md_id      = $md_created->p['id'];
+$md_read    = Call::run( 'blog/posts-read-markdown', new JsObject( array( 'id' => $md_id ) ) );
+check(
+	'blog/posts-read-markdown via Call::run returns lossless Markdown+JSX and frontmatter',
+	$md_read instanceof JsObject
+		&& 'markdown' === ( $md_read->p['format'] ?? null )
+		&& 'Ability Markdown Post' === ( $md_read->p['title'] ?? null )
+		&& 'ability-markdown-post' === ( $md_read->p['slug'] ?? null )
+		&& str_contains( (string) ( $md_read->p['content'] ?? '' ), '<Callout type="info">' )
+		&& ! str_contains( (string) ( $md_read->p['content'] ?? '' ), '<!-- wp:paragraph' ),
+	$md_read
+);
+$rest_read = new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/blog/posts-read-markdown/run' );
+$rest_read->set_query_params( array( 'input' => array( 'slug' => 'ability-markdown-post' ) ) );
+$rest_read_resp = rest_do_request( $rest_read );
+eq( 'GET /wp-abilities/v1/abilities/blog/posts-read-markdown/run works by slug', array( $rest_read_resp->get_status(), $rest_read_resp->get_data()['id'] ?? null ), array( 200, $md_id ) );
+$rest_stage = new WP_REST_Request( 'POST', '/wp-abilities/v1/abilities/blog/posts-stage-markdown/run' );
+$rest_stage->set_header( 'Content-Type', 'application/json' );
+$rest_stage->set_body(
+	wp_json_encode(
+		array(
+			'input' => array(
+				'id'      => $md_id,
+				'_rev'    => $md_read->p['_rev'],
+				'content' => "## Revised\n\n<Callout type=\"warning\">\nChanged.\n</Callout>\n",
+			),
+		)
+	)
+);
+$rest_stage_resp = rest_do_request( $rest_stage );
+$rest_stage_data = json_decode( (string) wp_json_encode( $rest_stage_resp->get_data() ), true );
+check(
+	'POST /wp-abilities/v1/abilities/blog/posts-stage-markdown/run stages Markdown+JSX via REST',
+	200 === $rest_stage_resp->get_status()
+		&& 'markdown' === ( $rest_stage_data['format'] ?? null )
+		&& str_contains( (string) ( $rest_stage_data['row']['body'] ?? '' ), '## Revised' ),
+	$rest_stage_data
+);
+// Unauthorized caller cannot read a draft via blog/posts-read-markdown or stage via blog/posts-stage-markdown.
+$wp->actAs( 'subscriber' );
+eq( 'subscriber cannot read draft via blog/posts-read-markdown (404)', $problem( static fn () => Call::run( 'blog/posts-read-markdown', new JsObject( array( 'id' => $md_id ) ) ) ), '404 not_found' );
+eq( 'subscriber cannot stage via blog/posts-stage-markdown (404)', $problem( static fn () => Call::run( 'blog/posts-stage-markdown', new JsObject( array( 'id' => $md_id, '_rev' => $md_read->p['_rev'], 'content' => 'Nope' ) ) ) ), '404 not_found' );
+eq( 'subscriber does not see blog/posts-stage-markdown on GET /wp-abilities/v1/abilities/<name>', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/blog/posts-stage-markdown' ) )->get_status(), 404 );
+$wp->actAs( null );
+eq( 'anonymous cannot read draft via blog/posts-read-markdown (404)', $problem( static fn () => Call::run( 'blog/posts-read-markdown', new JsObject( array( 'id' => $md_id ) ) ) ), '404 not_found' );
 
 // Core's content abilities read posts without a kind's access rules or field permissions, so a kind
 // is never exposed to them, whatever another plugin's register_post_type_args filter asks.

@@ -220,3 +220,76 @@ fn disconnected_aliases_keep_independent_widening_limits() {
     assert_eq!(solved.large_aliases.len(), LARGE_COMPONENT_ABOVE + 1);
     assert!(solved.large_aliases.iter().all(|binding| binding.start >= 1000));
 }
+
+#[test]
+fn call_summaries_keep_hidden_writes_but_expose_only_caller_visible_places() {
+    let (owner, callee, other, event) = (span(1), span(2), span(3), span(4));
+    let (parameter, argument, local, hidden, captured, global) =
+        (span(5), span(6), span(7), span(8), span(9), span(10));
+    let mut graph = Graph {
+        max_depth: 4,
+        ..Graph::default()
+    };
+    graph.bindings.extend([
+        (parameter, callee),
+        (argument, owner),
+        (local, callee),
+        (hidden, other),
+        (captured, other),
+    ]);
+    graph.captured.insert(captured);
+    graph.external.insert(hidden);
+    graph.functions.insert(callee, vec![Place::new(parameter)]);
+    graph.calls.push(Call {
+        receiver: None,
+        callee: Place::new(callee),
+        construction: None,
+        args: vec![Some(Place::new(argument))],
+        spreads: IndexSet::new(),
+        result: Place::new(event),
+        owner,
+        span: event,
+        prior: IndexSet::new(),
+    });
+
+    let mut solved = Solved::default();
+    let field_write = |binding| Place::new(binding).at(field("value"));
+    graph.record(EffectSet::FunctionWrites, callee, Place::new(parameter));
+    graph.record(EffectSet::FunctionWrites, callee, field_write(local));
+    graph.record(EffectSet::FunctionWrites, callee, field_write(hidden));
+    graph.call_summaries(&mut solved, &[(0, callee)]);
+    assert!(solved.external_touched.contains(&event));
+    assert!(graph.write_events[&event].order.is_empty());
+
+    // A later pass may project a new place, or reach a capture via a return-slot bridge.
+    let bridge = Place::new(captured).at(Step::Result);
+    for place in [
+        field_write(parameter),
+        field_write(global),
+        bridge.clone(),
+        field_write(captured),
+    ] {
+        graph.record(EffectSet::FunctionWrites, callee, place.clone());
+        graph.record(EffectSet::FunctionNumeric, callee, place);
+    }
+    graph.call_summaries(&mut solved, &[(0, callee)]);
+    let places = |ids: &IdSet| {
+        ids.order
+            .iter()
+            .map(|&id| graph.places[id as usize].clone())
+            .collect::<Vec<_>>()
+    };
+    let visible = vec![field_write(argument), field_write(global), field_write(captured)];
+    assert_eq!(places(&graph.events[&event]), visible);
+    assert_eq!(places(&graph.write_events[&event]), visible);
+    assert_eq!(
+        places(&graph.function_writes[&owner]),
+        vec![
+            field_write(hidden),
+            field_write(argument),
+            field_write(global),
+            bridge,
+            field_write(captured)
+        ]
+    );
+}

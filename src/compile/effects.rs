@@ -1006,9 +1006,29 @@ fn unread<T>(set: &IndexSet<T>, from: usize, to: usize) -> impl Iterator<Item = 
     set.get_range(from..to).into_iter().flat_map(|slice| slice.iter())
 }
 
+/// Immutable facts used while projecting a place through calls and aliases.
+struct PlaceInfo {
+    owner: Option<Span>,
+    captured: bool,
+    result: bool,
+    external: bool,
+    may_widen: bool,
+}
+
+impl PlaceInfo {
+    /// Only locals, captures and module data are visible. A return-slot bridge
+    /// is internal even when it starts at a captured binding.
+    fn visible_to(&self, owner: Span) -> bool {
+        !self.result && (self.captured || self.owner.is_none_or(|binding| binding == owner))
+    }
+}
+
 /// How far each solver rule has read the growing sets, so a pass only reads new facts.
 #[derive(Default)]
 struct Solved {
+    /// Visibility never changes after linking. Store it by place number so repeated
+    /// aliases and call summaries don't need to hash the same binding on every visit.
+    info: Vec<PlaceInfo>,
     viewed_incoming: usize,
     viewed_incoming_writes: usize,
     numeric_from: IndexMap<Span, usize>,
@@ -1270,14 +1290,6 @@ struct Graph {
     /// that alias expansion adds a binding whose group runs away within a pass (`RUNAWAY_ABOVE`);
     /// that solve then ends with the binding among those to widen.
     widened: IndexMap<Span, Widening>,
-}
-
-/// What a callee's summary place means to a caller.
-enum CallerEffects {
-    /// The place the callee wrote is visible to the caller as it is.
-    Same,
-    /// The caller's places for it: arguments with the parameter's suffix, or none for the callee's locals.
-    Mapped(Vec<Place>),
 }
 
 #[derive(Clone, Copy)]
@@ -2637,34 +2649,24 @@ impl Graph {
         bindings
     }
 
-    fn caller_effects(&self, function: Span, bindings: &[(Option<Place>, Place)], effect: &Place) -> CallerEffects {
-        if self.functions[&function]
-            .iter()
-            .any(|param| param.binding == effect.binding)
-        {
-            CallerEffects::Mapped(
-                bindings
-                    .iter()
-                    .filter_map(|(argument, parameter)| {
-                        if parameter.binding != effect.binding {
-                            return None;
-                        }
-                        let suffix = projected_suffix(&effect.path, &parameter.path)?;
-                        // Assigning a parameter or a fresh rest slot cannot replace
-                        // the caller's binding.
-                        if suffix.is_empty() {
-                            return None;
-                        }
-                        let mut target = argument.as_ref()?.clone();
-                        target.path.extend_from_slice(suffix);
-                        Some(derived(target, self.max_depth, &self.widened))
-                    })
-                    .collect(),
-            )
-        } else if self.bindings.get(&effect.binding) != Some(&function) {
-            CallerEffects::Same
-        } else {
-            CallerEffects::Mapped(Vec::new())
+    /// Map a callee's parameter write back to the corresponding argument. Assigning
+    /// a parameter or a fresh rest slot cannot replace the caller's binding.
+    fn project_parameter(
+        &self,
+        bindings: &[(Option<Place>, Place)],
+        effect: &Place,
+        out: &mut Vec<std::result::Result<Id, Place>>,
+    ) {
+        for (argument, parameter) in bindings {
+            if parameter.binding == effect.binding
+                && let Some(suffix) = projected_suffix(&effect.path, &parameter.path)
+                && !suffix.is_empty()
+                && let Some(target) = argument
+            {
+                let mut target = target.clone();
+                target.path.extend_from_slice(suffix);
+                out.push(Err(derived(target, self.max_depth, &self.widened)));
+            }
         }
     }
 
@@ -2704,6 +2706,7 @@ impl Graph {
             alias.path.extend_from_slice(suffix);
             targets.push(intern(&mut self.places, derived(alias, self.max_depth, &self.widened)));
         }
+        self.index_places(&mut solved.info);
         let targets: Rc<[Id]> = targets.into();
         if solved.alias_targets.len() <= index {
             solved.alias_targets.resize(index + 1, None);
@@ -2713,14 +2716,19 @@ impl Graph {
         targets
     }
 
-    /// Whether `place` can be queried from `owner` (local to `owner`, captured, or module-level data,
-    /// excluding internal `Step::Result` return-slot bridges).
-    fn visible_to_owner(&self, id: Id, owner: Span) -> bool {
-        let place = &self.places[id as usize];
-        if matches!(place.path.first(), Some(Step::Result)) {
-            return false;
+    /// Extend the index whenever a solver rule can intern new places.
+    fn index_places(&self, info: &mut Vec<PlaceInfo>) {
+        if info.len() == self.places.len() {
+            return;
         }
-        self.bindings.get(&place.binding).is_none_or(|&b| b == owner) || self.captured.contains(&place.binding)
+        info.extend(unread(&self.places, info.len(), self.places.len()).map(|p| PlaceInfo {
+            owner: self.bindings.get(&p.binding).copied(),
+            captured: self.captured.contains(&p.binding),
+            result: matches!(p.path.first(), Some(Step::Result)),
+            external: !p.path.is_empty() && self.external.contains(&p.binding),
+            // More bindings may widen during this pass. The widening check handles those.
+            may_widen: p.path.len() > 1 && !self.widened.contains_key(&p.binding),
+        }));
     }
 
     fn widen_alias_group(
@@ -2730,9 +2738,12 @@ impl Graph {
         solved: &mut Solved,
         runaway: &mut IndexMap<Span, Widening>,
     ) {
+        if !solved.info[alias as usize].may_widen {
+            return;
+        }
         let p = &self.places[alias as usize];
         let binding = p.binding;
-        if p.path.len() <= 1 || self.widened.contains_key(&binding) {
+        if runaway.contains_key(&binding) {
             return;
         }
         let group = groups.entry(binding).or_default();
@@ -2799,7 +2810,7 @@ impl Graph {
                     }
                     pending.push(alias);
                     let p = &self.places[alias as usize];
-                    if self.visible_to_owner(alias, owner) {
+                    if solved.info[alias as usize].visible_to(owner) {
                         set.insert(alias);
                     } else if check_hidden_escapes && !p.path.is_empty() {
                         let is_escaped = solved.escaped_by_binding.get(&p.binding).is_some_and(|escapes| {
@@ -2981,6 +2992,7 @@ impl Graph {
     fn call_summaries(&mut self, solved: &mut Solved, edges: &[(usize, Span)]) {
         let max_depth = self.max_depth;
         let widened = &self.widened;
+        self.index_places(&mut solved.info);
         for &edge in edges {
             let (index, function) = edge;
             let call = &self.calls[index];
@@ -3073,6 +3085,7 @@ impl Graph {
             let [incoming, incoming_writes] = views;
             // A summary place below a parameter maps to the argument; a place the callee doesn't
             // own passes through as the same place number.
+            let parameters = &self.functions[&function];
             let mut numeric = Vec::new();
             let mut writes = Vec::new();
             for (summaries, cursor, out) in [
@@ -3081,9 +3094,11 @@ impl Graph {
             ] {
                 if let Some(summary) = summaries.get(&function) {
                     for &id in summary.unread(*cursor, summary.len()) {
-                        match self.caller_effects(function, &bindings, &self.places[id as usize]) {
-                            CallerEffects::Same => out.push(Ok(id)),
-                            CallerEffects::Mapped(places) => out.extend(places.into_iter().map(Err)),
+                        let effect = &self.places[id as usize];
+                        if parameters.iter().any(|param| param.binding == effect.binding) {
+                            self.project_parameter(&bindings, effect, out);
+                        } else if solved.info[id as usize].owner != Some(function) {
+                            out.push(Ok(id));
                         }
                     }
                     *cursor = summary.len();
@@ -3098,27 +3113,40 @@ impl Graph {
             };
             let numeric: Vec<Id> = numeric.into_iter().map(&mut number).collect();
             let writes: Vec<Id> = writes.into_iter().map(&mut number).collect();
-            for id in numeric {
-                if self.visible_to_owner(id, owner) {
-                    self.events.entry(span).or_default().insert(id);
+            self.index_places(&mut solved.info);
+            // A call may forward thousands of places. Resolve its summary and event
+            // once per set, and only create the event if a place reaches it.
+            for (mut ids, summaries, events, is_write) in [
+                (numeric, &mut self.function_numeric, &mut self.events, false),
+                (writes, &mut self.function_writes, &mut self.write_events, true),
+            ] {
+                if ids.is_empty() {
+                    continue;
                 }
-                self.function_numeric.entry(owner).or_default().insert(id);
-                if solved.numeric_seen.insert(id) {
-                    self.numeric.insert(self.places[id as usize].clone());
+                let summary = summaries.entry(owner).or_default();
+                let mut external = false;
+                ids.retain(|&id| {
+                    summary.insert(id);
+                    if !is_write && solved.numeric_seen.insert(id) {
+                        self.numeric.insert(self.places[id as usize].clone());
+                    }
+                    let info = &solved.info[id as usize];
+                    let visible = info.visible_to(owner);
+                    if is_write && !visible && !external {
+                        external = info.external
+                            || (solved.global_escaped.contains(id) && !self.places[id as usize].path.is_empty());
+                    }
+                    visible
+                });
+                if external {
+                    solved.external_touched.insert(span);
                 }
-            }
-            for id in writes {
-                if self.visible_to_owner(id, owner) {
-                    self.write_events.entry(span).or_default().insert(id);
-                } else {
-                    let p = &self.places[id as usize];
-                    if !p.path.is_empty() && (self.external.contains(&p.binding) || solved.global_escaped.contains(id))
-                    {
-                        self.write_events.entry(span).or_default();
-                        solved.external_touched.insert(span);
+                if external || !ids.is_empty() {
+                    let event = events.entry(span).or_default();
+                    for id in ids {
+                        event.insert(id);
                     }
                 }
-                self.function_writes.entry(owner).or_default().insert(id);
             }
         }
     }
@@ -3751,9 +3779,10 @@ impl Graph {
                     EffectSet::WriteEvents => &mut self.write_events,
                 } = taken;
                 if matches!(set, EffectSet::FunctionWrites) {
+                    self.index_places(&mut solved.info);
                     // For self-recursive calls or closures calling an enclosing function that owns
-                    // captured bindings, `caller_effects` drops callee-owned places, but hidden
-                    // `CallerEffects::Same` entries in the callee summary can propagate forward
+                    // captured bindings, `call_summaries` drops callee-owned places, but hidden
+                    // non-local entries in the callee summary can propagate forward
                     // (including through depth clamping) to caller-visible callee bindings.
                     let captured_owners: IndexSet<Span> = self
                         .captured
@@ -3781,8 +3810,8 @@ impl Graph {
                                     .iter()
                                     .copied()
                                     .filter(|&id| {
-                                        self.bindings.get(&self.places[id as usize].binding) != Some(&function)
-                                            && !self.visible_to_owner(id, owner)
+                                        solved.info[id as usize].owner != Some(function)
+                                            && !solved.info[id as usize].visible_to(owner)
                                     })
                                     .collect();
                                 (seeds, summary.len())
@@ -3931,9 +3960,15 @@ impl Graph {
         let expression_writes = summaries(&self.expression_events);
         let loop_writes = summaries(&self.loop_events);
         let mut binding_writes: IndexMap<Span, IndexSet<Vec<Step>>> = IndexMap::new();
+        // A place can occur in many summaries. Clone its path only on the first
+        // occurrence in a reachable function, retaining summary traversal order.
+        let mut indexed = IdSet::default();
         for (owner, paths) in &self.function_writes {
             if self.reachable.contains(owner) {
                 for id in &paths.order {
+                    if !indexed.insert(*id) {
+                        continue;
+                    }
                     let p = &self.places[*id as usize];
                     binding_writes.entry(p.binding).or_default().insert(p.path.clone());
                 }
@@ -4143,6 +4178,7 @@ mod tests {
                 };
                 let alias = Place::new(binding).at(field(&index.to_string())).at(step);
                 let alias = intern(&mut graph.places, alias);
+                graph.index_places(&mut solved.info);
                 graph.widen_alias_group(alias, &mut groups, &mut solved, &mut runaway);
                 if index == LARGE_GROUP_ABOVE {
                     assert_eq!(!runaway.is_empty(), large);

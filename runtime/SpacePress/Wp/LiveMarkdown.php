@@ -619,7 +619,7 @@ final class LiveMarkdown {
 			$patch = self::merge_document( $spec, $patch, $document );
 		}
 		if ( array_key_exists( $content_col, $patch ) && is_string( $patch[ $content_col ] ) ) {
-			$pointer              = $content_pointer ?? ( $from_document ? '/document' : HttpError::seg( $content_col ) );
+			$pointer               = $content_pointer ?? ( $from_document ? '/document' : HttpError::seg( $content_col ) );
 			$patch[ $content_col ] = self::to_blocks( $patch[ $content_col ], $pointer );
 		}
 

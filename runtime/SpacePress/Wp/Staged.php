@@ -185,8 +185,8 @@ final class Staged {
 
 					return $raw;
 				};
-				$unpacked = false;
-				$admitted = null === $viewer;
+				$unpacked    = false;
+				$admitted    = null === $viewer;
 				if ( ! $writer && null !== $viewer ) {
 					$rule = Access::collectionRules( $spec )['update'];
 					try {

@@ -32,6 +32,8 @@ final class Purges {
 
 	/** @var array<string, true> paths this request's writes changed */
 	private static array $paths = array();
+	/** @var list<\Closure(): list<string>> read-index lookups waiting for commit */
+	private static array $lookups = array();
 	/** @var array<int, list<string>> post id → its URLs before this write */
 	private static array $before = array();
 	/** @var array<int, true> saves EditorSave::end collected; their wp_after_insert_post callback skips */
@@ -260,7 +262,7 @@ final class Purges {
 			$path           = ( $parts['path'] ?? '/' ) . ( isset( $parts['query'] ) && '' !== $parts['query'] ? '?' . $parts['query'] : '' );
 			$paths[ $path ] = true;
 			$bare           = (string) ( $parts['path'] ?? '/' );
-			if ( ! self::feed( $url ) && ! preg_match( '#/llms\.txt$|\.md$|/wp-sitemap[^/]*\.xml$#', $bare ) ) {
+			if ( ! \SpacePress\Render\Images::managed( $path ) && ! self::feed( $url ) && ! preg_match( '#/llms\.txt$|\.md$|/wp-sitemap[^/]*\.xml$#', $bare ) ) {
 				$twin = MarkdownTwins::twin( $path );
 				$paths[ (string) ( wp_parse_url( $twin, PHP_URL_PATH ) ?? $twin ) . ( isset( $parts['query'] ) && '' !== $parts['query'] ? '?' . $parts['query'] : '' ) ] = true;
 			}
@@ -333,18 +335,22 @@ final class Purges {
 	 * `sp/app/` pages whose recorded reads a write changed (Render\Cache, inside the write's
 	 * transaction): announced with the rest. `/llms.txt` lists content, not pages, and isn't added.
 	 *
-	 * @param list<string> $urls
+	 * @param list<string>|\Closure(): list<string> $urls
 	 */
-	public static function recorded( array $urls ): void {
+	public static function recorded( array|\Closure $urls ): void {
 		$plugin = Plugin::instance();
 		if ( null !== $plugin && self::listening() ) {
+			if ( $urls instanceof \Closure ) {
+				self::$lookups[] = $urls;
+				$urls            = array();
+			}
 			self::add( $plugin, $urls, false );
 		}
 	}
 
 	/** @param list<string> $urls */
 	private static function add( Plugin $plugin, array $urls, bool $content = true ): void {
-		if ( array() === $urls ) {
+		if ( array() === $urls && array() === self::$lookups ) {
 			return;
 		}
 		if ( $content ) {
@@ -363,6 +369,7 @@ final class Purges {
 			$connection->onRollback(
 				static function (): void {
 					self::$paths      = array();
+					self::$lookups    = array();
 					self::$everything = false;
 					self::$scheduled  = false;
 				}
@@ -376,12 +383,29 @@ final class Purges {
 
 	/** Announce what this request's committed writes changed, once. */
 	public static function flush(): void {
+		if ( array() !== self::$lookups ) {
+			try {
+				// Stop renders that started before the commit before reading the index.
+				// Renders that published earlier are now visible to the primary lookup.
+				\SpacePress\Render\ImageCache::purge( array() );
+				foreach ( self::$lookups as $lookup ) {
+					foreach ( self::paths( $lookup() ) as $path ) {
+						self::$paths[ $path ] = true;
+					}
+				}
+			} catch ( \Throwable $error ) {
+				// The edit has committed. An unknown read set requires a whole-host purge.
+				error_log( 'SpacePress purge lookup failed: ' . $error::class );
+				self::$everything = true;
+			}
+			self::$lookups = array();
+		}
 		$paths            = array_keys( self::$paths );
 		$everything       = self::$everything;
 		self::$paths      = array();
 		self::$scheduled  = false;
 		self::$everything = false;
-		if ( array() !== $paths && self::listening() ) {
+		if ( ( $everything || array() !== $paths ) && self::listening() ) {
 			$paths = $everything || count( $paths ) > self::PURGE_LIMIT ? array( '/*' ) : $paths;
 			\SpacePress\Render\Prebuilt::stale(
 				$paths,

@@ -56,7 +56,7 @@ export async function viteAddress({ site, local, host, listen, port, ping, token
 export const launcherMap = (entries, paths) => Object.fromEntries(Object.entries(entries)
   .flatMap(([name, entry]) => name in paths ? entry.scripts.map((launcher) => [launcher, paths[name]]) : []));
 
-export async function startFrontend(project, managed, { site, local, host, listen, watch, write }) {
+export async function startFrontend(project, managed, { site, local, host, listen, watch, write, nativeProxy = false }) {
   const mu = join(managed.owner.site, 'wp-content/mu-plugins/spacepress-frontend.php');
   const state = join(dirname(mu), 'spacepress-frontend/launchers.json');
   if (managed.owner.frontendMu) await write(state, null);
@@ -99,7 +99,8 @@ export async function startFrontend(project, managed, { site, local, host, liste
     root: project, dir: process.env.SP_FRONTEND_DIR, host, site, frameworks: settings.frameworks, entries: Object.fromEntries(entries),
     // The port of the last start, so a proxy pointed at it stays right; another when it is taken.
     port: managed.owner.frontendPort ?? 0,
-    reach: (vite) => viteAddress({ site, local, host, listen, ...vite }),
+    // The local Rust listener serves Vite on the site origin, including its HMR socket.
+    reach: (vite) => nativeProxy ? '' : viteAddress({ site, local, host, listen, ...vite }),
   });
   if (managed.owner.frontendPort !== server.port) {
     managed.owner.frontendPort = server.port;
@@ -118,6 +119,7 @@ export async function startFrontend(project, managed, { site, local, host, liste
   try {
     await publish();
     return {
+      port: server.port,
       // Every recorded entry is served from its source, so the compiler need not rebuild the
       // bundle on each save. An entry with no launcher (a stylesheet entry) still loads as built.
       serving: Object.values(settings.entries).every((entry) => entry.scripts.length > 0),

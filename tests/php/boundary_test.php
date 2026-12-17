@@ -91,7 +91,9 @@ PHP
 );
 
 $root    = realpath( __DIR__ . '/../../runtime' );
-$offline = 'SpacePress/Deployment/Local.php';
+// The offline WP-CLI runner and the host-configured image renderer each
+// have one launch site. Keep every other process and engine call forbidden.
+$runners = array( 'SpacePress/Deployment/Local.php', 'SpacePress/Render/ImageRenderer.php' );
 $files   = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS ) );
 foreach ( $files as $file ) {
 	if ( ! $file->isFile() || $file->getExtension() !== 'php' ) {
@@ -99,7 +101,7 @@ foreach ( $files as $file ) {
 	}
 	$relative = substr( $file->getPathname(), strlen( $root ) + 1 );
 	$php      = file_get_contents( $file->getPathname() );
-	eq( $relative . ' process boundary', processCalls( $php ), $relative === $offline ? array( 'proc_open' ) : array() );
+	eq( $relative . ' process boundary', processCalls( $php ), in_array( $relative, $runners, true ) ? array( 'proc_open' ) : array() );
 	$engines = array_filter(
 		token_get_all( $php ),
 		static fn ( $token ) => is_array( $token )

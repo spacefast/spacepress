@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
+use SpacePress\Render\Images;
 use SpacePress\Validator;
 
 /**
@@ -16,7 +17,7 @@ use SpacePress\Validator;
  * - `public/` holds untouched root-URL files symlinked into the document root pointing into
  *   `wp-content/`. `metadata.scripts` appends `?spv=<hash>` from `sp/app/public-files.json`.
  * - PHP answers on `do_parse_request` for what is not linked: `/.well-known/*` (so it works even on
- *   hosts with a read-only document root), a child whose parent directory shadows a literal app
+ *   hosts with a read-only document root), a child whose parent directory shadows an app
  *   route, the top-level `index.html` at `/index.html` (never linked, so `/` stays WordPress's
  *   home page under the web server's DirectoryIndex), and shipped files under generated frontend
  *   asset directories (`spacepress-assets/`, `spacepress-styles/`, `typedpress-styles/`) kept out
@@ -88,7 +89,7 @@ final class PublicFiles {
 				0
 			);
 		}
-		// Sync root symlinks whenever the public manifest, source, root, literal routes, or policy change.
+		// Sync root symlinks whenever the public manifest, source, root, routes, or policy change.
 		// Only live builds (never unactivated managed candidates or inspect runs) sync on `init`.
 		if ( ! Runtime::inspecting() ) {
 			add_action(
@@ -270,7 +271,7 @@ final class PublicFiles {
 		return $plugin->dir . '/public';
 	}
 
-	/** Sync root symlinks when the manifest, source, root, literal routes, or policy changed (or removals are pending). */
+	/** Sync root symlinks when the manifest, source, root, routes, or policy changed (or removals are pending). */
 	private static function maybe_sync_symlinks( Plugin $plugin ): void {
 		// No public files and no option recorded: nothing to link or clean up. The option is always
 		// written autoloaded, so its absence is known from the autoloaded options without a query
@@ -343,7 +344,7 @@ final class PublicFiles {
 		return $maps[ $dir ];
 	}
 
-	/** Fingerprint of reserved paths and literal app routes that affect symlink eligibility. */
+	/** Fingerprint of reserved paths and app routes that affect symlink eligibility. */
 	private static function routes_fingerprint( \SpacePress\Schema $schema ): string {
 		$app = $schema->app();
 		if ( is_array( $app ) && is_string( $app['routesFingerprint'] ?? null ) && '' !== $app['routesFingerprint'] ) {
@@ -351,7 +352,7 @@ final class PublicFiles {
 		}
 		$reserved = $schema->reserved();
 		sort( $reserved );
-		$literals = array();
+		$literals = array_values( $app['imagePaths'] ?? array() );
 		if ( is_array( $app ) ) {
 			foreach ( $app['routes'] ?? array() as $route ) {
 				$pattern = (string) ( $route['pattern'] ?? '' );
@@ -379,7 +380,7 @@ final class PublicFiles {
 	 * `public/` files under `wp-content/`, so direct requests like `/logo.svg` or `/files/blog.json`
 	 * are served directly by the web server without booting PHP. Skipped on multisite or when the
 	 * document root is not writable. Never overwrites existing non-symlink files, never links
-	 * top-level `index.html`, never creates directories that shadow literal app routes, and cleans
+	 * top-level `index.html`, never creates directories that shadow app routes, and cleans
 	 * up stale symlinks from previous builds.
 	 */
 	public static function syncSymlinks( Plugin $plugin ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -425,7 +426,7 @@ final class PublicFiles {
 					continue;
 				}
 				$page_path = '/' . ( str_ends_with( $lower, '/index.html' ) ? substr( $rel, 0, -strlen( '/index.html' ) ) : $rel );
-				if ( self::literal_page( $schema, $page_path ) || self::parent_shadows_literal_page( $schema, $rel ) ) {
+				if ( self::route_owns_path( $schema, $page_path ) || self::parent_shadows_route( $schema, $rel ) ) {
 					continue;
 				}
 				$real = realpath( $source_top . '/' . $rel );
@@ -728,7 +729,7 @@ final class PublicFiles {
 			return null;
 		}
 		$req_path = self::request_path();
-		if ( null === $req_path || self::literal_page( $plugin->schema, $req_path ) ) {
+		if ( null === $req_path || self::route_owns_path( $plugin->schema, $req_path ) ) {
 			return null;
 		}
 		$well_known = self::well_known_file( $plugin->dir . '/public', $req_path );
@@ -773,7 +774,7 @@ final class PublicFiles {
 	/**
 	 * Resolves a `public/` file the document root has no link for: the top-level `index.html` (or
 	 * `index.htm`), asked for by name, a shipped generated frontend asset path (for cached HTML or
-	 * saved links to older root URLs), or a file whose parent directory shadows a literal app route.
+	 * saved links to older root URLs), or a file whose parent directory shadows an app route.
 	 *
 	 * @return ?array{file: string, immutable: bool}
 	 */
@@ -786,7 +787,7 @@ final class PublicFiles {
 		// that names the file (`/index.html`) reaches it.
 		$root_index = in_array( strtolower( $rel ), array( 'index.html', 'index.htm' ), true ) && ! str_ends_with( $path, '/' );
 		$generated  = self::is_generated_asset_path( $rel );
-		if ( ! $root_index && ! $generated && ! self::parent_shadows_literal_page( $plugin->schema, $rel ) ) {
+		if ( ! $root_index && ! $generated && ! self::parent_shadows_route( $plugin->schema, $rel ) ) {
 			return null;
 		}
 		$public_dir = self::publicDir( $plugin ) ?? ( $plugin->dir . '/public' );
@@ -810,14 +811,14 @@ final class PublicFiles {
 		);
 	}
 
-	/** Whether any parent directory prefix of `$rel` (e.g. `docs` for `docs/guide.pdf`) matches a literal app route. */
-	private static function parent_shadows_literal_page( \SpacePress\Schema $schema, string $rel ): bool {
+	/** Whether any parent directory prefix of `$rel` (e.g. `docs` for `docs/guide.pdf`) matches an app route. */
+	private static function parent_shadows_route( \SpacePress\Schema $schema, string $rel ): bool {
 		$segments = explode( '/', $rel );
 		array_pop( $segments );
 		$cur = '';
 		foreach ( $segments as $seg ) {
 			$cur = '' === $cur ? $seg : $cur . '/' . $seg;
-			if ( self::literal_page( $schema, '/' . $cur ) ) {
+			if ( self::route_owns_path( $schema, '/' . $cur ) ) {
 				return true;
 			}
 		}
@@ -945,8 +946,8 @@ final class PublicFiles {
 		return $segments;
 	}
 
-	/** Whether a literal `sp/app/` page or route matches `$path`: the app's code wins over a file. */
-	private static function literal_page( \SpacePress\Schema $schema, ?string $path ): bool {
+	/** Literal app routes and managed card patterns take precedence over public files. */
+	private static function route_owns_path( \SpacePress\Schema $schema, ?string $path ): bool {
 		$app = $schema->app();
 		if ( ! is_array( $app ) || null === $path ) {
 			return false;
@@ -956,7 +957,8 @@ final class PublicFiles {
 			'dynamic' => array(),
 		);
 
-		return AppRouter::match( $app['routes'], $path, $literal_only ) !== null;
+		return AppRouter::match( $app['routes'], $path, $literal_only ) !== null
+			|| ( isset( $app['imagePaths'] ) && null !== Images::custom_source( $path, $app['imagePaths'] ) );
 	}
 
 	/** @param array<string, string> $headers */

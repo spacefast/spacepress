@@ -266,8 +266,8 @@ final class Connection {
 		return method_exists( $this->wpdb, 'send_reads_to_masters' );
 	}
 
-	/** Pin reads to primary on multi-handle wpdb implementations while a write transaction is active. */
-	private function pin_primary(): void {
+	/** Route subsequent reads to the primary for a write transaction or a managed image response. */
+	public function pin_primary(): void {
 		if ( $this->is_hyperdb() ) {
 			$this->wpdb->send_reads_to_masters();
 		}

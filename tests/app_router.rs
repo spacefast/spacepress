@@ -729,7 +729,12 @@ fn generated_routes_type_links_and_params() {
     .unwrap();
     std::fs::write(
         project.join("sp/app/_lib/links.tsx"),
-        r#"import { CollectionLoop, Link, type PageProps } from "spacepress/app";
+        r#"import { CollectionLoop, Link, type ImageProps, type PageProps } from "spacepress/app";
+export function card({ params }: ImageProps<"notes" | "notes/[slug]">): string {
+  // @ts-expect-error: the index page does not bind a slug
+  const required: string = params.slug;
+  return params.slug ?? "All notes";
+}
 // The notes page loads a note by its slug, giving the collection an inferred permalink.
 export const linked = <CollectionLoop kind="notes">{note => note.title}</CollectionLoop>;
 // @ts-expect-error memos has neither a canonical page nor a configured permalink
@@ -1580,6 +1585,23 @@ fn refuses_route_shapes_and_exports_with_a_fix() {
         &[("sp/app/@modal/page.tsx", page)],
         "parallel route slot",
         "sp/app/@modal",
+    );
+    rejects(
+        &dir,
+        &[
+            ("sp/app/notes/page.tsx", page),
+            ("sp/app/notes/[slug]/page.tsx", page),
+            (
+                "sp/app/notes/opengraph-image.tsx",
+                r#"import type { ImageProps } from "spacepress/app";
+export default function Card({ params }: ImageProps<"notes/[slug]">) {
+  const slug: string = params.slug;
+  return <div>{slug}</div>;
+}"#,
+            ),
+        ],
+        "string | undefined",
+        "sp/app/notes/opengraph-image.tsx:3:",
     );
     // `apiReference()` reads a JSON file of the app's `public/`, named as a literal.
     rejects(
@@ -10843,6 +10865,87 @@ export default async function Note({ params }: PageProps<"notes/[slug]">) {
         String::from_utf8_lossy(&out.stderr)
     );
     println!("{}", String::from_utf8_lossy(&out.stdout));
+}
+
+#[test]
+fn managed_cards_follow_the_page_and_track_card_only_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path();
+    for (name, source) in [
+        ("public/cards/custom/image", "static collision"),
+        ("public/cards/nested/image/notes.txt", "public notes"),
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "cardtest", admin: false, meta: { title: "Test" } });"#,
+        ),
+        (
+            "sp/app/notes/[slug]/page.tsx",
+            r#"import { notFound, type PageProps } from "spacepress/app";
+export default function Page({ params }: PageProps<"notes/[slug]">) {
+  if (params.slug === "missing") notFound();
+  return <main>{params.slug}</main>;
+}"#,
+        ),
+        (
+            "sp/app/notes/page.tsx",
+            "export default function Notes() { return <main>Notes</main>; }",
+        ),
+        (
+            "sp/app/notes/notice.ts",
+            r#"import { get_option } from "spacepress/server/wp";
+export function notice() { return String(get_option("cardtest_notice") || "No notice"); }"#,
+        ),
+        (
+            "sp/app/notes/opengraph-image.tsx",
+            r#"import { notice } from "./notice";
+import type { ImageProps } from "spacepress/app";
+export default function Card({ params, path }: ImageProps<"notes" | "notes/[slug]" | "notes/manual" | "notes/private">) {
+  const title = params.slug ?? (path === "/notes/" ? "all" : path);
+  return <div style={{width:"100%",height:"100%",fontSize:64}}>{notice()} {title}</div>;
+}"#,
+        ),
+        (
+            "sp/app/news/[slug]/page.tsx",
+            "export default function Page() { return <main>News</main>; }",
+        ),
+        (
+            "sp/app/news/[slug]/opengraph-image.tsx",
+            r#"import type { ImageProps } from "spacepress/app";
+export const imagePath = "/cards/:slug/image";
+export default function Card({ params }: ImageProps<"news/[slug]">) {
+  return <div>{params.slug}</div>;
+}"#,
+        ),
+        (
+            "sp/app/notes/manual/page.tsx",
+            r#"export const metadata = { ogImage: "/custom.png" };
+export default function Page() { return <main>Explicit</main>; }"#,
+        ),
+        (
+            "sp/app/notes/private/page.tsx",
+            r#"export const access = "subscriber";
+export default function Page() { return <main>Members</main>; }"#,
+        ),
+    ] {
+        let path = project.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    build(project);
+    let output = Command::new("php")
+        .arg(root().join("tests/php/managed_cards.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_TEST_RENDERER", env!("CARGO_BIN_EXE_spacepress"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

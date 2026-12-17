@@ -996,6 +996,31 @@ fn bind_canonical_routes(
     Ok(())
 }
 
+fn image_conflict(
+    pattern: &str,
+    program: &loader::Program,
+    schema: &Schema,
+    image_paths: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    if program
+        .app
+        .routes
+        .iter()
+        .any(|r| app::image_overlaps(pattern, &r.pattern()))
+        || image_paths.values().any(|other| app::image_overlaps(pattern, other))
+    {
+        return Some("another route".into());
+    }
+    schema.permalinks.iter().find_map(|(kind, url)| {
+        // Hierarchical permalinks use :path for a required catch-all.
+        let overlaps = match url.strip_suffix("/:path") {
+            Some(prefix) => app::image_overlaps(pattern, &format!("{prefix}/*path")),
+            None => app::image_overlaps(pattern, url),
+        };
+        overlaps.then(|| format!("`permalinks.{kind}`"))
+    })
+}
+
 pub(super) fn register(
     program: &loader::Program,
     ev: &mut eval::Evaluator,
@@ -1009,6 +1034,7 @@ pub(super) fn register(
     let mut files = indexmap::IndexMap::new();
     // Explicit route ids (`export const route = { id }`), by route file.
     let mut ids: indexmap::IndexMap<String, (String, Span)> = indexmap::IndexMap::new();
+    let mut image_paths = std::collections::BTreeMap::<String, String>::new();
     for (path, module) in &program.app_files {
         let span = at(program, *module);
         let exports = match ev.run_module(*module) {
@@ -1052,6 +1078,26 @@ pub(super) fn register(
         }
         let stem = stem(path);
         let mut file = AppFile::default();
+        if app::is_image_template(path)
+            && let Some(value) = exports.get("imagePath")
+        {
+            let span = export_at(program, *module, "imagePath");
+            let page = program.app.routes.iter().find(|r| {
+                r.kind == RouteKind::Page && r.file.rsplit_once('/').map(|p| p.0) == path.rsplit_once('/').map(|p| p.0)
+            });
+            match (value, page.map(|r| r.pattern())) {
+                (Value::Str(pattern), Some(source)) if app::valid_image_path(&source, pattern) => {
+                    if let Some(other) = image_conflict(pattern, program, &ext.schema, &image_paths) {
+                        diagnostics.push(Diag::new(span, format!("imagePath {pattern} overlaps {other}"))
+                            .help("choose a separate path for the managed card").phase(crate::diag::Code::Schema));
+                    } else {
+                        image_paths.insert(source, pattern.to_string());
+                    }
+                }
+                _ => diagnostics.push(Diag::new(span, "imagePath must name an extensionless path for the page in this folder")
+                    .help("use a literal prefix and each page parameter once, like /cards/:slug/image. Catch-all pages use their default card URL.").phase(crate::diag::Code::Schema)),
+            }
+        }
         let handler = path.ends_with("route.ts");
         if let Some(v) = exports.get("route") {
             let span = export_at(program, *module, "route");
@@ -1364,6 +1410,8 @@ pub(super) fn register(
         }
     }
     ext.schema.app = Some(crate::schema::App {
+        image_revision: None,
+        image_paths,
         routes: program.app.routes.iter().map(route).collect(),
         not_found: program.app.not_found.as_ref().map(route),
         login: program.app.login.as_ref().map(route),

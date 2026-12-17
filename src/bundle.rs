@@ -2392,6 +2392,10 @@ pub(crate) fn compile_tree(
     // `sp/app/` pages are GET paths; `route.ts` handlers and pages with handlers take any
     // method. A zero-or-more catch-all (`**rest`) is its folder plus `*rest`, in the host grammar.
     if let Some(app) = &built.schema.app {
+        if app.image_revision.is_some() {
+            app_routes.push(("/__sp/og/*path".into(), "GET".into()));
+            app_routes.extend(app.image_paths.values().map(|p| (p.clone(), "GET".into())));
+        }
         for route in &app.routes {
             let paths = match route.pattern.rsplit_once("/**") {
                 Some((base, name)) => vec![
@@ -2454,6 +2458,11 @@ pub(crate) fn compile_tree(
     let mut manifest = serde_json::json!({"format":"spacepress.hosted.v1", "hostContract":crate::host_contract::HOST_CONTRACT, "compiler":VERSION, "app":built.schema.name,
         "wordpress":crate::platform::WORDPRESS, "php":crate::platform::PHP, "requires":requirements, "routes":routes, "pagePaths":page_paths, "ownsFrontend":owns_frontend,
         "summary":summary, "host":crate::host_contract::manifest_host(), "appSourceSha256":manifest.app_sha256, "vendorSourceSha256":manifest.vendor_sha256});
+    if let Some(app) = &schema.app
+        && !app.image_paths.is_empty()
+    {
+        manifest["imagePaths"] = serde_json::json!(app.image_paths.values().collect::<Vec<_>>());
+    }
     if let Some(meta) = &schema.meta {
         manifest["meta"] = meta.json();
     }

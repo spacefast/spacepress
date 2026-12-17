@@ -826,14 +826,14 @@ pub(crate) fn build_with_options(
 fn resolve_collection_templates(
     schema: &mut schema::Schema,
     template_spans: &indexmap::IndexMap<String, Span>,
-    template_closures: &std::collections::HashMap<String, (usize, Option<String>, (u32, u32, u32), Span)>,
+    template_closures: &std::collections::HashMap<String, crate::extract::TemplateClosure>,
     block_closures: &std::collections::HashMap<(u32, u32, u32), String>,
     diagnostics: &mut Vec<Diag>,
 ) {
     fn resolve_entries(
         entries: &mut [serde_json::Value],
         by_tag: &std::collections::HashMap<&str, Vec<(&str, &str)>>,
-        template_closures: &std::collections::HashMap<String, (usize, Option<String>, (u32, u32, u32), Span)>,
+        template_closures: &std::collections::HashMap<String, crate::extract::TemplateClosure>,
         block_closures: &std::collections::HashMap<(u32, u32, u32), String>,
         span: Span,
         diagnostics: &mut Vec<Diag>,

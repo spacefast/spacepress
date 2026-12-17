@@ -117,13 +117,16 @@ pub struct Extracted {
     pub permalink_spans: IndexMap<String, Span>,
     /// Source spans for each collection's `template` option (keyed by storage table name), for resolving component block names in `pipeline::build`.
     pub template_spans: IndexMap<String, Span>,
-    /// Imported component closures referenced in collection `template:` options: synthetic token -> `(module_id, fn_name, func_span_key, call_span)`.
-    pub template_closures: HashMap<String, (usize, Option<String>, (u32, u32, u32), Span)>,
+    /// Imported component closures referenced in collection `template:` options: synthetic token -> `TemplateClosure`.
+    pub template_closures: HashMap<String, TemplateClosure>,
     /// `defineConfig({ meta })` as written, and its span, for `pipeline::build` to resolve its images.
     pub meta: Option<(crate::meta::Config, Span)>,
     /// `ref()` fields, for their relations once every kind is extracted.
     refs: Vec<RefField>,
 }
+
+/// Imported component closure entry for collection `template:` options: `(module_id, fn_name, func_span_key, call_span)`.
+pub(crate) type TemplateClosure = (usize, Option<String>, (u32, u32, u32), Span);
 
 /// One `ref()` field: its kind (storage name), name, target, nullability, the reverse name it asks
 /// for, and where it was written.

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { watch } from 'node:fs';
 import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import { access, cp, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
@@ -470,10 +471,17 @@ const phpString = (text) => `'${text.replaceAll('\\', '\\\\').replaceAll("'", "\
 // enough for the content and plugin URLs WordPress fixes before any plugin runs. The request's own
 // host and scheme are the address too, as WordPress documents for a site behind a proxy, but from
 // this file instead of a header any client can send.
-export const addressPhp = (url) => `<?php
-// Written by spacepress dev --url / --host, and removed by a start without them.
+export const addressPhp = (url, proxied = false) => `<?php
+// Written by spacepress dev when the browser and Studio use different addresses.
 $sp_dev_url = ${phpString(url)};
-$_SERVER['HTTP_HOST'] = substr( $sp_dev_url, strpos( $sp_dev_url, '://' ) + 3 );
+$sp_dev_host = substr( $sp_dev_url, strpos( $sp_dev_url, '://' ) + 3 );
+${proxied ? `// Studio compares HTTP_HOST with WP_SITEURL at init priority 10. Until then leave
+// its internal address in place. WordPress gets the public URLs from pre_option below.
+$GLOBALS['wp_filter']['init'][11][] = array(
+	'function' => static function () use ( $sp_dev_host ) { $_SERVER['HTTP_HOST'] = $sp_dev_host; },
+	'accepted_args' => 0,
+);` : `$_SERVER['HTTP_HOST'] = $sp_dev_host;`}
+unset( $sp_dev_host );
 if ( 0 === strpos( $sp_dev_url, 'https://' ) ) {
 	$_SERVER['HTTPS'] = 'on';
 }
@@ -566,15 +574,64 @@ export const settingsOffset = async (php, config) => {
   return Number(out);
 };
 
-async function announce(site, url, php) {
+async function announce(site, url, php, proxied) {
   const file = join(site, ADDRESS_FILE);
   if (!url) return rm(file, { force: true });
   const config = join(site, 'wp-config.php');
   const source = await readFile(config, 'utf8');
   const patched = source.includes(ADDRESS_FILE) ? source : withAddressLine(source, await settingsOffset(php, config));
-  await writeFile(file, addressPhp(url));
+  await writeFile(file, addressPhp(url, proxied));
   if (patched !== source) await writeFile(config, patched);
 }
+
+// The compiler owns the listener. Closing its input releases the port, including when
+// this launcher dies during a rebuild. A failure to bind must fail startup.
+export async function devProxy(binary, { port, studio, frontend, middleware, url, onExit }) {
+  const args = ['dev-proxy', '--port', String(port), '--studio', studio];
+  if (frontend) args.push('--frontend', `http://localhost:${frontend}`);
+  if (middleware) args.push('--middleware', middleware);
+  if (url) args.push('--url', url);
+  const child = spawn(binary, args, { stdio: ['pipe', 'pipe', 'inherit'] });
+  const lines = createInterface({ input: child.stdout });
+  let closing = false;
+  const exited = new Promise((done) => child.once('close', done));
+  const close = async () => {
+    closing = true;
+    child.stdin.end();
+    await exited;
+  };
+  try {
+    const [line] = await Promise.race([
+      once(lines, 'line', { signal: AbortSignal.timeout(15000) }),
+      once(child, 'exit').then(() => { throw new Error('The dev server exited before listening.'); }),
+    ]);
+    const bound = JSON.parse(line).port;
+    if (!Number.isInteger(bound) || bound <= 0 || bound > 65535) throw new Error('Invalid dev server address.');
+    exited.then(() => { if (!closing) onExit(); });
+    return { port: bound, close };
+  } catch (error) {
+    await close();
+    throw error;
+  } finally { lines.close(); }
+}
+
+// Studio allows PHP to read the site and the temporary directory. Keep one
+// private cache for this site across restarts, outside the WordPress web root.
+async function imageDirectory(owner) {
+  const prefix = join(tmpdir(), 'spacepress-dev-images-');
+  const previous = owner.imageCache;
+  if (typeof previous === 'string' && previous.startsWith(prefix) && /^[a-zA-Z0-9]{6}$/.test(previous.slice(prefix.length))) {
+    const dir = await lstat(previous).catch(() => null);
+    if (dir?.isDirectory() && (!process.getuid || (dir.uid === process.getuid() && !(dir.mode & 0o077)))) return previous;
+  }
+  owner.imageCache = await mkdtemp(prefix);
+  return owner.imageCache;
+}
+
+const imageConstants = (binary, cache) => `
+if (!defined('SP_IMAGE_BINARY')) define('SP_IMAGE_BINARY', ${phpString(binary)});
+if (!defined('SP_IMAGE_CACHE_DIR')) define('SP_IMAGE_CACHE_DIR', ${phpString(cache)});
+`;
 
 // Studio 2.7 accepts the local site's Host. Only relay requests addressed to the
 // configured listener or public URL. WordPress gets that URL from addressPhp.
@@ -858,6 +915,13 @@ async function exportSite(content, seed) {
       { capture: true, timeout: 600000 });
     created = true;
     await updateStudioSqlite(site, run);
+    if (process.env.SP_DEV_COMPILER) {
+      const mu = join(site, 'wp-content/mu-plugins');
+      await mkdir(mu, { recursive: true });
+      const cache = join(work, 'images');
+      await mkdir(cache, { mode: 0o700 });
+      await writeFile(join(mu, 'spacepress-export-images.php'), '<?php' + imageConstants(process.env.SP_DEV_COMPILER, cache), { flag: 'wx' });
+    }
     const manifest = await json(join(content, 'spacepress-manifest.json'));
     const plugins = Object.keys(manifest.plugins);
     if (!plugins.every((slug) => /^[a-z0-9][a-z0-9-]*$/.test(slug))) throw new Error('Invalid plugin slug in build manifest.');
@@ -928,7 +992,15 @@ async function main() {
   const runStudio = async (args, options) => executeStudio(await binary(), managed.owner.site, args, { env: studioEnv, ...options });
   const runRegistered = async (args) => {
     try {
-      if (args[0] === 'status') console.log(JSON.stringify(studioJson(await runStudio(args, { capture: true }))));
+      if (args[0] === 'status') {
+        const status = studioJson(await runStudio(args, { capture: true }));
+        const current = await json(join(managed.state, 'state.json')).catch(() => null);
+        if (current?.proxy && current.pid && processAlive(current.pid)) {
+          status.siteUrl = current.url;
+          status.port = current.port;
+        }
+        console.log(JSON.stringify(status));
+      }
       else await runStudio(args, { log: true });
       return true;
     }
@@ -1011,7 +1083,7 @@ async function main() {
   };
   let finish;
   const finished = new Promise((resolveDone) => { finish = resolveDone; });
-  let frontend, leaveRunning = false;
+  let frontend, proxy, leaveRunning = false;
   const stop = async () => {
     if (stopping) return;
     stopping = true;
@@ -1145,6 +1217,10 @@ async function main() {
     }
     const readStatus = () => runStudio(['status', '--format', 'json'], { capture: true }).then(studioJson);
     const newSite = !managed.owner.created;
+    // A site created before the native listener (or by --no-watch, which has no
+    // persistent launcher) already has its public port assigned to Studio.
+    const proxied = !noWatch && (newSite || managed.owner.proxyPort !== undefined);
+    const publicPort = managed.owner.proxyPort ?? Number(requestedPort);
     if (newSite) {
       await availablePort(Number(requestedPort));
       if (await exists(managed.owner.site) && (await readdir(managed.owner.site)).length) {
@@ -1152,9 +1228,10 @@ async function main() {
       }
       await runStudio(['create', '--name', `SpacePress ${project.split(sep).at(-1)}`, '--wp', await wordpressVersion(), '--php', '8.4', '--file-access', 'site-directory',
         '--admin-username', 'admin', '--admin-password', 'spacepress-test-admin', '--skip-browser', '--skip-log-details'],
-        { timeout: 600000, env: { ...studioEnv, STUDIO_BASE_PORT: requestedPort } });
+        { timeout: 600000, env: { ...studioEnv, STUDIO_BASE_PORT: proxied ? String(publicPort === 65535 ? 8881 : publicPort + 1) : requestedPort } });
       siteStarted = true;
       managed.owner.created = true;
+      if (proxied) managed.owner.proxyPort = publicPort;
       await atomicJson(managed.marker, managed.owner);
     } else {
       // Studio start also succeeds when the site was already running.
@@ -1164,9 +1241,9 @@ async function main() {
     }
     const status = await readStatus();
     requireWordPress(status.wpVersion, managed.owner.site);
-    // Where Studio listens, and where the site is opened: the same unless --url or --host says otherwise.
-    const local = status.siteUrl.replace(/\/$/, '');
-    const port = Number(new URL(local).port) || 80;
+    const studioUrl = status.siteUrl.replace(/\/$/, '');
+    const port = proxied ? publicPort : Number(new URL(studioUrl).port) || 80;
+    const local = proxied ? `http://localhost:${port}` : studioUrl;
     const address = siteAddress(flags, port);
     const url = address.url ?? local;
     // The development identity app stays registered for this machine's own address.
@@ -1176,16 +1253,28 @@ async function main() {
     leaveRunning = false;
     await updateStudioSqlite(managed.owner.site, runStudio);
     // Studio's own PHP, through WP-CLI without loading WordPress.
-    await announce(managed.owner.site, address.url, (code) => runStudio(['wp', 'eval', '--skip-wordpress', code], { capture: true }));
+    await announce(managed.owner.site, proxied ? url : address.url, (code) => runStudio(['wp', 'eval', '--skip-wordpress', code], { capture: true }), proxied);
     const { startFrontend } = await import(pathToFileURL(join(here, 'frontend.mjs')));
     frontend = await startFrontend(project, managed, {
       site: url, local, host: address.listen ? await listenAddress(address.listen) : 'localhost', listen: Boolean(address.listen),
-      watch: !noWatch, write: atomicJson,
+      watch: !noWatch, write: atomicJson, nativeProxy: proxied && !address.url,
     });
+    if (proxied) {
+      proxy = await devProxy(first, {
+        port, studio: studioUrl, url: address.url, frontend: !address.url && frontend?.port,
+        onExit: () => {
+          if (stopping) return;
+          console.error('The SpacePress dev server exited unexpectedly.');
+          process.exitCode = 1;
+          void stop();
+        },
+      });
+    }
     if (address.listen) relay = await forward(address.listen, port, port, url);
     const mu = join(managed.owner.site, 'wp-content/mu-plugins/spacepress-dev-runtime.php');
     if (!managed.owner.devMu && await exists(mu)) throw new Error('spacepress-dev-runtime.php already exists and is not managed by SpacePress.');
-    await writeFile(mu, DEV_PLUGIN);
+    const imageCache = await imageDirectory(managed.owner);
+    await writeFile(mu, DEV_PLUGIN + imageConstants(first, imageCache));
     managed.owner.devMu = true;
     await atomicJson(managed.marker, managed.owner);
     const devAssets = join(dirname(mu), 'spacepress-dev');
@@ -1224,7 +1313,7 @@ async function main() {
     // What `spacepress dev status --json` and `spacepress mcp` read without starting Studio: where the site
     // is, and the process that rebuilds it on save (none after --no-watch).
     state = {
-      version: 1, url, local, port, session: process.pid,
+      version: 1, url, local, port, proxy: proxied, session: process.pid,
       pid: noWatch ? null : process.pid, log: process.send ? join(managed.state, 'dev.log') : null,
       wordpress: status.wpVersion ?? null, php: status.phpVersion ?? null, startedAt: new Date().toISOString(),
       error: buildError,
@@ -1318,6 +1407,7 @@ async function main() {
     watcher?.close(); clearTimeout(timer); clearInterval(stopTimer);
     await live?.close().catch((error) => console.error(error.message));
     await relay?.close();
+    await proxy?.close();
     await frontend?.close().catch((error) => console.error(error.message));
     process.off('SIGINT', stop); process.off('SIGTERM', stop);
     if (await exists(join(managed.state, 'stop'))) stopping = true;

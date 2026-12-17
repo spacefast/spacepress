@@ -105,6 +105,10 @@ and withdrawing the asset pool, so the prebuild skips its own asset copy.
 
 | Hook | Kind | What |
 |---|---|---|
+| `sp_image_allowed` | filter | veto a managed card with `false` when the source page or image is restricted. Receives the current decision and the page and image paths, including any home subdirectory |
+| `sp_image_provider` | filter | supply a PNG, JPEG or WebP up to 4 MiB for a page and image path. Return `null` for the compiled template, or an array with either prebuilt `bytes` or a lazy `render` callback. SpacePress hashes prebuilt bytes. For callback reuse, supply a `revision` or a positive `ttl` in seconds |
+| `sp_render_image` | filter | render the supplied image description as PNG, JPEG or WebP bytes up to 4 MiB, or return `null` to delegate to the binary configured with `SP_IMAGE_BINARY` |
+| `sp_image_cache_dir` | filter | a dedicated private directory for revocable generated images, isolated by site and preview. It must never be directly web-accessible |
 | `sp_mail_transport` | filter | optional: delivers `mail.send` messages itself by returning `true`, refuses one for a retry with `false` or a throw, or returns `null` to leave it to WordPress's `wp_mail()` (before this, `null` was a refusal and managed builds refused mail without a transport) |
 | `sp_purge_urls` | action | the root-relative URLs a committed content write changed, for a host's page cache, each with the query string a page was cached under (only parameters the page declares as `search`; a request with any other parameter is answered `private, no-store` and never named here); `/*` after a new build goes live |
 | `sp_private_probe_url` | filter | the URL the private-files probe fetches, when the public URL is not reachable from the server |
@@ -178,6 +182,10 @@ the ordinary 35-character limit shown below.
     "registry": "__spRealtime"
   },
   "hooks": [
+    "sp_image_allowed",
+    "sp_image_provider",
+    "sp_render_image",
+    "sp_image_cache_dir",
     "sp_mail_transport",
     "sp_purge_urls",
     "sp_private_probe_url",

@@ -160,3 +160,37 @@ fn explicit_card_route_wins_over_discovered_images() {
         serde_json::json!({"kind":"route", "url":"/share/card?lang=en"})
     );
 }
+
+#[cfg(feature = "host")]
+#[test]
+fn managed_cards_claim_a_route_only_when_a_page_uses_one() {
+    let mut files = vec![
+        (
+            "spacepress.config.ts",
+            "import { defineConfig } from 'spacepress'; export default defineConfig({ name: 'cards', admin: false });",
+        ),
+        (
+            "sp/app/notes/[slug]/page.tsx",
+            "export default function Note() { return <main>Note</main>; }",
+        ),
+        (
+            "sp/app/opengraph-image.tsx",
+            "export default function Site() { return <div>Site</div>; }",
+        ),
+    ];
+    assert_eq!(compile_hosted_manifest(&files)["routes"], serde_json::json!([]));
+    files.push((
+        "sp/app/notes/[slug]/opengraph-image.tsx",
+        r#"import type { ImageProps } from "spacepress/app";
+export const imagePath = "/cards/:slug/image";
+export default function Card({ params, style, meta, path }: ImageProps<"notes/[slug]">) {
+  return <div style={{ color: style.colors.foreground }}>{meta.title} {params.slug} {path}</div>;
+}"#,
+    ));
+    let manifest = compile_hosted_manifest(&files);
+    assert_eq!(manifest["imagePaths"], serde_json::json!(["/cards/:slug/image"]));
+    assert_eq!(
+        manifest["routes"],
+        serde_json::json!([{"method":"GET", "path":"/__sp/og/*path"}, {"method":"GET", "path":"/cards/:slug/image"}])
+    );
+}

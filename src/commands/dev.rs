@@ -77,6 +77,7 @@ pub(super) fn export_command() -> Result<Command, String> {
     let mut command = Command::new(if cfg!(windows) { "npx.cmd" } else { "npx" });
     command.args(["--yes", "--package", STUDIO, "--", "node"]);
     command.arg(runner()?).arg("export");
+    command.env("SP_DEV_COMPILER", std::env::current_exe().map_err(|e| e.to_string())?);
     Ok(command)
 }
 

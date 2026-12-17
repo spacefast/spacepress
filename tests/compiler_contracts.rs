@@ -2586,6 +2586,77 @@ export default () => definePlugin({
 }
 
 #[test]
+fn managed_card_paths_cannot_shadow_configured_permalinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    write_app(
+        app.join("spacepress.config.ts"),
+        r#"import { defineConfig, taxonomy } from "spacepress";
+export const topics = taxonomy({}, { hierarchical: true });
+export default defineConfig({ name: "cards", permalinks: { posts: "/cards/:slug/image", topics: "/topics/[...path]" } });"#,
+    )
+    .unwrap();
+    write_app(
+        app.join("sp/app/news/[slug]/page.tsx"),
+        "export default () => <main>News</main>;",
+    )
+    .unwrap();
+    for (pattern, kind) in [("/cards/:slug/image", "posts"), ("/topics/:slug/image", "topics")] {
+        write_app(
+            app.join("sp/app/news/[slug]/opengraph-image.tsx"),
+            format!(r#"export const imagePath = "{pattern}"; export default () => <div>News</div>;"#),
+        )
+        .unwrap();
+        let (out, report) = checked(app);
+        assert_eq!(out.status.code(), Some(1), "{report}");
+        assert_eq!(
+            report["diagnostics"][0]["message"],
+            format!("imagePath {pattern} overlaps `permalinks.{kind}`"),
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn managed_cards_inherit_opaque_reads_from_nested_field_policies() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    write_app(
+        app.join("spacepress.config.ts"),
+        r#"import { defineConfig, table, f } from "spacepress";
+export const notes = table({
+  sections: f.blocks({ hero: { rows: f.repeater({ meta: f.group({
+    caption: f.text().optional().access({ read: () => Date.now() < 2000000000000 })
+  }) }) } }),
+}, { access: { read: "anyone" } });
+export default defineConfig({ name: "cards", admin: false, permalinks: { posts: "/cards/:slug/image" } });"#,
+    )
+    .unwrap();
+    write_app(
+        app.join("sp/app/notes/page.tsx"),
+        "export default () => <main>Notes</main>;",
+    )
+    .unwrap();
+    write_app(
+        app.join("sp/app/notes/opengraph-image.tsx"),
+        r#"import type { ImageProps } from "spacepress/app";
+export const imagePath = "/cards/notes";
+export default async function Card({ db }: ImageProps) {
+  const note = await db.notes.get(1);
+  return <div>{note?.sections?.[0]?.rows?.[0]?.meta?.caption}</div>;
+}"#,
+    )
+    .unwrap();
+    let schema = build_wp(app).join("plugins/spacepress-app-cards/sp/app/schema.php");
+    let route = php(
+        r#"$schema = require $argv[1]; echo json_encode($schema["app"]["routes"][0]);"#,
+        &[&schema],
+    );
+    assert_eq!(route["uncachedImage"], true, "{route}");
+    assert_eq!(route["plan"]["dependencies"], json!([]), "{route}");
+}
+
+#[test]
 fn route_response_keeps_inferred_downloads_exclusive() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();

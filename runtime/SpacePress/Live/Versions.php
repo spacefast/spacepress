@@ -321,12 +321,27 @@ final class Versions {
 	}
 
 	/**
+	 * Advance a bounded set of internal counters in one statement. These scopes
+	 * are read directly from the primary and never published to the live cache.
+	 *
+	 * @param list<string> $scopes
+	 */
+	public static function advance( Connection $connection, string $kind, array $scopes ): void {
+		$params = array();
+		foreach ( $scopes as $scope ) {
+			array_push( $params, $kind, $scope );
+		}
+		$values = implode( ', ', array_fill( 0, count( $scopes ), '(?, ?, 1)' ) );
+		$connection->run( 'INSERT INTO ' . self::table( $connection ) . " (`kind`, `scope`, `version`) VALUES $values ON DUPLICATE KEY UPDATE `version` = `version` + 1", $params );
+	}
+
+	/**
 	 * The counters of $pairs as they stand now, 0 for one never written, in $pairs' order.
 	 *
 	 * @param list<array{string, string}> $pairs [kind, scope]
 	 * @return list<int>
 	 */
-	public static function read( Connection $connection, array $pairs ): array {
+	public static function read( Connection $connection, array $pairs, bool $primary = false ): array {
 		if ( array() === $pairs ) {
 			return array();
 		}
@@ -338,7 +353,9 @@ final class Versions {
 			$params[] = $scope;
 		}
 		$found = array();
-		foreach ( $connection->run( 'SELECT `kind`, `scope`, `version` FROM ' . self::table( $connection ) . ' WHERE ' . implode( ' OR ', $where ), $params ) as $row ) {
+		$sql   = 'SELECT `kind`, `scope`, `version` FROM ' . self::table( $connection ) . ' WHERE ' . implode( ' OR ', $where );
+		$rows  = $primary ? $connection->run_on_primary( $sql, $params, $connection->prefix() . 'sp__versions' ) : $connection->run( $sql, $params );
+		foreach ( $rows as $row ) {
 			$found[ $row['kind'] . "\0" . $row['scope'] ] = (int) $row['version'];
 		}
 

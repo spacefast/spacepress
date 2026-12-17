@@ -8,14 +8,56 @@ impl Compiler<'_, '_> {
     /// `params` from the folder names above it, `search` from its `search` export, and for a
     /// layout, `children`.
     pub(super) fn app_props(&self, file: &str) -> Ty {
-        let mut params = IndexMap::new();
-        for (name, many) in crate::app::params_of(file) {
-            let ty = if many { Ty::Array(Box::new(Ty::Str)) } else { Ty::Str };
-            params.insert(name, (ty, false));
-        }
-        let mut props = IndexMap::new();
-        props.insert("params".to_string(), (Ty::Obj(params), false));
         let app = self.schema.app.as_ref().expect("app routes");
+        let route_params = |page: &str| {
+            let mut params = IndexMap::new();
+            for (name, many) in crate::app::params_of(page) {
+                let ty = if many { Ty::Array(Box::new(Ty::Str)) } else { Ty::Str };
+                params.insert(name, (ty, false));
+            }
+            Ty::Obj(params)
+        };
+        let image = crate::app::is_image_template(file);
+        let params = if image {
+            // The router passes the matched page's params. A key absent from one
+            // of the pages sharing this template is optional on the union.
+            Ty::union(
+                app.routes
+                    .iter()
+                    .filter_map(|route| route.page.as_deref())
+                    .filter(|page| {
+                        crate::app::image_template(page, |f| app.files.contains_key(f)).as_deref() == Some(file)
+                    })
+                    .map(route_params),
+            )
+        } else {
+            route_params(file)
+        };
+        let mut props = IndexMap::new();
+        props.insert("params".to_string(), (params, false));
+        if image {
+            let strings =
+                |names: &[&str]| Ty::Obj(names.iter().map(|name| (name.to_string(), (Ty::Str, false))).collect());
+            let colors = Ty::Obj(
+                crate::style::COLOR_TOKENS
+                    .iter()
+                    .map(|key| (crate::style::color_key(key), (Ty::Str, false)))
+                    .collect(),
+            );
+            props.insert("path".into(), (Ty::Str, false));
+            props.insert("meta".into(), (strings(&["title", "description", "logo"]), false));
+            props.insert(
+                "style".into(),
+                (
+                    Ty::Obj(IndexMap::from([
+                        ("colors".into(), (colors, false)),
+                        ("radius".into(), (Ty::Str, false)),
+                        ("fonts".into(), (strings(&["sans", "heading", "mono"]), false)),
+                    ])),
+                    false,
+                ),
+            );
+        }
         if let Some(search) = app.files.get(file).and_then(|f| f.search.as_ref()) {
             props.insert(
                 "search".to_string(),
@@ -51,7 +93,7 @@ impl Compiler<'_, '_> {
             {
                 specs.iter().any(|s| {
                     s.local == *name
-                        && matches!(&s.imported, ImportName::Named(n) if n == "PageProps" || n == "LayoutProps" || n == "LoginProps")
+                        && matches!(&s.imported, ImportName::Named(n) if n == "PageProps" || n == "LayoutProps" || n == "LoginProps" || n == "ImageProps")
                 })
             }
             _ => false,

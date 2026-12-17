@@ -5593,7 +5593,7 @@ fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
                     col.references.as_ref().unwrap().collection
                 )));
             }
-            if col.ty == ColType::RefList {
+            if col.ty == ColType::RefList && !c.seed_only {
                 return Err(Diag::new(
                     builder.columns[&col.name].span,
                     format!("`{}` is a `ref().many()` list, which sync can't carry yet", col.name),
@@ -6425,5 +6425,74 @@ export default defineConfig({ name: "demo" });
                 "unexpected diagnostics: {errs:?}"
             );
         }
+    }
+
+    #[test]
+    fn seed_only_collection_allows_ref_many_and_sync_still_rejects() {
+        let extract_ts = |src: &str| -> Result<super::Extracted, crate::diag::Diag> {
+            let project = tempfile::tempdir().unwrap();
+            let entry = project.path().join("spacepress.config.ts");
+            std::fs::write(&entry, src).unwrap();
+            let program = crate::loader::load(&entry)?;
+            let mut evaluator = crate::eval::Evaluator::new(&program);
+            let config = evaluator.run()?;
+            let mut diagnostics = Vec::new();
+            crate::pipeline::exports::register(&program, &mut evaluator, &config, &mut diagnostics);
+            assert!(diagnostics.is_empty(), "export diagnostics: {diagnostics:?}");
+            super::extract(&config, &mut evaluator, crate::diag::Span::NONE, "demo")
+        };
+
+        let extracted = extract_ts(
+            r#"
+import { collection, defineConfig, f } from "spacepress";
+
+export const people = collection(
+  { name: f.text(), slug: f.slug({ source: "name" }) },
+  { title: "name", seed: "content/people/*.json" },
+);
+
+export const guides = collection(
+  {
+    title: f.text(),
+    slug: f.slug({ source: "title" }).optional(),
+    content: f.richText().optional(),
+    authors: f.ref(people).many().optional(),
+  },
+  { seed: "content/guides/*.md" },
+);
+
+export default defineConfig({ name: "demo" });
+"#,
+        )
+        .unwrap_or_else(|d| {
+            panic!(
+                "seed-only collection with ref().many() should extract cleanly: {}",
+                d.message
+            )
+        });
+        assert!(extracted.schema.collections["guides"].seed_only);
+        assert!(extracted.schema.collections["people"].uid);
+
+        let Err(err) = extract_ts(
+            r#"
+import { collection, defineConfig, f } from "spacepress";
+
+export const people = collection({ name: f.text() }, { title: "name", uid: true });
+export const guides = collection(
+  { title: f.text(), authors: f.ref(people).many().optional() },
+  { sync: "content/guides/*.json" },
+);
+
+export default defineConfig({ name: "demo" });
+"#,
+        ) else {
+            panic!("bidirectional sync collection with ref().many() should still be rejected");
+        };
+        assert!(
+            err.message
+                .contains("`authors` is a `ref().many()` list, which sync can't carry yet"),
+            "unexpected diagnostic: {}",
+            err.message
+        );
     }
 }

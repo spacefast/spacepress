@@ -11517,3 +11517,62 @@ export default async function Page({ db }: PageProps) {
         );
     }
 }
+
+#[test]
+fn content_queries_accept_rows_loaded_with_populated_relations() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("sp/components")).unwrap();
+    std::fs::create_dir_all(dir.path().join("sp/app")).unwrap();
+    std::fs::write(
+        dir.path().join("spacepress.config.ts"),
+        r#"import { collection, defineConfig, f } from "spacepress";
+export const people = collection({ name: f.text(), slug: f.slug({ source: "name" }) }, { title: "name" });
+export const guides = collection({
+  title: f.text(),
+  slug: f.slug({ source: "title" }).optional(),
+  content: f.richText().optional(),
+  authors: f.ref(people).many().optional(),
+  factChecked: f.attestation({ by: people, tracks: ["title", "content"] }).optional(),
+});
+export default defineConfig({ name: "demo" });
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("sp/components/Faq.tsx"),
+        r#"export const blocks = ["Faq"];
+export function Faq({ question }: { question: string }) {
+  return <details><summary>{question}</summary></details>;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("sp/app/page.tsx"),
+        r#"import { blocks, footnotes, headings, type PageProps } from "spacepress/app";
+import { Faq } from "../components/Faq";
+export default async function Page({ db }: PageProps) {
+  const guide = await db.guides.get(
+    { slug: "intro" },
+    { with: { authors: true, factChecked: true } },
+  );
+  if (!guide) return <p>Missing</p>;
+  return (
+    <div>
+      {headings(guide).length}
+      {blocks(guide, Faq).length}
+      {footnotes(guide).length}
+    </div>
+  );
+}
+"#,
+    )
+    .unwrap();
+
+    let out = first().arg("check").arg(dir.path()).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "expected `spacepress check` to accept with-populated rows in headings/blocks/footnotes:\n{stderr}"
+    );
+}

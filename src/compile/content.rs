@@ -106,11 +106,31 @@ impl Compiler<'_, '_> {
         ))
     }
 
+    /// Row shape matching a collection whether or not `with:` populated relation/media/file/attestation fields.
+    fn row_accepting_with_relations(&self, table: &str) -> Ty {
+        let mut row = types::row(self.schema, table);
+        let c = &self.schema.collections[table];
+        if let Ty::Obj(ref mut fields) = row {
+            for (name, col) in &c.columns {
+                if (col.references.is_some()
+                    || matches!(
+                        col.ty,
+                        ColType::RefList | ColType::Media | ColType::MediaList | ColType::File | ColType::Attestation
+                    ))
+                    && let Some(entry) = fields.get_mut(name)
+                {
+                    entry.0 = Ty::Unknown;
+                }
+            }
+        }
+        row
+    }
+
     /// The current item's id, from a number or a row (`item`, `item.id`).
     fn content_current(&mut self, e: &Expr, table: &str, name: &str) -> Result<String> {
         let v = self.expr(e)?;
         let v = self.finish_value(v, e.span)?;
-        let row = types::row(self.schema, table);
+        let row = self.row_accepting_with_relations(table);
         let nullable = Ty::union([Ty::Num, Ty::Null, Ty::Undefined]);
         if assignable(&v.ty, &nullable) {
             return Ok(v.php);
@@ -135,7 +155,7 @@ impl Compiler<'_, '_> {
             .values()
             .filter(|c| c.content.is_some())
             .find_map(|c| {
-                let row = types::row(self.schema, &c.table);
+                let row = self.row_accepting_with_relations(&c.table);
                 (assignable(&v.ty, &row) || assignable(&v.ty, &row.nullable())).then(|| {
                     let pk = c
                         .columns

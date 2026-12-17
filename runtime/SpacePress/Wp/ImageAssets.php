@@ -19,9 +19,9 @@ final class ImageAssets {
 	 * @return list<array{path: string, family?: string, weight?: float, style?: string, stamp: string}>
 	 */
 	public static function fonts( Plugin $plugin ): array {
-		$out  = array();
-		$seen = array();
-		$app  = $plugin->schema->app();
+		$out           = array();
+		$seen          = array();
+		$app           = $plugin->schema->app();
 		$assets_dir    = realpath( $plugin->dir . '/' . Assets::DIR );
 		$assets_prefix = is_string( $assets_dir ) && '' !== $assets_dir
 			? rtrim( $assets_dir, '/\\' ) . DIRECTORY_SEPARATOR

@@ -773,13 +773,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     if let Some(app) = &schema.app {
         out.push_str("    ],\n    'app' => [\n");
         if let Some(revision) = &app.image_revision {
-            if !app.image_paths.is_empty() {
-                let _ = writeln!(
-                    out,
-                    "        'imagePaths' => {},",
-                    php_json(&serde_json::json!(app.image_paths))
-                );
-            }
             let style = schema
                 .style
                 .clone()
@@ -797,6 +790,22 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 "fonts":{"sans":style.sans,"mono":style.mono,"heading":style.heading}});
             let _ = writeln!(out, "        'imageRevision' => {},", php_str(revision));
             let _ = writeln!(out, "        'imageStyle' => {},", php_json(&tokens));
+            if !schema.bundled_fonts.is_empty() {
+                let fonts: Vec<_> = schema
+                    .bundled_fonts
+                    .iter()
+                    .map(|f| {
+                        serde_json::json!({
+                            "family": f.family,
+                            "file": f.file,
+                            "hash": f.hash,
+                            "weight": f.weight,
+                            "style": f.style,
+                        })
+                    })
+                    .collect();
+                let _ = writeln!(out, "        'imageFonts' => {},", php_json(&serde_json::json!(fonts)));
+            }
         }
         let opt = |v: &Option<String>| v.as_deref().map(php_str).unwrap_or_else(|| "null".into());
         // The stored key can be an explicit front-matter ID, independent of both URL and route ID.
@@ -849,12 +858,19 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 .and_then(|page| crate::app::image_template(page, |f| app.files.contains_key(f)))
                 .filter(|file| !app.files[file].image_private)
                 .map_or_else(String::new, |file| {
+                    let max_age = app.files[&file].image_max_age;
                     let opaque = app.files[&file]
                         .image_dependencies
                         .iter()
                         .chain(r.plan.iter().flat_map(|plan| &plan.dependencies))
                         .any(|dep| matches!(dep, crate::schema::RouteDependency::Opaque { .. }));
-                    let cache = if opaque { ", 'uncachedImage' => true" } else { "" };
+                    let cache = if let Some(ttl) = max_age {
+                        format!(", 'imageMaxAge' => {ttl}")
+                    } else if opaque {
+                        ", 'uncachedImage' => true".to_string()
+                    } else {
+                        String::new()
+                    };
                     format!(", 'image' => {}{cache}", php_str(&file))
                 });
             let navigation = format!(
@@ -987,7 +1003,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             .map(|r| (*r).to_string())
             .collect();
         reserved_sorted.sort();
-        literal_patterns.extend(app.image_paths.values().cloned());
         literal_patterns.sort();
         let fp_json = serde_json::json!({
             "reserved": reserved_sorted,

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
-use SpacePress\Render\Images;
 use SpacePress\Validator;
 
 /**
@@ -352,7 +351,7 @@ final class PublicFiles {
 		}
 		$reserved = $schema->reserved();
 		sort( $reserved );
-		$literals = array_values( $app['imagePaths'] ?? array() );
+		$literals = array();
 		if ( is_array( $app ) ) {
 			foreach ( $app['routes'] ?? array() as $route ) {
 				$pattern = (string) ( $route['pattern'] ?? '' );
@@ -957,8 +956,7 @@ final class PublicFiles {
 			'dynamic' => array(),
 		);
 
-		return AppRouter::match( $app['routes'], $path, $literal_only ) !== null
-			|| ( isset( $app['imagePaths'] ) && null !== Images::custom_source( $path, $app['imagePaths'] ) );
+		return AppRouter::match( $app['routes'], $path, $literal_only ) !== null;
 	}
 
 	/** @param array<string, string> $headers */

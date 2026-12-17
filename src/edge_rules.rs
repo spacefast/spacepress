@@ -49,9 +49,6 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
     let mut bare_dir_redirects: BTreeSet<String> = BTreeSet::new();
 
     if let Some(app) = &schema.app {
-        for path in app.image_paths.values() {
-            private_prefixes.insert(path.split(':').next().unwrap_or(path).to_owned());
-        }
         for route in &app.routes {
             let is_literal = !route.pattern.split('/').any(|s| s.starts_with([':', '*']));
             let class = route.plan.as_ref().map(|p| p.class);
@@ -318,20 +315,14 @@ mod tests {
         let schema = Schema {
             app: Some(App {
                 image_revision: Some("revision".into()),
-                image_paths: [("notes".into(), "/cards/:slug/image".into())].into(),
                 ..Default::default()
             }),
             ..Default::default()
         };
         let doc: Value = serde_json::from_str(&render_edge_rules_json(&schema)).unwrap();
         let conditions = doc["rules"][0]["definition"]["input"]["conditions"].as_array().unwrap();
-        assert_eq!(
-            doc["coverage"]["coveredPrivatePrefixes"],
-            json!(["/__sp/og/", "/cards/"])
-        );
-        for prefix in ["/__sp/og/", "/cards/"] {
-            assert!(conditions.contains(&json!({"field": "http.path", "op": "starts_with", "value": prefix})));
-        }
+        assert_eq!(doc["coverage"]["coveredPrivatePrefixes"], json!(["/__sp/og/"]));
+        assert!(conditions.contains(&json!({"field": "http.path", "op": "starts_with", "value": "/__sp/og/"})));
     }
 
     #[test]

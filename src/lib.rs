@@ -26,6 +26,7 @@ pub mod edge_rules;
 pub mod eval;
 pub mod extract;
 pub mod file_list;
+pub mod fonts;
 pub mod ir;
 pub mod json_schema;
 pub mod kind_url;

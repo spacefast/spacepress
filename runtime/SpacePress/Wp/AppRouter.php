@@ -63,7 +63,7 @@ final class AppRouter {
 		}
 		self::$instance = new self( $plugin, $app );
 		if ( isset( $app['imageRevision'] ) ) {
-			Images::register( $app['imagePaths'] ?? array() );
+			Images::register();
 		}
 		add_filter( 'do_parse_request', array( self::$instance, 'handlers' ), 0 );
 		// wp-login.php's sign-in view, once wp-login.php has decided what it shows: `login.tsx`, or
@@ -517,7 +517,7 @@ final class AppRouter {
 			return $parse;
 		}
 		$path = $this->path( false );
-		if ( isset( $this->app['imageRevision'] ) && null !== $path && ( str_starts_with( $path, '/__sp/og/' ) || null !== Images::source( $path ) ) ) {
+		if ( isset( $this->app['imageRevision'] ) && null !== $path && str_starts_with( $path, '/__sp/og/' ) ) {
 			$this->image( $path );
 		}
 		// A root catch-all never answers WordPress's, SpacePress's or the host's own paths (the host's
@@ -821,12 +821,15 @@ final class AppRouter {
 		MarkdownTwins::anonymous();
 		$viewer = new Viewer( null );
 		$params = $match['params'];
-		$base   = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
-		$page   = self::address( $source );
+		$base     = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+		$page     = self::address( $source );
+		$fonts    = ImageAssets::fonts( $this->plugin );
+		$ttl      = isset( $route['imageMaxAge'] ) ? (int) $route['imageMaxAge'] : DAY_IN_SECONDS;
+		$revision = ! empty( $route['uncachedImage'] ) ? '' : $this->plugin->buildHash() . ImageAssets::fonts_revision( $fonts );
 		Images::serve(
 			$base . $path,
 			$base . $page,
-			! empty( $route['uncachedImage'] ) ? '' : $this->plugin->buildHash(),
+			$revision,
 			function () use ( $route, $params, $source, $viewer ): bool {
 				if ( isset( $route['contentKey'] ) ) {
 					$id   = ContentPages::pageId( $route['contentKey'] );
@@ -850,7 +853,7 @@ final class AppRouter {
 				}
 				return true;
 			},
-			function () use ( $route, $page, $params, $source, $viewer ): ?array {
+			function () use ( $route, $page, $params, $source, $viewer, $fonts ): ?array {
 				$head = $this->page_head( $route, $params, $source, $viewer );
 				if ( null === $head ) {
 					return null;
@@ -869,8 +872,9 @@ final class AppRouter {
 				\SpacePress\App::ensureFunction( $name );
 				$fn   = '\\SpacePressApp\\' . $name;
 				$html = Seam::asViewer( $viewer, static fn (): string => Html::component( $fn( ... ), $props )->html() );
-				return ImageAssets::spec( $this->plugin, $html );
-			}
+				return ImageAssets::spec( $this->plugin, $html, $fonts );
+			},
+			$ttl
 		);
 	}
 

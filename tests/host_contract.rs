@@ -182,15 +182,14 @@ fn managed_cards_claim_a_route_only_when_a_page_uses_one() {
     files.push((
         "sp/app/notes/[slug]/opengraph-image.tsx",
         r#"import type { ImageProps } from "spacepress/app";
-export const imagePath = "/cards/:slug/image";
 export default function Card({ params, style, meta, path }: ImageProps<"notes/[slug]">) {
   return <div style={{ color: style.colors.foreground }}>{meta.title} {params.slug} {path}</div>;
 }"#,
     ));
     let manifest = compile_hosted_manifest(&files);
-    assert_eq!(manifest["imagePaths"], serde_json::json!(["/cards/:slug/image"]));
+    assert!(manifest.get("imagePaths").is_none());
     assert_eq!(
         manifest["routes"],
-        serde_json::json!([{"method":"GET", "path":"/__sp/og/*path"}, {"method":"GET", "path":"/cards/:slug/image"}])
+        serde_json::json!([{"method":"GET", "path":"/__sp/og/*path"}])
     );
 }

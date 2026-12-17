@@ -301,6 +301,9 @@ pub(crate) fn build_with_options(
             return Err(diagnostics);
         }
     };
+    if let Err(d) = resolve_fonts(program, root, theme.as_ref(), &mut ext, options.emit) {
+        diagnostics.push(d);
+    }
     if let Err(d) = resolve_meta(program, root, &mut ext, options.emit) {
         diagnostics.push(d);
     }
@@ -1267,7 +1270,25 @@ fn resolve_meta(program: &loader::Program, root: &Path, ext: &mut extract::Extra
             .unwrap_or_else(|| crate::style::Config::default().resolve());
         let source = |rel: &str| read(rel).and_then(|bytes| String::from_utf8(bytes).ok());
         if emit {
-            if let Some(png) = crate::og::card(&meta, &style, &dir, source)
+            let custom_fonts: Vec<crate::og::CustomFont<'_>> = ext
+                .schema
+                .bundled_fonts
+                .iter()
+                .filter_map(|font| {
+                    let bytes = ext.schema.assets.get(&font.file)?.as_slice();
+                    let weight = font
+                        .weight
+                        .as_deref()
+                        .and_then(|w| (!w.contains(' ')).then(|| w.parse::<f32>().ok()).flatten());
+                    Some(crate::og::CustomFont {
+                        family: Some(font.family.as_str()),
+                        weight,
+                        style: Some(font.style.as_str()),
+                        bytes,
+                    })
+                })
+                .collect();
+            if let Some(png) = crate::og::card_with_fonts(&meta, &style, &dir, &custom_fonts, source)
                 .map_err(|e| Diag::new(span, e).phase(diag::Code::Schema))?
             {
                 use sha2::Digest;
@@ -1290,6 +1311,103 @@ fn resolve_meta(program: &loader::Program, root: &Path, ext: &mut extract::Extra
         ext.schema.assets.insert(file.to_string(), bytes.to_vec());
     }
     ext.schema.meta = Some(meta);
+    Ok(())
+}
+
+/// Resolves local font files (`style.fonts.bundle` and `sp/theme.json` `fontFace`) plus any
+/// WordPress.com CDN families declared in `style.fonts.bundle` into `schema.assets` and
+/// `schema.bundled_fonts`.
+fn resolve_fonts(
+    program: &loader::Program,
+    root: &Path,
+    theme: Option<&serde_json::Value>,
+    ext: &mut extract::Extracted,
+    emit: bool,
+) -> Result<(), Diag> {
+    let mut specs = ext
+        .schema
+        .style
+        .as_ref()
+        .map(|s| s.font_bundle.clone())
+        .unwrap_or_default();
+    if let Some(doc) = theme {
+        let from_theme =
+            crate::theme::local_font_faces(doc).map_err(|e| Diag::new(Span::NONE, e).phase(diag::Code::Schema))?;
+        specs.extend(from_theme);
+    }
+    if specs.is_empty() {
+        return Ok(());
+    }
+    let mut resolved = Vec::new();
+    let mut total_bytes = 0usize;
+    for spec in &specs {
+        let crate::style::FontSourceSpec::File { src, weight } = &spec.source else {
+            continue;
+        };
+        let path = root.join(src);
+        let bytes = program.project.read(&*program.fs, &path).map_err(|e| {
+            Diag::new(Span::NONE, format!("bundled font `{src}` couldn't be read: {e}")).phase(diag::Code::Schema)
+        })?;
+        if bytes.is_empty() || bytes.len() > crate::fonts::MAX_FONT_FILE_BYTES {
+            return Err(Diag::new(
+                Span::NONE,
+                format!("bundled font `{src}` is empty or exceeds the 4 MiB per-file limit"),
+            )
+            .phase(diag::Code::Schema));
+        }
+        total_bytes += bytes.len();
+        if resolved.len() >= crate::fonts::MAX_BUNDLED_FACES || total_bytes > crate::fonts::MAX_TOTAL_FONT_BYTES {
+            return Err(
+                Diag::new(Span::NONE, "bundled fonts exceed the limit of 16 faces / 8 MiB total")
+                    .phase(diag::Code::Schema),
+            );
+        }
+        let ext_name = src
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_else(|| "woff2".into());
+        resolved.push(crate::fonts::ResolvedFontFace {
+            family: spec.family.clone(),
+            weight: weight.clone(),
+            style: spec.style.clone(),
+            unicode_range: None,
+            ext: ext_name,
+            bytes,
+        });
+    }
+    #[cfg(feature = "cli")]
+    if emit {
+        let wpcom =
+            crate::fonts::fetch_wpcom_fonts(&specs).map_err(|e| Diag::new(Span::NONE, e).phase(diag::Code::Schema))?;
+        for face in wpcom {
+            total_bytes += face.bytes.len();
+            if resolved.len() >= crate::fonts::MAX_BUNDLED_FACES || total_bytes > crate::fonts::MAX_TOTAL_FONT_BYTES {
+                return Err(
+                    Diag::new(Span::NONE, "bundled fonts exceed the limit of 16 faces / 8 MiB total")
+                        .phase(diag::Code::Schema),
+                );
+            }
+            resolved.push(face);
+        }
+    }
+    #[cfg(not(feature = "cli"))]
+    let _ = emit;
+
+    for face in resolved {
+        let (file, hash) = crate::fonts::asset_filename(&face.family, &face.bytes, &face.ext);
+        ext.schema.assets.entry(file.clone()).or_insert(face.bytes);
+        let entry = crate::fonts::BundledFont {
+            family: face.family,
+            weight: face.weight,
+            style: face.style,
+            unicode_range: face.unicode_range,
+            file,
+            hash,
+        };
+        if !ext.schema.bundled_fonts.contains(&entry) {
+            ext.schema.bundled_fonts.push(entry);
+        }
+    }
     Ok(())
 }
 

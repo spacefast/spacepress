@@ -10912,7 +10912,6 @@ export default function Card({ params, path }: ImageProps<"notes" | "notes/[slug
         (
             "sp/app/news/[slug]/opengraph-image.tsx",
             r#"import type { ImageProps } from "spacepress/app";
-export const imagePath = "/cards/:slug/image";
 export default function Card({ params }: ImageProps<"news/[slug]">) {
   return <div>{params.slug}</div>;
 }"#,

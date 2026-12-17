@@ -845,6 +845,8 @@ pub struct Schema {
     /// `defineConfig({ style })` resolved (`crate::style`): `None` when the config sets no style, and
     /// the build ships only `sp/theme.json`, as before.
     pub style: Option<crate::style::Resolved>,
+    /// Bundled web fonts shipped in `sp/app/assets/` for CSS, WordPress and Takumi OG cards.
+    pub bundled_fonts: Vec<crate::fonts::BundledFont>,
     /// `defineConfig({ meta })` resolved (`crate::meta`), when set or discovered: the site's public
     /// title, description and images. Managed image copies are in `assets` too.
     pub meta: Option<crate::meta::Resolved>,
@@ -936,6 +938,7 @@ impl Default for Schema {
             retention: None,
             migration_providers: Vec::new(),
             style: None,
+            bundled_fonts: Vec::new(),
             meta: None,
             permalinks: IndexMap::new(),
             license: None,
@@ -1319,8 +1322,6 @@ pub struct App {
     pub files: IndexMap<String, AppFile>,
     /// Compiled component and helper changes must invalidate cached images even if the schema is unchanged.
     pub image_revision: Option<String>,
-    /// Source page pattern to its explicitly declared card pattern.
-    pub image_paths: std::collections::BTreeMap<String, String>,
     /// Content-owned pages (`page.md`), by URL path: what the site stores as a WordPress Page.
     pub content: IndexMap<String, crate::content_page::Page>,
 }
@@ -1443,6 +1444,8 @@ pub struct AppFile {
     /// A card runs independently of the page and keeps its own read set.
     pub image_private: bool,
     pub image_dependencies: Vec<RouteDependency>,
+    /// Optional explicit TTL in seconds (`export const maxAge = 3600`) for API-backed cards.
+    pub image_max_age: Option<u32>,
     /// The compiled default component.
     pub component: Option<String>,
     /// A literal metadata object, or `{ "fn": name }` for a function.

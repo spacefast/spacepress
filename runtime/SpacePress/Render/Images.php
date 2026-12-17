@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace SpacePress\Render;
 
 use SpacePress\Validator;
-use SpacePress\Wp\AppRouter;
 use SpacePress\Wp\Plugin;
 
 /** Social cards are public representations. Authorize the source page even on a conditional hit. */
@@ -14,37 +13,12 @@ final class Images {
 	private const PREFIX = '/__sp/og/';
 	private const SUFFIX = 'image';
 
-	/** @var array<string, string> canonical page pattern to card pattern */
-	private static array $paths = array();
-
-	public static function register( array $paths = array() ): void {
-		self::$paths = $paths;
+	public static function register(): void {
 		ImageCache::register();
-	}
-
-	/** The compiler requires every parameter to occupy one segment on both sides. */
-	private static function expand( string $pattern, array $params ): string {
-		$segments = explode( '/', $pattern );
-		foreach ( $segments as $i => $part ) {
-			$segments[ $i ] = rawurlencode( str_starts_with( $part, ':' ) ? $params[ substr( $part, 1 ) ] : $part );
-		}
-		return implode( '/', $segments );
 	}
 
 	/** Both paths are relative to the site's home URL. */
 	public static function path( string $page ): string {
-		if ( array() !== self::$paths ) {
-			$app     = Plugin::instance()->schema->app();
-			$match   = AppRouter::match( $app['routes'], $page, $app['routeIndex'] );
-			$pattern = self::$paths[ $match['route']['pattern'] ?? '' ] ?? null;
-			if ( null !== $pattern ) {
-				$custom = self::expand( $pattern, $match['params'] );
-				// A slug ending in a file extension can trigger a host's immutable asset policy.
-				if ( ! str_contains( basename( $custom ), '.' ) ) {
-					return $custom;
-				}
-			}
-		}
 		$segments = array_map( static fn ( string $segment ): string => rawurlencode( rawurldecode( $segment ) ), explode( '/', trim( $page, '/' ) ) );
 		$path     = implode( '/', $segments );
 		return self::PREFIX . ( '' === $path ? '' : $path . '/' ) . self::SUFFIX;
@@ -52,11 +26,7 @@ final class Images {
 
 	/** Return the unique home-relative source path or null for a malformed image address. */
 	public static function source( string $path ): ?string {
-		$standard = str_starts_with( $path, self::PREFIX ) && str_ends_with( $path, '/' . self::SUFFIX );
-		if ( ! $standard && array() === self::$paths ) {
-			return null;
-		}
-		if ( ! str_starts_with( $path, '/' ) ) {
+		if ( ! str_starts_with( $path, self::PREFIX ) || ! str_ends_with( $path, '/' . self::SUFFIX ) ) {
 			return null;
 		}
 		foreach ( explode( '/', substr( $path, 1 ) ) as $segment ) {
@@ -66,31 +36,13 @@ final class Images {
 				return null;
 			}
 		}
-		if ( $standard ) {
-			$page = '/' . substr( $path, strlen( self::PREFIX ), -strlen( '/' . self::SUFFIX ) );
-			return self::path( $page ) === $path ? $page : null;
-		}
-		$source = self::custom_source( $path, self::$paths );
-		return null !== $source && self::path( $source ) === $path ? $source : null;
-	}
-
-	/** Match the supplied build's routes, including during activation or rollback. */
-	public static function custom_source( string $path, array $paths ): ?string {
-		if ( str_contains( rawurldecode( basename( $path ) ), '.' ) ) {
-			return null;
-		}
-		foreach ( $paths as $page => $pattern ) {
-			$match = AppRouter::match( array( array( 'pattern' => $pattern ) ), $path, array( 'dynamic' => array( 0 ) ) );
-			if ( null !== $match ) {
-				return self::expand( $page, $match['params'] );
-			}
-		}
-		return null;
+		$page = '/' . substr( $path, strlen( self::PREFIX ), -strlen( '/' . self::SUFFIX ) );
+		return self::path( $page ) === $path ? $page : null;
 	}
 
 	/** A purge names root-relative paths, including the home directory. */
 	public static function managed( string $path ): bool {
-		if ( array() === self::$paths && ! str_contains( $path, self::PREFIX ) ) {
+		if ( ! str_contains( $path, self::PREFIX ) ) {
 			return false;
 		}
 		$base = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
@@ -104,7 +56,7 @@ final class Images {
 			&& array() === preg_grep( '/^set-cookie:/i', headers_list() );
 	}
 
-	private static function bytes( string $image, string $page, string $revision, callable $allowed, callable $template ): ?string {
+	private static function bytes( string $image, string $page, string $revision, callable $allowed, callable $template, int $ttl = DAY_IN_SECONDS ): ?string {
 		if ( ! self::managed( $image ) || ( $_SERVER['REQUEST_URI'] ?? '' ) !== $image || ! self::allowed( $image, $page, $allowed ) ) {
 			Halt::notFound();
 		}
@@ -121,7 +73,8 @@ final class Images {
 					Halt::notFound();
 				}
 				return $png;
-			}
+			},
+			$ttl
 		);
 		// The host can revoke access while this request waits behind another renderer.
 		if ( ! self::allowed( $image, $page, $allowed ) ) {
@@ -134,13 +87,13 @@ final class Images {
 	 * @param callable(): bool    $allowed  Public route and item visibility, including on hits.
 	 * @param callable(): ?array  $template Compiled image description for the anonymous visitor.
 	 */
-	public static function serve( string $image, string $page, string $revision, callable $allowed, callable $template ): never {
+	public static function serve( string $image, string $page, string $revision, callable $allowed, callable $template, int $ttl = DAY_IN_SECONDS ): never {
 		$status = 503;
 		$bytes  = null;
 		try {
 			// A lagging replica could otherwise supply old content under a new cache version.
 			Plugin::instance()?->connection()->pin_primary();
-			$bytes = self::bytes( $image, $page, $revision, $allowed, $template );
+			$bytes = self::bytes( $image, $page, $revision, $allowed, $template, $ttl );
 		} catch ( Halt | \SpacePress\HttpError ) {
 			$status = 404;
 		} catch ( \Throwable $error ) {

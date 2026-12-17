@@ -9,6 +9,21 @@ use takumi::prelude::Node;
 const MAX_INPUT: u64 = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
+struct FontInput {
+    path: String,
+    family: Option<String>,
+    weight: Option<f32>,
+    style: Option<String>,
+}
+
+struct LoadedFont {
+    family: Option<String>,
+    weight: Option<f32>,
+    style: Option<String>,
+    bytes: Vec<u8>,
+}
+
+#[derive(Deserialize)]
 struct Request {
     width: Option<u32>,
     height: Option<u32>,
@@ -16,6 +31,8 @@ struct Request {
     html: Option<String>,
     #[serde(default)]
     images: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    fonts: Vec<FontInput>,
 }
 
 /// Shared stdin/stdout protocol of the standalone and hosted binaries.
@@ -46,7 +63,49 @@ pub fn render_image(input: impl Read, mut output: impl Write) -> Result<(), Stri
             Ok((src, bytes))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let png = super::png(tree, width, height, images)?;
+    let png = if req.fonts.is_empty() {
+        super::png(tree, width, height, images)?
+    } else {
+        if req.fonts.len() > crate::fonts::MAX_BUNDLED_FACES {
+            return Err("too many font faces".into());
+        }
+        let mut loaded: Vec<LoadedFont> = Vec::with_capacity(req.fonts.len());
+        let mut total = 0usize;
+        for font in req.fonts {
+            let meta = std::fs::symlink_metadata(&font.path).map_err(|_| "font file unavailable".to_string())?;
+            if !meta.file_type().is_file() {
+                return Err("font path must be a regular file".into());
+            }
+            let remaining = crate::fonts::MAX_TOTAL_FONT_BYTES.saturating_sub(total);
+            let limit = remaining.min(crate::fonts::MAX_FONT_FILE_BYTES) as u64;
+            let file = std::fs::File::open(&font.path).map_err(|_| "font file unavailable".to_string())?;
+            let mut buf = Vec::new();
+            file.take(limit + 1)
+                .read_to_end(&mut buf)
+                .map_err(|_| "font file unreadable".to_string())?;
+            if buf.is_empty() || buf.len() as u64 > limit {
+                return Err("font file exceeds size limit".into());
+            }
+            total += buf.len();
+            loaded.push(LoadedFont {
+                family: font.family,
+                weight: font.weight,
+                style: font.style,
+                bytes: buf,
+            });
+        }
+        let custom: Vec<super::CustomFont<'_>> = loaded
+            .iter()
+            .map(|font| super::CustomFont {
+                family: font.family.as_deref(),
+                weight: font.weight,
+                style: font.style.as_deref(),
+                bytes: font.bytes.as_slice(),
+            })
+            .collect();
+        let fonts = super::fonts_with_custom(&custom)?;
+        super::png_with_fonts(tree, width, height, images, &fonts)?
+    };
     output.write_all(&png).map_err(|e| e.to_string())
 }
 
@@ -140,8 +199,25 @@ mod tests {
             json!({"html":"<script>bad</script>"}),
             json!({"html":"<p>oops"}),
             json!({"html":html,"node":{}}),
+            json!({"html":html,"fonts":[{"path":"/nonexistent/font.woff2"}]}),
         ] {
             assert!(render_image(req.to_string().as_bytes(), &mut Vec::new()).is_err());
         }
+
+        let dir = tempfile::tempdir().unwrap();
+        let font_path = dir.path().join("custom.woff2");
+        std::fs::write(&font_path, include_bytes!("../og-fonts/Inter-Bold.woff2")).unwrap();
+        let mut with_font = vec![];
+        render_image(
+            json!({
+                "html": r#"<div style="width:100%;height:100%;font-family:'Custom',Inter"><span style="font-size:48px">Hello</span></div>"#,
+                "fonts": [{"path": font_path.to_string_lossy(), "family": "Custom", "weight": 700, "style": "normal"}]
+            })
+            .to_string()
+            .as_bytes(),
+            &mut with_font,
+        )
+        .unwrap();
+        assert_eq!(super::super::tests::size(&with_font), (1200, 630));
     }
 }

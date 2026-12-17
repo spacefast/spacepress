@@ -389,5 +389,17 @@ do_action( 'login_enqueue_scripts' );
 $branding = implode( '', wp_styles()->get_data( 'login', 'after' ) );
 check( 'the sign-in screen uses the configured logo', str_contains( $branding, 'https://cdn.example.test/logo.svg' ), $branding );
 
+// Bundled fonts in `sp/app/theme-styles.php` emit `@font-face` rules pointing at immutable asset URLs.
+file_put_contents(
+	$plugin->dir . '/sp/app/theme-styles.php',
+	"<?php return array('data' => null, 'layer' => null, 'tokens' => null, 'fonts' => array(array('family' => 'Geist', 'file' => 'font-geist-a1b2c3d4e5f6.woff2', 'weight' => '400 700', 'style' => 'normal', 'unicodeRange' => 'U+0000-00FF')));\n"
+);
+wp_dequeue_style( 'spacepress-theme-tokens' );
+wp_deregister_style( 'spacepress-theme-tokens' );
+\SpacePress\Wp\ThemeStyles::register( $plugin );
+\SpacePress\Wp\ThemeStyles::tokens();
+$font_css = implode( '', wp_styles()->get_data( 'spacepress-theme-tokens', 'after' ) );
+check( 'bundled font face emits @font-face CSS', str_contains( $font_css, "@font-face{font-family:'Geist';" ) && str_contains( $font_css, 'font-geist-a1b2c3d4e5f6.woff2' ), $font_css );
+
 $site->destroy();
 finish( 'theme_styles' );

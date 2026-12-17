@@ -35,6 +35,9 @@ final class ThemeStyles {
 	private static ?string $tokens        = null;
 	private static ?string $tokens_inline = null;
 
+	/** @var list<array<string, mixed>> bundled font faces from `style.fonts.bundle` / `sp/theme.json` */
+	private static array $fonts = array();
+
 	/** @return array<string, mixed>|null */
 	private static function read( string $file ): ?array {
 		if ( ! is_readable( $file ) ) {
@@ -54,15 +57,22 @@ final class ThemeStyles {
 		self::$layer         = null;
 		self::$tokens        = null;
 		self::$tokens_inline = null;
+		self::$fonts         = array();
 		$bundle              = $plugin->dir . '/sp/app/theme-styles.php';
-		if ( Runtime::managed() && is_file( $bundle ) ) {
+		if ( is_file( $bundle ) ) {
 			$loaded = require $bundle;
 			if ( is_array( $loaded ) ) {
-				self::$data          = is_array( $loaded['data'] ?? null ) ? $loaded['data'] : null;
-				self::$layer         = is_array( $loaded['layer'] ?? null ) ? $loaded['layer'] : self::$data;
-				self::$tokens_inline = is_string( $loaded['tokens'] ?? null ) ? $loaded['tokens'] : null;
+				if ( is_array( $loaded['fonts'] ?? null ) ) {
+					self::$fonts = $loaded['fonts'];
+				}
+				if ( Runtime::managed() ) {
+					self::$data          = is_array( $loaded['data'] ?? null ) ? $loaded['data'] : null;
+					self::$layer         = is_array( $loaded['layer'] ?? null ) ? $loaded['layer'] : self::$data;
+					self::$tokens_inline = is_string( $loaded['tokens'] ?? null ) ? $loaded['tokens'] : null;
+				}
 			}
-		} else {
+		}
+		if ( ! Runtime::managed() ) {
 			self::$data  = self::read( $plugin->dir . '/' . self::FILE );
 			self::$layer = self::read( $plugin->dir . '/' . self::LAYER ) ?? self::$data;
 			$tokens      = $plugin->dir . '/' . self::TOKENS;
@@ -73,13 +83,13 @@ final class ThemeStyles {
 		if ( null !== self::$layer ) {
 			add_filter( 'wp_theme_json_data_theme', array( self::class, 'merge' ) );
 		}
-		if ( null !== self::$tokens || null !== self::$tokens_inline ) {
+		if ( null !== self::$tokens || null !== self::$tokens_inline || array() !== self::$fonts ) {
 			// `enqueue_block_assets` runs on the site and inside the block editor's canvas, so both
-			// render with the same variables. App pages also add it with their own styles (`enqueue`).
+			// render with the same variables and bundled font faces. App pages also add it (`enqueue`).
 			add_action( 'enqueue_block_assets', array( self::class, 'tokens' ) );
 		}
 		$fonts = $plugin->schema->login_fonts();
-		if ( array() !== $fonts ) {
+		if ( array() !== $fonts || array() !== self::$fonts ) {
 			add_action( 'login_enqueue_scripts', static fn () => self::login( $fonts ) );
 		}
 		$command = static fn () => Runtime::command( 'styles', self::wpCli( ... ) );
@@ -88,12 +98,54 @@ final class ThemeStyles {
 		}
 	}
 
-	/** The build's token sheet, inline. Its values were checked at build time to be single CSS values. */
+	/** Emit `@font-face` rules for project-bundled fonts using immutable app asset URLs. */
+	private static function font_face_css(): string {
+		$css = '';
+		foreach ( self::$fonts as $face ) {
+			$family = $face['family'] ?? null;
+			$file   = $face['file'] ?? null;
+			if ( ! is_string( $family ) || '' === $family || ! is_string( $file ) || '' === $file ) {
+				continue;
+			}
+			if ( strpbrk( $family, '\'";{}<>\\' ) !== false ) {
+				continue;
+			}
+			$ext    = strtolower( pathinfo( $file, PATHINFO_EXTENSION ) );
+			$format = match ( $ext ) {
+				'woff2' => 'woff2',
+				'otf'   => 'opentype',
+				'ttf'   => 'truetype',
+				default => null,
+			};
+			if ( null === $format ) {
+				continue;
+			}
+			$url   = \SpacePress\Assets::url( $file );
+			$style = ( 'italic' === ( $face['style'] ?? 'normal' ) ) ? 'italic' : 'normal';
+			$rule  = "@font-face{font-family:'" . $family . "';font-style:" . $style . ';font-display:swap;';
+			if ( is_string( $face['weight'] ?? null ) && '' !== $face['weight'] && preg_match( '/\A\d{3}(?: \d{3})?\z/', $face['weight'] ) === 1 ) {
+				$rule .= 'font-weight:' . $face['weight'] . ';';
+			}
+			$rule .= "src:url('" . $url . "') format('" . $format . "');";
+			if ( is_string( $face['unicodeRange'] ?? null ) && '' !== $face['unicodeRange'] && strpbrk( $face['unicodeRange'], ';{}<>\\' ) === false ) {
+				$rule .= 'unicode-range:' . $face['unicodeRange'] . ';';
+			}
+			$css .= $rule . '}';
+		}
+		return $css;
+	}
+
+	/** The build's token sheet and bundled font faces, inline. */
 	public static function tokens(): void {
-		if ( ( null === self::$tokens && null === self::$tokens_inline ) || wp_style_is( self::TOKENS_HANDLE, 'enqueued' ) ) {
+		if ( ( null === self::$tokens && null === self::$tokens_inline && array() === self::$fonts ) || wp_style_is( self::TOKENS_HANDLE, 'enqueued' ) ) {
 			return;
 		}
-		$css = self::$tokens_inline ?? (string) file_get_contents( (string) self::$tokens );
+		$css = self::font_face_css();
+		if ( null !== self::$tokens_inline ) {
+			$css .= self::$tokens_inline;
+		} elseif ( null !== self::$tokens ) {
+			$css .= (string) file_get_contents( self::$tokens );
+		}
 		wp_register_style( self::TOKENS_HANDLE, false, array(), null );
 		wp_enqueue_style( self::TOKENS_HANDLE );
 		wp_add_inline_style( self::TOKENS_HANDLE, $css );

@@ -393,13 +393,6 @@ fn compile_request(request: Request) -> String {
                     .flat_map(|app| &app.routes)
                     .filter(|r| r.handler.is_some())
                     .map(|r| r.pattern.clone())
-                    .chain(
-                        built
-                            .schema
-                            .app
-                            .iter()
-                            .flat_map(|app| app.image_paths.values().cloned()),
-                    )
                     .collect(),
                 sp_plugins: crate::app_plugin::sp_plugins(&built.schema),
                 app_plugin,

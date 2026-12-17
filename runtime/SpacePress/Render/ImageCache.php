@@ -134,9 +134,10 @@ final class ImageCache {
 	}
 
 	/** @param callable(): ?string $generate */
-	public static function remember( string $image, string $revision, callable $generate ): ?string {
+	public static function remember( string $image, string $revision, callable $generate, int $ttl = DAY_IN_SECONDS ): ?string {
+		$ttl   = max( 0, min( $ttl, DAY_IN_SECONDS ) );
 		$store = Plugin::instance()?->app()->store;
-		if ( '' === $revision || ! $store instanceof CompositeStore || false === has_action( 'sp_purge_urls', array( self::class, 'purge' ) ) ) {
+		if ( '' === $revision || $ttl <= 0 || ! $store instanceof CompositeStore || false === has_action( 'sp_purge_urls', array( self::class, 'purge' ) ) ) {
 			return $generate();
 		}
 		$db   = $store->db;
@@ -147,7 +148,7 @@ final class ImageCache {
 			$bytes  = $generate();
 			return self::versions( $db, $slot ) === $before ? $bytes : null;
 		}
-		$key   = hash( 'sha256', json_encode( array( 'takumi-v1', home_url( '/' ), $image, $revision ), JSON_THROW_ON_ERROR ) );
+		$key   = hash( 'sha256', json_encode( array( 'takumi-v1', home_url( '/' ), $image, $revision, $ttl ), JSON_THROW_ON_ERROR ) );
 		$file  = $dir . '/' . substr( $slot, -2 ) . '.card';
 		[$hit] = self::read( $db, $slot, $file, $image, $key );
 		if ( null !== $hit ) {
@@ -157,7 +158,7 @@ final class ImageCache {
 			return $db->locked(
 				'sp:image:' . substr( hash( 'sha256', DB_NAME . ':' . $db->prefix() . ':' . $slot ), 0, 40 ),
 				10,
-				static function () use ( $image, $db, $slot, $file, $key, $generate ): ?string {
+				static function () use ( $image, $db, $slot, $file, $key, $ttl, $generate ): ?string {
 					[$hit, $before] = self::read( $db, $slot, $file, $image, $key );
 					if ( null !== $hit ) {
 						return $hit;
@@ -172,7 +173,7 @@ final class ImageCache {
 						return null;
 					}
 					if ( $recorded ) {
-						self::publish( $file, self::prefix( $image, $key, $current ) . pack( 'N', time() + DAY_IN_SECONDS ) . $bytes );
+						self::publish( $file, self::prefix( $image, $key, $current ) . pack( 'N', time() + $ttl ) . $bytes );
 					}
 					// Even a failed write must not return a result invalidated mid-render.
 					return self::versions( $db, $slot ) === $current ? $bytes : null;

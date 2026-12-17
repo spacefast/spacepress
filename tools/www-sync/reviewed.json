@@ -14,8 +14,8 @@
   "content/docs/core/pages-and-islands.md": {
     "uid": "zr_8ef18da62562fe42af48",
     "before": "sha256:86a7466880a019b300bfb8c05a0a8fbf82970cdbecd61204bffca9153c5ea152",
-    "after": "sha256:b5dd0055a9952d3ce6cecedb3e5fd6c1074d78c35271e6831e1f67b4a94030de",
-    "source": "sha256:e572c4da257727be199dbfe8232d80df8325ceb923c014ffc14d36a12a6c4025"
+    "after": "sha256:c9f21802449b762e3b71961af6b8068280278564e9db4a746dc1ccf14caf89c8",
+    "source": "sha256:2977caedb0fe829208b27e1635daefddd7386ce3339eb882838e7c950e99b689"
   },
   "content/docs/core/queries-and-access.md": {
     "uid": "zr_863af58e96e756fc5907",

@@ -23,7 +23,6 @@ use std::path::{Path, PathBuf};
 pub const APP_DIR: &str = "app";
 
 const ROOT_IMAGE: &str = "app/opengraph-image.tsx";
-const LEGACY_DYNAMIC_IMAGE: &str = "app/opengraph-image.dynamic.tsx";
 
 /// One URL segment of a route pattern.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,7 +178,6 @@ pub fn discover(fs: &dyn Fs, first: &Path) -> std::result::Result<Table, Vec<Dia
         &mut table,
         &mut diags,
     );
-    // An older site card can coexist with the original dynamic filename.
     let root = first.join(ROOT_IMAGE);
     let per_page = fs.is_file(&root)
         && match fs.read_to_string(&root) {
@@ -189,14 +187,6 @@ pub fn discover(fs: &dyn Fs, first: &Path) -> std::result::Result<Table, Vec<Dia
                 false
             }
         };
-    if per_page && fs.is_file(&first.join(LEGACY_DYNAMIC_IMAGE)) {
-        diags.push(located(
-            fs,
-            &root,
-            format!("{ROOT_IMAGE} and {LEGACY_DYNAMIC_IMAGE} both define a per-page card"),
-            "keep one per-page template in app/opengraph-image.tsx",
-        ));
-    }
     // A card belongs to its nearest enclosing folder, including pathless route groups.
     for page in table.routes.iter().filter(|r| r.kind == RouteKind::Page) {
         if let Some(template) = image_template(&page.file, |file| {
@@ -317,7 +307,7 @@ pub(crate) fn uses_image_props(source: &str) -> bool {
 }
 
 pub fn is_image_template(file: &str) -> bool {
-    file.ends_with("/opengraph-image.tsx") || file == LEGACY_DYNAMIC_IMAGE
+    file.ends_with("/opengraph-image.tsx")
 }
 
 pub fn image_template(page: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
@@ -328,57 +318,10 @@ pub fn image_template(page: &str, exists: impl Fn(&str) -> bool) -> Option<Strin
             return Some(file);
         }
         if dir == APP_DIR {
-            return exists(LEGACY_DYNAMIC_IMAGE).then(|| LEGACY_DYNAMIC_IMAGE.to_owned());
+            return None;
         }
         (dir, _) = dir.rsplit_once('/')?;
     }
-}
-
-/// A managed image address must map back to exactly one public page. Keeping a
-/// literal first segment also lets hosts route it ahead of a frontend.
-pub fn valid_image_path(source: &str, path: &str) -> bool {
-    let Some(rest) = path.strip_prefix('/') else {
-        return false;
-    };
-    let first = rest.split('/').next().unwrap_or_default();
-    if first.starts_with(':')
-        || first.starts_with("wp-sitemap")
-        || crate::kind_url::is_app_reserved(first, true)
-        || source.contains('*')
-    {
-        return false;
-    }
-    let params = |pattern: &str| {
-        let mut names: Vec<_> = pattern
-            .split('/')
-            .filter(|p| p.starts_with(':'))
-            .map(str::to_owned)
-            .collect();
-        names.sort();
-        names
-    };
-    rest.split('/').all(|part| {
-        !part.is_empty()
-            && (part.starts_with(':')
-                || part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
-    }) && params(path) == params(source)
-}
-
-/// Whether a fixed-length image pattern overlaps another registered path.
-pub fn image_overlaps(image: &str, other: &str) -> bool {
-    let mut parts = image.split('/');
-    for segment in other.split('/') {
-        if segment.starts_with('*') {
-            return segment.starts_with("**") || parts.next().is_some();
-        }
-        let Some(part) = parts.next() else { return false };
-        if !part.starts_with(':') && !segment.starts_with(':') && segment != part {
-            return false;
-        }
-    }
-    parts.next().is_none()
 }
 
 fn shape(segments: &[Segment]) -> String {
@@ -709,7 +652,7 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
             "PATCH",
             "DELETE",
         ],
-        "opengraph-image.tsx" | "opengraph-image.dynamic.tsx" => &["default", "imagePath"],
+        "opengraph-image.tsx" => &["default", "maxAge"],
         "layout.tsx" => &["default", "metadata", "access", "template"],
         "not-found.tsx" | "error.tsx" | "login.tsx" => &["default", "metadata"],
         "route.ts" => &["access", "signature", "GET", "POST", "PUT", "PATCH", "DELETE"],
@@ -949,27 +892,6 @@ mod tests {
         for bad in ["post-[slug]", "@modal", "(.)photo", "About", "[]", "[a-b]", "x."] {
             assert!(parse_segment(bad).is_err(), "{bad} should be refused");
         }
-    }
-
-    #[test]
-    fn custom_card_paths_identify_one_page_without_shadowing_a_route() {
-        let page = "/posts/:year/:slug";
-        let card = "/cards/:slug/:year/image";
-        assert!(valid_image_path(page, card));
-        for invalid in [
-            "/cards/:slug",
-            "/:slug/:year",
-            "/wp-admin/:slug/:year",
-            "/cards/:slug/:year/:year",
-            "/cards/:slug/:year/image.png",
-            "/cards/*rest",
-        ] {
-            assert!(!valid_image_path(page, invalid), "{invalid}");
-        }
-        assert!(image_overlaps(card, "/cards/hello/:date/image"));
-        assert!(image_overlaps(card, "/cards/*path"));
-        assert!(!image_overlaps(card, "/cards/:slug"));
-        assert!(!image_overlaps(card, "/notes/**rest"));
     }
 
     #[test]

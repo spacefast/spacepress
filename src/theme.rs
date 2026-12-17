@@ -87,6 +87,65 @@ const RUNTIME_TOKENS: &[(&str, &str)] = &[
     ("container-wp-wide", "width--wide"),
 ];
 
+/// Extracts local `file:./...` `.woff2`/`.ttf`/`.otf` font faces declared in `sp/theme.json`
+/// (`settings.typography.fontFamilies[].fontFace[]`) so they are bundled into `sp/app/assets/`
+/// and available to pages, WordPress and Takumi Open Graph cards.
+pub fn local_font_faces(doc: &Value) -> Result<Vec<crate::style::FontBundleSpec>, String> {
+    let Some(families) = doc["settings"]["typography"]["fontFamilies"].as_array() else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for family_obj in families {
+        let fallback_family = family_obj["name"]
+            .as_str()
+            .or_else(|| family_obj["fontFamily"].as_str())
+            .unwrap_or_default();
+        let Some(faces) = family_obj["fontFace"].as_array() else {
+            continue;
+        };
+        for face in faces {
+            let family = face["fontFamily"]
+                .as_str()
+                .unwrap_or(fallback_family)
+                .trim()
+                .trim_matches(['\'', '"'])
+                .to_string();
+            if family.is_empty() {
+                continue;
+            }
+            let style = match face["fontStyle"].as_str() {
+                Some("italic") => "italic".to_string(),
+                _ => "normal".to_string(),
+            };
+            let weight = match &face["fontWeight"] {
+                Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            };
+            let srcs: Vec<&str> = match &face["src"] {
+                Value::String(s) => vec![s.as_str()],
+                Value::Array(arr) => arr.iter().filter_map(Value::as_str).collect(),
+                _ => Vec::new(),
+            };
+            for raw in srcs {
+                let Some(rel) = raw.strip_prefix("file:./") else {
+                    continue;
+                };
+                let normalized = crate::style::validate_font_src(rel, "sp/theme.json fontFace.src")?;
+                out.push(crate::style::FontBundleSpec {
+                    family: family.clone(),
+                    style: style.clone(),
+                    source: crate::style::FontSourceSpec::File {
+                        src: normalized,
+                        weight: weight.clone(),
+                    },
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Checks `sp/theme.json`'s text: a theme.json object with only settings and styles.
 pub fn parse(text: &str) -> Result<Value, String> {
     let value: Value = serde_json::from_str(text).map_err(|e| format!("{FILE} isn't valid JSON: {e}"))?;

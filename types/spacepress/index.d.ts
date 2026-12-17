@@ -70,6 +70,20 @@ export interface StyleColors {
   ring: string;
 }
 
+/** A local font file or WordPress.com font CDN family bundled into the app for pages, WordPress and Open Graph cards. */
+export interface BundledFontFace {
+  /** CSS font family name (for WP.com CDN entries, must be a family served by `fonts-api.wp.com`). */
+  family: string;
+  /** Project-relative `.woff2`, `.ttf` or `.otf` file. Omit to bundle from WordPress.com's font CDN. */
+  src?: string;
+  /** Weights to bundle from WordPress.com's font CDN when `src` is omitted. Default `[400, 600, 700]`. */
+  weights?: number[];
+  /** Weight or range for a local `src` file (e.g. `400`, `"400 700"`). */
+  weight?: number | string;
+  /** `"normal"` (default) or `"italic"`. */
+  style?: "normal" | "italic";
+}
+
 /**
  * `defineConfig({ style })`: the site's look as plain data. Start from a starter in `"spacepress/styles"`
  * (or a package's style) and spread what you change. Every value is one CSS value. The build generates
@@ -82,8 +96,8 @@ export interface StyleConfig {
   colors?: { light?: Partial<StyleColors>; dark?: Partial<StyleColors> };
   /** The base radius: a size name, or any length. Default `0.625rem`. */
   radius?: "none" | "sm" | "md" | "lg" | "xl" | "full" | (string & {});
-  /** Font stacks. `heading` defaults to `sans`. The sign-in screen loads a family only from WordPress.com's font CDN. */
-  fonts?: { sans?: string; heading?: string; mono?: string };
+  /** Font stacks and optional bundled fonts (local files or WordPress.com CDN families). `heading` defaults to `sans`. */
+  fonts?: { sans?: string; heading?: string; mono?: string; bundle?: Array<string | BundledFontFace> };
   /** Content and wide widths. Default `40rem` and `64rem`. */
   layout?: { contentWidth?: string; wideWidth?: string };
   /** More CSS variables, the same in both modes. Lowercase names. */

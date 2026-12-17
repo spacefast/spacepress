@@ -835,16 +835,13 @@ export default function Card({ meta, style }: ImageProps) {
 At the app root, import `ImageProps` from `spacepress/app` or `./$types` and
 use it as the parameter type to opt into per-page rendering. You can rename
 the import and destructure the parameter. Without that type, the root file
-keeps its original role as a build-time site card. The original
-`sp/app/opengraph-image.dynamic.tsx` filename still works for per-page cards.
+keeps its original role as a build-time site card.
 
-To customize the image and its address for a route, add a closer template.
+To customize the image for a route or subtree, add a closer template.
 
 ```tsx
 // sp/app/notes/[slug]/opengraph-image.tsx
 import type { ImageProps } from "spacepress/app";
-
-export const imagePath = "/cards/:slug/image";
 
 export default function Card({ meta, params }: ImageProps<"notes/[slug]">) {
   return <div style={{ fontSize: 76 }}>{params.slug} · {meta.title}</div>;
@@ -852,12 +849,8 @@ export default function Card({ meta, params }: ImageProps<"notes/[slug]">) {
 ```
 
 For `/notes/first/`, both the Open Graph and Twitter tags now point to
-`/cards/first/image`. An explicit page or layout image still wins. Omit
-`imagePath` to use `/__sp/og/notes/first/image`. Custom paths belong to the
-page in the template's folder. Give them a literal prefix and use each
-`:parameter` once as a whole segment. Keep them separate from page and handler
-routes. Catch-all pages and slugs that would end the card URL with a file
-extension use the built-in address. This avoids host rules that make image
+`/__sp/og/notes/first/image`. An explicit page or layout image still wins.
+Keeping managed cards under `/__sp/og/` avoids host rules that make image
 files publicly cacheable for long periods.
 
 The component receives the canonical `path`, route `params`, public `meta`,
@@ -866,9 +859,10 @@ styles and import local PNG, SVG, JPEG or WebP assets for `img`. The renderer
 makes no network requests. It returns a 1200×630 PNG.
 
 SpacePress checks access before returning an image, including a cached one.
-It tracks the page and card reads separately. Changes to tracked data or the
-compiled template invalidate the card. Calls with untracked inputs such as
-`fetch` disable reuse. The image address stays stable. Clients can check the
+It tracks the page and card reads separately. Changes to tracked data, fonts,
+or the compiled template invalidate the card. Calls with untracked inputs such
+as `fetch` disable reuse unless the template exports `export const maxAge = 3600`
+(seconds, up to a day). The image address stays stable. Clients can check the
 `ETag` on a later request. Other sites may retain images they have downloaded.
 
 On a cache miss, SpacePress calls the native Takumi renderer. A cache hit
@@ -890,7 +884,7 @@ to either path.
 | `appearance` | `"light"` (the default), `"dark"`, or `"system"`, which follows the visitor's setting. A `.dark` or `.light` class forces one. |
 | `colors.light`, `colors.dark` | Any of the 19 roles: `background`, `foreground`, `card`, `cardForeground`, `popover`, `popoverForeground`, `primary`, `primaryForeground`, `secondary`, `secondaryForeground`, `muted`, `mutedForeground`, `accent`, `accentForeground`, `destructive`, `destructiveForeground`, `border`, `input`, `ring`. Unset roles come from SpacePress's neutral base. A `#hex` background set without its foreground gets white or near-black text, whichever reaches WCAG AA (4.5:1). |
 | `radius` | `none`, `sm`, `md`, `lg`, `xl`, `full`, or any length. |
-| `fonts` | `sans`, `heading` (defaults to `sans`), `mono`. |
+| `fonts` | `sans`, `heading` (defaults to `sans`), `mono`, and optional `bundle` (local `.woff2`/`.ttf`/`.otf` files or WordPress.com font CDN family names bundled at build time for pages, WordPress, and Takumi cards). Local `fontFace` files in `sp/theme.json` and fonts installed in the WordPress Font Library are also loaded by Takumi automatically. |
 | `layout` | `contentWidth` and `wideWidth`. |
 | `tokens` | More CSS variables, the same in both modes. |
 

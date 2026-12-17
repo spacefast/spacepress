@@ -2604,7 +2604,6 @@ export default defineConfig({ name: "cards", admin: false });"#,
     )
     .unwrap();
     let root = app.join("sp/app/opengraph-image.tsx");
-    let legacy = app.join("sp/app/opengraph-image.dynamic.tsx");
     let card = r#"import type { ImageProps } from "spacepress/app";
 export default function Card({ meta }: ImageProps) { return <div>{meta.title}</div>; }"#;
     let images = || {
@@ -2632,54 +2631,14 @@ export default (props: Props) => <div>{{props.meta.title}}</div>;"#
         write_app(&root, &aliased).unwrap();
         assert_eq!(images()["/notes/:slug"], "app/opengraph-image.tsx");
     }
-    write_app(&legacy, card).unwrap();
-    let (out, report) = checked(app);
-    assert!(!out.status.success());
-    assert_eq!(
-        report["diagnostics"][0]["message"],
-        "app/opengraph-image.tsx and app/opengraph-image.dynamic.tsx both define a per-page card",
-        "{report}"
-    );
 
-    // A literal site card could ignore a destructured metadata argument before per-page cards existed.
+    // A literal site card can still render at build time without importing ImageProps.
     write_app(&root, "export default ({ title }) => <div>Site</div>;").unwrap();
-    assert_eq!(images()["/"], "app/opengraph-image.dynamic.tsx");
+    assert_eq!(images().get("/"), None);
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(app.join("sp/dist/wp-content/spacepress-manifest.json")).unwrap())
             .unwrap();
     assert_eq!(manifest["meta"]["ogImage"]["kind"], "asset");
-}
-
-#[test]
-fn managed_card_paths_cannot_shadow_configured_permalinks() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = dir.path();
-    write_app(
-        app.join("spacepress.config.ts"),
-        r#"import { defineConfig, taxonomy } from "spacepress";
-export const topics = taxonomy({}, { hierarchical: true });
-export default defineConfig({ name: "cards", permalinks: { posts: "/cards/:slug/image", topics: "/topics/[...path]" } });"#,
-    )
-    .unwrap();
-    write_app(
-        app.join("sp/app/news/[slug]/page.tsx"),
-        "export default () => <main>News</main>;",
-    )
-    .unwrap();
-    for (pattern, kind) in [("/cards/:slug/image", "posts"), ("/topics/:slug/image", "topics")] {
-        write_app(
-            app.join("sp/app/news/[slug]/opengraph-image.tsx"),
-            format!(r#"export const imagePath = "{pattern}"; export default () => <div>News</div>;"#),
-        )
-        .unwrap();
-        let (out, report) = checked(app);
-        assert_eq!(out.status.code(), Some(1), "{report}");
-        assert_eq!(
-            report["diagnostics"][0]["message"],
-            format!("imagePath {pattern} overlaps `permalinks.{kind}`"),
-            "{report}"
-        );
-    }
 }
 
 #[test]
@@ -2694,7 +2653,7 @@ export const notes = table({
     caption: f.text().optional().access({ read: () => Date.now() < 2000000000000 })
   }) }) } }),
 }, { access: { read: "anyone" } });
-export default defineConfig({ name: "cards", admin: false, permalinks: { posts: "/cards/:slug/image" } });"#,
+export default defineConfig({ name: "cards", admin: false });"#,
     )
     .unwrap();
     write_app(
@@ -2705,7 +2664,6 @@ export default defineConfig({ name: "cards", admin: false, permalinks: { posts: 
     write_app(
         app.join("sp/app/notes/opengraph-image.tsx"),
         r#"import type { ImageProps } from "spacepress/app";
-export const imagePath = "/cards/notes";
 export default async function Card({ db }: ImageProps) {
   const note = await db.notes.get(1);
   return <div>{note?.sections?.[0]?.rows?.[0]?.meta?.caption}</div>;
@@ -2719,6 +2677,89 @@ export default async function Card({ db }: ImageProps) {
     );
     assert_eq!(route["uncachedImage"], true, "{route}");
     assert_eq!(route["plan"]["dependencies"], json!([]), "{route}");
+}
+
+#[test]
+fn managed_cards_support_explicit_max_age_and_bundled_fonts() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let font_bytes = include_bytes!("../src/og-fonts/Inter-Bold.woff2");
+    std::fs::create_dir_all(app.join("assets/fonts")).unwrap();
+    std::fs::write(app.join("assets/fonts/brand.woff2"), font_bytes).unwrap();
+    std::fs::write(app.join("assets/fonts/theme-face.woff2"), font_bytes).unwrap();
+    write_app(
+        app.join("spacepress.config.ts"),
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({
+  name: "cards",
+  admin: false,
+  style: {
+    fonts: {
+      sans: "'Brand', sans-serif",
+      bundle: [{ family: "Brand", src: "./assets/fonts/brand.woff2", weight: "700" }],
+    },
+  },
+});"#,
+    )
+    .unwrap();
+    write_app(
+        app.join("sp/theme.json"),
+        r#"{
+  "version": 3,
+  "settings": {
+    "typography": {
+      "fontFamilies": [
+        {
+          "name": "ThemeFace",
+          "slug": "theme-face",
+          "fontFamily": "'ThemeFace', sans-serif",
+          "fontFace": [
+            { "fontFamily": "ThemeFace", "fontWeight": "400", "fontStyle": "normal", "src": ["file:./assets/fonts/theme-face.woff2"] }
+          ]
+        }
+      ]
+    }
+  }
+}"#,
+    )
+    .unwrap();
+    write_app(
+        app.join("sp/app/docs/page.tsx"),
+        "export default () => <main>Docs</main>;",
+    )
+    .unwrap();
+    write_app(
+        app.join("sp/app/docs/opengraph-image.tsx"),
+        r#"import type { ImageProps } from "spacepress/app";
+export const maxAge = 3600;
+export default async function Card({ meta }: ImageProps) {
+  const res = await fetch("https://api.example.test/doc");
+  return <div>{meta.title} {res.status}</div>;
+}"#,
+    )
+    .unwrap();
+    let built = build_wp(app).join("plugins/spacepress-app-cards");
+    let schema = built.join("sp/app/schema.php");
+    let data = php(
+        r#"$schema = require $argv[1]; echo json_encode(["route" => $schema["app"]["routes"][0], "fonts" => $schema["app"]["imageFonts"] ?? []]);"#,
+        &[&schema],
+    );
+    assert_eq!(data["route"]["imageMaxAge"], 3600, "{data}");
+    assert!(data["route"].get("uncachedImage").is_none(), "{data}");
+    let fonts = data["fonts"].as_array().unwrap();
+    assert_eq!(fonts.len(), 2, "{data}");
+    assert_eq!(fonts[0]["family"], "Brand");
+    assert_eq!(fonts[1]["family"], "ThemeFace");
+    for font in fonts {
+        let file = font["file"].as_str().unwrap();
+        assert!(built.join("sp/app/assets").join(file).is_file(), "missing {file}");
+    }
+    let styles_php = built.join("sp/app/theme-styles.php");
+    let styles = php(
+        r#"$styles = require $argv[1]; echo json_encode($styles["fonts"] ?? []);"#,
+        &[&styles_php],
+    );
+    assert_eq!(styles.as_array().unwrap().len(), 2, "{styles}");
 }
 
 #[test]

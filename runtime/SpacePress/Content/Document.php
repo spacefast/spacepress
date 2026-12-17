@@ -376,6 +376,7 @@ final class Document {
 			return array();
 		}
 
+		// phpcs:disable WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Native PHP DOMNode/DOMElement properties.
 		$list_items = array();
 		foreach ( $body->getElementsByTagName( 'ol' ) as $ol ) {
 			if ( ! $ol instanceof \DOMElement ) {
@@ -424,6 +425,7 @@ final class Document {
 				'content' => self::sanitize_html( trim( $inner ) ),
 			);
 		}
+		// phpcs:enable WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase
 
 		return $out;
 	}

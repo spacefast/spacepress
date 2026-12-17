@@ -9,9 +9,9 @@
 mod annotations;
 mod app;
 mod async_lowering;
-mod content;
 mod classes;
 mod client;
+mod content;
 mod effects;
 mod host;
 mod html;

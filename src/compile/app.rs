@@ -945,12 +945,10 @@ impl Compiler<'_, '_> {
                         .ok()
                         .and_then(|obj_out| {
                             let is_post_content = self.schema.collections.values().any(|c| {
-                                c.editor
-                                    && c.content.as_deref() == Some(prop.as_str())
-                                    && {
-                                        let row = types::row(self.schema, &c.table);
-                                        assignable(&obj_out.ty, &row) || assignable(&obj_out.ty, &row.nullable())
-                                    }
+                                c.editor && c.content.as_deref() == Some(prop.as_str()) && {
+                                    let row = types::row(self.schema, &c.table);
+                                    assignable(&obj_out.ty, &row) || assignable(&obj_out.ty, &row.nullable())
+                                }
                             });
                             is_post_content.then(|| format!("\\SpacePress\\Content\\Nav::id({})", obj_out.php))
                         })

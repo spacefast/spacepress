@@ -143,12 +143,7 @@ impl Compiler<'_, '_> {
                         .find(|(_, col)| col.primary_key)
                         .map(|(name, _)| name.clone())
                         .unwrap_or_else(|| "id".to_string());
-                    (
-                        c.content.clone().unwrap_or_default(),
-                        pk,
-                        c.editor,
-                        c.key.clone(),
-                    )
+                    (c.content.clone().unwrap_or_default(), pk, c.editor, c.key.clone())
                 })
             });
         let Some((column, primary_key, is_post_backed, collection_key)) = found else {
@@ -238,7 +233,9 @@ impl Compiler<'_, '_> {
                             return err_help(
                                 target_expr.span,
                                 format!("`{display_name}` isn't registered as a content block"),
-                                format!("export it in `export const blocks = [\"{short_name}\"]` in its component file"),
+                                format!(
+                                    "export it in `export const blocks = [\"{short_name}\"]` in its component file"
+                                ),
                             );
                         };
                         let props_ty = match self.component_props.get(&component_key).cloned() {
@@ -276,7 +273,9 @@ impl Compiler<'_, '_> {
                 if !is_post_backed {
                     return err_help(
                         e.span,
-                        format!("`footnotes()` only works on post-backed collections; `{collection_key}` is a custom table"),
+                        format!(
+                            "`footnotes()` only works on post-backed collections; `{collection_key}` is a custom table"
+                        ),
                         "remove `editor: false` or call `footnotes()` on a collection backed by WordPress posts",
                     );
                 }

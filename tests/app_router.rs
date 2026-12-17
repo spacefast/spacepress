@@ -11236,23 +11236,49 @@ export default async function OverviewPage({ db }: PageProps) {
     let body = seen["guide"]["body"].as_str().unwrap();
 
     // 1. Typed document queries (`blocks()` with namespace member + defaulted props + `footnotes()` + field access).
-    assert!(body.contains(r#"data-faq-q="Does blocks() work?">Yes, typed end to end.</p>"#), "{body}");
-    assert!(body.contains(r#"data-defaulted-heading="Quick FAQ">Preserved.</p>"#), "{body}");
-    assert!(body.contains(r#"data-callout-type="warning" data-callout-title="Watch out""#), "{body}");
+    assert!(
+        body.contains(r#"data-faq-q="Does blocks() work?">Yes, typed end to end.</p>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"data-defaulted-heading="Quick FAQ">Preserved.</p>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"data-callout-type="warning" data-callout-title="Watch out""#),
+        "{body}"
+    );
     assert!(body.contains("Check your <strong>config</strong>."), "{body}");
-    assert!(body.contains(r#"data-acc-id="setup-faq" data-acc-heading="How to start?""#), "{body}");
+    assert!(
+        body.contains(r#"data-acc-id="setup-faq" data-acc-heading="How to start?""#),
+        "{body}"
+    );
     assert!(body.contains("Run the build command."), "{body}");
     assert!(
         body.contains(r#"data-code-lang="ts" data-code-title="index.ts">export const ready = &quot;[sp_e2e_sc] -- &#x27;ok&#x27;&quot;;</p>"#),
         "{body}"
     );
-    assert!(body.contains(r#"data-badge-name="vendor/badge" data-badge-label="Beta""#), "{body}");
-    assert!(body.contains(r#"data-fn-id="fn-1">Backed by <strong>WordPress</strong> meta.</p>"#), "{body}");
-    assert!(body.contains(r#"data-secret-fn-count="0""#), "secret footnotes must not leak: {body}");
-    assert!(!body.contains("LEAKED_SECRET_FOOTNOTE"), "secret footnote leaked: {body}");
+    assert!(
+        body.contains(r#"data-badge-name="vendor/badge" data-badge-label="Beta""#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"data-fn-id="fn-1">Backed by <strong>WordPress</strong> meta.</p>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"data-secret-fn-count="0""#),
+        "secret footnotes must not leak: {body}"
+    );
+    assert!(
+        !body.contains("LEAKED_SECRET_FOOTNOTE"),
+        "secret footnote leaked: {body}"
+    );
 
     // 2. Overridden `<Content components={{ ... }} />` section.
-    let (_, after_overridden) = body.split_once(r#"data-section="overridden">"#).expect("overridden section");
+    let (_, after_overridden) = body
+        .split_once(r#"data-section="overridden">"#)
+        .expect("overridden section");
     let (overridden, after_cross) = after_overridden
         .split_once(r#"data-section="cross-post">"#)
         .expect("cross-post section");
@@ -11262,7 +11288,9 @@ export default async function OverviewPage({ db }: PageProps) {
 
     assert!(overridden.contains("Outside shortcode: SC_EXPANDED"), "{overridden}");
     assert!(
-        overridden.contains(r#"<div class="sp-custom-code" data-lang="ts" data-title="index.ts" data-highlight="1" data-group="start">"#),
+        overridden.contains(
+            r#"<div class="sp-custom-code" data-lang="ts" data-title="index.ts" data-highlight="1" data-group="start">"#
+        ),
         "{overridden}"
     );
     assert!(
@@ -11274,33 +11302,64 @@ export default async function OverviewPage({ db }: PageProps) {
         "override HTML must not be mutated by do_shortcode or wptexturize: {overridden}"
     );
     assert!(
-        overridden.contains(r#"<pre><code>export const ready = &quot;[sp_e2e_sc] -- &#x27;ok&#x27;&quot;;</code></pre>"#),
+        overridden
+            .contains(r#"<pre><code>export const ready = &quot;[sp_e2e_sc] -- &#x27;ok&#x27;&quot;;</code></pre>"#),
         "{overridden}"
     );
-    assert!(!overridden.contains("spacepress-code-block"), "code override must not double-wrap: {overridden}");
-    assert!(overridden.contains(r#"<div class="mdx-accordion"><details id="setup-faq"><summary>How to start?</summary>"#), "{overridden}");
+    assert!(
+        !overridden.contains("spacepress-code-block"),
+        "code override must not double-wrap: {overridden}"
+    );
+    assert!(
+        overridden.contains(r#"<div class="mdx-accordion"><details id="setup-faq"><summary>How to start?</summary>"#),
+        "{overridden}"
+    );
     assert!(overridden.contains(r#"<footer class="mdx-footnotes"><ol><li id="mdx-fn-1">Backed by <strong>WordPress</strong> meta.</li></ol></footer>"#), "{overridden}");
-    assert!(overridden.contains(r#"<figure class="mdx-quote" data-cite="Ada Lovelace">"#), "{overridden}");
-    assert!(overridden.contains(r#"<div class="mdx-table" data-caption="Key Metrics">"#), "{overridden}");
-    assert!(overridden.contains(r#"<span class="mdx-badge" data-block="vendor/badge">Beta</span>"#), "{overridden}");
+    assert!(
+        overridden.contains(r#"<figure class="mdx-quote" data-cite="Ada Lovelace">"#),
+        "{overridden}"
+    );
+    assert!(
+        overridden.contains(r#"<div class="mdx-table" data-caption="Key Metrics">"#),
+        "{overridden}"
+    );
+    assert!(
+        overridden.contains(r#"<span class="mdx-badge" data-block="vendor/badge">Beta</span>"#),
+        "{overridden}"
+    );
 
     // 3. Cross-post `<Content value={second?.content} />` inside canonical `/guides/welcome/` uses `second`'s footnotes!
     assert!(
-        cross_post.contains(r#"<ol class="cross-post-fn"><li data-cross-fn="fn-second">Note from second guide.</li></ol>"#),
+        cross_post
+            .contains(r#"<ol class="cross-post-fn"><li data-cross-fn="fn-second">Note from second guide.</li></ol>"#),
         "cross-post Content must resolve target post footnotes: {cross_post}"
     );
-    assert!(!cross_post.contains("fn-1"), "must not read main-loop post footnotes: {cross_post}");
+    assert!(
+        !cross_post.contains("fn-1"),
+        "must not read main-loop post footnotes: {cross_post}"
+    );
 
     // 4. Subsequent default `<Content value={guide.content} />` has NO leftover overrides and sees `guide`'s restored post context.
-    assert!(after_default.contains("spacepress-code-block"), "default Content should use Code::render: {after_default}");
-    assert!(!after_default.contains("sp-custom-code"), "override must not leak into default Content: {after_default}");
-    assert!(after_default.contains(r#"id="fn-1""#), "restored post context renders guide's footnotes: {after_default}");
+    assert!(
+        after_default.contains("spacepress-code-block"),
+        "default Content should use Code::render: {after_default}"
+    );
+    assert!(
+        !after_default.contains("sp-custom-code"),
+        "override must not leak into default Content: {after_default}"
+    );
+    assert!(
+        after_default.contains(r#"id="fn-1""#),
+        "restored post context renders guide's footnotes: {after_default}"
+    );
 
     // 5. Non-canonical `/overview/` page (no WP main-loop `$post`): both inferred `value={first?.content}` and explicit `for={second}` work!
     assert_eq!(seen["overview"]["status"], 200, "{seen}");
     let overview = seen["overview"]["body"].as_str().unwrap();
     assert!(
-        overview.contains(r#"<ol class="ov-first"><li data-ov-fn="fn-1">Backed by <strong>WordPress</strong> meta.</li></ol>"#),
+        overview.contains(
+            r#"<ol class="ov-first"><li data-ov-fn="fn-1">Backed by <strong>WordPress</strong> meta.</li></ol>"#
+        ),
         "non-canonical Content with inferred post ID: {overview}"
     );
     assert!(
@@ -11447,7 +11506,14 @@ export default async function Page({ db }: PageProps) {
 
         let out = first().arg("check").arg(&case_dir).output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "case {idx} ({expected}) should fail:\n{stderr}");
-        assert!(stderr.contains(expected), "case {idx}: expected {expected:?} in:\n{stderr}");
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "case {idx} ({expected}) should fail:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(expected),
+            "case {idx}: expected {expected:?} in:\n{stderr}"
+        );
     }
 }

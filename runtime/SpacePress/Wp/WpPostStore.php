@@ -1136,7 +1136,20 @@ final class WpPostStore implements Store {
 				if ( ! $this->isMeta( $spec, $col ) ) {
 					continue;
 				}
-				$def      = $spec['columns'][ $col ];
+				$def = $spec['columns'][ $col ];
+				if ( 'attestation' === ( $def['type'] ?? null ) ) {
+					$meta_key = $spec['wp']['metaPrefix'] . $col;
+					$this->db->core(
+						static function () use ( $id, $meta_key, $stored ): void {
+							if ( null === $stored ) {
+								delete_metadata( 'post', $id, $meta_key );
+							} else {
+								update_metadata( 'post', $id, $meta_key, wp_slash( (string) $stored ) );
+							}
+						}
+					);
+					continue;
+				}
 				$fieldKey = $spec['wp']['fieldKeyPrefix'] . $col; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$scf      = Scf::toScf( $def, $stored, $fieldKey ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$this->db->core( static fn () => update_field( $fieldKey, null === $scf ? null : wp_slash( $scf ), $id ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -1405,8 +1418,36 @@ final class WpPostStore implements Store {
 	public function snapshotRevision( string $collection, int $revisionId, int $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$this->db->touchPost( $revisionId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		acf_copy_metadata( $postId, $revisionId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$parent = array_intersect_key( $this->rows_where( $collection, 'r.ID = ?', array( $postId ) )[0] ?? array(), $this->snapshot_keys( $this->schema->collection( $collection ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$spec = $this->schema->collection( $collection );
+		foreach ( $spec['columns'] as $col => $def ) {
+			if ( 'attestation' !== ( $def['type'] ?? null ) ) {
+				continue;
+			}
+			$meta_key = $spec['wp']['metaPrefix'] . $col;
+			if ( metadata_exists( 'post', $postId, $meta_key ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$val = get_metadata( 'post', $postId, $meta_key, true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				update_metadata( 'post', $revisionId, $meta_key, wp_slash( is_string( $val ) ? $val : (string) $val ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			}
+		}
+		if ( metadata_exists( 'post', $postId, 'footnotes' ) && ! metadata_exists( 'post', $revisionId, 'footnotes' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$footnotes = get_metadata( 'post', $postId, 'footnotes', true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			if ( is_string( $footnotes ) && '' !== $footnotes ) {
+				update_metadata( 'post', $revisionId, 'footnotes', wp_slash( $footnotes ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			}
+		}
+		$parent = array_intersect_key( $this->rows_where( $collection, 'r.ID = ?', array( $postId ) )[0] ?? array(), $this->snapshot_keys( $spec ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		update_metadata( 'post', $revisionId, '_sp_system', wp_slash( Js::jsonStringify( $parent ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/** Update meta columns on an already-recorded revision post (e.g. anchored attestation revision ID & digest). */
+	public function updateRevisionFields( string $collection, int $revision_id, array $values ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Store camelCase public API.
+		if ( array() === $values ) {
+			return;
+		}
+		$spec = $this->schema->collection( $collection );
+		$this->db->touchPost( $revision_id );
+		$this->write_meta( $spec, $revision_id, $values );
+		clean_post_cache( $revision_id );
 	}
 
 	// ================================================================ staged versions ({@see Staged})

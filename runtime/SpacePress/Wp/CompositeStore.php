@@ -159,6 +159,13 @@ final class CompositeStore implements Store, Links {
 		return $this->for( $collection )->revision( $collection, $pk, $revisionId, $byVersion ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
+	public function updateRevisionFields( string $collection, int $revision_id, array $values ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Store camelCase public API.
+		$target = $this->for( $collection );
+		if ( method_exists( $target, 'updateRevisionFields' ) ) {
+			$target->updateRevisionFields( $collection, $revision_id, $values );
+		}
+	}
+
 	public function latestSchemaMigration(): ?string {
 		return $this->tables->latestSchemaMigration();
 	}

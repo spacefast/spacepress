@@ -360,6 +360,7 @@ fn own_readonly(schema: &Schema) -> Vec<String> {
     const READS: &[&str] = &[
         "-list",
         "-get",
+        "-read-markdown",
         "-revisions",
         "-staged-get",
         "-staged-compare",
@@ -440,10 +441,36 @@ fn own(schema: &Schema) -> Own {
         if c.api.list {
             out.push((format!("{app}/{k}-list"), (paging(&extra), rows)));
         }
+        let live_markdown = c.editor
+            && c.content
+                .as_deref()
+                .and_then(|n| c.columns.get(n))
+                .is_some_and(|col| col.ty == ColType::RichText);
         if c.api.get {
             let mut get = vec![("id", pk.clone(), false)];
             get.extend(extra.iter().cloned());
             out.push((format!("{app}/{k}-get"), (opt(&get), row.clone())));
+            if live_markdown {
+                let mut md_in = vec![("id", pk.clone(), true), ("staged", Ty::Bool, true)];
+                if c.slug.is_some() {
+                    md_in.push(("slug", Ty::Str, true));
+                }
+                if c.localized {
+                    md_in.push(("locale", Ty::Str, true));
+                }
+                let md_out = opt(&[
+                    ("id", pk.clone().nullable(), false),
+                    ("slug", Ty::Str.nullable(), true),
+                    ("title", Ty::Str.nullable(), true),
+                    ("_rev", Ty::Str.nullable(), true),
+                    ("format", Ty::StrLit("markdown".into()), false),
+                    ("lossless", Ty::Bool, false),
+                    ("fields", Ty::Map(Box::new(Ty::Unknown)), false),
+                    ("content", Ty::Str.nullable(), false),
+                    ("document", Ty::Str, false),
+                ]);
+                out.push((format!("{app}/{k}-read-markdown"), (opt(&md_in), md_out)));
+            }
         }
         if c.api.create {
             out.push((format!("{app}/{k}-create"), (create_input(schema, c), row.clone())));
@@ -541,6 +568,31 @@ fn own(schema: &Schema) -> Own {
                     ]);
                     out.push((format!("{app}/{k}-stage-block"), (edit, version.clone())));
                 }
+            }
+            if live_markdown {
+                let mut md_stage_in = vec![
+                    ("id", pk.clone(), false),
+                    ("_rev", Ty::Str, false),
+                    ("takeover", Ty::Bool, true),
+                    ("content", Ty::Str, true),
+                    ("document", Ty::Str, true),
+                    ("fields", patch.clone(), true),
+                ];
+                if c.title.is_some() {
+                    md_stage_in.push(("title", Ty::Str, true));
+                }
+                let mut md_version = vec![
+                    ("row", row.clone(), false),
+                    ("fields", Ty::Array(Box::new(Ty::Str)), false),
+                    ("format", Ty::StrLit("markdown".into()), false),
+                    ("lossless", Ty::Bool, false),
+                    ("document", Ty::Str, false),
+                ];
+                md_version.extend(record.iter().cloned());
+                out.push((
+                    format!("{app}/{k}-stage-markdown"),
+                    (opt(&md_stage_in), opt(&md_version)),
+                ));
             }
             let preview = opt(&[
                 ("token", Ty::Str, false),

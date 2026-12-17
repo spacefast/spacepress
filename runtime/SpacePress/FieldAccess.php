@@ -264,7 +264,7 @@ final class FieldAccess {
 		$out = array();
 		foreach ( $spec['columns'] ?? array() as $name => $def ) {
 			$name = (string) $name;
-			if ( $name === $pk || ( $def['system'] ?? false ) || ( $def['readOnly'] ?? false ) || ( $def['derived'] ?? false ) || ( $def['hidden'] ?? false ) ) {
+			if ( $name === $pk || ( $def['system'] ?? false ) || ( $def['readOnly'] ?? false ) || ( $def['derived'] ?? false ) || ( $def['hidden'] ?? false ) || 'attestation' === ( $def['type'] ?? null ) ) {
 				continue;
 			}
 			if ( ! array_key_exists( $name, $visible ) ) {
@@ -344,10 +344,6 @@ final class FieldAccess {
 		}
 		$check_op = self::$proposing && 'update' === $op && isset( $def['access']['propose'] ) ? 'propose' : $op;
 		$rule     = $def['access'][ $check_op ] ?? null;
-		if ( 'propose' === $check_op && 'contributor' === ( $rule['role'] ?? null ) ) {
-			// Resolved by Staged::stage() against the collection's contributor capability.
-			$rule = null;
-		}
 		if ( null !== $rule && ! self::allows( $rule, $viewer, $check_op, $ctx, $shape ) && ! self::unchanged_visible( $def, $name, $value, $stored_in, $viewer, $page, $shape ) ) {
 			throw self::denied( $viewer, $name, $ptr );
 		}

@@ -310,6 +310,27 @@ final class WpTableStore implements Store, Links {
 		return array() === $rows ? null : self::revision_row( $rows[0] );
 	}
 
+	/** Update encoded fields inside an already-recorded table revision snapshot (e.g. anchored attestations). */
+	public function updateRevisionFields( string $collection, int $revision_id, array $values ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Store camelCase public API.
+		if ( array() === $values || ! $this->hasRevisionsTable() ) {
+			return;
+		}
+		$table = '`' . $this->db->prefix() . 'sp__revisions`';
+		$rows  = $this->db->run( "SELECT `row` FROM $table WHERE `id` = ? AND `collection` = ? LIMIT 1", array( $revision_id, $collection ) );
+		if ( array() === $rows ) {
+			return;
+		}
+		$decoded = json_decode( (string) $rows[0]['row'], true );
+		if ( ! is_array( $decoded ) ) {
+			return;
+		}
+		$merged = array_replace( $decoded, $values );
+		$this->db->run(
+			"UPDATE $table SET `row` = ? WHERE `id` = ? AND `collection` = ?",
+			array( Js::jsonStringify( $merged ), $revision_id, $collection )
+		);
+	}
+
 	private static function revision_row( array $r ): array {
 		$changed = isset( $r['changed'] ) && is_string( $r['changed'] ) ? json_decode( $r['changed'], true ) : null;
 

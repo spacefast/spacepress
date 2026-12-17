@@ -1185,6 +1185,23 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
             seen_phys.insert(lower, (col_name.clone(), col.system));
         }
     }
+    // Validate attestation `by` targets have integer primary keys (since stored `by` values are integers).
+    for coll in out.schema.collections.values() {
+        for (col_name, col) in &coll.columns {
+            if let Some(target_name) = col.attestation.as_ref().and_then(|a| a.by.as_deref())
+                && let Some(target) = out.schema.collections.get(target_name)
+                && target.primary_key().is_some_and(|pk| pk.ty != ColType::Integer)
+            {
+                return Err(Diag::new(
+                    Span::NONE,
+                    format!(
+                        "attestation `{col_name}` `by` collection `{target_name}` must have an integer primary key"
+                    ),
+                )
+                .help("reference a collection with an integer `id` primary key, or omit `by` to record a WordPress user id"));
+            }
+        }
+    }
     // Validate resolved SQL physical table names: forbid reserved system table namespaces (`sp__*`)
     // and case-insensitive collisions across collections.
     let mut seen_tables: std::collections::HashMap<String, String> = std::collections::HashMap::new();
@@ -3840,6 +3857,16 @@ fn column(
             })
             .transpose()
             .map_err(|d: Diag| d.code(crate::diag::Code::FieldUi))?;
+    if b.ty == ColType::Attestation {
+        // Attestation columns default to editor-only writes on both create and update so
+        // contributors creating drafts cannot self-attest unless explicitly granted.
+        access
+            .entry("create".into())
+            .or_insert_with(|| Access::Role("editor".into()));
+        access
+            .entry("update".into())
+            .or_insert_with(|| Access::Role("editor".into()));
+    }
     Ok(Column {
         name: name.to_string(),
         ty: b.ty,
@@ -5806,6 +5833,14 @@ export default defineConfig({ name: "demo" });
         assert_eq!(att.by.as_deref(), Some("people"));
         assert_eq!(att.tracks, vec!["title".to_string(), "body".to_string()]);
         assert_eq!(fc.access.get("propose"), Some(&crate::schema::Access::Allow(false)));
+        assert_eq!(
+            fc.access.get("create"),
+            Some(&crate::schema::Access::Role("editor".into()))
+        );
+        assert_eq!(
+            fc.access.get("update"),
+            Some(&crate::schema::Access::Role("editor".into()))
+        );
 
         let summary = articles.columns.get("summary").expect("summary column");
         assert_eq!(
@@ -5818,6 +5853,14 @@ export default defineConfig({ name: "demo" });
         assert_eq!(
             la.attestation.as_ref().map(|a| a.tracks.clone()),
             Some(vec!["title".to_string()])
+        );
+        assert_eq!(
+            la.access.get("create"),
+            Some(&crate::schema::Access::Role("editor".into()))
+        );
+        assert_eq!(
+            la.access.get("update"),
+            Some(&crate::schema::Access::Role("editor".into()))
         );
 
         let php = crate::schema_php::render(&ext.schema);

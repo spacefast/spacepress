@@ -1230,6 +1230,9 @@ final class Staged {
 				if ( $name === $spec['primaryKey'] || ( $def['system'] ?? false ) ) {
 					throw HttpError::invalidInput( "$name can't be staged; it changes with an update of the item", HttpError::seg( (string) $name ) );
 				}
+				if ( 'attestation' === ( $def['type'] ?? null ) ) {
+					throw HttpError::invalidInput( 'Attestation fields verify live content and cannot be staged; attest after promoting', HttpError::seg( (string) $name ) );
+				}
 			}
 		};
 		$provided = $patch;

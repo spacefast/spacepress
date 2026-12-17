@@ -70,6 +70,9 @@ final class Scf {
 			}
 			$fields = array();
 			foreach ( PostMeta::fields( $spec ) as $col => $def ) {
+				if ( 'attestation' === ( $def['type'] ?? null ) ) {
+					continue;
+				}
 				$fields[] = array( 'sp_top' => true ) + self::field( $schema, $spec['wp']['fieldKeyPrefix'] . $col, $spec['wp']['metaPrefix'] . $col, $col, $def, $spec );
 			}
 			acf_add_local_field_group(
@@ -302,7 +305,7 @@ final class Scf {
 				'library'       => 'all',
 				'preview_size'  => 'medium',
 			),
-			'json' === $type, 'attestation' === $type => array(
+			'json' === $type => array(
 				'type'         => 'textarea',
 				'rows'         => 8,
 				'new_lines'    => '',
@@ -626,7 +629,7 @@ final class Scf {
 			'boolean' => $v ? 1 : 0,
 			'date' => str_replace( '-', '', (string) $v ),
 			'timestamp' => substr( (string) $v, 0, 10 ) . ' ' . substr( (string) $v, 11, 8 ),
-			'json', 'attestation' => Js::jsonStringify( $v ),
+			'json' => Js::jsonStringify( $v ),
 			'mediaList' => array_map( 'intval', $v ),
 			'refList' => self::ref_list_scf( $def, $v ),
 			'group' => self::scf_fields( $def['fields'] ?? array(), $v, $key . '_' ),
@@ -678,7 +681,7 @@ final class Scf {
 			},
 			'date' => is_string( $v ) && preg_match( '/^(\d{4})(\d{2})(\d{2})$/D', $v, $m ) ? "$m[1]-$m[2]-$m[3]" : $v,
 			'timestamp' => is_string( $v ) && preg_match( '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/D', $v ) ? str_replace( ' ', 'T', $v ) . '.000Z' : $v,
-			'json', 'attestation' => is_string( $v ) ? self::json( $v, $strictJson ) : $v, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			'json' => is_string( $v ) ? self::json( $v, $strictJson ) : $v, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			'select' => is_array( $v ) ? array_values( array_map( 'strval', $v ) ) : ( is_string( $v ) && is_serialized( $v ) ? array_values( (array) unserialize( $v, array( 'allowed_classes' => false ) ) ) : array( $v ) ),
 			'mediaList' => is_array( $v ) ? array_values( array_map( 'intval', $v ) ) : $v,
 			// post_object (multiple) posts a list of ids; the text field a comma-separated one.

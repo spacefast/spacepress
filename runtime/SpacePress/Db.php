@@ -566,6 +566,15 @@ final class Db {
 			}
 		}
 		array_push( $keep, ...$extra );
+		// Only fetch tracked columns for attestation fields that are actually projected.
+		foreach ( $keep as $col_name ) {
+			$col_def = $known[ (string) $col_name ] ?? null;
+			if ( 'attestation' === ( $col_def['type'] ?? null ) ) {
+				foreach ( $col_def['attestation']['tracks'] ?? array() as $tracked ) {
+					$keep[] = (string) $tracked;
+				}
+			}
+		}
 		if ( $this->localized( $collection ) ) {
 			array_push( $keep, 'locale', 'translations' );
 		}
@@ -1234,11 +1243,14 @@ final class Db {
 				$ids[ self::key( $by ) ] = $by;
 			}
 		}
-		$values   = array_map( static fn ( mixed $id ) => Schema::encode( $target['columns'][ $child_pk ], $id, $child_pk, '' ), array_values( $ids ) );
-		$children = $this->fetch( $target_collection, $opts, $ptr, $viewer, array( $child_pk, $values ), decoded: $child_decoded );
-		$by_id    = array();
-		foreach ( $this->project( $children, $target_collection, $opts, $ptr ) as $i => $child ) {
-			$by_id[ self::key( $child_decoded[ $i ][ $child_pk ] ) ] = $child;
+		$values    = array_map( static fn ( mixed $id ) => Schema::encode( $target['columns'][ $child_pk ], $id, $child_pk, '' ), array_values( $ids ) );
+		$children  = $this->fetch( $target_collection, $opts, $ptr, $viewer, array( $child_pk, $values ) );
+		$projected = $this->project( $children, $target_collection, $opts, $ptr );
+		$by_id     = array();
+		foreach ( $projected as $i => $child ) {
+			if ( isset( $children[ $i ][ $child_pk ] ) ) {
+				$by_id[ self::key( $children[ $i ][ $child_pk ] ) ] = $child;
+			}
 		}
 		foreach ( $rows as &$row ) {
 			if ( is_array( $row[ $col ] ?? null ) && null !== ( $row[ $col ]['by'] ?? null ) ) {
@@ -1583,9 +1595,9 @@ final class Db {
 				continue;
 			}
 			if ( 'attestation' === $columns[ $name ]['type'] && is_array( $v ) ) {
-				$v                               = Attestation::stamp( $spec, $columns[ $name ], $v, $full, $this->actor, null );
-				$stamped_attestations[ $name ]   = $v;
-				$norm[ $name ]                   = $v;
+				$v                             = Attestation::stamp( $spec, $columns[ $name ], $v, $full, $this->actor, null );
+				$stamped_attestations[ $name ] = $v;
+				$norm[ $name ]                 = $v;
 			}
 			$insert[ $name ] = Schema::store( $columns[ $name ], $v );
 		}
@@ -1747,6 +1759,9 @@ final class Db {
 			$row[ $name ]    = $att;
 		}
 		$this->store->update( $collection, $pk, $patch );
+		if ( null !== $rev_id && method_exists( $this->store, 'updateRevisionFields' ) ) {
+			$this->store->updateRevisionFields( $collection, $rev_id, $patch );
+		}
 		Access::clearCache();
 	}
 
@@ -3064,8 +3079,14 @@ final class Db {
 
 	private function revision_at( string $collection, int|string $pk, int $revisionId, ?Viewer $viewer, bool $byVersion = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$this->require_revisable( $collection, $pk, $viewer );
+		$spec     = $this->schema->collection( $collection );
+		$snapshot = $this->revision_snapshot( $collection, $pk, $revisionId, $byVersion ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$present  = fn (): array => $this->present( array( $snapshot['row'] ), $collection, $viewer );
+		$rows     = ( $spec['editor'] ?? false ) && isset( $snapshot['id'] ) && is_numeric( $snapshot['id'] )
+			? Attestation::withFootnotesPostId( (int) $snapshot['id'], $present )
+			: $present();
 
-		return $this->present( array( $this->revisionRow( $collection, $pk, $revisionId, $byVersion ) ), $collection, $viewer )[0] // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		return $rows[0]
 			?? throw HttpError::notFound( "No revision $revisionId for $collection $pk" ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.InterpolatedVariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
@@ -3177,6 +3198,7 @@ final class Db {
 					// A revision taken where links aren't kept with the row (WordPress revisions) leaves a
 					// `refList` it holds as null as it is.
 					if ( $name === $spec['primaryKey'] || ( $col['system'] ?? false ) || isset( $col['onUpdate'] )
+					|| 'attestation' === $col['type']
 					|| ( 'refList' === $col['type'] && null === $row[ $name ] )
 					|| Js::jsonStringify( $row[ $name ] ?? null ) === Js::jsonStringify( $current[ $name ] ?? null ) ) {
 						continue;

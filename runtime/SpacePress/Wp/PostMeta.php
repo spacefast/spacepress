@@ -108,7 +108,7 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 					$op       = null === $stored ? 'create' : 'update';
 					// Pass a distinct sentinel for the content column so `unchanged_visible()` in
 					// FieldAccess::guard() cannot bypass an explicit write rule on `$content_col`.
-					$sentinel = 'update' === $op && null !== ( $stored[ $content_col ] ?? null )
+					$sentinel             = 'update' === $op && null !== ( $stored[ $content_col ] ?? null )
 						? ( (string) $stored[ $content_col ] ) . "\0"
 						: "\0";
 					$data                 = ( null !== $stored ? $stored : array() );
@@ -268,13 +268,21 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 		if ( ! is_array( $meta ) ) {
 			return null;
 		}
-		$spec   = $this->spec();
-		$fields = self::fields( $spec );
+		$spec        = $this->spec();
+		$fields      = self::fields( $spec );
+		$rest        = array_diff_key( $meta, $fields );
+		// Persist non-SpacePress registered meta (including WordPress `footnotes`) first so any
+		// attestation stamped in the same request hashes the updated footnotes value.
+		$rest_result = array() === $rest ? null : $this->others( fn () => parent::update_value( $rest, $object_id ) );
+		if ( is_wp_error( $rest_result ) ) {
+			return $rest_result;
+		}
 		$values = $norms = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 		$first  = $this->input ?? $meta;
 		$db     = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
 		$viewer = CoreAccess::viewer();
 		$before = null;
+		$rev_id = null;
 		foreach ( array_intersect_key( $first, $fields ) as $col => $v ) {
 			$col = (string) $col;
 			$def = $fields[ $col ];
@@ -329,10 +337,18 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 				throw new \LogicException( 'SpacePress post meta needs the WordPress store' );
 			}
 			$store->posts->update( $this->collection, (int) $object_id, $values );
+			$att_values = array();
+			foreach ( $values as $col => $stored_val ) {
+				if ( 'attestation' === ( $fields[ $col ]['type'] ?? null ) ) {
+					$att_values[ $col ] = $stored_val;
+				}
+			}
+			if ( null !== $rev_id && array() !== $att_values ) {
+				$store->posts->updateRevisionFields( $this->collection, $rev_id, $att_values );
+			}
 		}
-		$rest = array_diff_key( $meta, $fields );
 
-		return array() === $rest ? null : $this->others( fn () => parent::update_value( $rest, $object_id ) );
+		return $rest_result;
 	}
 
 	private function spec(): array {

@@ -69,6 +69,7 @@ $site  = wpSite(
 								'tracks' => array( 'title', 'body' ),
 							),
 							'access'      => array(
+								'create'  => array( 'role' => 'editor' ),
 								'update'  => array( 'role' => 'editor' ),
 								'propose' => array( 'allow' => false ),
 							),
@@ -80,6 +81,7 @@ $site  = wpSite(
 								'tracks' => array( 'title' ),
 							),
 							'access'      => array(
+								'create' => array( 'role' => 'editor' ),
 								'update' => array( 'role' => 'editor' ),
 							),
 						),
@@ -642,6 +644,104 @@ check(
 		&& $site->userId( 'reviewer' ) === ( $legal['legalApproved']['by'] ?? null )
 		&& true === ( $legal['legalApproved']['current'] ?? null ),
 	$legal
+);
+
+// 6. Contributor creating a draft CANNOT self-attest (`create` defaults to editor).
+[$draft_att_code] = $site->call(
+	'POST',
+	'/guides',
+	array(
+		'title'       => 'Contributor Self-Attest Attempt',
+		'status'      => 'draft',
+		'factChecked' => array( 'by' => $person_id ),
+	),
+	'writer'
+);
+eq( 'contributor cannot self-attest on draft POST (403)', $draft_att_code, 403 );
+
+// 7. Staging an attestation field as an editor is rejected with 422 invalid_input.
+$site->actAs( 'reviewer' );
+$live_rev_for_stage = \SpacePress\Wp\Rev::live( 'guides', $att_id );
+$stage_att_status   = $route_status(
+	'PATCH',
+	"/guides/$att_id/staged",
+	array(
+		'_rev'        => $live_rev_for_stage,
+		'factChecked' => array( 'by' => $person_id ),
+	)
+);
+eq( 'staging an attestation field is rejected with 422 invalid_input', $stage_att_status, 422 );
+
+// 8. SCF field groups exclude attestation fields (preventing wp-admin breakage & stamping bypass).
+$acf_fields      = function_exists( 'acf_get_fields' ) ? acf_get_fields( 'group_sp_guides' ) : array();
+$acf_field_names = is_array( $acf_fields ) ? array_column( $acf_fields, 'name' ) : array();
+check(
+	'SCF field group excludes attestation columns',
+	! in_array( 'sp_factChecked', $acf_field_names, true )
+		&& ! in_array( 'sp_legalApproved', $acf_field_names, true ),
+	$acf_field_names
+);
+
+// 9. Core REST /wp/v2/<type> writes to meta.<attestation> + meta.footnotes in one request succeed and stamp the NEW footnotes digest.
+$fn_json = wp_json_encode( array( array( 'id' => 'fn-rest', 'content' => 'Verified source via REST' ) ) );
+$core_save = editor_request(
+	'POST',
+	"sp_guides/$att_id",
+	array(
+		'meta' => array(
+			'footnotes'   => $fn_json,
+			'factChecked' => array( 'by' => $person_id ),
+		),
+	)
+);
+$core_save_att = json_decode( (string) wp_json_encode( $core_save->get_data()['meta']['factChecked'] ?? null ), true );
+check(
+	'core REST /wp/v2 write of meta.footnotes + meta.factChecked succeeds and stamps new footnotes digest (current: true)',
+	200 === $core_save->get_status()
+		&& is_array( $core_save_att )
+		&& $person_id === ( $core_save_att['by'] ?? null )
+		&& true === ( $core_save_att['current'] ?? null )
+		&& ! array_key_exists( 'digest', $core_save_att ),
+	array( $core_save->get_status(), $core_save->get_data()['meta'] ?? $core_save->get_data() )
+);
+// External /wp/v2/<type> callers STILL cannot inject digest/revision/current.
+$core_bad_att = editor_request(
+	'POST',
+	"sp_guides/$att_id",
+	array(
+		'meta' => array(
+			'factChecked' => array(
+				'by'     => $person_id,
+				'digest' => str_repeat( '0', 64 ),
+			),
+		),
+	)
+);
+eq( 'core REST /wp/v2 rejects external digest injection on attestation (422)', $core_bad_att->get_status(), 422 );
+
+// 10 & 11. Recorded revision snapshot carries anchored revision ID & its own historical footnotes even after live footnotes change.
+$attested_rev_id = (int) ( $reattest['factChecked']['revision'] ?? 0 );
+$rev_before_fn   = $site->plugin()->db()->revision( 'guides', $att_id, $attested_rev_id, \SpacePress\Wp\CoreAccess::viewer() );
+check(
+	'historical revision snapshot keeps anchored revision ID and computes current: true against revision footnotes (not live)',
+	is_array( $rev_before_fn['factChecked'] ?? null )
+		&& $attested_rev_id === ( $rev_before_fn['factChecked']['revision'] ?? null )
+		&& true === ( $rev_before_fn['factChecked']['current'] ?? null ),
+	$rev_before_fn['factChecked'] ?? $rev_before_fn
+);
+
+// 12. Db::restoreRevision() restores historical content without failing on stored digest and leaves live attestation intact (current: false).
+$revs_list      = $site->plugin()->db()->revisions( 'guides', $att_id, \SpacePress\Wp\CoreAccess::viewer() );
+$oldest_rev_id  = (int) ( $revs_list[ count( $revs_list ) - 1 ]['id'] ?? 0 );
+$restored_guide = $site->plugin()->db()->restoreRevision( 'guides', $att_id, $oldest_rev_id, \SpacePress\Wp\CoreAccess::viewer() );
+check(
+	'restoreRevision succeeds without 422 and flips live attestation current: false against restored older content',
+	is_array( $restored_guide )
+		&& str_contains( (string) ( $restored_guide['body'] ?? '' ), 'Checked facts.' )
+		&& is_array( $restored_guide['factChecked'] ?? null )
+		&& $person_id === ( $restored_guide['factChecked']['by'] ?? null )
+		&& false === ( $restored_guide['factChecked']['current'] ?? null ),
+	$restored_guide['factChecked'] ?? $restored_guide
 );
 
 $site->actAs( 'writer' );

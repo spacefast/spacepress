@@ -18,8 +18,39 @@ namespace SpacePress;
  */
 final class Attestation {
 
+	/** Optional revision post ID override when hydrating historical revisions. */
+	private static ?int $footnotes_post_id = null;
+
 	public static function register(): void {
-		Extensions::onRead( self::hydrate( ... ), constraintSafe: true, reads: self::read_columns( ... ) );
+		Extensions::onRead( self::hydrate( ... ), constraintSafe: true, reads: static fn (): array => array() );
+	}
+
+	/**
+	 * Run `$fn` while reading WordPress `footnotes` post meta from `$post_id` (e.g. a revision
+	 * post ID when hydrating a historical revision snapshot).
+	 */
+	public static function withFootnotesPostId( int $post_id, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match SpacePress camelCase public API and helper convention.
+		$previous                = self::$footnotes_post_id;
+		self::$footnotes_post_id = $post_id;
+		try {
+			return $fn();
+		} finally {
+			self::$footnotes_post_id = $previous;
+		}
+	}
+
+	/**
+	 * Strip internal stored-only fields (`digest`, `revision`) from an already-persisted
+	 * attestation row value before re-running input validation/reference checks (e.g. in
+	 * `EditorSave`). External inputs must NEVER be passed through this helper.
+	 */
+	public static function stripStored( mixed $value ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match SpacePress camelCase public API.
+		if ( ! is_array( $value ) || ( array() !== $value && array_is_list( $value ) ) ) {
+			return $value;
+		}
+		unset( $value['digest'], $value['revision'] );
+
+		return $value;
 	}
 
 	/**
@@ -75,7 +106,7 @@ final class Attestation {
 		}
 		if ( self::tracks_post_footnotes( $spec, $tracks ) ) {
 			$pk        = (string) ( $spec['primaryKey'] ?? 'id' );
-			$post_id   = isset( $row[ $pk ] ) && is_numeric( $row[ $pk ] ) ? (int) $row[ $pk ] : 0;
+			$post_id   = self::$footnotes_post_id ?? ( isset( $row[ $pk ] ) && is_numeric( $row[ $pk ] ) ? (int) $row[ $pk ] : 0 );
 			$footnotes = array();
 			if ( $post_id > 0 && function_exists( 'get_post_meta' ) ) {
 				$raw       = get_post_meta( $post_id, 'footnotes', true );
@@ -279,12 +310,15 @@ final class Attestation {
 	 * @param list<array<string, mixed>> $rows
 	 */
 	private static function prime_footnotes_cache( array $spec, array $rows ): void {
-		if ( ! function_exists( 'update_meta_cache' ) ) {
+		if ( ! function_exists( 'update_meta_cache' ) || null !== self::$footnotes_post_id ) {
 			return;
 		}
+		$sample     = $rows[0] ?? array();
 		$needs_meta = false;
-		foreach ( $spec['columns'] ?? array() as $def ) {
-			if ( 'attestation' === ( $def['type'] ?? null ) && self::tracks_post_footnotes( $spec, $def['attestation']['tracks'] ?? array() ) ) {
+		foreach ( $spec['columns'] ?? array() as $col_name => $def ) {
+			if ( 'attestation' === ( $def['type'] ?? null )
+				&& array_key_exists( (string) $col_name, $sample )
+				&& self::tracks_post_footnotes( $spec, $def['attestation']['tracks'] ?? array() ) ) {
 				$needs_meta = true;
 				break;
 			}

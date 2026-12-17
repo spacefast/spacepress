@@ -660,7 +660,10 @@ final class CoreAccess {
 			$snapshot = null;
 		}
 
-		return self::strip( $response, $collection, $snapshot, self::viewer() );
+		return \SpacePress\Attestation::withFootnotesPostId(
+			(int) $post->ID,
+			static fn () => self::strip( $response, $collection, $snapshot, self::viewer() )
+		);
 	}
 
 	/**
@@ -1251,6 +1254,9 @@ final class CoreAccess {
 			foreach ( $acf as $name => $value ) {
 				$name = (string) ( $map[ $name ] ?? $name );
 				foreach ( $spec['columns'] as $col => $def ) {
+					if ( 'attestation' === ( $def['type'] ?? null ) ) {
+						continue;
+					}
 					$key = $spec['wp']['fieldKeyPrefix'] . $col;
 					if ( $name === $key || $name === $spec['wp']['metaPrefix'] . $col ) {
 						if ( $singleSelector && array_key_exists( $col, $data ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

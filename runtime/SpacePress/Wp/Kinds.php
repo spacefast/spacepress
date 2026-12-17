@@ -631,10 +631,11 @@ final class Kinds {
 			)
 		)
 			+ array(
-				'name'    => $plugin->schema->name(),
-				'kinds'   => $kinds,
-				'globals' => $described['globals'] ?? array(),
-				'actions' => $actions,
+				'name'         => $plugin->schema->name(),
+				'liveMarkdown' => true,
+				'kinds'        => $kinds,
+				'globals'      => $described['globals'] ?? array(),
+				'actions'      => $actions,
 			);
 	}
 

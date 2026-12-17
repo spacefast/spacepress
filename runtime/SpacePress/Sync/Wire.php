@@ -167,17 +167,24 @@ final class Wire {
 			}
 			try {
 				if ( null !== $ref && ( $spec['columns'][ $name ]['type'] ?? '' ) === 'refList' ) {
-					$list = \SpacePress\Seam::container( $value );
-					if ( ! is_array( $list ) || ! array_is_list( $list ) ) {
-						throw HttpError::invalidInput( 'Term references must be a list of UIDs', '/fields/' . $name ); }
-					// Null placeholders stand for links this pull could not name. Keep those
-					// identities from the stored list; their positions may move when named links change.
-					$unnamed       = array_values( array_filter( $current[ $name ] ?? array(), static fn ( $id ) => ! isset( $named[ $name ][ self::key( $id ) ] ) ) );
-					$data[ $name ] = array();
-					foreach ( $list as $uid ) {
-						if ( null === $uid && array() !== $unnamed ) {
-							$data[ $name ][] = array_shift( $unnamed ); } else {
-							$data[ $name ][] = self::resolve( $ref, $name, $uid, $viewer ); }
+					if ( null === $value && empty( $spec['columns'][ $name ]['notNull'] ) ) {
+						$data[ $name ] = array();
+					} else {
+						$list = \SpacePress\Seam::container( $value );
+						if ( ! is_array( $list ) || ! array_is_list( $list ) ) {
+							throw HttpError::invalidInput( 'References must be a list of UIDs', '/fields/' . $name );
+						}
+						// Null placeholders stand for links this pull could not name. Keep those
+						// identities from the stored list; their positions may move when named links change.
+						$unnamed       = array_values( array_filter( $current[ $name ] ?? array(), static fn ( $id ) => ! isset( $named[ $name ][ self::key( $id ) ] ) ) );
+						$data[ $name ] = array();
+						foreach ( $list as $uid ) {
+							if ( null === $uid && array() !== $unnamed ) {
+								$data[ $name ][] = array_shift( $unnamed );
+							} else {
+								$data[ $name ][] = self::resolve( $ref, $name, $uid, $viewer );
+							}
+						}
 					}
 				} else {
 					$data[ $name ] = null === $ref || null === $value ? $value : self::resolve( $ref, $name, $value, $viewer ); }

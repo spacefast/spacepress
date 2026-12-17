@@ -186,10 +186,31 @@ impl Compiler<'_, '_> {
             .schema
             .collections
             .iter()
-            .filter(|(_, c)| v.ty.non_null() == types::row_of(c))
+            .filter(|(_, c)| {
+                let row = self.row_accepting_with_relations(&c.table);
+                assignable(&v.ty, &row) || assignable(&v.ty, &row.nullable())
+            })
             .map(|(name, _)| name)
             .collect();
         kinds.dedup();
+        if kinds.len() > 1
+            && let Ty::Obj(actual) = v.ty.non_null()
+        {
+            let exact: Vec<&String> = kinds
+                .iter()
+                .copied()
+                .filter(|name| {
+                    if let Ty::Obj(expected) = types::row(self.schema, name) {
+                        actual.len() == expected.len() && expected.keys().all(|k| actual.contains_key(k))
+                    } else {
+                        false
+                    }
+                })
+                .collect();
+            if !exact.is_empty() {
+                kinds = exact;
+            }
+        }
         let [kind] = kinds.as_slice() else {
             return err_help(
                 item.span,
@@ -903,7 +924,7 @@ impl Compiler<'_, '_> {
                         let f_out = self.expr(for_expr)?;
                         let f_out = self.finish_value(f_out, for_expr.span)?;
                         let matched_collection = self.schema.collections.values().find(|c| {
-                            let row = types::row(self.schema, &c.table);
+                            let row = self.row_accepting_with_relations(&c.table);
                             assignable(&f_out.ty, &row) || assignable(&f_out.ty, &row.nullable())
                         });
                         if let Some(c) = matched_collection {
@@ -946,7 +967,7 @@ impl Compiler<'_, '_> {
                         .and_then(|obj_out| {
                             let is_post_content = self.schema.collections.values().any(|c| {
                                 c.editor && c.content.as_deref() == Some(prop.as_str()) && {
-                                    let row = types::row(self.schema, &c.table);
+                                    let row = self.row_accepting_with_relations(&c.table);
                                     assignable(&obj_out.ty, &row) || assignable(&obj_out.ty, &row.nullable())
                                 }
                             });

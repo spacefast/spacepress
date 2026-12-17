@@ -11525,14 +11525,21 @@ fn content_queries_accept_rows_loaded_with_populated_relations() {
     std::fs::create_dir_all(dir.path().join("sp/app")).unwrap();
     std::fs::write(
         dir.path().join("spacepress.config.ts"),
-        r#"import { collection, defineConfig, f } from "spacepress";
+        r#"import { collection, defineConfig, f, table } from "spacepress";
 export const people = collection({ name: f.text(), slug: f.slug({ source: "name" }) }, { title: "name" });
-export const guides = collection({
+export const guides = collection(
+  {
+    title: f.text(),
+    slug: f.slug({ source: "title" }).optional(),
+    content: f.richText().optional(),
+    authors: f.ref(people).many().optional(),
+    factChecked: f.attestation({ by: people, tracks: ["title", "content"] }).optional(),
+  },
+  { comments: true },
+);
+export const logs = table({
   title: f.text(),
-  slug: f.slug({ source: "title" }).optional(),
-  content: f.richText().optional(),
-  authors: f.ref(people).many().optional(),
-  factChecked: f.attestation({ by: people, tracks: ["title", "content"] }).optional(),
+  author: f.ref(people).optional(),
 });
 export default defineConfig({ name: "demo" });
 "#,
@@ -11549,7 +11556,7 @@ export function Faq({ question }: { question: string }) {
     .unwrap();
     std::fs::write(
         dir.path().join("sp/app/page.tsx"),
-        r#"import { blocks, footnotes, headings, type PageProps } from "spacepress/app";
+        r#"import { Comments, Content, blocks, footnotes, headings, type PageProps } from "spacepress/app";
 import { Faq } from "../components/Faq";
 export default async function Page({ db }: PageProps) {
   const guide = await db.guides.get(
@@ -11562,6 +11569,9 @@ export default async function Page({ db }: PageProps) {
       {headings(guide).length}
       {blocks(guide, Faq).length}
       {footnotes(guide).length}
+      <Content value={guide.content} />
+      <Content value={guide.content ?? ""} for={guide} />
+      <Comments for={guide} />
     </div>
   );
 }
@@ -11573,6 +11583,31 @@ export default async function Page({ db }: PageProps) {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
-        "expected `spacepress check` to accept with-populated rows in headings/blocks/footnotes:\n{stderr}"
+        "expected `spacepress check` to accept with-populated rows in headings/blocks/footnotes/Content/Comments:\n{stderr}"
+    );
+
+    // Negative check: custom table loaded via `with:` must STILL be rejected by `<Content for>`.
+    let neg_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(neg_dir.path().join("sp/app")).unwrap();
+    std::fs::write(
+        neg_dir.path().join("spacepress.config.ts"),
+        std::fs::read_to_string(dir.path().join("spacepress.config.ts")).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        neg_dir.path().join("sp/app/page.tsx"),
+        r#"import { Content, type PageProps } from "spacepress/app";
+export default async function Page({ db }: PageProps) {
+  const row = await db.logs.get({ id: 1 }, { with: { author: true } });
+  return <Content value="hi" for={row} />;
+}
+"#,
+    )
+    .unwrap();
+    let neg_out = first().arg("check").arg(neg_dir.path()).output().unwrap();
+    let neg_stderr = String::from_utf8_lossy(&neg_out.stderr);
+    assert!(
+        !neg_out.status.success() && neg_stderr.contains("custom table `logs`"),
+        "expected `<Content for>` to still reject with-populated custom table row:\n{neg_stderr}"
     );
 }

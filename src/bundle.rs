@@ -1781,6 +1781,9 @@ fn resolve_record_references(
             let Some(value) = record.fields.get_mut(&field_name) else {
                 continue;
             };
+            if value.is_null() && !column.not_null {
+                continue;
+            }
             let Value::Array(items) = value else {
                 if check && !hooked {
                     let msg = if target_has_slugs {
@@ -3216,5 +3219,63 @@ export default defineConfig({ name: "sync-att", seed: true });
         let err = super::seed_records(&crate::loader::Disk, root, &schema, true).unwrap_err();
         let rendered = crate::diag::render(&err, root);
         assert!(rendered.contains("Unknown or generated field 'review'"), "{rendered}");
+    }
+
+    #[test]
+    fn seed_records_resolves_ref_many_slugs_and_accepts_null_on_optional_ref_many() {
+        let schema = build_schema(
+            r#"
+import { collection, defineConfig, f } from "spacepress";
+
+export const people = collection(
+  { name: f.text(), slug: f.slug({ source: "name" }) },
+  { title: "name", seed: "content/people/*.json" },
+);
+
+export const guides = collection(
+  {
+    title: f.text(),
+    slug: f.slug({ source: "title" }).optional(),
+    body: f.richText().optional(),
+    authors: f.ref(people).many().optional(),
+  },
+  { title: "title", content: "body", seed: "content/guides/*.md" },
+);
+
+export default defineConfig({ name: "seed-ref-many" });
+"#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("content/people")).unwrap();
+        std::fs::create_dir_all(root.join("content/guides")).unwrap();
+        std::fs::write(root.join("content/people/ada.json"), r#"{"name":"Ada","slug":"ada"}"#).unwrap();
+        std::fs::write(
+            root.join("content/guides/with-author.md"),
+            "---\ntitle: With Author\nslug: with-author\nauthors: [ada]\n---\nHello.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("content/guides/empty-author.md"),
+            "---\ntitle: Empty Author\nslug: empty-author\nauthors:\n---\nHello.\n",
+        )
+        .unwrap();
+
+        let records = super::shipped_seed_records(&crate::loader::Disk, root, &schema, true)
+            .expect("seed-only ref().many() with slugs and null should pass");
+        let people_doc = &records.iter().find(|(k, _)| k == "people").unwrap().1;
+        let ada_uid = people_doc["records"][0]["uid"].as_str().unwrap().to_string();
+        let guides_doc = &records.iter().find(|(k, _)| k == "guides").unwrap().1;
+        let guide_rows = guides_doc["records"].as_array().unwrap();
+        let with_author = guide_rows
+            .iter()
+            .find(|r| r["fields"]["slug"] == "with-author")
+            .unwrap();
+        assert_eq!(with_author["fields"]["authors"], serde_json::json!([ada_uid]));
+        let empty_author = guide_rows
+            .iter()
+            .find(|r| r["fields"]["slug"] == "empty-author")
+            .unwrap();
+        assert!(empty_author["fields"]["authors"].is_null());
     }
 }

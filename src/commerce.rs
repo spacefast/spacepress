@@ -581,6 +581,12 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
             field(c, "purchasable", ColType::Boolean, true, true, None);
             field(c, "availability", ColType::Text, true, true, None);
             field(c, "totalSales", ColType::Integer, true, true, None);
+            // Sales volume is the merchant's: hidden from, and unfilterable by, other viewers.
+            c.columns
+                .get_mut("totalSales")
+                .unwrap()
+                .access
+                .insert("read".into(), Access::Role("admin".into()));
             if flag("inventory")? {
                 field(c, "stockQuantity", ColType::Integer, false, true, None);
             }

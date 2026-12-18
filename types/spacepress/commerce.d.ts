@@ -49,7 +49,7 @@ export interface StoreInformation {
   checkoutAvailable: boolean;
   checkout: string;
   cart: string;
-  /** Woo's zones in order, then the rest of the world (`regions: "rest"`) when it has methods. */
+  /** Woo's zones in order, then the rest of the world (`regions: "rest"`) when it has methods. Only store managers see disabled methods. */
   shipping: {
     name: string;
     regions: "rest" | { type: "country" | "state" | "postcode" | "continent"; code: string }[];
@@ -109,7 +109,7 @@ type ProductColumns<F extends ProductFields, I extends boolean> = WithId<
     type: ColumnBuilder<"text", string, true, true>;
     purchasable: ColumnBuilder<"boolean", boolean, true, true>;
     availability: ColumnBuilder<"text", string, true, true>;
-    /** WooCommerce's `total_sales`: units sold across paid orders. */
+    /** WooCommerce's `total_sales`: units sold across paid orders. Administrators only. */
     totalSales: ColumnBuilder<"integer", number, true, true>;
     url: ColumnBuilder<"text", string, false, true>;
   } & (I extends true ? { stockQuantity: ColumnBuilder<"integer", number, false, true> } : {}) &

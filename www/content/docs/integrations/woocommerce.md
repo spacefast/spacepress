@@ -52,9 +52,9 @@ Use [Markdown sync](/docs/integrations/markdown-sync) to bring edits to products
 
 ## Read the store's settings
 
-`GET /wp-json/spacepress/v1/store` and the `<app>/store-get` ability return the settings as WooCommerce applies them (the `StoreInformation` type in `spacepress/commerce`). Anyone can read the currency, address, sale countries, checkout and cart URLs, shipping zones with their methods, and the payment gateways checkout offers. The gateway list includes gateways that a host or plugin adds after your `payments` list. A user who can manage WooCommerce also gets `email` (the sender name and address) and `stock` (the `low` and `out` thresholds for low stock and out of stock).
+`GET /wp-json/spacepress/v1/store` and the `<app>/store-get` ability return the settings as WooCommerce applies them (the `StoreInformation` type in `spacepress/commerce`). Anyone can read the currency, address, sale countries, checkout and cart URLs, shipping zones with the methods checkout can offer, and the payment gateways checkout offers. The gateway list includes gateways that a host or plugin adds after your `payments` list. A user who can manage WooCommerce also gets `email` (the sender name and address) and `stock` (the `low` and `out` thresholds for low stock and out of stock), and sees disabled shipping methods too, with `enabled: false`.
 
-Each order carries `transactionId`, the payment's ID at the gateway, and `transactionUrl`, which links to the payment when the gateway's `view_transaction_url` template allows it. Both are null when absent. Each product carries `totalSales`, WooCommerce's count of units sold. You can filter and sort products by it, for example `orderBy: { totalSales: "desc" }`.
+Each order carries `transactionId`, the payment's ID at the gateway, and `transactionUrl`, which links to the payment when the gateway's `view_transaction_url` template allows it. Both are null when absent. Administrators also see `totalSales` on each product, WooCommerce's count of units sold, and can filter and sort by it, for example `orderBy: { totalSales: "desc" }`. Other viewers don't receive it and can't filter or sort by it. Server-rendered pages read it like any other field, and a sale refreshes the cached pages that list the product.
 
 ## Optimistic cart updates in React
 

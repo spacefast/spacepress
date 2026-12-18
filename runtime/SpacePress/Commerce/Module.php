@@ -353,7 +353,8 @@ final class Module {
 			},
 			0
 		);
-		foreach ( array( 'woocommerce_product_set_stock', 'woocommerce_product_set_stock_status' ) as $hook ) {
+		// Woo updates `total_sales` with direct SQL, announced only by `woocommerce_updated_product_sales`.
+		foreach ( array( 'woocommerce_product_set_stock', 'woocommerce_product_set_stock_status', 'woocommerce_updated_product_sales' ) as $hook ) {
 			add_action(
 				$hook,
 				static function ( $subject ) use ( $plugin ): void {
@@ -798,7 +799,8 @@ final class Module {
 			'checkoutAvailable' => self::checkoutPage( $plugin ) > 0,
 			'checkout'          => wc_get_checkout_url(),
 			'cart'              => wc_get_cart_url(),
-			'shipping'          => self::shipping_information(),
+			// Everyone sees the methods checkout can offer; store managers also see disabled ones.
+			'shipping'          => self::shipping_information( current_user_can( 'manage_woocommerce' ) ),
 			// Checkout's own list, after every `woocommerce_available_payment_gateways` filter: the
 			// source's `payments` and any gateway a host or plugin adds. Without a cart, gateways
 			// that check order totals or shipping answer for an empty checkout.
@@ -828,11 +830,11 @@ final class Module {
 		return $information;
 	}
 
-	/** The persisted zones in Woo's order, then the rest of the world when it has methods. */
-	private static function shipping_information(): array {
+	/** The persisted zones in Woo's order, then the rest of the world when it has methods. Without `$disabled`, only enabled methods. */
+	private static function shipping_information( bool $disabled ): array {
 		$zones = array_map( static fn ( array $zone ) => new \WC_Shipping_Zone( $zone['zone_id'] ), array_values( \WC_Shipping_Zones::get_zones() ) );
 		$rest  = new \WC_Shipping_Zone( 0 );
-		if ( $rest->get_shipping_methods() ) {
+		if ( $rest->get_shipping_methods( ! $disabled ) ) {
 			$zones[] = $rest; }
 		return array_map(
 			static fn ( \WC_Shipping_Zone $zone ): array => array(
@@ -857,7 +859,7 @@ final class Module {
 							'minimum' => in_array( $method->get_option( 'requires' ), array( 'min_amount', 'either', 'both' ), true ) ? (string) $method->get_option( 'min_amount' ) : null,
 							'enabled' => $method->is_enabled(),
 						),
-						$zone->get_shipping_methods()
+						$zone->get_shipping_methods( ! $disabled )
 					)
 				),
 			),

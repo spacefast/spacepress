@@ -146,6 +146,17 @@ eq(
 		'country'  => 'PL',
 	)
 );
+$germanCourier = current( ( new WC_Shipping_Zone( $zones[ array_key_last( $zones ) ]['zone_id'] ) )->get_shipping_methods() );
+global $wpdb;
+$wpdb->update( $wpdb->prefix . 'woocommerce_shipping_zone_methods', array( 'is_enabled' => 0 ), array( 'instance_id' => $germanCourier->instance_id ) );
+WC_Cache_Helper::invalidate_cache_group( 'shipping_zones' );
+$publicDisabled = \SpacePress\Commerce\Module::information( $plugin )['shipping'][1]['methods'];
+wp_set_current_user( $site->userId( 'admin' ) );
+$managerDisabled = array_column( \SpacePress\Commerce\Module::information( $plugin )['shipping'][1]['methods'], 'enabled' );
+wp_set_current_user( 0 );
+$wpdb->update( $wpdb->prefix . 'woocommerce_shipping_zone_methods', array( 'is_enabled' => 1 ), array( 'instance_id' => $germanCourier->instance_id ) );
+WC_Cache_Helper::invalidate_cache_group( 'shipping_zones' );
+eq( 'a disabled shipping method is shown only to store managers', array( $publicDisabled, $managerDisabled ), array( array(), array( false ) ) );
 $courier = static fn ( string $cost ): array => array(
 	'type'    => 'flatRate',
 	'title'   => 'Courier',
@@ -1115,6 +1126,8 @@ $wooSales    = array_map( static fn ( array $p ): int => wc_get_product( $p['id'
 $sorted      = $wooSales;
 rsort( $sorted );
 check( 'total sales sort best-sellers first, as Woo counts them', count( $bestSelling ) > 1 && array_column( $bestSelling, 'totalSales' ) === $wooSales && $wooSales === $sorted, array_column( $bestSelling, 'totalSales', 'id' ) );
+check( 'guests do not see total sales', ! array_key_exists( 'totalSales', $db->findFirst( 'products', array( 'where' => array( 'id' => $guide['id'] ) ), $guest ) ) );
+problem( 'guests cannot sort by total sales', fn () => $db->findMany( 'products', array( 'orderBy' => array( 'totalSales' => 'desc' ) ), $guest ), 403, 'forbidden', '/orderBy/totalSales' );
 check( 'total sales are filterable', in_array( $guide['id'], array_column( $db->findMany( 'products', array( 'where' => array( 'totalSales' => 1 ) ), $admin ), 'id' ), true ) );
 $cashWithReference = wc_create_order();
 $cashWithReference->set_payment_method( 'cod' );
@@ -1421,6 +1434,21 @@ try {
 	\SpacePress\Wp\Purges::flush();
 	$purgedPaths = array_map( static fn ( $url ) => rtrim( $url, '/' ), $purged );
 	check( 'native stock updates purge item and listing reads', in_array( '/products/field-guide', $purgedPaths, true ) && in_array( '/catalog-stock-test', $purgedPaths, true ), $purged );
+
+	// Woo counts a sale with direct SQL, without a stock event when the product does not manage stock.
+	\SpacePress\Render\Cache::record(
+		'/catalog-stock-test',
+		array(
+			'products' => array(
+				'ids'    => array(),
+				'listed' => true,
+			),
+		)
+	);
+	$purged = array();
+	wc_get_product( $mug['id'] )->get_data_store()->update_product_sales( $mug['id'], 1, 'increase' );
+	\SpacePress\Wp\Purges::flush();
+	check( 'a sales count update purges the product\'s listing reads', in_array( '/catalog-stock-test', array_map( static fn ( $url ) => rtrim( $url, '/' ), $purged ), true ), $purged );
 
 	// Real HTTP authentication: the administrator's capability never bypasses the credential's scope.
 	[$password, $item] = WP_Application_Passwords::create_new_application_password( $site->userId( 'admin' ), array( 'name' => 'Commerce test agent' ) );

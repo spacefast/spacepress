@@ -544,6 +544,34 @@ pub(crate) struct Prepared {
     pub islands: Vec<crate::loader::ReactIslandInput>,
 }
 
+/// How long a build waits for the frontend lock before reporting another build holds it.
+const FRONTEND_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Takes `<state>/frontend.lock` for one build.
+///
+/// A released lock can stay held for a moment: a process this one spawns between opening
+/// and dropping the lock file shares it until its `exec`. So a busy lock is retried briefly,
+/// and only a lock still held after [`FRONTEND_LOCK_WAIT`] means another build holds it.
+fn lock_frontend(state: &Path) -> std::io::Result<File> {
+    std::fs::create_dir_all(state)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(state.join("frontend.lock"))?;
+    let deadline = std::time::Instant::now() + FRONTEND_LOCK_WAIT;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(std::io::Error::other(e)),
+        }
+    }
+}
+
 pub(crate) fn prepare_build(project: &Path) -> std::result::Result<Option<Prepared>, Vec<Diag>> {
     prepare(project, true)
 }
@@ -562,19 +590,8 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
     if !enabled && react_islands.is_empty() && !stale_islands {
         return Ok(None);
     }
-    let guard = (|| -> std::io::Result<File> {
-        let state = project.join(".sp");
-        std::fs::create_dir_all(&state)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(state.join("frontend.lock"))?;
-        lock.try_lock().map_err(std::io::Error::other)?;
-        Ok(lock)
-    })()
-    .map_err(|e| vec![error(format!("can't lock frontend assets for this build: {e}"))])?;
+    let guard = lock_frontend(&project.join(".sp"))
+        .map_err(|e| vec![error(format!("can't lock frontend assets for this build: {e}"))])?;
     let islands = if defer_islands && !react_islands.is_empty() {
         react_islands
     } else {
@@ -796,6 +813,29 @@ pub(crate) fn cli(args: &[String]) -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lock still shared by a spawned process right after its build dropped it does not fail
+    /// the next build; a lock held past the wait does.
+    #[test]
+    fn a_briefly_held_frontend_lock_is_waited_for() {
+        let state = tempfile::tempdir().unwrap();
+        let holder = lock_frontend(state.path()).unwrap();
+        let held = std::time::Duration::from_millis(200);
+        let started = std::time::Instant::now();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(held);
+            drop(holder);
+        });
+        let lock = lock_frontend(state.path()).unwrap();
+        assert!(started.elapsed() >= held, "took the lock while it was held");
+        release.join().unwrap();
+
+        let started = std::time::Instant::now();
+        let error = lock_frontend(state.path()).unwrap_err();
+        assert!(started.elapsed() >= FRONTEND_LOCK_WAIT);
+        assert!(error.to_string().contains("would block"), "{error}");
+        drop(lock);
+    }
 
     /// The engines check compares numbers, not strings: 22.9 is older than 22.23.4. Prereleases
     /// are rejected against a stable range; build metadata is accepted.

@@ -371,7 +371,24 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
   const appDir = await resolveAppDir(root, dir);
   const rootPosix = normalizePath(root).replace(/\/+$/, '');
   const { default: react } = await import('@vitejs/plugin-react');
-  const modules = new Map(Object.entries(entries).map(([name, entry]) => [`/@spacepress/${name}.js`, entry]));
+  const modules = new Map();
+  const paths = {};
+  function update(built) {
+    // Drop cached virtual launchers before replacing the set of imported entries.
+    for (const id of modules.keys()) {
+      const graph = vite.environments.client.moduleGraph;
+      const module = graph.getModuleById(`\0${id}`);
+      if (module) graph.invalidateModule(module);
+    }
+    modules.clear();
+    for (const name of Object.keys(paths)) delete paths[name];
+    for (const [name, entry] of Object.entries(built)) {
+      if (entry.scripts?.length === 0) continue;
+      const id = `/@spacepress/${name}.js`;
+      modules.set(id, entry);
+      paths[name] = `${origin}${devBase}${id}`;
+    }
+  }
   const token = randomUUID();
   const ping = `${devBase}/@spacepress/ping`;
   const http = createHttpServer();
@@ -415,6 +432,7 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
     return { port: listening, paths: null, close: async () => {} };
   }
   try {
+    update(entries);
     vite = await createServer({
       root,
       base: `${devBase}/`,
@@ -467,18 +485,8 @@ for (const link of document.querySelectorAll('link[rel="stylesheet"], link[rel="
     });
     return {
       port: listening,
-      paths: Object.fromEntries(Object.keys(entries).map((name) => [name, `${origin}${devBase}/@spacepress/${name}.js`])),
-      // After the bundle was built again: its links have new names, which the next page load drops.
-      update(built) {
-        const graph = vite.environments.client.moduleGraph;
-        for (const [name, entry] of Object.entries(built)) {
-          const id = `/@spacepress/${name}.js`;
-          if (!modules.has(id)) continue;
-          modules.set(id, entry);
-          const module = graph.getModuleById(`\0${id}`);
-          if (module) graph.invalidateModule(module);
-        }
-      },
+      paths,
+      update,
       close,
     };
   } catch (error) {

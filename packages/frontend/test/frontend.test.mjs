@@ -235,6 +235,14 @@ test('dir "." anchors Vite fs.deny to root/dist without blocking node_modules/*/
   });
   t.after(() => dev.close());
 
+  const launcher = dev.paths.main;
+  assert.equal((await fetch(launcher)).status, 200);
+  dev.update({});
+  assert.deepEqual(dev.paths, {});
+  assert.equal((await fetch(launcher)).status, 404);
+  dev.update({ next: { source: 'browser/index.ts' } });
+  assert.equal((await fetch(dev.paths.next)).status, 200);
+
   const fsUrl = (rel) => {
     const normalized = path.join(root, rel).split(path.sep).join('/');
     return `http://127.0.0.1:${dev.port}/__sp_vite/@fs${normalized.startsWith('/') ? '' : '/'}${normalized}`;

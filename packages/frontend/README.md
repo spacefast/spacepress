@@ -40,7 +40,9 @@ SpacePress discovers the entry from the import and attaches the scripts,
 stylesheets and module preloads to the route. An import in a layout applies
 to each page it wraps. Vite follows the browser module's imports, including
 npm packages and dynamic imports. Keep `public/spacepress-assets/` and
-`sp/_generated/frontend.ts` out of Git.
+`sp/_generated/frontend.ts` out of Git. If you transfer a prebuilt project,
+copy both outputs in full, including `.spacepress-immutable.json`. SpacePress
+uses this record to check that lazy imports travel with their launchers.
 
 ## Configure named entries and Tailwind
 

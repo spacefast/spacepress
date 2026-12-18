@@ -631,7 +631,7 @@ export function Navigation(): ReactNode {
   const id = useId();
   return <Link id={id} href="/docs" onClick={event => event.currentTarget.focus()}>Docs</Link>;
 }"#;
-    let page = r#"import { Navigation } from "../components/Navigation";
+    let page = r#"import "./boot.client.tsx"; import { Navigation } from "../components/Navigation";
 import { Link } from "spacepress/app";
 import { Pulse } from "@acme/pulse";
 function NativeLink() { return <Link href="/" requireAuth>Home</Link>; }
@@ -654,8 +654,6 @@ export function Pulse() {
 }"#,
     );
     let component = "sp/components/Navigation.tsx";
-    write(root, component, island);
-    write(root, "sp/app/page.tsx", page);
     write(
         root,
         "sp/app/docs/page.tsx",
@@ -668,6 +666,27 @@ export function Pulse() {
             .output()
             .unwrap()
     };
+    write(
+        root,
+        "sp/app/boot.client.tsx",
+        r#"import type { ReactNode } from "react";
+const node: ReactNode = <div />;"#,
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        r#"import "./boot.client.tsx";
+export default function Home() { return <main />; }"#,
+    );
+    write(root, component, "export function Navigation() { return <nav />; }");
+    let standalone = check();
+    assert!(
+        standalone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&standalone.stdout)
+    );
+    write(root, component, island);
+    write(root, "sp/app/page.tsx", page);
     let valid = check();
     assert!(valid.status.success(), "{}", String::from_utf8_lossy(&valid.stdout));
 

@@ -42,9 +42,12 @@ fn build_site_with(
     crate::assets::require_frontend_styles(&program, |file| project.join("public").join(file).is_file())
         .map_err(|d| vec![d])?;
     let mut built = build_program(project, &program, &generated, frozen)?;
-    crate::assets::require_browser_imports(&program, &built.schema, |file| {
-        project.join("public").join(file).is_file()
-    })
+    crate::assets::require_browser_imports(
+        &program,
+        &built.schema,
+        &program.project.scoped(&loader::Disk),
+        &project.join("public"),
+    )
     .map_err(|d| vec![d])?;
     if !islands.is_empty() {
         emit_browser_modules(project, &built).map_err(|e| {

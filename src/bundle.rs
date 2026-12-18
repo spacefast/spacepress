@@ -262,14 +262,7 @@ pub(crate) fn capture_for_host(
         |_| None,
         pipeline::BuildOptions { emit: false },
     )?;
-    let output = capture_after_build(fs, &project, recording, &program, &built).map_err(|d| vec![d])?;
-    if !discover_browser {
-        crate::assets::require_browser_imports(&program, &built.schema, |file| {
-            output.public_files.binary_search(&format!("public/{file}")).is_ok()
-        })
-        .map_err(|d| vec![d])?;
-    }
-    Ok(output)
+    capture_after_build(fs, &project, recording, &program, &built, discover_browser).map_err(|d| vec![d])
 }
 
 fn capture_after_build(
@@ -278,6 +271,7 @@ fn capture_after_build(
     recording: Rc<Recording>,
     program: &loader::Program,
     built: &pipeline::Built,
+    discover_browser: bool,
 ) -> Result<Capture, Diag> {
     if built.plugins.as_ref().is_some_and(|p| !p.plugins.is_empty()) {
         return Err(failure(
@@ -356,6 +350,9 @@ fn capture_after_build(
     let present = |file: &str| public_files.binary_search(&format!("public/{file}")).is_ok();
     crate::assets::require_frontend_styles(program, present)?;
     crate::assets::require_react_islands(&built.schema, present)?;
+    if !discover_browser {
+        crate::assets::require_browser_imports(program, &built.schema, &scoped, &project.join("public"))?;
+    }
     Ok(Capture {
         browser_imports: program.browser_imports.entries.clone(),
         app,
@@ -2400,7 +2397,7 @@ pub(crate) fn compile_tree(
     let public = assets.join("public");
     public_assets(&public, None)?;
     crate::assets::require_frontend_styles(&program, |file| public.join(file).is_file())?;
-    crate::assets::require_browser_imports(&program, &built.schema, |file| public.join(file).is_file())?;
+    crate::assets::require_browser_imports(&program, &built.schema, &loader::Disk, &public)?;
     std::fs::create_dir(output).map_err(io)?;
     if !source_migrations.is_empty() {
         let archive = output.join("source-migrations");

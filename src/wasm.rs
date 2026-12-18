@@ -323,17 +323,16 @@ fn compile_request(request: Request) -> String {
         Ok(previous)
     };
     let entry = project.join("spacepress.config.ts");
-    let built = match loader::load_from(Rc::new(Memory::with_binary(files, binary)), &entry) {
+    let fs = Rc::new(Memory::with_binary(files, binary));
+    let built = match loader::load_from(fs.clone(), &entry) {
         Err(diagnostics) => Err(diagnostics),
         // This writes the app plugin: a stylesheet the frontend build has not built yet is refused.
         Ok(program) => crate::assets::require_frontend_styles(&program, |_| true)
             .map_err(|d| vec![d])
             .and_then(|()| pipeline::build(&project, &program, previous, |_| None))
             .and_then(|built| {
-                crate::assets::require_browser_imports(&program, &built.schema, |file| {
-                    public.iter().any(|(name, _)| name == file)
-                })
-                .map_err(|d| vec![d])?;
+                crate::assets::require_browser_imports(&program, &built.schema, &*fs, &project.join("public"))
+                    .map_err(|d| vec![d])?;
                 Ok(built)
             }),
     };
@@ -973,15 +972,37 @@ export const badGlobals = query({ access: "anyone" }, async () => {
         let url = "/spacepress-assets/entrypoints/head-123.js";
         let metadata = serde_json::json!({ (name): {"scripts":[url], "links":[]} });
         files["sp/_generated/frontend.ts"] = format!("export const frontend = {metadata};").into();
+        files[format!("public{url}")] = "document.title='hello'".into();
+        let record = "public/spacepress-assets/.spacepress-immutable.json";
+        assert!(
+            capture(&files, false)["check"]["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(".spacepress-immutable.json")
+        );
+        files[record] = serde_json::json!({"version":1,"files":[]}).to_string().into();
         assert!(
             capture(&files, false)["check"]["diagnostics"][0]["message"]
                 .as_str()
                 .unwrap()
                 .contains(url)
         );
-        files[format!("public{url}")] = "document.title='hello'".into();
+        files[record] = serde_json::json!({"version":1,"files":["entrypoints/head-123.js","assets/lazy.js"]})
+            .to_string()
+            .into();
+        assert!(
+            capture(&files, false)["check"]["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("assets/lazy.js")
+        );
+        let lazy = "public/spacepress-assets/assets/lazy.js";
+        files[lazy] = "export default 42;".into();
         let captured = capture(&files, false);
-        assert_eq!(captured["publicFiles"], serde_json::json!([format!("public{url}")]));
+        assert_eq!(
+            captured["publicFiles"],
+            serde_json::json!([record, lazy, format!("public{url}")])
+        );
         let bundle: serde_json::Value = serde_json::from_str(captured["app"].as_str().unwrap()).unwrap();
         assert_eq!(
             bundle["files"]["sp/_generated/frontend.ts"],

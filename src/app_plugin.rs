@@ -438,19 +438,10 @@ fn build_files(
 
     let mut immutable_public: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for (dir, bytes) in raw_immutable_records {
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        let Some(entries) = crate::assets::immutable_files(&bytes) else {
             continue;
         };
-        if value.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
-            continue;
-        }
-        let Some(entries) = value.get("files").and_then(serde_json::Value::as_array) else {
-            continue;
-        };
-        for entry in entries {
-            let Some(rel) = entry.as_str() else {
-                continue;
-            };
+        for rel in entries {
             let full = format!("{dir}/{rel}");
             if shippable_public.contains(&full) {
                 immutable_public.insert(full);

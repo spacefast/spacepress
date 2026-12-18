@@ -804,6 +804,13 @@ pub(crate) fn build_with_options(
                 };
                 (path.to_owned(), runtime)
             })
+            .chain(
+                program
+                    .browser_imports
+                    .entries
+                    .values()
+                    .map(|file| (std::path::PathBuf::from(file), crate::typecheck::BrowserRuntime::React)),
+            )
             .collect(),
         references,
         plugins: ext.plugins,

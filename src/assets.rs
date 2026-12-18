@@ -96,6 +96,18 @@ pub const GENERATED_PUBLIC_DIRS: &[&str] = &[
     "typedpress-styles",
 ];
 
+/// Parse the builder's inventory once for packaging and for hosts that restore flattened files.
+/// Callers still intersect these names with the files they are allowed to publish.
+pub fn immutable_files(bytes: &[u8]) -> Option<std::collections::BTreeSet<String>> {
+    #[derive(serde::Deserialize)]
+    struct Record {
+        version: u32,
+        files: std::collections::BTreeSet<String>,
+    }
+    let record: Record = serde_json::from_slice(bytes).ok()?;
+    (record.version == 1).then_some(record.files)
+}
+
 /// Maximum target byte length of any single directive line in generated `.htaccess` files
 /// (well below Apache httpd's 8,190-byte config line limit).
 pub(crate) const MAX_HTACCESS_LINE_BYTES: usize = 2000;
@@ -716,7 +728,8 @@ pub(crate) fn require_frontend_styles(program: &crate::loader::Program, present:
 pub(crate) fn require_browser_imports(
     program: &crate::loader::Program,
     schema: &crate::schema::Schema,
-    present: impl Fn(&str) -> bool,
+    fs: &dyn crate::loader::Fs,
+    public: &Path,
 ) -> Result<()> {
     if program.browser_imports.routes.is_empty() {
         return Ok(());
@@ -731,6 +744,12 @@ pub(crate) fn require_browser_imports(
             "Missing generated frontend metadata for browser imports".to_string(),
         ));
     }
+    let record = format!("spacepress-assets/{IMMUTABLE_RECORD}");
+    let files = fs
+        .read(&public.join(&record))
+        .ok()
+        .and_then(|bytes| immutable_files(&bytes))
+        .ok_or_else(|| missing(format!("Missing or invalid {record}")))?;
     for entry in schema
         .app
         .iter()
@@ -745,13 +764,23 @@ pub(crate) fn require_browser_imports(
             .map(|item| &item["href"]);
         for url in scripts.chain(links) {
             let file = url.as_str().and_then(|s| s.strip_prefix('/')).unwrap_or_default();
-            if !file.starts_with("spacepress-assets/")
-                || file.contains('\\')
-                || file.split('/').any(|p| p.starts_with('.') || p.is_empty())
-                || !present(file)
-            {
-                return Err(missing(format!("Missing or invalid browser asset: {url}")));
+            let listed = file
+                .strip_prefix("spacepress-assets/")
+                .is_some_and(|path| files.contains(path));
+            if !listed {
+                return Err(missing(format!("Missing or invalid browser asset: {url} in {record}")));
             }
+        }
+    }
+    // Lazy imports do not appear in the route's preload links. Check the entire
+    // build record before allowing a prebuilt upload or emitting a plugin.
+    for path in files {
+        let file = format!("spacepress-assets/{path}");
+        if !(path.starts_with("assets/") || path.starts_with("entrypoints/"))
+            || !shippable_public_path(&file)
+            || !fs.is_file(&public.join(&file))
+        {
+            return Err(missing(format!("Missing or invalid browser asset: /{file}")));
         }
     }
     Ok(())

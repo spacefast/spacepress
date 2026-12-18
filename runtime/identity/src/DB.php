@@ -76,8 +76,8 @@ final class DB {
 				0 === $level ? 'COMMIT' : 'RELEASE SAVEPOINT ' . $savepoint,
 			);
 			if ( 0 === $level ) {
-				$options                = $this->drain_touched_options();
-				$this->touched_options  = array();
+				$options               = $this->drain_touched_options();
+				$this->touched_options = array();
 				self::flush_options( $options );
 				$statuses               = $this->drain_touched_statuses();
 				$this->touched_statuses = array();
@@ -86,8 +86,8 @@ final class DB {
 				// The host owns the commit and may still roll back. Leave nothing in WordPress's
 				// object cache that only the uncommitted rows justify: later reads hit the database.
 				$this->clean();
-				$options                = $this->drain_touched_options();
-				$this->touched_options  = array();
+				$options               = $this->drain_touched_options();
+				$this->touched_options = array();
 				foreach ( $options as $option ) {
 					do_action( 'sp_identity_touched_option', $option );
 				}

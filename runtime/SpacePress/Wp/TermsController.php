@@ -197,7 +197,7 @@ final class TermsController extends \WP_REST_Terms_Controller {
 		if ( null !== $this->prefetched_page && $this->prefetched_page['request'] === $request ) {
 			$page       = &$this->prefetched_page;
 			$viewer_key = serialize( $viewer->user );
-			if ( $page['loaded'] && ( $page['generation'] !== CoreAccess::generation() || $page['viewer'] !== $viewer_key ) ) {
+			if ( $page['loaded'] && ( CoreAccess::generation() !== $page['generation'] || $page['viewer'] !== $viewer_key ) ) {
 				$page['loaded'] = false;
 				$page['rows']   = array();
 				$page['ids']    = array();
@@ -225,7 +225,7 @@ final class TermsController extends \WP_REST_Terms_Controller {
 					$page['rows'][ (int) $row['id'] ] = $row;
 				}
 			}
-			if ( $page['loaded'] && $page['generation'] === CoreAccess::generation() && $page['viewer'] === $viewer_key ) {
+			if ( $page['loaded'] && CoreAccess::generation() === $page['generation'] && $page['viewer'] === $viewer_key ) {
 				return $page['rows'][ $term_id ] ?? null;
 			}
 		}

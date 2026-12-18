@@ -942,7 +942,7 @@ final class KindUrls {
 			}
 			$placeholders = implode( ', ', array_fill( 0, count( $missing ), '%d' ) );
 
-			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Dynamic IN list of bound integers.
+			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Dynamic IN list of bound integers.
 			$rows = $wpdb->get_results(
 				$wpdb->prepare(
 					"SELECT tr.object_id, t.slug FROM {$wpdb->term_relationships} tr INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id WHERE tt.taxonomy = %s AND tr.object_id IN ($placeholders) ORDER BY tr.object_id ASC, tr.term_order ASC, t.term_id ASC",
@@ -950,6 +950,7 @@ final class KindUrls {
 					...$missing
 				)
 			);
+			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 
 			$first = array();
 			foreach ( is_array( $rows ) ? $rows : array() as $row ) {

@@ -85,10 +85,10 @@ final class Maintenance {
 				)
 			);
 			if ( is_wp_error( $response ) ) {
-				$status                                         = 0;
+				$status = 0;
 				$consecutive_transport_failures[ $endpoint_id ] = ( $consecutive_transport_failures[ $endpoint_id ] ?? 0 ) + 1;
 			} else {
-				$status                                         = wp_remote_retrieve_response_code( $response );
+				$status = wp_remote_retrieve_response_code( $response );
 				$consecutive_transport_failures[ $endpoint_id ] = 0;
 			}
 			if ( $status >= 200 && $status < 300 ) {

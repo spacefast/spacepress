@@ -536,11 +536,36 @@ pub(crate) fn prepare_styles(project: &Path) -> std::result::Result<Option<Prepa
     prepare(project, false)
 }
 
+struct FrontendLock(File);
+
+impl FrontendLock {
+    fn acquire(project: &Path) -> std::io::Result<Self> {
+        let state = project.join(".sp");
+        std::fs::create_dir_all(&state)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(state.join("frontend.lock"))?;
+        lock.try_lock().map_err(std::io::Error::other)?;
+        Ok(Self(lock))
+    }
+}
+
+impl Drop for FrontendLock {
+    fn drop(&mut self) {
+        // A concurrent fork can hold a duplicate until exec. Closing our file
+        // alone would leave the next build locked out until that copy closes.
+        let _ = self.0.unlock();
+    }
+}
+
 /// A site build keeps this lock across compilation, bundling and publication.
 /// Unlike styles and browser entries, React islands consume compiler outputs
 /// but their manifest is only needed when writing the WordPress plugin.
 pub(crate) struct Prepared {
-    _lock: File,
+    _lock: FrontendLock,
     pub islands: Vec<crate::loader::ReactIslandInput>,
 }
 
@@ -562,19 +587,8 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
     if !enabled && react_islands.is_empty() && !stale_islands {
         return Ok(None);
     }
-    let guard = (|| -> std::io::Result<File> {
-        let state = project.join(".sp");
-        std::fs::create_dir_all(&state)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(state.join("frontend.lock"))?;
-        lock.try_lock().map_err(std::io::Error::other)?;
-        Ok(lock)
-    })()
-    .map_err(|e| vec![error(format!("can't lock frontend assets for this build: {e}"))])?;
+    let guard = FrontendLock::acquire(project)
+        .map_err(|e| vec![error(format!("can't lock frontend assets for this build: {e}"))])?;
     let islands = if defer_islands && !react_islands.is_empty() {
         react_islands
     } else {
@@ -796,6 +810,24 @@ pub(crate) fn cli(args: &[String]) -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_duplicate_descriptor_cannot_keep_a_finished_build_locked() {
+        let project = tempfile::tempdir().unwrap();
+        let acquire = || FrontendLock::acquire(project.path());
+        let build = acquire().unwrap();
+        let inherited = build.0.try_clone().unwrap();
+        assert!(acquire().is_err(), "a concurrent build must be excluded");
+        drop(build);
+
+        let next = acquire().expect("the next build must not wait for an inherited descriptor");
+        drop(inherited);
+        assert!(
+            acquire().is_err(),
+            "closing the old descriptor must not unlock the next build"
+        );
+        drop(next);
+    }
 
     /// The engines check compares numbers, not strings: 22.9 is older than 22.23.4. Prereleases
     /// are rejected against a stable range; build metadata is accepted.

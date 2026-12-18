@@ -140,8 +140,7 @@ pub(crate) fn frontend_plan(
     if program.browser_imports.entries.is_empty() {
         return Ok(serde_json::json!({}));
     }
-    let scoped = program.project.scoped(&*fs);
-    let enabled = super::frontend_enabled(&scoped, &program.root).map_err(|d| vec![d])?;
+    let enabled = super::frontend_enabled(&program.project.scoped(&*fs), &program.root).map_err(|d| vec![d])?;
     let islands = super::island_inputs(&program, &program.root)?;
     let mut browser = std::mem::take(&mut program.browser);
     let imports = std::mem::take(&mut program.browser_imports).inputs();

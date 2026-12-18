@@ -1,8 +1,12 @@
 //! Select the JSX declaration and React hooks for the compiler target of the importing file.
 //! Delegate all package, project reference, and declaration resolution to TypeScript.
-use std::collections::BTreeMap;
+use oxc_allocator::Allocator;
+use oxc_ast::ast::Expression;
+use oxc_parser::Parser;
+use oxc_span::SourceType;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::sync::Arc;
-use tsrs_core::{P, ResolutionMode};
+use tsrs_core::{P, RESOLUTION_MODE_ESM, ResolutionMode, tspath};
 use tsrs_module::{
     DefaultResolver, DiagAndArgs, ResolutionData, ResolvedModule, ResolvedProjectReference,
     ResolvedTypeReferenceDirective, Resolver,
@@ -10,6 +14,7 @@ use tsrs_module::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BrowserRuntime {
+    PageEntry,
     React,
     Interactivity,
 }
@@ -19,19 +24,76 @@ pub(super) fn configure(
     files: BTreeMap<String, BrowserRuntime>,
     case_sensitive: bool,
 ) {
-    let files = Arc::new(files);
     options.create_module_resolver = Some(Arc::new(move |opts| {
+        let fs = opts.host.fs();
+        let base = tsrs_module::new_resolver(opts);
+        let mut files = files.clone();
+        classify_dependencies(&mut files, &base, fs, case_sensitive);
         Box::new(JsxResolver {
-            base: tsrs_module::new_resolver(opts),
-            files: Arc::clone(&files),
+            base,
+            files,
             case_sensitive,
         })
     }));
 }
 
+// Files inside the app are also independent TypeScript roots. Classify them
+// before parallel resolution can request their JSX runtime ahead of their importer.
+fn classify_dependencies(
+    files: &mut BTreeMap<String, BrowserRuntime>,
+    resolver: &dyn Resolver,
+    fs: &dyn tsrs_vfs::FS,
+    case_sensitive: bool,
+) {
+    let mut pending: Vec<_> = files
+        .iter()
+        .filter(|(_, target)| **target == BrowserRuntime::PageEntry)
+        .map(|(path, _)| path.clone())
+        .collect();
+    while let Some(file) = pending.pop() {
+        let Ok(kind) = SourceType::from_path(&file) else {
+            continue;
+        };
+        let Some(source) = fs.read_file(&file) else { continue };
+        let arena = Allocator::default();
+        let record = Parser::new(&arena, &source, kind).parse().module_record;
+        let imports = record
+            .requested_modules
+            .iter()
+            .filter(|(_, requests)| requests.iter().any(|request| !request.is_type))
+            .map(|(name, _)| name.as_str());
+        let lazy = record.dynamic_imports.iter().filter_map(|import| {
+            let argument = import.module_request.source_text(&source);
+            match Parser::new(&arena, argument, kind)
+                .parse_expression()
+                .ok()?
+                .get_inner_expression()
+            {
+                Expression::StringLiteral(literal) => literal.value.as_str(),
+                Expression::TemplateLiteral(template) => template.single_quasi()?.as_str(),
+                _ => None,
+            }
+        });
+        for name in imports.chain(lazy).filter(|name| tspath::path_is_relative(name)) {
+            let Ok((target, _)) = resolver.resolve_module_name(name, &file, RESOLUTION_MODE_ESM, None) else {
+                continue;
+            };
+            let path = target.resolved_file_name;
+            if !target.is_resolved() || target.is_external_library_import || tspath::is_declaration_file_name(path) {
+                continue;
+            }
+            // Keep explicit component runtimes and visit each dependency only once, including cycles.
+            if let Entry::Vacant(entry) = files.entry(super::overlay_key(path, case_sensitive)) {
+                pending.push(path.to_string());
+                entry.insert(BrowserRuntime::React);
+            }
+        }
+    }
+}
+
 struct JsxResolver {
     base: DefaultResolver<'static>,
-    files: Arc<BTreeMap<String, BrowserRuntime>>,
+    files: BTreeMap<String, BrowserRuntime>,
     case_sensitive: bool,
 }
 
@@ -47,7 +109,9 @@ impl Resolver for JsxResolver {
         // Only the checker's implicit JSX import is dispatched. Explicit imports of
         // either public JSX runtime retain their declared meaning.
         let name = match name {
-            "#sp/check/jsx-runtime" if runtime() == Some(&BrowserRuntime::React) => "react/jsx-runtime",
+            "#sp/check/jsx-runtime" if matches!(runtime(), Some(BrowserRuntime::React | BrowserRuntime::PageEntry)) => {
+                "react/jsx-runtime"
+            }
             "#sp/check/jsx-runtime" => "spacepress/jsx-runtime",
             "react" if runtime() == Some(&BrowserRuntime::Interactivity) => "spacepress/react-shim",
             _ => name,

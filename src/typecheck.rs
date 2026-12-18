@@ -76,9 +76,11 @@ pub fn check(project: &Path, built: &Built) -> Report {
             (overlay.key(&path), *runtime)
         })
         .collect();
-    let has_islands = browser_files.values().any(|runtime| *runtime == BrowserRuntime::React);
-    let config = config(&built.layout, &roots, has_islands);
-    let browser_files = has_islands.then_some(browser_files);
+    let has_react = browser_files
+        .values()
+        .any(|runtime| matches!(runtime, BrowserRuntime::React | BrowserRuntime::PageEntry));
+    let config = config(&built.layout, &roots, has_react);
+    let browser_files = has_react.then_some(browser_files);
     // Type checking recurses deeply (tsrs's own command line runs on a 512 MB stack).
     std::thread::Builder::new()
         .name("typecheck".into())
@@ -124,7 +126,7 @@ fn overlay_key(path: &str, case_sensitive: bool) -> String {
 /// the public modules (and `react-email`
 /// for `emails/`) mapped to the declarations under `.sp/types/`, local JavaScript modules resolved
 /// but not checked, and `./$types` beside each route through `rootDirs`.
-fn config(layout: &crate::layout::Layout, files: &[String], has_islands: bool) -> serde_json::Value {
+fn config(layout: &crate::layout::Layout, files: &[String], has_react: bool) -> serde_json::Value {
     let mut paths = serde_json::Map::new();
     for brand in ["spacepress", "spacefast"] {
         for (subpath, target) in [
@@ -137,7 +139,7 @@ fn config(layout: &crate::layout::Layout, files: &[String], has_islands: bool) -
             paths.insert(format!("{brand}{subpath}"), json!([format!("./types/{target}.d.ts")]));
         }
     }
-    if !has_islands {
+    if !has_react {
         paths.insert("react".into(), json!(["./types/spacepress/react-shim.d.ts"]));
     }
     paths.insert("react-email".into(), json!(["./types/spacepress/react-email.d.ts"]));
@@ -151,7 +153,7 @@ fn config(layout: &crate::layout::Layout, files: &[String], has_islands: bool) -
         "compilerOptions": {
             "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler",
             "strict": true, "noEmit": true, "allowJs": true, "allowImportingTsExtensions": true, "types": ["node"],
-            "jsx": "react-jsx", "jsxImportSource": if has_islands { "#sp/check" } else { "spacepress" },
+            "jsx": "react-jsx", "jsxImportSource": if has_react { "#sp/check" } else { "spacepress" },
             "rootDirs": ["..", format!("../{}", layout.route_types_dir())], "paths": paths
         },
         "files": files.iter().map(|f| format!("../{f}")).collect::<Vec<_>>(),

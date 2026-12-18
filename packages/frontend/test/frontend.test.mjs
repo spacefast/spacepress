@@ -149,6 +149,37 @@ test('a build stopped before it cleaned up does not block the next one', async (
   assert.deepEqual((await readdir(generated)).sort(), ['.spacepress-assets-build-ghi789', 'frontend.ts']);
 });
 
+test('page imports preserve Node entries and their framework options across edits', async (t) => {
+  const root = await fixture(t);
+  const file = (name, contents) => writeFile(path.join(root, 'browser', name), contents);
+  await file('App.vue', '<template><strong>Original</strong></template>');
+  await file('site.ts', 'import App from "./App.vue"; globalThis.app = App;');
+  await file('shared.client.ts', 'globalThis.shared = true;');
+  await file('other.client.ts', 'globalThis.other = true;');
+  const entries = { site: 'browser/site.ts', shared: 'browser/shared.client.ts' };
+  const initial = await buildFrontend({ root, entries, frameworks: { vue: true } });
+  await file('App.vue', '<template><strong>Edited</strong></template>');
+  const automatic = (entries) => buildFrontend({ root, entries, pageImports: true });
+  const first = await automatic({ page: 'browser/shared.client.ts', other: 'browser/other.client.ts' });
+  assert.notDeepEqual(first.site.scripts, initial.site.scripts);
+  assert.deepEqual(first.page, first.shared);
+  const next = await automatic({ page: 'browser/shared.client.ts' });
+  assert.deepEqual(Object.keys(next).sort(), ['page', 'shared', 'site']);
+  await assert.rejects(readFile(path.join(root, 'public', first.other.scripts[0])), { code: 'ENOENT' });
+  const restored = await automatic({});
+  assert.deepEqual(Object.keys(restored).sort(), ['shared', 'site']);
+  assert.equal(await rebuildFrontend({ root }), true);
+  const record = JSON.parse(await readFile(path.join(root, '.sp/frontend-dev.json'), 'utf8'));
+  assert.deepEqual(Object.keys(record.entries).sort(), ['shared', 'site']);
+  assert.equal(record.frameworks.vue, true);
+
+  const configured = await buildFrontend({
+    root, entries: { primary: 'browser/other.client.ts' }, pageImports: true, configured: true,
+  });
+  assert.deepEqual(Object.keys(configured), ['primary']);
+  assert.deepEqual(await automatic({}), {});
+});
+
 test('a recorded entry whose source is gone is not built again', async (t) => {
   const root = await fixture(t);
   await writeFile(path.join(root, 'browser/index.ts'), 'document.title = "kept";');

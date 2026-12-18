@@ -670,7 +670,22 @@ export function Pulse() {
         root,
         "sp/app/boot.client.tsx",
         r#"import type { ReactNode } from "react";
-const node: ReactNode = <div />;"#,
+import { View } from "./views";
+const node: ReactNode = <View />;
+void import("./Lazy");"#,
+    );
+    write(root, "sp/app/views/index.ts", r#"export { View } from "../View.js";"#);
+    write(
+        root,
+        "sp/app/View.tsx",
+        r#"import type { ReactNode } from "react";
+export function View(): ReactNode { return <div />; }"#,
+    );
+    write(
+        root,
+        "sp/app/Lazy.tsx",
+        r#"import type { ReactNode } from "react";
+export const lazy: ReactNode = <span />;"#,
     );
     write(
         root,

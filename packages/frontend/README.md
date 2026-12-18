@@ -39,7 +39,15 @@ Use a relative side-effect import ending in `.client.ts` or `.client.tsx`.
 SpacePress discovers the entry from the import and attaches the scripts,
 stylesheets and module preloads to the route. An import in a layout applies
 to each page it wraps. Vite follows the browser module's imports, including
-npm packages and dynamic imports. Keep `public/spacepress-assets/` and
+npm packages and dynamic imports.
+
+If a Node build script calls `buildFrontend`, run it first. SpacePress keeps
+the script's entries and framework settings when a page adds or removes an
+import. A module named by the script and imported by a page shares one
+launcher. When the project declares `browser` in its config, those entries
+take precedence over the Node script's recorded settings.
+
+Keep `public/spacepress-assets/` and
 `sp/_generated/frontend.ts` out of Git. If you transfer a prebuilt project,
 copy both outputs in full, including `.spacepress-immutable.json`. SpacePress
 uses this record to check that lazy imports travel with their launchers.
@@ -226,8 +234,10 @@ updates the open page through Vite Fast Refresh. Compatible edits preserve React
 state, such as the value of a counter. Run the frontend build again when you
 change the entry list or framework options, then restart `spacepress dev`.
 
-While Vite serves the entries, `spacepress dev` does not rewrite
-`public/spacepress-assets/`. `spacepress build`, `spacepress push` and
+While Vite serves a fixed set of configured entries, `spacepress dev` leaves
+`public/spacepress-assets/` untouched. Page imports can change that set during
+a session, so development builds refresh their launchers.
+`spacepress build`, `spacepress push` and
 `spacepress export` build the entries again before they read `public/`, with the
 entry list and framework options of the last frontend build
 (`.sp/frontend-dev.json`), so they never ship a bundle from before your edits.

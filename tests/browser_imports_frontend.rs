@@ -113,6 +113,39 @@ export default function Page() { return <h1>Both</h1>; }"#,
     run(frontend(root).env("SP_DEV_SERVES_FRONTEND", "1"));
     run_modules(root, "assert.deepEqual(frontend, {});");
     assert!(!root.join("public/spacepress-assets/entrypoints").exists());
+
+    // A project whose Node build declared the entries before page imports
+    // existed keeps them when an import is added and then removed.
+    write(
+        "package.json",
+        r#"{"type":"module","devDependencies":{"@spacepress/frontend":"0.1.0"}}"#,
+    );
+    write("legacy.ts", "Object.assign(globalThis, {legacy: 42});");
+    write(
+        ".sp/frontend-dev.json",
+        r#"{"entries":{"legacy":{"source":"legacy.ts"}},"frameworks":{}}"#,
+    );
+    let page = r#"import { frontend } from "../_generated/frontend";
+export const metadata = frontend.legacy;
+export default function Page() { return <h1>Page</h1>; }"#;
+    write("cms/app/page.tsx", &format!("import \"./other.client.tsx\";\n{page}"));
+    run(&mut frontend(root));
+    run_modules(
+        root,
+        r#"
+        assert.equal(globalThis.legacy, 42);
+        assert.equal(globalThis.status, "ready");
+    "#,
+    );
+    write("cms/app/page.tsx", page);
+    run(&mut frontend(root));
+    run_modules(
+        root,
+        r#"
+        assert.deepEqual(Object.keys(frontend), ["legacy"]);
+        assert.equal(globalThis.legacy, 42);
+    "#,
+    );
 }
 
 #[test]

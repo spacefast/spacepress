@@ -731,6 +731,22 @@ pub(crate) fn require_browser_imports(
     fs: &dyn crate::loader::Fs,
     public: &Path,
 ) -> Result<()> {
+    validate_browser_files(
+        program,
+        schema,
+        |record| fs.read(&public.join(record)).ok(),
+        |file| fs.is_file(&public.join(file)),
+    )
+}
+
+/// WASM validates the exact public names it passes to the plugin packager.
+/// The source filesystem also resolves aliases that the plugin will not ship.
+pub(crate) fn validate_browser_files(
+    program: &crate::loader::Program,
+    schema: &crate::schema::Schema,
+    read_record: impl FnOnce(&str) -> Option<Vec<u8>>,
+    present: impl Fn(&str) -> bool,
+) -> Result<()> {
     if program.browser_imports.routes.is_empty() {
         return Ok(());
     }
@@ -745,9 +761,7 @@ pub(crate) fn require_browser_imports(
         ));
     }
     let record = format!("spacepress-assets/{IMMUTABLE_RECORD}");
-    let files = fs
-        .read(&public.join(&record))
-        .ok()
+    let files = read_record(&record)
         .and_then(|bytes| immutable_files(&bytes))
         .ok_or_else(|| missing(format!("Missing or invalid {record}")))?;
     for entry in schema
@@ -778,7 +792,7 @@ pub(crate) fn require_browser_imports(
         let file = format!("spacepress-assets/{path}");
         if !(path.starts_with("assets/") || path.starts_with("entrypoints/"))
             || !shippable_public_path(&file)
-            || !fs.is_file(&public.join(&file))
+            || !present(&file)
         {
             return Err(missing(format!("Missing or invalid browser asset: /{file}")));
         }

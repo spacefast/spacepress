@@ -302,19 +302,40 @@ async function resolveAppDir(root, dir) {
   return value;
 }
 
+// Keep the Node script's inputs distinct from the compiler's. The next page edit
+// replaces the latter, even if an old entry's source still exists.
+async function recordedFrontend(root) {
+  let recorded;
+  try { recorded = JSON.parse(await readFile(path.join(root, record), 'utf8')); }
+  catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  const entries = [];
+  for (const [name, entry] of Object.entries(recorded.entries ?? {})) {
+    if (typeof entry?.source !== 'string' || (entry.compiler ?? recorded.pageImports)) continue;
+    if (await statIfPresent(path.resolve(root, entry.source), stat)) entries.push([name, entry.source]);
+  }
+  return { entries, frameworks: recorded.frameworks ?? {} };
+}
+
 export async function buildFrontend({
   root = process.cwd(),
   dir,
   entries = { main: 'browser/index.ts' },
   pageImports = false,
-  frameworks = {},
+  configured = false,
+  frameworks,
   logLevel = 'info',
 } = {}) {
   root = await realpath(root);
   const appDir = await resolveAppDir(root, dir);
   const requested = Object.entries(entries);
   if (!requested.length && !pageImports) throw new Error('Declare at least one frontend entry.');
-  const inputs = await Promise.all(requested.map(async ([name, file]) => {
+  // Explicit browser config still replaces any earlier Node build.
+  const recorded = pageImports && !configured ? await recordedFrontend(root) : undefined;
+  frameworks ??= recorded?.frameworks ?? {};
+  const resolveEntry = async ([name, file]) => {
     if (!entryName.test(name)) throw new Error(`Invalid frontend entry name "${name}".`);
     const absolute = await realpath(path.resolve(root, file));
     const relative = path.relative(root, absolute);
@@ -322,12 +343,21 @@ export async function buildFrontend({
       throw new Error(`Frontend entry "${name}" must be relative to the project.`);
     }
     return [name, relative];
-  }));
-  if (new Set(inputs.map(([, file]) => file)).size !== inputs.length) {
+  };
+  const inputs = new Map(await Promise.all(requested.map(resolveEntry)));
+  if (new Set(inputs.values()).size !== inputs.size) {
     throw new Error('Each frontend entry must have a different input file.');
   }
-
-  return publishFrontend({ root, appDir, inputs, directory: assetDirectory, frameworks, pageImports, logLevel, plugins: await frameworkPlugins(root, frameworks) });
+  const compilerEntries = new Set(pageImports || configured ? inputs.keys() : []);
+  for (const [name, source] of await Promise.all((recorded?.entries ?? []).map(resolveEntry))) {
+    if (inputs.has(name) && inputs.get(name) !== source) throw new Error(`Frontend entry "${name}" has conflicting sources.`);
+    inputs.set(name, source);
+    compilerEntries.delete(name);
+  }
+  return publishFrontend({
+    root, appDir, inputs: [...inputs], directory: assetDirectory, frameworks, compilerEntries,
+    pageImports: pageImports && requested.length > 0, logLevel, plugins: await frameworkPlugins(root, frameworks),
+  });
 }
 
 /**
@@ -339,23 +369,14 @@ export async function buildFrontend({
  */
 export async function rebuildFrontend({ root = process.cwd(), dir } = {}) {
   root = await realpath(root);
-  let recorded;
-  try { recorded = JSON.parse(await readFile(path.join(root, record), 'utf8')); }
-  catch (error) {
-    if (error.code === 'ENOENT') return false;
-    throw error;
-  }
-  // An entry whose source was deleted since it was recorded is no longer built. With none left
-  // the record is stale: it goes, and the build reads public/ as it is.
-  const entries = [];
-  for (const [name, entry] of Object.entries(recorded.entries ?? {})) {
-    if (typeof entry?.source === 'string' && await statIfPresent(path.resolve(root, entry.source), stat)) entries.push([name, entry.source]);
-  }
-  if (!entries.length) {
+  const recorded = await recordedFrontend(root);
+  if (!recorded) return false;
+  if (!recorded.entries.length) {
     await rm(path.join(root, record), { force: true });
     return false;
   }
-  await buildFrontend({ root, dir, entries: Object.fromEntries(entries), frameworks: recorded.frameworks ?? {}, logLevel: 'warn' });
+  const { entries, frameworks } = recorded;
+  await buildFrontend({ root, dir, entries: Object.fromEntries(entries), frameworks, logLevel: 'warn' });
   return true;
 }
 
@@ -995,7 +1016,7 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
   }
 }
 
-async function publishFrontend({ root, appDir = 'sp', inputs, directory, frameworks, pageImports, logLevel = 'warn', plugins = [] }) {
+async function publishFrontend({ root, appDir = 'sp', inputs, directory, frameworks, compilerEntries, pageImports, logLevel = 'warn', plugins = [] }) {
   const publicDir = path.join(root, 'public');
   const spacepress = path.join(root, appDir);
   const generated = path.join(spacepress, '_generated');
@@ -1013,12 +1034,13 @@ async function publishFrontend({ root, appDir = 'sp', inputs, directory, framewo
       const state = path.join(root, path.dirname(record));
       await ensureDirectory(state);
       const built = Object.fromEntries(inputs.map(([name, source]) => [name, {
-        source: normalizePath(source), scripts: output[name].scripts, links: output[name].links.map((link) => link.href),
+        source: normalizePath(source), compiler: compilerEntries.has(name),
+        scripts: output[name].scripts, links: output[name].links.map((link) => link.href),
       }]));
       const temp = path.join(state, `frontend-dev-${randomUUID()}.json`);
       try {
         // Removing the last page import must retire its output even when the source still exists.
-        await writeFile(temp, JSON.stringify({ entries: built, frameworks, pageImports: !!pageImports && inputs.length > 0 }));
+        await writeFile(temp, JSON.stringify({ entries: built, frameworks, pageImports }));
         await rename(temp, path.join(root, record));
       } finally {
         await rm(temp, { force: true });
@@ -1064,6 +1086,12 @@ async function compileFrontend({ root, appDir = 'sp', inputs, publicDir, generat
   const backup = path.join(staging, 'previous');
   let preserveBackup = false;
   try {
+    // A Node script and a page import can refer to the same module by different names.
+    // Ask Vite for one launcher and give both names the corresponding metadata.
+    const sources = new Map();
+    for (const [name, file] of inputs) {
+      if (!sources.has(file)) sources.set(file, name);
+    }
     if (inputs.length) await build({
       root,
       configFile: false,
@@ -1078,7 +1106,7 @@ async function compileFrontend({ root, appDir = 'sp', inputs, publicDir, generat
         outDir: output,
         manifest: true,
         reportCompressedSize: false,
-        rolldownOptions: { input: Object.fromEntries(inputs.map(([name, file]) => [name, path.resolve(root, file)])) },
+        rolldownOptions: { input: Object.fromEntries([...sources].map(([file, name]) => [name, path.resolve(root, file)])) },
       },
     });
 
@@ -1098,6 +1126,8 @@ async function compileFrontend({ root, appDir = 'sp', inputs, publicDir, generat
             throw new Error(`Vite did not emit the stylesheet ${source}.`);
           }
           result[source] = `/${directory}/${entry.file}`;
+        } else if (sources.get(file) !== name) {
+          result[name] = result[sources.get(file)];
         } else {
           result[name] = await entryMetadata(manifest, name, source, output);
           for (const script of result[name].scripts) {

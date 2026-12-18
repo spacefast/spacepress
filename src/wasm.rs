@@ -323,16 +323,23 @@ fn compile_request(request: Request) -> String {
         Ok(previous)
     };
     let entry = project.join("spacepress.config.ts");
-    let fs = Rc::new(Memory::with_binary(files, binary));
-    let built = match loader::load_from(fs.clone(), &entry) {
+    let built = match loader::load_from(Rc::new(Memory::with_binary(files, binary)), &entry) {
         Err(diagnostics) => Err(diagnostics),
         // This writes the app plugin: a stylesheet the frontend build has not built yet is refused.
         Ok(program) => crate::assets::require_frontend_styles(&program, |_| true)
             .map_err(|d| vec![d])
             .and_then(|()| pipeline::build(&project, &program, previous, |_| None))
             .and_then(|built| {
-                crate::assets::require_browser_imports(&program, &built.schema, &*fs, &project.join("public"))
+                if !program.browser_imports.routes.is_empty() {
+                    let packaged: BTreeMap<_, _> = public.iter().map(|(name, bytes)| (name.as_str(), bytes)).collect();
+                    crate::assets::validate_browser_files(
+                        &program,
+                        &built.schema,
+                        |record| packaged.get(record).map(|bytes| bytes.to_vec()),
+                        |file| packaged.contains_key(file),
+                    )
                     .map_err(|d| vec![d])?;
+                }
                 Ok(built)
             }),
     };
@@ -948,6 +955,7 @@ export const badGlobals = query({ access: "anyone" }, async () => {
         mixed["browser/index.ts"] = "document.title = 'configured';".into();
         let request = serde_json::json!({"project":"/example", "files":mixed, "planFrontend":true});
         let plan: serde_json::Value = serde_json::from_str(&operation("sources", &request.to_string())).unwrap();
+        assert_eq!(plan["pageImports"]["configured"], true);
         assert_eq!(
             plan["pageImports"]["entries"],
             serde_json::json!({"main":"browser/index.ts", (name):source})
@@ -998,6 +1006,11 @@ export const badGlobals = query({ access: "anyone" }, async () => {
         );
         let lazy = "public/spacepress-assets/assets/lazy.js";
         files[lazy] = "export default 42;".into();
+        let mut malformed = files.clone();
+        malformed[record] = serde_json::json!({"version":1,"files":["entrypoints/head-123.js",7]})
+            .to_string()
+            .into();
+        assert_eq!(capture(&malformed, false)["check"]["ok"], false);
         let captured = capture(&files, false);
         assert_eq!(
             captured["publicFiles"],
@@ -1009,6 +1022,29 @@ export const badGlobals = query({ access: "anyone" }, async () => {
             files["sp/_generated/frontend.ts"]
         );
         assert!(bundle["files"]["sp/app/head.client.ts"].is_null());
+
+        let package = |files: &serde_json::Value, binary: serde_json::Value| -> serde_json::Value {
+            let request = serde_json::json!({"name":"example","files":files,"binary":binary});
+            serde_json::from_str(&compile(&request.to_string())).unwrap()
+        };
+        let launcher = format!("public{url}");
+        let plugin = format!("spacepress-app-example/{launcher}");
+        assert_eq!(
+            package(&files, serde_json::json!({}))["output"]["appPlugin"][&plugin],
+            files[&launcher]
+        );
+        let source = files.as_object_mut().unwrap().remove(&launcher).unwrap();
+        let alias = format!("./{launcher}");
+        files[&alias] = source;
+        let text = package(&files, serde_json::json!({}));
+        files.as_object_mut().unwrap().remove(&alias);
+        let binary = package(&files, serde_json::json!({(alias):"AQID"}));
+        let packaged = package(&files, serde_json::json!({(launcher):"/w=="}));
+        assert_eq!(packaged["output"]["appPluginBinary"][&plugin], "/w==");
+        for response in [text, binary] {
+            assert_eq!(response["check"]["ok"], false);
+            assert!(response["output"].is_null());
+        }
     }
 
     #[test]

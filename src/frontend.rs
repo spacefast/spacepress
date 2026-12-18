@@ -583,6 +583,7 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
     let scoped = root.scoped(&disk);
     let enabled = crate::loader::frontend_enabled(&scoped, project).map_err(one)?;
     let mut browser = crate::layout::Browser::from_fs(&scoped, &project.join(crate::layout::CONFIG)).map_err(one)?;
+    let configured = browser.on();
     let (react_islands, imports) = crate::loader::frontend_inputs(project)?;
     crate::loader::merge_browser_entries(&mut browser, &imports).map_err(one)?;
     // The last import can disappear without its source file being deleted. Rebuild the
@@ -614,9 +615,11 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
         crate::layout::Browser::Entries(entries)
             if discovered || had_imports || std::env::var_os(DEV_SERVES_ENTRIES).is_none() =>
         {
-            build_entries(project, layout.root(), entries, discovered).map_err(one)?
+            build_entries(project, layout.root(), entries, discovered, configured).map_err(one)?
         }
-        crate::layout::Browser::Off if had_imports => build_entries(project, layout.root(), &[], true).map_err(one)?,
+        crate::layout::Browser::Off if had_imports => {
+            build_entries(project, layout.root(), &[], true, configured).map_err(one)?
+        }
         crate::layout::Browser::Off if enabled => rebuild_entries(project, layout.root()).map_err(one)?,
         _ => {}
     }
@@ -716,7 +719,13 @@ await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payloa
 
 /// Configured and imported browser entries, built into `public/spacepress-assets/` with their
 /// metadata in `<dir>/_generated/frontend.ts`, before anything reads them.
-fn build_entries(project: &Path, dir: &str, entries: &[(String, String)], page_imports: bool) -> Result<()> {
+fn build_entries(
+    project: &Path,
+    dir: &str,
+    entries: &[(String, String)],
+    page_imports: bool,
+    configured: bool,
+) -> Result<()> {
     let entries: serde_json::Map<String, serde_json::Value> = entries
         .iter()
         .map(|(name, file)| (name.clone(), file.clone().into()))
@@ -730,14 +739,19 @@ fn build_entries(project: &Path, dir: &str, entries: &[(String, String)], page_i
 const { buildFrontend } = await import(process.env.SP_FRONTEND_MODULE);
 await buildFrontend({
   root: process.cwd(), dir: process.env.SP_FRONTEND_DIR, logLevel: 'warn',
-  entries: JSON.parse(process.env.SP_FRONTEND_ENTRIES), pageImports: process.env.SP_PAGE_IMPORTS === '1',
+  ...JSON.parse(process.env.SP_FRONTEND_OPTIONS),
 });
 "#,
         ])
         .env("SP_FRONTEND_MODULE", module_url()?)
         .env("SP_FRONTEND_DIR", dir)
-        .env("SP_FRONTEND_ENTRIES", serde_json::Value::Object(entries).to_string())
-        .env("SP_PAGE_IMPORTS", if page_imports { "1" } else { "0" })
+        .env(
+            "SP_FRONTEND_OPTIONS",
+            serde_json::json!({
+                "entries": entries, "pageImports": page_imports, "configured": configured,
+            })
+            .to_string(),
+        )
         .stdin(Stdio::null())
         .stdout(std::io::stderr())
         .stderr(Stdio::inherit())

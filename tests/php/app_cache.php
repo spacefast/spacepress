@@ -95,6 +95,14 @@ $third = \SpacePress\db()->insert(
 	),
 	true
 )[0];
+\SpacePress\db()->insert(
+	'notes',
+	array(
+		'title'  => 'Draft',
+		'slug'   => 'draft',
+		'status' => 'draft',
+	)
+);
 $site->actAs( null );
 $site->startServer();
 $url = $site->url();
@@ -119,10 +127,14 @@ function fetch( string $url, array $headers = array() ): array {
 	);
 	curl_exec( $ch );
 	$seen = array(
-		'status' => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'cache'  => $out['cache-control'][0] ?? null,
-		'edge'   => $out['a8c-edge-cache'][0] ?? null,
+		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
+		'cache'   => $out['cache-control'][0] ?? null,
+		'edge'    => $out['a8c-edge-cache'][0] ?? null,
+		'expires' => $out['expires'][0] ?? null,
 	);
+	if ( isset( $out['location'][0] ) ) {
+		$seen['location'] = $out['location'][0];
+	}
 	// Only where Batcache would drop the answer, so the page expectations stay as they were.
 	return isset( $out['x-test-batcache'] ) ? $seen + array( 'batcache' => 'cancel' ) : $seen;
 }
@@ -145,6 +157,28 @@ $out         = array(
 	'as editor'        => fetch( "$url/notes/hello/", array( $cookie( 'chief' ) ) ),
 	'guarded'          => fetch( "$url/account/", array( $cookie( 'chief' ) ) ),
 	'missing'          => fetch( "$url/notes/nope/" ),
+	'missing draft'    => fetch( "$url/notes/draft/" ),
+	'missing bare'     => fetch( "$url/notes/nope" ),
+	'missing editor'   => fetch( "$url/notes/nope/", array( $cookie( 'chief' ) ) ),
+	'missing cookie'   => fetch( "$url/notes/nope/", array( 'Cookie: zi_session=x' ) ),
+	'missing setcookie'=> fetch( "$url/notes/nope/", array( 'X-Test-Set-Cookie: 1' ) ),
+	'missing query'    => fetch( "$url/notes/nope/?junk=1" ),
+	'unrouted'         => fetch( "$url/no/such/page/" ),
+	'unrouted bare'    => fetch( "$url/no/such/page" ),
+	// Parameterized route without a WordPress Page: WordPress's WP::handle_404() runs
+	// nocache_headers() with an Expires: 1984 header; public responses must strip it.
+	'docs deep'        => fetch( "$url/docs/a/b/" ),
+	'docs bare'        => fetch( "$url/docs/a/b" ),
+	// Canonical trailing-slash 301s: shared on edge (with Batcache cancelled) when anonymous,
+	// unguarded, and query-free; strictly private when query-copying, signed in, or setting cookies.
+	'note bare'        => fetch( "$url/notes/hello" ),
+	'note bare utm'    => fetch( "$url/notes/hello?utm_source=x" ),
+	'note bare editor' => fetch( "$url/notes/hello", array( $cookie( 'chief' ) ) ),
+	'note bare cookie' => fetch( "$url/notes/hello", array( 'X-Test-Set-Cookie: 1' ) ),
+	'notes bare query' => fetch( "$url/notes?page=2" ),
+	'about bare'       => fetch( "$url/about" ),
+	'about bare utm'   => fetch( "$url/about?utm_source=x" ),
+	'account bare'     => fetch( "$url/account", array( $cookie( 'chief' ) ) ),
 	// A cookie the render may answer for, though WordPress signs no one in: a comment author's saved
 	// name and email, an unlocked password-protected post, an Identity session.
 	'comment author'   => fetch( "$url/about/", array( 'Cookie: comment_author_' . COOKIEHASH . '=Ann' ) ),
@@ -170,9 +204,10 @@ remove_all_filters( 'sp_app_cache_window' );
 $out['batcache served'] = array_map(
 	static fn ( string $key ) => batcacheWindow( $out[ $key ]['cache'] ),
 	array(
-		'home'      => 'home',
-		'as editor' => 'as editor',
-		'missing'   => 'missing',
+		'home'          => 'home',
+		'as editor'     => 'as editor',
+		'missing'       => 'missing',
+		'missing draft' => 'missing draft',
 	)
 );
 // A count reads no rows, but what it answers changes with every write to the kind: the render
@@ -200,6 +235,7 @@ if ( $overlap !== array(
 // its own to a cache that no purge names: answered privately, recorded under no page.
 $out['double slash'] = fetch( "$url//notes/other/" );
 global $wpdb;
+$out['base']               = $url;
 $out['double slash index'] = $wpdb->get_col( "SELECT DISTINCT url FROM {$wpdb->prefix}sp__app_reads WHERE url NOT IN ('/', '/notes/hello/', '/notes/other/', '/notes/third/') ORDER BY url" );
 $out['index']              = array_map( static fn ( $r ) => "{$r['kind']} {$r['item']} {$r['url']}", $wpdb->get_results( "SELECT kind, item, url FROM {$wpdb->prefix}sp__app_reads ORDER BY url, kind, item", ARRAY_A ) );
 // An edit to one note purges the URLs that read it and the ones that listed notes, nothing else.

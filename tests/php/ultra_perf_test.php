@@ -350,6 +350,17 @@ putenv( 'SP_APP_STALE_WHILE_REVALIDATE=45' );
 putenv( 'SP_APP_STALE_WHILE_REVALIDATE' );
 eq( 'SP_APP_STALE_WHILE_REVALIDATE env configures default SWR', $env_swr_cc, 'public, max-age=0, stale-while-revalidate=45, s-maxage=300, must-revalidate' );
 
+// Shareable 404 policy: short edge TTL only for anonymous, unguarded GET/HEAD
+$_SERVER['REQUEST_METHOD'] = 'GET';
+eq( 'not_found_policy anonymous unguarded GET returns short public TTL', Cache::not_found_policy( true, false ), Cache::NOT_FOUND );
+$_SERVER['REQUEST_METHOD'] = 'HEAD';
+eq( 'not_found_policy anonymous unguarded HEAD returns short public TTL', Cache::not_found_policy( true, false ), Cache::NOT_FOUND );
+$_SERVER['REQUEST_METHOD'] = 'POST';
+eq( 'not_found_policy POST stays private', Cache::not_found_policy( true, false ), Cache::PRIVATE );
+$_SERVER['REQUEST_METHOD'] = 'GET';
+eq( 'not_found_policy authenticated stays private', Cache::not_found_policy( false, false ), Cache::PRIVATE );
+eq( 'not_found_policy guarded stays private', Cache::not_found_policy( true, true ), Cache::PRIVATE );
+
 // Identity cookie cancels Batcache early & vary_cache_on_function registers once
 $batcache_cancelled = 0;
 $batcache_vary_fns  = array();

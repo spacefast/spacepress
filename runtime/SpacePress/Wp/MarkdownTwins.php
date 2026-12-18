@@ -825,6 +825,9 @@ final class MarkdownTwins {
 	/** @param array<string, string> $headers */
 	private static function emit( int $status, array $headers, string $body ): never {
 		status_header( $status );
+		if ( 200 === $status && ! str_starts_with( (string) ( $headers['Cache-Control'] ?? '' ), 'private' ) && ! headers_sent() ) {
+			header_remove( 'Expires' );
+		}
 		foreach ( $headers as $name => $value ) {
 			header( $name . ': ' . $value, true );
 		}

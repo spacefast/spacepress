@@ -5904,9 +5904,11 @@ fn the_client_outside_wordpress_runs_the_apps_abilities() {
 }
 
 /// rendering.md §6.1 and §6.2 for `sp/app/` pages, on WordPress with a stand-in host listening
-/// on `sp_purge_urls`: an anonymous visitor's page is cacheable at the edge, a signed-in,
-/// guarded or missing one is private; each cacheable render records what it read; an edit to one
-/// row purges exactly the URLs that read it or listed its kind, with their `.md` twins.
+/// on `sp_purge_urls`: an anonymous visitor's page is cacheable at the edge, canonical redirects
+/// and shareable custom `not-found.tsx` 404s share the edge cache without filling Batcache, and
+/// signed-in, guarded, query-copying, or draft answers stay private; each cacheable render records
+/// what it read; an edit to one row purges exactly the URLs that read it or listed its kind, with
+/// their `.md` twins.
 #[test]
 fn app_pages_cache_and_purge_by_what_they_read() {
     let project = fixture("app-router", "cache");
@@ -5942,17 +5944,20 @@ fn app_pages_cache_and_purge_by_what_they_read() {
     );
     assert_eq!(
         seen["batcache served"],
-        serde_json::json!({ "home": 300, "as editor": 0, "missing": 0 })
+        serde_json::json!({ "home": 300, "as editor": 0, "missing": 60, "missing draft": 0 })
     );
     // The fixture registers the edge purge hook, so the default stale window is min(300, 60).
     let shared = "public, max-age=0, stale-while-revalidate=60, s-maxage=300, must-revalidate";
+    let not_found_shared = "public, max-age=0, s-maxage=60, must-revalidate";
     let private = "private, no-store, max-age=0";
+    let base = seen["base"].as_str().unwrap();
     // WP Cloud's edge stores a PHP response only beside `A8C-Edge-Cache: cache`, and never one
-    // marked `no-cache`: the header follows the policy on every answer.
-    for key in ["home", "note", "other note", "about"] {
+    // marked `no-cache`: the header follows the policy on every answer, and stale 1984 Expires
+    // headers from WordPress's WP::handle_404() are stripped on public responses.
+    for key in ["home", "note", "other note", "about", "docs deep"] {
         assert_eq!(
             seen[key],
-            serde_json::json!({ "status": 200, "cache": shared, "edge": "cache" }),
+            serde_json::json!({ "status": 200, "cache": shared, "edge": "cache", "expires": null }),
             "{key}"
         );
     }
@@ -5968,22 +5973,84 @@ fn app_pages_cache_and_purge_by_what_they_read() {
         "identity session",
         "sets a cookie",
     ] {
+        assert_eq!(seen[key]["status"], 200, "{key}");
+        assert_eq!(seen[key]["cache"], private, "{key}");
+        assert_eq!(seen[key]["edge"], "no-cache", "{key}");
+        assert_eq!(seen[key]["batcache"], "cancel", "{key}");
+    }
+    // Shareable custom `not-found.tsx` 404s (missing item and unrouted path) emit the short edge
+    // TTL with `A8C-Edge-Cache: cache`, no stale Expires, and cancel Batcache so misses never fill
+    // origin Batcache.
+    for key in ["missing", "unrouted"] {
         assert_eq!(
             seen[key],
-            serde_json::json!({ "status": 200, "cache": private, "edge": "no-cache", "batcache": "cancel" }),
+            serde_json::json!({
+                "status": 404,
+                "cache": not_found_shared,
+                "edge": "cache",
+                "expires": null,
+                "batcache": "cancel"
+            }),
             "{key}"
         );
     }
-    assert_eq!(
-        seen["missing"],
-        serde_json::json!({ "status": 404, "cache": private, "edge": "no-cache", "batcache": "cancel" })
-    );
+    // Draft, non-canonical, authenticated, viewer-cookie, Set-Cookie, and query-bearing 404s stay
+    // strictly private.
+    for key in [
+        "missing draft",
+        "missing bare",
+        "missing editor",
+        "missing cookie",
+        "missing setcookie",
+        "missing query",
+        "unrouted bare",
+    ] {
+        assert_eq!(seen[key]["status"], 404, "{key}");
+        assert_eq!(seen[key]["cache"], private, "{key}");
+        assert_eq!(seen[key]["edge"], "no-cache", "{key}");
+        assert_eq!(seen[key]["batcache"], "cancel", "{key}");
+    }
+    // Anonymous, unguarded, query-free canonical trailing-slash 301s are shared at the edge with
+    // Batcache cancelled and no stale Expires header.
+    for (key, target) in [
+        ("note bare", format!("{base}/notes/hello/")),
+        ("docs bare", format!("{base}/docs/a/b/")),
+        ("about bare", format!("{base}/about/")),
+    ] {
+        assert_eq!(
+            seen[key],
+            serde_json::json!({
+                "status": 301,
+                "cache": shared,
+                "edge": "cache",
+                "expires": null,
+                "location": target,
+                "batcache": "cancel"
+            }),
+            "{key}"
+        );
+    }
+    // Query-copying, authenticated, cookie-setting, or guarded canonical 301s stay strictly private.
+    for (key, target) in [
+        ("note bare utm", format!("{base}/notes/hello/?utm_source=x")),
+        ("note bare editor", format!("{base}/notes/hello/")),
+        ("note bare cookie", format!("{base}/notes/hello/")),
+        ("notes bare query", format!("{base}/notes/?page=2")),
+        ("about bare utm", format!("{base}/about/?utm_source=x")),
+        ("account bare", format!("{base}/account/")),
+    ] {
+        assert_eq!(seen[key]["status"], 301, "{key}");
+        assert_eq!(seen[key]["location"], target, "{key}");
+        assert_eq!(seen[key]["cache"], private, "{key}");
+        assert_eq!(seen[key]["edge"], "no-cache", "{key}");
+        assert_eq!(seen[key]["batcache"], "cancel", "{key}");
+    }
     // `//notes/other/` renders the note (the router reads the path as WordPress does) but no purge
     // names that URL: private, and filed under no other page (`/other/` on the host `notes`).
-    assert_eq!(
-        seen["double slash"],
-        serde_json::json!({ "status": 200, "cache": private, "edge": "no-cache", "batcache": "cancel" })
-    );
+    assert_eq!(seen["double slash"]["status"], 200);
+    assert_eq!(seen["double slash"]["cache"], private);
+    assert_eq!(seen["double slash"]["edge"], "no-cache");
+    assert_eq!(seen["double slash"]["batcache"], "cancel");
     assert_eq!(seen["double slash index"], serde_json::json!([]));
     // SpacePress's API and Identity's answer for whoever asks: Batcache never keeps them, signed in
     // by an application password or not, nor Identity's own API, which finds its session from its
@@ -11608,5 +11675,334 @@ export default async function Page({ db }: PageProps) {
     assert!(
         !neg_out.status.success() && neg_stderr.contains("custom table `logs`"),
         "expected `<Content for>` to still reject with-populated custom table row:\n{neg_stderr}"
+    );
+}
+
+#[test]
+fn cacheable_redirects_not_found_expires_and_error_layouts() {
+    let project = tempfile::tempdir().unwrap();
+    let root_dir = project.path();
+    for (file, source) in [
+        (
+            "spacepress.config.ts",
+            r#"import { collection, defineConfig, f } from "spacepress";
+export const items = collection({ title: f.text(), slug: f.slug({ source: "title" }).optional() }, {
+  title: "title",
+});
+export default defineConfig({ name: "cacheredirects", admin: false });"#,
+        ),
+        (
+            "sp/app/layout.tsx",
+            r#"import type { LayoutProps } from "spacepress/app";
+export const template = "blank";
+export default function Root({ children }: LayoutProps) {
+  return <div className="root"><span>ROOT-SHELL</span>{children}</div>;
+}"#,
+        ),
+        (
+            "sp/app/not-found.tsx",
+            r#"export const metadata = { title: "Missing" };
+export default function NotFound() {
+  return <h1>Custom Not Found</h1>;
+}"#,
+        ),
+        (
+            "sp/app/error.tsx",
+            r#"export const metadata = { title: "Error" };
+export default function Failed() {
+  return <h1 className="err">Custom Error Page</h1>;
+}"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <h1>Home</h1>; }"#,
+        ),
+        (
+            "sp/app/static/page.tsx",
+            r#"export const template = "blank";
+export default function StaticPage() { return <p>Static</p>; }"#,
+        ),
+        (
+            "sp/app/docs/[[...path]]/page.tsx",
+            r#"import type { PageProps } from "spacepress/app";
+export default function Docs({ params }: PageProps<"docs/[[...path]]">) {
+  return <p>Docs: {params.path.join("/")}</p>;
+}"#,
+        ),
+        (
+            "sp/app/items/[slug]/page.tsx",
+            r#"import { db } from "spacepress/server";
+import { notFound, type PageProps } from "spacepress/app";
+export default async function Item({ params }: PageProps<"items/[slug]">) {
+  const item = await db.items.get({ slug: params.slug });
+  if (!item) notFound();
+  return <h1>{item.title}</h1>;
+}"#,
+        ),
+        (
+            "sp/app/guest/page.tsx",
+            r#"export const access = ({ user }) => user === null;
+export default function Guest() { return <p>Guest only</p>; }"#,
+        ),
+        (
+            "sp/app/move-301/page.tsx",
+            r#"import { redirect } from "spacepress/app";
+export default function Move301(): never { redirect("/static/", 301); }"#,
+        ),
+        (
+            "sp/app/move-308/page.tsx",
+            r#"import { redirect } from "spacepress/app";
+export default function Move308(): never { redirect("/static/", 308); }"#,
+        ),
+        (
+            "sp/app/move-302/page.tsx",
+            r#"import { redirect } from "spacepress/app";
+export default function Move302(): never { redirect("/static/", 302); }"#,
+        ),
+        (
+            "sp/app/move-307/page.tsx",
+            r#"import { redirect } from "spacepress/app";
+export default function Move307(): never { redirect("/static/", 307); }"#,
+        ),
+        (
+            "sp/app/move-301-query/page.tsx",
+            r#"import { redirect } from "spacepress/app";
+export default function Move301Query(): never { redirect("/static/?from=old", 301); }"#,
+        ),
+        (
+            "sp/app/guarded-move-301/page.tsx",
+            r#"import { redirect } from "spacepress/app";
+export const access = ({ user }) => user === null;
+export default function GuardedMove301(): never { redirect("/static/", 301); }"#,
+        ),
+        (
+            "sp/app/guarded-miss/page.tsx",
+            r#"import { notFound } from "spacepress/app";
+export const access = ({ user }) => user === null;
+export default function GuardedMiss(): never { notFound(); }"#,
+        ),
+        (
+            "sp/app/guides/[slug]/layout.tsx",
+            r#"import type { LayoutProps } from "spacepress/app";
+export default function GuideLayout({ params, children }: LayoutProps<"guides/[slug]">) {
+  return <section data-guide={params.slug}><span>GUIDE-LAYOUT:{params.slug.toUpperCase()}</span>{children}</section>;
+}"#,
+        ),
+        (
+            "sp/app/guides/[slug]/page.tsx",
+            r#"import type { PageProps } from "spacepress/app";
+export default function GuidePage({ params }: PageProps<"guides/[slug]">): never {
+  throw new Error(`guide ${params.slug} failed`);
+}"#,
+        ),
+        (
+            "sp/app/crash-layout/[slug]/layout.tsx",
+            r#"import type { LayoutProps } from "spacepress/app";
+export default function CrashLayout({ params }: LayoutProps<"crash-layout/[slug]">): never {
+  throw new Error(`layout ${params.slug} failed`);
+}"#,
+        ),
+        (
+            "sp/app/crash-layout/[slug]/page.tsx",
+            r#"export default function CrashPage() { return <p>Unreachable</p>; }"#,
+        ),
+    ] {
+        let path = root_dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    build(root_dir);
+
+    let guarded = tempfile::tempdir().unwrap();
+    let guarded_dir = guarded.path();
+    for (file, source) in [
+        (
+            "spacepress.config.ts",
+            r#"import { collection, defineConfig, f } from "spacepress";
+export const items = collection({ title: f.text(), slug: f.slug({ source: "title" }).optional() }, {
+  title: "title",
+});
+export default defineConfig({ name: "guardednotfound", admin: false });"#,
+        ),
+        (
+            "sp/app/layout.tsx",
+            r#"import type { LayoutProps } from "spacepress/app";
+export const access = ({ user }) => user === null;
+export const template = "blank";
+export default function Root({ children }: LayoutProps) {
+  return <div className="guarded-root">{children}</div>;
+}"#,
+        ),
+        (
+            "sp/app/not-found.tsx",
+            r#"export default function NotFound() {
+  return <h1>Guarded Not Found</h1>;
+}"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <h1>Home</h1>; }"#,
+        ),
+        (
+            "sp/app/items/[slug]/page.tsx",
+            r#"import { db } from "spacepress/server";
+import { notFound, type PageProps } from "spacepress/app";
+export default async function Item({ params }: PageProps<"items/[slug]">) {
+  const item = await db.items.get({ slug: params.slug });
+  if (!item) notFound();
+  return <h1>{item.title}</h1>;
+}"#,
+        ),
+    ] {
+        let path = guarded_dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    build(guarded_dir);
+
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/cache_redirects_and_errors.php"))
+        .arg(root_dir.join("sp/dist/wp-content"))
+        .arg(guarded_dir.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .env_remove("SP_APP_STALE_WHILE_REVALIDATE")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
+    let base = seen["base"].as_str().unwrap();
+    let shared = "public, max-age=0, stale-while-revalidate=60, s-maxage=300, must-revalidate";
+    let not_found_shared = "public, max-age=0, s-maxage=60, must-revalidate";
+    let private = "private, no-store, max-age=0";
+
+    // 1. Canonical trailing-slash 301s
+    assert_eq!(
+        seen["canonical"]["immutable"],
+        serde_json::json!({
+            "status": 301, "cache": shared, "edge": "cache", "expires": null,
+            "location": format!("{base}/static/"), "batcache": "cancel"
+        })
+    );
+    assert_eq!(
+        seen["canonical"]["dynamic"],
+        serde_json::json!({
+            "status": 301, "cache": shared, "edge": "cache", "expires": null,
+            "location": format!("{base}/docs/getting-started/"), "batcache": "cancel"
+        })
+    );
+    for (key, target) in [
+        ("immutable_utm", format!("{base}/static/?utm_source=x")),
+        ("dynamic_utm", format!("{base}/docs/getting-started/?utm_source=x")),
+        ("dynamic_query", format!("{base}/docs/getting-started/?ref=1")),
+        ("dynamic_editor", format!("{base}/docs/getting-started/")),
+        ("dynamic_cookie", format!("{base}/docs/getting-started/")),
+        ("guarded_anon", format!("{base}/guest/")),
+    ] {
+        let entry = &seen["canonical"][key];
+        assert_eq!(entry["status"], 301, "{key}: {entry}");
+        assert_eq!(entry["location"], target, "{key}: {entry}");
+        assert_eq!(entry["cache"], private, "{key}: {entry}");
+        assert_eq!(entry["edge"], "no-cache", "{key}: {entry}");
+        assert_eq!(entry["batcache"], "cancel", "{key}: {entry}");
+    }
+
+    // 2. Programmatic redirects (301/308 public; 302/307/query/guarded/auth/cookie private)
+    for (key, status) in [("move_301", 301), ("move_308", 308)] {
+        assert_eq!(
+            seen["programmatic"][key],
+            serde_json::json!({
+                "status": status, "cache": shared, "edge": "cache", "expires": null,
+                "location": format!("{base}/static/"), "batcache": "cancel"
+            }),
+            "{key}"
+        );
+    }
+    for (key, status, target) in [
+        ("move_302", 302, format!("{base}/static/")),
+        ("move_307", 307, format!("{base}/static/")),
+        ("move_301_utm", 301, format!("{base}/static/")),
+        ("move_301_query", 301, format!("{base}/static/")),
+        ("move_301_dest_q", 301, format!("{base}/static/?from=old")),
+        ("move_301_editor", 301, format!("{base}/static/")),
+        ("move_301_setcookie", 301, format!("{base}/static/")),
+        ("move_301_guarded", 301, format!("{base}/static/")),
+    ] {
+        let entry = &seen["programmatic"][key];
+        assert_eq!(entry["status"], status, "{key}: {entry}");
+        assert_eq!(entry["location"], target, "{key}: {entry}");
+        assert_eq!(entry["cache"], private, "{key}: {entry}");
+        assert_eq!(entry["edge"], "no-cache", "{key}: {entry}");
+        assert_eq!(entry["batcache"], "cancel", "{key}: {entry}");
+    }
+
+    // 3. Custom not-found.tsx 404s
+    for key in ["item_miss", "unrouted"] {
+        assert_eq!(
+            seen["not_found"][key],
+            serde_json::json!({
+                "status": 404, "cache": not_found_shared, "edge": "cache",
+                "expires": null, "location": null, "batcache": "cancel", "custom": true
+            }),
+            "{key}"
+        );
+    }
+    for key in [
+        "item_draft",
+        "item_bare",
+        "item_editor",
+        "item_setcookie",
+        "item_query",
+        "unrouted_bare",
+        "guarded_notfound",
+    ] {
+        let entry = &seen["not_found"][key];
+        assert_eq!(entry["status"], 404, "{key}: {entry}");
+        assert_eq!(entry["cache"], private, "{key}: {entry}");
+        assert_eq!(entry["edge"], "no-cache", "{key}: {entry}");
+        assert_eq!(entry["batcache"], "cancel", "{key}: {entry}");
+    }
+    for key in ["unrouted", "item_miss"] {
+        let entry = &seen["guarded_root_not_found"][key];
+        assert_eq!(entry["status"], 404, "{key}: {entry}");
+        assert_eq!(entry["cache"], private, "{key}: {entry}");
+        assert_eq!(entry["edge"], "no-cache", "{key}: {entry}");
+        assert_eq!(entry["batcache"], "cancel", "{key}: {entry}");
+        assert_eq!(entry["custom"], true, "{key}: {entry}");
+    }
+
+    // 4. Stale 1984 Expires stripped on public parameterized 200 (kept private for signed-in)
+    assert_eq!(
+        seen["expires"]["docs_200"],
+        serde_json::json!({
+            "status": 200, "cache": shared, "edge": "cache",
+            "expires": null, "location": null, "batcache": null
+        })
+    );
+    assert_eq!(seen["expires"]["docs_200_editor"]["status"], 200);
+    assert_eq!(seen["expires"]["docs_200_editor"]["cache"], private);
+    assert_eq!(seen["expires"]["docs_200_editor"]["edge"], "no-cache");
+    assert_eq!(seen["expires"]["docs_200_editor"]["batcache"], "cancel");
+
+    // 5. Safe AppRouter::failed() error layout rendering
+    assert_eq!(
+        seen["errors"]["dynamic_layout_params"],
+        serde_json::json!({
+            "status": 500, "cache": private, "edge": "no-cache", "batcache": "cancel",
+            "has_layout": true, "has_error_ui": true, "has_fallback": false
+        })
+    );
+    assert_eq!(
+        seen["errors"]["crashing_nested_layout"],
+        serde_json::json!({
+            "status": 500, "cache": private, "edge": "no-cache", "batcache": "cancel",
+            "has_root": true, "has_error_ui": true, "has_fallback": false
+        })
     );
 }

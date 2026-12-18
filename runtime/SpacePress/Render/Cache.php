@@ -108,6 +108,21 @@ final class Cache {
 		return array( self::PRIVATE, false );
 	}
 
+	/**
+	 * The `Cache-Control` for a shareable 404 response: short edge TTL, never prerendered,
+	 * and always paired with `batcache_cancel()` so misses never fill origin Batcache.
+	 */
+	public static function not_found_policy( bool $anonymous, bool $guarded ): string {
+		if ( ! $anonymous || $guarded || Prebuilt::prerendering() ) {
+			return self::PRIVATE;
+		}
+		$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
+		if ( 'GET' !== $method && 'HEAD' !== $method ) {
+			return self::PRIVATE;
+		}
+		return self::NOT_FOUND;
+	}
+
 	/** Default stale-while-revalidate seconds for public cacheable routes. */
 	private static function default_swr( int $window ): int {
 		if ( $window <= 0 ) {
@@ -148,10 +163,15 @@ final class Cache {
 		if ( str_starts_with( $cacheControl, 'public' ) && preg_grep( '/^set-cookie:/i', headers_list() ) !== array() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$cacheControl = self::PRIVATE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
+		$is_public = str_starts_with( $cacheControl, 'public' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( $is_public ) {
+			// Strip stale nocache Expires (for example from WordPress's WP::handle_404() on parameterized routes).
+			header_remove( 'Expires' );
+		}
 		header( 'Cache-Control: ' . $cacheControl ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		header( self::EDGE_HEADER . ': ' . ( str_starts_with( $cacheControl, 'public' ) ? 'cache' : 'no-cache' ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		header( self::EDGE_HEADER . ': ' . ( $is_public ? 'cache' : 'no-cache' ) );
 		// Batcache reads only `max-age`, so it would keep this response for its default window.
-		if ( ! str_starts_with( $cacheControl, 'public' ) && function_exists( 'batcache_cancel' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( ! $is_public && function_exists( 'batcache_cancel' ) ) {
 			batcache_cancel();
 		}
 	}
@@ -177,6 +197,8 @@ final class Cache {
 	/** The WP Cloud edge's per-response cache switch. */
 	public const EDGE_HEADER = 'A8C-Edge-Cache';
 	public const PRIVATE     = 'private, no-store, max-age=0';
+	/** Short shared edge cache for shareable 404 responses (Batcache is always cancelled). */
+	public const NOT_FOUND = 'public, max-age=0, s-maxage=60, must-revalidate';
 
 	/**
 	 * The request carries a cookie a render may answer differently for: a WordPress or Identity

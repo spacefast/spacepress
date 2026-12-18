@@ -680,7 +680,7 @@ final class AppRouter {
 			// A URL WordPress resolved itself (a post, an archive, search) keeps its theme
 			// template; anything else is the app's 404.
 			if ( is_404() ) {
-				$this->notFound();
+				$this->notFound( $this->shareable_unrouted_miss( $path ) );
 			}
 			return;
 		}
@@ -752,10 +752,11 @@ final class AppRouter {
 		// A form's result is read once, by the page it came back to: never by a probe.
 		$viewer = \SpacePress\Render\Forms::marked() ? null : CoreAccess::viewer();
 		if ( null !== $viewer && $this->renders( $match['route'], $match['params'], $path, $viewer ) ) {
-			if ( array() !== $match['route']['guards'] ) {
-				self::private_response();
-			}
-			wp_safe_redirect( $url, 301 );
+			$raw_uri   = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+			$plan      = $match['route']['plan'] ?? array();
+			$shareable = $this->shareable_redirect( $match['route'], $viewer, $raw_uri, $url );
+			$sent      = wp_safe_redirect( $url, 301 );
+			self::send_redirect_cache( $shareable && $sent, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
 			exit;
 		}
 		return true;
@@ -961,8 +962,14 @@ final class AppRouter {
 		if ( ! is_array( $route ) ) {
 			// The theme's own 404 template, as WordPress renders it, with core's title.
 			$this->template = BlockTemplates::NOT_FOUND;
-			if ( $sharedItemMiss && null === $viewer->user ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				$this->cacheControl = 'public, max-age=0, s-maxage=60, must-revalidate'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			if ( $sharedItemMiss ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$uri                = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+				$this->cacheControl = \SpacePress\Render\Cache::not_found_policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
+						&& ! \SpacePress\Render\Forms::marked() && ! \SpacePress\Render\SearchView::marked() && ! \SpacePress\Render\LoginView::private()
+						&& \SpacePress\Render\Cache::shareable( $uri, array() ),
+					false
+				);
 			}
 			$this->document(
 				404,
@@ -973,7 +980,7 @@ final class AppRouter {
 				'<h1>' . esc_html__( 'Page not found' ) . '</h1>'
 			);
 		}
-		$this->serve( $route, array(), $viewer, 404 );
+		$this->serve( $route, array(), $viewer, 404, null, null, $sharedItemMiss ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
 	/**
@@ -987,6 +994,9 @@ final class AppRouter {
 		if ( $wp_query instanceof \WP_Query && $wp_query->is_404() ) {
 			$wp_query->is_404 = false;
 			status_header( 200 );
+			if ( ! headers_sent() ) {
+				header_remove( 'Expires' );
+			}
 		}
 	}
 
@@ -1088,10 +1098,11 @@ final class AppRouter {
 
 	/**
 	 * @param array<string, string|list<string>> $params
-	 * @param ?string $moved the page's one address, when the request spelled it otherwise: a page
-	 *   that renders for this visitor redirects there instead
+	 * @param ?string                            $moved          The page's one address, when the request spelled it otherwise: a page
+	 *                                                           that renders for this visitor redirects there instead.
+	 * @param bool                               $shareable_miss Whether a 404 render may use the short shared edge cache.
 	 */
-	private function serve( array $route, array $params, Viewer $viewer, int $status, ?string $moved = null, ?\WP_Post $native = null ): never {
+	private function serve( array $route, array $params, Viewer $viewer, int $status, ?string $moved = null, ?\WP_Post $native = null, bool $shareable_miss = false ): never {
 		$this->styles   = $route['styles'] ?? array();
 		$this->preloads = $route['preloads'] ?? array();
 		if ( 404 !== $status ) {
@@ -1100,14 +1111,14 @@ final class AppRouter {
 		$this->template = 404 === $status ? BlockTemplates::NOT_FOUND : BlockTemplates::slug( $route['template'] );
 		$guards         = $route['guards'];
 		$plan           = $route['plan'] ?? array();
-		$uri            = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
-		if ( null !== $moved && ! $this->rewritten_miss && ( $plan['class'] ?? null ) === 'immutable'
-			&& null === $viewer->user
-			&& RoutePlan::requestAllowsSharing( $this->plugin ) && \SpacePress\Render\Cache::shareable( $uri, array() ) ) {
+		$raw_uri        = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+		$uri            = $raw_uri;
+		$declared       = array();
+		if ( null !== $moved && 'immutable' === ( $plan['class'] ?? null )
+			&& $this->shareable_redirect( $route, $viewer, $raw_uri, $moved ) ) {
 			// This fixed page cannot reject the request or choose another response while rendering.
 			if ( wp_safe_redirect( $moved, 301 ) ) {
-				[$control] = \SpacePress\Render\Cache::policy( 200, true, false, (int) $plan['window'] );
-				\SpacePress\Render\Cache::send( $control );
+				self::send_redirect_cache( true, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
 				exit;
 			}
 		}
@@ -1168,12 +1179,19 @@ final class AppRouter {
 			);
 		} catch ( Halt | \SpacePress\HttpError $error ) {
 			if ( $error instanceof Halt && null !== $error->location ) {
-				self::private_response();
-				wp_redirect( str_starts_with( $error->location, '/' ) && ! str_starts_with( $error->location, '//' ) ? home_url( self::href( $error->location ) ) : $error->location, $error->status );
+				$location  = str_starts_with( $error->location, '/' ) && ! str_starts_with( $error->location, '//' )
+					? home_url( self::href( $error->location ) )
+					: $error->location;
+				$shareable = 200 === $status
+					&& in_array( $error->status, array( 301, 308 ), true )
+					&& ! str_contains( $error->location, '?' )
+					&& $this->shareable_redirect( $route, $viewer, $raw_uri, $location );
+				$sent      = wp_redirect( $location, $error->status );
+				self::send_redirect_cache( $shareable && $sent, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
 				exit;
 			}
 			if ( $error instanceof \SpacePress\HttpError && ! in_array( $error->status, array( 401, 403, 404 ), true ) ) {
-				$this->failed( $route, $error, $viewer );
+				$this->failed( $route, $error, $viewer, $params );
 			}
 			// A denied read acts like notFound(). The 404 layout can make the same read, so never retry it.
 			if ( 404 === $status ) {
@@ -1184,12 +1202,13 @@ final class AppRouter {
 				&& $this->shareable_item_miss( $route, $params, $viewer, $uri )
 			);
 		} catch ( \Throwable $error ) {
-			$this->failed( $route, $error, $viewer );
+			$this->failed( $route, $error, $viewer, $params );
 		}
 		if ( null !== $moved ) {
-			// Only public pages share their canonical redirect. A guard may have admitted this visitor alone.
-			\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
-			wp_safe_redirect( $moved, 301 );
+			// Only public, unguarded, query-free canonical redirects are shared at the edge.
+			$shareable = $this->shareable_redirect( $route, $viewer, $raw_uri, $moved );
+			$sent      = wp_safe_redirect( $moved, 301 );
+			self::send_redirect_cache( $shareable && $sent, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
 			exit;
 		}
 		// Cache policy and purges (rendering.md §6.1, §6.2): an anonymous visitor's render of a
@@ -1198,29 +1217,90 @@ final class AppRouter {
 		// purge its URL.
 		// A page a form came back to (`?_flash=`), or one that ran a search, shows that visitor's
 		// result: never shared, never recorded for purges.
-		$anonymous                     = ! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
+		$anonymous = ! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
 			&& ! \SpacePress\Render\Forms::marked() && ! \SpacePress\Render\SearchView::marked() && ! \SpacePress\Render\LoginView::private()
 			&& \SpacePress\Render\Cache::shareable( $uri, $declared );
-		[$this->cacheControl, $shared] = \SpacePress\Render\Cache::policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$status,
-			$anonymous,
-			array() !== $guards || ( $plan['class'] ?? null ) === 'request-private',
-			(int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ),
-		);
-		if ( $shared && ! RoutePlan::covers( $plan, (string) $route['pattern'], $uri, $reads, $also ) ) {
-			$shared = \SpacePress\Render\Cache::record( $uri, $reads, $also, $declared );
-		}
-		// A URL the read index can't hold (a query parameter the page doesn't declare, one query
-		// variant too many) can't be purged, so its response is this visitor's alone.
-		if ( ! $shared ) {
-			$this->cacheControl = \SpacePress\Render\Cache::PRIVATE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			// Nor may it become a prebuilt file, which no write would know to rebuild.
-			if ( 200 === $status ) {
-				\SpacePress\Render\Prebuilt::unrecorded();
+		$guarded   = array() !== $guards || 'request-private' === ( $plan['class'] ?? null );
+		if ( 404 === $status && $shareable_miss ) {
+			// Shareable 404s use a short edge TTL and skip the read index; document() cancels Batcache.
+			$this->cacheControl = \SpacePress\Render\Cache::not_found_policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				$anonymous && \SpacePress\Render\Cache::shareable( $uri, array() ),
+				$guarded,
+			);
+		} else {
+			[$this->cacheControl, $shared] = \SpacePress\Render\Cache::policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				$status,
+				$anonymous,
+				$guarded,
+				(int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ),
+			);
+			if ( $shared && ! RoutePlan::covers( $plan, (string) $route['pattern'], $uri, $reads, $also ) ) {
+				$shared = \SpacePress\Render\Cache::record( $uri, $reads, $also, $declared );
+			}
+			// A URL the read index can't hold (a query parameter the page doesn't declare, one query
+			// variant too many) can't be purged, so its response is this visitor's alone.
+			if ( ! $shared ) {
+				$this->cacheControl = \SpacePress\Render\Cache::PRIVATE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				// Nor may it become a prebuilt file, which no write would know to rebuild.
+				if ( 200 === $status ) {
+					\SpacePress\Render\Prebuilt::unrecorded();
+				}
 			}
 		}
 		do_action( 'sp_app_rendered', (string) $route['id'], (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), $reads );
 		$this->document( $status, $head, $body );
+	}
+
+	/**
+	 * Whether a permanent redirect to `$location` may be shared at the edge (anonymous, unguarded,
+	 * non-private route, and query-free on both request and destination).
+	 *
+	 * @param array<string, mixed> $route
+	 */
+	private function shareable_redirect( array $route, Viewer $viewer, string $raw_uri, string $location ): bool {
+		$plan = $route['plan'] ?? array();
+		return ! $this->rewritten_miss
+			&& array() === $route['guards']
+			&& 'request-private' !== ( $plan['class'] ?? null )
+			&& null === $viewer->user
+			&& RoutePlan::requestAllowsSharing( $this->plugin )
+			&& ! \SpacePress\Render\Forms::marked()
+			&& ! \SpacePress\Render\SearchView::marked()
+			&& ! \SpacePress\Render\LoginView::private()
+			&& ! \SpacePress\Render\Prebuilt::prerendering()
+			&& \SpacePress\Render\Cache::shareable( $raw_uri, array() )
+			&& ! str_contains( $location, '?' );
+	}
+
+	/** Whether an unrouted 404 at `$path` may use the short shared edge cache. */
+	private function shareable_unrouted_miss( string $path ): bool {
+		$uri = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+		if ( $this->rewritten_miss
+			|| null !== $this->plugin->schema->locales()
+			|| ! RoutePlan::requestAllowsSharing( $this->plugin )
+			|| \SpacePress\Render\Forms::marked()
+			|| \SpacePress\Render\Prebuilt::prerendering()
+			|| ! \SpacePress\Render\Cache::shareable( $uri, array() ) ) {
+			return false;
+		}
+		$viewer = CoreAccess::viewer();
+		if ( null === $viewer || null !== $viewer->user ) {
+			return false;
+		}
+		foreach ( $this->app['files'] ?? array() as $file_path => $spec ) {
+			if ( self::rootLayout( (string) $file_path ) && isset( $spec['guard'] ) ) {
+				return false;
+			}
+		}
+		$trimmed = trim( $path, '/' );
+		if ( '' === $trimmed || 1 !== preg_match( '#\A[a-z0-9-]+(?:/[a-z0-9-]+)*\z#', $trimmed ) ) {
+			return false;
+		}
+		if ( wp_parse_url( home_url( self::address( $path ) ), PHP_URL_PATH ) !== $uri ) {
+			return false;
+		}
+		$types = array_values( array_diff( get_post_types( array( 'public' => true ) ), array( 'attachment' ) ) );
+		return array() === $types || null === get_page_by_path( $trimmed, OBJECT, $types );
 	}
 
 	/** Core purges the canonical address when a public post is published or moves here. */
@@ -1576,23 +1656,37 @@ final class AppRouter {
 		);
 	}
 
-	/** A render error: logged, and the nearest `error.tsx` (or a plain message) with a 500. */
-	private function failed( array $route, \Throwable $error, Viewer $viewer ): never {
+	/**
+	 * A render error: logged, and the nearest `error.tsx` (or a plain message) with a 500.
+	 *
+	 * @param array<string, mixed>               $route
+	 * @param array<string, string|list<string>> $params
+	 */
+	private function failed( array $route, \Throwable $error, Viewer $viewer, array $params = array() ): never {
+		$this->cacheControl = \SpacePress\Render\Cache::PRIVATE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		error_log( 'SpacePress page ' . ( $route['id'] ?? '?' ) . ' failed: ' . $error::class . ': ' . $error->getMessage() );
 		$file = $this->file( $route['error'] ?? null );
 		if ( null !== $file ) {
-			try {
-				$layouts       = $this->layouts( $route );
-				$props         = new JsObject(
-					array(
-						'params' => new JsObject(),
-						'user'   => self::user_prop( $viewer ),
-					)
-				);
-				[$head, $body] = Seam::asViewer( $viewer, fn (): array => $this->render( $file, $layouts, $props ) );
-				$this->document( 500, $head, $body );
-			} catch ( \Throwable $again ) {
-				error_log( 'SpacePress error page failed too: ' . $again->getMessage() );
+			$layouts  = $this->layouts( $route );
+			$props    = self::page_props( $params, $viewer );
+			$attempts = array( $layouts );
+			if ( count( $layouts ) > 1 ) {
+				$attempts[] = self::rootLayout( $layouts[0]['path'] ) ? array( $layouts[0] ) : array();
+			} elseif ( 1 === count( $layouts ) && ! self::rootLayout( $layouts[0]['path'] ) ) {
+				$attempts[] = array();
+			}
+			$last = count( $attempts ) - 1;
+			foreach ( $attempts as $index => $try_layouts ) {
+				try {
+					[$head, $body] = Seam::asViewer( $viewer, fn (): array => $this->render( $file, $try_layouts, $props ) );
+					$this->document( 500, $head, $body );
+				} catch ( \Throwable $again ) {
+					if ( $index < $last ) {
+						error_log( 'SpacePress error layout failed, falling back to root layout: ' . $again->getMessage() );
+					} else {
+						error_log( 'SpacePress error page failed too: ' . $again->getMessage() );
+					}
+				}
 			}
 		}
 		$this->document( 500, array( 'title' => __( 'Something went wrong' ) ), '<h1>' . esc_html__( 'Something went wrong.' ) . '</h1>' );
@@ -2403,6 +2497,7 @@ final class AppRouter {
 		$cc          = null;
 		$has_edge    = false;
 		$has_etag    = false;
+		$has_expires = false;
 		$sets_cookie = false;
 		foreach ( $headers as $name => $value ) {
 			$lower = strtolower( (string) $name );
@@ -2412,6 +2507,8 @@ final class AppRouter {
 				$has_edge = true;
 			} elseif ( 'etag' === $lower ) {
 				$has_etag = true;
+			} elseif ( 'expires' === $lower ) {
+				$has_expires = true;
 			} elseif ( 'set-cookie' === $lower ) {
 				$sets_cookie = true;
 			}
@@ -2470,6 +2567,9 @@ final class AppRouter {
 			$headers['ETag'] = $etag;
 		}
 		status_header( $status );
+		if ( $is_public && ! $has_expires ) {
+			header_remove( 'Expires' );
+		}
 		foreach ( $headers as $name => $value ) {
 			header( $name . ': ' . $value, true );
 		}
@@ -2556,6 +2656,10 @@ final class AppRouter {
 			self::private_response();
 		}
 		\SpacePress\Render\Cache::send( $this->cacheControl ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		// Never store non-200 documents (such as short-TTL public 404s) in origin Batcache.
+		if ( 200 !== $status && function_exists( 'batcache_cancel' ) ) {
+			batcache_cancel();
+		}
 		if ( \SpacePress\Render\Prebuilt::prerendering() ) {
 			// The prebuild writes a file only from an answer the router rendered for it.
 			header( 'X-SpacePress-Prerendered: 1' );
@@ -2669,6 +2773,20 @@ final class AppRouter {
 				}
 			}
 		}
+	}
+
+	private static function send_redirect_cache( bool $shareable, int $window = \SpacePress\Render\Cache::WINDOW ): void {
+		if ( $shareable ) {
+			[$control] = \SpacePress\Render\Cache::policy( 200, true, false, $window );
+			\SpacePress\Render\Cache::send( $control );
+			// Batcache's redirect hit path drops response headers and mishandles 308: keep redirects on the edge cache only.
+			if ( function_exists( 'batcache_cancel' ) ) {
+				batcache_cancel();
+			}
+			return;
+		}
+		self::private_response();
+		\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
 	}
 
 	private static function private_response(): void {

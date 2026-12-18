@@ -472,6 +472,11 @@ pub fn load_from(fs: Rc<dyn Fs>, entry: &Path) -> std::result::Result<Program, V
     load_with_styles(fs, entry, Frontend::Built)
 }
 
+/// Source checks must not depend on generated entries from a previous build.
+pub(crate) fn load_for_check(fs: Rc<dyn Fs>, entry: &Path) -> std::result::Result<Program, Vec<Diag>> {
+    load_with_styles(fs, entry, Frontend::Check)
+}
+
 #[cfg(feature = "cli")]
 pub(crate) fn stylesheet_inputs(project: &Path) -> std::result::Result<Vec<String>, Vec<Diag>> {
     let entry = project.join(crate::layout::CONFIG);
@@ -1095,6 +1100,7 @@ fn unbuilt_frontend_metadata(entries: &[(String, String)]) -> String {
 #[derive(PartialEq)]
 enum Frontend {
     Built,
+    Check,
     Discover,
     #[cfg(feature = "cli")]
     PendingIslands,
@@ -1177,11 +1183,12 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
     } else {
         HashMap::new()
     };
-    let react_islands_manifest = if assets == Frontend::Built && fs.is_file(&root.join(layout.react_islands())) {
-        read_react_islands(&scoped, &root, &layout).map_err(|d| vec![d])?
-    } else {
-        HashMap::new()
-    };
+    let react_islands_manifest =
+        if matches!(assets, Frontend::Built | Frontend::Check) && fs.is_file(&root.join(layout.react_islands())) {
+            read_react_islands(&scoped, &root, &layout).map_err(|d| vec![d])?
+        } else {
+            HashMap::new()
+        };
     let mut program = Program {
         project: project.clone(),
         root,
@@ -1382,7 +1389,14 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
             Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
         }
     }
-    if !discover_styles && !program.browser_imports.routes.is_empty() {
+    if assets == Frontend::Check {
+        for file in program.browser_imports.entries.values() {
+            if !scoped.is_file(&program.root.join(file)) {
+                diagnostics
+                    .push(Diag::new(Span::NONE, format!("Missing browser import {file}")).code(diag::Code::Import));
+            }
+        }
+    } else if !discover_styles && !program.browser_imports.routes.is_empty() {
         let path = program.root.join(program.layout.rel("_generated/frontend.ts"));
         if scoped.is_file(&path) && program.unbuilt_frontend.is_none() {
             match discovered(&scoped, &path)

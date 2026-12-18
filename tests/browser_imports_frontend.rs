@@ -60,7 +60,7 @@ export default function Page() { return <h1>Page</h1>; }"#,
         "cms/app/head.client.ts",
         r#"import "./theme.css";
 const label: string = "hello";
-globalThis.name = label;"#,
+Object.assign(globalThis, {name: label});"#,
     );
     run(&mut frontend(root));
     run_modules(
@@ -86,7 +86,12 @@ export default defineConfig({ name: "imports", dir: "cms", browser: { main: "cms
 import "./other.client.tsx";
 export default function Page() { return <h1>Both</h1>; }"#,
     );
-    write("cms/app/other.client.tsx", r#"globalThis.status = "ready";"#);
+    write(
+        "cms/app/other.client.tsx",
+        r#"Object.assign(globalThis, {status: "ready"});"#,
+    );
+    // A check between editing the page and rebuilding must ignore the old entry list.
+    run(Command::new(env!("CARGO_BIN_EXE_spacepress")).arg("check").arg(root));
     run(frontend(root).env("SP_DEV_SERVES_FRONTEND", "1"));
     run_modules(
         root,

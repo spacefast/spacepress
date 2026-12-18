@@ -250,18 +250,11 @@ pub(crate) fn capture_for_host(
         packages,
     });
     let entry = project.join(crate::layout::CONFIG);
-    let mut program = loader::load_from(recording.clone(), &entry)?;
-    if discover_browser {
-        // A checkout may have outputs from before the latest page edit.
-        program.browser_imports.metadata = None;
-        for file in program.browser_imports.entries.values() {
-            if !recording.is_file(&project.join(file)) {
-                return Err(vec![
-                    failure(format!("Missing browser import {file}")).code(crate::diag::Code::Import),
-                ]);
-            }
-        }
-    }
+    let program = if discover_browser {
+        loader::load_for_check(recording.clone(), &entry)?
+    } else {
+        loader::load_from(recording.clone(), &entry)?
+    };
     let built = pipeline::build_with_options(
         &project,
         &program,

@@ -497,42 +497,43 @@ pub fn operation(operation: &str, request: &str) -> String {
                 }
                 "check" => {
                     let root = fs.canonicalize(&project).map_err(|e| e.to_string())?;
-                    let built = loader::load_from(fs.clone(), &root.join("spacepress.config.ts")).and_then(|program| {
-                        let scoped = program.project.scoped(&*fs);
-                        pipeline::build_with_options(
-                            &root,
-                            &program,
-                            || {
-                                if !program.layout.is_root() && fs.exists(&root.join(program.layout.old_ledger())) {
-                                    return Err(pipeline::moved_ledger_for(&program.layout));
-                                }
-                                let dir = root.join(program.layout.migrations());
-                                let mut entries = Vec::new();
-                                if fs.is_dir(&dir) {
-                                    for path in scoped
-                                        .read_dir(&dir)
-                                        .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?
-                                    {
-                                        if fs.is_dir(&path) {
-                                            let id =
-                                                path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                                            let text = scoped
-                                                .read_to_string(&path.join("ops.json"))
-                                                .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?;
-                                            let ops: serde_json::Value = serde_json::from_str(&text)
-                                                .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?;
-                                            entries.push((id, ops));
+                    let built =
+                        loader::load_for_check(fs.clone(), &root.join(crate::layout::CONFIG)).and_then(|program| {
+                            let scoped = program.project.scoped(&*fs);
+                            pipeline::build_with_options(
+                                &root,
+                                &program,
+                                || {
+                                    if !program.layout.is_root() && fs.exists(&root.join(program.layout.old_ledger())) {
+                                        return Err(pipeline::moved_ledger_for(&program.layout));
+                                    }
+                                    let dir = root.join(program.layout.migrations());
+                                    let mut entries = Vec::new();
+                                    if fs.is_dir(&dir) {
+                                        for path in scoped
+                                            .read_dir(&dir)
+                                            .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?
+                                        {
+                                            if fs.is_dir(&path) {
+                                                let id =
+                                                    path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                                                let text = scoped
+                                                    .read_to_string(&path.join("ops.json"))
+                                                    .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?;
+                                                let ops: serde_json::Value = serde_json::from_str(&text)
+                                                    .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?;
+                                                entries.push((id, ops));
+                                            }
                                         }
                                     }
-                                }
-                                let mut previous = pipeline::Previous::from_entries(entries)?;
-                                previous.frozen = request["frozen"].as_bool().unwrap_or(false);
-                                Ok(previous)
-                            },
-                            |_| None,
-                            pipeline::BuildOptions { emit: false },
-                        )
-                    });
+                                    let mut previous = pipeline::Previous::from_entries(entries)?;
+                                    previous.frozen = request["frozen"].as_bool().unwrap_or(false);
+                                    Ok(previous)
+                                },
+                                |_| None,
+                                pipeline::BuildOptions { emit: false },
+                            )
+                        });
                     let check = match built {
                         Ok(built) => diag::envelope(&[], &root).with_indexes(&built.snapshot),
                         Err(diagnostics) => {
@@ -957,6 +958,17 @@ export const badGlobals = query({ access: "anyone" }, async () => {
                 .as_str()
                 .unwrap()
                 .contains("Missing generated frontend")
+        );
+        files["sp/_generated/frontend.ts"] = "export const frontend = {};".into();
+        let check = serde_json::json!({"project":"/example", "files":files});
+        let checked: serde_json::Value = serde_json::from_str(&operation("check", &check.to_string())).unwrap();
+        assert_eq!(checked["check"]["ok"], true);
+        assert!(capture(&files, true)["browserImports"].is_object());
+        assert!(
+            capture(&files, false)["check"]["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("missing browser entry")
         );
         let url = "/spacepress-assets/entrypoints/head-123.js";
         let metadata = serde_json::json!({ (name): {"scripts":[url], "links":[]} });

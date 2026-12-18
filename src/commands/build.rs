@@ -704,15 +704,21 @@ fn remove_empty_dirs(dir: &Path) -> std::io::Result<bool> {
     Ok(empty)
 }
 
+fn check_source(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
+    let entry = project.join(layout::CONFIG);
+    if !entry.is_file() {
+        return build(project, frozen); // Generated Markdown site.
+    }
+    let program = loader::load_for_check(std::rc::Rc::new(loader::Disk), &entry)?;
+    build_program(project, &program, &Default::default(), frozen)
+}
+
 /// What `spacepress check --json` answers: the `spacepress-diagnostics` envelope, and the build when it has
 /// no diagnostics. Compiles in memory and writes nothing. With `types`, a project that compiles is also
 /// type-checked: its type errors are `typeDiagnostics` and make `ok` false.
 pub(crate) fn check(project: &Path, frozen: bool, types: bool) -> (serde_json::Value, Option<Built>) {
-    let built = match load(project) {
-        Err(diagnostics) => Err(diagnostics),
-        Ok((program, generated)) => build_program(project, &program, &generated, frozen)
-            .and_then(|built| check_seed(project, &built).map(|()| built).map_err(|d| vec![d])),
-    };
+    let built = check_source(project, frozen)
+        .and_then(|built| check_seed(project, &built).map(|()| built).map_err(|d| vec![d]));
     let mut envelope = diag::envelope(built.as_ref().err().map_or(&[], Vec::as_slice), project);
     if let Ok(built) = &built {
         envelope = envelope.with_indexes(&built.snapshot);
@@ -804,6 +810,8 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     };
     let compiled = if args.command == "build" {
         build_site(&project, frozen)
+    } else if args.command == "check" {
+        check_source(&project, frozen).map(|built| (built, None))
     } else {
         build(&project, frozen).map(|built| (built, None))
     };
@@ -833,7 +841,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
                     if files == 1 { "" } else { "s" }
                 );
                 built = match diag::isolated(|| {
-                    build(&project, frozen)
+                    check_source(&project, frozen)
                         .and_then(|built| check_seed(&project, &built).map(|()| built).map_err(|d| vec![d]))
                 }) {
                     Ok(b) => b,

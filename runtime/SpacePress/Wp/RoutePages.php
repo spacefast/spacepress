@@ -233,6 +233,9 @@ final class RoutePages {
 		if ( $state['digest'] !== $this->digest() ) {
 			return false;
 		}
+		if ( array() !== $state['pages'] ) {
+			_prime_post_caches( array_values( $state['pages'] ), false, false );
+		}
 		foreach ( $this->routes as $id => $route ) {
 			$post = isset( $state['pages'][ $id ] ) ? get_post( $state['pages'][ $id ] ) : null;
 			if ( $post instanceof \WP_Post && ( 'page' !== $post->post_type || $post->post_status !== $route['status'] ) ) {
@@ -324,20 +327,22 @@ final class RoutePages {
 	private function adopt( string $id ): ?\WP_Post {
 		$found = get_posts(
 			array(
-				'post_type'        => 'page',
-				'post_status'      => array( 'publish', 'private', 'draft', 'pending', 'trash' ),
-				'numberposts'      => 1,
-				'orderby'          => 'ID',
-				'order'            => 'ASC',
-				'suppress_filters' => true,
-				'meta_query'       => array(
+				'post_type'              => 'page',
+				'post_status'            => array( 'publish', 'private', 'draft', 'pending', 'trash' ),
+				'numberposts'            => 1,
+				'orderby'                => 'ID',
+				'order'                  => 'ASC',
+				'suppress_filters'       => true,
+				'no_found_rows'          => true,
+				'update_post_term_cache' => false,
+				'meta_query'             => array(
 					array(
 						'key'   => self::META,
 						'value' => $id,
 					),
 					array(
-						'key'   => self::OWNER,
-						'value' => '1',
+						'key'     => self::OWNER,
+						'compare' => 'EXISTS',
 					),
 				),
 			)
@@ -414,8 +419,13 @@ final class RoutePages {
 		if ( 'page' !== $type || ! is_admin() ) {
 			return $counts;
 		}
+		$pages = array_values( $this->pages() );
+		if ( array() === $pages ) {
+			return $counts;
+		}
+		_prime_post_caches( $pages, false, false );
 		$counts = clone $counts;
-		foreach ( $this->pages() as $id ) {
+		foreach ( $pages as $id ) {
 			$status = get_post_status( $id );
 			if ( is_string( $status ) && isset( $counts->$status ) ) {
 				$counts->$status = max( 0, (int) $counts->$status - 1 );

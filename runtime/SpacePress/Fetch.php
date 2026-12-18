@@ -35,6 +35,9 @@ final class Fetch {
 	private static ?\CurlMultiHandle $multi = null;
 	/** @var array<int, \stdClass> spl_object_id(CurlHandle) => transfer state */
 	private static array $transfers = array();
+	/** @var array<string, array{addresses: list<string>, expires: float}> per-request DNS resolution cache */
+	private static array $dns_cache = array();
+	private const DNS_CACHE_TTL     = 30.0;
 
 	/** Run `$fn` with background-job outbound fetch limits (`JOB_TIMEOUT`, `JOB_MAX_BODY`). */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Keep the existing public method signature.
@@ -162,6 +165,7 @@ final class Fetch {
 			self::$multi = null;
 		}
 		self::$transfers = array();
+		self::$dns_cache = array();
 	}
 
 	/**
@@ -399,6 +403,11 @@ final class Fetch {
 		if ( is_array( $answer ) ) {
 			return array_values( array_filter( $answer, 'is_string' ) );
 		}
+		$now    = microtime( true );
+		$cached = self::$dns_cache[ $host ] ?? null;
+		if ( null !== $cached && $cached['expires'] > $now ) {
+			return $cached['addresses'];
+		}
 		$out = array();
 		foreach ( array( DNS_A, DNS_AAAA ) as $type ) {
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- DNS failures use the empty-result path below.
@@ -416,8 +425,18 @@ final class Fetch {
 				$out[] = $ip;
 			}
 		}
+		$resolved = array_values( array_unique( $out ) );
+		if ( array() !== $resolved ) {
+			if ( count( self::$dns_cache ) >= 128 ) {
+				self::$dns_cache = array();
+			}
+			self::$dns_cache[ $host ] = array(
+				'addresses' => $resolved,
+				'expires'   => $now + self::DNS_CACHE_TTL,
+			);
+		}
 
-		return array_values( array_unique( $out ) );
+		return $resolved;
 	}
 
 	public static function allowed( string $address ): bool {

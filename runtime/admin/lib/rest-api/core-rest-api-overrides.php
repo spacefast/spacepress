@@ -182,6 +182,108 @@ function sp_admin_add_comment_status_collection_params() {
 add_action( 'rest_api_init', 'sp_admin_add_comment_status_collection_params' );
 
 /**
+ * Track the active WP_User_Query for a REST `/wp/v2/users` collection request so REST field
+ * callbacks (`post_count`, `sp_account`) can batch-prime per-page data in one query instead of N+1.
+ *
+ * @param string $action Operation: 'reset', 'arm', 'ids', 'get_post_counts', 'set_post_counts', 'get_statuses', 'set_statuses'.
+ * @param mixed  $value  Optional payload for setters.
+ * @return mixed
+ */
+function sp_admin_rest_user_batch_state( string $action, $value = null ) {
+	static $query        = null;
+	static $post_counts  = null;
+	static $statuses     = null;
+	static $pre_callback = null;
+
+	if ( 'reset' === $action ) {
+		if ( null !== $pre_callback ) {
+			remove_action( 'pre_user_query', $pre_callback );
+			$pre_callback = null;
+		}
+		$query       = null;
+		$post_counts = null;
+		$statuses    = null;
+		return null;
+	}
+	if ( 'arm' === $action ) {
+		sp_admin_rest_user_batch_state( 'reset' );
+		$pre_callback = static function ( $wp_user_query ) use ( &$query, &$pre_callback ) {
+			$query = $wp_user_query;
+			if ( null !== $pre_callback ) {
+				remove_action( 'pre_user_query', $pre_callback );
+				$pre_callback = null;
+			}
+		};
+		add_action( 'pre_user_query', $pre_callback );
+		return null;
+	}
+	if ( 'ids' === $action ) {
+		if ( ! $query instanceof WP_User_Query ) {
+			return array();
+		}
+		$ids = array();
+		foreach ( (array) $query->get_results() as $item ) {
+			$id = $item instanceof WP_User ? (int) $item->ID : (int) $item;
+			if ( $id > 0 ) {
+				$ids[] = $id;
+			}
+		}
+		return array_values( array_unique( $ids ) );
+	}
+	if ( 'get_post_counts' === $action ) {
+		return $post_counts;
+	}
+	if ( 'set_post_counts' === $action ) {
+		$post_counts = is_array( $value ) ? $value : null;
+		return $post_counts;
+	}
+	if ( 'get_statuses' === $action ) {
+		return $statuses;
+	}
+	if ( 'set_statuses' === $action ) {
+		$statuses = is_array( $value ) ? $value : null;
+		return $statuses;
+	}
+	return null;
+}
+
+add_filter(
+	'rest_user_query',
+	static function ( $prepared_args ) {
+		sp_admin_rest_user_batch_state( 'arm' );
+		return $prepared_args;
+	},
+	20
+);
+
+add_filter(
+	'rest_request_before_callbacks',
+	static function ( $response ) {
+		sp_admin_rest_user_batch_state( 'reset' );
+		return $response;
+	},
+	1
+);
+
+add_filter(
+	'rest_request_after_callbacks',
+	static function ( $response ) {
+		sp_admin_rest_user_batch_state( 'reset' );
+		return $response;
+	},
+	99
+);
+
+add_filter(
+	'rest_post_dispatch',
+	static function ( $response ) {
+		sp_admin_rest_user_batch_state( 'reset' );
+		return $response;
+	},
+	99
+);
+
+/**
  * Add post_count field to user REST API
  */
 function sp_admin_register_user_post_count_field() {
@@ -190,7 +292,24 @@ function sp_admin_register_user_post_count_field() {
 		'post_count',
 		array(
 			'get_callback' => function ( $user ) {
-				return count_user_posts( $user['id'] );
+				$user_id = (int) ( $user['id'] ?? 0 );
+				if ( $user_id <= 0 ) {
+					return 0;
+				}
+				$counts = sp_admin_rest_user_batch_state( 'get_post_counts' );
+				if ( null === $counts ) {
+					$ids = sp_admin_rest_user_batch_state( 'ids' );
+					if ( ! empty( $ids ) ) {
+						$counts = sp_admin_rest_user_batch_state(
+							'set_post_counts',
+							count_many_users_posts( $ids, 'post', false )
+						);
+					}
+				}
+				if ( is_array( $counts ) && array_key_exists( $user_id, $counts ) ) {
+					return (int) $counts[ $user_id ];
+				}
+				return (int) count_user_posts( $user_id );
 			},
 			'schema'       => array(
 				'description' => 'Number of posts by the user.',
@@ -266,15 +385,11 @@ function sp_admin_get_theme_update_info( $theme ) {
 		return null;
 	}
 
-	// Get theme updates from transient.
+	// Read cached theme updates only; never trigger outbound wp_update_themes() checks on REST GET.
 	$themes_update = get_site_transient( 'update_themes' );
-	if ( ! $themes_update || ! $themes_update->response ) {
-		wp_update_themes();
-		$themes_update = get_site_transient( 'update_themes' );
-	}
 
 	// Check if there's an update available for this specific theme.
-	if ( ! $themes_update || ! isset( $themes_update->response[ $stylesheet ] ) ) {
+	if ( ! is_object( $themes_update ) || ! isset( $themes_update->response[ $stylesheet ] ) ) {
 		return array(
 			'has_update'      => false,
 			'current_version' => $theme['version'] ?? '',
@@ -347,27 +462,31 @@ add_action( 'rest_api_init', 'sp_admin_register_theme_update_info_field' );
  * @return array Theme auto-updates data.
  */
 function sp_admin_get_theme_auto_updates_data( $theme ) {
-	require_once ABSPATH . 'wp-admin/includes/theme.php';
-	require_once ABSPATH . 'wp-admin/includes/update.php';
-
-	$themes     = wp_prepare_themes_for_js();
-	$theme_data = null;
-	foreach ( $themes as $prepared_theme ) {
-		if ( $prepared_theme['id'] === $theme['stylesheet'] ) {
-			$theme_data = $prepared_theme;
-			break;
-		}
-	}
-
-	if ( $theme_data ) {
-		return $theme_data['autoupdate'];
-	} else {
+	$stylesheet = is_string( $theme['stylesheet'] ?? null ) ? $theme['stylesheet'] : '';
+	$theme_obj  = '' !== $stylesheet ? wp_get_theme( $stylesheet ) : null;
+	if ( ! $theme_obj || ! $theme_obj->exists() ) {
 		return array(
 			'enabled'   => false,
 			'supported' => false,
 			'forced'    => false,
 		);
 	}
+
+	require_once ABSPATH . 'wp-admin/includes/theme.php';
+	require_once ABSPATH . 'wp-admin/includes/update.php';
+
+	$themes     = wp_prepare_themes_for_js( array( $theme_obj ) );
+	$theme_data = $themes[0] ?? null;
+
+	if ( is_array( $theme_data ) && isset( $theme_data['autoupdate'] ) ) {
+		return $theme_data['autoupdate'];
+	}
+
+	return array(
+		'enabled'   => false,
+		'supported' => false,
+		'forced'    => false,
+	);
 }
 
 /**
@@ -505,7 +624,8 @@ function sp_admin_apply_user_search_params( $prepared_args, $request ) {
 			'registered_before' => $registered_before ? $registered_before : '',
 		);
 
-		$callback = function ( $query ) use ( $search, &$callback ) {
+		$cleanup  = null;
+		$callback = function ( $query ) use ( $search, &$callback, &$cleanup ) {
 			global $wpdb;
 
 			if ( ! empty( $search['email'] ) ) {
@@ -520,36 +640,20 @@ function sp_admin_apply_user_search_params( $prepared_args, $request ) {
 
 			// Name search uses first_name and last_name usermeta to match the UI,
 			// which renders names from these meta fields (with display_name as fallback).
-			// See also: sp_admin_ciab_extend_user_search() in settings-users.php.
+			// Uses EXISTS/NOT EXISTS to avoid DISTINCT temporary tables and join fan-out.
 			if ( ! empty( $search['name'] ) ) {
-				$term               = '%' . $wpdb->esc_like( $search['name'] ) . '%';
-				$query->query_from .= " LEFT JOIN {$wpdb->usermeta} AS na_fn ON ({$wpdb->users}.ID = na_fn.user_id AND na_fn.meta_key = 'first_name')";
-				$query->query_from .= " LEFT JOIN {$wpdb->usermeta} AS na_ln ON ({$wpdb->users}.ID = na_ln.user_id AND na_ln.meta_key = 'last_name')";
-
-				if ( false === stripos( $query->query_fields, 'DISTINCT' ) ) {
-					$query->query_fields = 'DISTINCT ' . $query->query_fields;
-				}
+				$term                = '%' . $wpdb->esc_like( $search['name'] ) . '%';
 				$query->query_where .= $wpdb->prepare(
-					" AND ({$wpdb->users}.display_name LIKE %s OR na_fn.meta_value LIKE %s OR na_ln.meta_value LIKE %s)",
-					$term,
+					" AND ({$wpdb->users}.display_name LIKE %s OR EXISTS (SELECT 1 FROM {$wpdb->usermeta} AS sp_name_meta WHERE sp_name_meta.user_id = {$wpdb->users}.ID AND sp_name_meta.meta_key IN ('first_name', 'last_name') AND sp_name_meta.meta_value LIKE %s))",
 					$term,
 					$term
 				);
 			}
 
 			if ( ! empty( $search['name_not'] ) ) {
-				$term = '%' . $wpdb->esc_like( $search['name_not'] ) . '%';
-				if ( empty( $search['name'] ) ) {
-					$query->query_from .= " LEFT JOIN {$wpdb->usermeta} AS na_fn ON ({$wpdb->users}.ID = na_fn.user_id AND na_fn.meta_key = 'first_name')";
-					$query->query_from .= " LEFT JOIN {$wpdb->usermeta} AS na_ln ON ({$wpdb->users}.ID = na_ln.user_id AND na_ln.meta_key = 'last_name')";
-
-					if ( false === stripos( $query->query_fields, 'DISTINCT' ) ) {
-						$query->query_fields = 'DISTINCT ' . $query->query_fields;
-					}
-				}
+				$term                = '%' . $wpdb->esc_like( $search['name_not'] ) . '%';
 				$query->query_where .= $wpdb->prepare(
-					" AND ({$wpdb->users}.display_name NOT LIKE %s AND (na_fn.meta_value IS NULL OR na_fn.meta_value NOT LIKE %s) AND (na_ln.meta_value IS NULL OR na_ln.meta_value NOT LIKE %s))",
-					$term,
+					" AND ({$wpdb->users}.display_name NOT LIKE %s AND NOT EXISTS (SELECT 1 FROM {$wpdb->usermeta} AS sp_name_not_meta WHERE sp_name_not_meta.user_id = {$wpdb->users}.ID AND sp_name_not_meta.meta_key IN ('first_name', 'last_name') AND sp_name_not_meta.meta_value LIKE %s))",
 					$term,
 					$term
 				);
@@ -570,8 +674,20 @@ function sp_admin_apply_user_search_params( $prepared_args, $request ) {
 			}
 
 			remove_action( 'pre_user_query', $callback );
+			if ( null !== $cleanup ) {
+				remove_filter( 'rest_request_after_callbacks', $cleanup, 99 );
+				remove_filter( 'rest_post_dispatch', $cleanup, 99 );
+			}
+		};
+		$cleanup  = static function ( $response ) use ( &$callback, &$cleanup ) {
+			remove_action( 'pre_user_query', $callback );
+			remove_filter( 'rest_request_after_callbacks', $cleanup, 99 );
+			remove_filter( 'rest_post_dispatch', $cleanup, 99 );
+			return $response;
 		};
 		add_action( 'pre_user_query', $callback );
+		add_filter( 'rest_request_after_callbacks', $cleanup, 99 );
+		add_filter( 'rest_post_dispatch', $cleanup, 99 );
 	}
 
 	return $prepared_args;

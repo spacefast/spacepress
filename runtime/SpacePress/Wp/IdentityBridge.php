@@ -57,6 +57,31 @@ final class IdentityBridge implements Issuer {
 				);
 			}
 		);
+		// Report SpacePress's open transaction directly so identity joins without probing $wpdb
+		// and avoids caching uncommitted account-status reads. Return null when SpacePress has no
+		// open transaction so raw $wpdb or third-party outer transactions are still detected.
+		add_filter(
+			'sp_identity_in_outer_transaction',
+			static function ( mixed $active ): mixed {
+				return null !== $active ? $active : ( ( Plugin::instance()?->connection()->inTransaction() ?? false ) ? true : null );
+			}
+		);
+		// Account status written inside a SpacePress transaction must invalidate its cache again
+		// when the enclosing transaction commits or rolls back.
+		add_action(
+			'sp_identity_touched_status',
+			static function ( int $uid ): void {
+				$conn = Plugin::instance()?->connection();
+				if ( null === $conn || ! $conn->inTransaction() ) {
+					return;
+				}
+				$clear = static function () use ( $uid ): void {
+					wp_cache_delete( $uid, \SpacePress\Identity\Accounts::STATUS_CACHE_GROUP );
+				};
+				$conn->onRollback( $clear );
+				$conn->afterCommit( $clear );
+			}
+		);
 		// On SpacePress's API a failed Bearer is answered by WpAuth as a problem document; elsewhere identity's error stands.
 		add_filter( 'sp_identity_bearer_error', static fn ( $error ) => Facade::path() !== null ? null : $error );
 	}

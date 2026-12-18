@@ -332,16 +332,19 @@ final class Editing {
 		if ( null === $app || ! empty( $app['content'] ) ) {
 			return true;
 		}
-		return ! empty(
-			get_posts(
-				array(
-					'post_type'    => 'page',
-					'fields'       => 'ids',
-					'numberposts'  => 1,
-					'post_status'  => array( 'publish', 'draft', 'future', 'pending', 'private' ),
-					'post__not_in' => array_values( RoutePages::instance()?->pages() ?? array() ),
-				)
+		$route_pages = array_values( array_unique( array_map( 'intval', RoutePages::instance()?->pages() ?? array() ) ) );
+		$ids         = get_posts(
+			array(
+				'post_type'              => 'page',
+				'fields'                 => 'ids',
+				'numberposts'            => count( $route_pages ) + 1,
+				'post_status'            => array( 'publish', 'draft', 'future', 'pending', 'private' ),
+				'no_found_rows'          => true,
+				'update_post_meta_cache' => false,
+				'update_post_term_cache' => false,
 			)
 		);
+
+		return array() !== array_diff( array_map( 'intval', $ids ), $route_pages );
 	}
 }

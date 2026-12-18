@@ -123,13 +123,24 @@ final class Module {
 
 	/** This site's identity, minted once: base files are keyed by it (§5.4). */
 	public static function siteId(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( function_exists( 'get_option' ) ) {
+			$existing = get_option( self::SITE_OPTION );
+			if ( is_string( $existing ) && '' !== $existing ) {
+				return $existing;
+			}
+		}
 		// add_option() overwrites on a concurrent first boot; the first id written must win.
 		$connection = Plugin::instance()->connection();
 		$options    = $connection->wpdb()->options;
 		$connection->run( "INSERT IGNORE INTO `$options` (option_name, option_value, autoload) VALUES (?, ?, 'off')", array( self::SITE_OPTION, wp_generate_uuid4() ) );
 		$connection->touchOption( self::SITE_OPTION );
+		$value = (string) $connection->run( "SELECT option_value FROM `$options` WHERE option_name = ?", array( self::SITE_OPTION ) )[0]['option_value'];
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			wp_cache_delete( self::SITE_OPTION, 'options' );
+			wp_cache_delete( 'notoptions', 'options' );
+		}
 
-		return (string) $connection->run( "SELECT option_value FROM `$options` WHERE option_name = ?", array( self::SITE_OPTION ) )[0]['option_value'];
+		return $value;
 	}
 
 	public static function describe( array $describe ): array {

@@ -78,8 +78,10 @@ final class Storage {
 		\SpacePress\SystemTables::register(
 			'__sp_jobs',
 			array(
-				"CREATE TABLE IF NOT EXISTS `{prefix}sp__jobs` (`id` CHAR(36) NOT NULL, `job` VARCHAR(191) $text NOT NULL, `input` LONGTEXT NOT NULL, `key` $bytes NULL, `dedupe` $bytes NULL, `state` VARCHAR(16) NOT NULL, `attempts` INT NOT NULL DEFAULT 0, `attempt_token` BIGINT UNSIGNED NOT NULL DEFAULT 0, `runAt` CHAR(24) NOT NULL, `lockedAt` CHAR(24) NULL, `lastError` TEXT NULL, `createdAt` CHAR(24) NOT NULL, `doneAt` CHAR(24) NULL, PRIMARY KEY (`id`), UNIQUE KEY `dedupe` (`job`, `dedupe`), KEY `due` (`state`, `runAt`)) $tail",
+				"CREATE TABLE IF NOT EXISTS `{prefix}sp__jobs` (`id` CHAR(36) NOT NULL, `job` VARCHAR(191) $text NOT NULL, `input` LONGTEXT NOT NULL, `key` $bytes NULL, `dedupe` $bytes NULL, `state` VARCHAR(16) NOT NULL, `attempts` INT NOT NULL DEFAULT 0, `attempt_token` BIGINT UNSIGNED NOT NULL DEFAULT 0, `runAt` CHAR(24) NOT NULL, `lockedAt` CHAR(24) NULL, `lastError` TEXT NULL, `createdAt` CHAR(24) NOT NULL, `doneAt` CHAR(24) NULL, PRIMARY KEY (`id`), UNIQUE KEY `dedupe` (`job`, `dedupe`), KEY `due` (`state`, `runAt`), KEY `stuck` (`state`, `lockedAt`, `id`), KEY `created` (`state`, `createdAt`, `id`)) $tail",
 				'ALTER TABLE `{prefix}sp__jobs` ADD COLUMN `attempt_token` BIGINT UNSIGNED NOT NULL DEFAULT 0',
+				'ALTER TABLE `{prefix}sp__jobs` ADD KEY `stuck` (`state`, `lockedAt`, `id`)',
+				'ALTER TABLE `{prefix}sp__jobs` ADD KEY `created` (`state`, `createdAt`, `id`)',
 			)
 		);
 		\SpacePress\SystemTables::register(

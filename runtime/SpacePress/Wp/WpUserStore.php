@@ -275,8 +275,30 @@ final class WpUserStore implements Store {
 		// An author slug unique among users, with core's own `-2` suffixes (wp_insert_user's rule).
 		$base     = mb_substr( sanitize_title( $login ), 0, 50 );
 		$nicename = $base;
-		for ( $n = 2; $db->run( "SELECT ID FROM `{$wpdb->users}` WHERE user_nicename = ? AND ID <> ? LIMIT 1", array( $nicename, $id ) ) !== array(); $n++ ) {
-			$nicename = mb_substr( $base, 0, 49 - strlen( (string) $n ) ) . '-' . $n;
+		if ( $db->run( "SELECT ID FROM `{$wpdb->users}` WHERE user_nicename = ? AND ID <> ? LIMIT 1", array( $base, $id ) ) !== array() ) {
+			$prefix_cap = 500;
+			$prefix     = mb_strlen( $base ) <= 45 ? $base . '-' : mb_substr( $base, 0, 45 );
+			$rows       = $db->run(
+				"SELECT user_nicename FROM `{$wpdb->users}` WHERE user_nicename LIKE ? AND ID <> ? LIMIT " . $prefix_cap,
+				array( $wpdb->esc_like( $prefix ) . '%', $id )
+			);
+			$taken      = array();
+			foreach ( $rows as $row ) {
+				if ( isset( $row['user_nicename'] ) ) {
+					$taken[ strtolower( (string) $row['user_nicename'] ) ] = true;
+				}
+			}
+			$exhaustive = count( $rows ) < $prefix_cap;
+			for ( $n = 2; ; $n++ ) {
+				$candidate = mb_substr( $base, 0, 49 - strlen( (string) $n ) ) . '-' . $n;
+				if ( isset( $taken[ strtolower( $candidate ) ] ) ) {
+					continue;
+				}
+				if ( $exhaustive || $db->run( "SELECT ID FROM `{$wpdb->users}` WHERE user_nicename = ? AND ID <> ? LIMIT 1", array( $candidate, $id ) ) === array() ) {
+					$nicename = $candidate;
+					break;
+				}
+			}
 		}
 		$db->run( "UPDATE `{$wpdb->users}` SET user_login = ?, user_nicename = ? WHERE ID = ?", array( $login, $nicename, $id ) );
 		clean_user_cache( $id );

@@ -108,9 +108,10 @@ final class WpPostStore implements Store {
 	// ================================================================ reads
 
 	public function source( string $collection ): Source {
-		$use_shadow = $this->shadow->is_ready( $collection );
-		$key        = $this->db->prefix() . ':' . $collection . ( $this->trashVisible ? ':trash' : '' ) . ( $use_shadow ? ':shadow' : ':meta' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		$source     = $this->sources[ $key ] ??= $this->build_source( $collection, $this->trashVisible, $use_shadow ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$use_shadow    = $this->shadow->is_ready( $collection );
+		$use_utc_order = self::uses_utc_post_date_order();
+		$key           = $this->db->prefix() . ':' . $collection . ( $this->trashVisible ? ':trash' : '' ) . ( $use_shadow ? ':shadow' : ':meta' ) . ( $use_utc_order ? ':utc' : ':tz' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$source        = $this->sources[ $key ] ??= $this->build_source( $collection, $this->trashVisible, $use_shadow, $use_utc_order ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		if ( ( $this->auto_draft[0] ?? null ) === $collection ) {
 			$type  = addslashes( $this->schema->collection( $collection )['wp']['postType'] );
 			$draft = "{a}.post_type = '$type' AND {a}.post_status = 'auto-draft' AND {a}.ID = " . $this->auto_draft[1];
@@ -221,11 +222,60 @@ final class WpPostStore implements Store {
 		return $this->visibility[ $key ] = $this->password_guards( $collection, $viewer, $spec, $forSelect ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Keep the assignment and its test together. Preserve the existing PHP variable name.
 	}
 
+	/**
+	 * Explicit positive post statuses for SpacePress visibility scans so MySQL can use the
+	 * `type_status_date (post_type, post_status, post_date, ID)` index instead of `NOT IN (...)`.
+	 *
+	 * @return list<string>
+	 */
+	private static function visible_post_statuses( bool $include_trash ): array {
+		$excluded = $include_trash
+			? array( 'auto-draft', 'inherit', self::STAGED_STATUS, 'request-pending', 'request-confirmed', 'request-failed', 'request-completed' )
+			: array( 'trash', 'auto-draft', 'inherit', self::STAGED_STATUS, 'request-pending', 'request-confirmed', 'request-failed', 'request-completed' );
+		$statuses = function_exists( 'get_post_stati' )
+			? array_values( array_diff( array_values( get_post_stati( array(), 'names' ) ), $excluded ) )
+			: array();
+		if ( array() === $statuses ) {
+			$statuses = array( 'publish', 'future', 'draft', 'pending', 'private' );
+			if ( $include_trash ) {
+				$statuses[] = 'trash';
+			}
+		}
+
+		return $statuses;
+	}
+
+	/** Whether WordPress stores identical local and GMT timestamps (UTC site timezone). */
+	private static function is_utc_site(): bool {
+		if ( ! function_exists( 'get_option' ) ) {
+			return false;
+		}
+		$tz = (string) get_option( 'timezone_string', '' );
+
+		return 'UTC' === $tz || 'Etc/UTC' === $tz || ( '' === $tz && 0.0 === (float) get_option( 'gmt_offset', 0 ) );
+	}
+
+	/**
+	 * Whether published-post date ordering may sort directly on `{a}.post_date` to use
+	 * `wp_posts.type_status_date (post_type, post_status, post_date, ID)`. Enabled automatically on
+	 * UTC-from-birth managed hosts ({@see Runtime::managed()}) and opt-in for self-hosted sites via
+	 * `spacepress_utc_post_date_order` so sites that switched timezone after creating posts keep
+	 * ordering by `post_date_gmt`.
+	 */
+	private static function uses_utc_post_date_order(): bool {
+		$default = Runtime::managed() && self::is_utc_site();
+		if ( function_exists( 'apply_filters' ) ) {
+			return (bool) apply_filters( 'spacepress_utc_post_date_order', $default );
+		}
+
+		return $default;
+	}
+
 	/** @return list<array|\SpacePress\SqlPredicate> the password-protection guards of a post kind for $viewer */
 	private function password_guards( string $collection, \SpacePress\Viewer $viewer, array $spec, bool $forSelect ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$statusFilter = $this->trashVisible // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP variable name. Preserve the existing PHP property name.
-			? "post_status NOT IN ('auto-draft', 'inherit')"
-			: "post_status NOT IN ('trash', 'auto-draft', 'inherit')";
+		$statuses     = self::visible_post_statuses( $this->trashVisible ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		$status_in    = implode( ', ', array_fill( 0, count( $statuses ), '?' ) );
+		$statusFilter = "post_status IN ($status_in)"; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$type         = (string) $spec['wp']['postType'];
 		if ( null === $viewer->user ) {
 			$guard = $this->password_guard( $collection, $viewer, $spec );
@@ -236,7 +286,7 @@ final class WpPostStore implements Store {
 			$hidden = $this->db->run(
 				'SELECT 1 FROM `' . $this->db->wpdb()->posts . '` p WHERE p.post_type = ? AND p.' . $statusFilter . ' AND NOT (' // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				. str_replace( '{a}', 'p', $guard->sql ) . ') LIMIT 1',
-				array( $type, ...$guard->params ),
+				array( $type, ...$statuses, ...$guard->params ),
 			);
 			return array() === $hidden ? array() : array( $guard );
 		}
@@ -258,7 +308,7 @@ final class WpPostStore implements Store {
 		$acceptedPasswords = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$posts             = $this->db->run(
 			'SELECT ID, post_password FROM `' . $this->db->wpdb()->posts . '` WHERE post_type = ? AND ' . $statusFilter . " AND NOT ((post_password = '' AND LENGTH(post_password) = 0) OR (post_password = '0' AND LENGTH(post_password) = 1))", // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			array( $type ),
+			array( $type, ...$statuses ),
 		);
 		if ( array() === $posts && null !== $stamp ) {
 			wp_cache_set( $key, $stamp, 'posts', 5 * MINUTE_IN_SECONDS );
@@ -331,10 +381,12 @@ final class WpPostStore implements Store {
 					);
 				} else {
 					$limit     = self::MAX_PASSWORD_HASH_CHECKS;
+					$statuses  = self::visible_post_statuses( $this->trashVisible ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					$status_in = implode( ', ', array_fill( 0, count( $statuses ), '?' ) );
 					$passwords = $this->db->run(
-						'SELECT DISTINCT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE post_type = ? AND HEX(post_password) NOT IN (?, ?)'
+						'SELECT DISTINCT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE post_type = ? AND post_status IN (' . $status_in . ') AND HEX(post_password) NOT IN (?, ?)'
 						. ( null === $scope ? ' LIMIT ' . $limit : ' AND ID IN (' . $scope['sql'] . ') LIMIT ' . $limit . $this->dialect->writeLock() ),
-						array( $spec['wp']['postType'], '', '30', ...( $scope['params'] ?? array() ) ),
+						array( $spec['wp']['postType'], ...$statuses, '', '30', ...( $scope['params'] ?? array() ) ),
 					);
 				}
 				foreach ( $passwords as $row ) {
@@ -477,7 +529,7 @@ final class WpPostStore implements Store {
 		return $this->check_cookie_hex( strtoupper( bin2hex( $password ) ), $hash );
 	}
 
-	private function build_source( string $collection, bool $includeDeleted = false, bool $use_shadow = false ): Source { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	private function build_source( string $collection, bool $includeDeleted = false, bool $use_shadow = false, bool $is_utc = false ): Source { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$spec         = $this->schema->collection( $collection );
 		$postmeta     = $this->db->wpdb()->postmeta;
 		$prefix       = $spec['wp']['metaPrefix'];
@@ -554,7 +606,7 @@ final class WpPostStore implements Store {
 					'',
 					'',
 					null,
-					'',
+					$is_utc ? '{a}.post_date' : '',
 					"CASE WHEN {a}.post_date_gmt <> '0000-00-00 00:00:00' THEN " . $this->dialect->isoTimestamp( '{a}.post_date_gmt' ) . ' ELSE ' . str_replace( '.000Z', '.000L', $this->dialect->isoTimestamp( '{a}.post_date' ) ) . ' END',
 				),
 				$system && 'updatedAt' === $col => new ColumnRef(
@@ -600,7 +652,7 @@ final class WpPostStore implements Store {
 					'',
 					'',
 					null,
-					'{a}.post_date_gmt',
+					$is_utc ? '{a}.post_date' : '{a}.post_date_gmt',
 				),
 				'integer' === $type, 'media' === $type, 'file' === $type => new ColumnRef( $v, $m( $col ), "CAST($v AS SIGNED)", 'scalar' ),
 				'real' === $type => new ColumnRef( $v, $m( $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
@@ -1512,8 +1564,8 @@ final class WpPostStore implements Store {
 		if ( null === $pks ) {
 			$rows = $this->db->run(
 				"SELECT r.post_parent, r.ID, r.post_name FROM `$posts` r JOIN `$posts` p ON p.ID = r.post_parent"
-				. " WHERE r.post_type = 'revision' AND (r.post_name LIKE ? OR r.post_name LIKE ?) AND p.post_type = ? ORDER BY r.ID",
-				array( '%' . self::STAGED_SUFFIX, '%' . self::PROPOSAL_SUFFIX, $this->schema->collection( (string) $collection )['wp']['postType'] ),
+				. " WHERE r.post_type = 'revision' AND r.post_status = ? AND (r.post_name LIKE ? OR r.post_name LIKE ?) AND p.post_type = ? ORDER BY r.ID",
+				array( self::STAGED_STATUS, '%' . self::STAGED_SUFFIX, '%' . self::PROPOSAL_SUFFIX, $this->schema->collection( (string) $collection )['wp']['postType'] ),
 			);
 		} elseif ( array() === $pks ) {
 			return array();

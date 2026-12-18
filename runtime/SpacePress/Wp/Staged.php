@@ -52,13 +52,31 @@ final class Staged {
 	private const PREVIEW_MAX_TTL = 86400;
 
 	private static bool $registered = false;
+	/** @var array<string, true> post types with staged versions enabled */
+	private static array $enabled_types = array();
+	/** @var list<int> post IDs seen on the latest matching `the_posts` call, prefetched lazily on first `restLinks()` */
+	private static array $pending_link_ids = array();
+	/** @var array<int, list<int>> parent post ID => hidden retired staged revision IDs */
+	private static array $hidden_revisions = array();
+	/** @var array<int, ?int> parent post ID => latest non-staged, non-autosave revision ID */
+	private static array $latest_revisions = array();
+	private static int $links_gen          = -1;
+	/** @var array<string, bool> per-request memo for `CoreAccess::hasAny($collection, 'update', $viewer)` */
+	private static array $has_any_cache = array();
+	private static int $has_any_gen     = -1;
 
 	public static function register( Plugin $plugin ): void {
+		self::$enabled_types = array();
 		foreach ( $plugin->schema->collections() as $spec ) {
 			if ( self::enabled( $spec ) ) {
+				$post_type                         = (string) $spec['wp']['postType'];
+				self::$enabled_types[ $post_type ] = true;
 				// After core added its links and CoreAccess stripped the response.
-				add_filter( 'rest_prepare_' . $spec['wp']['postType'], array( self::class, 'restLinks' ), PHP_INT_MAX, 2 );
+				add_filter( 'rest_prepare_' . $post_type, array( self::class, 'restLinks' ), PHP_INT_MAX, 2 );
 			}
+		}
+		if ( array() !== self::$enabled_types ) {
+			add_filter( 'the_posts', array( self::class, 'captureLinkBatch' ), 10, 2 );
 		}
 		add_action( self::CRON, array( self::class, 'due' ), 10, 1 );
 		// Internal, as core's `auto-draft`: a query for `any` status (get_children's default) skips it.
@@ -797,6 +815,85 @@ final class Staged {
 		}
 	}
 
+	/** Record post IDs from a list query so `restLinks()` batch-prefetches staged revisions once per page. */
+	public static function captureLinkBatch( mixed $posts, mixed $query = null ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Staged camelCase public API.
+		if ( ! is_array( $posts ) || count( $posts ) <= 1 || count( $posts ) > 100 || ! $query instanceof \WP_Query ) {
+			return $posts;
+		}
+		$type = $query->get( 'post_type' );
+		if ( is_array( $type ) && 1 === count( $type ) ) {
+			$type = reset( $type );
+		}
+		if ( ! is_string( $type ) || ! isset( self::$enabled_types[ $type ] ) ) {
+			return $posts;
+		}
+		$ids = array();
+		foreach ( $posts as $post ) {
+			if ( $post instanceof \WP_Post && isset( self::$enabled_types[ $post->post_type ] ) ) {
+				$ids[] = (int) $post->ID;
+			}
+		}
+		if ( count( $ids ) > 1 ) {
+			$gen = CoreAccess::generation();
+			if ( self::$links_gen !== $gen ) {
+				self::$hidden_revisions = array();
+				self::$latest_revisions = array();
+				self::$links_gen        = $gen;
+			}
+			self::$pending_link_ids = array_values( array_unique( $ids ) );
+		}
+
+		return $posts;
+	}
+
+	/**
+	 * Batch-prefetch hidden staged revision IDs (and latest non-staged revision IDs for parents that
+	 * have any) for all posts in the current REST list page.
+	 *
+	 * @param list<int> $ids
+	 */
+	private static function prefetch_link_revisions( CompositeStore $store, array $ids ): void {
+		$wpdb         = $store->db->wpdb();
+		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '?' ) );
+		$rows         = $store->db->run(
+			"SELECT r.post_parent, r.ID FROM `{$wpdb->posts}` r JOIN `{$wpdb->postmeta}` m ON m.post_id = r.ID AND m.meta_key = ? WHERE r.post_parent IN ($placeholders) AND r.post_type = 'revision' AND r.post_status = 'inherit'",
+			array( self::META, ...$ids ),
+		);
+		$by_parent    = array_fill_keys( $ids, array() );
+		$all_hidden   = array();
+		foreach ( $rows as $row ) {
+			$parent                 = (int) $row['post_parent'];
+			$rid                    = (int) $row['ID'];
+			$by_parent[ $parent ][] = $rid;
+			$all_hidden[]           = $rid;
+		}
+		$with_hidden = array();
+		foreach ( $by_parent as $parent => $hidden ) {
+			self::$hidden_revisions[ $parent ] = $hidden;
+			if ( array() !== $hidden ) {
+				$with_hidden[] = $parent;
+			}
+		}
+		if ( array() === $with_hidden ) {
+			return;
+		}
+		$parent_in = implode( ', ', array_fill( 0, count( $with_hidden ), '?' ) );
+		$hidden_in = implode( ', ', array_fill( 0, count( $all_hidden ), '?' ) );
+		$latest    = $store->db->run(
+			"SELECT post_parent, ID FROM `{$wpdb->posts}` WHERE post_parent IN ($parent_in) AND post_type = 'revision' AND post_status = 'inherit' AND post_name NOT LIKE CONCAT(post_parent, '-autosave%') AND ID NOT IN ($hidden_in) ORDER BY post_parent ASC, post_date DESC, ID DESC",
+			array( ...$with_hidden, ...$all_hidden ),
+		);
+		foreach ( $with_hidden as $parent ) {
+			self::$latest_revisions[ $parent ] = null;
+		}
+		foreach ( $latest as $row ) {
+			$parent = (int) $row['post_parent'];
+			if ( null === self::$latest_revisions[ $parent ] ) {
+				self::$latest_revisions[ $parent ] = (int) $row['ID'];
+			}
+		}
+	}
+
 	/**
 	 * Core's REST links count every revision of a post and name the newest one, for every reader.
 	 * Staged revisions, current or retired, are left out of both, so a reader can't tell that one
@@ -809,19 +906,37 @@ final class Staged {
 		if ( ! $store instanceof CompositeStore ) {
 			return $response;
 		}
+		$gen = CoreAccess::generation();
+		if ( self::$links_gen !== $gen ) {
+			self::$hidden_revisions = array();
+			self::$latest_revisions = array();
+			self::$pending_link_ids = array();
+			self::$links_gen        = $gen;
+		}
+		if ( array() !== self::$pending_link_ids && in_array( (int) $post->ID, self::$pending_link_ids, true ) ) {
+			$batch                  = array_values( array_filter( self::$pending_link_ids, static fn ( int $id ): bool => ! array_key_exists( $id, self::$hidden_revisions ) ) );
+			self::$pending_link_ids = array();
+			if ( array() !== $batch ) {
+				self::prefetch_link_revisions( $store, $batch );
+			}
+		}
 		// Retired staged revisions keep their `_sp_staged` record. None was a version readers saw.
 		// Core counts only `inherit` revisions, which already excludes the current staged version.
-		$wpdb   = $store->db->wpdb();
-		$hidden = array_map(
-			'intval',
-			array_column(
-				$store->db->run(
-					"SELECT r.ID FROM `{$wpdb->posts}` r JOIN `{$wpdb->postmeta}` m ON m.post_id = r.ID AND m.meta_key = ? WHERE r.post_parent = ? AND r.post_type = 'revision' AND r.post_status = 'inherit'",
-					array( self::META, $post->ID ),
-				),
-				'ID'
-			)
-		);
+		$wpdb = $store->db->wpdb();
+		if ( array_key_exists( (int) $post->ID, self::$hidden_revisions ) ) {
+			$hidden = self::$hidden_revisions[ (int) $post->ID ];
+		} else {
+			$hidden = array_map(
+				'intval',
+				array_column(
+					$store->db->run(
+						"SELECT r.ID FROM `{$wpdb->posts}` r JOIN `{$wpdb->postmeta}` m ON m.post_id = r.ID AND m.meta_key = ? WHERE r.post_parent = ? AND r.post_type = 'revision' AND r.post_status = 'inherit'",
+						array( self::META, $post->ID ),
+					),
+					'ID'
+				)
+			);
+		}
 		if ( array() === $hidden ) {
 			return $response;
 		}
@@ -829,11 +944,15 @@ final class Staged {
 		$response->remove_link( 'version-history' );
 		$response->remove_link( 'predecessor-version' );
 		$response->add_link( 'version-history', (string) $history['href'], array( 'count' => $count ) );
-		$latest = $store->db->run(
-			"SELECT ID FROM `{$wpdb->posts}` WHERE post_parent = ? AND post_type = 'revision' AND post_status = 'inherit' AND post_name NOT LIKE ?"
-			. ' AND ID NOT IN (' . implode( ', ', array_fill( 0, count( $hidden ), '?' ) ) . ') ORDER BY post_date DESC, ID DESC LIMIT 1',
-			array( $post->ID, '%autosave%', ...$hidden ),
-		)[0]['ID'] ?? null;
+		if ( array_key_exists( (int) $post->ID, self::$latest_revisions ) ) {
+			$latest = self::$latest_revisions[ (int) $post->ID ];
+		} else {
+			$latest = $store->db->run(
+				"SELECT ID FROM `{$wpdb->posts}` WHERE post_parent = ? AND post_type = 'revision' AND post_status = 'inherit' AND post_name NOT LIKE ?"
+				. ' AND ID NOT IN (' . implode( ', ', array_fill( 0, count( $hidden ), '?' ) ) . ') ORDER BY post_date DESC, ID DESC LIMIT 1',
+				array( $post->ID, $wpdb->esc_like( "{$post->ID}-autosave" ) . '%', ...$hidden ),
+			)[0]['ID'] ?? null;
+		}
 		if ( null !== $latest ) {
 			$response->add_link( 'predecessor-version', (string) $history['href'] . '/' . (int) $latest, array( 'id' => (int) $latest ) );
 		}
@@ -993,7 +1112,20 @@ final class Staged {
 				return true; // a rule that needs the write's data to answer: offered, and each run decides
 			}
 			// Offered when the rule allows outright, or its filter covers at least one row now.
-			return true === $r || ( is_array( $r ) && CoreAccess::hasAny( $collection, 'update', $viewer ) );
+			if ( true === $r ) {
+				return true;
+			}
+			if ( ! is_array( $r ) ) {
+				return false;
+			}
+			$gen = CoreAccess::generation();
+			if ( self::$has_any_gen !== $gen ) {
+				self::$has_any_cache = array();
+				self::$has_any_gen   = $gen;
+			}
+			$key = $collection . ':' . serialize( $viewer->user );
+
+			return self::$has_any_cache[ $key ] ??= CoreAccess::hasAny( $collection, 'update', $viewer );
 		}
 
 		return true;

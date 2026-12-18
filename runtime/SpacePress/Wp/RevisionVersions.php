@@ -40,7 +40,7 @@ final class RevisionVersions {
 				AND p.post_name NOT LIKE %s ORDER BY p.post_date DESC, p.ID DESC LIMIT 5",
 				self::KEY,
 				$post->ID,
-				'%' . $wpdb->esc_like( "$post->ID-autosave" ) . '%'
+				$wpdb->esc_like( "$post->ID-autosave" ) . '%'
 			)
 		);
 		$dates = array();

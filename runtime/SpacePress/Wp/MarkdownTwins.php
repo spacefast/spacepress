@@ -192,7 +192,7 @@ final class MarkdownTwins {
 			}
 			$entries = array();
 			for ( $page = 1; $page <= self::LLMS_BATCHES; ++$page ) {
-				$posts = get_posts(
+				$posts   = get_posts(
 					array(
 						'post_type'   => $type->name,
 						'post_status' => 'publish',
@@ -208,8 +208,9 @@ final class MarkdownTwins {
 						),
 					)
 				);
+				$visible = self::batch_visible( $posts );
 				foreach ( $posts as $post ) {
-					$entry = self::entry( $post );
+					$entry = self::entry( $post, $visible );
 					if ( null !== $entry ) {
 						$entries[] = $entry;
 						if ( count( $entries ) === self::LLMS_LIMIT ) {
@@ -245,11 +246,12 @@ final class MarkdownTwins {
 			}
 			$terms   = get_terms(
 				array(
-					'taxonomy'   => $taxonomy->name,
-					'hide_empty' => true,
-					'number'     => self::LLMS_LIMIT,
-					'orderby'    => 'count',
-					'order'      => 'DESC',
+					'taxonomy'               => $taxonomy->name,
+					'hide_empty'             => true,
+					'number'                 => self::LLMS_LIMIT,
+					'orderby'                => 'count',
+					'order'                  => 'DESC',
+					'update_term_meta_cache' => false,
 				)
 			);
 			$entries = array();
@@ -281,8 +283,8 @@ final class MarkdownTwins {
 	 */
 	public static function export( int $after = 0 ): array {
 		self::anonymous();
-		$types = array_values( array_diff( get_post_types( array( 'public' => true ) ), array( 'attachment' ) ) );
-		$found = array() === $types ? array() : get_posts(
+		$types   = array_values( array_diff( get_post_types( array( 'public' => true ) ), array( 'attachment' ) ) );
+		$found   = array() === $types ? array() : get_posts(
 			array(
 				'post_type'        => $types,
 				'post_status'      => 'publish',
@@ -293,11 +295,13 @@ final class MarkdownTwins {
 				'sp_export_after'  => $after,
 			)
 		);
-		$more  = count( $found ) > self::EXPORT_PAGE;
-		$pages = array();
-		foreach ( array_slice( $found, 0, self::EXPORT_PAGE ) as $post ) {
+		$more    = count( $found ) > self::EXPORT_PAGE;
+		$slice   = array_slice( $found, 0, self::EXPORT_PAGE );
+		$visible = self::batch_visible( $slice );
+		$pages   = array();
+		foreach ( $slice as $post ) {
 			$url = (string) get_permalink( $post );
-			if ( ! self::has_twin( $post ) || self::guarded( $url, $post->post_type ) ) {
+			if ( ! self::has_twin( $post, $visible ) || self::guarded( $url, $post->post_type ) ) {
 				continue;
 			}
 			$markdown = '' === $post->post_password ? self::post( $post ) : '# ' . self::plain( $post->post_title ) . "\n\nThis content is password protected.\n";
@@ -618,9 +622,13 @@ final class MarkdownTwins {
 		return self::plain( (string) get_the_archive_title() );
 	}
 
-	/** `- [Title](twin): summary`; a password-protected post shows its title only. */
-	private static function entry( \WP_Post $post ): ?string {
-		if ( ! self::has_twin( $post ) ) {
+	/**
+	 * `- [Title](twin): summary`; a password-protected post shows its title only.
+	 *
+	 * @param ?array<string, array<int, true>> $visible prechecked SpacePress visibility map per collection
+	 */
+	private static function entry( \WP_Post $post, ?array $visible = null ): ?string {
+		if ( ! self::has_twin( $post, $visible ) ) {
 			return null;
 		}
 		$url = (string) get_permalink( $post );
@@ -721,11 +729,71 @@ final class MarkdownTwins {
 	}
 
 	/**
+	 * Batch-check anonymous read visibility for SpacePress posts in one `findMany` per collection,
+	 * avoiding N+1 `CoreAccess::covers()` calls across `/llms.txt` and `/markdown-export.json`.
+	 *
+	 * @param list<\WP_Post> $posts
+	 * @return array<string, array<int, true>> collection => set of readable post IDs
+	 */
+	private static function batch_visible( array $posts ): array {
+		$plugin = Plugin::instance();
+		if ( null === $plugin || array() === $posts ) {
+			return array();
+		}
+		$by_kind = array();
+		foreach ( $posts as $post ) {
+			if ( ! $post instanceof \WP_Post || ! is_post_publicly_viewable( $post ) ) {
+				continue;
+			}
+			$kind = CoreAccess::collection( $post->post_type );
+			if ( null !== $kind ) {
+				$by_kind[ $kind ][] = (int) $post->ID;
+			}
+		}
+		$visible = array();
+		$visitor = new \SpacePress\Viewer( null );
+		$db      = $plugin->db();
+		foreach ( $by_kind as $kind => $ids ) {
+			$ids              = array_values( array_unique( $ids ) );
+			$visible[ $kind ] = array();
+			$spec             = $plugin->schema->collection( $kind );
+			$pk               = (string) ( $spec['primaryKey'] ?? 'id' );
+			$locale           = \SpacePress\Locale\Module::localized( $kind ) ? array( 'locale' => '*' ) : array();
+			try {
+				$rows = $db->findMany(
+					$kind,
+					array(
+						'columns' => array( $pk => true ),
+						'where'   => array( $pk => array( 'in' => $ids ) ),
+						'limit'   => count( $ids ),
+					) + $locale,
+					$visitor
+				);
+			} catch ( \SpacePress\HttpError ) {
+				$rows = array();
+			}
+			$allowed = array();
+			foreach ( $rows as $row ) {
+				$id                      = (int) $row[ $pk ];
+				$visible[ $kind ][ $id ] = true;
+				$allowed[]               = $id;
+			}
+			if ( array() !== $allowed ) {
+				CoreAccess::readable( $kind, $allowed, $visitor );
+			}
+		}
+
+		return $visible;
+	}
+
+	/**
 	 * Whether a post has a twin, so whether anything may link one: publicly viewable, and not refused
 	 * by `sp_markdown_twin`, which lets a plugin that renders the URL itself (the pages add-on's code
 	 * Pages) say the stored post is not what the URL shows.
+	 *
+	 * @param ?array<string, array<int, true>> $visible prechecked SpacePress visibility map per collection
 	 */
-	private static function has_twin( \WP_Post $post ): bool {
+	private static function has_twin( \WP_Post $post, ?array $visible = null ): bool {
 		if ( ! is_post_publicly_viewable( $post ) || ! apply_filters( 'sp_markdown_twin', true, $post ) ) {
 			return false;
 		}
@@ -733,7 +801,11 @@ final class MarkdownTwins {
 		// and never under a page that isn't published.
 		$kind = CoreAccess::collection( $post->post_type );
 		if ( null !== $kind ) {
-			return CoreAccess::covers( $kind, 'read', $post->ID, new \SpacePress\Viewer( null ) ) && KindUrls::published( $post );
+			$readable = null !== $visible && array_key_exists( $kind, $visible )
+				? isset( $visible[ $kind ][ (int) $post->ID ] )
+				: CoreAccess::covers( $kind, 'read', $post->ID, new \SpacePress\Viewer( null ) );
+
+			return $readable && KindUrls::published( $post );
 		}
 
 		return true;

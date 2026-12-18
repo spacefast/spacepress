@@ -16,6 +16,40 @@
  */
 class SpacePress_Admin_REST_Attachments_Controller extends WP_REST_Attachments_Controller {
 	/**
+	 * Retrieves a collection of attachments, priming parent post caches in bulk and
+	 * guaranteeing any temporary query filters are removed after execution.
+	 *
+	 * @param WP_REST_Request $request Full details about the request.
+	 * @return WP_REST_Response|WP_Error Response object on success, or WP_Error object on failure.
+	 */
+	public function get_items( $request ) {
+		$prime_parents = static function ( $posts ) {
+			if ( ! is_array( $posts ) || empty( $posts ) ) {
+				return $posts;
+			}
+			$parent_ids = array();
+			foreach ( $posts as $post ) {
+				if ( $post instanceof WP_Post && ! empty( $post->post_parent ) ) {
+					$parent_ids[] = (int) $post->post_parent;
+				}
+			}
+			$parent_ids = array_values( array_unique( $parent_ids ) );
+			if ( ! empty( $parent_ids ) ) {
+				_prime_post_caches( $parent_ids, false, false );
+			}
+			return $posts;
+		};
+
+		add_filter( 'posts_results', $prime_parents );
+		try {
+			return parent::get_items( $request );
+		} finally {
+			remove_filter( 'posts_results', $prime_parents );
+			remove_filter( 'posts_orderby', array( $this, 'orderby_mime_type' ), 10 );
+		}
+	}
+
+	/**
 	 * Determines the allowed query_vars for a get_items() response and
 	 * prepares for WP_Query.
 	 *
@@ -79,11 +113,24 @@ class SpacePress_Admin_REST_Attachments_Controller extends WP_REST_Attachments_C
 		 * When multiple attachments have the same post_date, add ID as secondary sort to guarantee consistent ordering.
 		 * Note: this is to circumvent a bug that is currently being tracked in https://core.trac.wordpress.org/ticket/44349.
 		 */
-		if ( ! empty( $query_args['orderby'] ) ) {
+		if ( ! empty( $query_args['orderby'] ) && ! in_array( $query_args['orderby'], array( 'none', 'rand' ), true ) ) {
+			$order = 'ASC' === strtoupper( (string) ( $query_args['order'] ?? '' ) ) ? 'ASC' : 'DESC';
 			if ( is_array( $query_args['orderby'] ) ) {
-				$query_args['orderby']['ID'] = 'DESC';
-			} else {
-				$query_args['orderby'] .= ', ID DESC';
+				if ( ! isset( $query_args['orderby']['ID'] ) ) {
+					$query_args['orderby']['ID'] = $order;
+				}
+			} elseif ( is_string( $query_args['orderby'] ) ) {
+				$parts   = preg_split( '/\s+/', trim( $query_args['orderby'] ) );
+				$orderby = array();
+				foreach ( (array) $parts as $part ) {
+					if ( '' !== $part ) {
+						$orderby[ $part ] = $order;
+					}
+				}
+				if ( ! isset( $orderby['ID'] ) ) {
+					$orderby['ID'] = $order;
+				}
+				$query_args['orderby'] = $orderby;
 			}
 		}
 
@@ -107,7 +154,7 @@ class SpacePress_Admin_REST_Attachments_Controller extends WP_REST_Attachments_C
 		if ( ( is_string( $query_orderby ) && strpos( $query_orderby, 'post_mime_type' ) !== false ) ||
 			( is_array( $query_orderby ) && array_key_exists( 'post_mime_type', $query_orderby ) ) ) {
 			global $wpdb;
-			$order = $query->get( 'order' );
+			$order = 'ASC' === strtoupper( (string) $query->get( 'order' ) ) ? 'ASC' : 'DESC';
 
 			/*
 			 * Ensure deterministic ordering to prevent duplicate records across pages.

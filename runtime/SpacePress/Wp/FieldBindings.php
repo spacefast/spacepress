@@ -23,6 +23,11 @@ final class FieldBindings {
 	private const BINDABLE_TYPES = array( 'text', 'url', 'email', 'date', 'integer', 'real', 'number' );
 	private const WRITABLE_TYPES = array( 'text', 'url', 'email' );
 
+	/** @var array<string, array{0: ?array, 1: array<string, mixed>, 2: list<string>}> per-request memoized row reads + cache dependencies */
+	private static array $rows  = array();
+	private static int $row_gen = -1;
+	private static bool $hooked = false;
+
 	/**
 	 * The canvas route already checks read_post and edit_post for this record.
 	 * A media selection replaces the whole group, so every member must be editable.
@@ -101,6 +106,25 @@ final class FieldBindings {
 			)
 		);
 		add_action( 'enqueue_block_editor_assets', array( self::class, 'enqueue' ) );
+		self::hook_invalidation();
+	}
+
+	private static function hook_invalidation(): void {
+		if ( self::$hooked ) {
+			return;
+		}
+		self::$hooked = true;
+		add_action(
+			'clean_post_cache',
+			static function (): void {
+				self::$rows = array();
+			}
+		);
+		\SpacePress\Extensions::onWritten(
+			static function (): void {
+				self::$rows = array();
+			}
+		);
 	}
 
 	/** Editor assets are shared across documents. Send schema only, with no row values. */
@@ -159,9 +183,31 @@ final class FieldBindings {
 		}
 
 		// The same read as the app, including row filters, field access and cache dependencies.
-		try {
-			$row = $plugin->db()->findFirst( $collection, array( 'where' => array( $spec['primaryKey'] => $post->ID ) ), $viewer );
-		} catch ( HttpError ) {
+		self::hook_invalidation();
+		$gen = CoreAccess::generation();
+		if ( self::$row_gen !== $gen ) {
+			self::$rows    = array();
+			self::$row_gen = $gen;
+		}
+		$cache_key = (int) get_current_blog_id() . ':' . $collection . ':' . $post->ID . ':' . serialize( array( $viewer->user, $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null ) );
+		if ( ! array_key_exists( $cache_key, self::$rows ) ) {
+			$reads = array();
+			$also  = array();
+			try {
+				$found = \SpacePress\Render\Reads::during(
+					static fn (): ?array => $plugin->db()->findFirst( $collection, array( 'where' => array( $spec['primaryKey'] => $post->ID ) ), $viewer ),
+					$reads,
+					$also
+				);
+			} catch ( HttpError ) {
+				$found = null;
+			}
+			self::$rows[ $cache_key ] = array( $found, $reads, $also );
+		} else {
+			\SpacePress\Render\Reads::replay( self::$rows[ $cache_key ][1], self::$rows[ $cache_key ][2] );
+		}
+		$row = self::$rows[ $cache_key ][0];
+		if ( null === $row ) {
 			return null;
 		}
 		$raw = $row[ $key ] ?? null;

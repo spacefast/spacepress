@@ -524,8 +524,19 @@ final class Plugin {
 
 	public function connection(): Connection {
 		global $wpdb;
+		if ( null === $this->connection ) {
+			$this->connection = new Connection( $wpdb, $this->requireWritableStorage( ... ) );
+			$cache_key        = $this->storage_verified_cache_key();
+			$this->connection->on_schema_invalidate(
+				static function () use ( $cache_key ): void {
+					if ( function_exists( 'wp_cache_delete' ) ) {
+						wp_cache_delete( $cache_key, 'spacepress' );
+					}
+				}
+			);
+		}
 
-		return $this->connection ??= new Connection( $wpdb, $this->requireWritableStorage( ... ) );
+		return $this->connection;
 	}
 
 	/** A URL inside the app plugin's directory (its compiled client modules). */
@@ -985,6 +996,7 @@ final class Plugin {
 		// A record of a passing storage check let writes reach a table converted to MyISAM outside
 		// SpacePress; none is kept any more, and a site that has one drops it here.
 		delete_option( 'sp_' . $this->schema->name() . '_storage_ok' );
+		wp_cache_delete( $this->storage_verified_cache_key(), 'spacepress' );
 
 		return $applied;
 	}
@@ -1033,13 +1045,57 @@ final class Plugin {
 	 * read of each outer app transaction (nested savepoints share it), so a table converted to MyISAM
 	 * outside SpacePress is refused at the next transaction that writes, whatever ran before in the
 	 * same request, job batch or CLI run, as docs/operations/deploy-self-hosted.md promises.
+	 *
+	 * On managed hosts ({@see Runtime::managed()}), where initialize() already verified storage and
+	 * the platform enforces InnoDB, or when an operator explicitly configures `SPACEPRESS_STORAGE_CHECK_TTL`
+	 * / `spacepress_storage_check_ttl`, a passing check is cached in the object cache for that bounded
+	 * TTL and invalidated on migrations, DDL, or cache flush.
 	 */
 	public function requireWritableStorage(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$ttl       = $this->storage_check_ttl();
+		$cache_key = $this->storage_verified_cache_key();
+		if ( $ttl > 0 ) {
+			$version = $this->storage_verified_version();
+			if ( wp_cache_get( $cache_key, 'spacepress' ) === $version ) {
+				return;
+			}
+			$bad = $this->storageProblems();
+			if ( array() !== $bad ) {
+				wp_cache_delete( $cache_key, 'spacepress' );
+				error_log( '[spacepress] SpacePress requires InnoDB and utf8mb4: ' . implode( ', ', $bad ) );
+				throw new \SpacePress\HttpError( 503, 'unavailable', self::UNAVAILABLE );
+			}
+			wp_cache_set( $cache_key, $version, 'spacepress', $ttl );
+
+			return;
+		}
 		$bad = $this->storageProblems();
 		if ( array() !== $bad ) {
+			wp_cache_delete( $cache_key, 'spacepress' );
 			error_log( '[spacepress] SpacePress requires InnoDB and utf8mb4: ' . implode( ', ', $bad ) );
 			throw new \SpacePress\HttpError( 503, 'unavailable', self::UNAVAILABLE );
 		}
+	}
+
+	private function storage_check_ttl(): int {
+		$default = Runtime::managed()
+			? 60
+			: ( defined( 'SPACEPRESS_STORAGE_CHECK_TTL' ) ? max( 0, (int) SPACEPRESS_STORAGE_CHECK_TTL ) : 0 );
+		if ( function_exists( 'apply_filters' ) ) {
+			return max( 0, (int) apply_filters( 'spacepress_storage_check_ttl', $default, $this->schema->name() ) );
+		}
+
+		return $default;
+	}
+
+	private function storage_verified_cache_key(): string {
+		return 'sp_' . $this->schema->name() . '_storage_verified';
+	}
+
+	private function storage_verified_version(): string {
+		$loaded = $this->loadedSchemaHash ??= $this->schemaHash(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+
+		return $loaded . ':' . $this->connection()->prefix();
 	}
 
 	/**

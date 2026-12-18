@@ -115,6 +115,17 @@ function sp_admin_home_data( array $menu ) {
  * @return array
  */
 function sp_admin_recent_posts() {
+	$user_id         = get_current_user_id();
+	$can_edit_others = current_user_can( 'edit_others_posts' );
+	$last_changed    = wp_cache_get_last_changed( 'posts' );
+	$user            = wp_get_current_user();
+	$caps_hash       = md5( (string) wp_json_encode( $user instanceof WP_User ? $user->allcaps : array() ) );
+	$cache_key       = "recent_posts:{$last_changed}:{$user_id}:" . ( $can_edit_others ? '1' : '0' ) . ":{$caps_hash}";
+	$cached          = wp_cache_get( $cache_key, 'sp_admin_home', false, $found );
+	if ( $found && is_array( $cached ) ) {
+		return $cached;
+	}
+
 	$args = array(
 		'post_type'              => 'post',
 		'post_status'            => array( 'publish', 'draft', 'pending', 'private', 'future' ),
@@ -127,8 +138,8 @@ function sp_admin_recent_posts() {
 		'update_post_meta_cache' => false,
 		'update_post_term_cache' => false,
 	);
-	if ( ! current_user_can( 'edit_others_posts' ) ) {
-		$args['author'] = get_current_user_id();
+	if ( ! $can_edit_others ) {
+		$args['author'] = $user_id;
 	}
 	$items = array();
 	foreach ( get_posts( $args ) as $post ) {
@@ -140,6 +151,7 @@ function sp_admin_recent_posts() {
 			);
 		}
 	}
+	wp_cache_set( $cache_key, $items, 'sp_admin_home', 300 );
 	return $items;
 }
 

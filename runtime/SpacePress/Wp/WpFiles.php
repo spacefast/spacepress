@@ -203,7 +203,7 @@ final class WpFiles implements FileStorage {
 			$response = wp_remote_get(
 				self::loopback( $url ),
 				array(
-					'timeout'     => 5,
+					'timeout'     => 3,
 					'redirection' => 0,
 					'sslverify'   => false,
 				)

@@ -54,7 +54,7 @@ final class Plugin {
 	}
 
 	private static function install_storage(): void {
-		if ( ! Schema::ready() && self::storageCurrent() ) {
+		if ( ( ! Schema::ready() || ! Schema::indexesReady() ) && self::storageCurrent() ) {
 			Schema::migrate( self::$db );
 		}
 	}
@@ -83,7 +83,7 @@ final class Plugin {
 		if ( ! self::managed() ) {
 			// The install checks below and provisionPasswordHash() read these on every request, and
 			// none is autoloaded: one query instead of one each.
-			wp_prime_option_caches( array( 'sp_identity_schema_version', ...Accounts::INSTALL_OPTIONS ) );
+			wp_prime_option_caches( array( 'sp_identity_schema_version', 'sp_identity_index_version', ...Accounts::INSTALL_OPTIONS ) );
 			add_action( 'plugins_loaded', array( Accounts::class, 'provisionPasswordHash' ) );
 		}
 		add_filter(

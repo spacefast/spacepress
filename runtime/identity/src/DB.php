@@ -12,6 +12,8 @@ final class DB {
 	private array $touched = array();
 	/** @var array<int, array<string, true>> options written directly in SQL per transaction depth, invalidated on outer commit */
 	private array $touched_options = array();
+	/** @var array<int, array<int, true>> account status cache keys touched per transaction depth */
+	private array $touched_statuses = array();
 	public function __construct( public readonly \wpdb $wp ) {
 		$this->prefix = $wp->prefix . 'sp_identity_';
 	}
@@ -47,6 +49,9 @@ final class DB {
 				409,
 			);
 		}
+		if ( 'applications' === $table ) {
+			OAuth::invalidateAllowedOrigins( $this->prefix );
+		}
 		return (int) $this->wp->insert_id;
 	}
 	/**
@@ -71,22 +76,34 @@ final class DB {
 				0 === $level ? 'COMMIT' : 'RELEASE SAVEPOINT ' . $savepoint,
 			);
 			if ( 0 === $level ) {
-				$options               = $this->drain_touched_options();
-				$this->touched_options = array();
+				$options                = $this->drain_touched_options();
+				$this->touched_options  = array();
 				self::flush_options( $options );
+				$statuses               = $this->drain_touched_statuses();
+				$this->touched_statuses = array();
+				self::flush_statuses( $statuses );
 			} elseif ( $joined ) {
 				// The host owns the commit and may still roll back. Leave nothing in WordPress's
 				// object cache that only the uncommitted rows justify: later reads hit the database.
 				$this->clean();
-				$options               = $this->drain_touched_options();
-				$this->touched_options = array();
+				$options                = $this->drain_touched_options();
+				$this->touched_options  = array();
 				foreach ( $options as $option ) {
 					do_action( 'sp_identity_touched_option', $option );
 				}
-			} elseif ( isset( $this->touched_options[ $this->depth ] ) ) {
-				$parent                           = $this->depth - 1;
-				$this->touched_options[ $parent ] = ( $this->touched_options[ $parent ] ?? array() ) + $this->touched_options[ $this->depth ];
-				unset( $this->touched_options[ $this->depth ] );
+				$statuses               = $this->drain_touched_statuses();
+				$this->touched_statuses = array();
+				self::flush_statuses( $statuses );
+			} else {
+				$parent = $this->depth - 1;
+				if ( isset( $this->touched_options[ $this->depth ] ) ) {
+					$this->touched_options[ $parent ] = ( $this->touched_options[ $parent ] ?? array() ) + $this->touched_options[ $this->depth ];
+					unset( $this->touched_options[ $this->depth ] );
+				}
+				if ( isset( $this->touched_statuses[ $this->depth ] ) ) {
+					$this->touched_statuses[ $parent ] = ( $this->touched_statuses[ $parent ] ?? array() ) + $this->touched_statuses[ $this->depth ];
+					unset( $this->touched_statuses[ $this->depth ] );
+				}
 			}
 			return $value;
 		} catch ( \Throwable $e ) {
@@ -96,17 +113,23 @@ final class DB {
 					: 'ROLLBACK TO SAVEPOINT ' . $savepoint,
 			);
 			unset( $this->touched_options[ $this->depth ] );
+			$rolled_statuses = array_keys( $this->touched_statuses[ $this->depth ] ?? array() );
+			unset( $this->touched_statuses[ $this->depth ] );
 			if ( 0 === $level ) {
-				$this->touched_options = array();
+				$this->touched_options  = array();
+				$rolled_statuses        = array_unique( array_merge( $rolled_statuses, $this->drain_touched_statuses() ) );
+				$this->touched_statuses = array();
 			}
+			self::flush_statuses( $rolled_statuses );
 			// SQL rolled back; WordPress's object cache didn't. Forget what it learned meanwhile.
 			// The list stays until the outermost exit: an enclosing transaction may still roll back.
 			$this->clean();
 			throw $e;
 		} finally {
 			if ( 0 === --$this->depth ) {
-				$this->touched         = array();
-				$this->touched_options = array();
+				$this->touched          = array();
+				$this->touched_options  = array();
+				$this->touched_statuses = array();
 			}
 		}
 	}
@@ -136,8 +159,45 @@ final class DB {
 		}
 		wp_cache_delete( 'notoptions', 'options' );
 	}
+	/** @return list<int> */
+	private function drain_touched_statuses(): array {
+		$uids = array();
+		foreach ( $this->touched_statuses as $group ) {
+			foreach ( array_keys( $group ) as $uid ) {
+				$uids[ (int) $uid ] = true;
+			}
+		}
+		return array_keys( $uids );
+	}
+	/** @param list<int> $uids */
+	private static function flush_statuses( array $uids ): void {
+		foreach ( $uids as $uid ) {
+			wp_cache_delete( $uid, Accounts::STATUS_CACHE_GROUP );
+		}
+	}
+	public function isSqlite(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Identity camelCase helper naming.
+		return ( defined( 'DB_ENGINE' ) && 'sqlite' === DB_ENGINE ) || $this->wp->dbh instanceof \PDO;
+	}
 	public function inTransaction(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $this->depth > 0;
+	}
+	/**
+	 * Whether either Identity or an enclosing host transaction is currently open.
+	 */
+	public function inAnyTransaction(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match inTransaction naming.
+		return $this->depth > 0 || ( function_exists( 'apply_filters' ) && true === apply_filters( 'sp_identity_in_outer_transaction', null ) );
+	}
+	/**
+	 * Invalidate cached account status immediately and again when the active transaction settles.
+	 */
+	public function touchStatus( int $uid ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match touchOption naming.
+		wp_cache_delete( $uid, Accounts::STATUS_CACHE_GROUP );
+		if ( $this->depth > 0 ) {
+			$this->touched_statuses[ $this->depth ][ $uid ] = true;
+		}
+		if ( function_exists( 'do_action' ) ) {
+			do_action( 'sp_identity_touched_status', $uid );
+		}
 	}
 	/**
 	 * Record an option updated directly in SQL so WordPress's option cache is invalidated only after
@@ -160,11 +220,30 @@ final class DB {
 		do_action( 'sp_identity_touched_user', $uid );
 	}
 	/**
-	 * Whether this connection has an open transaction that identity didn't start. Outside a
-	 * transaction autocommit discards a savepoint at once, so releasing it fails; inside one it
-	 * succeeds and changes nothing. Needs no privileges and works on MySQL and MariaDB alike.
+	 * Whether this connection has an open transaction that identity didn't start. Checks the host
+	 * transaction filter first (zero SQL queries when SpacePress is active), then `@@in_transaction`
+	 * on confirmed MariaDB servers, and falls back to a suppressed savepoint probe on standalone
+	 * MySQL and SQLite.
 	 */
 	private function outer_transaction(): bool {
+		if ( function_exists( 'apply_filters' ) ) {
+			$host = apply_filters( 'sp_identity_in_outer_transaction', null );
+			if ( is_bool( $host ) ) {
+				return $host;
+			}
+		}
+		if ( ! $this->isSqlite() && method_exists( $this->wp, 'db_server_info' ) && stripos( (string) $this->wp->db_server_info(), 'mariadb' ) !== false ) {
+			$suppress = $this->wp->suppress_errors( true );
+			try {
+				$val = $this->wp->get_var( 'SELECT @@in_transaction' );
+				if ( null !== $val ) {
+					return 1 === (int) $val;
+				}
+			} finally {
+				$this->wp->suppress_errors( $suppress );
+				$this->wp->last_error = '';
+			}
+		}
 		$suppress = $this->wp->suppress_errors( true );
 		try {
 			$this->wp->query( 'SAVEPOINT sp_identity_probe' );

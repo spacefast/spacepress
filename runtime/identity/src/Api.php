@@ -334,7 +334,7 @@ final class Api {
 					'label'      => $row['label'],
 				),
 				$this->db->rows(
-					"SELECT * FROM {$this->db->prefix}sessions WHERE wp_user_id=%d AND revoked_at IS NULL AND expires_at>%d",
+					"SELECT id,created_at,expires_at,label FROM {$this->db->prefix}sessions WHERE wp_user_id=%d AND revoked_at IS NULL AND expires_at>%d ORDER BY created_at DESC, id DESC LIMIT 200",
 					$uid,
 					time(),
 				),
@@ -653,6 +653,7 @@ final class Api {
 				"UPDATE {$this->db->prefix}accounts SET status='deletion_requested' WHERE wp_user_id=%d",
 				$uid,
 			);
+			$this->db->touchStatus( $uid );
 			$this->security->event( $uid, 'account.deletion_requested' );
 			return array( 'status' => 'deletion_requested' );
 		}
@@ -682,27 +683,27 @@ final class Api {
 		}
 		if ( 'GET' === $method ) {
 			if ( 'people' === $op ) {
-				return array_map(
-					fn( $u ) => $this->accounts->profile( (int) $u['ID'] ),
-					$this->db->rows(
-						"SELECT ID FROM {$this->db->wp->users} ORDER BY ID DESC LIMIT 200",
+				$rows = $this->db->rows(
+					"SELECT ID FROM {$this->db->wp->users} ORDER BY ID DESC LIMIT 200",
+				);
+				return $this->accounts->profiles(
+					array_map(
+						static fn ( array $u ): int => (int) $u['ID'],
+						$rows,
 					),
 				);
 			}
-			$table =
+			$list =
 				array(
-					'applications'    => 'applications',
-					'sessions'        => 'sessions',
-					'security-events' => 'events',
-					'organizations'   => 'organizations',
+					'applications'    => array( 'applications', '*', 'id ASC' ),
+					'sessions'        => array( 'sessions', 'id,wp_user_id,created_at,expires_at,revoked_at,label', 'created_at DESC, id DESC' ),
+					'security-events' => array( 'events', '*', 'id DESC' ),
+					'organizations'   => array( 'organizations', '*', 'created_at DESC, id DESC' ),
 				)[ $op ] ?? null;
-			if ( $table ) {
-				$fields =
-					'sessions' === $op
-						? 'id,wp_user_id,created_at,expires_at,revoked_at,label'
-						: '*';
+			if ( $list ) {
+				[$table, $fields, $order] = $list;
 				return $this->db->rows(
-					"SELECT $fields FROM {$this->db->prefix}{$table} LIMIT 200",
+					"SELECT $fields FROM {$this->db->prefix}{$table} ORDER BY $order LIMIT 200",
 				);
 			}
 			if ( 'webhooks' === $op ) {
@@ -764,6 +765,7 @@ final class Api {
 				$enabled ? 1 : 0,
 				$id,
 			);
+			OAuth::invalidateAllowedOrigins( $this->db->prefix );
 			$this->security->event(
 				get_current_user_id(),
 				'application.status_changed',

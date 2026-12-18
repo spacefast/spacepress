@@ -481,36 +481,50 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 				}
 			}
 		} elseif ( ! isset( $this->processed['nav_fallback'] ) ) {
-			// Fallback: get most recent published wp_navigation post.
-			// Note: the client-side waterfall uses getNavigationFallbackId()
-			// which can *create* a fallback post if none exists. We
-			// intentionally only read here — post creation is a side effect
-			// this endpoint should not have. In practice a navigation post
-			// will already exist; if not, the client waterfall fallback
-			// handles creation.
+			// Fallback: reuse the most recent published wp_navigation already collected
+			// in `nav_posts` above (ordered by date DESC, per_page=100) before querying again.
 			$this->processed['nav_fallback'] = true;
 
-			$fallback_posts = get_posts(
-				array(
-					'post_type'   => 'wp_navigation',
-					'post_status' => 'publish',
-					'orderby'     => 'date',
-					'order'       => 'DESC',
-					'numberposts' => 1,
-				)
-			);
+			$fallback_id      = null;
+			$fallback_content = '';
+			$nav_entities     = $this->entities['postType/wp_navigation'] ?? array();
+			foreach ( $nav_entities as $nav_record ) {
+				if ( is_array( $nav_record ) && 'publish' === ( $nav_record['status'] ?? '' ) && ! empty( $nav_record['id'] ) ) {
+					$fallback_id      = (int) $nav_record['id'];
+					$fallback_content = is_string( $nav_record['content']['raw'] ?? null ) ? $nav_record['content']['raw'] : '';
+					break;
+				}
+			}
 
-			if ( ! empty( $fallback_posts ) ) {
-				$fallback = $fallback_posts[0];
+			// Only query the database when the first 100 nav posts were all non-published.
+			if ( null === $fallback_id && count( $nav_entities ) >= 100 ) {
+				$fallback_posts = get_posts(
+					array(
+						'post_type'   => 'wp_navigation',
+						'post_status' => 'publish',
+						'orderby'     => 'date',
+						'order'       => 'DESC',
+						'numberposts' => 1,
+					)
+				);
+
+				if ( ! empty( $fallback_posts ) ) {
+					$fallback         = $fallback_posts[0];
+					$fallback_id      = (int) $fallback->ID;
+					$fallback_content = (string) $fallback->post_content;
+				}
+			}
+
+			if ( null !== $fallback_id ) {
 				$this->collect_entity_via_dispatch(
 					'postType',
 					'wp_navigation',
-					$fallback->ID,
-					'/wp/v2/navigation/' . $fallback->ID . '?context=edit'
+					$fallback_id,
+					'/wp/v2/navigation/' . $fallback_id . '?context=edit'
 				);
 
-				if ( ! empty( $fallback->post_content ) ) {
-					$this->collect_block_dependencies( $fallback->post_content );
+				if ( '' !== $fallback_content ) {
+					$this->collect_block_dependencies( $fallback_content );
 				}
 			}
 		}
@@ -650,7 +664,7 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 
 		$record = rest_get_server()->response_to_data( $response, false );
 
-		$this->entities[ $key ][ $id ] = $this->normalize_record( $name, $record, $id );
+		$this->entities[ $key ][ $id ] = $this->normalize_record( $kind, $name, $record, $id );
 
 		if ( $query_string ) {
 			$this->record_queries[ $key ][ $id ] = $params;
@@ -692,7 +706,7 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 			foreach ( $records as $record ) {
 				$id = isset( $record['id'] ) ? $record['id'] : null;
 				if ( null !== $id && ! isset( $this->entities[ $key ][ $id ] ) ) {
-					$this->entities[ $key ][ $id ] = $this->normalize_record( $name, $record, $id );
+					$this->entities[ $key ][ $id ] = $this->normalize_record( $kind, $name, $record, $id );
 				}
 			}
 		}
@@ -703,17 +717,24 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 	/**
 	 * Normalizes REST records before injecting them into the resolved payload.
 	 *
-	 * The canvas preload path expects raw entity data, so always source
-	 * content.raw and title.raw from the underlying entity when a record
-	 * exposes those REST fields.
+	 * The canvas preload path expects raw entity data, so fill in missing
+	 * content.raw and title.raw from the underlying entity only for postType
+	 * records when those fields are not already populated.
 	 *
+	 * @param string          $kind   Entity kind.
 	 * @param string          $name   Entity name.
 	 * @param mixed           $record REST record.
 	 * @param string|int|null $id     Entity ID.
 	 * @return mixed Normalized record.
 	 */
-	private function normalize_record( $name, $record, $id = null ) {
-		if ( ! is_array( $record ) ) {
+	private function normalize_record( $kind, $name, $record, $id = null ) {
+		if ( ! is_array( $record ) || 'postType' !== $kind ) {
+			return $record;
+		}
+
+		$needs_content = isset( $record['content'] ) && is_array( $record['content'] ) && ! array_key_exists( 'raw', $record['content'] );
+		$needs_title   = isset( $record['title'] ) && is_array( $record['title'] ) && ! array_key_exists( 'raw', $record['title'] );
+		if ( ! $needs_content && ! $needs_title ) {
 			return $record;
 		}
 
@@ -725,12 +746,12 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 		if ( in_array( $name, array( 'wp_template', 'wp_template_part' ), true ) ) {
 			$template = get_block_template( (string) $template_id, $name );
 			if ( $template ) {
-				if ( isset( $record['content'] ) && is_array( $record['content'] ) ) {
+				if ( $needs_content ) {
 					$record['content']['raw'] = isset( $template->content ) && is_string( $template->content )
 						? $template->content
 						: '';
 				}
-				if ( isset( $record['title'] ) && is_array( $record['title'] ) ) {
+				if ( $needs_title ) {
 					$record['title']['raw'] = isset( $template->title ) && is_string( $template->title )
 						? $template->title
 						: '';
@@ -740,10 +761,10 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 		} else {
 			$post = get_post( (int) $template_id );
 			if ( $post ) {
-				if ( isset( $record['content'] ) && is_array( $record['content'] ) ) {
+				if ( $needs_content ) {
 					$record['content']['raw'] = $post->post_content;
 				}
-				if ( isset( $record['title'] ) && is_array( $record['title'] ) ) {
+				if ( $needs_title ) {
 					$record['title']['raw'] = $post->post_title;
 				}
 				return $record;

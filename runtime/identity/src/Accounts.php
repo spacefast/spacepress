@@ -6,6 +6,8 @@ namespace SpacePress\Identity;
 
 final class Accounts {
 
+	public const STATUS_CACHE_GROUP = 'sp_identity_account_status';
+
 	public function __construct( private DB $db, private Security $security ) {}
 	public static function email( string $email ): string {
 		$email = strtolower( trim( $email ) );
@@ -31,17 +33,30 @@ final class Accounts {
 			$uid,
 			time(),
 		);
+		$this->db->touchStatus( $uid );
 	}
 	/**
 	 * A binary column compared with a string. SQLite's MySQL adapter stores BINARY and VARBINARY as
 	 * bytes and compares a string literal as text, so the plain comparison never matches there.
 	 */
 	private function binary_column( string $column ): string {
-		return defined( 'DB_ENGINE' ) && DB_ENGINE === 'sqlite' ? "CAST($column AS CHAR)" : $column;
+		return $this->db->isSqlite() ? "CAST($column AS CHAR)" : $column;
 	}
 
 	private function email_column(): string {
 		return $this->binary_column( 'normalized' );
+	}
+
+	/**
+	 * Sargable case-insensitive lookup of legacy WordPress users sharing `$email`.
+	 *
+	 * @return list<array<string, mixed>>
+	 */
+	private function legacy_email_users( string $email ): array {
+		$sql = $this->db->isSqlite()
+			? "SELECT ID FROM {$this->db->wp->users} WHERE user_email=%s COLLATE NOCASE LIMIT 2"
+			: "SELECT ID FROM {$this->db->wp->users} WHERE user_email=%s LIMIT 2";
+		return $this->db->rows( $sql, $email );
 	}
 
 	public function owner( string $email ): int {
@@ -89,7 +104,88 @@ final class Accounts {
 			),
 		);
 	}
-	public function claim( int $uid, string $email, string $method ): int {
+	/**
+	 * Read-only batch loader for admin people lists: primes WordPress user caches and queries
+	 * accounts, emails, and providers in bulk without `INSERT IGNORE` writes.
+	 *
+	 * @param list<int> $uids WordPress user IDs.
+	 * @return list<array<string, mixed>>
+	 */
+	public function profiles( array $uids ): array {
+		$ordered = array();
+		foreach ( $uids as $uid ) {
+			$id = (int) $uid;
+			if ( $id > 0 ) {
+				$ordered[] = $id;
+			}
+		}
+		if ( array() === $ordered ) {
+			return array();
+		}
+		$unique = array_values( array_unique( $ordered ) );
+		cache_users( $unique );
+		$placeholders  = implode( ',', array_fill( 0, count( $unique ), '%d' ) );
+		$accounts_map  = array();
+		$emails_map    = array();
+		$providers_map = array();
+		foreach (
+			$this->db->rows(
+				"SELECT wp_user_id,primary_email_id,status FROM {$this->db->prefix}accounts WHERE wp_user_id IN ($placeholders)",
+				...$unique,
+			) as $row
+		) {
+			$accounts_map[ (int) $row['wp_user_id'] ] = $row;
+		}
+		foreach (
+			$this->db->rows(
+				"SELECT id,wp_user_id,normalized,verified_at FROM {$this->db->prefix}emails WHERE wp_user_id IN ($placeholders) ORDER BY id",
+				...$unique,
+			) as $row
+		) {
+			$emails_map[ (int) $row['wp_user_id'] ][] = $row;
+		}
+		foreach (
+			$this->db->rows(
+				"SELECT id,wp_user_id,issuer FROM {$this->db->prefix}providers WHERE wp_user_id IN ($placeholders) ORDER BY id",
+				...$unique,
+			) as $row
+		) {
+			$providers_map[ (int) $row['wp_user_id'] ][] = $row;
+		}
+		$profiles = array();
+		foreach ( $ordered as $uid ) {
+			$u = get_userdata( $uid );
+			if ( ! $u ) {
+				continue;
+			}
+			$a                = $accounts_map[ $uid ] ?? null;
+			$primary_email_id = $a ? (string) $a['primary_email_id'] : '';
+			$profiles[]       = array(
+				'id'         => (string) $uid,
+				'wp_user_id' => $uid,
+				'name'       => $u->display_name,
+				'status'     => $a ? (string) $a['status'] : 'active',
+				'emails'     => array_map(
+					static fn ( array $e ): array => array(
+						'id'          => (string) $e['id'],
+						'email'       => $e['normalized'],
+						'primary'     => '' !== $primary_email_id && $primary_email_id === (string) $e['id'],
+						'verified_at' => (int) $e['verified_at'],
+					),
+					$emails_map[ $uid ] ?? array(),
+				),
+				'providers'  => array_map(
+					static fn ( array $p ): array => array(
+						'id'     => (string) $p['id'],
+						'issuer' => $p['issuer'],
+					),
+					$providers_map[ $uid ] ?? array(),
+				),
+			);
+		}
+		return $profiles;
+	}
+	public function claim( int $uid, string $email, string $method, bool $legacy_checked = false ): int {
 		$email    = self::email( $email );
 		$account  = $this->db->lock( $uid );
 		$existing = $this->db->row(
@@ -106,17 +202,16 @@ final class Accounts {
 			}
 			return (int) $existing['id'];
 		}
-		$legacy = $this->db->rows(
-			"SELECT ID FROM {$this->db->wp->users} WHERE LOWER(TRIM(user_email))=%s",
-			$email,
-		);
-		foreach ( $legacy as $user ) {
-			if ( (int) $user['ID'] !== $uid ) {
-				throw new Failure(
-					'link_required',
-					'Sign in to the existing account before linking this email.',
-					409,
-				);
+		if ( ! $legacy_checked ) {
+			$legacy = $this->legacy_email_users( $email );
+			foreach ( $legacy as $user ) {
+				if ( (int) $user['ID'] !== $uid ) {
+					throw new Failure(
+						'link_required',
+						'Sign in to the existing account before linking this email.',
+						409,
+					);
+				}
 			}
 		}
 		$id = $this->db->insert(
@@ -472,12 +567,11 @@ final class Accounts {
 		$email = self::email( $email );
 		return $this->db->transaction(
 			function () use ( $email ) {
-				$uid = $this->owner( $email );
+				$uid            = $this->owner( $email );
+				$legacy_checked = false;
 				if ( ! $uid ) {
-					$legacy = $this->db->rows(
-						"SELECT ID FROM {$this->db->wp->users} WHERE LOWER(TRIM(user_email))=%s",
-						$email,
-					);
+					$legacy         = $this->legacy_email_users( $email );
+					$legacy_checked = true;
 					if ( count( $legacy ) > 1 ) {
 						throw new Failure(
 							'ownership_conflict',
@@ -491,7 +585,7 @@ final class Accounts {
 					$uid = $this->create( $email );
 				}
 				$this->ensure( $uid );
-				$this->claim( $uid, $email, 'email_code' );
+				$this->claim( $uid, $email, 'email_code', $legacy_checked );
 				return $uid;
 			}
 		);
@@ -639,16 +733,83 @@ final class Accounts {
 				foreach ( array( 'sessions', 'tokens', 'codes', 'challenges', 'emails', 'providers', 'passkeys', 'mfa', 'recovery_codes', 'members', 'accounts' ) as $table ) {
 					$this->db->run( "DELETE FROM {$this->db->prefix}{$table} WHERE wp_user_id=%d", $uid );
 				}
+				$this->db->touchStatus( $uid );
 			}
 		);
 	}
 	/** The account state the SpacePress runtime enforces on every channel (§3.5). */
 	public function status( int $uid ): string {
-		$row = $this->db->row(
+		if ( $uid <= 0 ) {
+			return 'none';
+		}
+		$in_tx = $this->db->inAnyTransaction();
+		if ( ! $in_tx ) {
+			$cached = wp_cache_get( $uid, self::STATUS_CACHE_GROUP, false, $found );
+			if ( $found && is_string( $cached ) ) {
+				return $cached;
+			}
+		}
+		$row    = $this->db->row(
 			"SELECT status FROM {$this->db->prefix}accounts WHERE wp_user_id=%d",
 			$uid,
 		);
-		return $row ? (string) $row['status'] : 'none';
+		$status = $row ? (string) $row['status'] : 'none';
+		// Cache normal states (`active`, `none`); non-active states are queried live so storage
+		// outages fail closed instead of masking availability errors.
+		if ( ! $in_tx && in_array( $status, array( 'active', 'none' ), true ) ) {
+			wp_cache_set( $uid, $status, self::STATUS_CACHE_GROUP, 300 );
+		}
+		return $status;
+	}
+	/**
+	 * Batch-load account statuses for a list of WordPress user IDs.
+	 *
+	 * @param list<int> $uids WordPress user IDs.
+	 * @return array<int, string>
+	 */
+	public function statuses( array $uids ): array {
+		$unique = array_values( array_unique( array_filter( array_map( 'intval', $uids ), static fn ( int $id ): bool => $id > 0 ) ) );
+		if ( array() === $unique ) {
+			return array();
+		}
+		$results = array();
+		$missing = array();
+		$in_tx   = $this->db->inAnyTransaction();
+		if ( ! $in_tx ) {
+			$cached = function_exists( 'wp_cache_get_multiple' )
+				? wp_cache_get_multiple( $unique, self::STATUS_CACHE_GROUP )
+				: array();
+			foreach ( $unique as $uid ) {
+				$value = $cached[ $uid ] ?? wp_cache_get( $uid, self::STATUS_CACHE_GROUP );
+				if ( is_string( $value ) ) {
+					$results[ $uid ] = $value;
+				} else {
+					$missing[] = $uid;
+				}
+			}
+		} else {
+			$missing = $unique;
+		}
+		if ( array() !== $missing ) {
+			$placeholders = implode( ',', array_fill( 0, count( $missing ), '%d' ) );
+			$fetched      = array();
+			foreach (
+				$this->db->rows(
+					"SELECT wp_user_id,status FROM {$this->db->prefix}accounts WHERE wp_user_id IN ($placeholders)",
+					...$missing,
+				) as $row
+			) {
+				$fetched[ (int) $row['wp_user_id'] ] = (string) $row['status'];
+			}
+			foreach ( $missing as $uid ) {
+				$status          = $fetched[ $uid ] ?? 'none';
+				$results[ $uid ] = $status;
+				if ( ! $in_tx && in_array( $status, array( 'active', 'none' ), true ) ) {
+					wp_cache_set( $uid, $status, self::STATUS_CACHE_GROUP, 300 );
+				}
+			}
+		}
+		return $results;
 	}
 	/** Mint a session + token pair without a browser flow; reserved for the SpacePress runtime (§3.5). */
 	public function issueForUser( int $wpUserId, string $clientId ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
@@ -731,6 +892,7 @@ final class Accounts {
 					$suspend ? 'suspended' : 'active',
 					$uid,
 				);
+				$this->db->touchStatus( $uid );
 				$this->db->run(
 					"UPDATE {$this->db->prefix}sessions SET revoked_at=%d WHERE wp_user_id=%d",
 					time(),

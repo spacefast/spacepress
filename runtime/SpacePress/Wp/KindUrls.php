@@ -39,6 +39,9 @@ final class KindUrls {
 	private array $confirmed = array();
 	/** @var ?array<string, array<string, \WP_Term>> Terms seen by URL during the current check, or null outside a check. */
 	private ?array $confirming = null;
+	/** @var array<string, ?string> per-request first term slug cache keyed by "blog_id:cache_key" */
+	private static array $term_slugs      = array();
+	private static bool $term_cache_hooks = false;
 
 	public static function instance(): ?self {
 		return self::$instance;
@@ -58,6 +61,7 @@ final class KindUrls {
 			add_filter( 'request', array( $self, 'request' ) );
 			add_filter( 'term_link', array( $self, 'termLink' ), 10, 3 );
 			add_action( 'pre_get_posts', array( $self, 'termArchive' ) );
+			self::hook_term_cache();
 		}
 		$frontend = $plugin->schema->frontend();
 		if ( false === $frontend ) {
@@ -457,14 +461,21 @@ final class KindUrls {
 		}
 		$children = get_terms(
 			array(
-				'taxonomy'   => $term->taxonomy,
-				'slug'       => $slug,
-				'parent'     => $term->term_id,
-				'hide_empty' => false,
+				'taxonomy'               => $term->taxonomy,
+				'slug'                   => $slug,
+				'parent'                 => $term->term_id,
+				'hide_empty'             => false,
+				'number'                 => 1,
+				'fields'                 => 'ids',
+				'update_term_meta_cache' => false,
 			)
 		);
+		if ( ! is_array( $children ) || array() === $children ) {
+			return null;
+		}
+		$child = get_term( (int) $children[0], $term->taxonomy );
 
-		return is_array( $children ) && ( $children[0] ?? null ) instanceof \WP_Term ? $children[0] : null;
+		return $child instanceof \WP_Term ? $child : null;
 	}
 
 	/**
@@ -841,25 +852,120 @@ final class KindUrls {
 		return '/' . implode( '/', $parts );
 	}
 
+	/** Invalidate cached first-term slugs whenever term relationships or terms change. */
+	private static function hook_term_cache(): void {
+		if ( self::$term_cache_hooks ) {
+			return;
+		}
+		self::$term_cache_hooks = true;
+		$clear_object           = static function ( int $object_id, mixed $unused = null, mixed $unused2 = null, mixed $taxonomy = null ): void {
+			self::$term_slugs = array();
+			if ( is_string( $taxonomy ) && '' !== $taxonomy ) {
+				$last_changed = wp_cache_get_last_changed( 'terms' );
+				wp_cache_delete( "sp_first_term_slug:{$taxonomy}:{$object_id}:{$last_changed}", 'terms' );
+			}
+		};
+		add_action( 'set_object_terms', $clear_object, 10, 4 );
+		add_action(
+			'deleted_term_relationships',
+			static function ( int $object_id, array $tt_ids, string $taxonomy ): void {
+				self::$term_slugs = array();
+				$last_changed     = wp_cache_get_last_changed( 'terms' );
+				wp_cache_delete( "sp_first_term_slug:{$taxonomy}:{$object_id}:{$last_changed}", 'terms' );
+			},
+			10,
+			3
+		);
+		$clear_all = static function (): void {
+			self::$term_slugs = array();
+		};
+		add_action( 'edited_term', $clear_all );
+		add_action( 'delete_term', $clear_all );
+	}
+
 	/**
 	 * Loads what path() reads for each of $ids in one pass, before a loop that asks for many: the
-	 * posts, and their meta when the pattern holds a stored field (`:brand`). A hierarchical kind's
-	 * parents are posts of the same list in nearly every tree; one that is not is read on its own,
-	 * as before. A term's slug (`:topics.slug`) is read per item either way: core does not cache it.
+	 * posts, their meta when the pattern holds a stored field (`:brand`), and the ordered first term
+	 * slug per `(post_id, taxonomy)` when the pattern holds a term slug (`:topics.slug`).
 	 *
 	 * @param list<int> $ids
 	 */
 	public function prime( string $name, array $ids ): void {
-		$columns = Plugin::instance()?->schema->collection( $name )['columns'] ?? array();
-		$meta    = false;
+		$ids = array_values( array_unique( array_filter( array_map( 'intval', $ids ) ) ) );
+		if ( array() === $ids ) {
+			return;
+		}
+		$schema     = Plugin::instance()?->schema;
+		$columns    = $schema?->collection( $name )['columns'] ?? array();
+		$meta       = false;
+		$taxonomies = array();
 		foreach ( $this->kinds[ $name ]['segments'] ?? array() as $segment ) {
 			if ( ! str_starts_with( $segment, ':' ) || in_array( $segment, array( ':slug', ':path', ':id', ':year', ':month', ':day' ), true ) ) {
 				continue;
 			}
 			[$column, $through] = array_pad( explode( '.', substr( $segment, 1 ), 2 ), 2, null );
-			$meta               = $meta || ! ( 'slug' === $through && PostMeta::terms( $columns[ $column ] ?? array() ) );
+			$def                = $columns[ $column ] ?? array();
+			if ( 'slug' === $through && PostMeta::terms( $def ) ) {
+				$taxonomy = (string) ( $schema?->collection( $def['references']['collection'] )['wp']['taxonomy'] ?? '' );
+				if ( '' !== $taxonomy ) {
+					$taxonomies[ $taxonomy ] = true;
+				}
+			} else {
+				$meta = true;
+			}
 		}
 		_prime_post_caches( $ids, false, $meta );
+		if ( array() === $taxonomies ) {
+			return;
+		}
+		self::hook_term_cache();
+		global $wpdb;
+		$last_changed = wp_cache_get_last_changed( 'terms' );
+		$blog_id      = (int) get_current_blog_id();
+		foreach ( array_keys( $taxonomies ) as $taxonomy ) {
+			$missing = array();
+			foreach ( $ids as $id ) {
+				$cache_key = "sp_first_term_slug:{$taxonomy}:{$id}:{$last_changed}";
+				$mem_key   = "{$blog_id}:{$cache_key}";
+				if ( array_key_exists( $mem_key, self::$term_slugs ) ) {
+					continue;
+				}
+				$cached = wp_cache_get( $cache_key, 'terms' );
+				if ( false !== $cached ) {
+					self::$term_slugs[ $mem_key ] = '' === $cached ? null : (string) $cached;
+					continue;
+				}
+				$missing[] = $id;
+			}
+			if ( array() === $missing ) {
+				continue;
+			}
+			$placeholders = implode( ', ', array_fill( 0, count( $missing ), '%d' ) );
+
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Dynamic IN list of bound integers.
+			$rows = $wpdb->get_results(
+				$wpdb->prepare(
+					"SELECT tr.object_id, t.slug FROM {$wpdb->term_relationships} tr INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id WHERE tt.taxonomy = %s AND tr.object_id IN ($placeholders) ORDER BY tr.object_id ASC, tr.term_order ASC, t.term_id ASC",
+					$taxonomy,
+					...$missing
+				)
+			);
+
+			$first = array();
+			foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+				$oid = (int) $row->object_id;
+				if ( ! array_key_exists( $oid, $first ) ) {
+					$first[ $oid ] = (string) $row->slug;
+				}
+			}
+			foreach ( $missing as $id ) {
+				$slug                         = $first[ $id ] ?? null;
+				$cache_key                    = "sp_first_term_slug:{$taxonomy}:{$id}:{$last_changed}";
+				$mem_key                      = "{$blog_id}:{$cache_key}";
+				self::$term_slugs[ $mem_key ] = $slug;
+				wp_cache_set( $cache_key, $slug ?? '', 'terms', 5 * MINUTE_IN_SECONDS );
+			}
+		}
 	}
 
 	private function build( string $name, \WP_Post $post ): ?string {
@@ -908,16 +1014,34 @@ final class KindUrls {
 		if ( 'slug' === $through && PostMeta::terms( $def ) ) {
 			// `:topics.slug`: the first of the item's terms in write order; none, no URL yet.
 			$taxonomy = (string) ( Plugin::instance()?->schema->collection( $def['references']['collection'] )['wp']['taxonomy'] ?? '' );
-			$terms    = wp_get_object_terms(
+			if ( '' === $taxonomy ) {
+				return null;
+			}
+			self::hook_term_cache();
+			$last_changed = wp_cache_get_last_changed( 'terms' );
+			$cache_key    = "sp_first_term_slug:{$taxonomy}:{$post->ID}:{$last_changed}";
+			$mem_key      = (int) get_current_blog_id() . ':' . $cache_key;
+			if ( array_key_exists( $mem_key, self::$term_slugs ) ) {
+				return self::$term_slugs[ $mem_key ];
+			}
+			$cached = wp_cache_get( $cache_key, 'terms' );
+			if ( false !== $cached ) {
+				return self::$term_slugs[ $mem_key ] = '' === $cached ? null : (string) $cached; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the lookup inline.
+			}
+			$terms = wp_get_object_terms(
 				$post->ID,
 				$taxonomy,
 				array(
-					'orderby' => 'term_order',
-					'order'   => 'ASC',
+					'orderby'                => 'term_order',
+					'order'                  => 'ASC',
+					'number'                 => 1,
+					'update_term_meta_cache' => false,
 				)
 			);
+			$slug  = is_array( $terms ) && ( $terms[0] ?? null ) instanceof \WP_Term ? $terms[0]->slug : null;
+			wp_cache_set( $cache_key, $slug ?? '', 'terms', 5 * MINUTE_IN_SECONDS );
 
-			return is_array( $terms ) && ( $terms[0] ?? null ) instanceof \WP_Term ? $terms[0]->slug : null;
+			return self::$term_slugs[ $mem_key ] = $slug; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the lookup inline.
 		}
 		$value = get_post_meta( $post->ID, 'sp_' . $column, true );
 		if ( 'slug' === $through && is_numeric( $value ) ) {
@@ -957,23 +1081,31 @@ final class KindUrls {
 		if ( is_404() && is_string( $name ) && '' !== $name ) {
 			// The published item with this slug now (the URL's other placeholders were stale, like
 			// a wrong year), or the one that had it before a rename (core's `_wp_old_slug`).
-			global $wpdb;
-			$type = $this->kinds[ $kind ]['type'];
-			$id   = (int) $wpdb->get_var(
-				$wpdb->prepare(
-					"SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_status = 'publish' AND post_name = %s LIMIT 1",
-					$type,
-					$name,
-				)
-			);
-			$id   = $id ? $id : (int) $wpdb->get_var(
-				$wpdb->prepare(
-					"SELECT p.ID FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_wp_old_slug'
-                 WHERE p.post_type = %s AND p.post_status = 'publish' AND m.meta_value = %s ORDER BY p.ID DESC LIMIT 1",
-					$type,
-					$name,
-				)
-			);
+			$type         = $this->kinds[ $kind ]['type'];
+			$last_changed = wp_cache_get_last_changed( 'posts' );
+			$cache_key    = 'sp_old_slug:' . md5( $type . "\0" . $name ) . ':' . $last_changed;
+			$cached       = wp_cache_get( $cache_key, 'posts' );
+			if ( false !== $cached ) {
+				$id = (int) $cached;
+			} else {
+				global $wpdb;
+				$id = (int) $wpdb->get_var(
+					$wpdb->prepare(
+						"SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_status = 'publish' AND post_name = %s LIMIT 1",
+						$type,
+						$name,
+					)
+				);
+				$id = $id ? $id : (int) $wpdb->get_var(
+					$wpdb->prepare(
+						"SELECT p.ID FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_wp_old_slug'
+                     WHERE p.post_type = %s AND p.post_status = 'publish' AND m.meta_value = %s ORDER BY p.ID DESC LIMIT 1",
+						$type,
+						$name,
+					)
+				);
+				wp_cache_set( $cache_key, $id, 'posts', 10 * MINUTE_IN_SECONDS );
+			}
 			$post = $id > 0 ? get_post( $id ) : null;
 		} else {
 			$post = $queried;

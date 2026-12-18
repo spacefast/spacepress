@@ -117,7 +117,7 @@ foreach ( array( 'id,title', 'id,title.rendered' ) as $fields ) {
 	);
 }
 eq( 'embed context respects a nested title projection', $projected( 'id,title.rendered', 'embed' )[2], 1 );
-eq( 'unprojected native REST reads each original row', $projected( null )[2], 3 );
+eq( 'unprojected native REST batches original rows in one query', $projected( null )[2], 1 );
 eq( 'nested meta projection still reads the full row', $projected( 'id,meta.slug' )[2], 1 );
 $injectMeta = static function ( $response ) {
 	$data         = $response->get_data();

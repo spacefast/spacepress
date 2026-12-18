@@ -1188,7 +1188,7 @@ final class Facade {
 		// The facade reads the stored row and relations, not core's rendered content or excerpt.
 		// Keep the id for relation attachment and Markdown. Core clients still choose their own fields.
 		return array( 'context' => 'view' ) + match ( $kind['type'] ) {
-			'post' => array( '_fields' => 'id,' . Kinds::ROW . ',with' ),
+			'post', 'taxonomy' => array( '_fields' => 'id,' . Kinds::ROW . ',with' ),
 			// Full attachment rendering reads a file that the API never uses.
 			'media' => array( '_fields' => 'id,alt_text,caption,author,sp_focal' ),
 			default => array(),
@@ -1240,7 +1240,11 @@ final class Facade {
 				[$limit, $offset] = self::paging( $query );
 				$all              = $db->revisions( $collection, $id, $viewer );
 				$slice            = array_slice( $all, $offset, $limit );
-				$out              = array_map(
+				$author_ids       = array_values( array_unique( array_filter( array_map( static fn ( array $r ): int => (int) ( $r['userId'] ?? 0 ), $slice ) ) ) );
+				if ( array() !== $author_ids ) {
+					cache_users( $author_ids );
+				}
+				$out = array_map(
 					static fn ( array $r ): array => array(
 						'id'              => $r['id'],
 						'version'         => $r['version'],
@@ -1312,8 +1316,8 @@ final class Facade {
 			$noAutosaves      = static function ( array $args ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				global $wpdb;
 				$parent = (int) ( $args['post_parent'] ?? 0 );
-				// wp_is_post_autosave(): a revision whose name holds "<parent>-autosave".
-				$ids = $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'revision' AND post_parent = %d AND post_name LIKE %s", $parent, '%' . $wpdb->esc_like( "$parent-autosave" ) . '%' ) );
+				// wp_is_post_autosave(): a revision whose name starts with "<parent>-autosave".
+				$ids = $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'revision' AND post_parent = %d AND post_status = 'inherit' AND post_name LIKE %s", $parent, $wpdb->esc_like( "$parent-autosave" ) . '%' ) );
 				// Core already sets `post__not_in` from the route's `exclude` (default []): add to it.
 				return array() === $ids ? $args : array( 'post__not_in' => array_merge( (array) ( $args['post__not_in'] ?? array() ), array_map( 'intval', $ids ) ) ) + $args;
 			};
@@ -1333,31 +1337,55 @@ final class Facade {
 			} finally {
 				remove_filter( 'rest_revision_query', $noAutosaves ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			}
-			$coreRows = (array) $hidden( static fn () => self::unwrap( $response ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			$metaById = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			foreach ( $db->revisions( $collection, $id, $viewer ) as $entry ) {
-				$metaById[ $entry['id'] ] = $entry; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$coreRows    = (array) $hidden( static fn () => self::unwrap( $response ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$parent_post = get_post( (int) $id );
+			if ( ! $parent_post instanceof \WP_Post || in_array( $parent_post->post_status, array( 'trash', 'auto-draft', 'inherit' ), true ) ) {
+				throw HttpError::notFound( "No $collection row $id" );
 			}
-			$out = array();
-			foreach ( $coreRows as $r ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				$rid   = (int) $r['id'];
-				$m     = $metaById[ $rid ] ?? null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				$out[] = array(
-					'id'              => $rid,
-					'version'         => $m['version'] ?? 1,
-					'op'              => $m['op'] ?? 'update',
-					'at'              => self::iso_gmt( (string) ( $r['date_gmt'] ?? '' ) ),
-					'user'            => $formatUser( (int) ( $r['author'] ?? 0 ) ?: null ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.Operators.DisallowShortTernary.Found -- Preserve the existing PHP variable name. Keep the existing falsey fallback.
-					'schemaMigration' => $m['schemaMigration'] ?? null,
-					'changed'         => $m['changed'] ?? null,
-				);
+			$total = (int) ( $response->get_headers()['X-WP-Total'] ?? count( $coreRows ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$out   = array();
+			if ( array() !== $coreRows ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$rev_ids    = array_values( array_unique( array_filter( array_map( static fn ( array $r ): int => (int) ( $r['id'] ?? 0 ), $coreRows ) ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$author_ids = array_values( array_unique( array_filter( array_map( static fn ( array $r ): int => (int) ( $r['author'] ?? 0 ), $coreRows ) ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				if ( array() !== $rev_ids ) {
+					update_meta_cache( 'post', $rev_ids );
+				}
+				if ( array() !== $author_ids ) {
+					cache_users( $author_ids );
+				}
+				$columns = $spec['columns'];
+				foreach ( array_values( $coreRows ) as $idx => $r ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+					$rid     = (int) $r['id'];
+					$decoded = json_decode( (string) get_metadata( 'post', $rid, '_sp_rev_meta', true ), true );
+					$m       = is_array( $decoded ) ? $decoded : array();
+					$version = isset( $m['version'] ) && is_int( $m['version'] ) && $m['version'] > 0
+						? $m['version']
+						: max( 1, $total - ( $offset + $idx ) );
+					$changed = isset( $m['changed'] ) && is_array( $m['changed'] )
+						? array_values(
+							array_filter(
+								$m['changed'],
+								static fn ( mixed $f ): bool => is_string( $f ) && isset( $columns[ $f ] ) && ! \SpacePress\FieldAccess::mayHide( $columns[ $f ], $viewer ),
+							)
+						)
+						: null;
+					$out[]   = array(
+						'id'              => $rid,
+						'version'         => $version,
+						'op'              => isset( $m['op'] ) && is_string( $m['op'] ) ? $m['op'] : 'update',
+						'at'              => self::iso_gmt( (string) ( $r['date_gmt'] ?? '' ) ),
+						'user'            => $formatUser( (int) ( $r['author'] ?? 0 ) ?: null ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.Operators.DisallowShortTernary.Found -- Preserve the existing PHP variable name. Keep the existing falsey fallback.
+						'schemaMigration' => isset( $m['schemaMigration'] ) && is_string( $m['schemaMigration'] ) && '' !== $m['schemaMigration'] ? $m['schemaMigration'] : null,
+						'changed'         => $changed,
+					);
+				}
 			}
 
 			return self::json(
 				200,
 				array(
 					'data'   => $out,
-					'cursor' => self::cursor( $offset + $limit, (int) ( $response->get_headers()['X-WP-Total'] ?? 0 ) ),
+					'cursor' => self::cursor( $offset + $limit, $total ),
 				)
 			);
 		}

@@ -154,7 +154,7 @@ final class Retention {
 					$remaining    = $budget - $revisionsPruned; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					$cutoff_mysql = gmdate( 'Y-m-d H:i:s', (int) floor( ( $now_ms - ( $policy['maxAgeSeconds'] * 1000 ) ) / 1000 ) );
 					$old          = $conn->run(
-						"SELECT r.ID FROM $posts_table r JOIN $posts_table p ON p.ID = r.post_parent WHERE p.post_type = ? AND r.post_type = 'revision' AND r.post_status = 'inherit' AND r.post_name NOT LIKE '%autosave%' AND r.post_date_gmt <> '0000-00-00 00:00:00' AND r.post_date_gmt <= ? LIMIT $remaining",
+						"SELECT r.ID FROM $posts_table r JOIN $posts_table p ON p.ID = r.post_parent WHERE p.post_type = ? AND r.post_type = 'revision' AND r.post_status = 'inherit' AND r.post_name NOT LIKE CONCAT(r.post_parent, '-autosave%') AND r.post_date_gmt <> '0000-00-00 00:00:00' AND r.post_date_gmt <= ? LIMIT $remaining",
 						array( $postType, $cutoff_mysql ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					);
 					foreach ( $old as $r ) {
@@ -170,17 +170,18 @@ final class Retention {
 					$keep      = (int) $policy['keepLast'];
 					$remaining = $budget - $revisionsPruned; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					$parents   = $conn->run(
-						"SELECT r.post_parent FROM $posts_table r JOIN $posts_table p ON p.ID = r.post_parent WHERE p.post_type = ? AND r.post_type = 'revision' AND r.post_status = 'inherit' AND r.post_name NOT LIKE '%autosave%' GROUP BY r.post_parent HAVING COUNT(*) > ? LIMIT $remaining",
+						"SELECT r.post_parent FROM $posts_table r JOIN $posts_table p ON p.ID = r.post_parent WHERE p.post_type = ? AND r.post_type = 'revision' AND r.post_status = 'inherit' AND r.post_name NOT LIKE CONCAT(r.post_parent, '-autosave%') GROUP BY r.post_parent HAVING COUNT(*) > ? LIMIT $remaining",
 						array( $postType, $keep ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					);
 					foreach ( $parents as $parent ) {
 						if ( $revisionsPruned >= $budget ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 							break;
 						}
-						$rem  = $budget - $revisionsPruned; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-						$rows = $conn->run(
-							"SELECT ID FROM $posts_table WHERE post_type = 'revision' AND post_parent = ? AND post_status = 'inherit' AND post_name NOT LIKE '%autosave%' ORDER BY ID DESC LIMIT $rem OFFSET $keep",
-							array( (int) $parent['post_parent'] ),
+						$rem       = $budget - $revisionsPruned; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+						$parent_id = (int) $parent['post_parent'];
+						$rows      = $conn->run(
+							"SELECT ID FROM $posts_table WHERE post_type = 'revision' AND post_parent = ? AND post_status = 'inherit' AND post_name NOT LIKE ? ORDER BY ID DESC LIMIT $rem OFFSET $keep",
+							array( $parent_id, $conn->wpdb()->esc_like( "{$parent_id}-autosave" ) . '%' ),
 						);
 						foreach ( $rows as $r ) {
 							if ( $revisionsPruned >= $budget ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

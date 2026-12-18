@@ -479,6 +479,9 @@ pub fn operation(operation: &str, request: &str) -> String {
                 fs
             };
             match operation {
+                "sources" if request["planFrontend"] == true => Ok(loader::frontend_plan(fs, &project).unwrap_or_else(
+                    |diagnostics| serde_json::json!({"check":diag::envelope(&diagnostics, &project), "output":null}),
+                )),
                 "sources" => {
                     match crate::bundle::capture_for_host(
                         fs,
@@ -940,6 +943,15 @@ export const badGlobals = query({ access: "anyone" }, async () => {
         let entries = plan["browserImports"].as_object().expect("browser entries");
         let (name, source) = entries.iter().next().unwrap();
         assert_eq!(source, "sp/app/head.client.ts");
+        let mut mixed = files.clone();
+        mixed["spacepress.config.ts"] = r#"export default { name:"example", browser: true };"#.into();
+        mixed["browser/index.ts"] = "document.title = 'configured';".into();
+        let request = serde_json::json!({"project":"/example", "files":mixed, "planFrontend":true});
+        let plan: serde_json::Value = serde_json::from_str(&operation("sources", &request.to_string())).unwrap();
+        assert_eq!(
+            plan["pageImports"]["entries"],
+            serde_json::json!({"main":"browser/index.ts", (name):source})
+        );
         assert!(
             capture(&files, false)["check"]["diagnostics"][0]["message"]
                 .as_str()

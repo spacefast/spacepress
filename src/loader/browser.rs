@@ -93,7 +93,6 @@ impl BrowserImports {
         Ok(())
     }
 
-    #[cfg(feature = "cli")]
     pub(super) fn inputs(self) -> Vec<(String, String)> {
         self.entries.into_iter().collect()
     }
@@ -109,7 +108,6 @@ pub(crate) fn browser_imports(project: &Path) -> std::result::Result<Vec<(String
     .map(|program| program.browser_imports.inputs())
 }
 
-#[cfg(feature = "cli")]
 pub(crate) fn merge_browser_entries(browser: &mut Browser, imports: &[(String, String)]) -> Result<()> {
     for (name, file) in imports {
         match browser {
@@ -129,4 +127,33 @@ pub(crate) fn merge_browser_entries(browser: &mut Browser, imports: &[(String, S
         }
     }
     Ok(())
+}
+
+/// Hosts without a native executable use the same inputs as the CLI. Keep
+/// source discovery separate from capture: no generated files exist yet.
+pub(crate) fn frontend_plan(
+    fs: std::rc::Rc<dyn super::Fs>,
+    root: &Path,
+) -> std::result::Result<serde_json::Value, Vec<Diag>> {
+    let mut program =
+        super::load_with_styles(fs.clone(), &root.join(crate::layout::CONFIG), super::Frontend::Discover)?;
+    if program.browser_imports.entries.is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    let scoped = program.project.scoped(&*fs);
+    let enabled = super::frontend_enabled(&scoped, &program.root).map_err(|d| vec![d])?;
+    let islands = super::island_inputs(&program, &program.root)?;
+    let mut browser = std::mem::take(&mut program.browser);
+    let imports = std::mem::take(&mut program.browser_imports).inputs();
+    merge_browser_entries(&mut browser, &imports).map_err(|d| vec![d])?;
+    let Browser::Entries(entries) = browser else {
+        unreachable!()
+    };
+    let entries: BTreeMap<_, _> = entries.into_iter().collect();
+    let styles = if enabled {
+        super::authored_styles(program)
+    } else {
+        Vec::new()
+    };
+    Ok(serde_json::json!({"pageImports":{"entries":entries, "islands":islands, "styles":styles}}))
 }

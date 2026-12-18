@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 mod browser;
+pub(crate) use browser::frontend_plan;
 #[cfg(feature = "cli")]
 pub(crate) use browser::{browser_imports, merge_browser_entries};
 
@@ -475,7 +476,11 @@ pub fn load_from(fs: Rc<dyn Fs>, entry: &Path) -> std::result::Result<Program, V
 pub(crate) fn stylesheet_inputs(project: &Path) -> std::result::Result<Vec<String>, Vec<Diag>> {
     let entry = project.join(crate::layout::CONFIG);
     let program = load_with_styles(Rc::new(Disk), &entry, Frontend::Discover)?;
-    let layout = program.layout.clone();
+    Ok(authored_styles(program))
+}
+
+fn authored_styles(program: Program) -> Vec<String> {
+    let layout = program.layout;
     let mut styles: Vec<_> = program
         .assets
         .into_values()
@@ -483,7 +488,7 @@ pub(crate) fn stylesheet_inputs(project: &Path) -> std::result::Result<Vec<Strin
         .map(|asset| asset.source)
         .collect();
     styles.sort_unstable();
-    Ok(styles)
+    styles
 }
 
 fn authored_stylesheet(source: &str, layout: &crate::layout::Layout) -> bool {
@@ -550,7 +555,6 @@ pub fn react_ssr_key(props: &serde_json::Value, has_children: bool) -> String {
 }
 
 /// A static-prop invocation of a Tier 3 React island eligible for build-time `renderToString` SSR.
-#[cfg(feature = "cli")]
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactIslandSsrCase {
@@ -560,7 +564,6 @@ pub struct ReactIslandSsrCase {
 }
 
 /// One discovered Tier 3 `"use client"` React 19 island component to bundle via `@spacepress/frontend`.
-#[cfg(feature = "cli")]
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactIslandInput {
@@ -575,7 +578,6 @@ pub struct ReactIslandInput {
     pub ssr_cases: Vec<ReactIslandSsrCase>,
 }
 
-#[cfg(feature = "cli")]
 fn json_number(n: f64) -> Option<serde_json::Value> {
     if !n.is_finite() {
         return None;
@@ -592,7 +594,6 @@ fn json_number(n: f64) -> Option<serde_json::Value> {
     serde_json::Number::from_f64(n).map(serde_json::Value::Number)
 }
 
-#[cfg(feature = "cli")]
 fn eval_static_json_expr(expr: &Expr) -> Option<serde_json::Value> {
     match &expr.kind {
         ExprKind::Str(s) => Some(serde_json::Value::String(s.clone())),
@@ -633,7 +634,6 @@ fn eval_static_json_expr(expr: &Expr) -> Option<serde_json::Value> {
     }
 }
 
-#[cfg(feature = "cli")]
 fn collect_static_island_calls(
     program: &Program,
     targets: &HashMap<(usize, String), String>,
@@ -870,7 +870,6 @@ pub(crate) fn frontend_inputs(project: &Path) -> std::result::Result<FrontendInp
     Ok((islands, program.browser_imports.inputs()))
 }
 
-#[cfg(feature = "cli")]
 fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<ReactIslandInput>, Vec<Diag>> {
     let has_react_islands = program.modules.iter().any(|m| m.react_island);
     if !has_react_islands {
@@ -1032,7 +1031,6 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
     Ok(inputs)
 }
 
-#[cfg(feature = "cli")]
 fn extract_app_name(program: &Program, default_name: &str) -> String {
     let entry = &program.modules[program.entry];
     fn find_name(expr: &Expr) -> Option<String> {
@@ -1222,9 +1220,17 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         return Err(vec![Diag::new(Span::NONE, message).help(help).code(diag::Code::Import)]);
     }
     let sp_dir = program.layout.root_path(&program.root);
+    // A route may import a browser entry from an otherwise auto-discovered
+    // app or component directory. Defer only these candidates until the route
+    // graph is known. A suffix alone does not opt an existing server file out.
+    let mut pending = Vec::new();
     match app_files_for(&scoped, &sp_dir, &program.layout, &program.browser) {
         Ok(files) => {
             for path in files {
+                if path.to_string_lossy().ends_with(".client.ts") {
+                    pending.push((path, program.app_modules.len()));
+                    continue;
+                }
                 match discovered(&scoped, &path)
                     .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
                 {
@@ -1306,6 +1312,10 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
     match component_files(&scoped, &sp_dir.join(COMPONENTS_DIR)) {
         Ok(files) => {
             for path in files {
+                if path.to_string_lossy().ends_with(".client.tsx") {
+                    pending.push((path, program.components.len()));
+                    continue;
+                }
                 match discovered(&scoped, &path)
                     .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
                 {
@@ -1347,6 +1357,30 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
             program.app = table;
         }
         Err(d) => diagnostics.extend(d.into_iter().map(|d| d.phase(diag::Code::Import))),
+    }
+    // Insert in reverse so each stored index still points between the same
+    // two neighbours, preserving the original registration order.
+    for (path, index) in pending.into_iter().rev() {
+        if program
+            .browser_imports
+            .entries
+            .values()
+            .any(|file| program.root.join(file) == path)
+        {
+            continue;
+        }
+        match discovered(&scoped, &path)
+            .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
+        {
+            Ok(module) if path.extension().is_some_and(|ext| ext == "tsx") => {
+                let relative = path.strip_prefix(&sp_dir).unwrap_or(&path);
+                program
+                    .components
+                    .insert(index, (relative.to_string_lossy().replace('\\', "/"), module));
+            }
+            Ok(module) => program.app_modules.insert(index, module),
+            Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
+        }
     }
     if !discover_styles && !program.browser_imports.routes.is_empty() {
         let path = program.root.join(program.layout.rel("_generated/frontend.ts"));

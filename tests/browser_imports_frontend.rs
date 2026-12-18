@@ -109,3 +109,51 @@ export default function Page() { return <h1>Both</h1>; }"#,
     run_modules(root, "assert.deepEqual(frontend, {});");
     assert!(!root.join("public/spacepress-assets/entrypoints").exists());
 }
+
+#[test]
+fn discovery_excludes_only_imported_browser_entries_from_server_registration() {
+    for dir in ["sp", "."] {
+        let project = tempfile::tempdir().unwrap();
+        let config = project.path().join("spacepress.config.ts");
+        std::fs::write(
+            &config,
+            format!(r#"export default {{ name: "imports", dir: "{dir}" }};"#),
+        )
+        .unwrap();
+        let app = project.path().join(dir);
+        for (path, source) in [
+            (
+                "app/page.tsx",
+                r#"import "../src/head.client.ts";
+import "../components/boot.client.tsx";
+export default function Page() { return <h1>Hi</h1>; }"#,
+            ),
+            ("src/head.client.ts", "import 'browser-only';"),
+            ("components/boot.client.tsx", "import 'browser-only';"),
+            ("src/a.ts", "export const a = 1;"),
+            ("src/b.client.ts", "export const b = 2;"),
+            ("src/c.ts", "export const c = 3;"),
+            (
+                "components/Card.client.tsx",
+                "export function Card(){ return <h2>Card</h2>; }",
+            ),
+        ] {
+            let path = app.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        let program = spacepress::loader::load(&config).unwrap();
+        let files = program
+            .app_modules
+            .iter()
+            .map(|&id| program.modules[id].path.file_name().unwrap().to_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(files, ["a.ts", "b.client.ts", "c.ts"]);
+        let components = program
+            .components
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(components, ["components/Card.client.tsx"]);
+    }
+}

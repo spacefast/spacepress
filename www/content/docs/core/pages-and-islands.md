@@ -109,6 +109,13 @@ export const metadata = {
   details print only with the image.
 - `links` take `rel` and `href`, and optionally `type`, `hreflang`, `title`,
   `sizes`, `as` and `crossorigin` (`""` prints a bare `crossorigin`).
+- To choose a font to load early, add a font preload to `links` as shown above.
+  Without one, SpacePress preloads a font only when the page and its blocks
+  reference a single font file. Otherwise the browser selects the faces and
+  character ranges it needs.
+- To advertise your own RSS feed, add `{ rel: "alternate", href: "/news.xml", type: "application/rss+xml" }`
+  to `links`. This replaces the default posts feed link. The [feed URLs](#feeds)
+  and comments feed still work.
 - `jsonLd` is one JSON-LD document or a list of them. Each prints in its own
   `<script type="application/ld+json">`, with `<`, `>` and `&` escaped inside
   the JSON.

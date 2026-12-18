@@ -2577,6 +2577,20 @@ final class AppRouter {
 		if ( ! $has_native_posts ) {
 			remove_action( 'wp_head', 'feed_links', 2 );
 		}
+		foreach ( is_array( $head['links'] ?? null ) ? $head['links'] : array() as $link ) {
+			if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) || '' === $link['href'] ) {
+				continue;
+			}
+			$relations = preg_split( '/[\x09\x0a\x0c\x0d ]+/', strtolower( $link['rel'] ), -1, PREG_SPLIT_NO_EMPTY );
+			if ( in_array( 'preload', $relations, true ) && is_string( $link['as'] ?? null ) && 'font' === strtolower( $link['as'] ) ) {
+				\SpacePress\Assets::disable_auto_font_preload();
+			}
+			// A declared site feed replaces only core's posts link. Keep comments and contextual feeds.
+			if ( $has_native_posts && in_array( 'alternate', $relations, true ) && is_string( $link['type'] ?? null )
+				&& 0 === strcasecmp( trim( explode( ';', $link['type'], 2 )[0] ), feed_content_type() ) ) {
+				add_filter( 'feed_links_show_posts_feed', '__return_false' );
+			}
+		}
 		if ( ! $has_native_posts && ! $has_comments ) {
 			remove_action( 'wp_head', 'feed_links_extra', 3 );
 		}
@@ -2616,7 +2630,6 @@ final class AppRouter {
 			);
 		}
 		[$styles, $preloads] = $head['block_assets'] ?? array( array(), array() );
-		// Assets::enqueue deduplicates preloads by URL, including fonts shared with the route.
 		\SpacePress\Assets::enqueue( array_values( array_unique( array_merge( $this->styles, $styles ) ) ), array_merge( $this->preloads, $preloads ) );
 		\SpacePress\Render\Live::enqueue();
 		Navigation::enqueue( plugins_url( 'sp/Render/client/router.js', Runtime::file() ) );

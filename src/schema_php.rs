@@ -1072,6 +1072,11 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         }
         out.push_str("        'files' => [\n");
         for (path, f) in &app.files {
+            let browser = if f.browser.is_empty() {
+                String::new()
+            } else {
+                format!(", 'browser' => {}", php_json(&serde_json::json!(&f.browser)))
+            };
             let methods = f
                 .methods
                 .iter()
@@ -1080,7 +1085,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 .join(", ");
             let _ = writeln!(
                 out,
-                "            {} => ['component' => {}, 'metadata' => {}, 'guard' => {}{}, 'signature' => {}, 'search' => {}, 'methods' => [{methods}]{}],",
+                "            {} => ['component' => {}, 'metadata' => {}{browser}, 'guard' => {}{}, 'signature' => {}, 'search' => {}, 'methods' => [{methods}]{}],",
                 php_str(path),
                 opt(&f.component),
                 f.metadata.as_ref().map(php_json).unwrap_or_else(|| "null".into()),

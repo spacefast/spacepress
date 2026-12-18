@@ -711,6 +711,52 @@ pub(crate) fn require_frontend_styles(program: &crate::loader::Program, present:
     Ok(())
 }
 
+/// Before emitting a plugin, require the launcher and its linked files in the
+/// same public tree that the runtime will mount. A source-only check needs neither.
+pub(crate) fn require_browser_imports(
+    program: &crate::loader::Program,
+    schema: &crate::schema::Schema,
+    present: impl Fn(&str) -> bool,
+) -> Result<()> {
+    if program.browser_imports.routes.is_empty() {
+        return Ok(());
+    }
+    let missing = |message| {
+        Diag::new(Span::NONE, message)
+            .help("Build the browser imports with the matching SpacePress compiler before publishing.")
+            .code(crate::diag::Code::Import)
+    };
+    if program.browser_imports.metadata.is_none() {
+        return Err(missing(
+            "Missing generated frontend metadata for browser imports".to_string(),
+        ));
+    }
+    for entry in schema
+        .app
+        .iter()
+        .flat_map(|app| app.files.values())
+        .flat_map(|file| &file.browser)
+    {
+        let scripts = entry["scripts"].as_array().into_iter().flatten();
+        let links = entry["links"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| &item["href"]);
+        for url in scripts.chain(links) {
+            let file = url.as_str().and_then(|s| s.strip_prefix('/')).unwrap_or_default();
+            if !file.starts_with("spacepress-assets/")
+                || file.contains('\\')
+                || file.split('/').any(|p| p.starts_with('.') || p.is_empty())
+                || !present(file)
+            {
+                return Err(missing(format!("Missing or invalid browser asset: {url}")));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Source capture cannot run the project's React build. Only the islands in the compiled
 /// schema matter here: an older frontend manifest may still list removed components.
 pub(crate) fn require_react_islands(schema: &crate::schema::Schema, present: impl Fn(&str) -> bool) -> Result<()> {

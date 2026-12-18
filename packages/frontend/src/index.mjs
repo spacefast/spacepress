@@ -306,13 +306,14 @@ export async function buildFrontend({
   root = process.cwd(),
   dir,
   entries = { main: 'browser/index.ts' },
+  pageImports = false,
   frameworks = {},
   logLevel = 'info',
 } = {}) {
   root = await realpath(root);
   const appDir = await resolveAppDir(root, dir);
   const requested = Object.entries(entries);
-  if (!requested.length) throw new Error('Declare at least one frontend entry.');
+  if (!requested.length && !pageImports) throw new Error('Declare at least one frontend entry.');
   const inputs = await Promise.all(requested.map(async ([name, file]) => {
     if (!entryName.test(name)) throw new Error(`Invalid frontend entry name "${name}".`);
     const absolute = await realpath(path.resolve(root, file));
@@ -326,7 +327,7 @@ export async function buildFrontend({
     throw new Error('Each frontend entry must have a different input file.');
   }
 
-  return publishFrontend({ root, appDir, inputs, directory: assetDirectory, frameworks, logLevel, plugins: await frameworkPlugins(root, frameworks) });
+  return publishFrontend({ root, appDir, inputs, directory: assetDirectory, frameworks, pageImports, logLevel, plugins: await frameworkPlugins(root, frameworks) });
 }
 
 /**
@@ -986,7 +987,7 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
   }
 }
 
-async function publishFrontend({ root, appDir = 'sp', inputs, directory, frameworks, logLevel = 'warn', plugins = [] }) {
+async function publishFrontend({ root, appDir = 'sp', inputs, directory, frameworks, pageImports, logLevel = 'warn', plugins = [] }) {
   const publicDir = path.join(root, 'public');
   const spacepress = path.join(root, appDir);
   const generated = path.join(spacepress, '_generated');
@@ -1008,7 +1009,8 @@ async function publishFrontend({ root, appDir = 'sp', inputs, directory, framewo
       }]));
       const temp = path.join(state, `frontend-dev-${randomUUID()}.json`);
       try {
-        await writeFile(temp, JSON.stringify({ entries: built, frameworks }));
+        // Removing the last page import must retire its output even when the source still exists.
+        await writeFile(temp, JSON.stringify({ entries: built, frameworks, pageImports: !!pageImports && inputs.length > 0 }));
         await rename(temp, path.join(root, record));
       } finally {
         await rm(temp, { force: true });

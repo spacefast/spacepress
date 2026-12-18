@@ -247,7 +247,65 @@ test('dir "." anchors Vite fs.deny to root/dist without blocking node_modules/*/
   assert.match(await allowed.text(), /ok\s*=\s*42/);
 });
 
+async function serveWordPress(t, root) {
+  const runner = fileURLToPath(new URL('../../../tests/php/wp.php', import.meta.url));
+  const child = spawn('php', [runner, 'serve', path.join(root, 'sp/dist/wp-content')], {
+    env: { ...process.env, SP_WP_THEMES: '1' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  t.after(() => child.kill('SIGTERM'));
+  const reader = createInterface({ input: child.stdout });
+  const [line] = await Promise.race([
+    once(reader, 'line'),
+    once(child, 'exit').then(([code]) => { throw new Error(`WordPress fixture exited with ${code}`); }),
+  ]);
+  reader.close();
+  const { url } = JSON.parse(line);
+  return url;
+}
+
 test('serves frontend assets only on the route that uses them', { skip: !process.env.SP_BIN }, async (t) => {
+  await t.test('page imports share layout modules and keep function metadata', async (t) => {
+    const root = await fixture(t);
+    const file = (name, content) => writeFile(path.join(root, name), content);
+    await file('spacepress.config.ts', 'import { defineConfig } from "spacepress"; export default defineConfig({ name: "page-imports" });');
+    await mkdir(path.join(root, 'sp/app/(site)'));
+    await file('sp/app/(site)/layout.tsx', `
+      import type { LayoutProps } from "spacepress/app";
+      import "./shared.client.ts";
+      export default function Layout({ children }: LayoutProps) { return <>{children}</>; }
+    `);
+    await file('sp/app/(site)/page.tsx', `
+      import "./shared.client.ts";
+      import "./home.client.ts";
+      export function metadata() { return { description: "From the page" }; }
+      export default function Page() { return <h1>Home</h1>; }
+    `);
+    await file('sp/app/(site)/shared.client.ts', 'document.documentElement.dataset.shared = "yes";');
+    await file('sp/app/(site)/home.client.ts', 'import "./home.css"; document.title = "Home";');
+    await file('sp/app/(site)/home.css', 'h1 { color: teal; }');
+    await mkdir(path.join(root, 'sp/app/plain'));
+    await file('sp/app/plain/page.tsx', 'export default function Plain() { return <h1>Plain</h1>; }');
+    execFileSync(process.env.SP_BIN, ['build', root]);
+    const url = await serveWordPress(t, root);
+    const home = await fetch(url);
+    assert.equal(home.status, 200);
+    const html = await home.text();
+    assert.match(html, /name="description" content="From the page"/);
+    const launchers = [...html.matchAll(/src=["']([^"']+\/spacepress-assets\/entrypoints\/[^"']+)["']/g)].map((match) => match[1]);
+    assert.deepEqual(launchers.map((url) => path.basename(url).split('-')[0]), ['shared', 'home']);
+    const links = [...html.matchAll(/href=["']([^"']+\/spacepress-assets\/assets\/[^"']+)["']/g)].map((match) => match[1]);
+    assert.equal(links.filter((href) => href.endsWith('.css')).length, 1);
+    assert.equal(links.filter((href) => href.endsWith('.js')).length, 2);
+    for (const asset of [...launchers, ...links]) {
+      assert.match(asset, /\/wp-content\/plugins\/spacepress-app-page-imports\/public\//);
+      assert.equal((await fetch(asset)).status, 200, asset);
+    }
+    const plain = await fetch(new URL('/plain/', url));
+    assert.equal(plain.status, 200);
+    assert.doesNotMatch(await plain.text(), /\/spacepress-assets\//);
+  });
+
   const root = await fixture(t);
   const file = (name, content) => writeFile(path.join(root, name), content);
   await file('spacepress.config.ts', 'import { defineConfig } from "spacepress"; export default defineConfig({ name: "frontend-test" });');
@@ -291,19 +349,7 @@ test('serves frontend assets only on the route that uses them', { skip: !process
     () => execFileSync(process.env.SP_BIN, ['compile-sources', capture, path.join(root, 'incomplete'), root + '/missing-assets'], { stdio: 'pipe' }),
     /frontend stylesheet .* is missing from public/,
   );
-  const runner = fileURLToPath(new URL('../../../tests/php/wp.php', import.meta.url));
-  const child = spawn('php', [runner, 'serve', path.join(root, 'sp/dist/wp-content')], {
-    env: { ...process.env, SP_WP_THEMES: '1' },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  t.after(() => child.kill('SIGTERM'));
-  const reader = createInterface({ input: child.stdout });
-  const [line] = await Promise.race([
-    once(reader, 'line'),
-    once(child, 'exit').then(([code]) => { throw new Error(`WordPress fixture exited with ${code}`); }),
-  ]);
-  reader.close();
-  const { url } = JSON.parse(line);
+  const url = await serveWordPress(t, root);
   const page = await fetch(url);
   assert.equal(page.status, 200);
   const html = await page.text();

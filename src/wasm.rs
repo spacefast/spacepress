@@ -328,7 +328,14 @@ fn compile_request(request: Request) -> String {
         // This writes the app plugin: a stylesheet the frontend build has not built yet is refused.
         Ok(program) => crate::assets::require_frontend_styles(&program, |_| true)
             .map_err(|d| vec![d])
-            .and_then(|()| pipeline::build(&project, &program, previous, |_| None)),
+            .and_then(|()| pipeline::build(&project, &program, previous, |_| None))
+            .and_then(|built| {
+                crate::assets::require_browser_imports(&program, &built.schema, |file| {
+                    public.iter().any(|(name, _)| name == file)
+                })
+                .map_err(|d| vec![d])?;
+                Ok(built)
+            }),
     };
     let mut snapshot = None;
     let (diagnostics, output) = match built {
@@ -473,7 +480,12 @@ pub fn operation(operation: &str, request: &str) -> String {
             };
             match operation {
                 "sources" => {
-                    match crate::bundle::capture(fs, &project, request["packages"].as_bool().unwrap_or(true)) {
+                    match crate::bundle::capture_for_host(
+                        fs,
+                        &project,
+                        request["packages"].as_bool().unwrap_or(true),
+                        request["discoverBrowser"] == true,
+                    ) {
                         Ok(output) => Ok(serde_json::to_value(output).unwrap()),
                         Err(diagnostics) => {
                             Ok(serde_json::json!({"check":diag::envelope(&diagnostics, &project), "output":null}))
@@ -911,6 +923,47 @@ export const badGlobals = query({ access: "anyone" }, async () => {
                 .any(|m| m.contains("`db.globals`") && m.contains("db.<global>.get()")),
             "expected db.globals replacement in {messages:#?}"
         );
+    }
+
+    #[test]
+    fn browser_entry_discovery_is_separate_from_publishable_capture() {
+        let mut files = serde_json::json!({
+            "spacepress.config.ts": "export default { name: \"example\" };",
+            "sp/app/page.tsx": r#"import "./head.client.ts"; export default function Page(){return <main>Hello</main>}"#,
+            "sp/app/head.client.ts": "document.title = 'hello';",
+        });
+        let capture = |files: &serde_json::Value, discover: bool| -> serde_json::Value {
+            let request = serde_json::json!({"project": "/example", "files":files, "discoverBrowser":discover});
+            serde_json::from_str(&operation("sources", &request.to_string())).unwrap()
+        };
+        let plan = capture(&files, true);
+        let entries = plan["browserImports"].as_object().expect("browser entries");
+        let (name, source) = entries.iter().next().unwrap();
+        assert_eq!(source, "sp/app/head.client.ts");
+        assert!(
+            capture(&files, false)["check"]["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Missing generated frontend")
+        );
+        let url = "/spacepress-assets/entrypoints/head-123.js";
+        let metadata = serde_json::json!({ (name): {"scripts":[url], "links":[]} });
+        files["sp/_generated/frontend.ts"] = format!("export const frontend = {metadata};").into();
+        assert!(
+            capture(&files, false)["check"]["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(url)
+        );
+        files[format!("public{url}")] = "document.title='hello'".into();
+        let captured = capture(&files, false);
+        assert_eq!(captured["publicFiles"], serde_json::json!([format!("public{url}")]));
+        let bundle: serde_json::Value = serde_json::from_str(captured["app"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            bundle["files"]["sp/_generated/frontend.ts"],
+            files["sp/_generated/frontend.ts"]
+        );
+        assert!(bundle["files"]["sp/app/head.client.ts"].is_null());
     }
 
     #[test]

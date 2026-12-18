@@ -132,6 +132,39 @@ happen before the first paint.
 All of them print through WordPress's script and head APIs, so plugins that
 add nonces or manage scripts see them.
 
+## Run a browser module on a page
+
+Import a `.client.ts` or `.client.tsx` file for its side effects. Write the relative
+path with its extension. Put the import in a layout to share it across the pages
+that layout wraps.
+
+```tsx
+// sp/app/help/page.tsx
+import "./copy.client.ts";
+
+export default function Help() {
+  return <button data-copy="support@example.org">Copy email</button>;
+}
+```
+
+```ts
+// sp/app/help/copy.client.ts
+document.addEventListener("click", (event) => {
+  if (!(event.target instanceof Element)) return;
+  const text = event.target.closest<HTMLElement>("[data-copy]")?.dataset.copy;
+  if (text) void navigator.clipboard.writeText(text);
+});
+```
+
+SpacePress bundles the module, its dependencies and any CSS it imports. The
+page loads the generated script and styles without a `browser` setting or
+`metadata.scripts` entry. Install any npm packages the browser module imports.
+
+A module runs once per document. The listener above works after client navigation
+because it handles clicks on the document. For behavior that should start and stop
+with a component, render a `"use client"` component instead. Keep scripts that have
+to run before the first paint in the page's inline metadata.
+
 ## Built-in server components (`spacepress/app`)
 
 | Component | Purpose |

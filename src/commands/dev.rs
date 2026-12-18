@@ -424,8 +424,10 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
                     let browser = crate::layout::Browser::from_fs(&scoped, &project.join(crate::layout::CONFIG))
                         .ok()
                         .unwrap_or_default();
-                    let enabled = browser.on() || crate::loader::frontend_enabled(&scoped, &project).unwrap_or(false);
-                    let serve_entries = browser.on() || project.join(".sp/frontend-dev.json").is_file();
+                    let entries =
+                        browser.on() || crate::loader::browser_imports(&project).is_ok_and(|list| !list.is_empty());
+                    let enabled = entries || crate::loader::frontend_enabled(&scoped, &project).unwrap_or(false);
+                    let serve_entries = entries || project.join(".sp/frontend-dev.json").is_file();
                     (enabled, serve_entries)
                 })
                 .unwrap_or((false, false));

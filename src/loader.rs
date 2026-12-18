@@ -11,6 +11,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod browser;
+#[cfg(feature = "cli")]
+pub(crate) use browser::{browser_imports, merge_browser_entries};
+
 pub const SP_MODULE: &str = "spacepress";
 /// Spacefast's name for [`SP_MODULE`], rewritten to it on parse.
 pub const SPACEFAST_APP_MODULE: &str = "spacefast/app";
@@ -435,6 +439,8 @@ pub struct Program {
     pub assets: HashMap<usize, crate::assets::Asset>,
     /// The virtual frontend module a fresh checkout uses for compilation and type checking.
     pub(crate) unbuilt_frontend: Option<(String, String)>,
+    pub(crate) browser_imports: browser::BrowserImports,
+    browser: crate::layout::Browser,
     frontend_styles: HashMap<String, String>,
     /// Bundled Tier 3 React 19 island manifest read from `<dir>/_generated/react-islands.json`.
     pub react_islands_manifest: HashMap<String, crate::schema::ReactIsland>,
@@ -847,11 +853,25 @@ fn collect_static_island_calls(
 /// bundling and optional build-time `renderToString` SSR.
 #[cfg(feature = "cli")]
 pub fn react_island_inputs(project: &Path) -> std::result::Result<Vec<ReactIslandInput>, Vec<Diag>> {
+    frontend_inputs(project).map(|(islands, _)| islands)
+}
+
+#[cfg(feature = "cli")]
+type FrontendInputs = (Vec<ReactIslandInput>, Vec<(String, String)>);
+
+#[cfg(feature = "cli")]
+pub(crate) fn frontend_inputs(project: &Path) -> std::result::Result<FrontendInputs, Vec<Diag>> {
     let entry = project.join(crate::layout::CONFIG);
     if !entry.is_file() {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     let program = load_with_styles(Rc::new(Disk), &entry, Frontend::Discover)?;
+    let islands = island_inputs(&program, project)?;
+    Ok((islands, program.browser_imports.inputs()))
+}
+
+#[cfg(feature = "cli")]
+fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<ReactIslandInput>, Vec<Diag>> {
     let has_react_islands = program.modules.iter().any(|m| m.react_island);
     if !has_react_islands {
         return Ok(Vec::new());
@@ -865,8 +885,8 @@ pub fn react_island_inputs(project: &Path) -> std::result::Result<Vec<ReactIslan
         .map(|n| crate::extract::slugify_name(&n.to_string_lossy()))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "app".into());
-    let app_name = extract_app_name(&program, &default_name);
-    let tags = crate::content_blocks::page_tags(&program);
+    let app_name = extract_app_name(program, &default_name);
+    let tags = crate::content_blocks::page_tags(program);
     let mut inputs = Vec::new();
     let mut targets: HashMap<(usize, String), String> = HashMap::new();
     let mut seen_ids = std::collections::HashSet::new();
@@ -1002,7 +1022,7 @@ pub fn react_island_inputs(project: &Path) -> std::result::Result<Vec<ReactIslan
     }
 
     let mut static_calls: HashMap<String, Vec<ReactIslandSsrCase>> = HashMap::new();
-    collect_static_island_calls(&program, &targets, &mut static_calls);
+    collect_static_island_calls(program, &targets, &mut static_calls);
     for input in &mut inputs {
         if let Some(cases) = static_calls.remove(&input.namespace) {
             input.ssr_cases = cases;
@@ -1169,6 +1189,8 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         root,
         layout,
         unbuilt_frontend,
+        browser_imports: Default::default(),
+        browser,
         frontend_styles,
         react_islands_manifest,
         frontend,
@@ -1200,7 +1222,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         return Err(vec![Diag::new(Span::NONE, message).help(help).code(diag::Code::Import)]);
     }
     let sp_dir = program.layout.root_path(&program.root);
-    match app_files_for(&scoped, &sp_dir, &program.layout, &browser) {
+    match app_files_for(&scoped, &sp_dir, &program.layout, &program.browser) {
         Ok(files) => {
             for path in files {
                 match discovered(&scoped, &path)
@@ -1325,6 +1347,17 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
             program.app = table;
         }
         Err(d) => diagnostics.extend(d.into_iter().map(|d| d.phase(diag::Code::Import))),
+    }
+    if !discover_styles && !program.browser_imports.routes.is_empty() {
+        let path = program.root.join(program.layout.rel("_generated/frontend.ts"));
+        if scoped.is_file(&path) && program.unbuilt_frontend.is_none() {
+            match discovered(&scoped, &path)
+                .and_then(|file| load_module(&*fs, &file, &mut program, &mut by_path, &mut diagnostics))
+            {
+                Ok(module) => program.browser_imports.metadata = Some(module),
+                Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
+            }
+        }
     }
     match component_files(&scoped, &program.root.join(EMAILS_DIR)) {
         Ok(files) => {
@@ -1694,6 +1727,16 @@ fn load_module(
             !matches!(&target.kind, ExprKind::Member { obj, prop, optional: false, .. }
                 if prop == "PreviewProps" && matches!(obj.kind, ExprKind::Ident(_)))
         });
+    }
+    if path.starts_with(program.root.join(program.layout.app()))
+        && matches!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some("page.tsx" | "layout.tsx" | "not-found.tsx" | "login.tsx" | "error.tsx")
+        )
+    {
+        program
+            .browser_imports
+            .take(&program.root, path, id, &mut body, &program.browser)?;
     }
     normalize_spacefast_modules(&mut body, commonjs.as_mut());
     let is_email = email_module(&program.root, path);

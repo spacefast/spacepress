@@ -580,11 +580,20 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
     }
     let disk = crate::loader::Disk;
     let root = crate::project_root::ProjectRoot::new(&disk, project).map_err(|e| vec![error(e.to_string())])?;
-    let enabled = crate::loader::frontend_enabled(&root.scoped(&disk), project).map_err(one)?;
-    let react_islands = crate::loader::react_island_inputs(project)?;
+    let scoped = root.scoped(&disk);
+    let enabled = crate::loader::frontend_enabled(&scoped, project).map_err(one)?;
+    let mut browser = crate::layout::Browser::from_fs(&scoped, &project.join(crate::layout::CONFIG)).map_err(one)?;
+    let (react_islands, imports) = crate::loader::frontend_inputs(project)?;
+    crate::loader::merge_browser_entries(&mut browser, &imports).map_err(one)?;
+    // The last import can disappear without its source file being deleted. Rebuild the
+    // generated entry list even then, rather than replaying that file from the dev record.
+    let had_imports = crate::loader::Fs::read(&scoped, &project.join(".sp/frontend-dev.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|record| record["pageImports"] == true);
     let layout = crate::layout::Layout::from_project(project).map_err(one)?;
     let stale_islands = project.join(layout.react_islands()).is_file();
-    if !enabled && react_islands.is_empty() && !stale_islands {
+    if !enabled && !browser.on() && !had_imports && react_islands.is_empty() && !stale_islands {
         return Ok(None);
     }
     let guard = FrontendLock::acquire(project)
@@ -598,19 +607,21 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
         Vec::new()
     };
     let prepared = Prepared { _lock: guard, islands };
+    // Dev serves the entries it found at startup. A page edit can change that set while
+    // the server is running, so refresh its launchers before the compiler reads metadata.
+    let discovered = !imports.is_empty();
+    match &browser {
+        crate::layout::Browser::Entries(entries)
+            if discovered || had_imports || std::env::var_os(DEV_SERVES_ENTRIES).is_none() =>
+        {
+            build_entries(project, layout.root(), entries, discovered).map_err(one)?
+        }
+        crate::layout::Browser::Off if had_imports => build_entries(project, layout.root(), &[], true).map_err(one)?,
+        crate::layout::Browser::Off if enabled => rebuild_entries(project, layout.root()).map_err(one)?,
+        _ => {}
+    }
     if !enabled {
         return Ok(Some(prepared));
-    }
-    // The app directory as the compiler resolved and checked it: every build below writes its
-    // metadata under `<dir>/_generated/`.
-    let browser =
-        crate::layout::Browser::from_fs(&root.scoped(&disk), &project.join(crate::layout::CONFIG)).map_err(one)?;
-    match &browser {
-        crate::layout::Browser::Entries(entries) if std::env::var_os(DEV_SERVES_ENTRIES).is_none() => {
-            build_entries(project, layout.root(), entries).map_err(one)?
-        }
-        crate::layout::Browser::Entries(_) => {}
-        crate::layout::Browser::Off => rebuild_entries(project, layout.root()).map_err(one)?,
     }
     let styles = crate::loader::stylesheet_inputs(project)?;
     if styles.is_empty() && !project.join(layout.frontend_styles()).is_file() {
@@ -703,9 +714,9 @@ await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payloa
     Ok(())
 }
 
-/// `defineConfig({ browser })`'s entries, built into `public/spacepress-assets/` with their
+/// Configured and imported browser entries, built into `public/spacepress-assets/` with their
 /// metadata in `<dir>/_generated/frontend.ts`, before anything reads them.
-fn build_entries(project: &Path, dir: &str, entries: &[(String, String)]) -> Result<()> {
+fn build_entries(project: &Path, dir: &str, entries: &[(String, String)], page_imports: bool) -> Result<()> {
     let entries: serde_json::Map<String, serde_json::Value> = entries
         .iter()
         .map(|(name, file)| (name.clone(), file.clone().into()))
@@ -717,12 +728,16 @@ fn build_entries(project: &Path, dir: &str, entries: &[(String, String)]) -> Res
             "--eval",
             r#"
 const { buildFrontend } = await import(process.env.SP_FRONTEND_MODULE);
-await buildFrontend({ root: process.cwd(), dir: process.env.SP_FRONTEND_DIR, entries: JSON.parse(process.env.SP_FRONTEND_ENTRIES), logLevel: 'warn' });
+await buildFrontend({
+  root: process.cwd(), dir: process.env.SP_FRONTEND_DIR, logLevel: 'warn',
+  entries: JSON.parse(process.env.SP_FRONTEND_ENTRIES), pageImports: process.env.SP_PAGE_IMPORTS === '1',
+});
 "#,
         ])
         .env("SP_FRONTEND_MODULE", module_url()?)
         .env("SP_FRONTEND_DIR", dir)
         .env("SP_FRONTEND_ENTRIES", serde_json::Value::Object(entries).to_string())
+        .env("SP_PAGE_IMPORTS", if page_imports { "1" } else { "0" })
         .stdin(Stdio::null())
         .stdout(std::io::stderr())
         .stderr(Stdio::inherit())

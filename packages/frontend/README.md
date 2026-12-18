@@ -18,7 +18,34 @@ that other users can write. Nothing is written into the project's
 The project installs only what its browser code imports: React, Motion, Radix
 and so on.
 
-Turn it on in `spacepress.config.ts`:
+## Import a browser module from a page or layout
+
+```tsx
+// sp/app/page.tsx
+import "./home.client.ts";
+
+export default function Page() {
+  return <h1>Home</h1>;
+}
+```
+
+```ts
+// sp/app/home.client.ts
+import "./home.css";
+document.documentElement.dataset.interactive = "ready";
+```
+
+Use a relative side-effect import ending in `.client.ts` or `.client.tsx`.
+SpacePress discovers the entry from the import and attaches the scripts,
+stylesheets and module preloads to the route. An import in a layout applies
+to each page it wraps. Vite follows the browser module's imports, including
+npm packages and dynamic imports. Keep `public/spacepress-assets/` and
+`sp/_generated/frontend.ts` out of Git.
+
+## Configure named entries and Tailwind
+
+For a named entry or page stylesheets that use Tailwind, enable the frontend
+build in `spacepress.config.ts`.
 
 ```ts
 import { defineConfig } from "spacepress";

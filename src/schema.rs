@@ -1450,6 +1450,8 @@ pub struct AppFile {
     pub component: Option<String>,
     /// A literal metadata object, or `{ "fn": name }` for a function.
     pub metadata: Option<Json>,
+    /// Side-effect browser imports, appended after this file’s authored metadata.
+    pub browser: Vec<Json>,
     /// Read access for a page or layout (`export const guard`).
     pub guard: Option<Access>,
     pub search: Option<AppSearch>,

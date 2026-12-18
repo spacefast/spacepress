@@ -1666,6 +1666,9 @@ final class AppRouter {
 					$meta = self::metadata_value( $fn( $props ) );
 				}
 				$metadata[] = is_array( $meta ) ? $meta : array();
+				foreach ( $file['browser'] ?? array() as $entry ) {
+					$metadata[] = $entry;
+				}
 			}
 			if ( isset( $page['native'] ) ) {
 				$html = ContentPages::page_html( $page['native'] );

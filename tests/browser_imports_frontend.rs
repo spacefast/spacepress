@@ -1,0 +1,111 @@
+use std::path::Path;
+use std::process::Command;
+
+fn run(command: &mut Command) {
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{command:?}: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn frontend(project: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress"));
+    command.arg("frontend").arg(project).env(
+        "SP_FRONTEND_CACHE",
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("target/sp-frontend"),
+    );
+    command
+}
+
+// Execute the emitted launcher, so missing imports, bad relative paths or leaking
+// TypeScript into the browser fail even when the entry itself exists.
+fn run_modules(project: &Path, assertions: &str) {
+    let script = format!(
+        r#"
+        import assert from "node:assert/strict";
+        import {{ frontend }} from "./cms/_generated/frontend.ts";
+        import {{ access }} from "node:fs/promises";
+        for (const entry of Object.values(frontend)) {{
+          for (const link of entry.links) await access("public" + link.href);
+          for (const script of entry.scripts) await import("./public" + script);
+        }}
+        {assertions}
+        "#
+    );
+    run(Command::new("node")
+        .current_dir(project)
+        .args(["--input-type=module", "--eval", &script]));
+}
+
+#[test]
+fn page_imports_build_without_config_and_follow_route_edits() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let write = |path: &str, body: &str| std::fs::write(root.join(path), body).unwrap();
+    std::fs::create_dir_all(root.join("cms/app")).unwrap();
+    let config = r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "imports", dir: "cms" });"#;
+    write("spacepress.config.ts", config);
+    write("package.json", r#"{"type":"module"}"#);
+    write(
+        "cms/app/page.tsx",
+        r#"import "./head.client.ts";
+export default function Page() { return <h1>Page</h1>; }"#,
+    );
+    write("cms/app/theme.css", "h1 { color: teal; }");
+    write(
+        "cms/app/head.client.ts",
+        r#"import "./theme.css";
+const label: string = "hello";
+globalThis.name = label;"#,
+    );
+    run(&mut frontend(root));
+    run_modules(
+        root,
+        r#"
+        const entries = Object.values(frontend);
+        assert.equal(entries.length, 1);
+        assert.deepEqual(entries[0].links.map(link => link.rel), ["stylesheet", "modulepreload"]);
+        assert.equal(globalThis.name, "hello");
+        "#,
+    );
+
+    // A configured alias for the same file reuses that entry. A new entry
+    // added while dev is watching has to ship alongside it.
+    write(
+        "spacepress.config.ts",
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "imports", dir: "cms", browser: { main: "cms/app/head.client.ts" } });"#,
+    );
+    write(
+        "cms/app/page.tsx",
+        r#"import "./head.client.ts";
+import "./other.client.tsx";
+export default function Page() { return <h1>Both</h1>; }"#,
+    );
+    write("cms/app/other.client.tsx", r#"globalThis.status = "ready";"#);
+    run(frontend(root).env("SP_DEV_SERVES_FRONTEND", "1"));
+    run_modules(
+        root,
+        r#"
+        assert.equal(Object.keys(frontend).length, 2);
+        assert.equal(frontend.main.scripts.length, 1);
+        assert.equal(globalThis.name, "hello");
+        assert.equal(globalThis.status, "ready");
+        "#,
+    );
+
+    // Removing every import must also stop the legacy rebuild path from
+    // bringing either file back while their sources remain on disk.
+    write("spacepress.config.ts", config);
+    write(
+        "cms/app/page.tsx",
+        "export default function Page() { return <h1>Plain</h1>; }",
+    );
+    run(frontend(root).env("SP_DEV_SERVES_FRONTEND", "1"));
+    run_modules(root, "assert.deepEqual(frontend, {});");
+    assert!(!root.join("public/spacepress-assets/entrypoints").exists());
+}

@@ -996,6 +996,40 @@ fn bind_canonical_routes(
     Ok(())
 }
 
+/// Use the same typed metadata and ordering as explicit frontend entries.
+/// The generated module is a normal compiler input, so it travels in captured builds.
+fn browser_metadata(
+    ev: &mut eval::Evaluator,
+    module: usize,
+    names: &[String],
+    span: Span,
+) -> Result<Vec<serde_json::Value>, Diag> {
+    let exports = ev.run_module(module)?;
+    let Some(Value::Object(entries)) = exports.get("frontend") else {
+        return Err(Diag::new(span, "missing generated frontend entries"));
+    };
+    let entries = entries.borrow();
+    names
+        .iter()
+        .map(|name| {
+            let missing = || {
+                Diag::new(span, format!("missing browser entry {name}")).help("Rebuild the project's browser assets.")
+            };
+            let Some(value @ Value::Object(_)) = entries.get(name) else {
+                return Err(missing());
+            };
+            let metadata = metadata_literal(value, span)?;
+            if !metadata["scripts"]
+                .as_array()
+                .is_some_and(|scripts| !scripts.is_empty())
+            {
+                return Err(missing());
+            }
+            Ok(metadata)
+        })
+        .collect()
+}
+
 pub(super) fn register(
     program: &loader::Program,
     ev: &mut eval::Evaluator,
@@ -1052,6 +1086,14 @@ pub(super) fn register(
         }
         let stem = stem(path);
         let mut file = AppFile::default();
+        if let Some(entries) = program.browser_imports.routes.get(module)
+            && let Some(frontend) = program.browser_imports.metadata
+        {
+            match browser_metadata(ev, frontend, entries, span) {
+                Ok(metadata) => file.browser = metadata,
+                Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
+            }
+        }
         if app::is_image_template(path)
             && let Some(value) = exports.get("maxAge")
         {

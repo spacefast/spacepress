@@ -477,6 +477,12 @@ fn added_shop_compiles_and_runs_on_native_woo_without_a_second_commerce_database
         .unwrap();
     success(out);
     // The same store behind an external frontend: that origin reads the Store API and nothing else.
+    // It names no gateways of its own, so checkout offers only what the host adds.
+    let shop = project.path().join("sp/shop.ts");
+    let source = std::fs::read_to_string(&shop).unwrap();
+    let no_gateways = source.replace(r#"payments: ["cod"]"#, "payments: []");
+    assert_ne!(source, no_gateways);
+    std::fs::write(shop, no_gateways).unwrap();
     let config = project.path().join("spacepress.config.ts");
     let source = std::fs::read_to_string(&config).unwrap();
     let external = source.replace("name:'shop'", "name:'shop', frontend:'https://front.example.test'");

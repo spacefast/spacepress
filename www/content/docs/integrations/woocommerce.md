@@ -50,6 +50,12 @@ export const orders = order();
 
 Use [Markdown sync](/docs/integrations/markdown-sync) to bring edits to products, categories, and tags back into the project.
 
+## Read the store's settings
+
+`GET /wp-json/spacepress/v1/store` and the `<app>/store-get` ability return the settings as WooCommerce applies them (the `StoreInformation` type in `spacepress/commerce`). Anyone can read the currency, address, sale countries, checkout and cart URLs, shipping zones with their methods, and the payment gateways checkout offers. The gateway list includes gateways that a host or plugin adds after your `payments` list. A user who can manage WooCommerce also gets `email` (the sender name and address) and `stock` (the `low` and `out` thresholds for low stock and out of stock).
+
+Each order carries `transactionId`, the payment's ID at the gateway, and `transactionUrl`, which links to the payment when the gateway's `view_transaction_url` template allows it. Both are null when absent. Each product carries `totalSales`, WooCommerce's count of units sold. You can filter and sort products by it, for example `orderBy: { totalSales: "desc" }`.
+
 ## Optimistic cart updates in React
 
 Whenever a project exports `store()`, `spacepress build` emits `commerce.ts`, `cart-store.ts`, and `cart-react.ts` in `sp/_generated/client/`. Call `createCartHooks(React)` to obtain `useCart()` and `useCartCount()` with optimistic item quantity updates and automatic rollback on failure.

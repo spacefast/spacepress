@@ -29,6 +29,47 @@ export interface CommerceStore {
 
 export declare function store(options: StoreOptions): CommerceStore;
 
+/** What `GET /store` and `<app>/store-get` return, read back from WooCommerce. */
+export interface StoreInformation {
+  currency: string;
+  precision: number;
+  country: string;
+  address: {
+    line1: string | null;
+    line2: string | null;
+    city: string | null;
+    postcode: string | null;
+    state: string | null;
+    country: string;
+  };
+  display: { symbol: string; position: string; decimalSeparator: string; thousandSeparator: string };
+  units: { weight: string; dimension: string };
+  sellTo: string[];
+  productTypes: "simple"[];
+  checkoutAvailable: boolean;
+  checkout: string;
+  cart: string;
+  /** Woo's zones in order, then the rest of the world (`regions: "rest"`) when it has methods. */
+  shipping: {
+    name: string;
+    regions: "rest" | { type: "country" | "state" | "postcode" | "continent"; code: string }[];
+    methods: {
+      /** `flatRate`, `freeShipping`, `localPickup`, or a plugin's Woo method id. */
+      type: string;
+      title: string;
+      cost: string | null;
+      minimum: string | null;
+      enabled: boolean;
+    }[];
+  }[];
+  /** The gateways checkout offers, including any a host or plugin adds. */
+  payments: { id: string; title: string; enabled: boolean }[];
+  /** Only for users who can manage WooCommerce. */
+  email?: { fromName: string; fromAddress: string };
+  /** Only for users who can manage WooCommerce: a managed product at or below `low` units is low on stock, at or below `out` it is out of stock. */
+  stock?: { low: number; out: number };
+}
+
 export interface CommerceOptions {
   sync?: string;
   agents?: boolean;
@@ -68,6 +109,8 @@ type ProductColumns<F extends ProductFields, I extends boolean> = WithId<
     type: ColumnBuilder<"text", string, true, true>;
     purchasable: ColumnBuilder<"boolean", boolean, true, true>;
     availability: ColumnBuilder<"text", string, true, true>;
+    /** WooCommerce's `total_sales`: units sold across paid orders. */
+    totalSales: ColumnBuilder<"integer", number, true, true>;
     url: ColumnBuilder<"text", string, false, true>;
   } & (I extends true ? { stockQuantity: ColumnBuilder<"integer", number, false, true> } : {}) &
     F
@@ -127,6 +170,8 @@ export declare function order(
     customer: ColumnBuilder<"integer", number, false, true>;
     paymentMethod: ColumnBuilder<"text", string, true, true>;
     paymentTitle: ColumnBuilder<"text", string, true, true>;
+    transactionId: ColumnBuilder<"text", string, false, true>;
+    transactionUrl: ColumnBuilder<"text", string, false, true>;
     total: ColumnBuilder<"text", string, true, true>;
     subtotal: ColumnBuilder<"text", string, true, true>;
     discountTotal: ColumnBuilder<"text", string, true, true>;

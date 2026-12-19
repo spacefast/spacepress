@@ -11,29 +11,37 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 PHP="${PHP:-php}"
+PHP_ARGS=()
+if [ -n "${SP_PHP_OPCACHE_DIR:-}" ] && [ -d "${SP_PHP_OPCACHE_DIR:-}" ]; then
+  PHP_ARGS+=(-d opcache.enable_cli=1 -d opcache.validate_timestamps=1 -d opcache.revalidate_freq=0 -d "opcache.file_cache=${SP_PHP_OPCACHE_DIR}")
+fi
+
+run_php() {
+  "$PHP" "${PHP_ARGS[@]}" "$@"
+}
 
 run_suite() {
   local s=$1
   local status=0
   case "$s" in
-    js) "$PHP" -d zend.assertions=1 js_parity.php || status=1
-        "$PHP" -d zend.assertions=1 wasm_async_test.php || status=1 ;;
-    env) "$PHP" -d zend.assertions=1 bootstrap_test.php || status=1
-         "$PHP" -d zend.assertions=1 env_test.php || status=1
-         "$PHP" -d zend.assertions=1 host_test.php || status=1 ;;
-    fetch|crypto|query|schema|field_validation|sql|images|boundary|bigint|brand_upgrade_cron|content_blocks|three_tier_frontend) "$PHP" -d zend.assertions=1 "${s}_test.php" || status=1 ;;
-    runtimeschema) "$PHP" -d zend.assertions=1 runtimeschema_corpus.php || status=1
-                   "$PHP" -d zend.assertions=1 -d memory_limit=512M runtimeschema_test.php || status=1 ;;
-    realtime) "$PHP" -d zend.assertions=1 -d memory_limit=512M realtime_test.php || status=1
-              "$PHP" -d zend.assertions=1 -d memory_limit=512M realtime_comments_test.php || status=1 ;;
-    deployments|db|destructive_migrations|blog|auth|jobs|mail|abilities|search|searchable|webhooks|live|files|identity_callback|connectors|media|locales|sync|sync_notrash|markdown|spam|harness|staged|coediting|core_shape|guard|taxonomy|trash|git_dispatch|install_marker|brand_upgrade|brand_upgrade_identity|storage_engine|storage_hardening|postmeta_shadow|page_reads|image_cache|columns|mcp_boot|admin_boot|contributor_editor|admin_home|admin_home_fallback|admin_screens|users_admin|theme_styles|security_hardening|ultra_perf|document_blocks|wpvip_core_query|wpvip_surface_query|wpvip_identity_admin) "$PHP" -d zend.assertions=1 -d memory_limit=512M "${s}_test.php" || status=1 ;;
+    js) run_php -d zend.assertions=1 js_parity.php || status=1
+        run_php -d zend.assertions=1 wasm_async_test.php || status=1 ;;
+    env) run_php -d zend.assertions=1 bootstrap_test.php || status=1
+         run_php -d zend.assertions=1 env_test.php || status=1
+         run_php -d zend.assertions=1 host_test.php || status=1 ;;
+    fetch|crypto|query|schema|field_validation|sql|images|boundary|bigint|brand_upgrade_cron|content_blocks|three_tier_frontend) run_php -d zend.assertions=1 "${s}_test.php" || status=1 ;;
+    runtimeschema) run_php -d zend.assertions=1 runtimeschema_corpus.php || status=1
+                   run_php -d zend.assertions=1 -d memory_limit=512M runtimeschema_test.php || status=1 ;;
+    realtime) run_php -d zend.assertions=1 -d memory_limit=512M realtime_test.php || status=1
+              run_php -d zend.assertions=1 -d memory_limit=512M realtime_comments_test.php || status=1 ;;
+    deployments|db|destructive_migrations|blog|auth|jobs|mail|abilities|search|searchable|webhooks|live|files|identity_callback|connectors|media|locales|sync|sync_notrash|markdown|spam|harness|staged|coediting|core_shape|guard|taxonomy|trash|git_dispatch|install_marker|brand_upgrade|brand_upgrade_identity|storage_engine|storage_hardening|postmeta_shadow|page_reads|image_cache|columns|mcp_boot|admin_boot|contributor_editor|admin_home|admin_home_fallback|admin_screens|users_admin|theme_styles|security_hardening|ultra_perf|document_blocks|wpvip_core_query|wpvip_surface_query|wpvip_identity_admin) run_php -d zend.assertions=1 -d memory_limit=512M "${s}_test.php" || status=1 ;;
     admin_hosted)
-      "$PHP" -d zend.assertions=1 -d memory_limit=512M admin_hosted_test.php || status=1
-      "$PHP" -d zend.assertions=1 -d memory_limit=512M admin_hosted_test.php embedded || status=1 ;;
+      run_php -d zend.assertions=1 -d memory_limit=512M admin_hosted_test.php || status=1
+      run_php -d zend.assertions=1 -d memory_limit=512M admin_hosted_test.php embedded || status=1 ;;
     vendor)
-      "$PHP" -d zend.assertions=1 vendor_drift.php || status=1
-      "$PHP" runtime_lint.php || status=1
-      "$PHP" -d zend.assertions=1 autoload_test.php || status=1
+      run_php -d zend.assertions=1 vendor_drift.php || status=1
+      run_php runtime_lint.php || status=1
+      run_php -d zend.assertions=1 autoload_test.php || status=1
       ;;
     *) echo "unknown suite: $s" >&2; return 2 ;;
   esac
@@ -48,7 +56,7 @@ fi
 suites=("$@")
 # Slowest suites first so parallel workers stay balanced without a tail straggler.
 if [ ${#suites[@]} -eq 0 ]; then
-  suites=(auth staged db runtimeschema vendor install_marker sync fetch taxonomy blog markdown security_hardening locales search files harness realtime brand_upgrade_identity brand_upgrade coediting js bigint env crypto query content_blocks document_blocks three_tier_frontend deployments destructive_migrations schema field_validation sql jobs mail abilities searchable webhooks live images identity_callback connectors media sync_notrash boundary spam core_shape guard trash git_dispatch brand_upgrade_cron storage_engine storage_hardening postmeta_shadow page_reads image_cache columns mcp_boot admin_boot contributor_editor admin_home admin_hosted admin_home_fallback admin_screens users_admin theme_styles ultra_perf wpvip_core_query wpvip_surface_query wpvip_identity_admin)
+  suites=(auth brand_upgrade brand_upgrade_identity staged db runtimeschema wpvip_surface_query wpvip_core_query wpvip_identity_admin vendor install_marker sync fetch taxonomy blog markdown security_hardening locales search files harness realtime coediting js bigint env crypto query content_blocks document_blocks three_tier_frontend deployments destructive_migrations schema field_validation sql jobs mail abilities searchable webhooks live images identity_callback connectors media sync_notrash boundary spam core_shape guard trash git_dispatch brand_upgrade_cron storage_engine storage_hardening postmeta_shadow page_reads image_cache columns mcp_boot admin_boot contributor_editor admin_home admin_hosted admin_home_fallback admin_screens users_admin theme_styles ultra_perf)
 fi
 
 jobs="${SP_PHP_JOBS:-}"
@@ -67,12 +75,21 @@ if [ ${#suites[@]} -le 1 ] || [ "$jobs" -le 1 ]; then
   exit "$status"
 fi
 
-# Warm the shared WordPress core and SQLite plugin cache once before fanning out
-# so parallel workers never race to download the same ZIPs on a cold cache.
-"$PHP" -r 'require "wp.php"; wpCore(); wpPlugin("sqlite-database-integration", WP_SQLITE_VERSION, WP_SQLITE_SHA256);'
-
+# Warm the shared WordPress core, platform plugins, reusable base SQLite snapshot,
+# and CLI OPcache file cache once before fanning out so parallel workers never race
+# to unzip archives or repeat wp_install() + password hashing.
 logdir=$(mktemp -d)
-trap 'rm -rf "$logdir"' EXIT
+basedir=$(mktemp -d)
+opcachedir=""
+if "$PHP" -m 2>/dev/null | grep -qi 'opcache'; then
+  opcachedir=$(mktemp -d)
+  export SP_PHP_OPCACHE_DIR="$opcachedir"
+  PHP_ARGS=(-d opcache.enable_cli=1 -d opcache.validate_timestamps=1 -d opcache.revalidate_freq=0 -d "opcache.file_cache=${opcachedir}")
+fi
+trap 'rm -rf "$logdir" "$basedir" ${opcachedir:+"$opcachedir"}' EXIT
+
+run_php -d memory_limit=512M wp.php make-base "$basedir"
+export SP_WP_BASE_TEMPLATE="$basedir"
 
 declare -A pids=()
 status=0

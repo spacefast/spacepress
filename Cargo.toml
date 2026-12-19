@@ -132,6 +132,11 @@ path = "tools/php-standards/main.rs"
 [profile.dev]
 debug = "line-tables-only"
 
+# Third-party crates need no DWARF debug info in dev/test builds: omitting it shrinks
+# target/debug/deps and speeds up linking while keeping line tables for workspace code.
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 panic = "abort"

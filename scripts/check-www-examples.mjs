@@ -10,10 +10,14 @@
 //   of them, or a page or script of the website, names a proposal's own directory.
 //
 //   node scripts/check-www-examples.mjs [path/to/spacepress]
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const binary = process.argv[2] ?? join(root, "target/debug/spacepress");
@@ -36,20 +40,36 @@ for (const project of readdirSync(www).sort()) {
   proposals.push(project);
 }
 
-for (const config of files(www, (name) => name === "spacepress.config.ts").sort()) {
-  const dir = join(config, "..");
-  const rel = relative(root, dir);
-  if (proposals.includes(relative(www, dir).split("/")[0])) {
-    console.log(`skip  ${rel} (proposal, shown as text only)`);
-    continue;
+const configs = files(www, (name) => name === "spacepress.config.ts").sort();
+const results = new Array(configs.length);
+const limit = Math.max(1, Math.min(availableParallelism(), configs.length));
+let next = 0;
+
+async function worker() {
+  while (next < configs.length) {
+    const index = next++;
+    const dir = join(configs[index], "..");
+    const rel = relative(root, dir);
+    if (proposals.includes(relative(www, dir).split("/")[0])) {
+      results[index] = { line: `skip  ${rel} (proposal, shown as text only)` };
+      continue;
+    }
+    try {
+      await execFileAsync(binary, ["check", dir], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+      results[index] = { line: `ok    ${rel}` };
+    } catch (error) {
+      results[index] = {
+        line: `FAIL  ${rel}\n      ${`${error.stdout ?? ""}${error.stderr ?? ""}`.trim().replace(/\n/g, "\n      ")}`,
+        failure: `${rel} does not compile`,
+      };
+    }
   }
-  try {
-    execFileSync(binary, ["check", dir], { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
-    console.log(`ok    ${rel}`);
-  } catch (error) {
-    console.log(`FAIL  ${rel}\n      ${`${error.stdout ?? ""}${error.stderr ?? ""}`.trim().replace(/\n/g, "\n      ")}`);
-    failures.push(`${rel} does not compile`);
-  }
+}
+
+await Promise.all(Array.from({ length: limit }, () => worker()));
+for (const r of results) {
+  console.log(r.line);
+  if (r.failure) failures.push(r.failure);
 }
 
 // What builds or runs an example: none of it may read a proposal's directory.

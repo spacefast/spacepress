@@ -101,7 +101,10 @@ $safeStatic  = static function ( string $candidate, array $roots ): ?string {
 };
 if ( ( 'GET' === $method || 'HEAD' === $method ) && ! str_contains( $decoded, '..' ) && ! str_contains( $decoded, '\\' ) ) {
 	if ( str_starts_with( $decoded, '/wp-content/' ) ) {
-		$found = $safeStatic( "$dir/content/" . substr( $decoded, strlen( '/wp-content/' ) ), array( "$dir/content" ) );
+		$roots = str_starts_with( $decoded, '/wp-content/plugins/' )
+			? array( "$dir/content", ...( $site['staticRoots'] ?? array() ) )
+			: array( "$dir/content" );
+		$found = $safeStatic( "$dir/content/" . substr( $decoded, strlen( '/wp-content/' ) ), $roots );
 		if ( null !== $found ) {
 			$serveStatic( $found );
 		}

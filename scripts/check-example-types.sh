@@ -10,8 +10,36 @@ if [[ -n $tracked ]]; then
   exit 1
 fi
 
-for project in examples/pantry examples/kitchen-sink examples/blog tests/showcase; do
-  "$compiler" generate "$project" --frozen
-  tsc -p "$project"
+logdir=$(mktemp -d)
+trap 'rm -rf "$logdir"' EXIT
+
+check_project() {
+  local project=$1
+  local safe=${project//\//_}
+  {
+    "$compiler" generate "$project" --frozen
+    tsc -p "$project"
+    if [[ $project == examples/blog ]]; then
+      tsc -p examples/blog/client-tests
+    fi
+  } >"$logdir/$safe.log" 2>&1
+}
+
+pids=()
+projects=(examples/pantry examples/kitchen-sink examples/blog tests/showcase)
+for project in "${projects[@]}"; do
+  check_project "$project" &
+  pids+=("$!")
 done
-tsc -p examples/blog/client-tests
+
+status=0
+for i in "${!projects[@]}"; do
+  project="${projects[$i]}"
+  safe=${project//\//_}
+  if ! wait "${pids[$i]}"; then
+    status=1
+  fi
+  cat "$logdir/$safe.log"
+done
+
+exit "$status"

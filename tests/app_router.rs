@@ -551,10 +551,11 @@ fn app_router_serves_pages_on_wordpress() {
         seen["head hygiene"]
     );
     // A page's head carries WordPress's styles: the theme's presets as `--wp--preset--*` variables,
-    // the owner's Global Styles over them, Additional CSS and the site icon (docs/pages.md, "Styles").
+    // the owner's Global Styles over them and Additional CSS (docs/pages.md, "Styles"). The root
+    // layout's own icon replaces WordPress's site icon.
     assert_eq!(
         seen["styles"],
-        serde_json::json!({ "theme preset": true, "core preset": true, "project preset": true, "global styles": true, "additional css": true, "site icon": true })
+        serde_json::json!({ "theme preset": true, "core preset": true, "project preset": true, "global styles": true, "additional css": true, "site icon": false, "layout icon": true })
     );
     // What `spacepress styles pull` writes: the project's palette with the owner's color for `brand`.
     assert_eq!(
@@ -10781,6 +10782,92 @@ export async function GET() {
         custom_route["feedBare"]["body"], "<rss><channel><title>Custom Notes Feed</title></channel></rss>",
         "{custom_route}"
     );
+
+    // 1b. A discovered `.ico` favicon is the 32x32 browser icon only: no touch icon or tile image.
+    let favicon = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "headfavicon", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <main><h1>Home</h1></main>; }"#,
+        ),
+        ("public/favicon.ico", "ico"),
+    ]);
+    assert_eq!(favicon["homeStatus"], 200, "{favicon}");
+    let icons = favicon["icons"].as_array().unwrap();
+    assert_eq!(icons.len(), 1, "{favicon}");
+    let icon = icons[0].as_str().unwrap();
+    assert!(
+        icon.starts_with("icon /") && icon.contains("/meta-favicon-") && icon.ends_with(".ico 32x32"),
+        "{favicon}"
+    );
+    assert_eq!(favicon["tileImage"], false, "{favicon}");
+
+    // 1c. A layout that declares its icons prints only its own, not the site icon too.
+    let declared_icons = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "headicons", admin: false });"#,
+        ),
+        (
+            "sp/app/layout.tsx",
+            r#"import type { LayoutProps } from "spacepress/app";
+export const metadata = { links: [
+  { rel: "icon", href: "/favicon.svg", type: "image/svg+xml", sizes: "any" },
+  { rel: "apple-touch-icon", href: "/apple-touch-icon.png", sizes: "180x180" },
+] };
+export default function Layout({ children }: LayoutProps) { return <main>{children}</main>; }"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home() { return <h1>Home</h1>; }"#,
+        ),
+        ("public/favicon.ico", "ico"),
+    ]);
+    assert_eq!(declared_icons["homeStatus"], 200, "{declared_icons}");
+    assert_eq!(
+        declared_icons["icons"],
+        serde_json::json!([
+            "icon /favicon.svg any",
+            "apple-touch-icon /apple-touch-icon.png 180x180"
+        ]),
+        "{declared_icons}"
+    );
+    assert_eq!(declared_icons["tileImage"], false, "{declared_icons}");
+
+    // 1d. The error page under that layout fails too: the generic document has no icon links of
+    // its own, so WordPress's site icon comes back.
+    let failed_icons = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "headiconsfailed", admin: false });"#,
+        ),
+        (
+            "sp/app/layout.tsx",
+            r#"import type { LayoutProps } from "spacepress/app";
+export const metadata = { links: [{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }] };
+export default function Layout({ children }: LayoutProps) { return <main>{children}</main>; }"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home(): never { throw new Error("Page failed"); }"#,
+        ),
+        (
+            "sp/app/error.tsx",
+            r#"export default function Failed() { return <h1>Custom error</h1>; }"#,
+        ),
+        ("public/favicon.ico", "ico"),
+    ]);
+    assert_eq!(failed_icons["homeStatus"], 500, "{failed_icons}");
+    assert_eq!(failed_icons["genericError"], true, "{failed_icons}");
+    let icons = failed_icons["icons"].as_array().unwrap();
+    assert_eq!(icons.len(), 1, "{failed_icons}");
+    assert!(icons[0].as_str().unwrap().contains("/meta-favicon-"), "{failed_icons}");
 
     // 2. Custom collections only + custom sp/app/feed/page.tsx.
     let custom_page = run_case(&[

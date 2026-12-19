@@ -26,11 +26,11 @@ final class S3 {
 				'pathStyleEndpoint' => ! empty( $config['pathStyle'] ) ? 'true' : 'false',
 				'sendChunkedBody'   => 'false',
 			);
-			foreach ( array( 'endpoint', 'sessionToken' ) as $key ) {
-				$source = 'sessionToken' === $key ? ( $config['credentials'] ?? array() ) : $config;
-				if ( isset( $source[ $key ] ) ) {
-					$options[ $key ] = self::required( $source[ $key ] );
-				}
+			if ( isset( $config['endpoint'] ) ) {
+				$options['endpoint'] = self::required( $config['endpoint'] );
+			}
+			if ( isset( $config['credentials']['sessionToken'] ) ) {
+				$options['sessionToken'] = self::required( $config['credentials']['sessionToken'] );
 			}
 			$credentials = new Credentials( $options['accessKeyId'], $options['secretAccessKey'], $options['sessionToken'] ?? null );
 			unset( $options['accessKeyId'], $options['secretAccessKey'], $options['sessionToken'] );
@@ -61,6 +61,14 @@ final class S3 {
 		return $resolved;
 	}
 
+	/** @return array{Bucket: string, Key: string} the request fields naming one object */
+	private function object( string $key ): array {
+		return array(
+			'Bucket' => $this->bucket,
+			'Key'    => $key,
+		);
+	}
+
 	public static function unavailable(): HttpError {
 		// Never attach the provider exception: requests may contain credentials or signed URLs.
 		return new HttpError( 503, 'uploads_unavailable', 'The configured upload storage is unavailable' );
@@ -73,9 +81,7 @@ final class S3 {
 		}
 		try {
 			$this->client->putObject(
-				array(
-					'Bucket'        => $this->bucket,
-					'Key'           => $key,
+				$this->object( $key ) + array(
 					'Body'          => $in,
 					'ContentLength' => (int) filesize( $path ),
 					'ContentType'   => $mime,
@@ -91,10 +97,7 @@ final class S3 {
 	/** Resolve provider headers up front. Only immutable downloads need a verified temporary file. */
 	public function stream( string $key, ?array $verify = null, bool $head = false ): string|\Closure {
 		try {
-			$object = array(
-				'Bucket' => $this->bucket,
-				'Key'    => $key,
-			);
+			$object = $this->object( $key );
 			if ( $head && null === $verify ) {
 				$this->client->headObject( $object )->resolve();
 				return '';
@@ -133,12 +136,7 @@ final class S3 {
 	/** Read every chunk before a revision commits. A provider outage leaves the revision untouched. */
 	public function intact( string $key, int $size, ?string $digest ): bool {
 		try {
-			$result = $this->client->getObject(
-				array(
-					'Bucket' => $this->bucket,
-					'Key'    => $key,
-				)
-			);
+			$result = $this->client->getObject( $this->object( $key ) );
 			$hash   = hash_init( 'sha256' );
 			$count  = 0;
 			foreach ( $result->getBody()->getChunks() as $chunk ) {
@@ -155,12 +153,7 @@ final class S3 {
 
 	public function hydrate( string $key, string $path ): void {
 		try {
-			$result = $this->client->getObject(
-				array(
-					'Bucket' => $this->bucket,
-					'Key'    => $key,
-				)
-			);
+			$result = $this->client->getObject( $this->object( $key ) );
 			$result->resolve();
 			$out = fopen( $path, 'wb' );
 			if ( false === $out ) {
@@ -183,12 +176,7 @@ final class S3 {
 
 	public function delete( string $key ): void {
 		try {
-			$this->client->deleteObject(
-				array(
-					'Bucket' => $this->bucket,
-					'Key'    => $key,
-				)
-			)->resolve();
+			$this->client->deleteObject( $this->object( $key ) )->resolve();
 		} catch ( \Throwable ) {
 			throw self::unavailable();
 		}

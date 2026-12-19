@@ -110,7 +110,7 @@ final class CommentsView {
 			);
 		}
 
-		return Html::element( 0 === $parent ? 'ol' : 'ol', array( 'className' => 0 === $parent ? 'spacepress-comments-list' : 'spacepress-comments-replies' ), ...$items );
+		return Html::element( 'ol', array( 'className' => 0 === $parent ? 'spacepress-comments-list' : 'spacepress-comments-replies' ), ...$items );
 	}
 
 	private static function form( int $post_id, int $parent, string $label ): Html { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.parentFound -- Preserve the existing PHP parameter name.

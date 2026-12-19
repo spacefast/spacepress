@@ -94,6 +94,14 @@ final class Extensions {
 		$db->store()->afterCommit( static fn () => $db->current( $fn ) );
 	}
 
+	/** Run if the active WordPress store's open transaction rolls back; nothing without one, or on another store. */
+	public static function onRollback( callable $fn ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
+		$store = db()->store();
+		if ( $store instanceof \SpacePress\Wp\CompositeStore ) {
+			$store->db->onRollback( $fn );
+		}
+	}
+
 	/**
 	 * Own a first path segment. The handler receives the full decoded segment list.
 	 * @param callable(string, array, array, string, Viewer, array, array, array): (array{int, mixed}|Response) $handler

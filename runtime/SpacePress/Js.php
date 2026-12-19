@@ -73,18 +73,17 @@ final class Js {
 			throw new JsError( 'URI malformed', 'URIError' );
 		}
 
-		// rawurlencode alone incorrectly escapes these JavaScript URI marks.
-		return strtr(
-			rawurlencode( $value ),
-			array(
-				'%21' => '!',
-				'%27' => "'",
-				'%28' => '(',
-				'%29' => ')',
-				'%2A' => '*',
-			)
-		);
+		return strtr( rawurlencode( $value ), self::URI_MARKS );
 	}
+
+	/** The JavaScript URI marks rawurlencode escapes and encodeURIComponent keeps, to put back. */
+	public const URI_MARKS = array(
+		'%21' => '!',
+		'%27' => "'",
+		'%28' => '(',
+		'%29' => ')',
+		'%2A' => '*',
+	);
 
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function numStr( int|float $n ): string {

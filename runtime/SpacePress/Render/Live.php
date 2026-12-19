@@ -50,34 +50,25 @@ final class Live {
 		} finally {
 			--self::$depth;
 		}
+		$attrs = array( 'data-sp-live' => $id );
 		if ( null !== self::$capture ) {
 			if ( self::$capture['id'] === $id ) {
 				self::$capture['html']  = $html;
 				self::$capture['found'] = true;
 			}
+		} elseif ( null !== self::$page ) {
+			// Later parts of the route can record dependencies (e.g. the comments notice).
+			// Fill this attribute once the entire page has rendered.
+			try {
+				$marker                     = bin2hex( random_bytes( 16 ) );
+				$attrs['data-sp-live-seed'] = $marker;
+				self::$page['regions'][ ' data-sp-live-seed="' . $marker . '"' ] = array( $id, $html );
+			} catch ( \Random\RandomException ) {
+				// Unseeded: the browser subscribes with a full first read.
+			}
+		}
 
-			return Html::element( 'div', array( 'data-sp-live' => $id ), Html::raw( $html ) );
-		}
-		if ( null === self::$page ) {
-			return Html::element( 'div', array( 'data-sp-live' => $id ), Html::raw( $html ) );
-		}
-		// Later parts of the route can record dependencies (e.g. the comments notice).
-		// Fill this attribute once the entire page has rendered.
-		try {
-			$marker = bin2hex( random_bytes( 16 ) );
-		} catch ( \Random\RandomException ) {
-			return Html::element( 'div', array( 'data-sp-live' => $id ), Html::raw( $html ) );
-		}
-		self::$page['regions'][ ' data-sp-live-seed="' . $marker . '"' ] = array( $id, $html );
-
-		return Html::element(
-			'div',
-			array(
-				'data-sp-live'      => $id,
-				'data-sp-live-seed' => $marker,
-			),
-			Html::raw( $html )
-		);
+		return Html::element( 'div', $attrs, Html::raw( $html ) );
 	}
 
 	/** Render the HTTP page once and seed its regions from the exact HTML and reads it produced. */
@@ -97,11 +88,10 @@ final class Live {
 			$attrs = array_fill_keys( array_keys( self::$page['regions'] ), '' );
 			$seeds = $attrs;
 			if ( \SpacePress\Live\Module::validPageUrl( $url ) ) {
-				$kinds   = array_keys( $reads );
-				$notices = array_keys( self::$page['notices'] );
+				$kinds = \SpacePress\Live\Module::keys( $db, array_keys( $reads ), array_keys( self::$page['notices'] ) );
 				foreach ( self::$page['regions'] as $attr => [$id, $html] ) {
 					// The endpoint renders nested regions without their browser seed attributes.
-					$seed           = \SpacePress\Live\Module::pageSeed( $db, $viewer, $url, $id, strtr( $html, $attrs ), $kinds, $notices );
+					$seed           = \SpacePress\Live\Module::pageSeed( $db, $viewer, $url, $id, strtr( $html, $attrs ), $kinds );
 					$seeds[ $attr ] = ' data-sp-live-seed="' . Html::escape( (string) json_encode( $seed, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES ) ) . '"';
 				}
 			}

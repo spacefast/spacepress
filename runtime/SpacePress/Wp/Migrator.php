@@ -1260,7 +1260,7 @@ final class Migrator {
 	 * another holder, then throws rather than letting the caller run on a schema that is still changing.
 	 */
 	public static function locked( Connection $db, string $name, callable $fn, int $seconds = 30 ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		return $db->locked( 'spacepress:' . substr( hash( 'sha256', DB_NAME . ':' . $db->prefix() . ':' . $name ), 0, 40 ), $seconds, $fn );
+		return $db->locked( $db->siteLockName( 'spacepress:', $name ), $seconds, $fn );
 	}
 
 	/**

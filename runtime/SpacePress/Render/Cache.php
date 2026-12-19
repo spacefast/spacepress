@@ -92,8 +92,7 @@ final class Cache {
 		}
 		if ( 200 === $status && $anonymous && ! $guarded ) {
 			// WP Cloud edge keys on host+path+query without HTTP method: never share non-GET/HEAD responses.
-			$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
-			if ( 'GET' !== $method && 'HEAD' !== $method ) {
+			if ( ! self::reading() ) {
 				return array( self::PRIVATE, false );
 			}
 			$window = max( 0, (int) apply_filters( 'sp_app_cache_window', $window ) );
@@ -116,11 +115,12 @@ final class Cache {
 		if ( ! $anonymous || $guarded || Prebuilt::prerendering() ) {
 			return self::PRIVATE;
 		}
-		$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
-		if ( 'GET' !== $method && 'HEAD' !== $method ) {
-			return self::PRIVATE;
-		}
-		return self::NOT_FOUND;
+		return self::reading() ? self::NOT_FOUND : self::PRIVATE;
+	}
+
+	/** Whether the request is a GET or HEAD, the only methods a shared copy may answer. */
+	private static function reading(): bool {
+		return in_array( strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ), array( 'GET', 'HEAD' ), true );
 	}
 
 	/** Default stale-while-revalidate seconds for public cacheable routes. */
@@ -188,10 +188,18 @@ final class Cache {
 				$cacheControl = $policy; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			}
 		}
-		if ( http_response_code() !== $status || Forms::marked() || LoginView::private() || SearchView::marked() ) {
+		if ( http_response_code() !== $status || self::visitorPrivate() ) {
 			$cacheControl = self::PRIVATE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
 		self::send( $cacheControl ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/**
+	 * Whether this response shows one visitor's own state, so it is never shared or recorded: a page
+	 * a form came back to (`?_flash=`), one that ran a search, or the login page with its notices.
+	 */
+	public static function visitorPrivate(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the class's camelCase public API.
+		return Forms::marked() || SearchView::marked() || LoginView::private();
 	}
 
 	/** The WP Cloud edge's per-response cache switch. */
@@ -262,8 +270,9 @@ final class Cache {
 	 * needing its own purge. A request with any other parameter is answered, privately.
 	 *
 	 * @param list<string> $declared the page's `search` field names
+	 * @param ?string       $path     {@see path()} of $uri, when the caller has it already
 	 */
-	public static function shareable( string $uri, array $declared ): bool {
+	public static function shareable( string $uri, array $declared, ?string $path = null ): bool {
 		// A cache keeps the URI as sent, and a purge names the path the router served: `//shop/a/`
 		// is the page `/shop/a/` to the router (AppRouter::requestPath) but another URL to a cache,
 		// so no purge would reach that copy. Only a URI that starts with its own path is shared.
@@ -274,7 +283,7 @@ final class Cache {
 		if ( array() === $pairs ) {
 			// `/about/?` is another URL to a cache, and the index records it as `/about/`. So is
 			// `/about/?&`, a query string that names no parameter.
-			return ! str_contains( $uri, '?' ) && strlen( self::path( $uri ) ) <= self::MAX_URL;
+			return ! str_contains( $uri, '?' ) && strlen( $path ?? self::path( $uri ) ) <= self::MAX_URL;
 		}
 		foreach ( $pairs as [$name] ) {
 			if ( ! in_array( $name, $declared, true ) ) {
@@ -282,7 +291,7 @@ final class Cache {
 			}
 		}
 
-		return strlen( self::path( $uri ) ) <= self::MAX_URL;
+		return strlen( $path ?? self::path( $uri ) ) <= self::MAX_URL;
 	}
 
 	/**
@@ -294,9 +303,11 @@ final class Cache {
 	 * @param array<string, array{ids: list<int|string>, listed: bool}> $reads
 	 * @param list<string> $also what the render read besides rows: `global:<name>` (Reads::during)
 	 * @param list<string> $declared the page's `search` field names
+	 * @param ?\Closure(): void $replacing runs, under the same lock, just before a different read set replaces a stored one
 	 */
-	public static function record( string $uri, array $reads, array $also = array(), array $declared = array() ): bool {
-		if ( ! self::shareable( $uri, $declared ) ) {
+	public static function record( string $uri, array $reads, array $also = array(), array $declared = array(), ?\Closure $replacing = null ): bool {
+		$url = self::path( $uri );
+		if ( ! self::shareable( $uri, $declared, $url ) ) {
 			return false;
 		}
 		// A prerender records what it read, so a write knows which prebuilt URLs it changed; other
@@ -304,9 +315,8 @@ final class Cache {
 		if ( ! ( function_exists( 'has_action' ) && has_action( 'sp_purge_urls' ) !== false ) && ! Prebuilt::prerendering() ) {
 			return true;
 		}
-		$url = self::path( $uri );
 		if ( ! str_contains( $url, '?' ) ) {
-			return self::record_url( $url, $reads, $also, false, uri: $uri );
+			return self::record_url( $url, $reads, $also, false, replacing: $replacing );
 		}
 		$store = db()->store();
 		if ( ! $store instanceof CompositeStore ) {
@@ -326,7 +336,7 @@ final class Cache {
 		// path, so the lock is too: a variant of one page never waits on another page's. Paths
 		// share LOCK_BUCKETS locks, which bounds the lock files beside a SQLite database.
 		$bucket = crc32( substr( $url, 0, (int) strpos( $url, '?' ) ) ) % self::LOCK_BUCKETS;
-		$lock   = 'sp:page-variants:' . substr( hash( 'sha256', DB_NAME . ':' . $store->db->prefix() . ':' . $bucket ), 0, 40 );
+		$lock   = $store->db->siteLockName( 'sp:page-variants:', (string) $bucket );
 		try {
 			return $store->db->locked( $lock, 0, static fn (): bool => self::record_url( $url, $reads, $also, true, $wanted ) );
 		} catch ( LockBusy ) {
@@ -381,7 +391,7 @@ final class Cache {
 	}
 
 	/** @param ?array<string, array{string, string}> $wanted */
-	private static function record_url( string $url, array $reads, array $also, bool $variant, ?array $wanted = null, ?string $uri = null ): bool {
+	private static function record_url( string $url, array $reads, array $also, bool $variant, ?array $wanted = null, ?\Closure $replacing = null ): bool {
 		$wanted ??= self::wanted_rows( $reads, $also, $variant );
 		$now      = gmdate( 'Y-m-d\TH:i:s.000\Z' );
 		// The same reads as the URL's last render (the usual case: a page re-rendered after its cache
@@ -397,8 +407,8 @@ final class Cache {
 		if ( $variant && array() === $stored && ! self::room( $url ) ) {
 			return false;
 		}
-		if ( array() !== $stored && null !== $uri && Images::managed( $uri ) ) {
-			ImageCache::retire( $uri );
+		if ( array() !== $stored && null !== $replacing ) {
+			$replacing();
 		}
 		self::run( 'DELETE FROM {reads} WHERE "url" = ?', array( $url ) );
 		// Multi-row inserts, BATCH rows each. A row's parameters are at most (191 + 191 + 512)
@@ -450,21 +460,16 @@ final class Cache {
 	 * announcement, after the commit like a row's.
 	 */
 	public static function globalWritten( string $name ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( ! self::listening() ) {
-			return;
+		if ( self::listening() ) {
+			self::changed( 'global:' . $name, '*' );
 		}
-		self::dependency_written( 'global:' . $name );
 	}
 
 	/** A compiled WordPress option was added, changed or deleted. */
 	public static function optionWritten( string $name ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( self::listening() ) {
-			self::dependency_written( 'option:' . $name );
+			self::changed( 'option:' . $name, '*' );
 		}
-	}
-
-	private static function dependency_written( string $key ): void {
-		self::changed( $key, '*' );
 	}
 
 	/** Extensions::onWritten: inside the write's transaction; Wp\Purges announces after commit. */
@@ -472,7 +477,8 @@ final class Cache {
 		if ( ! self::listening() ) {
 			return;
 		}
-		$spec = db()->schema()->kinds()[ $collection ] ?? null;
+		$schema = db()->schema();
+		$spec   = $schema->collections()[ $collection ] ?? $schema->taxonomies()[ $collection ] ?? null;
 		if ( null === $spec ) {
 			return;
 		}
@@ -526,8 +532,9 @@ final class Cache {
 	 * stored canonically has the bare spelling, and gives the same address.
 	 */
 	private static function address( string $url ): string {
-		$path  = (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' );
-		$query = (string) ( wp_parse_url( $url, PHP_URL_QUERY ) ?? '' );
+		$parts = wp_parse_url( $url ) ?: array(); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- A malformed URL parses to false.
+		$path  = (string) ( $parts['path'] ?? '/' );
+		$query = (string) ( $parts['query'] ?? '' );
 		return home_url( self::canonical( $path ) . ( '' !== $query ? '?' . $query : '' ) );
 	}
 
@@ -537,7 +544,7 @@ final class Cache {
 	 * fit the column: a URL longer than MAX_URL is not recorded at all ({@see shareable()}).
 	 */
 	private static function path( string $uri ): string {
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
+		$base = \SpacePress\Wp\AppRouter::homePath();
 		// The path the router served (`requestPath`), so a record is never filed under another page.
 		$path  = \SpacePress\Wp\AppRouter::requestPath( $uri );
 		$query = (string) ( wp_parse_url( $uri, PHP_URL_QUERY ) ?? '' );

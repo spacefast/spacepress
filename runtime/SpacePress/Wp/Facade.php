@@ -620,7 +620,7 @@ final class Facade {
 			$offset = (int) $query['offset'];
 		}
 		if ( isset( $query['cursor'] ) ) {
-			$decoded = json_decode( (string) base64_decode( strtr( (string) $query['cursor'], '-_', '+/' ), true ), true );
+			$decoded = json_decode( (string) \SpacePress\Base64Url::decode( (string) $query['cursor'] ), true );
 			if ( ! is_array( $decoded ) || ! is_int( $decoded['offset'] ?? null ) || $decoded['offset'] < 1 ) {
 				throw HttpError::invalidQuery( 'cursor is not one this API issued', '/cursor' );
 			}
@@ -632,7 +632,7 @@ final class Facade {
 
 	/** The opaque cursor of the page starting at $next, or null when $next is past the last of $total. */
 	private static function cursor( int $next, int $total ): ?string {
-		return $next < $total ? rtrim( strtr( base64_encode( (string) json_encode( array( 'offset' => $next ) ) ), '+/', '-_' ), '=' ) : null;
+		return $next < $total ? \SpacePress\Base64Url::encode( (string) json_encode( array( 'offset' => $next ) ) ) : null;
 	}
 
 	/** A list: SpacePress's `where`/`orderBy`/`with`/`search`, `limit` and an opaque `cursor` (the next page). */
@@ -1450,14 +1450,8 @@ final class Facade {
 	 * ({@see Media\Rest}).
 	 */
 	private static function upload( string $route ): mixed {
-		$file = $_FILES['file'] ?? null;
-		if ( ! is_array( $file ) || is_array( $file['error'] ?? null ) ) {
-			throw HttpError::invalidInput( 'Send the file as multipart/form-data field "file"', '/file' );
-		}
-		$err = (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE );
-		if ( $err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-			throw new HttpError( 413, 'payload_too_large', 'The upload is larger than this server accepts' );
-		}
+		// Core's own upload handling reports the other upload errors.
+		$file    = \SpacePress\Media\Files::upload_field( $_FILES );
 		$request = new \WP_REST_Request( 'POST', $route );
 		$request->set_file_params( array( 'file' => $file ) );
 		$alt = $_POST['alt'] ?? null;
@@ -1537,7 +1531,7 @@ final class Facade {
 	}
 
 	/** Every facade answer depends on who asks (cookie, application password, bearer): never cached for others. */
-	private const PRIVATE = array(
+	public const PRIVATE = array(
 		'Cache-Control' => 'private, no-store',
 		'Vary'          => 'Origin, Cookie, Authorization',
 	);

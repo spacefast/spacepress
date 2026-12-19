@@ -401,12 +401,12 @@ final class Rev {
 			$claim[] = $state['staged'] ?? '-';
 		}
 
-		return rtrim( strtr( base64_encode( (string) json_encode( $claim ) ), '+/', '-_' ), '=' );
+		return \SpacePress\Base64Url::encode( (string) json_encode( $claim ) );
 	}
 
 	/** @return ?array{id: int|string, revision: int, live: string, staged: ?string} (`staged` false-y for an item token) */
 	private static function decode( string $token ): ?array {
-		$claim = json_decode( (string) base64_decode( strtr( $token, '-_', '+/' ), true ), true );
+		$claim = json_decode( (string) \SpacePress\Base64Url::decode( $token ), true );
 		if ( ! is_array( $claim ) || ! in_array( $claim[0] ?? null, array( 'i', 's' ), true ) || count( $claim ) !== ( 's' === $claim[0] ? 5 : 4 )
 			|| ( ! is_int( $claim[1] ) && ! is_string( $claim[1] ) ) || ! is_int( $claim[2] ) || ! is_string( $claim[3] ) || ( isset( $claim[4] ) && ! is_string( $claim[4] ) ) ) {
 			return null;

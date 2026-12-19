@@ -269,6 +269,11 @@ final class Connection {
 		return $this->wpdb->prefix;
 	}
 
+	/** A {@see locked()} name for $name, scoped to this site's database and table prefix. */
+	public function siteLockName( string $prefix, string $name ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the class's camelCase API.
+		return $prefix . substr( hash( 'sha256', DB_NAME . ':' . $this->prefix() . ':' . $name ), 0, 40 );
+	}
+
 	/** `utf8mb4_unicode_ci` on MariaDB and MySQL 5.7, `utf8mb4_0900_ai_ci` on MySQL 8+ (§3.5 `ilike`). */
 	public function ciCollation(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$info = (string) $this->wpdb->db_server_info();

@@ -1458,7 +1458,7 @@ final class Staged {
 		if ( '' === $payload || ! hash_equals( self::sign( $payload ), $signature ) ) {
 			return null;
 		}
-		$claim = json_decode( (string) base64_decode( strtr( $payload, '-_', '+/' ), true ), true );
+		$claim = json_decode( (string) \SpacePress\Base64Url::decode( $payload ), true );
 		if ( ! is_array( $claim ) || count( $claim ) !== 4 || ! is_string( $claim[0] ) || ! is_int( $claim[1] ) || ! is_int( $claim[2] ) || ! is_int( $claim[3] ) || $claim[3] < self::now() ) {
 			return null;
 		}
@@ -1516,6 +1516,6 @@ final class Staged {
 	}
 
 	private static function base64( string $bytes ): string {
-		return rtrim( strtr( base64_encode( $bytes ), '+/', '-_' ), '=' );
+		return \SpacePress\Base64Url::encode( $bytes );
 	}
 }

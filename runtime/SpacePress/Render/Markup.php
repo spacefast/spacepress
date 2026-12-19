@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace SpacePress\Render;
 
 use SpacePress\Html;
-use SpacePress\JsUndefined;
+use SpacePress\Js;
 
 /**
  * The markup components of "spacepress/app" (docs/decisions/2026-11-08-tsx-to-php.md, "Raw HTML"):
@@ -50,7 +50,7 @@ final class Markup {
 	 * @param ?array<string, callable> $components
 	 */
 	public static function content( mixed $value, ?array $components = null, mixed $post_id = null ): Html {
-		if ( self::nullish( $value ) ) {
+		if ( Js::isNullish( $value ) ) {
 			return Html::raw( '' );
 		}
 		$target_post_id = is_int( $post_id )
@@ -170,11 +170,11 @@ final class Markup {
 	}
 
 	public static function trusted( mixed $value ): Html {
-		return Html::raw( self::nullish( $value ) ? '' : (string) $value );
+		return Html::raw( Js::isNullish( $value ) ? '' : (string) $value );
 	}
 
 	public static function kses( mixed $value ): Html {
-		return Html::raw( self::nullish( $value ) ? '' : wp_kses_post( (string) $value ) );
+		return Html::raw( Js::isNullish( $value ) ? '' : wp_kses_post( (string) $value ) );
 	}
 
 	/**
@@ -299,13 +299,13 @@ final class Markup {
 		if ( null !== $srcSet ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$props['srcSet'] = $srcSet; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
-		if ( ! isset( $props['decoding'] ) || self::nullish( $props['decoding'] ) ) {
+		if ( ! isset( $props['decoding'] ) || Js::isNullish( $props['decoding'] ) ) {
 			$props['decoding'] = 'async';
 		}
 		if ( $priority ) {
 			$props['loading']       = 'eager';
 			$props['fetchpriority'] = 'high';
-		} elseif ( ! isset( $props['loading'] ) || self::nullish( $props['loading'] ) ) {
+		} elseif ( ! isset( $props['loading'] ) || Js::isNullish( $props['loading'] ) ) {
 			$props['loading'] = 'lazy';
 		}
 
@@ -333,9 +333,5 @@ final class Markup {
 			return null;
 		}
 		return ( substr( $path, strlen( $base ) ) ?: '/' ) . substr( $href, strcspn( $href, '?#' ) ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-	}
-
-	private static function nullish( mixed $value ): bool {
-		return null === $value || JsUndefined::Value === $value;
 	}
 }

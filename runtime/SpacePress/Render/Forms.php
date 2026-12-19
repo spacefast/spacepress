@@ -8,6 +8,7 @@ use SpacePress\Html;
 use SpacePress\HttpError;
 use SpacePress\Js;
 use SpacePress\JsObject;
+use SpacePress\SecretBox;
 
 /**
  * Forms that work without JavaScript (docs/spec/rendering.md §4.2).
@@ -44,6 +45,8 @@ final class Forms {
 	/** A flash larger than this drops the submitted values, then shortens messages. */
 	private const MAX_BYTES = 3000;
 	private const COOKIE    = 'sp_flash_';
+	/** The flash cookie's sealing label ({@see SecretBox}). */
+	private const SEAL = 'spacepress-form-flash';
 
 	/** @var array<string, array<string, mixed>>|null the flash this request carries, by action */
 	private static ?array $flash = null;
@@ -136,7 +139,7 @@ final class Forms {
 		if ( ! is_array( $error ) ) {
 			return array();
 		}
-		$key    = str_ends_with( $name, '[]' ) ? substr( $name, 0, -2 ) : $name;
+		$key    = self::field_name( $name );
 		$out    = array_key_exists( $key, (array) ( $error['fields'] ?? array() ) ) ? array( 'aria-invalid' => 'true' ) : array();
 		$values = (array) ( $flash['values'] ?? array() );
 		if ( 'value' === $mode && isset( $values[ $key ] ) && is_string( $values[ $key ] ) ) {
@@ -232,8 +235,7 @@ final class Forms {
 			if ( self::RETURN === $name || self::FORM === $name || '_wpnonce' === $name || '_locale' === $name || '_method' === $name ) {
 				continue;
 			}
-			$name             = str_ends_with( $name, '[]' ) ? substr( $name, 0, -2 ) : $name;
-			$given[ $name ][] = $value;
+			$given[ self::field_name( $name ) ][] = $value;
 		}
 		$input = array();
 		foreach ( $given as $name => $values ) {
@@ -288,46 +290,39 @@ final class Forms {
 	 * @return array{int, array<string, string>, string}
 	 */
 	public static function redirect( string $action, string $body, mixed $result, ?array $problem ): array {
-		$back = '/';
+		$back   = null;
+		$form   = 1;
+		$values = array();
+		// Every value of a name sent more than once (a group of checkboxes for a list field).
+		$lists = array();
 		foreach ( \SpacePress\QueryString::parse( $body ) as [$name, $value] ) {
 			if ( self::RETURN === $name ) {
-				$back = $value;
-				break;
+				$back ??= $value;
+			} elseif ( self::FORM === $name && preg_match( '/\A[1-9]\d{0,5}\z/', $value ) === 1 ) {
+				$form = (int) $value;
+			}
+			// What the visitor typed, to fill the form again, by field name (`tags[]` is `tags`).
+			// Never a password.
+			$name = self::field_name( $name );
+			if ( null === $problem || '' === $name || '_' === $name[0] || preg_match( '/pass(word)?|secret|token/i', $name ) ) {
+				continue;
+			}
+			if ( isset( $values[ $name ] ) ) {
+				$lists[ $name ] ??= array( $values[ $name ] );
+				$lists[ $name ][] = $value;
+			} else {
+				$values[ $name ] = $value;
 			}
 		}
+		$back ??= '/';
 		if ( ! preg_match( '#\A/(?![/\\\\])[^\x00-\x20\x7f]*\z#', $back ) ) {
 			$back = '/';
 		}
 		// The return is the request URI, which carries a subdirectory install's home path
 		// (`/blog/join`); home_url() below adds that path, so it is taken off once here.
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
+		$base = \SpacePress\Wp\AppRouter::homePath();
 		if ( '' !== $base && preg_match( '#\A' . preg_quote( $base, '#' ) . '(?=[/?\#]|\z)#', $back ) === 1 ) {
 			$back = '/' . ltrim( substr( $back, strlen( $base ) ), '/' );
-		}
-		$values = array();
-		// Every value of a name sent more than once (a group of checkboxes for a list field).
-		$lists = array();
-		$form  = 1;
-		foreach ( \SpacePress\QueryString::parse( $body ) as [$name, $value] ) {
-			if ( self::FORM === $name && preg_match( '/\A[1-9]\d{0,5}\z/', $value ) === 1 ) {
-				$form = (int) $value;
-			}
-		}
-		if ( null !== $problem ) {
-			// What the visitor typed, to fill the form again, by field name (`tags[]` is `tags`).
-			// Never a password.
-			foreach ( \SpacePress\QueryString::parse( $body ) as [$name, $value] ) {
-				$name = str_ends_with( $name, '[]' ) ? substr( $name, 0, -2 ) : $name;
-				if ( '' === $name || '_' === $name[0] || preg_match( '/pass(word)?|secret|token/i', $name ) ) {
-					continue;
-				}
-				if ( isset( $values[ $name ] ) ) {
-					$lists[ $name ] ??= array( $values[ $name ] );
-					$lists[ $name ][] = $value;
-				} else {
-					$values[ $name ] = $value;
-				}
-			}
 		}
 		$flash  = array(
 			'action' => $action,
@@ -456,26 +451,19 @@ final class Forms {
 		return $parts[0] . ( array() === $kept ? '' : '?' . implode( '&', $kept ) );
 	}
 
-	private static function seal( array $flash ): string {
-		$nonce = random_bytes( SODIUM_CRYPTO_SECRETBOX_NONCEBYTES );
+	/** A field's name without the `[]` a list field's inputs carry (`tags[]` is `tags`). */
+	private static function field_name( string $name ): string {
+		return str_ends_with( $name, '[]' ) ? substr( $name, 0, -2 ) : $name;
+	}
 
-		return rtrim( strtr( base64_encode( $nonce . sodium_crypto_secretbox( (string) json_encode( $flash, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ), $nonce, self::key() ) ), '+/', '-_' ), '=' );
+	private static function seal( array $flash ): string {
+		return SecretBox::seal( self::SEAL, (string) json_encode( $flash, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) );
 	}
 
 	private static function open( string $sealed ): ?array {
-		$raw = base64_decode( strtr( $sealed, '-_', '+/' ), true );
-		if ( false === $raw || strlen( $raw ) <= SODIUM_CRYPTO_SECRETBOX_NONCEBYTES + SODIUM_CRYPTO_SECRETBOX_MACBYTES ) {
-			return null;
-		}
-		$plain = sodium_crypto_secretbox_open( substr( $raw, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES ), substr( $raw, 0, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES ), self::key() );
-		$flash = false === $plain ? null : json_decode( $plain, true );
+		$plain = SecretBox::open( self::SEAL, $sealed );
+		$flash = null === $plain ? null : json_decode( $plain, true );
 
 		return is_array( $flash ) ? $flash : null;
-	}
-
-	private static function key(): string {
-		static $key = null;
-
-		return $key ??= hash( 'sha256', "spacepress-form-flash\0" . wp_salt( 'auth' ), true );
 	}
 }

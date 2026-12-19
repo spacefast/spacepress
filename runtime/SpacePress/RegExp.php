@@ -39,7 +39,20 @@ final class RegExp implements \Stringable {
 	/** These atoms can consume a surrogate half or distinguish it from a UTF-8 stand-in. */
 	private bool $requiresUnicodeOnAstral = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
+	/** Translations kept per process, so a literal evaluated in a loop translates once. */
+	private const COMPILED_LIMIT = 256;
+	/** @var array<string, array<string, mixed>> "source\0flags" => the state a translation derives */
+	private static array $compiled = array();
+
 	public function __construct( string $source, string $flags = '' ) {
+		$cached = self::$compiled[ "$source\0$flags" ] ?? null;
+		if ( null !== $cached ) {
+			foreach ( $cached as $property => $value ) {
+				$this->$property = $value;
+			}
+
+			return;
+		}
 		$chars = str_split( $flags );
 		foreach ( $chars as $f ) {
 			if ( 'd' === $f || 'v' === $f ) {
@@ -83,6 +96,27 @@ final class RegExp implements \Stringable {
 		if ( ! $ok ) {
 			throw new JsError( "Invalid regular expression: /$source/{$this->flags}: " . preg_last_error_msg(), 'SyntaxError' );
 		}
+		if ( count( self::$compiled ) >= self::COMPILED_LIMIT ) {
+			self::$compiled = array();
+		}
+		self::$compiled[ "$source\0$flags" ] = array(
+			'source'                  => $this->source,
+			'flags'                   => $this->flags,
+			'global'                  => $this->global,
+			'sticky'                  => $this->sticky,
+			'pattern'                 => $this->pattern,
+			'anchoredPattern'         => $this->anchoredPattern, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			'has_named_capture'       => $this->has_named_capture,
+			'non_boundary'            => $this->non_boundary,
+			'groupCount'              => $this->groupCount, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			'src'                     => $this->src,
+			'pos'                     => $this->pos,
+			'dotAll'                  => $this->dotAll, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			'multiline'               => $this->multiline,
+			'unicode'                 => $this->unicode,
+			'ignore_case'             => $this->ignore_case,
+			'requiresUnicodeOnAstral' => $this->requiresUnicodeOnAstral, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		);
 	}
 
 	/** Persist source and observable state; regenerate translation caches when restoring. */
@@ -169,7 +203,9 @@ final class RegExp implements \Stringable {
 			$match = $this->inside_pair( $pair[0][1] ) ?? $match;
 		}
 		if ( $stateful ) {
-			$this->lastIndex = null === $match ? 0 : Js::length( substr( $s, 0, $match[1] ) ) + (int) ( $match[4] ?? false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- JavaScript state.
+			$before = null === $match ? '' : substr( $s, 0, $match[1] );
+			// UTF-16 units before the match end; for ASCII that is the byte count.
+			$this->lastIndex = null === $match ? 0 : ( preg_match( '/[\x80-\xff]/', $before ) === 1 ? Js::length( $before ) : strlen( $before ) ) + (int) ( $match[4] ?? false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- JavaScript state.
 		}
 		return $match;
 	}

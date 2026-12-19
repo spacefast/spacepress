@@ -231,6 +231,11 @@ final class AppRouter {
 	 * so no two of them take the same request for different pages. `$uri` is a request URI other
 	 * than this request's (the page cache's read index names a URL by it).
 	 */
+	/** The home URL's path without its trailing slash: '' at the domain root, `/blog` in a subdirectory install. */
+	public static function homePath(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches requestPath().
+		return rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+	}
+
 	public static function requestPath( ?string $uri = null ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return (string) ( wp_parse_url( '/' . ltrim( $uri ?? (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '/' ), PHP_URL_PATH ) ?? '/' );
 	}
@@ -965,7 +970,7 @@ final class AppRouter {
 				$uri                = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 				$this->cacheControl = \SpacePress\Render\Cache::not_found_policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 					! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
-						&& ! \SpacePress\Render\Forms::marked() && ! \SpacePress\Render\SearchView::marked() && ! \SpacePress\Render\LoginView::private()
+						&& ! \SpacePress\Render\Cache::visitorPrivate()
 						&& \SpacePress\Render\Cache::shareable( $uri, array() ),
 					false
 				);
@@ -1221,7 +1226,7 @@ final class AppRouter {
 		// A page a form came back to (`?_flash=`), or one that ran a search, shows that visitor's
 		// result: never shared, never recorded for purges.
 		$anonymous = ! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
-			&& ! \SpacePress\Render\Forms::marked() && ! \SpacePress\Render\SearchView::marked() && ! \SpacePress\Render\LoginView::private()
+			&& ! \SpacePress\Render\Cache::visitorPrivate()
 			&& \SpacePress\Render\Cache::shareable( $uri, $declared );
 		$guarded   = array() !== $guards || 'request-private' === ( $plan['class'] ?? null );
 		if ( 404 === $status && $shareable_miss ) {
@@ -1267,9 +1272,7 @@ final class AppRouter {
 			&& 'request-private' !== ( $plan['class'] ?? null )
 			&& null === $viewer->user
 			&& RoutePlan::requestAllowsSharing( $this->plugin )
-			&& ! \SpacePress\Render\Forms::marked()
-			&& ! \SpacePress\Render\SearchView::marked()
-			&& ! \SpacePress\Render\LoginView::private()
+			&& ! \SpacePress\Render\Cache::visitorPrivate()
 			&& ! \SpacePress\Render\Prebuilt::prerendering()
 			&& \SpacePress\Render\Cache::shareable( $raw_uri, array() )
 			&& ! str_contains( $location, '?' );

@@ -59,7 +59,7 @@ final class ImageCache {
 	/** @param list<string> $paths root-relative paths, or the whole-host marker */
 	public static function purge( array $paths ): void {
 		$all   = in_array( '/*', $paths, true );
-		$base  = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+		$base  = \SpacePress\Wp\AppRouter::homePath();
 		$slots = array();
 		foreach ( $paths as $path ) {
 			if ( $all || ! str_starts_with( $path, $base . '/' ) || str_contains( $path, '?' ) ) {
@@ -125,9 +125,9 @@ final class ImageCache {
 		}
 		try {
 			if ( null !== $old && $old !== $image && Images::managed( $old ) && self::slot( $old ) === self::slot( $image ) ) {
-				Cache::record( $old, array() );
+				Cache::record( $old, array(), replacing: static fn () => self::retire( $old ) );
 			}
-			return Cache::record( $image, $reads, $also );
+			return Cache::record( $image, $reads, $also, replacing: static fn () => self::retire( $image ) );
 		} catch ( DbError ) {
 			return false;
 		}
@@ -156,7 +156,7 @@ final class ImageCache {
 		}
 		try {
 			return $db->locked(
-				'sp:image:' . substr( hash( 'sha256', DB_NAME . ':' . $db->prefix() . ':' . $slot ), 0, 40 ),
+				$db->siteLockName( 'sp:image:', $slot ),
 				10,
 				static function () use ( $image, $db, $slot, $file, $key, $ttl, $generate ): ?string {
 					[$hit, $before] = self::read( $db, $slot, $file, $image, $key );

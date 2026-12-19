@@ -64,6 +64,7 @@ final class Pagination {
 			return Html::raw( '' );
 		}
 		$page  = max( 1, min( $page, $pages ) );
+		$href  = self::href( $param );
 		$items = array();
 		if ( $page > 1 ) {
 			$items[] = Html::element(
@@ -71,7 +72,7 @@ final class Pagination {
 				array( 'className' => 'spacepress-pagination-prev' ),
 				Markup::link(
 					array(
-						'href' => self::href( $param, $page - 1 ),
+						'href' => $href( $page - 1 ),
 						'rel'  => 'prev',
 					),
 					__( 'Previous' )
@@ -97,7 +98,7 @@ final class Pagination {
 					array(),
 					Markup::link(
 						array(
-							'href'       => self::href( $param, $n ),
+							'href'       => $href( $n ),
 							/* translators: %d: Page number. */
 							'aria-label' => sprintf( __( 'Page %d' ), $n ),
 						),
@@ -112,7 +113,7 @@ final class Pagination {
 				array( 'className' => 'spacepress-pagination-next' ),
 				Markup::link(
 					array(
-						'href' => self::href( $param, $page + 1 ),
+						'href' => $href( $page + 1 ),
 						'rel'  => 'next',
 					),
 					__( 'Next' )
@@ -144,27 +145,36 @@ final class Pagination {
 		return $shown;
 	}
 
-	/** This page's path and query with `$param` set to `$n` (dropped for page 1 when the bare URL is page 1). */
-	private static function href( string $param, int $n ): string {
+	/**
+	 * Links to this page's path and query with `$param` set to a page number (dropped for page 1
+	 * when the bare URL is page 1). The request's path and other arguments are read once.
+	 *
+	 * @return \Closure(int): string
+	 */
+	private static function href( string $param ): \Closure {
 		$uri            = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 		[$path, $query] = array_pad( explode( '?', $uri, 2 ), 2, '' );
 		// `<Link>` takes a path below the home URL, and the request's has the home path in front.
-		$home = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '' ), '/' );
+		$home = \SpacePress\Wp\AppRouter::homePath();
 		if ( '' !== $home && ( $path === $home || str_starts_with( $path, $home . '/' ) ) ) {
 			$path = substr( $path, strlen( $home ) );
 			$path = '' === $path ? '/' : $path;
 		}
-		$kept           = array();
+		$kept = array();
 		foreach ( \SpacePress\QueryString::parse( $query ) as [$name, $value] ) {
 			// A form's flash marker is this visitor's alone: never carried into another URL.
 			if ( $name !== $param && $name !== Forms::MARKER ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 				$kept[] = rawurlencode( $name ) . '=' . rawurlencode( $value );
 			}
 		}
-		if ( $n > 1 || self::elsewhere( $param ) ) {
-			$kept[] = rawurlencode( $param ) . '=' . $n;
-		}
+		$named = self::elsewhere( $param );
 
-		return $path . ( array() === $kept ? '' : '?' . implode( '&', $kept ) );
+		return static function ( int $n ) use ( $path, $kept, $named, $param ): string {
+			if ( $n > 1 || $named ) {
+				$kept[] = rawurlencode( $param ) . '=' . $n;
+			}
+
+			return $path . ( array() === $kept ? '' : '?' . implode( '&', $kept ) );
+		};
 	}
 }

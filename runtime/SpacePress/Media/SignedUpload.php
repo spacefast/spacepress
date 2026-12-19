@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SpacePress\Media;
 
 use SpacePress\Access;
+use SpacePress\Base64Url;
 use SpacePress\HttpError;
 use SpacePress\Jobs\Receipts;
 use SpacePress\Js;
@@ -53,7 +54,7 @@ final class SignedUpload {
 
 		$exp    = intdiv( Js::now(), 1000 ) + Files::TTL;
 		$claims = array( $id, $filename, $size, $sha256, $exp, bin2hex( random_bytes( 16 ) ) );
-		$grant  = rtrim( strtr( base64_encode( json_encode( $claims, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE ) ), '+/', '-_' ), '=' );
+		$grant  = Base64Url::encode( json_encode( $claims, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE ) );
 		$sig    = Files::signer()->sign( self::message( $name, $grant ) );
 		$url    = $storage->apiUrl( '/files/' . rawurlencode( $name ) . '/upload' );
 		return Response::json(
@@ -87,7 +88,7 @@ final class SignedUpload {
 			throw $deny;
 		}
 		// Only this site's authenticated issuance path can sign these claims.
-		[$id, $filename, $size, $sha256, $exp] = json_decode( base64_decode( strtr( $grant, '-_', '+/' ), true ), true, 8, JSON_THROW_ON_ERROR );
+		[$id, $filename, $size, $sha256, $exp] = json_decode( Base64Url::decode( $grant ), true, 8, JSON_THROW_ON_ERROR );
 		$now                                   = intdiv( Js::now(), 1000 );
 		if ( $exp <= $now || $exp > $now + Files::TTL ) {
 			throw $deny;

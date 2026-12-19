@@ -45,7 +45,7 @@ final class Images {
 		if ( ! str_contains( $path, self::PREFIX ) ) {
 			return false;
 		}
-		$base = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+		$base = \SpacePress\Wp\AppRouter::homePath();
 		return str_starts_with( $path, $base . '/' ) && null !== self::source( substr( $path, strlen( $base ) ) );
 	}
 

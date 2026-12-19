@@ -84,7 +84,7 @@ final class Crypto {
 
 	public static function digest_name( mixed $algorithm, bool $hmac = false ): string {
 		if ( ! is_string( $algorithm ) ) {
-			throw self::argument_type( 'algorithm', 'string' );
+			throw KeyObject::argument( 'algorithm', 'string' );
 		}
 		$name = strtolower( $algorithm );
 		$name = match ( $name ) {
@@ -119,7 +119,7 @@ final class Crypto {
 	private static function random_bytes_export( mixed $size = JsUndefined::Value, mixed $callback = JsUndefined::Value ): mixed {
 		// Node truncates fractional sizes before allocating.
 		if ( ! is_int( $size ) && ! is_float( $size ) ) {
-			throw self::argument_type( 'size', 'number' );
+			throw KeyObject::argument( 'size', 'number' );
 		}
 		if ( is_nan( (float) $size ) || $size < 0 || $size > 2147483647 ) {
 			throw self::out_of_range( 'size', 'between 0 and 2147483647' );
@@ -145,10 +145,10 @@ final class Crypto {
 			self::require_callback( $callback );
 		}
 		if ( ! Js::isInteger( $min ) || abs( $min ) > self::MAX_SAFE_INTEGER ) {
-			throw self::argument_type( 'min', 'a safe integer' );
+			throw KeyObject::argument( 'min', 'a safe integer' );
 		}
 		if ( ! Js::isInteger( $max ) || abs( $max ) > self::MAX_SAFE_INTEGER ) {
-			throw self::argument_type( 'max', 'a safe integer' );
+			throw KeyObject::argument( 'max', 'a safe integer' );
 		}
 		if ( $max <= $min || $max - $min > 281474976710655 ) {
 			throw self::out_of_range( 'max', 'greater than min by at most 2^48 - 1' );
@@ -159,12 +159,12 @@ final class Crypto {
 
 	public static function random_uuid( mixed $options = JsUndefined::Value ): string {
 		if ( JsUndefined::Value !== $options && ! $options instanceof JsObject ) {
-			throw self::argument_type( 'options', 'object' );
+			throw KeyObject::argument( 'options', 'object' );
 		}
 		if ( $options instanceof JsObject ) {
 			$cache = Js::dynamicGet( $options, 'disableEntropyCache' );
 			if ( JsUndefined::Value !== $cache && ! is_bool( $cache ) ) {
-				throw self::argument_type( 'options.disableEntropyCache', 'boolean' );
+				throw KeyObject::argument( 'options.disableEntropyCache', 'boolean' );
 			}
 		}
 		return Limits::randomUUID();
@@ -186,7 +186,7 @@ final class Crypto {
 			$view instanceof JsTypedArray => array( $view->buffer, $view->offset, $view->length, $view->size ),
 			$view instanceof JsDataView => array( $view->buffer, $view->offset, $view->length, 1 ),
 			$view instanceof JsArrayBuffer => array( $view, 0, $view->byteLength(), 1 ),
-			default => throw self::argument_type( 'buf', 'an ArrayBuffer or view' ),
+			default => throw KeyObject::argument( 'buf', 'an ArrayBuffer or view' ),
 		};
 		$offset = self::integer( $offset, 'offset', 0, $length );
 		$size   = JsUndefined::Value === $size ? $length - $offset : self::integer( $size, 'size', 0, $length - $offset );
@@ -202,7 +202,7 @@ final class Crypto {
 			'buf2' => $b,
 		) as $name => $value ) {
 			if ( ! $value instanceof JsArrayBuffer && ! Buffer::isView( $value ) ) {
-				throw self::argument_type( $name, 'an ArrayBuffer or view' );
+				throw KeyObject::argument( $name, 'an ArrayBuffer or view' );
 			}
 		}
 		$a = self::key( $a );
@@ -220,7 +220,7 @@ final class Crypto {
 
 	private static function derive_pbkdf2( mixed $password, mixed $salt, mixed $iterations, mixed $length, mixed $digest, mixed $callback ): JsTypedArray|JsUndefined {
 		if ( ! is_string( $digest ) ) {
-			throw self::argument_type( 'digest', 'string' );
+			throw KeyObject::argument( 'digest', 'string' );
 		}
 		$password   = self::bounded( Buffer::bytes( $password, 'password' ) );
 		$salt       = Buffer::bytes( $salt, 'salt' );
@@ -254,7 +254,7 @@ final class Crypto {
 
 	private static function derive_hkdf( mixed $digest, mixed $key, mixed $salt, mixed $info, mixed $length, mixed $callback ): JsArrayBuffer|JsUndefined {
 		if ( ! is_string( $digest ) ) {
-			throw self::argument_type( 'digest', 'string' );
+			throw KeyObject::argument( 'digest', 'string' );
 		}
 		$key    = self::key( $key );
 		$salt   = Buffer::bytes( $salt, 'salt' );
@@ -291,16 +291,12 @@ final class Crypto {
 
 	private static function integer( mixed $value, string $name, int $min, int $max ): int {
 		if ( ! is_int( $value ) && ! is_float( $value ) ) {
-			throw self::argument_type( $name, 'number' );
+			throw KeyObject::argument( $name, 'number' );
 		}
 		if ( ! is_finite( (float) $value ) || floor( $value ) !== (float) $value || $value < $min || $value > $max ) {
 			throw self::out_of_range( $name, "an integer between $min and $max" );
 		}
 		return (int) $value;
-	}
-
-	private static function argument_type( string $name, string $type ): JsError {
-		return JsError::node( "The \"$name\" argument must be $type", 'TypeError', 'ERR_INVALID_ARG_TYPE' );
 	}
 
 	private static function out_of_range( string $name, string $range ): JsError {
@@ -309,7 +305,7 @@ final class Crypto {
 
 	private static function require_callback( mixed $callback ): void {
 		if ( ! $callback instanceof \Closure ) {
-			throw self::argument_type( 'callback', 'a function' );
+			throw KeyObject::argument( 'callback', 'a function' );
 		}
 	}
 

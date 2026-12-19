@@ -124,9 +124,7 @@ final class Versions {
 		);
 		$connection->afterCommit(
 			static function () use ( &$committed ): void {
-				if ( array() !== $committed ) {
-					self::publish_committed( $committed );
-				}
+				self::publish_committed( $committed );
 			}
 		);
 	}
@@ -142,14 +140,13 @@ final class Versions {
 		self::$pending = array();
 		self::$armed   = false;
 		ksort( $pending, SORT_STRING );
-		$table = self::table( $connection );
 		$pairs = array();
 		foreach ( $pending as $kind => $published ) {
 			foreach ( $published ? array( self::ALL, self::PUBLISHED ) : array( self::ALL ) as $scope ) {
-				$connection->run( "INSERT INTO $table (`kind`, `scope`, `version`) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE `version` = `version` + 1", array( (string) $kind, $scope ) );
 				$pairs[] = array( (string) $kind, $scope );
 			}
 		}
+		self::bump( $connection, $pairs );
 		$versions  = self::read( $connection, $pairs );
 		$committed = array();
 		foreach ( $pairs as $i => [$kind, $scope] ) {
@@ -316,8 +313,8 @@ final class Versions {
 	}
 
 	/** Object-cache key for one `(kind, scope)` cached revision value. */
-	public static function cache_key( string $kind, string $scope, ?int $gen = null ): string {
-		return null === $gen ? 'rev:' . $kind . ':' . $scope : 'rev:' . $kind . ':' . $scope . ':' . $gen;
+	public static function cache_key( string $kind, string $scope, int $gen ): string {
+		return 'rev:' . $kind . ':' . $scope . ':' . $gen;
 	}
 
 	/**
@@ -327,11 +324,21 @@ final class Versions {
 	 * @param list<string> $scopes
 	 */
 	public static function advance( Connection $connection, string $kind, array $scopes ): void {
-		$params = array();
-		foreach ( $scopes as $scope ) {
-			array_push( $params, $kind, $scope );
+		self::bump( $connection, array_map( static fn ( string $scope ): array => array( $kind, $scope ), $scopes ) );
+	}
+
+	/**
+	 * Add one to each counter of $pairs in one statement, creating it at 1. Rows are locked in
+	 * $pairs' order.
+	 *
+	 * @param list<array{string, string}> $pairs [kind, scope]
+	 */
+	private static function bump( Connection $connection, array $pairs ): void {
+		if ( array() === $pairs ) {
+			return;
 		}
-		$values = implode( ', ', array_fill( 0, count( $scopes ), '(?, ?, 1)' ) );
+		$params = array_merge( ...$pairs );
+		$values = implode( ', ', array_fill( 0, count( $pairs ), '(?, ?, 1)' ) );
 		$connection->run( 'INSERT INTO ' . self::table( $connection ) . " (`kind`, `scope`, `version`) VALUES $values ON DUPLICATE KEY UPDATE `version` = `version` + 1", $params );
 	}
 

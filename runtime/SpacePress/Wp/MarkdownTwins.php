@@ -82,7 +82,7 @@ final class MarkdownTwins {
 		$parts    = wp_parse_url( $url );
 		$parts    = is_array( $parts ) ? $parts : array();
 		$path     = (string) ( $parts['path'] ?? '/' );
-		$base     = self::base();
+		$base     = AppRouter::homePath();
 		$relative = rtrim( '' !== $base && str_starts_with( $path . '/', $base . '/' ) ? substr( $path, strlen( $base ) ) : $path, '/' );
 		$origin   = isset( $parts['host'] ) ? ( $parts['scheme'] ?? 'https' ) . '://' . $parts['host'] . ( isset( $parts['port'] ) ? ':' . $parts['port'] : '' ) : '';
 		$query    = (string) ( $parts['query'] ?? '' );
@@ -350,16 +350,16 @@ final class MarkdownTwins {
 		}
 		$uri  = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 		$path = (string) ( wp_parse_url( $uri, PHP_URL_PATH ) ?? '/' );
-		if ( $path === self::base() . '/llms.txt' ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+		if ( $path === AppRouter::homePath() . '/llms.txt' ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 			self::emit( 200, array( 'Content-Type' => 'text/plain; charset=UTF-8' ) + self::headers(), self::llms() );
 		}
-		if ( $path === self::base() . '/markdown-export.json' ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+		if ( $path === AppRouter::homePath() . '/markdown-export.json' ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 			$after = isset( $_GET['after'] ) && is_string( $_GET['after'] ) && ctype_digit( $_GET['after'] ) ? (int) $_GET['after'] : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- A public, read-only listing.
 			$json  = (string) wp_json_encode( self::export( $after ), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
 			self::emit( 200, array( 'Content-Type' => 'application/json; charset=UTF-8' ) + self::headers(), $json . "\n" );
 		}
 		$html = self::html_path( $path );
-		if ( null !== $html && ! str_starts_with( $path . '/', self::base() . '/' . rest_get_url_prefix() . '/' ) ) {
+		if ( null !== $html && ! str_starts_with( $path . '/', AppRouter::homePath() . '/' . rest_get_url_prefix() . '/' ) ) {
 			self::$twin = $uri;
 			$query      = (string) ( wp_parse_url( $uri, PHP_URL_QUERY ) ?? '' );
 			self::rewrite( $html . ( '' !== $query ? '?' . $query : '' ) );
@@ -844,7 +844,7 @@ final class MarkdownTwins {
 
 	/** The HTML path a twin path stands for (`/x.md` → `/x`, `/index.md` → `/`), or null for any other path. */
 	private static function html_path( string $path ): ?string {
-		$base = self::base();
+		$base = AppRouter::homePath();
 		if ( ! str_ends_with( $path, '.md' ) || ( '' !== $base && ! str_starts_with( $path, $base . '/' ) ) ) {
 			return null;
 		}
@@ -880,14 +880,9 @@ final class MarkdownTwins {
 
 	/** A request URI below the home path, for home_url(). */
 	private static function relative( string $uri ): string {
-		$base = self::base();
+		$base = AppRouter::homePath();
 
 		return '' !== $base && str_starts_with( $uri, $base ) ? ( substr( $uri, strlen( $base ) ) ?: '/' ) : $uri; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-	}
-
-	/** The home URL's path without its trailing slash ('' at the domain root). */
-	private static function base(): string {
-		return rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
 	}
 
 	private static function method(): string {

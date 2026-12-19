@@ -355,7 +355,7 @@ final class Db {
 				if ( ! array_key_exists( 'keyset', $opts ) ) {
 					$offset = 0;
 					if ( null !== $cursor ) {
-						$decoded = json_decode( (string) base64_decode( strtr( (string) $cursor, '-_', '+/' ), true ), true );
+						$decoded = json_decode( (string) Base64Url::decode( (string) $cursor ), true );
 						if ( ! is_array( $decoded ) || ! is_int( $decoded['offset'] ?? null ) || $decoded['offset'] < 1 ) {
 							throw HttpError::invalidQuery( 'cursor is not one paginate() returned', '/cursor' );
 						}
@@ -363,7 +363,7 @@ final class Db {
 					}
 					$opts['offset'] = $offset;
 					$rows           = $this->findMany( $collection, $opts, $viewer );
-					$next           = count( $rows ) > $limit ? rtrim( strtr( base64_encode( (string) json_encode( array( 'offset' => $offset + $limit ) ) ), '+/', '-_' ), '=' ) : null;
+					$next           = count( $rows ) > $limit ? Base64Url::encode( (string) json_encode( array( 'offset' => $offset + $limit ) ) ) : null;
 
 					return array( array_slice( $rows, 0, $limit ), $next );
 				}

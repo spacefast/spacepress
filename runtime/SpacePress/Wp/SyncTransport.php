@@ -149,7 +149,7 @@ final class SyncTransport {
 				$topic_keys[] = 'wp:comments';
 				continue;
 			}
-			$collection = LiveModule::collection_for_key( $db, $topic );
+			$collection = LiveModule::collection( $db, $topic );
 			if ( null === $collection ) {
 				throw new HttpError( 404, 'not_found', "Unknown topic '$topic'", '/topics' );
 			}
@@ -158,7 +158,7 @@ final class SyncTransport {
 				throw new HttpError( 405, 'method_not_allowed', "Subscriptions are disabled for '$topic'", '/topics' );
 			}
 			// Throws 401/403 when the viewer is denied read access to the collection.
-			$scope = LiveModule::scope_for_viewer( $db, $viewer, $collection );
+			$scope = LiveModule::scope( $db, $viewer, $collection );
 			if ( null === $scope ) {
 				$uncached[] = $topic;
 				continue;
@@ -211,7 +211,7 @@ final class SyncTransport {
 				continue;
 			}
 			try {
-				$allowed_scope = LiveModule::scope_for_viewer( $db, $viewer, $collection );
+				$allowed_scope = LiveModule::scope( $db, $viewer, $collection );
 			} catch ( HttpError | \SpacePress\JsError | \LogicException ) {
 				continue;
 			}
@@ -300,11 +300,7 @@ final class SyncTransport {
 		$rev_header = self::format_revisions_header( $revisions );
 		$viewer_tag = (string) ( $viewer->user['id'] ?? 0 ) . ':' . (string) ( $viewer->user['role'] ?? '' );
 		$etag       = 'W/"sp-sync-' . substr( hash( 'sha256', $viewer_tag . '|' . $rev_header . '|' . implode( ',', $uncached ) ), 0, 16 ) . '"';
-		$headers    = array(
-			'Cache-Control' => 'private, no-store',
-			'Vary'          => 'Origin, Cookie, Authorization',
-			'ETag'          => $etag,
-		);
+		$headers    = Facade::PRIVATE + array( 'ETag' => $etag );
 		if ( '' !== $rev_header ) {
 			$headers[ self::HEADER_REVISIONS ] = $rev_header;
 		}

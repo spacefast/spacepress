@@ -66,9 +66,8 @@ final class ImageRenderer {
 			if ( false === $stdin || false === $stdout || strlen( $input ) !== fwrite( $stdin, $input ) || ! rewind( $stdin ) ) {
 				return null;
 			}
-			$null    = 'Windows' === PHP_OS_FAMILY ? 'NUL' : '/dev/null';
 			$pipes   = array();
-			$process = self::start( array( $stdin, $stdout, array( 'file', $null, 'wb' ) ), $pipes );
+			$process = self::start( array( $stdin, $stdout, array( 'file', 'NUL', 'wb' ) ), $pipes );
 			if ( ! is_resource( $process ) ) {
 				return null;
 			}

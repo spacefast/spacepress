@@ -39,7 +39,7 @@ final class Mount {
 			if ( null === $manifest || ! Site::complete( $manifest ) ) {
 				throw new \RuntimeException( "SpacePress build $build is not in the build store" );
 			}
-			Site::checkCommerce( $manifest );
+			Site::checkCommerce( $manifest, Site::route() !== null );
 			$root = (string) Site::root();
 			require_once $root . '/runtime/' . $manifest['runtime'] . '/spacepress-loader.php';
 			\SpacePress\Loader\Loader::load(
@@ -69,7 +69,7 @@ final class Mount {
 		} catch ( \Throwable $error ) {
 			// WordPress keeps serving without the app; the SpacePress screen and `spacepress push` show why.
 			self::$error = $error->getMessage();
-			$missing     = array_column( array_filter( Requirements::checks(), static fn ( array $check ): bool => ! $check['ok'] && ! $check['optional'] ), 'label' );
+			$missing     = array_column( Requirements::missing(), 'label' );
 			if ( array() !== $missing ) {
 				self::$error = 'The app needs ' . implode( ', ', $missing ) . ', which ' . ( count( $missing ) === 1 ? 'is' : 'are' ) . ' missing or inactive on this site.';
 			}
@@ -109,7 +109,7 @@ final class Mount {
 			};
 			$record = null === $mode ? null : ( Site::pending()[ $match[1] ] ?? null );
 			if ( is_array( $record ) && is_string( $record['token'] ?? null ) && hash_equals( $record['token'], hash( 'sha256', $match[2] ) )
-				&& (int) ( $record['expires'] ?? 0 ) > time() && Site::validId( $record['build'] ?? null ) ) {
+				&& Site::open( $record ) && Site::validId( $record['build'] ?? null ) ) {
 				// Last, and only for a holder of the token: this resolves the request's user. It must
 				// be an application password: a browser's cookie is only good with a REST nonce, which
 				// WordPress checks after plugins have loaded, and that is too late here. The build's

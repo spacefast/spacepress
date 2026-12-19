@@ -311,18 +311,16 @@ export function createCartClient(options: CartTransportOptions & { session?: "co
         await readCart("").catch(() => undefined);
         throw new WooStoreError("cart_token_expired", "Your cart expired. Add the items again before checking out.", error.status);
       }
-      if (typeof data !== "object" || data === null || !("order_id" in data) || typeof data.order_id !== "number"
-        || !("status" in data) || typeof data.status !== "string" || !("payment_result" in data)
-        || typeof data.payment_result !== "object" || data.payment_result === null
-        || !("payment_status" in data.payment_result) || typeof data.payment_result.payment_status !== "string"
-        || !("redirect_url" in data.payment_result) || typeof data.payment_result.redirect_url !== "string"
-        || !("payment_details" in data.payment_result)) {
+      const pay = isWooRecord(data) ? data.payment_result : undefined;
+      if (!isWooRecord(data) || typeof data.order_id !== "number" || typeof data.status !== "string"
+        || !isWooRecord(pay) || typeof pay.payment_status !== "string" || typeof pay.redirect_url !== "string"
+        || !("payment_details" in pay)) {
         throw new WooStoreError("invalid_checkout_response", "WooCommerce returned an unexpected checkout response. Check your order before retrying.", 0);
       }
       const result = { order_id: data.order_id, status: data.status, payment_result: {
-        payment_status: data.payment_result.payment_status,
-        redirect_url: data.payment_result.redirect_url,
-        payment_details: data.payment_result.payment_details,
+        payment_status: pay.payment_status,
+        redirect_url: pay.redirect_url,
+        payment_details: pay.payment_details,
       } };
       // Woo emptied the cart. The order stands whether or not this read answers.
       await readCart("").catch(() => undefined);

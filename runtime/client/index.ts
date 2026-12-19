@@ -482,6 +482,12 @@ function networkError(detail: string): SpacePressError {
   return new SpacePressError({ type: "about:blank", title: "Network error", status: 0, code: "network", detail });
 }
 
+/** A request that never got an answer, as `label: why`. */
+const failure = (label: string, e: unknown) => networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
+
+/** Anything thrown, as a SpacePressError. */
+const asError = (e: unknown) => (e instanceof SpacePressError ? e : networkError(String(e)));
+
 // ---------------------------------------------------------------------------
 // Wire encoding
 // ---------------------------------------------------------------------------
@@ -489,6 +495,17 @@ function networkError(detail: string): SpacePressError {
 type Json = Record<string, unknown>;
 
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** JSON text as a plain object, or null when it is missing, malformed or not an object. */
+function parseObject(text: string | null | undefined): Json | null {
+  if (!text) return null;
+  try {
+    const v: unknown = JSON.parse(text);
+    return isObject(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
 
 /** `{ a: "asc", b: "desc" }` → `"a,-b"`. */
 function orderParam(order: unknown): string {
@@ -574,7 +591,10 @@ function liveArgs(q: Json | undefined): Json {
   if (typeof q.search === "string" && q.search !== "") args.search = q.search;
   if (typeof q.locale === "string") args.locale = q.locale;
   if (typeof q.deleted === "string") args.deleted = q.deleted;
-  if (isObject(q.with) && Object.keys(withJson(q.with)).length > 0) args.with = withJson(q.with);
+  if (isObject(q.with)) {
+    const w = withJson(q.with);
+    if (Object.keys(w).length > 0) args.with = w;
+  }
   return args;
 }
 
@@ -616,7 +636,7 @@ function inputQuery(input: Json): URLSearchParams | undefined {
 
 /** The opaque cursor of the page that starts at `offset`: the same `{ offset }` the server's paginate issues. */
 function encodeCursor(offset: number): string {
-  return btoa(JSON.stringify({ offset })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return base64url(new TextEncoder().encode(JSON.stringify({ offset })));
 }
 
 function decodeCursor(cursor: string): number {
@@ -716,14 +736,7 @@ function pageData(): PageData | null {
   // The script element WordPress prints, by tag and type as well as id: post content may carry an
   // element with the same id (kses allows `id`), which getElementById would find first.
   const doc = (globalThis as { document?: { querySelector(selector: string): { textContent: string | null } | null } }).document;
-  const text = doc?.querySelector?.('script[type="application/json"][id="wp-script-module-data-@spacepress/client"]')?.textContent;
-  if (!text) return null;
-  try {
-    const v: unknown = JSON.parse(text);
-    return isObject(v) ? (v as PageData) : null;
-  } catch {
-    return null;
-  }
+  return parseObject(doc?.querySelector?.('script[type="application/json"][id="wp-script-module-data-@spacepress/client"]')?.textContent) as PageData | null;
 }
 
 /** How core's run route takes an ability: GET when readonly, DELETE when destructive and idempotent, else POST. */
@@ -751,6 +764,18 @@ interface Send {
   /** The answer is the route's own JSON (an ability's output), not a SpacePress `{ data }` envelope. */
   raw?: boolean;
 }
+
+/** The poll window a `_sync` or `_live` answer suggests. */
+type PollHint = { minMs?: unknown; maxMs?: unknown };
+
+/** A `_sync` probe's answer: 304 unchanged, 200 with the changed topics, 404/405 when the site has no `_sync`. */
+type SyncAnswer = { status: number; revisions: Record<string, number>; changed: string[]; poll?: PollHint };
+
+/** What a cached read holds now: data, the error it was refused with, or nothing yet. */
+type CachedState = { has: true; data: unknown } | { error: SpacePressError } | undefined;
+
+/** An optimistic update: kept once the server confirms it, or undone. */
+type Handle = { settle(): void; rollback(): void };
 
 /** What `auth.session()` exposes, plus what refresh and sign-out need. Stored as JSON under `spacepress.auth:<base>`. */
 interface Held extends Session {
@@ -813,10 +838,11 @@ export function createClient(options: ClientOptions = {}): Client {
   // namespace the page prints for it (whatever credential the client brings: `auth`, `headers`).
   const site = options.wordpress === false || options.url !== undefined ? null : pageData();
   const pageRoot = typeof site?.root === "string" && site.root !== "" ? site.root : null;
-  const given = options.api !== undefined && options.url !== undefined ? { root: options.url, api: "/" + options.api.replace(/^\/+|\/+$/g, "") } : null;
+  const givenApi = options.api === undefined ? undefined : "/" + options.api.replace(/^\/+|\/+$/g, "");
+  const given = givenApi !== undefined && options.url !== undefined ? { root: options.url, api: givenApi } : null;
   const resolved = given ?? endpoints(options.url ?? "/wp-json");
   const root = pageRoot ?? resolved.root;
-  const API = options.api !== undefined ? "/" + options.api.replace(/^\/+|\/+$/g, "") : typeof site?.api === "string" && site.api.startsWith("/") ? site.api : resolved.api;
+  const API = givenApi !== undefined ? givenApi : typeof site?.api === "string" && site.api.startsWith("/") ? site.api : resolved.api;
   // The page's own REST nonce only for a client that brings no credential of its own;
   // `wordpress: true` asks for it explicitly.
   const cookie = site !== null && (options.wordpress === true || (options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined));
@@ -837,14 +863,7 @@ export function createClient(options: ClientOptions = {}): Client {
   type Stored = Partial<Held> & { sid?: string };
   function stored(): Stored {
     if (authOpts.storage !== "session") return memory;
-    const raw = browser().sessionStorage?.getItem(storageKey);
-    if (!raw) return {};
-    try {
-      const v: unknown = JSON.parse(raw);
-      return isObject(v) ? (v as Stored) : {};
-    } catch {
-      return {};
-    }
+    return (parseObject(browser().sessionStorage?.getItem(storageKey)) ?? {}) as Stored;
   }
   function store(next: Stored): void {
     if (authOpts.storage !== "session") {
@@ -867,29 +886,26 @@ export function createClient(options: ClientOptions = {}): Client {
   function switchTo(next: Held | null, from: string): boolean {
     if (currentSid() !== from) return false;
     store({ ...(next ?? {}), sid: randomString(12) });
-    identityChanged?.();
+    identityChanged();
     return true;
   }
-  /** Set once subscriptions exist: a sign-in or sign-out asks every one of them again, as the new visitor. */
-  let identityChanged: (() => void) | null = null;
   /** Keep the same identity (refresh): replace the tokens, keep the sid. */
   function hold(next: Held, sid: string): void {
     store({ ...next, sid });
   }
   const expiresAt = (expiresIn: number) => Date.now() + expiresIn * 1000;
 
-  /** Hook installed once the query cache is constructed: consumes `X-SpacePress-Revisions` from any response. */
-  let onResponseRevisions: ((path: string, revs: Record<string, number>, invalidate: boolean) => void) | null = null;
-
-  async function call(url: string, init: RequestInit, label: string): Promise<{ res: Response; parsed: unknown }> {
+  /** `early` takes an answer before its body is read: it is returned without one. */
+  async function call(url: string, init: RequestInit, label: string, early?: (res: Response) => boolean): Promise<{ res: Response; parsed: unknown }> {
     let res: Response;
     let text: string;
     try {
       res = await doFetch(url, init);
+      if (early?.(res)) return { res, parsed: undefined };
       text = await res.text();
     } catch (e) {
       if (init.signal?.aborted || (e instanceof Error && e.name === "AbortError")) throw e;
-      throw networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
+      throw failure(label, e);
     }
     try {
       return { res, parsed: text === "" ? undefined : JSON.parse(text) };
@@ -898,15 +914,24 @@ export function createClient(options: ClientOptions = {}): Client {
     }
   }
 
-  /** One REST request: `route` below the REST root (`/spacepress/v1/me`, `/wp-abilities/v1/…`). */
-  async function request<T>(method: string, path: string, send: Send = {}, retried = false): Promise<T> {
-    const qs = send.query?.toString();
+  /** A held Bearer authenticates on its own. An explicit nonce is sent as given. */
+  const sendsNonce = (tokens: Held | null) => nonce !== undefined && (options.nonce !== undefined || !tokens);
+  /** `unauthenticated` from the app API; Identity's own `invalid_token` from any other REST route (core's ability run route), for a Bearer that has expired. */
+  const bearerExpired = (error: SpacePressError) => error.status === 401 && (error.code === "unauthenticated" || error.code === "invalid_token");
+  /** Refresh the Bearer a request sent, only while the session that sent it is still the current one. */
+  const refreshFor = async (tokens: Held, started: string) => currentSid() === started && (await renew(tokens)) && currentSid() === started;
+
+  /**
+   * One exchange with the client's credentials: the held Bearer or the nonce, the caller's own
+   * headers over them, and one retry with a fresh nonce when the page's own has expired. Core sends
+   * a fresh nonce with every cookie-authenticated answer: it is kept for the next request.
+   */
+  async function exchange(method: string, path: string, send: Send, retried: boolean, early?: (res: Response) => boolean) {
     const headers: Record<string, string> = { accept: "application/json" };
     const tokens = send.anonymous ? null : held();
     const started = currentSid();
     if (tokens) headers.authorization = `Bearer ${tokens.accessToken}`;
-    // A held Bearer authenticates on its own. An explicit nonce is sent as given.
-    const sendNonce = nonce !== undefined && (options.nonce !== undefined || !tokens);
+    const sendNonce = sendsNonce(tokens);
     if (sendNonce && nonce !== undefined) headers["x-wp-nonce"] = nonce;
     let body: string | FormData | undefined;
     if (send.form) body = send.form;
@@ -920,9 +945,9 @@ export function createClient(options: ClientOptions = {}): Client {
     if (sendNonce) init.credentials = "same-origin";
     else if (tokens) init.credentials = "omit";
     const sentPageNonce = pageNonce && sendNonce && headers["x-wp-nonce"] === nonce;
-    const address = restUrl(root, path, qs);
+    const address = restUrl(root, path, send.query?.toString());
     const label = `${method} ${path}`;
-    let { res, parsed } = await call(address, init, label);
+    let { res, parsed } = await call(address, init, label, early);
     // The app API puts WordPress's nonce error code in a header.
     const expired = res.status === 403 && (
       (isObject(parsed) && parsed.code === "rest_cookie_invalid_nonce") || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce"
@@ -932,31 +957,37 @@ export function createClient(options: ClientOptions = {}): Client {
       if (fresh !== null && currentSid() === started) {
         nonce = fresh;
         headers["x-wp-nonce"] = fresh;
-        ({ res, parsed } = await call(address, init, label));
+        ({ res, parsed } = await call(address, init, label, early));
         retried = true;
       }
     }
-    // Core sends a fresh nonce with every cookie-authenticated answer: keep it for the next request.
     const renewed = sentPageNonce ? res.headers?.get("x-wp-nonce") : null;
     if (renewed) nonce = renewed;
+    // Only a 401 for the Bearer this client holds is ours to repair, and only for the identity
+    // that sent it: after a sign-in or sign-out in between, the request fails as it was sent.
+    const bearer = tokens !== null && headers.authorization === `Bearer ${tokens.accessToken}` ? tokens : null;
+    return { res, parsed, label, tokens, bearer, started, retried, authorized: headers.authorization !== undefined };
+  }
+
+  /** One REST request: `route` below the REST root (`/spacepress/v1/me`, `/wp-abilities/v1/…`). */
+  async function request<T>(method: string, path: string, send: Send = {}, retried = false): Promise<T> {
+    const answer = await exchange(method, path, send, retried);
+    const { res, parsed, label, tokens, bearer, started } = answer;
     if (res.ok) {
       const revs = parseRevisionsHeader(res.headers?.get("x-spacepress-revisions"));
       if (revs) {
-        onResponseRevisions?.(path, revs, send.onRevisions === undefined);
+        // A read's own revisions confirm what it read; a write's bump the reads that depend on them.
+        const isRead = path === `${API}/_live` || path === `${API}/_sync`;
+        applyTopicRevisions(revs, !isRead && send.onRevisions === undefined);
         send.onRevisions?.(revs);
       }
       return unwrapped<T>(parsed, send, label);
     }
     const error = toError(res, parsed);
-    // `unauthenticated` from the app API; Identity's own `invalid_token` from any other REST route
-    // (core's ability run route), for a Bearer that has expired.
-    if (error.status === 401 && (error.code === "unauthenticated" || error.code === "invalid_token") && !send.anonymous && !retried) {
-      // Only a 401 for the Bearer this client holds is ours to repair, and only for the identity
-      // that sent it: after a sign-in or sign-out in between, the request fails as it was sent.
-      if (tokens && headers.authorization === `Bearer ${tokens.accessToken}`) {
-        // Refresh and retry only while the session that sent it is still the current one.
-        if (currentSid() === started && (await renew(tokens)) && currentSid() === started) return request<T>(method, path, send, true);
-      } else if (!tokens && authOpts.guests && method !== "GET" && headers.authorization === undefined) {
+    if (bearerExpired(error) && !send.anonymous && !answer.retried) {
+      if (bearer) {
+        if (await refreshFor(bearer, started)) return request<T>(method, path, send, true);
+      } else if (!tokens && authOpts.guests && method !== "GET" && !answer.authorized) {
         // An anonymous write becomes a guest's: the one it starts, or the one a concurrent first
         // write started from the same anonymous state. Never a user who signed in meanwhile.
         // Only the guest started from this request's own anonymous generation: one begun later
@@ -1147,13 +1178,8 @@ export function createClient(options: ClientOptions = {}): Client {
     async handleCallback() {
       const { sessionStorage, location } = browser();
       const params = new URLSearchParams(location?.search ?? "");
-      let pkce: Json = {};
-      try {
-        const v: unknown = JSON.parse(sessionStorage?.getItem(PKCE_KEY) ?? "null");
-        if (isObject(v)) pkce = v;
-      } catch {
-        // No usable sign-in in progress: the state check below refuses it.
-      }
+      // No usable sign-in in progress: the state check below refuses it.
+      const pkce = parseObject(sessionStorage?.getItem(PKCE_KEY)) ?? {};
       const state = params.get("state");
       if (typeof pkce.state !== "string" || typeof pkce.verifier !== "string" || state !== pkce.state) {
         throw authError(400, "invalid_state", "This sign-in response does not match a sign-in started here");
@@ -1275,8 +1301,6 @@ export function createClient(options: ClientOptions = {}): Client {
   let sseDisabled = false;
   let sseReconnects = 0;
   let sseRestart: (() => void) | null = null;
-  let subscribedTopicsFn: () => Record<string, number> = () => ({});
-  let applyTopicRevisionsFn: (revs: Record<string, number>, invalidate?: boolean) => string[] = () => [];
   const sseWanted = (): boolean =>
     !sseDisabled &&
     !held() &&
@@ -1290,20 +1314,27 @@ export function createClient(options: ClientOptions = {}): Client {
       let source: EventSourceLike | null = null;
       let closed = false;
       let currentTopicNames = "";
+      const drop = () => {
+        source?.close();
+        source = null;
+        currentTopicNames = "";
+      };
+      /** A frame's payload, with the topic revisions it carries recorded. Throws on a malformed frame. */
+      const frame = (data: string) => {
+        const payload = JSON.parse(data) as { revisions?: Record<string, number>; changed?: string[] };
+        if (isObject(payload?.revisions)) applyTopicRevisions(payload.revisions as Record<string, number>, false);
+        return payload;
+      };
       const open = () => {
         if (closed || sseDisabled || typeof EventSourceCtor !== "function" || held() || hasAuthHeader) {
-          source?.close();
-          source = null;
-          currentTopicNames = "";
+          drop();
           if (!closed) setStatus("down");
           return;
         }
-        const map = subscribedTopicsFn();
+        const map = subscribedTopics();
         const names = Object.keys(map).sort();
         if (names.length === 0 || names.length > MAX_SYNC_TOPICS) {
-          source?.close();
-          source = null;
-          currentTopicNames = "";
+          drop();
           setStatus("down");
           return;
         }
@@ -1313,7 +1344,7 @@ export function createClient(options: ClientOptions = {}): Client {
         currentTopicNames = topicNamesKey;
         const topicsParam = names.map((t) => `${t}:${map[t] ?? 0}`).join(",");
         const params = new URLSearchParams({ topics: topicsParam });
-        const sendCreds = nonce !== undefined && (options.nonce !== undefined || !held());
+        const sendCreds = sendsNonce(held());
         if (sendCreds && nonce !== undefined) params.set("_wpnonce", nonce);
         const url = restUrl(root, `${API}/_events`, params.toString());
         source = new EventSourceCtor(url, sendCreds ? { withCredentials: true } : undefined);
@@ -1325,8 +1356,7 @@ export function createClient(options: ClientOptions = {}): Client {
         source.addEventListener("ready", (ev) => {
           if (closed || typeof ev.data !== "string") return;
           try {
-            const payload = JSON.parse(ev.data) as { revisions?: Record<string, number> };
-            if (isObject(payload?.revisions)) applyTopicRevisionsFn(payload.revisions as Record<string, number>, false);
+            frame(ev.data);
           } catch {
             // ignore malformed frame
           }
@@ -1335,8 +1365,7 @@ export function createClient(options: ClientOptions = {}): Client {
         source.addEventListener("invalidate", (ev) => {
           if (closed || typeof ev.data !== "string") return;
           try {
-            const payload = JSON.parse(ev.data) as { revisions?: Record<string, number>; changed?: string[] };
-            if (isObject(payload?.revisions)) applyTopicRevisionsFn(payload.revisions as Record<string, number>, false);
+            const payload = frame(ev.data);
             const changed = Array.isArray(payload?.changed) ? payload.changed.filter((c): c is string => typeof c === "string") : [];
             if (changed.length > 0) {
               deliverNotice({
@@ -1501,7 +1530,6 @@ export function createClient(options: ClientOptions = {}): Client {
     }
     return out;
   };
-  subscribedTopicsFn = subscribedTopics;
   const applyTopicRevisions = (revs: Record<string, number>, invalidateOnBump = true): string[] => {
     const bumped: string[] = [];
     for (const [topic, rev] of Object.entries(revs)) {
@@ -1513,18 +1541,17 @@ export function createClient(options: ClientOptions = {}): Client {
       }
     }
     if (invalidateOnBump && bumped.length > 0 && subscriptions.size > 0) {
-      const set = new Set(bumped);
-      markDue((s) => [...s.deps].some((d) => set.has(d)));
+      markTopicsDue(bumped);
       if (!hidden()) kick();
     }
     return bumped;
   };
-  applyTopicRevisionsFn = applyTopicRevisions;
-  onResponseRevisions = (path, revs, invalidate) => {
-    const isRead = path === `${API}/_live` || path === `${API}/_sync`;
-    applyTopicRevisions(revs, !isRead && invalidate);
-  };
   let serverWindow = { min: 2_000, max: 30_000 };
+  /** The poll window the server suggests, when it is a sane one. */
+  const adoptPoll = (poll?: PollHint) => {
+    const { minMs, maxMs } = poll ?? {};
+    if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = { min: minMs, max: maxMs };
+  };
   const bounds = () =>
     typeof pollOpt === "number" ? { min: pollOpt, max: pollOpt } : { min: (pollOpt || {}).min ?? serverWindow.min, max: (pollOpt || {}).max ?? serverWindow.max };
   let gap = bounds().min;
@@ -1552,12 +1579,8 @@ export function createClient(options: ClientOptions = {}): Client {
       s.sid = askedAs;
       s.due = true;
       s.pendingRetry = false;
-      s.token = undefined; // a token is for the visitor it was issued to
-      s.has = false;
-      s.data = undefined;
+      unconfirm(s, true); // a token is for the visitor it was issued to
       s.error = undefined;
-      s.revisions.clear();
-      s.lastFullAt = 0;
     }
     gap = bounds().min;
   };
@@ -1584,6 +1607,26 @@ export function createClient(options: ClientOptions = {}): Client {
   const hidden = () => page()?.visibilityState === "hidden" || page()?.prerendering === true;
   const markDue = (which: (s: Subscription) => boolean) => {
     for (const s of subscriptions.values()) if (which(s)) s.due = true;
+  };
+  /** Whether any of the read's topics passes `test` (without copying the set). */
+  const anyDep = (s: Subscription, test: (dep: string) => boolean) => {
+    for (const d of s.deps) if (test(d)) return true;
+    return false;
+  };
+  /** Mark due every read that depends on one of `topics`. */
+  const markTopicsDue = (topics: Iterable<string>) => {
+    const set = new Set(topics);
+    markDue((s) => anyDep(s, (d) => set.has(d)));
+  };
+  /** Forget what the server confirmed for a read (its token and revisions), and with `dropData` what it read. */
+  const unconfirm = (s: Subscription, dropData: boolean) => {
+    s.token = undefined;
+    s.revisions.clear();
+    s.lastFullAt = 0;
+    if (dropData) {
+      s.has = false;
+      s.data = undefined;
+    }
   };
   /**
    * Runs one subscriber callback. A subscriber's own failure (its render threw, its error handler
@@ -1650,35 +1693,11 @@ export function createClient(options: ClientOptions = {}): Client {
     }, due - Date.now());
   };
   /** Single `GET /_sync?topics=...` request for at most `MAX_SYNC_TOPICS` topics. */
-  async function syncProbeChunk(
-    names: string[],
-    topicsMap: Record<string, number>,
-    signal?: AbortSignal,
-    retried = false,
-  ): Promise<{ status: number; revisions: Record<string, number>; changed: string[]; poll?: { minMs?: unknown; maxMs?: unknown } }> {
-    const topicsParam = names.map((t) => `${t}:${topicsMap[t] ?? 0}`).join(",");
-    const headers: Record<string, string> = { accept: "application/json" };
-    const tokens = held();
-    const started = currentSid();
-    if (tokens) headers.authorization = `Bearer ${tokens.accessToken}`;
-    const sendNonce = nonce !== undefined && (options.nonce !== undefined || !tokens);
-    if (sendNonce && nonce !== undefined) headers["x-wp-nonce"] = nonce;
-    for (const [k, v] of Object.entries(options.headers ?? {})) headers[k.toLowerCase()] = v;
-    const init: RequestInit = { method: "GET", headers, ...(signal ? { signal } : {}) };
-    if (sendNonce) init.credentials = "same-origin";
-    else if (tokens) init.credentials = "omit";
-    const sentPageNonce = pageNonce && sendNonce && headers["x-wp-nonce"] === nonce;
-    const address = restUrl(root, `${API}/_sync`, new URLSearchParams({ topics: topicsParam }).toString());
-    const label = `GET ${API}/_sync`;
-    let res: Response;
-    try {
-      res = await doFetch(address, init);
-    } catch (e) {
-      if (signal?.aborted || (e instanceof Error && e.name === "AbortError")) throw e;
-      throw networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    const renewed = sentPageNonce ? res.headers?.get("x-wp-nonce") : null;
-    if (renewed) nonce = renewed;
+  async function syncProbeChunk(names: string[], topicsMap: Record<string, number>, signal?: AbortSignal, retried = false): Promise<SyncAnswer> {
+    const query = new URLSearchParams({ topics: names.map((t) => `${t}:${topicsMap[t] ?? 0}`).join(",") });
+    // 304, 404 and 405 are answered before their body is read.
+    const answer = await exchange("GET", `${API}/_sync`, { query, signal }, retried, (r) => r.status === 304 || r.status === 404 || r.status === 405);
+    const { res, parsed, bearer, started } = answer;
     if (res.status === 304) {
       const revs = parseRevisionsHeader(res.headers?.get("x-spacepress-revisions")) ?? Object.fromEntries(names.map((t) => [t, topicsMap[t] ?? 0]));
       if (currentSid() === started) applyTopicRevisions(revs, false);
@@ -1687,41 +1706,9 @@ export function createClient(options: ClientOptions = {}): Client {
     if (res.status === 404 || res.status === 405) {
       return { status: res.status, revisions: {}, changed: names };
     }
-    let text: string;
-    try {
-      text = await res.text();
-    } catch (e) {
-      if (signal?.aborted || (e instanceof Error && e.name === "AbortError")) throw e;
-      throw networkError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    let parsed: unknown;
-    try {
-      parsed = text === "" ? undefined : JSON.parse(text);
-    } catch {
-      throw networkError(`${label}: HTTP ${res.status} with a non-JSON body`);
-    }
-    const expired = res.status === 403 && (
-      (isObject(parsed) && parsed.code === "rest_cookie_invalid_nonce") || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce"
-    );
-    if (expired && sentPageNonce && !retried && currentSid() === started) {
-      const fresh = await freshNonce();
-      if (fresh !== null && currentSid() === started) {
-        nonce = fresh;
-        return syncProbeChunk(names, topicsMap, signal, true);
-      }
-    }
     if (!res.ok) {
       const error = toError(res, parsed);
-      if (
-        error.status === 401 &&
-        (error.code === "unauthenticated" || error.code === "invalid_token") &&
-        !retried &&
-        tokens &&
-        headers.authorization === `Bearer ${tokens.accessToken}` &&
-        currentSid() === started &&
-        (await renew(tokens)) &&
-        currentSid() === started
-      ) {
+      if (bearerExpired(error) && !answer.retried && bearer && (await refreshFor(bearer, started))) {
         return syncProbeChunk(names, topicsMap, signal, true);
       }
       throw error;
@@ -1729,21 +1716,18 @@ export function createClient(options: ClientOptions = {}): Client {
     const data = isObject(parsed) && isObject(parsed.data) ? parsed.data : {};
     const revisions = isObject(data.revisions) ? (data.revisions as Record<string, number>) : {};
     const changed = Array.isArray(data.changed) ? data.changed.filter((c): c is string => typeof c === "string") : names;
-    const poll = isObject(data.poll) ? (data.poll as { minMs?: unknown; maxMs?: unknown }) : undefined;
+    const poll = isObject(data.poll) ? (data.poll as PollHint) : undefined;
     if (currentSid() === started) applyTopicRevisions(revisions, false);
     return { status: res.status, revisions, changed, poll };
   }
   /** Lightweight `GET /_sync?topics=...` check returning `304` when unchanged or changed topics, chunked within the 32-topic server limit. */
-  async function syncProbe(
-    topicsMap: Record<string, number>,
-    signal?: AbortSignal,
-  ): Promise<{ status: number; revisions: Record<string, number>; changed: string[]; poll?: { minMs?: unknown; maxMs?: unknown } }> {
+  async function syncProbe(topicsMap: Record<string, number>, signal?: AbortSignal): Promise<SyncAnswer> {
     const names = Object.keys(topicsMap).sort();
     if (names.length === 0) return { status: 304, revisions: {}, changed: [] };
     if (names.length <= MAX_SYNC_TOPICS) return syncProbeChunk(names, topicsMap, signal);
     const revisions: Record<string, number> = {};
     const changed = new Set<string>();
-    let poll: { minMs?: unknown; maxMs?: unknown } | undefined;
+    let poll: PollHint | undefined;
     let status = 304;
     for (let i = 0; i < names.length; i += MAX_SYNC_TOPICS) {
       const part = await syncProbeChunk(names.slice(i, i + MAX_SYNC_TOPICS), topicsMap, signal);
@@ -1772,10 +1756,8 @@ export function createClient(options: ClientOptions = {}): Client {
     }
     s.pendingRetry = false;
     if (isObject(result.error)) {
-      s.token = undefined;
-      s.revisions.clear();
-      s.lastFullAt = 0;
-      const error = toError(new Response(null, { status: typeof result.error.status === "number" && result.error.status >= 400 ? result.error.status : 500 }), result.error);
+      unconfirm(s, false);
+      const error = readError(result.error);
       if (error.status === 401 || error.status === 403 || error.status === 404) cacheEntries.delete(s.key);
       // A read that stays refused reports it once, not on every poll.
       const same = s.error !== undefined && s.error.status === error.status && s.error.code === error.code && s.error.detail === error.detail;
@@ -1856,7 +1838,7 @@ export function createClient(options: ClientOptions = {}): Client {
               s.deps.size > 0 &&
               s.lastFullAt > 0 &&
               now - s.lastFullAt < SYNC_TRUST_MS &&
-              [...s.deps].every((d) => s.revisions.has(d) && topicRevisions.get(d) === s.revisions.get(d));
+              !anyDep(s, (d) => !s.revisions.has(d) || topicRevisions.get(d) !== s.revisions.get(d));
             if (eligible) probeDue.push(entry);
             else directDue.push(entry);
           }
@@ -1876,32 +1858,20 @@ export function createClient(options: ClientOptions = {}): Client {
                 due = [];
                 askAgain = true;
               } else {
-                const { minMs, maxMs } = probe.poll ?? {};
-                if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = { min: minMs, max: maxMs };
-                if (probe.status === 304) {
-                  // Accept 304 only for subscriptions that were not dirtied while the probe was out
-                  // and whose cached rows still match the probed revisions and latest topic revisions.
-                  const stale = probeDue.filter(
+                adoptPoll(probe.poll);
+                if (probe.status === 304 || probe.status === 200) {
+                  // Keep only the subscriptions that changed (200) or were dirtied while the probe was
+                  // out, or whose cached rows no longer match the probed and latest topic revisions.
+                  const bumped = new Set(probe.status === 200 ? probe.changed : []);
+                  const stillDue = probeDue.filter(
                     ([key, s]) =>
                       subscriptions.get(key) === s &&
-                      (s.due ||
-                        [...s.deps].some((d) => s.revisions.get(d) !== probeTopics[d] || topicRevisions.get(d) !== probeTopics[d])),
+                      (s.due || anyDep(s, (d) => bumped.has(d) || s.revisions.get(d) !== probeTopics[d] || topicRevisions.get(d) !== probeTopics[d])),
                   );
-                  due = [...directDue, ...stale];
+                  due = [...directDue, ...stillDue];
                 } else if (probe.status === 404 || probe.status === 405) {
                   syncSupported = false;
                   due = [...directDue, ...probeDue];
-                } else if (probe.status === 200) {
-                  const bumpedSet = new Set(probe.changed);
-                  const changedSubs = probeDue.filter(
-                    ([key, s]) =>
-                      subscriptions.get(key) === s &&
-                      (s.due ||
-                        [...s.deps].some(
-                          (d) => bumpedSet.has(d) || s.revisions.get(d) !== probeTopics[d] || topicRevisions.get(d) !== probeTopics[d],
-                        )),
-                  );
-                  due = [...directDue, ...changedSubs];
                 }
               }
             } catch (e) {
@@ -1912,7 +1882,7 @@ export function createClient(options: ClientOptions = {}): Client {
                 due = [...directDue, ...probeDue];
               } else {
                 failed = true;
-                const error = e instanceof SpacePressError ? e : networkError(String(e));
+                const error = asError(e);
                 for (const [key, s] of probeDue) if (subscriptions.get(key) === s) fail(s, error);
                 due = directDue;
               }
@@ -1936,7 +1906,7 @@ export function createClient(options: ClientOptions = {}): Client {
             s.sent = number;
           }
           try {
-            const out = await request<{ results?: unknown[]; revisions?: Record<string, number>; poll?: { minMs?: unknown; maxMs?: unknown } }>("POST", `${API}/_live`, {
+            const out = await request<{ results?: unknown[]; revisions?: Record<string, number>; poll?: PollHint }>("POST", `${API}/_live`, {
               json: { queries: batch.map(([, s]) => (s.token === undefined ? s.descriptor : { ...s.descriptor, token: s.token })) },
               signal: controller.signal,
             });
@@ -1944,8 +1914,7 @@ export function createClient(options: ClientOptions = {}): Client {
             if (currentSid() !== visitor) continue;
             const batchRevisions = isObject(out.revisions) ? (out.revisions as Record<string, number>) : undefined;
             if (batchRevisions) applyTopicRevisions(batchRevisions, false);
-            const { minMs, maxMs } = out.poll ?? {};
-            if (typeof minMs === "number" && typeof maxMs === "number" && minMs > 0 && maxMs >= minMs) serverWindow = { min: minMs, max: maxMs };
+            adoptPoll(out.poll);
             // A subscription ended, or ended and started again, while the request was out has no use for its answer.
             batch.forEach(([key, s], j) => {
               if (subscriptions.get(key) !== s) return;
@@ -1954,17 +1923,13 @@ export function createClient(options: ClientOptions = {}): Client {
           } catch (e) {
             if (controller.signal.aborted || currentSid() !== visitor) continue;
             failed = true;
-            const error = e instanceof SpacePressError ? e : networkError(String(e));
+            const error = asError(e);
             const refused = error.status === 401 || error.status === 403;
             for (const [key, s] of batch) {
               if (refused) cacheEntries.delete(key);
               if (subscriptions.get(key) !== s) continue;
               if (refused) {
-                s.token = undefined;
-                s.revisions.clear();
-                s.lastFullAt = 0;
-                s.has = false;
-                s.data = undefined;
+                unconfirm(s, true);
                 s.error = error;
               }
               fail(s, error);
@@ -2032,7 +1997,7 @@ export function createClient(options: ClientOptions = {}): Client {
           const set = new Set(bumped);
           markDue(
             (s) =>
-              [...s.deps].some((d) => set.has(d) || (collection === undefined && !topicRevisions.has(d))) ||
+              anyDep(s, (d) => set.has(d) || (collection === undefined && !topicRevisions.has(d))) ||
               (collection !== undefined && s.deps.has(collection)),
           );
         } else {
@@ -2043,7 +2008,8 @@ export function createClient(options: ClientOptions = {}): Client {
       return result;
     });
   };
-  identityChanged = () => {
+  /** A sign-in or sign-out: every subscription asks again, as the new visitor. */
+  function identityChanged(): void {
     // Always invalidate prior-viewer cached entries, overlays, and snapshots even with zero active subscriptions.
     forget();
     if (subscriptions.size === 0) return;
@@ -2051,7 +2017,7 @@ export function createClient(options: ClientOptions = {}): Client {
     // or open SSE after signing out of a Bearer session while subscriptions remain).
     syncTransport();
     if (!hidden()) kick();
-  };
+  }
   const shown = () => {
     if (hidden()) {
       for (const { controller } of inFlight.values()) controller.abort();
@@ -2143,7 +2109,7 @@ export function createClient(options: ClientOptions = {}): Client {
       reschedule(true);
     };
   }
-  function optimistic(key: string, update: (current: unknown) => unknown): { settle(): void; rollback(): void } {
+  function optimistic(key: string, update: (current: unknown) => unknown): Handle {
     syncIdentity();
     const s = subscriptions.get(key);
     const cached = cacheEntries.get(key);
@@ -2212,32 +2178,27 @@ export function createClient(options: ClientOptions = {}): Client {
     return null;
   };
   /** Read a query's current session-scoped cached state, preserving 404 for cached `get` misses. */
-  const readCachedState = (key: string, descriptor?: ReadCall): { has: true; data: unknown } | { error: SpacePressError } | undefined => {
+  const readCachedState = (key: string, descriptor?: ReadCall): CachedState => {
     syncIdentity();
     const s = subscriptions.get(key);
-    if (s && s.sid === askedAs) {
-      if (s.error) return { error: s.error };
-      if (!s.has) return undefined;
-      const desc = descriptor ?? s.descriptor;
-      if (desc.op === "get" && s.data === null) return { error: notFoundError(desc.kind) };
-      return { has: true, data: effectiveData(s.data, key) };
-    }
+    const live = s && s.sid === askedAs ? s : undefined;
+    if (live?.error) return { error: live.error };
+    if (live && !live.has) return undefined;
     const entry = cacheEntries.get(key);
-    if (entry && entry.sid === askedAs) {
-      const desc = descriptor ?? entry.descriptor;
-      if (desc.op === "get" && entry.data === null) return { error: notFoundError(desc.kind) };
-      return { has: true, data: effectiveData(entry.data, key) };
-    }
-    return undefined;
+    const src = live ?? (entry && entry.sid === askedAs ? entry : undefined);
+    if (!src) return undefined;
+    const desc = descriptor ?? src.descriptor;
+    if (desc.op === "get" && src.data === null) return { error: notFoundError(desc.kind) };
+    return { has: true, data: effectiveData(src.data, key) };
   };
-  const cache: ClientCache & { [CACHE_STATE]: (target: CacheTarget) => { has: true; data: unknown } | { error: SpacePressError } | undefined } = {
+  const cache: ClientCache & { [CACHE_STATE]: (target: CacheTarget) => CachedState } = {
     get<T = unknown>(target: CacheTarget<T>): T | undefined {
       const key = resolveCacheKey(target);
       if (key === null) return undefined;
       const state = readCachedState(key);
       return state && "has" in state ? (state.data as T) : undefined;
     },
-    set<T = unknown>(target: CacheTarget<T>, valueOrUpdater: T | ((current: T | undefined) => T)): { settle(): void; rollback(): void } {
+    set<T = unknown>(target: CacheTarget<T>, valueOrUpdater: T | ((current: T | undefined) => T)): Handle {
       const key = resolveCacheKey(target);
       if (key === null) return { settle() {}, rollback() {} };
       const updater = typeof valueOrUpdater === "function"
@@ -2245,14 +2206,17 @@ export function createClient(options: ClientOptions = {}): Client {
         : () => valueOrUpdater;
       return optimistic(key, updater);
     },
-    optimistic<T = unknown>(target: CacheTarget<T>, update: (current: T) => T): { settle(): void; rollback(): void } {
+    optimistic<T = unknown>(target: CacheTarget<T>, update: (current: T) => T): Handle {
       const key = resolveCacheKey(target);
       if (key === null) return { settle() {}, rollback() {} };
       return optimistic(key, update as (current: unknown) => unknown);
     },
     updateKind(kind: string, update: (current: unknown, descriptor: { kind?: string; op: string; id?: string | number; args?: Record<string, unknown> }) => unknown) {
       syncIdentity();
-      const handles: { settle(): void; rollback(): void }[] = [];
+      const handles: Handle[] = [];
+      const rollback = () => {
+        for (let i = handles.length - 1; i >= 0; i--) handles[i].rollback();
+      };
       const seen = new Set<string>();
       try {
         for (const [key, s] of subscriptions.entries()) {
@@ -2267,24 +2231,21 @@ export function createClient(options: ClientOptions = {}): Client {
           }
         }
       } catch (e) {
-        for (let i = handles.length - 1; i >= 0; i--) handles[i].rollback();
+        rollback();
         throw e;
       }
       return {
         settle() {
           for (const h of handles) h.settle();
         },
-        rollback() {
-          for (let i = handles.length - 1; i >= 0; i--) handles[i].rollback();
-        },
+        rollback,
       };
     },
     invalidate(topics?: string | readonly string[]) {
       if (topics === undefined) {
         markDue(() => true);
       } else {
-        const set = new Set(typeof topics === "string" ? [topics] : topics);
-        markDue((s) => [...s.deps].some((d) => set.has(d)));
+        markTopicsDue(typeof topics === "string" ? [topics] : topics);
       }
       if (subscriptions.size > 0 && !hidden()) kick();
     },
@@ -2301,8 +2262,7 @@ export function createClient(options: ClientOptions = {}): Client {
       const target = topics ?? subscribedTopics();
       const out = await syncProbe(target);
       if (out.status === 200 && out.changed.length > 0 && subscriptions.size > 0) {
-        const set = new Set(out.changed);
-        markDue((s) => [...s.deps].some((d) => set.has(d)));
+        markTopicsDue(out.changed);
         if (!hidden()) kick();
       }
       return { status: out.status, revisions: out.revisions, changed: out.changed };
@@ -2316,7 +2276,7 @@ export function createClient(options: ClientOptions = {}): Client {
   async function once<T>(descriptor: ReadCall): Promise<T> {
     const out = await request<{ results?: unknown[] }>("POST", `${API}/_live`, { json: { queries: [descriptor] } });
     const result = out.results?.[0];
-    if (isObject(result) && isObject(result.error)) throw toError(new Response(null, { status: typeof result.error.status === "number" && result.error.status >= 400 ? result.error.status : 500 }), result.error);
+    if (isObject(result) && isObject(result.error)) throw readError(result.error);
     if (!isObject(result) || !("data" in result)) throw networkError("POST /_live: the answer has no result");
     return result.data as T;
   }
@@ -2333,7 +2293,7 @@ export function createClient(options: ClientOptions = {}): Client {
     const read: Omit<Query<T>, typeof Symbol.toStringTag> & {
       [Symbol.toStringTag]: string;
       [QUERY_CACHE]: ClientCache;
-      [QUERY_STATE]: () => { has: true; data: unknown } | { error: SpacePressError } | undefined;
+      [QUERY_STATE]: () => CachedState;
     } = {
       key,
       then: (onFulfilled, onRejected) => promise().then(onFulfilled, onRejected),
@@ -2409,16 +2369,17 @@ export function createClient(options: ClientOptions = {}): Client {
       return query({ kind: key, op: "paginate", args: liveArgs(q && { ...q, offset: undefined }) }, reads(q), run,
         typeof q?.offset === "number" ? "paginate({ offset }) can be awaited but not subscribed to: page by cursor" : undefined, typeof q?.offset === "number" ? { offset: q.offset } : undefined);
     };
-    const getOne = (id: string | number, q?: Json) =>
-      kind === undefined
-        ? request("GET", one(id), { query: listParams(q ? { with: q.with, locale: q.locale } : undefined) })
-        : ability(op("get"), { id, ...liveArgs(q ? { with: q.with, locale: q.locale } : undefined) }, readonly);
+    // A get reads only what it embeds and in which language.
+    const getQuery = (q?: Json) => (q ? { with: q.with, locale: q.locale } : undefined);
     return {
       list,
       paginate,
       watch: (q: Json | undefined, onRows: (rows: unknown) => void, onError?: (error: SpacePressError) => void) => list(q).subscribe(onRows, onError),
-      get: (id: string | number, q?: Json) =>
-        query({ kind: key, op: "get", id, args: liveArgs(q ? { with: q.with, locale: q.locale } : undefined) }, reads(q), () => getOne(id, q)),
+      get: (id: string | number, q?: Json) => {
+        const args = liveArgs(getQuery(q));
+        return query({ kind: key, op: "get", id, args }, reads(q), () =>
+          kind === undefined ? request("GET", one(id), { query: listParams(getQuery(q)) }) : ability(op("get"), { id, ...args }, readonly));
+      },
       count: (q?: Json) => {
         const descriptor: ReadCall = { kind: key, op: "count", args: liveArgs(q ? { where: q.where, search: q.search, status: q.status, locale: q.locale } : undefined) };
         return query<number>(descriptor, dependencies(key, undefined, q?.where), () => once(descriptor));
@@ -2569,7 +2530,7 @@ function watchWith<T>(hub: Hub, collections: readonly string[], read: () => Prom
           const value = await read();
           if (!stopped) onResult(value);
         } catch (e) {
-          if (!stopped) onError?.(e instanceof SpacePressError ? e : networkError(String(e)));
+          if (!stopped) onError?.(asError(e));
         }
       } while (again && !stopped);
     } finally {
@@ -2668,6 +2629,11 @@ function wordPressError(wpCode: string, message: string, givenStatus: number, bo
 }
 
 /** Problem documents map field by field; WordPress core errors (`{ code, message, data: { status } }`) are mapped onto the same shape. */
+/** A `/_live` read's own refusal (`result.error`), with its status when it is an error status. */
+function readError(error: Json): SpacePressError {
+  return toError(new Response(null, { status: typeof error.status === "number" && error.status >= 400 ? error.status : 500 }), error);
+}
+
 function toError(res: Response, body: unknown): SpacePressError {
   // A WordPress error (`{ code, message, data }`, no `detail`): core's codes as the client's.
   if (isObject(body) && typeof body.code === "string" && typeof body.detail !== "string" && typeof body.message === "string") {

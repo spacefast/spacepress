@@ -104,6 +104,28 @@ const rotated = (n: number) => ({ status: 200, body: JSON.stringify({ access_tok
 /** The issuer refusing a grant (`{ error }`). */
 const refused = (error: string) => ({ status: 401, body: JSON.stringify({ error, error_description: error }) });
 const guest = { id: 7, name: "Guest", role: "guest" };
+
+/**
+ * A fetch stub with manual control: each request waits until the test releases it. `until(n)` waits
+ * microtask turns only (no timers) until `n` requests are out, a bounded count so a regression fails
+ * instead of hanging.
+ */
+function manualFetch() {
+  const pending: { url: string; init: RequestInit; release: (r: Response) => void }[] = [];
+  const fetch = (url: string, init: RequestInit) => new Promise<Response>((release) => pending.push({ url, init, release }));
+  const until = async (n: number) => {
+    for (let turn = 0; pending.length < n; turn++) {
+      if (turn > 10_000) throw new Error(`expected ${n} requests, saw ${pending.map((p) => p.url).join(", ")}`);
+      await Promise.resolve();
+    }
+  };
+  return { pending, fetch, until };
+}
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const denied = () => json(401, { type: "about:blank", title: "Unauthorized", status: 401, code: "unauthenticated", detail: "no" });
+/** A guest token response for `n`, as user `id`. */
+const issue = (n: string, id: number) => json(200, { data: { accessToken: `za_${n}`, refreshToken: `zr_${n}`, expiresIn: 300, user: { id, name: n, role: "guest" } } });
+const issued = (n: string) => issue(n, 1);
 /** Each request as one line; form and JSON bodies verbatim. */
 const lines = () => seen.map((s) => `${s.method} ${s.path} ${s.headers.authorization ?? "-"} ${s.body.toString()}`.trim());
 const form = (s: Seen) => Object.fromEntries(new URLSearchParams(s.body.toString()));
@@ -475,19 +497,8 @@ test("guests: the first unauthenticated write starts a guest session and retries
 });
 
 test("guests: two first writes in flight share one guest, even when one 401 lands after the guest exists", async () => {
-  // A fetch stub with manual control: each request waits until the test releases it.
-  const pending: { url: string; init: RequestInit; release: (r: Response) => void }[] = [];
-  const fetch = (url: string, init: RequestInit) => new Promise<Response>((release) => pending.push({ url, init, release }));
+  const { pending, fetch, until } = manualFetch();
   const first = mod.createClient({ url: "http://x/wp-json", fetch, auth: { guests: true } });
-  // Microtask turns only (no timers); a bounded count so a regression fails instead of hanging.
-  const until = async (n: number) => {
-    for (let turn = 0; pending.length < n; turn++) {
-      if (turn > 10_000) throw new Error(`expected ${n} requests, saw ${pending.map((p) => p.url).join(", ")}`);
-      await Promise.resolve();
-    }
-  };
-  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-  const denied = () => json(401, { type: "about:blank", title: "Unauthorized", status: 401, code: "unauthenticated", detail: "no" });
 
   const a = first.posts.create({ title: "a" });
   const b = first.posts.create({ title: "b" });
@@ -508,18 +519,9 @@ test("guests: two first writes in flight share one guest, even when one 401 land
 });
 
 test("a 401 or refresh that outlives a sign-in never acts as the new user", async () => {
-  const pending: { url: string; init: RequestInit; release: (r: Response) => void }[] = [];
-  const fetch = (url: string, init: RequestInit) => new Promise<Response>((release) => pending.push({ url, init, release }));
+  const { pending, fetch, until } = manualFetch();
   const first = mod.createClient({ url: "http://x/wp-json", fetch, auth: { issuer: "http://x/identity" } });
-  const until = async (n: number) => {
-    for (let turn = 0; pending.length < n; turn++) {
-      if (turn > 10_000) throw new Error(`expected ${n} requests, saw ${pending.map((p) => p.url).join(", ")}`);
-      await Promise.resolve();
-    }
-  };
-  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-  const denied = () => json(401, { type: "about:blank", title: "Unauthorized", status: 401, code: "unauthenticated", detail: "no" });
-  const issued = (n: string) => json(200, { data: { accessToken: `za_${n}`, refreshToken: `zr_${n}`, expiresIn: 300, user: { id: n.length, name: n, role: "guest" } } });
+  const issued = (n: string) => issue(n, n.length);
   const auth = (i: number) => (pending[i].init.headers as Record<string, string>).authorization;
 
   // Guest sessions stand in for sign-ins: the same token shape, the same generation rules.
@@ -561,20 +563,11 @@ test("a 401 or refresh that outlives a sign-in never acts as the new user", asyn
 test("two clients sharing sessionStorage: one's late 401, guest or sign-out never acts across the other's sign-in", async () => {
   const browser = stubBrowser();
   try {
-    const pending: { url: string; init: RequestInit; release: (r: Response) => void }[] = [];
-    const fetch = (url: string, init: RequestInit) => new Promise<Response>((release) => pending.push({ url, init, release }));
+    const { pending, fetch, until } = manualFetch();
     const opts = { url: "http://x/wp-json", fetch, auth: { storage: "session" as const, guests: true, issuer: "http://x/identity" } };
     const a = mod.createClient(opts);
     const b = mod.createClient(opts);
-    const until = async (n: number) => {
-      for (let turn = 0; pending.length < n; turn++) {
-        if (turn > 10_000) throw new Error(`expected ${n} requests, saw ${pending.map((p) => p.url).join(", ")}`);
-        await Promise.resolve();
-      }
-    };
-    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-    const denied = () => json(401, { type: "about:blank", title: "Unauthorized", status: 401, code: "unauthenticated", detail: "no" });
-    const issued = (n: string) => json(200, { data: { accessToken: `za_${n}`, refreshToken: `zr_${n}`, expiresIn: 300, user: { id: n.length, name: n, role: "guest" } } });
+    const issued = (n: string) => issue(n, n.length);
     const settle = async (p: Promise<unknown>) => {
       let out: unknown = "pending";
       void p.then((v) => (out = v), (e) => (out = e));
@@ -671,18 +664,8 @@ test("two clients sharing sessionStorage: one's late 401, guest or sign-out neve
 });
 
 test("a refresh still in flight for an earlier sign-in never stands in for the current session's", async () => {
-  const pending: { url: string; init: RequestInit; release: (r: Response) => void }[] = [];
-  const fetch = (url: string, init: RequestInit) => new Promise<Response>((release) => pending.push({ url, init, release }));
+  const { pending, fetch, until } = manualFetch();
   const first = mod.createClient({ url: "http://x/wp-json", fetch, auth: { issuer: "http://x/identity" } });
-  const until = async (n: number) => {
-    for (let turn = 0; pending.length < n; turn++) {
-      if (turn > 10_000) throw new Error(`expected ${n} requests, saw ${pending.map((p) => p.url).join(", ")}`);
-      await Promise.resolve();
-    }
-  };
-  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-  const denied = () => json(401, { type: "about:blank", title: "Unauthorized", status: 401, code: "unauthenticated", detail: "no" });
-  const issued = (n: string) => json(200, { data: { accessToken: `za_${n}`, refreshToken: `zr_${n}`, expiresIn: 300, user: { id: 1, name: n, role: "guest" } } });
   const oidc = (n: string) => new Response(rotated(n as unknown as number).body, { status: 200, headers: { "content-type": "application/json" } });
 
   const a = first.auth.guest();
@@ -714,11 +697,8 @@ test("a refresh still in flight for an earlier sign-in never stands in for the c
 });
 
 test("guest(), signOut(), guest(): the second call starts its own guest", async () => {
-  const pending: { url: string; init: RequestInit; release: (r: Response) => void }[] = [];
-  const fetch = (url: string, init: RequestInit) => new Promise<Response>((release) => pending.push({ url, init, release }));
+  const { pending, fetch } = manualFetch();
   const first = mod.createClient({ url: "http://x/wp-json", fetch });
-  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-  const issued = (n: string) => json(200, { data: { accessToken: `za_${n}`, refreshToken: `zr_${n}`, expiresIn: 300, user: { id: 1, name: n, role: "guest" } } });
   const g1 = first.auth.guest();
   await first.auth.signOut();
   const g2 = first.auth.guest();
@@ -732,18 +712,8 @@ test("guest(), signOut(), guest(): the second call starts its own guest", async 
 });
 
 test("signing out while anonymous still ends pending sign-ins; an old anonymous write never borrows a newer guest", async () => {
-  const pending: { url: string; init: RequestInit; release: (r: Response) => void }[] = [];
-  const fetch = (url: string, init: RequestInit) => new Promise<Response>((release) => pending.push({ url, init, release }));
+  const { pending, fetch, until } = manualFetch();
   const first = mod.createClient({ url: "http://x/wp-json", fetch, auth: { guests: true, issuer: "http://x/identity" } });
-  const until = async (n: number) => {
-    for (let turn = 0; pending.length < n; turn++) {
-      if (turn > 10_000) throw new Error(`expected ${n} requests, saw ${pending.map((p) => p.url).join(", ")}`);
-      await Promise.resolve();
-    }
-  };
-  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-  const denied = () => json(401, { type: "about:blank", title: "Unauthorized", status: 401, code: "unauthenticated", detail: "no" });
-  const issued = (n: string) => json(200, { data: { accessToken: `za_${n}`, refreshToken: `zr_${n}`, expiresIn: 300, user: { id: 1, name: n, role: "guest" } } });
   const settle = async (p: Promise<unknown>) => {
     let out: unknown = "pending";
     void p.then((v) => (out = v), (e) => (out = e));

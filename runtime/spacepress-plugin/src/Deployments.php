@@ -118,8 +118,9 @@ final class Deployments {
 	 * @return list<array{id: int, at: string, build: string, short: string, app: string, by: string, how: string, state: string}>
 	 */
 	public static function rows(): array {
-		$live = Site::live();
-		$rows = array();
+		$live   = Site::live();
+		$rows   = array();
+		$stored = array();
 		foreach ( Site::history() as $i => $entry ) {
 			$build  = (string) ( $entry['build'] ?? '' );
 			$user   = get_userdata( (int) ( $entry['user'] ?? 0 ) );
@@ -130,19 +131,30 @@ final class Deployments {
 				'short' => substr( $build, 0, 12 ),
 				'app'   => (string) ( $entry['name'] ?? '' ),
 				'by'    => $user instanceof \WP_User ? $user->user_login : 'user ' . (int) ( $entry['user'] ?? 0 ),
-				'how'   => ( $entry['kind'] ?? '' ) === 'rollback' ? 'Made live again' : 'Deployed',
+				'how'   => self::how( $entry ),
 				// What the build is now, which decides whether it can be made live from here. A
 				// pre-release build is kept as a record, whole, and never made live.
-				'state' => match ( true ) {
-					$build === $live => 'Live',
-					( $manifest = Site::manifest( $build ) ) !== null && Legacy::build( $manifest ) => 'Pre-release (record)', // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
-					null !== $manifest && Site::ready( $build ) && Site::complete( $manifest ) => 'Stored',
-					default => 'Files gone',
-				},
+				'state' => $build === $live ? 'Live' : ( $stored[ $build ] ??= self::stored( $build ) ),
 			);
 		}
 
 		return array_reverse( $rows );
+	}
+
+	/** How a history entry made its build live. */
+	public static function how( array $entry ): string {
+		return ( $entry['kind'] ?? '' ) === 'rollback' ? 'Made live again' : 'Deployed';
+	}
+
+	/** What a build that is not live is now, which decides whether it can be made live from here. */
+	private static function stored( string $build ): string {
+		$manifest = Site::manifest( $build );
+
+		return match ( true ) {
+			null !== $manifest && Legacy::build( $manifest ) => 'Pre-release (record)',
+			null !== $manifest && Site::ready( $build ) && Site::complete( $manifest ) => 'Stored',
+			default => 'Files gone',
+		};
 	}
 
 	public static function screen(): void {

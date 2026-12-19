@@ -145,6 +145,7 @@ final class Trees {
 		$staged = "$public/.tmp/" . bin2hex( random_bytes( 8 ) );
 		$to     = $staged . ( 'app' === $kind ? '/plugins' : '' );
 		wp_mkdir_p( $to );
+		$made = array( $to => true );
 		foreach ( $files as $relative ) {
 			// A generated gzip representation is public only alongside the validated identity file.
 			$gzip = 'app' === $kind && null !== $inventory
@@ -152,7 +153,11 @@ final class Trees {
 				&& isset( $inventory[ 'app/plugins/' . substr( $relative, 0, -3 ) ] )
 				&& is_file( $from . '/' . substr( $relative, 0, -3 ) );
 			if ( self::mirrorable( $kind, $gzip ? substr( $relative, 0, -3 ) : $relative ) ) {
-				wp_mkdir_p( dirname( "$to/$relative" ) );
+				$dir = dirname( "$to/$relative" );
+				if ( ! isset( $made[ $dir ] ) ) {
+					wp_mkdir_p( $dir );
+					$made[ $dir ] = true;
+				}
 				if ( ! copy( "$from/$relative", "$to/$relative" ) ) {
 					self::remove( $staged );
 					throw new \RuntimeException( "Cannot copy $relative to $public" );

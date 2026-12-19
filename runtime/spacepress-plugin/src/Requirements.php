@@ -30,10 +30,6 @@ final class Requirements {
 		return $pins;
 	}
 
-	/** @return array<string, array{version: string, sha256: string}> the plugins this plugin's compiler pins */
-	public static function pinned(): array {
-		return self::pins()['plugins'];
-	}
 
 	/**
 	 * Every installed plugin by directory, with its version and whether it is active. `spacepress push`
@@ -115,19 +111,59 @@ final class Requirements {
 		return self::LABELS[ $slug ] ?? $slug;
 	}
 
+	/**
+	 * The requirements every app needs that the site does not meet, of `$checks` (default {@see checks()}).
+	 *
+	 * @return list<array{id: string, label: string, required: string, found: ?string, ok: bool, optional: bool, plugin: bool}>
+	 */
+	public static function missing( ?array $checks = null ): array {
+		return array_values( array_filter( $checks ?? self::checks(), static fn ( array $check ): bool => ! $check['ok'] && ! $check['optional'] ) );
+	}
+
 	/** True when the server and the plugins every app needs are there. */
-	public static function ready(): bool {
-		return array_filter( self::checks(), static fn ( array $check ): bool => ! $check['ok'] && ! $check['optional'] ) === array();
+	public static function ready( ?array $checks = null ): bool {
+		return self::missing( $checks ) === array();
 	}
 
 	/** What the server itself lacks (WordPress, PHP, zip): nothing a deployment can install. */
-	public static function server(): array {
-		return array_values( array_filter( self::checks(), static fn ( array $check ): bool => ! $check['plugin'] && ! $check['ok'] ) );
+	public static function server( ?array $checks = null ): array {
+		return array_values( array_filter( $checks ?? self::checks(), static fn ( array $check ): bool => ! $check['plugin'] && ! $check['ok'] ) );
+	}
+
+	/**
+	 * Install the pinned plugins that are not ok, the optional ones only when named in `$also`.
+	 *
+	 * @param list<string> $also
+	 * @return list<string> what {@see install()} touched
+	 */
+	public static function installMissing( array $also = array(), ?bool $network = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the plugin's camelCase API.
+		$wanted = array_filter( self::checks(), static fn ( array $c ): bool => $c['plugin'] && ! $c['ok'] && ( ! $c['optional'] || in_array( $c['id'], $also, true ) ) );
+
+		return self::install( array_intersect_key( self::pins()['plugins'], array_flip( array_column( $wanted, 'id' ) ) ), $network );
+	}
+
+	/** Load what WordPress's plugin upgrader needs outside wp-admin. */
+	public static function upgrader(): void {
+		require_once ABSPATH . 'wp-admin/includes/file.php';
+		require_once ABSPATH . 'wp-admin/includes/misc.php';
+		require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+	}
+
+	/** Install a plugin ZIP over any copy already there: null when it worked, else why it did not. */
+	public static function installPackage( string $package ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the plugin's camelCase API.
+		self::upgrader();
+		$upgrader = new \Plugin_Upgrader( new \Automatic_Upgrader_Skin() );
+		$result   = $upgrader->install( $package, array( 'overwrite_package' => true ) );
+		if ( true === $result ) {
+			return null;
+		}
+
+		return is_wp_error( $result ) ? $result->get_error_message() : implode( ' ', $upgrader->skin->get_upgrade_messages() );
 	}
 
 	/** The installed plugin's main file (`slug/file.php`) for a directory slug, or null. */
 	private static function file( string $slug ): ?string {
-		wp_cache_delete( 'plugins', 'plugins' );
 		foreach ( array_keys( get_plugins() ) as $file ) {
 			if ( str_starts_with( $file, $slug . '/' ) ) {
 				return $file;
@@ -150,10 +186,7 @@ final class Requirements {
 	public static function install( array $pins, ?bool $network = null ): array {
 		// On a network where SpacePress is active for every site, so is what it depends on.
 		$network ??= is_multisite() && is_plugin_active_for_network( plugin_basename( SP_PLUGIN_FILE ) );
-		require_once ABSPATH . 'wp-admin/includes/file.php';
-		require_once ABSPATH . 'wp-admin/includes/misc.php';
-		require_once ABSPATH . 'wp-admin/includes/plugin.php';
-		require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+		self::upgrader();
 		$done = array();
 		foreach ( $pins as $slug => $pin ) {
 			if ( ! is_string( $slug ) || preg_match( '/\A[a-z0-9][a-z0-9-]*\z/D', $slug ) !== 1 || ! is_array( $pin )
@@ -180,10 +213,8 @@ final class Requirements {
 					if ( ! hash_equals( $pin['sha256'], (string) hash_file( 'sha256', $package ) ) ) {
 						throw new \RuntimeException( "$label {$pin['version']} from wordpress.org is not the file SpacePress pins; nothing was installed" );
 					}
-					$upgrader = new \Plugin_Upgrader( new \Automatic_Upgrader_Skin() );
-					$result   = $upgrader->install( $package, array( 'overwrite_package' => true ) );
-					if ( true !== $result ) {
-						$why = is_wp_error( $result ) ? $result->get_error_message() : implode( ' ', $upgrader->skin->get_upgrade_messages() );
+					$why = self::installPackage( $package );
+					if ( null !== $why ) {
 						throw new \RuntimeException( "Could not install $label: $why" );
 					}
 				} finally {

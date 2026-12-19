@@ -79,6 +79,7 @@ eq('a one-shot digest enforces the same byte limit and output-before-input valid
 Env::isolate([]);
 
 $from = static fn (string $text) => Module::get('buffer')->member('Buffer')->invoke('from', [$text]);
+$object = static fn (array $values): \SpacePress\JsObject => new \SpacePress\JsObject($values);
 eq('timingSafeEqual compares bytes and throws on different byte lengths, as Node does', [
     $crypto->call('timingSafeEqual', [$from('abc'), $from('abc')]), $crypto->call('timingSafeEqual', [$from('abc'), $from('abd')]),
     $code(fn () => $crypto->call('timingSafeEqual', [$from('é'), $from('e')])),
@@ -108,6 +109,50 @@ eq('KeyObject imports refuse file URIs', [
     'Error ERR_OSSL_UNSUPPORTED: Expected an in-memory PEM key',
 ]);
 fclose($key_file);
+
+$fixture_private = $crypto->call('createPrivateKey', [$fixture_key]);
+eq('private JWK export classifies encryption options as incompatible', $code(fn () =>
+    $fixture_private->invoke('export', [$object([
+        'format' => 'jwk', 'cipher' => 'aes-256-cbc', 'passphrase' => 'secret',
+    ])])
+), 'Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS: The selected key encoding jwk does not support encryption');
+eq('encrypted private export requires a passphrase before provider support is considered', $code(fn () =>
+    $fixture_private->invoke('export', [$object([
+        'format' => 'pem', 'type' => 'pkcs8', 'cipher' => 'aes-256-cbc',
+    ])])
+), 'TypeError ERR_INVALID_ARG_VALUE: The property "options.passphrase" is invalid');
+eq('encrypted private export rejects a non-string cipher option', $code(fn () =>
+    $fixture_private->invoke('export', [$object([
+        'format' => 'pem', 'type' => 'pkcs8', 'cipher' => 1, 'passphrase' => 'secret',
+    ])])
+), 'TypeError ERR_INVALID_ARG_VALUE: The property "options.cipher" is invalid');
+eq('encrypted private export distinguishes an unknown cipher', $code(fn () =>
+    $fixture_private->invoke('export', [$object([
+        'format' => 'pem', 'type' => 'pkcs8', 'cipher' => 'wat', 'passphrase' => 'secret',
+    ])])
+), 'Error ERR_CRYPTO_UNKNOWN_CIPHER: Unknown cipher');
+eq('encrypted private export validates the passphrase value type', $code(fn () =>
+    $fixture_private->invoke('export', [$object([
+        'format' => 'pem', 'type' => 'pkcs8', 'cipher' => 'aes-256-cbc', 'passphrase' => 1,
+    ])])
+), 'TypeError ERR_INVALID_ARG_VALUE: The property "options.passphrase" is invalid');
+eq('private export rejects a passphrase when no cipher was selected', $code(fn () =>
+    $fixture_private->invoke('export', [$object([
+        'format' => 'pem', 'type' => 'pkcs8', 'passphrase' => 'secret',
+    ])])
+), 'TypeError ERR_INVALID_ARG_VALUE: The property "options.cipher" is invalid');
+$fixture_encrypted_key = '';
+openssl_pkey_export($fixture_private->nativeKey(), $fixture_encrypted_key, 'secret');
+eq('private key import accepts the correct encrypted-PEM passphrase',
+    $crypto->call('createPrivateKey', [$object([
+        'key' => $fixture_encrypted_key, 'passphrase' => 'secret',
+    ])])->equals($fixture_private), true);
+eq('JWK import ignores passphrase metadata regardless of its value type',
+    $crypto->call('createPrivateKey', [$object([
+        'key' => $fixture_private->invoke('export', [$object(['format' => 'jwk'])]),
+        'format' => 'jwk',
+        'passphrase' => 1,
+    ])])->equals($fixture_private), true);
 
 eq('a digest is finalized once, as in Node', $code(function () use ($crypto) {
     $h = $crypto->call('createHash', ['sha256']);

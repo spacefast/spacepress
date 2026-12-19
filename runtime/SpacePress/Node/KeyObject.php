@@ -8,6 +8,7 @@ use SpacePress\Crypto as Limits;
 use SpacePress\HttpError;
 use SpacePress\Js;
 use SpacePress\JsArray;
+use SpacePress\JsArrayBuffer;
 use SpacePress\JsBigInt;
 use SpacePress\JsError;
 use SpacePress\JsJobs;
@@ -164,10 +165,40 @@ final class KeyObject implements Dispatch, \Stringable {
 		if ( ! $input instanceof JsObject ) {
 			throw self::argument( 'options', 'an object' );
 		}
-		if ( 'private' === $this->type && JsUndefined::Value !== self::option( $input, 'cipher' ) ) {
+		$format = self::option( $input, 'format' );
+		if (
+			'private' === $this->type &&
+			'jwk' === $format &&
+			(
+				JsUndefined::Value !== self::option( $input, 'cipher' ) ||
+				JsUndefined::Value !== self::option( $input, 'passphrase' )
+			)
+		) {
+			throw JsError::node( 'The selected key encoding jwk does not support encryption', 'Error', 'ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS' );
+		}
+		$cipher = self::option( $input, 'cipher' );
+		if ( 'private' === $this->type && JsUndefined::Value !== $cipher ) {
+			if ( ! is_string( $cipher ) ) {
+				throw self::optionError( 'cipher' );
+			}
+			static $ciphers = null;
+			$ciphers      ??= array_fill_keys( array_map( 'strtolower', openssl_get_cipher_methods( true ) ), true );
+			if ( ! isset( $ciphers[ strtolower( $cipher ) ] ) ) {
+				throw JsError::node( 'Unknown cipher', 'Error', 'ERR_CRYPTO_UNKNOWN_CIPHER' );
+			}
+			if ( JsUndefined::Value === self::option( $input, 'passphrase' ) ) {
+				throw self::optionError( 'passphrase' );
+			}
+			self::passphraseBytes( self::option( $input, 'passphrase' ) );
 			throw self::unsupported( 'Encrypted private key exports are unsupported' );
 		}
-		$format = self::option( $input, 'format' );
+		if (
+			'private' === $this->type &&
+			JsUndefined::Value === $cipher &&
+			JsUndefined::Value !== self::option( $input, 'passphrase' )
+		) {
+			throw self::optionError( 'cipher' );
+		}
 		if ( 'jwk' === $format ) {
 			return $this->exportJwk();
 		}
@@ -366,17 +397,16 @@ final class KeyObject implements Dispatch, \Stringable {
 	}
 
 	private static function import( mixed $input, bool $want_private ): self {
-		$type     = JsUndefined::Value;
-		$format   = JsUndefined::Value;
-		$encoding = JsUndefined::Value;
+		$type       = JsUndefined::Value;
+		$format     = JsUndefined::Value;
+		$encoding   = JsUndefined::Value;
+		$passphrase = JsUndefined::Value;
 		if ( $input instanceof JsObject ) {
-			if ( JsUndefined::Value !== self::option( $input, 'passphrase' ) ) {
-				throw self::unsupported( 'Encrypted private key imports are unsupported' );
-			}
-			$format   = self::option( $input, 'format' );
-			$type     = self::option( $input, 'type' );
-			$encoding = self::option( $input, 'encoding' );
-			$input    = self::option( $input, 'key' );
+			$format     = self::option( $input, 'format' );
+			$type       = self::option( $input, 'type' );
+			$encoding   = self::option( $input, 'encoding' );
+			$passphrase = self::option( $input, 'passphrase' );
+			$input      = self::option( $input, 'key' );
 		}
 		if ( ! $want_private && $input instanceof self ) {
 			return $input->publicPart();
@@ -384,6 +414,7 @@ final class KeyObject implements Dispatch, \Stringable {
 		if ( 'jwk' === $format ) {
 			return self::importJwk( $input, $want_private );
 		}
+		$passphrase   = JsUndefined::Value === $passphrase ? '' : self::passphraseBytes( $passphrase );
 		$bytes        = self::bounded( self::inputBytes( $input, $encoding ) );
 		$implicit_der = JsUndefined::Value === $format && ! is_string( $input ) && str_starts_with( $bytes, "\x30" );
 		if ( 'der' === $format || $implicit_der ) {
@@ -428,7 +459,7 @@ final class KeyObject implements Dispatch, \Stringable {
 				}
 			}
 			// An explicit empty passphrase keeps OpenSSL from prompting on encrypted PEMs.
-			$key = @openssl_pkey_get_private( $pem, '' );
+			$key = @openssl_pkey_get_private( $pem, $passphrase );
 			if ( false !== $key ) {
 				$object = self::fromNative( 'private', $key );
 				return $want_private ? $object : $object->publicPart();
@@ -445,6 +476,16 @@ final class KeyObject implements Dispatch, \Stringable {
 			? Buffer::knownEncoding( $encoding )
 			: 'utf8';
 		return Buffer::decode( $input, $encoding );
+	}
+
+	private static function passphraseBytes( mixed $passphrase ): string {
+		if ( is_string( $passphrase ) ) {
+			return self::bounded( $passphrase );
+		}
+		if ( ! Buffer::isView( $passphrase ) && ! $passphrase instanceof JsArrayBuffer ) {
+			throw self::optionError( 'passphrase' );
+		}
+		return self::bounded( Buffer::bytes( $passphrase, 'passphrase' ) );
 	}
 
 	private static function importJwk( mixed $input, bool $want_private ): self {

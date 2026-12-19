@@ -1361,7 +1361,12 @@ fn resolve_fonts(
         .map(|spec| (root, spec))
         .chain(theme_specs.iter().map(|spec| (theme_dir, spec)));
     for (base_dir, spec) in local_entries {
-        let crate::style::FontSourceSpec::File { src, weight } = &spec.source else {
+        let crate::style::FontSourceSpec::File {
+            src,
+            weight,
+            unicode_range,
+        } = &spec.source
+        else {
             continue;
         };
         let path = base_dir.join(src);
@@ -1387,7 +1392,7 @@ fn resolve_fonts(
             family: spec.family.clone(),
             weight: weight.clone(),
             style: spec.style.clone(),
-            unicode_range: None,
+            unicode_range: unicode_range.clone(),
             ext: ext_name,
             bytes,
             preload: spec.preload,
@@ -1435,18 +1440,16 @@ fn resolve_fonts(
             }
         };
         ext.schema.assets.entry(file.clone()).or_insert(face.bytes);
-        let mut entry = crate::fonts::BundledFont {
+        let entry = crate::fonts::BundledFont {
             family: face.family,
             weight: face.weight,
             style: face.style,
             unicode_range: face.unicode_range,
             file,
             hash,
-            preload: false,
+            preload: face.preload,
             metrics,
         };
-        // A preload skips `unicode-range`: of a CDN family split into subsets, preload Basic Latin.
-        entry.preload = face.preload && entry.latin();
         match ext.schema.bundled_fonts.iter_mut().find(|f| {
             f.file == entry.file && f.family == entry.family && f.weight == entry.weight && f.style == entry.style
         }) {

@@ -123,6 +123,8 @@ pub fn local_font_faces(doc: &Value) -> Result<Vec<crate::style::FontBundleSpec>
                 _ => "normal".to_string(),
             };
             let weight = crate::style::parse_font_weight(face.get("fontWeight"), "sp/theme.json fontFace.fontWeight")?;
+            let unicode_range =
+                crate::style::parse_unicode_range(face.get("unicodeRange"), "sp/theme.json fontFace.unicodeRange")?;
             for rel in local_srcs {
                 let normalized = crate::style::validate_font_src(rel, "sp/theme.json fontFace.src")?;
                 out.push(crate::style::FontBundleSpec {
@@ -131,6 +133,7 @@ pub fn local_font_faces(doc: &Value) -> Result<Vec<crate::style::FontBundleSpec>
                     source: crate::style::FontSourceSpec::File {
                         src: normalized,
                         weight: weight.clone(),
+                        unicode_range: unicode_range.clone(),
                     },
                     preload: false,
                 });
@@ -757,6 +760,7 @@ mod tests {
             crate::style::FontSourceSpec::File {
                 src: "assets/fonts/brand.woff2".into(),
                 weight: Some("400 1000".into()),
+                unicode_range: None,
             }
         );
 

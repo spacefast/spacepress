@@ -49,14 +49,30 @@ impl BundledFont {
         }
     }
 
-    /// Whether this face holds Basic Latin: no `unicode-range`, or one that starts at U+0000.
+    /// Whether this face holds Basic Latin letters ([`covers_latin`]).
     pub fn latin(&self) -> bool {
-        self.unicode_range.as_deref().is_none_or(|range| {
-            range
-                .split(',')
-                .any(|part| part.trim().to_ascii_uppercase().starts_with("U+0000"))
-        })
+        covers_latin(self.unicode_range.as_deref())
     }
+}
+
+/// Whether a face with this `unicode-range` holds Basic Latin letters: none, or one covering U+0061 (`a`).
+pub fn covers_latin(unicode_range: Option<&str>) -> bool {
+    unicode_range.is_none_or(|range| {
+        range.split(',').any(|part| {
+            let part = part.trim().to_ascii_uppercase();
+            let Some(body) = part.strip_prefix("U+") else {
+                return false;
+            };
+            let (lo, hi) = match body.split_once('-') {
+                Some((lo, hi)) => (lo.to_string(), hi.to_string()),
+                None => (body.replace('?', "0"), body.replace('?', "F")),
+            };
+            match (u32::from_str_radix(&lo, 16), u32::from_str_radix(&hi, 16)) {
+                (Ok(lo), Ok(hi)) => (lo..=hi).contains(&0x61),
+                _ => false,
+            }
+        })
+    })
 }
 
 /// Raw bytes for one resolved font face before emission into `schema.assets`.
@@ -371,6 +387,8 @@ pub fn fetch_wpcom_fonts(specs: &[FontBundleSpec]) -> Result<Vec<ResolvedFontFac
                     MAX_TOTAL_FONT_BYTES / (1024 * 1024)
                 ));
             }
+            // A preload skips `unicode-range`: of a family split into subsets, preload Basic Latin.
+            let preload = spec.preload && covers_latin(face.unicode_range.as_deref());
             faces.push(ResolvedFontFace {
                 family: spec.family.clone(),
                 weight: face.weight,
@@ -378,7 +396,7 @@ pub fn fetch_wpcom_fonts(specs: &[FontBundleSpec]) -> Result<Vec<ResolvedFontFac
                 unicode_range: face.unicode_range,
                 ext: "woff2".into(),
                 bytes,
-                preload: spec.preload,
+                preload,
             });
         }
     }
@@ -550,6 +568,16 @@ mod tests {
         ];
         let files: Vec<&str> = card_candidates(&fonts).map(|f| f.file.as_str()).collect();
         assert_eq!(files, ["latin.woff2", "extended-only.woff2", "code.woff2"]);
+        for (range, latin) in [
+            (None, true),
+            (Some("U+0000-00FF, U+0131"), true),
+            (Some("U+0020-007F"), true),
+            (Some("U+00??"), true),
+            (Some("U+0100-024F, U+1E00-1EFF"), false),
+            (Some("U+0400-045F"), false),
+        ] {
+            assert_eq!(covers_latin(range), latin, "{range:?}");
+        }
     }
 
     #[test]

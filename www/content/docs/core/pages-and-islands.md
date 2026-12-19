@@ -949,8 +949,11 @@ style: {
 
 An entry is a family name from WordPress.com's font CDN (`"JetBrains Mono"`),
 `{ family, weights?, style? }` for more weights from the CDN, or
-`{ family, src, weight?, style? }` for a file in the project. Local `fontFace`
-files in `sp/theme.json` are bundled the same way. The build
+`{ family, src, weight?, style?, unicodeRange? }` for a file in the project.
+Local `fontFace` files in `sp/theme.json` are bundled the same way. For a
+family split into subset files, give each file its `unicodeRange`, such as
+`"U+0000-00FF, U+0131"` for Latin and `"U+0100-02AF, U+1E00-1EFF"` for
+Latin Extended. A page then downloads a file only when its text needs it. The build
 downloads CDN fonts once and serves every face from the app plugin with
 `font-display: swap`. Pages never request another host. The bundle may hold up
 to 24 MiB, with at most 4 MiB a file. A page downloads only the faces its text
@@ -968,7 +971,8 @@ uses.
   read, the build prints a hint and the family loads without a fallback.
 - **`preload: true`** prints `<link rel="preload" as="font" crossorigin>` for
   that face on every app page. For a CDN family split into character subsets,
-  only the Basic Latin subset is preloaded. Preload only the one or two faces
+  only the Basic Latin subset is preloaded. A local entry is preloaded as you
+  set it. Preload only the one or two faces
   that the first screen needs. With any `preload: true`, SpacePress stops
   guessing a font to preload. A page's font preloads in `links` still print.
 - **Open Graph cards** load only the bundled faces, and fonts installed in the

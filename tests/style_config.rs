@@ -495,6 +495,70 @@ export default defineConfig({{ name: "fonted", admin: false, style: {{ fonts: {{
     assert!(stderr.contains("bundled fonts exceed the 24 MiB budget"), "{stderr}");
 }
 
+/// A family split into Unicode subsets, like a CDN serves it: each file keeps its `unicodeRange` for
+/// the page's `@font-face`, and the Open Graph renderer gets only the Basic Latin file.
+#[test]
+fn bundled_subsets_keep_their_unicode_range() {
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path();
+    std::fs::create_dir_all(project.join("fonts")).unwrap();
+    let regular: &[u8] = include_bytes!("../src/og-fonts/Inter-Regular.woff2");
+    let bold: &[u8] = include_bytes!("../src/og-fonts/Inter-Bold.woff2");
+    std::fs::write(project.join("fonts/latin.woff2"), regular).unwrap();
+    std::fs::write(project.join("fonts/latin-ext.woff2"), bold).unwrap();
+    // A request-time card (it reads `ImageProps`), so the build lists the faces it may load.
+    std::fs::create_dir_all(project.join("sp/app/docs")).unwrap();
+    std::fs::write(
+        project.join("sp/app/docs/page.tsx"),
+        "export default () => <main>Docs</main>;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/app/docs/opengraph-image.tsx"),
+        "import type { ImageProps } from \"spacepress/app\";\nexport default function Card({ meta }: ImageProps) { return <div>{meta.title}</div>; }\n",
+    )
+    .unwrap();
+    let out = build(
+        project,
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "subsets", admin: false, meta: { title: "Subsets" }, style: { fonts: {
+  sans: "Blume, sans-serif",
+  bundle: [
+    { family: "Blume", src: "./fonts/latin.woff2", weight: "400", unicodeRange: "U+0000-00FF, U+0131, U+0152-0153" },
+    { family: "Blume", src: "./fonts/latin-ext.woff2", weight: "400", unicodeRange: "U+0100-02AF, U+1E00-1EFF" },
+  ],
+} } });
+"#,
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let app = project.join("sp/dist/wp-content/plugins/spacepress-app-subsets");
+    let styles = php_json(&app.join("sp/app/theme-styles.php"));
+    let ranges: Vec<&str> = styles["fonts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["unicodeRange"].as_str().unwrap())
+        .collect();
+    assert_eq!(ranges, ["U+0000-00FF, U+0131, U+0152-0153", "U+0100-02AF, U+1E00-1EFF"]);
+    // The fallback is measured on the Latin file (Inter Regular's numbers), not the latin-ext one.
+    assert!(
+        styles["fallbacks"].as_str().unwrap().contains("size-adjust:107.1194%"),
+        "{styles}"
+    );
+    let schema = php_json(&app.join("sp/app/schema.php"));
+    let card: Vec<&str> = schema["app"]["imageFonts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{}", schema["app"]))
+        .iter()
+        .map(|f| f["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        card,
+        [styles["fonts"][0]["file"].as_str().unwrap()],
+        "the renderer gets the Latin file only"
+    );
+}
+
 /// A style without bundled fonts builds the same theme outputs as before fallbacks existed.
 #[test]
 fn a_style_without_bundled_fonts_has_no_fallback_entries() {

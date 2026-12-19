@@ -83,6 +83,11 @@ export interface BundledFontFace {
   /** `"normal"` (default) or `"italic"`. */
   style?: "normal" | "italic";
   /**
+   * For a local `src` file that holds one subset: the code points it covers, as CSS `unicode-range`
+   * (`"U+0000-00FF, U+0131"`). The browser downloads the file only for text that uses them.
+   */
+  unicodeRange?: string;
+  /**
    * Preload this face on every app page (`<link rel="preload" as="font">`). Default `false`. Turn it on
    * for the one or two faces above the fold; it replaces SpacePress's own guess.
    */

@@ -60,6 +60,8 @@ jobs:
       SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: github.event_name != 'pull_request'
         with:
@@ -68,7 +70,11 @@ jobs:
         id: linker
         run: |
           set -euo pipefail
-          rustup toolchain install "$(cat rust-toolchain)" --profile minimal --component clippy --component rustfmt
+          components=(--component rustfmt)
+          if [ "${{ github.event_name }}" != pull_request ]; then
+            components+=(--component clippy)
+          fi
+          rustup toolchain install "$(cat rust-toolchain)" --profile minimal "${components[@]}"
           host=$(rustc -vV | awk '/^host:/ {print $2}')
           gcc_ld="$(rustc --print sysroot)/lib/rustlib/${host}/bin/gcc-ld"
           smoke() {
@@ -112,11 +118,35 @@ jobs:
         with:
           path: .sp/cache/plugins
           key: plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
-      - run: cargo fmt --all --check
       - if: github.event_name != 'pull_request'
         run: cargo clippy --locked --workspace --lib --bins -- -D warnings
-      - name: Run unit tests
-        run: cargo test --locked --workspace --lib --bin spacepress-migrate
+      - name: Check formatting and run unit tests
+        run: |
+          set -euo pipefail
+          logdir=$(mktemp -d)
+          trap 'rm -rf "$logdir"' EXIT
+
+          cargo fmt --all --check >"$logdir/fmt.log" 2>&1 &
+          p_fmt=$!
+
+          test_args=(--locked --workspace --lib)
+          if [ "${{ github.event_name }}" != pull_request ] || ! git diff --quiet HEAD^1 HEAD -- migrate; then
+            test_args=(--locked --workspace --lib --bin spacepress-migrate)
+          fi
+          cargo test "${test_args[@]}" >"$logdir/test.log" 2>&1 &
+          p_test=$!
+
+          status=0
+          for pair in "fmt:$p_fmt" "test:$p_test"; do
+            name=${pair%%:*}
+            pid=${pair##*:}
+            if ! wait "$pid"; then
+              echo "=== FAILED: $name ==="
+              status=1
+            fi
+            cat "$logdir/$name.log"
+          done
+          exit "$status"
       - if: github.event_name == 'workflow_dispatch'
         run: cargo test --locked --workspace --test kitchen_sink -- --skip kitchen_sink_renders_every_route_on_wordpress
       - name: Generate and type-check examples

@@ -46,6 +46,7 @@ jobs:
           path: ~/.local/share/pnpm/store
           key: pnpm-${{ runner.os }}-${{ hashFiles('runtime/admin/apps/pnpm-lock.yaml') }}
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.event_name != 'pull_request'
         with:
           path: ${{ runner.temp }}/jest-cache
           key: jest-admin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/admin/apps/pnpm-lock.yaml', 'runtime/admin/apps/jest.config.cjs', 'runtime/admin/apps/babel.config.cjs') }}
@@ -87,16 +88,14 @@ jobs:
           run_task tsc_journey pnpm exec tsc -p wp-journey &
           p_tsc_journey=$!
 
-          jest_args=(--cacheDirectory "$RUNNER_TEMP/jest-cache" --maxWorkers=3)
-          if [ "${{ github.event_name }}" = pull_request ]; then
-            # Skip vendored WordPress UI/boot suites on PRs; run SpacePress-owned admin tests only.
-            jest_args+=(--testPathIgnorePatterns='/node_modules/|/packages/(design-system|boot|admin-toolkit|global-styles-engine)/')
+          tasks=("bundle:$p_bundle" "drift:$p_drift" "tsc_apps:$p_tsc_apps" "tsc_journey:$p_tsc_journey")
+          if [ "${{ github.event_name }}" != pull_request ]; then
+            run_task jest pnpm exec jest --cacheDirectory "$RUNNER_TEMP/jest-cache" --maxWorkers=3 &
+            tasks+=("jest:$!")
           fi
-          run_task jest pnpm exec jest "${jest_args[@]}" &
-          p_jest=$!
 
           status=0
-          for pair in "bundle:$p_bundle" "drift:$p_drift" "tsc_apps:$p_tsc_apps" "tsc_journey:$p_tsc_journey" "jest:$p_jest"; do
+          for pair in "${tasks[@]}"; do
             name=${pair%%:*}
             pid=${pair##*:}
             if ! wait "$pid"; then

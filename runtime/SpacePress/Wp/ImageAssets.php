@@ -184,7 +184,9 @@ final class ImageAssets {
 				if ( 'font' === strtolower( $property ) ) {
 					$stack = self::shorthand_families( $stack );
 				}
-				foreach ( explode( ',', $stack ) as $name ) {
+				// Commas inside a quoted name belong to the name, as `crate::fonts::stack_families` reads them.
+				preg_match_all( '/\s*("[^"]*"|\'[^\']*\'|[^,]+)\s*(?:,|\z)/', $stack, $names );
+				foreach ( $names[1] as $name ) {
 					$families[ strtolower( trim( $name, " \t\n\r\0\x0B'\"" ) ) ] = true;
 				}
 			}

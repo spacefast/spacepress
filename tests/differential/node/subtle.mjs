@@ -1,6 +1,10 @@
 import { createPrivateKey, createPublicKey, subtle, webcrypto } from "node:crypto";
 import { rsaPrivate, rsaPublic } from "./keys/fixtures.mjs";
 
+class DigestAlgorithm { get name() { return "SHA-256"; } }
+class HmacAlgorithm { get name() { return "HMAC"; } get hash() { return new DigestAlgorithm(); } }
+class GeneratedAesAlgorithm { get name() { return "AES-GCM"; } get length() { return 128; } get iv() { throw new Error("unused iv"); } }
+
 function hex(bytes) {
   return Buffer.from(bytes).toString("hex");
 }
@@ -107,4 +111,64 @@ export async function webCryptoGenerated() {
   const raw = await subtle.exportKey("raw", pair.publicKey);
   const rawKey = await subtle.importKey("raw", raw, pair.publicKey.algorithm, true, ["verify"]);
   return [pair.privateKey.extractable, pair.publicKey.extractable, signature.byteLength, await subtle.verify(params, imported, signature, data), raw.byteLength, await subtle.verify(params, rawKey, signature, data)];
+}
+
+export async function webCryptoJwkAlgorithmCoercion() {
+  const jwk = { kty: "oct", k: "AAAAAAAAAAAAAAAAAAAAAA", alg: ["A128GCM"], ext: true };
+  const key = await subtle.importKey("jwk", jwk, "AES-GCM", true, ["encrypt"]);
+  return key.algorithm;
+}
+
+export async function webCryptoIterableUsages() {
+  const key = await subtle.importKey("raw", new Uint8Array(16), "AES-GCM", true, new Set(["encrypt", "encrypt"]));
+  const generated = await subtle.generateKey({ name: "HMAC", hash: "SHA-256" }, true, new Set(["sign", "verify"]));
+  return [key.usages, generated.usages];
+}
+
+export async function webCryptoIterableJwkKeyOps() {
+  const jwk = { kty: "oct", k: "AAAAAAAAAAAAAAAAAAAAAA", key_ops: new Set(["encrypt", "decrypt"]), ext: true };
+  const key = await subtle.importKey("jwk", jwk, "AES-GCM", true, ["encrypt"]);
+  return key.usages;
+}
+
+export async function webCryptoInheritedAlgorithms() {
+  const digest = await subtle.digest(new DigestAlgorithm(), new Uint8Array([1]));
+  const key = await subtle.importKey("raw", new Uint8Array([1, 2]), new HmacAlgorithm(), true, ["sign"]);
+  const generated = await subtle.generateKey(new GeneratedAesAlgorithm(), true, ["encrypt"]);
+  return [hex(digest), key.algorithm.hash.name, generated.algorithm.length];
+}
+
+export async function webCryptoAlgorithmNameCoercion() {
+  const errors = [];
+  for (const algorithm of [256, { name: 256 }, { name: false }]) {
+    try { await subtle.digest(algorithm, new Uint8Array()); } catch (error) { errors.push(error.name); }
+  }
+  return errors;
+}
+
+export async function webCryptoKeyFormatCoercion() {
+  const key = await subtle.importKey(["raw"], new Uint8Array(16), "AES-GCM", true, ["encrypt"]);
+  return (await subtle.exportKey(["raw"], key)).byteLength;
+}
+
+export async function webCryptoDuplicateJwkKeyOps() {
+  const jwk = { kty: "oct", k: "AAAAAAAAAAAAAAAAAAAAAA", key_ops: ["encrypt", "encrypt"], ext: true };
+  try { await subtle.importKey("jwk", jwk, "AES-GCM", true, ["encrypt"]); }
+  catch (error) { return error.name; }
+  return "resolved";
+}
+
+export async function webCryptoJwkExtBoolean() {
+  const outcomes = [];
+  for (const ext of [0, null, "false", undefined]) {
+    const jwk = { kty: "oct", k: "AAAAAAAAAAAAAAAAAAAAAA", ext };
+    try { await subtle.importKey("jwk", jwk, "AES-GCM", true, ["encrypt"]); outcomes.push("resolved"); }
+    catch (error) { outcomes.push(error.name); }
+  }
+  return outcomes;
+}
+
+export async function webCryptoUndefinedJwkMembers() {
+  const key = await subtle.importKey("jwk", { kty: "oct", k: "AAAAAAAAAAAAAAAAAAAAAA", alg: undefined, key_ops: undefined, ext: undefined }, "AES-GCM", true, ["encrypt"]);
+  return [key.algorithm.name, key.extractable, key.usages];
 }

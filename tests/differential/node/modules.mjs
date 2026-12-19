@@ -2,7 +2,7 @@ import path, { _makeLong, posix, sep, delimiter } from "node:path";
 import querystring, { decode, encode, escape, parse, stringify, unescape, unescapeBuffer } from "node:querystring";
 import { StringDecoder } from "node:string_decoder";
 import util, { callbackify, deprecate, format, inherits, inspect, isDeepStrictEqual, promisify, TextDecoder, TextEncoder, types } from "node:util";
-import EventEmitter, { EventEmitter as NamedEmitter, errorMonitor, getEventListeners, getMaxListeners, listenerCount, once, setMaxListeners } from "node:events";
+import EventEmitter, { addAbortListener, captureRejections, captureRejectionSymbol, defaultMaxListeners, EventEmitter as NamedEmitter, errorMonitor, getEventListeners, getMaxListeners, listenerCount, once, setMaxListeners } from "node:events";
 import { createSecretKey, webcrypto } from "node:crypto";
 import { eventClassIdentity } from "./events.cjs";
 
@@ -393,6 +393,90 @@ export function nodeGetMaxListeners() {
   return [initial, getMaxListeners(emitter), defaultLimit, getMaxListeners(signal), caught(() => getMaxListeners({}))];
 }
 
+export function nodeDefaultMaxListenersExport() {
+  const before = [defaultMaxListeners, EventEmitter.defaultMaxListeners];
+  EventEmitter.defaultMaxListeners = 12;
+  const after = [defaultMaxListeners, EventEmitter.defaultMaxListeners];
+  EventEmitter.defaultMaxListeners = 10;
+  return [before, after];
+}
+
+export function nodeCaptureRejectionSymbol() {
+  return [
+    captureRejectionSymbol === EventEmitter.captureRejectionSymbol,
+    captureRejectionSymbol === Symbol.for("nodejs.rejection"),
+    String(captureRejectionSymbol),
+  ];
+}
+
+export function nodeCaptureRejectionsFlag() {
+  const before = [captureRejections, EventEmitter.captureRejections];
+  EventEmitter.captureRejections = true;
+  const after = [captureRejections, EventEmitter.captureRejections];
+  const invalid = caught(() => { EventEmitter.captureRejections = 1; });
+  EventEmitter.captureRejections = false;
+  return [before, after, invalid];
+}
+
+export async function nodeEventsGlobalCapture() {
+  EventEmitter.captureRejections = true;
+  const emitter = new EventEmitter();
+  EventEmitter.captureRejections = false;
+  const failed = once(emitter, "error");
+  emitter.on("work", value => Promise.reject(new Error(`failed:${value}`)));
+  const emitted = emitter.emit("work", 7);
+  const [reason] = await failed;
+  return [emitted, reason.message, EventEmitter.captureRejections, emitter.eventNames()];
+}
+
+export async function nodeEventsInstanceCapture() {
+  const emitter = new EventEmitter({ captureRejections: true });
+  const failed = once(emitter, "error");
+  emitter.on("work", value => Promise.reject(new Error(`instance:${value}`)));
+  const emitted = emitter.emit("work", 8);
+  const [reason] = await failed;
+  const invalid = caught(() => new EventEmitter({ captureRejections: 1 }));
+  return [emitted, reason.message, invalid, EventEmitter.captureRejections];
+}
+
+export async function nodeEventsCustomCapture() {
+  const emitter = new EventEmitter({ captureRejections: true });
+  const seen = [];
+  let resolveCaptured;
+  const captured = new Promise(resolve => { resolveCaptured = resolve; });
+  emitter[captureRejectionSymbol] = function (reason, name, value) {
+    seen.push([reason.message, name, value, this === emitter]);
+    resolveCaptured();
+  };
+  emitter.on("error", () => seen.push("error"));
+  emitter.on("work", value => Promise.reject(new Error("custom")));
+  emitter.emit("work", 9);
+  await captured;
+  return [seen, emitter.listenerCount("error")];
+}
+
+export async function nodeAddAbortListener() {
+  const removedController = new AbortController();
+  const removedCalls = [];
+  const removed = addAbortListener(removedController.signal, () => removedCalls.push("removed"));
+  const disposable = [typeof removed, Object.getOwnPropertySymbols(removed).map(String), typeof removed[Symbol.dispose]];
+  removed[Symbol.dispose]();
+  removedController.abort();
+
+  const activeController = new AbortController();
+  const activeCalls = [];
+  const active = addAbortListener(activeController.signal, (...args) => activeCalls.push(args.length));
+  const before = getEventListeners(activeController.signal, "abort").length;
+  activeController.abort();
+  const after = getEventListeners(activeController.signal, "abort").length;
+  active[Symbol.dispose]();
+
+  const earlyCalls = [];
+  addAbortListener(AbortSignal.abort("early"), (...args) => earlyCalls.push(args.length));
+  await Promise.resolve();
+  return [disposable, removedCalls, before, activeCalls, after, earlyCalls];
+}
+
 export function nodeSetMaxListeners() {
   const first = new EventEmitter();
   const second = new EventEmitter();
@@ -479,6 +563,25 @@ export function nodeEventRemovalSnapshot() {
     if (name === "x") emitter.on("z", listener);
   });
   emitter.removeAllListeners();
+  return [removed, emitter.eventNames()];
+}
+
+export function nodeRemoveAllOnceIdentity() {
+  const emitter = new EventEmitter();
+  const removed = [];
+  const regular = () => {};
+  const onceListener = () => {};
+  emitter.on("removeListener", (name, listener) => removed.push([
+    name,
+    listener === regular,
+    listener === onceListener,
+    Object.hasOwn(listener, "listener"),
+    listener.listener === onceListener,
+  ]));
+  emitter.on("x", regular).once("x", onceListener);
+  emitter.once("y", onceListener);
+  emitter.removeAllListeners("x");
+  emitter.removeAllListeners("y");
   return [removed, emitter.eventNames()];
 }
 

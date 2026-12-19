@@ -7,6 +7,7 @@ use SpacePress\JsAbortSignal;
 use SpacePress\JsArray;
 use SpacePress\JsClass;
 use SpacePress\JsError;
+use SpacePress\JsJobs;
 use SpacePress\JsMap;
 use SpacePress\JsObject;
 use SpacePress\JsPromise;
@@ -18,25 +19,41 @@ final class Events {
 	/** @var \WeakMap<JsObject, self>|null */
 	private static ?\WeakMap $instances             = null;
 	private static ?JsSymbol $error_monitor         = null;
+	private static ?JsSymbol $capture_rejection     = null;
 	private static int|float $default_max_listeners = 10;
+	private static bool $capture_rejections         = false;
 	private JsMap $listeners;
+	private bool $capture_listener_rejections;
 	/** @var array<string, true> */
 	private array $warned                 = array();
 	private int|float|null $max_listeners = null;
 
-	private function __construct() {
-		$this->listeners = new JsMap();
+	private function __construct( bool $capture_rejections = false ) {
+		$this->listeners                   = new JsMap();
+		$this->capture_listener_rejections = $capture_rejections;
 	}
 
 	public static function exports(): array {
 		$exports = JsClass::builtin( 'EventEmitter' )->statics->p;
 		unset( $exports['name'] );
+		$exports['defaultMaxListeners'] = self::$default_max_listeners;
+		$exports['captureRejections']   = self::$capture_rejections;
 		return $exports;
 	}
 
-	public static function initialize( JsObject $receiver ): void {
+	public static function initialize( JsObject $receiver, mixed $options = JsUndefined::Value ): void {
+		$capture = self::$capture_rejections;
+		if ( Js::is_object_value( $options ) ) {
+			$requested = Js::dynamicGet( $options, 'captureRejections' );
+			if ( JsUndefined::Value !== $requested ) {
+				if ( ! is_bool( $requested ) ) {
+					throw JsError::node( 'The "options.captureRejections" property must be of type boolean', 'TypeError', 'ERR_INVALID_ARG_TYPE' );
+				}
+				$capture = $requested;
+			}
+		}
 		self::$instances            ??= new \WeakMap();
-		self::$instances[ $receiver ] = new self();
+		self::$instances[ $receiver ] = new self( $capture );
 	}
 
 	public static function class_descriptor(): JsClass {
@@ -70,12 +87,23 @@ final class Events {
 					'once'              => self::once( ... ),
 					'listenerCount'     => self::legacy_count( ... ),
 					'errorMonitor'      => self::error_monitor(),
+					'captureRejectionSymbol' => self::capture_rejection_symbol(),
+					'addAbortListener'       => self::add_abort_listener( ... ),
 					'getEventListeners' => self::get_listeners( ... ),
 					'getMaxListeners'   => static fn ( mixed $emitter = JsUndefined::Value ): int|float => $emitter instanceof JsAbortSignal ? $emitter->max_listeners : self::emitter_state( $emitter )->limit(),
 					'setMaxListeners'   => self::set_many( ... ),
 				)
 			),
 			staticAccessors: array(
+				'captureRejections'   => array(
+					static fn (): bool => self::$capture_rejections,
+					static function ( JsClass $receiver, mixed $enabled ): void {
+						if ( ! is_bool( $enabled ) ) {
+							throw JsError::node( 'The "EventEmitter.captureRejections" property must be of type boolean', 'TypeError', 'ERR_INVALID_ARG_TYPE' );
+						}
+						self::$capture_rejections = $enabled;
+					},
+				),
 				'defaultMaxListeners' => array(
 					static fn (): int|float => self::$default_max_listeners,
 					static function ( JsClass $receiver, mixed $limit ): void {
@@ -92,7 +120,7 @@ final class Events {
 			throw new JsError( 'EventEmitter method called on an incompatible receiver', 'TypeError' );
 		}
 		self::$instances                     ??= new \WeakMap();
-		return self::$instances[ $receiver ] ??= new self();
+		return self::$instances[ $receiver ] ??= new self( self::$capture_rejections );
 	}
 
 	private static function emitter_state( mixed $receiver ): self {
@@ -108,6 +136,28 @@ final class Events {
 
 	private static function error_monitor(): JsSymbol {
 		return self::$error_monitor ??= JsSymbol::create( new JsArray( array( 'events.errorMonitor' ) ) );
+	}
+
+	private static function capture_rejection_symbol(): JsSymbol {
+		return self::$capture_rejection ??= JsSymbol::for( 'nodejs.rejection' );
+	}
+
+	private static function add_abort_listener( mixed $signal = JsUndefined::Value, mixed $listener = JsUndefined::Value ): JsObject {
+		if ( ! $signal instanceof JsAbortSignal ) {
+			throw JsError::node( 'The "signal" argument must be an instance of AbortSignal', 'TypeError', 'ERR_INVALID_ARG_TYPE' );
+		}
+		$listener = self::listener( $listener );
+		if ( $signal->aborted ) {
+			JsJobs::enqueue( static fn () => $listener() );
+			$dispose = static function (): void {};
+		} else {
+			$wrapped = static fn ( mixed $event ) => $listener( $event );
+			$signal->addEventListener( 'abort', $wrapped, new JsObject( array( 'once' => true ) ) );
+			$dispose = static fn () => $signal->removeEventListener( 'abort', $wrapped );
+		}
+		$result = new JsObject();
+		$result->define_symbol( JsSymbol::wellKnown( 'dispose' ), $dispose );
+		return $result;
 	}
 
 	private function limit(): int|float {
@@ -316,6 +366,9 @@ final class Events {
 			unset( $state->warned[ JsMap::key( $key ) ] );
 		} else {
 			$list = $state->for_event( $key );
+			if ( count( $list ) > 1 ) {
+				self::raw_listeners( $receiver, $names[0] );
+			}
 			for ( $i = count( $list ) - 1; $i >= 0; --$i ) {
 				self::remove( $receiver, $names[0], $list[ $i ]['once'] ?? $list[ $i ]['listener'] );
 			}
@@ -346,7 +399,22 @@ final class Events {
 				$entry['once']->fired = true;
 				self::remove( $receiver, $entry['once']->name, $entry['once'] );
 			}
-			Js::invokeWithReceiver( $entry['listener'], $receiver, $args );
+			$result = Js::invokeWithReceiver( $entry['listener'], $receiver, $args );
+			if ( $state->capture_listener_rejections && ( $result instanceof JsPromise || is_object( $result ) && JsPromise::may_adopt_thenable( $result ) ) ) {
+				JsPromise::from( $result )->then(
+					null,
+					static function ( mixed $reason ) use ( $receiver, $name, $args ): JsUndefined {
+						$handler = Js::dynamicGet( $receiver, self::capture_rejection_symbol() );
+						if ( $handler instanceof \Closure ) {
+							Js::invokeWithReceiver( $handler, $receiver, array( $reason, $name, ...$args ) );
+						} else {
+							self::emit( $receiver, 'error', $reason );
+						}
+						return JsUndefined::Value;
+					},
+					false
+				);
+			}
 		}
 		return (bool) $list;
 	}

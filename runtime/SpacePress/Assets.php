@@ -95,6 +95,16 @@ final class Assets {
 		self::hook_preloads();
 	}
 
+	/** Restore the page's preload hints and font selection if a template render is discarded. */
+	public static function preload_checkpoint(): \Closure {
+		$preloads   = self::$preloads;
+		$auto_fonts = self::$auto_fonts;
+		return static function () use ( $preloads, $auto_fonts ): void {
+			self::$preloads   = $preloads;
+			self::$auto_fonts = $auto_fonts;
+		};
+	}
+
 	/** Leave font selection to the stylesheet or an explicit metadata link, including later template blocks. */
 	public static function disable_auto_font_preload(): void {
 		self::$auto_fonts = false;

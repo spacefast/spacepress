@@ -9919,7 +9919,7 @@ fn pages_render_in_block_templates() {
     // dropped render's scripts, each head tag once.
     assert_eq!(
         seen["page render dropped"],
-        serde_json::json!({ "status": 200, "page": "Bare", "template": "sp-page", "dropped text": false, "descriptions": 1, "scripts": false, "hint first": [1, true] }),
+        serde_json::json!({ "status": 200, "page": "Bare", "template": "sp-page", "dropped text": false, "descriptions": 1, "scripts": false, "fonts": ["fallback.woff2"], "hint first": [1, true] }),
         "{seen}"
     );
     // When neither the chosen template nor sp-page places it, the page is SpacePress's own document:
@@ -9927,7 +9927,7 @@ fn pages_render_in_block_templates() {
     // page's before-paint script prints once, before its stylesheet link.
     assert_eq!(
         seen["no template places the page"],
-        serde_json::json!({ "status": 200, "page": "Bare", "template": "document", "titles": 1, "descriptions": 1, "scripts": false, "hint first": [1, true] }),
+        serde_json::json!({ "status": 200, "page": "Bare", "template": "document", "titles": 1, "descriptions": 1, "scripts": false, "fonts": ["route.woff2"], "hint first": [1, true] }),
         "{seen}"
     );
     // Core's lazy default navigation menu, made while a page renders, is no Site Editor edit.

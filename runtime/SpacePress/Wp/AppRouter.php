@@ -753,12 +753,12 @@ final class AppRouter {
 		}
 		// A form's result is read once, by the page it came back to: never by a probe.
 		$viewer = \SpacePress\Render\Forms::marked() ? null : CoreAccess::viewer();
-		if ( null !== $viewer && $this->renders( $match['route'], $match['params'], $path, $viewer ) ) {
+		if ( null !== $viewer && $this->renders( $match['route'], $match['params'], $path, $viewer, $reads, $also ) ) {
 			$raw_uri   = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 			$plan      = $match['route']['plan'] ?? array();
-			$shareable = $this->shareable_redirect( $match['route'], $viewer, $raw_uri, $url );
-			$sent      = wp_safe_redirect( $url, 301 );
-			self::send_redirect_cache( $shareable && $sent, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
+			$static    = ! isset( $match['route']['kind'] ) && array() === ( $reads ?? array() ) && array() === ( $also ?? array() );
+			$shareable = $static && $this->shareable_redirect( $match['route'], $viewer, $raw_uri, $url );
+			self::send_filtered_redirect( $url, 301, true, $shareable, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
 			exit;
 		}
 		return true;
@@ -771,12 +771,12 @@ final class AppRouter {
 	 *
 	 * @param array<string, string|list<string>> $params
 	 */
-	private function renders( array $route, array $params, string $path, Viewer $viewer ): bool {
+	private function renders( array $route, array $params, string $path, Viewer $viewer, ?array &$reads = null, ?array &$also = null ): bool {
 		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
 			return false;
 		}
 		try {
-			return Reads::during( fn (): bool => null !== $this->page_head( $route, $params, $path, $viewer ) );
+			return Reads::during( fn (): bool => null !== $this->page_head( $route, $params, $path, $viewer ), $reads, $also );
 		} catch ( Halt $halt ) {
 			return null !== $halt->location;
 		} catch ( \Throwable ) {
@@ -1119,8 +1119,7 @@ final class AppRouter {
 		if ( null !== $moved && 'immutable' === ( $plan['class'] ?? null )
 			&& $this->shareable_redirect( $route, $viewer, $raw_uri, $moved ) ) {
 			// This fixed page cannot reject the request or choose another response while rendering.
-			if ( wp_safe_redirect( $moved, 301 ) ) {
-				self::send_redirect_cache( true, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
+			if ( self::send_filtered_redirect( $moved, 301, true, true, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ), false ) ) {
 				exit;
 			}
 		}
@@ -1184,12 +1183,16 @@ final class AppRouter {
 				$location  = str_starts_with( $error->location, '/' ) && ! str_starts_with( $error->location, '//' )
 					? home_url( self::href( $error->location ) )
 					: $error->location;
+				$has_reads = array() !== ( $reads ?? array() ) || array() !== ( $also ?? array() );
 				$shareable = 200 === $status
 					&& in_array( $error->status, array( 301, 308 ), true )
 					&& ! str_contains( $error->location, '?' )
-					&& $this->shareable_redirect( $route, $viewer, $raw_uri, $location );
-				$sent      = wp_redirect( $location, $error->status );
-				self::send_redirect_cache( $shareable && $sent, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
+					&& $this->shareable_redirect( $route, $viewer, $raw_uri, $location )
+					&& ( null === $moved || ( ! $has_reads && ! isset( $route['kind'] ) ) );
+				if ( $shareable && $has_reads ) {
+					$shareable = \SpacePress\Render\Cache::record( $raw_uri, $reads ?? array(), $also ?? array(), array() );
+				}
+				self::send_filtered_redirect( $location, $error->status, false, $shareable, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
 				exit;
 			}
 			if ( $error instanceof \SpacePress\HttpError && ! in_array( $error->status, array( 401, 403, 404 ), true ) ) {
@@ -1207,10 +1210,11 @@ final class AppRouter {
 			$this->failed( $route, $error, $viewer, $params );
 		}
 		if ( null !== $moved ) {
-			// Only public, unguarded, query-free canonical redirects are shared at the edge.
-			$shareable = $this->shareable_redirect( $route, $viewer, $raw_uri, $moved );
-			$sent      = wp_safe_redirect( $moved, 301 );
-			self::send_redirect_cache( $shareable && $sent, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
+			// Purges only emit canonical URLs: share non-canonical trailing-slash redirects only when
+			// the render read no dynamic DB/global state (so unpublishing an item never leaves a cached 301).
+			$static    = ! isset( $route['kind'] ) && array() === ( $reads ?? array() ) && array() === ( $also ?? array() );
+			$shareable = $static && $this->shareable_redirect( $route, $viewer, $raw_uri, $moved );
+			self::send_filtered_redirect( $moved, 301, true, $shareable, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
 			exit;
 		}
 		// Cache policy and purges (rendering.md §6.1, §6.2): an anonymous visitor's render of a
@@ -2797,6 +2801,43 @@ final class AppRouter {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Issue a WordPress redirect and validate the final post-filter `wp_redirect` location and
+	 * `wp_redirect_status` before emitting shared edge cache headers.
+	 */
+	private static function send_filtered_redirect( string $location, int $status, bool $safe, bool $shareable, int $window = \SpacePress\Render\Cache::WINDOW, bool $private_on_cancel = true ): bool {
+		$final_location = $location;
+		$final_status   = $status;
+		$observe_loc    = static function ( mixed $loc ) use ( &$final_location ): mixed {
+			$final_location = is_string( $loc ) ? $loc : '';
+			return $loc;
+		};
+		$observe_status = static function ( mixed $code ) use ( &$final_status ): mixed {
+			$final_status = (int) $code;
+			return $code;
+		};
+		add_filter( 'wp_redirect', $observe_loc, PHP_INT_MAX, 1 );
+		add_filter( 'wp_redirect_status', $observe_status, PHP_INT_MAX, 1 );
+		try {
+			$sent = $safe ? wp_safe_redirect( $location, $status ) : wp_redirect( $location, $status );
+		} finally {
+			remove_filter( 'wp_redirect', $observe_loc, PHP_INT_MAX );
+			remove_filter( 'wp_redirect_status', $observe_status, PHP_INT_MAX );
+		}
+		if ( ! $sent ) {
+			if ( $private_on_cancel ) {
+				self::send_redirect_cache( false, $window );
+			}
+			return false;
+		}
+		$final_shareable = $shareable
+			&& '' !== $final_location
+			&& ! str_contains( $final_location, '?' )
+			&& in_array( $final_status, array( 301, 308 ), true );
+		self::send_redirect_cache( $final_shareable, $window );
+		return true;
 	}
 
 	private static function send_redirect_cache( bool $shareable, int $window = \SpacePress\Render\Cache::WINDOW ): void {

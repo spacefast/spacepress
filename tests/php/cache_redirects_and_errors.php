@@ -62,6 +62,18 @@ add_action( 'wp', static function (): void {
 		setcookie( 'test_cookie', '1' );
 	}
 } );
+add_filter( 'wp_redirect', static function ( string $location ): string {
+	if ( isset( $_SERVER['HTTP_X_TEST_FILTER_REDIRECT_QUERY'] ) ) {
+		return $location . '?filtered=1';
+	}
+	return $location;
+} );
+add_filter( 'wp_redirect_status', static function ( int $status ): int {
+	if ( isset( $_SERVER['HTTP_X_TEST_FILTER_REDIRECT_302'] ) ) {
+		return 302;
+	}
+	return $status;
+} );
 PHP,
 );
 
@@ -121,18 +133,22 @@ $out = array(
 		'dynamic_editor'   => $summary( fetch_response( "$url/docs/getting-started", array( $editor_hdr ) ) ),
 		'dynamic_cookie'   => $summary( fetch_response( "$url/docs/getting-started", array( 'X-Test-Set-Cookie: 1' ) ) ),
 		'guarded_anon'     => $summary( fetch_response( "$url/guest" ) ),
+		'db_item'          => $summary( fetch_response( "$url/items/published-item" ) ),
+		'filtered_query'   => $summary( fetch_response( "$url/static", array( 'X-Test-Filter-Redirect-Query: 1' ) ) ),
+		'filtered_302'     => $summary( fetch_response( "$url/docs/getting-started", array( 'X-Test-Filter-Redirect-302: 1' ) ) ),
 	),
 	'programmatic' => array(
-		'move_301'           => $summary( fetch_response( "$url/move-301/" ) ),
-		'move_308'           => $summary( fetch_response( "$url/move-308/" ) ),
-		'move_302'           => $summary( fetch_response( "$url/move-302/" ) ),
-		'move_307'           => $summary( fetch_response( "$url/move-307/" ) ),
-		'move_301_utm'       => $summary( fetch_response( "$url/move-301/?utm_source=x" ) ),
-		'move_301_query'     => $summary( fetch_response( "$url/move-301/?ref=1" ) ),
-		'move_301_dest_q'    => $summary( fetch_response( "$url/move-301-query/" ) ),
-		'move_301_editor'    => $summary( fetch_response( "$url/move-301/", array( $editor_hdr ) ) ),
-		'move_301_setcookie' => $summary( fetch_response( "$url/move-301/", array( 'X-Test-Set-Cookie: 1' ) ) ),
-		'move_301_guarded'   => $summary( fetch_response( "$url/guarded-move-301/" ) ),
+		'move_301'              => $summary( fetch_response( "$url/move-301/" ) ),
+		'move_308'              => $summary( fetch_response( "$url/move-308/" ) ),
+		'move_302'              => $summary( fetch_response( "$url/move-302/" ) ),
+		'move_307'              => $summary( fetch_response( "$url/move-307/" ) ),
+		'move_301_utm'          => $summary( fetch_response( "$url/move-301/?utm_source=x" ) ),
+		'move_301_query'        => $summary( fetch_response( "$url/move-301/?ref=1" ) ),
+		'move_301_dest_q'       => $summary( fetch_response( "$url/move-301-query/" ) ),
+		'move_301_editor'       => $summary( fetch_response( "$url/move-301/", array( $editor_hdr ) ) ),
+		'move_301_setcookie'    => $summary( fetch_response( "$url/move-301/", array( 'X-Test-Set-Cookie: 1' ) ) ),
+		'move_301_guarded'      => $summary( fetch_response( "$url/guarded-move-301/" ) ),
+		'move_301_filtered_302' => $summary( fetch_response( "$url/move-301/", array( 'X-Test-Filter-Redirect-302: 1' ) ) ),
 	),
 	'not_found' => array(
 		'item_miss'        => $summary( $not_found_item ) + array( 'custom' => str_contains( $not_found_item['body'], 'Custom Not Found' ) ),

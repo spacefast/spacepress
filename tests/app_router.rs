@@ -11995,6 +11995,8 @@ export default async function Item({ params }: PageProps<"items/[slug]">) {
         ("dynamic_editor", format!("{base}/docs/getting-started/")),
         ("dynamic_cookie", format!("{base}/docs/getting-started/")),
         ("guarded_anon", format!("{base}/guest/")),
+        ("db_item", format!("{base}/items/published-item/")),
+        ("filtered_query", format!("{base}/static/?filtered=1")),
     ] {
         let entry = &seen["canonical"][key];
         assert_eq!(entry["status"], 301, "{key}: {entry}");
@@ -12003,6 +12005,13 @@ export default async function Item({ params }: PageProps<"items/[slug]">) {
         assert_eq!(entry["edge"], "no-cache", "{key}: {entry}");
         assert_eq!(entry["batcache"], "cancel", "{key}: {entry}");
     }
+    assert_eq!(
+        seen["canonical"]["filtered_302"],
+        serde_json::json!({
+            "status": 302, "cache": private, "edge": "no-cache", "expires": "Wed, 11 Jan 1984 05:00:00 GMT",
+            "location": format!("{base}/docs/getting-started/"), "batcache": "cancel"
+        })
+    );
 
     // 2. Programmatic redirects (301/308 public; 302/307/query/guarded/auth/cookie private)
     for (key, status) in [("move_301", 301), ("move_308", 308)] {
@@ -12024,6 +12033,7 @@ export default async function Item({ params }: PageProps<"items/[slug]">) {
         ("move_301_editor", 301, format!("{base}/static/")),
         ("move_301_setcookie", 301, format!("{base}/static/")),
         ("move_301_guarded", 301, format!("{base}/static/")),
+        ("move_301_filtered_302", 302, format!("{base}/static/")),
     ] {
         let entry = &seen["programmatic"][key];
         assert_eq!(entry["status"], status, "{key}: {entry}");

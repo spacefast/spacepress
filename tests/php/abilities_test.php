@@ -116,6 +116,53 @@ $created = Call::run(
 	)
 );
 eq( 'the app\'s own ability runs SpacePress\'s pipeline', array( $created->p['title'] ?? null, is_int( $created->p['id'] ?? null ) ), array( 'Through an ability', true ) );
+// A rich-text content field stores blocks whatever the writer sends (#725): HTML and plain text
+// become native blocks that sync can write as Markdown, block markup passes through, and HTML that
+// blocks can't carry exactly is stored as sent.
+$stored_body = static function ( string $body, ?int $id = null ): string {
+	$input = array( 'body' => $body );
+	$row   = null === $id
+		? Call::run( 'blog/posts-create', new JsObject( $input + array( 'title' => 'Rich text', 'status' => 'draft' ) ) )
+		: Call::run( 'blog/posts-update', new JsObject( array( 'id' => $id, 'patch' => new JsObject( $input ) ) ) );
+
+	return (string) get_post_field( 'post_content', (int) $row->p['id'], 'raw' );
+};
+$html_body = $stored_body( '<h2>Intro</h2><p>Plain <strong>paragraph</strong> with <a href="https://example.test/a">a link</a>.</p><ul><li>one</li><li>two</li></ul>' );
+eq(
+	'an HTML body is stored as native blocks, which sync writes as Markdown',
+	array( has_blocks( $html_body ), str_contains( $html_body, '<!-- wp:heading -->' ), \SpacePress\Sync\Markdown::fromBlocks( $html_body ) ),
+	array( true, true, "## Intro\n\nPlain **paragraph** with [a link](https://example.test/a).\n\n- one\n- two\n" )
+);
+eq(
+	'code with its language, a table, a quote and a rule convert too',
+	\SpacePress\Sync\Markdown::fromBlocks( $stored_body( "<pre><code class=\"language-js\">let a = 1;\nlet b = 2;</code></pre><table><thead><tr><th>a</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table><blockquote><p>Quoted.</p></blockquote><hr>" ) ),
+	"```js\nlet a = 1;\nlet b = 2;\n```\n\n| a |\n|---|\n| 1 |\n\n> Quoted.\n\n\n---\n"
+);
+eq(
+	'text that reads as Markdown or HTML syntax stays text',
+	array( $stored_body( '<p>a *b* c</p>' ), $stored_body( '<p>x &lt;b&gt; y</p>' ) ),
+	array( "<!-- wp:paragraph -->\n<p>a *b* c</p>\n<!-- /wp:paragraph -->\n\n", "<!-- wp:paragraph -->\n<p>x &lt;b&gt; y</p>\n<!-- /wp:paragraph -->\n\n" )
+);
+eq( 'a plain-text body becomes one paragraph block for each paragraph', \SpacePress\Sync\Markdown::fromBlocks( $stored_body( "First.\n\nSecond." ) ), "First.\n\nSecond.\n" );
+$as_blocks = "<!-- wp:paragraph -->\n<p>Already blocks.</p>\n<!-- /wp:paragraph -->";
+eq( 'a block-markup body is stored unchanged', $stored_body( $as_blocks ), $as_blocks );
+eq(
+	'HTML that blocks cannot carry exactly is stored as sent',
+	array( $stored_body( '<p class="lead">Styled</p>' ), $stored_body( '<p>a<br>b</p>' ), $stored_body( '<div>Box</div>' ), $stored_body( '<p>a</p><!-- note -->' ) ),
+	array( '<p class="lead">Styled</p>', '<p>a<br>b</p>', '<div>Box</div>', '<p>a</p><!-- note -->' )
+);
+eq(
+	'a non-breaking space, the edges of inline code and an attribute on a code line break are kept as sent',
+	array( $stored_body( '<p>a&nbsp;b</p>' ), $stored_body( '<p>x<code> a </code>y</p>' ), $stored_body( '<pre><code>x<br class="keep">y</code></pre>' ) ),
+	array( '<p>a&nbsp;b</p>', '<p>x<code> a </code>y</p>', '<pre><code>x<br class="keep">y</code></pre>' )
+);
+eq(
+	'a code block keeps a trailing blank line, and a final newline alone still converts',
+	array( $stored_body( "<pre><code>x\n\n</code></pre>" ), \SpacePress\Sync\Markdown::fromBlocks( $stored_body( "<pre><code>x\n</code></pre>" ) ) ),
+	array( "<pre><code>x\n\n</code></pre>", "```\nx\n```\n" )
+);
+$update_id = (int) Call::run( 'blog/posts-create', new JsObject( array( 'title' => 'Rich text update', 'body' => 'b', 'status' => 'draft' ) ) )->p['id'];
+eq( 'an update converts its HTML body too', \SpacePress\Sync\Markdown::fromBlocks( $stored_body( '<p>Updated.</p>', $update_id ) ), "Updated.\n" );
 // Through PHP, WordPress prepares inputs just as it does for REST. Only query strings need
 // coercion. An app still rejects a string in a boolean field and identifies the field.
 problem(

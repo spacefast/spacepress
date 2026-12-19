@@ -417,6 +417,8 @@ final class PostsController extends \WP_REST_Posts_Controller {
 				$data[ $col ] = is_array( $v ) ? ( $v['raw'] ?? null ) : $v;
 			}
 		}
+		// A rich-text body sent as HTML or plain text is stored as native blocks when they carry it exactly.
+		$data = \SpacePress\Sync\Html::contentBlocks( $spec, $data );
 		$sent = $request->get_json_params() ?? $request->get_body_params();
 		if ( is_string( $status = $sent['status'] ?? null ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			$data['status'] = array(

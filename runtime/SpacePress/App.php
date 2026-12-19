@@ -367,7 +367,9 @@ final class App {
 				return Wp\Rev::enabled( $spec ) ? $this->db->snapshot( $read ) : $read();
 			}
 			$this->gate( $spec, 'create' );
-			$data = self::object( self::parse_body( $body ) );
+			// A rich-text body sent as HTML or plain text is stored as native blocks when they carry it
+			// exactly, so a Markdown-synced kind stays syncable whatever the writer sends.
+			$data = Sync\Html::contentBlocks( $spec, self::object( self::parse_body( $body ) ) );
 
 			$result = null;
 			$around = static function ( callable $write ) use ( $name, $spec, $body, $headers, $viewer, &$result ): array {
@@ -413,6 +415,7 @@ final class App {
 			}
 			if ( 'PATCH' === $method ) {
 				[$patch, $rev, $takeover] = Wp\Rev::split( self::object( self::parse_body( $body ) ) );
+				$patch                    = Sync\Html::contentBlocks( $spec, $patch );
 				$row                      = Wp\Rev::guarded(
 					$name,
 					$pk,

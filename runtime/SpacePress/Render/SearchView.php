@@ -104,15 +104,7 @@ final class SearchView {
 					'className'  => $class,
 					'aria-label' => __( 'Search results' ),
 				),
-				Html::element(
-					'p',
-					array(
-						'className' => 'spacepress-search-count',
-						'role'      => 'status',
-					),
-					/* translators: %d: Number of search results. */
-					0 === $total ? __( 'No results.' ) : sprintf( _n( '%d result', '%d results', $total ), $total )
-				),
+				self::count_line( $total ),
 				self::list( $one, $rows ),
 				Pagination::render( $page, $pages, self::PAGE, null, null ),
 			);
@@ -138,15 +130,7 @@ final class SearchView {
 				'className'  => $class,
 				'aria-label' => __( 'Search results' ),
 			),
-			Html::element(
-				'p',
-				array(
-					'className' => 'spacepress-search-count',
-					'role'      => 'status',
-				),
-				/* translators: %d: Number of results in this category. */
-				0 === $found ? __( 'No results.' ) : sprintf( _n( '%d result', '%d results', $found ), $found )
-			),
+			self::count_line( $found ),
 			...$groups,
 		);
 	}
@@ -163,9 +147,22 @@ final class SearchView {
 		return array_values( array_filter( Index::kinds(), static fn ( string $k ): bool => isset( $urls[ $k ]['url'] ) && is_string( $urls[ $k ]['url'] ) ) );
 	}
 
+	/** The status line that says how many results the search found. */
+	private static function count_line( int $total ): Html {
+		return Html::element(
+			'p',
+			array(
+				'className' => 'spacepress-search-count',
+				'role'      => 'status',
+			),
+			/* translators: %d: Number of search results. */
+			0 === $total ? __( 'No results.' ) : sprintf( _n( '%d result', '%d results', $total ), $total )
+		);
+	}
+
 	/** @return array{list<array<string, mixed>>, int} the page of rows and how many match */
 	private static function read( string $kind, string $q, int $limit, int $offset, \SpacePress\Viewer $viewer ): array {
-		$locale = \SpacePress\Locale\Module::localized( $kind ) ? array( 'locale' => '*' ) : array();
+		$locale = Index::everyLocale( $kind );
 		try {
 			$rows  = db()->findMany(
 				$kind,

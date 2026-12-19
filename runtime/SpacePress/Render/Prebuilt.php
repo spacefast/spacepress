@@ -134,7 +134,7 @@ final class Prebuilt {
 		self::withdraw(
 			static function () use ( $dir ): void {
 				if ( is_dir( $dir ) ) {
-					self::remove( $dir );
+					\SpacePress\Wp\NginxStatic::removeTree( $dir );
 				}
 			}
 		);
@@ -249,13 +249,8 @@ final class Prebuilt {
 			foreach ( self::COMPILED_FILES as $file ) {
 				$key[] = array( @filesize( $root . $file ), @filemtime( $root . $file ) );
 			}
-			if ( is_dir( $root . 'chunks' ) ) {
-				$glob   = glob( $root . 'chunks/*.php' );
-				$chunks = is_array( $glob ) ? $glob : array();
-				sort( $chunks );
-				foreach ( $chunks as $chunk ) {
-					$key[] = array( basename( $chunk ), @filesize( $chunk ), @filemtime( $chunk ) );
-				}
+			foreach ( self::compiled_chunks() as $chunk ) {
+				$key[] = array( basename( $chunk ), @filesize( $chunk ), @filemtime( $chunk ) );
 			}
 			$map_hash = PublicFiles::manifestHash( self::$plugin ) ?? '-';
 			$key[]    = $map_hash;
@@ -277,6 +272,15 @@ final class Prebuilt {
 		return $id;
 	}
 
+	/** @return list<string> the compiled app's chunk files, sorted */
+	private static function compiled_chunks(): array {
+		$glob   = glob( self::$plugin->dir . '/sp/app/chunks/*.php' );
+		$chunks = is_array( $glob ) ? $glob : array();
+		sort( $chunks );
+
+		return $chunks;
+	}
+
 	/**
 	 * @param ?array{app: string, runtime: string} $trees
 	 * @param list<string> $mu_plugins
@@ -290,17 +294,11 @@ final class Prebuilt {
 				$path = self::$plugin->dir . '/sp/app/' . $file;
 				hash_update( $hash, $file . ':' . ( is_file( $path ) ? (string) hash_file( 'sha256', $path ) : '-' ) . "\n" );
 			}
-			$chunks_dir = self::$plugin->dir . '/sp/app/chunks';
-			if ( is_dir( $chunks_dir ) ) {
-				$glob   = glob( $chunks_dir . '/*.php' );
-				$chunks = is_array( $glob ) ? $glob : array();
-				sort( $chunks );
-				foreach ( $chunks as $chunk ) {
-					hash_update( $hash, 'chunks/' . basename( $chunk ) . ':' . (string) hash_file( 'sha256', $chunk ) . "\n" );
-				}
+			foreach ( self::compiled_chunks() as $chunk ) {
+				hash_update( $hash, 'chunks/' . basename( $chunk ) . ':' . (string) hash_file( 'sha256', $chunk ) . "\n" );
 			}
 			hash_update( $hash, 'public-files:' . $map_hash . "\n" );
-			hash_update( $hash, 'runtime:' . ( defined( 'SP_RUNTIME_HASH' ) ? SP_RUNTIME_HASH : \SpacePress\Wp\Runtime::VERSION ) . "\n" );
+			hash_update( $hash, 'runtime:' . \SpacePress\Islands::runtimeVersion() . "\n" );
 		}
 		// WordPress, the theme and the active plugins write the document's head and assets.
 		hash_update( $hash, 'wp:' . get_bloginfo( 'version' ) . ':' . get_option( 'stylesheet' ) . ':' . (string) wp_get_theme()->get( 'Version' ) . "\n" );
@@ -386,9 +384,17 @@ final class Prebuilt {
 	 * Every URL to prebuild, as root-relative paths below the home URL, with the route that serves it;
 	 * and old URLs of listed kind items that redirect to them.
 	 *
-	 * @return array{urls: list<array{path: string, route: string}>, redirects: list<array{from: string, to: string}>, build: string}
+	 * @return array{urls: list<array{path: string, route: string}>, redirects: list<array{from: string, to: string}>, build: string, app: string}
 	 */
 	public static function urls( Plugin $plugin ): array {
+		return self::list_urls( $plugin ) + array(
+			'build' => $plugin->buildHash(),
+			'app'   => self::appHash( $plugin ),
+		);
+	}
+
+	/** @return array{urls: list<array{path: string, route: string}>, redirects: list<array{from: string, to: string}>} {@see urls()} without the build's hashes */
+	private static function list_urls( Plugin $plugin ): array {
 		$app = $plugin->schema->app() ?? array(
 			'routes' => array(),
 			'files'  => array(),
@@ -453,8 +459,6 @@ final class Prebuilt {
 		return array(
 			'urls'      => $urls,
 			'redirects' => $redirects,
-			'build'     => $plugin->buildHash(),
-			'app'       => self::appHash( $plugin ),
 		);
 	}
 
@@ -477,7 +481,9 @@ final class Prebuilt {
 		sort( $files, SORT_STRING );
 		$hash = hash_init( 'sha256' );
 		foreach ( $files as $file ) {
-			hash_update( $hash, $file . "\0" . (string) file_get_contents( "$root/$file" ) . "\0" );
+			hash_update( $hash, $file . "\0" );
+			hash_update_file( $hash, "$root/$file" );
+			hash_update( $hash, "\0" );
 		}
 		return hash_final( $hash );
 	}
@@ -513,7 +519,10 @@ final class Prebuilt {
 				)
 			);
 			// The batch's posts and their meta (`_wp_old_slug`, a field in the URL) in two reads, not two per item.
-			_prime_post_caches( array_map( static fn ( array $row ): int => (int) $row[ $pk ], $rows ), false, true );
+			$ids = array_map( static fn ( array $row ): int => (int) $row[ $pk ], $rows );
+			_prime_post_caches( $ids, false, true );
+			// The first term slug of each post, when the URL holds one (`:topics.slug`), in one query.
+			$urls->prime( $kind, $ids );
 			foreach ( $rows as $row ) {
 				$after = $row[ $pk ];
 				$post  = get_post( (int) $row[ $pk ] );
@@ -601,8 +610,12 @@ final class Prebuilt {
 
 	/** A path below the home URL as the request will carry it (with the home path in front). */
 	private static function full( string $path ): string {
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
-		return $base . ( '/' === $path ? '/' : $path );
+		return self::base() . ( '/' === $path ? '/' : $path );
+	}
+
+	/** The home URL's path without its trailing slash: '' for a site at the domain root. */
+	private static function base(): string {
+		return rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
 	}
 
 	// ------------------------------------------------------------------ files (output: "server")
@@ -617,9 +630,10 @@ final class Prebuilt {
 	 * The two files of a path: `/` → index.html, `/a/b` → a/b.html (and .md). Each segment is named by
 	 * its percent-encoded form, so `/tags/lab notes` and `/tags/lab%20notes` are one file.
 	 */
-	private static function files( string $path ): array {
+	private static function files( string $path, ?string $dir = null ): array {
 		$stem = '/' === $path ? 'index' : implode( '/', array_map( static fn ( string $s ): string => rawurlencode( rawurldecode( $s ) ), explode( '/', trim( $path, '/' ) ) ) );
-		return array( self::dir() . '/' . $stem . '.html', self::dir() . '/' . $stem . '.md' );
+		$dir ??= self::dir();
+		return array( $dir . '/' . $stem . '.html', $dir . '/' . $stem . '.md' );
 	}
 
 	/**
@@ -645,7 +659,7 @@ final class Prebuilt {
 			return;
 		}
 		$uri  = (string) ( wp_parse_url( $request, PHP_URL_PATH ) ?? '/' );
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
+		$base = self::base();
 		if ( '' !== $base && $uri !== $base && ! str_starts_with( $uri, $base . '/' ) ) {
 			return;
 		}
@@ -777,7 +791,7 @@ final class Prebuilt {
 				'began' => $began,
 			);
 		}
-		$listed = array_column( self::urls( $plugin )['urls'], 'path' );
+		$listed = array_column( self::list_urls( $plugin )['urls'], 'path' );
 		if ( array() === $paths ) {
 			self::sweep();
 			self::prune( $listed );
@@ -861,7 +875,7 @@ final class Prebuilt {
 			return false;
 		}
 		$code    = (int) wp_remote_retrieve_response_code( $page );
-		$refused = is_wp_error( $page ) ? '' : (string) wp_remote_retrieve_header( $page, strtolower( self::REFUSED ) );
+		$refused = (string) wp_remote_retrieve_header( $page, strtolower( self::REFUSED ) );
 		if ( 200 !== $code || '' !== $refused || wp_remote_retrieve_header( $page, 'set-cookie' ) !== '' ) {
 			@unlink( $html );
 			@unlink( $md );
@@ -947,7 +961,7 @@ final class Prebuilt {
 		}
 		$keep = array();
 		foreach ( $listed as $path ) {
-			foreach ( self::files( (string) $path ) as $file ) {
+			foreach ( self::files( (string) $path, $dir ) as $file ) {
 				$keep[ $file ] = true;
 			}
 		}
@@ -961,8 +975,7 @@ final class Prebuilt {
 
 	/** Read past the object cache so a long batch sees writes by other processes. */
 	private static function marks(): array {
-		global $wpdb;
-		$raw   = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::MARKS ) );
+		$raw   = self::raw_option( self::MARKS );
 		$marks = is_string( $raw ) ? maybe_unserialize( $raw ) : null;
 		return is_array( $marks ) ? $marks : array();
 	}
@@ -974,8 +987,13 @@ final class Prebuilt {
 
 	/** When `forget()` last ran, as a Unix time; 0 for never. Read from the database, as `staleSince()`. */
 	private static function forgotten(): float {
+		return (float) self::raw_option( self::FORGOTTEN );
+	}
+
+	/** An option's stored value read from the database, past the object cache; null when unset. */
+	private static function raw_option( string $name ): mixed {
 		global $wpdb;
-		return (float) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::FORGOTTEN ) );
+		return $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name ) );
 	}
 
 	/** Removes other builds' directories: files from another build are never served, and are a cache. */
@@ -983,16 +1001,9 @@ final class Prebuilt {
 		$root = dirname( self::dir() );
 		foreach ( is_dir( $root ) ? (array) scandir( $root ) : array() as $entry ) {
 			if ( '.' !== $entry && '..' !== $entry && preg_match( '/^[0-9a-f]{16}$/', (string) $entry ) === 1 && $root . '/' . $entry !== self::dir() ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				self::remove( $root . '/' . $entry );
+				\SpacePress\Wp\NginxStatic::removeTree( $root . '/' . $entry );
 			}
 		}
-	}
-
-	private static function remove( string $dir ): void {
-		foreach ( new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $dir, \FilesystemIterator::SKIP_DOTS ), \RecursiveIteratorIterator::CHILD_FIRST ) as $f ) {
-			$f->isDir() ? @rmdir( $f->getPathname() ) : @unlink( $f->getPathname() );
-		}
-		@rmdir( $dir );
 	}
 
 	/**
@@ -1021,7 +1032,7 @@ final class Prebuilt {
 		if ( ! is_array( $app ) ) {
 			return array();
 		}
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
+		$base = self::base();
 		$hit  = array();
 		$all  = in_array( '/*', $paths, true );
 		foreach ( $paths as $p ) {

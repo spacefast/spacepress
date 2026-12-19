@@ -129,8 +129,6 @@ final class Wire {
 	 * is collected there (its value null) instead of thrown, so the caller can authorize first.
 	 *
 	 * @param ?list<HttpError> $missing
-	 */
-	/**
 	 * @param ?array $current the stored row being updated: a body that reads back as the same text is
 	 *        left out of the write, so its stored blocks (and any field rule guarding them) are untouched
 	 */

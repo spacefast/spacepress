@@ -49,11 +49,6 @@ final class Schema {
 		return new self( isset( $raw['runtimeSchema'] ) ? RuntimeSchema\Loader::merge( $raw, dirname( $file ) ) : $raw );
 	}
 
-	/**
-	 * Null unless the app set `runtimeSchema: true`. Otherwise the version the build contains
-	 * (`version`, `hash`) and the site's active version this request runs (`active`: its `version`
-	 * and `hash`).
-	 */
 	public function commerce(): ?array {
 		return $this->raw['store'] ?? null; }
 
@@ -64,6 +59,11 @@ final class Schema {
 		return is_array( $this->raw['retention'] ?? null ) ? $this->raw['retention'] : null;
 	}
 
+	/**
+	 * Null unless the app set `runtimeSchema: true`. Otherwise the version the build contains
+	 * (`version`, `hash`) and the site's active version this request runs (`active`: its `version`
+	 * and `hash`).
+	 */
 	public function runtimeSchema(): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $this->raw['runtimeSchema'] ?? null;
 	}
@@ -279,17 +279,17 @@ final class Schema {
 		);
 	}
 
+	/** @return array<string, array{tag: string, component: string, attributes: array, required: list<string>, children: bool}> blocks content may use, by block name */
+	public function contentBlocks(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		return $this->raw['blocks'] ?? array();
+	}
+
 	/**
 	 * Server components: `components/<file>.tsx#<export>` => the compiled function in `SpacePressApp`,
 	 * which takes the props object and returns `\SpacePress\Html`.
 	 *
 	 * @return array<string, string>
 	 */
-	/** @return array<string, array{tag: string, component: string, attributes: array, required: list<string>, children: bool}> blocks content may use, by block name */
-	public function contentBlocks(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		return $this->raw['blocks'] ?? array();
-	}
-
 	public function components(): array {
 		return $this->raw['components'] ?? array();
 	}
@@ -374,13 +374,8 @@ final class Schema {
 	 */
 	public function meta_table( string $collection ): ?string {
 		$spec = $this->collection( $collection );
-		if ( ! isset( $spec['metaTable'] ) || ! is_string( $spec['metaTable'] ) || '' === $spec['metaTable'] ) {
-			return null;
-		}
-		if ( ! ( $spec['editor'] ?? false ) || ( $spec['wp'] ?? null ) === null || isset( $spec['commerce'] ) || ( $spec['taxonomy'] ?? false ) ) {
-			return null;
-		}
 
+		// shadow_columns() is empty unless the collection has a compiled meta table it may use.
 		return self::shadow_columns( $spec ) !== array() ? $spec['metaTable'] : null;
 	}
 
@@ -852,18 +847,18 @@ final class Schema {
 		if ( ! is_array( $v ) || ! array_is_list( $v ) ) {
 			return null;
 		}
-		$out = array();
+		$seen = array();
 		foreach ( $v as $i => $id ) {
 			if ( ! ( is_int( $id ) || ( is_float( $id ) && Js::isInteger( $id ) && abs( $id ) <= 9007199254740991 ) ) ) {
 				throw HttpError::invalidInput( "$name items must be ids", "$pointer/$i" );
 			}
-			if ( in_array( (int) $id, $out, true ) ) {
+			if ( isset( $seen[ (int) $id ] ) ) {
 				throw HttpError::invalidInput( "$name has a duplicate id " . (int) $id, "$pointer/$i" );
 			}
-			$out[] = (int) $id;
+			$seen[ (int) $id ] = true;
 		}
 
-		return $out;
+		return array_keys( $seen );
 	}
 
 	/** @return ?list<string> */
@@ -872,13 +867,15 @@ final class Schema {
 			return null;
 		}
 		$enum = $col['enum'] ?? array();
+		$seen = array();
 		foreach ( $v as $i => $item ) {
 			if ( ! is_string( $item ) || ! in_array( $item, $enum, true ) ) {
 				throw HttpError::invalidInput( "$name items must be one of: " . implode( ', ', $enum ), "$pointer/$i" );
 			}
-			if ( array_search( $item, $v, true ) !== $i ) {
+			if ( isset( $seen[ $item ] ) ) {
 				throw HttpError::invalidInput( "$name has a duplicate value '$item'", "$pointer/$i" );
 			}
+			$seen[ $item ] = true;
 		}
 
 		return $v;
@@ -1155,9 +1152,9 @@ final class Schema {
 			$slot = $rules['validate'];
 			if ( is_string( $slot ) ) {
 				$fn    = '\\SpacePressApp\\' . $slot;
-				$jsCtx = Seam::ctx( $ctx, $dataShape ?? array( $name => $col ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$jsCtx = Seam::ctx( $ctx, $dataShape ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$value = $jsCtx->p['data']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				foreach ( $path ?? array( $name ) as $key ) {
+				foreach ( $path as $key ) {
 					$value = Seam::container( $value )[ $key ] ?? null; }
 				$r = $fn( $value, $jsCtx ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			} else {
@@ -1171,14 +1168,14 @@ final class Schema {
 			}
 		}
 		match ( $type ) {
-			'group' => self::checkFields( $col['fields'] ?? array(), $v, $pointer, $ctx, $dataShape, $path ?? array( $name ) ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			'group' => self::checkFields( $col['fields'] ?? array(), $v, $pointer, $ctx, $dataShape, $path ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			'repeater' => array_map(
-				static fn ( $item, $i ) => self::checkFields( $col['fields'] ?? array(), $item, "$pointer/$i", $ctx, $dataShape, array( ...( $path ?? array( $name ) ), $i ) ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				static fn ( $item, $i ) => self::checkFields( $col['fields'] ?? array(), $item, "$pointer/$i", $ctx, $dataShape, array( ...$path, $i ) ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$v,
 				array_keys( $v ),
 			),
 			'blocks' => array_map(
-				static fn ( $item, $i ) => self::checkFields( $col['layouts'][ $item['layout'] ] ?? array(), $item, "$pointer/$i", $ctx, $dataShape, array( ...( $path ?? array( $name ) ), $i ) ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				static fn ( $item, $i ) => self::checkFields( $col['layouts'][ $item['layout'] ] ?? array(), $item, "$pointer/$i", $ctx, $dataShape, array( ...$path, $i ) ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$v,
 				array_keys( $v ),
 			),

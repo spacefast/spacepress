@@ -393,15 +393,17 @@ final class Seam {
 		return null === $row ? null : self::rowToJs( $collection, $row );
 	}
 	public static function insert( string $collection, mixed $values, bool $returning = false ): ?JsArray {
-		$rows = Db::instance()->insert( $collection, $values, $returning );
-		return null === $rows ? null : new JsArray( array_map( static fn ( $row ) => self::rowToJs( $collection, $row ), $rows ) );
+		return self::rows_to_js( $collection, Db::instance()->insert( $collection, $values, $returning ) );
 	}
 	public static function update( string $collection, mixed $set, mixed $where, bool $returning = false ): ?JsArray {
-		$rows = Db::instance()->update( $collection, $set, $where, $returning );
-		return null === $rows ? null : new JsArray( array_map( static fn ( $row ) => self::rowToJs( $collection, $row ), $rows ) );
+		return self::rows_to_js( $collection, Db::instance()->update( $collection, $set, $where, $returning ) );
 	}
 	public static function delete( string $collection, mixed $where, bool $returning = false ): ?JsArray {
-		$rows = Db::instance()->delete( $collection, $where, $returning );
+		return self::rows_to_js( $collection, Db::instance()->delete( $collection, $where, $returning ) );
+	}
+
+	/** @param ?list<array> $rows returned rows, or null when the write returned none */
+	private static function rows_to_js( string $collection, ?array $rows ): ?JsArray {
 		return null === $rows ? null : new JsArray( array_map( static fn ( $row ) => self::rowToJs( $collection, $row ), $rows ) );
 	}
 	/**
@@ -555,41 +557,38 @@ final class Seam {
 	/** The updated row; a 404 when no row has that id or the visitor's update rule doesn't cover it. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindUpdate( string $collection, mixed $id, mixed $patch, bool $trusted ): JsObject {
+		return self::by_id( $collection, $id, "$collection row", static fn ( Db $db, array $where ): ?array => $db->update( $collection, $patch, $where, true, self::as( $trusted ) ) );
+	}
+
+	/**
+	 * The row $op wrote, given the row's id as a where clause; a 404 naming $what when it wrote none.
+	 *
+	 * @param callable(Db, array): ?array $op
+	 */
+	private static function by_id( string $collection, mixed $id, string $what, callable $op ): JsObject {
 		$db  = Db::instance();
 		$pk  = $db->schema()->collection( $collection )['primaryKey'];
-		$row = $db->update( $collection, $patch, array( $pk => self::toPhp( $id ) ), true, self::as( $trusted ) )[0] ?? null;
+		$row = $op( $db, array( $pk => self::toPhp( $id ) ) )[0] ?? null;
 
-		return self::rowToJs( $collection, $row ?? throw HttpError::notFound( "No $collection row with $pk " . Js::str( $id ) ) );
+		return self::rowToJs( $collection, $row ?? throw HttpError::notFound( "No $what with $pk " . Js::str( $id ) ) );
 	}
 
 	/** The deleted row; a 404 when no row has that id or the visitor's delete rule doesn't cover it. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindDelete( string $collection, mixed $id, bool $trusted ): JsObject {
-		$db  = Db::instance();
-		$pk  = $db->schema()->collection( $collection )['primaryKey'];
-		$row = $db->delete( $collection, array( $pk => self::toPhp( $id ) ), true, self::as( $trusted ) )[0] ?? null;
-
-		return self::rowToJs( $collection, $row ?? throw HttpError::notFound( "No $collection row with $pk " . Js::str( $id ) ) );
+		return self::by_id( $collection, $id, "$collection row", static fn ( Db $db, array $where ): ?array => $db->delete( $collection, $where, true, self::as( $trusted ) ) );
 	}
 
 	/** Restores a soft-deleted row (and any cascade-deleted children sharing its deletedGroup). */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindRestore( string $collection, mixed $id, bool $trusted ): JsObject {
-		$db  = Db::instance();
-		$pk  = $db->schema()->collection( $collection )['primaryKey'];
-		$row = $db->restore( $collection, array( $pk => self::toPhp( $id ) ), true, self::as( $trusted ) )[0] ?? null;
-
-		return self::rowToJs( $collection, $row ?? throw HttpError::notFound( "No deleted $collection row with $pk " . Js::str( $id ) ) );
+		return self::by_id( $collection, $id, "deleted $collection row", static fn ( Db $db, array $where ): ?array => $db->restore( $collection, $where, true, self::as( $trusted ) ) );
 	}
 
 	/** Permanently deletes a row (active or soft-deleted). Default access is "system". */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function kindPurge( string $collection, mixed $id, bool $trusted ): JsObject {
-		$db  = Db::instance();
-		$pk  = $db->schema()->collection( $collection )['primaryKey'];
-		$row = $db->purge( $collection, array( $pk => self::toPhp( $id ) ), true, self::as( $trusted ) )[0] ?? null;
-
-		return self::rowToJs( $collection, $row ?? throw HttpError::notFound( "No $collection row with $pk " . Js::str( $id ) ) );
+		return self::by_id( $collection, $id, "$collection row", static fn ( Db $db, array $where ): ?array => $db->purge( $collection, $where, true, self::as( $trusted ) ) );
 	}
 
 	/** Lists saved revisions of a row, newest first. */
@@ -597,6 +596,13 @@ final class Seam {
 	public static function kindRevisionsList( string $collection, mixed $id, bool $trusted ): JsArray {
 		$db   = Db::instance();
 		$revs = $db->revisions( $collection, self::toPhp( $id ), self::as( $trusted ) );
+		if ( function_exists( 'cache_users' ) ) {
+			// Each revision names its author: load them all in one query, not one per revision.
+			$authors = array_values( array_unique( array_filter( array_column( $revs, 'userId' ), static fn ( $u ): bool => is_int( $u ) && $u > 0 ) ) );
+			if ( array() !== $authors ) {
+				cache_users( $authors );
+			}
+		}
 
 		return new JsArray(
 			array_map(
@@ -792,10 +798,9 @@ final class Seam {
 	 * schema; a bare value is itself the operand. Each operand keeps `{}` only inside json() values.
 	 */
 	private static function plain_operand( array $col, mixed $v ): mixed {
-		$ops      = array( 'eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'notIn', 'like', 'notLike', 'ilike', 'notIlike', 'isNull', 'isNotNull', 'has', 'NOT', 'OR', 'AND' );
 		$original = $v;
 		$v        = self::container( $v );
-		$is_ops   = is_array( $v ) && array() !== $v && ! array_is_list( $v ) && array_diff( array_map( 'strval', array_keys( $v ) ), $ops ) === array();
+		$is_ops   = is_array( $v ) && array() !== $v && ! array_is_list( $v ) && array_diff( array_map( 'strval', array_keys( $v ) ), Schema::FIELD_OPS ) === array();
 		if ( ! $is_ops ) {
 			return self::toPhp( $original, $col );
 		}

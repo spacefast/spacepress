@@ -49,7 +49,6 @@ final class Html {
 		if ( trim( $blocks ) === '' ) {
 			return '';
 		}
-		Blocks::boot();
 		$html = '';
 		foreach ( Blocks::parse( $blocks ) as $block ) {
 			self::require_static( $block );

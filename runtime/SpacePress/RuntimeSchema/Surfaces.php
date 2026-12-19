@@ -47,6 +47,13 @@ final class Surfaces {
 		did_action( 'sp_runtime_loaded' ) ? $command() : add_action( 'sp_runtime_loaded', $command );
 	}
 
+	/** Whether the active app uses runtime schema changes. */
+	private static function enabled(): bool {
+		$plugin = Runtime::plugin();
+
+		return null !== $plugin && null !== SchemaVersions::of( $plugin );
+	}
+
 	private static function versions(): SchemaVersions {
 		$plugin = Runtime::plugin() ?? throw new HttpError( 503, 'unavailable', 'No SpacePress app is active' );
 
@@ -59,9 +66,7 @@ final class Surfaces {
 
 	/** Whether {@see grant()} has nothing left to do. */
 	public static function granted(): bool {
-		$plugin = Runtime::plugin();
-
-		return null === $plugin || SchemaVersions::of( $plugin ) === null || get_option( self::GRANTED ) !== false;
+		return ! self::enabled() || get_option( self::GRANTED ) !== false;
 	}
 
 	/**
@@ -70,8 +75,7 @@ final class Surfaces {
 	 * `wp cap remove administrator sp_apply_schema` (or `wp user remove-cap`) takes it away for good.
 	 */
 	public static function grant(): void {
-		$plugin = Runtime::plugin();
-		if ( null === $plugin || SchemaVersions::of( $plugin ) === null || get_option( self::GRANTED ) !== false ) {
+		if ( self::granted() ) {
 			return;
 		}
 		$role = get_role( 'administrator' );
@@ -193,8 +197,7 @@ final class Surfaces {
 	 * administrator's, for another user) through core's route and apply with that.
 	 */
 	public static function inheritDeny( int $userId, array $item ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
-		$plugin = Runtime::plugin();
-		if ( null === $plugin || SchemaVersions::of( $plugin ) === null ) {
+		if ( ! self::enabled() ) {
 			return;
 		}
 		$signed = self::signed_with();
@@ -234,8 +237,7 @@ final class Surfaces {
 	 * @return list<array>
 	 */
 	public static function operations( array $ops, string $app ): array {
-		$plugin = Runtime::plugin();
-		if ( null === $plugin || SchemaVersions::of( $plugin ) === null ) {
+		if ( ! self::enabled() ) {
 			return $ops;
 		}
 		$change = array(
@@ -300,13 +302,7 @@ final class Surfaces {
 						return self::version( $row );
 					}
 					// `by` is built from the same actor, so it goes with it.
-					$row['actor'] = array_intersect_key(
-						$row['actor'],
-						array(
-							'user' => 1,
-							'via'  => 1,
-						)
-					);
+					$row['actor'] = self::impersonal( $row['actor'] );
 
 					return self::version( $row );
 				};
@@ -378,13 +374,7 @@ final class Surfaces {
 				// scoped without personal data.
 				return \SpacePress\Wp\AgentScope::may( 'personal' ) ? self::version( $row )
 					: array(
-						'actor' => array_intersect_key(
-							$row['actor'],
-							array(
-								'user' => 1,
-								'via'  => 1,
-							)
-						),
+						'actor' => self::impersonal( $row['actor'] ),
 					) + self::version( $row );
 			},
 		);
@@ -469,11 +459,10 @@ final class Surfaces {
 	/** Tools → Schema versions, for administrators, when the app uses runtime schema changes. */
 	/** The versions screen, for both admins (SpacePress Admin's screen API; absent with `admin: false`). */
 	public static function screen(): void {
-		$plugin = Runtime::plugin();
-		if ( null === $plugin || SchemaVersions::of( $plugin ) === null || ! function_exists( 'sp_admin_register_screen' ) ) {
+		if ( ! self::enabled() || ! function_exists( 'sp_admin_register_screen' ) ) {
 			return;
 		}
-		$app = $plugin->schema->name();
+		$app = Runtime::plugin()->schema->name();
 		sp_admin_register_screen(
 			'schema-versions',
 			array(
@@ -540,6 +529,17 @@ final class Surfaces {
 	}
 
 	/** Who made a version, in words. */
+	/** A version's actor without its personal data (the login and application password name). */
+	private static function impersonal( array $actor ): array {
+		return array_intersect_key(
+			$actor,
+			array(
+				'user' => 1,
+				'via'  => 1,
+			)
+		);
+	}
+
 	private static function by( array $row ): string {
 		if ( ! isset( $row['actor']['login'] ) && isset( $row['actor']['user'] ) ) {
 			return 'user ' . $row['actor']['user'] . ( ( $row['actor']['via'] ?? null ) === 'wp-cli' ? ' (WP-CLI)' : '' );

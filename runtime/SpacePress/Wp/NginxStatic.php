@@ -107,7 +107,7 @@ final class NginxStatic {
 			return false;
 		}
 		// Never materialize restricted / private / coming-soon sites into publicly served uploads.
-		if ( (int) get_option( 'blog_public', 1 ) < 0 || get_option( 'wpcom_public_coming_soon' ) || get_option( 'wpcom_coming_soon' ) ) {
+		if ( ! RoutePlan::sitePublic() ) {
 			return false;
 		}
 		$privacy_env = getenv( 'AT_PRIVACY_MODEL' );
@@ -123,7 +123,7 @@ final class NginxStatic {
 	private static function isPublicInDatabase(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
 		global $wpdb;
 		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) || ! isset( $wpdb->options ) || ! method_exists( $wpdb, 'get_results' ) ) {
-			return (int) get_option( 'blog_public', 1 ) >= 0 && ! get_option( 'wpcom_public_coming_soon' ) && ! get_option( 'wpcom_coming_soon' );
+			return RoutePlan::sitePublic();
 		}
 		$rows = $wpdb->get_results(
 			"SELECT option_name, option_value FROM {$wpdb->options} WHERE option_name IN ('blog_public', 'wpcom_public_coming_soon', 'wpcom_coming_soon')",
@@ -565,7 +565,8 @@ final class NginxStatic {
 		}
 	}
 
-	private static function removeTree( string $dir ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+	/** Deletes a directory and everything under it. @internal */
+	public static function removeTree( string $dir ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
 		foreach ( new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $dir, \FilesystemIterator::SKIP_DOTS ), \RecursiveIteratorIterator::CHILD_FIRST ) as $f ) {
 			$f->isDir() ? @rmdir( $f->getPathname() ) : @unlink( $f->getPathname() );
 		}

@@ -454,101 +454,32 @@ final class Markdown {
 					$after_open = substr( $chunk, strlen( $om[1] ) );
 					if ( str_starts_with( $after_open, "\n\n" ) && preg_match( $close_re, $after_open, $cm, PREG_OFFSET_CAPTURE ) === 1 ) {
 						$before_close = substr( $after_open, 2, (int) $cm[1][1] - 2 );
-						if ( str_ends_with( $before_close, "\n\n" ) ) {
-							$md_body = trim( substr( $before_close, 0, -2 ), "\n" );
-							if ( '' !== trim( $md_body ) ) {
-								$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
-								if ( array() !== $parsed_sub ) {
-									$new_content[] = str_replace( $marker, '<!--', $om[1] );
-									foreach ( $parsed_sub as $i => $sub ) {
-										if ( $i > 0 ) {
-											$new_content[] = "\n\n";
-										}
-										$new_content[] = null;
-										$new_inner[]   = $sub;
-									}
-									$new_content[] = str_replace( $marker, '<!--', $cm[1][0] );
-									$changed       = true;
-									continue;
-								}
-							}
+						if ( str_ends_with( $before_close, "\n\n" ) && self::splice( trim( substr( $before_close, 0, -2 ), "\n" ), $marker, $om[1], $cm[1][0], $new_content, $new_inner ) ) {
+							$changed = true;
+							continue;
 						}
 					}
 				}
-				$new_content[] = str_replace( $marker, '<!--', $chunk );
-				continue;
-			}
-			if ( $is_first ) {
+			} elseif ( $is_first ) {
 				if ( preg_match( $open_re, $chunk, $om ) === 1 ) {
 					$tail = substr( $chunk, strlen( $om[1] ) );
-					if ( str_starts_with( $tail, "\n\n" ) && str_ends_with( $tail, "\n\n" ) ) {
-						$md_body = trim( $tail, "\n" );
-						if ( '' !== trim( $md_body ) ) {
-							$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
-							if ( array() !== $parsed_sub ) {
-								$new_content[] = str_replace( $marker, '<!--', $om[1] );
-								foreach ( $parsed_sub as $i => $sub ) {
-									if ( $i > 0 ) {
-										$new_content[] = "\n\n";
-									}
-									$new_content[] = null;
-									$new_inner[]   = $sub;
-								}
-								$new_content[] = "\n\n";
-								$changed       = true;
-								continue;
-							}
-						}
-					}
-				}
-				$new_content[] = str_replace( $marker, '<!--', $chunk );
-				continue;
-			}
-			if ( $is_last ) {
-				if ( preg_match( $close_re, $chunk, $cm, PREG_OFFSET_CAPTURE ) === 1 ) {
-					$head = substr( $chunk, 0, (int) $cm[1][1] );
-					if ( str_starts_with( $head, "\n\n" ) && str_ends_with( $head, "\n\n" ) ) {
-						$md_body = trim( $head, "\n" );
-						if ( '' !== trim( $md_body ) ) {
-							$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
-							if ( array() !== $parsed_sub ) {
-								$new_content[] = "\n\n";
-								foreach ( $parsed_sub as $i => $sub ) {
-									if ( $i > 0 ) {
-										$new_content[] = "\n\n";
-									}
-									$new_content[] = null;
-									$new_inner[]   = $sub;
-								}
-								$new_content[] = str_replace( $marker, '<!--', $cm[1][0] );
-								$changed       = true;
-								continue;
-							}
-						}
-					}
-				}
-				$new_content[] = str_replace( $marker, '<!--', $chunk );
-				continue;
-			}
-			// Middle chunk between two nested native blocks: require blank lines on both sides.
-			if ( str_starts_with( $chunk, "\n\n" ) && str_ends_with( $chunk, "\n\n" ) ) {
-				$md_body = trim( $chunk, "\n" );
-				if ( '' !== trim( $md_body ) ) {
-					$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
-					if ( array() !== $parsed_sub ) {
-						$new_content[] = "\n\n";
-						foreach ( $parsed_sub as $i => $sub ) {
-							if ( $i > 0 ) {
-								$new_content[] = "\n\n";
-							}
-							$new_content[] = null;
-							$new_inner[]   = $sub;
-						}
-						$new_content[] = "\n\n";
-						$changed       = true;
+					if ( str_starts_with( $tail, "\n\n" ) && str_ends_with( $tail, "\n\n" ) && self::splice( trim( $tail, "\n" ), $marker, $om[1], "\n\n", $new_content, $new_inner ) ) {
+						$changed = true;
 						continue;
 					}
 				}
+			} elseif ( $is_last ) {
+				if ( preg_match( $close_re, $chunk, $cm, PREG_OFFSET_CAPTURE ) === 1 ) {
+					$head = substr( $chunk, 0, (int) $cm[1][1] );
+					if ( str_starts_with( $head, "\n\n" ) && str_ends_with( $head, "\n\n" ) && self::splice( trim( $head, "\n" ), $marker, "\n\n", $cm[1][0], $new_content, $new_inner ) ) {
+						$changed = true;
+						continue;
+					}
+				}
+			} elseif ( str_starts_with( $chunk, "\n\n" ) && str_ends_with( $chunk, "\n\n" ) && self::splice( trim( $chunk, "\n" ), $marker, "\n\n", "\n\n", $new_content, $new_inner ) ) {
+				// Middle chunk between two nested native blocks: require blank lines on both sides.
+				$changed = true;
+				continue;
 			}
 			$new_content[] = str_replace( $marker, '<!--', $chunk );
 		}
@@ -561,6 +492,32 @@ final class Markdown {
 		$block['innerHTML']    = implode( '', array_filter( $new_content, 'is_string' ) );
 
 		return $block;
+	}
+
+	/**
+	 * Appends the blocks of a container's Markdown body to its new content, between $lead and $trail
+	 * (with `$marker` restored to `<!--` in all three), blank lines between blocks. False, appending
+	 * nothing, when the body is blank or parses to no blocks.
+	 */
+	private static function splice( string $md_body, string $marker, string $lead, string $trail, array &$new_content, array &$new_inner ): bool {
+		if ( '' === trim( $md_body ) ) {
+			return false;
+		}
+		$parsed_sub = self::parse_inner_markdown( str_replace( $marker, '<!--', $md_body ) );
+		if ( array() === $parsed_sub ) {
+			return false;
+		}
+		$new_content[] = str_replace( $marker, '<!--', $lead );
+		foreach ( $parsed_sub as $i => $sub ) {
+			if ( $i > 0 ) {
+				$new_content[] = "\n\n";
+			}
+			$new_content[] = null;
+			$new_inner[]   = $sub;
+		}
+		$new_content[] = str_replace( $marker, '<!--', $trail );
+
+		return true;
 	}
 
 	/** Restores `$marker` back to `<!--` recursively inside an opaque block subtree without hydrating Markdown. */
@@ -890,7 +847,6 @@ final class Markdown {
 	 * @return list<array>
 	 */
 	public static function key( string $blocks ): array {
-		Blocks::boot();
 		$key = array();
 		foreach ( Blocks::parse( $blocks ) as $block ) {
 			if ( ( $node = self::block_key( $block ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
@@ -1590,37 +1546,48 @@ final class Markdown {
 		if ( array() === $replacements ) {
 			return $blocks;
 		}
-		$parsed = Blocks::parse( $blocks );
-		$walk   = static function ( array $block ) use ( &$walk, $replacements ): array {
-			$name = $block['blockName'] ?? null;
-			if ( in_array( $name, array( 'core/code', 'core/html' ), true ) ) {
-				return $block;
-			}
-			$block['innerBlocks'] = array_map( $walk, $block['innerBlocks'] ?? array() );
-			if ( is_array( $block['innerContent'] ?? null ) ) {
-				$changed = false;
-				$chunks  = array();
-				foreach ( $block['innerContent'] as $chunk ) {
-					if ( ! is_string( $chunk ) || '' === $chunk ) {
-						$chunks[] = $chunk;
-						continue;
-					}
-					$updated = self::replace_in_html_text_nodes( $chunk, $replacements );
-					if ( $updated !== $chunk ) {
-						$changed = true;
-					}
-					$chunks[] = $updated;
-				}
-				if ( $changed ) {
-					$block['innerContent'] = $chunks;
-					$block['innerHTML']    = implode( '', array_filter( $chunks, 'is_string' ) );
-				}
-			}
+		$replace = static fn ( string $chunk ): string => self::replace_in_html_text_nodes( $chunk, $replacements );
 
+		return Blocks::serialize( array_map( static fn ( array $block ): array => self::map_text_chunks( $block, $replace ), Blocks::parse( $blocks ) ) );
+	}
+
+	/**
+	 * $block with $map applied to each non-empty piece of its own HTML, after its inner blocks
+	 * (recursively); code and HTML blocks stay as they are.
+	 *
+	 * @param callable(string): string $map
+	 */
+	private static function map_text_chunks( array $block, callable $map ): array {
+		if ( in_array( $block['blockName'] ?? null, array( 'core/code', 'core/html' ), true ) ) {
 			return $block;
-		};
+		}
+		$block['innerBlocks'] = array_map( static fn ( array $child ): array => self::map_text_chunks( $child, $map ), $block['innerBlocks'] ?? array() );
+		if ( is_array( $block['innerContent'] ?? null ) ) {
+			$changed = false;
+			$chunks  = array();
+			foreach ( $block['innerContent'] as $chunk ) {
+				$updated  = is_string( $chunk ) && '' !== $chunk ? $map( $chunk ) : $chunk;
+				$changed  = $changed || $updated !== $chunk;
+				$chunks[] = $updated;
+			}
+			if ( $changed ) {
+				$block['innerContent'] = $chunks;
+				$block['innerHTML']    = implode( '', array_filter( $chunks, 'is_string' ) );
+			}
+		}
 
-		return Blocks::serialize( array_map( $walk, $parsed ) );
+		return $block;
+	}
+
+	/** The `data-fn` id of a `<sup>` footnote reference, or null when $sup has none. */
+	private static function sup_footnote_id( string $sup ): ?string {
+		$tags = new Tags( $sup );
+		if ( ! $tags->next_tag( 'SUP' ) ) {
+			return null;
+		}
+		$id = $tags->get_attribute( 'data-fn' );
+
+		return is_string( $id ) ? $id : null;
 	}
 
 	/** @param array<string, string> $replacements */
@@ -1774,65 +1741,25 @@ final class Markdown {
 		array &$token_to_md,
 		int &$token_counter,
 	): array {
-		$name = $block['blockName'] ?? null;
-		if ( in_array( $name, array( 'core/code', 'core/html' ), true ) ) {
-			return $block;
-		}
-		$inner = array();
-		foreach ( $block['innerBlocks'] ?? array() as $child ) {
-			$inner[] = self::replace_footnote_sups(
-				$child,
-				$fn_map,
-				$prefix,
-				$used_labels,
-				$ordered_labels,
-				$token_to_md,
-				$token_counter
-			);
-		}
-		$block['innerBlocks'] = $inner;
-		if ( is_array( $block['innerContent'] ?? null ) ) {
-			$changed = false;
-			$chunks  = array();
-			foreach ( $block['innerContent'] as $chunk ) {
-				if ( ! is_string( $chunk ) || ! str_contains( $chunk, 'data-fn=' ) ) {
-					$chunks[] = $chunk;
-					continue;
-				}
-				$updated = (string) preg_replace_callback(
-					'/<sup\b[^>]*>[\s\S]*?<\/sup>/i',
-					static function ( array $m ) use ( $fn_map, $prefix, &$used_labels, &$ordered_labels, &$token_to_md, &$token_counter ): string {
-						$tags = new Tags( $m[0] );
-						if ( ! $tags->next_tag( 'SUP' ) ) {
-							return $m[0];
-						}
-						$id = $tags->get_attribute( 'data-fn' );
-						if ( ! is_string( $id ) || ! isset( $fn_map[ $id ] ) ) {
-							return $m[0];
-						}
-						if ( ! isset( $ordered_labels[ $id ] ) ) {
-							$ordered_labels[ $id ] = self::footnote_label( $id, $used_labels );
-						}
-						$token = $prefix . $token_counter . 'Z';
-						++$token_counter;
-						$token_to_md[ $token ] = '[^' . $ordered_labels[ $id ] . ']';
-
-						return $token;
-					},
-					$chunk
-				);
-				if ( $updated !== $chunk ) {
-					$changed = true;
-				}
-				$chunks[] = $updated;
+		$sup = static function ( array $m ) use ( $fn_map, $prefix, &$used_labels, &$ordered_labels, &$token_to_md, &$token_counter ): string {
+			$id = self::sup_footnote_id( $m[0] );
+			if ( null === $id || ! isset( $fn_map[ $id ] ) ) {
+				return $m[0];
 			}
-			if ( $changed ) {
-				$block['innerContent'] = $chunks;
-				$block['innerHTML']    = implode( '', array_filter( $chunks, 'is_string' ) );
+			if ( ! isset( $ordered_labels[ $id ] ) ) {
+				$ordered_labels[ $id ] = self::footnote_label( $id, $used_labels );
 			}
-		}
+			$token = $prefix . $token_counter . 'Z';
+			++$token_counter;
+			$token_to_md[ $token ] = '[^' . $ordered_labels[ $id ] . ']';
 
-		return $block;
+			return $token;
+		};
+
+		return self::map_text_chunks(
+			$block,
+			static fn ( string $chunk ): string => str_contains( $chunk, 'data-fn=' ) ? (string) preg_replace_callback( '/<sup\b[^>]*>[\s\S]*?<\/sup>/i', $sup, $chunk ) : $chunk
+		);
 	}
 
 	/** @param array<string, true> $used_labels */
@@ -1903,52 +1830,25 @@ final class Markdown {
 		$slot_by_id = array();
 		$slot_uses  = array();
 		$order      = array();
-		$parsed     = Blocks::parse( $blocks );
-		$walk       = static function ( array $block ) use ( &$walk, &$slot_by_id, &$slot_uses, &$order ): array {
-			if ( in_array( $block['blockName'] ?? null, array( 'core/code', 'core/html' ), true ) ) {
-				return $block;
+		$sup        = static function ( array $m ) use ( &$slot_by_id, &$slot_uses, &$order ): string {
+			$id = self::sup_footnote_id( $m[0] );
+			if ( null === $id || '' === $id ) {
+				return $m[0];
 			}
-			$block['innerBlocks'] = array_map( $walk, $block['innerBlocks'] ?? array() );
-			if ( is_array( $block['innerContent'] ?? null ) ) {
-				$chunks = array();
-				foreach ( $block['innerContent'] as $chunk ) {
-					if ( ! is_string( $chunk ) || ! str_contains( $chunk, 'data-fn=' ) ) {
-						$chunks[] = $chunk;
-						continue;
-					}
-					$chunks[] = (string) preg_replace_callback(
-						'/<sup\b[^>]*>[\s\S]*?<\/sup>/i',
-						static function ( array $m ) use ( &$slot_by_id, &$slot_uses, &$order ): string {
-							$tags = new Tags( $m[0] );
-							if ( ! $tags->next_tag( 'SUP' ) ) {
-								return $m[0];
-							}
-							$id = $tags->get_attribute( 'data-fn' );
-							if ( ! is_string( $id ) || '' === $id ) {
-								return $m[0];
-							}
-							if ( ! isset( $slot_by_id[ $id ] ) ) {
-								$slot_by_id[ $id ] = count( $order ) + 1;
-								$slot_uses[ $id ]  = 0;
-								$order[]           = $id;
-							}
-							++$slot_uses[ $id ];
-							$slot    = $slot_by_id[ $id ];
-							$sid     = 'sp-fn-' . $slot;
-							$link_id = 1 === $slot_uses[ $id ] ? $sid . '-link' : $sid . '-link-' . $slot_uses[ $id ];
-
-							return '<sup data-fn="' . $sid . '" class="fn"><a href="#' . $sid . '" id="' . $link_id . '">' . $slot . '</a></sup>';
-						},
-						$chunk
-					);
-				}
-				$block['innerContent'] = $chunks;
-				$block['innerHTML']    = implode( '', array_filter( $chunks, 'is_string' ) );
+			if ( ! isset( $slot_by_id[ $id ] ) ) {
+				$slot_by_id[ $id ] = count( $order ) + 1;
+				$slot_uses[ $id ]  = 0;
+				$order[]           = $id;
 			}
+			++$slot_uses[ $id ];
+			$slot    = $slot_by_id[ $id ];
+			$sid     = 'sp-fn-' . $slot;
+			$link_id = 1 === $slot_uses[ $id ] ? $sid . '-link' : $sid . '-link-' . $slot_uses[ $id ];
 
-			return $block;
+			return '<sup data-fn="' . $sid . '" class="fn"><a href="#' . $sid . '" id="' . $link_id . '">' . $slot . '</a></sup>';
 		};
-		$normalized = array_map( $walk, $parsed );
+		$chunk      = static fn ( string $chunk ): string => str_contains( $chunk, 'data-fn=' ) ? (string) preg_replace_callback( '/<sup\b[^>]*>[\s\S]*?<\/sup>/i', $sup, $chunk ) : $chunk;
+		$normalized = array_map( static fn ( array $block ): array => self::map_text_chunks( $block, $chunk ), Blocks::parse( $blocks ) );
 
 		return array( Blocks::serialize( $normalized ), $order );
 	}

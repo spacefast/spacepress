@@ -156,7 +156,7 @@ final class Deploy {
 			$keys = StorageKeys::of( $field, $definition );
 			foreach ( $spec['columns'] as $name => $column ) {
 				$name = (string) $name;
-				if ( in_array( $name, array( $spec['primaryKey'] ?? 'id', $spec['title'] ?? null, $spec['content'] ?? null, $spec['slug'] ?? null, $spec['excerpt'] ?? null ), true ) || ( $column['system'] ?? false ) ) {
+				if ( ! Changes::meta( $spec, $name, $column ) ) {
 					continue;
 				}
 				$key = StorageKeys::shared( StorageKeys::of( $name, $column ), $keys );
@@ -166,10 +166,10 @@ final class Deploy {
 			}
 		}
 		foreach ( $runtime['globals'] as [$kind, $field, $definition] ) {
-			$keys = self::prefixed( "{$kind}_", StorageKeys::of( $field, $definition ) );
+			$keys = Changes::prefixed( "{$kind}_", StorageKeys::of( $field, $definition ) );
 			foreach ( $compiled['globals'] ?? array() as $global => $spec ) {
 				foreach ( $spec['fields'] as $name => $column ) {
-					$key = StorageKeys::shared( self::prefixed( "{$global}_", StorageKeys::of( (string) $name, $column ) ), $keys );
+					$key = StorageKeys::shared( Changes::prefixed( "{$global}_", StorageKeys::of( (string) $name, $column ) ), $keys );
 					if ( null !== $key ) {
 						$out[] = array( "$global.$name", "the option sp_global_$key", "$kind.$field" );
 					}
@@ -178,11 +178,6 @@ final class Deploy {
 		}
 
 		return $out;
-	}
-
-	/** @param list<list<?string>> $keys */
-	private static function prefixed( string $prefix, array $keys ): array {
-		return array_map( static fn ( array $key ): array => is_string( $key[0] ) ? array( $prefix . $key[0], ...array_slice( $key, 1 ) ) : array( $prefix, ...$key ), $keys );
 	}
 
 	/** Why two definitions read stored values differently, or null when they read them the same. */

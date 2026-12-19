@@ -242,7 +242,7 @@ final class Changes {
 				$shape( array( $global ? 'global' : 'kind', 'field' ) );
 				$field = $name( 'field' );
 				self::declared( $schema, $global, $kind, $pointer );
-				[$section, $inner] = $global ? array( 'globals', 'fields' ) : array( 'collections', 'columns' );
+				[$section, $inner] = self::section( $global );
 				$stored            = $state[ $section ][ $kind ][ $inner ][ $field ] ?? null;
 				if ( null === $stored && isset( $state['added'][ $section ][ $kind ]['fields'][ $field ] ) ) {
 					throw new Refused( 'schema_build_only', "$kind.$field: `$field` came with `$kind` when it was added. Remove `$kind`, or leave the field", null, "$pointer/field" );
@@ -303,7 +303,7 @@ final class Changes {
 
 	/** The running site's own rules for a field joining a kind that exists. */
 	private static function addable( array $schema, array $compiled, array $state, bool $global, string $kind, string $field, array $stored, string $pointer, array $declared ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.globalFound -- Preserve the existing PHP parameter name.
-		[$section, $inner] = $global ? array( 'globals', 'fields' ) : array( 'collections', 'columns' );
+		[$section, $inner] = self::section( $global );
 		$spec              = $schema[ $section ][ $kind ];
 		if ( isset( $spec[ $inner ][ $field ] ) ) {
 			// The compiler's refusal for a lock field the source declares differently.
@@ -403,6 +403,11 @@ final class Changes {
 		}
 	}
 
+	/** @return array{string, string} where a kind lives in the schema, and where its fields do: `[section, inner]` */
+	public static function section( bool $global ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.globalFound -- Match the file's other parameters.
+		return $global ? array( 'globals', 'fields' ) : array( 'collections', 'columns' );
+	}
+
 	/** @param list<list<?string|true>> $keys */
 	public static function prefixed( string $prefix, array $keys ): array {
 		return array_map( static fn ( array $key ): array => is_string( $key[0] ) ? array( $prefix . $key[0], ...array_slice( $key, 1 ) ) : array( $prefix, ...$key ), $keys );
@@ -445,7 +450,7 @@ final class Changes {
 	public static function fold( array $state, array $changes ): array {
 		foreach ( $changes as $change ) {
 			$global            = isset( $change['global'] );
-			[$section, $inner] = $global ? array( 'globals', 'fields' ) : array( 'collections', 'columns' );
+			[$section, $inner] = self::section( $global );
 			$kind              = $change[ $global ? 'global' : 'kind' ];
 			switch ( $change['op'] ) {
 				case 'addField':

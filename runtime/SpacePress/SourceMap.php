@@ -20,26 +20,14 @@ final class SourceMap {
 	public static function format_error_stack( JsError $error ): string {
 		$header = Js::str( $error );
 		$trace  = $error->getTrace();
-		$frames = array();
-
 		// The throw/construction site ($file:$line) executes inside $trace[0]['function'].
-		$frames[] = array(
+		$site = array(
 			'file'     => $error->getFile(),
 			'line'     => $error->getLine(),
 			'function' => self::enclosing_function( $trace, 0 ),
 		);
-		$count    = count( $trace );
-		for ( $i = 0; $i < $count; $i++ ) {
-			if ( isset( $trace[ $i ]['file'], $trace[ $i ]['line'] ) ) {
-				$frames[] = array(
-					'file'     => (string) $trace[ $i ]['file'],
-					'line'     => (int) $trace[ $i ]['line'],
-					'function' => self::enclosing_function( $trace, $i + 1 ),
-				);
-			}
-		}
 
-		return self::format_frames( $header, $frames );
+		return self::format_frames( $header, array( $site, ...self::frames( $trace ) ) );
 	}
 
 	/**
@@ -49,6 +37,16 @@ final class SourceMap {
 	 * @param list<array<string, mixed>> $trace
 	 */
 	public static function format_trace_stack( string $header, array $trace ): string {
+		return self::format_frames( $header, self::frames( $trace ) );
+	}
+
+	/**
+	 * The trace's frames that have a file and line, each with the function it runs in.
+	 *
+	 * @param list<array<string, mixed>> $trace
+	 * @return list<array{file: string, line: int, function: string}>
+	 */
+	private static function frames( array $trace ): array {
 		$frames = array();
 		$count  = count( $trace );
 		for ( $i = 0; $i < $count; $i++ ) {
@@ -61,7 +59,7 @@ final class SourceMap {
 			}
 		}
 
-		return self::format_frames( $header, $frames );
+		return $frames;
 	}
 
 	/**

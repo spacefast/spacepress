@@ -602,7 +602,8 @@ final class App {
 		}
 	}
 
-	private static function parse_body( string $body ): mixed {
+	/** A request body as JSON: an empty one is an empty object; invalid JSON is a 400. */
+	public static function parse_body( string $body ): mixed {
 		if ( trim( $body ) === '' ) {
 			return array();
 		}

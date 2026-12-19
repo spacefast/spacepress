@@ -35,7 +35,7 @@ final class Lock {
 		}
 		if ( $spec['taxonomy'] ?? false ) {
 			$meta = $connection->wpdb()->termmeta;
-			$uid  = $connection->run( "SELECT meta_value FROM `$meta` WHERE term_id = ? AND meta_key = '_sp_uid' FOR UPDATE", array( $pk ) )[0]['meta_value'] ?? null;
+			$uid  = $connection->run( "SELECT meta_value FROM `$meta` WHERE term_id = ? AND meta_key = ? FOR UPDATE", array( $pk, \SpacePress\Wp\WpPostStore::UID_META ) )[0]['meta_value'] ?? null;
 			return null === $uid || '' === $uid ? null : (string) $uid;
 		}
 		if ( Trash::postBacked( $spec ) ) {

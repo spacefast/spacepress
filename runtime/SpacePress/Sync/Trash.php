@@ -23,8 +23,6 @@ use function SpacePress\db;
  */
 final class Trash {
 
-	private const UID_META = '_sp_uid';
-
 	public static function postBacked( array $spec ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return ( ( $spec['editor'] ?? true ) || ( $spec['commerce'] ?? null ) === 'product' ) && isset( $spec['wp']['postType'] );
 	}
@@ -38,7 +36,7 @@ final class Trash {
 		$rows = Plugin::instance()->connection()->run(
 			"SELECT p.ID, m.meta_value AS uid FROM `{$wpdb->posts}` p JOIN `{$wpdb->postmeta}` m ON m.post_id = p.ID AND m.meta_key = ?"
 			. " WHERE p.post_type = ? AND p.post_status = 'trash' AND p.ID > ? ORDER BY p.ID LIMIT $limit",
-			array( self::UID_META, $spec['wp']['postType'], $after ),
+			array( \SpacePress\Wp\WpPostStore::UID_META, $spec['wp']['postType'], $after ),
 		);
 
 		return array_column( $rows, 'uid', 'ID' );
@@ -94,7 +92,7 @@ final class Trash {
 		$id         = $connection->run(
 			"SELECT p.ID FROM `{$wpdb->posts}` p JOIN `{$wpdb->postmeta}` m ON m.post_id = p.ID AND m.meta_key = ? AND m.meta_value = ?"
 			. " WHERE p.post_type = ? AND p.post_status = 'trash' LIMIT 1 FOR UPDATE",
-			array( self::UID_META, $uid, $spec['wp']['postType'] ),
+			array( \SpacePress\Wp\WpPostStore::UID_META, $uid, $spec['wp']['postType'] ),
 		)[0]['ID'] ?? null;
 
 		return null === $id ? null : (int) $id;

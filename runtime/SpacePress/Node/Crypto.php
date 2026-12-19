@@ -41,8 +41,8 @@ final class Crypto {
 			'subtle'          => $webcrypto->member( 'subtle' ),
 			'createHash'      => static fn ( mixed $algorithm = JsUndefined::Value ): Hash
 				=> new Hash( self::digest_name( $algorithm ) ),
-			'createHmac'      => static fn ( mixed $algorithm = JsUndefined::Value, mixed $key = JsUndefined::Value ): Hash
-				=> new Hash( self::digest_name( $algorithm, true ), self::key( $key ), true ),
+			'createHmac'      => static fn ( mixed $algorithm = JsUndefined::Value, mixed $key = JsUndefined::Value, mixed $options = JsUndefined::Value ): Hash
+				=> new Hash( self::digest_name( $algorithm, true ), self::key( $key, $options ), true ),
 			'hash'            => self::one_shot_hash( ... ),
 			'randomBytes'     => self::random_bytes_export( ... ),
 			'randomInt'       => self::random_int_export( ... ),
@@ -75,7 +75,10 @@ final class Crypto {
 		if ( JsUndefined::Value === $encoding ) {
 			$encoding = 'hex';
 		}
-		$output = Buffer::encoding( $encoding );
+		if ( ! is_string( $encoding ) ) {
+			throw JsError::node( 'The "outputEncoding" argument must be of type string', 'TypeError', 'ERR_INVALID_ARG_TYPE' );
+		}
+		$output = '' === $encoding ? 'utf8' : Buffer::encoding( $encoding );
 		if ( 'buffer' !== $encoding && null === $output ) {
 			throw JsError::node( 'Invalid outputEncoding', 'TypeError', 'ERR_INVALID_ARG_VALUE' );
 		}
@@ -105,8 +108,20 @@ final class Crypto {
 		);
 	}
 
-	private static function key( mixed $value ): string {
-		return self::bounded( $value instanceof KeyObject ? $value->secretBytes() : Buffer::bytes( $value, 'key' ) );
+	private static function key( mixed $value, mixed $options = JsUndefined::Value ): string {
+		if ( $value instanceof KeyObject ) {
+			return self::bounded( $value->secretBytes() );
+		}
+		if ( is_string( $value ) && $options instanceof JsObject ) {
+			$encoding = Js::dynamicGet( $options, 'encoding' );
+			if ( ! in_array( $encoding, array( JsUndefined::Value, null, '' ), true ) ) {
+				if ( ! is_string( $encoding ) ) {
+					throw JsError::node( 'The "options.encoding" property must be of type string', 'TypeError', 'ERR_INVALID_ARG_TYPE' );
+				}
+				$value = Buffer::decode( $value, Buffer::knownEncoding( $encoding ) );
+			}
+		}
+		return self::bounded( Buffer::bytes( $value, 'key' ) );
 	}
 
 	private static function bounded( string $bytes ): string {

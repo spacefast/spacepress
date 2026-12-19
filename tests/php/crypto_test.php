@@ -53,6 +53,15 @@ $code = static function (callable $f): string {
         return $e->jsName . ($e->node_code === null ? '' : ' ' . $e->node_code) . ': ' . $e->getMessage();
     }
 };
+eq('HMAC string keys honor and validate options.encoding', [
+    $crypto->call('createHmac', ['sha256', '6162', new \SpacePress\JsObject(['encoding' => 'hex'])])->update('x')->digest('hex'),
+    $code(fn () => $crypto->call('createHmac', ['sha256', 'ab', new \SpacePress\JsObject(['encoding' => 1])])),
+    $code(fn () => $crypto->call('createHmac', ['sha256', 'ab', new \SpacePress\JsObject(['encoding' => 'bogus'])])),
+], [
+    'cfd873599cd98909c62b6511edae048414fdb85e4eb04f8fd82e69270f43e397',
+    'TypeError ERR_INVALID_ARG_TYPE: The "options.encoding" property must be of type string',
+    'TypeError ERR_UNKNOWN_ENCODING: Unknown encoding: bogus',
+]);
 eq('a missing or blank process.env key is crypto_key_unavailable; bad inputs throw as Node does',
     [
         $code(fn () => Crypto::envKey('MISSING')),
@@ -71,11 +80,23 @@ eq('a one-shot digest enforces the same byte limit and output-before-input valid
     $crypto->call('hash', ['sha256', str_repeat('é', intdiv(Crypto::MAX_DATA, 2))]),
     $code(fn () => $crypto->call('hash', ['sha256', str_repeat('x', Crypto::MAX_DATA + 1)])),
     $code(fn () => $crypto->call('hash', [null, null, 'unknown'])),
+    $code(fn () => $crypto->call('hash', ['sha256', 'x', null])),
     $code(fn () => $crypto->call('hash', ['bad-algorithm', null])),
     $code(fn () => $crypto->call('hash', ['sha256', new \SpacePress\JsArrayBuffer('')])),
 ], [hash('sha256', str_repeat('é', intdiv(Crypto::MAX_DATA, 2))), 'crypto_input_too_large',
-    'TypeError ERR_INVALID_ARG_VALUE: Invalid outputEncoding', 'Error: Digest method not supported',
+    'TypeError ERR_INVALID_ARG_VALUE: Invalid outputEncoding',
+    'TypeError ERR_INVALID_ARG_TYPE: The "outputEncoding" argument must be of type string', 'Error: Digest method not supported',
     'TypeError ERR_INVALID_ARG_TYPE: The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView']);
+$raw_hash = $crypto->call('hash', ['sha256', 'x', '']);
+eq('an empty one-shot hash output encoding returns the UTF-8 digest string', [
+    gettype($raw_hash),
+    \SpacePress\Js::length($raw_hash),
+    bin2hex($raw_hash),
+], [
+    'string',
+    32,
+    '2d711642efbfbd26efbfbd4401627cefbfbdefbfbdefbfbd32efbfbdefbfbd530fefbfbdefbfbd3cefbfbdefbfbd0225efbfbd17efbfbd1a48efbfbd',
+]);
 Env::isolate([]);
 
 $from = static fn (string $text) => Module::get('buffer')->member('Buffer')->invoke('from', [$text]);
@@ -100,6 +121,23 @@ $key_file = tmpfile();
 openssl_pkey_export(openssl_pkey_new(['private_key_bits' => 1024, 'private_key_type' => OPENSSL_KEYTYPE_RSA]), $fixture_key);
 fwrite($key_file, $fixture_key);
 $fixture_uri = 'file://' . stream_get_meta_data($key_file)['uri'];
+$finished_sign_invalid = $crypto->call('createSign', ['sha256']);
+$finished_sign_invalid->invoke('sign', [$fixture_key]);
+$finished_sign_valid = $crypto->call('createSign', ['sha256']);
+$finished_sign_valid->invoke('sign', [$fixture_key]);
+eq('Sign.update validates new data before reporting finalized state', [
+    $code(fn () => $finished_sign_invalid->invoke('update', [null])),
+    $code(fn () => $finished_sign_valid->invoke('update', ['valid'])),
+], [
+    'TypeError ERR_INVALID_ARG_TYPE: The "data" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView',
+    'Error ERR_CRYPTO_INVALID_STATE: Not initialised',
+]);
+$one_shot_signature = $crypto->call('sign', ['sha256', 'data', $fixture_key]);
+$fixture_public = $crypto->call('createPublicKey', [$fixture_key]);
+eq('one-shot signatures accept UTF-8 string data like streaming signatures', [
+    $crypto->call('verify', ['sha256', 'data', $fixture_public, $one_shot_signature]),
+    $crypto->call('verify', ['sha256', $from('data'), $fixture_public, $one_shot_signature]),
+], [true, true]);
 eq('KeyObject imports refuse file URIs', [
     $code(fn () => $crypto->call('createPrivateKey', [$fixture_uri])),
     $code(fn () => $crypto->call('createPublicKey', [new \SpacePress\JsObject(['key' => $fixture_uri, 'format' => 'pem'])])),
@@ -114,5 +152,26 @@ eq('a digest is finalized once, as in Node', $code(function () use ($crypto) {
     $h->digest();
     $h->digest();
 }), 'Error ERR_CRYPTO_HASH_FINALIZED: Digest already called');
+eq('Hash.update rejects odd-length hex while retaining even-length input', [
+    $code(fn () => $crypto->call('createHash', ['sha256'])->update('a', 'hex')),
+    $code(fn () => $crypto->call('createHash', ['sha256'])->update('aa', 'hex')),
+], ['TypeError ERR_INVALID_ARG_VALUE: Hex input must contain an even number of characters', 'ok']);
+eq('Sign.update rejects odd-length hex while retaining even-length input', [
+    $code(fn () => $crypto->call('createSign', ['sha256'])->invoke('update', ['a', 'hex'])),
+    $code(fn () => $crypto->call('createSign', ['sha256'])->invoke('update', ['aa', 'hex'])),
+], ['TypeError ERR_INVALID_ARG_VALUE: Hex input must contain an even number of characters', 'ok']);
+
+$gcm = $crypto->call('createCipheriv', [
+    'aes-128-gcm',
+    \SpacePress\Node\Buffer::wrap(str_repeat("\0", 16)),
+    \SpacePress\Node\Buffer::wrap(str_repeat("\0", 12)),
+]);
+$gcm_update = $gcm->update('hello');
+$gcm_final = $gcm->final();
+eq('AES-GCM encryption streams ciphertext from update before finalizing the tag', [
+    bin2hex($gcm_update->bytes()),
+    bin2hex($gcm_final->bytes()),
+    bin2hex($gcm->getAuthTag()->bytes()),
+], ['6bedb6a20f', '', 'fc05f3475d29034caa1cc8fa3628c39f']);
 
 finish('crypto');

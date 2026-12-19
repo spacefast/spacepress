@@ -1,7 +1,8 @@
-import { Notice, Spinner } from "@wordpress/ui";
+import { Spinner } from "@wordpress/ui";
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { formatErrorMessage, type SpacepressAdminClient } from "../client.js";
+import { AlertNotice } from "./ui.js";
 
 export type LoadState<T> =
   | { kind: "loading" }
@@ -64,14 +65,9 @@ export function useAdminClient(): SpacepressAdminClient {
 export function LoadingState({ state }: { state: LoadState<unknown> }) {
   if (state.kind === "error") {
     return (
-      <Notice.Root
-        intent="error"
-        icon={null}
-        role="alert"
-        className="sp-ui-notice sp-ui-notice-error"
-      >
+      <AlertNotice intent="error">
         <span>{state.message}</span>
-      </Notice.Root>
+      </AlertNotice>
     );
   }
   return (

@@ -7,13 +7,12 @@ import {
   Input,
   InputControl,
   Link,
-  Notice,
   SearchableChipSelectControl,
   Select,
   Textarea,
   TextareaControl,
 } from "@wordpress/ui";
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { buttonProps } from "./buttonProps.js";
 import { formatErrorMessage } from "../client.js";
@@ -21,6 +20,7 @@ import {
   EditingObjects,
   allowed,
   defaults,
+  isRow,
   postStatusLabel,
   object,
   safeHref,
@@ -33,6 +33,7 @@ import {
 } from "../model.js";
 import { useAdminClient, useAsyncLoad } from "./context.js";
 import { DateTimeField } from "./DateTimeField.js";
+import { AlertNotice, useLatest } from "./ui.js";
 
 function scalar(v: unknown): string {
   return typeof v === "string" || typeof v === "number" ? String(v) : "";
@@ -61,6 +62,11 @@ export type FieldTree = {
   path?: string;
   role?: string;
 };
+
+/** Create forms check a column's create rule, edit forms its update rule. */
+function canWrite(c: Column, operation: FieldState["operation"], role: string): boolean {
+  return allowed(operation === "create" ? c.create : c.write, role);
+}
 
 function shownFields(
   fields: Columns,
@@ -99,8 +105,7 @@ function draftPaths(
     if (c.type === "json" || c.type === "slug") {
       paths.add(field);
     } else if (c.type === "group") {
-      const row =
-        value != null && typeof value === "object" && !Array.isArray(value) ? object(value) : {};
+      const row = isRow(value) ? value : {};
       draftPaths(
         {
           fields: c.fields,
@@ -138,8 +143,12 @@ function draftPaths(
 /** Retain invalid input only while its field is part of the active document. */
 export function useFieldDrafts(tree?: FieldTree): FieldDrafts {
   const [drafts, setDrafts] = useState(() => new Map<string, string>());
-  const paths = tree ? draftPaths(tree) : undefined;
-  const current = paths ? new Map([...drafts].filter(([p]) => paths.has(p))) : drafts;
+  // Walking the field tree is only needed when there is a draft to prune.
+  let current = drafts;
+  if (tree && drafts.size > 0) {
+    const paths = draftPaths(tree);
+    current = new Map([...drafts].filter(([p]) => paths.has(p)));
+  }
   if (current.size !== drafts.size) setDrafts(current);
   const change = useCallback((path: string, source?: string) => {
     setDrafts((previous) => {
@@ -293,14 +302,9 @@ function ReferenceField({
         {column.help || "Search readable records. Clear to remove the reference."}
       </Field.Description>
       {options.kind === "error" ? (
-        <Notice.Root
-          intent="warning"
-          icon={null}
-          role="alert"
-          className="sp-ui-notice sp-ui-notice-warning"
-        >
+        <AlertNotice intent="warning">
           <span>{options.message}</span>
-        </Notice.Root>
+        </AlertNotice>
       ) : null}
     </Field.Root>
   );
@@ -311,21 +315,15 @@ function FileField({
   value,
   onChange,
   disabled,
-  onUploadPendingChange,
 }: {
   column: Column;
   value: unknown;
   onChange: (v: unknown) => void;
   disabled: boolean;
-  onUploadPendingChange?: (delta: 1 | -1) => void;
 }) {
   const client = useAdminClient();
-  const inheritedUploadPending = useContext(EditingState)?.onUploadPendingChange;
-  const notifyUploadPending = onUploadPendingChange ?? inheritedUploadPending;
-  const notifyUploadPendingRef = useRef(notifyUploadPending);
-  notifyUploadPendingRef.current = notifyUploadPending;
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
+  const notifyUploadPendingRef = useLatest(useContext(EditingState)?.onUploadPendingChange);
+  const onChangeRef = useLatest(onChange);
   const inFlightRef = useRef(0);
   const mountedRef = useRef(true);
   const [busy, setBusy] = useState(false);
@@ -375,24 +373,14 @@ function FileField({
         </p>
       ) : null}
       {state.kind === "error" ? (
-        <Notice.Root
-          intent="warning"
-          icon={null}
-          role="alert"
-          className="sp-ui-notice sp-ui-notice-warning"
-        >
+        <AlertNotice intent="warning">
           <span>{state.message}</span>
-        </Notice.Root>
+        </AlertNotice>
       ) : null}
       {error ? (
-        <Notice.Root
-          intent="error"
-          icon={null}
-          role="alert"
-          className="sp-ui-notice sp-ui-notice-error"
-        >
+        <AlertNotice intent="error">
           <span>{error}</span>
-        </Notice.Root>
+        </AlertNotice>
       ) : null}
       <div className="sp-ui-form-actions">
         <Button
@@ -475,20 +463,16 @@ function JsonField({
   path: string;
 }) {
   const validation = useContext(EditingState)?.validation;
-  const serialized = JSON.stringify(value ?? null);
+  const serialized = useMemo(() => JSON.stringify(value ?? null), [value]);
   const [accepted, setAccepted] = useState(() => ({
     value: serialized,
     source: JSON.stringify(value ?? null, null, 2),
   }));
-  if (accepted.value !== serialized) {
-    setAccepted({
-      value: serialized,
-      source: JSON.stringify(value ?? null, null, 2),
-    });
-  }
-  const source =
-    validation?.drafts.get(path) ??
-    (accepted.value === serialized ? accepted.source : JSON.stringify(value ?? null, null, 2));
+  // Keep the user's own formatting until the value changes from outside.
+  const formatted =
+    accepted.value === serialized ? accepted.source : JSON.stringify(value ?? null, null, 2);
+  if (accepted.value !== serialized) setAccepted({ value: serialized, source: formatted });
+  const source = validation?.drafts.get(path) ?? formatted;
   const invalid = validation?.drafts.has(path) ?? false;
   return (
     <Field.Root className="sp-ui-field sp-ui-json">
@@ -672,17 +656,20 @@ function FieldInput({
   role: string;
   path: string;
 }) {
-  const valueRef = useRef(value);
-  valueRef.current = value;
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
-  const writable = (col: Column) => allowed(operation === "create" ? col.create : col.write, role);
+  const valueRef = useLatest<unknown>(value);
+  const onChangeRef = useLatest(onChange);
+  const writable = (col: Column) => canWrite(col, operation, role);
+  // Row edits read the latest value, not this render's, so quick edits never drop each other.
+  const commit = (next: unknown) => {
+    valueRef.current = next;
+    onChangeRef.current(next);
+  };
 
   if (c.reference || c.type === "media") {
     return <ReferenceField column={c} value={value} onChange={onChange} disabled={disabled} />;
   }
   if (c.type === "group") {
-    const row = value && typeof value === "object" && !Array.isArray(value) ? object(value) : {};
+    const row = isRow(value) ? value : {};
     const persisted =
       editing && value != null && !(typeof value === "object" && objects.isNew(value));
     return (
@@ -694,17 +681,11 @@ function FieldInput({
           fields={c.fields}
           values={row}
           onChange={(key, v) => {
-            const latestRow =
-              valueRef.current &&
-              typeof valueRef.current === "object" &&
-              !Array.isArray(valueRef.current)
-                ? object(valueRef.current)
-                : {};
+            const latestRow = isRow(valueRef.current) ? valueRef.current : {};
             const next = { ...latestRow, [key]: v };
             objects.replace(latestRow, next);
             if (!persisted) objects.mark(next);
-            valueRef.current = next;
-            onChangeRef.current(next);
+            commit(next);
           }}
           editing={persisted}
           disabled={disabled}
@@ -715,6 +696,8 @@ function FieldInput({
   if (c.type === "repeater" || c.type === "blocks" || c.type === "mediaList") {
     const rows: unknown[] = Array.isArray(value) ? value : [];
     const layouts = Object.keys(c.layouts);
+    const latestRows = (): unknown[] => (Array.isArray(valueRef.current) ? valueRef.current : []);
+    const isObject = (item: unknown): item is object => item !== null && typeof item === "object";
     return (
       <Fieldset.Root className="sp-ui-fieldset">
         <Fieldset.Legend className="sp-ui-fieldset-title">{c.label}</Fieldset.Legend>
@@ -723,53 +706,41 @@ function FieldInput({
           const row = c.type === "mediaList" ? {} : object(item);
           const layout = text(row.layout) ?? layouts[0] ?? "";
           const nestedFields = c.type === "blocks" ? (c.layouts[layout] ?? {}) : c.fields;
-          const persisted =
-            editing && !(item !== null && typeof item === "object" && objects.isNew(item));
-          const itemObjectKey =
-            item !== null && typeof item === "object" ? objects.key(item) : undefined;
-          const resolveCurrentIndex = (latestRows: unknown[]) => {
+          const persisted = editing && !(isObject(item) && objects.isNew(item));
+          const itemObjectKey = isObject(item) ? objects.key(item) : undefined;
+          // This item's place in the latest rows (rows above it may have been removed), or -1.
+          const resolveCurrentIndex = (current: unknown[]) => {
             if (itemObjectKey !== undefined) {
-              return latestRows.findIndex(
-                (r) => r !== null && typeof r === "object" && objects.key(r) === itemObjectKey,
-              );
+              return current.findIndex((r) => isObject(r) && objects.key(r) === itemObjectKey);
             }
-            return index < latestRows.length ? index : -1;
+            return index < current.length ? index : -1;
           };
-          const update = (v: unknown, fresh = false) => {
-            const latestRows: unknown[] = Array.isArray(valueRef.current) ? valueRef.current : [];
-            const currentIndex = resolveCurrentIndex(latestRows);
+          /** Replace this item with what `next` makes of it in the latest rows. */
+          const replaceItem = (next: (currentItem: unknown) => unknown) => {
+            const current = latestRows();
+            const currentIndex = resolveCurrentIndex(current);
             if (currentIndex < 0) return;
-            const currentItem = latestRows[currentIndex];
-            if (v !== null && typeof v === "object") {
-              if (currentItem !== null && typeof currentItem === "object") {
-                objects.replace(currentItem, v);
+            const replacement = next(current[currentIndex]);
+            commit(current.map((r, i) => (i === currentIndex ? replacement : r)));
+          };
+          const update = (v: unknown, fresh = false) =>
+            replaceItem((currentItem) => {
+              if (isObject(v)) {
+                if (isObject(currentItem)) objects.replace(currentItem, v);
+                if (!persisted || fresh) objects.mark(v);
               }
-              if (!persisted || fresh) objects.mark(v);
-            }
-            const nextRows = latestRows.map((r, i) => (i === currentIndex ? v : r));
-            valueRef.current = nextRows;
-            onChangeRef.current(nextRows);
-          };
-          const updateField = (key: string, v: unknown) => {
-            const latestRows: unknown[] = Array.isArray(valueRef.current) ? valueRef.current : [];
-            const currentIndex = resolveCurrentIndex(latestRows);
-            if (currentIndex < 0) return;
-            const currentItem = latestRows[currentIndex];
-            const latestRow =
-              currentItem !== null && typeof currentItem === "object" ? object(currentItem) : {};
-            const nextRow = { ...latestRow, [key]: v };
-            if (currentItem !== null && typeof currentItem === "object") {
-              objects.replace(currentItem, nextRow);
-            }
-            if (!persisted) objects.mark(nextRow);
-            const nextRows = latestRows.map((r, i) => (i === currentIndex ? nextRow : r));
-            valueRef.current = nextRows;
-            onChangeRef.current(nextRows);
-          };
-          const itemKey =
-            item !== null && typeof item === "object"
-              ? `${objects.key(item)}:${c.type === "blocks" ? layout : ""}`
-              : String(index);
+              return v;
+            });
+          const updateField = (key: string, v: unknown) =>
+            replaceItem((currentItem) => {
+              const nextRow = { ...(isObject(currentItem) ? object(currentItem) : {}), [key]: v };
+              if (isObject(currentItem)) objects.replace(currentItem, nextRow);
+              if (!persisted) objects.mark(nextRow);
+              return nextRow;
+            });
+          const itemKey = isObject(item)
+            ? `${objects.key(item)}:${c.type === "blocks" ? layout : ""}`
+            : String(index);
           return (
             <div className="sp-ui-repeat-item" key={itemKey}>
               {c.type === "mediaList" ? (
@@ -820,14 +791,9 @@ function FieldInput({
                   {...buttonProps("danger", "compact")}
                   disabled={disabled}
                   onClick={() => {
-                    const latestRows: unknown[] = Array.isArray(valueRef.current)
-                      ? valueRef.current
-                      : [];
-                    const currentIndex = resolveCurrentIndex(latestRows);
-                    if (currentIndex < 0) return;
-                    const nextRows = latestRows.filter((_, i) => i !== currentIndex);
-                    valueRef.current = nextRows;
-                    onChangeRef.current(nextRows);
+                    const current = latestRows();
+                    const currentIndex = resolveCurrentIndex(current);
+                    if (currentIndex >= 0) commit(current.filter((_, i) => i !== currentIndex));
                   }}
                 >
                   Remove {index + 1}
@@ -843,7 +809,6 @@ function FieldInput({
             {...buttonProps("secondary")}
             disabled={disabled}
             onClick={() => {
-              const latestRows: unknown[] = Array.isArray(valueRef.current) ? valueRef.current : [];
               const firstLayout = layouts[0] ?? "";
               const item =
                 c.type === "mediaList"
@@ -855,9 +820,7 @@ function FieldInput({
                       }
                     : defaults(c.fields, writable);
               if (item) objects.mark(item);
-              const nextRows = [...latestRows, item];
-              valueRef.current = nextRows;
-              onChangeRef.current(nextRows);
+              commit([...latestRows(), item]);
             }}
           >
             Add {c.label}
@@ -1024,8 +987,7 @@ export function Fields({
   onUploadPendingChange?: (delta: 1 | -1) => void;
 }) {
   const client = useAdminClient();
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
+  const onChangeRef = useLatest(onChange);
   const inherited = useContext(EditingState);
   const role = roleProp ?? inherited?.role ?? client.role;
   const [local] = useState(() => new EditingObjects());
@@ -1060,9 +1022,7 @@ export function Fields({
           column={c}
           value={values[key]}
           onChange={(v) => onChangeRef.current(key, v)}
-          disabled={
-            disabled || !allowed(state.operation === "create" ? c.create : c.write, state.role)
-          }
+          disabled={disabled || !canWrite(c, state.operation, state.role)}
           editing={editing}
           objects={state.objects}
           operation={state.operation}

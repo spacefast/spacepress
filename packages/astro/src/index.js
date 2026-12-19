@@ -13,9 +13,8 @@
 
 import { z } from "astro/zod";
 
-const API = "/wp-json/spacepress/v1";
-/** The API's largest page (Facade::MAX_LIMIT, Live\Module::MAX_LIST_LIMIT). */
-const PAGE = 100;
+import { API, PAGE, and, env, fetchRenderedContent, nonEmpty } from "./shared.js";
+
 /** Reads one `_live` request may carry (Live\Module::MAX_QUERIES). */
 const BATCH = 20;
 /** The meta key a build-time collection keeps its page tokens under. */
@@ -35,11 +34,6 @@ export class SpacePressError extends Error {
     this.pointer = pointer;
   }
 }
-
-const env = (name) => {
-  const value = globalThis.process?.env?.[name];
-  return typeof value === "string" && value !== "" ? value : undefined;
-};
 
 function base64(text) {
   const bytes = new TextEncoder().encode(text);
@@ -136,24 +130,38 @@ export function connect(options = {}) {
 
 /** A kind as the loaders use it. Built-in WordPress kinds have no field list in the description. */
 function kindInfo(name, kind) {
-  const sp = kind.type !== "builtin";
-  const columns = sp ? kind.columns ?? {} : {};
-  const media = Object.entries(columns).filter(([, c]) => c.type === "media" || c.type === "mediaList").map(([n]) => n);
+  if (kind.type === "builtin") {
+    return {
+      name,
+      key: name,
+      sp: false,
+      route: kind.route,
+      type: kind.type,
+      primaryKey: "id",
+      slug: ["posts", "pages", "categories", "tags"].includes(name) ? "slug" : null,
+      content: null,
+      drafts: name === "posts" || name === "pages",
+      columns: {},
+      relations: {},
+      media: [],
+    };
+  }
+  const columns = kind.columns ?? {};
   return {
     /** The storage name: the facade path, and the name in cache tags and webhook events. */
     name,
     /** The client key: what `_live` and the typed client name the kind by. */
-    key: sp ? kind.key ?? name : name,
-    sp,
+    key: kind.key ?? name,
+    sp: true,
     route: kind.route,
     type: kind.type,
-    primaryKey: sp ? kind.primaryKey : "id",
-    slug: sp ? kind.slug ?? null : ["posts", "pages", "categories", "tags"].includes(name) ? "slug" : null,
-    content: sp ? kind.content ?? null : null,
-    drafts: sp ? Boolean(kind.drafts) : name === "posts" || name === "pages",
+    primaryKey: kind.primaryKey,
+    slug: kind.slug ?? null,
+    content: kind.content ?? null,
+    drafts: Boolean(kind.drafts),
     columns,
-    relations: sp ? kind.relations ?? {} : {},
-    media,
+    relations: kind.relations ?? {},
+    media: Object.entries(columns).filter(([, c]) => c.type === "media" || c.type === "mediaList").map(([n]) => n),
   };
 }
 
@@ -170,14 +178,6 @@ function withOf(info, options) {
   const out = {};
   if (info.sp && options.media !== false) for (const m of info.media) out[m] = true;
   return { ...out, ...(options.with ?? {}) };
-}
-
-const nonEmpty = (o) => o && Object.keys(o).length > 0;
-
-/** Every filter given, ANDed: the loader's own `where` holds for every read. */
-function and(...filters) {
-  const parts = filters.filter(nonEmpty);
-  return parts.length === 0 ? {} : parts.length === 1 ? parts[0] : { AND: parts };
 }
 
 /** The `where` every read of the collection starts from: the options' own, published rows only by default. */
@@ -214,41 +214,26 @@ function listQuery(q) {
 
 /** Core's rendered HTML of a post kind's content (blocks, shortcodes and embeds run by WordPress), by id. */
 async function renderedHtml(connection, info, ids) {
-  const out = new Map();
-  if (!info.content || !info.route || info.type !== "post" || ids.length === 0) return out;
-  for (let i = 0; i < ids.length; i += PAGE) {
-    const chunk = ids.slice(i, i + PAGE);
-    const q = new URLSearchParams({
-      rest_route: info.route,
-      where: JSON.stringify({ [info.primaryKey]: { in: chunk } }),
-      _fields: "id,content",
-      per_page: String(PAGE),
-    });
-    const items = await connection.request("GET", `/?${q}`);
-    for (const item of Array.isArray(items) ? items : []) {
-      if (typeof item?.content?.rendered === "string") out.set(item.id, item.content.rendered);
-    }
-  }
-  return out;
+  if (!info.content || !info.route || info.type !== "post" || ids.length === 0) return new Map();
+  return fetchRenderedContent(connection, info.route, info.primaryKey, ids);
 }
+
+/** One page of a kind's facade list. */
+const listPage = (connection, info, query) =>
+  connection.request("GET", `${API}/${encodeURIComponent(info.name)}${listQuery(query)}`);
 
 /** The cache tags of a row: `<kind>:<id>`, and the same for each row and media item loaded through `with`. */
 function rowTags(info, row) {
   const tags = [`${info.name}:${row[info.primaryKey]}`];
+  const add = (prefix, value) => {
+    for (const v of Array.isArray(value) ? value : [value]) {
+      if (v && typeof v === "object" && v.id !== undefined) tags.push(`${prefix}:${v.id}`);
+    }
+  };
   for (const [field, rel] of Object.entries(info.relations)) {
-    const value = row[field];
-    const target = rel?.collection;
-    if (!target) continue;
-    for (const v of Array.isArray(value) ? value : [value]) {
-      if (v && typeof v === "object" && v.id !== undefined) tags.push(`${target}:${v.id}`);
-    }
+    if (rel?.collection) add(rel.collection, row[field]);
   }
-  for (const field of info.media) {
-    const value = row[field];
-    for (const v of Array.isArray(value) ? value : [value]) {
-      if (v && typeof v === "object" && v.id !== undefined) tags.push(`media:${v.id}`);
-    }
-  }
+  for (const field of info.media) add("media", row[field]);
   return tags;
 }
 
@@ -262,17 +247,21 @@ function rowTags(info, row) {
  * @param {import("./index.d.ts").SpacePressLoaderOptions} [options]
  */
 export function spLoader(kind, options = {}) {
+  // One connection per loader: with a custom `fetch`, connect() does not share one, and a new
+  // one would describe the site again. A throw (no SP_URL) is not kept, so the next call retries.
+  let conn;
+  const connected = () => (conn ??= connect(options));
   return {
     name: "@spacepress/astro",
     async createSchema() {
-      const connection = connect(options);
+      const connection = connected();
       const info = await connection.kind(kind);
       const { kinds } = await connection.describe();
       const fields = rowFields(info, kinds, withOf(info, options));
-      return { schema: zodRow(fields), types: `export type Entry = ${tsRow(fields)};\n` };
+      return { schema: zodRow(fields), types: entryType(fields) };
     },
     async load(context) {
-      const connection = connect(options);
+      const connection = connected();
       const info = await connection.kind(kind);
       if (!info.sp && nonEmpty(options.with)) throw builtinFilter(info);
       if (info.sp && nonEmpty(options.query)) throw new Error("@spacepress/astro: `query` is for WordPress's own kinds; a SpacePress kind takes `where`");
@@ -339,7 +328,7 @@ async function readAll(connection, info, options) {
   const rows = [];
   const size = pageSize(options);
   for (let offset = 0; ; offset += size) {
-    const page = await connection.request("GET", `${API}/${encodeURIComponent(info.name)}${listQuery({ limit: size, offset, core: { orderby: "id", order: "asc", ...options.query } })}`);
+    const page = await listPage(connection, info, { limit: size, offset, core: { orderby: "id", order: "asc", ...options.query } });
     rows.push(...(page.data ?? []));
     if (!page.cursor || (page.data ?? []).length === 0) return rows;
   }
@@ -425,8 +414,8 @@ async function syncPages(connection, info, query, saved, store, options) {
     }
     pages = next;
   }
-  const kept = pages.filter((p) => !rows.has(p)).flatMap((p) => p.ids);
-  return { rows: pages.filter((p) => rows.has(p)).flatMap((p) => rows.get(p)), kept, pages, unchanged: pages.filter((p) => !rows.has(p)).length };
+  const unchanged = pages.filter((p) => !rows.has(p));
+  return { rows: pages.filter((p) => rows.has(p)).flatMap((p) => rows.get(p)), kept: unchanged.flatMap((p) => p.ids), pages, unchanged: unchanged.length };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -567,9 +556,11 @@ function tsRow(fields) {
   return `{\n${[...lines, "[key: string]: unknown;"].join("\n").replace(/^/gm, "  ")}\n}`;
 }
 
+const entryType = (fields) => `export type Entry = ${tsRow(fields)};\n`;
+
 /** The TypeScript type Astro writes for the collection's entries (createSchema().types). */
 export function tsTypes(info, options = {}, kinds = {}) {
-  return `export type Entry = ${tsRow(rowFields(info, kinds, withOf(info, options)))};\n`;
+  return entryType(rowFields(info, kinds, withOf(info, options)));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -602,19 +593,24 @@ export function spLiveLoader(kindOrOptions, maybeOptions) {
     };
   };
   const fail = (e) => ({ error: e instanceof Error ? e : new Error(String(e)) });
+  // The loader's `with`, plus the filter's own.
+  const liveWith = (info, w) => withOf(info, { ...options, with: { ...options.with, ...w } });
+  // See spLoader: one connection per loader, so a custom `fetch` describes the site once.
+  let conn;
+  const connected = () => (conn ??= connect(options));
   return {
     name: "@spacepress/astro/live",
     async loadCollection({ filter }) {
       try {
         const { kind, rest } = pick(filter);
-        const connection = connect(options);
+        const connection = connected();
         const info = await connection.kind(kind);
         const { where, with: w, rendered, query: core, ...list } = rest;
         if (!info.sp && (nonEmpty(w) || nonEmpty(options.with) || list.orderBy !== undefined)) throw builtinFilter(info);
         const query = info.sp
-          ? { ...list, where: whereOf(info, options, where), with: withOf(info, { ...options, with: { ...options.with, ...w } }) }
+          ? { ...list, where: whereOf(info, options, where), with: liveWith(info, w) }
           : { ...list, where: whereOf(info, options, where), core: { ...options.query, ...core } };
-        const page = await connection.request("GET", `${API}/${encodeURIComponent(info.name)}${listQuery(query)}`);
+        const page = await listPage(connection, info, query);
         const rows = page.data ?? [];
         const html = rendered ?? options.rendered === "always" ? await renderedHtml(connection, info, rows.map((r) => r[info.primaryKey])) : new Map();
         const entries = rows.map((row) => toEntry(info, row, html.get(row[info.primaryKey])));
@@ -626,7 +622,7 @@ export function spLiveLoader(kindOrOptions, maybeOptions) {
     async loadEntry({ filter }) {
       try {
         const { kind, rest } = pick(filter);
-        const connection = connect(options);
+        const connection = connected();
         const info = await connection.kind(kind);
         const { id, where, with: w, ...fields } = rest;
         const match = and(where, fields);
@@ -639,16 +635,14 @@ export function spLiveLoader(kindOrOptions, maybeOptions) {
             const numeric = info.columns[field]?.type === "integer";
             byId = { [field]: numeric && /^\d+$/.test(String(id)) ? Number(id) : String(id) };
           }
-          query = { where: whereOf(info, options, and(byId, match)), with: withOf(info, { ...options, with: { ...options.with, ...w } }), limit: 1 };
+          query = { where: whereOf(info, options, and(byId, match)), with: liveWith(info, w), limit: 1 };
         } else {
           // Core's own filters: `slug` or `include`, and the `query` option's.
           if (nonEmpty(match) || nonEmpty(w)) throw builtinFilter(info);
-          const byId = /^\d+$/.test(String(id)) && (typeof options.id !== "string" || options.id === "id") && !info.slug
-            ? { include: String(id) }
-            : info.slug && options.id !== "id" ? { slug: String(id) } : { include: String(id) };
+          const byId = info.slug && options.id !== "id" ? { slug: String(id) } : { include: String(id) };
           query = { where: whereOf(info, options), core: { ...options.query, ...byId }, limit: 1 };
         }
-        const page = await connection.request("GET", `${API}/${encodeURIComponent(info.name)}${listQuery(query)}`);
+        const page = await listPage(connection, info, query);
         const row = (page.data ?? [])[0];
         if (row === undefined) return undefined;
         const html = options.rendered === "never" ? new Map() : await renderedHtml(connection, info, [row[info.primaryKey]]);

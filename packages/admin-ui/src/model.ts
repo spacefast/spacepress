@@ -124,8 +124,13 @@ export function text(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+/** The runtime-supplied `author` column of a WordPress post kind. */
+export function hasSystemAuthor(c: Collection) {
+  return c.columns.author?.system && c.columns.author.generated;
+}
+
 export function hasPostAuthor(c: Collection) {
-  return c.kindType === "post" && c.columns.author?.system && c.columns.author.generated;
+  return c.kindType === "post" && hasSystemAuthor(c);
 }
 
 export function isAuthorId(value: unknown): value is number {
@@ -226,25 +231,7 @@ export function columns(value: unknown): Columns {
   );
 }
 
-function parseKindUi(value: unknown): KindUi | undefined {
-  if (!isRow(value)) return undefined;
-  const ui: KindUi = {};
-  const icon = text(value.icon);
-  if (icon) ui.icon = icon;
-  const singular = text(value.singularLabel);
-  if (singular) ui.singularLabel = singular;
-  const description = text(value.description);
-  if (description) ui.description = description;
-  const group = text(value.group);
-  if (group) ui.group = group;
-  const defaultColumns = strings(value.defaultColumns);
-  if (defaultColumns.length) ui.defaultColumns = defaultColumns;
-  if (value.hidden === true) ui.hidden = true;
-  return Object.keys(ui).length ? ui : undefined;
-}
-
-function parseGlobalUi(value: unknown): GlobalUi | undefined {
-  if (!isRow(value)) return undefined;
+function parseBaseUi(value: Row): GlobalUi {
   const ui: GlobalUi = {};
   const icon = text(value.icon);
   if (icon) ui.icon = icon;
@@ -253,7 +240,25 @@ function parseGlobalUi(value: unknown): GlobalUi | undefined {
   const group = text(value.group);
   if (group) ui.group = group;
   if (value.hidden === true) ui.hidden = true;
+  return ui;
+}
+
+function nonEmptyUi<T extends object>(ui: T): T | undefined {
   return Object.keys(ui).length ? ui : undefined;
+}
+
+function parseKindUi(value: unknown): KindUi | undefined {
+  if (!isRow(value)) return undefined;
+  const ui: KindUi = parseBaseUi(value);
+  const singular = text(value.singularLabel);
+  if (singular) ui.singularLabel = singular;
+  const defaultColumns = strings(value.defaultColumns);
+  if (defaultColumns.length) ui.defaultColumns = defaultColumns;
+  return nonEmptyUi(ui);
+}
+
+function parseGlobalUi(value: unknown): GlobalUi | undefined {
+  return isRow(value) ? nonEmptyUi(parseBaseUi(value)) : undefined;
 }
 
 export function parseSchema(value: unknown): Schema {
@@ -368,6 +373,8 @@ export function collectionListColumns(c: Collection, role: string, isNative: boo
   };
 }
 
+export const DATE_COLUMN_TYPES: ReadonlySet<string> = new Set(["date", "timestamp", "datetime"]);
+
 const HEAVY_COLUMN_TYPES = new Set([
   "richText",
   "blocks",
@@ -404,7 +411,7 @@ export function defaultListColumns(c: Collection, titleField: string, isNative =
       ? "_modified"
       : ["updatedAt", "publishedAt", "createdAt"].find((key) =>
           candidates.some(([id, col]) =>
-            id === key && ["date", "timestamp", "datetime"].includes(col.type)),
+            id === key && DATE_COLUMN_TYPES.has(col.type)),
         );
     return [
       ...(candidates.some(([id]) => id === "status") ? ["status"] : []),
@@ -416,7 +423,7 @@ export function defaultListColumns(c: Collection, titleField: string, isNative =
     if (id === c.slug || id === "slug") return 1;
     if (col.options.length > 0 || col.type === "enum") return 2;
     if (col.type === "boolean") return 3;
-    if (col.type === "date" || col.type === "timestamp" || col.type === "datetime") return 4;
+    if (DATE_COLUMN_TYPES.has(col.type)) return 4;
     if (col.reference) return 5;
     if (
       col.type === "integer" ||
@@ -464,14 +471,8 @@ const NAMED_ENTITIES: Record<string, string> = {
 export function decodeHtmlEntities(input: string): string {
   if (!input.includes("&")) return input;
   return input.replace(/&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z]+));/gi, (match, hex, dec, name) => {
-    if (hex) {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : match;
-    }
-    if (dec) {
-      const code = Number.parseInt(dec, 10);
+    const code = hex ? Number.parseInt(hex, 16) : dec ? Number.parseInt(dec, 10) : undefined;
+    if (code !== undefined) {
       return Number.isFinite(code) && code > 0 && code <= 0x10ffff
         ? String.fromCodePoint(code)
         : match;
@@ -484,6 +485,11 @@ export function decodeHtmlEntities(input: string): string {
 }
 
 const ROLE_ORDER = ["guest", "subscriber", "author", "editor", "admin"];
+
+/** True when `rule` names a role (or the contributor grant) rather than a row-dependent rule. */
+export function isRoleRule(rule: unknown): boolean {
+  return typeof rule === "string" && (rule === "contributor" || ROLE_ORDER.includes(rule));
+}
 
 export function postStatusLabel(value: string): string {
   return value === "pending" ? "Pending review" : label(value);
@@ -523,6 +529,7 @@ export function visible(where: Row | undefined, values: Row): boolean {
     const actual = values[key];
     if (expected && typeof expected === "object" && !Array.isArray(expected)) {
       return Object.entries(expected).every(([op, v]) => {
+        const numbers = typeof actual === "number" && typeof v === "number";
         switch (op) {
           case "eq":
             return actual === v;
@@ -537,13 +544,13 @@ export function visible(where: Row | undefined, values: Row): boolean {
           case "isNotNull":
             return (actual != null) === v;
           case "gt":
-            return typeof actual === "number" && typeof v === "number" && actual > v;
+            return numbers && actual > v;
           case "gte":
-            return typeof actual === "number" && typeof v === "number" && actual >= v;
+            return numbers && actual >= v;
           case "lt":
-            return typeof actual === "number" && typeof v === "number" && actual < v;
+            return numbers && actual < v;
           case "lte":
-            return typeof actual === "number" && typeof v === "number" && actual <= v;
+            return numbers && actual <= v;
           default:
             return false;
         }

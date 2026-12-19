@@ -1,5 +1,5 @@
 import { arrowLeft } from "@wordpress/icons";
-import { Button, Icon, Link, ButtonLink, Notice, Text } from "@wordpress/ui";
+import { Button, Icon, ButtonLink, Text } from "@wordpress/ui";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { buttonProps } from "./buttonProps.js";
@@ -10,6 +10,7 @@ import {
 } from "../model.js";
 import { DocumentForm, DocumentHeader, type DocumentChangeHandle } from "./DocumentForm.js";
 import { LoadingState, useAdminClient, useAsyncLoad, type LoadState } from "./context.js";
+import { AlertNotice, OverviewCard, PageHeader, isPlainClick } from "./ui.js";
 
 function documentHeader(
   c: Collection,
@@ -39,13 +40,7 @@ function documentHeader(
         {...props}
         href={backHref}
         onClick={(event) => {
-          if (
-            !event.metaKey &&
-            !event.ctrlKey &&
-            !event.shiftKey &&
-            !event.altKey &&
-            event.button === 0
-          ) {
+          if (isPlainClick(event)) {
             event.preventDefault();
             onBack();
           }
@@ -115,12 +110,7 @@ export function CollectionOverview({
 
   return (
     <div className="sp-ui-root sp-ui-page">
-      <header className="sp-ui-header">
-        <div className="sp-ui-header-text">
-          <h1 className="sp-ui-title">Collections</h1>
-          <p className="sp-ui-subtitle">Your app’s content and data.</p>
-        </div>
-      </header>
+      <PageHeader title="Collections" description="Your app’s content and data." />
       <div className="sp-ui-body">
         {state.kind !== "ready" ? (
           <LoadingState state={state} />
@@ -137,31 +127,10 @@ export function CollectionOverview({
                     <span className="sp-ui-card-meta">{Object.keys(c.columns).length} fields</span>
                   </>
                 );
-                return href ? (
-                  <Link
-                    variant="unstyled"
-                    key={c.name}
-                    href={href}
-                    className="sp-ui-card"
-                    onClick={(e) => {
-                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-                        e.preventDefault();
-                        onSelectCollection(c.name);
-                      }
-                    }}
-                  >
+                return (
+                  <OverviewCard key={c.name} href={href} onSelect={() => onSelectCollection(c.name)}>
                     {content}
-                  </Link>
-                ) : (
-                  <Button
-                    variant="unstyled"
-                    key={c.name}
-                    type="button"
-                    className="sp-ui-card"
-                    onClick={() => onSelectCollection(c.name)}
-                  >
-                    {content}
-                  </Button>
+                  </OverviewCard>
                 );
               })}
           </div>
@@ -229,14 +198,9 @@ export function NewDocumentView({
         kindType={c.kindType}
         notice={
           !canCreate ? (
-            <Notice.Root
-              intent="warning"
-              icon={null}
-              role="alert"
-              className="sp-ui-notice sp-ui-notice-warning"
-            >
+            <AlertNotice intent="warning">
               <span>You cannot create records in this collection.</span>
-            </Notice.Root>
+            </AlertNotice>
           ) : null
         }
         fields={c.columns}
@@ -529,12 +493,7 @@ export function GlobalsOverview({
 
   return (
     <div className="sp-ui-root sp-ui-page">
-      <header className="sp-ui-header">
-        <div className="sp-ui-header-text">
-          <h1 className="sp-ui-title">Globals</h1>
-          <p className="sp-ui-subtitle">Shared settings and content.</p>
-        </div>
-      </header>
+      <PageHeader title="Globals" description="Shared settings and content." />
       <div className="sp-ui-body">
         {state.kind !== "ready" ? (
           <LoadingState state={state} />
@@ -548,31 +507,10 @@ export function GlobalsOverview({
                   {g.description ? <p>{g.description}</p> : null}
                 </>
               );
-              return href ? (
-                <Link
-                  variant="unstyled"
-                  key={g.name}
-                  href={href}
-                  className="sp-ui-card"
-                  onClick={(e) => {
-                    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-                      e.preventDefault();
-                      onSelectGlobal(g.name);
-                    }
-                  }}
-                >
+              return (
+                <OverviewCard key={g.name} href={href} onSelect={() => onSelectGlobal(g.name)}>
                   {content}
-                </Link>
-              ) : (
-                <Button
-                  variant="unstyled"
-                  key={g.name}
-                  type="button"
-                  className="sp-ui-card"
-                  onClick={() => onSelectGlobal(g.name)}
-                >
-                  {content}
-                </Button>
+                </OverviewCard>
               );
             })}
           </div>
@@ -603,11 +541,7 @@ export function GlobalDocumentView({
   if (state.kind !== "ready") {
     return (
       <div className="sp-ui-root sp-ui-page">
-        <header className="sp-ui-header">
-          <div className="sp-ui-header-text">
-            <h1 className="sp-ui-title">Global</h1>
-          </div>
-        </header>
+        <PageHeader title="Global" />
         <LoadingState state={state} />
       </div>
     );
@@ -616,12 +550,7 @@ export function GlobalDocumentView({
   const { g, row } = state.value;
   return (
     <div className="sp-ui-root sp-ui-page">
-      <header className="sp-ui-header">
-        <div className="sp-ui-header-text">
-          <h1 className="sp-ui-title">{g.label}</h1>
-          {g.ui?.description ? <p className="sp-ui-subtitle">{g.ui.description}</p> : null}
-        </div>
-      </header>
+      <PageHeader title={g.label} description={g.ui?.description} />
       <div className="sp-ui-body is-constrained">
         <DocumentForm
           key={name}

@@ -7,6 +7,7 @@ import { EditingObjects, type Collection, type Columns, type Row } from "../mode
 import { instant } from "./DateTimeField.js";
 import { Fields, useFieldDrafts, type FieldGroup } from "./Fields.js";
 import { useAdminClient } from "./context.js";
+import { AlertNotice, useLatest } from "./ui.js";
 
 // Block navigation before the browser paints an edited value.
 const useClientLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -139,22 +140,15 @@ export function DocumentForm({
     setPendingUploads(next);
   }, []);
 
-  const submitRef = useRef(submit);
-  submitRef.current = submit;
-  const disabledRef = useRef(disabled);
-  disabledRef.current = disabled;
-  const validRef = useRef(drafts.valid);
-  validRef.current = drafts.valid;
-  const editingRef = useRef(editing);
-  editingRef.current = editing;
-  const changesRef = useRef(changes);
-  changesRef.current = changes;
-  const valuesRef = useRef(values);
-  valuesRef.current = values;
-  const onChangeStateRef = useRef(onChangeState);
-  onChangeStateRef.current = onChangeState;
-  const onSavedRef = useRef(onSaved);
-  onSavedRef.current = onSaved;
+  const submitRef = useLatest(submit);
+  const disabledRef = useLatest(disabled);
+  const validRef = useLatest(drafts.valid);
+  const editingRef = useLatest(editing);
+  // Also written by onChange and saveChanges, ahead of the render that catches up.
+  const changesRef = useLatest(changes);
+  const valuesRef = useLatest(values);
+  const onChangeStateRef = useLatest(onChangeState);
+  const onSavedRef = useLatest(onSaved);
   const handledSavedRef = useRef<Row | null>(null);
 
   const saveChanges = useCallback(async (): Promise<Row | void> => {
@@ -287,14 +281,9 @@ export function DocumentForm({
       <div className={header ? "sp-ui-document-content" : "sp-ui-form-content"}>
         {notice}
         {scheduleMessage || error ? (
-          <Notice.Root
-            intent="error"
-            icon={null}
-            role="alert"
-            className="sp-ui-notice sp-ui-notice-error"
-          >
+          <AlertNotice intent="error">
             <span>{scheduleMessage || error}</span>
-          </Notice.Root>
+          </AlertNotice>
         ) : null}
         {showSaved && !header ? (
           <Notice.Root

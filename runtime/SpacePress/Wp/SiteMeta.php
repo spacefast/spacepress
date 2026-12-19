@@ -89,7 +89,8 @@ final class SiteMeta {
 	/**
 	 * WordPress prints the site icon at four sizes, as a touch icon and a tile image too. That
 	 * fits a raster image. An `.ico` or `.svg` favicon is one browser-tab icon: iOS and Windows
-	 * need a PNG, so the others would point at a file they can't use.
+	 * need a PNG, so core's other three tags would point at a file they can't use. Only those
+	 * exact tags go; anything a plugin adds stays.
 	 *
 	 * @param list<string> $tags
 	 * @return list<string>
@@ -103,14 +104,14 @@ final class SiteMeta {
 		if ( 'ico' !== $extension && 'svg' !== $extension ) {
 			return $tags;
 		}
-		// Keep the 32x32 browser icon and any tag a plugin added.
+		// As wp_site_icon() writes them: get_site_icon_url() at 192, 180 and 270 is this favicon.
 		$href = esc_url( $url );
-		return array_values(
-			array_filter(
-				$tags,
-				static fn ( $tag ): bool => ! is_string( $tag ) || ! str_contains( $tag, $href ) || str_contains( $tag, 'sizes="32x32"' )
-			)
+		$core = array(
+			sprintf( '<link rel="icon" href="%s" sizes="192x192" />', $href ),
+			sprintf( '<link rel="apple-touch-icon" href="%s" />', $href ),
+			sprintf( '<meta name="msapplication-TileImage" content="%s" />', $href ),
 		);
+		return array_values( array_filter( $tags, static fn ( $tag ): bool => ! in_array( $tag, $core, true ) ) );
 	}
 
 	public static function logo( string $html ): string {

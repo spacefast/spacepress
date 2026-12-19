@@ -10839,6 +10839,36 @@ export default function Layout({ children }: LayoutProps) { return <main>{childr
     );
     assert_eq!(declared_icons["tileImage"], false, "{declared_icons}");
 
+    // 1d. The error page under that layout fails too: the generic document has no icon links of
+    // its own, so WordPress's site icon comes back.
+    let failed_icons = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "headiconsfailed", admin: false });"#,
+        ),
+        (
+            "sp/app/layout.tsx",
+            r#"import type { LayoutProps } from "spacepress/app";
+export const metadata = { links: [{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }] };
+export default function Layout({ children }: LayoutProps) { return <main>{children}</main>; }"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"export default function Home(): never { throw new Error("Page failed"); }"#,
+        ),
+        (
+            "sp/app/error.tsx",
+            r#"export default function Failed() { return <h1>Custom error</h1>; }"#,
+        ),
+        ("public/favicon.ico", "ico"),
+    ]);
+    assert_eq!(failed_icons["homeStatus"], 500, "{failed_icons}");
+    assert_eq!(failed_icons["genericError"], true, "{failed_icons}");
+    let icons = failed_icons["icons"].as_array().unwrap();
+    assert_eq!(icons.len(), 1, "{failed_icons}");
+    assert!(icons[0].as_str().unwrap().contains("/meta-favicon-"), "{failed_icons}");
+
     // 2. Custom collections only + custom sp/app/feed/page.tsx.
     let custom_page = run_case(&[
         (

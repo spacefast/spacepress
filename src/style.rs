@@ -525,15 +525,26 @@ pub(crate) fn parse_unicode_range(value: Option<&Value>, what: &str) -> Result<O
             ));
         }
     };
-    let point = |s: &str, wild: bool| {
-        (1..=6).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit() || (wild && c == '?'))
+    // A code point (up to U+10FFFF); `?` wildcards only at the end, as CSS allows.
+    let point = |s: &str| {
+        (1..=6).contains(&s.len())
+            && s.chars().all(|c| c.is_ascii_hexdigit())
+            && u32::from_str_radix(s, 16).is_ok_and(|v| v <= 0x10FFFF)
     };
     let mut parts = Vec::new();
     for part in raw.split(',').filter(|part| !part.trim().is_empty()) {
         let part = part.trim().to_ascii_uppercase();
         let ok = part.strip_prefix("U+").is_some_and(|body| match body.split_once('-') {
-            Some((lo, hi)) => point(lo, false) && point(hi, false),
-            None => point(body, true),
+            Some((lo, hi)) => {
+                point(lo) && point(hi) && u32::from_str_radix(lo, 16).ok() <= u32::from_str_radix(hi, 16).ok()
+            }
+            None => {
+                let digits = body.trim_end_matches('?');
+                body.len() <= 6
+                    && !body.is_empty()
+                    && digits.chars().all(|c| c.is_ascii_hexdigit())
+                    && (digits.is_empty() || point(&body.replace('?', "F")))
+            }
         });
         if !ok {
             return Err(format!(
@@ -1183,7 +1194,7 @@ mod tests {
                 "bundle": [
                     "geist",
                     { "family": "Space Grotesk", "weights": [700, 400], "style": "italic" },
-                    { "family": "Brand", "src": "./assets/brand.woff2", "weight": "400 700", "preload": true, "unicodeRange": "u+0000-00ff,U+0131," }
+                    { "family": "Brand", "src": "./assets/brand.woff2", "weight": "400 700", "preload": true, "unicodeRange": "u+0000-00ff,U+0131,u+4??," }
                 ]
             }
         }))
@@ -1207,7 +1218,7 @@ mod tests {
             FontSourceSpec::File {
                 src: "assets/brand.woff2".into(),
                 weight: Some("400 700".into()),
-                unicode_range: Some("U+0000-00FF, U+0131".into()),
+                unicode_range: Some("U+0000-00FF, U+0131, U+4??".into()),
             }
         );
 
@@ -1231,6 +1242,18 @@ mod tests {
             ),
             (
                 json!({ "fonts": { "bundle": [{ "family": "B", "src": "./b.woff2", "unicodeRange": "U+0000-00FF;}body{x" }] } }),
+                "must list code points",
+            ),
+            (
+                json!({ "fonts": { "bundle": [{ "family": "B", "src": "./b.woff2", "unicodeRange": "U+00FF-0000" }] } }),
+                "must list code points",
+            ),
+            (
+                json!({ "fonts": { "bundle": [{ "family": "B", "src": "./b.woff2", "unicodeRange": "U+110000" }] } }),
+                "must list code points",
+            ),
+            (
+                json!({ "fonts": { "bundle": [{ "family": "B", "src": "./b.woff2", "unicodeRange": "U+?1" }] } }),
                 "must list code points",
             ),
             (

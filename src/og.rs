@@ -634,17 +634,18 @@ fn font_families<'a>(tree: &'a serde_json::Value, out: &mut Vec<&'a str>) {
     }
 }
 
-/// The faces of the families `stacks` mention: the only bundled faces a card can draw with. A
-/// family counts when its name appears anywhere in a `font-family` or `font` value, so the shorthand
-/// (`700 64px Brand`) works and a family whose name contains another's loads both, which is harmless.
+/// The faces of the families `stacks` (`font-family` or `font` values) name: the only bundled
+/// faces a card can draw with.
 fn named<'a>(fonts: &[CustomFont<'a>], stacks: &[&str]) -> Vec<CustomFont<'a>> {
-    let stacks: Vec<String> = stacks.iter().map(|s| s.to_ascii_lowercase()).collect();
     let mut total = 0usize;
     fonts
         .iter()
         .filter(|font| {
-            font.family
-                .is_some_and(|family| stacks.iter().any(|stack| stack.contains(&family.to_ascii_lowercase())))
+            font.family.is_some_and(|family| {
+                stacks
+                    .iter()
+                    .any(|stack| crate::fonts::stack_families(stack).any(|name| names_family(name, family)))
+            })
         })
         .filter(|font| {
             let fits = total + font.bytes.len() <= crate::fonts::MAX_CARD_FONT_BYTES;
@@ -655,6 +656,21 @@ fn named<'a>(fonts: &[CustomFont<'a>], stacks: &[&str]) -> Vec<CustomFont<'a>> {
         })
         .copied()
         .collect()
+}
+
+/// Whether one name of a font stack is `family`. In the `font` shorthand the first name follows the
+/// size (`700 64px/1.2 Brand`): the words before it end in a token with a digit.
+fn names_family(name: &str, family: &str) -> bool {
+    let (name, family) = (name.to_ascii_lowercase(), family.to_ascii_lowercase());
+    name == family
+        || name.strip_suffix(&family).is_some_and(|before| {
+            let before = before.trim_end_matches(['\'', '"']);
+            before.ends_with(' ')
+                && before
+                    .split_whitespace()
+                    .last()
+                    .is_some_and(|size| size.chars().any(|c| c.is_ascii_digit()))
+        })
 }
 
 #[cfg(test)]
@@ -729,6 +745,12 @@ mod tests {
             ["Brand", "Brand", "Display"]
         );
         assert!(named(&fonts, &["Inter"]).is_empty());
+        // Whole names only: `Brand Display` is not `Brand` or `Display`.
+        assert!(named(&fonts, &["'Brand Display', serif"]).is_empty());
+        assert_eq!(
+            families(named(&fonts, &["italic 700 64px/1.2 'Code', monospace"])),
+            ["Code"]
+        );
         // A stack naming a fallback face the renderer doesn't have still draws.
         let card = card_with_fonts(
             &Meta {

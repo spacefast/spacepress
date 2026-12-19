@@ -1451,7 +1451,11 @@ fn resolve_fonts(
             metrics,
         };
         match ext.schema.bundled_fonts.iter_mut().find(|f| {
-            f.file == entry.file && f.family == entry.family && f.weight == entry.weight && f.style == entry.style
+            f.file == entry.file
+                && f.family == entry.family
+                && f.weight == entry.weight
+                && f.style == entry.style
+                && f.unicode_range == entry.unicode_range
         }) {
             // The same face in the config and `sp/theme.json`: preloaded if either asks.
             Some(existing) => existing.preload |= entry.preload,

@@ -1,8 +1,7 @@
 import type { RouteCtx, RouteRequest } from "spacepress";
+import { FEATURED_EXAMPLES } from "../../../data/featured-examples";
 
 export const access = "anyone";
-
-const FEATURED_EXAMPLES = ["website", "todo", "drive-store", "docs-site", "full-site"];
 
 export async function GET(_req: RouteRequest, { db }: RouteCtx) {
   const rows = await db.examples.list({

@@ -5,10 +5,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runRequest } from "../lib/blueprint.ts";
+import { runRequest, type ExampleRun } from "../lib/blueprint.ts";
 import { compileFiles, sources } from "../lib/examples.ts";
 import { platformVersions } from "../lib/platform.ts";
-import { exampleRun, isWritten, ledger, showcaseRoot } from "../lib/showcase.ts";
+import { exampleRun, isWritten, ledger, lockPlugins, pluginOrigin, showcaseRoot } from "../lib/showcase.ts";
 import { siteExamples } from "../lib/site-examples.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -16,22 +16,27 @@ const examples: Record<string, unknown> = {};
 const legacyPath = process.argv[2];
 let legacyWebsite;
 
+// An app outside examples/, compiled once so the first edit in the browser adds a migration
+// to its ledger.
+async function baselineRun(dir: string, name: string, files: Record<string, string>, binary: Record<string, string>, { landing, seed, includePublic = true }: { landing: string; seed: string; includePublic?: boolean }): Promise<ExampleRun> {
+  const history = { ...ledger(dir, includePublic), binary };
+  const output = await compileFiles(runRequest(name, files, history));
+  Object.assign(history.files, Object.fromEntries(output.migrations));
+  return { lock: lockPlugins(dir), landing, seed, syncSeed: {}, appPages: true, schemaPhp: output.schemaPhp, ledger: history };
+}
+
 // The hero has no committed migrations. Compile its original schema to get the baseline ledger
 // so the first edit in the browser adds a migration to it.
 {
   const dir = path.join(here, "../examples/_hero");
   const { files, binary } = sources(dir);
   delete files["seed.php"];
-  const history = { ...ledger(dir), binary };
-  const output = await compileFiles(runRequest("tasks", files, history));
-  Object.assign(history.files, Object.fromEntries(output.migrations));
-  const lock = JSON.parse(readFileSync(path.join(dir, "sp/_generated/wp-plugins.lock.json"), "utf8")) as { plugins: { slug: string; version: string }[] };
   examples.tasks = {
     title: "Tasks",
     summary: "Add and complete tasks in a live list backed by a SQL table.",
     files,
     shown: ["sp/schema.ts", "sp/app/page.tsx", "sp/components/TaskList.tsx", "spacepress.config.ts"],
-    run: { lock: lock.plugins.map(({ slug, version }) => ({ slug, version })), landing: "/", seed: readFileSync(path.join(dir, "seed.php"), "utf8"), syncSeed: {}, appPages: true, schemaPhp: output.schemaPhp, ledger: history },
+    run: await baselineRun(dir, "tasks", files, binary, { landing: "/", seed: readFileSync(path.join(dir, "seed.php"), "utf8") }),
   };
 }
 
@@ -43,10 +48,7 @@ let legacyWebsite;
     "spacepress.config.ts", "tsconfig.json", "sp",
     "node_modules/@spacepress/docs/package.json", "node_modules/@spacepress/docs/src",
   ]);
-  const history = { ...ledger(dir, false), binary };
-  const output = await compileFiles(runRequest("spacepress-site", files, history));
-  Object.assign(history.files, Object.fromEntries(output.migrations));
-  const lock = JSON.parse(readFileSync(path.join(dir, "sp/_generated/wp-plugins.lock.json"), "utf8")) as { plugins: { slug: string; version: string }[] };
+  const run = await baselineRun(dir, "spacepress-site", files, binary, { landing: "/examples", seed: "", includePublic: false });
   const shown = Object.keys(files).filter((file) => isWritten(file) &&
     !file.startsWith("node_modules/") && !file.startsWith("sp/data/") &&
     file !== "tsconfig.json");
@@ -55,7 +57,7 @@ let legacyWebsite;
     summary: "See how this site renders docs, saves shared edits and publishes a blog.",
     files,
     shown,
-    run: { lock: lock.plugins.map(({ slug, version }) => ({ slug, version })), landing: "/examples", seed: "", syncSeed: {}, appPages: true, schemaPhp: output.schemaPhp, ledger: history },
+    run,
   };
   examples.website = website;
   if (legacyPath) {
@@ -70,7 +72,7 @@ let legacyWebsite;
       });
     }
     text["spacepress.config.ts"] = files["spacepress.config.ts"].replace(/^ +(?:logo|favicon): .*$/gm, "");
-    const { binary: _, ...ledger } = history;
+    const { binary: _, ...ledger } = run.ledger;
     const compiled = await compileFiles(runRequest("spacepress-site", text, ledger));
     legacyWebsite = { ...website, files: text, run: { ...website.run, ledger, schemaPhp: compiled.schemaPhp } };
   }
@@ -84,8 +86,6 @@ for (const entry of siteExamples) {
   examples[name] = { title, summary, files, shown, run: await exampleRun(entry, files, binary) };
 }
 const { php, sqlite } = platformVersions();
-// Where WordPress Playground fetches SpacePress's shared plugin zips (playground-plugins/<slug>.zip).
-const plugins = new URL(process.env.PLUGINS_URL ?? "https://spacepress.dev").origin;
-const catalog = { platform: { php, sqlite }, plugins, examples };
+const catalog = { platform: { php, sqlite }, plugins: pluginOrigin, examples };
 if (legacyPath) writeFileSync(legacyPath, JSON.stringify({ ...catalog, examples: { ...examples, website: legacyWebsite } }));
 process.stdout.write(JSON.stringify(catalog));

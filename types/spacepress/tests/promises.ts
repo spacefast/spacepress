@@ -1,7 +1,5 @@
 import { mutation } from "spacepress";
-import { expectType } from "./inference";
-
-type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+import { expectType, type Equal } from "./inference";
 
 async function double(n: number): Promise<number> {
   return n * 2;

@@ -3,6 +3,7 @@
 // retired rows are left untouched in storage and filtered out by /examples and /api/examples.json.
 // Authentication comes from the environment.
 import { readFileSync } from "node:fs";
+import { FEATURED_EXAMPLES as featured } from "../sp/data/featured-examples.ts";
 
 const site = new URL("../", import.meta.url);
 const base = (process.env.SITE_URL ?? "http://localhost:8960").replace(/\/$/, "");
@@ -16,7 +17,6 @@ async function request(url, options = {}) {
   return response.json();
 }
 const build = JSON.parse(readFileSync(new URL("public/play-data-v2.json", site), "utf8"));
-const featured = ["website", "todo", "drive-store", "docs-site", "full-site"];
 // Only replace the two shipped descriptions of the retired job. Preserve editor-written text.
 const oldWebsiteDescriptions = new Set([
   "The official SpacePress site: its schema, mutations, background jobs, Markdown-synced docs & blog, and TSX pages.",

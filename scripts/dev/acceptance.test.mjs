@@ -12,6 +12,7 @@ import { get } from 'node:http';
 import { connect, createServer } from 'node:net';
 import { chromiumPath } from '../../tests/differential/client/chromium.mjs';
 import './proxy.test.mjs';
+import { STUDIO_VERSION } from './studio.mjs';
 
 const require = createRequire(new URL('../../tests/differential/client/package.json', import.meta.url));
 const { chromium } = require('playwright-core');
@@ -105,7 +106,7 @@ export default function Card({ meta, params }: ImageProps<"posts/[slug]">) {
   t.after(async () => {
     await browser?.close();
     const failures = [];
-    const studio = async (...args) => (await exec('npx', ['--yes', '--package', 'wp-studio@2.7.0', '--', 'studio', ...args, '--avoid-telemetry'], { timeout: 60000, maxBuffer: 4 * 1024 * 1024 })).stdout;
+    const studio = async (...args) => (await exec('npx', ['--yes', '--package', `wp-studio@${STUDIO_VERSION}`, '--', 'studio', ...args, '--avoid-telemetry'], { timeout: 60000, maxBuffer: 4 * 1024 * 1024 })).stdout;
     const sites = async () => JSON.parse(await studio('list', '--format=json'));
     try { await command(['dev', 'stop', project], env); }
     catch (error) { failures.push(error); }

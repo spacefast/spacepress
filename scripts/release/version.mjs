@@ -1,8 +1,31 @@
+import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
 export const root = new URL('../../', import.meta.url);
+const exec = promisify(execFile);
+
+/** Whether the module at `url` is the script Node was started with. */
+export const isEntry = (url) => Boolean(process.argv[1]) && pathToFileURL(resolve(process.argv[1])).href === url;
+
+/**
+ * Checks that the checkout is at `revision` and that `inputs` match it. With `workingTree`,
+ * uncommitted changes are allowed for a local test archive. `label` names the sources in errors.
+ */
+export async function assertReleaseSources({ revision, inputs, workingTree, label }) {
+  if (!/^[0-9a-f]{40}$/.test(revision)) throw new Error('Supply the exact 40-character Git source revision.');
+  const cwd = fileURLToPath(root);
+  const observed = (await exec('git', ['rev-parse', 'HEAD'], { cwd })).stdout.trim();
+  if (observed !== revision) throw new Error('Source revision differs from the observed checkout HEAD.');
+  const untracked = (await exec('git', ['ls-files', '--others', '--exclude-standard', '--', ...inputs], { cwd })).stdout.trim();
+  if (untracked && !workingTree) throw new Error(`Uncommitted ${label.toLowerCase()} source files exist; commit the release sources or use --working-tree only for a local test archive.`);
+  try { await exec('git', ['diff', '--quiet', 'HEAD', '--', ...inputs], { cwd }); }
+  catch (error) {
+    if (error.code !== 1 || !workingTree) throw new Error(`${label} sources differ from HEAD. Commit the release sources first; --working-tree is only for explicitly labelled local test artifacts.`);
+  }
+}
 export async function releaseVersion(requested, readManifest = (file) => readFile(new URL(file, root), 'utf8')) {
   const cargo = await readManifest('Cargo.toml');
   const version = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
@@ -18,6 +41,6 @@ export async function releaseVersion(requested, readManifest = (file) => readFil
   return version;
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (isEntry(import.meta.url)) {
   releaseVersion(process.argv[2]).then((version) => process.stdout.write(`${version}\n`), (error) => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });
 }

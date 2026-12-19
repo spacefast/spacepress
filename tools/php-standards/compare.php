@@ -48,22 +48,15 @@ function tokens( $file ) {
 		} elseif ( ')' === $token ) {
 			$normalized[] = array_pop( $parentheses ) ? ']' : ')';
 		} else {
-			$normalized[] = $token;
+			// Line numbers differ when only whitespace changed.
+			$normalized[] = is_array( $token ) ? array( $token[0], $token[1] ) : $token;
 		}
 	}
 	return $normalized;
 }
 foreach ( $before_files as $before ) {
-	$after     = $argv[2] . '/' . basename( $before );
-	$normalize = static function ( $tokens ) {
-		return array_map(
-			static function ( $token ) {
-				return is_array( $token ) ? array( $token[0], $token[1] ) : $token;
-			},
-			$tokens
-		);
-	};
-	if ( $normalize( tokens( $before ) ) !== $normalize( tokens( $after ) ) ) {
+	$after = $argv[2] . '/' . basename( $before );
+	if ( tokens( $before ) !== tokens( $after ) ) {
 		fwrite( STDERR, basename( $before ) . " changed tokens beyond whitespace/array syntax or optional array commas\n" );
 		exit( 1 );
 	}

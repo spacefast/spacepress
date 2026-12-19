@@ -4,10 +4,9 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { assetName, releaseTargets } from "../../packages/cli/lib/release.mjs";
 import { runtimeAssetName } from "./runtime-archive.mjs";
-import { releaseVersion } from "./version.mjs";
+import { isEntry, releaseVersion } from "./version.mjs";
 
 const SHARED_ASSETS = ["spacepress-source.zip", "spacepress.wasm"];
 
@@ -51,7 +50,7 @@ export async function writeCompilerAssets(directory, revision, version) {
   return manifest;
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+if (isEntry(import.meta.url)) {
   const [directory, revision] = process.argv.slice(2);
   writeCompilerAssets(directory, revision).catch((error) => {
     process.stderr.write(`${error.message}\n`);

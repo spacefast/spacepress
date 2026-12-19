@@ -528,12 +528,11 @@
   gap: 12px;
 }
 .home-demo-row + .home-demo-row,
-.home-demo-row + output,
-.home-demo input[type="range"] { margin-top: 12px; }
+.home-demo-row + output { margin-top: 12px; }
 .home-demo strong { font-size: 16px; font-weight: 640; letter-spacing: -.016em; }
 .home-demo-row > span { color: #4b476b; }
 .home-demo label { font-size: 13.5px; font-weight: 520; color: #363352; }
-.home-demo input[type="range"] { display: block; width: 100%; accent-color: #5144b8; }
+.home-demo input[type="range"] { display: block; width: 100%; margin-top: 12px; accent-color: #5144b8; }
 .home-demo input[type="email"],
 .home-demo input[type="number"],
 .home-demo input:not([type]),

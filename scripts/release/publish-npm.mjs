@@ -9,10 +9,9 @@
 import { spawnSync } from 'node:child_process';
 import { access } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { platformPackages } from '../../packages/cli/lib/release.mjs';
-import { releaseVersion } from './version.mjs';
+import { isEntry, releaseVersion } from './version.mjs';
 
 export const DEFAULT_REGISTRY = 'https://registry.npmjs.org';
 // npm registry CDN ingestion for multi-megabyte platform tarballs can lag publish
@@ -29,8 +28,13 @@ export function releasePackages() {
   ];
 }
 
+/** How `npm pack` names a package's tarball, before `-<version>.tgz`. */
+export function tarballPrefix(name) {
+  return name.replace(/^@/, '').replace('/', '-');
+}
+
 export function tarballFilename(name, version) {
-  return `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
+  return `${tarballPrefix(name)}-${version}.tgz`;
 }
 
 export function defaultDistTag(version) {
@@ -244,8 +248,8 @@ export async function publishRelease(releaseDir, {
   return { version, tag, published, skipped };
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (isEntry(import.meta.url)) {
   const { releaseDir, requestedVersion, tag, dryRun, registry } = parseArgs(process.argv.slice(2));
   const version = await releaseVersion(requestedVersion);
-  await publishRelease(resolve(releaseDir), { version, tag: tag ?? defaultDistTag(version), dryRun, registry });
+  await publishRelease(resolve(releaseDir), { version, tag, dryRun, registry });
 }

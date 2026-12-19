@@ -88,7 +88,7 @@ async function download(url, destination, maxBytes) {
   } finally { await output.close(); }
 }
 
-async function digest(path) {
+export async function digest(path) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   return hash.digest('hex');

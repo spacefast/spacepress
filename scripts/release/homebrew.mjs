@@ -1,12 +1,9 @@
-import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { createReadStream } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { assetName, targets } from '../../packages/cli/lib/release.mjs';
-import { releaseVersion } from './version.mjs';
+import { assetName, digest, targets } from '../../packages/cli/lib/release.mjs';
+import { isEntry, releaseVersion } from './version.mjs';
 
 const exec = promisify(execFile);
 
@@ -18,9 +15,7 @@ export async function formula({ directory }) {
     const name = assetName({ version, target });
     const receipt = (await readFile(join(directory, `${name}.sha256`), 'utf8')).trim().split(/\s+/);
     if (receipt.length !== 2 || !/^[a-f0-9]{64}$/.test(receipt[0]) || receipt[1] !== name) throw new Error(`Invalid checksum receipt for ${name}`);
-    const hash = createHash('sha256');
-    for await (const chunk of createReadStream(join(directory, name))) hash.update(chunk);
-    if (hash.digest('hex') !== receipt[0]) throw new Error(`Checksum mismatch for ${name}`);
+    if (await digest(join(directory, name)) !== receipt[0]) throw new Error(`Checksum mismatch for ${name}`);
     const source = JSON.parse((await exec('tar', ['-xOzf', join(directory, name), 'SOURCE.json'], { maxBuffer: 65536 })).stdout);
     if (source.version !== version || source.target !== target || source.sourceKind !== 'git-commit' || !/^[a-f0-9]{40}$/.test(source.revision)) throw new Error(`Archive provenance does not describe a committed ${version}/${target} release: ${name}`);
     if (revision && source.revision !== revision) throw new Error('Release archives were built from different source revisions.');
@@ -70,7 +65,7 @@ end
 `;
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (isEntry(import.meta.url)) {
   const [directory, destination] = process.argv.slice(2);
   if (!directory || !destination) throw new Error('Usage: node scripts/release/homebrew.mjs <release-directory> <new-formula-path>');
   const contents = await formula({ directory: resolve(directory) });

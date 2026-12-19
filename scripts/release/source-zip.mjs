@@ -4,10 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { deflateRawSync } from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+import { crc32, deflateRawSync } from 'node:zlib';
 import { shouldSkip } from './runtime-archive.mjs';
-import { releaseVersion, root } from './version.mjs';
+import { isEntry, releaseVersion, root } from './version.mjs';
 
 const REPOSITORY = 'spacefast/spacepress';
 const DOS_TIME_1980 = 0x0000;
@@ -15,23 +15,6 @@ const DOS_DATE_1980 = 0x0021; // 1980-01-01
 const UTF8_FLAG = 0x0800;
 const MODE_FILE = 0o100644;
 const MODE_EXEC = 0o100755;
-
-const CRC_TABLE = new Uint32Array(256);
-for (let i = 0; i < 256; i++) {
-  let c = i;
-  for (let bit = 0; bit < 8; bit++) {
-    c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) >>> 0 : c >>> 1;
-  }
-  CRC_TABLE[i] = c;
-}
-
-function crc32(bytes) {
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
 
 /** Exact file filter for the trimmed downstream compiler/runtime source archive. */
 export function includeSourcePath(name) {
@@ -270,7 +253,7 @@ export async function packageSourceZip({
   return { archivePath, sha256, fileCount: entries.length, version: resolvedVersion, revision };
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+if (isEntry(import.meta.url)) {
   const [output, revision] = process.argv.slice(2);
   packageSourceZip({ output, revision }).then(
     ({ fileCount, revision: rev, sha256 }) => {

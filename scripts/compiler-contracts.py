@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate/check the documented, fixture-backed compiler compatibility inventory."""
 import argparse
+import functools
 import json
 import re
 from pathlib import Path
@@ -8,6 +9,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "tests/compatibility/registry.json"
 OUTPUT = ROOT / "www/content/docs/reference/language-support.md"
+
+
+@functools.cache
+def test_names(evidence):
+    """The `fn` names declared in one Rust test file, read once per file."""
+    return set(re.findall(r"\n\s*fn (\w+)\(", (ROOT / evidence).read_text()))
 
 
 def render():
@@ -53,7 +60,7 @@ def render():
             assert entry["code"].startswith("F") and entry["message"]
         if status != "refused":
             test = entry["test"]
-            assert re.search(r"\n\s*fn " + re.escape(test) + r"\(", (ROOT / evidence).read_text()), f"missing test: {test}"
+            assert test in test_names(evidence), f"missing test: {test}"
         by_status[status].append(entry)
     for status, (heading, intro) in groups.items():
         lines += [f"## {heading}", "", intro, ""]

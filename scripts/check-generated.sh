@@ -8,6 +8,7 @@ set -euo pipefail
 unset SPACEPRESS_LOCALES
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+source scripts/lib/examples.sh
 first=$(realpath -- "${1:-target/debug/spacepress}")
 [[ -x $first ]] || { echo "no spacepress binary at $first" >&2; exit 2; }
 out=$(mktemp -d)
@@ -18,12 +19,7 @@ mapfile -t projects < <(git ls-files -- 'examples/*/spacepress.config.ts' 'tests
 
 failed=()
 for dir in "${projects[@]}"; do
-	# An example that reads npm packages as sources installs its locked packages first.
-	for lockdir in "$dir" "$(dirname "$dir")"; do
-		if [[ -f "$lockdir/package-lock.json" && ! -d "$lockdir/node_modules" && "$lockdir" != examples ]]; then
-			npm ci --prefix "$lockdir" --ignore-scripts --no-audit --no-fund --silent
-		fi
-	done
+	install_locked "$dir"
 	if ! log=$("$first" build "$dir" --out "$out/$dir" --quiet 2>&1); then
 		echo "FAIL  $dir: spacepress build failed"
 		echo "$log" | sed 's/^/      /'

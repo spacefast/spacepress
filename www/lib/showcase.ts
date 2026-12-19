@@ -11,6 +11,8 @@ import { siteFiles, type SiteExample } from "./site-examples.ts";
 
 export const showcaseRoot = path.join(site, ".showcase");
 export const filesRoot = path.join(site, ".build/files");
+/** Where WordPress Playground fetches SpacePress's plugin zips (`playground-plugins/`). */
+export const pluginOrigin = new URL(process.env.PLUGINS_URL ?? "https://spacepress.dev").origin;
 
 export interface Manifest {
   /** The config's `name`: the app plugin is `spacepress-app-<app>`. */
@@ -61,15 +63,22 @@ function sourcesOf(dir: string, rel = ""): string[] {
   return found;
 }
 
-/** Files under `root`, by path below it, sorted. */
-function walk(root: string, rel = ""): string[] {
+/** Entries under `root` other than directories, by path below it, sorted. `filesOnly` also leaves out symlinks. */
+export function walk(root: string, { filesOnly = false } = {}, rel = ""): string[] {
   const found: string[] = [];
   for (const name of readdirSync(path.join(root, rel)).sort()) {
     const sub = rel ? `${rel}/${name}` : name;
-    if (lstatSync(path.join(root, sub)).isDirectory()) found.push(...walk(root, sub));
-    else found.push(sub);
+    const stat = lstatSync(path.join(root, sub));
+    if (stat.isDirectory()) found.push(...walk(root, { filesOnly }, sub));
+    else if (!filesOnly || stat.isFile()) found.push(sub);
   }
   return found;
+}
+
+/** The WordPress.org plugins and versions in the lock `spacepress build` wrote for the app in `dir`. */
+export function lockPlugins(dir: string): { slug: string; version: string }[] {
+  const lock = JSON.parse(readFileSync(path.join(dir, "sp/_generated/wp-plugins.lock.json"), "utf8")) as { plugins: { slug: string; version: string }[] };
+  return lock.plugins.map(({ slug, version }) => ({ slug, version }));
 }
 
 /**
@@ -79,8 +88,9 @@ function walk(root: string, rel = ""): string[] {
 export function ledger(dir: string, includePublic = true): Ledger {
   const ledgerDir = path.join(dir, "sp/_generated/migrations");
   const publicDir = path.join(dir, "public");
+  const text = new TextDecoder("utf-8", { fatal: true });
   const publicFiles = includePublic && existsSync(publicDir)
-    ? Object.fromEntries(walk(publicDir).map((file) => [file, new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path.join(publicDir, file)))]))
+    ? Object.fromEntries(walk(publicDir).map((file) => [file, text.decode(readFileSync(path.join(publicDir, file)))]))
     : {};
   const files = existsSync(ledgerDir)
     ? walk(ledgerDir).filter((file) => /^[^/]+\/(ops\.json|migration\.sql)$/.test(file))

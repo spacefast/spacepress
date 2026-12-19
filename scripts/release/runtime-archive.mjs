@@ -7,10 +7,10 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, posix, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
-import { releaseVersion, root } from './version.mjs';
+import { assertReleaseSources, isEntry, releaseVersion, root } from './version.mjs';
 
 const exec = promisify(execFile);
 
@@ -30,7 +30,7 @@ export function runtimeAssetName({ version }) {
   return `spacepress-runtime-v${version}.tar.gz`;
 }
 
-const NOTICE_FILE = /^(?:LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|AUTHORS)(?:[.-].*)?$/i;
+export const NOTICE_FILE = /^(?:LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|AUTHORS)(?:[.-].*)?$/i;
 
 /** Matches `src/runtime_assets.rs::should_skip` identically so archive & checkout produce the same tree. */
 export function shouldSkip(relPosix, name) {
@@ -101,9 +101,10 @@ function paxRecord(key, value) {
   }
 }
 
+// `buf` and the zeros that fill its last 512-byte block, as chunks, so the bytes are copied only once.
 function pad512(buf) {
   const rem = buf.length % 512;
-  return rem === 0 ? buf : Buffer.concat([buf, Buffer.alloc(512 - rem, 0)]);
+  return rem === 0 ? [buf] : [buf, Buffer.alloc(512 - rem, 0)];
 }
 
 /** Deterministic POSIX ustar + PAX tar.gz archive (identical bytes across OSes and runs). */
@@ -117,9 +118,9 @@ function buildDeterministicTarGz(entries) {
     }
     if (Buffer.byteLength(normalized, 'utf8') > 99) {
       const pax = paxRecord('path', normalized);
-      chunks.push(tarHeader('PaxHeader', pax.length, 'x'), pad512(pax));
+      chunks.push(tarHeader('PaxHeader', pax.length, 'x'), ...pad512(pax));
     }
-    chunks.push(tarHeader(normalized, entry.data.length, '0'), pad512(entry.data));
+    chunks.push(tarHeader(normalized, entry.data.length, '0'), ...pad512(entry.data));
   }
   chunks.push(Buffer.alloc(1024, 0));
   const gz = gzipSync(Buffer.concat(chunks), { level: 9 });
@@ -134,23 +135,11 @@ function buildDeterministicTarGz(entries) {
 
 export async function runtimeArchive({ output, revision, workingTree = false }) {
   const version = await releaseVersion();
-  if (!/^[0-9a-f]{40}$/.test(revision)) throw new Error('Supply the exact 40-character Git source revision.');
+  await assertReleaseSources({
+    revision, workingTree, label: 'Runtime',
+    inputs: [...RUNTIME_DIRS.map((d) => `runtime/${d}`), 'LICENSING.md', 'licenses/GPL-2.0-or-later.txt'],
+  });
   const repoDir = fileURLToPath(root);
-  const observed = (await exec('git', ['rev-parse', 'HEAD'], { cwd: repoDir })).stdout.trim();
-  if (observed !== revision) throw new Error('Source revision differs from the observed checkout HEAD.');
-
-  const sourceInputs = [...RUNTIME_DIRS.map((d) => `runtime/${d}`), 'LICENSING.md', 'licenses/GPL-2.0-or-later.txt'];
-  const untracked = (await exec('git', ['ls-files', '--others', '--exclude-standard', '--', ...sourceInputs], { cwd: repoDir })).stdout.trim();
-  if (untracked && !workingTree) {
-    throw new Error('Uncommitted runtime source files exist; commit the release sources or use --working-tree only for a local test archive.');
-  }
-  try {
-    await exec('git', ['diff', '--quiet', 'HEAD', '--', ...sourceInputs], { cwd: repoDir });
-  } catch (error) {
-    if (error.code !== 1 || !workingTree) {
-      throw new Error('Runtime sources differ from HEAD. Commit the release sources first; --working-tree is only for explicitly labelled local test artifacts.');
-    }
-  }
 
   const name = runtimeAssetName({ version });
   let tracked = null;
@@ -212,7 +201,7 @@ export async function runtimeArchive({ output, revision, workingTree = false }) 
   }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (isEntry(import.meta.url)) {
   const [output, revision, mode] = process.argv.slice(2);
   if (!output || !revision) {
     throw new Error('Usage: node scripts/release/runtime-archive.mjs <output-directory> <source-revision> [--working-tree]');

@@ -1,11 +1,10 @@
 import { Link, type PageProps } from "spacepress/app";
+import { FEATURED_EXAMPLES } from "../../data/featured-examples";
 
 export const metadata = {
   title: "Examples",
   description: "Run a task board, store, documentation site or blog in WordPress Playground and browse the source.",
 };
-
-const FEATURED_EXAMPLES = ["website", "todo", "drive-store", "docs-site", "full-site"];
 
 export default async function ExamplesPage({ db }: PageProps) {
   const rows = await db.examples.list({

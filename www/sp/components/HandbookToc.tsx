@@ -12,9 +12,7 @@ export function HandbookToc({ children }: { children: ReactNode }) {
     if (!container || !id) return;
     const target = `#${id}`;
     for (const link of Array.from(container.querySelectorAll("ol a"))) {
-      const active = link.getAttribute("href") === target;
-      link.classList.toggle("is-active", active);
-      if (active) link.setAttribute("aria-current", "location");
+      if (link.getAttribute("href") === target) link.setAttribute("aria-current", "location");
       else link.removeAttribute("aria-current");
     }
   };

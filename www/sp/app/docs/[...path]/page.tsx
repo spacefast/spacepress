@@ -1,13 +1,14 @@
 import { DocPage, ThemeToggle } from "@spacepress/docs";
 import { headings, notFound } from "spacepress/app";
 import { docSources } from "../../../data/doc-sources";
+import { SITE_URL } from "../../../data/site";
 import type { PageProps } from "./$types";
 
 export const prerender = true;
 
 const site = {
   title: "SpacePress",
-  url: "https://spacepress.dev",
+  url: SITE_URL,
   github: "spacefast/spacepress",
   editPath: "main/www/content/docs",
   resources: [

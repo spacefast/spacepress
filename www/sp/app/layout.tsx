@@ -2,13 +2,14 @@ import { SiteSearch } from "../components/SiteSearch";
 import { MobileNav } from "../components/MobileNav";
 import { Link, type LayoutProps } from "spacepress/app";
 import wapuuLogo from "../art/wapuu-logo.webp";
+import { description } from "../data/site";
 import "./site.css";
 
 export const template = "blank";
 
 export const metadata = {
   title: { default: "SpacePress · Build WordPress apps in TypeScript", template: "%s · SpacePress" },
-  description: "Full-stack TypeScript & React toolkit that compiles to WordPress. Runs everywhere PHP runs with no server-side JavaScript.",
+  description,
   scripts: ["/site.js"],
   links: [
     { rel: "preconnect", href: "https://fonts-api.wp.com" },

@@ -1,4 +1,4 @@
-import { Link, useFormState } from "spacepress/app";
+import { Link, useFormState, type ReactNode } from "spacepress/app";
 import { previewRsvp } from "../rsvp";
 import { CopyButton } from "./CopyButton";
 import {
@@ -15,10 +15,10 @@ import pad from "../art/night-pad.png";
 import storeArt from "../art/night-store.png";
 import orbiter from "../art/night-orbiter.png";
 
-const KEYWORDS = [
+const KEYWORDS = new Set<string>([
   "import", "from", "export", "const", "async", "await", "return", "default",
   "function", "if", "throw", "new", "type", "true", "false", "number", "string",
-];
+]);
 
 type TokenKind = "plain" | "comment" | "string" | "keyword" | "number" | "func";
 
@@ -83,7 +83,7 @@ function tokenizeLine(line: string): Token[] {
         j += 1;
       }
       const word = line.slice(i, j);
-      if (KEYWORDS.includes(word)) push("keyword", word);
+      if (KEYWORDS.has(word)) push("keyword", word);
       else if (line.slice(j, j + 1) === "(") push("func", word);
       else push("plain", word);
       i = j;
@@ -95,6 +95,7 @@ function tokenizeLine(line: string): Token[] {
   return out;
 }
 
+// CopyButton gets no `text`: it copies the <pre> beside it, so each sample is not sent twice.
 function CodeBlock({ file, code }: { file: string; code: string }) {
   const lines = code.split("\n");
   return (
@@ -102,7 +103,7 @@ function CodeBlock({ file, code }: { file: string; code: string }) {
       <div className="home-file">
         <b>TS</b>
         <span>{file}</span>
-        <CopyButton text={code} label="Copy" description={`Copy ${file}`} variant="code" />
+        <CopyButton label="Copy" description={`Copy ${file}`} variant="code" />
       </div>
       <pre aria-label={`${file} source`}>
         <code>
@@ -414,170 +415,165 @@ export function HomeHighlights() {
   );
 }
 
+function Chapter({ id, title, intro, art, panelLabel, file, code, heading, demo, points, href, linkText }: {
+  id: string;
+  title: string;
+  intro: ReactNode;
+  art: ReactNode;
+  panelLabel: string;
+  file: string;
+  code: string;
+  heading: string;
+  demo: ReactNode;
+  points: ReactNode;
+  href: `/play?${string}`;
+  linkText: string;
+}) {
+  return (
+    <section className="home-chapter" id={id} aria-labelledby={`${id}-title`}>
+      <div className="home-explain">
+        <div>
+          <h2 id={`${id}-title`}>{title}</h2>
+          <p>{intro}</p>
+        </div>
+        {art}
+      </div>
+      <article className="home-panel" aria-label={panelLabel}>
+        <CodeBlock file={file} code={code} />
+        <div className="home-out">
+          <h3>{heading}</h3>
+          {demo}
+          <h4>What SpacePress generates</h4>
+          <ul>{points}</ul>
+          <Link className="home-exlink" href={href}>{linkText} <span aria-hidden="true">↗</span></Link>
+        </div>
+      </article>
+    </section>
+  );
+}
+
 export function HomeExamples() {
   return (
     <div className="home-lab" id="examples">
       <div className="home-wrap">
-        <section className="home-chapter" id="server-form" aria-labelledby="server-form-title">
-          <div className="home-explain">
-            <div>
-              <h2 id="server-form-title">Pages work without JavaScript.</h2>
-              <p>
-                Server TSX renders HTML in PHP. A form posts to a mutation with <code>&lt;form action&gt;</code> and returns validation errors or a confirmation. Add <code>"use interactive"</code> or <code>"use client"</code> where you need browser code.
-              </p>
-            </div>
-            <img src={camp} alt="" className="home-camp" loading="lazy" decoding="async" />
-          </div>
-          <article className="home-panel" aria-label="Server form example">
-            <CodeBlock file="rsvp.ts · events/page.tsx" code={rsvpCode} />
-            <div className="home-out">
-              <h3>Reserve seats without JavaScript</h3>
-              <LiveRsvpForm />
-              <h4>What SpacePress generates</h4>
-              <ul>
-                <li>Pure PHP HTML page with <strong>0 bytes of client JS</strong></li>
-                <li><code>&lt;form&gt;</code> submits over standard HTTP POST and works with JavaScript disabled</li>
-                <li>Validation, DB-backed <code>30/min</code> rate limit, and SQL insert run inside one InnoDB transaction</li>
-                <li>Results and errors round-trip via a signed single-read flash cookie (safe behind page caches)</li>
-              </ul>
-              <Link className="home-exlink" href="/play?example=tasks">Open Tasks example in Playground <span aria-hidden="true">↗</span></Link>
-            </div>
-          </article>
-        </section>
+        <Chapter
+          id="server-form"
+          title="Pages work without JavaScript."
+          intro={<>Server TSX renders HTML in PHP. A form posts to a mutation with <code>&lt;form action&gt;</code> and returns validation errors or a confirmation. Add <code>"use interactive"</code> or <code>"use client"</code> where you need browser code.</>}
+          art={<img src={camp} alt="" className="home-camp" loading="lazy" decoding="async" />}
+          panelLabel="Server form example"
+          file="rsvp.ts · events/page.tsx"
+          code={rsvpCode}
+          heading="Reserve seats without JavaScript"
+          demo={<LiveRsvpForm />}
+          points={<>
+            <li>Pure PHP HTML page with <strong>0 bytes of client JS</strong></li>
+            <li><code>&lt;form&gt;</code> submits over standard HTTP POST and works with JavaScript disabled</li>
+            <li>Validation, DB-backed <code>30/min</code> rate limit, and SQL insert run inside one InnoDB transaction</li>
+            <li>Results and errors round-trip via a signed single-read flash cookie (safe behind page caches)</li>
+          </>}
+          href="/play?example=tasks"
+          linkText="Open Tasks example in Playground"
+        />
 
-        <section className="home-chapter" id="tables-jobs" aria-labelledby="tables-jobs-title">
-          <div className="home-explain">
-            <div>
-              <h2 id="tables-jobs-title">SQL writes and jobs share a transaction.</h2>
-              <p>
-                Define an inventory table in TypeScript. When stock runs low, an update hook queues an Action Scheduler job. If the hook throws, the write and the job both roll back.
-              </p>
-            </div>
-            <img src={pad} alt="" className="home-art" loading="lazy" decoding="async" />
-          </div>
-          <article className="home-panel" aria-label="Tables and jobs example">
-            <CodeBlock file="inventory.ts" code={inventoryCode} />
-            <div className="home-out">
-              <h3>Queue a job when stock runs low</h3>
-              <StockDemo />
-              <h4>What SpacePress generates</h4>
-              <ul>
-                <li>InnoDB SQL table and forward-only SQL migration</li>
-                <li>Hooks compile to PHP inside the write’s InnoDB transaction</li>
-                <li>Throwing in a hook rolls back the SQL write <em>and</em> cancels the queued Action Scheduler job</li>
-                <li>Deduplication key prevents duplicate jobs; parameter types drive runtime input validation</li>
-              </ul>
-              <Link className="home-exlink" href="/play?example=todo&file=sp%2Fserver.ts">Open Task board jobs in Playground <span aria-hidden="true">↗</span></Link>
-            </div>
-          </article>
-        </section>
+        <Chapter
+          id="tables-jobs"
+          title="SQL writes and jobs share a transaction."
+          intro="Define an inventory table in TypeScript. When stock runs low, an update hook queues an Action Scheduler job. If the hook throws, the write and the job both roll back."
+          art={<img src={pad} alt="" className="home-art" loading="lazy" decoding="async" />}
+          panelLabel="Tables and jobs example"
+          file="inventory.ts"
+          code={inventoryCode}
+          heading="Queue a job when stock runs low"
+          demo={<StockDemo />}
+          points={<>
+            <li>InnoDB SQL table and forward-only SQL migration</li>
+            <li>Hooks compile to PHP inside the write’s InnoDB transaction</li>
+            <li>Throwing in a hook rolls back the SQL write <em>and</em> cancels the queued Action Scheduler job</li>
+            <li>Deduplication key prevents duplicate jobs; parameter types drive runtime input validation</li>
+          </>}
+          href="/play?example=todo&file=sp%2Fserver.ts"
+          linkText="Open Task board jobs in Playground"
+        />
 
-        <section className="home-chapter" id="collections" aria-labelledby="collections-title">
-          <div className="home-explain">
-            <div>
-              <h2 id="collections-title">Collections sync with Markdown in Git.</h2>
-              <p>
-                Set row and field permissions on a WordPress post type. Readers see published posts, signed-in users can download private PDFs, and only editors can read desk notes. Edits sync both ways.
-              </p>
-            </div>
-            <img src={dome} alt="" className="home-art" loading="lazy" decoding="async" />
-          </div>
-          <article className="home-panel" aria-label="Collections example">
-            <CodeBlock file="spacepress.config.ts" code={collectionsCode} />
-            <div className="home-out">
-              <h3>Protect editorial notes and files</h3>
-              <RoleDemo />
-              <h4>What SpacePress generates</h4>
-              <ul>
-                <li>WordPress post type + typed InnoDB shadow index table for fast SQL queries</li>
-                <li><code>deskNotes</code> is hidden across REST, MCP, Gutenberg, wp-admin, <code>/wp/v2/*</code>, search, feeds, and XML-RPC — and cannot be filtered on</li>
-                <li><code>deck</code> serves expiring signed downloads with a fail-closed exposure check</li>
-                <li><code>content/posts/*.md</code> syncs both ways with wp-admin using a three-way merge</li>
-              </ul>
-              <Link className="home-exlink" href="/play?example=full-site">Open Field Notes example in Playground <span aria-hidden="true">↗</span></Link>
-            </div>
-          </article>
-        </section>
+        <Chapter
+          id="collections"
+          title="Collections sync with Markdown in Git."
+          intro="Set row and field permissions on a WordPress post type. Readers see published posts, signed-in users can download private PDFs, and only editors can read desk notes. Edits sync both ways."
+          art={<img src={dome} alt="" className="home-art" loading="lazy" decoding="async" />}
+          panelLabel="Collections example"
+          file="spacepress.config.ts"
+          code={collectionsCode}
+          heading="Protect editorial notes and files"
+          demo={<RoleDemo />}
+          points={<>
+            <li>WordPress post type + typed InnoDB shadow index table for fast SQL queries</li>
+            <li><code>deskNotes</code> is hidden across REST, MCP, Gutenberg, wp-admin, <code>/wp/v2/*</code>, search, feeds, and XML-RPC — and cannot be filtered on</li>
+            <li><code>deck</code> serves expiring signed downloads with a fail-closed exposure check</li>
+            <li><code>content/posts/*.md</code> syncs both ways with wp-admin using a three-way merge</li>
+          </>}
+          href="/play?example=full-site"
+          linkText="Open Field Notes example in Playground"
+        />
 
-        <section className="home-chapter" id="blocks" aria-labelledby="blocks-title">
-          <div className="home-explain">
-            <div>
-              <h2 id="blocks-title">Use TSX in Markdown and Gutenberg.</h2>
-              <p>
-                Export a component once. Authors can write a <code>&lt;Callout&gt;</code> tag in Markdown or insert a block on the page. Its TypeScript props define the controls in Gutenberg.
-              </p>
-            </div>
-            <BlockSprite />
-          </div>
-          <article className="home-panel" aria-label="Gutenberg block example">
-            <CodeBlock file="Callout.tsx · guide/page.md" code={calloutCode} />
-            <div className="home-out">
-              <h3>Use a TSX component in Markdown</h3>
-              <CalloutDemo />
-              <h4>What SpacePress generates</h4>
-              <ul>
-                <li>Server-rendered PHP HTML with <strong>0 KB client JS</strong></li>
-                <li>Auto-registered as a native Gutenberg dynamic block</li>
-                <li>The union <code>"note" | "tip" | "warning"</code> generates the block’s sidebar dropdown; <code>children</code> becomes inner blocks</li>
-                <li>Editable in place in Content / Design modes and synced back to Markdown</li>
-              </ul>
-              <Link className="home-exlink" href="/play?example=docs-site">Open Docs site example in Playground <span aria-hidden="true">↗</span></Link>
-            </div>
-          </article>
-        </section>
+        <Chapter
+          id="blocks"
+          title="Use TSX in Markdown and Gutenberg."
+          intro={<>Export a component once. Authors can write a <code>&lt;Callout&gt;</code> tag in Markdown or insert a block on the page. Its TypeScript props define the controls in Gutenberg.</>}
+          art={<BlockSprite />}
+          panelLabel="Gutenberg block example"
+          file="Callout.tsx · guide/page.md"
+          code={calloutCode}
+          heading="Use a TSX component in Markdown"
+          demo={<CalloutDemo />}
+          points={<>
+            <li>Server-rendered PHP HTML with <strong>0 KB client JS</strong></li>
+            <li>Auto-registered as a native Gutenberg dynamic block</li>
+            <li>The union <code>"note" | "tip" | "warning"</code> generates the block’s sidebar dropdown; <code>children</code> becomes inner blocks</li>
+            <li>Editable in place in Content / Design modes and synced back to Markdown</li>
+          </>}
+          href="/play?example=docs-site"
+          linkText="Open Docs site example in Playground"
+        />
 
-        <section className="home-chapter" id="store" aria-labelledby="store-title">
-          <div className="home-explain">
-            <div>
-              <h2 id="store-title">Configure a native WooCommerce store.</h2>
-              <p>
-                Define products, shipping zones and payment methods in TypeScript. Sync product details from Markdown and keep serial numbers visible only to administrators.
-              </p>
-            </div>
-            <img src={storeArt} alt="" className="home-art" loading="lazy" decoding="async" />
-          </div>
-          <article className="home-panel" aria-label="WooCommerce example">
-            <CodeBlock file="shop.ts" code={storeCode} />
-            <div className="home-out">
-              <h3>Define a WooCommerce store</h3>
-              <StoreAccessDemo />
-              <h4>What SpacePress generates</h4>
-              <ul>
-                <li>Configures real WooCommerce options, shipping zones, and checkout directly from TypeScript</li>
-                <li>Products sync from <code>content/drives/*.md</code> with inventory and reviews enabled</li>
-                <li><code>serial</code> is admin-only across REST, MCP, and templates</li>
-                <li>Registers row-locked stock/order fulfillment Abilities and typed React cart hooks</li>
-              </ul>
-              <Link className="home-exlink" href="/play?example=drive-store">Open WooCommerce store in Playground <span aria-hidden="true">↗</span></Link>
-            </div>
-          </article>
-        </section>
+        <Chapter
+          id="store"
+          title="Configure a native WooCommerce store."
+          intro="Define products, shipping zones and payment methods in TypeScript. Sync product details from Markdown and keep serial numbers visible only to administrators."
+          art={<img src={storeArt} alt="" className="home-art" loading="lazy" decoding="async" />}
+          panelLabel="WooCommerce example"
+          file="shop.ts"
+          code={storeCode}
+          heading="Define a WooCommerce store"
+          demo={<StoreAccessDemo />}
+          points={<>
+            <li>Configures real WooCommerce options, shipping zones, and checkout directly from TypeScript</li>
+            <li>Products sync from <code>content/drives/*.md</code> with inventory and reviews enabled</li>
+            <li><code>serial</code> is admin-only across REST, MCP, and templates</li>
+            <li>Registers row-locked stock/order fulfillment Abilities and typed React cart hooks</li>
+          </>}
+          href="/play?example=drive-store"
+          linkText="Open WooCommerce store in Playground"
+        />
 
-        <section className="home-chapter" id="rest-mcp" aria-labelledby="rest-mcp-title">
-          <div className="home-explain">
-            <div>
-              <h2 id="rest-mcp-title">One mutation serves apps and agents.</h2>
-              <p>
-                Define <code>completeTask</code> once. SpacePress generates a REST endpoint and OpenAPI schema. A WordPress Interactivity API island and a live MCP tool call the same mutation.
-              </p>
-            </div>
-            <img src={orbiter} alt="" className="home-art" loading="lazy" decoding="async" />
-          </div>
-          <article className="home-panel" aria-label="REST and MCP example">
-            <CodeBlock file="server.ts · CompleteButton.tsx" code={mutationCode} />
-            <div className="home-out">
-              <h3>Expose a mutation to apps and agents</h3>
-              <TaskDemo />
-              <h4>What SpacePress generates</h4>
-              <ul>
-                <li>Authenticated REST endpoint with <code>Idempotency-Key</code> replay support + OpenAPI 3.1 spec</li>
-                <li>WordPress Ability exposed automatically on the site’s live HTTP MCP server under scoped agent credentials</li>
-                <li><code>CompleteButton</code> compiles to PHP SSR + a WordPress Interactivity API module (no React shipped to the browser)</li>
-              </ul>
-              <Link className="home-exlink" href="/play?example=website&file=sp%2Fschema.ts">Open spacepress.dev schema in Playground <span aria-hidden="true">↗</span></Link>
-            </div>
-          </article>
-        </section>
+        <Chapter
+          id="rest-mcp"
+          title="One mutation serves apps and agents."
+          intro={<>Define <code>completeTask</code> once. SpacePress generates a REST endpoint and OpenAPI schema. A WordPress Interactivity API island and a live MCP tool call the same mutation.</>}
+          art={<img src={orbiter} alt="" className="home-art" loading="lazy" decoding="async" />}
+          panelLabel="REST and MCP example"
+          file="server.ts · CompleteButton.tsx"
+          code={mutationCode}
+          heading="Expose a mutation to apps and agents"
+          demo={<TaskDemo />}
+          points={<>
+            <li>Authenticated REST endpoint with <code>Idempotency-Key</code> replay support + OpenAPI 3.1 spec</li>
+            <li>WordPress Ability exposed automatically on the site’s live HTTP MCP server under scoped agent credentials</li>
+            <li><code>CompleteButton</code> compiles to PHP SSR + a WordPress Interactivity API module (no React shipped to the browser)</li>
+          </>}
+          href="/play?example=website&file=sp%2Fschema.ts"
+          linkText="Open spacepress.dev schema in Playground"
+        />
 
         <div className="home-labfoot">
           <span>SpacePress · Edit and compile any example in your browser.</span>

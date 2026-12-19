@@ -14,7 +14,8 @@ export const posts = extend("posts", {
 });
 
 // A playground edit someone saved to share: the example it started from and the files they changed.
-// Anyone may save one (through `share` in sp/server.ts, which checks its size) and nobody lists
+// Anyone may save one (through `share` in sp/server.ts, which takes these columns as its input and
+// also checks the size of `files`) and nobody lists
 // them: the playground page reads one by its key.
 export const shares = table({
   key: f.text().max(12).unique(),

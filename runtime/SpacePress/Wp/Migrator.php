@@ -188,14 +188,12 @@ final class Migrator {
 		$this->guard_bindings();
 		['migrations' => $migrations, 'done' => $done] = $this->read();
 		$this->guard_adoptions( $migrations, $done );
-		$files = $this->migration_files();
-		if ( ! isset( $files[ $id ] ) ) {
-			throw new \SpacePress\HttpError( 409, 'not_pending', "$id is not a pending migration of this app" );
+		$file = $this->migration_files()[ $id ] ?? null;
+		if ( null !== $file ) {
+			$this->ledger(); // created for a pending migration only
+			$done = array_flip( $this->done() );
 		}
-		$file   = $files[ $id ];
-		$ledger = $this->ledger();
-		$done   = array_flip( $this->done() );
-		if ( ! is_file( $file ) || isset( $done[ $id ] ) ) {
+		if ( null === $file || ! is_file( $file ) || isset( $done[ $id ] ) ) {
 			throw new \SpacePress\HttpError( 409, 'not_pending', "$id is not a pending migration of this app" );
 		}
 		$count = count( self::statements( (string) file_get_contents( $file ) ) );
@@ -206,7 +204,12 @@ final class Migrator {
 		if ( (int) $n !== $next || $next > $count ) {
 			throw new \SpacePress\HttpError( 409, 'not_pending', "the next pending statement of $id is $next of $count; only that one can be marked" );
 		}
-		$this->db->run( "INSERT INTO `$ledger` (`app`, `id`, `kind`, `applied_at`) VALUES (?, ?, 'schema', ?)", array( $this->schema->name(), $step, gmdate( 'Y-m-d\\TH:i:s.000\\Z' ) ) );
+		$this->record_step( $step );
+	}
+
+	/** A ledger row for schema step $id (a statement `<id>:<n>`, or a whole migration with its $sql hash). */
+	private function record_step( string $id, ?string $sql = null ): void {
+		$this->db->run( 'INSERT INTO `' . $this->table( 'sp__migrations' ) . "` (`app`, `id`, `kind`, `applied_at`, `sql`) VALUES (?, ?, 'schema', ?, ?)", array( $this->schema->name(), $id, gmdate( 'Y-m-d\\TH:i:s.000\\Z' ), $sql ) );
 	}
 
 	/**
@@ -346,10 +349,10 @@ final class Migrator {
 					}
 				}
 				$this->db->assertLeases( true );
-				$this->db->run( "INSERT INTO `$ledger` (`app`, `id`, `kind`, `applied_at`) VALUES (?, ?, 'schema', ?)", array( $app, $step, gmdate( 'Y-m-d\TH:i:s.000\Z' ) ) );
+				$this->record_step( $step );
 			}
 			$this->db->assertLeases( true );
-			$this->db->run( "INSERT INTO `$ledger` (`app`, `id`, `kind`, `applied_at`, `sql`) VALUES (?, ?, 'schema', ?, ?)", array( $app, $id, gmdate( 'Y-m-d\TH:i:s.000\Z' ), $hashes[ $id ] ) );
+			$this->record_step( (string) $id, $hashes[ $id ] );
 			$this->db->run( "DELETE FROM `$ledger` WHERE `app` = ? AND `id` LIKE ?", array( $app, $this->db->wpdb()->esc_like( $id . ':' ) . '%' ) );
 			$applied[] = $id;
 		}
@@ -404,12 +407,12 @@ final class Migrator {
 			// The statement names the table as it is when it runs (an earlier rename may have moved it);
 			// the check names it as it was before the plan.
 			preg_match( '/^ALTER TABLE (`(?:[^`]|``)+`)/', $sql, $m );
-			$this->db->run( "ALTER TABLE {$m[1]} CHANGE COLUMN `" . str_replace( '`', '``', (string) $check['column'] ) . '` ' . $check['definition'] );
+			$this->db->run( "ALTER TABLE {$m[1]} CHANGE COLUMN " . Connection::quoteIdent( (string) $check['column'] ) . ' ' . $check['definition'] );
 
 			return;
 		}
-		$from   = '`' . str_replace( '`', '``', (string) $check['table'] ) . '`';
-		$to     = '`' . str_replace( '`', '``', (string) $check['to'] ) . '`';
+		$from   = Connection::quoteIdent( (string) $check['table'] );
+		$to     = Connection::quoteIdent( (string) $check['to'] );
 		$create = array_values( $this->db->run( "SHOW CREATE TABLE $from" )[0] )[1];
 		$dbh    = $this->db->wpdb()->dbh;
 		$dbh->query( 'START TRANSACTION' );
@@ -439,7 +442,7 @@ final class Migrator {
 		$create_parts = self::split_create_table_sql( $sql );
 		if ( null !== $create_parts ) {
 			['table' => $table, 'body' => $body, 'options' => $options] = $create_parts;
-			if ( ! $this->table_exists( $table ) ) {
+			if ( ! $this->db->hasTable( $table ) ) {
 				return false;
 			}
 			$parsed = self::parse_create_table_body( $body );
@@ -517,7 +520,7 @@ final class Migrator {
 		if ( preg_match( '/\AALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+DROP\s+(?:INDEX|KEY)\s+`((?:[^`]|``)+)`\z/i', $sql, $m ) === 1 ) {
 			$table = str_replace( '``', '`', $m[1] );
 			$idx   = str_replace( '``', '`', $m[2] );
-			if ( ! $this->table_exists( $table ) ) {
+			if ( ! $this->db->hasTable( $table ) ) {
 				return false;
 			}
 			$rows = $this->db->run(
@@ -543,7 +546,7 @@ final class Migrator {
 		if ( preg_match( '/\AALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+DROP\s+FOREIGN\s+KEY\s+`((?:[^`]|``)+)`\z/i', $sql, $m ) === 1 ) {
 			$table = str_replace( '``', '`', $m[1] );
 			$fk    = str_replace( '``', '`', $m[2] );
-			if ( ! $this->table_exists( $table ) ) {
+			if ( ! $this->db->hasTable( $table ) ) {
 				return false;
 			}
 			$rows = $this->db->run(
@@ -559,15 +562,6 @@ final class Migrator {
 
 	private function uses_quoted_defaults(): bool {
 		return $this->db->sqlite() || stripos( (string) $this->db->wpdb()->db_server_info(), 'mariadb' ) !== false;
-	}
-
-	private function table_exists( string $table ): bool {
-		$rows = $this->db->run(
-			'SELECT 1 AS ok FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? LIMIT 1',
-			array( $table )
-		);
-
-		return array() !== $rows;
 	}
 
 	private function table_collation( string $table ): ?string {
@@ -676,11 +670,16 @@ final class Migrator {
 		);
 	}
 
-	private function foreign_key_matches( string $table, string $fk, string $col, string $ref, string $rcol, string $on_delete, string $on_update ): bool {
-		$rows = $this->db->run(
+	/** @return list<array{c: string, t: string, r: string, d: string, u: string}> foreign key $name's columns, references and rules */
+	private function foreign_key_columns( string $table, string $name ): array {
+		return $this->db->run(
 			'SELECT k.COLUMN_NAME AS c, k.REFERENCED_TABLE_NAME AS t, k.REFERENCED_COLUMN_NAME AS r, r.DELETE_RULE AS d, r.UPDATE_RULE AS u FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME WHERE k.CONSTRAINT_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? AND k.CONSTRAINT_NAME = ? ORDER BY k.ORDINAL_POSITION',
-			array( $table, $fk )
+			array( $table, $name )
 		);
+	}
+
+	private function foreign_key_matches( string $table, string $fk, string $col, string $ref, string $rcol, string $on_delete, string $on_update ): bool {
+		$rows = $this->foreign_key_columns( $table, $fk );
 		$rule = static fn ( string $value ): string => 'NO ACTION' === strtoupper( $value ) ? 'RESTRICT' : strtoupper( $value );
 
 		return count( $rows ) === 1
@@ -1199,7 +1198,7 @@ final class Migrator {
 					continue;
 				}
 				$applied = isset( $done[ $id ] ) || isset( $done[ $id . ':' . ( $i + 1 ) ] );
-				$quoted  = '`' . str_replace( '`', '``', (string) self::adoption( $statement )['table'] ) . '`';
+				$quoted  = Connection::quoteIdent( (string) self::adoption( $statement )['table'] );
 				$touched = static fn (): bool => array_filter( $pending, static fn ( string $s ): bool => $s !== $statement && str_contains( $s, $quoted ) ) !== array();
 				if ( ! $applied || $touched() ) {
 					$this->guard_adoption( $statement );
@@ -1244,7 +1243,7 @@ final class Migrator {
 			}
 		}
 		foreach ( $expected['foreignKeys'] as $key ) {
-			$actual = $this->db->run( 'SELECT k.COLUMN_NAME AS c, k.REFERENCED_TABLE_NAME AS t, k.REFERENCED_COLUMN_NAME AS r, r.DELETE_RULE AS d, r.UPDATE_RULE AS u FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME WHERE k.CONSTRAINT_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? AND k.CONSTRAINT_NAME = ? ORDER BY k.ORDINAL_POSITION', array( $table, $key['name'] ) );
+			$actual = $this->foreign_key_columns( $table, $key['name'] );
 			$rule   = static fn ( string $value ): string => 'NO ACTION' === $value ? 'RESTRICT' : $value;
 			if ( count( $actual ) !== 1 || $actual[0]['c'] !== $key['column'] || $actual[0]['t'] !== $key['table'] || $actual[0]['r'] !== $key['target']
 				|| $rule( $actual[0]['d'] ) !== $rule( $key['onDelete'] ) || $rule( $actual[0]['u'] ) !== $rule( $key['onUpdate'] ) ) {
@@ -1287,17 +1286,22 @@ final class Migrator {
 		} catch ( \Throwable $e ) {
 			$problem = $e->getMessage();
 			error_log( '[spacepress] ' . $problem );
-			add_action(
-				'admin_notices',
-				static function () use ( $problem ): void {
-					if ( current_user_can( 'manage_options' ) ) {
-						printf( '<div class="notice notice-error"><p>%s</p></div>', esc_html( 'SpacePress: ' . $problem ) );
-					}
-				}
-			);
+			self::notice( $problem );
 
 			return $problem;
 		}
+	}
+
+	/** Shows $problem to administrators as a wp-admin error notice. */
+	public static function notice( string $problem ): void {
+		add_action(
+			'admin_notices',
+			static function () use ( $problem ): void {
+				if ( current_user_can( 'manage_options' ) ) {
+					printf( '<div class="notice notice-error"><p>%s</p></div>', esc_html( 'SpacePress: ' . $problem ) );
+				}
+			}
+		);
 	}
 
 	/** The per-app ledger table, created on first use under a site-wide lock. */

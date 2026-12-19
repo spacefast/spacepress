@@ -158,7 +158,7 @@ final class Sitemap {
 	 * The rest of this request is a signed-out visitor's, whatever it carries: no user, and no
 	 * post-password cookie that would open a protected item to SpacePress's reads.
 	 */
-	private static function anonymous(): void {
+	public static function anonymous(): void {
 		wp_set_current_user( 0 );
 		add_filter( 'determine_current_user', static fn (): int => 0, PHP_INT_MAX );
 		unset( $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] );

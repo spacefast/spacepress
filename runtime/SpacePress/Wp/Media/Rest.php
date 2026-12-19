@@ -135,11 +135,11 @@ final class Rest {
 			if ( null !== $operation ) {
 				Access::require( Access::MEDIA[ $operation ], $viewer, $operation, null, "$operation media" );
 			}
-			$db       = $plugin->db();
-			$previous = $db->actor();
-			$db->setActor( $viewer->user );
-			try {
-				return $db->transaction(
+			$db = $plugin->db();
+
+			return $db->asActor(
+				$viewer->user,
+				static fn () => $db->transaction(
 					static function () use ( $plugin, $db, $viewer, $id, $endpoint, $method, $request, $handler ) {
 						// Keep core's file validation (multipart AND raw uploads), metadata, additional
 						// REST fields, plugin hooks, response links and status; never reconstruct them.
@@ -164,10 +164,8 @@ final class Rest {
 
 						return $run();
 					}
-				);
-			} finally {
-				$db->setActor( $previous );
-			}
+				)
+			);
 		} catch ( Refused $e ) {
 			return $e->error;
 		} catch ( \Throwable $e ) {

@@ -67,17 +67,21 @@ final class Facade {
 	 * facade SpacePress's own shape of it (PostsController puts it on the facade's dispatches).
 	 */
 	public static function spRow( string $collection, int $id, \SpacePress\Viewer $viewer ): ?object { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$key = $collection . "\0" . ( $viewer->user['id'] ?? 0 ) . "\0" . ( $viewer->user['role'] ?? '' );
+		$key = self::row_key( $collection, $viewer );
 		if ( ! isset( self::$rows[ $key ] ) || ! array_key_exists( $id, self::$rows[ $key ] ) ) {
 			self::prefetch( $collection, array( $id ), $viewer );
 		}
 		$row = self::$rows[ $key ][ $id ] ?? null;
 
-		return null === $row ? null : (object) PostMeta::values( $collection, $row, array_map( 'strval', array_keys( $row ) ) );
+		return null === $row ? null : (object) PostMeta::row( $collection, $row );
 	}
 
 	/** @var array<string, array<int, ?array>> SpacePress's rows by collection and viewer, then id, for this dispatch's page */
 	private static array $rows = array();
+
+	private static function row_key( string $collection, \SpacePress\Viewer $viewer ): string {
+		return $collection . "\0" . ( $viewer->user['id'] ?? 0 ) . "\0" . ( $viewer->user['role'] ?? '' );
+	}
 
 	/**
 	 * SpacePress's rows for $ids as $viewer reads them, in one query: a list page costs one read for all
@@ -86,7 +90,7 @@ final class Facade {
 	 * @param list<int> $ids
 	 */
 	public static function prefetch( string $collection, array $ids, \SpacePress\Viewer $viewer ): void {
-		$key     = $collection . "\0" . ( $viewer->user['id'] ?? 0 ) . "\0" . ( $viewer->user['role'] ?? '' );
+		$key     = self::row_key( $collection, $viewer );
 		$missing = array_values( array_diff( array_map( 'intval', $ids ), array_keys( self::$rows[ $key ] ?? array() ) ) );
 		if ( array() === $missing ) {
 			return;
@@ -132,7 +136,7 @@ final class Facade {
 		add_filter(
 			'rest_allowed_cors_headers',
 			static fn ( array $headers, mixed $request = null ): array => $request instanceof \WP_REST_Request
-			&& ( self::below( (string) $request->get_route() ) !== null || preg_match( '#^/wp-abilities/v1/abilities/.+/run/?$#', (string) $request->get_route() ) === 1 )
+			&& self::cors_route( (string) $request->get_route() )
 			? array_merge( $headers, array( 'Idempotency-Key', 'SpacePress-Signature', 'Last-Event-ID', 'If-None-Match' ) ) : $headers,
 			10,
 			2
@@ -140,7 +144,7 @@ final class Facade {
 		add_filter(
 			'rest_exposed_cors_headers',
 			static fn ( array $headers, mixed $request = null ): array => $request instanceof \WP_REST_Request
-			&& ( self::below( (string) $request->get_route() ) !== null || preg_match( '#^/wp-abilities/v1/abilities/.+/run/?$#', (string) $request->get_route() ) === 1 )
+			&& self::cors_route( (string) $request->get_route() )
 			? array_merge( $headers, array( SyncTransport::HEADER_REVISIONS, 'X-SpacePress-Live-Token', 'ETag' ) ) : $headers,
 			10,
 			2
@@ -246,7 +250,6 @@ final class Facade {
 	 */
 	private static function route_dispatch( Plugin $plugin, string $method, string $path, array $query, string $body ): array {
 		$segments = \SpacePress\App::segments( $path );
-		$kinds    = Kinds::all( $plugin );
 		$name     = $segments[0] ?? null;
 
 		if ( null === $name ) {
@@ -269,7 +272,7 @@ final class Facade {
 			if ( null === $user ) {
 				return self::json( 200, array( 'data' => null ) );
 			}
-			$row = Kinds::row( $kinds['users'], self::dispatch( 'GET', '/wp/v2/users/me', array( 'context' => 'edit' ) ) );
+			$row = Kinds::row( Kinds::all( $plugin )['users'], self::dispatch( 'GET', '/wp/v2/users/me', array( 'context' => 'edit' ) ) );
 
 			$contributions = CoreAccess::contributions( $plugin, new \SpacePress\Viewer( $user ) );
 			if ( $contributions ) {
@@ -313,6 +316,8 @@ final class Facade {
 
 			return array( $status, $cached ? $headers : $headers + self::PRIVATE, $out );
 		}
+		// Only the routes below are kinds' (or need to know which kinds there are).
+		$kinds = Kinds::all( $plugin );
 		if ( 'settings' === $name && count( $segments ) === 1 && ! isset( $kinds['settings'] ) ) {
 			return self::settings( $method, $body );
 		}
@@ -344,7 +349,7 @@ final class Facade {
 							'content' => array( 'type' => 'text' ),
 						);
 						$input  = self::body( \SpacePress\Render\Forms::decode( $fields, $body ) );
-						$row    = Kinds::row( $kind, self::dispatch( 'POST', $base, self::context( $kind ), Kinds::input( $kind, $input, create: true ), 201 ) );
+						$row    = Kinds::row( $kind, self::dispatch( 'POST', $base, self::context( $kind ), Kinds::input( $kind, $input, create: true ) ) );
 
 						return array(
 							'id'     => $row['id'] ?? null,
@@ -360,9 +365,9 @@ final class Facade {
 					? LiveMarkdown::with_write(
 						(string) $kind['name'],
 						$input,
-						fn () => self::dispatch( 'POST', $base, self::context( $kind ), array(), 201 )
+						fn () => self::dispatch( 'POST', $base, self::context( $kind ), array() )
 					)
-					: self::dispatch( 'POST', $base, self::context( $kind ), Kinds::input( $kind, $input, create: true ), 201 );
+					: self::dispatch( 'POST', $base, self::context( $kind ), Kinds::input( $kind, $input, create: true ) );
 
 				return self::record( 201, $kind, $row, $query, $md );
 			}
@@ -390,24 +395,19 @@ final class Facade {
 			$op = $segments[2];
 			\SpacePress\App::allow( $method, 'restore' === $op ? array( 'POST' ) : array( 'DELETE' ) );
 			self::gate( $kind, 'delete' );
-			$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+			$viewer = CoreAccess::requireViewer();
 			$db     = $plugin->db();
 			$pk     = $kind['spec']['primaryKey'];
 			$row    = $db->transaction(
-				static function () use ( $db, $viewer, $kind, $pk, $id, $op ): ?array {
-					$previous = $db->actor();
-					$db->setActor( $viewer->user );
-					try {
-						return 'restore' === $op
+				static fn (): ?array => $db->asActor(
+					$viewer->user,
+					static fn (): ?array => 'restore' === $op
 						? ( $db->restore( (string) $kind['name'], array( $pk => $id ), true, $viewer )[0] ?? null )
-						: ( $db->purge( (string) $kind['name'], array( $pk => $id ), true, $viewer )[0] ?? null );
-					} finally {
-						$db->setActor( $previous );
-					}
-				}
+						: ( $db->purge( (string) $kind['name'], array( $pk => $id ), true, $viewer )[0] ?? null )
+				)
 			) ?? throw HttpError::notFound( "No {$kind['name']} row with id $id" );
 
-			return self::json( 200, array( 'data' => self::rev( $kind, PostMeta::values( (string) $kind['name'], $row, array_map( 'strval', array_keys( $row ) ) ) ) ) );
+			return self::json( 200, array( 'data' => self::rev( $kind, PostMeta::row( (string) $kind['name'], $row ) ) ) );
 		}
 		if ( count( $segments ) !== 2 ) {
 			throw HttpError::notFound( "No route for $path" );
@@ -455,7 +455,7 @@ final class Facade {
 			// Soft-deletable First kinds go through SpacePress's soft-delete pipeline (Trash for posts,
 			// _live = NULL for SQL tables). Non-soft-deletable kinds keep permanent core delete (`force: true`).
 			if ( Kinds::first( $kind ) && ( $kind['spec']['softDelete'] ?? false ) ) {
-				$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+				$viewer = CoreAccess::requireViewer();
 				$db     = $plugin->db();
 				$pk     = $kind['spec']['primaryKey'];
 				$row    = Rev::guarded(
@@ -465,20 +465,15 @@ final class Facade {
 					( $query[ Rev::TAKEOVER ] ?? '' ) === '1',
 					$viewer,
 					static fn () => $db->transaction(
-						static function () use ( $db, $viewer, $kind, $pk, $id ): array {
-						$previous = $db->actor();
-						$db->setActor( $viewer->user );
-						try {
-							return $db->delete( (string) $kind['name'], array( $pk => $id ), true, $viewer )[0]
-								?? throw HttpError::notFound( "No {$kind['name']} row with id $id" );
-						} finally {
-							$db->setActor( $previous );
-						}
-						}
+						static fn (): array => $db->asActor(
+							$viewer->user,
+							static fn (): array => $db->delete( (string) $kind['name'], array( $pk => $id ), true, $viewer )[0]
+								?? throw HttpError::notFound( "No {$kind['name']} row with id $id" )
+						)
 					)
 				);
 
-				return self::json( 200, array( 'data' => PostMeta::values( (string) $kind['name'], $row, array_map( 'strval', array_keys( $row ) ) ) ) );
+				return self::json( 200, array( 'data' => PostMeta::row( (string) $kind['name'], $row ) ) );
 			}
 			// Non-soft-deletable delete is permanent: core trashes posts without `force`, and refuses users without it.
 			$params = match ( $kind['type'] ) {
@@ -620,11 +615,7 @@ final class Facade {
 			$offset = (int) $query['offset'];
 		}
 		if ( isset( $query['cursor'] ) ) {
-			$decoded = json_decode( (string) \SpacePress\Base64Url::decode( (string) $query['cursor'] ), true );
-			if ( ! is_array( $decoded ) || ! is_int( $decoded['offset'] ?? null ) || $decoded['offset'] < 1 ) {
-				throw HttpError::invalidQuery( 'cursor is not one this API issued', '/cursor' );
-			}
-			$offset = $decoded['offset'];
+			$offset = \SpacePress\Db::decodeOffsetCursor( (string) $query['cursor'] ) ?? throw HttpError::invalidQuery( 'cursor is not one this API issued', '/cursor' );
 		}
 
 		return array( min( $limit, self::MAX_LIMIT ), $offset );
@@ -632,7 +623,7 @@ final class Facade {
 
 	/** The opaque cursor of the page starting at $next, or null when $next is past the last of $total. */
 	private static function cursor( int $next, int $total ): ?string {
-		return $next < $total ? \SpacePress\Base64Url::encode( (string) json_encode( array( 'offset' => $next ) ) ) : null;
+		return $next < $total ? \SpacePress\Db::offsetCursor( $next ) : null;
 	}
 
 	/** A list: SpacePress's `where`/`orderBy`/`with`/`search`, `limit` and an opaque `cursor` (the next page). */
@@ -645,14 +636,14 @@ final class Facade {
 		if ( Kinds::first( $kind ) ) {
 			// `where` is always SpacePress's (an empty filter when none was given): SpacePress's pipeline picks the
 			// rows, so its read rule and draft visibility decide, not core's default status filter.
-			$params = array_intersect_key( $query, array_flip( array( 'where', 'orderBy', 'with', 'search', 'locale', 'deleted' ) ) )
-				+ array( 'where' => '{}' ) + $paging + self::context( $kind );
+			$args   = array_intersect_key( $query, array_flip( array( 'where', 'orderBy', 'with', 'search', 'locale', 'deleted' ) ) );
+			$params = $args + array( 'where' => '{}' ) + $paging + self::context( $kind );
 			if ( 'post' === $kind['type'] && isset( $query['deleted'] ) && 'exclude' !== $query['deleted'] ) {
 				// Soft-deleted post reads go straight through SpacePress's pipeline (core's WP_Query hides trash).
 				$plugin = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
-				$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+				$viewer = CoreAccess::requireViewer();
 				$db     = $plugin->db();
-				$opts   = \SpacePress\App::listOptions( array_intersect_key( $query, array_flip( array( 'where', 'orderBy', 'with', 'search', 'locale', 'deleted' ) ) ) );
+				$opts   = \SpacePress\App::listOptions( $args );
 				$read   = static function () use ( $db, $kind, $opts, $viewer, $limit, $offset ): array {
 					$total = $db->count(
 						(string) $kind['name'],
@@ -675,7 +666,7 @@ final class Facade {
 						) + $opts,
 						$viewer
 					);
-					$rows  = array_map( static fn ( array $r ) => PostMeta::values( (string) $kind['name'], $r, array_map( 'strval', array_keys( $r ) ) ), $rows );
+					$rows  = array_map( static fn ( array $r ) => PostMeta::row( (string) $kind['name'], $r ), $rows );
 					$rows  = Rev::attachAll( (string) $kind['name'], $rows );
 
 					return array( $total, $rows );
@@ -848,12 +839,7 @@ final class Facade {
 		} else {
 			$request->set_query_params( array( 'input' => json_decode( trim( $input ) === '' ? '{}' : $input, true ) ) );
 		}
-		foreach ( array( 'idempotency-key' ) as $header ) {
-			$value = $_SERVER[ 'HTTP_' . strtoupper( str_replace( '-', '_', $header ) ) ] ?? null;
-			if ( is_string( $value ) ) {
-				$request->set_header( $header, $value );
-			}
-		}
+		self::forward_idempotency_key( $request );
 		// The only elevation the facade makes: for this one run, an `agents: false` ability (hidden
 		// from core REST discovery and MCP) is shown to core's run route, which still runs every check
 		// of its own (input, permission callback, output). Nothing else the facade dispatches sees it.
@@ -888,12 +874,9 @@ final class Facade {
 
 	// ================================================================ dispatch
 
-	/**
-	 * One internal core dispatch as the current user: its data, or its `WP_Error` thrown as SpacePress's
-	 * problem. $expect is the success status core answers with.
-	 */
-	private static function dispatch( string $method, string $route, array $params, mixed $body = null, int $expect = 200 ): mixed {
-		return self::unwrap( self::run( self::request( $method, $route, $params, $body ) ), $expect );
+	/** One internal core dispatch as the current user: its data, or its `WP_Error` thrown as SpacePress's problem. */
+	private static function dispatch( string $method, string $route, array $params, mixed $body = null ): mixed {
+		return self::unwrap( self::run( self::request( $method, $route, $params, $body ) ) );
 	}
 
 	private static int $depth = 0;
@@ -932,24 +915,25 @@ final class Facade {
 
 	private static function request( string $method, string $route, array $params, mixed $body = null ): \WP_REST_Request {
 		$request = new \WP_REST_Request( $method, $route );
-		if ( 'GET' === $method || 'DELETE' === $method || null === $body ) {
-			$request->set_query_params( $params );
-		} else {
-			$request->set_query_params( $params );
+		$request->set_query_params( $params );
+		if ( 'GET' !== $method && 'DELETE' !== $method && null !== $body ) {
 			$request->set_header( 'content-type', 'application/json' );
 			$request->set_body( (string) Js::jsonStringify( $body ) );
 		}
-		foreach ( array( 'idempotency-key' ) as $header ) {
-			$value = $_SERVER[ 'HTTP_' . strtoupper( str_replace( '-', '_', $header ) ) ] ?? null;
-			if ( is_string( $value ) ) {
-				$request->set_header( $header, $value );
-			}
-		}
+		self::forward_idempotency_key( $request );
 
 		return $request;
 	}
 
-	private static function unwrap( \WP_REST_Response $response, int $expect = 200 ): mixed {
+	/** The client's Idempotency-Key, passed on to an internal dispatch. */
+	private static function forward_idempotency_key( \WP_REST_Request $request ): void {
+		$value = $_SERVER['HTTP_IDEMPOTENCY_KEY'] ?? null;
+		if ( is_string( $value ) ) {
+			$request->set_header( 'idempotency-key', $value );
+		}
+	}
+
+	private static function unwrap( \WP_REST_Response $response ): mixed {
 		$data = rest_get_server()->response_to_data( $response, false );
 		if ( $response->is_error() || $response->get_status() >= 400 ) {
 			$error = $response->as_error();
@@ -1061,12 +1045,22 @@ final class Facade {
 	 */
 	public static function authenticate( mixed $result ): mixed {
 		$route = $GLOBALS['wp']->query_vars['rest_route'] ?? null;
-		$runs  = is_string( $route ) && defined( 'REST_REQUEST' ) && REST_REQUEST && preg_match( '#^/wp-abilities/v1/abilities/.+/run/?$#', $route ) === 1;
+		$runs  = is_string( $route ) && defined( 'REST_REQUEST' ) && REST_REQUEST && self::ability_run( $route );
 		if ( ( self::path() !== null || $runs ) && isset( $_SERVER['PHP_AUTH_USER'], $_SERVER['PHP_AUTH_PW'] ) ) {
 			wp_get_current_user(); // a no-op when the request's user is already resolved
 		}
 
 		return $result;
+	}
+
+	/** Core's ability run route (`/wp-abilities/v1/abilities/<name>/run`), where the typed client runs the app's actions. */
+	private static function ability_run( string $route ): bool {
+		return preg_match( '#^/wp-abilities/v1/abilities/.+/run/?$#', $route ) === 1;
+	}
+
+	/** A route that gets the API's CORS headers: the API's own, or core's ability run route. */
+	private static function cors_route( string $route ): bool {
+		return self::below( $route ) !== null || self::ability_run( $route );
 	}
 
 	/** The API path of a REST route ('' for the namespace itself), or null when the route isn't the API's. */
@@ -1267,15 +1261,11 @@ final class Facade {
 			}
 			if ( 'diff' === $rest[0] && count( $rest ) === 1 ) {
 				\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
-				$from = isset( $query['from'] ) && preg_match( '/^\d{1,18}$/D', (string) $query['from'] ) ? (int) $query['from'] : throw HttpError::invalidQuery( 'from must be a revision version or id', '/from' );
-				$to   = isset( $query['to'] ) && preg_match( '/^\d{1,18}$/D', (string) $query['to'] ) ? (int) $query['to'] : throw HttpError::invalidQuery( 'to must be a revision version or id', '/to' );
+				[$from, $to] = self::diff_range( $query );
 
 				return self::json( 200, array( 'data' => $db->diffRevisions( $collection, $id, $from, $to, $viewer, byVersion: true ) ) );
 			}
-			if ( ! preg_match( '/^\d{1,18}$/D', $rest[0] ) ) {
-				throw HttpError::notFound( "No revision {$rest[0]}" );
-			}
-			$rid = (int) $rest[0];
+			$rid = self::revision_id( $rest[0] );
 			if ( count( $rest ) === 1 ) {
 				\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
 
@@ -1293,19 +1283,11 @@ final class Facade {
 				$takeover,
 				$viewer,
 				static fn (): array => $db->transaction(
-					static function () use ( $db, $collection, $id, $rid, $viewer ): array {
-					$previous = $db->actor();
-					$db->setActor( $viewer->user );
-					try {
-						return $db->restoreRevision( $collection, $id, $rid, $viewer );
-					} finally {
-					$db->setActor( $previous );
-					}
-					}
+					static fn (): array => $db->asActor( $viewer->user, static fn (): array => $db->restoreRevision( $collection, $id, $rid, $viewer ) )
 				)
 			);
 
-			return self::json( 200, array( 'data' => self::rev( $kind, PostMeta::values( $collection, $restored, array_map( 'strval', array_keys( $restored ) ) ) ) ) );
+			return self::json( 200, array( 'data' => self::rev( $kind, PostMeta::row( $collection, $restored ) ) ) );
 		}
 		if ( array() === $rest ) {
 			\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
@@ -1391,15 +1373,11 @@ final class Facade {
 		}
 		if ( 'diff' === $rest[0] && count( $rest ) === 1 ) {
 			\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
-			$from = isset( $query['from'] ) && preg_match( '/^\d{1,18}$/D', (string) $query['from'] ) ? (int) $query['from'] : throw HttpError::invalidQuery( 'from must be a revision version or id', '/from' );
-			$to   = isset( $query['to'] ) && preg_match( '/^\d{1,18}$/D', (string) $query['to'] ) ? (int) $query['to'] : throw HttpError::invalidQuery( 'to must be a revision version or id', '/to' );
+			[$from, $to] = self::diff_range( $query );
 
 			return self::json( 200, array( 'data' => $db->diffRevisions( $collection, $id, $from, $to, $viewer, byVersion: true ) ) );
 		}
-		if ( ! preg_match( '/^\d{1,18}$/D', $rest[0] ) ) {
-			throw HttpError::notFound( "No revision {$rest[0]}" );
-		}
-		$rid = (int) $rest[0];
+		$rid = self::revision_id( $rest[0] );
 		$hidden( fn () => self::dispatch( 'GET', "$route/$rid", array( '_fields' => 'id' ) ) ); // core's check: one of this post's, and readable
 		$row = $db->revision( $collection, $id, $rid, $viewer ); // SpacePress's snapshot, masked for this viewer
 		if ( count( $rest ) === 1 ) {
@@ -1424,20 +1402,24 @@ final class Facade {
 			$takeover,
 			$viewer,
 			static fn (): mixed => $db->transaction(
-				static function () use ( $db, $collection, $id, $rid, $viewer ): void {
-				$previous = $db->actor();
-				$db->setActor( $viewer->user );
-				try {
-					$db->restoreRevision( $collection, $id, $rid, $viewer );
-				} finally {
-				$db->setActor( $previous );
-				}
-				}
+				static fn (): mixed => $db->asActor( $viewer->user, static fn (): mixed => $db->restoreRevision( $collection, $id, $rid, $viewer ) )
 			)
 		);
 		$restored = self::dispatch( 'GET', "{$kind['route']}/" . rawurlencode( (string) $id ), self::context( $kind ) );
 
 		return self::json( 200, array( 'data' => self::rev( $kind, Kinds::row( $kind, $restored ) ) ) );
+	}
+
+	/** @return array{int, int} the `from` and `to` revision versions (or ids) of a revisions diff */
+	private static function diff_range( array $query ): array {
+		$at = static fn ( string $key ): int => isset( $query[ $key ] ) && preg_match( '/^\d{1,18}$/D', (string) $query[ $key ] ) ? (int) $query[ $key ] : throw HttpError::invalidQuery( "$key must be a revision version or id", "/$key" );
+
+		return array( $at( 'from' ), $at( 'to' ) );
+	}
+
+	/** The revision id of a revisions route segment, or the route's 404. */
+	private static function revision_id( string $segment ): int {
+		return preg_match( '/^\d{1,18}$/D', $segment ) ? (int) $segment : throw HttpError::notFound( "No revision $segment" );
 	}
 
 	/** A MySQL GMT datetime as the API's ISO 8601 string. */
@@ -1461,7 +1443,7 @@ final class Facade {
 		}
 		$request->set_body_params( null === $alt ? array() : array( 'alt_text' => wp_unslash( $alt ) ) );
 
-		return self::unwrap( self::run( $request ), 201 );
+		return self::unwrap( self::run( $request ) );
 	}
 
 	/** `GET`/`PATCH /settings` (spec §2.1): core's settings for admins; the index's public fields for others. */

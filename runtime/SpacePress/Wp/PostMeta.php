@@ -223,6 +223,15 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 		return array_intersect_key( $js, array_flip( $fields ) );
 	}
 
+	/**
+	 * Every field of $row, as {@see values()} gives them.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function row( string $collection, array $row ): array {
+		return self::values( $collection, $row, array_map( 'strval', array_keys( $row ) ) );
+	}
+
 	/** @return array<string, array> the columns that live in postmeta, by name */
 	public static function fields( array $spec ): array {
 		$out = array();

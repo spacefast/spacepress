@@ -539,6 +539,11 @@ final class CoreAccess {
 		return self::viewerFor( get_current_user_id() );
 	}
 
+	/** {@see viewer()}, or a 403 `suspended` when the account is suspended (or its sign-in failed). */
+	public static function requireViewer(): Viewer { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match CoreAccess camelCase public API.
+		return self::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+	}
+
 	/** Resolve the SpacePress Viewer for an explicit WordPress user ID (null when suspended/auth-failed). */
 	public static function viewerFor( int $userId ): ?Viewer { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Match CoreAccess camelCase public API.
 		if ( IdentityBridge::available() && ( \SpacePress\Identity\Plugin::authenticationError() !== null || \SpacePress\Identity\Bearer::failure() !== null ) ) {

@@ -52,9 +52,10 @@ final class InstallMarker {
 	public static ?\Closure $beforeWrite = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	public static function register(): void {
-		add_action( 'added_option', static fn ( string $option ) => self::watches( $option ) && self::forget(), 10, 1 );
-		add_action( 'updated_option', static fn ( string $option ) => self::watches( $option ) && self::forget(), 10, 1 );
-		add_action( 'deleted_option', static fn ( string $option ) => self::watches( $option ) && self::forget(), 10, 1 );
+		$watch = static fn ( string $option ) => self::watches( $option ) && self::forget();
+		foreach ( array( 'added_option', 'updated_option', 'deleted_option' ) as $hook ) {
+			add_action( $hook, $watch, 10, 1 );
+		}
 		// A recurring action of SpacePress's cancelled (Tools > Scheduled Actions): the next request schedules it again.
 		add_action( 'action_scheduler_canceled_action', static fn () => self::forget(), 10, 0 );
 		// So does one whose next run Action Scheduler could not schedule: nothing else would.

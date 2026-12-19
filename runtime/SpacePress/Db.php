@@ -355,15 +355,11 @@ final class Db {
 				if ( ! array_key_exists( 'keyset', $opts ) ) {
 					$offset = 0;
 					if ( null !== $cursor ) {
-						$decoded = json_decode( (string) Base64Url::decode( (string) $cursor ), true );
-						if ( ! is_array( $decoded ) || ! is_int( $decoded['offset'] ?? null ) || $decoded['offset'] < 1 ) {
-							throw HttpError::invalidQuery( 'cursor is not one paginate() returned', '/cursor' );
-						}
-						$offset = $decoded['offset'];
+						$offset = self::decodeOffsetCursor( (string) $cursor ) ?? throw HttpError::invalidQuery( 'cursor is not one paginate() returned', '/cursor' );
 					}
 					$opts['offset'] = $offset;
 					$rows           = $this->findMany( $collection, $opts, $viewer );
-					$next           = count( $rows ) > $limit ? Base64Url::encode( (string) json_encode( array( 'offset' => $offset + $limit ) ) ) : null;
+					$next           = count( $rows ) > $limit ? self::offsetCursor( $offset + $limit ) : null;
 
 					return array( array_slice( $rows, 0, $limit ), $next );
 				}
@@ -371,6 +367,18 @@ final class Db {
 				return $this->keyset_page( $collection, $opts, $cursor, $viewer, $limit );
 			}
 		);
+	}
+
+	/** The opaque cursor of the page that starts at $offset (base64url JSON). */
+	public static function offsetCursor( int $offset ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the class's camelCase API.
+		return Base64Url::encode( (string) json_encode( array( 'offset' => $offset ) ) );
+	}
+
+	/** The offset an {@see offsetCursor()} cursor carries, or null when $cursor isn't one. */
+	public static function decodeOffsetCursor( string $cursor ): ?int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the class's camelCase API.
+		$decoded = json_decode( (string) Base64Url::decode( $cursor ), true );
+
+		return is_array( $decoded ) && is_int( $decoded['offset'] ?? null ) && $decoded['offset'] >= 1 ? $decoded['offset'] : null;
 	}
 
 	/** @return array{list<array>, ?string} */

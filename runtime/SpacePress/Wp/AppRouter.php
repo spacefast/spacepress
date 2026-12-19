@@ -2510,7 +2510,7 @@ final class AppRouter {
 			&& ! isset( $_COOKIE['wp_lang'] )
 			&& ! \SpacePress\Render\Cache::viewerCookie()
 			&& ! ( function_exists( 'get_option' )
-				&& ( (int) get_option( 'blog_public', 1 ) < 0 || get_option( 'wpcom_public_coming_soon' ) || get_option( 'wpcom_coming_soon' ) ) );
+				&& ! RoutePlan::sitePublic() );
 		if ( $body instanceof \Closure ) {
 			// A verified attachment already has a digest. Never buffer it in Batcache
 			// or advertise a private request as a publicly reusable download.

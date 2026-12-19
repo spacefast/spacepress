@@ -757,7 +757,7 @@ final class LiveMarkdown {
 				}
 				$view = Staged::get( $collection, $id, $viewer );
 			}
-			$row = PostMeta::values( $collection, $view['row'], array_map( 'strval', array_keys( $view['row'] ) ) );
+			$row = PostMeta::row( $collection, $view['row'] );
 			$rev = $view[ Rev::FIELD ] ?? null;
 		} else {
 			$read = static function () use ( $db, $spec, $collection, $pk, $slug_col, $has_id, $input, $locale_opt, $viewer ): array {
@@ -768,7 +768,7 @@ final class LiveMarkdown {
 					throw HttpError::notFound( "No $collection row with $label" );
 				}
 				$rev   = Rev::enabled( $spec ) ? Rev::live( $collection, $found[ $pk ] ) : null;
-				$found = PostMeta::values( $collection, $found, array_map( 'strval', array_keys( $found ) ) );
+				$found = PostMeta::row( $collection, $found );
 
 				return array( $found, $rev );
 			};
@@ -883,7 +883,7 @@ final class LiveMarkdown {
 			document: $document,
 			unpack_wire: false
 		);
-		$view['row'] = PostMeta::values( $collection, $view['row'], array_map( 'strval', array_keys( $view['row'] ) ) );
+		$view['row'] = PostMeta::row( $collection, $view['row'] );
 
 		return self::format_staged( $spec, $view );
 	}

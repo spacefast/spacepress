@@ -32,30 +32,16 @@ final class NativePosts {
 			if ( '' === $post_type ) {
 				continue;
 			}
-			$has_template = isset( $spec['template'] ) && is_array( $spec['template'] );
-			$has_lock     = array_key_exists( 'templateLock', $spec ) && null !== $spec['templateLock'];
-			if ( $has_template || $has_lock ) {
-				$native_templates[ $post_type ] = array(
-					'template' => $has_template ? Plugin::normalize_template( $spec['template'] ) : null,
-					'lock'     => $has_lock ? $spec['templateLock'] : null,
-				);
+			$template_args = Plugin::template_args( $spec );
+			if ( array() !== $template_args ) {
+				$native_templates[ $post_type ] = $template_args;
 			}
 		}
 		if ( array() !== $native_templates ) {
 			add_filter(
 				'register_post_type_args',
 				static function ( array $args, string $type ) use ( $native_templates ): array {
-					$cfg = $native_templates[ $type ] ?? null;
-					if ( null === $cfg ) {
-						return $args;
-					}
-					if ( null !== $cfg['template'] ) {
-						$args['template'] = $cfg['template'];
-					}
-					if ( null !== $cfg['lock'] ) {
-						$args['template_lock'] = $cfg['lock'];
-					}
-					return $args;
+					return ( $native_templates[ $type ] ?? array() ) + $args;
 				},
 				PHP_INT_MAX,
 				2
@@ -63,16 +49,14 @@ final class NativePosts {
 			foreach ( $native_templates as $post_type => $cfg ) {
 				$object = get_post_type_object( $post_type );
 				if ( $object instanceof \WP_Post_Type ) {
-					if ( null !== $cfg['template'] ) {
-						$object->template = $cfg['template'];
-					}
-					if ( null !== $cfg['lock'] ) {
-						$object->template_lock = $cfg['lock'];
+					foreach ( $cfg as $arg => $value ) {
+						$object->$arg = $value;
 					}
 				}
 			}
 		}
-		if ( self::kind( $schema ) === null ) {
+		$kind = self::kind( $schema );
+		if ( null === $kind ) {
 			return;
 		}
 		add_filter(
@@ -99,7 +83,6 @@ final class NativePosts {
 		}
 		// A write through SpacePress's pipeline (its API, an action's `posts.update`) needs what core's
 		// own screens need: the app's rule runs after this and can only narrow it.
-		$kind = self::kind( $schema );
 		\SpacePress\Extensions::onWrite(
 			static function ( string $op, string $collection, array &$data, ?array $existing, ?\SpacePress\Viewer $viewer ) use ( $kind ): void {
 				if ( $collection !== $kind || null === $viewer ) {

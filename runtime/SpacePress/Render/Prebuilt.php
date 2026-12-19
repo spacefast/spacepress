@@ -119,7 +119,6 @@ final class Prebuilt {
 		add_action( 'upgrader_process_complete', self::forget( ... ), 10, 0 );
 		add_action( 'activated_plugin', self::forget( ... ), 10, 0 );
 		add_action( 'deactivated_plugin', self::forget( ... ), 10, 0 );
-		\SpacePress\Wp\NginxStatic::register();
 	}
 
 	/** Every prebuilt file goes, and the next request schedules a full build. */

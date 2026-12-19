@@ -690,6 +690,11 @@ final class Connection {
 		return $out . substr( $sql, $at );
 	}
 
+	/** $ident as a backtick-quoted MySQL identifier (a table or column name). */
+	public static function quoteIdent( string $ident ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Connection method naming.
+		return '`' . str_replace( '`', '``', $ident ) . '`';
+	}
+
 	private function quote_literal( mixed $value ): string {
 		if ( null === $value ) {
 			return 'NULL';

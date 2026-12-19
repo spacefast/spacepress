@@ -1164,6 +1164,6 @@ final class PostMetaShadow {
 	}
 
 	private static function quote( string $ident ): string {
-		return '`' . str_replace( '`', '``', $ident ) . '`';
+		return Connection::quoteIdent( $ident );
 	}
 }

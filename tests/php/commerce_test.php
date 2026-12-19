@@ -13,6 +13,7 @@ $site     = wpSite(
 		'server'    => true,
 		'muPlugins' => array(
 			'cache-probe'      => '<?php function batcache_cancel(): void { if (!headers_sent()) { header("X-Test-Batcache-Cancel: yes"); } }',
+			'host-gateway'     => file_get_contents( __DIR__ . '/commerce_host_gateway.php' ),
 			'deferred-payment' => <<<'PHP'
 <?php
 add_action('woocommerce_rest_checkout_process_payment_with_context', static function ($context, $result): void {
@@ -130,6 +131,100 @@ check( 'native taxonomy registration is retained', 'manage_product_terms' === ge
 check( 'source enables COD', isset( WC()->payment_gateways()->get_available_payment_gateways()['cod'] ) );
 $zones = WC_Shipping_Zones::get_zones();
 eq( 'source shipping zones are present', array_column( $zones, 'zone_name' ), array( 'Poland', 'Germany' ) );
+wp_set_current_user( $site->userId( 'admin' ) );
+$information = \SpacePress\Commerce\Module::information( $plugin );
+wp_set_current_user( 0 );
+eq(
+	'store information carries the source address as Woo resolves it',
+	$information['address'],
+	array(
+		'line1'    => 'Rynek 1',
+		'line2'    => null,
+		'city'     => 'Kraków',
+		'postcode' => '31-042',
+		'state'    => null,
+		'country'  => 'PL',
+	)
+);
+$germanCourier = current( ( new WC_Shipping_Zone( $zones[ array_key_last( $zones ) ]['zone_id'] ) )->get_shipping_methods() );
+global $wpdb;
+$wpdb->update( $wpdb->prefix . 'woocommerce_shipping_zone_methods', array( 'is_enabled' => 0 ), array( 'instance_id' => $germanCourier->instance_id ) );
+WC_Cache_Helper::invalidate_cache_group( 'shipping_zones' );
+$publicDisabled = \SpacePress\Commerce\Module::information( $plugin )['shipping'][1]['methods'];
+wp_set_current_user( $site->userId( 'admin' ) );
+$managerDisabled = array_column( \SpacePress\Commerce\Module::information( $plugin )['shipping'][1]['methods'], 'enabled' );
+wp_set_current_user( 0 );
+$wpdb->update( $wpdb->prefix . 'woocommerce_shipping_zone_methods', array( 'is_enabled' => 1 ), array( 'instance_id' => $germanCourier->instance_id ) );
+WC_Cache_Helper::invalidate_cache_group( 'shipping_zones' );
+eq( 'a disabled shipping method is shown only to store managers', array( $publicDisabled, $managerDisabled ), array( array(), array( false ) ) );
+$courier = static fn ( string $cost ): array => array(
+	'type'    => 'flatRate',
+	'title'   => 'Courier',
+	'cost'    => $cost,
+	'minimum' => null,
+	'enabled' => true,
+);
+$country = static fn ( string $code ): array => array(
+	array(
+		'type' => 'country',
+		'code' => $code,
+	),
+);
+eq(
+	'store information reads the reconciled shipping zones back from Woo',
+	$information['shipping'],
+	array(
+		array(
+			'name'    => 'Poland',
+			'regions' => $country( 'PL' ),
+			'methods' => array(
+				$courier( '15.00' ),
+				array(
+					'type'    => 'freeShipping',
+					'title'   => 'Free over 200',
+					'cost'    => null,
+					'minimum' => '200.00',
+					'enabled' => true,
+				),
+			),
+		),
+		array(
+			'name'    => 'Germany',
+			'regions' => $country( 'DE' ),
+			'methods' => array( $courier( '25.00' ) ),
+		),
+	)
+);
+eq(
+	'store information lists checkout gateways, including one the host adds after the source filter',
+	$information['payments'],
+	array(
+		array(
+			'id'      => 'host_pay',
+			'title'   => 'Host Pay',
+			'enabled' => true,
+		),
+		array(
+			'id'      => 'cod',
+			'title'   => WC()->payment_gateways()->payment_gateways()['cod']->get_title(),
+			'enabled' => true,
+		),
+	)
+);
+eq(
+	'a store manager also reads the email sender and stock thresholds',
+	array( $information['email'], $information['stock'] ),
+	array(
+		array(
+			'fromName'    => 'SpacePress Shop',
+			'fromAddress' => 'shop@example.com',
+		),
+		array(
+			'low' => 2,
+			'out' => 0,
+		),
+	)
+);
 foreach ( array( 'woocommerce_custom_orders_table_enabled', 'woocommerce_custom_orders_table_data_sync_enabled' ) as $option ) {
 	update_option( $option, 'yes' );
 	$refused = false;
@@ -202,6 +297,13 @@ $guestRequest  = static function ( $client, string $path, array $headers = array
 	return array( (int) curl_getinfo( $client, CURLINFO_RESPONSE_CODE ), $responseHeaders, $body );
 };
 $anonymousHttp = curl_init();
+[$publicStoreStatus, , $publicStoreBody] = $guestRequest( $anonymousHttp, '/wp-json/spacepress/v1/store' );
+$publicStore                             = json_decode( (string) $publicStoreBody, true )['data'] ?? array();
+check(
+	'the public store route lists the host gateway at request time and withholds the sender and stock thresholds',
+	200 === $publicStoreStatus && array( 'host_pay', 'cod' ) === array_column( $publicStore['payments'] ?? array(), 'id' ) && ! array_key_exists( 'email', $publicStore ) && ! array_key_exists( 'stock', $publicStore ) && $publicStore['shipping'] === $information['shipping'],
+	$publicStore
+);
 $cartHttp      = curl_init();
 curl_setopt( $cartHttp, CURLOPT_COOKIEFILE, '' );
 $storeApi                               = '/wp-json/wc/store/v1/cart';
@@ -1017,6 +1119,39 @@ eq( 'the stable download id is preserved on the entitlement', $downloads[0]['dow
 $read = json_decode( \SpacePress\Js::jsonStringify( $db->findFirst( 'orders', array( 'where' => array( 'id' => $order->get_id() ) ), $admin ) ), true );
 eq( 'authorized order reads carry purchase snapshots', $read['lines'][0]['name'], 'Field guide' );
 eq( 'authorized order reads carry billing', $read['billing']['email'], 'buyer@example.test' );
+eq( 'an order without a transaction has no transaction ID or URL', array( $read['transactionId'], $read['transactionUrl'] ), array( null, null ) );
+eq( 'Woo counts the paid order in the product\'s total sales', $db->findFirst( 'products', array( 'where' => array( 'id' => $guide['id'] ) ), $admin )['totalSales'], 1 );
+$bestSelling = $db->findMany( 'products', array( 'orderBy' => array( 'totalSales' => 'desc' ) ), $admin );
+$wooSales    = array_map( static fn ( array $p ): int => wc_get_product( $p['id'] )->get_total_sales(), $bestSelling );
+$sorted      = $wooSales;
+rsort( $sorted );
+check( 'total sales sort best-sellers first, as Woo counts them', count( $bestSelling ) > 1 && array_column( $bestSelling, 'totalSales' ) === $wooSales && $wooSales === $sorted, array_column( $bestSelling, 'totalSales', 'id' ) );
+check( 'guests do not see total sales', ! array_key_exists( 'totalSales', $db->findFirst( 'products', array( 'where' => array( 'id' => $guide['id'] ) ), $guest ) ) );
+problem( 'guests cannot sort by total sales', fn () => $db->findMany( 'products', array( 'orderBy' => array( 'totalSales' => 'desc' ) ), $guest ), 403, 'forbidden', '/orderBy/totalSales' );
+check( 'total sales are filterable', in_array( $guide['id'], array_column( $db->findMany( 'products', array( 'where' => array( 'totalSales' => 1 ) ), $admin ), 'id' ), true ) );
+$cashWithReference = wc_create_order();
+$cashWithReference->set_payment_method( 'cod' );
+$cashWithReference->set_transaction_id( 'cash-42' );
+$cashWithReference->save();
+$hostPaid = wc_create_order();
+$hostPaid->set_payment_method( 'host_pay' );
+$hostPaid->save();
+$hostPaid->payment_complete( 'pi_123' );
+$transaction = static fn ( WC_Order $o ): array => array_intersect_key( $db->findFirst( 'orders', array( 'where' => array( 'id' => $o->get_id() ) ), $admin ), array_flip( array( 'transactionId', 'transactionUrl' ) ) );
+eq(
+	'a transaction ID links to the payment only through its gateway\'s view_transaction_url template',
+	array( $transaction( $cashWithReference ), $transaction( $hostPaid ) ),
+	array(
+		array(
+			'transactionId'  => 'cash-42',
+			'transactionUrl' => null,
+		),
+		array(
+			'transactionId'  => 'pi_123',
+			'transactionUrl' => 'https://pay.example.test/payments/pi_123',
+		),
+	)
+);
 eq(
 	'guest-order customer values and null filters agree',
 	$db->findFirst(
@@ -1061,7 +1196,7 @@ eq( 'later product edits do not rewrite purchased names', json_decode( \SpacePre
 $spec = $plugin->schema->collection( 'products' );
 $wire = \SpacePress\Sync\Wire::encode( 'products', array( $db->findFirst( 'products', array( 'where' => array( 'id' => $mug['id'] ) ) ) ) )[0]['record'];
 eq( 'sync carries term UIDs', $wire['fields']['categories'], array( get_term_meta( $mug['categories'][0], '_sp_uid', true ) ) );
-check( 'sync omits operational/read-only projections', array_intersect( array( 'availability', 'purchasable', 'type', 'url' ), array_keys( $wire['fields'] ) ) === array() );
+check( 'sync omits operational/read-only projections', array_intersect( array( 'availability', 'purchasable', 'type', 'url', 'totalSales' ), array_keys( $wire['fields'] ) ) === array() );
 $current               = $mug;
 $current['categories'] = array( 999999, $mug['categories'][0] );
 $unnamed               = \SpacePress\Sync\Wire::encode( 'products', array( $current ) )[0]['record'];
@@ -1299,6 +1434,21 @@ try {
 	\SpacePress\Wp\Purges::flush();
 	$purgedPaths = array_map( static fn ( $url ) => rtrim( $url, '/' ), $purged );
 	check( 'native stock updates purge item and listing reads', in_array( '/products/field-guide', $purgedPaths, true ) && in_array( '/catalog-stock-test', $purgedPaths, true ), $purged );
+
+	// Woo counts a sale with direct SQL, without a stock event when the product does not manage stock.
+	\SpacePress\Render\Cache::record(
+		'/catalog-stock-test',
+		array(
+			'products' => array(
+				'ids'    => array(),
+				'listed' => true,
+			),
+		)
+	);
+	$purged = array();
+	wc_get_product( $mug['id'] )->get_data_store()->update_product_sales( $mug['id'], 1, 'increase' );
+	\SpacePress\Wp\Purges::flush();
+	check( 'a sales count update purges the product\'s listing reads', in_array( '/catalog-stock-test', array_map( static fn ( $url ) => rtrim( $url, '/' ), $purged ), true ), $purged );
 
 	// Real HTTP authentication: the administrator's capability never bypasses the credential's scope.
 	[$password, $item] = WP_Application_Passwords::create_new_application_password( $site->userId( 'admin' ), array( 'name' => 'Commerce test agent' ) );

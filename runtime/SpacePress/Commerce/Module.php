@@ -45,7 +45,7 @@ final class Module {
 					return; }
 				if ( 'order' === $kind && ! \SpacePress\Wp\AgentScope::may( 'personal' ) ) {
 					throw \SpacePress\Wp\AgentScope::refusal( 'personal' ); }
-				$fields = 'product' === $kind ? array( 'id', 'uid', 'name', 'slug', 'description', 'shortDescription', 'status', 'sku', 'price', 'availability', 'virtual', 'downloadable', 'categories', 'tags' ) : array( 'id', 'status', 'createdAt', 'updatedAt', 'customer', 'total', 'currency' );
+				$fields = 'product' === $kind ? array( 'id', 'uid', 'name', 'slug', 'description', 'shortDescription', 'status', 'sku', 'price', 'availability', 'virtual', 'downloadable', 'categories', 'tags', 'totalSales' ) : array( 'id', 'status', 'createdAt', 'updatedAt', 'customer', 'total', 'currency' );
 				if ( 'product' === $kind ) {
 					foreach ( $spec['columns'] as $name => $column ) {
 						if ( ( $column['commerceMeta'] ?? false ) || 'stockQuantity' === $name ) {
@@ -80,7 +80,7 @@ final class Module {
 					'agents'      => true,
 					'spacepress'  => array( 'store' => true ),
 					'label'       => 'Read store information',
-					'description' => 'Currency, precision, store country and checkout URL.',
+					'description' => 'Currency, precision, address, shipping zones, payment gateways and checkout URL. Store managers also get the email sender and stock thresholds.',
 					'input'       => array(
 						'type'                 => 'object',
 						'properties'           => new \stdClass(),
@@ -353,7 +353,8 @@ final class Module {
 			},
 			0
 		);
-		foreach ( array( 'woocommerce_product_set_stock', 'woocommerce_product_set_stock_status' ) as $hook ) {
+		// Woo updates `total_sales` with direct SQL, announced only by `woocommerce_updated_product_sales`.
+		foreach ( array( 'woocommerce_product_set_stock', 'woocommerce_product_set_stock_status', 'woocommerce_updated_product_sales' ) as $hook ) {
 			add_action(
 				$hook,
 				static function ( $subject ) use ( $plugin ): void {
@@ -764,11 +765,25 @@ final class Module {
 			throw \SpacePress\HttpError::invalidInput( $e->getMessage(), '/downloads' );
 		}
 	}
+	/**
+	 * What a shopper can learn from the store and checkout, read back from WooCommerce. A store
+	 * manager also gets the email sender and stock thresholds: no shopper sees them before purchase,
+	 * so the public answer (`role: anyone`) does not hand the address to harvesters.
+	 */
 	public static function information( Plugin $plugin ): array {
-		return array(
+		$countries   = WC()->countries;
+		$information = array(
 			'currency'          => get_woocommerce_currency(),
 			'precision'         => wc_get_price_decimals(),
-			'country'           => WC()->countries->get_base_country(),
+			'country'           => $countries->get_base_country(),
+			'address'           => array(
+				'line1'    => $countries->get_base_address() ?: null, // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- An unset address field is null.
+				'line2'    => $countries->get_base_address_2() ?: null, // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- An unset address field is null.
+				'city'     => $countries->get_base_city() ?: null, // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- An unset address field is null.
+				'postcode' => $countries->get_base_postcode() ?: null, // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- An unset address field is null.
+				'state'    => $countries->get_base_state() ?: null, // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- An unset address field is null.
+				'country'  => $countries->get_base_country(),
+			),
 			'display'           => array(
 				'symbol'            => get_woocommerce_currency_symbol(),
 				'position'          => get_option( 'woocommerce_currency_pos' ),
@@ -784,6 +799,71 @@ final class Module {
 			'checkoutAvailable' => self::checkoutPage( $plugin ) > 0,
 			'checkout'          => wc_get_checkout_url(),
 			'cart'              => wc_get_cart_url(),
+			// Everyone sees the methods checkout can offer; store managers also see disabled ones.
+			'shipping'          => self::shipping_information( current_user_can( 'manage_woocommerce' ) ),
+			// Checkout's own list, after every `woocommerce_available_payment_gateways` filter: the
+			// source's `payments` and any gateway a host or plugin adds. Without a cart, gateways
+			// that check order totals or shipping answer for an empty checkout.
+			'payments'          => array_values(
+				array_map(
+					static fn ( $gateway ): array => array(
+						'id'      => $gateway->id,
+						'title'   => $gateway->get_title(),
+						'enabled' => 'yes' === $gateway->enabled,
+					),
+					WC()->payment_gateways()->get_available_payment_gateways()
+				)
+			),
+		);
+		if ( current_user_can( 'manage_woocommerce' ) ) {
+			$information['email'] = array(
+				'fromName'    => wp_specialchars_decode( (string) get_option( 'woocommerce_email_from_name' ), ENT_QUOTES ),
+				'fromAddress' => sanitize_email( (string) get_option( 'woocommerce_email_from_address' ) ),
+			);
+			// Woo's notification thresholds: a managed product at or below `low` is low on stock, and
+			// at or below `out` is out of stock.
+			$information['stock'] = array(
+				'low' => absint( get_option( 'woocommerce_notify_low_stock_amount', 2 ) ),
+				'out' => absint( get_option( 'woocommerce_notify_no_stock_amount', 0 ) ),
+			);
+		}
+		return $information;
+	}
+
+	/** The persisted zones in Woo's order, then the rest of the world when it has methods. Without `$disabled`, only enabled methods. */
+	private static function shipping_information( bool $disabled ): array {
+		$zones = array_map( static fn ( array $zone ) => new \WC_Shipping_Zone( $zone['zone_id'] ), array_values( \WC_Shipping_Zones::get_zones() ) );
+		$rest  = new \WC_Shipping_Zone( 0 );
+		if ( $rest->get_shipping_methods( ! $disabled ) ) {
+			$zones[] = $rest; }
+		return array_map(
+			static fn ( \WC_Shipping_Zone $zone ): array => array(
+				'name'    => $zone->get_zone_name(),
+				'regions' => 0 === $zone->get_id() ? 'rest' : array_map(
+					static fn ( $location ): array => array(
+						'type' => $location->type,
+						'code' => $location->code,
+					),
+					array_values( $zone->get_zone_locations() )
+				),
+				'methods' => array_values(
+					array_map(
+						static fn ( \WC_Shipping_Method $method ): array => array(
+							'type'    => array(
+								'flat_rate'     => 'flatRate',
+								'free_shipping' => 'freeShipping',
+								'local_pickup'  => 'localPickup',
+							)[ $method->id ] ?? $method->id,
+							'title'   => $method->get_title(),
+							'cost'    => '' !== (string) $method->get_option( 'cost' ) ? (string) $method->get_option( 'cost' ) : null,
+							'minimum' => in_array( $method->get_option( 'requires' ), array( 'min_amount', 'either', 'both' ), true ) ? (string) $method->get_option( 'min_amount' ) : null,
+							'enabled' => $method->is_enabled(),
+						),
+						$zone->get_shipping_methods( ! $disabled )
+					)
+				),
+			),
+			$zones
 		);
 	}
 }

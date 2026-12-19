@@ -38,8 +38,7 @@ export default function TermAddStage() {
 		[ taxonomy ]
 	);
 
-	const { fields, isLoading: isFieldsLoading } =
-		useTaxonomyTermFields( taxonomy );
+	const fields = useTaxonomyTermFields( taxonomy );
 	const { addForm } = useViewConfig( 'taxonomy', taxonomy );
 	const { createSuccessNotice } = useDispatch( noticesStore );
 	const { saveEntityRecord } = useDispatch( coreStore );
@@ -80,7 +79,7 @@ export default function TermAddStage() {
 	);
 
 	const canSave = useMemo( () => {
-		if ( isSaving || isFieldsLoading ) {
+		if ( isSaving ) {
 			return false;
 		}
 		const hasValues = [
@@ -89,7 +88,7 @@ export default function TermAddStage() {
 			termData.slug ?? '',
 		].some( Boolean );
 		return isValid && hasValues;
-	}, [ isValid, termData, isSaving, isFieldsLoading ] );
+	}, [ isValid, termData, isSaving ] );
 
 	const submit = useCallback( async () => {
 		if ( ! canSave ) {
@@ -169,7 +168,7 @@ export default function TermAddStage() {
 	const addLabel =
 		taxonomyObject?.labels?.add_new_item || __( 'Add New', 'spacepress-admin' );
 
-	if ( ! taxonomyObject || isFieldsLoading ) {
+	if ( ! taxonomyObject ) {
 		return null;
 	}
 

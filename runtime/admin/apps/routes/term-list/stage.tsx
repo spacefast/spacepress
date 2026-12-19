@@ -72,7 +72,7 @@ function TaxonomyTerms() {
 	} );
 	const navigate = useNavigate();
 
-	const { fields } = useTaxonomyTermFields( taxonomy );
+	const fields = useTaxonomyTermFields( taxonomy );
 
 	const taxonomyObject = useSelect(
 		( select ) => select( coreStore ).getTaxonomy( taxonomy ),

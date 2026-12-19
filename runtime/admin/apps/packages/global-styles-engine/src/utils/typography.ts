@@ -90,27 +90,18 @@ export function getTypographyFontSizeValue(
 		return defaultSize;
 	}
 
-	const fluidTypographySettings =
-		getFluidTypographyOptionsFromSettings( settings )?.fluid ?? {};
+	const fluidSetting = getFluidTypographyOptionsFromSettings( settings )?.fluid;
+	const fluid = typeof fluidSetting === 'object' ? fluidSetting : undefined;
+	const presetFluid =
+		typeof preset.fluid === 'object' ? preset.fluid : undefined;
 
 	const fluidFontSizeValue = getComputedFluidTypographyValue( {
-		minimumFontSize:
-			typeof preset?.fluid === 'boolean' ? undefined : preset?.fluid?.min,
-		maximumFontSize:
-			typeof preset?.fluid === 'boolean' ? undefined : preset?.fluid?.max,
+		minimumFontSize: presetFluid?.min,
+		maximumFontSize: presetFluid?.max,
 		fontSize: defaultSize,
-		minimumFontSizeLimit:
-			typeof fluidTypographySettings === 'object'
-				? fluidTypographySettings?.minFontSize
-				: undefined,
-		maximumViewportWidth:
-			typeof fluidTypographySettings === 'object'
-				? fluidTypographySettings?.maxViewportWidth
-				: undefined,
-		minimumViewportWidth:
-			typeof fluidTypographySettings === 'object'
-				? fluidTypographySettings?.minViewportWidth
-				: undefined,
+		minimumFontSizeLimit: fluid?.minFontSize,
+		maximumViewportWidth: fluid?.maxViewportWidth,
+		minimumViewportWidth: fluid?.minViewportWidth,
 	} );
 
 	if ( !! fluidFontSizeValue ) {

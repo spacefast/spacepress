@@ -1,5 +1,6 @@
 import { forwardRef } from 'react';
-import { Field, Select } from '../primitives';
+import { Select } from '../primitives';
+import { ControlField } from '../primitives/field/control-field';
 import { SelectControlSizeContext } from './context';
 import { Item } from './item';
 import type { SelectControlProps } from './types';
@@ -19,8 +20,11 @@ export const SelectControl = forwardRef< HTMLInputElement, SelectControlProps >(
 		ref
 	) {
 		return (
-			<Field.Root className={ className }>
-				<Field.Label>{ label }</Field.Label>
+			<ControlField
+				className={ className }
+				label={ label }
+				description={ description }
+			>
 				<Select.Root items={ items } inputRef={ ref } { ...restProps }>
 					<Select.Trigger size={ size }>
 						{ triggerContent }
@@ -41,10 +45,7 @@ export const SelectControl = forwardRef< HTMLInputElement, SelectControlProps >(
 						</SelectControlSizeContext.Provider>
 					</Select.Popup>
 				</Select.Root>
-				{ description && (
-					<Field.Description>{ description }</Field.Description>
-				) }
-			</Field.Root>
+			</ControlField>
 		);
 	}
 );

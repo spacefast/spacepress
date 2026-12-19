@@ -218,6 +218,9 @@ export function getComputedFluidTypographyValue( {
 	return `clamp(${ minimumFontSize }, ${ fluidTargetFontSize }, ${ maximumFontSize })`;
 }
 
+// Matches a value in the default units: rem, px or em.
+const DEFAULT_UNITS_REGEX = /^(\d*\.?\d+)(rem|px|em){1,1}$/;
+
 /**
  * Internal method that checks a string for a unit and value and returns an array consisting of `'value'` and `'unit'`, e.g., [ '42', 'rem' ].
  * A raw font size of `value + unit` is expected. If the value is an integer, it will convert to `value + 'px'`.
@@ -229,7 +232,11 @@ export function getComputedFluidTypographyValue( {
  */
 export function getTypographyValueAndUnit(
 	rawValue?: string | number,
-	options = {}
+	options: {
+		coerceTo?: string;
+		rootSizeValue?: number;
+		acceptableUnits?: string[];
+	} = {}
 ) {
 	if ( typeof rawValue !== 'string' && typeof rawValue !== 'number' ) {
 		return null;
@@ -244,14 +251,15 @@ export function getTypographyValueAndUnit(
 		coerceTo: '',
 		// Default browser font size. Later we could inject some JS to compute this `getComputedStyle( document.querySelector( "html" ) ).fontSize`.
 		rootSizeValue: 16,
-		acceptableUnits: [ 'rem', 'px', 'em' ],
 		...options,
 	};
 
-	const acceptableUnitsGroup = acceptableUnits?.join( '|' );
-	const regexUnits = new RegExp(
-		`^(\\d*\\.?\\d+)(${ acceptableUnitsGroup }){1,1}$`
-	);
+	// Compile a pattern only for caller-supplied units.
+	const regexUnits = acceptableUnits
+		? new RegExp(
+				`^(\\d*\\.?\\d+)(${ acceptableUnits.join( '|' ) }){1,1}$`
+		  )
+		: DEFAULT_UNITS_REGEX;
 
 	const matches = rawValue.toString().match( regexUnits );
 

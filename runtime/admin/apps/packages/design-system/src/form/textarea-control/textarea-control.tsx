@@ -1,5 +1,6 @@
 import { forwardRef } from 'react';
-import { Textarea, Field } from '../primitives';
+import { Textarea } from '../primitives';
+import { ControlField } from '../primitives/field/control-field';
 import type { TextareaControlProps } from './types';
 
 /**
@@ -14,12 +15,12 @@ export const TextareaControl = forwardRef<
 	ref
 ) {
 	return (
-		<Field.Root className={ className }>
-			<Field.Label>{ label }</Field.Label>
+		<ControlField
+			className={ className }
+			label={ label }
+			description={ description }
+		>
 			<Textarea ref={ ref } { ...restProps } />
-			{ description && (
-				<Field.Description>{ description }</Field.Description>
-			) }
-		</Field.Root>
+		</ControlField>
 	);
 } );

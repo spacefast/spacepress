@@ -172,27 +172,24 @@ function getPresetsDeclarations(
 				path,
 				[]
 			) as PresetsByOrigin;
+			// `valueFunc` wins over `valueKey`; a preset with neither is skipped.
+			let getPresetValue: ( ( preset: any ) => unknown ) | undefined;
+			if ( valueFunc ) {
+				getPresetValue = ( preset ) => valueFunc( preset, mergedSettings );
+			} else if ( valueKey ) {
+				getPresetValue = ( preset ) => preset[ valueKey ];
+			}
+			if ( ! getPresetValue ) {
+				return declarations;
+			}
 			[ 'default', 'theme', 'custom' ].forEach( ( origin ) => {
-				if ( presetByOrigin[ origin ] ) {
-					presetByOrigin[ origin ].forEach( ( value: any ) => {
-						if ( valueKey && ! valueFunc ) {
-							declarations.push(
-								`--wp--preset--${ cssVarInfix }--${ kebabCase(
-									value.slug
-								) }: ${ value[ valueKey ] }`
-							);
-						} else if (
-							valueFunc &&
-							typeof valueFunc === 'function'
-						) {
-							declarations.push(
-								`--wp--preset--${ cssVarInfix }--${ kebabCase(
-									value.slug
-								) }: ${ valueFunc( value, mergedSettings ) }`
-							);
-						}
-					} );
-				}
+				presetByOrigin[ origin ]?.forEach( ( value: any ) => {
+					declarations.push(
+						`--wp--preset--${ cssVarInfix }--${ kebabCase(
+							value.slug
+						) }: ${ getPresetValue( value ) }`
+					);
+				} );
 			} );
 
 			return declarations;
@@ -227,33 +224,22 @@ function getPresetsClasses(
 				[]
 			) as PresetsByOrigin;
 			[ 'default', 'theme', 'custom' ].forEach( ( origin ) => {
-				if ( presetByOrigin[ origin ] ) {
-					presetByOrigin[ origin ].forEach(
-						( { slug }: { slug: string } ) => {
-							classes!.forEach(
-								( {
-									classSuffix,
-									propertyName,
-								}: CSSClassConfig ) => {
-									const classSelectorToUse = `.has-${ kebabCase(
-										slug
-									) }-${ classSuffix }`;
-									const selectorToUse = blockSelector
-										.split( ',' ) // Selector can be "h1, h2, h3"
-										.map(
-											( selector ) =>
-												`${ selector }${ classSelectorToUse }`
-										)
-										.join( ',' );
-									const value = `var(--wp--preset--${ cssVarInfix }--${ kebabCase(
-										slug
-									) })`;
-									declarations += `${ selectorToUse }{${ propertyName }: ${ value } !important;}`;
-								}
-							);
-						}
-					);
-				}
+				presetByOrigin[ origin ]?.forEach(
+					( { slug }: { slug: string } ) => {
+						const kebabSlug = kebabCase( slug );
+						const value = `var(--wp--preset--${ cssVarInfix }--${ kebabSlug })`;
+						classes.forEach(
+							( { classSuffix, propertyName }: CSSClassConfig ) => {
+								// Selector can be "h1, h2, h3".
+								const selectorToUse = appendToSelector(
+									blockSelector,
+									`.has-${ kebabSlug }-${ classSuffix }`
+								);
+								declarations += `${ selectorToUse }{${ propertyName }: ${ value } !important;}`;
+							}
+						);
+					}
+				);
 			} );
 			return declarations;
 		},
@@ -292,14 +278,14 @@ function flattenTree(
 	prefix: string,
 	token: string
 ): string[] {
-	let result: string[] = [];
+	const result: string[] = [];
 	Object.keys( input ).forEach( ( key ) => {
 		const newKey = prefix + kebabCase( key.replace( '/', '-' ) );
 		const newLeaf = input[ key ];
 
 		if ( newLeaf instanceof Object ) {
 			const newPrefix = newKey + token;
-			result = [ ...result, ...flattenTree( newLeaf, newPrefix, token ) ];
+			result.push( ...flattenTree( newLeaf, newPrefix, token ) );
 		} else {
 			result.push( `${ newKey }: ${ newLeaf }` );
 		}
@@ -424,6 +410,10 @@ const getFeatureDeclarations = (
 	return declarations;
 };
 
+const STYLE_PROPERTY_ENTRIES = Object.entries(
+	STYLE_PROPERTY as Record< string, StylePropertyConfig >
+);
+
 /**
  * Transform given style tree into a set of style declarations.
  *
@@ -442,9 +432,7 @@ export function getStylesDeclarations(
 	disableRootPadding: boolean = false
 ): string[] {
 	const isRoot = ROOT_BLOCK_SELECTOR === selector;
-	const output = Object.entries(
-		STYLE_PROPERTY as Record< string, StylePropertyConfig >
-	).reduce(
+	const output = STYLE_PROPERTY_ENTRIES.reduce(
 		(
 			declarations: string[],
 			[ key, { value, properties, useEngine, rootOnly } ]: [
@@ -475,12 +463,9 @@ export function getStylesDeclarations(
 			}
 
 			if ( properties && typeof styleValue !== 'string' ) {
-				Object.entries( properties ).forEach( ( entry ) => {
-					const [ name, prop ] = entry;
-
-					if (
-						! getValueFromObjectPath( styleValue, [ prop ], false )
-					) {
+				Object.entries( properties ).forEach( ( [ name, prop ] ) => {
+					const subValue = styleValue?.[ prop ];
+					if ( ! subValue ) {
 						// Do not create a declaration
 						// for sub-properties that don't have any value.
 						return;
@@ -491,19 +476,17 @@ export function getStylesDeclarations(
 						: kebabCase( name );
 					declarations.push(
 						`${ cssProperty }: ${ getCSSValueFromRawStyle(
-							getValueFromObjectPath( styleValue, [ prop ] )
+							subValue
 						) }`
 					);
 				} );
-			} else if (
-				getValueFromObjectPath( blockStyles, pathToValue, false )
-			) {
+			} else if ( styleValue ) {
 				const cssProperty = key.startsWith( '--' )
 					? key
 					: kebabCase( key );
 				declarations.push(
 					`${ cssProperty }: ${ getCSSValueFromRawStyle(
-						getValueFromObjectPath( blockStyles, pathToValue )
+						styleValue
 					) }`
 				);
 			}
@@ -647,51 +630,42 @@ export function getLayoutStyles( {
 					return;
 				}
 
-				if ( spacingStyles?.length ) {
-					spacingStyles.forEach( ( spacingStyle: any ) => {
-						const declarations: string[] = [];
+				( spacingStyles ?? [] ).forEach( ( spacingStyle: any ) => {
+					const declarations = Object.entries(
+						spacingStyle.rules ?? {}
+					).map(
+						( [ cssProperty, cssValue ] ) =>
+							`${ cssProperty }: ${ cssValue || gapValue }`
+					);
 
-						if ( spacingStyle.rules ) {
-							Object.entries( spacingStyle.rules ).forEach(
-								( [ cssProperty, cssValue ] ) => {
-									declarations.push(
-										`${ cssProperty }: ${
-											cssValue ? cssValue : gapValue
-										}`
-									);
-								}
-							);
+					if ( declarations.length ) {
+						let combinedSelector = '';
+
+						if ( ! hasBlockGapSupport ) {
+							// For fallback gap styles, use lower specificity, to ensure styles do not unintentionally override theme styles.
+							combinedSelector =
+								selector === ROOT_BLOCK_SELECTOR
+									? `:where(.${ className }${
+											spacingStyle?.selector || ''
+									  })`
+									: `:where(${ selector }.${ className }${
+											spacingStyle?.selector || ''
+									  })`;
+						} else {
+							combinedSelector =
+								selector === ROOT_BLOCK_SELECTOR
+									? `:root :where(.${ className })${
+											spacingStyle?.selector || ''
+									  }`
+									: `:root :where(${ selector }-${ className })${
+											spacingStyle?.selector || ''
+									  }`;
 						}
-
-						if ( declarations.length ) {
-							let combinedSelector = '';
-
-							if ( ! hasBlockGapSupport ) {
-								// For fallback gap styles, use lower specificity, to ensure styles do not unintentionally override theme styles.
-								combinedSelector =
-									selector === ROOT_BLOCK_SELECTOR
-										? `:where(.${ className }${
-												spacingStyle?.selector || ''
-										  })`
-										: `:where(${ selector }.${ className }${
-												spacingStyle?.selector || ''
-										  })`;
-							} else {
-								combinedSelector =
-									selector === ROOT_BLOCK_SELECTOR
-										? `:root :where(.${ className })${
-												spacingStyle?.selector || ''
-										  }`
-										: `:root :where(${ selector }-${ className })${
-												spacingStyle?.selector || ''
-										  }`;
-							}
-							ruleset += `${ combinedSelector } { ${ declarations.join(
-								'; '
-							) }; }`;
-						}
-					} );
-				}
+						ruleset += `${ combinedSelector } { ${ declarations.join(
+							'; '
+						) }; }`;
+					}
+				} );
 			}
 		);
 		// For backwards compatibility, ensure the legacy block gap CSS variable is still available.
@@ -712,30 +686,23 @@ export function getLayoutStyles( {
 					ruleset += `${ selector } .${ className } { display:${ displayMode }; }`;
 				}
 
-				if ( baseStyles?.length ) {
-					baseStyles.forEach( ( baseStyle: any ) => {
-						const declarations: string[] = [];
+				( baseStyles ?? [] ).forEach( ( baseStyle: any ) => {
+					const declarations = Object.entries(
+						baseStyle.rules ?? {}
+					).map(
+						( [ cssProperty, cssValue ] ) =>
+							`${ cssProperty }: ${ cssValue }`
+					);
 
-						if ( baseStyle.rules ) {
-							Object.entries( baseStyle.rules ).forEach(
-								( [ cssProperty, cssValue ] ) => {
-									declarations.push(
-										`${ cssProperty }: ${ cssValue }`
-									);
-								}
-							);
-						}
-
-						if ( declarations.length ) {
-							const combinedSelector = `.${ className }${
-								baseStyle?.selector || ''
-							}`;
-							ruleset += `${ combinedSelector } { ${ declarations.join(
-								'; '
-							) }; }`;
-						}
-					} );
-				}
+					if ( declarations.length ) {
+						const combinedSelector = `.${ className }${
+							baseStyle?.selector || ''
+						}`;
+						ruleset += `${ combinedSelector } { ${ declarations.join(
+							'; '
+						) }; }`;
+					}
+				} );
 			}
 		);
 	}
@@ -792,6 +759,9 @@ export const getNodesWithStyles = (
 		return nodes;
 	}
 
+	const selectorsByBlock =
+		typeof blockSelectors === 'string' ? undefined : blockSelectors;
+
 	// Top-level.
 	const styles = pickStyleKeys( tree.styles );
 	if ( styles ) {
@@ -836,12 +806,8 @@ export const getNodesWithStyles = (
 								typedVariation.css;
 						}
 						const variationSelector =
-							typeof blockSelectors !== 'string'
-								? blockSelectors[ blockName ]
-										?.styleVariationSelectors?.[
-										variationName
-								  ]
-								: undefined;
+							selectorsByBlock?.[ blockName ]
+								?.styleVariationSelectors?.[ variationName ];
 						if ( ! variationSelector ) {
 							return;
 						}
@@ -870,33 +836,15 @@ export const getNodesWithStyles = (
 								variationBlockName,
 								variationBlockStyles,
 							] ) => {
-								const variationBlockSelector =
-									typeof blockSelectors !== 'string'
-										? scopeSelector(
-												variationSelector,
-												blockSelectors[
-													variationBlockName
-												]?.selector
-										  )
-										: undefined;
-								const variationDuotoneSelector =
-									typeof blockSelectors !== 'string'
-										? scopeSelector(
-												variationSelector,
-												blockSelectors[
-													variationBlockName
-												]?.duotoneSelector as string
-										  )
-										: undefined;
-								const variationFeatureSelectors =
-									typeof blockSelectors !== 'string'
-										? scopeFeatureSelectors(
-												variationSelector,
-												blockSelectors[
-													variationBlockName
-												]?.featureSelectors ?? {}
-										  )
-										: undefined;
+								const variationBlock =
+									selectorsByBlock?.[ variationBlockName ];
+								const variationBlockSelector = scopeSelector(
+									variationSelector,
+									variationBlock?.selector
+								);
+								if ( ! variationBlockSelector ) {
+									return;
+								}
 
 								const variationBlockStyleNodes =
 									pickStyleKeys( variationBlockStyles );
@@ -906,23 +854,20 @@ export const getNodesWithStyles = (
 										variationBlockStyles.css;
 								}
 
-								if (
-									! variationBlockSelector ||
-									typeof blockSelectors === 'string'
-								) {
-									return;
-								}
-
 								nodes.push( {
 									selector: variationBlockSelector,
-									duotoneSelector: variationDuotoneSelector,
-									featureSelectors: variationFeatureSelectors,
+									duotoneSelector: scopeSelector(
+										variationSelector,
+										variationBlock?.duotoneSelector as string
+									),
+									featureSelectors: scopeFeatureSelectors(
+										variationSelector,
+										variationBlock?.featureSelectors ?? {}
+									),
 									fallbackGapValue:
-										blockSelectors[ variationBlockName ]
-											?.fallbackGapValue,
+										variationBlock?.fallbackGapValue,
 									hasLayoutSupport:
-										blockSelectors[ variationBlockName ]
-											?.hasLayoutSupport,
+										variationBlock?.hasLayoutSupport,
 									styles: variationBlockStyleNodes,
 								} );
 
@@ -958,37 +903,26 @@ export const getNodesWithStyles = (
 				blockStyles.variations = variations;
 			}
 
-			if (
-				typeof blockSelectors !== 'string' &&
-				blockSelectors?.[ blockName ]?.selector
-			) {
+			const blockSelector = selectorsByBlock?.[ blockName ];
+			if ( blockSelector?.selector ) {
 				nodes.push( {
-					duotoneSelector:
-						blockSelectors[ blockName ].duotoneSelector,
-					fallbackGapValue:
-						blockSelectors[ blockName ].fallbackGapValue,
-					hasLayoutSupport:
-						blockSelectors[ blockName ].hasLayoutSupport,
-					selector: blockSelectors[ blockName ].selector,
+					duotoneSelector: blockSelector.duotoneSelector,
+					fallbackGapValue: blockSelector.fallbackGapValue,
+					hasLayoutSupport: blockSelector.hasLayoutSupport,
+					selector: blockSelector.selector,
 					styles: blockStyles,
-					featureSelectors:
-						blockSelectors[ blockName ].featureSelectors,
+					featureSelectors: blockSelector.featureSelectors,
 					styleVariationSelectors:
-						blockSelectors[ blockName ].styleVariationSelectors,
+						blockSelector.styleVariationSelectors,
 				} );
 			}
 
 			Object.entries( typedNode?.elements ?? {} ).forEach(
 				( [ elementName, value ] ) => {
-					if (
-						typeof blockSelectors !== 'string' &&
-						value &&
-						blockSelectors?.[ blockName ] &&
-						ELEMENTS[ elementName ]
-					) {
+					if ( value && blockSelector && ELEMENTS[ elementName ] ) {
 						nodes.push( {
 							styles: value,
-							selector: blockSelectors[ blockName ]?.selector
+							selector: blockSelector.selector
 								.split( ',' )
 								.map( ( sel: string ) => {
 									const elementSelectors =
@@ -1076,11 +1010,11 @@ export const getNodesWithSettings = (
 
 export const generateCustomProperties = (
 	tree: GlobalStylesConfig,
-	blockSelectors: BlockSelectors
+	blockSelectors: BlockSelectors,
+	nodesWithSettings = getNodesWithSettings( tree, blockSelectors )
 ): string => {
-	const settings = getNodesWithSettings( tree, blockSelectors );
 	let ruleset = '';
-	settings.forEach( ( { presets, custom, selector } ) => {
+	nodesWithSettings.forEach( ( { presets, custom, selector } ) => {
 		const declarations = tree?.settings
 			? getPresetsDeclarations( presets, tree?.settings )
 			: [];
@@ -1104,7 +1038,8 @@ export const transformToStyles = (
 	hasFallbackGapSupport?: boolean,
 	disableLayoutStyles: boolean = false,
 	disableRootPadding: boolean = false,
-	styleOptions: Record< string, boolean > = {}
+	styleOptions: Record< string, boolean > = {},
+	nodesWithSettings = getNodesWithSettings( tree, blockSelectors )
 ): string => {
 	// These allow opting out of certain sets of styles.
 	const options = {
@@ -1118,7 +1053,6 @@ export const transformToStyles = (
 		...styleOptions,
 	};
 	const nodesWithStyles = getNodesWithStyles( tree, blockSelectors );
-	const nodesWithSettings = getNodesWithSettings( tree, blockSelectors );
 	const useRootPaddingAlign = tree?.settings?.useRootPaddingAwareAlignments;
 	const { contentSize, wideSize } = tree?.settings?.layout || {};
 	const hasBodyStyles =
@@ -1329,10 +1263,10 @@ export const transformToStyles = (
 							// e.g. `h1 a,h2 a,h3 a,h4 a,h5 a,h6 a`;
 							// Split and append pseudo selector to create
 							// the proper rules to target the elements.
-							const _selector = selector
-								.split( ',' )
-								.map( ( sel: string ) => sel + pseudoKey )
-								.join( ',' );
+							const _selector = appendToSelector(
+								selector,
+								pseudoKey
+							);
 
 							// As pseudo classes such as :hover, :focus etc. have class-level
 							// specificity, they must use the `:root :where()` wrapper. This.
@@ -1400,9 +1334,9 @@ export const transformToStyles = (
 
 export function generateSvgFilters(
 	tree: GlobalStylesConfig,
-	blockSelectors: BlockSelectors
+	blockSelectors: BlockSelectors,
+	nodesWithSettings = getNodesWithSettings( tree, blockSelectors )
 ): string[] {
-	const nodesWithSettings = getNodesWithSettings( tree, blockSelectors );
 	return nodesWithSettings.flatMap( ( { presets } ) => {
 		return getPresetsSvgFilters( presets );
 	} );
@@ -1448,15 +1382,14 @@ export const getBlockSelectors = (
 		let duotoneSelector = getBlockSelector( blockType, 'filter.duotone' );
 		// Keep backwards compatibility for support.color.__experimentalDuotone.
 		if ( ! duotoneSelector ) {
-			const rootSelector = getBlockSelector( blockType );
 			const duotoneSupport = getBlockSupport(
 				blockType,
 				'color.__experimentalDuotone',
 				false
 			);
 			duotoneSelector =
-				typeof duotoneSupport === 'string' && rootSelector
-					? scopeSelector( rootSelector, duotoneSupport )
+				typeof duotoneSupport === 'string'
+					? scopeSelector( selector, duotoneSupport )
 					: null;
 		}
 
@@ -1618,10 +1551,17 @@ export function generateGlobalStyles(
 		return [ [], {} ];
 	}
 	const updatedConfig = updateConfigWithSeparator( config );
-	const blockSelectors = getBlockSelectors( getBlockTypes() );
-	const customProperties = generateCustomProperties(
+	const blockTypes = getBlockTypes();
+	const blockSelectors = getBlockSelectors( blockTypes );
+	// The three generators below read the same settings nodes; build them once.
+	const nodesWithSettings = getNodesWithSettings(
 		updatedConfig,
 		blockSelectors
+	);
+	const customProperties = generateCustomProperties(
+		updatedConfig,
+		blockSelectors,
+		nodesWithSettings
 	);
 	const globalStyles = transformToStyles(
 		updatedConfig,
@@ -1629,9 +1569,15 @@ export function generateGlobalStyles(
 		hasBlockGapSupport,
 		hasFallbackGapSupport,
 		disableLayoutStyles,
-		disableRootPadding
+		disableRootPadding,
+		undefined,
+		nodesWithSettings
 	);
-	const svgs = generateSvgFilters( updatedConfig, blockSelectors );
+	const svgs = generateSvgFilters(
+		updatedConfig,
+		blockSelectors,
+		nodesWithSettings
+	);
 	const styles = [
 		{
 			css: customProperties,
@@ -1656,7 +1602,7 @@ export function generateGlobalStyles(
 	// Loop through the blocks to check if there are custom CSS values.
 	// If there are, get the block selector and push the selector together with
 	// the CSS value to the 'stylesheets' array.
-	getBlockTypes().forEach( ( blockType: BlockType ) => {
+	blockTypes.forEach( ( blockType: BlockType ) => {
 		const blockStyles = updatedConfig?.styles?.blocks?.[ blockType.name ];
 		if ( blockStyles?.css ) {
 			const selector = blockSelectors[ blockType.name ].selector;

@@ -60,7 +60,7 @@ export const Default: Story = {
 
 /**
  * For certain multiple select use cases, it may be better to design a custom
- * selection state UI, rather than using a chip-based selection state UI like `SearchableChipSelect`.
+ * selection state UI, rather than using a chip-based selection state UI.
  * In such cases, the selector UI can be detached and inlined into a modal dialog, for example.
  *
  * To do this, omit the `Popup` and enable the `inline` prop on the `Root`.

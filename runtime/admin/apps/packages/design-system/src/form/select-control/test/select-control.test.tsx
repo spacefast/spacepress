@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { createRef } from 'react';
 import { SelectControl } from '../index';
 
 describe( 'SelectControl', () => {
@@ -9,6 +10,20 @@ describe( 'SelectControl', () => {
 		{ value: 'option2', label: 'Option 2' },
 		{ value: 'option3', label: 'Option 3' },
 	];
+
+	it( 'forwards ref', () => {
+		const selectRef = createRef< HTMLInputElement >();
+
+		render(
+			<SelectControl
+				ref={ selectRef }
+				label="Select an option"
+				items={ mockItems }
+			/>
+		);
+
+		expect( selectRef.current ).toBeInstanceOf( HTMLInputElement );
+	} );
 
 	it( 'renders accessible label and description', () => {
 		render(

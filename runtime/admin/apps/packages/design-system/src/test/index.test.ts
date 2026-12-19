@@ -1,33 +1,31 @@
-import { glob, readFile } from 'node:fs/promises';
+import { glob, readdir, readFile } from 'node:fs/promises';
 import { basename, join, dirname, resolve } from 'node:path';
 
 const FILE_IGNORE_PATTERN = /\.stories\.tsx$/;
+const FORWARDS_REF_TEST = "it( 'forwards ref',";
 
 /**
- * Iterates through a given set of file paths, returning the an array of the
- * file name and its contents for the first file that exists.
+ * Reads every file in a component's `test/` directory.
  *
- * @param files Paths to read.
- * @return Array of the file name and its contents for the first file that exists.
+ * @param testDir Absolute path to the `test/` directory.
+ * @return The file contents, or an empty list when the directory is missing.
  */
-async function getFirstFile(
-	...files: string[]
-): Promise< [ string, string ] | [] > {
-	for ( const file of files ) {
-		try {
-			const content = await readFile( file, 'utf-8' );
-			return [ file, content ];
-		} catch {}
+async function readTestFiles( testDir: string ): Promise< string[] > {
+	try {
+		const names = await readdir( testDir );
+		return await Promise.all(
+			names.map( ( name ) => readFile( join( testDir, name ), 'utf-8' ) )
+		);
+	} catch {
+		return [];
 	}
-
-	return [];
 }
 
 describe( '@spacepress-admin/design-system', () => {
 	it( 'consistently forwards refs in each component', async () => {
 		const files = glob( '../../src/**/*.tsx', { cwd: __dirname } );
-
-		const promises: Promise< void >[] = [];
+		const testFilesByDir = new Map< string, Promise< string[] > >();
+		const missing: string[] = [];
 
 		for await ( const file of files ) {
 			if ( FILE_IGNORE_PATTERN.test( file ) ) {
@@ -39,42 +37,22 @@ describe( '@spacepress-admin/design-system', () => {
 				continue;
 			}
 
-			// Check for either component-specific or index test files, where
-			// index test files are expected to include rendering of compound
-			// components. Prefer the index test file if it exists.
-			const baseName = basename( file, '.tsx' );
-			const indexTestPath = join( dir, `test/index.test.tsx` );
-			const componentTestPath = join(
-				dir,
-				`test/${ baseName }.test.tsx`
-			);
-
-			promises.push(
-				( async () => {
-					const [ firstFile, content ] = await getFirstFile(
-						resolve( __dirname, indexTestPath ),
-						resolve( __dirname, componentTestPath )
-					);
-
-					if ( ! firstFile || ! content ) {
-						throw new Error(
-							`Test file not found for component ${ file } (looked for ${ indexTestPath } or ${ componentTestPath })`
-						);
-					}
-
-					if ( content.includes( "it( 'forwards ref'," ) ) {
-						return;
-					}
-
-					throw new Error(
-						`Test file ${ firstFile } does not include test for forwarding ref.
-
-Expected to find content "it( 'forwards ref',"`
-					);
-				} )()
-			);
+			// Any test file next to the component may hold its ref test;
+			// compound components usually cover every part in one file.
+			const testDir = resolve( __dirname, dir, 'test' );
+			if ( ! testFilesByDir.has( testDir ) ) {
+				testFilesByDir.set( testDir, readTestFiles( testDir ) );
+			}
+			const contents = await testFilesByDir.get( testDir )!;
+			if (
+				! contents.some( ( content ) =>
+					content.includes( FORWARDS_REF_TEST )
+				)
+			) {
+				missing.push( file );
+			}
 		}
 
-		await Promise.all( promises );
+		expect( missing ).toEqual( [] );
 	} );
 } );

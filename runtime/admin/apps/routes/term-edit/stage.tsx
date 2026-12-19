@@ -78,8 +78,7 @@ export default function TermEditStage() {
 
 	const { createSuccessNotice, createErrorNotice } =
 		useDispatch( noticesStore );
-	const { fields, isLoading: isFieldsLoading } =
-		useTaxonomyTermFields( taxonomy );
+	const fields = useTaxonomyTermFields( taxonomy );
 
 	const form = useMemo< Form >( () => {
 		const layout = editForm?.layout ?? DEFAULT_FORM.layout;
@@ -101,7 +100,7 @@ export default function TermEditStage() {
 		form
 	);
 
-	const isLoading = isResolving || isFieldsLoading || ! mergedRecord;
+	const isLoading = isResolving || ! mergedRecord;
 
 	const handleSave = useCallback( () => {
 		track.buttonClick( 'save' );

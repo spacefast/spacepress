@@ -28,7 +28,7 @@ const DEFAULT_CROP_MEDIA_POSITION: Point = {
 	y: 0,
 };
 
-const DEFAULT_CROPPER_STATE: CropperState = {
+export const DEFAULT_CROPPER_STATE: CropperState = {
 	crop: DEFAULT_CROP_MEDIA_POSITION,
 	croppedArea: DEFAULT_INITIAL_STATE.crop,
 	croppedAreaPixels: null,
@@ -84,14 +84,12 @@ export default function useCropper() {
 				setCropperState( DEFAULT_CROPPER_STATE );
 				return;
 			}
-			if ( typeof newResetState === 'object' ) {
-				const initialState = {
-					...DEFAULT_INITIAL_STATE,
-					...newResetState,
-				};
-				setInternalResetState( initialState );
-				setCropperState( initialState );
-			}
+			const initialState = {
+				...DEFAULT_INITIAL_STATE,
+				...newResetState,
+			};
+			setInternalResetState( initialState );
+			setCropperState( initialState );
 		},
 		[ setCropperState, setInternalResetState ]
 	);
@@ -137,28 +135,19 @@ export default function useCropper() {
 	 * Compare against reset state if available, otherwise against default state.
 	 */
 	const isDirty = useMemo( () => {
-		if ( resetState ) {
-			// Compare the relevant cropper properties against reset state
-			const currentState = {
-				crop:
-					cropperState.croppedAreaPixels || cropperState.croppedArea,
-				zoom: cropperState.zoom,
-				rotation: normalizeRotation( cropperState.rotation ),
-				aspectRatio: cropperState.aspectRatio,
-				flip: cropperState.flip,
-			};
-			return false === dequal( currentState, resetState );
-		}
-
-		// Compare against default state using percentage values
+		// The default state uses percentage values, so only a reset state is
+		// compared against the pixel crop. `setCropperState` already keeps the
+		// rotation normalized.
 		const currentState = {
-			crop: cropperState.croppedArea,
+			crop: resetState
+				? cropperState.croppedAreaPixels || cropperState.croppedArea
+				: cropperState.croppedArea,
 			zoom: cropperState.zoom,
-			rotation: normalizeRotation( cropperState.rotation ),
+			rotation: cropperState.rotation,
 			aspectRatio: cropperState.aspectRatio,
 			flip: cropperState.flip,
 		};
-		return false === dequal( currentState, DEFAULT_INITIAL_STATE );
+		return ! dequal( currentState, resetState ?? DEFAULT_INITIAL_STATE );
 	}, [ cropperState, resetState ] );
 
 	/**

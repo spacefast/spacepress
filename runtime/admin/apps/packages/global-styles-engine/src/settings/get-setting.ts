@@ -1,4 +1,8 @@
-import { getValueFromObjectPath, setImmutably } from '../utils/object';
+import {
+	getGlobalStylesPath,
+	getValueFromObjectPath,
+	setImmutably,
+} from '../utils/object';
 import type { GlobalStylesConfig } from '../types';
 
 const VALID_SETTINGS = [
@@ -69,24 +73,24 @@ export function getSetting< T = any >(
 	path: string,
 	blockName?: string
 ): T {
-	const appendedBlockPath = blockName ? '.blocks.' + blockName : '';
-	const appendedPropertyPath = path ? '.' + path : '';
-	const contextualPath = `settings${ appendedBlockPath }${ appendedPropertyPath }`;
-	const globalPath = `settings${ appendedPropertyPath }`;
+	// A block setting falls back to the global one.
+	const lookup = ( settingPath: string ) =>
+		getValueFromObjectPath(
+			globalStyles,
+			getGlobalStylesPath( 'settings', settingPath, blockName )
+		) ??
+		getValueFromObjectPath(
+			globalStyles,
+			getGlobalStylesPath( 'settings', settingPath )
+		);
 
 	if ( path ) {
-		return ( getValueFromObjectPath( globalStyles, contextualPath ) ??
-			getValueFromObjectPath( globalStyles, globalPath ) ) as T;
+		return lookup( path ) as T;
 	}
 
 	let result = {};
 	VALID_SETTINGS.forEach( ( setting ) => {
-		const value =
-			getValueFromObjectPath(
-				globalStyles,
-				`settings${ appendedBlockPath }.${ setting }`
-			) ??
-			getValueFromObjectPath( globalStyles, `settings.${ setting }` );
+		const value = lookup( setting );
 		if ( value !== undefined ) {
 			result = setImmutably( result, setting.split( '.' ), value );
 		}

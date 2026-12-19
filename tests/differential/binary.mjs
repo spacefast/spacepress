@@ -172,6 +172,38 @@ export function radix() {
   return [(255).toString(16), (-255).toString(2), (0).toString(36), (35).toString(36), (4294967295).toString(16).padStart(8, "0")].join(",");
 }
 
+export function stringAnchorHtml() {
+  return ["A<&\"é".anchor("q\"r"), "x".anchor(), caught(() => "x".anchor(Symbol("s")))].join("|");
+}
+
+export function stringBigHtml() {
+  return ["A<&\"é".big(), "x".big(1, 2), "".big()].join("|");
+}
+
+export function stringBlinkHtml() {
+  return ["A<&\"é".blink(), "x".blink(1, 2), "".blink()].join("|");
+}
+
+export function stringBoldHtml() {
+  return ["A<&\"é".bold(), "x".bold(1, 2), "".bold()].join("|");
+}
+
+export function stringFontcolorHtml() {
+  return ["A<&\"é".fontcolor("q\"r"), "x".fontcolor(), "x".fontcolor({ toString() { return "o\""; } }), caught(() => "x".fontcolor(Symbol("s")))].join("|");
+}
+
+export function stringFontsizeHtml() {
+  return ["A<&\"é".fontsize("q\"r"), "x".fontsize(), "x".fontsize({ toString() { return "o\""; } }), caught(() => "x".fontsize(Symbol("s")))].join("|");
+}
+
+export function stringFixedHtml() {
+  return ["A<&\"é".fixed(), "x".fixed(1, 2), "".fixed()].join("|");
+}
+
+export function stringItalicsHtml() {
+  return ["A<&\"é".italics(), "x".italics(1, 2), "".italics()].join("|");
+}
+
 // files-sdk's own MD5 ETag code (its memory adapter hashes every upload with it). The inputs cover
 // the empty body, the 55/56/64-byte padding boundaries, multi-block input and non-ASCII text.
 import { md5Hex } from "./files-sdk-md5.mjs";

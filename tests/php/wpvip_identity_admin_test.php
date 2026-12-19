@@ -293,10 +293,35 @@ $legacy_uid   = wp_insert_user(
 	static fn () => $accounts->emailLogin( strtolower( $legacy_email ) )
 );
 eq( 'emailLogin resolves legacy WP user case-insensitively', $resolved_uid, $legacy_uid );
-$lower_trim_queries = array_values( array_filter( $email_login_queries, static fn ( string $q ): bool => stripos( $q, 'LOWER(TRIM(' ) !== false ) );
-eq( 'emailLogin never uses non-sargable LOWER(TRIM(user_email))', $lower_trim_queries, array() );
 $legacy_user_scans = array_values( array_filter( $email_login_queries, static fn ( string $q ): bool => str_contains( $q, $wpdb->users ) && str_contains( $q, 'user_email' ) && str_starts_with( ltrim( $q ), 'SELECT' ) ) );
 eq( 'emailLogin queries wp_users.user_email only once (no duplicate scan in claim())', count( $legacy_user_scans ), 1 );
+
+// Exact + space-padded legacy users sharing one normalized email still trigger ownership_conflict.
+$ambig_email = "legacy_ambig_{$tag}@example.test";
+wp_insert_user(
+	array(
+		'user_login'   => "legacy_ambig1_{$tag}",
+		'user_pass'    => wp_generate_password( 24 ),
+		'user_email'   => $ambig_email,
+		'display_name' => 'Legacy Ambig 1',
+	)
+);
+$ambig_uid2 = wp_insert_user(
+	array(
+		'user_login'   => "legacy_ambig2_{$tag}",
+		'user_pass'    => wp_generate_password( 24 ),
+		'user_email'   => "tmp_{$ambig_email}",
+		'display_name' => 'Legacy Ambig 2',
+	)
+);
+$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->users} SET user_email=%s WHERE ID=%d", " {$ambig_email} ", $ambig_uid2 ) );
+$ambig_code = null;
+try {
+	$accounts->emailLogin( $ambig_email );
+} catch ( \SpacePress\Identity\Failure $e ) {
+	$ambig_code = $e->kind;
+}
+eq( 'emailLogin raises ownership_conflict when exact and space-padded legacy users collide', $ambig_code, 'ownership_conflict' );
 
 // Space-padded legacy user_email still resolves existing user instead of creating a duplicate.
 $spaced_email = "legacy_spaced_{$tag}@example.test";

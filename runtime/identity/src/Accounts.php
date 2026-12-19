@@ -48,18 +48,12 @@ final class Accounts {
 	}
 
 	/**
-	 * Sargable case-insensitive lookup of legacy WordPress users sharing `$email`.
+	 * Case- and whitespace-normalized lookup of legacy WordPress users sharing `$email`.
+	 * Only runs on unclaimed addresses when `owner($email)` finds no row in `sp_identity_emails`.
 	 *
 	 * @return list<array<string, mixed>>
 	 */
 	private function legacy_email_users( string $email ): array {
-		$sql  = $this->db->isSqlite()
-			? "SELECT ID FROM {$this->db->wp->users} WHERE user_email=%s COLLATE NOCASE LIMIT 2"
-			: "SELECT ID FROM {$this->db->wp->users} WHERE user_email=%s LIMIT 2";
-		$rows = $this->db->rows( $sql, $email );
-		if ( array() !== $rows ) {
-			return $rows;
-		}
 		return $this->db->rows(
 			"SELECT ID FROM {$this->db->wp->users} WHERE LOWER(TRIM(user_email))=%s LIMIT 2",
 			$email,

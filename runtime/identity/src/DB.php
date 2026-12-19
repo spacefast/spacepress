@@ -192,8 +192,7 @@ final class DB {
 			return true;
 		}
 		if ( $this->wp->dbh instanceof \PDO ) {
-			$pdo = method_exists( $this->wp->dbh, 'get_sqlite_pdo' ) ? $this->wp->dbh->get_sqlite_pdo() : $this->wp->dbh;
-			return $pdo instanceof \PDO && $pdo->inTransaction();
+			return $this->wp->dbh->inTransaction();
 		}
 		return false;
 	}
@@ -249,8 +248,7 @@ final class DB {
 			}
 		}
 		if ( $this->wp->dbh instanceof \PDO ) {
-			$pdo = method_exists( $this->wp->dbh, 'get_sqlite_pdo' ) ? $this->wp->dbh->get_sqlite_pdo() : $this->wp->dbh;
-			return $pdo instanceof \PDO && $pdo->inTransaction();
+			return $this->wp->dbh->inTransaction();
 		}
 		if ( ! $this->isSqlite() && method_exists( $this->wp, 'db_server_info' ) && stripos( (string) $this->wp->db_server_info(), 'mariadb' ) !== false ) {
 			$suppress = $this->wp->suppress_errors( true );

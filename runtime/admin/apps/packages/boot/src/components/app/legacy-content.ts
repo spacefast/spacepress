@@ -1,6 +1,7 @@
 import { createBlock, getBlockContent, parse, rawHandler } from '@wordpress/blocks';
 import { store as coreStore } from '@wordpress/core-data';
 import { dispatch, select } from '@wordpress/data';
+import { isDocumentPostType } from './document-post-type';
 
 declare global {
 	interface Window {
@@ -39,7 +40,7 @@ export function prepareLegacyContent(
 	postId: string,
 	content: string
 ) {
-	if ( postType.startsWith( 'wp_' ) || postType === 'attachment' ) return;
+	if ( ! isDocumentPostType( postType ) ) return;
 	const core = select( coreStore );
 	const config = core.getEntityConfig( 'postType', postType );
 	// Even undo-ignored edits are broadcast to collaborators on synced records.

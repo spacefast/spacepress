@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import apiFetch from '@wordpress/api-fetch';
 import { attachCanvasStyles, mountCanvasStyles, onCanvasLoad, type ImageFields, type ImageSlot } from './site-layout';
 import { BlockPlacement } from './block-placement';
@@ -65,6 +65,8 @@ function revealBlock(
 	return cleanup;
 }
 
+const NO_STYLES: string[] = [];
+
 function revealAtIndex( body: HTMLElement, index: number ) {
 	return revealBlock( body, () => body.querySelectorAll< HTMLElement >( '.is-root-container > [data-block]:not(.is-revision-removed)' )[ index ] ?? null );
 }
@@ -87,6 +89,12 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 		};
 	}, [ supported, postType, postId ] );
 	const site = supported && resolved?.postId === postId && resolved.postType === postType ? resolved : null;
+	// The site layout's stylesheets win; an in-place page's are the fallback. Kept
+	// referentially stable so the component library preview does not remount its styles.
+	const pageStyles = useMemo(
+		() => ( site?.styles.length ? site.styles : page?.styles ?? NO_STYLES ),
+		[ site, page ]
+	);
 	useEffect( () => {
 		if ( ! supported ) return;
 		const controller = new AbortController();
@@ -118,13 +126,12 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 			live.current = undefined;
 			return;
 		}
-		const styles = site?.styles.length ? site.styles : page?.styles ?? [];
-		if ( ! live.current?.matches( body, styles ) ) {
+		if ( ! live.current?.matches( body, pageStyles ) ) {
 			live.current?.dispose();
-			live.current = attachCanvasStyles( body, styles );
+			live.current = attachCanvasStyles( body, pageStyles );
 		}
 		live.current?.render( site?.layout, false, site?.imageFields ? { fields: site.imageFields, mount: setImages } : undefined );
-	}, [ body, page, site, styled ] );
+	}, [ body, page, site, styled, pageStyles ] );
 	const revisionBlock = useRef< number | null >( null );
 	const lastSelection = useRef< number | null >( null );
 	const styleRef = useRefEffect( ( body: HTMLElement ) => {
@@ -139,13 +146,13 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 	const revisionsRef = useRefEffect( ( root: HTMLElement ) => {
 		if ( ! site && ! page ) return;
 		return onCanvasLoad( root, '.editor-revisions-canvas__content iframe[name="editor-canvas"]', ( body ) => {
-			const unmount = styled ? mountCanvasStyles( body, site?.layout, site?.styles.length ? site.styles : page?.styles ?? [] ) : undefined;
+			const unmount = styled ? mountCanvasStyles( body, site?.layout, pageStyles ) : undefined;
 			const index = lastSelection.current ?? page?.block ?? null;
 			revisionBlock.current = index;
 			const cancel = index === null ? undefined : revealAtIndex( body, index );
 			return () => { cancel?.(); unmount?.(); };
 		} );
-	}, [ styled, page, site ] );
+	}, [ styled, page, site, pageStyles ] );
 	const focusRef = useRefEffect( ( body: HTMLElement ) => {
 		const index = revisionBlock.current;
 		if ( index != null ) {
@@ -168,15 +175,16 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 			consume
 		);
 	}, [ page, site, clientId, selectBlock ] );
-	return { page, site, images, body, setBody, deck: presentation === page, styleRef, focusRef, revisionsRef, styled, setStyled };
+	return { page, site, pageStyles, images, body, setBody, deck: presentation === page, styleRef, focusRef, revisionsRef, styled, setStyled };
 }
 
-export function PageNavigation( { page, site, styled, setStyled, body, deck, canvas, children }: {
+export function PageNavigation( { page, site, pageStyles, styled, setStyled, body, deck, canvas, children }: {
 	canvas: ReturnType< typeof useCanvasMode >;
 	body: HTMLElement | null;
 	deck: boolean;
 	page: PageEditing | null;
 	site: SiteLayout | null;
+	pageStyles: string[];
 	children: ReactNode;
 	styled: boolean;
 	setStyled: ( value: boolean ) => void;
@@ -200,7 +208,7 @@ export function PageNavigation( { page, site, styled, setStyled, body, deck, can
 					label={ __( 'Back to page', 'spacepress-admin' ) } onClick={ leave } />
 			) : children }
 			{ body && <ModePicker { ...canvas } /> }
-			{ ( site?.layout || site?.styles.length || page?.styles.length ) ? (
+			{ ( site?.layout || pageStyles.length ) ? (
 				<IconButton variant="minimal" tone="neutral" icon={ styles }
 					label={ __( 'Use page styles', 'spacepress-admin' ) }
 					aria-pressed={ styled } onClick={ () => setStyled( ! styled ) } />
@@ -208,7 +216,7 @@ export function PageNavigation( { page, site, styled, setStyled, body, deck, can
 			{ page && body && <SectionFocus key={ page.postId } body={ body } deck={ deck }
 				initial={ page.block } design={ canvas.mode === 'design' } /> }
 			{ canvas.mode === 'design' && <>
-				{ body && <ComponentLibrary layout={ site?.layout } styles={ site?.styles.length ? site.styles : page?.styles ?? [] } /> }
+				{ body && <ComponentLibrary layout={ site?.layout } styles={ pageStyles } /> }
 				<BlockPlacement />
 			</> }
 			{ site?.canCopyPage && <NewFromPage postId={ site.postId } postType={ site.postType } /> }

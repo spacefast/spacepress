@@ -6,18 +6,20 @@ import {
 	getNoticeFromSettledResults,
 	saveDirtyEntitiesSettled,
 	unlock,
+	useDirtyEntityRecords,
 	useEntityValidity,
 } from '@spacepress-admin/admin-toolkit';
 import { Button, Icon } from '@wordpress/ui';
 import { Dialog } from '@spacepress-admin/design-system';
 import { store as coreStore } from '@wordpress/core-data';
-import { useDispatch, useRegistry, useSelect } from '@wordpress/data';
+import { useDispatch, useRegistry } from '@wordpress/data';
 import { doAction } from '@wordpress/hooks';
 import { __ } from '@wordpress/i18n';
 import { error as errorIcon } from '@wordpress/icons';
 import { store as noticesStore } from '@wordpress/notices';
 import { privateApis } from '@wordpress/route';
 import { useEffect, useRef, useState } from 'react';
+import { errorMessage } from '../../error-message';
 
 type RouteLocation = {
 	pathname: string;
@@ -51,19 +53,6 @@ function getRoutePrivateApis(): RoutePrivateApis {
 
 const { useBlocker, useRouter } = getRoutePrivateApis();
 
-function getErrorMessage( error: unknown ): string {
-	if (
-		typeof error === 'object' &&
-		error !== null &&
-		'message' in error &&
-		typeof error.message === 'string'
-	) {
-		return error.message;
-	}
-
-	return __( 'Unable to save changes.', 'spacepress-admin' );
-}
-
 export default function UnsavedChangesModal() {
 	const router = useRouter();
 	const registry = useRegistry();
@@ -71,22 +60,8 @@ export default function UnsavedChangesModal() {
 	const isEntityValid = entityValid && (documentChanges?.valid ?? true);
 	const { clearEntityRecordEdits } = useDispatch( coreStore );
 	const { createErrorNotice } = useDispatch( noticesStore );
-	const { entityRecords, isSaving } = useSelect( ( select ) => {
-		const coreSelect = select( coreStore );
-		const dirtyEntityRecords =
-			coreSelect.__experimentalGetDirtyEntityRecords();
-
-		return {
-			entityRecords: dirtyEntityRecords,
-			isSaving: dirtyEntityRecords.some( ( record ) =>
-				coreSelect.isSavingEntityRecord(
-					record.kind,
-					record.name,
-					record.key
-				)
-			),
-		};
-	}, [] );
+	const { dirtyEntityRecords: entityRecords, isSaving } =
+		useDirtyEntityRecords();
 	const [ isPendingSave, setIsPendingSave ] = useState( false );
 	const isPendingSaveRef = useRef( false );
 	const shouldClearOnNavigationRef = useRef( false );
@@ -254,7 +229,10 @@ export default function UnsavedChangesModal() {
 								}
 							} catch ( error: unknown ) {
 								void createErrorNotice(
-									getErrorMessage( error ),
+									errorMessage(
+										error,
+										__( 'Unable to save changes.', 'spacepress-admin' )
+									),
 									{
 										icon: <Icon icon={ errorIcon } />,
 										type: 'snackbar',

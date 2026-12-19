@@ -26,6 +26,7 @@ export {
 export { default as useExperiments } from './hooks/use-experiments';
 export {
 	default as useDocumentTitle,
+	formatDocumentTitle,
 	useSiteName,
 	DEFAULT_SITE_NAME,
 } from './hooks/use-document-title';
@@ -35,6 +36,7 @@ export {
 	useSetEntityValidity,
 	useDocumentChanges,
 } from './hooks/use-entity-validity';
+export { default as useDirtyEntityRecords } from './hooks/use-dirty-entity-records';
 export { default as useAutoRefresh } from './hooks/use-auto-refresh';
 export { default as useIsTabActive } from './hooks/use-is-tab-active';
 export { default as useTabActiveInterval } from './hooks/use-tab-active-interval';

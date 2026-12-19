@@ -30,6 +30,10 @@ jest.mock( '@spacepress-admin/admin-toolkit', () => ( {
 		useBlocker: mockUseBlocker,
 		useRouter: mockUseRouter,
 	} ) ),
+	// The real hook, reading through the mocked useSelect below.
+	useDirtyEntityRecords: jest.requireActual(
+		'../../../../../admin-toolkit/src/hooks/use-dirty-entity-records'
+	).default,
 	useEntityValidity: () => mockUseEntityValidity(),
 } ) );
 

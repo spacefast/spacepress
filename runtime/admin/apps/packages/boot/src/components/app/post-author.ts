@@ -2,6 +2,7 @@ import type { APIFetchMiddleware } from '@wordpress/api-fetch';
 import { store as coreStore } from '@wordpress/core-data';
 import { select } from '@wordpress/data';
 import { addQueryArgs } from '@wordpress/url';
+import { isDocumentPostType } from './document-post-type';
 
 // Gutenberg's author picker only searches users who can write posts today.
 // The saved author may no longer be on that list. Embed the byline just as
@@ -20,7 +21,7 @@ export const embedPostAuthor: APIFetchMiddleware = ( options, next ) => {
 
 	const types = core.getEntitiesConfig( 'postType' );
 	const hasDocument = types.some(
-		( { baseURL, name } ) => baseURL === match[ 1 ] && name !== 'attachment' && ! name.startsWith( 'wp_' )
+		( { baseURL, name } ) => baseURL === match[ 1 ] && isDocumentPostType( name )
 	);
 	return next( hasDocument ? { ...options, path: addQueryArgs( path, { _embed: 'author' } ) } : options );
 };

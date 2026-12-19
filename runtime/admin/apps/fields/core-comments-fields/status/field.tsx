@@ -4,37 +4,26 @@ import { Badge } from '@wordpress/ui';
 import { SelectControl } from '@spacepress-admin/design-system';
 import { __ } from '@wordpress/i18n';
 
+const EDITABLE_STATUSES = new Set( [ 'approved', 'hold', 'spam' ] );
+
 function isValidStatus( value: string ) {
-	return value === 'approved' || value === 'hold' || value === 'spam';
+	return EDITABLE_STATUSES.has( value );
 }
 
-const getStatusConfig = ( status: string ) => {
-	if ( status === 'approved' ) {
-		return {
-			intent: 'none' as const,
-			label: __( 'Approved', 'spacepress-admin' ),
-		};
-	} else if ( status === 'hold' ) {
-		return {
-			intent: 'low' as const,
-			label: __( 'Unapproved', 'spacepress-admin' ),
-		};
-	} else if ( status === 'spam' ) {
-		return {
-			intent: 'none' as const,
-			label: __( 'Spam', 'spacepress-admin' ),
-		};
-	} else if ( status === 'trash' ) {
-		return {
-			intent: 'none' as const,
-			label: __( 'Trash', 'spacepress-admin' ),
-		};
-	}
-
-	// For unknown statuses.
+const getStatusConfig = (
+	status: string
+): { intent: 'none' | 'low'; label: string } => {
+	const labels: Record< string, string > = {
+		approved: __( 'Approved', 'spacepress-admin' ),
+		hold: __( 'Unapproved', 'spacepress-admin' ),
+		spam: __( 'Spam', 'spacepress-admin' ),
+		trash: __( 'Trash', 'spacepress-admin' ),
+	};
 	return {
-		intent: 'none' as const,
-		label: __( 'Unknown', 'spacepress-admin' ),
+		intent: status === 'hold' ? 'low' : 'none',
+		label: Object.hasOwn( labels, status )
+			? labels[ status ]
+			: __( 'Unknown', 'spacepress-admin' ),
 	};
 };
 

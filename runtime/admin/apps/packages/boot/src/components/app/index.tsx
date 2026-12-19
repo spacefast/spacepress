@@ -3,13 +3,13 @@ import { createRoot } from 'react-dom/client';
 import apiFetch from '@wordpress/api-fetch';
 import { embedPostAuthor } from './post-author';
 import { privateApis as routePrivateApis } from '@wordpress/route';
-import { useMemo, useEffect, StrictMode } from 'react';
+import { useMemo, StrictMode } from 'react';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import { useSelect, dispatch } from '@wordpress/data';
 import '@wordpress/theme';
 import { getRouter, loadAdminModule } from './router';
 import { configureSite } from '../../site';
-import { configureEmbed, isEmbedded } from '../../embed';
+import { configureEmbed } from '../../embed';
 import { configureReturnPath } from '../../return-link';
 import { store as spAdminStore } from '../../store';
 import { updateMenuIcons } from '../../icons';
@@ -33,16 +33,11 @@ function App() {
 		return getRouter( routes );
 	}, [ routes ] );
 
-	useEffect( () => {
-	}, [ router ] );
-
 	return <RouterProvider router={ router } />;
 }
 
 /**
  * Initialize the application.
- *
- * Using a simple structure without router for now to fix the "useContext" error.
  *
  * @param routes
  * @param menuItems
@@ -62,14 +57,14 @@ async function init(
 	if ( ! rootElement ) {
 		throw new Error( "Root element with id 'spacepress-admin-app' not found." );
 	}
+	const context = ( dashboardContext ?? {} ) as Record< string, unknown >;
 	// Where the site mounts the admin and its wp-admin live, from `site_url()` and `admin_url()`.
-	configureSite( ( dashboardContext ?? {} ) as Record< string, unknown > );
+	configureSite( context );
 	// `?embed=1[&theme=light|dark]`: framed by a host page (embed.ts).
-	configureEmbed( ( dashboardContext ?? {} ) as Record< string, unknown > );
-	// `?return=<relative-path>`: same-tab return link back to the live page.
-	if ( ! isEmbedded() ) {
-		configureReturnPath( ( dashboardContext ?? {} ) as Record< string, unknown > );
-	}
+	configureEmbed( context );
+	// `?return=<relative-path>`: same-tab return link back to the live page. Configured
+	// after the embed flag, because embed mode always clears it.
+	configureReturnPath( context );
 
 	// Only import route modules that have beforeLoad handlers (must run at boot).
 	// Other route modules are deferred and lazy-loaded on navigation.

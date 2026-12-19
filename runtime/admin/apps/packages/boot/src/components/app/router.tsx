@@ -4,8 +4,6 @@ import {
 	privateApis as routePrivateApis,
 } from '@wordpress/route';
 import { useContext } from 'react';
-// eslint-disable-next-line @spacepress-admin/design-system/use-new-components
-import { Stack } from '@spacepress-admin/design-system';
 import { ThemeProvider } from '@wordpress/theme';
 import { Page, useColorPreference, unlock } from '@spacepress-admin/admin-toolkit';
 import clsx from 'clsx';
@@ -24,6 +22,7 @@ import { store as coreStore } from '@wordpress/core-data';
 import type { RouteCanvas, Route } from '../../store/types';
 import Root, { OutletContext } from '../root';
 import { ErrorBoundary } from '../error-boundary';
+import CenteredFill from '../centered-fill';
 import { canvasLoader } from './canvas-loader';
 import { historyKind } from './history-kind';
 import { siteConfig } from '../../site';
@@ -79,15 +78,9 @@ function NotFoundComponent() {
 	return (
 		<ThemedSurface wrapperClassname="is-stage">
 			<Page>
-				<Stack
-					direction="column"
-					align="center"
-					justify="center"
-					style={ { height: '100%', width: '100%' } }
-					gap={ 2 }
-				>
+				<CenteredFill>
 					<h1>{ __( 'Route not found', 'spacepress-admin' ) }</h1>
-				</Stack>
+				</CenteredFill>
 			</Page>
 		</ThemedSurface>
 	);
@@ -144,6 +137,17 @@ function buildRouteLoader( _route: Route ) {
 			titlePromise.catch( () => {} );
 		}
 
+		// The inspector does not depend on the canvas, so start it first and let
+		// the two resolve together.
+		let inspectorPromise: Promise< boolean > | undefined;
+		if ( _route.inspector ) {
+			inspectorPromise = Promise.resolve(
+				_route.inspector( { params, search: deps.search } )
+			);
+			// Prevent unhandled rejection when the canvas rejects first.
+			inspectorPromise.catch( () => {} );
+		}
+
 		let canvas: RouteCanvas;
 		let canvasLoaded: Promise< void > | undefined;
 		if ( _route.canvas ) {
@@ -166,13 +170,7 @@ function buildRouteLoader( _route: Route ) {
 			}
 		}
 
-		let inspector = true;
-		if ( _route.inspector ) {
-			inspector = await _route.inspector( {
-				params,
-				search: deps.search,
-			} );
-		}
+		const inspector = inspectorPromise ? await inspectorPromise : true;
 
 		await Promise.all( promises );
 
@@ -230,111 +228,83 @@ function buildContentComponent(
 	};
 }
 
+const loaderDeps = ( { search }: { search: Record< string, unknown > } ) => ( {
+	search,
+} );
+
+// Lazy-load the content module (stage and inspector components) on first navigation.
+function withContentModule(
+	tanstackRoute: AnyRoute,
+	routePath: string,
+	moduleName: string | undefined
+): AnyRoute {
+	if ( ! moduleName ) {
+		return tanstackRoute;
+	}
+	return (
+		tanstackRoute as {
+			lazy: ( fn: () => Promise< unknown > ) => AnyRoute;
+		}
+	 ).lazy( () =>
+		loadAdminModule( moduleName ).then( ( module ) =>
+			createLazyRoute( routePath )( {
+				component: buildContentComponent(
+					routePath,
+					// eslint-disable-next-line @typescript-eslint/no-unsafe-argument -- dynamic import
+					module
+				),
+			} )
+		)
+	);
+}
+
 const createRouteTree = ( routes: Route[] = [] ) => {
 	const tanstackRoutes: AnyRoute[] = routes.map( ( _route ) => {
+		const routeModuleName = _route.route_module;
 		// Deferred routes: route module not yet imported, lazy-load everything on navigation.
-		const isDeferred =
-			_route.route_module && ! _route.beforeLoad && ! _route.loader;
-
-		let tanstackRoute: AnyRoute;
-
-		if ( isDeferred ) {
-			const routeModuleName = _route.route_module;
-			const contentModuleName = _route.content_module;
-
-			// Provide loader on the non-lazy definition so TanStack Router
-			// executes it at the right time. The wrapper lazily imports the
-			// route module and delegates to the real loader.
-			tanstackRoute = createRoute( {
-				getParentRoute: () => rootRoute,
-				loaderDeps: ( {
-					search,
-				}: {
-					search: Record< string, unknown >;
-				} ) => ( { search } ),
-				path: _route.path,
-				staticData: _route.static_data ?? _route.staticData,
-				gcTime: _route.gc_time,
-				beforeLoad: async (context: { params: Record<string, string>; search: Record<string, unknown> }) => {
-					const config = routeModuleName ? await loadAdminModule(routeModuleName) : undefined;
-					if (config?.route?.beforeLoad) await config.route.beforeLoad(context);
-				},
-				loader: async ( context: {
-					params: Record< string, string >;
-					deps: { search: Record< string, unknown > };
-				} ) => {
-					const routeConfig = routeModuleName
-						? await loadAdminModule( routeModuleName ).then(
-								( m ) => m.route
-						  )
-						: null;
-					if ( routeConfig ) {
-						// eslint-disable-next-line @typescript-eslint/no-unsafe-argument -- dynamic import
-						return buildRouteLoader( {
-							..._route,
-							...routeConfig,
-						} )( context );
-					}
-				},
-			} ) as AnyRoute;
-
-			// Lazy-load only the content module (component).
-			// Route module import is cached by JS runtime, so no double-loading.
-			if ( contentModuleName ) {
-				tanstackRoute = (
-					tanstackRoute as {
-						lazy: ( fn: () => Promise< unknown > ) => AnyRoute;
-					}
-				 ).lazy( () =>
-					loadAdminModule( contentModuleName ).then( ( contentModule ) =>
-						createLazyRoute( _route.path )( {
-							component: buildContentComponent(
-								_route.path,
+		// The import is cached by the JS runtime, so beforeLoad and loader share it.
+		const tanstackRoute: AnyRoute =
+			routeModuleName && ! _route.beforeLoad && ! _route.loader
+				? createRoute( {
+						getParentRoute: () => rootRoute,
+						loaderDeps,
+						path: _route.path,
+						staticData: _route.static_data ?? _route.staticData,
+						gcTime: _route.gc_time,
+						beforeLoad: async ( context: {
+							params: Record< string, string >;
+							search: Record< string, unknown >;
+						} ) => {
+							const { route } = await loadAdminModule( routeModuleName );
+							if ( route?.beforeLoad ) await route.beforeLoad( context );
+						},
+						// Provide loader on the non-lazy definition so TanStack Router
+						// executes it at the right time. The wrapper lazily imports the
+						// route module and delegates to the real loader.
+						loader: async ( context: {
+							params: Record< string, string >;
+							deps: { search: Record< string, unknown > };
+						} ) => {
+							const { route } = await loadAdminModule( routeModuleName );
+							if ( route ) {
 								// eslint-disable-next-line @typescript-eslint/no-unsafe-argument -- dynamic import
-								contentModule
-							),
-						} )
-					)
-				);
-			}
-		} else {
-			// Static routes: route module already imported at boot.
-			tanstackRoute = createRoute( {
-				getParentRoute: () => rootRoute,
-				loaderDeps: ( {
-					search,
-				}: {
-					search: Record< string, unknown >;
-				} ) => ( { search } ),
-				path: _route.path,
-				loader: buildRouteLoader( _route ),
-				beforeLoad: _route.beforeLoad,
-				staticData: _route.static_data ?? _route.staticData,
-				onLeave: _route.onLeave,
-				gcTime: _route.gc_time,
-			} ) as AnyRoute;
+								return buildRouteLoader( { ..._route, ...route } )( context );
+							}
+						},
+				  } )
+				: // Static routes: route module already imported at boot.
+				  createRoute( {
+						getParentRoute: () => rootRoute,
+						loaderDeps,
+						path: _route.path,
+						loader: buildRouteLoader( _route ),
+						beforeLoad: _route.beforeLoad,
+						staticData: _route.static_data ?? _route.staticData,
+						onLeave: _route.onLeave,
+						gcTime: _route.gc_time,
+				  } );
 
-			const moduleName = _route.content_module;
-			if ( moduleName ) {
-				tanstackRoute = (
-					tanstackRoute as {
-						lazy: ( fn: () => Promise< unknown > ) => AnyRoute;
-					}
-				 ).lazy( () =>
-					loadAdminModule( moduleName ).then( ( module ) =>
-						createLazyRoute( _route.path )( {
-							component: buildContentComponent(
-								_route.path,
-								// eslint-disable-next-line @typescript-eslint/no-unsafe-argument -- dynamic import
-								module
-							),
-						} )
-					)
-				);
-			}
-		}
-
-		return tanstackRoute;
+		return withContentModule( tanstackRoute, _route.path, _route.content_module );
 	} );
 	return rootRoute.addChildren( tanstackRoutes );
 };
@@ -342,8 +312,9 @@ const createRouteTree = ( routes: Route[] = [] ) => {
 // Browser history uses its original createHref for push and replace. Include
 // the validated return destination there so a reload can render links before boot.
 function withReturnQuery( href: string ) {
+	// returnPath() is always null in embed mode (configureReturnPath).
 	const back = returnPath();
-	if ( ! back || isEmbedded() ) return href;
+	if ( ! back ) return href;
 	const url = new URL( href, window.location.origin );
 	url.searchParams.set( 'return', back );
 	return `${ url.pathname }${ url.search }${ url.hash }`;
@@ -398,7 +369,7 @@ function withReturnHistory(
 	history: ReturnType< typeof createBrowserHistory >
 ) {
 	const back = returnPath();
-	if ( isEmbedded() || ! back ) {
+	if ( ! back ) {
 		return history;
 	}
 	const push = history.push.bind( history );

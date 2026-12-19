@@ -1,7 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-type-assertion */
 // TODO: Add proper types for WordPress data store dispatch and apiFetch middleware
 
-import { useEffect } from '@wordpress/element';
 import { dispatch } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 // eslint-disable-next-line no-restricted-imports
@@ -18,8 +17,6 @@ const ENTITY_INVALIDATION_MAP: Record< string, string[] > = {
 		'woocommerce/delete-product',
 	],
 };
-
-let isRegistered = false;
 
 /**
  * Parse ability name from wp-abilities API path.
@@ -50,64 +47,36 @@ function getEntitiesToInvalidate( abilityName: string ): string[] {
 }
 
 /**
- * Invalidate WordPress entity caches for given entity names.
+ * When an ability that changes entities runs successfully, drop every cached
+ * `getEntityRecords` resolution so lists refetch. Resolutions are keyed by the
+ * full query, so a store-wide invalidation is what reaches them.
  *
- * @param entityNames Entity names to invalidate
+ * Registered once, when this module loads (only while the AI agent is enabled).
  */
-function invalidateEntities( entityNames: string[] ): void {
-	const coreDispatch = dispatch( coreStore as any ) as any;
-	entityNames.forEach( ( entityName ) => {
-		coreDispatch.invalidateResolution?.( 'getEntityRecords', [
-			'root',
-			entityName,
-		] );
-	} );
-	coreDispatch.invalidateResolutionForStoreSelector?.( 'getEntityRecords' );
-}
-
-/**
- * Hook that invalidates entity caches when abilities are executed successfully.
- */
-export function useEntityCacheInvalidation(): void {
-	useEffect( () => {
-		if ( isRegistered ) {
-			return;
-		}
-
-		apiFetch.use(
-			(
-				options: Record< string, any >,
-				next: ( options: Record< string, any > ) => Promise< any >
-			) => {
-				return next( options ).then( ( response ) => {
-					// Response may be null for some requests e.g. if the response was 204 No Content
-					if ( ! response ) {
-						return response;
-					}
-
-					if ( ! response.success ) {
-						return response;
-					}
-
-					const path = options.path || options.url || '';
-					const abilityName =
-						typeof path === 'string'
-							? parseAbilityFromPath( path )
-							: null;
-
-					if ( abilityName ) {
-						const entities = getEntitiesToInvalidate( abilityName );
-						if ( entities.length > 0 ) {
-							invalidateEntities( entities );
-						}
-					}
-
-					return response;
-				} );
+apiFetch.use(
+	(
+		options: Record< string, any >,
+		next: ( options: Record< string, any > ) => Promise< any >
+	) => {
+		return next( options ).then( ( response ) => {
+			// Response may be null for some requests e.g. if the response was 204 No Content
+			if ( ! response?.success ) {
+				return response;
 			}
-		);
 
-		isRegistered = true;
-	}, [] );
-}
+			const path = options.path || options.url || '';
+			const abilityName =
+				typeof path === 'string' ? parseAbilityFromPath( path ) : null;
+
+			if ( abilityName && getEntitiesToInvalidate( abilityName ).length > 0 ) {
+				const coreDispatch = dispatch( coreStore as any ) as any;
+				coreDispatch.invalidateResolutionForStoreSelector?.(
+					'getEntityRecords'
+				);
+			}
+
+			return response;
+		} );
+	}
+);
 /* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-type-assertion */

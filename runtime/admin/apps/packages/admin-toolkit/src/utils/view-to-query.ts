@@ -51,22 +51,16 @@ export default function viewToQuery( view: View, postType: string ) {
 		result.status = 'draft,future,pending,private,publish';
 	}
 
-	const author = view.filters?.find(
-		( filter ) => filter.field === 'author'
-	);
-	if ( author && author.operator === 'is' ) {
-		result.author = author.value;
-	} else if ( author && author.operator === 'isNot' ) {
-		result.author_exclude = author.value;
-	}
-
-	const commentStatus = view.filters?.find(
-		( filter ) => filter.field === 'comment_status'
-	);
-	if ( commentStatus && commentStatus.operator === 'is' ) {
-		result.comment_status = commentStatus.value;
-	} else if ( commentStatus && commentStatus.operator === 'isNot' ) {
-		result.comment_status_exclude = commentStatus.value;
+	// `is` maps to the REST key itself and `isNot` to its `_exclude` twin.
+	for ( const field of [ 'author', 'comment_status' ] ) {
+		const filter = view.filters?.find(
+			( candidate ) => candidate.field === field
+		);
+		if ( filter?.operator === 'is' ) {
+			result[ field ] = filter.value;
+		} else if ( filter?.operator === 'isNot' ) {
+			result[ `${ field }_exclude` ] = filter.value;
+		}
 	}
 
 	const mediaType = view.filters?.find(

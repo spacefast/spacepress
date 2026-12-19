@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { useDispatch } from '@wordpress/data';
 import { store as preferencesStore } from '@wordpress/preferences';
 
@@ -50,83 +50,62 @@ export const HOST_THEME_PRESETS = {
 	dark: THEME_COLOR_PRESETS.wpModernDark,
 };
 
+let darkSchemeQuery: MediaQueryList | undefined;
+function darkScheme(): MediaQueryList {
+	darkSchemeQuery ??= window.matchMedia( '(prefers-color-scheme: dark)' );
+	return darkSchemeQuery;
+}
+
 function subscribeScheme( listener: () => void ) {
-	const media = window.matchMedia( '(prefers-color-scheme: dark)' );
+	const media = darkScheme();
 	media.addEventListener( 'change', listener );
 	return () => media.removeEventListener( 'change', listener );
 }
 
 function systemTheme() {
-	return window.matchMedia( '(prefers-color-scheme: dark)' ).matches
+	return darkScheme().matches
 		? HOST_THEME_PRESETS.dark
 		: HOST_THEME_PRESETS.light;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-const PREFERENCE_NAMES = [
-	'interfaceTheme',
-	'interfaceThemeCustomAppBg',
-	'interfaceThemeCustomAppPrimary',
-	'interfaceThemeCustomSidebarBg',
-	'interfaceThemeCustomSidebarPrimary',
-	'interfaceThemeLight',
-	'interfaceThemeLightCustomAppBg',
-	'interfaceThemeLightCustomAppPrimary',
-	'interfaceThemeLightCustomSidebarBg',
-	'interfaceThemeLightCustomSidebarPrimary',
-	'interfaceThemeDark',
-	'interfaceThemeDarkCustomAppBg',
-	'interfaceThemeDarkCustomAppPrimary',
-	'interfaceThemeDarkCustomSidebarBg',
-	'interfaceThemeDarkCustomSidebarPrimary',
-] as const;
+const { wpModernLight: light, wpModernDark: dark } = THEME_COLOR_PRESETS;
+const DEFAULT_PREFERENCES = {
+	interfaceTheme: DEFAULT_INTERFACE_THEME,
+	interfaceThemeLight: DEFAULT_INTERFACE_THEME_LIGHT,
+	interfaceThemeDark: DEFAULT_INTERFACE_THEME_DARK,
+	interfaceThemeCustomAppBg: dark.app.background,
+	interfaceThemeCustomAppPrimary: dark.app.primary,
+	interfaceThemeCustomSidebarBg: dark.sidebar.background,
+	interfaceThemeCustomSidebarPrimary: dark.sidebar.primary,
+	interfaceThemeLightCustomAppBg: light.app.background,
+	interfaceThemeLightCustomAppPrimary: light.app.primary,
+	interfaceThemeLightCustomSidebarBg: light.sidebar.background,
+	interfaceThemeLightCustomSidebarPrimary: light.sidebar.primary,
+	interfaceThemeDarkCustomAppBg: dark.app.background,
+	interfaceThemeDarkCustomAppPrimary: dark.app.primary,
+	interfaceThemeDarkCustomSidebarBg: dark.sidebar.background,
+	interfaceThemeDarkCustomSidebarPrimary: dark.sidebar.primary,
+};
 
-function createDefaults() {
-	return {
-		interfaceTheme: DEFAULT_INTERFACE_THEME,
-		interfaceThemeLight: DEFAULT_INTERFACE_THEME_LIGHT,
-		interfaceThemeDark: DEFAULT_INTERFACE_THEME_DARK,
-		interfaceThemeCustomAppBg: THEME_COLOR_PRESETS.wpModernDark.app.background,
-		interfaceThemeCustomAppPrimary:
-			THEME_COLOR_PRESETS.wpModernDark.app.primary,
-		interfaceThemeCustomSidebarBg:
-			THEME_COLOR_PRESETS.wpModernDark.sidebar.background,
-		interfaceThemeCustomSidebarPrimary:
-			THEME_COLOR_PRESETS.wpModernDark.sidebar.primary,
-		interfaceThemeLightCustomAppBg:
-			THEME_COLOR_PRESETS.wpModernLight.app.background,
-		interfaceThemeLightCustomAppPrimary:
-			THEME_COLOR_PRESETS.wpModernLight.app.primary,
-		interfaceThemeLightCustomSidebarBg:
-			THEME_COLOR_PRESETS.wpModernLight.sidebar.background,
-		interfaceThemeLightCustomSidebarPrimary:
-			THEME_COLOR_PRESETS.wpModernLight.sidebar.primary,
-		interfaceThemeDarkCustomAppBg: THEME_COLOR_PRESETS.wpModernDark.app.background,
-		interfaceThemeDarkCustomAppPrimary:
-			THEME_COLOR_PRESETS.wpModernDark.app.primary,
-		interfaceThemeDarkCustomSidebarBg:
-			THEME_COLOR_PRESETS.wpModernDark.sidebar.background,
-		interfaceThemeDarkCustomSidebarPrimary:
-			THEME_COLOR_PRESETS.wpModernDark.sidebar.primary,
-	};
-}
-
-type ColorPreferences = ReturnType< typeof createDefaults >;
+type ColorPreferences = typeof DEFAULT_PREFERENCES;
 
 function useColorPreference() {
 	const system = useSyncExternalStore( subscribeScheme, systemTheme );
 	const hostTheme = useSyncExternalStore( subscribeHostTheme, getHostTheme );
 	const { set } = useDispatch( preferencesStore );
-	function setPreference(
-		name: keyof ColorPreferences,
-		value: ColorPreferences[ keyof ColorPreferences ]
-	) {
-		set( 'core/admin', name, value );
-	}
+	const setPreference = useCallback(
+		(
+			name: keyof ColorPreferences,
+			value: ColorPreferences[ keyof ColorPreferences ]
+		) => {
+			set( 'core/admin', name, value );
+		},
+		[ set ]
+	);
 
 	return {
 		themeColorSettings: hostTheme ?? system,
-		preferences: createDefaults(),
+		preferences: { ...DEFAULT_PREFERENCES },
 		setPreference,
 	};
 }

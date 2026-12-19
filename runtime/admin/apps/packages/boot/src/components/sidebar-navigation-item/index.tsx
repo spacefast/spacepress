@@ -34,6 +34,37 @@ interface SidebarNavigationItemProps {
 	to: string;
 }
 
+/**
+ * The row every sidebar item renders: icon, label, badge, and an optional
+ * trailing element such as a chevron.
+ */
+export function SidebarItemRow( {
+	icon,
+	badge,
+	children,
+	trailing,
+}: {
+	icon?: IconType;
+	badge?: string | number | null;
+	children: ReactNode;
+	trailing?: ReactNode;
+} ) {
+	return (
+		<Stack
+			direction="row"
+			justify="flex-start"
+			gap={ 2 }
+			align="center"
+			style={ { flexGrow: '1' } }
+		>
+			{ wrapIcon( icon ) }
+			<FlexBlock className="spacepress-admin-sidebar__item-label">{ children }</FlexBlock>
+			<MenuBadge badge={ badge } />
+			{ trailing }
+		</Stack>
+	);
+}
+
 export default function SidebarNavigationItem( {
 	className,
 	icon,
@@ -48,17 +79,9 @@ export default function SidebarNavigationItem( {
 		isExternal || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test( to );
 
 	const content = (
-		<Stack
-			direction="row"
-			justify="flex-start"
-			gap={ 2 }
-			align="center"
-			style={ { flexGrow: '1' } }
-		>
-			{ wrapIcon( icon ) }
-			<FlexBlock className="spacepress-admin-sidebar__item-label">{ children }</FlexBlock>
-			<MenuBadge badge={ badge } />
-		</Stack>
+		<SidebarItemRow icon={ icon } badge={ badge }>
+			{ children }
+		</SidebarItemRow>
 	);
 
 	if ( isDocumentNavigation ) {

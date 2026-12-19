@@ -4,6 +4,7 @@ import { Button, Modal, Notice, TextControl } from '@wordpress/components';
 import { copy } from '@wordpress/icons';
 import { __ } from '@wordpress/i18n';
 import { IconButton } from '@wordpress/ui';
+import { errorMessage } from '../../error-message';
 
 export function NewFromPage( { postId, postType }: { postId: string; postType: string } ) {
 	const [ open, setOpen ] = useState( false );
@@ -36,8 +37,7 @@ function CopyDialog( { postId, close }: { postId: string; close: () => void } ) 
 			} );
 			setEdit( draft.edit );
 		} catch ( reason ) {
-			setError( reason && typeof reason === 'object' && 'message' in reason && typeof reason.message === 'string'
-				? reason.message : __( 'Unable to create the draft. Try again.', 'spacepress-admin' ) );
+			setError( errorMessage( reason, __( 'Unable to create the draft. Try again.', 'spacepress-admin' ) ) );
 		} finally {
 			setSaving( false );
 		}

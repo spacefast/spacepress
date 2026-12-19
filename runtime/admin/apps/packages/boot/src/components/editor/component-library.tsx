@@ -63,7 +63,9 @@ type PreviewStyles = { layout?: string | null; styles: string[] };
 
 export function ComponentLibrary( props: PreviewStyles ) {
 	const [ open, setOpen ] = useState( false );
-	const names = Object.keys( window.spContentBlocks ?? {} );
+	// The content-blocks script sets the global once, before the editor mounts.
+	// A stable list keeps the dialog's block scan tied to block-store changes only.
+	const [ names ] = useState( () => Object.keys( window.spContentBlocks ?? {} ) );
 	if ( ! names.length ) return null;
 	return (
 		<>

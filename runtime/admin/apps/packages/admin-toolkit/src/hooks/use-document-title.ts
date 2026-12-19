@@ -32,13 +32,22 @@ export function useSiteName(): string {
 	}, [] );
 }
 
+/** The document title format: `Title ‹ Parent — Site`, without the parent when there is none. */
+export function formatDocumentTitle(
+	title: string,
+	parent: string | undefined,
+	siteName: string
+): string {
+	const pageTitle = parent ? `${ title } \u2039 ${ parent }` : title;
+	return `${ pageTitle } \u2014 ${ siteName }`;
+}
+
 export default function useDocumentTitle( title?: string, parent?: string ) {
 	const siteName = useSiteName();
 
 	useEffect( () => {
 		if ( title ) {
-			const pageTitle = parent ? `${ title } \u2039 ${ parent }` : title;
-			document.title = `${ pageTitle } \u2014 ${ siteName }`;
+			document.title = formatDocumentTitle( title, parent, siteName );
 
 			if ( hasNavigated ) {
 				speak( title, 'assertive' );

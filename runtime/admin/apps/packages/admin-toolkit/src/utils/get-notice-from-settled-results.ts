@@ -37,11 +37,7 @@ function extractBackendErrorMessage( reason: unknown ) {
 		};
 	};
 
-	if ( typedReason.message ) {
-		return typedReason.message;
-	}
-
-	return typedReason.data?.message;
+	return typedReason.message || typedReason.data?.message;
 }
 
 function getBackendErrorMessage( results: PromiseSettledResult< unknown >[] ) {
@@ -58,15 +54,7 @@ function getBackendErrorMessage( results: PromiseSettledResult< unknown >[] ) {
 		}
 	}
 
-	if ( messages.size === 0 ) {
-		return undefined;
-	}
-
-	if ( messages.size === 1 ) {
-		return [ ...messages ][ 0 ];
-	}
-
-	return [ ...messages ].join( ', ' );
+	return messages.size ? [ ...messages ].join( ', ' ) : undefined;
 }
 
 export default function getNoticeFromSettledResults( {

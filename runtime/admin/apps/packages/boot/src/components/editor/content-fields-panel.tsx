@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useEntityValidity } from '@spacepress-admin/admin-toolkit';
 import { registerPlugin } from '@wordpress/plugins';
 import { PluginDocumentSettingPanel, store as editorStore } from '@wordpress/editor';
@@ -80,26 +80,31 @@ function DocumentFields({
 			pending: core.getEntityRecordEdits('postType', postType, id),
 		};
 	}, [postType, id]);
-	const record = base && edited && {
-		...edited,
-		meta: {
-			...map(object(base).meta ?? {}),
-			...map(object(edited).meta ?? {}),
-		},
-	};
 	const { editEntityRecord } = useDispatch(coreStore);
-	const values = state.kind === 'ready' && record ? fromNative(state.value, record) : undefined;
-	if (!editing && state.kind === 'ready' && values) {
-		// WordPress returns null for uninitialized meta on an auto-draft. The
-		// server fills defaults on first save, so don't dirty an untouched post.
-		const { role } = bootstrap();
-		const initial = defaults(state.value.columns, (column) => allowed(column.create, role));
-		const changes = fromNative(state.value, pending ?? {});
-		for (const [key, value] of Object.entries(initial)) {
-			if (values[key] == null && !(key in changes)) values[key] = value;
+	// Derived once per change to the record, its edits or the collection, not on
+	// every render that follows a core-data update.
+	const { record, values, omit } = useMemo(() => {
+		const record = base && edited && {
+			...edited,
+			meta: {
+				...map(object(base).meta ?? {}),
+				...map(object(edited).meta ?? {}),
+			},
+		};
+		const values = state.kind === 'ready' && record ? fromNative(state.value, record) : undefined;
+		if (!editing && state.kind === 'ready' && values) {
+			// WordPress returns null for uninitialized meta on an auto-draft. The
+			// server fills defaults on first save, so don't dirty an untouched post.
+			const { role } = bootstrap();
+			const initial = defaults(state.value.columns, (column) => allowed(column.create, role));
+			const changes = fromNative(state.value, pending ?? {});
+			for (const [key, value] of Object.entries(initial)) {
+				if (values[key] == null && !(key in changes)) values[key] = value;
+			}
 		}
-	}
-	const omit = state.kind === 'ready' ? [state.value.primaryKey, state.value.title ?? '', state.value.content ?? '', state.value.slug ?? '', 'status', 'publishedAt'] : [];
+		const omit = state.kind === 'ready' ? [state.value.primaryKey, state.value.title ?? '', state.value.content ?? '', state.value.slug ?? '', 'status', 'publishedAt'] : [];
+		return { record, values, omit };
+	}, [state, base, edited, pending, editing, allowed, bootstrap, defaults, fromNative, map, object]);
 	const jsonDrafts = useFieldDrafts(state.kind === 'ready' && values ? { fields: state.value.columns, values, objects, omit, editing } : undefined);
 	const valid = jsonDrafts.valid;
 	useEffect(() => {

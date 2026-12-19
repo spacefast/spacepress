@@ -41,11 +41,6 @@ export function getPasswordStrength( password: string ): number {
 		alphabet += 33;
 	}
 
-	// Fallback in odd cases (e.g., only one repeated char)
-	if ( alphabet === 0 ) {
-		alphabet = Math.min( new Set( password ).size, 1 ) || 1;
-	}
-
 	// --- Entropy in bits ---
 	const entropy = password.length * Math.log2( alphabet );
 
@@ -69,41 +64,36 @@ export const estimatePasswordStrength = (
 		return { score: 0, label: '', color: '#ccc' };
 	}
 
-	const strengthLevel = getPasswordStrength( password );
-
-	// Map WordPress strength levels to our display values
-	switch ( strengthLevel ) {
-		case -1:
-			return {
-				score: -1,
-				label: __( 'Unknown', 'spacepress-admin' ),
-				color: '#dc3232',
-			};
-		case 2:
-			return {
-				score: 2,
-				label: __( 'Weak', 'spacepress-admin' ),
-				color: '#dc3232',
-			};
-		case 3:
-			return {
-				score: 3,
-				label: __( 'Good', 'spacepress-admin' ),
-				color: '#f56e28',
-			};
-		case 4:
-			return {
-				score: 4,
-				label: __( 'Strong', 'spacepress-admin' ),
-				color: '#46b450',
-			};
-		default:
-			return {
-				score: 0,
-				label: __( 'Short', 'spacepress-admin' ),
-				color: '#dc3232',
-			};
+	const level = getPasswordStrength( password );
+	const display: Partial<
+		Record< PasswordStrengthLevel, Omit< PasswordStrength, 'score' > >
+	> = {
+		[ PasswordStrengthLevel.Unknown ]: {
+			label: __( 'Unknown', 'spacepress-admin' ),
+			color: '#dc3232',
+		},
+		[ PasswordStrengthLevel.Weak ]: {
+			label: __( 'Weak', 'spacepress-admin' ),
+			color: '#dc3232',
+		},
+		[ PasswordStrengthLevel.Good ]: {
+			label: __( 'Good', 'spacepress-admin' ),
+			color: '#f56e28',
+		},
+		[ PasswordStrengthLevel.Strong ]: {
+			label: __( 'Strong', 'spacepress-admin' ),
+			color: '#46b450',
+		},
+	};
+	const entry = display[ level as PasswordStrengthLevel ];
+	if ( entry ) {
+		return { score: level, ...entry };
 	}
+	return {
+		score: PasswordStrengthLevel.Short,
+		label: __( 'Short', 'spacepress-admin' ),
+		color: '#dc3232',
+	};
 };
 
 export const generatePassword = (

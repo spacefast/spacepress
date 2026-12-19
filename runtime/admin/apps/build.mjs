@@ -60,9 +60,15 @@ async function files(dir, skip = () => false) {
   }
   return found;
 }
+// POSIX path of `to` relative to `from`, as the inventory and the digest record it.
+const posix = (from, to) => relative(from, to).split(sep).join("/");
+// Sort [key, ...] pairs by key in code-unit order, independent of locale.
+const byFirst = ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0);
 // Per-module metafiles land beside their outputs; drop them, they are build-time only.
+const outFiles = [];
 for (const file of await files(out)) {
   if (file.endsWith(".meta.json")) await rm(file);
+  else outFiles.push(file);
 }
 
 // Licences of everything bundled from node_modules, by package@version. wp-build records
@@ -72,7 +78,7 @@ for (const file of await files(out)) {
 const recorded = JSON.parse(await readFile(meta, "utf8"));
 await rm(meta, { force: true });
 // Every script in the bundle must be accounted for by a metafile, or the inventory is partial.
-const scripts = (await files(out)).filter((f) => f.endsWith(".js")).map((f) => relative(out, f).split(sep).join("/")).sort();
+const scripts = outFiles.filter((f) => f.endsWith(".js")).map((f) => posix(out, f)).sort();
 const recordedScripts = Object.keys(recorded.outputs)
   .filter((o) => o.endsWith(".js"))
   .map((o) => o.slice(o.lastIndexOf("build/") + "build/".length))
@@ -128,6 +134,20 @@ function manifestTerms(pkg) {
   if (repo) parts.push(`Source: ${repo}.`);
   return parts.join(" ") + "\n";
 }
+// Many inputs share a package directory; read and parse each package.json once.
+const manifests = new Map();
+async function manifest(dir) {
+  if (!manifests.has(dir)) {
+    let pkg;
+    try {
+      pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
+    } catch {
+      pkg = {};
+    }
+    manifests.set(dir, pkg);
+  }
+  return manifests.get(dir);
+}
 for (const input of inputs) {
   const marker = input.indexOf("node_modules/.pnpm/");
   if (marker === -1) continue;
@@ -135,12 +155,7 @@ for (const input of inputs) {
   while (dir.startsWith(store) && dir !== store) {
     // The nearest manifest with a name is the package; nested manifests that only set
     // "type" or "sideEffects" (Babel's helpers, Emotion's sub-paths) are not.
-    let pkg;
-    try {
-      pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
-    } catch {
-      pkg = {};
-    }
+    const pkg = await manifest(dir);
     if (!pkg.name) {
       dir = dirname(dir);
       continue;
@@ -163,22 +178,20 @@ for (const input of inputs) {
     break;
   }
 }
+// Every source file of this workspace and of @spacepress/admin-ui, walked once for both the
+// workspace notices and the source digest.
+const appFiles = await files(apps, generated);
+const adminUiFiles = await files(adminUi, adminUiGenerated);
+const isNoticeFile = (file) => isNotice(file.slice(file.lastIndexOf(sep) + 1));
 // Notices that live in this workspace (including @spacepress/admin-ui) rather than in node_modules.
-const workspaceNotices = [];
-for (const root of ["packages", "routes", "fields"]) {
-  for (const file of await files(join(apps, root), generated)) {
-    if (isNotice(file.slice(file.lastIndexOf(sep) + 1))) {
-      workspaceNotices.push([relative(apps, file).split(sep).join("/"), file]);
-    }
-  }
-}
-for (const file of await files(adminUi, adminUiGenerated)) {
-  if (isNotice(file.slice(file.lastIndexOf(sep) + 1))) {
-    workspaceNotices.push([`packages/admin-ui/${relative(adminUi, file).split(sep).join("/")}`, file]);
-  }
-}
-workspaceNotices.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-const sections = [...licenses.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, text]) => text);
+const workspaceNotices = [
+  ...appFiles
+    .map((file) => [posix(apps, file), file])
+    .filter(([label, file]) => /^(packages|routes|fields)\//.test(label) && isNoticeFile(file)),
+  ...adminUiFiles.filter(isNoticeFile).map((file) => [`packages/admin-ui/${posix(adminUi, file)}`, file]),
+];
+workspaceNotices.sort(byFirst);
+const sections = [...licenses.entries()].sort(byFirst).map(([, text]) => text);
 for (const [label, file] of workspaceNotices) {
   sections.push(`${label}\n${await readFile(file, "utf8")}`);
 }
@@ -187,14 +200,11 @@ await writeFile(join(out, "THIRD-PARTY-LICENSES.txt"), sections.join("\n\n---\n\
 // sources = sha256 of "<sha256 hex>  <path>\n" lines (sha256sum format), one per source file
 // under apps/ and packages/admin-ui/, sorted by POSIX path. tests/php/vendor_drift.php recomputes it.
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
-const lines = [];
-for (const path of await files(apps, generated)) {
-  lines.push([relative(apps, path).split(sep).join("/"), sha256(await readFile(path))]);
-}
-for (const path of await files(adminUi, adminUiGenerated)) {
-  lines.push([`../../../packages/admin-ui/${relative(adminUi, path).split(sep).join("/")}`, sha256(await readFile(path))]);
-}
-lines.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+const lines = await Promise.all([
+  ...appFiles.map(async (path) => [posix(apps, path), sha256(await readFile(path))]),
+  ...adminUiFiles.map(async (path) => [`../../../packages/admin-ui/${posix(adminUi, path)}`, sha256(await readFile(path))]),
+]);
+lines.sort(byFirst);
 await writeFile(
   join(out, ".manifest.json"),
   JSON.stringify({ sources: sha256(lines.map(([p, h]) => h + "  " + p + "\n").join("")) }, null, 2) + "\n",

@@ -97,12 +97,9 @@ function renderMenuItem(
  * @param navigate
  */
 function renderMenuGroup(
-	item: MenuItem,
+	item: MenuItem & { children: MenuItem[] },
 	navigate: ReturnType< typeof useNavigate >
-): JSX.Element | null {
-	if ( ! item.children ) {
-		return null;
-	}
+): JSX.Element {
 	return (
 		<React.Fragment key={ `group-${ item.id }` }>
 			<Menu.Separator />
@@ -122,12 +119,9 @@ function renderMenuGroup(
  * @param navigate
  */
 function renderSubmenu(
-	item: MenuItem,
+	item: MenuItem & { children: MenuItem[] },
 	navigate: ReturnType< typeof useNavigate >
-): JSX.Element | null {
-	if ( ! item.children ) {
-		return null;
-	}
+): JSX.Element {
 	return (
 		<Menu key={ `submenu-${ item.id }` }>
 			<Menu.SubmenuTriggerItem className="spacepress-admin-site-hub_help-menu-item">
@@ -148,18 +142,17 @@ function renderSubmenu(
 function renderMenuItems(
 	items: MenuItem[],
 	navigate: ReturnType< typeof useNavigate >
-): ( JSX.Element | null )[] {
+): JSX.Element[] {
 	if ( ! items || items.length === 0 ) {
 		return [];
 	}
 
 	return items.map( ( item ) => {
-		const hasChildren = item.children && item.children.length > 0;
-
-		if ( hasChildren ) {
+		const { children } = item;
+		if ( children && children.length > 0 ) {
 			return item.parent_type === 'dropdown'
-				? renderMenuGroup( item, navigate )
-				: renderSubmenu( item, navigate );
+				? renderMenuGroup( { ...item, children }, navigate )
+				: renderSubmenu( { ...item, children }, navigate );
 		}
 
 		return renderMenuItem( item, navigate );
@@ -184,14 +177,13 @@ function SingleItemButton( {
 	const handler = createClickHandler( item );
 
 	const handleClick = ( event: React.MouseEvent ) => {
-		const returnValue = handler?.( event );
+		const returnValue = handler( event );
 		if ( returnValue instanceof Promise ) {
 			setIsLoading( true );
 			return returnValue.finally( () => {
 				setIsLoading( false );
 			} );
 		}
-		setIsLoading( false );
 	};
 
 	return (

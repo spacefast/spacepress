@@ -7,6 +7,7 @@ import type { Attachment, RestAttachment } from '@wordpress/media-utils';
 import { __ } from '@wordpress/i18n';
 import { upload } from '@wordpress/icons';
 import { useRegistry } from '@wordpress/data';
+import type { Post } from '@wordpress/core-data';
 import { store as noticesStore } from '@wordpress/notices';
 import PostPicker from '../post-picker';
 import './style.scss';
@@ -32,6 +33,12 @@ const transformAttachment = (attachment: RestAttachment): AttachmentWithTypeOver
 		type: attachment.media_type,
 	};
 };
+
+// TODO: Improve this type. `transformAttachment` should ideally work with
+// core-data types (e.g. `Post`), which likely requires a PR to the
+// `@wordpress/media-utils` package.
+const toAttachment = (item: Post) =>
+	transformAttachment(item as unknown as RestAttachment);
 
 type MediaModalProps = {
 	/**
@@ -153,27 +160,11 @@ export function MediaModal({ render, onSelect, allowedTypes, multiple, value }: 
 					<PostPicker
 						currentSelection={currentSelection}
 						onSelect={(items) => {
-							if (Array.isArray(items)) {
-								onSelect(
-									items.map((item) =>
-										transformAttachment(
-											// TODO: Improve this type.
-											// `transformAttachment` should ideally work with core-data types (e.g. `Post`).
-											// @ts-expect-error - This likely requires a PR to the `@wordpress/media-utils` package.
-											item as RestAttachment,
-										),
-									),
-								);
-							} else {
-								onSelect(
-									transformAttachment(
-										// TODO: Improve this type.
-										// `transformAttachment` should ideally work with core-data types (e.g. `Post`).
-										// @ts-expect-error - This likely requires a PR to the `@wordpress/media-utils` package.
-										items as RestAttachment,
-									),
-								);
-							}
+							onSelect(
+								Array.isArray(items)
+									? items.map(toAttachment)
+									: toAttachment(items),
+							);
 							setIsOpen(false);
 						}}
 						multiple={multiple}

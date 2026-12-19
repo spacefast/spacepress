@@ -1,8 +1,8 @@
 import { useMemo, useCallback, useEffect, useRef } from 'react';
 import { useNavigate, privateApis as routePrivateApis } from '@wordpress/route';
-import { unlock } from '@spacepress-admin/admin-toolkit';
+import { unlock, useRouter } from '@spacepress-admin/admin-toolkit';
 
-const { useRouter, useCanGoBack } = unlock( routePrivateApis );
+const { useCanGoBack } = unlock( routePrivateApis );
 
 type EntityRecord = {
 	postType: string;

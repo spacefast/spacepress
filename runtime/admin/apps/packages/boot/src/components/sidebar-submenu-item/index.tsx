@@ -1,13 +1,9 @@
 import type { ReactNode } from 'react';
 import { Icon } from '@wordpress/ui';
-// eslint-disable-next-line @spacepress-admin/design-system/use-new-components
-import { Stack } from '@spacepress-admin/design-system';
-import { FlexBlock } from '@wordpress/components';
 import { isRTL } from '@wordpress/i18n';
 import { chevronRightSmall, chevronLeftSmall } from '@wordpress/icons';
 import RouterLinkItem from '../router-link-item';
-import { wrapIcon } from '../items';
-import MenuBadge from '../sidebar/menu-badge';
+import { SidebarItemRow } from '../sidebar-navigation-item';
 import type { IconType } from '../../store/types';
 
 interface SidebarSubmenuItemProps {
@@ -60,28 +56,21 @@ export default function SidebarSubmenuItem( {
 		onNavigate( { id, direction: 'forward' } );
 	};
 
-	const content = (
-		<Stack
-			direction="row"
-			justify="flex-start"
-			gap={ 2 }
-			align="center"
-			style={ { flexGrow: '1' } }
-		>
-			{ wrapIcon( icon ) }
-			<FlexBlock className="spacepress-admin-sidebar__item-label">{ children }</FlexBlock>
-			<MenuBadge badge={ badge } />
-			<Icon icon={ isRTL() ? chevronLeftSmall : chevronRightSmall } />
-		</Stack>
-	);
-
 	return (
 		<RouterLinkItem
 			to={ to }
 			className={ className }
 			onClick={ handleClick }
 		>
-			{ content }
+			<SidebarItemRow
+				icon={ icon }
+				badge={ badge }
+				trailing={
+					<Icon icon={ isRTL() ? chevronLeftSmall : chevronRightSmall } />
+				}
+			>
+				{ children }
+			</SidebarItemRow>
 		</RouterLinkItem>
 	);
 }

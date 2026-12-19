@@ -430,6 +430,50 @@ wp_deregister_style( 'spacepress-theme-tokens' );
 \SpacePress\Wp\ThemeStyles::tokens();
 $font_css = implode( '', wp_styles()->get_data( 'spacepress-theme-tokens', 'after' ) );
 check( 'bundled font face emits @font-face CSS', str_contains( $font_css, "@font-face{font-family:'Geist';" ) && str_contains( $font_css, 'font-geist-a1b2c3d4e5f6.woff2' ), $font_css );
+eq( 'no face asks to be preloaded', \SpacePress\Wp\ThemeStyles::preloads(), array() );
+check( 'no fallback faces without the build writing them', ! str_contains( $font_css, 'Fallback' ), $font_css );
+
+// The build's fallback faces print after the bundled faces; `preload: true` faces are preload targets.
+$fallback = "@font-face{font-family:'Geist Fallback';src:local('Arial'),local('ArialMT');size-adjust:107.1194%;ascent-override:90.4365%;descent-override:22.518%;line-gap-override:0%}";
+$bundle   = static fn ( string $fallbacks ): string => '<?php return ' . var_export(
+	array(
+		'data'      => null,
+		'layer'     => null,
+		'tokens'    => null,
+		'fonts'     => array(
+			array(
+				'family'  => 'Geist',
+				'file'    => 'font-geist-a1b2c3d4e5f6.woff2',
+				'weight'  => '400',
+				'style'   => 'normal',
+				'preload' => true,
+			),
+			array(
+				'family' => 'Geist',
+				'file'   => 'font-geist-bold00000000.ttf',
+				'weight' => '700',
+				'style'  => 'normal',
+			),
+		),
+		'fallbacks' => $fallbacks,
+	),
+	true
+) . ";\n";
+$reload   = static function () use ( $plugin ): string {
+	wp_dequeue_style( 'spacepress-theme-tokens' );
+	wp_deregister_style( 'spacepress-theme-tokens' );
+	\SpacePress\Wp\ThemeStyles::register( $plugin );
+	\SpacePress\Wp\ThemeStyles::tokens();
+	return implode( '', wp_styles()->get_data( 'spacepress-theme-tokens', 'after' ) );
+};
+file_put_contents( $plugin->dir . '/sp/app/theme-styles.php', $bundle( $fallback ) );
+$font_css = $reload();
+check( 'the fallback face follows the bundled faces', str_ends_with( $font_css, $fallback ) && str_contains( $font_css, "@font-face{font-family:'Geist';" ), $font_css );
+$preloads = \SpacePress\Wp\ThemeStyles::preloads();
+eq( 'only the preload: true face is a preload target', array_map( static fn ( array $p ): string => basename( $p['href'] ) . ' ' . $p['type'], $preloads ), array( 'font-geist-a1b2c3d4e5f6.woff2 font/woff2' ) );
+file_put_contents( $plugin->dir . '/sp/app/theme-styles.php', $bundle( $fallback . '</style><script>x</script>' ) );
+$font_css = $reload();
+check( 'fallbacks that are not @font-face rules are dropped', ! str_contains( $font_css, 'Fallback' ) && ! str_contains( $font_css, '<' ), $font_css );
 
 $site->destroy();
 finish( 'theme_styles' );

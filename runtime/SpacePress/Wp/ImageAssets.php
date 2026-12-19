@@ -10,7 +10,11 @@ use SpacePress\Render\ImageRenderer;
 /** Resolve only local image and font files shipped with the app or installed in WordPress. Card rendering never initiates a network request. */
 final class ImageAssets {
 
-	private const MAX_FONTS = 16;
+	/** Candidates collected per site; a card loads only the families it names ({@see spec()}). */
+	private const MAX_FONTS = 64;
+
+	/** Bytes of font files one card render may load (`crate::fonts::MAX_CARD_FONT_BYTES`). */
+	private const MAX_CARD_FONT_BYTES = 8 * 1024 * 1024;
 
 	/**
 	 * Collect local font files from the compiled app bundle (`imageFonts`) and WordPress's
@@ -158,6 +162,47 @@ final class ImageAssets {
 	}
 
 	/**
+	 * The fonts of the families the card's markup names in a `font-family`: the renderer draws
+	 * everything else with its own Inter, so no other face is read. At most
+	 * {@see MAX_CARD_FONT_BYTES} of them.
+	 *
+	 * @param list<array{path: string, family?: string, weight?: float, style?: string, stamp?: string}> $fonts
+	 * @return list<array{path: string, family?: string, weight?: float, style?: string, stamp?: string}>
+	 */
+	private static function named( string $html, array $fonts ): array {
+		if ( array() === $fonts ) {
+			return array();
+		}
+		$families = array();
+		$tags     = new \WP_HTML_Tag_Processor( $html );
+		while ( $tags->next_tag() ) {
+			$style = $tags->get_attribute( 'style' );
+			if ( ! is_string( $style ) || preg_match_all( '/(?:^|;)\s*font-family\s*:([^;]*)/i', $style, $found ) < 1 ) {
+				continue;
+			}
+			foreach ( $found[1] as $stack ) {
+				foreach ( explode( ',', $stack ) as $name ) {
+					$families[ strtolower( trim( $name, " \t\n\r\0\x0B'\"" ) ) ] = true;
+				}
+			}
+		}
+		$out   = array();
+		$total = 0;
+		foreach ( $fonts as $font ) {
+			if ( ! isset( $families[ strtolower( $font['family'] ?? '' ) ] ) ) {
+				continue;
+			}
+			$size = @filesize( $font['path'] ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Font file may vanish concurrently.
+			if ( false === $size || $total + $size > self::MAX_CARD_FONT_BYTES ) {
+				continue;
+			}
+			$total += $size;
+			$out[]  = $font;
+		}
+		return $out;
+	}
+
+	/**
 	 * @param list<array{path: string, family?: string, weight?: float, style?: string, stamp?: string}> $fonts
 	 */
 	public static function spec( Plugin $plugin, string $html, array $fonts = array() ): array {
@@ -166,6 +211,7 @@ final class ImageAssets {
 			'width'  => 1200,
 			'height' => 630,
 		);
+		$fonts = self::named( $html, $fonts );
 		if ( array() !== $fonts ) {
 			$spec['fonts'] = array_map(
 				static function ( array $font ): array {

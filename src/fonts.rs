@@ -9,9 +9,18 @@
 #[cfg(feature = "cli")]
 use crate::style::{FontBundleSpec, FontSourceSpec};
 
-pub const MAX_BUNDLED_FACES: usize = 16;
+pub mod metrics;
+
 pub const MAX_FONT_FILE_BYTES: usize = 4 * 1024 * 1024;
-pub const MAX_TOTAL_FONT_BYTES: usize = 8 * 1024 * 1024;
+/// The bundle's size budget. A browser downloads only the faces a page uses, so this bounds the
+/// app plugin and its upload, not page weight: three full families (text, heading, code) with nine
+/// weights in roman and italic as unsubsetted TrueType files run about 21 MiB.
+pub const MAX_TOTAL_FONT_BYTES: usize = 24 * 1024 * 1024;
+/// What one Open Graph card render may load: the faces of the families the card names (`crate::og`
+/// at build time, `SpacePress\Wp\ImageAssets::spec` per request).
+pub const MAX_CARD_FONT_BYTES: usize = 8 * 1024 * 1024;
+/// How many faces one card render may name; the runtime passes only the families a card uses.
+pub const MAX_CARD_FACES: usize = 64;
 
 /// A font face shipped in `sp/app/assets/` and available to CSS and Takumi.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +33,30 @@ pub struct BundledFont {
     pub file: String,
     /// First 12 hex characters of the file's SHA-256 digest.
     pub hash: String,
+    /// `{ preload: true }`: every app page preloads this file.
+    pub preload: bool,
+    /// The face's metrics, for its family's fallback face; `None` when the file doesn't parse.
+    pub metrics: Option<metrics::FaceMetrics>,
+}
+
+impl BundledFont {
+    /// The `type` of a `<link rel="preload" as="font">` for this file.
+    pub fn mime(&self) -> &'static str {
+        match css_format(&self.file) {
+            "woff2" => "font/woff2",
+            "opentype" => "font/otf",
+            _ => "font/ttf",
+        }
+    }
+
+    /// Whether this face holds Basic Latin: no `unicode-range`, or one that starts at U+0000.
+    pub fn latin(&self) -> bool {
+        self.unicode_range.as_deref().is_none_or(|range| {
+            range
+                .split(',')
+                .any(|part| part.trim().to_ascii_uppercase().starts_with("U+0000"))
+        })
+    }
 }
 
 /// Raw bytes for one resolved font face before emission into `schema.assets`.
@@ -35,6 +68,96 @@ pub struct ResolvedFontFace {
     pub unicode_range: Option<String>,
     pub ext: String,
     pub bytes: Vec<u8>,
+    pub preload: bool,
+}
+
+/// The faces the Open Graph renderer may load (`imageFonts`): it reads no `unicode-range`, so where
+/// one splits a family's weight and style into subsets, only the Basic Latin subset.
+pub fn card_candidates(fonts: &[BundledFont]) -> impl Iterator<Item = &BundledFont> {
+    fonts.iter().filter(|font| {
+        font.latin()
+            || !fonts.iter().any(|other| {
+                other.family == font.family && other.weight == font.weight && other.style == font.style && other.latin()
+            })
+    })
+}
+
+/// The family names a CSS `font-family` value lists, unquoted.
+pub fn stack_families(stack: &str) -> impl Iterator<Item = &str> {
+    stack
+        .split(',')
+        .map(|name| name.trim().trim_matches(['"', '\'']).trim())
+        .filter(|name| !name.is_empty())
+}
+
+/// `stack` with `'<Family> Fallback'` right after each family in `fallbacks`; unchanged otherwise.
+pub fn with_fallbacks(stack: &str, fallbacks: &[String]) -> String {
+    let names: Vec<&str> = stack.split(',').collect();
+    let mut out: Vec<String> = Vec::with_capacity(names.len());
+    for (i, name) in names.iter().enumerate() {
+        out.push((*name).to_string());
+        let unquoted = name.trim().trim_matches(['"', '\'']).trim();
+        let Some(family) = fallbacks.iter().find(|f| f.eq_ignore_ascii_case(unquoted)) else {
+            continue;
+        };
+        let fallback = metrics::fallback_family(family);
+        let next = names.get(i + 1).map(|n| n.trim().trim_matches(['"', '\'']).trim());
+        if !next.is_some_and(|n| n.eq_ignore_ascii_case(&fallback)) {
+            out.push(format!(" '{fallback}'"));
+        }
+    }
+    out.join(",")
+}
+
+/// The `@font-face` rule of each bundled family's fallback face ([`metrics::fallback_face`]),
+/// measured on its regular face (normal style, the weight nearest 400) and standing in for the
+/// generic family that ends the `style` stack naming it, else the one its tables declare, else sans.
+pub fn fallback_faces(fonts: &[BundledFont], style: Option<&crate::style::Resolved>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for font in fonts {
+        if out.iter().any(|(family, _)| family == &font.family) {
+            continue;
+        }
+        let distance = |f: &BundledFont| -> (bool, u32) {
+            let weights: Vec<u32> = f
+                .weight
+                .as_deref()
+                .unwrap_or("400")
+                .split_whitespace()
+                .filter_map(|w| w.parse().ok())
+                .collect();
+            let lo = weights.iter().copied().min().unwrap_or(400);
+            let hi = weights.iter().copied().max().unwrap_or(400);
+            let off = if (lo..=hi).contains(&400) {
+                0
+            } else {
+                lo.abs_diff(400).min(hi.abs_diff(400))
+            };
+            (f.style != "normal", off)
+        };
+        let Some((face, metrics)) = fonts
+            .iter()
+            .filter(|f| f.family == font.family && f.latin())
+            .filter_map(|f| f.metrics.as_ref().map(|m| (f, m)))
+            .min_by_key(|(f, _)| distance(f))
+        else {
+            continue;
+        };
+        let stack = style.and_then(|style| {
+            [&style.sans, &style.heading, &style.mono]
+                .into_iter()
+                .find(|stack| stack_families(stack).any(|f| f.eq_ignore_ascii_case(&face.family)))
+        });
+        let generic = stack
+            .and_then(|stack| metrics::Generic::of_stack(stack))
+            .or(metrics.class)
+            .unwrap_or(metrics::Generic::Sans);
+        out.push((
+            face.family.clone(),
+            metrics::fallback_face(&face.family, metrics, generic),
+        ));
+    }
+    out
 }
 
 /// One `@font-face` block parsed from `fonts-api.wp.com/css2`.
@@ -240,11 +363,6 @@ pub fn fetch_wpcom_fonts(specs: &[FontBundleSpec]) -> Result<Vec<ResolvedFontFac
             ));
         }
         for face in parsed {
-            if faces.len() >= MAX_BUNDLED_FACES {
-                return Err(format!(
-                    "bundled fonts exceed the limit of {MAX_BUNDLED_FACES} font faces"
-                ));
-            }
             let bytes = fetch_cached(&agent, &cache_dir, &face.url, "woff2", MAX_FONT_FILE_BYTES)?;
             total_bytes += bytes.len();
             if total_bytes > MAX_TOTAL_FONT_BYTES {
@@ -260,6 +378,7 @@ pub fn fetch_wpcom_fonts(specs: &[FontBundleSpec]) -> Result<Vec<ResolvedFontFac
                 unicode_range: face.unicode_range,
                 ext: "woff2".into(),
                 bytes,
+                preload: spec.preload,
             });
         }
     }
@@ -344,6 +463,94 @@ fn fetch_cached(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn face(family: &str, weight: &str, range: Option<&str>, file: &str) -> BundledFont {
+        BundledFont {
+            family: family.into(),
+            weight: Some(weight.into()),
+            style: "normal".into(),
+            unicode_range: range.map(Into::into),
+            file: file.into(),
+            hash: String::new(),
+            preload: false,
+            metrics: metrics::read(include_bytes!("og-fonts/Inter-Regular.woff2")).ok(),
+        }
+    }
+
+    #[test]
+    fn fallbacks_follow_their_family_in_each_stack() {
+        let fallbacks = vec!["Inter".to_string(), "JetBrains Mono".to_string()];
+        assert_eq!(
+            with_fallbacks("Inter, ui-sans-serif, system-ui, sans-serif", &fallbacks),
+            "Inter, 'Inter Fallback', ui-sans-serif, system-ui, sans-serif"
+        );
+        assert_eq!(
+            with_fallbacks("\"JetBrains Mono\", ui-monospace, monospace", &fallbacks),
+            "\"JetBrains Mono\", 'JetBrains Mono Fallback', ui-monospace, monospace"
+        );
+        // A stack that names no bundled family, or already has the fallback, is unchanged.
+        for stack in ["Georgia, serif", "Inter, 'Inter Fallback', sans-serif"] {
+            assert_eq!(with_fallbacks(stack, &fallbacks), stack);
+        }
+        assert_eq!(
+            with_fallbacks("ui-monospace, monospace", &[]),
+            "ui-monospace, monospace"
+        );
+    }
+
+    #[test]
+    fn each_family_gets_one_fallback_sized_from_its_regular_latin_face() {
+        let mut bold = face("Brand", "700", None, "bold.woff2");
+        bold.metrics = metrics::read(include_bytes!("og-fonts/Inter-Bold.woff2")).ok();
+        let fonts = [
+            bold,
+            face("Brand", "400", Some("U+0400-045F"), "cyrillic.woff2"),
+            face("Brand", "400", Some("U+0000-00FF, U+0131"), "latin.woff2"),
+            face("Code", "400", None, "code.woff2"),
+            BundledFont {
+                metrics: None,
+                ..face("Broken", "400", None, "broken.woff2")
+            },
+        ];
+        let style = crate::style::Config::from_json(&serde_json::json!({
+            "fonts": { "sans": "Brand, sans-serif", "mono": "Code, ui-monospace, monospace" }
+        }))
+        .unwrap()
+        .resolve();
+        let rules = fallback_faces(&fonts, Some(&style));
+        let families: Vec<&str> = rules.iter().map(|(f, _)| f.as_str()).collect();
+        assert_eq!(
+            families,
+            ["Brand", "Code"],
+            "a face that doesn't parse gets no fallback"
+        );
+        // Sized from Regular (978), not Bold (1008), against Arial.
+        assert!(
+            rules[0].1.contains("local('Arial')") && rules[0].1.contains("size-adjust:107.1194%"),
+            "{}",
+            rules[0].1
+        );
+        // Its stack ends in a monospace family: Courier New.
+        assert!(
+            rules[1]
+                .1
+                .starts_with("@font-face{font-family:'Code Fallback';src:local('Courier New')"),
+            "{}",
+            rules[1].1
+        );
+    }
+
+    #[test]
+    fn cards_get_the_latin_subset_of_a_split_family() {
+        let fonts = [
+            face("Brand", "400", Some("U+0400-045F"), "cyrillic.woff2"),
+            face("Brand", "400", Some("U+0000-00FF"), "latin.woff2"),
+            face("Brand", "700", Some("U+0100-024F"), "extended-only.woff2"),
+            face("Code", "400", None, "code.woff2"),
+        ];
+        let files: Vec<&str> = card_candidates(&fonts).map(|f| f.file.as_str()).collect();
+        assert_eq!(files, ["latin.woff2", "extended-only.woff2", "code.woff2"]);
+    }
 
     #[test]
     fn parses_wpcom_css2_and_deduplicates_variable_fonts() {

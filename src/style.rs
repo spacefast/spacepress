@@ -98,6 +98,8 @@ pub struct FontBundleSpec {
     pub family: String,
     pub style: String,
     pub source: FontSourceSpec,
+    /// `{ preload: true }`: every app page preloads the face (its Basic Latin subset from the CDN).
+    pub preload: bool,
 }
 
 /// `defineConfig({ style })` as the build read it: only what the config set.
@@ -370,16 +372,10 @@ fn parse_font_bundle(value: &Value) -> Result<Vec<FontBundleSpec>, String> {
     }
     let Some(items) = value.as_array() else {
         return Err(
-            "style.fonts.bundle must be an array of font names or { family, src?, weights?, weight?, style? } objects"
+            "style.fonts.bundle must be an array of font names or { family, src?, weights?, weight?, style?, preload? } objects"
                 .into(),
         );
     };
-    if items.len() > crate::fonts::MAX_BUNDLED_FACES {
-        return Err(format!(
-            "style.fonts.bundle accepts at most {} entries",
-            crate::fonts::MAX_BUNDLED_FACES
-        ));
-    }
     let mut out = Vec::with_capacity(items.len());
     for (idx, item) in items.iter().enumerate() {
         let label = format!("style.fonts.bundle[{idx}]");
@@ -391,6 +387,7 @@ fn parse_font_bundle(value: &Value) -> Result<Vec<FontBundleSpec>, String> {
                 source: FontSourceSpec::WpCom {
                     weights: vec![400, 600, 700],
                 },
+                preload: false,
             });
             continue;
         }
@@ -398,12 +395,20 @@ fn parse_font_bundle(value: &Value) -> Result<Vec<FontBundleSpec>, String> {
             return Err(format!("{label} must be a font family name or an object"));
         };
         for key in obj.keys() {
-            if !matches!(key.as_str(), "family" | "src" | "weights" | "weight" | "style") {
+            if !matches!(
+                key.as_str(),
+                "family" | "src" | "weights" | "weight" | "style" | "preload"
+            ) {
                 return Err(format!(
-                    "{label} has no `{key}`; use family, src, weights, weight, style"
+                    "{label} has no `{key}`; use family, src, weights, weight, style, preload"
                 ));
             }
         }
+        let preload = match obj.get("preload") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(other) => return Err(format!("{label}.preload must be true or false, not {other}")),
+        };
         let Some(raw_family) = obj.get("family").and_then(Value::as_str) else {
             return Err(format!("{label}.family must be a font family name"));
         };
@@ -433,6 +438,7 @@ fn parse_font_bundle(value: &Value) -> Result<Vec<FontBundleSpec>, String> {
                     src: normalized,
                     weight,
                 },
+                preload,
             });
         } else {
             let canonical = resolve_wpcom_family(&family, &format!("{label}.family"))?;
@@ -441,6 +447,7 @@ fn parse_font_bundle(value: &Value) -> Result<Vec<FontBundleSpec>, String> {
                 family: canonical,
                 style,
                 source: FontSourceSpec::WpCom { weights },
+                preload,
             });
         }
     }
@@ -822,7 +829,7 @@ pub const LOGIN_FONTS: &[&str] = &[
 const LOGIN_CDN: &str = "https://fonts-api.wp.com/css2";
 
 /// The first family of a font stack, unquoted: `"Source Sans 3", sans-serif` is `Source Sans 3`.
-fn first_family(stack: &str) -> &str {
+pub(crate) fn first_family(stack: &str) -> &str {
     stack.split(',').next().unwrap_or("").trim().trim_matches(['"', '\''])
 }
 
@@ -1106,6 +1113,8 @@ mod tests {
                 unicode_range: None,
                 file: "font-geist-1234567890ab.woff2".into(),
                 hash: "1234567890ab".into(),
+                preload: false,
+                metrics: None,
             }],
         );
         assert_eq!(bundled["stylesheets"], json!([]));
@@ -1124,12 +1133,17 @@ mod tests {
                 "bundle": [
                     "geist",
                     { "family": "Space Grotesk", "weights": [700, 400], "style": "italic" },
-                    { "family": "Brand", "src": "./assets/brand.woff2", "weight": "400 700" }
+                    { "family": "Brand", "src": "./assets/brand.woff2", "weight": "400 700", "preload": true }
                 ]
             }
         }))
         .resolve();
         assert_eq!(ok.font_bundle.len(), 3);
+        assert_eq!(
+            ok.font_bundle.iter().map(|f| f.preload).collect::<Vec<_>>(),
+            [false, false, true],
+            "preload is off unless an entry asks"
+        );
         assert_eq!(ok.font_bundle[0].family, "Geist");
         assert_eq!(
             ok.font_bundle[1].source,
@@ -1159,6 +1173,10 @@ mod tests {
             (
                 json!({ "fonts": { "bundle": [{ "family": "Geist", "src": "./g.woff2", "weights": [400] }] } }),
                 "cannot set both `src` and `weights`",
+            ),
+            (
+                json!({ "fonts": { "bundle": [{ "family": "Geist", "preload": "yes" }] } }),
+                "preload must be true or false",
             ),
         ] {
             let err = Config::from_json(&bad).unwrap_err();

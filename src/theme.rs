@@ -132,6 +132,7 @@ pub fn local_font_faces(doc: &Value) -> Result<Vec<crate::style::FontBundleSpec>
                         src: normalized,
                         weight: weight.clone(),
                     },
+                    preload: false,
                 });
             }
         }

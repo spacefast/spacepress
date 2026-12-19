@@ -82,6 +82,11 @@ export interface BundledFontFace {
   weight?: number | string;
   /** `"normal"` (default) or `"italic"`. */
   style?: "normal" | "italic";
+  /**
+   * Preload this face on every app page (`<link rel="preload" as="font">`). Default `false`. Turn it on
+   * for the one or two faces above the fold; it replaces SpacePress's own guess.
+   */
+  preload?: boolean;
 }
 
 /**

@@ -10,8 +10,8 @@ namespace SpacePress;
  *
  * Small stylesheets (<= {@see INLINE_LIMIT} bytes) are inlined into `<head>` with relative sibling
  * `url(./...)` references resolved to full `wp-content/` asset URLs; larger stylesheets link
- * externally with 1-year immutable caching. Priority images and a single unambiguous font can
- * emit `<link rel="preload">` tags in `<head>`.
+ * externally with 1-year immutable caching. Priority images, bundled fonts set to `preload: true`,
+ * and otherwise a single unambiguous font can emit `<link rel="preload">` tags in `<head>`.
  */
 final class Assets {
 
@@ -116,10 +116,17 @@ final class Assets {
 	 * A preload bypasses CSS font selection, including unicode-range. Only infer one when all
 	 * the page and block styles agree on a single file and metadata hasn't chosen one.
 	 *
+	 * Bundled fonts set to `preload: true` are the project's choice: every app page preloads them,
+	 * and no font is inferred beside them.
+	 *
 	 * @param list<string> $files
 	 * @param list<array{file: string, type: string}> $preloads
 	 */
 	public static function enqueue( array $files, array $preloads = array() ): void {
+		if ( array() !== Wp\ThemeStyles::preloads() ) {
+			self::disable_auto_font_preload();
+			self::hook_preloads();
+		}
 		foreach ( $preloads as $font ) {
 			if ( ! self::$auto_fonts ) {
 				break;
@@ -247,6 +254,9 @@ final class Assets {
 		add_action(
 			'wp_head',
 			static function (): void {
+				foreach ( Wp\ThemeStyles::preloads() as $font ) {
+					echo '<link rel="preload" href="' . esc_url( $font['href'] ) . '" as="font" type="' . esc_attr( $font['type'] ) . "\" crossorigin=\"anonymous\">\n";
+				}
 				foreach ( self::$preloads as $p ) {
 					$attrs = 'rel="preload" href="' . esc_url( $p['href'] ) . '" as="' . esc_attr( $p['as'] ) . '"';
 					if ( isset( $p['type'] ) ) {

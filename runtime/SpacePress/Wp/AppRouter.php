@@ -2700,6 +2700,10 @@ final class AppRouter {
 			if ( in_array( 'preload', $relations, true ) && is_string( $link['as'] ?? null ) && 'font' === strtolower( $link['as'] ) ) {
 				\SpacePress\Assets::disable_auto_font_preload();
 			}
+			// A page that declares its own icons owns them: WordPress's site icon would repeat them.
+			if ( array() !== array_intersect( array( 'icon', 'apple-touch-icon', 'apple-touch-icon-precomposed' ), $relations ) ) {
+				remove_action( 'wp_head', 'wp_site_icon', 99 );
+			}
 			// A declared site feed replaces only core's posts link. Keep comments and contextual feeds.
 			if ( $has_native_posts && in_array( 'alternate', $relations, true ) && is_string( $link['type'] ?? null )
 				&& 0 === strcasecmp( trim( explode( ';', $link['type'], 2 )[0] ), feed_content_type() ) ) {

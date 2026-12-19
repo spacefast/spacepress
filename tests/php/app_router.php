@@ -68,6 +68,7 @@ PHP;
 	$font_hrefs = array();
 	$has_rsd    = false;
 	$has_short  = false;
+	$icons      = array();
 	$head_el    = $doc->getElementsByTagName( 'head' )->item( 0 );
 	if ( null !== $head_el ) {
 		foreach ( $head_el->getElementsByTagName( 'link' ) as $link ) {
@@ -86,6 +87,9 @@ PHP;
 			if ( 'shortlink' === $rel ) {
 				$has_short = true;
 			}
+			if ( in_array( $rel, array( 'icon', 'apple-touch-icon' ), true ) ) {
+				$icons[] = $rel . ' ' . (string) parse_url( $href, PHP_URL_PATH ) . ( $link->hasAttribute( 'sizes' ) ? ' ' . $link->getAttribute( 'sizes' ) : '' );
+			}
 		}
 	}
 	$feed_slash = $get( "$url/feed/" );
@@ -98,6 +102,8 @@ PHP;
 			'fontHrefs'     => $font_hrefs,
 			'hasRsd'        => $has_rsd,
 			'hasShortlink'  => $has_short,
+			'icons'         => $icons,
+			'tileImage'     => str_contains( $head, 'msapplication-TileImage' ),
 			'feedSlash'     => array(
 				'status' => $feed_slash['status'],
 				'type'   => $feed_slash['headers']['content-type'][0] ?? null,
@@ -581,7 +587,9 @@ $out       = array(
 			// ...and the owner's Global Styles over the project's, for the slug both name.
 			'global styles'  => str_contains( $head, '--wp--preset--color--brand: #123456' ) && ! str_contains( $head, '#000001' ),
 			'additional css' => str_contains( $head, '.owner-css { color: #654321; }' ),
-			'site icon'      => (bool) preg_match( '#<link rel="icon" href="[^"]*icon\.png"#', $head ),
+			// The root layout declares its own icon, so WordPress's site icon isn't printed too.
+			'site icon'      => (bool) preg_match( '#<link rel="icon" href="[^"]*/uploads/[^"]*icon\.png"#', $head ),
+			'layout icon'    => 1 === preg_match_all( '#<link rel="icon"#', $head ),
 		);
 	} )( explode( '</head>', fetch( "$url/notes/hello/" )['body'] )[0] ),
 );

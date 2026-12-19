@@ -314,6 +314,8 @@ ob_start();
 wp_site_icon();
 $icons = ob_get_clean();
 check( 'WordPress emits the configured icon', str_contains( $icons, 'https://cdn.example.test/icon.svg' ), $icons );
+check( 'an SVG favicon is the 32x32 browser icon', str_contains( $icons, '<link rel="icon" href="https://cdn.example.test/icon.svg" sizes="32x32" />' ), $icons );
+check( 'an SVG favicon is no touch icon, larger icon or tile image', ! str_contains( $icons, 'apple-touch-icon' ) && ! str_contains( $icons, '192x192' ) && ! str_contains( $icons, 'msapplication-TileImage' ), $icons );
 $logo = get_custom_logo();
 check( 'WordPress emits the configured logo', str_contains( $logo, 'https://cdn.example.test/logo.svg' ), $logo );
 

@@ -30,6 +30,7 @@ final class SiteMeta {
 		}
 		if ( isset( self::$meta['favicon'] ) ) {
 			add_filter( 'get_site_icon_url', static fn ( $url ) => self::absolute_url( 'favicon' ) ?? $url );
+			add_filter( 'site_icon_meta_tags', array( self::class, 'icon_tags' ) );
 		}
 		if ( isset( self::$meta['logo'] ) ) {
 			add_filter( 'get_custom_logo', array( self::class, 'logo' ) );
@@ -83,6 +84,33 @@ final class SiteMeta {
 		}
 		$plugin = Runtime::plugin();
 		return ( null !== $plugin ? PublicFiles::url( $plugin, $url ) : null ) ?? home_url( $url );
+	}
+
+	/**
+	 * WordPress prints the site icon at four sizes, as a touch icon and a tile image too. That
+	 * fits a raster image. An `.ico` or `.svg` favicon is one browser-tab icon: iOS and Windows
+	 * need a PNG, so the others would point at a file they can't use.
+	 *
+	 * @param list<string> $tags
+	 * @return list<string>
+	 */
+	public static function icon_tags( array $tags ): array {
+		$url = self::absolute_url( 'favicon' );
+		if ( null === $url ) {
+			return $tags;
+		}
+		$extension = strtolower( pathinfo( (string) wp_parse_url( $url, PHP_URL_PATH ), PATHINFO_EXTENSION ) );
+		if ( 'ico' !== $extension && 'svg' !== $extension ) {
+			return $tags;
+		}
+		// Keep the 32x32 browser icon and any tag a plugin added.
+		$href = esc_url( $url );
+		return array_values(
+			array_filter(
+				$tags,
+				static fn ( $tag ): bool => ! is_string( $tag ) || ! str_contains( $tag, $href ) || str_contains( $tag, 'sizes="32x32"' )
+			)
+		);
 	}
 
 	public static function logo( string $html ): string {

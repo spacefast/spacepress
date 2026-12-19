@@ -87,7 +87,12 @@ impl Appearance {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FontSourceSpec {
     /// A project-relative `.woff2`, `.ttf` or `.otf` file.
-    File { src: String, weight: Option<String> },
+    File {
+        src: String,
+        weight: Option<String>,
+        /// `unicodeRange`: the code points this file covers, as CSS `unicode-range` writes them.
+        unicode_range: Option<String>,
+    },
     /// A family from WordPress.com's font CDN (`fonts-api.wp.com/css2`), fetched once at build time.
     WpCom { weights: Vec<u16> },
 }
@@ -98,6 +103,8 @@ pub struct FontBundleSpec {
     pub family: String,
     pub style: String,
     pub source: FontSourceSpec,
+    /// `{ preload: true }`: every app page preloads the face (its Basic Latin subset from the CDN).
+    pub preload: bool,
 }
 
 /// `defineConfig({ style })` as the build read it: only what the config set.
@@ -370,16 +377,10 @@ fn parse_font_bundle(value: &Value) -> Result<Vec<FontBundleSpec>, String> {
     }
     let Some(items) = value.as_array() else {
         return Err(
-            "style.fonts.bundle must be an array of font names or { family, src?, weights?, weight?, style? } objects"
+            "style.fonts.bundle must be an array of font names or { family, src?, weights?, weight?, style?, preload? } objects"
                 .into(),
         );
     };
-    if items.len() > crate::fonts::MAX_BUNDLED_FACES {
-        return Err(format!(
-            "style.fonts.bundle accepts at most {} entries",
-            crate::fonts::MAX_BUNDLED_FACES
-        ));
-    }
     let mut out = Vec::with_capacity(items.len());
     for (idx, item) in items.iter().enumerate() {
         let label = format!("style.fonts.bundle[{idx}]");
@@ -391,6 +392,7 @@ fn parse_font_bundle(value: &Value) -> Result<Vec<FontBundleSpec>, String> {
                 source: FontSourceSpec::WpCom {
                     weights: vec![400, 600, 700],
                 },
+                preload: false,
             });
             continue;
         }
@@ -398,12 +400,20 @@ fn parse_font_bundle(value: &Value) -> Result<Vec<FontBundleSpec>, String> {
             return Err(format!("{label} must be a font family name or an object"));
         };
         for key in obj.keys() {
-            if !matches!(key.as_str(), "family" | "src" | "weights" | "weight" | "style") {
+            if !matches!(
+                key.as_str(),
+                "family" | "src" | "weights" | "weight" | "style" | "preload" | "unicodeRange"
+            ) {
                 return Err(format!(
-                    "{label} has no `{key}`; use family, src, weights, weight, style"
+                    "{label} has no `{key}`; use family, src, weights, weight, style, preload, unicodeRange"
                 ));
             }
         }
+        let preload = match obj.get("preload") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(other) => return Err(format!("{label}.preload must be true or false, not {other}")),
+        };
         let Some(raw_family) = obj.get("family").and_then(Value::as_str) else {
             return Err(format!("{label}.family must be a font family name"));
         };
@@ -426,21 +436,30 @@ fn parse_font_bundle(value: &Value) -> Result<Vec<FontBundleSpec>, String> {
             };
             let normalized = validate_font_src(src, &format!("{label}.src"))?;
             let weight = parse_font_weight(obj.get("weight"), &format!("{label}.weight"))?;
+            let unicode_range = parse_unicode_range(obj.get("unicodeRange"), &format!("{label}.unicodeRange"))?;
             out.push(FontBundleSpec {
                 family,
                 style,
                 source: FontSourceSpec::File {
                     src: normalized,
                     weight,
+                    unicode_range,
                 },
+                preload,
             });
         } else {
+            if obj.get("unicodeRange").is_some_and(|v| !v.is_null()) {
+                return Err(format!(
+                    "{label}.unicodeRange applies to a local `src` file; WordPress.com's CDN sets its own"
+                ));
+            }
             let canonical = resolve_wpcom_family(&family, &format!("{label}.family"))?;
             let weights = parse_font_weights(obj.get("weights"), &format!("{label}.weights"))?;
             out.push(FontBundleSpec {
                 family: canonical,
                 style,
                 source: FontSourceSpec::WpCom { weights },
+                preload,
             });
         }
     }
@@ -492,6 +511,41 @@ pub(crate) fn validate_font_src(src: &str, what: &str) -> Result<String, String>
         return Err(format!("{what} must be a .woff2, .ttf or .otf font file"));
     }
     Ok(rel.to_string())
+}
+
+/// A CSS `unicode-range` value: comma-separated `U+` code points, ranges (`U+0000-00FF`) or
+/// wildcards (`U+4??`), normalized to `U+0000-00FF, U+0131`.
+pub(crate) fn parse_unicode_range(value: Option<&Value>, what: &str) -> Result<Option<String>, String> {
+    let raw = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(s)) => s.trim(),
+        Some(other) => {
+            return Err(format!(
+                "{what} must be a string like \"U+0000-00FF, U+0131\", not {other}"
+            ));
+        }
+    };
+    let point = |s: &str, wild: bool| {
+        (1..=6).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit() || (wild && c == '?'))
+    };
+    let mut parts = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim().to_ascii_uppercase();
+        let ok = part.strip_prefix("U+").is_some_and(|body| match body.split_once('-') {
+            Some((lo, hi)) => point(lo, false) && point(hi, false),
+            None => point(body, true),
+        });
+        if !ok {
+            return Err(format!(
+                "{what} must list code points like \"U+0000-00FF, U+0131, U+4??\", not `{part}`"
+            ));
+        }
+        parts.push(part);
+    }
+    if raw.len() > 1024 {
+        return Err(format!("{what} must be at most 1024 characters"));
+    }
+    Ok(Some(parts.join(", ")))
 }
 
 pub(crate) fn parse_font_weight(value: Option<&Value>, what: &str) -> Result<Option<String>, String> {
@@ -822,7 +876,7 @@ pub const LOGIN_FONTS: &[&str] = &[
 const LOGIN_CDN: &str = "https://fonts-api.wp.com/css2";
 
 /// The first family of a font stack, unquoted: `"Source Sans 3", sans-serif` is `Source Sans 3`.
-fn first_family(stack: &str) -> &str {
+pub(crate) fn first_family(stack: &str) -> &str {
     stack.split(',').next().unwrap_or("").trim().trim_matches(['"', '\''])
 }
 
@@ -1106,6 +1160,8 @@ mod tests {
                 unicode_range: None,
                 file: "font-geist-1234567890ab.woff2".into(),
                 hash: "1234567890ab".into(),
+                preload: false,
+                metrics: None,
             }],
         );
         assert_eq!(bundled["stylesheets"], json!([]));
@@ -1124,12 +1180,17 @@ mod tests {
                 "bundle": [
                     "geist",
                     { "family": "Space Grotesk", "weights": [700, 400], "style": "italic" },
-                    { "family": "Brand", "src": "./assets/brand.woff2", "weight": "400 700" }
+                    { "family": "Brand", "src": "./assets/brand.woff2", "weight": "400 700", "preload": true, "unicodeRange": "u+0000-00ff,U+0131" }
                 ]
             }
         }))
         .resolve();
         assert_eq!(ok.font_bundle.len(), 3);
+        assert_eq!(
+            ok.font_bundle.iter().map(|f| f.preload).collect::<Vec<_>>(),
+            [false, false, true],
+            "preload is off unless an entry asks"
+        );
         assert_eq!(ok.font_bundle[0].family, "Geist");
         assert_eq!(
             ok.font_bundle[1].source,
@@ -1143,6 +1204,7 @@ mod tests {
             FontSourceSpec::File {
                 src: "assets/brand.woff2".into(),
                 weight: Some("400 700".into()),
+                unicode_range: Some("U+0000-00FF, U+0131".into()),
             }
         );
 
@@ -1159,6 +1221,22 @@ mod tests {
             (
                 json!({ "fonts": { "bundle": [{ "family": "Geist", "src": "./g.woff2", "weights": [400] }] } }),
                 "cannot set both `src` and `weights`",
+            ),
+            (
+                json!({ "fonts": { "bundle": [{ "family": "Geist", "preload": "yes" }] } }),
+                "preload must be true or false",
+            ),
+            (
+                json!({ "fonts": { "bundle": [{ "family": "B", "src": "./b.woff2", "unicodeRange": "U+0000-00FF;}body{x" }] } }),
+                "must list code points",
+            ),
+            (
+                json!({ "fonts": { "bundle": [{ "family": "B", "src": "./b.woff2", "unicodeRange": "" }] } }),
+                "must list code points",
+            ),
+            (
+                json!({ "fonts": { "bundle": [{ "family": "Geist", "unicodeRange": "U+0000-00FF" }] } }),
+                "applies to a local `src` file",
             ),
         ] {
             let err = Config::from_json(&bad).unwrap_err();

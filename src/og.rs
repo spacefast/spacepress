@@ -604,13 +604,57 @@ pub fn card_with_fonts(
         let images = drawable_logo(meta)
             .map(|(file, bytes)| vec![(format!("asset:{file}"), bytes.to_vec())])
             .unwrap_or_default();
+        let mut stacks = Vec::new();
+        font_families(&tree, &mut stacks);
+        let fonts = named(custom_fonts, &stacks);
         let node: Node = serde_json::from_value(tree).map_err(|e| format!("this isn't a takumi node tree: {e}"))?;
-        return png_with_custom(node, WIDTH, HEIGHT, images, custom_fonts).map(Some);
+        return png_with_custom(node, WIDTH, HEIGHT, images, &fonts).map(Some);
     }
     if meta.og_image.is_some() || meta.title.is_none() {
         return Ok(None);
     }
-    render_default_og_card_with_fonts(meta, style, custom_fonts).map(Some)
+    // The default card sets its text in the sans and heading stacks.
+    let fonts = named(custom_fonts, &[style.sans.as_str(), style.heading.as_str()]);
+    render_default_og_card_with_fonts(meta, style, &fonts).map(Some)
+}
+
+/// Every `fontFamily` value in a card's node tree.
+fn font_families<'a>(tree: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+    match tree {
+        serde_json::Value::Object(map) => {
+            for (key, value) in map {
+                match value {
+                    serde_json::Value::String(stack) if key == "fontFamily" => out.push(stack),
+                    _ => font_families(value, out),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|item| font_families(item, out)),
+        _ => {}
+    }
+}
+
+/// The faces of the families `stacks` name: the only bundled faces a card can draw with.
+fn named<'a>(fonts: &[CustomFont<'a>], stacks: &[&str]) -> Vec<CustomFont<'a>> {
+    let mut total = 0usize;
+    fonts
+        .iter()
+        .filter(|font| {
+            font.family.is_some_and(|family| {
+                stacks
+                    .iter()
+                    .any(|stack| crate::fonts::stack_families(stack).any(|f| f.eq_ignore_ascii_case(family)))
+            })
+        })
+        .filter(|font| {
+            let fits = total + font.bytes.len() <= crate::fonts::MAX_CARD_FONT_BYTES;
+            if fits {
+                total += font.bytes.len();
+            }
+            fits
+        })
+        .copied()
+        .collect()
 }
 
 #[cfg(test)]
@@ -653,6 +697,52 @@ mod tests {
             render_default_og_card(&meta, &dark).unwrap(),
             "the colors come from the style"
         );
+    }
+
+    #[test]
+    fn a_card_loads_only_the_faces_of_families_it_names() {
+        let face = |family: &'static str| CustomFont {
+            family: Some(family),
+            weight: None,
+            style: None,
+            bytes: INTER_REGULAR,
+        };
+        let fonts = [face("Brand"), face("Brand"), face("Code"), face("Display")];
+        let style = crate::style::Config::from_json(&serde_json::json!({
+            "fonts": { "sans": "Brand, 'Brand Fallback', sans-serif", "heading": "Display, serif" }
+        }))
+        .unwrap()
+        .resolve();
+        let source = r#"export default function Image(meta, style) {
+  return <div style={{ display: "flex", fontFamily: style.fonts.sans }}><span style={{ fontFamily: "'Code', monospace" }}>{meta.title}</span></div>;
+}"#;
+        let tree = opengraph_tree(source, &Meta::default(), &style).unwrap();
+        let mut stacks = Vec::new();
+        font_families(&tree, &mut stacks);
+        fn families(chosen: Vec<CustomFont<'static>>) -> Vec<&'static str> {
+            chosen.iter().map(|f| f.family.unwrap()).collect()
+        }
+        assert_eq!(families(named(&fonts, &stacks)), ["Brand", "Brand", "Code"]);
+        // The default card sets text in the sans and heading stacks only.
+        assert_eq!(
+            families(named(&fonts, &[style.sans.as_str(), style.heading.as_str()])),
+            ["Brand", "Brand", "Display"]
+        );
+        assert!(named(&fonts, &["Inter"]).is_empty());
+        // A stack naming a fallback face the renderer doesn't have still draws.
+        let card = card_with_fonts(
+            &Meta {
+                title: Some("Fonts".into()),
+                ..Meta::default()
+            },
+            &style,
+            "sp",
+            &fonts,
+            |_| None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(size(&card), (WIDTH, HEIGHT));
     }
 
     #[test]

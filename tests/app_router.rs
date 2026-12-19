@@ -11031,6 +11031,86 @@ export default function Failed() { return <h1>Custom error</h1>; }"#,
     assert_eq!(fonts.len(), 1, "{retry}");
     assert!(fonts[0].as_str().unwrap().ends_with(".woff2"), "{retry}");
     assert!(!fonts[0].as_str().unwrap().ends_with("abandoned.woff2"), "{retry}");
+
+    // `preload: true` bundled faces: preloaded on every app page, replacing the inferred font,
+    // beside a page's own font links, and kept when a failed error template is discarded.
+    let chosen = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "headchosen", admin: false, style: { fonts: {
+  sans: "Brand, sans-serif",
+  bundle: [
+    { family: "Brand", src: "./fonts/brand.woff2", weight: 400, preload: true },
+    { family: "Brand", src: "./fonts/brand-bold.woff2", weight: 700 },
+  ],
+} } });"#,
+        ),
+        ("fonts/brand.woff2", "brand regular"),
+        ("fonts/brand-bold.woff2", "brand bold"),
+        (
+            "sp/app/layout.tsx",
+            r#"import type { LayoutProps } from "spacepress/app";
+import "./fonts.css";
+export const template = "blank";
+export const metadata = { links: [{ rel: "preload", as: "font", href: "/hero.woff2", type: "font/woff2", crossorigin: "" }] };
+export default function Layout({ children }: LayoutProps) { return <main>{children}</main>; }"#,
+        ),
+        // One font file in the page's styles: inferred without a bundled preload.
+        (
+            "sp/app/fonts.css",
+            "@font-face { font-family: Code; src: url(./mono.woff2) }",
+        ),
+        ("sp/app/mono.woff2", "mono"),
+        (
+            "sp/app/page.tsx",
+            "export default function Home() { return <h1>Chosen</h1>; }",
+        ),
+    ]);
+    assert_eq!(chosen["homeStatus"], 200, "{chosen}");
+    let hrefs: Vec<&str> = chosen["fontHrefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(hrefs.len(), 2, "{chosen}");
+    assert!(
+        hrefs[0].contains("/sp/app/assets/font-brand-") && hrefs[0].ends_with(".woff2"),
+        "the bundled face prints first: {chosen}"
+    );
+    assert_eq!(hrefs[1], "/hero.woff2", "{chosen}");
+
+    let chosen_retry = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig, extend } from "spacepress";
+export const posts = extend("posts", { comments: false });
+export default defineConfig({ name: "headchosenretry", admin: false, style: { fonts: {
+  bundle: [{ family: "Brand", src: "./fonts/brand.woff2", preload: true }],
+} } });"#,
+        ),
+        ("fonts/brand.woff2", "brand regular"),
+        (
+            "sp/app/page.tsx",
+            r#"import "./fonts.css";
+export default function Home(): never { throw new Error("Page failed"); }"#,
+        ),
+        (
+            "sp/app/fonts.css",
+            "@font-face { font-family: Text; src: url(./text.woff2) }",
+        ),
+        ("sp/app/text.woff2", "text"),
+        (
+            "sp/app/error.tsx",
+            "export default function Failed() { return <h1>Custom error</h1>; }",
+        ),
+    ]);
+    assert_eq!(chosen_retry["homeStatus"], 500, "{chosen_retry}");
+    assert_eq!(chosen_retry["genericError"], true, "{chosen_retry}");
+    let fonts = chosen_retry["fontHrefs"].as_array().unwrap();
+    assert_eq!(fonts.len(), 1, "only the bundled face, no inferred one: {chosen_retry}");
+    assert!(fonts[0].as_str().unwrap().contains("/font-brand-"), "{chosen_retry}");
 }
 
 #[test]

@@ -38,6 +38,9 @@ final class ThemeStyles {
 	/** @var list<array<string, mixed>> bundled font faces from `style.fonts.bundle` / `sp/theme.json` */
 	private static array $fonts = array();
 
+	/** Each bundled family's metric-matched local fallback faces, as the build wrote them. */
+	private static string $fallbacks = '';
+
 	/** @return array<string, mixed>|null */
 	private static function read( string $file ): ?array {
 		if ( ! is_readable( $file ) ) {
@@ -58,12 +61,17 @@ final class ThemeStyles {
 		self::$tokens        = null;
 		self::$tokens_inline = null;
 		self::$fonts         = array();
+		self::$fallbacks     = '';
 		$bundle              = $plugin->dir . '/sp/app/theme-styles.php';
 		if ( is_file( $bundle ) ) {
 			$loaded = require $bundle;
 			if ( is_array( $loaded ) ) {
 				if ( is_array( $loaded['fonts'] ?? null ) ) {
 					self::$fonts = $loaded['fonts'];
+				}
+				// Build output: rules of the form `@font-face{…src:local('Arial')…}`, nothing else.
+				if ( is_string( $loaded['fallbacks'] ?? null ) && preg_match( '/\A(?:@font-face\{[^{}<>\\\\]*\})+\z/', $loaded['fallbacks'] ) === 1 ) {
+					self::$fallbacks = $loaded['fallbacks'];
 				}
 				if ( Runtime::managed() ) {
 					self::$data          = is_array( $loaded['data'] ?? null ) ? $loaded['data'] : null;
@@ -135,7 +143,36 @@ final class ThemeStyles {
 			}
 			$css .= $rule . '}';
 		}
-		return $css;
+		return $css . self::$fallbacks;
+	}
+
+	/**
+	 * The bundled faces set to `preload: true`, as `<link rel="preload" as="font">` targets.
+	 *
+	 * @return list<array{href: string, type: string}>
+	 */
+	public static function preloads(): array {
+		$out = array();
+		foreach ( self::$fonts as $face ) {
+			$file = $face['file'] ?? null;
+			if ( true !== ( $face['preload'] ?? false ) || ! is_string( $file ) ) {
+				continue;
+			}
+			$type = match ( strtolower( pathinfo( $file, PATHINFO_EXTENSION ) ) ) {
+				'woff2' => 'font/woff2',
+				'otf'   => 'font/otf',
+				'ttf'   => 'font/ttf',
+				default => null,
+			};
+			$href = null === $type ? '' : \SpacePress\Assets::url( $file );
+			if ( '' !== $href ) {
+				$out[] = array(
+					'href' => $href,
+					'type' => $type,
+				);
+			}
+		}
+		return $out;
 	}
 
 	/** The build's token sheet and bundled font faces, inline. */

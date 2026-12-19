@@ -109,8 +109,9 @@ export const metadata = {
   details print only with the image.
 - `links` take `rel` and `href`, and optionally `type`, `hreflang`, `title`,
   `sizes`, `as` and `crossorigin` (`""` prints a bare `crossorigin`).
-- To choose a font to load early, add a font preload to `links` as shown above.
-  Without one, SpacePress preloads a font only when the page and its blocks
+- To choose a font to load early, set `preload: true` on a
+  [bundled font](#style), or add a font preload to `links` as shown above.
+  Without either, SpacePress preloads a font only when the page and its blocks
   reference a single font file. Otherwise the browser selects the faces and
   character ranges it needs.
 - To advertise your own RSS feed, add `{ rel: "alternate", href: "/news.xml", type: "application/rss+xml" }`
@@ -924,12 +925,60 @@ to either path.
 | `appearance` | `"light"` (the default), `"dark"`, or `"system"`, which follows the visitor's setting. A `.dark` or `.light` class forces one. |
 | `colors.light`, `colors.dark` | Any of the 19 roles: `background`, `foreground`, `card`, `cardForeground`, `popover`, `popoverForeground`, `primary`, `primaryForeground`, `secondary`, `secondaryForeground`, `muted`, `mutedForeground`, `accent`, `accentForeground`, `destructive`, `destructiveForeground`, `border`, `input`, `ring`. Unset roles come from SpacePress's neutral base. A `#hex` background set without its foreground gets white or near-black text, whichever reaches WCAG AA (4.5:1). |
 | `radius` | `none`, `sm`, `md`, `lg`, `xl`, `full`, or any length. |
-| `fonts` | `sans`, `heading` (defaults to `sans`), `mono`, and optional `bundle` (local `.woff2`/`.ttf`/`.otf` files or WordPress.com font CDN family names bundled at build time for pages, WordPress, and Takumi cards). Local `fontFace` files in `sp/theme.json` and fonts installed in the WordPress Font Library are also loaded by Takumi automatically. |
+| `fonts` | `sans`, `heading` (defaults to `sans`), `mono`, and optional `bundle` (local `.woff2`/`.ttf`/`.otf` files or WordPress.com font CDN family names bundled at build time for pages, WordPress, and Takumi cards). See [bundled fonts](#bundled-fonts). |
 | `layout` | `contentWidth` and `wideWidth`. |
 | `tokens` | More CSS variables, the same in both modes. |
 
 `spacepress build` uses these settings in WordPress and in the stylesheets
 it generates.
+
+#### Bundled fonts
+
+```ts
+style: {
+  fonts: {
+    sans: "Inter, ui-sans-serif, system-ui, sans-serif",
+    mono: "'JetBrains Mono', ui-monospace, monospace",
+    bundle: [
+      { family: "Inter", src: "./fonts/inter-var.woff2", weight: "100 900", preload: true },
+      "JetBrains Mono",
+    ],
+  },
+},
+```
+
+An entry is a family name from WordPress.com's font CDN (`"JetBrains Mono"`),
+`{ family, weights?, style? }` for more weights from the CDN, or
+`{ family, src, weight?, style?, unicodeRange? }` for a file in the project.
+Local `fontFace` files in `sp/theme.json` are bundled the same way. For a
+family split into subset files, give each file its `unicodeRange`, such as
+`"U+0000-00FF, U+0131"` for Latin and `"U+0100-02AF, U+1E00-1EFF"` for
+Latin Extended. A page then downloads a file only when its text needs it. The build
+downloads CDN fonts once and serves every face from the app plugin with
+`font-display: swap`. Pages never request another host. The bundle may hold up
+to 24 MiB, with at most 4 MiB a file. A page downloads only the faces its text
+uses.
+
+- **No layout shift on swap.** For each bundled family, the build measures its
+  regular face and adds a `'<Family> Fallback'` face: Arial, Times New Roman or
+  Courier New (or their metric-compatible Liberation and Croscore fonts),
+  resized with `size-adjust`, `ascent-override`, `descent-override` and
+  `line-gap-override`. The generic family at the end of the stack picks which
+  one (`serif`, `monospace`, else sans). The build places it right after the
+  family in `sans`, `heading` and `mono`, so `--font-sans` reads
+  `Inter, 'Inter Fallback', ui-sans-serif, …`. This is the same calculation
+  as capsize, Next.js `next/font`, Nuxt Fonts and Astro. If a file can't be
+  read, the build prints a hint and the family loads without a fallback.
+- **`preload: true`** prints `<link rel="preload" as="font" crossorigin>` for
+  that face on every app page. For a CDN family split into character subsets,
+  only the Basic Latin subset is preloaded. A local entry is preloaded as you
+  set it. Preload only the one or two faces
+  that the first screen needs. With any `preload: true`, SpacePress stops
+  guessing a font to preload. A page's font preloads in `links` still print.
+- **Open Graph cards** load only the bundled faces, and fonts installed in the
+  WordPress Font Library, of families a card names in `font-family`. For a
+  family split into character subsets, they load the Basic Latin subset. The
+  default card uses `sans` and `heading`.
 
 - **WordPress Global Styles.** A generated theme.json in the app plugin holds the palette, the font
   families, the radius sizes and the layout widths. It is merged into the theme layer, so the public

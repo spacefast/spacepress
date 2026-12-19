@@ -397,3 +397,198 @@ fn source_overrides_take_a_relative_entry() {
         Some(spacepress::meta::Image::Public("/favicon.svg".into()))
     );
 }
+
+/// `style.fonts.bundle`: each bundled family gets a metric-matched local fallback right after it in
+/// the style's stacks, `preload: true` faces reach the runtime, and the bundle has a byte budget, not
+/// a face count. A config without bundled fonts builds exactly as before.
+#[test]
+fn bundled_fonts_get_fallback_faces_preloads_and_a_byte_budget() {
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path();
+    std::fs::create_dir_all(project.join("fonts")).unwrap();
+    let regular: &[u8] = include_bytes!("../src/og-fonts/Inter-Regular.woff2");
+    let bold: &[u8] = include_bytes!("../src/og-fonts/Inter-Bold.woff2");
+    std::fs::write(project.join("fonts/inter.woff2"), regular).unwrap();
+    std::fs::write(project.join("fonts/inter-bold.woff2"), bold).unwrap();
+    std::fs::write(project.join("fonts/broken.woff2"), b"wOF2 not a font").unwrap();
+    // More than the old limit of 16 faces: the budget is in bytes now.
+    let mut bundle: Vec<String> = (0..18)
+        .map(|i| {
+            let file = format!("fonts/extra-{i}.ttf");
+            // Distinct bytes, so each is its own asset (no longer a valid font: no fallback face).
+            let mut bytes = std::fs::read(project.join("fonts/inter.woff2")).unwrap();
+            bytes.push(i);
+            std::fs::write(project.join(&file), bytes).unwrap();
+            format!(r#"{{ family: "Extra {i}", src: "./{file}" }}"#)
+        })
+        .collect();
+    bundle.push(r#"{ family: "Inter", src: "./fonts/inter.woff2", weight: 400, preload: true }"#.into());
+    bundle.push(r#"{ family: "Inter", src: "./fonts/inter-bold.woff2", weight: 700 }"#.into());
+    bundle.push(r#"{ family: "Broken", src: "./fonts/broken.woff2" }"#.into());
+    let config = format!(
+        r#"import {{ defineConfig }} from "spacepress";
+export default defineConfig({{ name: "fonted", admin: false, style: {{ fonts: {{
+  sans: "Inter, ui-sans-serif, system-ui, sans-serif",
+  heading: "Broken, Georgia, serif",
+  bundle: [{}],
+}} }} }});
+"#,
+        bundle.join(", ")
+    );
+    let out = build(project, &config);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("bundled font `Broken`") && stderr.contains("has no fallback face"),
+        "a face that doesn't parse is a hint, not an error: {stderr}"
+    );
+    let app = project.join("sp/dist/wp-content/plugins/spacepress-app-fonted");
+    let styles = php_json(&app.join("sp/app/theme-styles.php"));
+    // Only Inter parses (the extra faces carry a stray byte), measured on its regular face.
+    assert_eq!(
+        styles["fallbacks"],
+        "@font-face{font-family:'Inter Fallback';src:local('Arial'),local('ArialMT'),local('Arimo'),local('Liberation Sans');size-adjust:107.1194%;ascent-override:90.4365%;descent-override:22.518%;line-gap-override:0%}"
+    );
+    let preloaded: Vec<&str> = styles["fonts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["preload"] == true)
+        .map(|f| f["family"].as_str().unwrap())
+        .collect();
+    assert_eq!(preloaded, ["Inter"], "{styles}");
+    assert_eq!(styles["fonts"].as_array().unwrap().len(), 21);
+
+    // Every stack the build generates names the fallback right after its family.
+    let manifest = read_manifest(project);
+    assert_eq!(
+        manifest["style"]["fonts"]["sans"],
+        "Inter, 'Inter Fallback', ui-sans-serif, system-ui, sans-serif"
+    );
+    assert_eq!(manifest["style"]["fonts"]["heading"], "Broken, Georgia, serif");
+    let layer: serde_json::Value = serde_json::from_str(&read(app.join("sp/app/theme-preset.json"))).unwrap();
+    assert_eq!(
+        layer["settings"]["typography"]["fontFamilies"][0]["fontFamily"],
+        "Inter, 'Inter Fallback', ui-sans-serif, system-ui, sans-serif"
+    );
+    assert!(
+        read(project.join("sp/_generated/theme-tokens.css"))
+            .contains("  --font-sans: Inter, 'Inter Fallback', ui-sans-serif, system-ui, sans-serif;\n")
+    );
+
+    // Over the byte budget: a clear build error.
+    let big = vec![0u8; 3 * 1024 * 1024 + 512 * 1024];
+    let mut bundle = Vec::new();
+    for i in 0..7 {
+        std::fs::write(project.join(format!("fonts/big-{i}.ttf")), [&big[..], &[i]].concat()).unwrap();
+        bundle.push(format!(r#"{{ family: "Big {i}", src: "./fonts/big-{i}.ttf" }}"#));
+    }
+    let out = build(
+        project,
+        &format!(
+            "import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"fonted\", admin: false, style: {{ fonts: {{ bundle: [{}] }} }} }});\n",
+            bundle.join(", ")
+        ),
+    );
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("bundled fonts exceed the 24 MiB budget"), "{stderr}");
+}
+
+/// A family split into Unicode subsets, like a CDN serves it: each file keeps its `unicodeRange` for
+/// the page's `@font-face`, and the Open Graph renderer gets only the Basic Latin file.
+#[test]
+fn bundled_subsets_keep_their_unicode_range() {
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path();
+    std::fs::create_dir_all(project.join("fonts")).unwrap();
+    let regular: &[u8] = include_bytes!("../src/og-fonts/Inter-Regular.woff2");
+    let bold: &[u8] = include_bytes!("../src/og-fonts/Inter-Bold.woff2");
+    std::fs::write(project.join("fonts/latin.woff2"), regular).unwrap();
+    std::fs::write(project.join("fonts/latin-ext.woff2"), bold).unwrap();
+    // A request-time card (it reads `ImageProps`), so the build lists the faces it may load.
+    std::fs::create_dir_all(project.join("sp/app/docs")).unwrap();
+    std::fs::write(
+        project.join("sp/app/docs/page.tsx"),
+        "export default () => <main>Docs</main>;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/app/docs/opengraph-image.tsx"),
+        "import type { ImageProps } from \"spacepress/app\";\nexport default function Card({ meta }: ImageProps) { return <div>{meta.title}</div>; }\n",
+    )
+    .unwrap();
+    let out = build(
+        project,
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "subsets", admin: false, meta: { title: "Subsets" }, style: { fonts: {
+  sans: "Blume, sans-serif",
+  bundle: [
+    { family: "Blume", src: "./fonts/latin.woff2", weight: "400", unicodeRange: "U+0000-00FF, U+0131, U+0152-0153" },
+    { family: "Blume", src: "./fonts/latin-ext.woff2", weight: "400", unicodeRange: "U+0100-02AF, U+1E00-1EFF" },
+  ],
+} } });
+"#,
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let app = project.join("sp/dist/wp-content/plugins/spacepress-app-subsets");
+    let styles = php_json(&app.join("sp/app/theme-styles.php"));
+    let ranges: Vec<&str> = styles["fonts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["unicodeRange"].as_str().unwrap())
+        .collect();
+    assert_eq!(ranges, ["U+0000-00FF, U+0131, U+0152-0153", "U+0100-02AF, U+1E00-1EFF"]);
+    // The fallback is measured on the Latin file (Inter Regular's numbers), not the latin-ext one.
+    assert!(
+        styles["fallbacks"].as_str().unwrap().contains("size-adjust:107.1194%"),
+        "{styles}"
+    );
+    let schema = php_json(&app.join("sp/app/schema.php"));
+    let card: Vec<&str> = schema["app"]["imageFonts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{}", schema["app"]))
+        .iter()
+        .map(|f| f["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        card,
+        [styles["fonts"][0]["file"].as_str().unwrap()],
+        "the renderer gets the Latin file only"
+    );
+}
+
+/// A style without bundled fonts builds the same theme outputs as before fallbacks existed.
+#[test]
+fn a_style_without_bundled_fonts_has_no_fallback_entries() {
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path();
+    let out = build(
+        project,
+        r#"import { defineConfig } from "spacepress";
+import { studio } from "spacepress/styles";
+export default defineConfig({ name: "plain", admin: false, style: studio });
+"#,
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let app = project.join("sp/dist/wp-content/plugins/spacepress-app-plain");
+    let styles = php_json(&app.join("sp/app/theme-styles.php"));
+    assert!(styles.get("fallbacks").is_none(), "{styles}");
+    assert_eq!(styles["fonts"], serde_json::json!([]));
+    assert_eq!(
+        read_manifest(project)["style"]["fonts"]["sans"],
+        "Inter, ui-sans-serif, system-ui, sans-serif"
+    );
+}
+
+fn php_json(file: &Path) -> serde_json::Value {
+    let out = Command::new("php")
+        .arg("-r")
+        .arg("echo json_encode(require $argv[1]);")
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap()
+}

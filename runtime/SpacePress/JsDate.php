@@ -109,9 +109,30 @@ final class JsDate {
 		if ( '' === $trimmed ) {
 			return NAN;
 		}
-		// Ignore trailing timezone comments before choosing a legacy date format.
+		if ( preg_match( '/^[+-]?\d+(?:-\d+){0,2}T\d/i', $trimmed ) ) {
+			return NAN;
+		}
+		if ( preg_match( '/^\d{4}-?W\d{2}/i', $trimmed ) ) {
+			return NAN;
+		}
+		// Legacy date comments separate tokens and can nest.
 		if ( str_contains( $trimmed, '(' ) ) {
-			$trimmed = preg_replace( '/\s*\([^)]*\)\.*$/', '', $trimmed ) ?? $trimmed;
+			$depth = 0;
+			$plain = '';
+			for ( $i = 0, $length = strlen( $trimmed ); $i < $length; $i++ ) {
+				if ( '(' === $trimmed[ $i ] ) {
+					++$depth;
+					$plain .= ' ';
+				} elseif ( 0 === $depth ) {
+					$plain .= $trimmed[ $i ];
+				} elseif ( ')' === $trimmed[ $i ] ) {
+					--$depth;
+				}
+			}
+			$trimmed = trim( $plain );
+			if ( '' === $trimmed ) {
+				return NAN;
+			}
 		}
 		// A final period is legacy punctuation unless it starts an empty time fraction.
 		// Keep this after ISO parsing so a punctuated date-only value uses local time.
@@ -121,9 +142,17 @@ final class JsDate {
 			}
 			$trimmed = rtrim( $trimmed, ' .' );
 		}
+		// Without a date PHP would supply today's calendar fields.
+		if ( preg_match( '/^\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*[ap]m)?(?:\s*[a-z]+)?(?:\s*[+-]\d{1,2}(?::?\d{2})?)?$/i', $trimmed ) ) {
+			return NAN;
+		}
+		// In legacy YYYY-DDD the second number is a month, not a day of year.
+		if ( preg_match( '/^(\d{4})-(\d{3})$/D', $trimmed, $numeric ) ) {
+			$fields = $numeric;
+		}
 		// In legacy numeric dates, a possible day in the first position means month/day/year.
 		// Missing fields default to 1, so "12" is December 2001 and "32" is January 2032.
-		if ( isset( $fields ) || preg_match( '~^@?[+-]?(\d{1,4})(?:(?:\s+|/)(\d{1,2})(?:(?:\s+|/)(\d{1,4})(\s+.*)?)?)?$~D', $trimmed, $fields ) ) {
+		if ( isset( $fields ) || preg_match( '~^@?[+-]?(\d+)(?:(?:\s+|[.,/-])(\d{1,2})(?:(?:\s+|[.,/-])(\d{1,4})(\s+.*)?)?)?$~D', $trimmed, $fields ) ) {
 			$year  = (int) $fields[1];
 			$month = (int) ( $fields[2] ?? 1 );
 			$day   = (int) ( $fields[3] ?? 1 );

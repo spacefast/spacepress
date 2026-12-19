@@ -1,5 +1,6 @@
 // Local typed adapter over @spacepress/todo.
 import type { KindRow } from "spacepress";
+import { get_post } from "spacepress/server/wp";
 import {
   appendBucketUnique as rawAppendBucketUnique,
   computeNextOccurrenceIso as rawComputeNextOccurrenceIso,
@@ -69,7 +70,8 @@ export interface TodoKanbanColumn {
   tasks: TodoTask[];
 }
 
-function asNumberArray(raw: unknown): number[] {
+/** Comma-separated ids (or an array of them), each positive and once, in the order given. */
+export function parseIdCsv(raw: unknown): number[] {
   const text = String(raw ?? "");
   if (text === "") return [];
   const out: number[] = [];
@@ -94,86 +96,108 @@ export function decodeWpText(raw: string): string {
     .replaceAll("&#039;", "'");
 }
 
-export function asStatusSlug(raw: string | null | undefined, fallback: TodoStatusSlug): TodoStatusSlug {
-  if (raw === "inbox") return "inbox";
-  if (raw === "now") return "now";
-  if (raw === "later") return "later";
-  if (raw === "follow-up") return "follow-up";
-  return fallback;
-}
+// The values each URL parameter or form field may take.
+const STATUS_SLUGS: TodoStatusSlug[] = ["inbox", "now", "later", "follow-up"];
+const PRIORITIES: TodoPriority[] = ["none", "low", "medium", "high"];
+const VISIBILITIES: TodoVisibility[] = ["team", "private"];
+const LAYOUTS: TodoLayout[] = ["board", "list"];
+const BOARD_GROUPS: TodoBoardGroup[] = ["status", "project", "area", "resource", "priority"];
+const FLAG_FILTERS: TodoFlagFilter[] = ["blocked", "recurring", "team", "scheduled"];
+const BUCKET_KINDS: TodoBucketKind[] = ["status", "project", "area", "resource"];
+const VIEWS: TodoView[] = ["now", "inbox", "follow-up", "later", "scheduled", "blocked", "team", "all", "done"];
 
 export function asOptionalStatusSlug(raw: string | null | undefined): TodoStatusSlug | null {
-  if (raw === "inbox") return "inbox";
-  if (raw === "now") return "now";
-  if (raw === "later") return "later";
-  if (raw === "follow-up") return "follow-up";
-  return null;
+  return STATUS_SLUGS.find((value) => value === raw) ?? null;
 }
 
-export function asPriority(raw: string | null | undefined, fallback: TodoPriority): TodoPriority {
-  if (raw === "none") return "none";
-  if (raw === "low") return "low";
-  if (raw === "medium") return "medium";
-  if (raw === "high") return "high";
-  return fallback;
+export function asStatusSlug(raw: string | null | undefined, fallback: TodoStatusSlug): TodoStatusSlug {
+  return STATUS_SLUGS.find((value) => value === raw) ?? fallback;
 }
 
 export function asOptionalPriority(raw: string | null | undefined): TodoPriority | null {
-  if (raw === "none") return "none";
-  if (raw === "low") return "low";
-  if (raw === "medium") return "medium";
-  if (raw === "high") return "high";
-  return null;
+  return PRIORITIES.find((value) => value === raw) ?? null;
+}
+
+export function asPriority(raw: string | null | undefined, fallback: TodoPriority): TodoPriority {
+  return PRIORITIES.find((value) => value === raw) ?? fallback;
 }
 
 export function asVisibility(raw: string | null | undefined, fallback: TodoVisibility): TodoVisibility {
-  if (raw === "team") return "team";
-  if (raw === "private") return "private";
-  return fallback;
+  return VISIBILITIES.find((value) => value === raw) ?? fallback;
 }
 
 export function asLayout(raw: string | null | undefined, fallback: TodoLayout): TodoLayout {
-  if (raw === "board") return "board";
-  if (raw === "list") return "list";
-  return fallback;
+  return LAYOUTS.find((value) => value === raw) ?? fallback;
 }
 
 export function asBoardGroup(raw: string | null | undefined, fallback: TodoBoardGroup): TodoBoardGroup {
-  if (raw === "status") return "status";
-  if (raw === "project") return "project";
-  if (raw === "area") return "area";
-  if (raw === "resource") return "resource";
-  if (raw === "priority") return "priority";
-  return fallback;
+  return BOARD_GROUPS.find((value) => value === raw) ?? fallback;
 }
 
 export function asOptionalFlagFilter(raw: string | null | undefined): TodoFlagFilter | null {
-  if (raw === "blocked") return "blocked";
-  if (raw === "recurring") return "recurring";
-  if (raw === "team") return "team";
-  if (raw === "scheduled") return "scheduled";
-  return null;
+  return FLAG_FILTERS.find((value) => value === raw) ?? null;
 }
 
 export function asBucketKind(raw: string | null | undefined): TodoBucketKind | null {
-  if (raw === "status") return "status";
-  if (raw === "project") return "project";
-  if (raw === "area") return "area";
-  if (raw === "resource") return "resource";
-  return null;
+  return BUCKET_KINDS.find((value) => value === raw) ?? null;
 }
 
 export function asTodoView(raw: string | null | undefined): TodoView {
-  if (raw === "now") return "now";
-  if (raw === "inbox") return "inbox";
-  if (raw === "follow-up") return "follow-up";
-  if (raw === "later") return "later";
-  if (raw === "scheduled") return "scheduled";
-  if (raw === "blocked") return "blocked";
-  if (raw === "team") return "team";
-  if (raw === "all") return "all";
-  if (raw === "done") return "done";
-  return "now";
+  return VIEWS.find((value) => value === raw) ?? "now";
+}
+
+/** The dot color a bucket of each kind gets when it has none of its own. */
+export const BUCKET_KIND_COLORS: Record<TodoBucketKind, string> = {
+  status: "#f59e0b",
+  project: "#3b82f6",
+  area: "#10b981",
+  resource: "#8b5cf6",
+};
+
+/** A bucket row as the workspace uses it: a missing parent is 0, and the name is decoded. */
+export function toTodoBucket(row: Bucket): TodoBucket {
+  return {
+    id: row.id,
+    name: decodeWpText(row.name),
+    slug: row.slug,
+    parent: row.parent ?? 0,
+    kind: asBucketKind(row.kind) ?? "project",
+    color: row.color ?? null,
+    sortOrder: row.sortOrder,
+  };
+}
+
+/** A task row as the workspace uses it: a missing slug is "", a missing checklist [], and the title is decoded. */
+export function toTodoTask(row: Task): TodoTask {
+  return {
+    id: row.id,
+    title: decodeWpText(row.title),
+    slug: row.slug ?? "",
+    notes: row.notes ?? null,
+    details: row.details ?? null,
+    url: row.url ?? null,
+    priority: row.priority,
+    visibility: row.visibility,
+    assigneeId: row.assigneeId ?? null,
+    checklist: row.checklist ?? [],
+    bucketIds: row.bucketIds,
+    ownerId: row.ownerId,
+    completedAt: row.completedAt ?? null,
+    scheduledAt: row.scheduledAt ?? null,
+    pendingBucket: asOptionalStatusSlug(row.pendingBucket),
+    blockedBy: row.blockedBy ?? null,
+    recurringDays: row.recurringDays,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+/** How many WordPress comments a task has. */
+export function commentCountFor(taskId: number): number {
+  const post = get_post(taskId);
+  if (!post) return 0;
+  const n = Number.parseInt(post.comment_count, 10);
+  return Number.isInteger(n) && n > 0 ? n : 0;
 }
 
 export function normalizeTaskTitle(raw: string): string {
@@ -216,7 +240,7 @@ export function replaceKindBucket(
   kindBucketIds: number[],
   nextBucketId: number | null,
 ): number[] {
-  return asNumberArray(rawReplaceKindBucket(currentIds, kindBucketIds, nextBucketId));
+  return parseIdCsv(rawReplaceKindBucket(currentIds, kindBucketIds, nextBucketId));
 }
 
 export function replaceStatusBucket(
@@ -228,11 +252,11 @@ export function replaceStatusBucket(
 }
 
 export function appendBucketUnique(currentIds: number[], bucketId: number): number[] {
-  return asNumberArray(rawAppendBucketUnique(currentIds, bucketId));
+  return parseIdCsv(rawAppendBucketUnique(currentIds, bucketId));
 }
 
 export function removeBucketId(currentIds: number[], bucketId: number): number[] {
-  return asNumberArray(rawRemoveBucketId(currentIds, bucketId));
+  return parseIdCsv(rawRemoveBucketId(currentIds, bucketId));
 }
 
 export function formatScheduleLabel(scheduledAt: string | null, todayYmd: string): string {

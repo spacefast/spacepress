@@ -29,8 +29,9 @@ async function sessionOf(session: string | undefined): Promise<{ owner: string; 
   return { owner: row.owner, name: row.name };
 }
 
-/** The id of one of the person's own notes, or a 404: another person's note doesn't exist for them. */
-async function own(owner: string, id: number): Promise<number> {
+/** The id of one of the session's own notes, or a 404: another person's note doesn't exist for them. */
+async function ownNote(session: string | undefined, id: number): Promise<number> {
+  const { owner } = await sessionOf(session);
   const note = await db.query.notes.findFirst({ where: { id, owner } });
   if (!note) throw new HttpError(404, "not_found", "Note not found.");
   return note.id;
@@ -89,7 +90,7 @@ export const whoAmI = mutation({ access: "anyone", agents: false }, async ({ ses
 });
 
 export const listNotes = mutation({ access: "anyone", agents: false }, async ({ session, search }: { session?: string; search?: string }) => {
-  const owner = (await sessionOf(session)).owner;
+  const { owner } = await sessionOf(session);
   return await db.query.notes.findMany({
     where: { owner, body: { ilike: `%${search ?? ""}%` } },
     orderBy: { pinned: "desc", updatedAt: "desc" },
@@ -98,28 +99,28 @@ export const listNotes = mutation({ access: "anyone", agents: false }, async ({ 
 });
 
 export const createNote = mutation({ access: "anyone", agents: false }, async ({ session, body = "" }: { session?: string; body?: string }) => {
-  const owner = (await sessionOf(session)).owner;
+  const { owner } = await sessionOf(session);
   const [note] = await db.insert(notes).values({ owner, body, title: titleOf(body) }).returning();
   if (!note) throw new HttpError(500, "internal", "Could not save the note.");
   return note;
 });
 
 export const saveNote = mutation({ access: "anyone", agents: false }, async ({ session, id, body }: { session?: string; id: number; body: string }) => {
-  const mine = await own((await sessionOf(session)).owner, id);
+  const mine = await ownNote(session, id);
   const [note] = await db.update(notes).set({ body, title: titleOf(body) }).where({ id: mine }).returning();
   if (!note) throw new HttpError(404, "not_found", "Note not found.");
   return note;
 });
 
 export const pinNote = mutation({ access: "anyone", agents: false }, async ({ session, id, pinned }: { session?: string; id: number; pinned: boolean }) => {
-  const mine = await own((await sessionOf(session)).owner, id);
+  const mine = await ownNote(session, id);
   const [note] = await db.update(notes).set({ pinned }).where({ id: mine }).returning();
   if (!note) throw new HttpError(404, "not_found", "Note not found.");
   return note;
 });
 
 export const deleteNote = mutation({ access: "anyone", agents: false }, async ({ session, id }: { session?: string; id: number }) => {
-  const mine = await own((await sessionOf(session)).owner, id);
+  const mine = await ownNote(session, id);
   await db.delete(notes).where({ id: mine });
   return { ok: true };
 });

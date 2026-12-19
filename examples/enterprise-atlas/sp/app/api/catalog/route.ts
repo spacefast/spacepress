@@ -9,8 +9,5 @@ export async function GET(req: RouteRequest, { db }: RouteCtx) {
     orderBy: { downloads: "desc" },
     limit: limit > 0 && limit <= 50 ? limit : 12,
   });
-  return {
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ count: products.length, products }),
-  };
+  return Response.json({ count: products.length, products });
 }

@@ -7,6 +7,7 @@ export const metadata = { title: "Applause", description: "Cheer for the notes y
 export default async function Applause({ db }: PageProps) {
   const notes = await db.notes.list({ orderBy: { id: "desc" }, limit: 50 });
   const counts = await db.cheers.list({ limit: 500 });
+  const cheersByNote = new Map(counts.map((c) => [c.noteId, c.count]));
   return (
     <>
       <h1>Applause</h1>
@@ -14,7 +15,7 @@ export default async function Applause({ db }: PageProps) {
       <ul>
         {notes.map((note) => (
           <li>
-            <span>{note.title}</span> <CheerButton noteId={note.id} count={counts.find((c) => c.noteId === note.id)?.count ?? 0} />
+            <span>{note.title}</span> <CheerButton noteId={note.id} count={cheersByNote.get(note.id) ?? 0} />
           </li>
         ))}
       </ul>

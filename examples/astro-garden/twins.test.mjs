@@ -13,15 +13,16 @@
 //   node --test examples/astro-garden/twins.test.mjs
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
+import { chromiumPath } from "../../tests/differential/client/chromium.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../..");
@@ -71,6 +72,9 @@ async function serveStatic(root) {
 
 before(async () => {
   assert.ok(existsSync(bin), `build the compiler first (cargo build --bin spacepress), or set SP_BIN; ${bin} is missing`);
+  // The browser starts while the sites build. `after` closes it even when a step below fails.
+  const launching = chromium.launch({ executablePath: process.env.CHROMIUM || chromiumPath() });
+  launching.then((launched) => { browser = launched; }, () => {});
   const project = join(work, "garden");
   cpSync(join(repo, "examples/garden"), project, { recursive: true });
   first("build", project, "--quiet");
@@ -103,13 +107,7 @@ before(async () => {
 
   buildAstro();
   astro = await serveStatic(join(work, "astro/dist"));
-  let executablePath = process.env.CHROMIUM;
-  if (!executablePath) {
-    const cache = join(homedir(), ".cache/ms-playwright");
-    const shell = readdirSync(cache).filter((n) => n.startsWith("chromium_headless_shell-")).sort().reverse()[0];
-    executablePath = join(cache, shell, "chrome-headless-shell-linux64/chrome-headless-shell");
-  }
-  browser = await chromium.launch({ executablePath });
+  await launching;
 });
 
 after(async () => {
@@ -166,8 +164,7 @@ async function read(base) {
 }
 
 test("the SpacePress app and the Astro site render the same content with their own styles", async () => {
-  const { styles: nativeStyles, ...native } = await read(site.url);
-  const { styles: astroStyles, ...onAstro } = await read(astro.url);
+  const [{ styles: nativeStyles, ...native }, { styles: astroStyles, ...onAstro }] = await Promise.all([read(site.url), read(astro.url)]);
   assert.notEqual(nativeStyles.themeLink, null, "the native app must receive WordPress theme colors");
   assert.equal(nativeStyles.themeLink, "rgb(18, 102, 68)", "the active theme exposes the Site Editor value");
   assert.equal(nativeStyles.accent, nativeStyles.themeLink, "the native app inherits its active WordPress theme");

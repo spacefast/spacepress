@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, realpath, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { preloadFile } from "@pierre/diffs/ssr";
 
@@ -110,18 +110,12 @@ if (!build.success || build.outputs.length !== 1) {
 const notices = await Promise.all(["@pierre/diffs/LICENSE.md", "@pierre/trees/LICENSE.md", "@pierre/trees/NOTICE.md"]
   .map(async (path) => `${path}\n\n${await readFile(resolve(root, "node_modules", path), "utf8")}`));
 
+// The folder is all build output (git ignores it): start it over, so a removed or changed file's
+// old preview isn't published.
+await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
 await Promise.all([
   ...otherPreviews.map(({ filename, contents }) => writeFile(resolve(out, filename), contents)),
   writeFile(resolve(out, "licenses.txt"), notices.join("\n\n")),
 ]);
 await writeFile(resolve(out, "source.js"), await bundle.text());
-
-// An incremental build must stop publishing previews of files that changed or were removed.
-const current = new Set(otherPreviews.map(({ filename }) => filename));
-const generated = /^(?:preview-[0-9a-f]{16}|(?:javascript|css|json|markdown|shellscript)-[a-z0-9]{8})\.js$/;
-for (const entry of await readdir(out, { withFileTypes: true })) {
-  if (entry.isFile() && !current.has(entry.name) && (entry.name === "files.json" || generated.test(entry.name))) {
-    await unlink(resolve(out, entry.name));
-  }
-}

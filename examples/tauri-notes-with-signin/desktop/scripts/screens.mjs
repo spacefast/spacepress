@@ -19,6 +19,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const backend = resolve(desktop, "../backend");
@@ -28,11 +29,8 @@ const out = resolve(desktop, "dist");
 const settings = { ...process.env };
 const file = resolve(desktop, ".env.local");
 if (existsSync(file)) {
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    const at = line.indexOf("=");
-    if (at < 1 || line.trim().startsWith("#")) continue;
-    const name = line.slice(0, at).trim();
-    if (!settings[name]) settings[name] = line.slice(at + 1).trim().replace(/^["']|["']$/g, "");
+  for (const [name, value] of Object.entries(parseEnv(readFileSync(file, "utf8")))) {
+    if (!settings[name]) settings[name] = value;
   }
 }
 const spacepress = settings.SP_BIN ?? resolve(desktop, "../../../target/release/spacepress");

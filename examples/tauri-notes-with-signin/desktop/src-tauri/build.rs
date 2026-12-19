@@ -4,34 +4,28 @@
 //
 // None of them is a secret. They are compiled into the app, so a built app needs no environment.
 
-/// The Space's address, and the OAuth app's client ID.
-const REQUIRED: [&str; 2] = ["SPACE_NOTES_URL", "SPACE_NOTES_CLIENT_ID"];
-/// The OAuth app's redirect URL, when it is not `<SPACE_NOTES_URL>/callback`.
-const OPTIONAL: [&str; 1] = ["SPACE_NOTES_REDIRECT_URL"];
-
 fn main() {
     println!("cargo:rerun-if-changed=../.env.local");
     let file = std::fs::read_to_string("../.env.local").unwrap_or_default();
 
-    for name in REQUIRED.into_iter().chain(OPTIONAL) {
-        println!("cargo:rerun-if-env-changed={name}");
-        let value = std::env::var(name).ok().or_else(|| from_file(&file, name)).unwrap_or_default();
-        // The Space's address is written without its last slash, so paths can follow it. The
-        // redirect URL is left to the letter: it must equal the one registered on the OAuth app.
-        let value = if name == "SPACE_NOTES_URL" { value.trim().trim_end_matches('/') } else { value.trim() };
-        if value.is_empty() && REQUIRED.contains(&name) {
-            panic!(
-                "{name} is not set. Set it in the environment or in desktop/.env.local \
-                 (copy desktop/.env.example); the README lists the settings."
-            );
-        }
-        // The sign-in code and the session travel to the Space's address, so it is HTTPS. Plain
-        // HTTP is for a `spacepress dev` on this computer only.
-        if name == "SPACE_NOTES_URL" && !(value.starts_with("https://") || is_local(value)) {
-            panic!("{name} must be an https:// address, or http:// on localhost for local development: {value}");
-        }
-        println!("cargo:rustc-env={name}={value}");
+    // The Space's address is written without its last slash, so paths can follow it. The sign-in
+    // code and the session travel to it, so it is HTTPS. Plain HTTP is for a `spacepress dev` on
+    // this computer only.
+    let url = setting(&file, "SPACE_NOTES_URL");
+    let url = url.trim_end_matches('/');
+    require("SPACE_NOTES_URL", url);
+    if !(url.starts_with("https://") || is_local(url)) {
+        panic!("SPACE_NOTES_URL must be an https:// address, or http:// on localhost for local development: {url}");
     }
+    println!("cargo:rustc-env=SPACE_NOTES_URL={url}");
+
+    // The OAuth app's client ID, and its redirect URL when it is not `<SPACE_NOTES_URL>/callback`.
+    // The redirect URL is left to the letter: it must equal the one registered on the OAuth app.
+    let client_id = setting(&file, "SPACE_NOTES_CLIENT_ID");
+    require("SPACE_NOTES_CLIENT_ID", &client_id);
+    println!("cargo:rustc-env=SPACE_NOTES_CLIENT_ID={client_id}");
+    let redirect = setting(&file, "SPACE_NOTES_REDIRECT_URL");
+    println!("cargo:rustc-env=SPACE_NOTES_REDIRECT_URL={redirect}");
 
     // The shell's script for the window, which src/main.rs compiles in.
     println!("cargo:rerun-if-changed=../gen/native.js");
@@ -51,6 +45,22 @@ fn is_local(url: &str) -> bool {
         None => authority.split(':').next().unwrap_or_default(),
     };
     !authority.contains('@') && matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
+/// A setting from the environment, else from .env.local, trimmed; empty when neither has it.
+fn setting(file: &str, name: &str) -> String {
+    println!("cargo:rerun-if-env-changed={name}");
+    let value = std::env::var(name).ok().or_else(|| from_file(file, name));
+    value.unwrap_or_default().trim().to_string()
+}
+
+fn require(name: &str, value: &str) {
+    if value.is_empty() {
+        panic!(
+            "{name} is not set. Set it in the environment or in desktop/.env.local \
+             (copy desktop/.env.example); the README lists the settings."
+        );
+    }
 }
 
 /// `NAME=value` from an env file: one setting a line, `#` for comments, quotes optional.

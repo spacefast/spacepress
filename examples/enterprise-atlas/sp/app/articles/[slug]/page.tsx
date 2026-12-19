@@ -1,4 +1,5 @@
-import { Link, notFound, type PageProps } from "spacepress/app";
+import { notFound, type PageProps } from "spacepress/app";
+import { DetailCard } from "../../../components/Cards";
 
 export const prerender = true;
 
@@ -10,12 +11,5 @@ export async function metadata({ db, params }: PageProps<"/articles/[slug]">) {
 export default async function ItemPage({ db, params }: PageProps<"/articles/[slug]">) {
   const row = await db.articles.get({ slug: String(params.slug) });
   if (!row) notFound();
-  return (
-    <article className="atlas-card">
-      <p className="atlas-meta"><Link href="/articles">← Back to articles</Link></p>
-      <h1>{row.title}</h1>
-      {row.summary ? <p className="atlas-meta">{row.summary}</p> : null}
-      {row.body ? <div className="atlas-body">{row.body}</div> : null}
-    </article>
-  );
+  return <DetailCard back="/articles" backLabel="articles" title={row.title} meta={row.summary} body={row.body} />;
 }

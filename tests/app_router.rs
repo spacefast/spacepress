@@ -10844,6 +10844,39 @@ export default function Layout({ children }: LayoutProps) { return <main>{childr
     feeds.sort_unstable();
     assert_eq!(feeds, ["/comments/feed/", "/news.xml"], "{declared}");
     assert_eq!(declared["feedSlash"]["status"], 200, "{declared}");
+
+    // The error template throws after contributing a different font. Only the generic
+    // document's posts feed and the original route's font should reach the browser.
+    let retry = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig, extend } from "spacepress";
+export const posts = extend("posts", { comments: false });
+export default defineConfig({ name: "headretry", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"import "./fonts.css";
+export default function Home(): never { throw new Error("Page failed"); }"#,
+        ),
+        (
+            "sp/app/fonts.css",
+            "@font-face { font-family: Text; src: url(./text.woff2) }",
+        ),
+        ("sp/app/text.woff2", "text"),
+        (
+            "sp/app/error.tsx",
+            r#"export const metadata = { links: [{ rel: "alternate", href: "/error.xml", type: "application/rss+xml" }] };
+export default function Failed() { return <h1>Custom error</h1>; }"#,
+        ),
+    ]);
+    assert_eq!(retry["homeStatus"], 500, "{retry}");
+    assert_eq!(retry["genericError"], true, "{retry}");
+    assert_eq!(retry["rssHrefs"], serde_json::json!(["/feed/"]), "{retry}");
+    let fonts = retry["fontHrefs"].as_array().unwrap();
+    assert_eq!(fonts.len(), 1, "{retry}");
+    assert!(fonts[0].as_str().unwrap().ends_with(".woff2"), "{retry}");
+    assert!(!fonts[0].as_str().unwrap().ends_with("abandoned.woff2"), "{retry}");
 }
 
 #[test]

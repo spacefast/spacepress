@@ -100,6 +100,8 @@ final class AppRouter {
 	private ?string $template = BlockTemplates::PAGE;
 	/** @var array<string, ?string> templateFor() by path, for this request */
 	private array $templates = array();
+	/** Only the document that declares a replacement feed may hide the posts feed. */
+	private ?\Closure $hide_posts_feed = null;
 	/** The wp_head callback that prints the head's description, canonical and social tags in a block template. */
 	private ?\Closure $headTags = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	/** The wp_head callback that prints a block template's viewport meta tag ({@see viewport()}). */
@@ -1581,6 +1583,7 @@ final class AppRouter {
 		error_log( 'SpacePress page ' . ( $route['id'] ?? '?' ) . ' failed: ' . $error::class . ': ' . $error->getMessage() );
 		$file = $this->file( $route['error'] ?? null );
 		if ( null !== $file ) {
+			$restore_preloads = \SpacePress\Assets::preload_checkpoint();
 			try {
 				$layouts       = $this->layouts( $route );
 				$props         = new JsObject(
@@ -1592,6 +1595,12 @@ final class AppRouter {
 				[$head, $body] = Seam::asViewer( $viewer, fn (): array => $this->render( $file, $layouts, $props ) );
 				$this->document( 500, $head, $body );
 			} catch ( \Throwable $again ) {
+				// The generic document shares this request, but has its own metadata.
+				$restore_preloads();
+				$this->remove_template_head();
+				if ( null !== $this->hide_posts_feed ) {
+					remove_filter( 'feed_links_show_posts_feed', $this->hide_posts_feed );
+				}
 				error_log( 'SpacePress error page failed too: ' . $again->getMessage() );
 			}
 		}
@@ -2588,7 +2597,8 @@ final class AppRouter {
 			// A declared site feed replaces only core's posts link. Keep comments and contextual feeds.
 			if ( $has_native_posts && in_array( 'alternate', $relations, true ) && is_string( $link['type'] ?? null )
 				&& 0 === strcasecmp( trim( explode( ';', $link['type'], 2 )[0] ), feed_content_type() ) ) {
-				add_filter( 'feed_links_show_posts_feed', '__return_false' );
+				$this->hide_posts_feed ??= static fn (): bool => false;
+				add_filter( 'feed_links_show_posts_feed', $this->hide_posts_feed );
 			}
 		}
 		if ( ! $has_native_posts && ! $has_comments ) {
@@ -2736,13 +2746,8 @@ final class AppRouter {
 		}
 	}
 
-	/**
-	 * SpacePress's own document: under a classic theme, or when a block template can't place the page.
-	 *
-	 * @param array<string, mixed> $head
-	 */
-	private function plain( array $head, string $body, int $status ): never {
-		// A block template that couldn't place the page may have hooked its title and head tags.
+	/** Drop metadata callbacks when a template fails or cannot place the page. */
+	private function remove_template_head(): void {
 		remove_action( 'wp_head', '_block_template_render_title_tag', 1 );
 		if ( null !== $this->viewportTag ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
 			remove_action( 'wp_head', $this->viewportTag, 0 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
@@ -2750,6 +2755,15 @@ final class AppRouter {
 		if ( null !== $this->headTags ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			remove_action( 'wp_head', $this->headTags, 2 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
+	}
+
+	/**
+	 * SpacePress's own document: under a classic theme, or when a block template can't place the page.
+	 *
+	 * @param array<string, mixed> $head
+	 */
+	private function plain( array $head, string $body, int $status ): never {
+		$this->remove_template_head();
 		echo "<!DOCTYPE html>\n<html " . get_language_attributes() . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
 		self::viewport( $head );
 		echo '<title>' . esc_html( (string) $head['title'] ) . "</title>\n";

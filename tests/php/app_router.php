@@ -12,10 +12,23 @@ declare(strict_types=1);
 require __DIR__ . '/wp.php';
 
 if ( ( $argv[2] ?? null ) === 'head-hygiene' ) {
+	$fail_error_template = <<<'PHP'
+<?php
+add_filter('render_block_sp/page', static function (string $html): string {
+    static $failed = false;
+    if (!$failed && 500 === http_response_code()) {
+        $failed = true;
+        \SpacePress\Assets::enqueue([], [['file' => 'abandoned.woff2', 'type' => 'font/woff2']]);
+        throw new RuntimeException('The custom error template failed');
+    }
+    return $html;
+});
+PHP;
 	$site = wpSite(
 		'head',
 		array(
 			'wpContent' => $argv[1],
+			'muPlugins' => array( 'fail-error-template' => $fail_error_template ),
 		)
 	);
 	$site->actAs( null );
@@ -80,6 +93,7 @@ if ( ( $argv[2] ?? null ) === 'head-hygiene' ) {
 	echo json_encode(
 		array(
 			'homeStatus'    => $home['status'],
+			'genericError'  => str_contains( $home['body'], '<h1>Something went wrong.</h1>' ),
 			'rssHrefs'      => $rss_hrefs,
 			'fontHrefs'     => $font_hrefs,
 			'hasRsd'        => $has_rsd,

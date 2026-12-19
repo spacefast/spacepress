@@ -305,8 +305,6 @@ final class Comments {
 			'type'                      => 'comment',
 			'orderby'                   => 'comment_date_gmt',
 			'order'                     => 'ASC',
-			'number'                    => 500,
-			'no_found_rows'             => true,
 			'update_comment_meta_cache' => false,
 		);
 		$comments = get_comments( $args + array( 'status' => 'approve' ) );

@@ -656,6 +656,29 @@ final class Sql {
 	}
 
 	/**
+	 * Raw DB column values that project to `$val` under `$case_map`.
+	 *
+	 * For a pass-through `CASE` (`else === null`), a mapped output value `$val` is produced both by
+	 * its mapped raw value (`$map[$val]`) and by raw `$val` itself whenever `$val` is not remapped
+	 * by another `WHEN` branch.
+	 *
+	 * @param array{col: string, map: array<string, string>, else: ?string} $case_map
+	 * @return list<string>
+	 */
+	private static function case_map_raw_values( array $case_map, string $val ): array {
+		$map = $case_map['map'];
+		if ( ! isset( $map[ $val ] ) ) {
+			return array();
+		}
+		$vals = array( $map[ $val ] );
+		if ( null === $case_map['else'] && $val !== $map[ $val ] && ! in_array( $val, $map, true ) ) {
+			$vals[] = $val;
+		}
+
+		return $vals;
+	}
+
+	/**
 	 * Sargable comparison for a CASE-mapped status column (e.g. `wp_posts.post_status`).
 	 *
 	 * @param array{col: string, map: array<string, string>, else: ?string} $case_map
@@ -666,16 +689,21 @@ final class Sql {
 		$else = $case_map['else'];
 		if ( 'eq' === $op ) {
 			if ( isset( $map[ $val ] ) ) {
-				$db_val = $map[ $val ];
+				$db_vals = self::case_map_raw_values( $case_map, $val );
 				if ( $this->top_level ) {
 					$this->positive_status[ $alias ] = true;
-					if ( 'publish' === $db_val ) {
+					if ( array( 'publish' ) === $db_vals ) {
 						$this->published_only[ $alias ] = true;
 					}
 				}
-				$this->params[] = $db_val;
+				if ( 1 === count( $db_vals ) ) {
+					$this->params[] = $db_vals[0];
 
-				return "$raw = ?";
+					return "$raw = ?";
+				}
+				array_push( $this->params, ...$db_vals );
+
+				return "$raw IN (" . self::placeholders( $db_vals ) . ')';
 			}
 			if ( null !== $else && $val === $else ) {
 				$vals = array_values( $map );
@@ -687,9 +715,15 @@ final class Sql {
 			return '0 = 1';
 		}
 		if ( isset( $map[ $val ] ) ) {
-			$this->params[] = $map[ $val ];
+			$db_vals = self::case_map_raw_values( $case_map, $val );
+			if ( 1 === count( $db_vals ) ) {
+				$this->params[] = $db_vals[0];
 
-			return "$raw <> ?";
+				return "$raw <> ?";
+			}
+			array_push( $this->params, ...$db_vals );
+
+			return "$raw NOT IN (" . self::placeholders( $db_vals ) . ')';
 		}
 		if ( null !== $else && $val === $else ) {
 			$vals = array_values( $map );
@@ -816,7 +850,9 @@ final class Sql {
 			if ( null !== $else && $s === $else ) {
 				$has_else = true;
 			} elseif ( isset( $map[ $s ] ) ) {
-				$mapped[ $map[ $s ] ] = true;
+				foreach ( self::case_map_raw_values( $case_map, $s ) as $db_val ) {
+					$mapped[ $db_val ] = true;
+				}
 			}
 		}
 		$in_vals  = array_keys( $mapped );

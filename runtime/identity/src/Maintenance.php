@@ -10,7 +10,7 @@ final class Maintenance {
 	public function run(): void {
 		$cutoff    = time() - 86400;
 		$is_sqlite = $this->db->isSqlite();
-		foreach ( array( 'limits', 'challenges', 'codes', 'tokens' ) as $table ) {
+		foreach ( array( 'limits', 'challenges', 'codes' ) as $table ) {
 			if ( $is_sqlite ) {
 				$this->db->run(
 					"DELETE FROM {$this->db->prefix}{$table} WHERE id IN (SELECT id FROM {$this->db->prefix}{$table} WHERE expires_at<%d LIMIT 1000)",
@@ -22,6 +22,18 @@ final class Maintenance {
 					$cutoff,
 				);
 			}
+		}
+		// Keep expired refresh tokens as guest-inactivity evidence for SpacePress Guests::prune().
+		if ( $is_sqlite ) {
+			$this->db->run(
+				"DELETE FROM {$this->db->prefix}tokens WHERE id IN (SELECT id FROM {$this->db->prefix}tokens WHERE kind<>'refresh' AND expires_at<%d LIMIT 1000)",
+				$cutoff,
+			);
+		} else {
+			$this->db->run(
+				"DELETE FROM {$this->db->prefix}tokens WHERE kind<>'refresh' AND expires_at<%d LIMIT 1000",
+				$cutoff,
+			);
 		}
 		$endpoints = array();
 		foreach ( get_option( 'sp_identity_webhooks', array() ) as $endpoint ) {

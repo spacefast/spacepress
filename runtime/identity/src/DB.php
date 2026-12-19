@@ -182,10 +182,26 @@ final class DB {
 		return $this->depth > 0;
 	}
 	/**
-	 * Whether either Identity or an enclosing host transaction is currently open.
+	 * Zero-query check for an active transaction (Identity, host filter, or SQLite PDO).
+	 */
+	public function hasKnownTransaction(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match inTransaction naming.
+		if ( $this->depth > 0 ) {
+			return true;
+		}
+		if ( function_exists( 'apply_filters' ) && true === apply_filters( 'sp_identity_in_outer_transaction', null ) ) {
+			return true;
+		}
+		if ( $this->wp->dbh instanceof \PDO ) {
+			$pdo = method_exists( $this->wp->dbh, 'get_sqlite_pdo' ) ? $this->wp->dbh->get_sqlite_pdo() : $this->wp->dbh;
+			return $pdo instanceof \PDO && $pdo->inTransaction();
+		}
+		return false;
+	}
+	/**
+	 * Whether either Identity or an enclosing host/native SQL transaction is currently open.
 	 */
 	public function inAnyTransaction(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match inTransaction naming.
-		return $this->depth > 0 || ( function_exists( 'apply_filters' ) && true === apply_filters( 'sp_identity_in_outer_transaction', null ) );
+		return $this->depth > 0 || $this->outer_transaction();
 	}
 	/**
 	 * Invalidate cached account status immediately and again when the active transaction settles.
@@ -231,6 +247,10 @@ final class DB {
 			if ( is_bool( $host ) ) {
 				return $host;
 			}
+		}
+		if ( $this->wp->dbh instanceof \PDO ) {
+			$pdo = method_exists( $this->wp->dbh, 'get_sqlite_pdo' ) ? $this->wp->dbh->get_sqlite_pdo() : $this->wp->dbh;
+			return $pdo instanceof \PDO && $pdo->inTransaction();
 		}
 		if ( ! $this->isSqlite() && method_exists( $this->wp, 'db_server_info' ) && stripos( (string) $this->wp->db_server_info(), 'mariadb' ) !== false ) {
 			$suppress = $this->wp->suppress_errors( true );

@@ -53,10 +53,17 @@ final class Accounts {
 	 * @return list<array<string, mixed>>
 	 */
 	private function legacy_email_users( string $email ): array {
-		$sql = $this->db->isSqlite()
+		$sql  = $this->db->isSqlite()
 			? "SELECT ID FROM {$this->db->wp->users} WHERE user_email=%s COLLATE NOCASE LIMIT 2"
 			: "SELECT ID FROM {$this->db->wp->users} WHERE user_email=%s LIMIT 2";
-		return $this->db->rows( $sql, $email );
+		$rows = $this->db->rows( $sql, $email );
+		if ( array() !== $rows ) {
+			return $rows;
+		}
+		return $this->db->rows(
+			"SELECT ID FROM {$this->db->wp->users} WHERE LOWER(TRIM(user_email))=%s LIMIT 2",
+			$email,
+		);
 	}
 
 	public function owner( string $email ): int {
@@ -742,8 +749,8 @@ final class Accounts {
 		if ( $uid <= 0 ) {
 			return 'none';
 		}
-		$in_tx = $this->db->inAnyTransaction();
-		if ( ! $in_tx ) {
+		$known_tx = $this->db->hasKnownTransaction();
+		if ( ! $known_tx ) {
 			$cached = wp_cache_get( $uid, self::STATUS_CACHE_GROUP, false, $found );
 			if ( $found && is_string( $cached ) ) {
 				return $cached;
@@ -756,7 +763,7 @@ final class Accounts {
 		$status = $row ? (string) $row['status'] : 'none';
 		// Cache normal states (`active`, `none`); non-active states are queried live so storage
 		// outages fail closed instead of masking availability errors.
-		if ( ! $in_tx && in_array( $status, array( 'active', 'none' ), true ) ) {
+		if ( ! $known_tx && in_array( $status, array( 'active', 'none' ), true ) && ! $this->db->inAnyTransaction() ) {
 			wp_cache_set( $uid, $status, self::STATUS_CACHE_GROUP, 300 );
 		}
 		return $status;
@@ -772,10 +779,10 @@ final class Accounts {
 		if ( array() === $unique ) {
 			return array();
 		}
-		$results = array();
-		$missing = array();
-		$in_tx   = $this->db->inAnyTransaction();
-		if ( ! $in_tx ) {
+		$results  = array();
+		$missing  = array();
+		$known_tx = $this->db->hasKnownTransaction();
+		if ( ! $known_tx ) {
 			$cached = function_exists( 'wp_cache_get_multiple' )
 				? wp_cache_get_multiple( $unique, self::STATUS_CACHE_GROUP )
 				: array();
@@ -801,10 +808,11 @@ final class Accounts {
 			) {
 				$fetched[ (int) $row['wp_user_id'] ] = (string) $row['status'];
 			}
+			$can_cache = ! $known_tx && ! $this->db->inAnyTransaction();
 			foreach ( $missing as $uid ) {
 				$status          = $fetched[ $uid ] ?? 'none';
 				$results[ $uid ] = $status;
-				if ( ! $in_tx && in_array( $status, array( 'active', 'none' ), true ) ) {
+				if ( $can_cache && in_array( $status, array( 'active', 'none' ), true ) ) {
 					wp_cache_set( $uid, $status, self::STATUS_CACHE_GROUP, 300 );
 				}
 			}

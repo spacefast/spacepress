@@ -572,8 +572,9 @@ eq( 'Comments::moderate() approves commenter once they have an approved comment'
 [$thread, $thread_sql] = $capture_sql( static fn () => Comments::thread( $note_ids[0], $alice_id ) );
 eq( 'Comments::thread() returns approved comment', count( $thread ), 1 );
 check(
-	'Comments::thread() sets defensive LIMIT 500',
-	count( array_filter( $thread_sql, static fn ( string $q ): bool => str_contains( $q, 'LIMIT 0,500' ) || str_contains( $q, 'LIMIT 0, 500' ) || str_contains( $q, 'LIMIT 500' ) ) ) >= 1,
+	'Comments::thread() avoids comment meta cache priming without silently truncating threads',
+	count( array_filter( $thread_sql, static fn ( string $q ): bool => str_contains( $q, 'commentmeta' ) ) ) === 0
+		&& count( array_filter( $thread_sql, static fn ( string $q ): bool => str_contains( $q, 'LIMIT 0,500' ) || str_contains( $q, 'LIMIT 500' ) ) ) === 0,
 	$thread_sql
 );
 
@@ -630,6 +631,24 @@ CoreAccess::xmlrpcQuery( $xml_q );
 eq( 'CoreAccess::xmlrpcQuery() does not materialize permitted IDs into post__in', $xml_q->get( 'post__in' ), array() );
 $xml_posts = $xml_q->get_posts();
 eq( 'CoreAccess::xmlrpcQuery() SQL pushdown returns only 5 non-secret notes', count( $xml_posts ), 5 );
+
+// wp_get_recent_posts() (used by XML-RPC wp.getPosts) sets suppress_filters=true; CoreAccess must fall back to post__in.
+$xml_suppressed_q = new \WP_Query();
+$xml_suppressed_q->parse_query(
+	array(
+		'post_type'        => 'sp_notes',
+		'post_status'      => 'publish',
+		'posts_per_page'   => 3,
+		'suppress_filters' => true,
+	)
+);
+CoreAccess::xmlrpcQuery( $xml_suppressed_q );
+$xml_suppressed_posts = $xml_suppressed_q->get_posts();
+eq( 'CoreAccess::xmlrpcQuery() enforces readability before pagination when suppress_filters is true', count( $xml_suppressed_posts ), 3 );
+check(
+	'CoreAccess::xmlrpcQuery() with suppress_filters excludes secret notes',
+	count( array_filter( $xml_suppressed_posts, static fn ( \WP_Post $p ): bool => str_starts_with( $p->post_title, 'Secret' ) ) ) === 0
+);
 
 // ---------------------------------------------------------------------------
 // 11. Facade::revisions(), Retention::sweep(), RevisionVersions::recent()

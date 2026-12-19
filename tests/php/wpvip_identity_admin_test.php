@@ -298,6 +298,19 @@ eq( 'emailLogin never uses non-sargable LOWER(TRIM(user_email))', $lower_trim_qu
 $legacy_user_scans = array_values( array_filter( $email_login_queries, static fn ( string $q ): bool => str_contains( $q, $wpdb->users ) && str_contains( $q, 'user_email' ) && str_starts_with( ltrim( $q ), 'SELECT' ) ) );
 eq( 'emailLogin queries wp_users.user_email only once (no duplicate scan in claim())', count( $legacy_user_scans ), 1 );
 
+// Space-padded legacy user_email still resolves existing user instead of creating a duplicate.
+$spaced_email = "legacy_spaced_{$tag}@example.test";
+$spaced_uid   = wp_insert_user(
+	array(
+		'user_login'   => "legacy_spaced_{$tag}",
+		'user_pass'    => wp_generate_password( 24 ),
+		'user_email'   => $spaced_email,
+		'display_name' => 'Legacy Spaced',
+	)
+);
+$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->users} SET user_email=%s WHERE ID=%d", "  {$spaced_email}  ", $spaced_uid ) );
+eq( 'emailLogin resolves whitespace-padded legacy WP user instead of creating a new account', $accounts->emailLogin( $spaced_email ), $spaced_uid );
+
 // Status caching and invalidation.
 $alpha_id = $site->userId( 'alpha' );
 $beta_id  = $site->userId( 'beta' );
@@ -318,6 +331,20 @@ $accounts->suspend( $alpha_id, true );
 eq( 'Accounts::suspend(true) invalidates cached status immediately', $accounts->status( $alpha_id ), 'suspended' );
 $accounts->suspend( $alpha_id, false );
 eq( 'Accounts::suspend(false) restores active status', $accounts->status( $alpha_id ), 'active' );
+
+// Native outer SQL transaction rollback must not leave uncommitted active status in wp_cache.
+$accounts->suspend( $alpha_id, true );
+wp_cache_delete( $alpha_id, \SpacePress\Identity\Accounts::STATUS_CACHE_GROUP );
+$wpdb->query( 'BEGIN' );
+$db->run( "UPDATE {$db->prefix}accounts SET status='active' WHERE wp_user_id=%d", $alpha_id );
+$db->touchStatus( $alpha_id );
+eq( 'status() sees uncommitted active inside native outer SQL transaction', $accounts->status( $alpha_id ), 'active' );
+eq( 'statuses() sees uncommitted active inside native outer SQL transaction', $accounts->statuses( array( $alpha_id ) )[ $alpha_id ] ?? null, 'active' );
+$wpdb->query( 'ROLLBACK' );
+eq( 'status() returns suspended after native outer SQL rollback (not cached active)', $accounts->status( $alpha_id ), 'suspended' );
+eq( 'statuses() returns suspended after native outer SQL rollback (not cached active)', $accounts->statuses( array( $alpha_id ) )[ $alpha_id ] ?? null, 'suspended' );
+$accounts->suspend( $alpha_id, false );
+$accounts->status( $alpha_id );
 
 // Batch status loader.
 wp_cache_delete( $beta_id, \SpacePress\Identity\Accounts::STATUS_CACHE_GROUP );
@@ -547,6 +574,7 @@ $db->insert( 'limits', array( 'id' => hash( 'sha256', "new_lim_{$tag}" ), 'hits'
 $db->insert( 'codes', array( 'id' => "old_code_{$tag}", 'wp_user_id' => $alpha_id, 'session_id' => 's', 'client_id' => 'c', 'redirect_uri' => 'https://a.test/cb', 'code_challenge' => str_repeat( 'a', 43 ), 'scope' => 'openid', 'nonce' => str_repeat( 'n', 16 ), 'auth_time' => time(), 'expires_at' => $old_exp ) );
 $db->insert( 'codes', array( 'id' => "new_code_{$tag}", 'wp_user_id' => $alpha_id, 'session_id' => 's', 'client_id' => 'c', 'redirect_uri' => 'https://a.test/cb', 'code_challenge' => str_repeat( 'a', 43 ), 'scope' => 'openid', 'nonce' => str_repeat( 'n', 16 ), 'auth_time' => time(), 'expires_at' => $fresh_exp ) );
 $db->insert( 'tokens', array( 'id' => "old_tok_{$tag}", 'kind' => 'access', 'family' => 'f', 'wp_user_id' => $alpha_id, 'session_id' => 's', 'client_id' => 'c', 'scope' => 'openid', 'expires_at' => $old_exp ) );
+$db->insert( 'tokens', array( 'id' => "old_refresh_{$tag}", 'kind' => 'refresh', 'family' => 'f', 'wp_user_id' => $alpha_id, 'session_id' => 's', 'client_id' => 'c', 'scope' => 'openid', 'expires_at' => $old_exp ) );
 $db->insert( 'tokens', array( 'id' => "new_tok_{$tag}", 'kind' => 'access', 'family' => 'f', 'wp_user_id' => $alpha_id, 'session_id' => 's', 'client_id' => 'c', 'scope' => 'openid', 'expires_at' => $fresh_exp ) );
 
 $bad_ep  = 'ep-bad-' . $tag;
@@ -595,14 +623,15 @@ try {
 	update_option( 'sp_identity_webhooks', $saved_webhooks, false );
 }
 
-eq( 'Maintenance prunes expired limits/codes/tokens and retains live rows', array(
+eq( 'Maintenance prunes expired limits/codes/access tokens and retains live rows and refresh tokens', array(
 	$db->row( "SELECT id FROM {$db->prefix}limits WHERE id=%s", hash( 'sha256', "old_lim_{$tag}" ) ),
 	null !== $db->row( "SELECT id FROM {$db->prefix}limits WHERE id=%s", hash( 'sha256', "new_lim_{$tag}" ) ),
 	$db->row( "SELECT id FROM {$db->prefix}codes WHERE id=%s", "old_code_{$tag}" ),
 	null !== $db->row( "SELECT id FROM {$db->prefix}codes WHERE id=%s", "new_code_{$tag}" ),
 	$db->row( "SELECT id FROM {$db->prefix}tokens WHERE id=%s", "old_tok_{$tag}" ),
+	null !== $db->row( "SELECT id FROM {$db->prefix}tokens WHERE id=%s", "old_refresh_{$tag}" ),
 	null !== $db->row( "SELECT id FROM {$db->prefix}tokens WHERE id=%s", "new_tok_{$tag}" ),
-), array( null, true, null, true, null, true ) );
+), array( null, true, null, true, null, true, true ) );
 eq( 'Maintenance webhook requests use 5s timeout', array_values( array_unique( $hook_timeouts ) ), array( 5 ) );
 $down_calls = array_values( array_filter( $hook_calls, static fn ( string $c ): bool => 'down' === $c ) );
 $up_calls   = array_values( array_filter( $hook_calls, static fn ( string $c ): bool => 'up' === $c ) );
@@ -679,6 +708,18 @@ try {
 
 	$auto_data = sp_admin_get_theme_auto_updates_data( array( 'stylesheet' => $active_theme->get_stylesheet() ) );
 	check( 'sp_admin_get_theme_auto_updates_data returns autoupdate structure for active theme', is_array( $auto_data ) && array_key_exists( 'enabled', $auto_data ) && array_key_exists( 'supported', $auto_data ) );
+	$inactive_themes = array_values( array_filter( wp_get_themes(), static fn ( WP_Theme $t ): bool => $t->get_stylesheet() !== $active_theme->get_stylesheet() ) );
+	if ( array() !== $inactive_themes ) {
+		$inactive_slug = $inactive_themes[0]->get_stylesheet();
+		$prev_auto     = get_site_option( 'auto_update_themes', array() );
+		update_site_option( 'auto_update_themes', array( $inactive_slug ) );
+		try {
+			$inactive_auto = sp_admin_get_theme_auto_updates_data( array( 'stylesheet' => $inactive_slug ) );
+			eq( 'sp_admin_get_theme_auto_updates_data reports enabled=true for inactive theme with non-zero array key', $inactive_auto['enabled'] ?? null, true );
+		} finally {
+			update_site_option( 'auto_update_themes', $prev_auto );
+		}
+	}
 	eq( 'sp_admin_get_theme_auto_updates_data returns defaults for nonexistent theme', sp_admin_get_theme_auto_updates_data( array( 'stylesheet' => 'no-such-theme-xyz' ) ), array( 'enabled' => false, 'supported' => false, 'forced' => false ) );
 } finally {
 	remove_filter( 'pre_http_request', $theme_http_watch, 10 );

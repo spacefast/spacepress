@@ -723,7 +723,7 @@ final class CoreAccess {
 			return;
 		}
 		$viewer = self::viewer();
-		if ( \SpacePress\Extensions::constraintReadsSafe() ) {
+		if ( \SpacePress\Extensions::constraintReadsSafe() && ! $query->get( 'suppress_filters' ) ) {
 			$clauses = null === $viewer ? false : self::postClauses( $collection, 'read', $viewer );
 			if ( false === $clauses ) {
 				$query->set( 'post__in', array( 0 ) );

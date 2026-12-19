@@ -476,7 +476,7 @@ function sp_admin_get_theme_auto_updates_data( $theme ) {
 	require_once ABSPATH . 'wp-admin/includes/update.php';
 
 	$themes     = wp_prepare_themes_for_js( array( $theme_obj ) );
-	$theme_data = $themes[0] ?? null;
+	$theme_data = is_array( $themes ) && array() !== $themes ? reset( $themes ) : null;
 
 	if ( is_array( $theme_data ) && isset( $theme_data['autoupdate'] ) ) {
 		return $theme_data['autoupdate'];

@@ -1030,8 +1030,8 @@ foreach ( array( 'mysql' => Dialect::mysql(), 'sqlite' => Dialect::mysqlOnSqlite
 		static fn () => Sql::select( $commerce_schema, $c_store, 'products', array( 'where' => array( 'status' => 'trash' ) ), only: array( 'id' => true ) )
 	);
 	check(
-		"[$label] Commerce product status=published compiles to sargable post_status = ? and strips NOT IN",
-		str_contains( $q_prod_pub['sql'], 't0.post_status = ?' ) && ! str_contains( $q_prod_pub['sql'], 'CASE' ) && ! str_contains( $q_prod_pub['sql'], 'NOT IN' ) && array( 'publish' ) === $q_prod_pub['params'],
+		"[$label] Commerce product status=published compiles to sargable post_status IN (?, ?) (publish + published)",
+		str_contains( $q_prod_pub['sql'], 't0.post_status IN (?, ?)' ) && ! str_contains( $q_prod_pub['sql'], 'CASE' ) && ! str_contains( $q_prod_pub['sql'], 'NOT IN' ) && array( 'publish', 'published' ) === $q_prod_pub['params'],
 		$q_prod_pub
 	);
 	check(
@@ -1040,8 +1040,8 @@ foreach ( array( 'mysql' => Dialect::mysql(), 'sqlite' => Dialect::mysqlOnSqlite
 		$q_prod_draft
 	);
 	check(
-		"[$label] Commerce product status IN (published, draft) compiles to sargable post_status IN (?, ?)",
-		str_contains( $q_prod_in['sql'], 't0.post_status IN (?, ?)' ) && array( 'publish', 'draft' ) === $q_prod_in['params'],
+		"[$label] Commerce product status IN (published, draft) compiles to sargable post_status IN (?, ?, ?)",
+		str_contains( $q_prod_in['sql'], 't0.post_status IN (?, ?, ?)' ) && array( 'publish', 'published', 'draft' ) === $q_prod_in['params'],
 		$q_prod_in
 	);
 	check(
@@ -1062,22 +1062,24 @@ foreach ( array( 'mysql' => Dialect::mysql(), 'sqlite' => Dialect::mysqlOnSqlite
 }
 
 // Executable SQLite behavioral verification of pass-through Commerce product status filters.
-$sqlite_commerce = new CommerceStore( $conn, $commerce_schema, new WpTableStore( $conn, $commerce_schema, Dialect::mysqlOnSqlite() ) );
-$prod_pub_id     = (int) wp_insert_post( array( 'post_type' => 'product', 'post_title' => 'Prod Pub', 'post_status' => 'publish' ) );
-$prod_draft_id   = (int) wp_insert_post( array( 'post_type' => 'product', 'post_title' => 'Prod Draft', 'post_status' => 'draft' ) );
-$prod_custom_id  = (int) wp_insert_post( array( 'post_type' => 'product', 'post_title' => 'Prod Custom', 'post_status' => 'wc-custom' ) );
-$prod_trash_id   = (int) wp_insert_post( array( 'post_type' => 'product', 'post_title' => 'Prod Trash', 'post_status' => 'trash' ) );
-$run_prod_ids    = static function ( array $where, bool $with_trash = false ) use ( $conn, $commerce_schema, $sqlite_commerce ): array {
+$sqlite_commerce     = new CommerceStore( $conn, $commerce_schema, new WpTableStore( $conn, $commerce_schema, Dialect::mysqlOnSqlite() ) );
+$prod_pub_id         = (int) wp_insert_post( array( 'post_type' => 'product', 'post_title' => 'Prod Pub', 'post_status' => 'publish' ) );
+$prod_published_id   = (int) wp_insert_post( array( 'post_type' => 'product', 'post_title' => 'Prod Published', 'post_status' => 'published' ) );
+$prod_draft_id       = (int) wp_insert_post( array( 'post_type' => 'product', 'post_title' => 'Prod Draft', 'post_status' => 'draft' ) );
+$prod_custom_id      = (int) wp_insert_post( array( 'post_type' => 'product', 'post_title' => 'Prod Custom', 'post_status' => 'wc-custom' ) );
+$prod_trash_id       = (int) wp_insert_post( array( 'post_type' => 'product', 'post_title' => 'Prod Trash', 'post_status' => 'trash' ) );
+$run_prod_ids        = static function ( array $where, bool $with_trash = false ) use ( $conn, $commerce_schema, $sqlite_commerce ): array {
 	$compile = static fn () => Sql::select( $commerce_schema, $sqlite_commerce, 'products', array( 'where' => $where, 'orderBy' => array( 'id' => 'asc' ) ), only: array( 'id' => true ) );
 	$q       = $with_trash ? $sqlite_commerce->withTrash( $compile ) : $compile();
 
 	return array_map( 'intval', array_column( $conn->run( $q['sql'], $q['params'] ), 'id' ) );
 };
 eq( "executable product status='' matches 0 rows (never matches custom/trash)", $run_prod_ids( array( 'status' => '' ) ), array() );
-eq( "executable product status!='' keeps publish, draft, and custom statuses", $run_prod_ids( array( 'status' => array( 'ne' => '' ) ) ), array( $prod_pub_id, $prod_draft_id, $prod_custom_id ) );
+eq( "executable product status!='' keeps publish, published, draft, and custom statuses", $run_prod_ids( array( 'status' => array( 'ne' => '' ) ) ), array( $prod_pub_id, $prod_published_id, $prod_draft_id, $prod_custom_id ) );
 eq( "executable product status='trash' under withTrash returns trashed product", $run_prod_ids( array( 'status' => 'trash' ), true ), array( $prod_trash_id ) );
-eq( "executable product status='published' returns only published product", $run_prod_ids( array( 'status' => 'published' ) ), array( $prod_pub_id ) );
-eq( "executable product status IN (published, draft) returns both", $run_prod_ids( array( 'status' => array( 'in' => array( 'published', 'draft' ) ) ) ), array( $prod_pub_id, $prod_draft_id ) );
+eq( "executable product status='published' returns both raw publish and raw published products", $run_prod_ids( array( 'status' => 'published' ) ), array( $prod_pub_id, $prod_published_id ) );
+eq( "executable product status!='published' excludes both raw publish and raw published products", $run_prod_ids( array( 'status' => array( 'ne' => 'published' ) ) ), array( $prod_draft_id, $prod_custom_id ) );
+eq( "executable product status IN (published, draft) returns publish, published, and draft", $run_prod_ids( array( 'status' => array( 'in' => array( 'published', 'draft' ) ) ) ), array( $prod_pub_id, $prod_published_id, $prod_draft_id ) );
 
 // ================================================================ 14. WpFiles::probe() 3-second timeout
 

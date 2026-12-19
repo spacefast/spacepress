@@ -108,6 +108,9 @@ final class AppRouter {
 	private array $templates = array();
 	/** Only the document that declares a replacement feed may hide the posts feed. */
 	private ?\Closure $hide_posts_feed = null;
+
+	/** Whether the page's own icon links replaced WordPress's site icon. */
+	private bool $own_icons = false;
 	/** The wp_head callback that prints the head's description, canonical and social tags in a block template. */
 	private ?\Closure $headTags = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	/** The wp_head callback that prints a block template's viewport meta tag ({@see viewport()}). */
@@ -1662,6 +1665,10 @@ final class AppRouter {
 						remove_filter( 'feed_links_show_posts_feed', $this->hide_posts_feed );
 						$this->hide_posts_feed = null;
 					}
+					if ( $this->own_icons ) {
+						add_action( 'wp_head', 'wp_site_icon', 99 );
+						$this->own_icons = false;
+					}
 					if ( $index < $last ) {
 						error_log( 'SpacePress error layout failed, falling back to root layout: ' . $again->getMessage() );
 					} else {
@@ -2664,6 +2671,11 @@ final class AppRouter {
 			$relations = preg_split( '/[\x09\x0a\x0c\x0d ]+/', strtolower( $link['rel'] ), -1, PREG_SPLIT_NO_EMPTY );
 			if ( in_array( 'preload', $relations, true ) && is_string( $link['as'] ?? null ) && 'font' === strtolower( $link['as'] ) ) {
 				\SpacePress\Assets::disable_auto_font_preload();
+			}
+			// A page that declares its own icons owns them: WordPress's site icon would repeat them.
+			if ( array() !== array_intersect( array( 'icon', 'apple-touch-icon', 'apple-touch-icon-precomposed' ), $relations ) ) {
+				// Only what this page took away comes back if it fails (a plugin may have unhooked it).
+				$this->own_icons = remove_action( 'wp_head', 'wp_site_icon', 99 ) || $this->own_icons;
 			}
 			// A declared site feed replaces only core's posts link. Keep comments and contextual feeds.
 			if ( $has_native_posts && in_array( 'alternate', $relations, true ) && is_string( $link['type'] ?? null )

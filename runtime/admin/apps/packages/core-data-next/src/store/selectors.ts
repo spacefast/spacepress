@@ -1,5 +1,7 @@
 import type { FieldCollection, State, ViewConfig } from './types';
-import { getViewConfigStateKey } from './utils';
+import { getEntityStateKey } from './utils';
+
+const EMPTY_COLLECTIONS: never[] = [];
 
 /**
  * Selector to get field collections for a specific entity kind and name.
@@ -14,8 +16,10 @@ export function getEntityFieldCollections< T >(
 	kind: string,
 	name: string
 ): FieldCollection< T >[] {
-	const key = `${ kind }-${ name }`;
-	return state.fieldCollections[ key ] || [];
+	return (
+		state.fieldCollections[ getEntityStateKey( kind, name ) ] ||
+		EMPTY_COLLECTIONS
+	);
 }
 
 /**
@@ -53,6 +57,5 @@ export function getEntityViewConfig(
 	name: string,
 	variant?: string | null
 ): ViewConfig | null {
-	const key = getViewConfigStateKey( kind, name, variant );
-	return state.viewConfigs[ key ] || null;
+	return state.viewConfigs[ getEntityStateKey( kind, name, variant ) ] || null;
 }

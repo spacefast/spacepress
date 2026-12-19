@@ -259,7 +259,7 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 	}
 
 	/**
-	 * Mirrors client-side getTemplateSlug utility.
+	 * Template slug for a post: `page-<slug>` or `single-<type>-<slug>`, by type when no slug.
 	 *
 	 * @param string $post_type Post type.
 	 * @param string $post_slug Post slug.
@@ -275,7 +275,7 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 	}
 
 	/**
-	 * Mirrors client-side normalizePageId utility.
+	 * Normalizes a page ID to a string, or null for empty and zero values.
 	 *
 	 * @param mixed $value Value to normalize.
 	 * @return string|null Normalized page ID or null.

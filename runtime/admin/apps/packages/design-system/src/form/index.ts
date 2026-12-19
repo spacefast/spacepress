@@ -1,7 +1,6 @@
 export * from './primitives';
 
 // Controls
-export * from './autocomplete-control';
 export * from './checkbox-control';
 export * from './input-control';
 export * from './radio-group-control';

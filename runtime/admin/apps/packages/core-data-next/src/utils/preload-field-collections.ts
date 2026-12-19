@@ -1,3 +1,4 @@
+import { resolveSelect } from '@wordpress/data';
 import { store } from '../store';
 import type { FieldCollection } from '../store/types';
 
@@ -13,8 +14,6 @@ export async function preloadFieldCollections(
 	kind: string,
 	name: string
 ): Promise< void > {
-	const { resolveSelect } = await import( '@wordpress/data' );
-
 	// SpacePress, resolve the field collections data
 	const collections = ( await resolveSelect(
 		store

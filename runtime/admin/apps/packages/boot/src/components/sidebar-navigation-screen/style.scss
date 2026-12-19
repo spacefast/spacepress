@@ -27,15 +27,3 @@
 		color: var( --wpds-color-foreground-content-neutral );
 	}
 }
-
-.spacepress-admin-sidebar-navigation-screen__actions {
-	display: flex;
-	flex-shrink: 0;
-}
-
-.spacepress-admin-sidebar-navigation-screen__content
-	.block-editor-list-view-block-select-button {
-	cursor: grab;
-	padding: variables.$grid-unit-10 variables.$grid-unit-10
-		variables.$grid-unit-10 0;
-}

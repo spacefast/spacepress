@@ -57,27 +57,9 @@ function Dashboard( {
 	// Sync staging with committed when committed changes externally
 	useEffect( () => setStagingLayout( committedLayout ), [ committedLayout ] );
 
-	// Helper to check if two layouts differ
-	const hasLayoutChanges = useCallback(
-		(
-			layoutA: DashboardWidget< unknown >[],
-			layoutB: DashboardWidget< unknown >[]
-		) => {
-			// Quick check based on length
-			if ( layoutA?.length !== layoutB?.length ) {
-				return true;
-			}
-
-			return layoutA?.some(
-				( item, i ) => ! fastDeepEqual( item, layoutB?.[ i ] )
-			);
-		},
-		[]
-	);
-
 	const isDirty = useMemo(
-		() => hasLayoutChanges( committedLayout, stagingLayout ),
-		[ committedLayout, stagingLayout, hasLayoutChanges ]
+		() => ! fastDeepEqual( committedLayout, stagingLayout ),
+		[ committedLayout, stagingLayout ]
 	);
 
 	const startCustomization = useCallback( () => setEditMode( true ), [] );
@@ -89,13 +71,13 @@ function Dashboard( {
 
 	const syncLayout = useCallback(
 		( layout: DashboardWidget< unknown >[] ) => {
-			if ( ! hasLayoutChanges( committedLayout, layout ) ) {
+			if ( fastDeepEqual( committedLayout, layout ) ) {
 				return;
 			}
 
 			onChange( layout, { source: 'direct' } );
 		},
-		[ committedLayout, onChange, hasLayoutChanges ]
+		[ committedLayout, onChange ]
 	);
 
 	const syncStaging = useCallback( () => {

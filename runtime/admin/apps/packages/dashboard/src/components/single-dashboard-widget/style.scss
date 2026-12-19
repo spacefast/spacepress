@@ -78,15 +78,6 @@
 	color: var( --wpds-color-foreground-content-neutral-weak );
 }
 
-.spacepress-admin-dashboard-widget-actions {
-	position: absolute;
-	top: variables.$grid-unit-10;
-	right: variables.$grid-unit-10;
-	padding: variables.$grid-unit-10;
-	z-index: 1;
-	box-sizing: border-box;
-}
-
 .spacepress-admin-dashboard-widget__info-icon {
 	color: var( --wpds-color-foreground-content-neutral-weak );
 	display: flex;

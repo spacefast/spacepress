@@ -2,6 +2,10 @@ import clsx from 'clsx';
 import { forwardRef } from 'react';
 import { __ } from '@wordpress/i18n';
 import * as Combobox from '../combobox';
+import {
+	CreatableList,
+	useItemsWithCreatable,
+} from '../combobox/creatable-list';
 import { InputLayout } from '../input-layout';
 import { Stack } from '../../../stack';
 import focusStyles from '../../../utils/css/focus.module.css';
@@ -33,11 +37,10 @@ export const SearchableChipSelect = forwardRef<
 	},
 	ref
 ) {
+	const allItems = useItemsWithCreatable( items, creatableItem );
 	return (
 		<Combobox.Root
-			items={
-				! creatableItem ? items : [ ...( items ?? [] ), creatableItem ]
-			}
+			items={ allItems }
 			multiple
 			disabled={ disabled }
 			{ ...restProps }
@@ -98,41 +101,12 @@ export const SearchableChipSelect = forwardRef<
 			</Combobox.Chips>
 
 			<Combobox.Popup>
-				<Combobox.Empty>{ emptyContent }</Combobox.Empty>
-				<Combobox.List>
-					<Combobox.ListBody>
-						<Combobox.Collection>
-							{ ( item: Item, ...args ) => {
-								if ( item.value === creatableItem?.value ) {
-									return null;
-								}
-								if ( children ) {
-									return children( item, ...args );
-								}
-								return (
-									<Combobox.Item
-										key={ item.value }
-										value={ item }
-										disabled={ item.disabled }
-									>
-										{ item.label }
-									</Combobox.Item>
-								);
-							} }
-						</Combobox.Collection>
-					</Combobox.ListBody>
-					{ creatableItem && (
-						<Combobox.ListFooter>
-							<Combobox.Item
-								variant="creatable"
-								value={ creatableItem }
-								disabled={ creatableItem.disabled }
-							>
-								{ creatableItem.label }
-							</Combobox.Item>
-						</Combobox.ListFooter>
-					) }
-				</Combobox.List>
+				<CreatableList
+					creatableItem={ creatableItem }
+					emptyContent={ emptyContent }
+				>
+					{ children }
+				</CreatableList>
 			</Combobox.Popup>
 		</Combobox.Root>
 	);

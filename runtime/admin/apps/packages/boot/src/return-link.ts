@@ -1,4 +1,4 @@
-import { isEmbedded } from './embed';
+import { isEmbedded, relativeHref } from './embed';
 import { siteConfig } from './site';
 
 const HISTORY_STATE_KEY = 'spAdminReturnPath';
@@ -60,6 +60,18 @@ function adminPrefixes(): string[] {
 	return prefixes;
 }
 
+function isAdminPath( canonical: string ): boolean {
+	return adminPrefixes().some( ( prefix ) =>
+		isWithinPrefix( canonical, prefix )
+	);
+}
+
+function stateRecord( state: unknown ): Record< string, unknown > {
+	return state && typeof state === 'object'
+		? ( state as Record< string, unknown > )
+		: {};
+}
+
 /**
  * Validates a relative live-site path passed via `?return=/posts/hello`.
  * Rejects protocol-relative URLs, backslashes, control/whitespace characters,
@@ -96,13 +108,7 @@ export function parseReturnPath( value: unknown ): string | null {
 	) {
 		return null;
 	}
-	const canonical = canonicalizePath( decoded );
-	for ( const prefix of adminPrefixes() ) {
-		if ( isWithinPrefix( canonical, prefix ) ) {
-			return null;
-		}
-	}
-	return trimmed;
+	return isAdminPath( canonicalizePath( decoded ) ) ? null : trimmed;
 }
 
 function readReturnFromSearch( search: string ): string | null {
@@ -124,13 +130,7 @@ function readReturnFromSearch( search: string ): string | null {
 }
 
 function readHistoryReturnPath(): string | null {
-	const state: unknown = window.history.state;
-	if ( ! state || typeof state !== 'object' ) {
-		return null;
-	}
-	return parseReturnPath(
-		( state as Record< string, unknown > )[ HISTORY_STATE_KEY ]
-	);
+	return parseReturnPath( stateRecord( window.history.state )[ HISTORY_STATE_KEY ] );
 }
 
 /** Returns a history state object carrying the active return path (if any). */
@@ -138,35 +138,25 @@ export function withReturnPathState(
 	state: unknown,
 	path: string | null = currentReturnPath
 ): unknown {
-	if ( ! path || isEmbedded() ) {
+	if ( ! path ) {
 		return state;
 	}
-	const existing =
-		state && typeof state === 'object'
-			? ( state as Record< string, unknown > )
-			: {};
-	return { ...existing, [ HISTORY_STATE_KEY ]: path };
+	return { ...stateRecord( state ), [ HISTORY_STATE_KEY ]: path };
 }
 
 /** Stamps the active return path into the current browser history entry. */
 export function stampReturnPathInHistory(
 	path: string | null = currentReturnPath
 ): void {
-	if ( ! path || isEmbedded() ) {
+	if ( ! path ) {
 		return;
 	}
 	try {
-		const existing =
-			window.history.state && typeof window.history.state === 'object'
-				? ( window.history.state as Record< string, unknown > )
-				: {};
-		if ( existing[ HISTORY_STATE_KEY ] === path ) {
+		const state: unknown = window.history.state;
+		if ( stateRecord( state )[ HISTORY_STATE_KEY ] === path ) {
 			return;
 		}
-		window.history.replaceState(
-			{ ...existing, [ HISTORY_STATE_KEY ]: path },
-			''
-		);
+		window.history.replaceState( withReturnPathState( state, path ), '' );
 	} catch {
 		// Ignore history restrictions in sandboxed environments.
 	}
@@ -216,12 +206,7 @@ export function resolveReturnHref(
 			return fallback;
 		}
 		const canonical = canonicalizePath( safeDecodePath( resolved.pathname ) );
-		for ( const prefix of adminPrefixes() ) {
-			if ( isWithinPrefix( canonical, prefix ) ) {
-				return fallback;
-			}
-		}
-		return resolved.href;
+		return isAdminPath( canonical ) ? fallback : resolved.href;
 	} catch {
 		return fallback;
 	}
@@ -234,5 +219,5 @@ export function withoutReturnQuery( href: string ): string {
 		return href;
 	}
 	url.searchParams.delete( 'return' );
-	return `${ url.pathname }${ url.search }${ url.hash }`;
+	return relativeHref( url );
 }

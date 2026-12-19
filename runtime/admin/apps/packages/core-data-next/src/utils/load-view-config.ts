@@ -1,3 +1,4 @@
+import { resolveSelect } from '@wordpress/data';
 import { store } from '../store';
 import type { ViewConfig } from '../store/types';
 
@@ -15,7 +16,5 @@ export async function loadViewConfig(
 	name: string,
 	variant?: string
 ): Promise< ViewConfig | null > {
-	const { resolveSelect } = await import( '@wordpress/data' );
-
 	return resolveSelect( store ).getEntityViewConfig( kind, name, variant );
 }

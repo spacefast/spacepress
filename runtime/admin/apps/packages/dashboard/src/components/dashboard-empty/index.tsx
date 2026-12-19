@@ -1,15 +1,8 @@
 import { EmptyState } from '@spacepress-admin/design-system';
 import { __ } from '@wordpress/i18n';
-import { useDashboardContext } from '../dashboard/context';
 import { emptyDashboardIcon } from './empty-state-icon';
 
 export function DashboardEmpty() {
-	const { dashboardWidgets } = useDashboardContext();
-
-	if ( dashboardWidgets.length > 0 ) {
-		return null;
-	}
-
 	return (
 		<EmptyState.Root>
 			<EmptyState.Icon icon={ emptyDashboardIcon } />

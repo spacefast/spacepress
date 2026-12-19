@@ -5,68 +5,52 @@ import {
 	type DirtyEntityRecord,
 	getNoticeFromSettledResults,
 	saveDirtyEntitiesSettled,
-	unlock,
-	useDirtyEntityRecords,
-	useEntityValidity,
+	useBlocker,
+	useRouter,
 } from '@spacepress-admin/admin-toolkit';
 import { Button, Icon } from '@wordpress/ui';
 import { Dialog } from '@spacepress-admin/design-system';
 import { store as coreStore } from '@wordpress/core-data';
-import { useDispatch, useRegistry } from '@wordpress/data';
+import { useDispatch, useRegistry, useSelect } from '@wordpress/data';
 import { doAction } from '@wordpress/hooks';
 import { __ } from '@wordpress/i18n';
 import { error as errorIcon } from '@wordpress/icons';
 import { store as noticesStore } from '@wordpress/notices';
-import { privateApis } from '@wordpress/route';
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage } from '../../error-message';
+import { useUnsavedChanges } from '../../use-unsaved-changes';
 
-type RouteLocation = {
-	pathname: string;
-};
-
-type RouteBlocker = {
-	status: string;
-	proceed: () => void;
-	reset?: () => void;
-};
-
-type RouteSubscription = {
-	subscribe: ( event: 'onResolved', callback: () => void ) => () => void;
-};
-
-type RoutePrivateApis = {
-	useBlocker: ( options: {
-		shouldBlockFn: ( args: {
-			current: RouteLocation;
-			next: RouteLocation;
-		} ) => boolean;
-		withResolver: boolean;
-		enableBeforeUnload: boolean;
-	} ) => RouteBlocker | void;
-	useRouter: () => RouteSubscription;
-};
-
-function getRoutePrivateApis(): RoutePrivateApis {
-	return unlock( privateApis ) as unknown as RoutePrivateApis;
-}
-
-const { useBlocker, useRouter } = getRoutePrivateApis();
+const SAVE_ERROR_NOTICE = {
+	type: 'snackbar',
+	id: 'spacepress-admin-unsaved-changes-save-error',
+} as const;
 
 export default function UnsavedChangesModal() {
 	const router = useRouter();
 	const registry = useRegistry();
-	const { isEntityValid: entityValid, documentChanges } = useEntityValidity();
-	const isEntityValid = entityValid && (documentChanges?.valid ?? true);
+	const {
+		isValid: isEntityValid,
+		isDirty: hasUnsavedChanges,
+		documentChanges,
+		dirtyEntityRecords: entityRecords,
+	} = useUnsavedChanges();
 	const { clearEntityRecordEdits } = useDispatch( coreStore );
 	const { createErrorNotice } = useDispatch( noticesStore );
-	const { dirtyEntityRecords: entityRecords, isSaving } =
-		useDirtyEntityRecords();
+	const isSaving = useSelect(
+		( select ) =>
+			entityRecords.some( ( record ) =>
+				select( coreStore ).isSavingEntityRecord(
+					record.kind,
+					record.name,
+					record.key
+				)
+			),
+		[ entityRecords ]
+	);
 	const [ isPendingSave, setIsPendingSave ] = useState( false );
 	const isPendingSaveRef = useRef( false );
 	const shouldClearOnNavigationRef = useRef( false );
 	const recordsToClearRef = useRef< DirtyEntityRecord[] >( entityRecords );
-	const hasUnsavedChanges = entityRecords.length > 0 || Boolean(documentChanges?.dirty) || !isEntityValid;
 	const changesRef = useRef(hasUnsavedChanges);
 	changesRef.current = hasUnsavedChanges;
 	const isSaveInFlight = isPendingSave || isSaving || Boolean(documentChanges?.saving);
@@ -81,7 +65,7 @@ export default function UnsavedChangesModal() {
 	};
 
 	useEffect( () => {
-		const unsubscribe = router.subscribe( 'onResolved', () => {
+		return router.subscribe( 'onResolved', () => {
 			if ( ! shouldClearOnNavigationRef.current ) {
 				return;
 			}
@@ -101,10 +85,6 @@ export default function UnsavedChangesModal() {
 			shouldClearOnNavigationRef.current = false;
 			recordsToClearRef.current = [];
 		} );
-
-		return () => {
-			unsubscribe();
-		};
 	}, [ clearEntityRecordEdits, router ] );
 
 	const modalTitle = isEntityValid
@@ -127,12 +107,16 @@ export default function UnsavedChangesModal() {
 		? __( 'Save changes', 'spacepress-admin' )
 		: __( 'Continue editing', 'spacepress-admin' );
 
+	const showSaveError = ( message: string ) =>
+		void createErrorNotice( message, {
+			...SAVE_ERROR_NOTICE,
+			icon: <Icon icon={ errorIcon } />,
+		} );
+
 	const closeDialog = () => {
 		shouldClearOnNavigationRef.current = false;
 		recordsToClearRef.current = [];
-		if ( typeof blocker.reset === 'function' ) {
-			blocker.reset();
-		}
+		blocker.reset?.();
 	};
 
 	return blocker.status === 'blocked' ? (
@@ -221,23 +205,14 @@ export default function UnsavedChangesModal() {
 								} );
 
 								if ( notice.kind === 'error' ) {
-									void createErrorNotice( notice.message, {
-										icon: <Icon icon={ errorIcon } />,
-										type: 'snackbar',
-										id: 'spacepress-admin-unsaved-changes-save-error',
-									} );
+									showSaveError( notice.message );
 								}
 							} catch ( error: unknown ) {
-								void createErrorNotice(
+								showSaveError(
 									errorMessage(
 										error,
 										__( 'Unable to save changes.', 'spacepress-admin' )
-									),
-									{
-										icon: <Icon icon={ errorIcon } />,
-										type: 'snackbar',
-										id: 'spacepress-admin-unsaved-changes-save-error',
-									}
+									)
 								);
 							} finally {
 								isPendingSaveRef.current = false;

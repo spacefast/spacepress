@@ -1,4 +1,3 @@
-import { MediaLoading } from '../../../packages/boot/src/media-loading';
 import { useFeaturedMedia } from './use-featured-media';
 import type { Post } from '@wordpress/core-data';
 import type { DataViewRenderFieldProps } from '@spacepress-admin/dataviews';
@@ -6,10 +5,9 @@ import type { DataViewRenderFieldProps } from '@spacepress-admin/dataviews';
 export const FeaturedImageView = ({ item, config }: DataViewRenderFieldProps<Post>) => {
 	const mediaId = item.featured_media;
 
-	const { media, resource } = useFeaturedMedia(mediaId);
+	const media = useFeaturedMedia(mediaId);
+	const url = media?.source_url;
 
-	if (resource.kind !== 'ready') return <MediaLoading resource={resource} />;
-	const url = resource.url;
 	if (url) {
 		return (
 			<img

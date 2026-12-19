@@ -34,7 +34,7 @@ export async function preloadSitemapData(): Promise< void > {
 /**
  * Get all post types that should be shown in the UI
  */
-export function getAvailablePostTypes(): PostTypeInfo[] {
+function getAvailablePostTypes(): PostTypeInfo[] {
 	try {
 		const coreSelect = select( CORE_STORE ) as any;
 		const postTypes = coreSelect?.getPostTypes?.( {
@@ -64,6 +64,33 @@ export function getAvailablePostTypes(): PostTypeInfo[] {
 	}
 }
 
+// Route patterns expanded once per post type, in output order.
+const ROUTE_PATTERNS: Array< {
+	pattern: string;
+	action: ExpandedRoute[ 'action' ];
+	path: ( routePath: string ) => string;
+	describe: ( label: string ) => string;
+} > = [
+	{
+		pattern: '/types/$type/new',
+		action: 'create',
+		path: ( routePath ) => routePath,
+		describe: ( label ) => `Create new ${ label }`,
+	},
+	{
+		pattern: '/types/$type/edit/$id',
+		action: 'edit',
+		path: ( routePath ) => routePath.replace( '$id', '{id}' ),
+		describe: ( label ) => `Edit ${ label } by ID`,
+	},
+	{
+		pattern: '/types/$type/list/$slug',
+		action: 'list',
+		path: ( routePath ) => routePath.replace( '$slug', 'all' ),
+		describe: ( label ) => `View all ${ label }`,
+	},
+];
+
 /**
  * Expand a route pattern with actual post types
  * @param routePath - Route path pattern
@@ -73,64 +100,18 @@ function expandRoutePattern(
 	routePath: string,
 	postTypes: PostTypeInfo[]
 ): ExpandedRoute[] {
-	const expandedRoutes: ExpandedRoute[] = [];
-
-	// Handle /types/$type/new pattern
-	if ( routePath.includes( '/types/$type/new' ) ) {
-		for ( const postType of postTypes ) {
-			// Skip product type - it has special handling
-			if ( postType.slug === 'product' ) {
-				continue;
-			}
-
-			expandedRoutes.push( {
-				path: routePath.replace( '$type', postType.slug ),
-				action: 'create',
-				entityType: postType.slug,
-				description: `Create new ${ postType.label }`,
-			} );
-		}
-	}
-
-	// Handle /types/$type/edit/$id pattern
-	if ( routePath.includes( '/types/$type/edit/$id' ) ) {
-		for ( const postType of postTypes ) {
-			// Skip product type - it has special handling
-			if ( postType.slug === 'product' ) {
-				continue;
-			}
-
-			expandedRoutes.push( {
-				path: routePath
-					.replace( '$type', postType.slug )
-					.replace( '$id', '{id}' ),
-				action: 'edit',
-				entityType: postType.slug,
-				description: `Edit ${ postType.label } by ID`,
-			} );
-		}
-	}
-
-	// Handle /types/$type/list/$slug pattern
-	if ( routePath.includes( '/types/$type/list/$slug' ) ) {
-		for ( const postType of postTypes ) {
-			// Skip product type - it has special handling
-			if ( postType.slug === 'product' ) {
-				continue;
-			}
-
-			expandedRoutes.push( {
-				path: routePath
-					.replace( '$type', postType.slug )
-					.replace( '$slug', 'all' ),
-				action: 'list',
-				entityType: postType.slug,
-				description: `View all ${ postType.label }`,
-			} );
-		}
-	}
-
-	return expandedRoutes;
+	// Skip product type - it has special handling
+	const types = postTypes.filter( ( postType ) => postType.slug !== 'product' );
+	return ROUTE_PATTERNS.filter( ( { pattern } ) =>
+		routePath.includes( pattern )
+	).flatMap( ( { action, path, describe } ) =>
+		types.map( ( postType ) => ( {
+			path: path( routePath.replace( '$type', postType.slug ) ),
+			action,
+			entityType: postType.slug,
+			description: describe( postType.label ),
+		} ) )
+	);
 }
 
 /**
@@ -169,73 +150,36 @@ function extractEntityType( path: string ): string | null {
  * @param menuItems      - Flat menu items
  * @param expandedRoutes - Expanded routes
  */
-export function enrichMenuItems(
+function enrichMenuItems(
 	menuItems: FlatMenuItem[],
 	expandedRoutes: ExpandedRoute[]
 ): EnrichedMenuItem[] {
+	// Group related routes by entity type once; later routes win.
+	const relatedByType = new Map< string, RelatedRoutes >();
+	for ( const route of expandedRoutes ) {
+		if ( route.action === 'view' ) {
+			continue;
+		}
+		const related = relatedByType.get( route.entityType ) ?? {};
+		related[ route.action ] = route.path;
+		relatedByType.set( route.entityType, related );
+	}
+
 	return menuItems.map( ( menuItem ) => {
-		const entityType = extractEntityType( menuItem.to );
-
-		if ( ! entityType ) {
-			// No entity type found, return as-is
-			return {
-				id: menuItem.id,
-				to: menuItem.to,
-				label: menuItem.label,
-				parent: menuItem.parent || null,
-			};
-		}
-
-		// Find related routes for this entity type
-		const relatedRoutes: RelatedRoutes = {};
-
-		for ( const route of expandedRoutes ) {
-			if ( route.entityType !== entityType ) {
-				continue;
-			}
-
-			if ( route.action === 'create' ) {
-				relatedRoutes.create = route.path;
-			} else if ( route.action === 'edit' ) {
-				relatedRoutes.edit = route.path;
-			} else if ( route.action === 'list' ) {
-				relatedRoutes.list = route.path;
-			}
-		}
-
-		const enriched: EnrichedMenuItem = {
+		const base: EnrichedMenuItem = {
 			id: menuItem.id,
 			to: menuItem.to,
 			label: menuItem.label,
 			parent: menuItem.parent || null,
 		};
+		const entityType = extractEntityType( menuItem.to );
+		const relatedRoutes = entityType
+			? relatedByType.get( entityType )
+			: undefined;
 
 		// Only add relatedRoutes if we found any
-		if ( Object.keys( relatedRoutes ).length > 0 ) {
-			enriched.relatedRoutes = relatedRoutes;
-		}
-
-		return enriched;
+		return relatedRoutes ? { ...base, relatedRoutes: { ...relatedRoutes } } : base;
 	} );
-}
-
-/**
- * Build expanded routes from registered routes and post types
- * @param registeredRoutes - Routes from store
- * @param postTypes        - Available post types
- */
-function buildExpandedRoutes(
-	registeredRoutes: Route[],
-	postTypes: PostTypeInfo[]
-): ExpandedRoute[] {
-	const expandedRoutes: ExpandedRoute[] = [];
-
-	for ( const route of registeredRoutes ) {
-		const expanded = expandRoutePattern( route.path, postTypes );
-		expandedRoutes.push( ...expanded );
-	}
-
-	return expandedRoutes;
 }
 
 /**
@@ -252,7 +196,9 @@ export function buildSitemapData(
 ): SitemapData {
 	try {
 		const postTypes = getAvailablePostTypes();
-		const expandedRoutes = buildExpandedRoutes( routes, postTypes );
+		const expandedRoutes = routes.flatMap( ( route ) =>
+			expandRoutePattern( route.path, postTypes )
+		);
 		const enrichedMenuItems = enrichMenuItems( menuItems, expandedRoutes );
 
 		return {

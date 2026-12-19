@@ -1,6 +1,5 @@
 import { forwardRef } from 'react';
 import { useRender, mergeProps } from '@base-ui/react';
-import clsx from 'clsx';
 import { type EmptyStateActionsProps } from './types';
 import styles from './style.module.css';
 
@@ -10,13 +9,11 @@ import styles from './style.module.css';
  */
 export const Actions = forwardRef< HTMLDivElement, EmptyStateActionsProps >(
 	function EmptyStateActions( { render, ...props }, ref ) {
-		const className = clsx( styles.actions );
-
 		const element = useRender( {
 			defaultTagName: 'div',
 			render,
 			ref,
-			props: mergeProps< 'div' >( { className }, props ),
+			props: mergeProps< 'div' >( { className: styles.actions }, props ),
 		} );
 
 		return element;

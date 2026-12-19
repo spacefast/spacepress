@@ -4,7 +4,7 @@ import * as privateActions from './private-actions';
 import * as selectors from './selectors';
 import * as resolvers from './resolvers';
 import type { State } from './types';
-import { unlock } from '../lock-unlock';
+import { unlock } from '@spacepress-admin/admin-toolkit';
 
 export const STORE_NAME: string = 'core-data-next';
 
@@ -12,10 +12,6 @@ export const storeConfig = {
 	reducer,
 	selectors,
 	resolvers,
-} satisfies {
-	reducer: typeof reducer;
-	selectors: typeof selectors;
-	resolvers: typeof resolvers;
 };
 
 export const store: ReturnType<

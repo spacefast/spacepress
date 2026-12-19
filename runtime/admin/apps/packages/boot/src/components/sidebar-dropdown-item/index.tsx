@@ -10,9 +10,8 @@ import { chevronDownSmall } from '@wordpress/icons';
 import { useReducedMotion } from '@wordpress/compose';
 import { useSelect } from '@wordpress/data';
 import { store as spAdminStore } from '../../store';
-import SidebarNavigationItem, {
-	SidebarItemRow,
-} from '../sidebar-navigation-item';
+import SidebarNavigationItem from '../sidebar-navigation-item';
+import { SidebarItemRow } from '../items';
 import type { IconType } from '../../store/types';
 import './style.scss';
 

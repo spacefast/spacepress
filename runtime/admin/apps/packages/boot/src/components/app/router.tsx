@@ -29,6 +29,7 @@ import { siteConfig } from '../../site';
 import {
 	embedQuery,
 	isEmbedded,
+	relativeHref,
 	withEmbedQuery,
 	withoutEmbedQuery,
 } from '../../embed';
@@ -317,7 +318,7 @@ function withReturnQuery( href: string ) {
 	if ( ! back ) return href;
 	const url = new URL( href, window.location.origin );
 	url.searchParams.set( 'return', back );
-	return `${ url.pathname }${ url.search }${ url.hash }`;
+	return relativeHref( url );
 }
 
 // Off the mount (the wp-admin redirect page) the route travels in a `p` query parameter.

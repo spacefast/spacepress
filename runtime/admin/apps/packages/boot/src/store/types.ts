@@ -171,6 +171,12 @@ export interface MenuItem {
 
 export type { RegisteredDashboardWidgetType };
 
+/** Moves the sidebar to another menu level, animating in `direction`. */
+export type SidebarNavigate = ( args: {
+	id?: string;
+	direction: 'forward' | 'backward';
+} ) => void;
+
 /**
  * Nudge interface matching backend structure.
  */

@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import UnsavedChangesModal from '../index';
 const mockCreateErrorNotice = jest.fn();
 const mockClearEntityRecordEdits = jest.fn();
 const mockDoAction = jest.fn();
@@ -26,14 +27,9 @@ jest.mock( '@spacepress-admin/admin-toolkit', () => ( {
 		...args: unknown[]
 	): ReturnType< typeof mockSaveDirtyEntitiesSettled > =>
 		mockSaveDirtyEntitiesSettled( ...args ),
-	unlock: jest.fn( () => ( {
-		useBlocker: mockUseBlocker,
-		useRouter: mockUseRouter,
-	} ) ),
-	// The real hook, reading through the mocked useSelect below.
-	useDirtyEntityRecords: jest.requireActual(
-		'../../../../../admin-toolkit/src/hooks/use-dirty-entity-records'
-	).default,
+	useBlocker: ( ...args: unknown[] ): ReturnType< typeof mockUseBlocker > =>
+		mockUseBlocker( ...args ),
+	useRouter: (): ReturnType< typeof mockUseRouter > => mockUseRouter(),
 	useEntityValidity: () => mockUseEntityValidity(),
 } ) );
 
@@ -63,10 +59,6 @@ jest.mock( '@wordpress/i18n', () => ( {
 
 jest.mock( '@wordpress/notices', () => ( {
 	store: 'notices',
-} ) );
-
-jest.mock( '@wordpress/route', () => ( {
-	privateApis: {},
 } ) );
 
 describe( 'UnsavedChangesModal', () => {
@@ -116,9 +108,6 @@ describe( 'UnsavedChangesModal', () => {
 	} );
 
 	it( 'shows pending state immediately and prevents re-entry while save is running', async () => {
-		// Load after mocks because the module reads route APIs at import time.
-		// eslint-disable-next-line @typescript-eslint/no-require-imports
-		const UnsavedChangesModal = require( '../index' ).default;
 		const blocker = {
 			status: 'blocked',
 			proceed: jest.fn(),

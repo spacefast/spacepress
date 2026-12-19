@@ -21,7 +21,6 @@ export function buildMenuTree( flatItems: FlatMenuItem[] ): MenuItem[] {
 			parent_type: item.parent_type,
 			section: item.section,
 			sectionLabel: item.sectionLabel,
-			children: [],
 			callback: item.callback,
 		} );
 	} );
@@ -36,26 +35,12 @@ export function buildMenuTree( flatItems: FlatMenuItem[] ): MenuItem[] {
 		if ( flatItem.parent ) {
 			const parent = itemMap.get( flatItem.parent );
 			if ( parent ) {
-				parent.children = parent.children || [];
-				parent.children.push( item );
+				( parent.children ??= [] ).push( item );
 			}
 		} else {
 			rootItems.push( item );
 		}
 	} );
 
-	// Remove empty children arrays and sort by label
-	const cleanupItem = ( item: MenuItem ): MenuItem => {
-		if ( item.children && item.children.length > 0 ) {
-			item.children = item.children.map( cleanupItem );
-		}
-
-		if ( item.children && item.children.length === 0 ) {
-			delete item.children;
-		}
-
-		return item;
-	};
-
-	return rootItems.map( cleanupItem );
+	return rootItems;
 }

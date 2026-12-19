@@ -1,4 +1,3 @@
-import { MediaLoading } from '../../../packages/boot/src/media-loading';
 import { useFeaturedMedia } from './use-featured-media';
 import { Button, __experimentalGrid as Grid } from '@wordpress/components';
 import { useCallback } from '@wordpress/element';
@@ -13,7 +12,7 @@ export const FeaturedImageEdit = ({ data, field, onChange }: DataFormControlProp
 
 	const value = field.getValue({ item: data });
 
-	const { media, resource } = useFeaturedMedia(value);
+	const media = useFeaturedMedia(value);
 
 	const onChangeControl = useCallback(
 		(newValue: number) =>
@@ -23,8 +22,7 @@ export const FeaturedImageEdit = ({ data, field, onChange }: DataFormControlProp
 		[id, onChange],
 	);
 
-	if (resource.kind !== 'ready') return <MediaLoading resource={resource} />;
-	const url = resource.url;
+	const url = media?.source_url;
 	const title = media?.title?.rendered;
 	return (
 		<fieldset className="fields-controls__featured-image">

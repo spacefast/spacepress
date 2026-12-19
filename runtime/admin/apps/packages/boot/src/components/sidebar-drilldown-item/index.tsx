@@ -1,11 +1,8 @@
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
-import { Icon } from '@wordpress/ui';
 import { __experimentalItem as Item } from '@wordpress/components';
-import { isRTL } from '@wordpress/i18n';
-import { chevronRightSmall, chevronLeftSmall } from '@wordpress/icons';
-import { SidebarItemRow } from '../sidebar-navigation-item';
-import type { IconType } from '../../store/types';
+import { ForwardChevron, SidebarItemRow } from '../items';
+import type { IconType, SidebarNavigate } from '../../store/types';
 
 interface SidebarNavigationItemProps {
 	/**
@@ -31,13 +28,7 @@ interface SidebarNavigationItemProps {
 	/**
 	 * Function to handle sidebar navigation when the item is clicked.
 	 */
-	onNavigate: ( {
-		id,
-		direction,
-	}: {
-		id?: string;
-		direction: 'forward' | 'backward';
-	} ) => void;
+	onNavigate: SidebarNavigate;
 }
 
 export default function SidebarDrilldownItem( {
@@ -61,13 +52,7 @@ export default function SidebarDrilldownItem( {
 			) }
 			onClick={ handleClick }
 		>
-			<SidebarItemRow
-				icon={ icon }
-				badge={ badge }
-				trailing={
-					<Icon icon={ isRTL() ? chevronLeftSmall : chevronRightSmall } />
-				}
-			>
+			<SidebarItemRow icon={ icon } badge={ badge } trailing={ <ForwardChevron /> }>
 				{ children }
 			</SidebarItemRow>
 		</Item>

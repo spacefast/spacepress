@@ -3,6 +3,10 @@ import { forwardRef } from 'react';
 import type { Combobox as _Combobox } from '@base-ui/react/combobox';
 import { __ } from '@wordpress/i18n';
 import * as Combobox from '../combobox';
+import {
+	CreatableList,
+	useItemsWithCreatable,
+} from '../combobox/creatable-list';
 import styles from './style.module.css';
 import type { SearchableSelectProps } from './types';
 import type { SelectItem } from '../../select-control/types';
@@ -29,11 +33,10 @@ export const SearchableSelect = forwardRef<
 	},
 	ref
 ) {
+	const allItems = useItemsWithCreatable( items, creatableItem );
 	return (
 		<Combobox.Root< SelectItem, false >
-			items={
-				! creatableItem ? items : [ ...( items ?? [] ), creatableItem ]
-			}
+			items={ allItems }
 			{ ...restProps }
 		>
 			<Combobox.Trigger
@@ -49,41 +52,12 @@ export const SearchableSelect = forwardRef<
 				<div className={ styles[ 'input-wrapper' ] }>
 					<Combobox.Input placeholder={ searchPlaceholder } />
 				</div>
-				<Combobox.Empty>{ emptyContent }</Combobox.Empty>
-				<Combobox.List>
-					<Combobox.ListBody>
-						<Combobox.Collection>
-							{ ( item: SelectItem, ...args ) => {
-								if ( item.value === creatableItem?.value ) {
-									return null;
-								}
-								if ( children ) {
-									return children( item, ...args );
-								}
-								return (
-									<Combobox.Item
-										key={ item.value }
-										value={ item }
-										disabled={ item.disabled }
-									>
-										{ item.label }
-									</Combobox.Item>
-								);
-							} }
-						</Combobox.Collection>
-					</Combobox.ListBody>
-					{ creatableItem && (
-						<Combobox.ListFooter>
-							<Combobox.Item
-								variant="creatable"
-								value={ creatableItem }
-								disabled={ creatableItem.disabled }
-							>
-								{ creatableItem.label }
-							</Combobox.Item>
-						</Combobox.ListFooter>
-					) }
-				</Combobox.List>
+				<CreatableList
+					creatableItem={ creatableItem }
+					emptyContent={ emptyContent }
+				>
+					{ children }
+				</CreatableList>
 			</Combobox.Popup>
 		</Combobox.Root>
 	);

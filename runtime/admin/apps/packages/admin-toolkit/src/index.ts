@@ -50,6 +50,7 @@ export type { PageActionConfig } from './components/page-actions';
 export { ScreenEmptyState, TabEmptyState } from './components/empty-state';
 export type { EmptyStateAction } from './components/empty-state';
 export {
+	useBlocker,
 	useRouter,
 	useRouterState,
 	useLocation,

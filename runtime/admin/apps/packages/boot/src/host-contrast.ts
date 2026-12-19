@@ -1,19 +1,25 @@
+// The color each role is sampled from: `--sp-<role>`, except the destructive
+// hover fill, which comes straight from the theme.
+const SAMPLES: Record< string, string > = {
+	...Object.fromEntries(
+		[
+			'bg', 'card', 'popover', 'fg', 'field', 'muted', 'muted-hover', 'muted-fg', 'ring',
+			'primary', 'primary-fg', 'primary-hover', 'destructive', 'destructive-fg',
+			'destructive-text', 'destructive-soft', 'warning-text', 'warning-soft',
+			'error-text', 'error-soft',
+		].map( ( role ) => [ role, `var(--sp-${ role })` ] )
+	),
+	'destructive-hover': 'var(--wpds-color-background-interactive-error-strong-active)',
+};
+
 // Resolve the same CSS as the controls, including mixed colors, system colors
 // and light-dark(). Read all samples together, only when the host changes colors.
 function resolvedColors() {
 	const samples = document.createElement( 'div' );
 	samples.hidden = true;
-	const roles = [
-		'bg', 'card', 'popover', 'fg', 'field', 'muted', 'muted-hover', 'muted-fg', 'ring',
-		'primary', 'primary-fg', 'primary-hover', 'destructive', 'destructive-fg',
-		'destructive-text', 'destructive-soft', 'warning-text', 'warning-soft',
-		'destructive-hover', 'error-text', 'error-soft',
-	];
-	for ( const role of roles ) {
+	const roles = Object.keys( SAMPLES );
+	for ( const color of Object.values( SAMPLES ) ) {
 		const sample = document.createElement( 'span' );
-		const color = role === 'destructive-hover'
-			? 'var(--wpds-color-background-interactive-error-strong-active)'
-			: `var(--sp-${ role })`;
 		sample.style.color = `color(from ${ color } srgb r g b)`;
 		samples.append( sample );
 	}

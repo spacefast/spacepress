@@ -1,6 +1,6 @@
 import type { Action } from './private-actions';
 import type { State } from './types';
-import { getViewConfigStateKey } from './utils';
+import { getEntityStateKey } from './utils';
 
 const DEFAULT_STATE: State = {
 	fieldCollections: {},
@@ -22,7 +22,7 @@ export default function reducer(
 ): State {
 	switch ( action.type ) {
 		case 'RECEIVE_ENTITY_FIELD_COLLECTIONS': {
-			const key = `${ action.kind }-${ action.name }`;
+			const key = getEntityStateKey( action.kind, action.name );
 			return {
 				...state,
 				fieldCollections: {
@@ -44,7 +44,7 @@ export default function reducer(
 			};
 		}
 		case 'RECEIVE_ENTITY_VIEW_CONFIG': {
-			const key = getViewConfigStateKey(
+			const key = getEntityStateKey(
 				action.kind,
 				action.name,
 				action.variant

@@ -45,6 +45,11 @@ export function isEmbedded(): boolean {
 	return embedded;
 }
 
+/** `url` as a same-origin relative href: path, query and hash. */
+export function relativeHref( url: URL ): string {
+	return `${ url.pathname }${ url.search }${ url.hash }`;
+}
+
 function parseTheme( value: unknown ): HostTheme | undefined {
 	return value === 'light' || value === 'dark' ? value : undefined;
 }
@@ -67,6 +72,12 @@ export function applyHostTheme( next: HostTheme | undefined, colors?: unknown ):
 	root.classList.toggle( 'sp-admin-theme-dark', next === 'dark' );
 	root.classList.toggle( 'sp-admin-theme-light', next === 'light' );
 	root.style.colorScheme = next ?? '';
+	const clearHostColor = ( role: string ) => {
+		const name = `--sp-admin-${ role }`;
+		if ( hostColors.delete( name ) ) {
+			root.style.removeProperty( name );
+		}
+	};
 	for ( const role of COLOR_ROLES ) {
 		const name = `--sp-admin-${ role }`;
 		const color: unknown =
@@ -76,17 +87,14 @@ export function applyHostTheme( next: HostTheme | undefined, colors?: unknown ):
 		if ( hostColor( color ) ) {
 			root.style.setProperty( name, color );
 			hostColors.add( name );
-		} else if ( hostColors.delete( name ) ) {
-			root.style.removeProperty( name );
+		} else {
+			clearHostColor( role );
 		}
 	}
 	if ( hostColors.size ) {
 		checkHostContrast( ( ...roles ) => {
 			for ( const role of roles.length ? roles : COLOR_ROLES ) {
-				const name = `--sp-admin-${ role }`;
-				if ( hostColors.delete( name ) ) {
-					root.style.removeProperty( name );
-				}
+				clearHostColor( role );
 			}
 		} );
 	}
@@ -113,7 +121,7 @@ export function withEmbedQuery( href: string ): string {
 	for ( const [ key, value ] of embedQuery() ) {
 		url.searchParams.set( key, value );
 	}
-	return `${ url.pathname }${ url.search }${ url.hash }`;
+	return relativeHref( url );
 }
 
 /** `href` without the embed query: routes never see `embed` or `theme`. */
@@ -122,7 +130,7 @@ export function withoutEmbedQuery( href: string ): string {
 	for ( const key of KEYS ) {
 		url.searchParams.delete( key );
 	}
-	return `${ url.pathname }${ url.search }${ url.hash }`;
+	return relativeHref( url );
 }
 
 function tellParent( message: Record< string, unknown > ): void {

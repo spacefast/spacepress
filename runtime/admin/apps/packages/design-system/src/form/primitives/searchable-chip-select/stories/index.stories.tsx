@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { fn } from 'storybook/test';
 import { SearchableChipSelect } from '../../../..';
-import { ITEMS } from './fixtures';
+import { ITEMS } from '../../searchable-select/stories/fixtures';
 
 const meta: Meta< typeof SearchableChipSelect > = {
 	title: 'Design System/Form/Primitives/SearchableChipSelect',

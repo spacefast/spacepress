@@ -1,10 +1,7 @@
 import type { ReactNode } from 'react';
-import { Icon } from '@wordpress/ui';
-import { isRTL } from '@wordpress/i18n';
-import { chevronRightSmall, chevronLeftSmall } from '@wordpress/icons';
 import RouterLinkItem from '../router-link-item';
-import { SidebarItemRow } from '../sidebar-navigation-item';
-import type { IconType } from '../../store/types';
+import { ForwardChevron, SidebarItemRow } from '../items';
+import type { IconType, SidebarNavigate } from '../../store/types';
 
 interface SidebarSubmenuItemProps {
 	/**
@@ -34,13 +31,7 @@ interface SidebarSubmenuItemProps {
 	/**
 	 * Function to handle sidebar navigation when the item is clicked.
 	 */
-	onNavigate: ( {
-		id,
-		direction,
-	}: {
-		id?: string;
-		direction: 'forward' | 'backward';
-	} ) => void;
+	onNavigate: SidebarNavigate;
 }
 
 export default function SidebarSubmenuItem( {
@@ -62,13 +53,7 @@ export default function SidebarSubmenuItem( {
 			className={ className }
 			onClick={ handleClick }
 		>
-			<SidebarItemRow
-				icon={ icon }
-				badge={ badge }
-				trailing={
-					<Icon icon={ isRTL() ? chevronLeftSmall : chevronRightSmall } />
-				}
-			>
+			<SidebarItemRow icon={ icon } badge={ badge } trailing={ <ForwardChevron /> }>
 				{ children }
 			</SidebarItemRow>
 		</RouterLinkItem>

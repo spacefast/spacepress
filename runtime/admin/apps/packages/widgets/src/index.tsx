@@ -1,19 +1,24 @@
 import { useMemo } from 'react';
+import { useSelect } from '@wordpress/data';
 import {
 	useWidgetTypes,
 	type DashboardWidgetType,
 	type RegisteredDashboardWidgetType,
 } from '@spacepress-admin/dashboard';
-import type {
-	DashboardContext,
-	DeclarativeWidgetDefinition,
+import {
+	store as spAdminStore,
+	type DashboardContext,
+	type DeclarativeWidgetDefinition,
+	type StoreSelectors,
 } from '@spacepress-admin/boot';
-import { BUILTIN_WIDGET_TYPES } from './builtins';
+import { builtinWidgetTypes } from './builtins';
 import { toDashboardWidgetType } from './declarative';
 import './style.scss';
 
 export { BUILTIN_WIDGET_TYPES } from './builtins';
 export { toDashboardWidgetType } from './declarative';
+
+const NO_DECLARATIVE_WIDGETS: DeclarativeWidgetDefinition[] = [];
 
 /**
  * Combines module-registered widgets (from plugins), built-in SpacePress widgets,
@@ -21,15 +26,14 @@ export { toDashboardWidgetType } from './declarative';
  */
 export function useSpacePressWidgetTypes(
 	registered: RegisteredDashboardWidgetType[],
-	declarative: DeclarativeWidgetDefinition[] = [],
+	declarative: DeclarativeWidgetDefinition[] = NO_DECLARATIVE_WIDGETS,
 	context?: Partial<DashboardContext>
 ): DashboardWidgetType<unknown>[] {
 	const moduleWidgets = useWidgetTypes(registered);
+	const hasStore = context?.has_store;
 
 	return useMemo(() => {
-		const builtins = BUILTIN_WIDGET_TYPES.filter(
-			(w) => w.name !== 'sp/store-pulse' || context?.has_store !== false
-		);
+		const builtins = builtinWidgetTypes({ has_store: hasStore });
 		const custom = declarative.map(toDashboardWidgetType);
 		const seen = new Set<string>();
 		const merged: DashboardWidgetType<unknown>[] = [];
@@ -41,5 +45,27 @@ export function useSpacePressWidgetTypes(
 			}
 		}
 		return merged;
-	}, [moduleWidgets, declarative, context?.has_store]);
+	}, [moduleWidgets, declarative, hasStore]);
+}
+
+/**
+ * The dashboard context from the admin store and every widget type a dashboard can show.
+ */
+export function useDashboardWidgetTypes(): {
+	widgetTypes: DashboardWidgetType<unknown>[];
+	dashboardContext: DashboardContext;
+} {
+	const { registered, dashboardContext } = useSelect((select) => {
+		const selectors = select(spAdminStore) as StoreSelectors;
+		return {
+			registered: selectors.getDashboardWidgetTypes(),
+			dashboardContext: selectors.getDashboardContext(),
+		};
+	}, []);
+	const widgetTypes = useSpacePressWidgetTypes(
+		registered,
+		dashboardContext?.declarative_widgets ?? NO_DECLARATIVE_WIDGETS,
+		dashboardContext
+	);
+	return { widgetTypes, dashboardContext };
 }

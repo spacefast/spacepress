@@ -1,54 +1,24 @@
 import { useCallback, useMemo, useState } from 'react';
 import { Button, Notice } from '@wordpress/components';
-import { useDispatch, useSelect } from '@wordpress/data';
 import { __ } from '@wordpress/i18n';
-import { store as preferencesStore } from '@wordpress/preferences';
 import { useParams } from '@wordpress/route';
 import { Page, RouterLink } from '@spacepress-admin/admin-toolkit';
-import {
-	store as spAdminStore,
-	type StoreSelectors,
-} from '@spacepress-admin/boot';
 import {
 	Dashboard,
 	type DashboardWidget,
 } from '@spacepress-admin/dashboard';
-import { useSpacePressWidgetTypes } from '@spacepress-admin/widgets';
+import { useDashboardWidgetTypes } from '@spacepress-admin/widgets';
+import { useDashboardLayout } from '../dashboard/hooks';
 
 export default function CustomDashboardStage() {
 	const { id } = useParams( { from: '/dashboards/$id' } ) as { id: string };
 	const [ resetKey, setResetKey ] = useState( 0 );
 
-	const { registeredWidgetTypes, dashboardContext } = useSelect(
-		( select ) => {
-			const selectors = select( spAdminStore ) as StoreSelectors;
-			return {
-				registeredWidgetTypes: selectors.getDashboardWidgetTypes(),
-				dashboardContext: selectors.getDashboardContext(),
-			};
-		},
-		[]
-	);
+	const { widgetTypes, dashboardContext } = useDashboardWidgetTypes();
 
 	const dashboard = useMemo(
 		() => dashboardContext?.dashboards?.find( ( d ) => d.id === id ),
 		[ dashboardContext, id ]
-	);
-
-	const prefKey = `spDashboardLayout:${ id }`;
-	const storedLayout = useSelect(
-		( select ) =>
-			select( preferencesStore ).get( 'core/admin', prefKey ) as
-				| DashboardWidget< unknown >[]
-				| undefined,
-		[ prefKey ]
-	);
-	const { set } = useDispatch( preferencesStore );
-
-	const widgetTypes = useSpacePressWidgetTypes(
-		registeredWidgetTypes,
-		dashboardContext?.declarative_widgets ?? [],
-		dashboardContext
 	);
 
 	const defaultLayout = useMemo< DashboardWidget< unknown >[] >(
@@ -56,19 +26,15 @@ export default function CustomDashboardStage() {
 		[ dashboard ]
 	);
 
-	const layout = storedLayout ?? defaultLayout;
-
-	const onChange = useCallback(
-		( next: DashboardWidget< unknown >[] ) => {
-			void set( 'core/admin', prefKey, next );
-		},
-		[ set, prefKey ]
+	const [ layout, onChange, resetLayout ] = useDashboardLayout(
+		`spDashboardLayout:${ id }`,
+		defaultLayout
 	);
 
 	const onReset = useCallback( () => {
-		void set( 'core/admin', prefKey, defaultLayout );
+		resetLayout();
 		setResetKey( ( k ) => k + 1 );
-	}, [ set, prefKey, defaultLayout ] );
+	}, [ resetLayout ] );
 
 	if ( ! dashboard ) {
 		return (

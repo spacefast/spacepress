@@ -7,15 +7,11 @@ import {
 	__experimentalText as Text,
 	__experimentalSpacer as Spacer,
 } from '@wordpress/components';
+import { setGoogleFontsPermission } from './utils/google-fonts-permission';
 
 function GoogleFontsConfirmDialog(): JSX.Element {
 	const handleConfirm = (): void => {
-		// eslint-disable-next-line no-undef
-		window.localStorage.setItem(
-			'wp-font-library-google-fonts-permission',
-			'true'
-		);
-		window.dispatchEvent( new Event( 'storage' ) );
+		setGoogleFontsPermission( true );
 	};
 
 	return (

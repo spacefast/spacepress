@@ -1,7 +1,7 @@
 import { check, aspectRatio as aspectRatioIcon } from '@wordpress/icons';
 import { DropdownMenu, MenuGroup, MenuItem } from '@wordpress/components';
 import { __ } from '@wordpress/i18n';
-import { useState, useEffect, useMemo } from '@wordpress/element';
+import { useMemo } from '@wordpress/element';
 import type { AspectRatioComponentProps, AspectRatio } from './types';
 import { presetRatioAsNumber } from './utils';
 
@@ -9,7 +9,6 @@ interface AspectRatioGroupProps {
 	aspectRatios: AspectRatio[];
 	label?: string;
 	onClick: ( item: AspectRatio ) => void;
-	value?: number;
 	selectedAspectRatioSlug?: string;
 }
 
@@ -61,14 +60,17 @@ export default function AspectRatioDropdown( {
 	themeRatios = EMPTY_ARRAY,
 	displayAspectRatioName = false,
 }: AspectRatioComponentProps ) {
+	const presets = useMemo(
+		() => defaultRatios?.map( presetRatioAsNumber ) ?? [],
+		[ defaultRatios ]
+	);
+
 	const defaultAspectRatios = useMemo(
 		() => [
 			...imageAspectRatios,
-			...defaultRatios
-				?.map( presetRatioAsNumber )
-				.filter( ( { ratio } ) => ratio === 1 ),
+			...presets.filter( ( { ratio } ) => ratio === 1 ),
 		],
-		[ imageAspectRatios, defaultRatios ]
+		[ imageAspectRatios, presets ]
 	);
 
 	const allRatios = useMemo(
@@ -76,32 +78,29 @@ export default function AspectRatioDropdown( {
 		[ defaultAspectRatios, defaultRatios, themeRatios ]
 	);
 
-	const landscapeRatios = useMemo(
-		() =>
-			defaultRatios
-				?.map( presetRatioAsNumber )
-				.filter( ( { ratio } ) => ratio > 1 ),
-		[ defaultRatios ]
+	const groups = useMemo(
+		() => [
+			{ label: undefined, ratios: defaultAspectRatios, always: true },
+			{ label: __( 'Theme', 'spacepress-admin' ), ratios: themeRatios ?? [] },
+			{
+				label: __( 'Landscape', 'spacepress-admin' ),
+				ratios: presets.filter( ( { ratio } ) => ratio > 1 ),
+			},
+			{
+				label: __( 'Portrait', 'spacepress-admin' ),
+				ratios: presets.filter( ( { ratio } ) => ratio < 1 ),
+			},
+		],
+		[ defaultAspectRatios, themeRatios, presets ]
 	);
 
-	const portraitRatios = useMemo(
+	const aspectRatioName = useMemo(
 		() =>
-			defaultRatios
-				?.map( presetRatioAsNumber )
-				.filter( ( { ratio } ) => ratio < 1 ),
-		[ defaultRatios ]
+			( aspectRatio?.slug
+				? findAspectRatioBySlug( aspectRatio.slug, allRatios )?.name
+				: undefined ) || __( 'Aspect Ratio', 'spacepress-admin' ),
+		[ aspectRatio?.slug, allRatios ]
 	);
-
-	const [ aspectRatioName, setAspectRatioName ] = useState<
-		string | undefined
-	>();
-
-	useEffect( () => {
-		const name = aspectRatio?.slug
-			? findAspectRatioBySlug( aspectRatio.slug, allRatios )?.name
-			: undefined;
-		setAspectRatioName( name || __( 'Aspect Ratio', 'spacepress-admin' ) );
-	}, [ aspectRatio?.slug, allRatios ] );
 
 	return (
 		<DropdownMenu
@@ -117,50 +116,20 @@ export default function AspectRatioDropdown( {
 		>
 			{ ( { onClose } ) => (
 				<>
-					<AspectRatioGroup
-						onClick={ ( newAspectRatio ) => {
-							onChange( newAspectRatio );
-							onClose();
-						} }
-						value={ aspectRatio?.ratio }
-						aspectRatios={ defaultAspectRatios }
-						selectedAspectRatioSlug={ aspectRatio?.slug }
-					/>
-					{ themeRatios?.length > 0 && (
-						<AspectRatioGroup
-							label={ __( 'Theme', 'spacepress-admin' ) }
-							onClick={ ( newAspectRatio ) => {
-								onChange( newAspectRatio );
-								onClose();
-							} }
-							value={ aspectRatio?.ratio }
-							aspectRatios={ themeRatios }
-							selectedAspectRatioSlug={ aspectRatio?.slug }
-						/>
-					) }
-					{ landscapeRatios?.length > 0 && (
-						<AspectRatioGroup
-							label={ __( 'Landscape', 'spacepress-admin' ) }
-							onClick={ ( newAspectRatio ) => {
-								onChange( newAspectRatio );
-								onClose();
-							} }
-							value={ aspectRatio?.ratio }
-							aspectRatios={ landscapeRatios }
-							selectedAspectRatioSlug={ aspectRatio?.slug }
-						/>
-					) }
-					{ portraitRatios?.length > 0 && (
-						<AspectRatioGroup
-							label={ __( 'Portrait', 'spacepress-admin' ) }
-							onClick={ ( newAspectRatio ) => {
-								onChange( newAspectRatio );
-								onClose();
-							} }
-							value={ aspectRatio?.ratio }
-							aspectRatios={ portraitRatios }
-							selectedAspectRatioSlug={ aspectRatio?.slug }
-						/>
+					{ groups.map(
+						( { label, ratios, always } ) =>
+							( always || ratios.length > 0 ) && (
+								<AspectRatioGroup
+									key={ label ?? 'default' }
+									label={ label }
+									onClick={ ( newAspectRatio ) => {
+										onChange( newAspectRatio );
+										onClose();
+									} }
+									aspectRatios={ ratios }
+									selectedAspectRatioSlug={ aspectRatio?.slug }
+								/>
+							)
 					) }
 				</>
 			) }

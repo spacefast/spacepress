@@ -1,1 +1,1 @@
-<?php return array('name' => 'design-navigation-list', 'dependencies' => array('wp-core-data', 'wp-data'), 'moduleDependencies' => array(), 'version' => '28e616ee9ebbf786ffa9');
+<?php return array('name' => 'design-navigation-list', 'dependencies' => array('wp-core-data', 'wp-data'), 'moduleDependencies' => array(), 'version' => '0150253b6c8d278fdadc');

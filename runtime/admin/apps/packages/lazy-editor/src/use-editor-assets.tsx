@@ -62,7 +62,6 @@ export function loadEditorAssets( post?: number ): Promise< void > {
  */
 export function useEditorAssets( post?: number ) {
 	const [ loaded, setLoaded ] = useState< number >();
-	const assetsLoaded = loaded === ( post ?? 0 );
 	const [ loadError, setLoadError ] = useState< Error >();
 
 	useEffect( () => {
@@ -76,5 +75,5 @@ export function useEditorAssets( post?: number ) {
 	}, [ post ] );
 
 	if ( loadError ) throw loadError;
-	return { isReady: assetsLoaded, assetsLoaded };
+	return { isReady: loaded === ( post ?? 0 ) };
 }

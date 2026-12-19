@@ -1,14 +1,6 @@
 import { resolveSelect } from '@wordpress/data';
 import { store as coreStore, type Post } from '@wordpress/core-data';
-
-const NAVIGATION_POST_TYPE = 'wp_navigation';
-
-const PRELOADED_NAVIGATION_MENUS_QUERY = {
-	per_page: -1,
-	status: [ 'publish', 'draft' ],
-	order: 'desc',
-	orderby: 'date',
-};
+import { NAVIGATION_MENUS_QUERY, NAVIGATION_POST_TYPE } from './view-utils';
 
 export const route = {
 	canvas: async ( {
@@ -25,7 +17,7 @@ export const route = {
 		).getEntityRecords(
 			'postType',
 			NAVIGATION_POST_TYPE,
-			PRELOADED_NAVIGATION_MENUS_QUERY
+			NAVIGATION_MENUS_QUERY
 		) ) as Post[] | null;
 		const firstNavigation = navigationRecords?.[ 0 ];
 
@@ -47,7 +39,7 @@ export const route = {
 			resolveSelect( coreStore ).getEntityRecords(
 				'postType',
 				NAVIGATION_POST_TYPE,
-				PRELOADED_NAVIGATION_MENUS_QUERY
+				NAVIGATION_MENUS_QUERY
 			),
 			resolveSelect( coreStore ).canUser( 'create', {
 				kind: 'postType',

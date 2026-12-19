@@ -1,4 +1,5 @@
 import { useDispatch, useSelect } from '@wordpress/data';
+import { useCallback } from '@wordpress/element';
 import { store as preferencesStore } from '@wordpress/preferences';
 import {
 	store as spAdminStore,
@@ -31,9 +32,12 @@ function useDashboardLayout(
 
 	const { set } = useDispatch( preferencesStore );
 
-	function setLayout( newLayout: DashboardWidget< unknown >[] ) {
-		void set( 'core/admin', preferenceKey, newLayout );
-	}
+	const setLayout = useCallback(
+		( newLayout: DashboardWidget< unknown >[] ) => {
+			void set( 'core/admin', preferenceKey, newLayout );
+		},
+		[ set, preferenceKey ]
+	);
 
 	const bootDefaultLayout = useSelect(
 		( select ) =>
@@ -47,9 +51,9 @@ function useDashboardLayout(
 	const defaultLayout = fallbackLayout ?? bootDefaultLayout;
 	const layout = storedLayout ?? defaultLayout;
 
-	function resetLayout() {
+	const resetLayout = useCallback( () => {
 		void set( 'core/admin', preferenceKey, defaultLayout );
-	}
+	}, [ set, preferenceKey, defaultLayout ] );
 
 	return [ layout, setLayout, resetLayout ];
 }

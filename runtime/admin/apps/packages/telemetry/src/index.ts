@@ -11,33 +11,12 @@
  */
 
 export type TrackProps = Record<string, unknown>;
-export interface RecordOptions {
-	transport?: string;
-}
 export type ModalCloseReason = string;
-export type ViewChangeType = string;
-export interface ViewChange {
-	type: ViewChangeType;
-	[key: string]: unknown;
-}
-export interface TelemetryConfig {
-	[key: string]: unknown;
-}
-export interface DataViewTrackingContext {
-	[key: string]: unknown;
-}
 
 const noop = (): void => {};
 
 // Events
-export const recordPageView: (...args: unknown[]) => void = noop;
 export const recordTracksEvent: (...args: unknown[]) => void = noop;
-export const recordButtonClick: (...args: unknown[]) => void = noop;
-export const recordButtonSuccess: (...args: unknown[]) => void = noop;
-export const recordButtonError: (...args: unknown[]) => void = noop;
-export const recordLinkClick: (...args: unknown[]) => void = noop;
-export const recordTabClick: (...args: unknown[]) => void = noop;
-export const recordWidgetView: (...args: unknown[]) => void = noop;
 
 // Hooks
 
@@ -106,25 +85,6 @@ export function useTrackedDataView(..._args: unknown[]): TrackedDataView {
 }
 
 export const usePageView: (...args: unknown[]) => void = noop;
-export const useWidgetTracking: (...args: unknown[]) => void = noop;
-
-export interface DashboardTracking {
-	trackLayoutChange: (...args: unknown[]) => void;
-}
-
-const inertDashboardTracking: DashboardTracking = {
-	trackLayoutChange: noop,
-};
-
-export function useDashboardTracking(..._args: unknown[]): DashboardTracking {
-	return inertDashboardTracking;
-}
-
-// Transport / context / init
-export const registerTransport: (...args: unknown[]) => void = noop;
-export const setDefaultTransport: (...args: unknown[]) => void = noop;
-export const setSurfaceArea: (...args: unknown[]) => void = noop;
-export const init: (...args: unknown[]) => void = noop;
 
 // Utils
 export function serializeFilters(filters: unknown): string {
@@ -141,11 +101,4 @@ export function normalizeLabel(label: unknown): string {
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, '_')
 		.replace(/^_+|_+$/g, '');
-}
-
-export function extractErrorCode(error: unknown): string {
-	if (error && typeof error === 'object' && 'code' in error) {
-		return String((error as { code: unknown }).code);
-	}
-	return 'unknown';
 }

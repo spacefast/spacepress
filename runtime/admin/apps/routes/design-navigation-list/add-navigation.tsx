@@ -8,8 +8,7 @@ import { Button } from '@wordpress/ui';
 // eslint-disable-next-line @spacepress-admin/design-system/use-new-components -- See: ARC-1359
 import { Stack, InputControl } from '@spacepress-admin/design-system';
 import { Modal } from '@wordpress/components';
-
-const NAVIGATION_POST_TYPE = 'wp_navigation';
+import { NAVIGATION_POST_TYPE } from './view-utils';
 
 export const AddNavigationModal = ( {
 	closeModal,

@@ -3,7 +3,6 @@ import {
 	Platform,
 	useContext,
 	useCallback,
-	useState,
 	useEffect,
 } from '@wordpress/element';
 import { isRTL, __ } from '@wordpress/i18n';
@@ -112,23 +111,9 @@ export default function Sidebar() {
 		[ postId ]
 	) as MediaItemUpdatable;
 	const { setIsImageEditorOpen, isImageEditorOpen } = useMediaEditorState();
-	const [ currentArea, setCurrentArea ] = useState(
-		MEDIA_EDITOR_SIDEBAR_DETAILS_TAB
-	);
-	useEffect( () => {
-		if (
-			isImageEditorOpen &&
-			currentArea !== MEDIA_EDITOR_SIDEBAR_EDIT_TAB
-		) {
-			setCurrentArea( MEDIA_EDITOR_SIDEBAR_EDIT_TAB );
-		}
-		if (
-			! isImageEditorOpen &&
-			currentArea !== MEDIA_EDITOR_SIDEBAR_DETAILS_TAB
-		) {
-			setCurrentArea( MEDIA_EDITOR_SIDEBAR_DETAILS_TAB );
-		}
-	}, [ isImageEditorOpen, currentArea ] );
+	const currentArea = isImageEditorOpen
+		? MEDIA_EDITOR_SIDEBAR_EDIT_TAB
+		: MEDIA_EDITOR_SIDEBAR_DETAILS_TAB;
 	const { enableComplementaryArea } = useDispatch( interfaceStore );
 	const { isSidebarOpen } = useSelect( ( select ) => {
 		const { getActiveComplementaryArea } = select(
@@ -152,7 +137,6 @@ export default function Sidebar() {
 					MEDIA_EDITOR_SIDEBAR,
 					newSelectedTabId
 				);
-				setCurrentArea( newSelectedTabId );
 				setIsImageEditorOpen(
 					newSelectedTabId === MEDIA_EDITOR_SIDEBAR_EDIT_TAB
 				);

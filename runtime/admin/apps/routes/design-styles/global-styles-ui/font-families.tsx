@@ -7,7 +7,7 @@ import {
 	Button,
 } from '@wordpress/components';
 import { settings } from '@wordpress/icons';
-import { useContext } from '@wordpress/element';
+import { useContext, useMemo } from '@wordpress/element';
 import { Subtitle } from './subtitle';
 import { useSetting } from './hooks';
 import FontLibraryProvider, {
@@ -15,20 +15,7 @@ import FontLibraryProvider, {
 } from './font-library-modal/context';
 import FontLibraryModal from './font-library-modal';
 import FontFamilyItem from './font-family-item';
-import { setUIValuesNeeded } from './font-library-modal/utils';
-
-/**
- * Maps the fonts with the source, if available.
- *
- * @param {Array}  fonts  The fonts to map.
- * @param {string} source The source of the fonts.
- * @return {Array} The mapped fonts.
- */
-function mapFontsWithSource( fonts: any[], source: string ) {
-	return fonts
-		? fonts.map( ( f ) => setUIValuesNeeded( f, { source } ) )
-		: [];
-}
+import { withSource } from './font-library-modal/utils';
 
 function FontFamiliesInner() {
 	const { baseCustomFonts, modalTabOpen, setModalTabOpen } =
@@ -39,10 +26,13 @@ function FontFamiliesInner() {
 		undefined,
 		'base'
 	);
-	const themeFonts = mapFontsWithSource( fontFamilies?.theme, 'theme' );
-	const customFonts = mapFontsWithSource( fontFamilies?.custom, 'custom' );
-	const activeFonts = [ ...themeFonts, ...customFonts ].sort( ( a, b ) =>
-		a.name.localeCompare( b.name )
+	const activeFonts = useMemo(
+		() =>
+			[
+				...withSource( fontFamilies?.theme, 'theme', { sort: false } ),
+				...withSource( fontFamilies?.custom, 'custom', { sort: false } ),
+			].sort( ( a, b ) => a.name.localeCompare( b.name ) ),
+		[ fontFamilies?.theme, fontFamilies?.custom ]
 	);
 	const hasFonts = 0 < activeFonts.length;
 	const hasInstalledFonts =

@@ -21,8 +21,9 @@ import {
 import type { Action, View, Field } from '@spacepress-admin/dataviews';
 import { DataViews, useView } from '@spacepress-admin/views';
 import { uploadAttachment } from '@spacepress-admin/attachment-importer';
+import { unwrapEnvelope } from '@spacepress/admin-ui';
 import { allowed, object, text, type Row } from './model';
-import { api, bootstrap, message, unwrap, useLoad } from './api';
+import { api, bootstrap, message, useLoad } from './api';
 import { Loading } from './screens';
 
 function thumbnailUrl(item: Row): string | undefined {
@@ -393,7 +394,7 @@ export function MediaDocument() {
 			),
 			apiFetch(api(`/media/${encodeURIComponent(id)}`)),
 		]);
-		return { core: object(core), sp: object(unwrap(sp)) };
+		return { core: object(core), sp: object(unwrapEnvelope(sp)) };
 	}, [id]);
 	return (
 		<Page

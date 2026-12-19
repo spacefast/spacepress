@@ -24,21 +24,8 @@ export const store: ReturnType<
 	typeof createReduxStore< unknown, typeof actions, typeof selectors >
 > = createReduxStore( STORE_NAME, storeConfig );
 
-// Register store with guard against duplicate registration
-// This can happen in development with hot module reloading
-try {
-	register( store );
-} catch ( error ) {
-	// Store already registered, ignore
-	if (
-		! (
-			error instanceof Error &&
-			error.message.includes( 'already registered' )
-		)
-	) {
-		// Re-throw if it's a different error
-		throw error;
-	}
-}
+// A second registration of the same name (hot module reloading) only logs and
+// returns the existing store; @wordpress/data does not throw for it.
+register( store );
 
 export * from './types';

@@ -36,13 +36,11 @@ export function receiveCreateInviteError( error: string ) {
 /**
  * Action to set deleting invites loading state.
  *
- * @param keys The invite keys being deleted.
  * @return Action object.
  */
-export function receiveDeleteInvitesStart( keys: string[] ) {
+export function receiveDeleteInvitesStart() {
 	return {
 		type: 'RECEIVE_DELETE_INVITES_START',
-		keys,
 	} as const;
 }
 
@@ -81,17 +79,6 @@ export function resetCreateInvite() {
 	} as const;
 }
 
-/**
- * Action to reset delete invites state to defaults.
- *
- * @return Action object.
- */
-export function resetDeleteInvites() {
-	return {
-		type: 'RESET_DELETE_INVITES',
-	} as const;
-}
-
 export type Action =
 	| ReturnType< typeof receiveCreateInviteStart >
 	| ReturnType< typeof receiveCreateInviteSuccess >
@@ -99,5 +86,4 @@ export type Action =
 	| ReturnType< typeof receiveDeleteInvitesStart >
 	| ReturnType< typeof receiveDeleteInvitesSuccess >
 	| ReturnType< typeof receiveDeleteInvitesError >
-	| ReturnType< typeof resetCreateInvite >
-	| ReturnType< typeof resetDeleteInvites >;
+	| ReturnType< typeof resetCreateInvite >;

@@ -25,7 +25,7 @@ import { chevronLeft, chevronRight } from '@wordpress/icons';
 import { FontLibraryContext } from './context';
 import FontCard from './font-card';
 import LibraryFontVariant from './library-font-variant';
-import { sortFontFaces } from './utils/sort-font-faces';
+import { getDisplayFontFaces } from './utils/sort-font-faces';
 import {
 	setUIValuesNeeded,
 	loadFontFaceInBrowser,
@@ -138,22 +138,6 @@ function InstalledFonts() {
 				),
 			} );
 		}
-	};
-
-	const getFontFacesToDisplay = ( font: FontFamily ) => {
-		if ( ! font ) {
-			return [];
-		}
-		if ( ! font.fontFace || ! font.fontFace.length ) {
-			return [
-				{
-					fontFamily: font.fontFamily,
-					fontStyle: 'normal',
-					fontWeight: '400',
-				},
-			];
-		}
-		return sortFontFaces( font.fontFace );
 	};
 
 	const getFontCardVariantsText = ( font: FontFamily ) => {
@@ -439,7 +423,7 @@ function InstalledFonts() {
 									className="font-library-modal__fonts-list"
 								>
 									{ libraryFontSelected &&
-										getFontFacesToDisplay(
+										getDisplayFontFaces(
 											libraryFontSelected
 										).map( ( face, i ) => (
 											<li

@@ -14,7 +14,7 @@ export default function MediaEditorCanvas() {
 				'postType',
 				'attachment',
 				postId,
-				{ _embed: 'author,wp:attached-to' }
+				{ _embed: 'wp:attached-to' }
 			),
 		[ postId ]
 	);

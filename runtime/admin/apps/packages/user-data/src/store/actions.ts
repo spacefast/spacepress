@@ -110,7 +110,7 @@ export const createInvite =
 export const deleteInvites =
 	( inviteKeys: string[] ) =>
 	async ( { dispatch, registry }: ThunkArgs ) => {
-		dispatch.receiveDeleteInvitesStart( inviteKeys );
+		dispatch.receiveDeleteInvitesStart();
 
 		try {
 			await apiFetch< { success: boolean; message?: string } >( {
@@ -146,15 +146,4 @@ export const resetCreateInviteState =
 	() =>
 	( { dispatch }: Pick< ThunkArgs, 'dispatch' > ) => {
 		dispatch.resetCreateInvite();
-	};
-
-/**
- * Resets the delete-invites loading and error state to defaults.
- *
- * @return Thunk action.
- */
-export const resetDeleteInvitesState =
-	() =>
-	( { dispatch }: Pick< ThunkArgs, 'dispatch' > ) => {
-		dispatch.resetDeleteInvites();
 	};

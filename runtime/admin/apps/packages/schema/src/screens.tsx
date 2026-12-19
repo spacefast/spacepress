@@ -4,7 +4,6 @@ import {
 	AdminClientProvider,
 	CollectionList as SharedCollectionList,
 	CollectionOverview as SharedCollectionOverview,
-	DocumentForm as SharedDocumentForm,
 	EditDocumentView as SharedEditDocumentView,
 	ProposalReview,
 	GlobalDocumentView as SharedGlobalDocumentView,
@@ -15,6 +14,7 @@ import {
 	formatErrorMessage,
 	type CollectionListQuery,
 	type DocumentChangeHandle,
+	type LoadState,
 } from '@spacepress/admin-ui';
 import '@spacepress/admin-ui/styles.css';
 import {
@@ -27,7 +27,6 @@ import {
 	object,
 	text,
 	type Collection,
-	type Columns,
 	type Row,
 } from './model';
 import {
@@ -35,20 +34,29 @@ import {
 	getAdminClient,
 	native,
 	peekUseInitialInlineSchema,
+	recordPath,
 	screenCollectionSpec,
 	useLoad,
-	type Load,
 } from './api';
 import './style.scss';
 
-export function Loading({ state }: { state: Load<unknown> }) {
-	const normalized =
-		state.kind === 'error'
-			? { kind: 'error' as const, message: state.message, error: state.error }
-			: state;
+export function Loading({ state }: { state: LoadState<unknown> }) {
 	return (
 		<div className="sp-ui-root">
-			<LoadingState state={normalized} />
+			<LoadingState state={state} />
+		</div>
+	);
+}
+
+function LoadingPage({ title, state }: { title: string; state: LoadState<unknown> }) {
+	return (
+		<div className="sp-ui-root sp-ui-page">
+			<header className="sp-ui-header">
+				<div className="sp-ui-header-text">
+					<h1 className="sp-ui-title">{title}</h1>
+				</div>
+			</header>
+			<Loading state={state} />
 		</div>
 	);
 }
@@ -177,16 +185,7 @@ export function CollectionList() {
 		[collection, instanceToken]
 	);
 	if (state.kind !== 'ready') {
-		return (
-			<div className="sp-ui-root sp-ui-page">
-				<header className="sp-ui-header">
-					<div className="sp-ui-header-text">
-						<h1 className="sp-ui-title">Loading…</h1>
-					</div>
-				</header>
-				<Loading state={state} />
-			</div>
-		);
+		return <LoadingPage title="Loading…" state={state} />;
 	}
 	return <CollectionTable key={collection} c={state.value} />;
 }
@@ -284,21 +283,12 @@ function CollectionTable({ c }: { c: Collection }) {
 					void navigate({ to: `/collections/${collection}/-/new` });
 				}}
 				onEdit={(row) => {
-					void navigate({
-						to: `/collections/${collection}/${encodeURIComponent(String(row[c.primaryKey]))}`,
-					});
+					void navigate({ to: recordPath(c, row) });
 				}}
-				getRowHref={(row) =>
-					href(`/collections/${collection}/${encodeURIComponent(String(row[c.primaryKey]))}`)
-				}
-				getReviewHref={(row) =>
-					href(`/collections/${collection}/${encodeURIComponent(String(row[c.primaryKey]))}`, { review: 'proposal' })
-				}
+				getRowHref={(row) => href(recordPath(c, row))}
+				getReviewHref={(row) => href(recordPath(c, row), { review: 'proposal' })}
 				onReview={(row) => {
-					void navigate({
-						to: `/collections/${collection}/${encodeURIComponent(String(row[c.primaryKey]))}`,
-						search: { review: 'proposal' },
-					});
+					void navigate({ to: recordPath(c, row), search: { review: 'proposal' } });
 				}}
 				visibleColumns={savedView.fields}
 				onVisibleColumnsChange={(fields) => {
@@ -313,51 +303,6 @@ function CollectionTable({ c }: { c: Collection }) {
 					});
 				}}
 			/>
-		</AdminClientProvider>
-	);
-}
-
-export function DocumentForm({
-	fields,
-	initial,
-	editing,
-	omit = [],
-	disabled,
-	submit,
-	label = 'Save changes',
-	onSaved,
-}: {
-	fields: Columns;
-	initial: Row;
-	editing: boolean;
-	omit?: string[];
-	disabled: boolean;
-	submit: (changes: Row) => Promise<Row | void>;
-	label?: string;
-	onSaved?: (result: Row) => Promise<void>;
-}) {
-	const client = getAdminClient();
-	const { onChangeState, handleSaved, savedError } = useDocumentChangeBridge(onSaved);
-	return (
-		<AdminClientProvider client={client}>
-			<div className="sp-ui-root">
-				{savedError ? (
-					<div role="alert" className="sp-ui-notice sp-ui-notice-error">
-						<span>{savedError}</span>
-					</div>
-				) : null}
-				<SharedDocumentForm
-					fields={fields}
-					initial={initial}
-					editing={editing}
-					omit={omit}
-					disabled={disabled}
-					submit={submit}
-					label={label}
-					onSaved={onSaved ? handleSaved : undefined}
-					onChangeState={onChangeState}
-				/>
-			</div>
 		</AdminClientProvider>
 	);
 }
@@ -406,16 +351,7 @@ export function NewDocument() {
 	const { onChangeState, handleSaved, savedError } = useDocumentChangeBridge(onCreated);
 
 	if (state.kind !== 'ready') {
-		return (
-			<div className="sp-ui-root sp-ui-page">
-				<header className="sp-ui-header">
-					<div className="sp-ui-header-text">
-						<h1 className="sp-ui-title">New record</h1>
-					</div>
-				</header>
-				<Loading state={state} />
-			</div>
-		);
+		return <LoadingPage title="New record" state={state} />;
 	}
 
 	const createdPath =
@@ -486,16 +422,7 @@ export function PlainDocument() {
 	const { onChangeState } = useDocumentChangeBridge();
 
 	if (state.kind !== 'ready') {
-		return (
-			<div className="sp-ui-root sp-ui-page">
-				<header className="sp-ui-header">
-					<div className="sp-ui-header-text">
-						<h1 className="sp-ui-title">Edit record</h1>
-					</div>
-				</header>
-				<Loading state={state} />
-			</div>
-		);
+		return <LoadingPage title="Edit record" state={state} />;
 	}
 
 	if (search.review === 'proposal') {

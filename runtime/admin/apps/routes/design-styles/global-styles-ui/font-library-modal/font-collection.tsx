@@ -40,8 +40,12 @@ import {
 	isFontFontFaceInOutline,
 } from './utils/fonts-outline';
 import GoogleFontsConfirmDialog from './google-fonts-confirm-dialog';
+import {
+	getGoogleFontsPermission,
+	setGoogleFontsPermission,
+} from './utils/google-fonts-permission';
 import { downloadFontFaceAssets } from './utils';
-import { sortFontFaces } from './utils/sort-font-faces';
+import { getDisplayFontFaces } from './utils/sort-font-faces';
 import CollectionFontVariant from './collection-font-variant';
 import type { FontFace, FontFamily } from './types';
 
@@ -50,15 +54,10 @@ const DEFAULT_CATEGORY = {
 	name: _x( 'All', 'font categories', 'spacepress-admin' ),
 };
 
-const LOCAL_STORAGE_ITEM = 'wp-font-library-google-fonts-permission';
 const MIN_WINDOW_HEIGHT = 500;
 
 function FontCollection( { slug }: { slug: string } ) {
 	const requiresPermission = slug === 'google-fonts';
-
-	const getGoogleFontsPermissionFromStorage = () => {
-		return window.localStorage.getItem( LOCAL_STORAGE_ITEM ) === 'true';
-	};
 
 	const [ selectedFont, setSelectedFont ] = useState< FontFamily | null >(
 		null
@@ -76,7 +75,7 @@ function FontCollection( { slug }: { slug: string } ) {
 		search?: string;
 	} >( {} );
 	const [ renderConfirmDialog, setRenderConfirmDialog ] = useState(
-		requiresPermission && ! getGoogleFontsPermissionFromStorage()
+		requiresPermission && ! getGoogleFontsPermission()
 	);
 	const { collections, getFontCollection, installFonts, isInstalling } =
 		useContext( FontLibraryContext );
@@ -87,7 +86,7 @@ function FontCollection( { slug }: { slug: string } ) {
 	useEffect( () => {
 		const handleStorage = () => {
 			setRenderConfirmDialog(
-				requiresPermission && ! getGoogleFontsPermissionFromStorage()
+				requiresPermission && ! getGoogleFontsPermission()
 			);
 		};
 		handleStorage();
@@ -96,8 +95,7 @@ function FontCollection( { slug }: { slug: string } ) {
 	}, [ slug, requiresPermission ] );
 
 	const revokeAccess = () => {
-		window.localStorage.setItem( LOCAL_STORAGE_ITEM, 'false' );
-		window.dispatchEvent( new Event( 'storage' ) );
+		setGoogleFontsPermission( false );
 	};
 
 	useEffect( () => {
@@ -155,12 +153,17 @@ function FontCollection( { slug }: { slug: string } ) {
 		setPage( 1 );
 	};
 
-	const handleUpdateSearchInput = ( value: string ) => {
-		setFilters( { ...filters, search: value } );
-		setPage( 1 );
-	};
-
-	const debouncedUpdateSearchInput = debounce( handleUpdateSearchInput, 300 );
+	const debouncedUpdateSearchInput = useMemo(
+		() =>
+			debounce( ( value: string ) => {
+				setFilters( ( current ) => ( { ...current, search: value } ) );
+				setPage( 1 );
+			}, 300 ),
+		[]
+	);
+	useEffect( () => () => debouncedUpdateSearchInput.cancel(), [
+		debouncedUpdateSearchInput,
+	] );
 
 	const resetFilters = () => {
 		setFilters( {} );
@@ -172,7 +175,10 @@ function FontCollection( { slug }: { slug: string } ) {
 		setFontsToInstall( newFontsToInstall );
 	};
 
-	const fontToInstallOutline = getFontsOutline( fontsToInstall );
+	const fontToInstallOutline = useMemo(
+		() => getFontsOutline( fontsToInstall ),
+		[ fontsToInstall ]
+	);
 
 	const resetFontsToInstall = () => {
 		setFontsToInstall( [] );
@@ -251,49 +257,9 @@ function FontCollection( { slug }: { slug: string } ) {
 		resetFontsToInstall();
 	};
 
-	const getSortedFontFaces = ( fontFamily: FontFamily ) => {
-		if ( ! fontFamily ) {
-			return [];
-		}
-		if ( ! fontFamily.fontFace || ! fontFamily.fontFace.length ) {
-			return [
-				{
-					fontFamily: fontFamily.fontFamily,
-					fontStyle: 'normal',
-					fontWeight: '400',
-				},
-			];
-		}
-		return sortFontFaces( fontFamily.fontFace );
-	};
-
 	if ( renderConfirmDialog ) {
 		return <GoogleFontsConfirmDialog />;
 	}
-
-	const ActionsComponent = () => {
-		if ( slug !== 'google-fonts' || renderConfirmDialog || selectedFont ) {
-			return null;
-		}
-		return (
-			<DropdownMenu
-				icon={ moreVertical }
-				label={ __( 'Actions', 'spacepress-admin' ) }
-				popoverProps={ {
-					position: 'bottom left',
-				} }
-				controls={ [
-					{
-						title: __(
-							'Revoke access to Google Fonts',
-							'spacepress-admin'
-						),
-						onClick: revokeAccess,
-					},
-				] }
-			/>
-		);
-	};
 
 	return (
 		<div className="font-library-modal__tabpanel-layout">
@@ -316,7 +282,24 @@ function FontCollection( { slug }: { slug: string } ) {
 										{ selectedCollection.description }
 									</Text>
 								</VStack>
-								<ActionsComponent />
+								{ slug === 'google-fonts' && ! selectedFont && (
+									<DropdownMenu
+										icon={ moreVertical }
+										label={ __( 'Actions', 'spacepress-admin' ) }
+										popoverProps={ {
+											position: 'bottom left',
+										} }
+										controls={ [
+											{
+												title: __(
+													'Revoke access to Google Fonts',
+													'spacepress-admin'
+												),
+												onClick: revokeAccess,
+											},
+										] }
+									/>
+								) }
 							</HStack>
 							<Spacer margin={ 4 } />
 							<Stack gap={ 4 } justify="space-between">
@@ -453,7 +436,7 @@ function FontCollection( { slug }: { slug: string } ) {
 									className="font-library-modal__fonts-list"
 								>
 									{ selectedFont &&
-										getSortedFontFaces( selectedFont ).map(
+										getDisplayFontFaces( selectedFont ).map(
 											( face, i ) => (
 												<li
 													key={ `face${ i }` }

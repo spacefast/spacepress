@@ -14,7 +14,11 @@ import { serializeFilters, usePageView } from '@spacepress-admin/telemetry';
 import type { Post } from '@wordpress/core-data';
 import { __ } from '@wordpress/i18n';
 import { privateApis as editorPrivateApis } from '@wordpress/editor';
-import { getDefaultView } from './view-utils';
+import {
+	DEFAULT_VIEW,
+	NAVIGATION_MENUS_QUERY,
+	NAVIGATION_POST_TYPE,
+} from './view-utils';
 import { useEditNavigationAction } from './actions/edit-navigation';
 import { AddNavigationModal } from './add-navigation';
 
@@ -22,15 +26,6 @@ import { AddNavigationModal } from './add-navigation';
 const { useLoaderData } = unlock( routePrivateApis );
 const { useEntityRecordsWithPermissions } = unlock( coreDataPrivateApis );
 const { usePostActions } = unlock( editorPrivateApis );
-
-const NAVIGATION_POST_TYPE = 'wp_navigation';
-
-const PRELOADED_NAVIGATION_MENUS_QUERY = {
-	per_page: 100,
-	status: [ 'publish', 'draft' ],
-	order: 'desc',
-	orderby: 'date',
-};
 
 function getItemId( item: Post ) {
 	return item.id.toString();
@@ -50,9 +45,7 @@ function NavigationList() {
 		| undefined;
 	const loaderData = loaderDataResult?.canvas;
 
-	const defaultView: View = useMemo( () => {
-		return getDefaultView();
-	}, [] );
+	const defaultView: View = DEFAULT_VIEW;
 
 	const handleQueryParamsChange = useCallback(
 		( params: { page?: number; search?: string } ) => {
@@ -83,7 +76,7 @@ function NavigationList() {
 	} = useEntityRecordsWithPermissions(
 		'postType',
 		NAVIGATION_POST_TYPE,
-		PRELOADED_NAVIGATION_MENUS_QUERY
+		NAVIGATION_MENUS_QUERY
 	);
 
 	usePageView( isResolving, {

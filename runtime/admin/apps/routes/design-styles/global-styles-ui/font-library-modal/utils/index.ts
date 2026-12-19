@@ -22,6 +22,22 @@ export function setUIValuesNeeded(
 	};
 }
 
+/**
+ * The fonts with their UI values and `source` set, sorted by name unless `sort` is false.
+ */
+export function withSource(
+	fonts: FontFamily[] | undefined,
+	source: string,
+	{ sort = true }: { sort?: boolean } = {}
+): FontFamily[] {
+	const mapped = ( fonts ?? [] ).map( ( f ) =>
+		setUIValuesNeeded( f, { source } )
+	);
+	return sort
+		? mapped.sort( ( a, b ) => a.name.localeCompare( b.name ) )
+		: mapped;
+}
+
 export function isUrlEncoded( url: string ): boolean {
 	if ( typeof url !== 'string' ) {
 		return false;

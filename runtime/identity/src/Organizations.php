@@ -11,16 +11,21 @@ final class Organizations {
 		private Security $security,
 		private Accounts $accounts,
 	) {}
-	private function field(
-		\WP_REST_Request $r,
-		string $key,
-		int $length = 254,
-	): string {
-		$v = $r->get_param( $key );
-		if ( ! is_string( $v ) || '' === $v || strlen( $v ) > $length ) {
-			throw new Failure( 'invalid_request', 'Invalid ' . $key . '.' );
-		}
-		return $v;
+	/** A non-empty string request parameter of at most $length bytes. */
+	private static function field( \WP_REST_Request $r, string $key, int $length = 254 ): string {
+		return Api::field( $r, $key, $length, false );
+	}
+	/**
+	 * Whether $org has fewer than two owners, read under a lock on its owner rows. The caller
+	 * holds the organization's row lock, so a concurrent demotion can't slip in between.
+	 */
+	public static function soleOwner( DB $db, string $org ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Identity camelCase helper naming.
+		return count(
+			$db->rows(
+				"SELECT wp_user_id FROM {$db->prefix}members WHERE organization_id=%s AND role='owner' LIMIT 2 FOR UPDATE",
+				$org,
+			)
+		) < 2;
 	}
 	/** A membership read; `$current` makes it a locking read that sees committed changes (InnoDB). */
 	private function member( string $org, int $uid, bool $current = false ): array {
@@ -51,8 +56,8 @@ final class Organizations {
 			);
 		}
 		if ( 'organizations' === $op && 'POST' === $method ) {
-			$name = sanitize_text_field( $this->field( $r, 'name', 120 ) );
-			$key  = $this->field( $r, 'idempotency_key', 64 );
+			$name = sanitize_text_field( self::field( $r, 'name', 120 ) );
+			$key  = self::field( $r, 'idempotency_key', 64 );
 			$id   = substr(
 				Security::hash( 'organization:' . $uid . ':' . $key ),
 				0,
@@ -111,11 +116,7 @@ final class Organizations {
 			);
 		}
 		if ( 'organizations/accept' === $op && 'POST' === $method ) {
-			[$id, $secret] = array_pad(
-				explode( '.', $this->field( $r, 'invitation' ), 2 ),
-				2,
-				'',
-			);
+			[$id, $secret] = Security::pair( self::field( $r, 'invitation' ) );
 			$challenge     = $this->db->row(
 				"SELECT payload FROM {$this->db->prefix}challenges WHERE id=%s AND purpose='invitation'",
 				$id,
@@ -177,7 +178,7 @@ final class Organizations {
 				}
 			);
 		}
-		$org    = $this->field( $r, 'organization_id', 32 );
+		$org    = self::field( $r, 'organization_id', 32 );
 		$member = $this->member( $org, $uid );
 		if ( 'organizations/members' === $op && 'GET' === $method ) {
 			return $this->db->rows(
@@ -194,7 +195,7 @@ final class Organizations {
 		}
 		if ( 'organizations/invite' === $op && 'POST' === $method ) {
 			$this->security->limit( 'invite:' . $uid, 10 );
-			$email           = Accounts::email( $this->field( $r, 'email' ) );
+			$email           = Accounts::email( self::field( $r, 'email' ) );
 			$secret          = Security::token( 16 );
 			$id              = $this->security->challenge(
 				'invitation',
@@ -208,7 +209,7 @@ final class Organizations {
 				604800,
 			);
 			$site_name       = get_bloginfo( 'name' );
-			$identity_url    = home_url( Plugin::basePath() );
+			$identity_url    = Plugin::url( '' );
 			$invitation_code = $id . '.' . $secret;
 			$subject         = 'Join your organization on ' . $site_name;
 			$custom          = class_exists( \SpacePress\Render\Email::class )
@@ -246,8 +247,8 @@ final class Organizations {
 			return array( 'sent' => true );
 		}
 		if ( 'organizations/role' === $op && 'POST' === $method ) {
-			$target = (int) $this->field( $r, 'user_id' );
-			$role   = $this->field( $r, 'role', 16 );
+			$target = (int) self::field( $r, 'user_id' );
+			$role   = self::field( $r, 'role', 16 );
 			if ( ! in_array( $role, array( 'owner', 'admin', 'member' ), true ) ) {
 				throw new Failure( 'invalid_role', 'Invalid role.' );
 			}
@@ -274,11 +275,7 @@ final class Organizations {
 						);
 					}
 					if ( 'owner' === $member['role'] && 'owner' !== $role ) {
-						$owners = $this->db->rows(
-							"SELECT wp_user_id FROM {$this->db->prefix}members WHERE organization_id=%s AND role='owner' LIMIT 2 FOR UPDATE",
-							$org,
-						);
-						if ( count( $owners ) < 2 ) {
+						if ( self::soleOwner( $this->db, $org ) ) {
 							throw new Failure(
 								'last_owner',
 								'Add another owner first.',

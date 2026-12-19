@@ -40,6 +40,10 @@ export class IdentityError extends Error {
     this.name = "IdentityError";
   }
 }
+/** What to show for a caught error: its message, or `fallback` when it isn't an Error. */
+export function errorMessage(e: unknown, fallback: string): string {
+  return e instanceof Error ? e.message : fallback;
+}
 const errorSchema = z.object({
   error: z.object({ code: z.string(), message: z.string() }),
 });

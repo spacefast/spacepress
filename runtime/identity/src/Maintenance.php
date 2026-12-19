@@ -8,33 +8,12 @@ final class Maintenance {
 
 	public function __construct( private DB $db, private Security $security ) {}
 	public function run(): void {
-		$cutoff    = time() - 86400;
-		$is_sqlite = $this->db->isSqlite();
+		$cutoff = time() - 86400;
 		foreach ( array( 'limits', 'challenges', 'codes' ) as $table ) {
-			if ( $is_sqlite ) {
-				$this->db->run(
-					"DELETE FROM {$this->db->prefix}{$table} WHERE id IN (SELECT id FROM {$this->db->prefix}{$table} WHERE expires_at<%d LIMIT 1000)",
-					$cutoff,
-				);
-			} else {
-				$this->db->run(
-					"DELETE FROM {$this->db->prefix}{$table} WHERE expires_at<%d LIMIT 1000",
-					$cutoff,
-				);
-			}
+			$this->prune( $table, 'expires_at<%d', $cutoff );
 		}
 		// Keep expired refresh tokens as guest-inactivity evidence for SpacePress Guests::prune().
-		if ( $is_sqlite ) {
-			$this->db->run(
-				"DELETE FROM {$this->db->prefix}tokens WHERE id IN (SELECT id FROM {$this->db->prefix}tokens WHERE kind<>'refresh' AND expires_at<%d LIMIT 1000)",
-				$cutoff,
-			);
-		} else {
-			$this->db->run(
-				"DELETE FROM {$this->db->prefix}tokens WHERE kind<>'refresh' AND expires_at<%d LIMIT 1000",
-				$cutoff,
-			);
-		}
+		$this->prune( 'tokens', "kind<>'refresh' AND expires_at<%d", $cutoff );
 		$endpoints = array();
 		foreach ( get_option( 'sp_identity_webhooks', array() ) as $endpoint ) {
 			$endpoints[ $endpoint['id'] ] = $endpoint;
@@ -45,6 +24,7 @@ final class Maintenance {
 		);
 		$deadline                       = microtime( true ) + 20.0;
 		$consecutive_transport_failures = array();
+		$secrets                        = array();
 		foreach ( $pending as $delivery ) {
 			if ( microtime( true ) >= $deadline ) {
 				break;
@@ -80,7 +60,7 @@ final class Maintenance {
 			$signature = hash_hmac(
 				'sha256',
 				$timestamp . '.' . $body,
-				Security::open( $endpoint['secret'] ),
+				$secrets[ $endpoint_id ] ??= Security::open( $endpoint['secret'] ),
 			);
 			$response  = wp_safe_remote_post(
 				$endpoint['url'],
@@ -119,5 +99,15 @@ final class Maintenance {
 				);
 			}
 		}
+	}
+	/** Deletes up to 1000 rows of $table matching $where (one `%d`, $cutoff). SQLite has no DELETE … LIMIT. */
+	private function prune( string $table, string $where, int $cutoff ): void {
+		$table = $this->db->prefix . $table;
+		$this->db->run(
+			$this->db->isSqlite()
+				? "DELETE FROM {$table} WHERE id IN (SELECT id FROM {$table} WHERE {$where} LIMIT 1000)"
+				: "DELETE FROM {$table} WHERE {$where} LIMIT 1000",
+			$cutoff,
+		);
 	}
 }

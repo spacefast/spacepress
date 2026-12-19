@@ -53,15 +53,7 @@ final class Providers {
 	 * host's variables for the app), else a wp-config constant, else the environment.
 	 */
 	private static function variable( string $name ): string {
-		$value = class_exists( \SpacePress\Env::class ) ? \SpacePress\Env::get( $name ) : null;
-		if ( null === $value && defined( $name ) && is_scalar( constant( $name ) ) ) {
-			$value = (string) constant( $name );
-		}
-		if ( null === $value ) {
-			$env   = getenv( $name );
-			$value = false === $env ? '' : $env;
-		}
-		return trim( $value );
+		return Security::env( $name, true );
 	}
 	public function client( string $name ): OidcClient {
 		$config = self::config()[ $name ] ?? null;
@@ -89,9 +81,8 @@ final class Providers {
 	 * through `sp_identity_callback_url`, which receives the default, the provider and the path form.
 	 */
 	public static function callbackUrl( string $name ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$base     = Plugin::basePath();
-		$query    = home_url( $base . '/provider/callback?provider=' . rawurlencode( $name ) );
-		$path     = home_url( $base . '/callback/' . rawurlencode( $name ) );
+		$query    = Plugin::url( '/provider/callback?provider=' . rawurlencode( $name ) );
+		$path     = Plugin::url( '/callback/' . rawurlencode( $name ) );
 		$filtered = apply_filters( 'sp_identity_callback_url', $query, $name, $path );
 		return is_string( $filtered ) && '' !== $filtered ? $filtered : $query;
 	}
@@ -130,26 +121,12 @@ final class Providers {
 			300,
 		);
 		// Path=/ so the __Host- prefix applies over HTTPS: a sibling host cannot plant it.
-		setcookie(
-			Sessions::cookieName( 'zi_oidc' ),
-			$id . '.' . $binding,
-			array(
-				'expires'  => time() + 300,
-				'path'     => '/',
-				'secure'   => is_ssl(),
-				'httponly' => true,
-				'samesite' => 'Lax',
-			)
-		);
+		Sessions::cookie( $id . '.' . $binding, time() + 300, 'zi_oidc' );
 		return $request['url'];
 	}
 	/** @return array{uid: int, return_to: string} */
 	public function callback( string $name ): array {
-		[$id, $binding] = array_pad(
-			explode( '.', (string) ( $_COOKIE[ Sessions::cookieName( 'zi_oidc' ) ] ?? '' ), 2 ),
-			2,
-			'',
-		);
+		[$id, $binding] = Security::pair( (string) ( $_COOKIE[ Sessions::cookieName( 'zi_oidc' ) ] ?? '' ) );
 		$challenge      = $this->security->consume( $id, 'oidc', $binding );
 		$payload        = $challenge['payload'];
 		if ( $payload['provider'] !== $name ) {

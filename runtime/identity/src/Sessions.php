@@ -9,6 +9,8 @@ final class Sessions {
 	public const COOKIE = 'zi_session';
 	/** Seconds a reopened session's previous secret stays valid ({@see reopen()}). */
 	public const REOPEN_GRACE = 60;
+	/** Seconds after a sign-in or reverification that a session may change credentials ({@see recent()}). */
+	public const RECENT = 300;
 	/**
 	 * Sibling hosts under a shared parent domain can plant Domain-scoped cookies; the __Host-
 	 * prefix makes the browser refuse any such cookie under this name. The prefix requires
@@ -17,7 +19,9 @@ final class Sessions {
 	public static function cookieName( string $name = self::COOKIE ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return is_ssl() ? '__Host-' . $name : $name;
 	}
-	public function __construct( private DB $db, private Security $security ) {
+	public function __construct( private DB $db, private Security $security ) {}
+	/** Hooks the session cookie into the scoped REST surface ({@see Plugin::boot()} calls it once). */
+	public function register(): void {
 		// Session cookies on the scoped REST surface are opt-in: a host serving its own frontend
 		// (`sp_identity_rest_cookie_auth`).
 		add_filter(
@@ -37,7 +41,7 @@ final class Sessions {
 				// The cookie is ambient: it lends no identity to another origin's request (a sibling
 				// host under the same site), a cross-site fetch, or a JSONP script include.
 				$origin = (string) ( $_SERVER['HTTP_ORIGIN'] ?? '' );
-				if ( ( '' !== $origin && $origin !== self::site_origin() ) || isset( $_GET['_jsonp'] ) // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+				if ( ( '' !== $origin && $origin !== self::siteOrigin() ) || isset( $_GET['_jsonp'] ) // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 				|| ! in_array( (string) ( $_SERVER['HTTP_SEC_FETCH_SITE'] ?? '' ), array( '', 'same-origin', 'none' ), true ) ) {
 					return $result;
 				}
@@ -45,7 +49,7 @@ final class Sessions {
 				try {
 					$session = $this->find( $secret );
 				} catch ( Failure $e ) {
-					return new \WP_Error( $e->kind, $e->getMessage(), array( 'status' => $e->status ) );
+					return $e->wpError();
 				}
 				if ( ! $session ) {
 					return $result; }
@@ -83,13 +87,13 @@ final class Sessions {
 	public static function fromSite(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$origin = (string) ( $_SERVER['HTTP_ORIGIN'] ?? '' );
 		if ( '' !== $origin ) {
-			return $origin === self::site_origin(); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+			return $origin === self::siteOrigin(); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 		}
 		return 'same-origin' === (string) ( $_SERVER['HTTP_SEC_FETCH_SITE'] ?? '' );
 	}
-	private static function site_origin(): string {
-		$home = wp_parse_url( home_url() );
-		return $home['scheme'] . '://' . $home['host'] . ( isset( $home['port'] ) ? ':' . $home['port'] : '' );
+	/** The site's own origin (scheme://host[:port] of home_url()). */
+	public static function siteOrigin(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Identity camelCase helper naming.
+		return (string) OAuth::origin( home_url() );
 	}
 	/**
 	 * A new identity session for $uid. A session opened from a WordPress sign-in
@@ -172,11 +176,15 @@ final class Sessions {
 		}
 		// Opened from a WordPress sign-in: it ends with that WordPress session.
 		if ( $session && ! self::linked( $session ) ) {
-			$this->db->run( "UPDATE {$this->db->prefix}sessions SET revoked_at=%d WHERE id=%s AND revoked_at IS NULL", time(), $session['id'] );
-			$this->db->run( "UPDATE {$this->db->prefix}tokens SET revoked=1 WHERE session_id=%s", $session['id'] );
+			self::endUnlinked( $this->db, (string) $session['id'] );
 			return null;
 		}
 		return $session;
+	}
+	/** Ends a session whose WordPress session has ended ({@see linked()}), and its tokens with it. */
+	public static function endUnlinked( DB $db, string $id ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Identity camelCase helper naming.
+		$db->run( "UPDATE {$db->prefix}sessions SET revoked_at=%d WHERE id=%s AND revoked_at IS NULL", time(), $id );
+		$db->run( "UPDATE {$db->prefix}tokens SET revoked=1 WHERE session_id=%s", $id );
 	}
 	/**
 	 * Whether a session opened from a WordPress sign-in still has it: the WordPress session exists
@@ -251,7 +259,7 @@ final class Sessions {
 		return $session;
 	}
 	public function recent( array $session ): void {
-		if ( (int) $session['verified_at'] < time() - 300 ) {
+		if ( (int) $session['verified_at'] < time() - self::RECENT ) {
 			throw new Failure(
 				'reverification_required',
 				'Confirm it is you before continuing.',
@@ -262,17 +270,7 @@ final class Sessions {
 	public function reverify( array $s ): void {
 		$this->db->transaction(
 			function () use ( $s ) {
-				$this->db->lock( (int) $s['wp_user_id'] );
-				$live = $this->db->row(
-					"SELECT * FROM {$this->db->prefix}sessions WHERE id=%s AND wp_user_id=%d FOR UPDATE",
-					$s['id'],
-					$s['wp_user_id'],
-				);
-				if (
-				! $live ||
-				null !== $live['revoked_at'] ||
-				(int) $live['expires_at'] <= time()
-				) {
+				if ( null === $this->db->liveSession( (string) $s['id'], (int) $s['wp_user_id'], false ) ) {
 					throw new Failure(
 						'unauthenticated',
 						'This session expired or was revoked.',
@@ -328,17 +326,28 @@ final class Sessions {
 			null === $id ? 'session.global_revoked' : 'session.revoked',
 		);
 	}
-	public static function cookie( string $secret, int $expires ): void {
+	/**
+	 * Sets one of identity's cookies (the session's, or a short-lived binding such as `zi_factor`):
+	 * Path=/, HttpOnly, and Secure over HTTPS, so {@see cookieName()}'s __Host- prefix applies.
+	 */
+	public static function cookie( string $value, int $expires, string $name = self::COOKIE, string $samesite = 'Lax' ): void {
 		setcookie(
-			self::cookieName(),
-			$secret,
+			self::cookieName( $name ),
+			$value,
 			array(
 				'expires'  => $expires,
 				'path'     => '/',
 				'secure'   => is_ssl(),
 				'httponly' => true,
-				'samesite' => 'Lax',
+				'samesite' => $samesite,
 			)
 		);
+	}
+	/** Expires the browser's session cookie; with `$forget`, this request stops reading it too. */
+	public static function clearCookie( bool $forget = false ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Identity camelCase helper naming.
+		self::cookie( '', time() - 3600 );
+		if ( $forget ) {
+			unset( $_COOKIE[ self::cookieName() ] );
+		}
 	}
 }

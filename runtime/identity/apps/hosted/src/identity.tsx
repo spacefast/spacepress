@@ -10,6 +10,7 @@ import {
 import {
   IdentityClient,
   IdentityError,
+  errorMessage,
   type AccountState,
   loginResultSchema,
 } from "./client.js";
@@ -23,6 +24,7 @@ type AuthState =
 type Context = {
   client: IdentityClient;
   site: string;
+  issuer: string;
   state: AuthState;
   refresh: () => Promise<void>;
 };
@@ -30,10 +32,13 @@ const IdentityContext = createContext<Context | null>(null);
 export function IdentityProvider({
   client,
   site,
+  issuer,
   children,
 }: {
   client: IdentityClient;
   site: string;
+  /** The issuer's URL (`/identity` below the site, or the host's prefix). */
+  issuer: string;
   children: ReactNode;
 }) {
   const [state, setState] = useState<AuthState>({ kind: "loading" });
@@ -46,8 +51,7 @@ export function IdentityProvider({
           ? { kind: "signed_out" }
           : {
               kind: "error",
-              message:
-                e instanceof Error ? e.message : "Unable to load account",
+              message: errorMessage(e, "Unable to load account"),
             },
       );
     }
@@ -56,7 +60,7 @@ export function IdentityProvider({
     void refresh();
   }, [refresh]);
   return (
-    <IdentityContext.Provider value={{ client, site, state, refresh }}>
+    <IdentityContext.Provider value={{ client, site, issuer, state, refresh }}>
       {children}
     </IdentityContext.Provider>
   );
@@ -72,7 +76,7 @@ export function providerLabel(provider: string) {
     : provider.charAt(0).toUpperCase() + provider.slice(1);
 }
 export function UserButton() {
-  const { client, state, refresh } = useIdentity();
+  const { client, issuer, state, refresh } = useIdentity();
   if (state.kind !== "signed_in") return null;
   return (
     <details className="user-menu">
@@ -82,7 +86,7 @@ export function UserButton() {
         </span>
         {state.data.account.name}
       </summary>
-      <a href={`${document.getElementById("identity-root")?.dataset.issuer ?? new URL(client.baseUrl).origin + "/identity"}/account`}>
+      <a href={`${issuer}/account`}>
         Manage account
       </a>
       <button onClick={() => void client.signOut().then(refresh)}>
@@ -152,7 +156,7 @@ export function SignIn({
           break;
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Sign-in failed");
+      setError(errorMessage(e, "Sign-in failed"));
     } finally {
       setBusy(false);
     }
@@ -291,9 +295,7 @@ export function SignIn({
           setBusy(true);
           void signInWithPasskey(client)
             .then(accept)
-            .catch((e) =>
-              setError(e instanceof Error ? e.message : "Passkey failed"),
-            )
+            .catch((e) => setError(errorMessage(e, "Passkey failed")))
             .finally(() => setBusy(false));
         }}
       >
@@ -310,7 +312,7 @@ export function SignIn({
 export { AccountProfile } from "./profile.js";
 
 /** The pending application authorization to resume after an external provider, if any. */
-function continuation(): Record<string, string> {
+export function continuation(): Record<string, string> {
   const params = new URLSearchParams(window.location.search);
   const target = params.has("reauth")
     ? "/authorize?resume=1"

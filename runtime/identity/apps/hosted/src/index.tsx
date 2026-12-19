@@ -6,6 +6,7 @@ import {
   SignIn,
   AccountProfile,
   UserButton,
+  continuation,
   useIdentity,
 } from "./identity.js";
 import "./style.css";
@@ -18,13 +19,22 @@ const issuerUrl = root.dataset.issuer ?? new URL("/identity", location.origin).h
 const issuerPath = new URL(issuerUrl).pathname.replace(/\/$/, "");
 // The site's one sign-in page (wp-login.php), coming back here.
 const loginUrl = root.dataset.login ?? "/wp-login.php";
+// The query the page opened with: finish() only ever removes `factor` and `upgrade`, whose
+// state is kept in React, so the other flags read here stay true for the page's life.
+const initial = new URLSearchParams(location.search);
+/** Removes one parameter from this page's URL without a navigation. */
+function dropParam(params: URLSearchParams, name: string) {
+  params.delete(name);
+  const rest = params.toString();
+  history.replaceState(null, "", location.pathname + (rest ? "?" + rest : ""));
+}
 function App() {
   const { state } = useIdentity();
   const [config, setConfig] = useState<{ providers: string[]; issuer: string }>(
     { providers: [], issuer: issuerUrl },
   );
   const [upgradeRequested, setUpgradeRequested] = useState(() =>
-    new URLSearchParams(location.search).has("upgrade"),
+    initial.has("upgrade"),
   );
   useEffect(() => {
     void client.config().then(setConfig);
@@ -33,36 +43,28 @@ function App() {
     const params = new URLSearchParams(location.search);
     if (params.has("factor")) {
       // The second factor is done; the consumed challenge must not keep the form on screen.
-      params.delete("factor");
-      const rest = params.toString();
-      history.replaceState(null, "", location.pathname + (rest ? "?" + rest : ""));
+      dropParam(params, "factor");
       setFactorPending(false);
     }
-    if (params.has("reauth")) {
-      location.assign(issuerPath + "/authorize?resume=1");
-      return;
-    }
-    const target = params.get("return_to");
-    if (target?.startsWith("/authorize?")) {
-      location.assign(issuerPath + target);
+    const { return_to } = continuation();
+    if (return_to) {
+      location.assign(issuerPath + return_to);
       return;
     }
     if (params.has("upgrade")) {
-      params.delete("upgrade");
-      const query = params.toString();
-      history.replaceState(null, "", location.pathname + (query ? "?" + query : ""));
+      dropParam(params, "upgrade");
       setUpgradeRequested(false);
     }
   }
-  const reauth = new URLSearchParams(location.search).has("reauth");
+  const reauth = initial.has("reauth");
   // A pending second factor (e.g. after an external provider) wins over any existing session.
-  const [factor, setFactorPending] = useState(() => new URLSearchParams(location.search).has("factor"));
+  const [factor, setFactorPending] = useState(() => initial.has("factor"));
   const upgrade =
     upgradeRequested ||
     (state.kind === "signed_in" && state.data.account.guest);
   // Signed out (or just signed out here): sign in on the site's one sign-in page. A second factor
   // still owed after an external provider is the only sign-in step these screens keep.
-  const methods = new URLSearchParams(location.search).has("methods");
+  const methods = initial.has("methods");
   const toLogin = state.kind === "signed_out" && !factor && !upgrade && !methods;
   useEffect(() => {
     if (toLogin) location.assign(loginUrl);
@@ -137,7 +139,7 @@ function App() {
   );
 }
 createRoot(root).render(
-  <IdentityProvider client={client} site={site}>
+  <IdentityProvider client={client} site={site} issuer={issuerUrl}>
     <App />
   </IdentityProvider>,
 );

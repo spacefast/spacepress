@@ -35,61 +35,64 @@ const result = await build({
 });
 
 const licenses = new Map();
+// Each directory's package (its nearest package.json with a name), so a package's manifest is
+// read once however many of its files are bundled.
+const packages = new Map();
+async function packageOf(dir) {
+  if (packages.has(dir)) return packages.get(dir);
+  if (dir === dirname(dir)) return null;
+  let found = null;
+  try {
+    const meta = JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
+    if (meta.name) found = { dir, meta };
+  } catch {}
+  found ??= await packageOf(dirname(dir));
+  packages.set(dir, found);
+  return found;
+}
 for (const input of Object.keys(result.metafile.inputs)) {
   if (!input.includes("node_modules/")) continue;
-  let dir = dirname(resolve(apps, input));
-  while (dir !== dirname(dir)) {
-    let meta;
+  const found = await packageOf(dirname(resolve(apps, input)));
+  if (!found) continue;
+  const { dir, meta } = found;
+  const key = meta.name + "@" + meta.version;
+  if (licenses.has(key)) continue;
+  let text = "";
+  for (const name of [
+    "LICENSE",
+    "LICENSE.md",
+    "LICENSE.txt",
+    "LICENCE",
+    "LICENCE.md",
+    "LICENCE.txt",
+    "license",
+    "license.md",
+    "license.txt",
+    "COPYING",
+  ]) {
     try {
-      meta = JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
-    } catch {
-      dir = dirname(dir);
-      continue;
-    }
-    if (meta.name) {
-      const key = meta.name + "@" + meta.version;
-      if (!licenses.has(key)) {
-        let text = "";
-        for (const name of [
-          "LICENSE",
-          "LICENSE.md",
-          "LICENSE.txt",
-          "LICENCE",
-          "LICENCE.md",
-          "LICENCE.txt",
-          "license",
-          "license.md",
-          "license.txt",
-          "COPYING",
-        ]) {
-          try {
-            text = await readFile(join(dir, name), "utf8");
-            break;
-          } catch {}
-        }
-        // A package that publishes no license text gets its notice from licenses/ (see the
-        // README there); a bundled package with neither fails the build rather than shipping
-        // code whose notice is missing.
-        if (!text.trim()) {
-          try {
-            text = await readFile(join(apps, "licenses", key.replace("/", "+") + ".txt"), "utf8");
-          } catch {
-            throw new Error(`${key} is bundled but ships no license file and has no licenses/${key.replace("/", "+")}.txt`);
-          }
-        }
-        licenses.set(
-          key,
-          key +
-            " (" +
-            JSON.stringify(meta.license ?? "See upstream package") +
-            ")\n" +
-            text,
-        );
-      }
+      text = await readFile(join(dir, name), "utf8");
       break;
-    }
-    dir = dirname(dir);
+    } catch {}
   }
+  // A package that publishes no license text gets its notice from licenses/ (see the
+  // README there); a bundled package with neither fails the build rather than shipping
+  // code whose notice is missing.
+  if (!text.trim()) {
+    try {
+      text = await readFile(join(apps, "licenses", key.replace("/", "+") + ".txt"), "utf8");
+    } catch {
+      throw new Error(`${key} is bundled but ships no license file and has no licenses/${key.replace("/", "+")}.txt`);
+    }
+  }
+  licenses.set(
+    key,
+    key +
+      " (" +
+      JSON.stringify(meta.license ?? "See upstream package") +
+      ")\n" +
+      text,
+  );
 }
 await writeFile(
   join(out, "THIRD-PARTY-LICENSES.txt"),
@@ -112,18 +115,17 @@ async function files(dir) {
   return found;
 }
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
-const lines = [];
 const sourcesToHash = await files(apps);
 sourcesToHash.push(
   resolve(apps, "../../../packages/admin-ui/src/components/buttonProps.ts"),
   resolve(apps, "../../../packages/admin-ui/src/styles/admin-ui.css"),
 );
-for (const path of sourcesToHash) {
-  lines.push([
+const lines = await Promise.all(
+  sourcesToHash.map(async (path) => [
     relative(apps, path).split(sep).join("/"),
     sha256(await readFile(path)),
-  ]);
-}
+  ]),
+);
 lines.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 const sources = sha256(lines.map(([p, h]) => h + "  " + p + "\n").join(""));
 await writeFile(

@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ThemeProvider } from "@wordpress/theme";
 import { useMediaQuery } from "@wordpress/compose";
 import { Button, InputControl } from "@wordpress/ui";
@@ -8,6 +8,7 @@ import {
   DataViews,
   DataForm,
   filterSortAndPaginate,
+  type Action,
   type View,
   type ViewTable,
   type Field,
@@ -25,6 +26,20 @@ const api = root.dataset.api,
   site = root.dataset.site?.trim() || "Identity";
 const rowSchema = z.record(z.string(), z.unknown());
 type Row = z.infer<typeof rowSchema>;
+const redirectsSchema = z.array(z.string());
+const emailsSchema = z.array(z.object({ email: z.string(), primary: z.boolean() }));
+/** What to show for a caught error: its message, or `fallback` when it isn't an Error. */
+function errorMessage(e: unknown, fallback: string): string {
+  return e instanceof Error ? e.message : fallback;
+}
+type RunAction = (path: string, body: unknown, message: string) => Promise<void>;
+/** A row action that acts on the one item DataViews passes. */
+function one(fn: (item: Row) => void) {
+  return (items: Row[]) => {
+    const item = items[0];
+    if (item) fn(item);
+  };
+}
 async function request(path: string, body?: unknown): Promise<unknown> {
   const r = await fetch(new URL(path, api), {
     method: body === undefined ? "GET" : "POST",
@@ -40,36 +55,111 @@ async function request(path: string, body?: unknown): Promise<unknown> {
   }
   return z.object({ data: z.unknown() }).parse(data).data;
 }
-const sections = [
+type Section = {
+  path: string;
+  label: string;
+  description: string;
+  /** The columns, in order (Authentication shows its own panel instead of a table). */
+  keys: string[];
+  actions?: (action: RunAction) => Action<Row>[];
+};
+const sections: Section[] = [
   {
     path: "people",
     label: "People",
     description: "Everyone who calls this place theirs.",
+    keys: ["name", "id", "status", "emails"],
+    actions: (action) => [
+      {
+        id: "erase",
+        label: "Complete requested erasure",
+        isEligible: (item) => item.status === "deletion_requested",
+        callback: one(
+          (item) =>
+            void action(
+              "people/erase",
+              { id: String(item.id) },
+              "Identity data erased.",
+            ),
+        ),
+      },
+      {
+        id: "suspend",
+        label: "Toggle suspension",
+        isPrimary: false,
+        callback: one(
+          (item) =>
+            void action(
+              "people/suspend",
+              { id: String(item.id), suspended: item.status === "active" },
+              "Account updated.",
+            ),
+        ),
+      },
+    ],
   },
   {
     path: "organizations",
     label: "Organizations",
     description: "Groups, memberships, and shared access.",
+    keys: ["name", "id", "created_at"],
   },
   {
     path: "applications",
     label: "Applications",
     description: "Trusted apps connected to your identity service.",
+    keys: ["name", "id", "enabled", "redirects"],
+    actions: (action) => [
+      {
+        id: "status",
+        label: (items) =>
+          Number(items[0]?.enabled) === 1
+            ? "Disable application"
+            : "Enable application",
+        isPrimary: false,
+        callback: one(
+          (item) =>
+            void action(
+              "applications/status",
+              { id: String(item.id), enabled: Number(item.enabled) !== 1 },
+              "Application updated.",
+            ),
+        ),
+      },
+    ],
   },
   {
     path: "sessions",
     label: "Sessions",
     description: "See where people are signed in.",
+    keys: ["id", "wp_user_id", "label", "created_at", "revoked_at"],
+    actions: (action) => [
+      {
+        id: "revoke",
+        label: "Revoke session",
+        isPrimary: false,
+        callback: one(
+          (item) =>
+            void action(
+              "sessions/revoke",
+              { id: String(item.id), user_id: String(item.wp_user_id) },
+              "Session revoked.",
+            ),
+        ),
+      },
+    ],
   },
   {
     path: "authentication",
     label: "Authentication",
     description: "Choose how people access their accounts.",
+    keys: ["providers", "keys", "email"],
   },
   {
     path: "security-events",
     label: "Security Events",
     description: "A record of account and security changes.",
+    keys: ["id", "type", "wp_user_id", "created_at"],
   },
 ];
 const viewSchema = z.object({
@@ -123,7 +213,7 @@ function useApplicationDraft() {
       setRevision((value) => value + 1);
       return true;
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Registration failed");
+      setError(errorMessage(e, "Registration failed"));
       return false;
     } finally {
       setSaving(false);
@@ -193,18 +283,16 @@ function fieldText(key: string, value: unknown, primaryOnly = false) {
   if (key === "enabled") return Number(value) === 1 ? "Enabled" : "Disabled";
   if (key === "redirects") {
     try {
-      const urls = z
-        .array(z.string())
-        .parse(typeof value === "string" ? JSON.parse(value) : value);
+      const urls = redirectsSchema.parse(
+        typeof value === "string" ? JSON.parse(value) : value,
+      );
       return urls.join(", ") || "None";
     } catch {
       return "Unavailable";
     }
   }
   if (key === "emails") {
-    const emails = z
-      .array(z.object({ email: z.string(), primary: z.boolean() }))
-      .safeParse(value);
+    const emails = emailsSchema.safeParse(value);
     return emails.success
       ? emails.data
           .filter((e) => !primaryOnly || e.primary)
@@ -245,7 +333,7 @@ function AdminSection({
   section,
   application,
 }: {
-  section: (typeof sections)[number];
+  section: Section;
   application?: ReturnType<typeof useApplicationDraft>;
 }) {
   const path = section.path;
@@ -271,7 +359,7 @@ function AdminSection({
       );
     } catch (e) {
       if (version === loadVersion.current)
-        setError(e instanceof Error ? e.message : "Unable to load");
+        setError(errorMessage(e, "Unable to load"));
     } finally {
       if (version === loadVersion.current) setLoading(false);
     }
@@ -280,22 +368,13 @@ function AdminSection({
     // A registration can finish after leaving and returning to Applications.
     void load();
   }, [path, application?.revision]);
-  const keys =
-    section.path === "people"
-      ? ["name", "id", "status", "emails"]
-      : section.path === "sessions"
-        ? ["id", "wp_user_id", "label", "created_at", "revoked_at"]
-        : section.path === "security-events"
-          ? ["id", "type", "wp_user_id", "created_at"]
-          : section.path === "applications"
-            ? ["name", "id", "enabled", "redirects"]
-            : section.path === "organizations"
-              ? ["name", "id", "created_at"]
-              : ["providers", "keys", "email"];
+  const keys = section.keys;
   const visible = view.fields?.length ? view.fields : keys;
   const titleField = visible.includes("name") ? "name" : visible[0];
-  const dates = keys.filter((key) => key.endsWith("_at"));
-  const fields: Field<Row>[] = keys.map((key) => ({
+  const dates = useMemo(() => keys.filter((key) => key.endsWith("_at")), [keys]);
+  // Typing in the register form re-renders this section: keep the fields, view and
+  // filtered rows unless what they come from changed.
+  const fields = useMemo<Field<Row>[]>(() => keys.map((key) => ({
     id: key,
     label: fieldLabel(key),
     enableSorting: true,
@@ -312,9 +391,9 @@ function AdminSection({
         {cellText(key, item[key], !narrow)}
       </span>
     ),
-  }));
+  })), [keys, dates, narrow, titleField]);
   // Keep one set of actions, search and pagination across screen sizes.
-  const current: View = narrow
+  const current = useMemo<View>(() => narrow
     ? {
         ...view,
         type: "list",
@@ -335,25 +414,27 @@ function AdminSection({
             enabled: { minWidth: "12ch" },
           },
         },
-      };
+      }, [view, narrow, visible, titleField, path]);
   // DataViews searches and sorts getValue. Sort timestamps as numbers and
   // search the same localized labels people see, without a new column.
-  const queryFields = [...fields];
-  if (current.search && dates.length) {
-    queryFields.push({
-      id: "localized-dates",
-      enableGlobalSearch: true,
-      getValue: ({ item }) => dates.map((key) => cellText(key, item[key])),
-    });
-  }
-  const filtered = filterSortAndPaginate(rows, current, queryFields);
+  const filtered = useMemo(() => {
+    const queryFields = [...fields];
+    if (current.search && dates.length) {
+      queryFields.push({
+        id: "localized-dates",
+        enableGlobalSearch: true,
+        getValue: ({ item }) => dates.map((key) => cellText(key, item[key])),
+      });
+    }
+    return filterSortAndPaginate(rows, current, queryFields);
+  }, [rows, current, fields, dates]);
   async function action(path: string, body: unknown, message: string) {
     try {
       await request(path, body);
       setNotice(message);
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Action failed");
+      setError(errorMessage(e, "Action failed"));
     }
   }
   return (
@@ -508,87 +589,7 @@ function AdminSection({
             paginationInfo={filtered.paginationInfo}
             isLoading={loading}
             getItemId={(item) => String(item.id ?? section.path)}
-            actions={
-              section.path === "people"
-                ? [
-                    {
-                      id: "erase",
-                      label: "Complete requested erasure",
-                      isEligible: (item) =>
-                        item.status === "deletion_requested",
-                      callback: (items) => {
-                        const item = items[0];
-                        if (item)
-                          void action(
-                            "people/erase",
-                            { id: String(item.id) },
-                            "Identity data erased.",
-                          );
-                      },
-                    },
-                    {
-                      id: "suspend",
-                      label: "Toggle suspension",
-                      isPrimary: false,
-                      callback: (items) => {
-                        const item = items[0];
-                        if (item)
-                          void action(
-                            "people/suspend",
-                            {
-                              id: String(item.id),
-                              suspended: item.status === "active",
-                            },
-                            "Account updated.",
-                          );
-                      },
-                    },
-                  ]
-                : section.path === "applications"
-                  ? [
-                      {
-                        id: "status",
-                        label: (items) =>
-                          Number(items[0]?.enabled) === 1
-                            ? "Disable application"
-                            : "Enable application",
-                        isPrimary: false,
-                        callback: (items) => {
-                          const item = items[0];
-                          if (item)
-                            void action(
-                              "applications/status",
-                              {
-                                id: String(item.id),
-                                enabled: Number(item.enabled) !== 1,
-                              },
-                              "Application updated.",
-                            );
-                        },
-                      },
-                    ]
-                  : section.path === "sessions"
-                    ? [
-                        {
-                          id: "revoke",
-                          label: "Revoke session",
-                          isPrimary: false,
-                          callback: (items) => {
-                            const item = items[0];
-                            if (item)
-                              void action(
-                                "sessions/revoke",
-                                {
-                                  id: String(item.id),
-                                  user_id: String(item.wp_user_id),
-                                },
-                                "Session revoked.",
-                              );
-                          },
-                        },
-                      ]
-                    : []
-            }
+            actions={section.actions?.(action) ?? []}
           />
         </div>
       )}
@@ -616,13 +617,17 @@ function AuthenticationPanel() {
   const [error, setError] = useState("");
   const [secret, setSecret] = useState("");
   async function load() {
+    // Both requests at once; their answers are still read in this order.
+    const authentication = request("authentication");
+    const webhooks = request("webhooks");
+    webhooks.catch(() => {});
     setData(
       z
         .object({
           providers: z.array(z.string()),
           email: z.object({ transport: z.string(), diagnostics: z.string() }),
         })
-        .parse(await request("authentication")),
+        .parse(await authentication),
     );
     setHooks(
       z
@@ -633,16 +638,12 @@ function AuthenticationPanel() {
             deliveries: z.array(rowSchema),
           }),
         )
-        .parse(await request("webhooks")),
+        .parse(await webhooks),
     );
   }
   useEffect(() => {
     void load().catch((e) =>
-      setError(
-        e instanceof Error
-          ? e.message
-          : "Unable to load authentication settings",
-      ),
+      setError(errorMessage(e, "Unable to load authentication settings")),
     );
   }, []);
   return (
@@ -683,9 +684,7 @@ function AuthenticationPanel() {
               onClick={() =>
                 void request("webhooks/remove", { id: h.id })
                   .then(load)
-                  .catch((e) =>
-                    setError(e instanceof Error ? e.message : "Removal failed"),
-                  )
+                  .catch((e) => setError(errorMessage(e, "Removal failed")))
               }
             >
               Remove webhook
@@ -709,11 +708,7 @@ function AuthenticationPanel() {
                 setSecret(z.object({ secret: z.string() }).parse(value).secret);
                 return load();
               })
-              .catch((e) =>
-                setError(
-                  e instanceof Error ? e.message : "Registration failed",
-                ),
-              );
+              .catch((e) => setError(errorMessage(e, "Registration failed")));
           }}
         >
           <InputControl

@@ -75,34 +75,25 @@ final class DB {
 			$this->run(
 				0 === $level ? 'COMMIT' : 'RELEASE SAVEPOINT ' . $savepoint,
 			);
+			// The touched_* lists are cleared when the outermost transaction exits (finally).
 			if ( 0 === $level ) {
-				$options               = $this->drain_touched_options();
-				$this->touched_options = array();
-				self::flush_options( $options );
-				$statuses               = $this->drain_touched_statuses();
-				$this->touched_statuses = array();
-				self::flush_statuses( $statuses );
+				self::flushOptions( self::drain( $this->touched_options ) );
+				self::flush_statuses( self::drain( $this->touched_statuses ) );
 			} elseif ( $joined ) {
 				// The host owns the commit and may still roll back. Leave nothing in WordPress's
 				// object cache that only the uncommitted rows justify: later reads hit the database.
 				$this->clean();
-				$options               = $this->drain_touched_options();
-				$this->touched_options = array();
-				foreach ( $options as $option ) {
+				foreach ( self::drain( $this->touched_options ) as $option ) {
 					do_action( 'sp_identity_touched_option', $option );
 				}
-				$statuses               = $this->drain_touched_statuses();
-				$this->touched_statuses = array();
-				self::flush_statuses( $statuses );
+				self::flush_statuses( self::drain( $this->touched_statuses ) );
 			} else {
 				$parent = $this->depth - 1;
-				if ( isset( $this->touched_options[ $this->depth ] ) ) {
-					$this->touched_options[ $parent ] = ( $this->touched_options[ $parent ] ?? array() ) + $this->touched_options[ $this->depth ];
-					unset( $this->touched_options[ $this->depth ] );
-				}
-				if ( isset( $this->touched_statuses[ $this->depth ] ) ) {
-					$this->touched_statuses[ $parent ] = ( $this->touched_statuses[ $parent ] ?? array() ) + $this->touched_statuses[ $this->depth ];
-					unset( $this->touched_statuses[ $this->depth ] );
+				foreach ( array( 'touched_options', 'touched_statuses' ) as $kind ) {
+					if ( isset( $this->{$kind}[ $this->depth ] ) ) {
+						$this->{$kind}[ $parent ] = ( $this->{$kind}[ $parent ] ?? array() ) + $this->{$kind}[ $this->depth ];
+						unset( $this->{$kind}[ $this->depth ] );
+					}
 				}
 			}
 			return $value;
@@ -116,9 +107,7 @@ final class DB {
 			$rolled_statuses = array_keys( $this->touched_statuses[ $this->depth ] ?? array() );
 			unset( $this->touched_statuses[ $this->depth ] );
 			if ( 0 === $level ) {
-				$this->touched_options  = array();
-				$rolled_statuses        = array_unique( array_merge( $rolled_statuses, $this->drain_touched_statuses() ) );
-				$this->touched_statuses = array();
+				$rolled_statuses = array_unique( array_merge( $rolled_statuses, self::drain( $this->touched_statuses ) ) );
 			}
 			self::flush_statuses( $rolled_statuses );
 			// SQL rolled back; WordPress's object cache didn't. Forget what it learned meanwhile.
@@ -139,18 +128,21 @@ final class DB {
 			wp_cache_delete( $uid, 'user_meta' );
 		}
 	}
-	/** @return list<string> */
-	private function drain_touched_options(): array {
-		$names = array();
-		foreach ( $this->touched_options as $group ) {
-			foreach ( array_keys( $group ) as $name ) {
-				$names[ $name ] = true;
-			}
+	/**
+	 * Every key recorded at any depth of one touched_* list.
+	 *
+	 * @param array<int, array<int|string, true>> $groups
+	 * @return list<int|string>
+	 */
+	private static function drain( array $groups ): array {
+		$keys = array();
+		foreach ( $groups as $group ) {
+			$keys += $group;
 		}
-		return array_keys( $names );
+		return array_keys( $keys );
 	}
-	/** @param list<string> $options */
-	private static function flush_options( array $options ): void {
+	/** Forgets WordPress's cached copies of options written directly in SQL. @param list<string> $options */
+	public static function flushOptions( array $options ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Identity camelCase helper naming.
 		if ( array() === $options ) {
 			return;
 		}
@@ -158,16 +150,6 @@ final class DB {
 			wp_cache_delete( $option, 'options' );
 		}
 		wp_cache_delete( 'notoptions', 'options' );
-	}
-	/** @return list<int> */
-	private function drain_touched_statuses(): array {
-		$uids = array();
-		foreach ( $this->touched_statuses as $group ) {
-			foreach ( array_keys( $group ) as $uid ) {
-				$uids[ (int) $uid ] = true;
-			}
-		}
-		return array_keys( $uids );
 	}
 	/** @param list<int> $uids */
 	private static function flush_statuses( array $uids ): void {
@@ -220,7 +202,7 @@ final class DB {
 	 */
 	public function touchOption( string $name ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( 0 === $this->depth ) {
-			self::flush_options( array( $name ) );
+			self::flushOptions( array( $name ) );
 			return;
 		}
 		$this->touched_options[ $this->depth ][ $name ] = true;
@@ -271,27 +253,33 @@ final class DB {
 			$this->wp->last_error = '';
 		}
 	}
-	public function lockSession( array $session ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$uid = (int) $session['wp_user_id'];
+	/**
+	 * Locks $uid's account, then session $id: the session row when it is unrevoked, unexpired and,
+	 * with `$recent`, verified within {@see Sessions::RECENT} seconds; otherwise null.
+	 */
+	public function liveSession( string $id, int $uid, bool $recent = true ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Identity camelCase helper naming.
 		$this->lock( $uid );
 		$live = $this->row(
 			"SELECT * FROM {$this->prefix}sessions WHERE id=%s AND wp_user_id=%d FOR UPDATE",
-			$session['id'],
+			$id,
 			$uid,
 		);
 		if (
 			! $live ||
 			null !== $live['revoked_at'] ||
 			(int) $live['expires_at'] <= time() ||
-			(int) $live['verified_at'] < time() - 300
+			( $recent && (int) $live['verified_at'] < time() - Sessions::RECENT )
 		) {
-			throw new Failure(
-				'reverification_required',
-				'The session expired or was revoked. Confirm your identity again.',
-				403,
-			);
+			return null;
 		}
 		return $live;
+	}
+	public function lockSession( array $session ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		return $this->liveSession( (string) $session['id'], (int) $session['wp_user_id'] ) ?? throw new Failure(
+			'reverification_required',
+			'The session expired or was revoked. Confirm your identity again.',
+			403,
+		);
 	}
 	public function credentialMutation( array $session, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		return $this->transaction(

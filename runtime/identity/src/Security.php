@@ -13,6 +13,15 @@ final class Security {
 			'=',
 		);
 	}
+	/**
+	 * Splits an `<id>.<secret>` binding (a binding cookie, a handoff or invitation code) at its
+	 * first dot; a missing part is ''.
+	 *
+	 * @return array{0: string, 1: string}
+	 */
+	public static function pair( string $value ): array {
+		return array_pad( explode( '.', $value, 2 ), 2, '' );
+	}
 	public static function hash( string $value ): string {
 		return wp_hash( $value, 'auth', 'sha256' );
 	}
@@ -62,15 +71,8 @@ final class Security {
 			}
 			$nonce  = substr( $raw, 0, 24 );
 			$cipher = substr( $raw, 24 );
-			$order  = array();
-			if ( isset( $ring[ $parts[1] ] ) ) {
-				$order[ $parts[1] ] = $ring[ $parts[1] ];
-			}
-			foreach ( $ring as $kid => $key ) {
-				if ( ! isset( $order[ $kid ] ) ) {
-					$order[ $kid ] = $key;
-				}
-			}
+			// The key the value names first, then the rest of the ring.
+			$order = isset( $ring[ $parts[1] ] ) ? array( $parts[1] => $ring[ $parts[1] ] ) + $ring : $ring;
 			foreach ( $order as $kid => $key ) {
 				$plain = sodium_crypto_secretbox_open( $cipher, $nonce, $key );
 				if ( false !== $plain ) {
@@ -153,22 +155,18 @@ final class Security {
 			if ( '' === $v ) {
 				continue;
 			}
+			$kid      = null;
+			$material = $v;
 			if ( is_string( $k ) && preg_match( '/^[A-Za-z0-9_-]{1,32}$/', $k ) ) {
-				$kid      = $k;
-				$material = $v;
+				$kid = $k;
 			} elseif ( str_contains( $v, ':' ) ) {
 				[$prefix, $rest] = explode( ':', $v, 2 );
 				if ( '' !== $rest && preg_match( '/^[A-Za-z0-9_-]{1,32}$/', $prefix ) ) {
 					$kid      = $prefix;
 					$material = $rest;
-				} else {
-					$kid      = substr( hash( 'sha256', 'sp-identity-kid:' . $v ), 0, 12 );
-					$material = $v;
 				}
-			} else {
-				$kid      = substr( hash( 'sha256', 'sp-identity-kid:' . $v ), 0, 12 );
-				$material = $v;
 			}
+			$kid ??= substr( hash( 'sha256', 'sp-identity-kid:' . $v ), 0, 12 );
 			if ( ! isset( $ring[ $kid ] ) ) {
 				$ring[ $kid ] = hash( 'sha256', 'sp-identity-wrap:' . $material, true );
 			}
@@ -199,28 +197,35 @@ final class Security {
 			if ( is_string( $xff ) && '' !== trim( $xff ) ) {
 				$hops = array_reverse( array_map( 'trim', explode( ',', $xff ) ) );
 				foreach ( $hops as $hop ) {
-					$bin = '' !== $hop ? @inet_pton( $hop ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- inet_pton warns on malformed IPs.
-					if ( false === $bin ) {
+					$ip = self::untrusted_hop( $hop, $proxies );
+					if ( false === $ip ) {
 						// Stop at malformed entries instead of walking left into untrusted client input.
 						break;
 					}
-					$canonical = inet_ntop( $bin );
-					if ( false !== $canonical && ! self::ip_in_list( $canonical, $proxies ) ) {
-						return $canonical;
+					if ( null !== $ip ) {
+						return $ip;
 					}
 				}
 			}
 			return $remote;
 		}
-		$candidate = trim( (string) ( $_SERVER[ $header ] ?? '' ) );
-		$bin       = '' !== $candidate ? @inet_pton( $candidate ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- inet_pton warns on malformed IPs.
-		if ( false !== $bin ) {
-			$canonical = inet_ntop( $bin );
-			if ( false !== $canonical && ! self::ip_in_list( $canonical, $proxies ) ) {
-				return $canonical;
-			}
+		$ip = self::untrusted_hop( trim( (string) ( $_SERVER[ $header ] ?? '' ) ), $proxies );
+		return is_string( $ip ) ? $ip : $remote;
+	}
+
+	/**
+	 * A proxy header's address in canonical form when it is outside $proxies; null for a trusted
+	 * hop (or one with no canonical form); false when it is not an IP address.
+	 *
+	 * @param list<string> $proxies
+	 */
+	private static function untrusted_hop( string $candidate, array $proxies ): string|false|null {
+		$bin = '' !== $candidate ? @inet_pton( $candidate ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- inet_pton warns on malformed IPs.
+		if ( false === $bin ) {
+			return false;
 		}
-		return $remote;
+		$canonical = inet_ntop( $bin );
+		return false !== $canonical && ! self::ip_in_list( $canonical, $proxies ) ? $canonical : null;
 	}
 
 	private static function trusted_proxy_header(): string {
@@ -297,19 +302,23 @@ final class Security {
 		return true;
 	}
 
-	private static function env( string $name ): string {
-		if ( class_exists( \SpacePress\Env::class ) ) {
-			return trim( (string) ( \SpacePress\Env::get( $name ) ?? '' ) );
+	/**
+	 * A setting: the app's variable through the runtime when it runs (on a managed site, the host's
+	 * variables for the app), else a wp-config constant, else the environment. With the runtime, a
+	 * name it doesn't answer is '' unless `$fallback` also reads the constant and the environment.
+	 */
+	public static function env( string $name, bool $fallback = false ): string {
+		$runtime = class_exists( \SpacePress\Env::class );
+		$value   = $runtime ? \SpacePress\Env::get( $name ) : null;
+		if ( null === $value && ( $fallback || ! $runtime ) ) {
+			if ( defined( $name ) && is_scalar( constant( $name ) ) ) {
+				$value = (string) constant( $name );
+			} else {
+				$env   = getenv( $name );
+				$value = false === $env ? '' : $env;
+			}
 		}
-		$value = null;
-		if ( defined( $name ) && is_scalar( constant( $name ) ) ) {
-			$value = (string) constant( $name );
-		}
-		if ( null === $value ) {
-			$env   = getenv( $name );
-			$value = false === $env ? '' : $env;
-		}
-		return trim( $value );
+		return trim( (string) $value );
 	}
 	public function event( int $uid, string $type, array $detail = array() ): void {
 		$id = $this->db->insert(
@@ -367,14 +376,7 @@ final class Security {
 		$now  = self::now();
 		$hits = $this->db->transaction(
 			function () use ( $id, $now, $window ): int {
-				$this->db->run(
-					"INSERT INTO {$this->db->prefix}limits (id,hits,expires_at) VALUES (%s,1,%d) ON DUPLICATE KEY UPDATE hits=IF(expires_at<%d,1,hits+1), expires_at=IF(expires_at<%d,%d,expires_at)",
-					$id,
-					$now + $window,
-					$now,
-					$now,
-					$now + $window,
-				);
+				$this->bump( $id, $now, $window );
 				$row = $this->db->row(
 					"SELECT hits FROM {$this->db->prefix}limits WHERE id=%s",
 					$id,
@@ -390,6 +392,17 @@ final class Security {
 			);
 		}
 	}
+	/** Counts one attempt in limits row $id: a new window from one once the stored one has ended ({@see limit()}). */
+	private function bump( string $id, int $now, int $window ): void {
+		$this->db->run(
+			"INSERT INTO {$this->db->prefix}limits (id,hits,expires_at) VALUES (%s,1,%d) ON DUPLICATE KEY UPDATE hits=IF(expires_at<%d,1,hits+1), expires_at=IF(expires_at<%d,%d,expires_at)",
+			$id,
+			$now + $window,
+			$now,
+			$now,
+			$now + $window,
+		);
+	}
 	/**
 	 * Whether a bucket has reached $max in its current window. Counts nothing ({@see limit()} and
 	 * {@see reserve()} do); a window that has ended holds nothing.
@@ -402,6 +415,13 @@ final class Security {
 		);
 		return null !== $row && (int) $row['hits'] >= $max;
 	}
+	/** What {@see reserve()} answers when the bucket is full. */
+	private const REFUSED = array(
+		'allowed'         => false,
+		'created'         => false,
+		'prev_expires_at' => null,
+		'expires_at'      => null,
+	);
 	/**
 	 * Atomically reserve one attempt slot in a bucket up to $max for $window seconds.
 	 * Prevents concurrent login bursts from racing past $max before password verification finishes.
@@ -436,12 +456,7 @@ final class Security {
 						);
 					}
 					if ( (int) $row['hits'] >= $max ) {
-						return array(
-							'allowed'         => false,
-							'created'         => false,
-							'prev_expires_at' => null,
-							'expires_at'      => null,
-						);
+						return self::REFUSED;
 					}
 					$this->db->run(
 						"UPDATE {$this->db->prefix}limits SET hits=hits+1 WHERE id=%s",
@@ -455,14 +470,7 @@ final class Security {
 					);
 				}
 				// Row did not exist: upsert handles a concurrent first inserter atomically.
-				$this->db->run(
-					"INSERT INTO {$this->db->prefix}limits (id,hits,expires_at) VALUES (%s,1,%d) ON DUPLICATE KEY UPDATE hits=IF(expires_at<%d,1,hits+1), expires_at=IF(expires_at<%d,%d,expires_at)",
-					$id,
-					$now + $window,
-					$now,
-					$now,
-					$now + $window,
-				);
+				$this->bump( $id, $now, $window );
 				$after = $this->db->row(
 					"SELECT hits, expires_at FROM {$this->db->prefix}limits WHERE id=%s",
 					$id,
@@ -475,12 +483,7 @@ final class Security {
 						$id,
 						$max,
 					);
-					return array(
-						'allowed'         => false,
-						'created'         => false,
-						'prev_expires_at' => null,
-						'expires_at'      => null,
-					);
+					return self::REFUSED;
 				}
 				return array(
 					'allowed'         => true,

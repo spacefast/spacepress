@@ -86,15 +86,9 @@ final class Api {
 		return $response;
 	}
 	public static function checkOrigin( string $origin, bool $required, bool $siteOnly = false ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
-		$home     = wp_parse_url( home_url() );
-		$expected =
-			$home['scheme'] .
-			'://' .
-			$home['host'] .
-			( isset( $home['port'] ) ? ':' . $home['port'] : '' );
 		if (
 			( $required || '' !== $origin ) &&
-			$origin !== $expected &&
+			Sessions::siteOrigin() !== $origin &&
 			( $siteOnly || ! OAuth::allowedOrigin( Plugin::$db, $origin ) ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		) {
 			throw new Failure(
@@ -104,16 +98,35 @@ final class Api {
 			);
 		}
 	}
-	private function field(
+	/** A string request parameter of at most $max bytes (and, unless $allow_empty, not empty). */
+	public static function field(
 		\WP_REST_Request $r,
 		string $key,
 		int $max = 512,
+		bool $allow_empty = true,
 	): string {
 		$value = $r->get_param( $key );
-		if ( ! is_string( $value ) || strlen( $value ) > $max ) {
+		if ( ! is_string( $value ) || strlen( $value ) > $max || ( ! $allow_empty && '' === $value ) ) {
 			throw new Failure( 'invalid_request', 'Invalid ' . $key . '.' );
 		}
 		return $value;
+	}
+	/** Emails a six-digit code for a new $purpose challenge and returns the challenge's id. */
+	private function emailCode( string $purpose, int $uid, string $session, array $payload, string $email, string $label ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Identity camelCase helper naming.
+		$code = (string) random_int( 100000, 999999 );
+		$id   = $this->security->challenge( $purpose, $uid, $session, $payload, $code );
+		$this->security->mail( $email, $code, $label, $uid );
+		return array( 'challenge_id' => $id );
+	}
+	/** Refuses the request unless $code is the account's current authenticator or a recovery code. */
+	private function requireFactor( int $uid, string $code ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Identity camelCase helper naming.
+		if ( ! $this->mfa->verify( $uid, $code ) ) {
+			throw new Failure(
+				'invalid_factor',
+				'Authenticator verification failed.',
+				401,
+			);
+		}
 	}
 	/**
 	 * The second step of every sign-in: an MFA challenge or a new session. Cookies are written
@@ -135,34 +148,15 @@ final class Api {
 							'kind'         => 'mfa_required',
 							'challenge_id' => $id,
 						),
-						array( 'zi_factor', $binding ),
+						array( $binding, time() + 300, 'zi_factor', 'Strict' ),
 					);
 				}
 				$created = $this->sessions->create( $uid );
-				return array( array( 'kind' => 'signed_in' ), array( Sessions::COOKIE, $created['secret'], $created['session']['expires_at'] ) );
+				return array( array( 'kind' => 'signed_in' ), array( $created['secret'], (int) $created['session']['expires_at'] ) );
 			}
 		);
-		if ( 'zi_factor' === $cookie[0] ) {
-			setcookie(
-				Sessions::cookieName( 'zi_factor' ),
-				$cookie[1],
-				array(
-					'expires'  => time() + 300,
-					'path'     => '/',
-					'secure'   => is_ssl(),
-					'httponly' => true,
-					'samesite' => 'Strict',
-				)
-			);
-		} else {
-			Sessions::cookie( $cookie[1], $cookie[2] );
-		}
+		Sessions::cookie( ...$cookie );
 		return $result;
-	}
-	public function issue( int $uid ): array {
-		$created = $this->sessions->create( $uid );
-		Sessions::cookie( $created['secret'], $created['session']['expires_at'] );
-		return array( 'kind' => 'signed_in' );
 	}
 	public function providerLogin( int $uid ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $this->login( $uid );
@@ -206,16 +200,7 @@ final class Api {
 				20,
 			);
 			$this->security->limit( 'mail:' . $email, 5 );
-			$code = (string) random_int( 100000, 999999 );
-			$id   = $this->security->challenge(
-				'login',
-				0,
-				'',
-				array( 'email' => $email ),
-				$code,
-			);
-			$this->security->mail( $email, $code, 'sign in', 0 );
-			return array( 'challenge_id' => $id );
+			return $this->emailCode( 'login', 0, '', array( 'email' => $email ), $email, 'sign in' );
 		}
 		if ( 'sign-in/verify' === $op && 'POST' === $method ) {
 			$c       = $this->security->consume(
@@ -297,11 +282,7 @@ final class Api {
 		if ( 'account' === $op && 'GET' === $method ) {
 			return array(
 				'account'     => $this->accounts->profile( $uid ) + array(
-					'guest' => in_array(
-						'sp_guest',
-						(array) get_userdata( $uid )->roles,
-						true,
-					),
+					'guest' => Accounts::isGuest( $uid ),
 				),
 				'session'     => array(
 					'id'          => $s['id'],
@@ -349,12 +330,12 @@ final class Api {
 			// next page would open a new identity session from it. Read before revoking, which
 			// ends a WordPress session this one was opened from.
 			$wordpress = (int) wp_validate_auth_cookie( '', 'logged_in' ) === $uid;
-			$cookie    = wp_parse_auth_cookie( '', 'logged_in' );
+			$token     = wp_get_session_token();
 			$this->sessions->revoke( $uid, $s['id'] );
-			Sessions::cookie( '', time() - 3600 );
+			Sessions::clearCookie();
 			if ( $wordpress ) {
-				if ( is_array( $cookie ) && ( $cookie['token'] ?? '' ) !== '' ) {
-					\WP_Session_Tokens::get_instance( $uid )->destroy( $cookie['token'] );
+				if ( '' !== $token ) {
+					\WP_Session_Tokens::get_instance( $uid )->destroy( $token );
 				}
 				wp_clear_auth_cookie();
 			}
@@ -393,21 +374,7 @@ final class Api {
 					409,
 				);
 			}
-			$code = (string) random_int( 100000, 999999 );
-			$id   = $this->security->challenge(
-				'reverify',
-				$uid,
-				$s['id'],
-				array(),
-				$code,
-			);
-			$this->security->mail(
-				$email['normalized'],
-				$code,
-				'confirm your identity',
-				$uid,
-			);
-			return array( 'challenge_id' => $id );
+			return $this->emailCode( 'reverify', $uid, $s['id'], array(), $email['normalized'], 'confirm your identity' );
 		}
 		if ( 'reverify/verify' === $op && 'POST' === $method ) {
 			$this->security->consume(
@@ -416,15 +383,8 @@ final class Api {
 				$this->field( $r, 'code', 12 ),
 				$s['id'],
 			);
-			if (
-				$this->mfa->enabled( $uid ) &&
-				! $this->mfa->verify( $uid, $this->field( $r, 'factor', 100 ) )
-			) {
-				throw new Failure(
-					'invalid_factor',
-					'Authenticator verification failed.',
-					401,
-				);
+			if ( $this->mfa->enabled( $uid ) ) {
+				$this->requireFactor( $uid, $this->field( $r, 'factor', 100 ) );
 			}
 			$this->sessions->reverify( $s );
 			return array( 'verified' => true );
@@ -509,22 +469,13 @@ final class Api {
 		}
 		if ( 'sessions/revoke-all' === $op && 'POST' === $method ) {
 			$this->sessions->revoke( $uid );
-			Sessions::cookie( '', time() - 3600 );
+			Sessions::clearCookie();
 			return array( 'revoked' => true );
 		}
 		if ( 'emails' === $op && 'POST' === $method ) {
 			$email = Accounts::email( $this->field( $r, 'email', 254 ) );
 			$this->security->limit( 'add-email:' . $uid, 5 );
-			$code = (string) random_int( 100000, 999999 );
-			$id   = $this->security->challenge(
-				'add_email',
-				$uid,
-				$s['id'],
-				array( 'email' => $email ),
-				$code,
-			);
-			$this->security->mail( $email, $code, 'add email', $uid );
-			return array( 'challenge_id' => $id );
+			return $this->emailCode( 'add_email', $uid, $s['id'], array( 'email' => $email ), $email, 'add email' );
 		}
 		if ( 'emails/primary' === $op && 'POST' === $method ) {
 			$this->accounts->primary( $uid, (int) $this->field( $r, 'id' ) );
@@ -590,8 +541,7 @@ final class Api {
 			);
 			// Every other WordPress session ends; this browser's stays, or the identity session it
 			// came from would end with it and sign the user out mid-setup.
-			$cookie  = wp_parse_auth_cookie( '', 'logged_in' );
-			$current = (int) wp_validate_auth_cookie( '', 'logged_in' ) === $uid && is_array( $cookie ) ? (string) ( $cookie['token'] ?? '' ) : '';
+			$current = (int) wp_validate_auth_cookie( '', 'logged_in' ) === $uid ? wp_get_session_token() : '';
 			'' !== $current
 				? \WP_Session_Tokens::get_instance( $uid )->destroy_others( $current )
 				: \WP_Session_Tokens::get_instance( $uid )->destroy_all();
@@ -599,23 +549,11 @@ final class Api {
 			return array( 'recovery_codes' => $this->mfa->recoveryCodes( $uid ) );
 		}
 		if ( 'mfa/recovery-codes' === $op && 'POST' === $method ) {
-			if ( ! $this->mfa->verify( $uid, $this->field( $r, 'code', 100 ) ) ) {
-				throw new Failure(
-					'invalid_factor',
-					'Authenticator verification failed.',
-					401,
-				);
-			}
+			$this->requireFactor( $uid, $this->field( $r, 'code', 100 ) );
 			return array( 'recovery_codes' => $this->mfa->recoveryCodes( $uid ) );
 		}
 		if ( 'mfa/remove' === $op && 'POST' === $method ) {
-			if ( ! $this->mfa->verify( $uid, $this->field( $r, 'code', 100 ) ) ) {
-				throw new Failure(
-					'invalid_factor',
-					'Authenticator verification failed.',
-					401,
-				);
-			}
+			$this->requireFactor( $uid, $this->field( $r, 'code', 100 ) );
 			$this->db->run(
 				"DELETE FROM {$this->db->prefix}mfa WHERE wp_user_id=%d",
 				$uid,

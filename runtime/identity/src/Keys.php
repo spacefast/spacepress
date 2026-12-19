@@ -169,8 +169,7 @@ final class Keys {
 			$existing                = get_option( self::OPTION, array() );
 			[$next, $result, $dirty] = $fn( is_array( $existing ) ? $existing : array() );
 			if ( $dirty ) {
-				wp_cache_delete( self::OPTION, 'options' );
-				wp_cache_delete( 'notoptions', 'options' );
+				DB::flushOptions( array( self::OPTION ) );
 				if ( ! update_option( self::OPTION, array_values( $next ), false ) ) {
 					throw new Failure(
 						'key_persistence_failed',
@@ -184,18 +183,18 @@ final class Keys {
 		return Plugin::$db->transaction(
 			static function () use ( $fn, $create ): mixed {
 				$wpdb = Plugin::$db->wp;
-				$row  = Plugin::$db->row(
+				// The option's row, empty, for a first write to lock and update.
+				$insert = static fn () => Plugin::$db->run(
+					"INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'off')",
+					self::OPTION,
+					maybe_serialize( array() ),
+				);
+				$row    = Plugin::$db->row(
 					"SELECT option_value FROM {$wpdb->options} WHERE option_name=%s FOR UPDATE",
 					self::OPTION,
 				);
 				if ( null === $row && $create ) {
-					$autoload = function_exists( 'wp_determine_option_autoload_value' ) ? 'off' : 'no';
-					Plugin::$db->run(
-						"INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, %s)",
-						self::OPTION,
-						maybe_serialize( array() ),
-						$autoload,
-					);
+					$insert();
 					$row = Plugin::$db->row(
 						"SELECT option_value FROM {$wpdb->options} WHERE option_name=%s FOR UPDATE",
 						self::OPTION,
@@ -205,13 +204,7 @@ final class Keys {
 				[$next, $result, $dirty] = $fn( is_array( $keys ) ? $keys : array() );
 				if ( $dirty ) {
 					if ( null === $row ) {
-						$autoload = function_exists( 'wp_determine_option_autoload_value' ) ? 'off' : 'no';
-						Plugin::$db->run(
-							"INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, %s)",
-							self::OPTION,
-							maybe_serialize( array() ),
-							$autoload,
-						);
+						$insert();
 					}
 					$serialized = maybe_serialize( array_values( $next ) );
 					$updated    = $wpdb->update(

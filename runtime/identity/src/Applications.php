@@ -22,17 +22,14 @@ final class Applications {
 		if ( '' === $name || strlen( $name ) > 120 ) {
 			throw new Failure( 'invalid_name', 'Name the application (up to 120 characters).' );
 		}
-		$parts    = wp_parse_url( $redirect );
-		$expected = is_array( $parts )
-			? ( $parts['scheme'] ?? '' ) . '://' . ( $parts['host'] ?? '' ) . ( isset( $parts['port'] ) ? ':' . $parts['port'] : '' )
-			: '';
-		$local    =
+		$parts = wp_parse_url( $redirect );
+		$local =
 			defined( 'SP_IDENTITY_DEV_HTTP' ) &&
 			SP_IDENTITY_DEV_HTTP &&
 			in_array( $parts['host'] ?? '', array( 'localhost', '127.0.0.1', 'app.identity.localhost' ), true );
 		if (
 			! is_array( $parts ) ||
-			$origin !== $expected ||
+			OAuth::origin( $redirect ) !== $origin ||
 			isset( $parts['fragment'] ) ||
 			isset( $parts['user'] ) ||
 			str_contains( $redirect, '*' ) ||

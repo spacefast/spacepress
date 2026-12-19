@@ -98,17 +98,7 @@ final class Passkeys {
 			array( 'options' => $json ),
 			$binding,
 		);
-		setcookie(
-			Sessions::cookieName( 'zi_passkey' ),
-			$binding,
-			array(
-				'expires'  => time() + 300,
-				'path'     => '/',
-				'secure'   => is_ssl(),
-				'httponly' => true,
-				'samesite' => 'Strict',
-			)
-		);
+		Sessions::cookie( $binding, time() + 300, 'zi_passkey', 'Strict' );
 		return array(
 			'challenge_id' => $id,
 			'options'      => json_decode( $json, true ),
@@ -166,17 +156,7 @@ final class Passkeys {
 			$uid = (int) $session['wp_user_id'];
 			$this->db->transaction(
 				function () use ( $uid, $record, $session ) {
-					$this->db->lock( $uid );
-					$s = $this->db->row(
-						"SELECT * FROM {$this->db->prefix}sessions WHERE id=%s FOR UPDATE",
-						$session['id'],
-					);
-					if (
-					! $s ||
-					null !== $s['revoked_at'] ||
-					(int) $s['expires_at'] <= time() ||
-					(int) $s['verified_at'] < time() - 300
-					) {
+					if ( null === $this->db->liveSession( (string) $session['id'], $uid ) ) {
 						throw new Failure(
 							'reverification_required',
 							'Confirm your identity again.',

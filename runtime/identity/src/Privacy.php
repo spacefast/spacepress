@@ -38,11 +38,7 @@ final class Privacy {
 				"SELECT id FROM {$this->db->prefix}organizations WHERE id=%s FOR UPDATE",
 				$m['organization_id'],
 			);
-			$owners = $this->db->rows(
-				"SELECT wp_user_id FROM {$this->db->prefix}members WHERE organization_id=%s AND role='owner' LIMIT 2 FOR UPDATE",
-				$m['organization_id'],
-			);
-			if ( count( $owners ) < 2 ) {
+			if ( Organizations::soleOwner( $this->db, $m['organization_id'] ) ) {
 				throw new Failure(
 					'last_owner',
 					'Transfer organization ownership before erasure.',

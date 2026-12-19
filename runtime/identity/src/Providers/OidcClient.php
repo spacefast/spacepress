@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace SpacePress\Identity\Providers;
 
 use SpacePress\Identity\Failure;
+use SpacePress\Identity\Protocol\AuthCode;
+use SpacePress\Identity\Security;
 use SpacePress\Identity\Vendor\Firebase\JWT\JWK;
 use SpacePress\Identity\Vendor\Firebase\JWT\JWT;
 
@@ -37,9 +39,9 @@ final class OidcClient {
 	/** @return array{url: string, store: array{state: string, nonce: string, verifier: string}} */
 	public function start( array $extra = array() ): array {
 		$store    = array(
-			'state'    => self::random(),
-			'nonce'    => self::random(),
-			'verifier' => self::random( 48 ),
+			'state'    => Security::token(),
+			'nonce'    => Security::token(),
+			'verifier' => Security::token( 48 ),
 		);
 		$query    = array(
 			'response_type'         => 'code',
@@ -48,7 +50,7 @@ final class OidcClient {
 			'scope'                 => 'openid email profile',
 			'state'                 => $store['state'],
 			'nonce'                 => $store['nonce'],
-			'code_challenge'        => JWT::urlsafeB64Encode( hash( 'sha256', $store['verifier'], true ) ),
+			'code_challenge'        => AuthCode::challenge( $store['verifier'] ),
 			'code_challenge_method' => 'S256',
 		) + $extra;
 		$endpoint = $this->config( 'authorization_endpoint' );
@@ -245,9 +247,5 @@ final class OidcClient {
 			throw new \RuntimeException( "provider HTTP $status" );
 		}
 		return $body;
-	}
-
-	private static function random( int $bytes = 32 ): string {
-		return JWT::urlsafeB64Encode( random_bytes( $bytes ) );
 	}
 }

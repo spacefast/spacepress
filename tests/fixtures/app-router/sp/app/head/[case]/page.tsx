@@ -14,6 +14,7 @@ export const metadata = ({ params }: PageProps<"head/[case]">) => {
   if (name === "robots") return { robots: { maxImagePreview: "huge" } };
   if (name === "graph") return { openGraph: { imageWidth: "1200" } };
   if (name === "ogImage") return { ogImage: 42 };
+  if (name === "graphUrl") return { robots: { index: false }, openGraph: { url: "/shared/" } };
   if (name === "bothImages") return { ogImage: "/fallback.png", openGraph: { image: "/specific.png" } };
   return { scripts: [{ inline: "void 0;" }], ogImage: undefined };
 };

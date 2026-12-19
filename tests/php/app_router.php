@@ -482,6 +482,8 @@ $out       = array(
 		$out['inherited']    = str_contains( $ok, 'dataset.hint' );
 		$out['layoutCard']   = $card( $ok );
 		$out['explicitCard'] = $card( fetch( "$url/head/bothImages/" )['body'] );
+		// openGraph.url prints og:url on a noindex page, which has no canonical (#738).
+		$out['graphUrl'] = array_column( $head_of( fetch( "$url/head/graphUrl/" )['body'] )['meta'], 1, 0 )['og:url'] ?? null;
 		return $out;
 	} )(),
 	'note as editor'      => page( fetch( "$url/notes/hello/", headers: array( $cookie( 'chief' ) ) ) ),

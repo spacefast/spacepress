@@ -403,7 +403,8 @@ fn app_router_serves_pages_on_wordpress() {
             "deferInline": [500, false], "badSrc": [500, false], "badStrategy": [500, false],
             "jsonFn": [500, false], "jsonNested": [500, false], "robots": [500, false], "graph": [500, false],
             "ogImage": [500, false], "inherited": true,
-            "layoutCard": format!("{base}/layout.png"), "explicitCard": format!("{base}/specific.png")
+            "layoutCard": format!("{base}/layout.png"), "explicitCard": format!("{base}/specific.png"),
+            "graphUrl": format!("{base}/shared/")
         })
     );
     assert!(

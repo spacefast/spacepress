@@ -96,6 +96,8 @@ export const metadata = {
   the same absolute URL for the canonical link and `og:url` when it prints Open
   Graph tags. A `links` entry with `rel: "canonical"` supplies a fallback. The
   dedicated field takes precedence, so avoid setting it to `"/"` in a shared layout.
+- `openGraph.url` sets `og:url` apart from the canonical. Use it on a page
+  without a canonical, such as a `noindex` page, that still has a share card.
 - `viewport` replaces the default `width=device-width, initial-scale=1`, and
   `themeColor` prints `<meta name="theme-color">`.
 - `robots` sets the robots meta tag: `index` and `follow` (false adds

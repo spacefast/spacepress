@@ -43,6 +43,8 @@ export const site: Metadata = {
   },
   twitter: { card: "summary_large_image", site: "@spacefast", title: "t", description: "d", image: "/og.png", imageAlt: "a" },
 };
+// A noindex page has no canonical, and its card still names its URL.
+export const typo: Metadata = { robots: { index: false, follow: false }, openGraph: { url: "https://spacefast.com/typo/" } };
 // @ts-expect-error `max-image-preview` takes none, standard or large
 export const preview: Metadata = { robots: { maxImagePreview: "huge" } };
 // @ts-expect-error an image's size is a number of pixels

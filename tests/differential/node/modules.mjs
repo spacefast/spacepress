@@ -269,6 +269,62 @@ export function utilTypesIsUint16Array() {
   ];
 }
 
+export function utilTypesIsInt8Array() {
+  return [
+    types.isInt8Array(new Int8Array(1)), types.isInt8Array(new Uint8Array(1)),
+    types.isInt8Array(new Uint8ClampedArray(1)), types.isInt8Array(new DataView(new ArrayBuffer(1))),
+  ];
+}
+
+export function utilTypesIsInt16Array() {
+  return [
+    types.isInt16Array(new Int16Array(1)), types.isInt16Array(new Uint16Array(1)),
+    types.isInt16Array(new Int8Array(2)), types.isInt16Array(new DataView(new ArrayBuffer(2))),
+  ];
+}
+
+export function utilTypesIsInt32Array() {
+  return [
+    types.isInt32Array(new Int32Array(1)), types.isInt32Array(new Uint32Array(1)),
+    types.isInt32Array(new Float32Array(1)), types.isInt32Array(new DataView(new ArrayBuffer(4))),
+  ];
+}
+
+export function utilTypesIsUint32Array() {
+  return [
+    types.isUint32Array(new Uint32Array(1)), types.isUint32Array(new Int32Array(1)),
+    types.isUint32Array(new Float32Array(1)), types.isUint32Array(new DataView(new ArrayBuffer(4))),
+  ];
+}
+
+export function utilTypesIsUint8ClampedArray() {
+  return [
+    types.isUint8ClampedArray(new Uint8ClampedArray(1)), types.isUint8ClampedArray(new Uint8Array(1)),
+    types.isUint8ClampedArray(new Int8Array(1)), types.isUint8ClampedArray(new DataView(new ArrayBuffer(1))),
+  ];
+}
+
+export function utilTypesIsFloat32Array() {
+  return [
+    types.isFloat32Array(new Float32Array(1)), types.isFloat32Array(new Float64Array(1)),
+    types.isFloat32Array(new Int32Array(1)), types.isFloat32Array(new DataView(new ArrayBuffer(4))),
+  ];
+}
+
+export function utilTypesIsFloat64Array() {
+  return [
+    types.isFloat64Array(new Float64Array(1)), types.isFloat64Array(new Float32Array(2)),
+    types.isFloat64Array(new Int32Array(2)), types.isFloat64Array(new DataView(new ArrayBuffer(8))),
+  ];
+}
+
+export function utilTypesIsAnyArrayBuffer() {
+  return [
+    types.isAnyArrayBuffer(new ArrayBuffer(1)), types.isAnyArrayBuffer(new Uint8Array(1)),
+    types.isAnyArrayBuffer(new DataView(new ArrayBuffer(1))), types.isAnyArrayBuffer({}), types.isAnyArrayBuffer(),
+  ];
+}
+
 export async function nodeUtilAsync() {
   const object = {
     n: 3,

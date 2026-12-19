@@ -177,17 +177,15 @@ final class ImageAssets {
 		$tags     = new \WP_HTML_Tag_Processor( $html );
 		while ( $tags->next_tag() ) {
 			$style = $tags->get_attribute( 'style' );
-			if ( ! is_string( $style ) || preg_match_all( '/(?:^|;)\s*font(?:-family)?\s*:([^;]*)/i', $style, $found ) < 1 ) {
+			if ( ! is_string( $style ) || preg_match_all( '/(?:^|;)\s*(font(?:-family)?)\s*:([^;]*)/i', $style, $found, PREG_SET_ORDER ) < 1 ) {
 				continue;
 			}
-			foreach ( $found[1] as $stack ) {
+			foreach ( $found as [, $property, $stack ] ) {
+				if ( 'font' === strtolower( $property ) ) {
+					$stack = self::shorthand_families( $stack );
+				}
 				foreach ( explode( ',', $stack ) as $name ) {
-					$name = strtolower( trim( $name, " \t\n\r\0\x0B'\"" ) );
-					// In the `font` shorthand the first family follows the size: `700 64px/1.2 Brand`.
-					if ( preg_match( '/\A(?:\S+\s+)*\S*\d\S*\s+[\'"]?(.+?)[\'"]?\z/', $name, $short ) === 1 ) {
-						$families[ $short[1] ] = true;
-					}
-					$families[ $name ] = true;
+					$families[ strtolower( trim( $name, " \t\n\r\0\x0B'\"" ) ) ] = true;
 				}
 			}
 		}
@@ -205,6 +203,19 @@ final class ImageAssets {
 			$out[]  = $font;
 		}
 		return $out;
+	}
+
+	/** The family list of a CSS `font` shorthand: what follows its size (as `crate::og::shorthand_families`). */
+	private static function shorthand_families( string $font ): string {
+		$rest = ltrim( $font );
+		while ( preg_match( '/\A(\S+)\s+(.*)\z/s', $rest, $m ) === 1 ) {
+			$size = explode( '/', $m[1] )[0];
+			if ( preg_match( '/\A[\d.]+[a-z%]+\z/i', $size ) === 1 || in_array( strtolower( $size ), array( 'xx-small', 'x-small', 'small', 'medium', 'large', 'x-large', 'xx-large', 'xxx-large', 'smaller', 'larger' ), true ) ) {
+				return $m[2];
+			}
+			$rest = $m[2];
+		}
+		return $font;
 	}
 
 	/**

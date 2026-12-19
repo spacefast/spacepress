@@ -618,13 +618,14 @@ pub fn card_with_fonts(
     render_default_og_card_with_fonts(meta, style, &fonts).map(Some)
 }
 
-/// Every `fontFamily` and `font` (shorthand) value in a card's node tree.
+/// Every `fontFamily` value in a card's node tree, and the family list of every `font` shorthand.
 fn font_families<'a>(tree: &'a serde_json::Value, out: &mut Vec<&'a str>) {
     match tree {
         serde_json::Value::Object(map) => {
             for (key, value) in map {
                 match value {
-                    serde_json::Value::String(stack) if key == "fontFamily" || key == "font" => out.push(stack),
+                    serde_json::Value::String(stack) if key == "fontFamily" => out.push(stack),
+                    serde_json::Value::String(font) if key == "font" => out.push(shorthand_families(font)),
                     _ => font_families(value, out),
                 }
             }
@@ -644,7 +645,7 @@ fn named<'a>(fonts: &[CustomFont<'a>], stacks: &[&str]) -> Vec<CustomFont<'a>> {
             font.family.is_some_and(|family| {
                 stacks
                     .iter()
-                    .any(|stack| crate::fonts::stack_families(stack).any(|name| names_family(name, family)))
+                    .any(|stack| crate::fonts::stack_families(stack).any(|name| name.eq_ignore_ascii_case(family)))
             })
         })
         .filter(|font| {
@@ -658,19 +659,34 @@ fn named<'a>(fonts: &[CustomFont<'a>], stacks: &[&str]) -> Vec<CustomFont<'a>> {
         .collect()
 }
 
-/// Whether one name of a font stack is `family`. In the `font` shorthand the first name follows the
-/// size (`700 64px/1.2 Brand`): the words before it end in a token with a digit.
-fn names_family(name: &str, family: &str) -> bool {
-    let (name, family) = (name.to_ascii_lowercase(), family.to_ascii_lowercase());
-    name == family
-        || name.strip_suffix(&family).is_some_and(|before| {
-            let before = before.trim_end_matches(['\'', '"']);
-            before.ends_with(' ')
-                && before
-                    .split_whitespace()
-                    .last()
-                    .is_some_and(|size| size.chars().any(|c| c.is_ascii_digit()))
-        })
+/// The family list of a CSS `font` shorthand: what follows its size (`italic 700 64px/1.2 Brand,
+/// serif` → `Brand, serif`). Matches `SpacePress\Wp\ImageAssets::shorthand_families`.
+fn shorthand_families(font: &str) -> &str {
+    const SIZES: [&str; 10] = [
+        "xx-small",
+        "x-small",
+        "small",
+        "medium",
+        "large",
+        "x-large",
+        "xx-large",
+        "xxx-large",
+        "smaller",
+        "larger",
+    ];
+    let mut rest = font.trim_start();
+    while let Some(end) = rest.find(char::is_whitespace) {
+        let (token, after) = rest.split_at(end);
+        let size = token.split('/').next().unwrap_or_default();
+        let digits = size.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+        let length =
+            digits.len() < size.len() && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit() || c == '.');
+        if length || SIZES.iter().any(|k| k.eq_ignore_ascii_case(size)) {
+            return after.trim_start();
+        }
+        rest = after.trim_start();
+    }
+    font
 }
 
 #[cfg(test)]
@@ -748,9 +764,12 @@ mod tests {
         // Whole names only: `Brand Display` is not `Brand` or `Display`.
         assert!(named(&fonts, &["'Brand Display', serif"]).is_empty());
         assert_eq!(
-            families(named(&fonts, &["italic 700 64px/1.2 'Code', monospace"])),
-            ["Code"]
+            shorthand_families("italic 700 64px/1.2 'Code', monospace"),
+            "'Code', monospace"
         );
+        assert_eq!(shorthand_families("bold large Brand 2 Display"), "Brand 2 Display");
+        // A digit in a family name isn't a size.
+        assert!(named(&fonts, &["'Brand 2 Display', serif"]).is_empty());
         // A stack naming a fallback face the renderer doesn't have still draws.
         let card = card_with_fonts(
             &Meta {

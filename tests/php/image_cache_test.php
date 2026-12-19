@@ -355,6 +355,7 @@ eq( 'a card naming one family loads only its faces', $card_fonts( '<div style="w
 eq( 'nested font-family declarations count', $card_fonts( '<div style="color:red; font-family: Brand"><span style="font-family:&quot;Code&quot;,monospace">x</span></div>' ), array( '0.woff2', '1.woff2', '3.woff2' ) );
 eq( 'the font shorthand names a family too', $card_fonts( '<div style="font: 700 64px Code, monospace">Hi</div>' ), array( '3.woff2' ) );
 eq( 'a family whose name contains another loads only itself', $card_fonts( '<div style="font-family:\'Brand Display\', Other">Hi</div>' ), array( '2.woff2' ) );
+eq( 'a digit in a family name is not a font size', $card_fonts( '<div style="font-family:\'Brand 2 Code\'">Hi</div>' ), array() );
 eq( 'a card naming no bundled family loads none', $card_fonts( '<div style="font-family:Inter">Hi</div>' ), array() );
 array_map( 'unlink', glob( "$font_dir/*" ) );
 rmdir( $font_dir );

@@ -543,7 +543,7 @@ pub(crate) fn parse_unicode_range(value: Option<&Value>, what: &str) -> Result<O
                 body.len() <= 6
                     && !body.is_empty()
                     && digits.chars().all(|c| c.is_ascii_hexdigit())
-                    && (digits.is_empty() || point(&body.replace('?', "F")))
+                    && point(&body.replace('?', "F"))
             }
         });
         if !ok {
@@ -1194,7 +1194,7 @@ mod tests {
                 "bundle": [
                     "geist",
                     { "family": "Space Grotesk", "weights": [700, 400], "style": "italic" },
-                    { "family": "Brand", "src": "./assets/brand.woff2", "weight": "400 700", "preload": true, "unicodeRange": "u+0000-00ff,U+0131,u+4??," }
+                    { "family": "Brand", "src": "./assets/brand.woff2", "weight": "400 700", "preload": true, "unicodeRange": "u+0000-00ff,U+0131,u+4??,U+?????," }
                 ]
             }
         }))
@@ -1218,7 +1218,7 @@ mod tests {
             FontSourceSpec::File {
                 src: "assets/brand.woff2".into(),
                 weight: Some("400 700".into()),
-                unicode_range: Some("U+0000-00FF, U+0131, U+4??".into()),
+                unicode_range: Some("U+0000-00FF, U+0131, U+4??, U+?????".into()),
             }
         );
 
@@ -1250,6 +1250,10 @@ mod tests {
             ),
             (
                 json!({ "fonts": { "bundle": [{ "family": "B", "src": "./b.woff2", "unicodeRange": "U+110000" }] } }),
+                "must list code points",
+            ),
+            (
+                json!({ "fonts": { "bundle": [{ "family": "B", "src": "./b.woff2", "unicodeRange": "U+??????" }] } }),
                 "must list code points",
             ),
             (

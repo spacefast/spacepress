@@ -820,7 +820,7 @@ the plugin and does not supply a public title.
 |---|---|
 | `title`, `description` | A page's `metadata` overrides these defaults. A layout's `title.template` only wraps page titles. They override WordPress's Site Title and Tagline while the build is active. Omit a field to keep its WordPress setting. |
 | `logo` | The site's mark for the WordPress logo, sign-in screen and host. |
-| `favicon` | Without it, the first of `favicon.ico`, `favicon.svg`, `favicon.png`, `public/favicon.*`, `sp/app/favicon.ico`, `sp/app/icon.svg`, `sp/app/icon.png`. WordPress uses its saved Site Icon if the build supplies none. |
+| `favicon` | Without it, the first of `favicon.ico`, `favicon.svg`, `favicon.png`, `public/favicon.*`, `sp/app/favicon.ico`, `sp/app/icon.svg`, `sp/app/icon.png`. WordPress uses its saved Site Icon if the build supplies none. A page whose `metadata.links` declare an `icon` or `apple-touch-icon` prints only its own; WordPress's sign-in screen, wp-admin and pages without icon links still show the site icon. An `.ico` or `.svg` favicon is printed as the 32×32 browser icon only, never as a touch icon or tile image, which need a PNG. |
 | `ogImage` | A file, an HTTPS URL or a route such as `/share/card` that returns an image on request. Without it, SpacePress looks for `opengraph-image.tsx`, then `opengraph-image.png`, `public/opengraph-image.png` or `public/og.png`. Without any of those, a site with a `title` gets a 1200×630 card the build draws in its style. |
 
 WordPress serves an image in `public/` at its root-relative URL (`/favicon.svg`), except a path WordPress answers itself,

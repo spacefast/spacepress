@@ -61,7 +61,8 @@ fi
 
 jobs="${SP_PHP_JOBS:-}"
 if [ -z "$jobs" ]; then
-  jobs=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+  cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+  jobs=$((cores + 2))
   if [ "$jobs" -gt 8 ]; then
     jobs=8
   fi

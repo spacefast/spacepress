@@ -215,6 +215,17 @@ PHP
 			$site->users     = $baseTemplate['users'];
 			$site->passwords = $baseTemplate['passwords'];
 			$site->load( $core, $fixture );
+			// Preserve WordPress's plugin file and header prerequisite checks that activate_plugin() enforces.
+			foreach ( $activeFiles as $pluginFile ) {
+				$valid = validate_plugin( $pluginFile );
+				if ( $valid instanceof WP_Error ) {
+					throw new RuntimeException( "activating $pluginFile: " . $valid->get_error_message() );
+				}
+				$requirements = validate_plugin_requirements( $pluginFile );
+				if ( $requirements instanceof WP_Error ) {
+					throw new RuntimeException( "activating $pluginFile: " . $requirements->get_error_message() );
+				}
+			}
 			// Insert any fixture-specific users beyond admin/editor/author/subscriber in-process.
 			foreach ( $users as $name => $role ) {
 				if ( isset( $site->users[ $name ] ) ) {
@@ -1085,16 +1096,20 @@ function wpInstallSqlite( string $dir ): void {
  * plugin paths via wp_register_plugin_realpath(), avoiding thousands of file copies per suite.
  */
 function wpLinkTree( string $from, string $to, array $skip = array() ): void {
+	$resolved = realpath( $from );
+	if ( false === $resolved ) {
+		throw new RuntimeException( "cannot resolve plugin source path: $from" );
+	}
 	if ( array() === $skip ) {
-		symlink( $from, $to );
+		symlink( $resolved, $to );
 		return;
 	}
 	mkdir( $to, 0777, true );
-	foreach ( scandir( $from ) ?: array() as $entry ) {
+	foreach ( scandir( $resolved ) ?: array() as $entry ) {
 		if ( '.' === $entry || '..' === $entry || in_array( $entry, $skip, true ) ) {
 			continue;
 		}
-		symlink( "$from/$entry", "$to/$entry" );
+		symlink( "$resolved/$entry", "$to/$entry" );
 	}
 }
 

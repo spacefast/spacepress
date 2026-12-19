@@ -314,6 +314,36 @@ ob_start();
 wp_site_icon();
 $icons = ob_get_clean();
 check( 'WordPress emits the configured icon', str_contains( $icons, 'https://cdn.example.test/icon.svg' ), $icons );
+check( 'an SVG favicon is the 32x32 browser icon', str_contains( $icons, '<link rel="icon" href="https://cdn.example.test/icon.svg" sizes="32x32" />' ), $icons );
+check( 'an SVG favicon is no touch icon, larger icon or tile image', ! str_contains( $icons, 'apple-touch-icon' ) && ! str_contains( $icons, '192x192' ) && ! str_contains( $icons, 'msapplication-TileImage' ), $icons );
+// A plugin's own tag for the same file stays, whichever side of SpacePress's filter it runs on.
+$mask = static function ( array $tags ): array {
+	$tags[] = '<link rel="mask-icon" href="' . esc_url( get_site_icon_url() ) . '" />';
+	return $tags;
+};
+add_filter( 'site_icon_meta_tags', $mask, 5 );
+ob_start();
+wp_site_icon();
+$icons = ob_get_clean();
+remove_filter( 'site_icon_meta_tags', $mask, 5 );
+check( 'a plugin tag added before SpacePress filters stays', str_contains( $icons, 'rel="mask-icon"' ), $icons );
+// A PNG favicon keeps every size WordPress prints.
+$meta     = new ReflectionProperty( \SpacePress\Wp\SiteMeta::class, 'meta' );
+$previous = $meta->getValue();
+$meta->setValue(
+	null,
+	array(
+		'favicon' => array(
+			'kind' => 'url',
+			'url'  => 'https://cdn.example.test/icon.png',
+		),
+	) + $previous
+);
+ob_start();
+wp_site_icon();
+$icons = ob_get_clean();
+$meta->setValue( null, $previous );
+check( 'a PNG favicon keeps the touch icon, larger icon and tile image', str_contains( $icons, '<link rel="apple-touch-icon" href="https://cdn.example.test/icon.png" />' ) && str_contains( $icons, 'sizes="192x192"' ) && str_contains( $icons, 'msapplication-TileImage' ), $icons );
 $logo = get_custom_logo();
 check( 'WordPress emits the configured logo', str_contains( $logo, 'https://cdn.example.test/logo.svg' ), $logo );
 

@@ -2709,8 +2709,8 @@ final class AppRouter {
 			}
 			// A page that declares its own icons owns them: WordPress's site icon would repeat them.
 			if ( array() !== array_intersect( array( 'icon', 'apple-touch-icon', 'apple-touch-icon-precomposed' ), $relations ) ) {
-				$this->own_icons = true;
-				remove_action( 'wp_head', 'wp_site_icon', 99 );
+				// Only what this page took away comes back if it fails (a plugin may have unhooked it).
+				$this->own_icons = remove_action( 'wp_head', 'wp_site_icon', 99 ) || $this->own_icons;
 			}
 			// A declared site feed replaces only core's posts link. Keep comments and contextual feeds.
 			if ( $has_native_posts && in_array( 'alternate', $relations, true ) && is_string( $link['type'] ?? null )

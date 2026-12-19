@@ -9919,7 +9919,7 @@ fn pages_render_in_block_templates() {
     // dropped render's scripts, each head tag once.
     assert_eq!(
         seen["page render dropped"],
-        serde_json::json!({ "status": 200, "page": "Bare", "template": "sp-page", "dropped text": false, "descriptions": 1, "scripts": false, "hint first": [1, true] }),
+        serde_json::json!({ "status": 200, "page": "Bare", "template": "sp-page", "dropped text": false, "descriptions": 1, "scripts": false, "fonts": ["fallback.woff2"], "hint first": [1, true] }),
         "{seen}"
     );
     // When neither the chosen template nor sp-page places it, the page is SpacePress's own document:
@@ -9927,7 +9927,7 @@ fn pages_render_in_block_templates() {
     // page's before-paint script prints once, before its stylesheet link.
     assert_eq!(
         seen["no template places the page"],
-        serde_json::json!({ "status": 200, "page": "Bare", "template": "document", "titles": 1, "descriptions": 1, "scripts": false, "hint first": [1, true] }),
+        serde_json::json!({ "status": 200, "page": "Bare", "template": "document", "titles": 1, "descriptions": 1, "scripts": false, "fonts": ["route.woff2"], "hint first": [1, true] }),
         "{seen}"
     );
     // Core's lazy default navigation menu, made while a page renders, is no Site Editor edit.
@@ -10753,13 +10753,30 @@ export default defineConfig({ name: "headposts", admin: false });"#,
         ),
         (
             "sp/app/page.tsx",
-            r#"export default function Home() { return <main><h1>Blog</h1></main>; }"#,
+            r#"import "./fonts.css";
+export const metadata = { links: [{ rel: "alternate", href: "/fr/", hreflang: "fr" }] };
+export default function Home() { return <main><h1>Blog</h1></main>; }"#,
         ),
+        (
+            "sp/app/fonts.css",
+            r#"@font-face { font-family: Text; src: url(./latin.woff2); unicode-range: U+0000-00FF }
+@font-face { font-family: Text; src: url(./extended.woff2); unicode-range: U+0100-024F }
+@font-face { font-family: Code; src: url(./mono.woff2) }"#,
+        ),
+        ("sp/app/latin.woff2", "latin"),
+        ("sp/app/extended.woff2", "extended"),
+        ("sp/app/mono.woff2", "mono"),
     ]);
     assert_eq!(posts_no_comments["homeStatus"], 200, "{posts_no_comments}");
     assert_eq!(
         posts_no_comments["rssHrefs"],
         serde_json::json!(["/feed/"]),
+        "{posts_no_comments}"
+    );
+    // Let CSS select the applicable face and Unicode subset.
+    assert_eq!(
+        posts_no_comments["fontHrefs"],
+        serde_json::json!([]),
         "{posts_no_comments}"
     );
     assert_eq!(posts_no_comments["hasRsd"], false, "{posts_no_comments}");
@@ -10786,6 +10803,80 @@ export default defineConfig({ name: "headpostscomments", admin: false });"#,
     );
     assert_eq!(posts_with_comments["hasRsd"], false, "{posts_with_comments}");
     assert_eq!(posts_with_comments["hasShortlink"], false, "{posts_with_comments}");
+
+    // 5. Explicit layout hints replace the automatic posts feed and font, leaving comments and feed URLs alone.
+    let declared = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig, extend } from "spacepress";
+export const posts = extend("posts", { comments: true });
+export default defineConfig({ name: "headdeclared", admin: false });"#,
+        ),
+        (
+            "sp/app/layout.tsx",
+            r#"import type { LayoutProps } from "spacepress/app";
+import "./fonts.css";
+export const template = "blank";
+export const metadata = { links: [
+  { rel: "alternate", href: "/news.xml", type: "application/rss+xml" },
+  { rel: "preload", as: "font", href: "/brand.woff2", type: "font/woff2", crossorigin: "" },
+] };
+export default function Layout({ children }: LayoutProps) { return <main>{children}</main>; }"#,
+        ),
+        (
+            "sp/app/fonts.css",
+            "@font-face { font-family: Code; src: url(./mono.woff2) }",
+        ),
+        ("sp/app/mono.woff2", "mono"),
+        (
+            "sp/app/page.tsx",
+            "export default function Home() { return <h1>News</h1>; }",
+        ),
+    ]);
+    assert_eq!(declared["homeStatus"], 200, "{declared}");
+    assert_eq!(declared["fontHrefs"], serde_json::json!(["/brand.woff2"]), "{declared}");
+    let mut feeds = declared["rssHrefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect::<Vec<_>>();
+    feeds.sort_unstable();
+    assert_eq!(feeds, ["/comments/feed/", "/news.xml"], "{declared}");
+    assert_eq!(declared["feedSlash"]["status"], 200, "{declared}");
+
+    // The error template throws after contributing a different font. Only the generic
+    // document's posts feed and the original route's font should reach the browser.
+    let retry = run_case(&[
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig, extend } from "spacepress";
+export const posts = extend("posts", { comments: false });
+export default defineConfig({ name: "headretry", admin: false });"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"import "./fonts.css";
+export default function Home(): never { throw new Error("Page failed"); }"#,
+        ),
+        (
+            "sp/app/fonts.css",
+            "@font-face { font-family: Text; src: url(./text.woff2) }",
+        ),
+        ("sp/app/text.woff2", "text"),
+        (
+            "sp/app/error.tsx",
+            r#"export const metadata = { links: [{ rel: "alternate", href: "/error.xml", type: "application/rss+xml" }] };
+export default function Failed() { return <h1>Custom error</h1>; }"#,
+        ),
+    ]);
+    assert_eq!(retry["homeStatus"], 500, "{retry}");
+    assert_eq!(retry["genericError"], true, "{retry}");
+    assert_eq!(retry["rssHrefs"], serde_json::json!(["/feed/"]), "{retry}");
+    let fonts = retry["fontHrefs"].as_array().unwrap();
+    assert_eq!(fonts.len(), 1, "{retry}");
+    assert!(fonts[0].as_str().unwrap().ends_with(".woff2"), "{retry}");
+    assert!(!fonts[0].as_str().unwrap().ends_with("abandoned.woff2"), "{retry}");
 }
 
 #[test]

@@ -20,7 +20,7 @@ pub const MAX_TOTAL_FONT_BYTES: usize = 24 * 1024 * 1024;
 /// at build time, `SpacePress\Wp\ImageAssets::spec` per request).
 pub const MAX_CARD_FONT_BYTES: usize = 8 * 1024 * 1024;
 /// How many faces one card render may name; the runtime passes only the families a card uses.
-pub const MAX_CARD_FACES: usize = 64;
+pub const MAX_CARD_FACES: usize = 256;
 
 /// A font face shipped in `sp/app/assets/` and available to CSS and Takumi.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,15 +100,34 @@ pub fn card_candidates(fonts: &[BundledFont]) -> impl Iterator<Item = &BundledFo
 
 /// The family names a CSS `font-family` value lists, unquoted.
 pub fn stack_families(stack: &str) -> impl Iterator<Item = &str> {
-    stack
-        .split(',')
+    split_stack(stack)
+        .into_iter()
         .map(|name| name.trim().trim_matches(['"', '\'']).trim())
         .filter(|name| !name.is_empty())
 }
 
+/// A `font-family` value split at the commas outside quotes, each part as written.
+fn split_stack(stack: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut start, mut quote) = (0, None);
+    for (i, c) in stack.char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            (None, ',') => {
+                parts.push(&stack[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&stack[start..]);
+    parts
+}
+
 /// `stack` with `'<Family> Fallback'` right after each family in `fallbacks`; unchanged otherwise.
 pub fn with_fallbacks(stack: &str, fallbacks: &[String]) -> String {
-    let names: Vec<&str> = stack.split(',').collect();
+    let names = split_stack(stack);
     let mut out: Vec<String> = Vec::with_capacity(names.len());
     for (i, name) in names.iter().enumerate() {
         out.push((*name).to_string());
@@ -131,7 +150,11 @@ pub fn with_fallbacks(stack: &str, fallbacks: &[String]) -> String {
 pub fn fallback_faces(fonts: &[BundledFont], style: Option<&crate::style::Resolved>) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for font in fonts {
-        if out.iter().any(|(family, _)| family == &font.family) {
+        // A bundled family that already has the fallback's name keeps it to itself.
+        let taken = fonts
+            .iter()
+            .any(|f| f.family.eq_ignore_ascii_case(&metrics::fallback_family(&font.family)));
+        if taken || out.iter().any(|(family, _)| family == &font.family) {
             continue;
         }
         let distance = |f: &BundledFont| -> (bool, u32) {
@@ -514,6 +537,11 @@ mod tests {
             with_fallbacks("ui-monospace, monospace", &[]),
             "ui-monospace, monospace"
         );
+        // A comma inside a quoted name is part of the name.
+        assert_eq!(
+            with_fallbacks("\"Inter, Other\", Inter, sans-serif", &fallbacks),
+            "\"Inter, Other\", Inter, 'Inter Fallback', sans-serif"
+        );
     }
 
     #[test]
@@ -529,6 +557,8 @@ mod tests {
                 metrics: None,
                 ..face("Broken", "400", None, "broken.woff2")
             },
+            face("Logo", "400", None, "logo.woff2"),
+            face("Logo Fallback", "400", None, "logo-fallback.woff2"),
         ];
         let style = crate::style::Config::from_json(&serde_json::json!({
             "fonts": { "sans": "Brand, sans-serif", "mono": "Code, ui-monospace, monospace" }
@@ -539,8 +569,8 @@ mod tests {
         let families: Vec<&str> = rules.iter().map(|(f, _)| f.as_str()).collect();
         assert_eq!(
             families,
-            ["Brand", "Code"],
-            "a face that doesn't parse gets no fallback"
+            ["Brand", "Code", "Logo Fallback"],
+            "a face that doesn't parse gets no fallback, and a bundled `Logo Fallback` keeps its name"
         );
         // Sized from Regular (978), not Bold (1008), against Arial.
         assert!(

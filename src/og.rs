@@ -647,8 +647,11 @@ fn named<'a>(fonts: &[CustomFont<'a>], stacks: &[&str]) -> Vec<CustomFont<'a>> {
             })
         })
         .filter(|font| {
-            total += font.bytes.len();
-            total <= crate::fonts::MAX_CARD_FONT_BYTES
+            let fits = total + font.bytes.len() <= crate::fonts::MAX_CARD_FONT_BYTES;
+            if fits {
+                total += font.bytes.len();
+            }
+            fits
         })
         .copied()
         .collect()

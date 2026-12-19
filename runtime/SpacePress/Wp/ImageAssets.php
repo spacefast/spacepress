@@ -10,8 +10,8 @@ use SpacePress\Render\ImageRenderer;
 /** Resolve only local image and font files shipped with the app or installed in WordPress. Card rendering never initiates a network request. */
 final class ImageAssets {
 
-	/** Candidates collected per site; a card loads only the families it names ({@see spec()}). */
-	private const MAX_FONTS = 64;
+	/** Candidates collected per site (stat calls only); a card loads only the families it names ({@see spec()}). */
+	private const MAX_FONTS = 256;
 
 	/** Bytes of font files one card render may load (`crate::fonts::MAX_CARD_FONT_BYTES`). */
 	private const MAX_CARD_FONT_BYTES = 8 * 1024 * 1024;

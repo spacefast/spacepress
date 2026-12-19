@@ -109,12 +109,6 @@ final class JsDate {
 		if ( '' === $trimmed ) {
 			return NAN;
 		}
-		if ( preg_match( '/^[+-]?\d+(?:-\d+){0,2}T\d/i', $trimmed ) ) {
-			return NAN;
-		}
-		if ( preg_match( '/^\d{4}-?W\d{2}/i', $trimmed ) ) {
-			return NAN;
-		}
 		// Legacy date comments separate tokens and can nest.
 		if ( str_contains( $trimmed, '(' ) ) {
 			$depth = 0;
@@ -134,6 +128,11 @@ final class JsDate {
 				return NAN;
 			}
 		}
+		// Check the date itself after removing comments and the optional weekday.
+		$trimmed = preg_replace( '/^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)[a-z]*,?\s+/i', '', $trimmed ) ?? $trimmed;
+		if ( preg_match( '/^[+-]?\d+(?:-\d+){0,2}T\d/i', $trimmed ) || preg_match( '/^\d{4}-?W\d{2}/i', $trimmed ) ) {
+			return NAN;
+		}
 		// A final period is legacy punctuation unless it starts an empty time fraction.
 		// Keep this after ISO parsing so a punctuated date-only value uses local time.
 		if ( str_ends_with( $trimmed, '.' ) ) {
@@ -147,12 +146,12 @@ final class JsDate {
 			return NAN;
 		}
 		// In legacy YYYY-DDD the second number is a month, not a day of year.
-		if ( preg_match( '/^(\d{4})-(\d{3})$/D', $trimmed, $numeric ) ) {
-			$fields = $numeric;
+		if ( preg_match( '/^(\d{4})-(\d{3})(\s+.*)?$/D', $trimmed, $numeric ) ) {
+			$fields = array( $trimmed, $numeric[1], $numeric[2], 1, $numeric[3] ?? null );
 		}
 		// In legacy numeric dates, a possible day in the first position means month/day/year.
 		// Missing fields default to 1, so "12" is December 2001 and "32" is January 2032.
-		if ( isset( $fields ) || preg_match( '~^@?[+-]?(\d+)(?:(?:\s+|[.,/])(\d{1,2})(?:(?:\s+|[.,/])(\d{1,4})(\s+.*)?)?)?$~D', $trimmed, $fields ) ) {
+		if ( isset( $fields ) || preg_match( '~^@?[+-]?(\d+)(?:(?:\s+|[.,/-])(\d{1,2})(?:(?:\s+|[.,/-])(\d{1,4})(\s+.*)?)?)?$~D', $trimmed, $fields ) ) {
 			$year  = (int) $fields[1];
 			$month = (int) ( $fields[2] ?? 1 );
 			$day   = (int) ( $fields[3] ?? 1 );
@@ -188,8 +187,8 @@ final class JsDate {
 		if ( preg_match( '/\b24:(?:0*[1-9]|[0-9]{2}:0*[1-9]|[0-9]{2}:[0-9]{2}\.0*[1-9])/', $trimmed ) === 1 ) {
 			return NAN;
 		}
-		// PHP moves the date forward to a mismatched weekday and pivots years at 70 instead of 50.
-		$candidate = preg_replace( '/^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)[a-z]*,?\s+/i', '', $trimmed ) ?? $trimmed;
+		// PHP pivots years at 70 instead of 50.
+		$candidate = $trimmed;
 		$months    = '/\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/i';
 		if ( preg_match( $months, $candidate, $month_name ) ) {
 			if ( ! str_contains( $candidate, ':' ) && preg_match( '/\s[+-]\d{4}$/D', $candidate )

@@ -60,7 +60,7 @@ impl Site {
         };
         let status = command.status().map_err(|e| match self {
             Site::Alias(_) => format!("cannot run wp (WP-CLI) from PATH: {e}"),
-            _ => format!("spacepress needs Node.js 22+ and npm (npx) for the dev site: {e}"),
+            _ => format!("spacepress needs {} for the dev site: {e}", super::dev::NEEDS),
         })?;
         Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
     }
@@ -96,7 +96,7 @@ impl Site {
         command.args(args).stdin(std::process::Stdio::null());
         command.output().map_err(|e| match self {
             Site::Alias(_) => format!("cannot run wp (WP-CLI) from PATH: {e}"),
-            _ => format!("spacepress needs Node.js 22+ and npm (npx) for the dev site: {e}"),
+            _ => format!("spacepress needs {} for the dev site: {e}", super::dev::NEEDS),
         })
     }
 }

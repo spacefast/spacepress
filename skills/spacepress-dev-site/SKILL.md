@@ -12,7 +12,7 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.2+). Requires the 
 
 ## Inputs required
 
-- The project directory. Node.js 22+ and npm must be installed; Docker and PHP are not needed.
+- The project directory. Node.js 22+ with npm, or Bun, must be installed; Docker and PHP are not needed.
 
 ## Procedure
 

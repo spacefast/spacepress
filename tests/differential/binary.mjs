@@ -1,5 +1,7 @@
 // Byte values in imported JavaScript: each exported function runs under Node and as compiled PHP, and the
 // results must be identical. Results are strings so the comparison is exact.
+import { Buffer } from "node:buffer";
+
 const textEncoder = new TextEncoder();
 const SINES = Uint32Array.of(3614090360, 4294967295, -1, 4294967296.5);
 const SHIFTS = Uint8Array.of(7, 12, 256, -1);
@@ -592,6 +594,66 @@ export function typedReverseAcrossChunks() {
   values.set([4, 5], 16385);
   values.subarray(1, 16386).reverse();
   return [...values.slice(0, 3), ...values.slice(-3)];
+}
+
+export function typedArrayCopyWithin() {
+  const first = Uint8Array.of(1, 2, 3, 4);
+  const overlap = Uint8Array.of(1, 2, 3, 4);
+  const empty = Uint8Array.of(1, 2, 3);
+  return [[...first.copyWithin(1, 2)], [...overlap.copyWithin(-2, 0, 3)], [...empty.copyWithin(0, 5)]];
+}
+
+export function typedArrayReduceRight() {
+  return [
+    Uint8Array.of(1, 2, 3).reduceRight((acc, item) => acc * 10 + item, 0),
+    Uint8Array.of(7).reduceRight((acc, item) => acc + item),
+    caught(() => new Uint8Array().reduceRight((acc, item) => acc + item)),
+  ];
+}
+
+export function typedArraySort() {
+  const value = Float64Array.of(NaN, 0, -0, 2, -1);
+  const result = value.sort();
+  return [
+    [...result].map((item) => Number.isNaN(item) ? "NaN" : item === 0 && 1 / item < 0 ? "-0" : item),
+    [...Uint8Array.of(3, 1, 2).sort((a, b) => b - a)],
+    result === value,
+  ];
+}
+
+export function typedArrayToSorted() {
+  const value = Uint8Array.of(10, 2, 1);
+  return [[...value.toSorted()], [...value.toSorted((a, b) => b - a)], [...value]];
+}
+
+export function typedArrayToReversed() {
+  const value = Uint16Array.of(1, 2, 3);
+  const reversed = value.toReversed();
+  return [[...reversed], [...value], reversed instanceof Uint16Array];
+}
+
+export function typedArrayWith() {
+  const value = Uint8Array.of(1, 2, 3);
+  const mutated = Uint8Array.of(1, 2, 3);
+  const copy = mutated.with(1, { valueOf() { mutated[0] = 9; return 7; } });
+  let touched = 0;
+  const invalid = caught(() => value.with(3, { valueOf() { touched++; return 9; } }));
+  return [[...value.with(-1, 260)], [...value], invalid, [...copy], [...mutated], touched];
+}
+
+export function typedArrayToLocaleString() {
+  return [
+    Uint8Array.of(1, 2).toLocaleString("en-US"),
+    Float64Array.of(1234.5, -0).toLocaleString("en-US", { useGrouping: false }),
+    new Uint8Array().toLocaleString("en-US"),
+  ];
+}
+
+export function typedArrayConstructorIdentity() {
+  const value = Uint8Array.of(1);
+  const buffer = Buffer.from([1]);
+  return [value.constructor.name, value.constructor === Uint8Array, new Float64Array().constructor.name,
+    buffer.constructor.name, buffer.constructor === Buffer];
 }
 
 export function typedPrimitiveLengths() {

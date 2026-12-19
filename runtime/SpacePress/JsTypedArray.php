@@ -350,6 +350,25 @@ final class JsTypedArray {
 		}
 	}
 
+	/** Numeric TypedArray ordering: -0 before +0, finite values ascending, NaN last. */
+	private function sorted( mixed $comparator ): array {
+		if ( JsUndefined::Value === $comparator ) {
+			$less = static function ( int|float $left, int|float $right ): bool {
+				$left_nan  = is_float( $left ) && is_nan( $left );
+				$right_nan = is_float( $right ) && is_nan( $right );
+				if ( $left_nan || $right_nan ) {
+					return ! $left_nan && $right_nan; }
+				if ( 0.0 === (float) $left && 0.0 === (float) $right ) {
+					return fdiv( 1, (float) $left ) < fdiv( 1, (float) $right ); }
+				return $left < $right;
+			};
+		} else {
+			$callback = Js::callback( $comparator );
+			$less     = static fn ( int|float $left, int|float $right ): bool => Js::toNumber( $callback( $left, $right ) ) < 0;
+		}
+		return JsSort::sort( $this->values(), $less );
+	}
+
 	public function call( string $name, array $a ): mixed {
 		if ( 'valueOf' === $name ) {
 			return $this; }
@@ -364,6 +383,24 @@ final class JsTypedArray {
 				return JsUndefined::Value;
 			case 'fill':
 				return $this->fill( $get( 0 ), $get( 1 ), $get( 2 ) );
+			case 'copyWithin':
+				$target      = self::range( $get( 0 ), JsUndefined::Value, $this->length )[0];
+				[$from, $to] = self::range( $get( 1 ), $get( 2 ), $this->length );
+				$count       = min( $to - $from, $this->length - $target );
+				if ( $count > 0 ) {
+					$bytes               = substr( $this->buffer->bytes, $this->offset + $from * $this->size, $count * $this->size );
+					$this->buffer->bytes = substr_replace( $this->buffer->bytes, $bytes, $this->offset + $target * $this->size, strlen( $bytes ) );
+				}
+				return $this;
+			case 'with':
+				$index = Js::toInteger( Js::toNumber( $get( 0 ) ) );
+				$index = $index < 0 ? $this->length + $index : $index;
+				$value = Js::toNumber( $get( 1 ) );
+				if ( $index < 0 || $index >= $this->length ) {
+					throw new JsError( 'Invalid typed array index', 'RangeError' ); }
+				$out = new self( $this->kind, new JsArrayBuffer( $this->bytes() ), 0, $this->length );
+				$out->put( (int) $index, $value );
+				return $out;
 			case 'indexOf':
 			case 'lastIndexOf':
 			case 'includes':
@@ -379,6 +416,11 @@ final class JsTypedArray {
 				return implode( $separator, array_map( Js::numStr( ... ), $this->values() ) );
 			case 'toString':
 				return implode( ',', array_map( Js::numStr( ... ), $this->values() ) );
+			case 'toLocaleString':
+				$parts = array();
+				foreach ( $this->values() as $value ) {
+					$parts[] = Js::toLocaleString( $value, $get( 0 ), $get( 1 ) ); }
+				return implode( ',', $parts );
 			case 'keys':
 			case 'values':
 			case 'entries':
@@ -400,6 +442,18 @@ final class JsTypedArray {
 				$this->buffer->bytes = strlen( $this->buffer->bytes ) === $length
 					? $reversed : substr_replace( $this->buffer->bytes, $reversed, $this->offset, $length );
 				return $this;
+			case 'toReversed':
+				$out = new self( $this->kind, new JsArrayBuffer( $this->bytes() ), 0, $this->length );
+				return $out->call( 'reverse', array() );
+			case 'sort':
+				foreach ( $this->sorted( $get( 0 ) ) as $i => $value ) {
+					$this->put( $i, $value ); }
+				return $this;
+			case 'toSorted':
+				$out = self::allocate( $this->kind, $this->length );
+				foreach ( $this->sorted( $get( 0 ) ) as $i => $value ) {
+					$out->put( $i, $value ); }
+				return $out;
 			case 'forEach':
 				$f = Js::callback( $a[0] ?? null, $get( 1 ) );
 				for ( $i = 0; $i < $this->length; $i++ ) {
@@ -455,6 +509,19 @@ final class JsTypedArray {
 				} else {
 					$acc = $a[1]; }
 				for ( ; $i < $this->length; $i++ ) {
+					$acc = $f( $acc, $this->at( $i ), $i, $this ); }
+				return $acc;
+			case 'reduceRight':
+				$f = Js::callback( $a[0] ?? null );
+				$i = $this->length - 1;
+				if ( count( $a ) < 2 ) {
+					if ( 0 === $this->length ) {
+						throw new JsError( 'Reduce of empty array with no initial value', 'TypeError' ); }
+					$acc = $this->at( $i );
+					--$i;
+				} else {
+					$acc = $a[1]; }
+				for ( ; $i >= 0; --$i ) {
 					$acc = $f( $acc, $this->at( $i ), $i, $this ); }
 				return $acc;
 		}

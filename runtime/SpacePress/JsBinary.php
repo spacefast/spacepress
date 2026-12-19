@@ -27,7 +27,7 @@ final class JsBinary {
 		'BigUint64Array',
 	);
 
-	private const TYPED_METHODS = array( 'subarray', 'slice', 'set', 'fill', 'indexOf', 'lastIndexOf', 'includes', 'at', 'join', 'toString', 'keys', 'values', 'entries', 'reverse', 'forEach', 'map', 'filter', 'some', 'every', 'find', 'findIndex', 'findLast', 'findLastIndex', 'reduce' );
+	private const TYPED_METHODS = array( 'subarray', 'slice', 'set', 'fill', 'copyWithin', 'with', 'indexOf', 'lastIndexOf', 'includes', 'at', 'join', 'toString', 'toLocaleString', 'keys', 'values', 'entries', 'reverse', 'toReversed', 'sort', 'toSorted', 'forEach', 'map', 'filter', 'some', 'every', 'find', 'findIndex', 'findLast', 'findLastIndex', 'reduce', 'reduceRight' );
 
 	private static array $methods = array();
 
@@ -134,6 +134,7 @@ final class JsBinary {
 			$value instanceof JsArrayBuffer => match ( $key ) {
 				'byteLength', 'maxByteLength' => $value->byteLength(), 'resizable', 'detached' => false, default => null,
 			},
+			$value instanceof JsTypedArray && 'constructor' === $key => $value->node_buffer ? Node\Buffer::class() : JsConstructor::of( $value->kind ),
 			default => $value->get( $key ),
 		};
 		if ( null !== $own ) {

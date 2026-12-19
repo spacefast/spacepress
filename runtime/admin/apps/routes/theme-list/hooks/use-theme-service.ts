@@ -4,7 +4,7 @@ import { useDispatch, useSelect } from '@wordpress/data';
 import { decodeEntities } from '@wordpress/html-entities';
 import { __, sprintf } from '@wordpress/i18n';
 import { store as noticesStore } from '@wordpress/notices';
-import { setImmutably } from '../../design-styles/global-styles-ui/font-library-modal/utils/set-immutably';
+import { setImmutably } from '@spacepress-admin/admin-toolkit';
 import type { WordPressError } from '../types';
 
 export enum ThemeAction {

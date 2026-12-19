@@ -7,11 +7,6 @@ import {
 import { store as noticesStore } from '@wordpress/notices';
 import { __, sprintf } from '@wordpress/i18n';
 import { useCallback } from '@wordpress/element';
-import { setImmutably } from '../../design-styles/global-styles-ui/font-library-modal/utils/set-immutably';
-import {
-	resolvePluginAction,
-	PluginAction,
-} from '../actions/helpers/plugin-action-resolver';
 
 const noticeConfig = {
 	type: 'snackbar' as const,
@@ -25,6 +20,87 @@ const getErrorText = ( error: unknown ) =>
 	typeof error.message === 'string'
 		? error.message
 		: __( 'Unknown error occurred', 'spacepress-admin' );
+
+/**
+ * The record edits the plugin list can make, each with its own notices.
+ */
+const PLUGIN_EDITS = {
+	activate: {
+		changes: { status: 'active' },
+		success: ( p: string ) =>
+			sprintf(
+				// translators: %(p)s is the plugin name.
+				__( '%(p)s activated.', 'spacepress-admin' ),
+				{ p }
+			),
+		failure: ( p: string, m: string ) =>
+			sprintf(
+				// translators: %(p)s is the plugin name, %(m)s is the error message from the API.
+				__( 'Failed to activate %(p)s: %(m)s', 'spacepress-admin' ),
+				{ p, m }
+			),
+	},
+	deactivate: {
+		changes: { status: 'inactive' },
+		success: ( p: string ) =>
+			sprintf(
+				// translators: %(p)s is the plugin name.
+				__( '%(p)s deactivated.', 'spacepress-admin' ),
+				{ p }
+			),
+		failure: ( p: string, m: string ) =>
+			sprintf(
+				// translators: %(p)s is the plugin name, %(m)s is the error message from the API.
+				__( 'Failed to deactivate %(p)s: %(m)s', 'spacepress-admin' ),
+				{ p, m }
+			),
+	},
+	enableAutoUpdates: {
+		changes: { auto_update: true },
+		success: ( p: string ) =>
+			sprintf(
+				// translators: %(p)s is the plugin name.
+				__( 'Auto-updates enabled on %(p)s.', 'spacepress-admin' ),
+				{ p }
+			),
+		failure: ( p: string, m: string ) =>
+			sprintf(
+				// translators: %(p)s is the plugin name, %(m)s is the error message from the API.
+				__(
+					'Failed to enable auto-updates on %(p)s: %(m)s',
+					'spacepress-admin'
+				),
+				{ p, m }
+			),
+	},
+	disableAutoUpdates: {
+		changes: { auto_update: false },
+		success: ( p: string ) =>
+			sprintf(
+				// translators: %(p)s is the plugin name.
+				__( 'Auto-updates disabled on %(p)s.', 'spacepress-admin' ),
+				{ p }
+			),
+		failure: ( p: string, m: string ) =>
+			sprintf(
+				// translators: %(p)s is the plugin name, %(m)s is the error message from the API.
+				__(
+					'Failed to disable auto-updates on %(p)s: %(m)s',
+					'spacepress-admin'
+				),
+				{ p, m }
+			),
+	},
+} satisfies Record<
+	string,
+	{
+		changes: Partial< Plugin >;
+		success: ( name: string ) => string;
+		failure: ( name: string, message: string ) => string;
+	}
+>;
+
+export type PluginEdit = keyof typeof PLUGIN_EDITS;
 
 export default function usePluginService() {
 	const { saveEntityRecord, deleteEntityRecord } =
@@ -86,123 +162,29 @@ export default function usePluginService() {
 	const editPlugin = useCallback(
 		async (
 			plugin: Plugin,
-			path: string[],
-			value: unknown,
+			edit: PluginEdit,
 			opts?: { suppressNotice?: boolean }
 		) => {
-			const record = setImmutably( plugin, path, value );
-
-			// eslint-disable-next-line @wordpress/no-unused-vars-before-return
-			const action = resolvePluginAction( path, value );
+			const { changes, success, failure } = PLUGIN_EDITS[ edit ];
 			try {
-				await saveEntityRecord( 'root', 'plugin', record, {
-					throwOnError: true,
-				} );
+				await saveEntityRecord(
+					'root',
+					'plugin',
+					{ ...plugin, ...changes },
+					{ throwOnError: true }
+				);
 
-				if ( opts?.suppressNotice ) {
-					return;
+				if ( ! opts?.suppressNotice ) {
+					createSuccessNotice( success( plugin.name ), noticeConfig );
 				}
-				let successMessage: string;
-				switch ( action ) {
-					case PluginAction.Activate:
-						successMessage = sprintf(
-							// translators: %(p)s is the plugin name.
-							__( '%(p)s activated.', 'spacepress-admin' ),
-							{ p: plugin.name }
-						);
-						break;
-					case PluginAction.Deactivate:
-						successMessage = sprintf(
-							// translators: %(p)s is the plugin name.
-							__( '%(p)s deactivated.', 'spacepress-admin' ),
-							{ p: plugin.name }
-						);
-						break;
-					case PluginAction.AutoUpdatesEnabled:
-						successMessage = sprintf(
-							// translators: %(p)s is the plugin name.
-							__(
-								'Auto-updates enabled on %(p)s.',
-								'spacepress-admin'
-							),
-							{ p: plugin.name }
-						);
-						break;
-					case PluginAction.AutoUpdatesDisabled:
-						successMessage = sprintf(
-							// translators: %(p)s is the plugin name.
-							__(
-								'Auto-updates disabled on %(p)s.',
-								'spacepress-admin'
-							),
-							{ p: plugin.name }
-						);
-						break;
-					case PluginAction.Updated:
-					default:
-						successMessage = sprintf(
-							// translators: %(p)s is the plugin name.
-							__( '%(p)s updated.', 'spacepress-admin' ),
-							{ p: plugin.name }
-						);
-				}
-				createSuccessNotice( successMessage, noticeConfig );
 			} catch ( error ) {
 				if ( opts?.suppressNotice ) {
 					throw error;
 				}
-				let errorMessage: string;
-				const errorText = getErrorText( error );
-				switch ( action ) {
-					case PluginAction.Activate:
-						errorMessage = sprintf(
-							// translators: %(p)s is the plugin name, %(m)s is the error message from the API.
-							__(
-								'Failed to activate %(p)s: %(m)s',
-								'spacepress-admin'
-							),
-							{ p: plugin.name, m: errorText }
-						);
-						break;
-					case PluginAction.Deactivate:
-						errorMessage = sprintf(
-							// translators: %(p)s is the plugin name, %(m)s is the error message from the API.
-							__(
-								'Failed to deactivate %(p)s: %(m)s',
-								'spacepress-admin'
-							),
-							{ p: plugin.name, m: errorText }
-						);
-						break;
-					case PluginAction.AutoUpdatesEnabled:
-						errorMessage = sprintf(
-							// translators: %(p)s is the plugin name, %(m)s is the error message from the API.
-							__(
-								'Failed to enable auto-updates on %(p)s: %(m)s',
-								'spacepress-admin'
-							),
-							{ p: plugin.name, m: errorText }
-						);
-						break;
-					case PluginAction.AutoUpdatesDisabled:
-						errorMessage = sprintf(
-							// translators: %(p)s is the plugin name, %(m)s is the error message from the API.
-							__(
-								'Failed to disable auto-updates on %(p)s: %(m)s',
-								'spacepress-admin'
-							),
-							{ p: plugin.name, m: errorText }
-						);
-						break;
-					case PluginAction.Updated:
-					default:
-						errorMessage = sprintf(
-							// translators: %(p)s is the plugin name, %(m)s is the error message from the API.
-							__( 'Failed to update %(p)s: %(m)s', 'spacepress-admin' ),
-							{ p: plugin.name, m: errorText }
-						);
-				}
-				createErrorNotice( errorMessage, noticeConfig );
+				createErrorNotice(
+					failure( plugin.name, getErrorText( error ) ),
+					noticeConfig
+				);
 			}
 		},
 		[ saveEntityRecord, createSuccessNotice, createErrorNotice ]

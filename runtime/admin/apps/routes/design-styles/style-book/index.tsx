@@ -1,9 +1,6 @@
 import clsx from 'clsx';
-import {
-	getStyle,
-	getPalettes,
-	generateGlobalStyles,
-} from '@spacepress-admin/global-styles-engine';
+import fastDeepEqual from 'fast-deep-equal/es6';
+import { getStyle, getPalettes } from '@spacepress-admin/global-styles-engine';
 import type {
 	GlobalStylesConfig,
 	GlobalStylesSettings,
@@ -17,6 +14,7 @@ import {
 	__unstableIframe as Iframe,
 } from '@wordpress/block-editor';
 import {
+	useCallback,
 	useMemo,
 	memo,
 	useState,
@@ -34,6 +32,7 @@ import './style.scss';
 import type { Category, Example, CategoryExamples } from './types';
 import {
 	useGlobalStyles,
+	useGlobalStylesEditorSettings,
 	useNonGlobalStylesEditorStylesAndSettings,
 	useSection,
 } from '../hooks';
@@ -192,41 +191,47 @@ const StyleBook = ( { id }: StyleBookProps ) => {
 
 	const [ section, onChangeSection ] = useSection();
 
-	const isSelected = ( blockName: string ): boolean => {
-		// Match '/blocks/core%2Fbutton' and
-		// '/blocks/core%2Fbutton/typography', but not
-		// '/blocks/core%2Fbuttons'.
-		return !! (
-			section === `/blocks/${ encodeURIComponent( blockName ) }` ||
-			section?.startsWith(
-				`/blocks/${ encodeURIComponent( blockName ) }/`
-			)
-		);
-	};
+	const isSelected = useCallback(
+		( blockName: string ): boolean => {
+			// Match '/blocks/core%2Fbutton' and
+			// '/blocks/core%2Fbutton/typography', but not
+			// '/blocks/core%2Fbuttons'.
+			return !! (
+				section === `/blocks/${ encodeURIComponent( blockName ) }` ||
+				section?.startsWith(
+					`/blocks/${ encodeURIComponent( blockName ) }/`
+				)
+			);
+		},
+		[ section ]
+	);
 
-	const onSelect = ( blockName: string, isBlockVariation = false ): void => {
-		if (
-			STYLE_BOOK_COLOR_GROUPS.find(
-				( group ) => group.slug === blockName
-			)
-		) {
-			// Go to color palettes Global Styles.
-			onChangeSection( '/colors/palette' );
-			return;
-		}
-		if ( blockName === 'typography' ) {
-			// Go to typography Global Styles.
-			onChangeSection( '/typography' );
-			return;
-		}
+	const onSelect = useCallback(
+		( blockName: string, isBlockVariation = false ): void => {
+			if (
+				STYLE_BOOK_COLOR_GROUPS.find(
+					( group ) => group.slug === blockName
+				)
+			) {
+				// Go to color palettes Global Styles.
+				onChangeSection( '/colors/palette' );
+				return;
+			}
+			if ( blockName === 'typography' ) {
+				// Go to typography Global Styles.
+				onChangeSection( '/typography' );
+				return;
+			}
 
-		if ( isBlockVariation ) {
-			return;
-		}
+			if ( isBlockVariation ) {
+				return;
+			}
 
-		// Now go to the selected block.
-		onChangeSection( `/blocks/${ encodeURIComponent( blockName ) }` );
-	};
+			// Now go to the selected block.
+			onChangeSection( `/blocks/${ encodeURIComponent( blockName ) }` );
+		},
+		[ onChangeSection ]
+	);
 
 	const textColor = useMemo(
 		() => getStyle( globalStyles, 'color.text' ),
@@ -245,10 +250,17 @@ const StyleBook = ( { id }: StyleBookProps ) => {
 		[ globalStyles, serverSettings ]
 	);
 
-	const presets = useMemo(
+	// Keep the palettes referentially stable across style edits that do not
+	// change them, so the block examples below are not rebuilt on every edit.
+	const nextPresets = useMemo(
 		() => getPalettes( colorStylesAndSettings ),
 		[ colorStylesAndSettings ]
 	);
+	const presetsRef = useRef( nextPresets );
+	if ( ! fastDeepEqual( presetsRef.current, nextPresets ) ) {
+		presetsRef.current = nextPresets;
+	}
+	const presets = presetsRef.current;
 
 	const examples = useMemo(
 		() => ( presets ? getExamples( presets ) : [] ),
@@ -376,21 +388,15 @@ export const StyleBookBody = ( {
 	serverSettings,
 	goTo,
 }: StyleBookBodyProps ) => {
-	const [ globalStylesCSS, globalSettings ] =
-		generateGlobalStyles( globalStyles );
-	const styles = useMemo(
-		() => [ ...( serverCSS ?? [] ), ...( globalStylesCSS ?? [] ) ],
-		[ serverCSS, globalStylesCSS ]
+	const { styles, settings: editorSettings } = useGlobalStylesEditorSettings(
+		globalStyles,
+		serverCSS,
+		serverSettings
 	);
-
-	const settings = useMemo( () => {
-		return {
-			...serverSettings,
-			__experimentalFeatures: globalSettings,
-			styles,
-			isPreviewMode: true,
-		};
-	}, [ globalSettings, serverSettings, styles ] );
+	const settings = useMemo(
+		() => ( { ...editorSettings, isPreviewMode: true } ),
+		[ editorSettings ]
+	);
 
 	const [ hasIframeLoaded, setHasIframeLoaded ] = useState( false );
 	const iframeRef = useRef< HTMLIFrameElement >( null );

@@ -1,4 +1,3 @@
-import { useMemo } from '@wordpress/element';
 import { useActivatePluginAction } from './activate-plugin-action';
 import { useDeactivatePluginAction } from './deactivate-plugin-action';
 import { useDeletePluginAction } from './delete-plugin-action';
@@ -19,24 +18,13 @@ export function usePluginActions() {
 	const updatePluginAction = useUpdatePluginAction();
 	const viewPluginDetailsAction = useViewPluginDetailsAction();
 
-	return useMemo(
-		() => [
-			activatePluginAction,
-			deactivatePluginAction,
-			enableAutoUpdatesPluginAction,
-			disableAutoUpdatesPluginAction,
-			viewPluginDetailsAction,
-			updatePluginAction,
-			deletePluginAction,
-		],
-		[
-			activatePluginAction,
-			deactivatePluginAction,
-			enableAutoUpdatesPluginAction,
-			disableAutoUpdatesPluginAction,
-			viewPluginDetailsAction,
-			updatePluginAction,
-			deletePluginAction,
-		]
-	);
+	return [
+		activatePluginAction,
+		deactivatePluginAction,
+		enableAutoUpdatesPluginAction,
+		disableAutoUpdatesPluginAction,
+		viewPluginDetailsAction,
+		updatePluginAction,
+		deletePluginAction,
+	];
 }

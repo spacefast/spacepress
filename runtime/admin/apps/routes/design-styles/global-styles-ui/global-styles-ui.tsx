@@ -1,12 +1,9 @@
 import { Navigator, useNavigator } from '@wordpress/components';
 import { BlockEditorProvider } from '@wordpress/block-editor';
-import { useMemo, useEffect } from '@wordpress/element';
-import {
-	generateGlobalStyles,
-	mergeGlobalStyles,
-} from '@spacepress-admin/global-styles-engine';
+import { useEffect } from '@wordpress/element';
 import type { GlobalStylesConfig } from '@spacepress-admin/global-styles-engine';
 import './style.scss';
+import { useGlobalStylesEditorSettings } from '../hooks';
 import { GlobalStylesProvider } from './provider';
 import ScreenRoot from './screen-root';
 import ScreenBlockList from './screen-block-list';
@@ -16,7 +13,8 @@ import ScreenTypographyElement from './screen-typography-element';
 import ScreenColors from './screen-colors';
 import ScreenColorPalette from './screen-color-palette';
 import ScreenBackground from './screen-background';
-import { ScreenShadows, ScreenShadowsEdit } from './screen-shadows';
+import ShadowsPanel from './shadows-panel';
+import ShadowsEditPanel from './shadows-edit-panel';
 import ScreenLayout from './screen-layout';
 import ScreenStyleVariations from './screen-style-variations';
 import ScreenCSS from './screen-css';
@@ -73,6 +71,8 @@ interface GlobalStylesUIProps {
 	value: GlobalStylesConfig;
 	/** Base global styles object (theme default) */
 	baseValue: GlobalStylesConfig;
+	/** `baseValue` merged with `value` */
+	merged: GlobalStylesConfig;
 	/** Callback when global styles change */
 	onChange: ( newValue: GlobalStylesConfig ) => void;
 	/** Current navigation path (optional) */
@@ -90,6 +90,7 @@ interface GlobalStylesUIProps {
 export function GlobalStylesUI( {
 	value,
 	baseValue,
+	merged,
 	onChange,
 	path,
 	onPathChange,
@@ -97,30 +98,17 @@ export function GlobalStylesUI( {
 	serverCSS,
 	serverSettings,
 }: GlobalStylesUIProps ) {
-	// Compute merged value for CSS generation
-	const mergedValue = useMemo( () => {
-		return mergeGlobalStyles( baseValue, value );
-	}, [ baseValue, value ] );
-
-	const [ globalStylesCSS, globalSettings ] =
-		generateGlobalStyles( mergedValue );
-	const styles = useMemo(
-		() => [ ...( serverCSS ?? [] ), ...( globalStylesCSS ?? [] ) ],
-		[ serverCSS, globalStylesCSS ]
+	const { settings } = useGlobalStylesEditorSettings(
+		merged,
+		serverCSS,
+		serverSettings
 	);
-
-	const settings = useMemo( () => {
-		return {
-			...serverSettings,
-			__experimentalFeatures: globalSettings,
-			styles,
-		};
-	}, [ globalSettings, serverSettings, styles ] );
 
 	return (
 		<GlobalStylesProvider
 			value={ value }
 			baseValue={ baseValue }
+			merged={ merged }
 			onChange={ onChange }
 			fontLibraryEnabled={ fontLibraryEnabled }
 		>
@@ -163,10 +151,10 @@ export function GlobalStylesUI( {
 						<ScreenRevisions />
 					</Navigator.Screen>
 					<Navigator.Screen path="/shadows">
-						<ScreenShadows />
+						<ShadowsPanel />
 					</Navigator.Screen>
 					<Navigator.Screen path="/shadows/edit/:category/:slug">
-						<ScreenShadowsEdit />
+						<ShadowsEditPanel />
 					</Navigator.Screen>
 					<Navigator.Screen path="/background">
 						<ScreenBackground />

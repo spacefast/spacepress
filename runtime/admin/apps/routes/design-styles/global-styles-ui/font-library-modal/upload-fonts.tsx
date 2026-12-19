@@ -48,15 +48,18 @@ function UploadFonts() {
 		setIsUploading( true );
 		const uniqueFilenames = new Set();
 		const selectedFiles = [ ...files ];
+		// Fonts parsed during validation, reused to read their metadata.
+		const parsedFonts = new Map< File, Font >();
 		let hasInvalidFiles = false;
 
 		// Use map to create a promise for each file check, then filter with Promise.all.
 		const checkFilesPromises = selectedFiles.map( async ( file ) => {
-			const isFont = await isFontFile( file );
-			if ( ! isFont ) {
+			const font = await parseFontFile( file );
+			if ( ! font ) {
 				hasInvalidFiles = true;
 				return null; // Return null for invalid files.
 			}
+			parsedFonts.set( file, font );
 			// Check for duplicates
 			if ( uniqueFilenames.has( file.name ) ) {
 				return null; // Return null for duplicates.
@@ -78,7 +81,7 @@ function UploadFonts() {
 		).filter( ( file ) => null !== file );
 
 		if ( allowedFiles.length > 0 ) {
-			loadFiles( allowedFiles );
+			loadFiles( allowedFiles, parsedFonts );
 		} else {
 			const message = hasInvalidFiles
 				? __(
@@ -98,13 +101,20 @@ function UploadFonts() {
 	/**
 	 * Loads the selected files and reads the font metadata
 	 *
-	 * @param {Array} files The files to be loaded
+	 * @param {Array} files       The files to be loaded
+	 * @param {Map}   parsedFonts The parsed font of each file
 	 * @return {void}
 	 */
-	const loadFiles = async ( files: File[] ) => {
+	const loadFiles = async (
+		files: File[],
+		parsedFonts: Map< File, Font >
+	) => {
 		const fontFacesLoaded = await Promise.all(
 			files.map( async ( fontFile: File ) => {
-				const fontFaceData = await getFontFaceMetadata( fontFile );
+				const fontFaceData = getFontFaceMetadata(
+					fontFile,
+					parsedFonts.get( fontFile ) as Font
+				);
 				await loadFontFaceInBrowser(
 					fontFaceData,
 					fontFaceData.file,
@@ -117,20 +127,20 @@ function UploadFonts() {
 	};
 
 	/**
-	 * Checks if a file is a valid Font file.
+	 * Parses a file as a font.
 	 *
 	 * @param {File} file The file to be checked.
-	 * @return {boolean} Whether the file is a valid font file.
+	 * @return {Font|null} The parsed font, or null when the file is not a valid font file.
 	 */
-	async function isFontFile( file: File ) {
+	async function parseFontFile( file: File ) {
 		const font = new Font( 'Uploaded Font' );
 		try {
 			const buffer = await readFileAsArrayBuffer( file );
-			await font.fromDataBuffer( buffer, 'font' );
-			return true;
+			await font.fromDataBuffer( buffer, file.name );
+			return font;
 			// eslint-disable-next-line @typescript-eslint/no-unused-vars
 		} catch ( error ) {
-			return false;
+			return null;
 		}
 	}
 
@@ -144,17 +154,8 @@ function UploadFonts() {
 		} );
 	}
 
-	const getFontFaceMetadata = async ( fontFile: File ) => {
-		const buffer = await readFileAsArrayBuffer( fontFile );
-		const fontObj: Font & {
-			onload?: ( val: { detail: { font: any } } ) => void;
-		} = new Font( 'Uploaded Font' );
-		fontObj.fromDataBuffer( buffer, fontFile.name );
-		// Assuming that fromDataBuffer triggers onload event and returning a Promise
-		const onloadEvent: { detail: { font: any } } = await new Promise(
-			( resolve ) => ( fontObj.onload = resolve )
-		);
-		const font = onloadEvent.detail.font;
+	const getFontFaceMetadata = ( fontFile: File, parsedFont: Font ) => {
+		const font = parsedFont as any;
 		const { name } = font.opentype.tables;
 		const fontName = name.get( 16 ) || name.get( 1 );
 		const isItalic = name.get( 2 ).toLowerCase().includes( 'italic' );

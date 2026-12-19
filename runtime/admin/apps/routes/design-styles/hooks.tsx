@@ -1,5 +1,8 @@
 import { useNavigate, useSearch } from '@wordpress/route';
-import { mergeGlobalStyles } from '@spacepress-admin/global-styles-engine';
+import {
+	generateGlobalStyles,
+	mergeGlobalStyles,
+} from '@spacepress-admin/global-styles-engine';
 import type {
 	GlobalStylesConfig,
 	GlobalStylesSettings,
@@ -185,6 +188,39 @@ export function useNonGlobalStylesEditorStylesAndSettings(): [
 	] );
 
 	return [ nonGlobalStyles, serverSettings ];
+}
+
+/**
+ * Builds the BlockEditorProvider settings for previews of the given merged
+ * global styles: the generated global styles CSS is appended to the server CSS,
+ * and the merged settings become `__experimentalFeatures`.
+ *
+ * @param merged         Merged (base + user) global styles.
+ * @param serverCSS      Non-global editor styles from the server.
+ * @param serverSettings Extra editor settings from the server.
+ */
+export function useGlobalStylesEditorSettings< S extends object >(
+	merged: GlobalStylesConfig | undefined,
+	serverCSS: { isGlobalStyles?: boolean }[] | undefined,
+	serverSettings: S | undefined
+) {
+	const [ globalStylesCSS, globalSettings ] = useMemo(
+		() => generateGlobalStyles( merged ),
+		[ merged ]
+	);
+	const styles = useMemo(
+		() => [ ...( serverCSS ?? [] ), ...( globalStylesCSS ?? [] ) ],
+		[ serverCSS, globalStylesCSS ]
+	);
+	const settings = useMemo(
+		() => ( {
+			...serverSettings,
+			__experimentalFeatures: globalSettings,
+			styles,
+		} ),
+		[ globalSettings, serverSettings, styles ]
+	);
+	return { styles, settings };
 }
 
 export function useSection(): [

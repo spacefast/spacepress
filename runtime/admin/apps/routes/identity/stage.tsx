@@ -2,11 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import apiFetch from '@wordpress/api-fetch';
 import { Notice } from '@wordpress/components';
 import { Button, InputControl, Spinner, Tabs } from '@wordpress/ui';
-import { buttonProps, PeopleView } from '@spacepress/admin-ui';
+import {
+	buttonProps,
+	isRow,
+	PeopleView,
+	type Row,
+	unwrapEnvelope,
+} from '@spacepress/admin-ui';
 import '@spacepress/admin-ui/styles.css';
 import { __ } from '@wordpress/i18n';
 import { Page } from '@spacepress-admin/admin-toolkit';
-import { IdentityRows, isRow, type Row } from './identity-rows';
+import { IdentityRows } from './identity-rows';
 import { PersonActions, useIdentityPeople } from './people';
 import './style.scss';
 
@@ -52,14 +58,12 @@ async function identityRequest< T = unknown >(
 	method: 'GET' | 'POST' = 'GET',
 	data?: Record< string, unknown >
 ): Promise< T > {
-	const res = await apiFetch< { data?: T } >( {
+	const res = await apiFetch( {
 		path: `/spacepress-identity/v1/admin/${ op }`,
 		method,
 		data,
 	} );
-	return ( res && typeof res === 'object' && 'data' in res
-		? res.data
-		: res ) as T;
+	return unwrapEnvelope( res ) as T;
 }
 
 function randomIdempotencyKey(): string {

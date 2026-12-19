@@ -47,7 +47,7 @@ import {
 import { downloadFontFaceAssets } from './utils';
 import { getDisplayFontFaces } from './utils/sort-font-faces';
 import CollectionFontVariant from './collection-font-variant';
-import type { FontFace, FontFamily } from './types';
+import type { FontFace, FontFamily, FontLibraryNotice } from './types';
 
 const DEFAULT_CATEGORY = {
 	slug: 'all',
@@ -62,10 +62,9 @@ function FontCollection( { slug }: { slug: string } ) {
 	const [ selectedFont, setSelectedFont ] = useState< FontFamily | null >(
 		null
 	);
-	const [ notice, setNotice ] = useState< {
-		type: 'success' | 'error' | 'info';
-		message: string;
-	} | null >( null );
+	const [ notice, setNotice ] = useState< FontLibraryNotice | null >(
+		null
+	);
 	const [ fontsToInstall, setFontsToInstall ] = useState< FontFamily[] >(
 		[]
 	);

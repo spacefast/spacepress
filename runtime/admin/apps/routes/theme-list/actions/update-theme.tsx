@@ -12,7 +12,7 @@ import { decodeEntities } from '@wordpress/html-entities';
 import { __, sprintf } from '@wordpress/i18n';
 import { store as noticesStore } from '@wordpress/notices';
 import type { Action, RenderModalProps } from '@spacepress-admin/dataviews';
-import { setImmutably } from '../../design-styles/global-styles-ui/font-library-modal/utils/set-immutably';
+import { setImmutably } from '@spacepress-admin/admin-toolkit';
 import type { WordPressError } from '../types';
 
 const UpdateThemeModal = ( {

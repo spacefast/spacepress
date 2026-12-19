@@ -21,7 +21,7 @@ import { moreVertical } from '@wordpress/icons';
 import { useState, useEffect } from '@wordpress/element';
 import { ScreenHeader } from '../screen-header';
 import FontSizePreview from './font-size-preview';
-import ConfirmDeleteFontSizeDialog from './confirm-delete-font-size-dialog';
+import ConfirmActionDialog from '../confirm-dialog';
 import RenameFontSizeDialog from './rename-font-size-dialog';
 import { SizeControl } from '../size-control';
 import { useSetting } from '../hooks';
@@ -67,8 +67,10 @@ function FontSize() {
 	const isFluid =
 		fontSize?.fluid !== undefined ? !! fontSize.fluid : !! globalFluid;
 
-	// Whether custom fluid values are used.
-	const isCustomFluid = typeof fontSize?.fluid === 'object';
+	// Custom fluid values, when used.
+	const customFluid: FluidTypographyConfig | undefined =
+		typeof fontSize.fluid === 'object' ? fontSize.fluid : undefined;
+	const isCustomFluid = !! customFluid;
 
 	const handleNameChange = ( value: string ) => {
 		updateFontSize( 'name', value );
@@ -95,17 +97,10 @@ function FontSize() {
 		}
 	};
 
-	const handleMinChange = ( value: string | undefined ) => {
-		const fluid: FluidTypographyConfig =
-			typeof fontSize.fluid === 'object' ? fontSize.fluid : {};
-		updateFontSize( 'fluid', { ...fluid, min: value } );
-	};
-
-	const handleMaxChange = ( value: string | undefined ) => {
-		const fluid: FluidTypographyConfig =
-			typeof fontSize.fluid === 'object' ? fontSize.fluid : {};
-		updateFontSize( 'fluid', { ...fluid, max: value } );
-	};
+	const handleFluidBoundChange =
+		( key: 'min' | 'max' ) => ( value: string | undefined ) => {
+			updateFontSize( 'fluid', { ...customFluid, [ key ]: value } );
+		};
 
 	const updateFontSize = ( key: string, value: any ) => {
 		const newFontSizes = sizes.map( ( size ) => {
@@ -139,11 +134,19 @@ function FontSize() {
 
 	return (
 		<>
-			<ConfirmDeleteFontSizeDialog
-				fontSize={ fontSize }
+			<ConfirmActionDialog
+				text={ sprintf(
+					/* translators: %s: Name of the font size preset. */
+					__(
+						'Are you sure you want to delete "%s" font size preset?',
+						'spacepress-admin'
+					),
+					fontSize.name
+				) }
+				confirmButtonText={ __( 'Delete', 'spacepress-admin' ) }
 				isOpen={ isDeleteConfirmOpen }
 				toggleOpen={ toggleDeleteConfirm }
-				handleRemoveFontSize={ handleRemoveFontSize }
+				onConfirm={ handleRemoveFontSize }
 			/>
 
 			{ isRenameDialogOpen && (
@@ -259,21 +262,13 @@ function FontSize() {
 								<>
 									<SizeControl
 										label={ __( 'Minimum', 'spacepress-admin' ) }
-										value={
-											typeof fontSize?.fluid === 'object'
-												? fontSize.fluid?.min
-												: undefined
-										}
-										onChange={ handleMinChange }
+										value={ customFluid?.min }
+										onChange={ handleFluidBoundChange( 'min' ) }
 									/>
 									<SizeControl
 										label={ __( 'Maximum', 'spacepress-admin' ) }
-										value={
-											typeof fontSize?.fluid === 'object'
-												? fontSize.fluid?.max
-												: undefined
-										}
-										onChange={ handleMaxChange }
+										value={ customFluid?.max }
+										onChange={ handleFluidBoundChange( 'max' ) }
 									/>
 								</>
 							) }

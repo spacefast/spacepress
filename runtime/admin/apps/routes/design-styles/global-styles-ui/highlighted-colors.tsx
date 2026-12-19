@@ -1,18 +1,19 @@
 import { __unstableMotion as motion } from '@wordpress/components';
-import { useStylesPreviewColors } from './preview-hooks';
+import type { Color } from '@spacepress-admin/global-styles-engine';
 
 interface HighlightedColorsProps {
+	colors: Color[];
 	normalizedColorSwatchSize: number;
 	ratio: number;
 }
 
 export default function HighlightedColors( {
+	colors,
 	normalizedColorSwatchSize,
 	ratio,
 }: HighlightedColorsProps ) {
-	const { highlightedColors } = useStylesPreviewColors();
 	const scaledSwatchSize = normalizedColorSwatchSize * ratio;
-	return highlightedColors.map( ( { slug, color }, index ) => (
+	return colors.map( ( { slug, color }, index ) => (
 		<motion.div
 			key={ `${ slug }-${ index }` }
 			style={ {

@@ -1,4 +1,4 @@
-import { useState } from '@wordpress/element';
+import { useMemo, useState } from '@wordpress/element';
 import { useResizeObserver } from '@wordpress/compose';
 import { __ } from '@wordpress/i18n';
 import {
@@ -8,12 +8,9 @@ import {
 	type Field,
 	type View,
 } from '@spacepress-admin/dataviews';
+import type { Row } from '@spacepress/admin-ui';
 
-export type Row = Record< string, unknown >;
-
-export function isRow( value: unknown ): value is Row {
-	return !! value && typeof value === 'object' && ! Array.isArray( value );
-}
+export type { Row };
 
 const dateFormatter = new Intl.DateTimeFormat( undefined, {
 	dateStyle: 'medium',
@@ -143,8 +140,11 @@ export function IdentityRows( {
 		}
 	}
 
-	const dates: Column[] = columns[ section ].filter( ( id ) => id.endsWith( '_at' ) );
-	const fields: Field< Row >[] = columns[ section ].map( ( id ) => {
+	const dates: Column[] = useMemo(
+		() => columns[ section ].filter( ( id ) => id.endsWith( '_at' ) ),
+		[ section ]
+	);
+	const fields: Field< Row >[] = useMemo( () => columns[ section ].map( ( id ) => {
 		const label = id === 'id' && section === 'applications'
 			? __( 'Client ID', 'spacepress-admin' )
 			: labels[ id ];
@@ -159,18 +159,20 @@ export function IdentityRows( {
 				</span>
 			),
 		};
-	} );
-	// DataViews sorts and searches getValue. Keep the date columns numeric,
-	// and search their visible labels without adding a column to the view.
-	const queryFields = [ ...fields ];
-	if ( view.search && dates.length ) {
-		queryFields.push( {
-			id: 'localized-dates',
-			enableGlobalSearch: true,
-			getValue: ( { item } ) => dates.map( ( id ) => display( item, id ) ),
-		} );
-	}
-	const { data, paginationInfo } = filterSortAndPaginate( rows, view, queryFields );
+	} ), [ section, dates, narrow, titleField ] );
+	const { data, paginationInfo } = useMemo( () => {
+		// DataViews sorts and searches getValue. Keep the date columns numeric,
+		// and search their visible labels without adding a column to the view.
+		const queryFields = [ ...fields ];
+		if ( view.search && dates.length ) {
+			queryFields.push( {
+				id: 'localized-dates',
+				enableGlobalSearch: true,
+				getValue: ( { item } ) => dates.map( ( id ) => display( item, id ) ),
+			} );
+		}
+		return filterSortAndPaginate( rows, view, queryFields );
+	}, [ rows, view, fields, dates ] );
 	return (
 		<div ref={ ref } className="sp-identity-rows">
 			<DataViews

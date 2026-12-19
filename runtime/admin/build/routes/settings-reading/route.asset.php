@@ -1,1 +1,1 @@
-<?php return array('name' => 'settings-reading', 'dependencies' => array('wp-core-data', 'wp-data', 'wp-preferences'), 'moduleDependencies' => array(), 'version' => '7214a8ee60b55d7ab8ff');
+<?php return array('name' => 'settings-reading', 'dependencies' => array('wp-core-data', 'wp-data', 'wp-preferences'), 'moduleDependencies' => array(), 'version' => '846782d28cfee56ae948');

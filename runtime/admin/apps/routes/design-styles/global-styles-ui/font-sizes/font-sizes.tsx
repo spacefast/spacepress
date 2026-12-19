@@ -23,7 +23,7 @@ import { Subtitle } from '../subtitle';
 import { NavigationButtonAsItem } from '../navigation-button';
 import { getNewIndexFromPresets } from '../utils';
 import { ScreenHeader } from '../screen-header';
-import ConfirmResetFontSizesDialog from './confirm-reset-font-sizes-dialog';
+import ConfirmActionDialog from '../confirm-dialog';
 import { useSetting } from '../hooks';
 
 const { Menu } = unlock( componentsPrivateApis );
@@ -61,7 +61,7 @@ function FontSizeGroup( {
 	return (
 		<>
 			{ handleResetFontSizes && isResetDialogOpen && (
-				<ConfirmResetFontSizesDialog
+				<ConfirmActionDialog
 					text={ resetDialogText }
 					confirmButtonText={
 						origin === 'custom'
@@ -191,6 +191,16 @@ function FontSizes() {
 		arr1.map( ( item ) => item.size ).join( '' ) ===
 		arr2.map( ( item ) => item.size ).join( '' );
 
+	// A reset handler, or undefined when the sizes already match the base sizes.
+	const getResetHandler = (
+		sizes: FontSize[],
+		baseSizes: FontSize[],
+		setSizes: ( value: FontSize[] ) => void
+	) =>
+		hasSameSizeValues( sizes, baseSizes )
+			? undefined
+			: () => setSizes( baseSizes );
+
 	return (
 		<VStack spacing={ 2 }>
 			<ScreenHeader
@@ -210,17 +220,11 @@ function FontSizes() {
 								origin="theme"
 								sizes={ themeFontSizes }
 								handleAddFontSize={ handleAddFontSize }
-								handleResetFontSizes={
-									hasSameSizeValues(
-										themeFontSizes,
-										baseThemeFontSizes
-									)
-										? undefined
-										: () =>
-												setThemeFontSizes(
-													baseThemeFontSizes
-												)
-								}
+								handleResetFontSizes={ getResetHandler(
+									themeFontSizes,
+									baseThemeFontSizes,
+									setThemeFontSizes
+								) }
 							/>
 						) }
 
@@ -231,17 +235,11 @@ function FontSizes() {
 									origin="default"
 									sizes={ defaultFontSizes }
 									handleAddFontSize={ handleAddFontSize }
-									handleResetFontSizes={
-										hasSameSizeValues(
-											defaultFontSizes,
-											baseDefaultFontSizes
-										)
-											? undefined
-											: () =>
-													setDefaultFontSizes(
-														baseDefaultFontSizes
-													)
-									}
+									handleResetFontSizes={ getResetHandler(
+										defaultFontSizes,
+										baseDefaultFontSizes,
+										setDefaultFontSizes
+									) }
 								/>
 							) }
 

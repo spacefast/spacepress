@@ -1,1 +1,1 @@
-<?php return array('name' => 'settings-general', 'dependencies' => array('wp-core-data', 'wp-data', 'wp-preferences'), 'moduleDependencies' => array(), 'version' => '2ce2dfd3cd2f5d19fab5');
+<?php return array('name' => 'settings-general', 'dependencies' => array('wp-core-data', 'wp-data', 'wp-preferences'), 'moduleDependencies' => array(), 'version' => '5b6d72238b797a536d5d');

@@ -13,37 +13,23 @@ import { isRTL, __ } from '@wordpress/i18n';
 import { chevronLeft, chevronRight } from '@wordpress/icons';
 import { useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
-import type { GlobalStylesConfig } from '@spacepress-admin/global-styles-engine';
 import { IconWithCurrentColor } from './icon-with-current-color';
 import { NavigationButtonAsItem } from './navigation-button';
 import RootMenu from './root-menu';
 import PreviewStyles from './preview-styles';
-import { useStyle } from './hooks';
+import { useCanEditGlobalStylesCSS, useStyle } from './hooks';
 
 function ScreenRoot() {
 	const [ customCSS ] = useStyle< string >( 'css' );
 
-	const { hasVariations, canEditCSS } = useSelect( ( select ) => {
-		const {
-			__experimentalGetCurrentThemeGlobalStylesVariations,
-			__experimentalGetCurrentGlobalStylesId,
-			getEntityRecord,
-		} = select( coreStore );
-
-		const globalStylesId = __experimentalGetCurrentGlobalStylesId();
-		const globalStyles = globalStylesId
-			? getEntityRecord( 'root', 'globalStyles', globalStylesId )
-			: undefined;
-
-		return {
-			hasVariations:
-				!! __experimentalGetCurrentThemeGlobalStylesVariations()
-					?.length,
-			canEditCSS: !! ( globalStyles as GlobalStylesConfig )?._links?.[
-				'wp:action-edit-css'
-			],
-		};
-	}, [] );
+	const canEditCSS = useCanEditGlobalStylesCSS();
+	const hasVariations = useSelect(
+		( select ) =>
+			!! select(
+				coreStore
+			).__experimentalGetCurrentThemeGlobalStylesVariations()?.length,
+		[]
+	);
 
 	return (
 		<Card

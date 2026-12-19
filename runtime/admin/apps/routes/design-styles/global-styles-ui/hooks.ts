@@ -7,7 +7,11 @@ import {
 	setSetting,
 	mergeGlobalStyles,
 } from '@spacepress-admin/global-styles-engine';
-import type { StyleVariation, Color } from '@spacepress-admin/global-styles-engine';
+import type {
+	StyleVariation,
+	Color,
+	GlobalStylesConfig,
+} from '@spacepress-admin/global-styles-engine';
 import { useCallback, useContext, useMemo } from '@wordpress/element';
 import { useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
@@ -38,13 +42,7 @@ export function useStyle< T = any >(
 	shouldDecodeEncode: boolean = true
 ) {
 	const { user, base, merged, onChange } = useContext( GlobalStylesContext );
-
-	let sourceValue = merged;
-	if ( readFrom === 'base' ) {
-		sourceValue = base;
-	} else if ( readFrom === 'user' ) {
-		sourceValue = user;
-	}
+	const sourceValue = { base, user, merged }[ readFrom ];
 
 	const styleValue = useMemo(
 		() => getStyle< T >( sourceValue, path, blockName, shouldDecodeEncode ),
@@ -85,13 +83,7 @@ export function useSetting< T = any >(
 	readFrom: 'base' | 'user' | 'merged' = 'merged'
 ) {
 	const { user, base, merged, onChange } = useContext( GlobalStylesContext );
-
-	let sourceValue = merged;
-	if ( readFrom === 'base' ) {
-		sourceValue = base;
-	} else if ( readFrom === 'user' ) {
-		sourceValue = user;
-	}
+	const sourceValue = { base, user, merged }[ readFrom ];
 	const settingValue = useMemo(
 		() => getSetting< T >( sourceValue, path, blockName ),
 		[ sourceValue, path, blockName ]
@@ -111,6 +103,25 @@ export function useSetting< T = any >(
 	);
 
 	return [ settingValue, setSettingValue ] as const;
+}
+
+/**
+ * Whether the current user may edit custom CSS on the current global styles.
+ */
+export function useCanEditGlobalStylesCSS(): boolean {
+	return useSelect( ( select ) => {
+		const { getEntityRecord, __experimentalGetCurrentGlobalStylesId } =
+			select( coreStore );
+
+		const globalStylesId = __experimentalGetCurrentGlobalStylesId();
+		const globalStyles = globalStylesId
+			? getEntityRecord( 'root', 'globalStyles', globalStylesId )
+			: undefined;
+
+		return !! ( globalStyles as GlobalStylesConfig )?._links?.[
+			'wp:action-edit-css'
+		];
+	}, [] );
 }
 
 const EMPTY_ARRAY: StyleVariation[] = [];
@@ -183,21 +194,8 @@ export function useCurrentMergeThemeStyleVariationsWithUserConfig(
 			...variationsWithPropertiesAndBase,
 		];
 
-		return variationsByProperties?.length
-			? variationsByProperties.filter( hasThemeVariation )
-			: [];
+		return variationsByProperties.filter( hasThemeVariation );
 	}, [ properties, userVariation, variationsFromTheme ] );
-}
-
-const propertiesToFilter = [ 'color' ];
-
-/**
- * Hook to get color variations using the full Gutenberg implementation.
- */
-export function useColorVariations(): StyleVariation[] {
-	return useCurrentMergeThemeStyleVariationsWithUserConfig(
-		propertiesToFilter
-	);
 }
 
 /**

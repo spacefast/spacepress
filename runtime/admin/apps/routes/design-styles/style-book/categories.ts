@@ -1,9 +1,4 @@
-import { getCategories } from '@wordpress/blocks';
 import type { Example, Category, CategoryExamples } from './types';
-import {
-	STYLE_BOOK_CATEGORIES,
-	STYLE_BOOK_THEME_SUBCATEGORIES,
-} from './constants';
 
 /**
  * Returns category examples for a given category definition and list of examples.
@@ -56,21 +51,4 @@ export function getExamplesByCategory(
 		slug: categoryDefinition.slug,
 		examples: categoryExamples,
 	};
-}
-
-/**
- * Returns category examples for a given category definition and list of examples.
- *
- * @return {Category[]} An array of top-level category definitions.
- */
-export function getTopLevelStyleBookCategories(): Category[] {
-	const reservedCategories = [
-		...STYLE_BOOK_THEME_SUBCATEGORIES,
-		...STYLE_BOOK_CATEGORIES,
-	].map( ( { slug } ) => slug );
-	const extraCategories: Category[] = getCategories();
-	const extraCategoriesFiltered = extraCategories.filter(
-		( { slug } ) => ! reservedCategories.includes( slug )
-	);
-	return [ ...STYLE_BOOK_CATEGORIES, ...extraCategoriesFiltered ];
 }

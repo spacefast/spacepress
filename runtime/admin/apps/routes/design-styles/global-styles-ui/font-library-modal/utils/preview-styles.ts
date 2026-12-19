@@ -75,6 +75,10 @@ export function formatFontFamily( input: string ) {
 	return formatItem( output );
 }
 
+const IS_FIREFOX = window.navigator.userAgent
+	.toLowerCase()
+	.includes( 'firefox' );
+
 /*
  * Format the font face name to use in the font-family property of a font face.
  *
@@ -107,7 +111,7 @@ export function formatFontFaceName( input: string ) {
 	output = output.replace( /^["']|["']$/g, '' );
 
 	// Firefox needs the font name to be wrapped in double quotes meanwhile other browsers don't.
-	if ( window.navigator.userAgent.toLowerCase().includes( 'firefox' ) ) {
+	if ( IS_FIREFOX ) {
 		output = `"${ output }"`;
 	}
 	return output;

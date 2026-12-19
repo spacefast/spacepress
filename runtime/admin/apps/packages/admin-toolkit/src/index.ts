@@ -2,6 +2,7 @@ export { default as Page } from './components/page';
 export { default as NavigableRegion } from './components/navigable-region';
 export { default as viewToQuery } from './utils/view-to-query';
 export { default as getNoticeFromSettledResults } from './utils/get-notice-from-settled-results';
+export { setImmutably } from './utils/set-immutably';
 export {
 	registerBeforeSaveHandler,
 	saveDirtyEntities,

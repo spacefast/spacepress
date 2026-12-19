@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react';
 import type { GlobalStylesConfig } from '@spacepress-admin/global-styles-engine';
-import { mergeGlobalStyles } from '@spacepress-admin/global-styles-engine';
 import { useMemo } from '@wordpress/element';
 import { GlobalStylesContext } from './context';
 
@@ -8,6 +7,8 @@ interface GlobalStylesProviderProps {
 	children: ReactNode;
 	value: GlobalStylesConfig;
 	baseValue: GlobalStylesConfig;
+	/** `baseValue` merged with `value`. */
+	merged: GlobalStylesConfig;
 	onChange: ( newValue: GlobalStylesConfig ) => void;
 	fontLibraryEnabled?: boolean;
 }
@@ -16,14 +17,10 @@ export function GlobalStylesProvider( {
 	children,
 	value,
 	baseValue,
+	merged,
 	onChange,
 	fontLibraryEnabled,
 }: GlobalStylesProviderProps ) {
-	// Compute merged with memoization since merging can be expensive
-	const merged = useMemo( () => {
-		return mergeGlobalStyles( baseValue, value );
-	}, [ baseValue, value ] );
-
 	const contextValue = useMemo(
 		() => ( {
 			user: value,

@@ -16,6 +16,7 @@ import {
 	store as coreStore,
 } from '@wordpress/core-data';
 import { __ } from '@wordpress/i18n';
+import { setImmutably } from '@spacepress-admin/admin-toolkit';
 import {
 	fetchGetFontFamilyBySlug,
 	fetchInstallFontFamily,
@@ -34,7 +35,6 @@ import {
 	batchInstallFontFaces,
 	checkFontFaceInstalled,
 } from './utils';
-import { setImmutably } from './utils/set-immutably';
 import { toggleFont } from './utils/toggleFont';
 import type {
 	CollectionFontFamily,
@@ -187,6 +187,9 @@ function FontLibraryProvider( { children }: { children: React.ReactNode } ) {
 		() => withSource( libraryFonts, 'custom' ),
 		[ libraryFonts ]
 	);
+
+	const fontFamiliesHasChanges =
+		!! globalStyles?.edits?.settings?.typography?.fontFamilies;
 
 	useEffect( () => {
 		if ( ! modalTabOpen ) {
@@ -604,7 +607,9 @@ function FontLibraryProvider( { children }: { children: React.ReactNode } ) {
 				libraryFontSelected,
 				handleSetLibraryFontSelected,
 				fontFamilies: fontFamilies ?? {},
+				themeFonts,
 				baseCustomFonts,
+				fontFamiliesHasChanges,
 				isFontActivated,
 				getFontFacesActivated,
 				loadFontFaceAsset,

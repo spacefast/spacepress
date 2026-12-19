@@ -68,7 +68,7 @@ function PreviewStyles( {
 		'elements.h1.color.text'
 	);
 
-	const { paletteColors } = useStylesPreviewColors();
+	const { paletteColors, highlightedColors } = useStylesPreviewColors();
 
 	return (
 		<PreviewWrapper
@@ -99,6 +99,7 @@ function PreviewStyles( {
 						/>
 						<VStack spacing={ 4 * ratio }>
 							<HighlightedColors
+								colors={ highlightedColors }
 								normalizedColorSwatchSize={ 32 }
 								ratio={ ratio }
 							/>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useDebounce } from '@wordpress/compose';
 import { store as coreStore, useEntityRecords } from '@wordpress/core-data';
 import { useDispatch } from '@wordpress/data';
@@ -15,6 +15,7 @@ import {
 import type { ExtendedUser } from '../user/types';
 import { isInviteUser, isSpaceMember, manageInText } from '../user/utils';
 import { runAccountAction } from '../user-list/actions/account';
+import { bootFlag } from '../design-styles/home-preview';
 
 const labels: PeopleViewLabels = {
 	search: __( 'Search people', 'spacepress-admin' ),
@@ -62,9 +63,7 @@ export function useIdentityPeople( enabled: boolean ) {
 	const [ search, setSearch ] = useState( '' );
 	const [ query, setQuery ] = useState( { search: '', page: 1 } );
 	const applySearch = useDebounce( setQuery, 250 );
-	const boot = window.spAdmin;
-	const canEditUsers = !! boot && typeof boot === 'object' &&
-		'canEditUsers' in boot && boot.canEditUsers === true;
+	const canEditUsers = bootFlag( 'canEditUsers' );
 	const { invalidateResolution, receiveEntityRecords } = useDispatch( coreStore );
 	// Core drops users without individual edit permission from edit-context pages.
 	const args = {
@@ -89,10 +88,14 @@ export function useIdentityPeople( enabled: boolean ) {
 		applySearch.cancel();
 		setQuery( ( current ) => ( { ...current, page: current.page + delta } ) );
 	};
-	const users = new Map( records?.map( ( user ) => [ String( user.id ), user ] ) );
+	const users = useMemo(
+		() => new Map( records?.map( ( user ) => [ String( user.id ), user ] ) ),
+		[ records ]
+	);
+	const people = useMemo( () => records?.map( toPerson ) ?? [], [ records ] );
 	const view = {
 		labels,
-		people: records?.map( toPerson ) ?? [],
+		people,
 		search,
 		onSearch: ( value: string ) => {
 			setSearch( value );

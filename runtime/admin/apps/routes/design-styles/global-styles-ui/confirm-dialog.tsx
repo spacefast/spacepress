@@ -1,7 +1,7 @@
 import { __experimentalConfirmDialog as ConfirmDialog } from '@wordpress/components';
 import { __ } from '@wordpress/i18n';
 
-interface ConfirmResetShadowDialogProps {
+interface ConfirmActionDialogProps {
 	text: string;
 	confirmButtonText: string;
 	isOpen: boolean;
@@ -9,34 +9,29 @@ interface ConfirmResetShadowDialogProps {
 	onConfirm: () => void;
 }
 
-function ConfirmResetShadowDialog( {
+/**
+ * A medium confirm dialog that closes itself before running `onConfirm`.
+ */
+export default function ConfirmActionDialog( {
 	text,
 	confirmButtonText,
 	isOpen,
 	toggleOpen,
 	onConfirm,
-}: ConfirmResetShadowDialogProps ) {
-	const handleConfirm = async () => {
-		toggleOpen();
-		onConfirm();
-	};
-
-	const handleCancel = () => {
-		toggleOpen();
-	};
-
+}: ConfirmActionDialogProps ) {
 	return (
 		<ConfirmDialog
 			isOpen={ isOpen }
 			cancelButtonText={ __( 'Cancel', 'spacepress-admin' ) }
 			confirmButtonText={ confirmButtonText }
-			onCancel={ handleCancel }
-			onConfirm={ handleConfirm }
+			onCancel={ toggleOpen }
+			onConfirm={ () => {
+				toggleOpen();
+				onConfirm();
+			} }
 			size="medium"
 		>
 			{ text }
 		</ConfirmDialog>
 	);
 }
-
-export default ConfirmResetShadowDialog;

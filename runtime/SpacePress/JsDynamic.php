@@ -75,6 +75,10 @@ trait JsDynamic {
 	}
 
 	public static function builtin_method_value( string $owner, string $name, bool $is_static = false ): \Closure {
+		// Set.prototype.keys is the same function object as Set.prototype.values.
+		if ( 'Set' === $owner && 'keys' === $name ) {
+			$name = 'values';
+		}
 		$key = ( $is_static ? 'static:' : '' ) . $owner . ':' . $name;
 		if ( ! isset( self::$dynamicMethods[ $key ] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$invoke = match ( true ) {
@@ -1029,6 +1033,12 @@ trait JsDynamic {
 		if ( $receiver instanceof JsSet ) {
 			return match ( $name ) {
 				'add' => $receiver->add( $get( 0 ) ), 'has' => $receiver->has( $get( 0 ) ), 'delete' => $receiver->delete( $get( 0 ) ),
+				'union' => $receiver->union( $get( 0 ) ), 'intersection' => $receiver->intersection( $get( 0 ) ),
+				'difference' => $receiver->difference( $get( 0 ) ),
+				'symmetricDifference' => $receiver->symmetricDifference( $get( 0 ) ),
+				'isSubsetOf' => $receiver->isSubsetOf( $get( 0 ) ),
+				'isSupersetOf' => $receiver->isSupersetOf( $get( 0 ) ),
+				'isDisjointFrom' => $receiver->isDisjointFrom( $get( 0 ) ),
 				'clear' => self::cleared( $receiver ),
 				'forEach' => self::collectionForEach( $receiver, self::callback( $get( 0 ), $get( 1 ) ) ),
 				'values', 'keys' => new JsIterator( $receiver->valuesIterator(), 'Set Iterator' ),

@@ -559,6 +559,46 @@ export function typedSearchBounds() {
     values.lastIndexOf(7, null), values.indexOf(7, 1, from)].join(",");
 }
 
+export function setUnion() {
+  const left = new Set([1, 2, 3]);
+  const right = new Map([[3, "three"], [4, "four"]]);
+  return [...left.union(right)].join(",");
+}
+
+export function setIntersection() {
+  const left = new Set([1, 2, 3]);
+  return [[...left.intersection(new Set([3, 4]))], [...left.intersection(new Set([3]))]].join("|");
+}
+
+export function setDifference() {
+  const left = new Set([1, 2, 3]);
+  return [[...left.difference(new Set([3, 4]))], [...left.difference(new Set([2]))]].join("|");
+}
+
+export function setSymmetricDifference() {
+  return [...new Set([1, 2, 3]).symmetricDifference(new Set([3, 4]))].join(",");
+}
+
+export function setSubset() {
+  const left = new Set([1, 2, 3]);
+  return [left.isSubsetOf(new Set([1, 2, 3, 4])), left.isSubsetOf(new Set([1, 2])), new Set().isSubsetOf(left)].join(",");
+}
+
+export function setSuperset() {
+  const left = new Set([1, 2, 3]);
+  return [left.isSupersetOf(new Set([2, 3])), left.isSupersetOf(new Set([2, 4])), left.isSupersetOf(new Set())].join(",");
+}
+
+export function setDisjoint() {
+  const left = new Set([1, 2, 3]);
+  return [left.isDisjointFrom(new Set([8, 9])), left.isDisjointFrom(new Set([3, 9])), new Set().isDisjointFrom(left)].join(",");
+}
+
+export function setIteratorAliases() {
+  const set = new Set([1, 2]);
+  return [set.keys === set.values, [...set.keys()]].join(",");
+}
+
 export function typedSetArrayLikeBounds() {
   const values = Uint8Array.of(3, 5);
   const empty = { length: -5, 0: 99 };

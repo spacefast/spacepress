@@ -82,10 +82,7 @@ trait JsDynamic {
 				$is_static && Builtins::has( $owner, $name ) => static fn ( $thisArg, JsArray $args ) => self::dynamicStaticCall( $owner, $name, $args ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				default => static fn ( $thisArg, JsArray $args ) => self::dynamicBorrowedMethod( $owner, $thisArg, $name, $args ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			};
-			$function                                  = static fn ( ...$args ) => $invoke( JsUndefined::Value, new JsArray( $args ) );
-			self::$dynamicMethods[ $key ]              = $function; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			self::$dynamicMethodReceivers            ??= new \WeakMap(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			self::$dynamicMethodReceivers[ $function ] = $invoke; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			self::$dynamicMethods[ $key ] = self::invokerFunction( $invoke ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
 		return self::$dynamicMethods[ $key ]; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
@@ -225,20 +222,14 @@ trait JsDynamic {
 				'headers' => $value->headers,
 				'body' => $value->body(),
 				'bodyUsed' => $value->bodyUsed(),
-				default => in_array( $key, array( 'text', 'json', 'arrayBuffer', 'bytes', 'blob' ), true )
-					? fn ( mixed ...$args ) => self::dynamicCallMethod( $value, $key, new JsArray( $args ) )
-					: JsUndefined::Value,
+				default => self::method_thunk( $value, $key, array( 'text', 'json', 'arrayBuffer', 'bytes', 'blob' ) ),
 			};
 		}
 		if ( $value instanceof FetchHeaders ) {
-			return in_array( $key, array( 'get', 'has', 'set', 'append', 'delete', 'forEach' ), true )
-				? fn ( mixed ...$args ) => self::dynamicCallMethod( $value, $key, new JsArray( $args ) )
-				: JsUndefined::Value;
+			return self::method_thunk( $value, $key, array( 'get', 'has', 'set', 'append', 'delete', 'forEach' ) );
 		}
 		if ( $value instanceof JsFormData ) {
-			return in_array( $key, array( 'append', 'set', 'delete', 'get', 'getAll', 'has', 'forEach', 'keys', 'values', 'entries' ), true )
-				? fn ( mixed ...$args ) => self::dynamicCallMethod( $value, $key, new JsArray( $args ) )
-				: JsUndefined::Value;
+			return self::method_thunk( $value, $key, array( 'append', 'set', 'delete', 'get', 'getAll', 'has', 'forEach', 'keys', 'values', 'entries' ) );
 		}
 		if ( $value instanceof JsNamespace && 'Intl' === $value->name ) {
 			return in_array( $key, array( 'DateTimeFormat', 'NumberFormat', 'Collator', 'PluralRules' ), true )
@@ -446,8 +437,10 @@ trait JsDynamic {
 			if ( self::isNullish( $source ) || is_bool( $source ) || is_int( $source ) || is_float( $source ) || $source instanceof JsSymbol ) {
 				continue; }
 			if ( is_string( $source ) ) {
-				for ( $index = 0, $length = self::length( $source ); $index < $length; $index++ ) {
-					$out->p[ $index ] = self::strAt( $source, $index ); }
+				$ascii = self::ascii( $source );
+				$units = $ascii ? $source : self::units( $source );
+				for ( $index = 0, $length = $ascii ? strlen( $source ) : intdiv( strlen( $units ), 2 ); $index < $length; $index++ ) {
+					$out->p[ $index ] = $ascii ? $source[ $index ] : self::unitSlice( $units, $index, $index + 1 ); }
 				continue;
 			}
 			if ( $source instanceof JsObject ) {
@@ -709,13 +702,6 @@ trait JsDynamic {
 		return '[object ' . $tag . ']';
 	}
 
-	/** Registers a function value whose receiver comes from call/apply or a method call. */
-	/**
-	 * An ordinary function that reads `this`, compiled with its receiver as the first parameter.
-	 * Called plainly it receives undefined (strict mode); called as a method, or through
-	 * call/apply, it receives that receiver.
-	 */
-	/** Calls a function value with an explicit receiver, as `receiver.method(...args)` does. */
 	/**
 	 * The callee of `receiver.name?.(...)`: read once with the receiver bound, or null when the
 	 * property is null or undefined, so the call short-circuits before its arguments run.
@@ -733,10 +719,16 @@ trait JsDynamic {
 		return static fn ( ...$args ) => self::dynamicInvoke( $method, $receiver, new JsArray( $args ) );
 	}
 
+	/** Calls a function value with an explicit receiver, as `receiver.method(...args)` does. */
 	public static function callWithReceiver( mixed $function, mixed $receiver, JsArray $args ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.functionFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		return self::dynamicInvoke( $function, $receiver, $args );
 	}
 
+	/**
+	 * An ordinary function that reads `this`, compiled with its receiver as the first parameter.
+	 * Called plainly it receives undefined (strict mode); called as a method, or through
+	 * call/apply, it receives that receiver.
+	 */
 	public static function receiverFunction( \Closure $method ): \Closure { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::dynamicMethodFunction(
 			static fn ( ...$args ) => $method( JsUndefined::Value, ...$args ),
@@ -744,6 +736,19 @@ trait JsDynamic {
 		);
 	}
 
+	/** `value.key` for a method in $names: a function calling it on $value; undefined for any other key. */
+	private static function method_thunk( object $value, string $key, array $names ): \Closure|JsUndefined {
+		return in_array( $key, $names, true )
+			? static fn ( mixed ...$args ) => self::dynamicCallMethod( $value, $key, new JsArray( $args ) )
+			: JsUndefined::Value;
+	}
+
+	/** A function value that runs $invoke( receiver, args ): with undefined when called plainly. */
+	public static function invokerFunction( \Closure $invoke ): \Closure { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match the receiver helpers' naming.
+		return self::dynamicMethodFunction( static fn ( ...$args ) => $invoke( JsUndefined::Value, new JsArray( $args ) ), $invoke );
+	}
+
+	/** Registers a function value whose receiver comes from call/apply or a method call. */
 	public static function dynamicMethodFunction( \Closure $function, \Closure $invoke ): \Closure { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.functionFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		self::$dynamicMethodReceivers            ??= new \WeakMap(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		self::$dynamicMethodReceivers[ $function ] = $invoke; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -1029,7 +1034,7 @@ trait JsDynamic {
 		if ( $receiver instanceof JsSet ) {
 			return match ( $name ) {
 				'add' => $receiver->add( $get( 0 ) ), 'has' => $receiver->has( $get( 0 ) ), 'delete' => $receiver->delete( $get( 0 ) ),
-				'clear' => self::cleared( $receiver ),
+				'clear' => self::clearCollection( $receiver ),
 				'forEach' => self::collectionForEach( $receiver, self::callback( $get( 0 ), $get( 1 ) ) ),
 				'values', 'keys' => new JsIterator( $receiver->valuesIterator(), 'Set Iterator' ),
 				'entries' => new JsIterator( $receiver->entriesIterator(), 'Set Iterator' ),
@@ -1039,7 +1044,7 @@ trait JsDynamic {
 		if ( $receiver instanceof JsMap ) {
 			return match ( $name ) {
 				'set' => $receiver->set( $get( 0 ), $get( 1 ) ), 'get' => $receiver->get( $get( 0 ) ), 'has' => $receiver->has( $get( 0 ) ),
-				'delete' => $receiver->delete( $get( 0 ) ), 'clear' => self::cleared( $receiver ),
+				'delete' => $receiver->delete( $get( 0 ) ), 'clear' => self::clearCollection( $receiver ),
 				'forEach' => self::collectionForEach( $receiver, self::callback( $get( 0 ), $get( 1 ) ) ),
 				'keys' => new JsIterator( $receiver->keysIterator(), 'Map Iterator' ),
 				'values' => new JsIterator( $receiver->valuesIterator(), 'Map Iterator' ),
@@ -1207,11 +1212,6 @@ trait JsDynamic {
 			throw new JsError( 'Splice cannot read a sparse array after coercion', 'TypeError' ); }
 		$source->a = array_slice( $source->a, 0, $length );
 		return new JsArray( array_splice( $source->a, $start, $count, array_slice( $args->a, 2 ) ) );
-	}
-
-	private static function cleared( JsMap|JsSet $collection ): JsUndefined {
-		$collection->clear();
-		return JsUndefined::Value;
 	}
 
 	/** Array iterators read the live array by index, as %ArrayIteratorPrototype%.next does. */
@@ -1554,9 +1554,12 @@ trait JsDynamic {
 
 	private static function dynamicCharCodeAt( string $value, int|float $index ): int|float { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$index = self::toInteger( $index );
-		if ( $index < 0 || $index >= self::length( $value ) ) {
+		if ( self::ascii( $value ) ) {
+			return $index < 0 || $index >= strlen( $value ) ? NAN : ord( $value[ (int) $index ] ); }
+		$units = self::units( $value );
+		if ( $index < 0 || $index >= intdiv( strlen( $units ), 2 ) ) {
 			return NAN; }
-		return unpack( 'v', substr( self::units( $value ), 2 * (int) $index, 2 ) )[1];
+		return unpack( 'v', substr( $units, 2 * (int) $index, 2 ) )[1];
 	}
 
 	public static function dynamicRegExpExec( RegExp $regexp, string $value ): ?JsArray { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.

@@ -95,13 +95,13 @@ final class Module {
 	}
 
 	private static function retry( string $id ): array {
-		$row = Storage::run( 'SELECT "key", "state" FROM {jobs} WHERE "id" = ?' . Storage::forUpdate(), array( $id ) )[0]
+		$row = Storage::run( 'SELECT "key", "state" FROM {jobs} WHERE "id" = ? FOR UPDATE', array( $id ) )[0]
 			?? throw HttpError::notFound( "No job $id" );
 		if ( ! in_array( $row['state'], array( 'failed', 'dead' ), true ) ) {
 			throw new HttpError( 409, 'not_retryable', "Job $id is {$row['state']}; only failed or dead jobs can be retried" );
 		}
 		$now = Js::iso( Js::now() );
-		Storage::run( Storage::updateIgnore() . ' {jobs} SET "state" = \'pending\', "attempts" = 0, "runAt" = ?, "doneAt" = NULL, "lockedAt" = NULL, "dedupe" = "key" WHERE "id" = ?', array( $now, $id ) );
+		Storage::run( 'UPDATE IGNORE {jobs} SET "state" = \'pending\', "attempts" = 0, "runAt" = ?, "doneAt" = NULL, "lockedAt" = NULL, "dedupe" = "key" WHERE "id" = ?', array( $now, $id ) );
 		if ( Storage::changes() === 0 ) {
 			throw new HttpError( 409, 'key_in_use', "Another pending job holds key '{$row['key']}'; retry $id after it finishes" );
 		}
@@ -114,7 +114,7 @@ final class Module {
 	}
 
 	private static function cancel( string $id ): array {
-		$row = Storage::run( 'SELECT "state" FROM {jobs} WHERE "id" = ?' . Storage::forUpdate(), array( $id ) )[0]
+		$row = Storage::run( 'SELECT "state" FROM {jobs} WHERE "id" = ? FOR UPDATE', array( $id ) )[0]
 			?? throw HttpError::notFound( "No job $id" );
 		if ( ! in_array( $row['state'], array( 'pending', 'failed' ), true ) ) {
 			throw new HttpError( 409, 'not_cancellable', "Job $id is {$row['state']}; only pending or failed jobs can be cancelled" );

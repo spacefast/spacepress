@@ -91,7 +91,7 @@ final class JsBinary {
 		$method = $name . '.' . $key;
 		if ( ! isset( self::$methods[ $method ] ) ) {
 			$invoke                   = static fn ( mixed $thisArg, JsArray $args ): mixed => self::staticCall( $name, $key, $args->a ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			self::$methods[ $method ] = Js::dynamicMethodFunction( static fn ( ...$args ) => $invoke( JsUndefined::Value, new JsArray( $args ) ), $invoke );
+			self::$methods[ $method ] = Js::invokerFunction( $invoke );
 		}
 		return self::$methods[ $method ];
 	}
@@ -168,7 +168,7 @@ final class JsBinary {
 					throw new JsError( 'Illegal invocation', 'TypeError' ); }
 				return self::call( $thisArg, $name, $args->a ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			};
-			self::$methods[ $key ] = Js::dynamicMethodFunction( static fn ( ...$args ) => $invoke( JsUndefined::Value, new JsArray( $args ) ), $invoke );
+			self::$methods[ $key ] = Js::invokerFunction( $invoke );
 		}
 		return self::$methods[ $key ];
 	}

@@ -159,9 +159,7 @@ final class JsPromise {
 				try {
 					// A reaction reads as the viewer and once() scope bound where it was registered.
 					$run    = static fn () => Seam::asViewer( $viewer, static fn () => $handler( $value ) );
-					$result = class_exists( Jobs\Receipts::class, false )
-						? Jobs\Receipts::inScope( $once_scope, $run )
-						: $run();
+					$result = JsJobs::in_once_scope( $once_scope, $run );
 				} catch ( JsError $error ) {
 					$derived?->reject( Js::thrownValue( $error ) );
 					return;
@@ -174,7 +172,7 @@ final class JsPromise {
 	/** PerformPromiseThen. A null derived promise is an internal reaction (await, combinators). */
 	public function then( ?\Closure $onFulfilled = null, ?\Closure $onRejected = null, bool $derive = true ): ?self { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$derived    = $derive ? new self() : null;
-		$once_scope = class_exists( Jobs\Receipts::class, false ) ? Jobs\Receipts::scope() : 0;
+		$once_scope = JsJobs::once_scope();
 		$reaction   = array( $onFulfilled, $onRejected, $derived, Seam::viewer(), $once_scope ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( self::REJECTED === $this->state && ! $this->handled ) {
 			JsJobs::untrackRejection( $this );

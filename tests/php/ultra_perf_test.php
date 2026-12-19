@@ -495,11 +495,10 @@ eq( 'wildcard param tenant', $m_wild['params']['tenant'] ?? null, 'acme' );
 eq( 'unknown route returns null', AppRouter::match( $routes, '/nonexistent/path/here', $route_index ), null );
 
 // ---------------------------------------------------------------------------
-// 6. JsJobs::sync() and zero-allocation JsJobs::await()
+// 6. Zero-allocation JsJobs::await()
 // ---------------------------------------------------------------------------
 
-eq( 'JsJobs::sync passes through value directly', JsJobs::sync( array( 'ok' => true ) ), array( 'ok' => true ) );
-eq( 'JsJobs::sync unwraps JsPromise outside Fiber', JsJobs::sync( JsPromise::from( 99 ) ), 99 );
+eq( 'JsJobs::await unwraps JsPromise outside Fiber', JsJobs::await( JsPromise::from( 99 ) ), 99 );
 eq( 'JsJobs::await passes through non-promise synchronously', JsJobs::await( array( 'fast' => true ) ), array( 'fast' => true ) );
 eq( 'JsJobs::await unwraps fulfilled JsPromise synchronously', JsJobs::await( JsPromise::from( 42 ) ), 42 );
 

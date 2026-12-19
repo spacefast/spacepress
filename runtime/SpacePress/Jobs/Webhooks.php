@@ -117,7 +117,7 @@ final class Webhooks {
 			'Content-Type'         => 'application/json',
 			'SpacePress-Event-Id'  => $ctx['jobId'],
 			'SpacePress-Event'     => $input['event'],
-			'SpacePress-Signature' => 't=' . $t . ',v1=' . self::sign( $secret, $t . '.' . $body ),
+			'SpacePress-Signature' => 't=' . $t . ',v1=' . ( new \SpacePress\Signer( $secret ) )->sign( $t . '.' . $body ),
 		);
 		if ( isset( $hook['bearerToken'] ) ) {
 			if ( 'https' !== strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) ) ) {
@@ -191,7 +191,7 @@ final class Webhooks {
 		if ( null === $t || abs( intdiv( Js::now(), 1000 ) - $t ) > self::TOLERANCE_S ) {
 			return false;
 		}
-		$expected = self::sign( $secret, $t . '.' . $rawBody ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$expected = ( new \SpacePress\Signer( $secret ) )->sign( $t . '.' . $rawBody ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		foreach ( $candidates as $candidate ) {
 			if ( hash_equals( $expected, $candidate ) ) {
 				return true;
@@ -199,10 +199,6 @@ final class Webhooks {
 		}
 
 		return false;
-	}
-
-	public static function sign( string $secret, string $payload ): string {
-		return hash_hmac( 'sha256', $payload, $secret );
 	}
 
 	private static function invalid(): HttpError {

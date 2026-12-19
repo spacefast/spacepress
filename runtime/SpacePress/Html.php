@@ -327,7 +327,7 @@ final class Html {
 	 */
 	public static function child( mixed $value ): string {
 		if ( $value instanceof self ) {
-			return is_string( $value->body ) ? $value->body : ( $value->body )();
+			return $value->html();
 		}
 		if ( is_string( $value ) ) {
 			return self::escape( $value );
@@ -339,7 +339,7 @@ final class Html {
 			$out = '';
 			foreach ( $value->a as $item ) {
 				if ( $item instanceof self ) {
-					$out .= is_string( $item->body ) ? $item->body : ( $item->body )();
+					$out .= $item->html();
 				} elseif ( is_string( $item ) ) {
 					$out .= self::escape( $item );
 				} elseif ( null !== $item && JsUndefined::Value !== $item && ! is_bool( $item ) ) {
@@ -462,11 +462,7 @@ final class Html {
 			static function () use ( $values ): string {
 				$out = '';
 				foreach ( $values as $value ) {
-					if ( $value instanceof self ) {
-						$out .= is_string( $value->body ) ? $value->body : ( $value->body )();
-					} else {
-						$out .= self::child( $value );
-					}
+					$out .= self::child( $value );
 				}
 				return $out;
 			}
@@ -484,11 +480,7 @@ final class Html {
 			static function () use ( $literals, $children ): string {
 				$out = $literals[0];
 				foreach ( $children as $i => $child ) {
-					if ( $child instanceof self ) {
-						$out .= is_string( $child->body ) ? $child->body : ( $child->body )();
-					} else {
-						$out .= self::child( $child );
-					}
+					$out .= self::child( $child );
 					$out .= $literals[ $i + 1 ];
 				}
 				return $out;
@@ -506,12 +498,7 @@ final class Html {
 				$out = (string) ( $parts[0] ?? '' );
 				$n   = count( $parts );
 				for ( $i = 1; $i < $n; $i += 2 ) {
-					$child = $parts[ $i ];
-					if ( $child instanceof self ) {
-						$out .= is_string( $child->body ) ? $child->body : ( $child->body )();
-					} else {
-						$out .= self::child( $child );
-					}
+					$out .= self::child( $parts[ $i ] );
 					if ( $i + 1 < $n ) {
 						$out .= $parts[ $i + 1 ];
 					}
@@ -533,7 +520,7 @@ final class Html {
 		if ( empty( $meta['variants'] ) || array_key_exists( 'data-wp-bind--src', $attributes ) || array_key_exists( 'srcSet', $attributes ) || array_key_exists( 'srcset', $attributes ) ) {
 			return;
 		}
-		if ( $meta['width'] <= 480 && self::nullish( $attributes['sizes'] ?? null ) ) {
+		if ( $meta['width'] <= 480 && Js::isNullish( $attributes['sizes'] ?? null ) ) {
 			$slot = $attributes['width'] ?? null;
 			if ( array_key_exists( 'data-wp-bind--width', $attributes ) || ! is_numeric( $slot ) || (int) $slot < 1 || (int) $slot > array_key_last( $meta['variants'] ) ) {
 				return;
@@ -583,7 +570,7 @@ final class Html {
 			if ( Js::truthy( $checked ) ) {
 				$open .= ' checked=""';
 			}
-			if ( ! self::nullish( $value ) ) {
+			if ( ! Js::isNullish( $value ) ) {
 				$open .= self::attribute( 'value', $value, $tag );
 			}
 			return new self( $open . '/>' );
@@ -595,7 +582,7 @@ final class Html {
 			$value = self::first( $attributes, 'value', 'defaultValue' );
 			unset( $attributes['value'], $attributes['defaultValue'] );
 			$open .= self::attributes( $attributes, false, $tag ) . '>';
-			$text  = self::nullish( $value ) ? '' : self::escape( Js::str( $value ) );
+			$text  = Js::isNullish( $value ) ? '' : self::escape( Js::str( $value ) );
 			// The HTML parser drops a leading newline, so React doubles it.
 			return new self( $open . ( str_starts_with( $text, "\n" ) ? "\n" : '' ) . $text . '</textarea>' );
 		}
@@ -603,7 +590,7 @@ final class Html {
 			$select_value = self::first( $attributes, 'value', 'defaultValue' );
 			unset( $attributes['value'], $attributes['defaultValue'] );
 			$open  .= self::attributes( $attributes, false, $tag );
-			$active = self::nullish( $select_value ) ? null : $select_value;
+			$active = Js::isNullish( $select_value ) ? null : $select_value;
 			return new self(
 				static function () use ( $open, $children, $active ): string {
 					$previous           = self::$select_value;
@@ -632,7 +619,7 @@ final class Html {
 						$body .= self::child( $child );
 					}
 					if ( null !== self::$select_value ) {
-						$value       = ! self::nullish( $raw_value ) ? Js::str( $raw_value ) : self::option_text( $children );
+						$value       = ! Js::isNullish( $raw_value ) ? Js::str( $raw_value ) : self::option_text( $children );
 						$is_selected = self::select_matches( self::$select_value, $value );
 					} else {
 						$is_selected = Js::truthy( $selected );
@@ -698,8 +685,8 @@ final class Html {
 			if ( isset( self::DANGEROUS[ $folded ] ) ) {
 				continue;
 			}
-			$url = isset( self::URL[ $folded ] ) || isset( self::URL[ preg_replace( '/^xlink/', '', $folded ) ] );
-			if ( $url && ! self::nullish( $value ) && ! is_bool( $value ) && ! $value instanceof \Closure ) {
+			$url = isset( self::URL[ $folded ] ) || ( str_starts_with( $folded, 'xlink' ) && isset( self::URL[ substr( $folded, 5 ) ] ) );
+			if ( $url && ! Js::isNullish( $value ) && ! is_bool( $value ) && ! $value instanceof \Closure ) {
 				$url_str = Js::str( $value );
 				if ( ! self::safeUrl( $url_str ) && ! self::safe_data_media_url( $tag, $folded, $url_str ) ) {
 					continue;
@@ -774,19 +761,15 @@ final class Html {
 		return Js::str( $selected_value ) === $option_value;
 	}
 
-	private static function nullish( mixed $value ): bool {
-		return null === $value || JsUndefined::Value === $value;
-	}
-
 	/** The first of two attributes that isn't null or undefined, as React picks `value` over `defaultValue`. */
 	private static function first( array $attributes, string $name, string $fallback ): mixed {
 		$value = $attributes[ $name ] ?? null;
-		return self::nullish( $value ) ? ( $attributes[ $fallback ] ?? null ) : $value;
+		return Js::isNullish( $value ) ? ( $attributes[ $fallback ] ?? null ) : $value;
 	}
 
 	/** One attribute of an HTML or SVG element, by react-dom-server's `pushAttribute`. */
 	private static function attribute( string $name, mixed $value, string $tag ): string {
-		if ( self::nullish( $value ) || $value instanceof \Closure ) {
+		if ( Js::isNullish( $value ) || $value instanceof \Closure ) {
 			return '';
 		}
 		// The browser reads `STYLE` and `Style` as `style`: every spelling goes through `style()`.
@@ -846,7 +829,7 @@ final class Html {
 
 	/** An attribute of a custom element (a tag with a dash): props pass through by name. */
 	private static function custom_attribute( string $name, mixed $value ): string {
-		if ( self::nullish( $value ) || false === $value || $value instanceof \Closure ) {
+		if ( Js::isNullish( $value ) || false === $value || $value instanceof \Closure ) {
 			return '';
 		}
 		if ( strtolower( $name ) === 'style' ) {
@@ -878,10 +861,12 @@ final class Html {
 		if ( ! $style instanceof JsObject ) {
 			throw new JsError( 'The `style` prop expects a mapping from style properties to values, not a string.', 'Error' );
 		}
-		$parts = array();
+		// CSS names by property name: the same few repeat on every styled element.
+		static $css_names = array();
+		$parts            = array();
 		foreach ( $style->p as $name => $value ) {
 			$name = (string) $name;
-			if ( self::nullish( $value ) || is_bool( $value ) || '' === $value ) {
+			if ( Js::isNullish( $value ) || is_bool( $value ) || '' === $value ) {
 				continue;
 			}
 			// A property name is an identifier or a custom property; anything else could close the
@@ -897,8 +882,7 @@ final class Html {
 				$parts[] = self::escape( $name ) . ':' . self::escape( $raw );
 				continue;
 			}
-			$css = self::escape( strtolower( (string) preg_replace( '/([A-Z])/', '-$1', $name ) ) );
-			$css = (string) preg_replace( '/^ms-/', '-ms-', $css );
+			$css = $css_names[ $name ] ??= (string) preg_replace( '/^ms-/', '-ms-', self::escape( strtolower( (string) preg_replace( '/([A-Z])/', '-$1', $name ) ) ) );
 			if ( is_int( $value ) || is_float( $value ) ) {
 				$text = ( 0.0 === (float) $value || isset( self::UNITLESS[ $name ] ) ) ? Js::str( $value ) : Js::str( $value ) . 'px';
 			} else {
@@ -917,6 +901,10 @@ final class Html {
 
 	/** React's VALID_ATTRIBUTE_NAME_REGEX. */
 	private static function safe_name( string $name ): bool {
+		// An all-ASCII name (nearly every one) needs only the regex's ASCII ranges.
+		if ( strspn( $name, ':ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz-.0123456789' ) === strlen( $name ) ) {
+			return '' !== $name && strspn( $name, ':ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz', 0, 1 ) === 1;
+		}
 		return preg_match( '/^[:A-Z_a-z\x{00C0}-\x{00D6}\x{00D8}-\x{00F6}\x{00F8}-\x{02FF}\x{0370}-\x{037D}\x{037F}-\x{1FFF}\x{200C}-\x{200D}\x{2070}-\x{218F}\x{2C00}-\x{2FEF}\x{3001}-\x{D7FF}\x{F900}-\x{FDCF}\x{FDF0}-\x{FFFD}][:A-Z_a-z\x{00C0}-\x{00D6}\x{00D8}-\x{00F6}\x{00F8}-\x{02FF}\x{0370}-\x{037D}\x{037F}-\x{1FFF}\x{200C}-\x{200D}\x{2070}-\x{218F}\x{2C00}-\x{2FEF}\x{3001}-\x{D7FF}\x{F900}-\x{FDCF}\x{FDF0}-\x{FFFD}\-.0-9\x{00B7}\x{0300}-\x{036F}\x{203F}-\x{2040}]*\z/u', $name ) === 1;
 	}
 
@@ -926,11 +914,7 @@ final class Html {
 	 * The compiler refuses a literal that fails this check.
 	 */
 	public static function safeUrl( string $url ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		// Browsers ignore leading and trailing C0 controls and spaces, and tabs and newlines anywhere.
-		$url = trim( $url, "\x00..\x20" );
-		if ( strpbrk( $url, "\t\n\r" ) !== false ) {
-			$url = str_replace( array( "\t", "\n", "\r" ), '', $url );
-		}
+		$url = self::browser_url( $url );
 		if ( str_starts_with( $url, '//' ) || str_starts_with( $url, '/\\' ) || str_starts_with( $url, '\\' ) ) {
 			return false;
 		}
@@ -942,6 +926,13 @@ final class Html {
 		return in_array( strtolower( substr( $url, 0, $colon ) ), array( 'http', 'https', 'mailto' ), true );
 	}
 
+	/** The URL as a browser reads it: leading and trailing C0 controls and spaces, and tabs and newlines anywhere, ignored. */
+	private static function browser_url( string $url ): string {
+		$url = trim( $url, "\x00..\x20" );
+
+		return strpbrk( $url, "\t\n\r" ) === false ? $url : str_replace( array( "\t", "\n", "\r" ), '', $url );
+	}
+
 	/**
 	 * Strictly base64-encoded media `data:` URIs (from `?inline` asset imports) on `src` of media
 	 * elements only. Never allowed on navigation/frame/script attributes or with non-media MIME types.
@@ -950,10 +941,7 @@ final class Html {
 		if ( 'src' !== $attr ) {
 			return false;
 		}
-		$clean = trim( $url, "\x00..\x20" );
-		if ( strpbrk( $clean, "\t\n\r" ) !== false ) {
-			$clean = str_replace( array( "\t", "\n", "\r" ), '', $clean );
-		}
+		$clean   = self::browser_url( $url );
 		$pattern = match ( $tag ) {
 			'img' => '#^data:image/(?:png|jpe?g|gif|webp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon|bmp);base64,[A-Za-z0-9+/=]+\z#i',
 			'audio' => '#^data:audio/(?:mpeg|ogg|wav|webm|aac|flac);base64,[A-Za-z0-9+/=]+\z#i',

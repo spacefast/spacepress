@@ -31,7 +31,7 @@ final class Runner {
 		$db     = db();
 		$locked = $db->transaction(
 			static function () use ( $id ): ?array {
-				$row = Storage::run( 'SELECT * FROM {jobs} WHERE "id" = ?' . Storage::forUpdate(), array( $id ) )[0] ?? null;
+				$row = Storage::run( 'SELECT * FROM {jobs} WHERE "id" = ? FOR UPDATE', array( $id ) )[0] ?? null;
 				if ( null === $row || ! in_array( $row['state'], array( 'pending', 'failed' ), true ) ) {
 					return null;
 				}
@@ -39,7 +39,7 @@ final class Runner {
 				// Running reclaims the key (a failed job released it). If a newer job holds it, the unique
 				// index ignores the update and this attempt waits a minute: two jobs never run one key.
 				Storage::run(
-					Storage::updateIgnore() . ' {jobs} SET "state" = \'running\', "lockedAt" = ?, "dedupe" = "key", "attempt_token" = ? WHERE "id" = ?',
+					'UPDATE IGNORE {jobs} SET "state" = \'running\', "lockedAt" = ?, "dedupe" = "key", "attempt_token" = ? WHERE "id" = ?',
 					array( Js::iso( Js::now() ), $token, $id )
 				);
 				if ( Storage::changes() === 0 ) {
@@ -62,6 +62,11 @@ final class Runner {
 		$previous = $db->actor();
 		$db->setActor( null );
 		$committed = false;
+		$done      = array(
+			'id'       => $id,
+			'state'    => 'done',
+			'attempts' => $attempt,
+		);
 		try {
 			$spec = Jobs::spec( (string) $locked['job'] );
 			// Exact integers (row ids), and `{}` stays an object in json() input fields.
@@ -92,17 +97,12 @@ final class Runner {
 							\SpacePress\Fetch::inJob( static fn (): mixed => \SpacePress\Timers::run( static fn (): mixed => $fn( $js_ctx, $js_input ) ) );
 						}
 					};
-					$store       = $db->store();
-					if ( $store instanceof \SpacePress\Wp\CompositeStore ) {
-						$store->db->isolatingAfterCommit(
-							static function ( \Throwable $e ) use ( $id ): void {
-								error_log( '[spacepress] job ' . $id . ': a commit callback failed: ' . $e->getMessage() );
-							},
-							$run_handler
-						);
-					} else {
-						$run_handler();
-					}
+					Storage::connection()->isolatingAfterCommit(
+						static function ( \Throwable $e ) use ( $id ): void {
+							error_log( '[spacepress] job ' . $id . ': a commit callback failed: ' . $e->getMessage() );
+						},
+						$run_handler
+					);
 
 					return $db->transaction(
 						static function () use ( $attempt, $id, $token, &$committed ): int {
@@ -127,21 +127,13 @@ final class Runner {
 				return null;
 			}
 
-			return array(
-				'id'       => $id,
-				'state'    => 'done',
-				'attempts' => $attempt,
-			);
+			return $done;
 		} catch ( \Throwable $e ) {
 			if ( $committed ) {
 				// The completion update is committed; retrying would repeat the job.
 				error_log( '[spacepress] job ' . $id . ': a commit callback failed: ' . $e->getMessage() );
 
-				return array(
-					'id'       => $id,
-					'state'    => 'done',
-					'attempts' => $attempt,
-				);
+				return $done;
 			}
 
 			return self::fail( $locked, $attempt, $e, $token );
@@ -217,7 +209,7 @@ final class Runner {
 	public static function ensureDelivery( string $id ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return db()->transaction(
 			static function () use ( $id ): int {
-				$job = Storage::run( 'SELECT "runAt" FROM {jobs} WHERE "id" = ? AND ' . self::orphan() . Storage::forUpdate(), array( $id, ...self::ORPHAN_ARGS ) )[0] ?? null;
+				$job = Storage::run( 'SELECT "runAt" FROM {jobs} WHERE "id" = ? AND ' . self::orphan() . ' FOR UPDATE', array( $id, ...self::ORPHAN_ARGS ) )[0] ?? null;
 				if ( null === $job ) {
 					return 0;
 				}
@@ -233,10 +225,8 @@ final class Runner {
 
 	/** A waiting job with no `sp_job` action of any status (args as Action Scheduler stores them, on its index). */
 	private static function orphan(): string {
-		global $wpdb;
-
 		// The JSON's quotes are parameters (ORPHAN_ARGS): Storage::sql makes every `"` an identifier quote.
-		return '"state" IN (\'pending\', \'failed\') AND NOT EXISTS (SELECT 1 FROM "' . $wpdb->prefix . 'actionscheduler_actions" a WHERE a."hook" = \''
+		return '"state" IN (\'pending\', \'failed\') AND NOT EXISTS (SELECT 1 FROM {actions} a WHERE a."hook" = \''
 			. ActionSchedulerQueue::HOOK . '\' AND a."args" = CONCAT(?, {jobs}."id", ?))';
 	}
 
@@ -256,7 +246,7 @@ final class Runner {
 	public static function requeueStuck( int $now, int $limit = self::STUCK_REQUEUE_LIMIT ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$limit    = max( 1, $limit );
 		$stuck    = Storage::run(
-			'SELECT "id", "attempt_token" FROM {jobs} WHERE "state" = \'running\' AND "lockedAt" < ? ORDER BY "lockedAt", "id" LIMIT ' . $limit . Storage::forUpdate(),
+			'SELECT "id", "attempt_token" FROM {jobs} WHERE "state" = \'running\' AND "lockedAt" < ? ORDER BY "lockedAt", "id" LIMIT ' . $limit . ' FOR UPDATE',
 			array( Js::iso( $now - self::STUCK_MS ) )
 		);
 		$requeued = 0;
@@ -276,6 +266,23 @@ final class Runner {
 	}
 
 	/**
+	 * Re-queue stuck jobs (up to $requeue_limit) and delete receipts older than RECEIPT_TTL_MS (up to
+	 * $sweep_limit), in one transaction: the recovery and expiry that maintain() and Tick share.
+	 *
+	 * @return array{0: int, 1: int} [requeued, swept]
+	 */
+	public static function housekeep( int $now, int $requeue_limit, int $sweep_limit ): array {
+		return db()->transaction(
+			static function () use ( $now, $requeue_limit, $sweep_limit ): array {
+				$requeued = self::requeueStuck( $now, $requeue_limit );
+				Storage::run( 'DELETE FROM {receipts} WHERE "createdAt" < ? LIMIT ' . $sweep_limit, array( Js::iso( $now - self::RECEIPT_TTL_MS ) ) );
+
+				return array( $requeued, Storage::changes() );
+			}
+		);
+	}
+
+	/**
 	 * Housekeeping, run by Action Scheduler's hourly action: give waiting jobs without an action one
 	 * (recover), re-queue jobs whose runner died mid-run (bumping attempt_token), sweep receipts older
 	 * than 7 days in a bounded batch, and promote any due scheduled rows.
@@ -283,23 +290,12 @@ final class Runner {
 	 * @return array{recovered: int, requeued: int, swept: int}
 	 */
 	public static function maintain(): array {
-		$recovered = self::recover();
-		$now       = Js::now();
-
-		$result = db()->transaction(
-			static function () use ( $now, $recovered ): array {
-				$requeued = self::requeueStuck( $now, self::STUCK_REQUEUE_LIMIT );
-				Storage::run(
-					'DELETE FROM {receipts} WHERE "createdAt" < ? LIMIT ' . self::RECEIPT_SWEEP_LIMIT,
-					array( Js::iso( $now - self::RECEIPT_TTL_MS ) )
-				);
-
-				return array(
-					'recovered' => $recovered,
-					'requeued'  => $requeued,
-					'swept'     => Storage::changes(),
-				);
-			}
+		$recovered          = self::recover();
+		[$requeued, $swept] = self::housekeep( Js::now(), self::STUCK_REQUEUE_LIMIT, self::RECEIPT_SWEEP_LIMIT );
+		$result             = array(
+			'recovered' => $recovered,
+			'requeued'  => $requeued,
+			'swept'     => $swept,
 		);
 		$plugin = \SpacePress\Wp\Plugin::instance();
 		if ( null !== $plugin ) {

@@ -24,12 +24,11 @@ final class Jobs {
 	 * @return array{id: string}
 	 */
 	public static function enqueue( string $name, mixed $input, array|\SpacePress\JsObject|null $opts = null ): array {
-		$opts   = null === $opts ? null : \SpacePress\Seam::toPhp( $opts );
-		$db     = db();
-		$spec   = self::spec( $name );
-		$ctx    = $db->hookCtx();
-		$input  = Schema::validateInput( $spec['input'] ?? array(), $input, '', $ctx['user'] );
-		$opts ??= array();
+		$opts  = null === $opts ? array() : \SpacePress\Seam::toPhp( $opts );
+		$db    = db();
+		$spec  = self::spec( $name );
+		$ctx   = $db->hookCtx();
+		$input = Schema::validateInput( $spec['input'] ?? array(), $input, '', $ctx['user'] );
 		$delay = $opts['delay'] ?? 0;
 		if ( ! is_int( $delay ) && ! is_float( $delay ) || ! is_finite( (float) $delay ) || $delay < 0 ) {
 			throw HttpError::invalidInput( 'delay must be a non-negative number of seconds', '/delay' );
@@ -41,18 +40,20 @@ final class Jobs {
 
 		return $db->transaction(
 			static function () use ( $name, $input, $delay, $key, $spec ): array {
-				$id  = self::uuid();
-				$now = Js::now();
-				$row = array( $id, $name, Js::jsonStringify( \SpacePress\Seam::toJs( $input, $spec['input'] ?? array() ) ), $key, Js::iso( $now + (int) round( $delay * 1000 ) ), Js::iso( $now ) );
+				$id      = \SpacePress\Crypto::randomUUID();
+				$now     = Js::now();
+				$json    = Js::jsonStringify( \SpacePress\Seam::toJs( $input, $spec['input'] ?? array() ) );
+				$run_at  = Js::iso( $now + (int) round( $delay * 1000 ) );
+				$created = Js::iso( $now );
 				// The job row claims UNIQUE(job, dedupe) inside this transaction. A concurrent same-key insert
 				// waits for it, then is ignored and returns this job; a rollback removes the row and its claim.
 				$bytes = null === $key ? null : Storage::bytes( $key );
-				Storage::run( Storage::insertIgnore() . ' INTO {jobs} ("id", "job", "input", "key", "runAt", "createdAt", "dedupe", "state", "attempts") VALUES (?, ?, ?, ?, ?, ?, ?, \'pending\', 0)', array( $id, $name, $row[2], $bytes, $row[4], $row[5], $bytes ) );
+				Storage::run( 'INSERT IGNORE INTO {jobs} ("id", "job", "input", "key", "runAt", "createdAt", "dedupe", "state", "attempts") VALUES (?, ?, ?, ?, ?, ?, ?, \'pending\', 0)', array( $id, $name, $json, $bytes, $run_at, $created, $bytes ) );
 				if ( Storage::changes() === 0 ) {
 					return array( 'id' => self::holder( $name, (string) $key ) ?? throw new \RuntimeException( "job key '$key' is held by a job that vanished" ) );
 				}
 				// Action Scheduler writes through the same $wpdb connection: its action commits with this row.
-				ActionSchedulerQueue::schedule( $id, $row[4] );
+				ActionSchedulerQueue::schedule( $id, $run_at );
 
 				return array( 'id' => $id );
 			}
@@ -64,7 +65,7 @@ final class Jobs {
 	 * the row exists: a shared record lock that reads the latest commit (not a stale snapshot).
 	 */
 	private static function holder( string $name, string $key ): ?string {
-		$row = Storage::run( 'SELECT "id" FROM {jobs} WHERE "job" = ? AND "dedupe" = ?' . Storage::forShare(), array( $name, Storage::bytes( $key ) ) )[0] ?? null;
+		$row = Storage::run( 'SELECT "id" FROM {jobs} WHERE "job" = ? AND "dedupe" = ? LOCK IN SHARE MODE', array( $name, Storage::bytes( $key ) ) )[0] ?? null;
 
 		return null === $row ? null : (string) $row['id'];
 	}
@@ -80,13 +81,5 @@ final class Jobs {
 				\SpacePress\Connectors::JOB => \SpacePress\Connectors::spec(),
 				default => throw new \LogicException( "Unknown job '$name'" ),
 			};
-	}
-
-	public static function uuid(): string {
-		$b    = random_bytes( 16 );
-		$b[6] = chr( ord( $b[6] ) & 0x0f | 0x40 );
-		$b[8] = chr( ord( $b[8] ) & 0x3f | 0x80 );
-
-		return vsprintf( '%s%s-%s-%s-%s-%s%s%s', str_split( bin2hex( $b ), 4 ) );
 	}
 }

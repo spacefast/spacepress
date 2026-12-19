@@ -67,9 +67,19 @@ final class JsJobs {
 		// The body keeps its viewer and once() scope across every await: the ones it started under,
 		// or the ones bound when it suspended, whoever resumes it.
 		$viewer     = new \ArrayObject( array( Seam::viewer() ) );
-		$once_scope = new \ArrayObject( array( class_exists( Jobs\Receipts::class, false ) ? Jobs\Receipts::scope() : 0 ) );
+		$once_scope = new \ArrayObject( array( self::once_scope() ) );
 		self::step( $fiber, static fn () => $fiber->start(), $viewer, $once_scope );
 		return $promise;
+	}
+
+	/** The active once() scope, or 0 when Receipts was never loaded (no once() ran this request). */
+	public static function once_scope(): int {
+		return class_exists( Jobs\Receipts::class, false ) ? Jobs\Receipts::scope() : 0;
+	}
+
+	/** Runs $run with the once() scope set to $scope, when Receipts is loaded. */
+	public static function in_once_scope( int $scope, \Closure $run ): mixed {
+		return class_exists( Jobs\Receipts::class, false ) ? Jobs\Receipts::inScope( $scope, $run ) : $run();
 	}
 
 	private static int $depth = 0;
@@ -187,15 +197,10 @@ final class JsJobs {
 		$run     = static function () use ( $resume, $viewer, $once_scope ): mixed {
 			$awaited       = $resume();
 			$viewer[0]     = Seam::viewer();
-			$once_scope[0] = class_exists( Jobs\Receipts::class, false ) ? Jobs\Receipts::scope() : 0;
+			$once_scope[0] = self::once_scope();
 			return $awaited;
 		};
-		$awaited = Seam::asViewer(
-			$viewer[0],
-			static fn (): mixed => class_exists( Jobs\Receipts::class, false )
-				? Jobs\Receipts::inScope( $once_scope[0], $run )
-				: $run()
-		);
+		$awaited = Seam::asViewer( $viewer[0], static fn (): mixed => self::in_once_scope( $once_scope[0], $run ) );
 		if ( $fiber->isTerminated() ) {
 			return; }
 		if ( ! $awaited instanceof JsPromise ) {
@@ -212,11 +217,6 @@ final class JsJobs {
 			},
 			false,
 		);
-	}
-
-	/** Compatibility with callers of the synchronous shortcut. await() handles idle roots directly. */
-	public static function sync( mixed $value ): mixed {
-		return self::await( $value );
 	}
 
 	/**

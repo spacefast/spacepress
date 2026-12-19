@@ -51,11 +51,8 @@ final class JsBlob {
 					array_push( $parts, ...$part->parts );
 					$bytes .= $part->bytes;
 					continue; }
-				if ( $part instanceof JsArrayBuffer ) {
-					$chunk = $part->bytes;
-				} elseif ( $part instanceof JsTypedArray || $part instanceof JsDataView ) {
-					$chunk = $part->bytes();
-				} else {
+				$chunk = JsText::bytesOf( $part );
+				if ( null === $chunk ) {
 					$chunk = is_string( $part ) ? $part : Js::str( $part );
 					if ( 'native' === $endings ) {
 						$chunk = preg_replace( '/\r?\n/', PHP_EOL, $chunk ); }

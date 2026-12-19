@@ -117,10 +117,7 @@ final class JsClass {
 		$owner                                  = $slot[3];
 		$cache                                  = ( $static ? 'static:' : '' ) . spl_object_id( $key );
 		$method                                 = $slot[2];
-		return $owner->symbolValues[ $cache ] ??= Js::dynamicMethodFunction( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			static fn ( ...$args ) => $method( JsUndefined::Value, ...$args ),
-			static fn ( $thisArg, JsArray $args ) => $method( $thisArg, ...$args->a ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		);
+		return $owner->symbolValues[ $cache ] ??= Js::receiverFunction( $method ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
 	/** Whether an inherited symbol data property is read-only (a strict-mode write throws). */
@@ -390,10 +387,7 @@ final class JsClass {
 		$method = $this->method( $name, $static );
 		$key    = ( $static ? 'static:' : '' ) . spl_object_id( $method );
 		if ( ! isset( $this->methodValues[ $key ] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$this->methodValues[ $key ] = Js::dynamicMethodFunction( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				static fn ( ...$args ) => $method( JsUndefined::Value, ...$args ),
-				static fn ( $thisArg, JsArray $args ) => $method( $thisArg, ...$args->a ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			);
+			$this->methodValues[ $key ] = Js::receiverFunction( $method ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
 		return $this->methodValues[ $key ]; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
@@ -494,12 +488,16 @@ final class JsClass {
 		$this->brands[ $instance ][ $name ] = $value;
 	}
 
+	/** Whether $value carries this class's private brand (an instance it constructed). */
+	private function branded( mixed $value ): bool {
+		return $value instanceof JsObject && null !== $this->brands && isset( $this->brands[ $value ] );
+	}
+
 	public function privateGet( mixed $receiver, string $name ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $receiver === $this ) {
 			if ( null !== $this->privateStatics && array_key_exists( $name, $this->privateStatics->p ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				return $this->privateStatics->p[ $name ]; } // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		} elseif ( $receiver instanceof JsObject && null !== $this->brands && isset( $this->brands[ $receiver ] )
-			&& array_key_exists( $name, $this->brands[ $receiver ] ) ) {
+		} elseif ( $this->branded( $receiver ) && array_key_exists( $name, $this->brands[ $receiver ] ) ) {
 			return $this->brands[ $receiver ][ $name ];
 		}
 		throw new JsError( "Cannot read private member $name from an object whose class did not declare it", 'TypeError' );
@@ -511,8 +509,7 @@ final class JsClass {
 				$this->privateStatics->p[ $name ] = $value; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				return $value;
 			}
-		} elseif ( $receiver instanceof JsObject && null !== $this->brands && isset( $this->brands[ $receiver ] )
-			&& array_key_exists( $name, $this->brands[ $receiver ] ) ) {
+		} elseif ( $this->branded( $receiver ) && array_key_exists( $name, $this->brands[ $receiver ] ) ) {
 			$this->brands[ $receiver ][ $name ] = $value;
 			return $value;
 		}
@@ -523,12 +520,12 @@ final class JsClass {
 		if ( $receiver === $this ) {
 			$method = $this->staticPrivateMethods[ $name ] ?? null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		} else {
-			$method = $receiver instanceof JsObject && null !== $this->brands && isset( $this->brands[ $receiver ] )
+			$method = $this->branded( $receiver )
 				? ( $this->privateMethods[ $name ] ?? null ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				: null;
 		}
 		if ( null === $method ) {
-			if ( $receiver === $this || $receiver instanceof JsObject && isset( $this->brands[ $receiver ] ) ) {
+			if ( $receiver === $this || $this->branded( $receiver ) ) {
 				return Js::dynamicCall( $this->privateGet( $receiver, $name ), new JsArray( $args ) );
 			}
 			throw new JsError( "Receiver must be an instance of the class that declares $name", 'TypeError' );
@@ -545,7 +542,7 @@ final class JsClass {
 			return isset( $this->staticPrivateMethods[ $name ] ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				|| null !== $this->privateStatics && array_key_exists( $name, $this->privateStatics->p ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
-		if ( ! $value instanceof JsObject || null === $this->brands || ! isset( $this->brands[ $value ] ) ) {
+		if ( ! $this->branded( $value ) ) {
 			return false; }
 		return isset( $this->privateMethods[ $name ] ) || array_key_exists( $name, $this->brands[ $value ] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}

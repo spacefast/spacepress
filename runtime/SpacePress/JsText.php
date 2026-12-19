@@ -64,10 +64,15 @@ final class JsText {
 
 	/** The bytes of a BufferSource. */
 	public static function source( mixed $input, string $what ): string {
+		return self::bytesOf( $input ) ?? throw new JsError( $what . ' needs an ArrayBuffer or an ArrayBuffer view', 'TypeError' );
+	}
+
+	/** The bytes of an ArrayBuffer, typed array or DataView, or null for any other value. */
+	public static function bytesOf( mixed $input ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match JsText::encodeInto naming.
 		return match ( true ) {
 			$input instanceof JsArrayBuffer => $input->bytes,
 			$input instanceof JsTypedArray, $input instanceof JsDataView => $input->bytes(),
-			default => throw new JsError( $what . ' needs an ArrayBuffer or an ArrayBuffer view', 'TypeError' ),
+			default => null,
 		};
 	}
 

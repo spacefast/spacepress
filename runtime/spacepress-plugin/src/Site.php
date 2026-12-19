@@ -315,8 +315,8 @@ final class Site {
 		if ( null === $root ) {
 			return array();
 		}
-		$retain   = max( 1, $retain );
-		$kept     = array();
+		$retain  = max( 1, $retain );
+		$kept    = array();
 		$checked = array();
 		// A build is read and hashed once, however often the history names it.
 		$eligible = static function ( mixed $id ) use ( $root, &$checked ): bool {

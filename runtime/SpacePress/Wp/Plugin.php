@@ -51,7 +51,7 @@ final class Plugin {
 	private bool $wrapping_shadow_meta = false;
 	/** Re-entrancy guard while wrapping direct `update_metadata_by_mid('post', ...)` in a transaction. */
 	private ?int $wrapping_shadow_meta_mid = null;
-	private ?PostMetaShadow $shadow = null;
+	private ?PostMetaShadow $shadow        = null;
 
 	/** A standalone deploy can replace schema.php mid-request. A managed build's files are immutable. */
 	private ?string $loadedHash       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.

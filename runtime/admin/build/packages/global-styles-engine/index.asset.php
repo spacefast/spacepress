@@ -1,1 +1,1 @@
-<?php return array('name' => '@spacepress-admin/global-styles-engine', 'dependencies' => array('wp-blocks', 'wp-data', 'wp-i18n', 'wp-style-engine'), 'moduleDependencies' => array(), 'version' => '2f80e8a051d350a0e22a');
+<?php return array('name' => '@spacepress-admin/global-styles-engine', 'dependencies' => array('wp-blocks', 'wp-data', 'wp-i18n', 'wp-style-engine'), 'moduleDependencies' => array(), 'version' => '4108efcaf0dd932422ca');

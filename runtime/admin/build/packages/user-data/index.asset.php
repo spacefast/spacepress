@@ -1,1 +1,1 @@
-<?php return array('name' => '@spacepress-admin/user-data', 'dependencies' => array('wp-api-fetch', 'wp-core-data', 'wp-data', 'wp-i18n'), 'moduleDependencies' => array('@spacepress-admin/admin-toolkit'), 'version' => 'acfa4316f6c28b494263');
+<?php return array('name' => '@spacepress-admin/user-data', 'dependencies' => array('wp-api-fetch', 'wp-core-data', 'wp-data', 'wp-i18n'), 'moduleDependencies' => array('@spacepress-admin/admin-toolkit'), 'version' => 'e99a403de5b88f4afca7');

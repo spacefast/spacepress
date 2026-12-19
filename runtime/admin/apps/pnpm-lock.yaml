@@ -1378,9 +1378,6 @@ importers:
       '@spacepress-admin/design-system':
         specifier: workspace:*
         version: link:../../packages/design-system
-      '@spacepress-admin/telemetry':
-        specifier: workspace:*
-        version: link:../../packages/telemetry
       '@spacepress-admin/widgets':
         specifier: workspace:*
         version: link:../../packages/widgets

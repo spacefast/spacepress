@@ -538,6 +538,109 @@ export async function transformStartupRejection() {
   return [await read, await write];
 }
 
+class ReadablePullFixture {
+  reads = 0;
+  constructor(value) { this.value = value; }
+  get pull() { this.reads++; return this.value; }
+}
+
+export function readableStreamExtractsPullAtConstruction() {
+  const valid = new ReadablePullFixture(() => {});
+  new ReadableStream(valid);
+  const invalid = new ReadablePullFixture(7);
+  return [valid.reads, caught(() => new ReadableStream(invalid)), invalid.reads, new ReadableStream({ pull: false }).locked];
+}
+
+class ReadableCancelFixture {
+  reads = 0;
+  constructor(value) { this.value = value; }
+  get cancel() { this.reads++; return this.value; }
+}
+
+export function readableStreamExtractsCancelAtConstruction() {
+  const valid = new ReadableCancelFixture(() => {});
+  new ReadableStream(valid);
+  const invalid = new ReadableCancelFixture(7);
+  return [valid.reads, caught(() => new ReadableStream(invalid)), invalid.reads, new ReadableStream({ cancel: false }).locked];
+}
+
+class WritableWriteFixture {
+  reads = 0;
+  constructor(value) { this.value = value; }
+  get write() { this.reads++; return this.value; }
+}
+
+export function writableStreamExtractsWriteAtConstruction() {
+  const valid = new WritableWriteFixture(() => {});
+  new WritableStream(valid);
+  const invalid = new WritableWriteFixture(7);
+  return [valid.reads, caught(() => new WritableStream(invalid)), invalid.reads, new WritableStream({ write: false }).locked];
+}
+
+class WritableCloseFixture {
+  reads = 0;
+  constructor(value) { this.value = value; }
+  get close() { this.reads++; return this.value; }
+}
+
+export function writableStreamExtractsCloseAtConstruction() {
+  const valid = new WritableCloseFixture(() => {});
+  new WritableStream(valid);
+  const invalid = new WritableCloseFixture(7);
+  return [valid.reads, caught(() => new WritableStream(invalid)), invalid.reads, new WritableStream({ close: false }).locked];
+}
+
+class WritableAbortFixture {
+  reads = 0;
+  constructor(value) { this.value = value; }
+  get abort() { this.reads++; return this.value; }
+}
+
+export function writableStreamExtractsAbortAtConstruction() {
+  const valid = new WritableAbortFixture(() => {});
+  new WritableStream(valid);
+  const invalid = new WritableAbortFixture(7);
+  return [valid.reads, caught(() => new WritableStream(invalid)), invalid.reads, new WritableStream({ abort: false }).locked];
+}
+
+export function transformStreamValidatesWritableStrategy() {
+  return [
+    caught(() => new TransformStream({}, { highWaterMark: -1 })),
+    caught(() => new TransformStream({}, false)),
+    new TransformStream({}, { highWaterMark: 0 }).writable.locked,
+  ];
+}
+
+export function transformStreamValidatesReadableStrategy() {
+  return [
+    caught(() => new TransformStream({}, {}, { highWaterMark: -1 })),
+    caught(() => new TransformStream({}, {}, false)),
+    new TransformStream({}, {}, { highWaterMark: 0 }).readable.locked,
+  ];
+}
+
+export async function writableWriterClosedTracksLifecycle() {
+  const stream = new WritableStream();
+  const writer = stream.getWriter();
+  let settled = false;
+  writer.closed.then(() => { settled = true; });
+  await Promise.resolve();
+  const pending = settled;
+  await writer.close();
+  const closed = await writer.closed.then(() => "fulfilled", error => error.name);
+
+  const reason = { failed: true };
+  const failed = new WritableStream({ write() { throw reason; } }).getWriter();
+  await failed.write("x").catch(() => {});
+  const rejected = await failed.closed.catch(error => error === reason);
+
+  const released = new WritableStream().getWriter();
+  const releasedClosed = released.closed;
+  released.releaseLock();
+  const releaseError = await releasedClosed.catch(error => error.name);
+  return [typeof writer.closed.then, pending, closed, rejected, releaseError];
+}
+
 export function nullBinaryArguments() {
   const b = new ArrayBuffer(8);
   const view = new DataView(b);

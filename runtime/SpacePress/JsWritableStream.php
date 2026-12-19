@@ -27,12 +27,18 @@ final class JsWritableStream {
 
 	private JsObject $controller;
 	private mixed $sink;
+	private ?\Closure $write_callback = null;
+	private ?\Closure $close_callback = null;
+	private ?\Closure $abort_callback = null;
 
 	public function __construct( mixed $sink = JsUndefined::Value, mixed $strategy = JsUndefined::Value ) {
 		$this->sink = JsUndefined::Value === $sink ? new JsObject() : $sink;
 		JsReadableStream::high_water_mark( $this->sink, $strategy, true );
-		$this->controller = new JsObject( array( 'error' => fn ( mixed $e = JsUndefined::Value ) => $this->fail( $e ) ) );
-		$start            = $this->sink_method( 'start' );
+		$this->controller     = new JsObject( array( 'error' => fn ( mixed $e = JsUndefined::Value ) => $this->fail( $e ) ) );
+		$start                = $this->sink_method( 'start' );
+		$this->write_callback = $this->sink_method( 'write' );
+		$this->close_callback = $this->sink_method( 'close' );
+		$this->abort_callback = $this->sink_method( 'abort' );
 		if ( null === $start ) {
 			$this->tail = JsPromise::from( JsUndefined::Value );
 			return;
@@ -69,7 +75,7 @@ final class JsWritableStream {
 
 	private function sink_method( string $name ): ?\Closure {
 		$method = Js::dynamicGet( $this->sink, $name );
-		if ( Js::isNullish( $method ) ) {
+		if ( ! Js::truthy( $method ) ) {
 			return null; }
 		if ( ! $method instanceof \Closure ) {
 			throw new JsError( "WritableStream sink $name is not a function", 'TypeError' ); }
@@ -91,6 +97,7 @@ final class JsWritableStream {
 		}
 		if ( ! $this->starting && self::ERRORING === $this->state ) {
 			$this->state = self::ERRORED;
+			$this->settle_writer_closed( true, $this->storedError ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			if ( $this->writer instanceof JsReadableStream ) {
 				$this->writer->pipe_failed( $this->storedError ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			}
@@ -118,7 +125,7 @@ final class JsWritableStream {
 			return JsPromise::rejected( $this->storedError ); } // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		return $this->chain(
 			function () use ( $chunk ) {
-				$write = $this->sink_method( 'write' );
+				$write = $this->write_callback;
 				return null === $write ? JsUndefined::Value : $this->call_sink( $write, array( $chunk, $this->controller ) );
 			}
 		)->then( static fn () => JsUndefined::Value );
@@ -130,11 +137,12 @@ final class JsWritableStream {
 		$this->close_request = $this->chain(
 			function () {
 				$this->close_started = true;
-				$close               = $this->sink_method( 'close' );
+				$close               = $this->close_callback;
 				$result              = null === $close ? JsUndefined::Value : $this->call_sink( $close, array() );
 				return JsPromise::from( $result )->then(
 					function () {
 						$this->state = self::CLOSED;
+						$this->settle_writer_closed( false );
 						return JsUndefined::Value;
 					}
 				);
@@ -162,7 +170,7 @@ final class JsWritableStream {
 	}
 
 	private function abort_sink( mixed $reason ): JsPromise {
-		$abort  = $this->sink_method( 'abort' );
+		$abort  = $this->abort_callback;
 		$result = null === $abort ? JsUndefined::Value : $this->call_sink( $abort, array( $reason ) );
 		return JsPromise::from( $result )->then( static fn () => JsUndefined::Value );
 	}
@@ -187,20 +195,46 @@ final class JsWritableStream {
 	public function getWriter(): JsObject { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null !== $this->writer ) {
 			throw new JsError( 'WritableStream is locked to a writer', 'TypeError' ); }
+		$closed = new JsPromise();
+		if ( self::CLOSED === $this->state ) {
+			$closed->resolve( JsUndefined::Value );
+		} elseif ( self::ERRORED === $this->state ) {
+			$closed->reject( $this->storedError ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$closed->then( null, null, false );
+		}
 		$writer       = new JsObject();
 		$writer->p    = array(
 			'write'       => fn ( mixed $chunk = JsUndefined::Value ) => $this->writer === $writer ? $this->write( $chunk ) : self::released(),
 			'close'       => fn () => $this->writer === $writer ? $this->close() : self::released(),
 			'abort'       => fn ( mixed $reason = JsUndefined::Value ) => $this->writer === $writer ? $this->abort( $reason ) : self::released(),
-			'releaseLock' => function () use ( $writer ) {
+			'releaseLock' => function () use ( $writer, $closed ) {
 				if ( $this->writer === $writer ) {
-					$this->writer = null; }
+					$this->writer = null;
+					if ( JsPromise::PENDING === $closed->state ) {
+						$closed->reject( new JsError( 'This writer has been released', 'TypeError' ) );
+						$closed->then( null, null, false );
+					}
+				}
 				return JsUndefined::Value;
 			},
 			'ready'       => JsPromise::from( JsUndefined::Value ),
+			'closed'      => $closed,
 		);
 		$this->writer = $writer;
 		return $writer;
+	}
+
+	private function settle_writer_closed( bool $rejected, mixed $reason = JsUndefined::Value ): void {
+		if ( ! $this->writer instanceof JsObject ) {
+			return; }
+		$closed = $this->writer->p['closed'];
+		if ( JsPromise::PENDING !== $closed->state ) {
+			return; }
+		if ( ! $rejected ) {
+			$closed->resolve( JsUndefined::Value );
+			return; }
+		$closed->reject( $reason );
+		$closed->then( null, null, false );
 	}
 
 	public function call( string $method, array $args ): mixed {

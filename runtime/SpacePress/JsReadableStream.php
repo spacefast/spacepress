@@ -35,6 +35,8 @@ final class JsReadableStream {
 	private ?JsPromise $closed   = null;
 	private JsObject $controller;
 	private mixed $source;
+	private ?\Closure $pull            = null;
+	private ?\Closure $cancel_callback = null;
 	private int|float $highWaterMark; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	/** Readable and writable streams observe strategy getters in different orders. */
@@ -65,15 +67,17 @@ final class JsReadableStream {
 		$this->source        = JsUndefined::Value === $source ? new JsObject() : $source;
 		$this->highWaterMark = self::high_water_mark( $this->source, $strategy, false ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 
-		$this->controller = new JsObject(
+		$this->controller      = new JsObject(
 			array(
 				'enqueue' => fn ( mixed $chunk = JsUndefined::Value ) => $this->enqueue( $chunk ),
 				'close'   => fn () => $this->request_close(),
 				'error'   => fn ( mixed $e = JsUndefined::Value ) => $this->error( $e ),
 			)
 		);
-		$start            = $this->source_method( 'start' );
-		$started          = null === $start ? JsUndefined::Value : $this->call_source( $start, array( $this->controller ) );
+		$start                 = $this->source_method( 'start' );
+		$this->pull            = $this->source_method( 'pull' );
+		$this->cancel_callback = $this->source_method( 'cancel' );
+		$started               = null === $start ? JsUndefined::Value : $this->call_source( $start, array( $this->controller ) );
 		JsPromise::from( $started )->then(
 			function (): JsUndefined {
 				$this->started = true;
@@ -148,7 +152,7 @@ final class JsReadableStream {
 
 	private function source_method( string $name ): ?\Closure {
 		$method = Js::dynamicGet( $this->source, $name );
-		if ( Js::isNullish( $method ) ) {
+		if ( ! Js::truthy( $method ) ) {
 			return null; }
 		if ( ! $method instanceof \Closure ) {
 			throw new JsError( "ReadableStream source $name is not a function", 'TypeError' ); }
@@ -236,7 +240,7 @@ final class JsReadableStream {
 		if ( $this->pulling ) {
 			$this->pullAgain = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return; }
-		$pull = $this->source_method( 'pull' );
+		$pull = $this->pull;
 		if ( null === $pull ) {
 			return; }
 		$this->pulling = true;
@@ -286,7 +290,7 @@ final class JsReadableStream {
 		$this->queue          = array();
 		$this->closeRequested = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		$this->finish_close();
-		$cancel = $this->source_method( 'cancel' );
+		$cancel = $this->cancel_callback;
 		$result = null === $cancel ? JsUndefined::Value : $this->call_source( $cancel, array( $reason ) );
 		return JsPromise::from( $result )->then( static fn () => JsUndefined::Value );
 	}

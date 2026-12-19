@@ -80,17 +80,28 @@ fi
 # and CLI OPcache file cache once before fanning out so parallel workers never race
 # to unzip archives or repeat wp_install() + password hashing.
 logdir=$(mktemp -d)
-basedir=$(mktemp -d)
-opcachedir=""
-if "$PHP" -m 2>/dev/null | grep -qi 'opcache'; then
-  opcachedir=$(mktemp -d)
-  export SP_PHP_OPCACHE_DIR="$opcachedir"
-  PHP_ARGS=(-d opcache.enable_cli=1 -d opcache.validate_timestamps=1 -d opcache.revalidate_freq=0 -d "opcache.file_cache=${opcachedir}")
+basedir=""
+owned_opcachedir=""
+if [ -z "${SP_PHP_OPCACHE_DIR:-}" ] && "$PHP" -m 2>/dev/null | grep -qi 'opcache'; then
+  owned_opcachedir=$(mktemp -d)
+  export SP_PHP_OPCACHE_DIR="$owned_opcachedir"
+  PHP_ARGS=(-d opcache.enable_cli=1 -d opcache.validate_timestamps=1 -d opcache.revalidate_freq=0 -d "opcache.file_cache=${owned_opcachedir}")
 fi
-trap 'rm -rf "$logdir" "$basedir" ${opcachedir:+"$opcachedir"}' EXIT
+trap 'rm -rf "$logdir" ${basedir:+"$basedir"} ${owned_opcachedir:+"$owned_opcachedir"}' EXIT
 
-run_php -d memory_limit=512M wp.php make-base "$basedir"
-export SP_WP_BASE_TEMPLATE="$basedir"
+needs_wp=false
+for s in "${suites[@]}"; do
+  case "$s" in
+    js|env|fetch|crypto|query|schema|field_validation|sql|images|boundary|bigint|brand_upgrade_cron|content_blocks|three_tier_frontend) ;;
+    *) needs_wp=true; break ;;
+  esac
+done
+
+if [ "$needs_wp" = true ]; then
+  basedir=$(mktemp -d)
+  run_php -d memory_limit=512M wp.php make-base "$basedir"
+  export SP_WP_BASE_TEMPLATE="$basedir"
+fi
 
 declare -A pids=()
 status=0

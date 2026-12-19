@@ -27,12 +27,16 @@ if ( PHP_VERSION_ID >= 80300 && $count > 0 ) {
 		$out = array();
 		exec( escapeshellarg( PHP_BINARY ) . ' -l ' . implode( ' ', array_map( 'escapeshellarg', $chunk ) ) . ' 2>&1', $out, $code );
 		if ( 0 !== $code ) {
+			$before = count( $bad );
 			foreach ( $chunk as $path ) {
 				$per = array();
 				exec( escapeshellarg( PHP_BINARY ) . ' -l ' . escapeshellarg( $path ) . ' 2>&1', $per, $perCode );
 				if ( 0 !== $perCode ) {
 					$bad[] = substr( $path, strlen( $root ) + 1 ) . ': ' . implode( ' ', $per );
 				}
+			}
+			if ( count( $bad ) === $before ) {
+				$bad[] = "batch php -l exited $code: " . implode( ' ', $out );
 			}
 		}
 	}

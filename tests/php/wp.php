@@ -196,7 +196,7 @@ PHP
 		$baseTemplate = wpBaseTemplate( $core, $activate );
 		if ( null !== $baseTemplate ) {
 			// Clone the pre-installed WordPress SQLite database and patch site URL + active plugins directly,
-			// avoiding a redundant child PHP boot, wp_install(), and 8x bcrypt password hashing per suite.
+			// avoiding repeated wp_install() and 8x default-user bcrypt password hashing per suite.
 			copy( $baseTemplate['sqlite'], "$dir/content/database/wp.sqlite" );
 			$activeFiles = array_map(
 				static fn ( string $slug ): string => 'sqlite-database-integration' === $slug ? 'sqlite-database-integration/load.php' : "$slug/$slug.php",
@@ -214,6 +214,22 @@ PHP
 			$pdo  = null;
 			$site->users     = $baseTemplate['users'];
 			$site->passwords = $baseTemplate['passwords'];
+			$extraUsers      = array_diff_key( $users, $site->users );
+			if ( array() !== $extraUsers ) {
+				// Insert fixture-specific users in a WP_INSTALLING child so plugins and mu-plugins
+				// see them from initial boot without firing runtime user_register hooks prematurely.
+				$out = array();
+				exec( wpPhpCommand() . ' ' . escapeshellarg( __FILE__ ) . ' add-users ' . escapeshellarg( $dir ) . ' ' . escapeshellarg( json_encode( $extraUsers, JSON_THROW_ON_ERROR ) ) . ' 2>&1', $out, $code );
+				if ( 0 !== $code ) {
+					throw new RuntimeException( "WordPress fixture user setup failed:\n" . implode( "\n", $out ) );
+				}
+				$added = json_decode( (string) end( $out ), true );
+				if ( ! is_array( $added ) ) {
+					throw new RuntimeException( "WordPress fixture user setup printed no result:\n" . implode( "\n", $out ) );
+				}
+				$site->users     += $added['users'];
+				$site->passwords += $added['passwords'];
+			}
 			$site->load( $core, $fixture );
 			// Preserve WordPress's plugin file and header prerequisite checks that activate_plugin() enforces.
 			foreach ( $activeFiles as $pluginFile ) {
@@ -225,27 +241,6 @@ PHP
 				if ( $requirements instanceof WP_Error ) {
 					throw new RuntimeException( "activating $pluginFile: " . $requirements->get_error_message() );
 				}
-			}
-			// Insert any fixture-specific users beyond admin/editor/author/subscriber in-process.
-			foreach ( $users as $name => $role ) {
-				if ( isset( $site->users[ $name ] ) ) {
-					continue;
-				}
-				$id = wp_insert_user(
-					array(
-						'user_login'   => $name,
-						'user_pass'    => "spacepress-test-$name",
-						'user_email'   => "$name@example.test",
-						'display_name' => $name,
-						'role'         => 'admin' === $role ? 'administrator' : $role,
-					)
-				);
-				if ( $id instanceof WP_Error ) {
-					throw new RuntimeException( $id->get_error_message() );
-				}
-				$site->users[ $name ] = (int) $id;
-				[$password]           = WP_Application_Passwords::create_new_application_password( (int) $id, array( 'name' => 'first tests' ) );
-				$site->passwords[ $name ] = "$name:$password";
 			}
 			$site->loaded = true;
 
@@ -282,6 +277,7 @@ PHP
 		$repo       = dirname( __DIR__, 2 );
 		$site       = new self( $dir );
 		$saved      = json_decode( (string) file_get_contents( "$dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
+		$saved['staticRoots'] = array_values( array_unique( array( ...( $saved['staticRoots'] ?? array() ), "$repo/runtime", wpCache() ) ) );
 		$site->port = (int) parse_url( $saved['url'], PHP_URL_PORT );
 		$site->base = (string) ( $saved['base'] ?? '' );
 		$site->runtimePlugin( $repo, $fixture );
@@ -1148,10 +1144,14 @@ function wpBaseTemplate( string $core, array $activate ): ?array {
 	);
 }
 
-/** Copy a tree, preserving symlinks so copying from a linked test site stays fast. */
+/** Copy a tree, preserving symlinks as absolute targets so copying from a linked test site stays fast. */
 function wpCopy( string $from, string $to, array $skip = array() ): void {
 	if ( is_link( $from ) && array() === $skip ) {
-		symlink( (string) readlink( $from ), $to );
+		$parent = dirname( $to );
+		if ( ! is_dir( $parent ) ) {
+			mkdir( $parent, 0777, true );
+		}
+		symlink( realpath( $from ) ?: (string) readlink( $from ), $to );
 		return;
 	}
 	mkdir( $to, 0777, true );
@@ -1165,7 +1165,7 @@ function wpCopy( string $from, string $to, array $skip = array() ): void {
 	foreach ( $it as $file ) {
 		$dest = $to . '/' . substr( $file->getPathname(), strlen( $from ) + 1 );
 		if ( $file->isLink() ) {
-			symlink( (string) readlink( $file->getPathname() ), $dest );
+			symlink( realpath( $file->getPathname() ) ?: (string) readlink( $file->getPathname() ), $dest );
 		} elseif ( $file->isDir() ) {
 			@mkdir( $dest, 0777, true );
 		} else {
@@ -1394,6 +1394,44 @@ if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __F
 		)
 	);
 	exec( 'rm -rf ' . escapeshellarg( $dir ) );
+	exit( 0 );
+}
+
+// ================================================================ add-users: add fixture-specific users before boot
+
+if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __FILE__ && ( $argv[1] ?? '' ) === 'add-users' ) {
+	$dir        = $argv[2];
+	$extraUsers = json_decode( $argv[3], true, 512, JSON_THROW_ON_ERROR );
+	$site       = json_decode( (string) file_get_contents( "$dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
+	wpDefine( $dir, $site['url'] );
+	define( 'WP_INSTALLING', true );
+	require_once ABSPATH . 'wp-settings.php';
+	$users     = array();
+	$passwords = array();
+	foreach ( $extraUsers as $name => $role ) {
+		$id = wp_insert_user(
+			array(
+				'user_login'   => $name,
+				'user_pass'    => "spacepress-test-$name",
+				'user_email'   => "$name@example.test",
+				'display_name' => $name,
+				'role'         => 'admin' === $role ? 'administrator' : $role,
+			)
+		);
+		if ( $id instanceof WP_Error ) {
+			fwrite( STDERR, $id->get_error_message() . "\n" );
+			exit( 1 );
+		}
+		$users[ $name ]     = (int) $id;
+		[$password]         = WP_Application_Passwords::create_new_application_password( (int) $id, array( 'name' => 'first tests' ) );
+		$passwords[ $name ] = "$name:$password";
+	}
+	echo json_encode(
+		array(
+			'users'     => $users,
+			'passwords' => $passwords,
+		)
+	), "\n";
 	exit( 0 );
 }
 

@@ -58,8 +58,9 @@ async function worker() {
       await execFileAsync(binary, ["check", dir], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
       results[index] = { line: `ok    ${rel}` };
     } catch (error) {
+      const detail = `${error.stdout ?? ""}${error.stderr ?? ""}`.trim() || error.message || String(error);
       results[index] = {
-        line: `FAIL  ${rel}\n      ${`${error.stdout ?? ""}${error.stderr ?? ""}`.trim().replace(/\n/g, "\n      ")}`,
+        line: `FAIL  ${rel}\n      ${detail.replace(/\n/g, "\n      ")}`,
         failure: `${rel} does not compile`,
       };
     }

@@ -275,7 +275,7 @@ final class Organizations {
 					}
 					if ( 'owner' === $member['role'] && 'owner' !== $role ) {
 						$owners = $this->db->rows(
-							"SELECT wp_user_id FROM {$this->db->prefix}members WHERE organization_id=%s AND role='owner' FOR UPDATE",
+							"SELECT wp_user_id FROM {$this->db->prefix}members WHERE organization_id=%s AND role='owner' LIMIT 2 FOR UPDATE",
 							$org,
 						);
 						if ( count( $owners ) < 2 ) {

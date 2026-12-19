@@ -50,6 +50,28 @@ final class Store implements \SpacePress\Store {
 			$core = match ( $name ) {
 				'id' => '{a}.ID', 'name' => '{a}.post_title', 'slug' => '{a}.post_name', 'description' => '{a}.post_content', 'shortDescription' => '{a}.post_excerpt', 'status' => $order ? "REPLACE({a}.post_status, 'wc-', '')" : "CASE {a}.post_status WHEN 'publish' THEN 'published' WHEN 'future' THEN 'scheduled' ELSE {a}.post_status END", 'createdAt' => $this->dialect()->isoTimestamp( '{a}.post_date_gmt' ), 'updatedAt' => $this->dialect()->isoTimestamp( '{a}.post_modified_gmt' ), default => null };
 			if ( null !== $core ) {
+				if ( 'status' === $name && ! $order ) {
+					$refs[ $name ] = new ColumnRef(
+						$core,
+						'',
+						'',
+						'scalar',
+						'',
+						'',
+						array(
+							'col'  => '{a}.post_status',
+							'map'  => array(
+								'published' => 'publish',
+								'scheduled' => 'future',
+								'draft'     => 'draft',
+								'pending'   => 'pending',
+								'private'   => 'private',
+							),
+							'else' => null,
+						),
+					);
+					continue;
+				}
 				$refs[ $name ] = new ColumnRef( $core, '', '', 'scalar' );
 				continue; }
 			$authored = ! $order && ( $col['commerceMeta'] ?? false );
@@ -90,9 +112,13 @@ final class Store implements \SpacePress\Store {
 	public function select( string $collection, array $q ): array {
 		$spec = $this->schema->collection( $collection );
 		$rows = $this->db->run( $q['sql'], $q['params'] );
-		if ( 'product' === $spec['commerce'] && count( $rows ) > 1 ) {
-			// wc_get_product() primes one product at a time (posts, terms, meta: three reads each).
-			_prime_post_caches( array_map( 'intval', array_column( $rows, 'id' ) ) );
+		if ( count( $rows ) > 1 && in_array( $spec['commerce'] ?? '', array( 'product', 'order' ), true ) ) {
+			// wc_get_product() and wc_get_order() prime one post at a time (posts, terms, meta).
+			_prime_post_caches(
+				array_map( 'intval', array_column( $rows, 'id' ) ),
+				'product' === $spec['commerce'],
+				true
+			);
 		}
 		foreach ( $rows as &$row ) {
 			if ( ! isset( $row['id'] ) ) {

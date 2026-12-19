@@ -439,12 +439,18 @@ final class Index {
 		$table = Storage::table();
 		$match = Storage::match( $terms );
 		$in    = implode( ', ', array_fill( 0, count( $fields ), '?' ) );
-		// Every term in some readable field of the row (one EXISTS per term), so a term found only in
-		// a hidden field never qualifies a row.
-		$sql    = array();
-		$params = array();
+		// Every term in some readable field of the row, so a term found only in a hidden field never
+		// qualifies a row. On MySQL, use a non-correlated `IN` subquery so the optimizer can drive
+		// from the FULLTEXT index on `sp__search.body` instead of scanning the outer table first.
+		$sql        = array();
+		$params     = array();
+		$translated = Storage::translated();
 		foreach ( $match as [$condition, $values] ) {
-			$sql[] = "EXISTS (SELECT 1 FROM $table s WHERE s.`kind` = ? AND " . Storage::itemIs( $key ) . " AND s.`field` IN ($in) AND $condition)";
+			if ( $translated ) {
+				$sql[] = "EXISTS (SELECT 1 FROM $table s WHERE s.`kind` = ? AND " . Storage::itemIs( $key ) . " AND s.`field` IN ($in) AND $condition)";
+			} else {
+				$sql[] = "CAST($key AS BINARY) IN (SELECT s.`item` FROM $table s WHERE s.`kind` = ? AND s.`field` IN ($in) AND $condition)";
+			}
 			array_push( $params, Storage::bytes( $collection ), ...array_map( Storage::bytes( ... ), $fields ), ...$values );
 		}
 

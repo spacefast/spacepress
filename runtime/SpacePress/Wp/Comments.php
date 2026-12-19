@@ -277,14 +277,18 @@ final class Comments {
 			'none' => 1,
 			'all' => 0,
 			// first-time: held until one of the commenter's comments has been approved anywhere on the site.
-			default => $user_id > 0 && get_comments(
-				array(
-					'user_id' => $user_id,
-					'status'  => 'approve',
-					'count'   => true,
-					'number'  => 1,
+			default => $user_id > 0 && ! empty(
+				get_comments(
+					array(
+						'user_id'                   => $user_id,
+						'status'                    => 'approve',
+						'fields'                    => 'ids',
+						'number'                    => 1,
+						'no_found_rows'             => true,
+						'update_comment_meta_cache' => false,
+					)
 				)
-			) > 0 ? 1 : 0,
+			) ? 1 : 0,
 		};
 	}
 

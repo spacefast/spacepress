@@ -17,9 +17,10 @@ use SpacePress\Identity\Protocol\OAuthError;
  */
 final class OAuth {
 
-	public const ACCESS_TTL  = 300;
-	public const REFRESH_TTL = 2592000;
-	private const SCOPES     = array( 'openid', 'profile', 'email' );
+	public const ACCESS_TTL          = 300;
+	public const REFRESH_TTL         = 2592000;
+	public const ORIGINS_CACHE_GROUP = 'sp_identity_origins';
+	private const SCOPES             = array( 'openid', 'profile', 'email' );
 
 	private AuthCode $codes;
 
@@ -499,12 +500,33 @@ final class OAuth {
 		if ( '' === $origin || self::origin( $origin ) !== $origin ) {
 			return false;
 		}
-		foreach ( $db->rows( "SELECT origins FROM {$db->prefix}applications WHERE enabled=1" ) as $row ) {
-			if ( in_array( $origin, json_decode( $row['origins'], true ) ?: array(), true ) ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-				return true;
+		$cache_key = 'enabled:' . $db->prefix;
+		if ( ! $db->inTransaction() ) {
+			$cached = wp_cache_get( $cache_key, self::ORIGINS_CACHE_GROUP, false, $found );
+			if ( $found && is_array( $cached ) ) {
+				return isset( $cached[ $origin ] );
 			}
 		}
-		return false;
+		$allowed = array();
+		foreach ( $db->rows( "SELECT origins FROM {$db->prefix}applications WHERE enabled=1" ) as $row ) {
+			foreach ( json_decode( $row['origins'], true ) ?: array() as $item ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+				if ( is_string( $item ) && '' !== $item ) {
+					$allowed[ $item ] = true;
+				}
+			}
+		}
+		if ( ! $db->inTransaction() ) {
+			wp_cache_set( $cache_key, $allowed, self::ORIGINS_CACHE_GROUP, 300 );
+		}
+		return isset( $allowed[ $origin ] );
+	}
+
+	/** Invalidate cached enabled application origins after application changes. */
+	public static function invalidateAllowedOrigins( ?string $prefix = null ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Identity camelCase helper naming.
+		$resolved = $prefix ?? ( isset( Plugin::$db ) ? Plugin::$db->prefix : '' );
+		if ( '' !== $resolved ) {
+			wp_cache_delete( 'enabled:' . $resolved, self::ORIGINS_CACHE_GROUP );
+		}
 	}
 
 	private function client( string $id, bool $enabled = true ): ?array {

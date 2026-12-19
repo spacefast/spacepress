@@ -39,6 +39,11 @@ final class Sitemap {
 	public const PAGES = 'app-pages';
 	/** The option that records each sub-sitemap's file count, for purges. */
 	private const PAGES_SEEN = 'sp_sitemap_pages';
+	/** Chunk size when streaming a kind whose URLs require PHP-level filtering. */
+	private const CHUNK_SIZE = 500;
+	/** @var array<int, array<string, int>> final sub-sitemap page counts observed in this request, keyed by blog ID and flushed once at shutdown */
+	private static array $counted     = array();
+	private static bool $flush_hooked = false;
 
 	public static function register( Plugin $plugin ): void {
 		if ( $plugin->schema->frontend() === false ) {
@@ -81,19 +86,28 @@ final class Sitemap {
 					return $entry;
 				}
 				unset( $entry['lastmod'] );
-				$latest = get_posts(
-					array(
-						'post_type'        => 'post',
-						'post_status'      => 'publish',
-						'has_password'     => false,
-						'numberposts'      => 1,
-						'orderby'          => 'modified',
-						'order'            => 'DESC',
-						'suppress_filters' => false,
-					)
-				);
-				if ( array() !== $latest ) {
-					$entry['lastmod'] = (string) wp_date( DATE_W3C, (int) strtotime( $latest[0]->post_modified_gmt . ' UTC' ) );
+				$last_changed = wp_cache_get_last_changed( 'posts' );
+				$cache_key    = 'sp_sitemap_front_lastmod:' . $last_changed;
+				$modified_gmt = wp_cache_get( $cache_key, 'posts' );
+				if ( false === $modified_gmt ) {
+					$latest       = get_posts(
+						array(
+							'post_type'              => 'post',
+							'post_status'            => 'publish',
+							'has_password'           => false,
+							'numberposts'            => 1,
+							'orderby'                => 'modified',
+							'order'                  => 'DESC',
+							'suppress_filters'       => false,
+							'update_post_meta_cache' => false,
+							'update_post_term_cache' => false,
+						)
+					);
+					$modified_gmt = array() !== $latest ? (string) $latest[0]->post_modified_gmt : '';
+					wp_cache_set( $cache_key, $modified_gmt, 'posts', 5 * MINUTE_IN_SECONDS );
+				}
+				if ( is_string( $modified_gmt ) && '' !== $modified_gmt ) {
+					$entry['lastmod'] = (string) wp_date( DATE_W3C, (int) strtotime( $modified_gmt . ' UTC' ) );
 				}
 
 				return $entry;
@@ -101,13 +115,12 @@ final class Sitemap {
 			0
 		);
 		// Each core sub-sitemap's file count, for purges ({@see files()}).
-		// The index lists every file of every sub-sitemap, so its last entry per sub-sitemap is the count.
-		$counted = array();
+		// Accumulate across all index entries and persist at most once at shutdown if changed.
 		add_filter(
 			'wp_sitemaps_index_entry',
-			static function ( mixed $entry, string $provider, string $subtype, int $page ) use ( &$counted ): mixed {
-				$counted[ "$provider:$subtype" ] = max( $counted[ "$provider:$subtype" ] ?? 0, $page );
-				self::remember( $provider, $subtype, $counted[ "$provider:$subtype" ] );
+			static function ( mixed $entry, string $provider, string $subtype, int $page ): mixed {
+				$blog_id = (int) get_current_blog_id();
+				self::remember( $provider, $subtype, max( self::$counted[ $blog_id ][ "$provider:$subtype" ] ?? 0, $page ) );
 
 				return $entry;
 			},
@@ -198,9 +211,15 @@ final class Sitemap {
 
 	/** @return list<string> the index and files 1..n+1 of one sub-sitemap, n as last recorded */
 	private static function files( string $provider, string $subtype ): array {
-		$seen = get_option( self::PAGES_SEEN, array() );
-		$n    = is_array( $seen ) ? (int) ( $seen[ "$provider:$subtype" ] ?? 1 ) : 1;
-		$out  = array( (string) get_sitemap_url( 'index' ) );
+		$key     = "$provider:$subtype";
+		$blog_id = (int) get_current_blog_id();
+		if ( isset( self::$counted[ $blog_id ][ $key ] ) ) {
+			$n = self::$counted[ $blog_id ][ $key ];
+		} else {
+			$seen = get_option( self::PAGES_SEEN, array() );
+			$n    = is_array( $seen ) ? (int) ( $seen[ $key ] ?? 1 ) : 1;
+		}
+		$out = array( (string) get_sitemap_url( 'index' ) );
 		for ( $page = 1; $page <= $n + 1; $page++ ) {
 			$out[] = (string) get_sitemap_url( $provider, $subtype, $page );
 		}
@@ -208,13 +227,47 @@ final class Sitemap {
 		return $out;
 	}
 
-	/** Records how many files a sub-sitemap has, when a request finds it changed. */
+	/** Records how many files a sub-sitemap has in memory and flushes once at shutdown if changed. */
 	private static function remember( string $provider, string $subtype, int $pages ): void {
-		$seen = get_option( self::PAGES_SEEN, array() );
-		$seen = is_array( $seen ) ? $seen : array();
-		if ( ( $seen[ "$provider:$subtype" ] ?? null ) !== $pages ) {
-			$seen[ "$provider:$subtype" ] = $pages;
-			update_option( self::PAGES_SEEN, $seen, false );
+		self::$counted[ (int) get_current_blog_id() ][ "$provider:$subtype" ] = $pages;
+		if ( ! self::$flush_hooked ) {
+			self::$flush_hooked = true;
+			add_action( 'shutdown', array( self::class, 'flushRemembered' ) );
+		}
+	}
+
+	/** Persists observed sub-sitemap page counts once per request, only when a final count differs. */
+	public static function flushRemembered(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Sitemap camelCase public API.
+		if ( array() === self::$counted ) {
+			return;
+		}
+		$pending       = self::$counted;
+		self::$counted = array();
+		$current_blog  = (int) get_current_blog_id();
+		$multisite     = is_multisite();
+		foreach ( $pending as $blog_id => $entries ) {
+			$switched = $multisite && $blog_id !== $current_blog && function_exists( 'switch_to_blog' );
+			if ( $switched ) {
+				switch_to_blog( $blog_id );
+			}
+			try {
+				$seen    = get_option( self::PAGES_SEEN, array() );
+				$seen    = is_array( $seen ) ? $seen : array();
+				$changed = false;
+				foreach ( $entries as $key => $pages ) {
+					if ( ( $seen[ $key ] ?? null ) !== $pages ) {
+						$seen[ $key ] = $pages;
+						$changed      = true;
+					}
+				}
+				if ( $changed ) {
+					update_option( self::PAGES_SEEN, $seen, false );
+				}
+			} finally {
+				if ( $switched ) {
+					restore_current_blog();
+				}
+			}
 		}
 	}
 
@@ -276,7 +329,7 @@ final class Sitemap {
 		if ( null === $kind ) {
 			return 0;
 		}
-		$count = count( isset( $kind['kind'] ) ? self::listed( $plugin, $kind['kind'] ) : self::appPages( $plugin ) );
+		$count = isset( $kind['kind'] ) ? self::count_listed( $plugin, $kind['kind'] ) : count( self::appPages( $plugin ) );
 		$pages = (int) ceil( $count / wp_sitemaps_get_max_urls( self::NAME ) );
 		self::remember( self::NAME, $subtype, $pages );
 
@@ -294,7 +347,9 @@ final class Sitemap {
 			return array();
 		}
 		$max     = wp_sitemaps_get_max_urls( self::NAME );
-		$entries = array_slice( isset( $kind['kind'] ) ? self::entries( $plugin, $kind['kind'] ) : self::appPages( $plugin ), ( $page - 1 ) * $max, $max );
+		$entries = isset( $kind['kind'] )
+			? self::entries_page( $plugin, $kind['kind'], $page, $max )
+			: array_slice( self::appPages( $plugin ), ( $page - 1 ) * $max, $max );
 		$out     = array();
 		foreach ( $entries as $entry ) {
 			/**
@@ -328,6 +383,30 @@ final class Sitemap {
 
 			return $args;
 		}
+		if ( \SpacePress\Extensions::constraintReadsSafe() ) {
+			$clauses = CoreAccess::userClauses( $collection, 'read', new Viewer( null ) );
+			if ( false === $clauses ) {
+				$args['include'] = array( 0 );
+
+				return $args;
+			}
+			if ( null === $clauses ) {
+				return $args;
+			}
+			$token                   = SpacePressQuery::token();
+			$args['sp_clause_token'] = $token;
+			$conn                    = $plugin->connection();
+			$apply                   = static function ( \WP_User_Query $query ) use ( $token, $clauses, $conn, &$apply ): void {
+				if ( ( $query->query_vars['sp_clause_token'] ?? null ) !== $token ) {
+					return;
+				}
+				remove_action( 'pre_user_query', $apply, PHP_INT_MAX );
+				SpacePressQuery::applyUserQuery( $query, $clauses, $conn );
+			};
+			add_action( 'pre_user_query', $apply, PHP_INT_MAX );
+
+			return $args;
+		}
 		try {
 			$keys = $plugin->db()->permittedKeys( $collection, 'read', new Viewer( null ) );
 		} catch ( \SpacePress\HttpError ) {
@@ -348,6 +427,213 @@ final class Sitemap {
 	private static array $listed = array();
 
 	/**
+	 * True when every eligibility check for `$kind` can be enforced directly in SQL (no hierarchy,
+	 * no custom field/term/root URL placeholders, no localized read extensions, and no guarded app routes).
+	 */
+	private static function can_page_in_sql( Plugin $plugin, string $kind, array $spec ): bool {
+		if ( ! \SpacePress\Extensions::constraintReadsSafe()
+			|| \SpacePress\Locale\Module::localized( $kind )
+			|| ( $spec['hierarchical'] ?? false )
+			|| ! is_string( $spec['url'] ?? null ) ) {
+			return false;
+		}
+		$segments = explode( '/', trim( $spec['url'], '/' ) );
+		if ( array() === $segments || str_starts_with( $segments[0], ':' ) ) {
+			return false;
+		}
+		foreach ( $segments as $segment ) {
+			if ( str_starts_with( $segment, ':' ) && ! in_array( $segment, array( ':slug', ':id', ':year', ':month', ':day' ), true ) ) {
+				return false;
+			}
+		}
+		if ( null !== AppRouter::instance() ) {
+			foreach ( $plugin->schema->app()['routes'] ?? array() as $route ) {
+				if ( array() !== ( $route['guards'] ?? array() ) ) {
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Build the SQL FROM/JOIN/WHERE fragment for direct SQL sitemap counting and paging on `$kind`.
+	 * Returns null when the visitor is denied outright.
+	 *
+	 * @return ?array{join: string, where: string}
+	 */
+	private static function sql_scope( Plugin $plugin, string $kind, array $spec ): ?array {
+		$visitor = new Viewer( null );
+		if ( ! KindUrls::patternReadable( $spec, $visitor ) ) {
+			return null;
+		}
+		$clauses = CoreAccess::postClauses( $kind, 'read', $visitor );
+		if ( false === $clauses ) {
+			return null;
+		}
+		$conn     = $plugin->connection();
+		$wpdb     = $conn->wpdb();
+		$type     = (string) $spec['wp']['postType'];
+		$segments = explode( '/', trim( (string) $spec['url'], '/' ) );
+		$where    = $wpdb->prepare( " WHERE {$wpdb->posts}.post_type = %s AND {$wpdb->posts}.post_status = 'publish' AND {$wpdb->posts}.post_password = ''", $type );
+		if ( in_array( ':slug', $segments, true ) ) {
+			$where .= " AND {$wpdb->posts}.post_name <> ''";
+		}
+		$join = '';
+		if ( is_array( $clauses ) ) {
+			$merged = SpacePressQuery::applyPostClauses(
+				array(
+					'join'  => '',
+					'where' => '',
+				),
+				$clauses,
+				$conn
+			);
+			$join  .= (string) ( $merged['join'] ?? '' );
+			$where .= (string) ( $merged['where'] ?? '' );
+		}
+
+		return array(
+			'join'  => $join,
+			'where' => $where,
+		);
+	}
+
+	/** Count listed items for `$kind` via SQL COUNT(*) when safe, else bounded chunked scan. */
+	private static function count_listed( Plugin $plugin, string $kind ): int {
+		if ( isset( self::$listed[ $kind ] ) ) {
+			return count( self::$listed[ $kind ] );
+		}
+		$spec = $plugin->schema->collection( $kind );
+		if ( self::can_page_in_sql( $plugin, $kind, $spec ) ) {
+			$scope = self::sql_scope( $plugin, $kind, $spec );
+			if ( null === $scope ) {
+				return 0;
+			}
+			$wpdb = $plugin->connection()->wpdb();
+
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name and clauses are built internally.
+			return (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$wpdb->posts}`{$scope['join']}{$scope['where']}" );
+		}
+
+		return count( self::listed( $plugin, $kind ) );
+	}
+
+	/**
+	 * Fetch one page of listed post IDs for `$kind` in `$pk ASC` order, priming caches only for
+	 * the page (or each bounded chunk during fallback).
+	 *
+	 * @return list<int>
+	 */
+	private static function page_ids( Plugin $plugin, string $kind, int $page, int $max ): array {
+		$offset = ( $page - 1 ) * $max;
+		if ( isset( self::$listed[ $kind ] ) ) {
+			$slice = array_slice( self::$listed[ $kind ], $offset, $max );
+			self::prime_ids( $kind, $slice );
+
+			return $slice;
+		}
+		$spec = $plugin->schema->collection( $kind );
+		if ( self::can_page_in_sql( $plugin, $kind, $spec ) ) {
+			$scope = self::sql_scope( $plugin, $kind, $spec );
+			if ( null === $scope ) {
+				return array();
+			}
+			$wpdb = $plugin->connection()->wpdb();
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name and clauses are built internally.
+			$ids = array_map(
+				'intval',
+				$wpdb->get_col(
+					$wpdb->prepare(
+						"SELECT {$wpdb->posts}.ID FROM `{$wpdb->posts}`{$scope['join']}{$scope['where']} ORDER BY {$wpdb->posts}.ID ASC LIMIT %d OFFSET %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name and clauses are built internally.
+						$max,
+						$offset
+					)
+				)
+			);
+			self::prime_ids( $kind, $ids );
+
+			return $ids;
+		}
+		// General fallback: stream in bounded keyset chunks and stop as soon as page `$page` is filled.
+		$need  = $offset + $max;
+		$found = self::scan_listed( $plugin, $kind, $need );
+		$slice = array_slice( $found, $offset, $max );
+		self::prime_ids( $kind, $slice );
+
+		return $slice;
+	}
+
+	/** @param list<int> $ids */
+	private static function prime_ids( string $kind, array $ids ): void {
+		if ( array() === $ids ) {
+			return;
+		}
+		$urls = KindUrls::instance();
+		null === $urls ? _prime_post_caches( $ids, false, false ) : $urls->prime( $kind, $ids );
+	}
+
+	/**
+	 * Stream eligible post IDs for `$kind` in bounded keyset chunks (`$pk > $cursor`), stopping
+	 * once `$stop_at` eligible IDs have been collected (or null to collect all).
+	 *
+	 * @return list<int>
+	 */
+	private static function scan_listed( Plugin $plugin, string $kind, ?int $stop_at = null ): array {
+		$spec    = $plugin->schema->collection( $kind );
+		$pk      = $spec['primaryKey'];
+		$visitor = new Viewer( null );
+		if ( ! KindUrls::patternReadable( $spec, $visitor ) ) {
+			return array();
+		}
+		$locale = self::everyLocale( $plugin, $kind );
+		$cursor = 0;
+		$out    = array();
+		while ( true ) {
+			$opts = array(
+				'columns' => array( $pk => true ),
+				'orderBy' => array( $pk => 'asc' ),
+				'limit'   => self::CHUNK_SIZE,
+			) + $locale;
+			if ( $cursor > 0 ) {
+				$opts['where'] = array( $pk => array( 'gt' => $cursor ) );
+			}
+			try {
+				$rows = $plugin->db()->findMany( $kind, $opts, $visitor );
+			} catch ( \SpacePress\HttpError ) {
+				return array(); // the read rule refuses signed-out visitors outright
+			}
+			if ( array() === $rows ) {
+				break;
+			}
+			$ids    = array_map( static fn ( array $row ): int => (int) $row[ $pk ], $rows );
+			$cursor = (int) end( $ids );
+			self::prime_ids( $kind, $ids );
+			foreach ( $ids as $id ) {
+				$post = get_post( $id );
+				// A published page under one that isn't is as hidden as its parent, and has no URL.
+				if ( ! $post instanceof \WP_Post || 'publish' !== $post->post_status || '' !== $post->post_password || ! KindUrls::published( $post ) ) {
+					continue;
+				}
+				$path = KindUrls::instance()?->path( $kind, $post );
+				if ( null === $path || true === AppRouter::instance()?->guarded( $path, $post->post_type ) ) {
+					continue;
+				}
+				$out[] = $id;
+				if ( null !== $stop_at && count( $out ) >= $stop_at ) {
+					return $out;
+				}
+			}
+			if ( count( $rows ) < self::CHUNK_SIZE ) {
+				break;
+			}
+		}
+
+		return $out;
+	}
+
+	/**
 	 * The ids of a kind's items a signed-out visitor may open, by id: the one list a file's count,
 	 * its paging and its entries come from, so none of them can tell a hidden row is there.
 	 *
@@ -362,49 +648,14 @@ final class Sitemap {
 		if ( isset( self::$listed[ $kind ] ) ) {
 			return self::$listed[ $kind ];
 		}
-		$spec    = $plugin->schema->collection( $kind );
-		$pk      = $spec['primaryKey'];
-		$visitor = new Viewer( null );
-		if ( ! KindUrls::patternReadable( $spec, $visitor ) ) {
-			return self::$listed[ $kind ] = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
-		}
-		try {
-			$rows = $plugin->db()->findMany(
-				$kind,
-				array(
-					'columns' => array( $pk => true ),
-					'orderBy' => array( $pk => 'asc' ),
-				) + self::everyLocale( $plugin, $kind ),
-				$visitor
-			);
-		} catch ( \SpacePress\HttpError ) {
-			/* phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together. */ return self::$listed[ $kind ] = array(); // the read rule refuses signed-out visitors outright
-		}
-		$ids = array_map( static fn ( array $row ): int => (int) $row[ $pk ], $rows );
-		// The posts, and their meta when the kind's URL holds a field: one read each, not one per item.
-		$urls = KindUrls::instance();
-		null === $urls ? _prime_post_caches( $ids, false, false ) : $urls->prime( $kind, $ids );
-		$out = array();
-		foreach ( $ids as $id ) {
-			$post = get_post( $id );
-			// A published page under one that isn't is as hidden as its parent, and has no URL.
-			if ( ! $post instanceof \WP_Post || 'publish' !== $post->post_status || '' !== $post->post_password || ! KindUrls::published( $post ) ) {
-				continue;
-			}
-			$path = KindUrls::instance()?->path( $kind, $post );
-			if ( null === $path || AppRouter::instance()?->guarded( $path, $post->post_type ) === true ) {
-				continue;
-			}
-			$out[] = $id;
-		}
 
-		return self::$listed[ $kind ] = $out; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+		return self::$listed[ $kind ] = self::scan_listed( $plugin, $kind ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 	}
 
-	/** @return list<array{loc: string, lastmod: string}> the listed items' entries, in id order */
-	private static function entries( Plugin $plugin, string $kind ): array {
+	/** @return list<array{loc: string, lastmod: string}> one page of listed items' entries, in id order */
+	private static function entries_page( Plugin $plugin, string $kind, int $page, int $max ): array {
 		$out = array();
-		foreach ( self::listed( $plugin, $kind ) as $id ) {
+		foreach ( self::page_ids( $plugin, $kind, $page, $max ) as $id ) {
 			$post = get_post( $id );
 			if ( $post instanceof \WP_Post ) {
 				$out[] = array(

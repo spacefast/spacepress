@@ -92,7 +92,11 @@ function sp_admin_is_member( $user_id ) {
  * @return bool
  */
 function sp_admin_has_members() {
-	return array() !== get_users(
+	$cached = wp_cache_get( 'has_members', 'sp_admin_users', false, $found );
+	if ( $found && is_string( $cached ) ) {
+		return '1' === $cached;
+	}
+	$has_members = array() !== get_users(
 		array(
 			'meta_key'    => SP_ADMIN_MEMBER_META, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- one indexed lookup, one row.
 			'number'      => 1,
@@ -100,7 +104,31 @@ function sp_admin_has_members() {
 			'count_total' => false,
 		)
 	);
+	wp_cache_set( 'has_members', $has_members ? '1' : '0', 'sp_admin_users', HOUR_IN_SECONDS );
+	return $has_members;
 }
+
+/**
+ * Invalidate the cached `sp_admin_has_members()` result when member marker meta changes.
+ *
+ * @param mixed  $meta_id  Meta ID(s).
+ * @param int    $user_id  User ID.
+ * @param string $meta_key Meta key.
+ */
+function sp_admin_invalidate_has_members_cache( $meta_id, $user_id, $meta_key ) {
+	if ( SP_ADMIN_MEMBER_META === $meta_key ) {
+		wp_cache_delete( 'has_members', 'sp_admin_users' );
+	}
+}
+add_action( 'added_user_meta', 'sp_admin_invalidate_has_members_cache', 10, 3 );
+add_action( 'updated_user_meta', 'sp_admin_invalidate_has_members_cache', 10, 3 );
+add_action( 'deleted_user_meta', 'sp_admin_invalidate_has_members_cache', 10, 3 );
+add_action(
+	'deleted_user',
+	static function () {
+		wp_cache_delete( 'has_members', 'sp_admin_users' );
+	}
+);
 
 /**
  * The identity account status of a user, or null without SpacePress Identity.
@@ -112,8 +140,28 @@ function sp_admin_user_status( $user_id ) {
 	if ( ! class_exists( '\\SpacePress\\Identity\\Users' ) || ! isset( \SpacePress\Identity\Plugin::$accounts ) ) {
 		return null;
 	}
+	$uid = (int) $user_id;
+	if ( function_exists( 'sp_admin_rest_user_batch_state' ) ) {
+		$statuses = sp_admin_rest_user_batch_state( 'get_statuses' );
+		if ( null === $statuses ) {
+			$ids = sp_admin_rest_user_batch_state( 'ids' );
+			if ( ! empty( $ids ) ) {
+				try {
+					$statuses = sp_admin_rest_user_batch_state(
+						'set_statuses',
+						\SpacePress\Identity\Plugin::$accounts->statuses( $ids )
+					);
+				} catch ( \Throwable $e ) {
+					$statuses = null;
+				}
+			}
+		}
+		if ( is_array( $statuses ) && array_key_exists( $uid, $statuses ) ) {
+			return $statuses[ $uid ];
+		}
+	}
 	try {
-		return \SpacePress\Identity\Users::status( (int) $user_id );
+		return \SpacePress\Identity\Users::status( $uid );
 	} catch ( \Throwable $e ) {
 		return null;
 	}

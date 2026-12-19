@@ -83,7 +83,7 @@ final class WpMedia implements Media {
 		$file         = "LEFT JOIN `{$wpdb->postmeta}` {j} ON {j}.post_id = {a}.ID AND {j}.meta_key = '_wp_attached_file'";
 		$source       = new Source(
 			"`{$wpdb->posts}`",
-			"{a}.post_type = 'attachment'",
+			"{a}.post_type = 'attachment' AND {a}.post_status = 'inherit'",
 			array(
 				'id'        => new ColumnRef( '{a}.ID', '', '', 'scalar' ),
 				'filename'  => new ColumnRef( "SUBSTRING_INDEX({j}.meta_value, '/', -1)", $file, '', 'scalar' ),
@@ -350,19 +350,53 @@ final class WpMedia implements Media {
 		}
 		$path = (string) $moved['file'];
 		$this->db->onRollback( static fn () => @unlink( $path ) );
-		$id = $this->db->core(
-			static fn () => wp_insert_attachment(
-				array(
-					'post_mime_type' => (string) $moved['type'],
-					'post_title'     => sanitize_text_field( pathinfo( $name, PATHINFO_FILENAME ) ),
-					'post_status'    => 'inherit',
-					'post_author'    => $user['id'] ?? 0,
-				),
-				$path,
-				0,
-				true
-			)
-		);
+		// Avoid core's O(N) sequential `-2`, `-3`, ... slug loop on repeated attachment filenames.
+		$unique_slug = function ( mixed $override, string $slug, mixed $post_id, string $post_status, string $post_type ): mixed {
+			if ( null !== $override || 'attachment' !== $post_type || '' === $slug ) {
+				return $override;
+			}
+			global $wp_rewrite;
+			$feeds   = is_array( $wp_rewrite->feeds ?? null ) ? $wp_rewrite->feeds : array();
+			$pag_re  = '@^(' . preg_quote( (string) ( $wp_rewrite->pagination_base ?? 'page' ), '@' ) . ')?\d+$@';
+			$bad_raw = in_array( $slug, $feeds, true )
+				|| 'embed' === $slug
+				|| 1 === preg_match( $pag_re, $slug )
+				|| (bool) apply_filters( 'wp_unique_post_slug_is_bad_attachment_slug', false, $slug );
+			$wpdb    = $this->db->wpdb();
+			$pid     = (int) $post_id;
+			if ( ! $bad_raw && $this->db->run( "SELECT 1 FROM `{$wpdb->posts}` WHERE post_name = ? AND ID <> ? LIMIT 1", array( $slug, $pid ) ) === array() ) {
+				return $slug;
+			}
+			$base = function_exists( 'wp_truncate_slug' )
+				? wp_truncate_slug( $slug, 191 )
+				: ( function_exists( '_truncate_post_slug' ) ? _truncate_post_slug( $slug, 191 ) : mb_substr( $slug, 0, 191 ) );
+			for ( $attempt = 0; $attempt < 8; $attempt++ ) {
+				$candidate = $base . '-' . bin2hex( random_bytes( 4 ) );
+				if ( $this->db->run( "SELECT 1 FROM `{$wpdb->posts}` WHERE post_name = ? AND ID <> ? LIMIT 1", array( $candidate, $pid ) ) === array() ) {
+					return $candidate;
+				}
+			}
+
+			return null;
+		};
+		add_filter( 'pre_wp_unique_post_slug', $unique_slug, PHP_INT_MAX, 5 );
+		try {
+			$id = $this->db->core(
+				static fn () => wp_insert_attachment(
+					array(
+						'post_mime_type' => (string) $moved['type'],
+						'post_title'     => sanitize_text_field( pathinfo( $name, PATHINFO_FILENAME ) ),
+						'post_status'    => 'inherit',
+						'post_author'    => $user['id'] ?? 0,
+					),
+					$path,
+					0,
+					true
+				)
+			);
+		} finally {
+			remove_filter( 'pre_wp_unique_post_slug', $unique_slug, PHP_INT_MAX );
+		}
 		if ( $id instanceof \WP_Error ) {
 			throw new \RuntimeException( 'wp_insert_attachment failed: ' . $id->get_error_message() );
 		}

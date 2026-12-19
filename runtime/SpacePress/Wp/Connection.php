@@ -104,6 +104,12 @@ final class Connection {
 	private array $schema_cache = array();
 	/** @var array<string, ?string> per-connection latest schema migration cache, invalidated on DDL or sp__migrations writes */
 	private array $migration_cache = array();
+	/** Monotonic counter bumped whenever DDL invalidates cached schema metadata. */
+	private int $schema_gen = 0;
+	/** @var list<\Closure(): void> listeners notified when DDL invalidates schema caches */
+	private array $schema_invalidated = array();
+	/** Re-entrancy guard around `spacepress_slow_query` / `spacepress_slow_query_ms` hooks. */
+	private bool $recording_slow_query = false;
 
 	/** @param (\Closure(): void)|null $checkWriteStorage checks the app's MySQL storage before a transaction writes */
 	public function __construct( private readonly \wpdb $wpdb, private readonly ?\Closure $checkWriteStorage = null ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -179,6 +185,20 @@ final class Connection {
 	public function invalidateSchemaCache(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Connection method naming.
 		$this->schema_cache    = array();
 		$this->migration_cache = array();
+		++$this->schema_gen;
+		foreach ( $this->schema_invalidated as $listener ) {
+			$listener();
+		}
+	}
+
+	/** Monotonic DDL invalidation generation for caches keyed to this connection's schema state. */
+	public function schema_generation(): int {
+		return $this->schema_gen;
+	}
+
+	/** Register a listener invoked whenever DDL invalidates cached schema state. */
+	public function on_schema_invalidate( callable $listener ): void {
+		$this->schema_invalidated[] = $listener( ... );
 	}
 
 	/** Cached `information_schema.TABLES` check for this connection, invalidated automatically on DDL. */
@@ -446,6 +466,43 @@ final class Connection {
 		return preg_match( '/^\s*(?:SELECT|INSERT|UPDATE|DELETE|REPLACE)\b/i', $sql ) === 1;
 	}
 
+	/** Default slow-query telemetry threshold in milliseconds (`SPACEPRESS_SLOW_QUERY_MS` / `spacepress_slow_query_ms`). */
+	private const DEFAULT_SLOW_QUERY_MS = 500.0;
+
+	/**
+	 * Record query telemetry for executed statements. On MySQL (`$record_wpdb = true`), updates
+	 * `$wpdb->num_queries` and `SAVEQUERIES` (`$wpdb->queries`) so WPVIP / Query Monitor observe
+	 * prepared statements alongside `$wpdb->query()`. Emits `spacepress_slow_query` whenever a
+	 * statement meets or exceeds the slow-query threshold.
+	 */
+	private function record_query( string $sql, float $start, bool $record_wpdb ): void {
+		$elapsed = microtime( true ) - $start;
+		if ( $record_wpdb ) {
+			++$this->wpdb->num_queries;
+			if ( defined( 'SAVEQUERIES' ) && SAVEQUERIES ) {
+				if ( ! is_array( $this->wpdb->queries ) ) {
+					$this->wpdb->queries = array();
+				}
+				$caller                = function_exists( 'wp_debug_backtrace_summary' ) ? wp_debug_backtrace_summary() : '';
+				$this->wpdb->queries[] = array( $sql, $elapsed, $caller, $start, array() );
+			}
+		}
+		if ( ! $this->recording_slow_query && function_exists( 'do_action' ) ) {
+			$this->recording_slow_query = true;
+			try {
+				$threshold_ms = defined( 'SPACEPRESS_SLOW_QUERY_MS' ) ? (float) SPACEPRESS_SLOW_QUERY_MS : self::DEFAULT_SLOW_QUERY_MS;
+				if ( function_exists( 'has_filter' ) && has_filter( 'spacepress_slow_query_ms' ) ) {
+					$threshold_ms = (float) apply_filters( 'spacepress_slow_query_ms', $threshold_ms, $sql );
+				}
+				if ( $threshold_ms >= 0.0 && $elapsed >= ( $threshold_ms / 1000.0 ) ) {
+					do_action( 'spacepress_slow_query', $sql, $elapsed );
+				}
+			} finally {
+				$this->recording_slow_query = false;
+			}
+		}
+	}
+
 	/**
 	 * Execute a parameterized statement on `$mysqli` using a bounded per-connection LRU cache of
 	 * prepared `\mysqli_stmt` handles, cutting prepare round-trips on repeated SQL.
@@ -473,6 +530,7 @@ final class Connection {
 				$cached                           = true;
 			}
 		}
+		$start = microtime( true );
 		if ( null === $stmt ) {
 			$stmt = $mysqli->prepare( $sql );
 			if ( false === $stmt ) {
@@ -539,6 +597,8 @@ final class Connection {
 				throw $e;
 			}
 			throw new DbError( $e->getMessage(), (int) $e->getCode(), $e );
+		} finally {
+			$this->record_query( $sql, $start, true );
 		}
 		// Post-execution cleanup runs outside the execution try/catch so cleanup failures never
 		// turn a committed statement into a DbError.
@@ -676,10 +736,13 @@ final class Connection {
 			// key still holds: a constraint added over orphan rows fails as it does on MySQL.
 			return $this->alter_sqlite( $dbh, $dbh->get_sqlite_pdo(), $literal, $sql );
 		}
+		$start = microtime( true );
 		try {
 			$stmt = $dbh->query( $literal, \PDO::FETCH_ASSOC ); // phpcs:ignore WordPress.DB.RestrictedClasses.mysql__PDO -- The SQLite adapter uses PDO driver metadata.
 		} catch ( \PDOException $e ) {
 			throw self::sqlite_error( $e, $sql );
+		} finally {
+			$this->record_query( $sql, $start, false );
 		}
 
 		return $this->collect( $stmt, $sql );
@@ -1226,6 +1289,12 @@ final class Connection {
 				$table  = str_replace( '``', '`', $m[1] );
 				$column = str_replace( '``', '`', $m[2] );
 				if ( $this->run_on_primary( 'SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?', array( $table, $column ), $table ) !== array() ) {
+					continue;
+				}
+			} elseif ( preg_match( '/^\s*ALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+ADD\s+(?:UNIQUE\s+)?(?:INDEX|KEY)\s+`((?:[^`]|``)+)`/i', $sql, $m ) === 1 ) {
+				$table = str_replace( '``', '`', $m[1] );
+				$index = str_replace( '``', '`', $m[2] );
+				if ( $this->run_on_primary( 'SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1', array( $table, $index ), $table ) !== array() ) {
 					continue;
 				}
 			}

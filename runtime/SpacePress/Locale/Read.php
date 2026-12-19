@@ -110,16 +110,35 @@ final class Read {
 		if ( array() === $ids ) {
 			return array();
 		}
-		$select   = static fn ( array $where ) => db()->store()->select( $collection, \SpacePress\Sql::select( db()->schema(), db()->store(), $collection, array( 'where' => $where ) ) );
+		$select   = static fn ( array $where, array $only ) => db()->store()->select(
+			$collection,
+			\SpacePress\Sql::select( db()->schema(), db()->store(), $collection, array( 'where' => $where ), only: $only )
+		);
 		$pk_col   = db()->schema()->collection( $collection )['columns'][ $pk ];
 		$key      = static fn ( mixed $v ) => \SpacePress\Schema::decode( $pk_col, $v ); // the column's own type: text ids stay text
 		$group_of = array();
-		foreach ( $select( array( $pk => array( 'in' => $ids ) ) ) as $raw ) {
+		foreach ( $select(
+			array( $pk => array( 'in' => $ids ) ),
+			array(
+				$pk                => true,
+				'translationGroup' => true,
+			)
+		) as $raw ) {
 			$group_of[ Js::str( $key( $raw[ $pk ] ) ) ] = $raw['translationGroup'];
 		}
 		$by_group = array();
 		$groups   = array_values( array_unique( array_filter( $group_of, static fn ( $g ) => null !== $g ) ) );
-		foreach ( array() === $groups ? array() : $select( array( 'translationGroup' => array( 'in' => $groups ) ) ) as $raw ) {
+		$members  = array() === $groups
+			? array()
+			: $select(
+				array( 'translationGroup' => array( 'in' => $groups ) ),
+				array(
+					$pk                => true,
+					'locale'           => true,
+					'translationGroup' => true,
+				)
+			);
+		foreach ( $members as $raw ) {
 			$by_group[ (string) $raw['translationGroup'] ][ (string) $raw['locale'] ] = $key( $raw[ $pk ] );
 		}
 		$out = array();

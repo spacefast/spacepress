@@ -61,7 +61,12 @@ final class RateLimit {
 		};
 		$connection->onRollback( $reapply );
 		if ( random_int( 0, 99 ) === 0 ) {
-			$connection->run( "DELETE FROM $table WHERE `ends` < ?", array( $now - 86400 ) );
+			$cutoff = $now - 86400;
+			if ( $connection->sqlite() ) {
+				$connection->run( "DELETE FROM $table WHERE `id` IN (SELECT `id` FROM $table WHERE `ends` < ? LIMIT 500)", array( $cutoff ) );
+			} else {
+				$connection->run( "DELETE FROM $table WHERE `ends` < ? LIMIT 500", array( $cutoff ) );
+			}
 		}
 	}
 }

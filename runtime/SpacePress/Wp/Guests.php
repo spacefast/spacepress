@@ -26,17 +26,20 @@ final class Guests {
 
 	public const HOOK             = 'spacepress.prune-guests';
 	public const DEFAULT_TTL_DAYS = 30;
+	public const BATCH_LIMIT      = 200;
 
 	public static function register(): void {
 		add_action(
 			self::HOOK,
-			static function (): void {
+			static function ( mixed $after_id = 0 ): void {
 				$plugin = Runtime::plugin();
 				// Pruning deletes rows: skip it while storage is behind or no app runs; it recurs.
 				if ( null !== $plugin && $plugin->unavailable() === null && $plugin->app() !== null ) {
-					self::prune();
+					self::prune( max( 0, (int) $after_id ) );
 				}
-			}
+			},
+			10,
+			1
 		);
 		// Installing, not serving: a managed build schedules it from initialize.
 		add_action( 'action_scheduler_init', static fn () => Runtime::installs() ? self::install() : null );
@@ -55,7 +58,7 @@ final class Guests {
 	}
 
 	/** @return array{pruned: list<int>, kept: list<array{id: int, reason: string}>} */
-	public static function prune(): array {
+	public static function prune( int $after_id = 0 ): array {
 		$out  = array(
 			'pruned' => array(),
 			'kept'   => array(),
@@ -64,12 +67,17 @@ final class Guests {
 		if ( null === $days || ! IdentityBridge::available() ) {
 			return $out; // guests exist only with spacepress-identity
 		}
-		$db     = Runtime::plugin()?->connection() ?? throw new \LogicException( 'No SpacePress app is active' );
-		$cutoff = time() - $days * 86_400;
-		foreach ( array_column( $db->run( self::stale_sql( $db, false ), array( $cutoff ) ), 'ID' ) as $id ) {
-			$id = (int) $id;
+		$db         = Runtime::plugin()?->connection() ?? throw new \LogicException( 'No SpacePress app is active' );
+		$cutoff     = time() - $days * 86_400;
+		$cutoff_utc = gmdate( 'Y-m-d H:i:s', $cutoff );
+		$token_cut  = $cutoff + \SpacePress\Identity\OAuth::REFRESH_TTL;
+		$rows       = $db->run( self::stale_sql( $db, false ), array( $cutoff_utc, $token_cut, $after_id ) );
+		$last_id    = $after_id;
+		foreach ( array_column( $rows, 'ID' ) as $id ) {
+			$id      = (int) $id;
+			$last_id = max( $last_id, $id );
 			try {
-				if ( db()->transaction( static fn (): bool => self::prune_one( $db, $id, $cutoff ) ) ) {
+				if ( db()->transaction( static fn (): bool => self::prune_one( $db, $id, $cutoff_utc, $token_cut ) ) ) {
 					$out['pruned'][] = $id;
 				}
 			} catch ( \Throwable $e ) {
@@ -79,6 +87,12 @@ final class Guests {
 				);
 				error_log( '[spacepress] ' . self::HOOK . ": kept guest $id: " . $e->getMessage() );
 			}
+		}
+		// Advance the cursor in a follow-up batch whenever a full batch was scanned, even if all rows were kept.
+		if ( count( $rows ) >= self::BATCH_LIMIT && $last_id > $after_id
+			&& function_exists( 'as_schedule_single_action' )
+			&& ! as_has_scheduled_action( self::HOOK, array( $last_id ), 'spacepress' ) ) {
+			as_schedule_single_action( time() + 60, self::HOOK, array( $last_id ), 'spacepress' );
 		}
 
 		return $out;
@@ -103,9 +117,10 @@ final class Guests {
 	 * Lock what a guest upgrade locks and changes (identity's account row, then the user's roles),
 	 * recheck with a locking read, delete. False when an upgrade or sign-in committed first.
 	 */
-	private static function prune_one( Connection $db, int $id, int $cutoff ): bool {
-		$db->run( 'SELECT wp_user_id FROM `' . $db->wpdb()->prefix . 'sp_identity_accounts` WHERE wp_user_id = ? FOR UPDATE', array( $id ) );
-		if ( $db->run( self::stale_sql( $db, true ), array( $cutoff, $id ) ) === array() ) {
+	private static function prune_one( Connection $db, int $id, string $cutoff_utc, int $token_cut ): bool {
+		$lock = $db->sqlite() ? '' : ' FOR UPDATE';
+		$db->run( 'SELECT wp_user_id FROM `' . $db->wpdb()->prefix . 'sp_identity_accounts` WHERE wp_user_id = ?' . $lock, array( $id ) );
+		if ( $db->run( self::stale_sql( $db, true ), array( $cutoff_utc, $token_cut, $id ) ) === array() ) {
 			return false;
 		}
 		$db->onRollback(
@@ -124,17 +139,17 @@ final class Guests {
 		return true;
 	}
 
-	/** Guests last active before ? (unix seconds); with $one, just user ?, locked. */
+	/** Guests last active before (?, ?) (UTC registration cutoff, refresh-token expiry cutoff); with $one, just user ?, locked; otherwise users after cursor ?. */
 	private static function stale_sql( Connection $db, bool $one ): string {
 		$wpdb = $db->wpdb();
 		$caps = $wpdb->get_blog_prefix() . 'capabilities';
-		$ttl  = \SpacePress\Identity\OAuth::REFRESH_TTL;
-		// user_registered is UTC: TIMESTAMPDIFF from the epoch involves no session time zone.
-		$active = "GREATEST(TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', u.user_registered), COALESCE((SELECT MAX(t.expires_at) - $ttl FROM `"
-			. $wpdb->prefix . "sp_identity_tokens` t WHERE t.wp_user_id = u.ID AND t.kind = 'refresh'), 0))";
+		$lock = $db->sqlite() ? '' : ' FOR UPDATE';
 
+		// user_registered is stored in UTC: comparing against a UTC timestamp string avoids session
+		// time zone dependence, stays sargable, and runs identically on MySQL, MariaDB, and SQLite.
 		return 'SELECT u.ID FROM `' . $wpdb->users . '` u JOIN `' . $wpdb->usermeta . "` m ON m.user_id = u.ID AND m.meta_key = '" . esc_sql( $caps ) . "'"
-			. " WHERE m.meta_value LIKE '%\"sp_guest\"%' AND $active < ?"
-			. ( $one ? ' AND u.ID = ? FOR UPDATE' : ' ORDER BY u.ID' );
+			. " WHERE m.meta_value LIKE '%\"sp_guest\"%' AND u.user_registered > '0000-00-00 00:00:00' AND u.user_registered < ?"
+			. ' AND NOT EXISTS (SELECT 1 FROM `' . $wpdb->prefix . "sp_identity_tokens` t WHERE t.wp_user_id = u.ID AND t.kind = 'refresh' AND t.expires_at >= ?)"
+			. ( $one ? ' AND u.ID = ?' . $lock : ' AND u.ID > ? ORDER BY u.ID LIMIT ' . self::BATCH_LIMIT );
 	}
 }

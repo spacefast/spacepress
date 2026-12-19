@@ -230,8 +230,8 @@ class SpacePress_Admin_REST_Themes_Controller extends WP_REST_Themes_Controller 
 			$current = get_site_transient( 'update_themes' );
 			if ( empty( $current ) ) {
 				wp_update_themes();
+				$current = get_site_transient( 'update_themes' );
 			}
-			$current = get_site_transient( 'update_themes' );
 
 			$is_requesting_update_to_new_version =
 				isset( $current->response[ $stylesheet ] ) &&

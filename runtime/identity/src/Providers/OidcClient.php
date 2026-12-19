@@ -75,7 +75,7 @@ final class OidcClient {
 			wp_safe_remote_post(
 				$this->config( 'token_endpoint' ),
 				array(
-					'timeout'     => 10,
+					'timeout'     => 5,
 					'redirection' => 0,
 					'headers'     => array( 'Accept' => 'application/json' ),
 					'body'        => array(
@@ -96,7 +96,7 @@ final class OidcClient {
 			wp_safe_remote_get(
 				$this->config( 'userinfo_endpoint' ),
 				array(
-					'timeout'     => 10,
+					'timeout'     => 5,
 					'redirection' => 0,
 					'headers'     => array(
 						'Authorization' => 'Bearer ' . $tokens['access_token'],
@@ -125,23 +125,16 @@ final class OidcClient {
 		) {
 			throw new \RuntimeException( 'unacceptable ID token header' );
 		}
-		$jwks = $this->json(
-			wp_safe_remote_get(
-				$this->config( 'jwks_uri' ),
-				array(
-					'timeout'     => 10,
-					'redirection' => 0,
-				)
-			)
-		);
-		$keys = array_values(
-			array_filter(
-				is_array( $jwks['keys'] ?? null ) ? $jwks['keys'] : array(),
-				fn( $k ) => is_array( $k ) && ( $k['kid'] ?? null ) === $header['kid']
-					&& ( 'EdDSA' === $this->algorithm ? ( $k['kty'] ?? null ) === 'OKP' && ( $k['crv'] ?? null ) === 'Ed25519' : ( $k['kty'] ?? null ) === 'RSA' )
-					&& ( $k['alg'] ?? $this->algorithm ) === $this->algorithm && ( $k['use'] ?? 'sig' ) === 'sig',
-			)
-		);
+		$jwks_uri    = $this->config( 'jwks_uri' );
+		$jwks_cached = $this->cached_jwks( $jwks_uri );
+		$from_cache  = null !== $jwks_cached;
+		$jwks        = $from_cache ? $jwks_cached : $this->fetch_jwks( $jwks_uri );
+		$keys        = $this->matching_keys( $jwks, $header['kid'] );
+		if ( 1 !== count( $keys ) && $from_cache ) {
+			// Single cache-bypass refresh in case the provider rotated signing keys.
+			$jwks = $this->fetch_jwks( $jwks_uri );
+			$keys = $this->matching_keys( $jwks, $header['kid'] );
+		}
 		if ( count( $keys ) !== 1 ) {
 			throw new \RuntimeException( 'no unique signing key' );
 		}
@@ -186,13 +179,49 @@ final class OidcClient {
 		return $value;
 	}
 
+	private function matching_keys( array $jwks, string $kid ): array {
+		return array_values(
+			array_filter(
+				is_array( $jwks['keys'] ?? null ) ? $jwks['keys'] : array(),
+				fn ( $k ) => is_array( $k ) && ( $k['kid'] ?? null ) === $kid
+					&& ( 'EdDSA' === $this->algorithm ? ( $k['kty'] ?? null ) === 'OKP' && ( $k['crv'] ?? null ) === 'Ed25519' : ( $k['kty'] ?? null ) === 'RSA' )
+					&& ( $k['alg'] ?? $this->algorithm ) === $this->algorithm && ( $k['use'] ?? 'sig' ) === 'sig',
+			)
+		);
+	}
+
+	private function cached_jwks( string $jwks_uri ): ?array {
+		$cached = get_transient( 'sp_oidc_jwks_' . hash( 'sha256', $jwks_uri ) );
+		return is_array( $cached ) ? $cached : null;
+	}
+
+	private function fetch_jwks( string $jwks_uri ): array {
+		$jwks = $this->json(
+			wp_safe_remote_get(
+				$jwks_uri,
+				array(
+					'timeout'     => 5,
+					'redirection' => 0,
+				)
+			)
+		);
+		set_transient( 'sp_oidc_jwks_' . hash( 'sha256', $jwks_uri ), $jwks, 900 );
+		return $jwks;
+	}
+
 	private function metadata(): array {
 		if ( null === $this->metadata ) {
+			$cache_key = 'sp_oidc_meta_' . hash( 'sha256', $this->issuer );
+			$cached    = get_transient( $cache_key );
+			if ( is_array( $cached ) && ( $cached['issuer'] ?? null ) === $this->issuer ) {
+				$this->metadata = $cached;
+				return $this->metadata;
+			}
 			$metadata = $this->json(
 				wp_safe_remote_get(
 					untrailingslashit( $this->issuer ) . '/.well-known/openid-configuration',
 					array(
-						'timeout'     => 10,
+						'timeout'     => 5,
 						'redirection' => 0,
 					),
 				)
@@ -200,6 +229,7 @@ final class OidcClient {
 			if ( ( $metadata['issuer'] ?? null ) !== $this->issuer ) {
 				throw new Failure( 'issuer_mismatch', 'Provider discovery issuer does not match.', 502 );
 			}
+			set_transient( $cache_key, $metadata, 3600 );
 			$this->metadata = $metadata;
 		}
 		return $this->metadata;

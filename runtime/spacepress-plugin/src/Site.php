@@ -242,7 +242,7 @@ final class Site {
 	 * Verifies the hosted manifest, table prefix length, active WooCommerce floor,
 	 * and legacy order storage compatibility (HPOS disabled).
 	 */
-	public static function checkCommerce( array $manifest ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+	public static function checkCommerce( array $manifest, bool $fresh = false ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$path   = self::root() . '/app/' . $manifest['app'] . '/manifest.json';
 		$hosted = json_decode( (string) @file_get_contents( $path ), true );
 		if ( ! is_array( $hosted ) || ( $hosted['format'] ?? null ) !== 'spacepress.hosted.v1' ) {
@@ -270,11 +270,15 @@ final class Site {
 		if ( null === $wc_version || version_compare( $wc_version, $min_version, '<' ) ) {
 			throw new \RuntimeException( "This commerce build requires WooCommerce {$min_version} or later to be installed and active." );
 		}
-		$hpos_values = $wpdb->get_col(
-			"SELECT option_value FROM {$wpdb->options} WHERE option_name IN ('woocommerce_custom_orders_table_enabled', 'woocommerce_custom_orders_table_data_sync_enabled')"
-		);
-		if ( '' !== $wpdb->last_error ) {
-			throw new \RuntimeException( 'Unable to verify WooCommerce order storage.' );
+		$hpos_values = null;
+		// Bypass the object cache only during explicit fresh checks, deploy routes, or deployment leases.
+		if ( $fresh || array() !== self::$active_leases || null !== self::route() ) {
+			$hpos_values = $wpdb->get_col(
+				"SELECT option_value FROM {$wpdb->options} WHERE option_name IN ('woocommerce_custom_orders_table_enabled', 'woocommerce_custom_orders_table_data_sync_enabled')"
+			);
+			if ( '' !== $wpdb->last_error ) {
+				throw new \RuntimeException( 'Unable to verify WooCommerce order storage.' );
+			}
 		}
 		if ( ( is_array( $hpos_values ) && in_array( 'yes', $hpos_values, true ) )
 			|| 'yes' === get_option( 'woocommerce_custom_orders_table_enabled' )

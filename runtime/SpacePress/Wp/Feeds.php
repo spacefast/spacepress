@@ -651,6 +651,7 @@ final class Feeds {
 		$query->set( 'orderby', 'none' );
 		$query->set( 'posts_per_rss', $size );
 		$query->set( 'paged', 0 );
+		$query->set( 'no_found_rows', true );
 		$query->set( 'ignore_sticky_posts', true );
 	}
 
@@ -1019,14 +1020,48 @@ final class Feeds {
 		}
 		// A post the feed's own query didn't list (a comments feed prints each comment's post).
 		if ( ! array_key_exists( $post->ID, $this->items ) && null !== CoreAccess::collection( $post->post_type ) ) {
-			$names = $this->names;
-			if ( array() === $this->visible( array( $post ), new \SpacePress\Viewer( null ) ) ) {
-				$this->items[ $post->ID ] = null;
-			}
-			$this->names += $names;
+			$this->prefetch_comment_posts( $post );
 		}
 
 		return $this->items[ $post->ID ] ?? null;
+	}
+
+	/** Batch-prefetch parent post visibility for all comments in a comments feed in one pass. */
+	private function prefetch_comment_posts( \WP_Post $current ): void {
+		$parent_ids = array( (int) $current->ID );
+		$wp_query   = $GLOBALS['wp_query'] ?? null;
+		if ( $wp_query instanceof \WP_Query && $wp_query->is_comment_feed() && is_array( $wp_query->comments ) ) {
+			foreach ( $wp_query->comments as $comment ) {
+				$pid = $comment instanceof \WP_Comment ? (int) $comment->comment_post_ID : ( is_object( $comment ) && isset( $comment->comment_post_ID ) ? (int) $comment->comment_post_ID : 0 );
+				if ( $pid > 0 && ! array_key_exists( $pid, $this->items ) ) {
+					$parent_ids[] = $pid;
+				}
+			}
+		}
+		$parent_ids = array_values( array_unique( $parent_ids ) );
+		if ( count( $parent_ids ) > 1 ) {
+			_prime_post_caches( $parent_ids, false, false );
+		}
+		$posts   = array();
+		$checked = array();
+		foreach ( $parent_ids as $pid ) {
+			$p = $pid === (int) $current->ID ? $current : get_post( $pid );
+			if ( $p instanceof \WP_Post && null !== CoreAccess::collection( $p->post_type ) && ! array_key_exists( $p->ID, $this->items ) ) {
+				$posts[]   = $p;
+				$checked[] = (int) $p->ID;
+			}
+		}
+		if ( array() === $posts ) {
+			return;
+		}
+		$names = $this->names;
+		$this->visible( $posts, new \SpacePress\Viewer( null ) );
+		foreach ( $checked as $pid ) {
+			if ( ! array_key_exists( $pid, $this->items ) ) {
+				$this->items[ $pid ] = null;
+			}
+		}
+		$this->names += $names;
 	}
 
 	/**

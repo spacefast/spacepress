@@ -8,23 +8,53 @@ final class Maintenance {
 
 	public function __construct( private DB $db, private Security $security ) {}
 	public function run(): void {
-		foreach ( array( 'limits', 'challenges' ) as $table ) {
+		$cutoff    = time() - 86400;
+		$is_sqlite = $this->db->isSqlite();
+		foreach ( array( 'limits', 'challenges', 'codes' ) as $table ) {
+			if ( $is_sqlite ) {
+				$this->db->run(
+					"DELETE FROM {$this->db->prefix}{$table} WHERE id IN (SELECT id FROM {$this->db->prefix}{$table} WHERE expires_at<%d LIMIT 1000)",
+					$cutoff,
+				);
+			} else {
+				$this->db->run(
+					"DELETE FROM {$this->db->prefix}{$table} WHERE expires_at<%d LIMIT 1000",
+					$cutoff,
+				);
+			}
+		}
+		// Keep expired refresh tokens as guest-inactivity evidence for SpacePress Guests::prune().
+		if ( $is_sqlite ) {
 			$this->db->run(
-				"DELETE FROM {$this->db->prefix}{$table} WHERE expires_at<%d",
-				time() - 86400,
+				"DELETE FROM {$this->db->prefix}tokens WHERE id IN (SELECT id FROM {$this->db->prefix}tokens WHERE kind<>'refresh' AND expires_at<%d LIMIT 1000)",
+				$cutoff,
+			);
+		} else {
+			$this->db->run(
+				"DELETE FROM {$this->db->prefix}tokens WHERE kind<>'refresh' AND expires_at<%d LIMIT 1000",
+				$cutoff,
 			);
 		}
 		$endpoints = array();
 		foreach ( get_option( 'sp_identity_webhooks', array() ) as $endpoint ) {
 			$endpoints[ $endpoint['id'] ] = $endpoint;
 		}
-		$pending = $this->db->rows(
+		$pending                        = $this->db->rows(
 			"SELECT d.*,e.type,e.detail,e.wp_user_id,e.created_at FROM {$this->db->prefix}deliveries d JOIN {$this->db->prefix}events e ON e.id=d.event_id WHERE delivered_at IS NULL AND attempts<8 AND next_at<=%d LIMIT 30",
 			time(),
 		);
+		$deadline                       = microtime( true ) + 20.0;
+		$consecutive_transport_failures = array();
 		foreach ( $pending as $delivery ) {
-			$endpoint = $endpoints[ $delivery['endpoint_id'] ] ?? null;
+			if ( microtime( true ) >= $deadline ) {
+				break;
+			}
+			$endpoint_id = (string) $delivery['endpoint_id'];
+			$endpoint    = $endpoints[ $endpoint_id ] ?? null;
 			if ( ! $endpoint ) {
+				continue;
+			}
+			if ( ( $consecutive_transport_failures[ $endpoint_id ] ?? 0 ) >= 2 ) {
 				continue;
 			}
 			if (
@@ -55,7 +85,7 @@ final class Maintenance {
 			$response  = wp_safe_remote_post(
 				$endpoint['url'],
 				array(
-					'timeout'     => 10,
+					'timeout'     => 5,
 					'redirection' => 0,
 					'headers'     => array(
 						'Content-Type'         => 'application/json',
@@ -66,9 +96,13 @@ final class Maintenance {
 					'body'        => $body,
 				)
 			);
-			$status    = is_wp_error( $response )
-				? 0
-				: wp_remote_retrieve_response_code( $response );
+			if ( is_wp_error( $response ) ) {
+				$status = 0;
+				$consecutive_transport_failures[ $endpoint_id ] = ( $consecutive_transport_failures[ $endpoint_id ] ?? 0 ) + 1;
+			} else {
+				$status = wp_remote_retrieve_response_code( $response );
+				$consecutive_transport_failures[ $endpoint_id ] = 0;
+			}
 			if ( $status >= 200 && $status < 300 ) {
 				$this->db->run(
 					"UPDATE {$this->db->prefix}deliveries SET delivered_at=%d,last_status=%d WHERE id=%d",

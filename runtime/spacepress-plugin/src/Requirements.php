@@ -172,7 +172,7 @@ final class Requirements {
 				continue;
 			}
 			if ( null === $found || version_compare( $found['version'], $pin['version'], '<' ) ) {
-				$package = download_url( "https://downloads.wordpress.org/plugin/$slug.{$pin['version']}.zip", 300 );
+				$package = download_url( "https://downloads.wordpress.org/plugin/$slug.{$pin['version']}.zip", 30 );
 				if ( is_wp_error( $package ) ) {
 					throw new \RuntimeException( "Could not download $label {$pin['version']}: " . $package->get_error_message() );
 				}

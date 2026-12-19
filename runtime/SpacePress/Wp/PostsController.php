@@ -21,6 +21,8 @@ final class PostsController extends \WP_REST_Posts_Controller {
 	private string $collection;
 	/** @var ?array{request: \WP_REST_Request, ids: list<int>, rows: array, generation: int} */
 	private ?array $projectedPage = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** Nesting depth of active non-null REST password proofs across `read_request()` calls. */
+	private static int $password_depth = 0;
 
 	public function __construct( $post_type ) {
 		parent::__construct( $post_type );
@@ -80,10 +82,10 @@ final class PostsController extends \WP_REST_Posts_Controller {
 
 	private function collection_items( $request ) {
 		$facade = Facade::dispatching();
-		// The page's stored rows in one read (storedRow()), for the API's own lists and for a core
-		// list that asks for some fields. Where a read extension or a locale could give the batch
-		// other rows than each item's own read, every item keeps its own.
-		$batch = ( $facade || $request->has_param( '_fields' ) ) && $request->get_method() === 'GET'
+		// The page's stored rows in one read (stored_row()), for both facade and core GET lists.
+		// Where a read extension or a locale could give the batch other rows than each item's own
+		// read, every item keeps its own.
+		$batch = 'GET' === $request->get_method()
 			&& \SpacePress\Extensions::constraintReadsSafe() && ! \SpacePress\Locale\Module::localized( $this->collection );
 		if ( ( ! $facade && ! $batch ) || ( $viewer = CoreAccess::viewer() ) === null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return $this->read_request( $request, fn () => $this->read_items( $request ) );
@@ -273,8 +275,20 @@ final class PostsController extends \WP_REST_Posts_Controller {
 			return $read();
 		}
 		$password = in_array( $request->get_method(), array( 'GET', 'HEAD' ), true ) && is_string( $password ) && '' !== $password ? $password : null;
-
-		return $store->posts->withReadPassword( $this->collection, $viewer, $password, $read );
+		// Avoid flushing CoreAccess caches on every passwordless call (e.g. REST targetHints item checks).
+		if ( null === $password && 0 === self::$password_depth ) {
+			return $read();
+		}
+		if ( null !== $password ) {
+			++self::$password_depth;
+		}
+		try {
+			return $store->posts->withReadPassword( $this->collection, $viewer, $password, $read );
+		} finally {
+			if ( null !== $password ) {
+				--self::$password_depth;
+			}
+		}
 	}
 
 	public function check_read_permission( $post ) {

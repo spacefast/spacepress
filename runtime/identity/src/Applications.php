@@ -40,7 +40,7 @@ final class Applications {
 		) {
 			throw new Failure( 'invalid_redirect', 'Register an exact HTTPS callback and its origin.' );
 		}
-		return $db->transaction(
+		$result = $db->transaction(
 			function () use ( $db, $id, $name, $redirect, $origin ) {
 				$existing = $db->row( "SELECT * FROM {$db->prefix}applications WHERE id=%s FOR UPDATE", $id );
 				if ( $existing ) {
@@ -66,5 +66,7 @@ final class Applications {
 				return array( 'id' => $id );
 			}
 		);
+		OAuth::invalidateAllowedOrigins( $db->prefix );
+		return $result;
 	}
 }

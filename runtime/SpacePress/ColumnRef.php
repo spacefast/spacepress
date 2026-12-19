@@ -22,9 +22,10 @@ final class ColumnRef {
 		public readonly string $zero_is_null = '',
 		/**
 		 * Optional mapping for sargable CASE-mapped columns (e.g. `{a}.post_status`):
-		 * `['col' => string, 'map' => array<string, string>, 'else' => string]`.
+		 * `['col' => string, 'map' => array<string, string>, 'else' => ?string]`.
+		 * A `null` `else` represents a pass-through `ELSE {a}.col END` expression.
 		 *
-		 * @var ?array{col: string, map: array<string, string>, else: string}
+		 * @var ?array{col: string, map: array<string, string>, else: ?string}
 		 */
 		public readonly ?array $case_map = null,
 		/** Optional sargable ORDER BY expression when the query already constrains `post_status = 'publish'`. */

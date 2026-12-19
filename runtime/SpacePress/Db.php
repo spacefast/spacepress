@@ -2506,18 +2506,58 @@ final class Db {
 		if ( '' === $base ) {
 			return null;
 		}
-		$pk = $spec['primaryKey'];
-		for ( $n = 1; ; $n++ ) {
-			$candidate = 1 === $n ? $base : $base . '-' . $n;
-			$where     = array( $slug_col => $candidate );
-			if ( null !== $self ) {
-				$where[ $pk ] = array( 'ne' => $self );
+		$pk    = $spec['primaryKey'];
+		$where = array( $slug_col => $base );
+		if ( null !== $self ) {
+			$where[ $pk ] = array( 'ne' => $self );
+		}
+		$opts = array(
+			'where'   => $where,
+			'columns' => array( $pk => true ),
+			'limit'   => 1,
+		);
+		if ( $this->select_decoded( $collection, $opts, '', null, prune: true ) === array() ) {
+			return $base;
+		}
+		$prefix_cap   = 500;
+		$prefix_where = array( $slug_col => array( 'like' => $base . '-%' ) );
+		if ( null !== $self ) {
+			$prefix_where[ $pk ] = array( 'ne' => $self );
+		}
+		$prefix_opts = array(
+			'where'   => $prefix_where,
+			'columns' => array(
+				$pk       => true,
+				$slug_col => true,
+			),
+			'limit'   => $prefix_cap,
+		);
+		$existing    = $this->select_decoded( $collection, $prefix_opts, '', null, prune: true );
+		$taken       = array();
+		foreach ( $existing as $item ) {
+			if ( isset( $item[ $slug_col ] ) && is_string( $item[ $slug_col ] ) ) {
+				$taken[ strtolower( $item[ $slug_col ] ) ] = true;
 			}
-			$opts = array(
-				'where' => $where,
-				'limit' => 1,
+		}
+		$exhaustive = count( $existing ) < $prefix_cap;
+		for ( $n = 2; ; $n++ ) {
+			$candidate = $base . '-' . $n;
+			if ( isset( $taken[ strtolower( $candidate ) ] ) ) {
+				continue;
+			}
+			if ( $exhaustive ) {
+				return $candidate;
+			}
+			$check_where = array( $slug_col => $candidate );
+			if ( null !== $self ) {
+				$check_where[ $pk ] = array( 'ne' => $self );
+			}
+			$check_opts = array(
+				'where'   => $check_where,
+				'columns' => array( $pk => true ),
+				'limit'   => 1,
 			);
-			if ( $this->select_decoded( $collection, $opts, '', null ) === array() ) {
+			if ( $this->select_decoded( $collection, $check_opts, '', null, prune: true ) === array() ) {
 				return $candidate;
 			}
 		}
@@ -2604,12 +2644,98 @@ final class Db {
 				continue;
 			}
 			if ( 'refList' === $columns[ $name ]['type'] ) {
-				foreach ( $v as $i => $id ) {
-					$this->check_reference( $ref, (string) $name, $id, HttpError::seg( (string) $name ) . "/$i", $viewer );
-				}
+				$this->check_reference_list( $ref, (string) $name, $v, $viewer );
 				continue;
 			}
 			$this->check_reference( $ref, (string) $name, $v, HttpError::seg( (string) $name ), $viewer );
+		}
+	}
+
+	/** Batch-validate every target ID in a `refList` in a single `IN (...)` query per 500 IDs. */
+	private function check_reference_list( array $ref, string $name, array $ids, ?Viewer $viewer ): void {
+		if ( array() === $ids ) {
+			return;
+		}
+		$target = $this->schema->collection( $ref['collection'] );
+		$col    = (string) $ref['column'];
+		$base   = HttpError::seg( $name );
+		if ( null !== $viewer && FieldAccess::mayHide( $target['columns'][ $col ], $viewer ) ) {
+			throw new HttpError( 409, 'reference_violation', "No referenced {$ref['collection']} row for $name", $base . '/0' );
+		}
+		$key_of = static fn ( mixed $val ): ?string => is_int( $val ) ? 'i:' . $val : ( is_string( $val ) ? 's:' . $val : null );
+		$unique = array();
+		$seen   = array();
+		foreach ( $ids as $id ) {
+			$k = $key_of( $id );
+			if ( null !== $k ) {
+				if ( isset( $seen[ $k ] ) ) {
+					continue;
+				}
+				$seen[ $k ] = true;
+				$unique[]   = $id;
+			} else {
+				$dup = false;
+				foreach ( $unique as $prev ) {
+					if ( Js::strictEq( $prev, $id ) ) {
+						$dup = true;
+						break;
+					}
+				}
+				if ( ! $dup ) {
+					$unique[] = $id;
+				}
+			}
+		}
+		$found_map  = array();
+		$found_list = array();
+		foreach ( array_chunk( $unique, 500 ) as $chunk ) {
+			$opts = array(
+				'where'   => array( $col => array( 'in' => $chunk ) ),
+				'columns' => array( $col => true ),
+			);
+			if ( $target['localized'] ?? false ) {
+				$opts['locale'] = '*';
+			}
+			try {
+				$rows = null === $viewer
+					? $this->select_decoded( $ref['collection'], $opts, '', null, prune: true )
+					: $this->findMany( $ref['collection'], $opts, $viewer );
+			} catch ( HttpError $error ) {
+				throw null === $viewer
+					? $error
+					: new HttpError( 409, 'reference_violation', "No referenced {$ref['collection']} row for $name", $base . '/0' );
+			}
+			foreach ( $rows as $row ) {
+				if ( array_key_exists( $col, $row ) ) {
+					$val = $row[ $col ];
+					$k   = $key_of( $val );
+					if ( null !== $k ) {
+						$found_map[ $k ] = true;
+					} else {
+						$found_list[] = $val;
+					}
+				}
+			}
+		}
+		foreach ( $ids as $i => $id ) {
+			$k = $key_of( $id );
+			if ( null !== $k ) {
+				if ( isset( $found_map[ $k ] ) ) {
+					continue;
+				}
+			} else {
+				$matched = false;
+				foreach ( $found_list as $candidate ) {
+					if ( Js::strictEq( $candidate, $id ) ) {
+						$matched = true;
+						break;
+					}
+				}
+				if ( $matched ) {
+					continue;
+				}
+			}
+			throw new HttpError( 409, 'reference_violation', "No referenced {$ref['collection']} row for $name", $base . "/$i" );
 		}
 	}
 
@@ -2623,15 +2749,16 @@ final class Db {
 			}
 		}
 		$opts = array(
-			'where' => array( $ref['column'] => $v ),
-			'limit' => 1,
+			'where'   => array( $ref['column'] => $v ),
+			'columns' => array( $ref['column'] => true ),
+			'limit'   => 1,
 		);
 		if ( $target['localized'] ?? false ) {
 			$opts['locale'] = '*';
 		}
 		try {
 			$row = null === $viewer
-				? ( $this->select_decoded( $ref['collection'], $opts, '', null )[0] ?? null )
+				? ( $this->select_decoded( $ref['collection'], $opts, '', null, prune: true )[0] ?? null )
 				: $this->findFirst( $ref['collection'], $opts, $viewer );
 			if ( null === $row || ! array_key_exists( $ref['column'], $row )
 				|| ! Js::strictEq( $row[ $ref['column'] ], $v ) ) {

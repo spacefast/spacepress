@@ -129,7 +129,14 @@ final class Sql {
 			$conds[] = $this->guard( $collection, $g, $sub );
 		}
 		if ( 'exclude' === $deleted && isset( $this->positive_status[ $sub ] ) && isset( $conds[0] ) ) {
-			$conds[0] = str_replace( " AND {$sub}.post_status NOT IN ('trash', 'auto-draft', 'inherit')", '', $conds[0] );
+			$conds[0] = str_replace(
+				array(
+					" AND {$sub}.post_status NOT IN ('trash', 'auto-draft', 'inherit')",
+					" AND {$sub}.post_status NOT IN ('trash', 'auto-draft')",
+				),
+				'',
+				$conds[0]
+			);
 		}
 		if ( isset( $this->published_only[ $sub ] ) ) {
 			$this->published_only[ $alias ] = true;
@@ -187,7 +194,14 @@ final class Sql {
 			$conds[] = $this->guard( $collection, $g, $alias );
 		}
 		if ( 'exclude' === $deleted && isset( $this->positive_status[ $alias ] ) && isset( $conds[0] ) ) {
-			$conds[0] = str_replace( " AND {$alias}.post_status NOT IN ('trash', 'auto-draft', 'inherit')", '', $conds[0] );
+			$conds[0] = str_replace(
+				array(
+					" AND {$alias}.post_status NOT IN ('trash', 'auto-draft', 'inherit')",
+					" AND {$alias}.post_status NOT IN ('trash', 'auto-draft')",
+				),
+				'',
+				$conds[0]
+			);
 		}
 		if ( null !== $partition ) {
 			[$col, $values] = $partition;
@@ -624,9 +638,15 @@ final class Sql {
 			return $excludes_zero ? "$raw $sql_op ?" : "($raw <> 0 AND $raw $sql_op ?)";
 		}
 		if ( null !== $ref->case_map && ( 'eq' === $op || 'ne' === $op ) ) {
-			$s = (string) $val;
-			// On MySQL, non-exact strings (e.g. 'PUBLISHED' or 'published ') may match under CI / PAD SPACE collations.
-			if ( $this->d->translated || isset( $ref->case_map['map'][ $s ] ) || $s === $ref->case_map['else'] ) {
+			$s    = (string) $val;
+			$else = $ref->case_map['else'];
+			if ( null === $else ) {
+				// Pass-through CASE (`ELSE {a}.col END`): rewrite only known mapped values; fall back to CASE otherwise.
+				if ( isset( $ref->case_map['map'][ $s ] ) ) {
+					return $this->compare_case_map( $ref->case_map, $op, $s, $alias );
+				}
+			} elseif ( $this->d->translated || isset( $ref->case_map['map'][ $s ] ) || $s === $else ) {
+				// On MySQL, non-exact strings (e.g. 'PUBLISHED' or 'published ') may match under CI / PAD SPACE collations.
 				return $this->compare_case_map( $ref->case_map, $op, $s, $alias );
 			}
 		}
@@ -636,9 +656,32 @@ final class Sql {
 	}
 
 	/**
+	 * Raw DB column values that project to `$val` under `$case_map`.
+	 *
+	 * For a pass-through `CASE` (`else === null`), a mapped output value `$val` is produced both by
+	 * its mapped raw value (`$map[$val]`) and by raw `$val` itself whenever `$val` is not remapped
+	 * by another `WHEN` branch.
+	 *
+	 * @param array{col: string, map: array<string, string>, else: ?string} $case_map
+	 * @return list<string>
+	 */
+	private static function case_map_raw_values( array $case_map, string $val ): array {
+		$map = $case_map['map'];
+		if ( ! isset( $map[ $val ] ) ) {
+			return array();
+		}
+		$vals = array( $map[ $val ] );
+		if ( null === $case_map['else'] && $val !== $map[ $val ] && ! in_array( $val, $map, true ) ) {
+			$vals[] = $val;
+		}
+
+		return $vals;
+	}
+
+	/**
 	 * Sargable comparison for a CASE-mapped status column (e.g. `wp_posts.post_status`).
 	 *
-	 * @param array{col: string, map: array<string, string>, else: string} $case_map
+	 * @param array{col: string, map: array<string, string>, else: ?string} $case_map
 	 */
 	private function compare_case_map( array $case_map, string $op, string $val, string $alias ): string {
 		$raw  = $this->sub( $case_map['col'], $alias, '' );
@@ -646,18 +689,23 @@ final class Sql {
 		$else = $case_map['else'];
 		if ( 'eq' === $op ) {
 			if ( isset( $map[ $val ] ) ) {
-				$db_val = $map[ $val ];
+				$db_vals = self::case_map_raw_values( $case_map, $val );
 				if ( $this->top_level ) {
 					$this->positive_status[ $alias ] = true;
-					if ( 'publish' === $db_val ) {
+					if ( array( 'publish' ) === $db_vals ) {
 						$this->published_only[ $alias ] = true;
 					}
 				}
-				$this->params[] = $db_val;
+				if ( 1 === count( $db_vals ) ) {
+					$this->params[] = $db_vals[0];
 
-				return "$raw = ?";
+					return "$raw = ?";
+				}
+				array_push( $this->params, ...$db_vals );
+
+				return "$raw IN (" . self::placeholders( $db_vals ) . ')';
 			}
-			if ( $val === $else ) {
+			if ( null !== $else && $val === $else ) {
 				$vals = array_values( $map );
 				array_push( $this->params, ...$vals );
 
@@ -667,11 +715,17 @@ final class Sql {
 			return '0 = 1';
 		}
 		if ( isset( $map[ $val ] ) ) {
-			$this->params[] = $map[ $val ];
+			$db_vals = self::case_map_raw_values( $case_map, $val );
+			if ( 1 === count( $db_vals ) ) {
+				$this->params[] = $db_vals[0];
 
-			return "$raw <> ?";
+				return "$raw <> ?";
+			}
+			array_push( $this->params, ...$db_vals );
+
+			return "$raw NOT IN (" . self::placeholders( $db_vals ) . ')';
 		}
-		if ( $val === $else ) {
+		if ( null !== $else && $val === $else ) {
 			$vals = array_values( $map );
 			if ( $this->top_level ) {
 				$this->positive_status[ $alias ] = true;
@@ -736,16 +790,29 @@ final class Sql {
 	 * `post_status` predicates without changing SQL 3VL (under `NOT` / `NOT IN (..., NULL)`) or
 	 * MySQL CI/PAD SPACE collation matching.
 	 *
-	 * @param array{col: string, map: array<string, string>, else: string} $case_map
-	 * @param list<int|float|string|null>                                  $encoded
+	 * @param array{col: string, map: array<string, string>, else: ?string} $case_map
+	 * @param list<int|float|string|null>                                   $encoded
 	 */
 	private static function can_rewrite_case_map_in( array $case_map, bool $negate, array $encoded, bool $in_not, bool $translated ): bool {
 		if ( ( $negate || $in_not ) && in_array( null, $encoded, true ) ) {
 			return false;
 		}
+		$map  = $case_map['map'];
+		$else = $case_map['else'];
+		if ( null === $else ) {
+			// Pass-through CASE (`ELSE {a}.col END`): rewrite only when every non-null value is explicitly mapped.
+			foreach ( $encoded as $v ) {
+				if ( null === $v ) {
+					continue;
+				}
+				if ( ! isset( $map[ (string) $v ] ) ) {
+					return false;
+				}
+			}
+
+			return true;
+		}
 		if ( ! $translated ) {
-			$map  = $case_map['map'];
-			$else = $case_map['else'];
 			foreach ( $encoded as $v ) {
 				if ( null === $v ) {
 					continue;
@@ -763,8 +830,8 @@ final class Sql {
 	/**
 	 * Sargable IN / NOT IN for a CASE-mapped status column.
 	 *
-	 * @param array{col: string, map: array<string, string>, else: string} $case_map
-	 * @param list<int|float|string|null>                                  $encoded
+	 * @param array{col: string, map: array<string, string>, else: ?string} $case_map
+	 * @param list<int|float|string|null>                                   $encoded
 	 */
 	private function in_case_map( array $case_map, bool $negate, array $encoded, string $alias ): string {
 		$raw      = $this->sub( $case_map['col'], $alias, '' );
@@ -780,10 +847,12 @@ final class Sql {
 				continue;
 			}
 			$s = (string) $v;
-			if ( $s === $else ) {
+			if ( null !== $else && $s === $else ) {
 				$has_else = true;
 			} elseif ( isset( $map[ $s ] ) ) {
-				$mapped[ $map[ $s ] ] = true;
+				foreach ( self::case_map_raw_values( $case_map, $s ) as $db_val ) {
+					$mapped[ $db_val ] = true;
+				}
 			}
 		}
 		$in_vals  = array_keys( $mapped );
@@ -989,7 +1058,14 @@ final class Sql {
 				throw HttpError::invalidQuery( 'Relation filter must be true, false or a filter object', $ptr );
 			}
 			if ( isset( $this->positive_status[ $inner ] ) && isset( $conds[0] ) && '' !== $src->baseWhere ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				$conds[0] = str_replace( " AND {$inner}.post_status NOT IN ('trash', 'auto-draft', 'inherit')", '', $conds[0] );
+				$conds[0] = str_replace(
+					array(
+						" AND {$inner}.post_status NOT IN ('trash', 'auto-draft', 'inherit')",
+						" AND {$inner}.post_status NOT IN ('trash', 'auto-draft')",
+					),
+					'',
+					$conds[0]
+				);
 			}
 		} finally {
 			$this->negated   = $was_negated;

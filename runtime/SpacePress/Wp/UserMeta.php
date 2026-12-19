@@ -28,6 +28,11 @@ final class UserMeta {
 
 	/** @var ?array{request: \WP_REST_Request, fields: array<string, mixed>, error: ?HttpError, began: bool} */
 	private static ?array $open = null;
+	/** @var ?array{request: \WP_REST_Request, query: \WP_User_Query, loaded: bool} */
+	private static ?array $active_list = null;
+	/** @var array<string, ?array> per-request user row cache keyed by viewer + user id */
+	private static array $row_cache = array();
+	private static int $row_gen     = -1;
 
 	public static function register(): void {
 		add_action( 'init', array( self::class, 'registerMeta' ) );
@@ -65,7 +70,7 @@ final class UserMeta {
 		}
 		$viewer = CoreAccess::viewer();
 		try {
-			$row = null === $viewer ? null : self::plugin()->db()->findFirst( $collection, array( 'where' => array( 'id' => (int) $request['id'] ) ), $viewer );
+			$row = null === $viewer ? null : self::cached_row( $collection, (int) $request['id'], $viewer, null );
 		} catch ( HttpError $e ) {
 			return CoreAccess::error( $e );
 		}
@@ -124,7 +129,7 @@ final class UserMeta {
 		$row    = null;
 		if ( null !== $viewer ) {
 			try {
-				$row = self::plugin()->db()->findFirst( $collection, array( 'where' => array( 'id' => (int) $user->ID ) ), $viewer );
+				$row = self::cached_row( $collection, (int) $user->ID, $viewer, $request instanceof \WP_REST_Request ? $request : null );
 			} catch ( HttpError ) {
 				$row = null; // the read rule denies this viewer: no member fields
 			}
@@ -143,12 +148,96 @@ final class UserMeta {
 		return $response;
 	}
 
+	/**
+	 * Read one member row for `$viewer`, batch-prefetching the current REST user list page on its
+	 * first prepared user and memoizing per `(generation, viewer, user_id)` within the request.
+	 */
+	private static function cached_row( string $collection, int $user_id, Viewer $viewer, ?\WP_REST_Request $request ): ?array {
+		$gen = CoreAccess::generation();
+		if ( self::$row_gen !== $gen ) {
+			self::$row_cache = array();
+			self::$row_gen   = $gen;
+		}
+		$viewer_key = (int) get_current_blog_id() . ':' . $collection . ':' . serialize( $viewer->user );
+		$cache_key  = $viewer_key . ':' . $user_id;
+		if ( null !== $request && null !== self::$active_list && self::$active_list['request'] === $request && ! self::$active_list['loaded'] ) {
+			self::$active_list['loaded'] = true;
+			$results                     = self::$active_list['query']->get_results();
+			$ids                         = array();
+			if ( is_array( $results ) ) {
+				foreach ( $results as $entry ) {
+					$id = $entry instanceof \WP_User ? (int) $entry->ID : ( is_numeric( $entry ) ? (int) $entry : 0 );
+					if ( $id > 0 && ! array_key_exists( $viewer_key . ':' . $id, self::$row_cache ) ) {
+						$ids[] = $id;
+					}
+				}
+			}
+			$ids = array_values( array_unique( $ids ) );
+			if ( count( $ids ) > 1 && count( $ids ) <= 100 ) {
+				$found = self::plugin()->db()->findMany(
+					$collection,
+					array(
+						'where' => array( 'id' => array( 'in' => $ids ) ),
+						'limit' => count( $ids ),
+					),
+					$viewer
+				);
+				$by_id = array();
+				foreach ( $found as $r ) {
+					$by_id[ (int) $r['id'] ] = $r;
+				}
+				foreach ( $ids as $id ) {
+					self::$row_cache[ $viewer_key . ':' . $id ] = $by_id[ $id ] ?? null;
+				}
+			}
+		}
+		if ( array_key_exists( $cache_key, self::$row_cache ) ) {
+			return self::$row_cache[ $cache_key ];
+		}
+		$row = self::plugin()->db()->findFirst( $collection, array( 'where' => array( 'id' => $user_id ) ), $viewer );
+
+		return self::$row_cache[ $cache_key ] = $row; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the fetched row inline.
+	}
+
 	/** @var array{\WP_REST_Request, array, bool, bool}|null compiled SpacePress clauses (or key list when constraintReadsSafe() is false) for a users list */
 	private static ?array $selected = null;
 
 	/** `where`/`orderBy` on the users list: SpacePress pushes SQL clauses into WP_User_Query; core keeps its pagination. */
 	public static function query( mixed $args, mixed $request ): mixed {
-		if ( ! is_array( $args ) || null === self::$selected || self::$selected[0] !== $request ) {
+		if ( ! is_array( $args ) ) {
+			return $args;
+		}
+		if ( $request instanceof \WP_REST_Request && 'GET' === $request->get_method() && null !== self::collection() ) {
+			$prefetch_token           = SpacePressQuery::token();
+			$args['sp_user_prefetch'] = $prefetch_token;
+			$capture                  = static function ( \WP_User_Query $query ) use ( $prefetch_token, $request, &$capture ): void {
+				if ( ( $query->query_vars['sp_user_prefetch'] ?? null ) !== $prefetch_token ) {
+					return;
+				}
+				remove_action( 'pre_user_query', $capture, 10 );
+				self::$active_list = array(
+					'request' => $request,
+					'query'   => $query,
+					'loaded'  => false,
+				);
+			};
+
+			$cleanup_prefetch = static function ( mixed $response, mixed $server = null, mixed $req = null ) use ( $request, $capture, &$cleanup_prefetch ): mixed {
+				if ( null !== $req && $req !== $request ) {
+					return $response;
+				}
+				remove_action( 'pre_user_query', $capture, 10 );
+				remove_filter( 'rest_post_dispatch', $cleanup_prefetch, PHP_INT_MAX );
+				if ( null !== self::$active_list && self::$active_list['request'] === $request ) {
+					self::$active_list = null;
+				}
+
+				return $response;
+			};
+			add_action( 'pre_user_query', $capture, 10 );
+			add_filter( 'rest_post_dispatch', $cleanup_prefetch, PHP_INT_MAX, 3 );
+		}
+		if ( null === self::$selected || self::$selected[0] !== $request ) {
 			return $args;
 		}
 		[, $selection, $searched, $by_keys] = self::$selected;

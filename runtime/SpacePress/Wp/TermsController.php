@@ -21,6 +21,8 @@ use SpacePress\HttpError;
 final class TermsController extends \WP_REST_Terms_Controller {
 
 	private string $collection;
+	/** @var ?array{request: \WP_REST_Request, ids: list<int>, rows: array<int, array>, loaded: bool, generation: int, viewer: string} */
+	private ?array $prefetched_page = null;
 
 	public function __construct( $taxonomy ) {
 		parent::__construct( $taxonomy );
@@ -51,6 +53,45 @@ final class TermsController extends \WP_REST_Terms_Controller {
 
 	public function get_items( $request ) {
 		$viewer = CoreAccess::viewer() ?? throw new \LogicException( 'checked' );
+		if ( ! Facade::dispatching() || 'GET' !== $request->get_method() ) {
+			return $this->get_items_inner( $request, $viewer );
+		}
+		$previous              = $this->prefetched_page;
+		$this->prefetched_page = array(
+			'request'    => $request,
+			'ids'        => array(),
+			'rows'       => array(),
+			'loaded'     => false,
+			'generation' => -1,
+			'viewer'     => serialize( $viewer->user ),
+		);
+		$prefetch              = function ( mixed $terms, mixed $taxonomies ): mixed {
+			if ( null !== $this->prefetched_page && ! $this->prefetched_page['loaded'] && array() === $this->prefetched_page['ids']
+				&& is_array( $terms ) && count( $terms ) > 1 && count( $terms ) <= 100
+				&& ( $terms[0] ?? null ) instanceof \WP_Term && in_array( $this->taxonomy, (array) $taxonomies, true ) ) {
+				$ids = array();
+				foreach ( $terms as $term ) {
+					if ( $term instanceof \WP_Term && $term->taxonomy === $this->taxonomy ) {
+						$ids[] = (int) $term->term_id;
+					}
+				}
+				if ( count( $ids ) > 1 ) {
+					$this->prefetched_page['ids'] = array_values( array_unique( $ids ) );
+				}
+			}
+
+			return $terms;
+		};
+		add_filter( 'get_terms', $prefetch, 10, 2 );
+		try {
+			return $this->get_items_inner( $request, $viewer );
+		} finally {
+			remove_filter( 'get_terms', $prefetch, 10 );
+			$this->prefetched_page = $previous;
+		}
+	}
+
+	private function get_items_inner( \WP_REST_Request $request, \SpacePress\Viewer $viewer ) {
 		if ( ! \SpacePress\Extensions::constraintReadsSafe() ) {
 			return $this->get_items_filtered( $request, $viewer );
 		}
@@ -143,13 +184,61 @@ final class TermsController extends \WP_REST_Terms_Controller {
 		return null === $viewer ? parent::get_item( $request ) : SpacePressQuery::attach( $this->collection, $request, $viewer, parent::get_item( $request ) );
 	}
 
+	/** The API reshapes each term into SpacePress's row and never reads core's `_links`. */
+	public function get_fields_for_response( $request ) {
+		$fields = parent::get_fields_for_response( $request );
+
+		return Facade::dispatching() ? array_values( array_diff( $fields, array( '_links' ) ) ) : $fields;
+	}
+
+	/** Batch-read SpacePress rows for the current REST term list page on first item preparation. */
+	private function prefetched_row( int $term_id, \SpacePress\Viewer $viewer, \WP_REST_Request $request ): ?array {
+		$db = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
+		if ( null !== $this->prefetched_page && $this->prefetched_page['request'] === $request ) {
+			$page       = &$this->prefetched_page;
+			$viewer_key = serialize( $viewer->user );
+			if ( $page['loaded'] && ( CoreAccess::generation() !== $page['generation'] || $page['viewer'] !== $viewer_key ) ) {
+				$page['loaded'] = false;
+				$page['rows']   = array();
+				$page['ids']    = array();
+			}
+			if ( ! $page['loaded'] && array() !== $page['ids'] && in_array( $term_id, $page['ids'], true ) ) {
+				$ids                = $page['ids'];
+				$page['ids']        = array();
+				$page['loaded']     = true;
+				$page['generation'] = CoreAccess::generation();
+				$page['viewer']     = $viewer_key;
+				$page['rows']       = array();
+				try {
+					$found = $db->findMany(
+						$this->collection,
+						array(
+							'where' => array( 'id' => array( 'in' => $ids ) ),
+							'limit' => count( $ids ),
+						),
+						$viewer
+					);
+				} catch ( HttpError ) {
+					$found = array();
+				}
+				foreach ( $found as $row ) {
+					$page['rows'][ (int) $row['id'] ] = $row;
+				}
+			}
+			if ( $page['loaded'] && CoreAccess::generation() === $page['generation'] && $page['viewer'] === $viewer_key ) {
+				return $page['rows'][ $term_id ] ?? null;
+			}
+		}
+
+		return $db->findFirst( $this->collection, array( 'where' => array( 'id' => $term_id ) ), $viewer );
+	}
+
 	/** A term row: core's, with `url` as SpacePress builds it and SpacePress's own row for the facade. */
 	public function prepare_item_for_response( $item, $request ) {
 		$response = parent::prepare_item_for_response( $item, $request );
 		if ( Facade::dispatching() && $response instanceof \WP_REST_Response && is_array( $data = $response->get_data() ) // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			&& ( $viewer = CoreAccess::viewer() ) !== null && $item instanceof \WP_Term ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
-			$db                 = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
-			$row                = $db->findFirst( $this->collection, array( 'where' => array( 'id' => $item->term_id ) ), $viewer );
+			$row                = $this->prefetched_row( (int) $item->term_id, $viewer, $request );
 			$data[ Kinds::ROW ] = null === $row ? null : (object) PostMeta::values( $this->collection, $row, array_map( 'strval', array_keys( $row ) ) );
 			$response->set_data( $data );
 		}

@@ -482,9 +482,10 @@ final class Cache {
 
 	private static function changed( string $key, string $item ): void {
 		$images = false !== has_action( 'sp_purge_urls', array( ImageCache::class, 'purge' ) );
-		$lookup = static function () use ( $key, $item, $images ): array {
+		$limit  = \SpacePress\Wp\Purges::PURGE_LIMIT + 1;
+		$lookup = static function () use ( $key, $item, $images, $limit ): array {
 			$found = self::run(
-				'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND ("item" = ? OR "item" = ?)',
+				'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND ("item" = ? OR "item" = ?) LIMIT ' . $limit,
 				array( $key, '*', $item ),
 				$images
 			);
@@ -509,7 +510,8 @@ final class Cache {
 		if ( ! self::listening() ) {
 			return array();
 		}
-		$found = self::run( 'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND "item" = ?', array( $collection, (string) $id ) );
+		$limit = \SpacePress\Wp\Purges::PURGE_LIMIT + 1;
+		$found = self::run( 'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND "item" = ? LIMIT ' . $limit, array( $collection, (string) $id ) );
 
 		return array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found );
 	}

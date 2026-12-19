@@ -203,10 +203,13 @@ final class SchemaLock {
 			$types = array_values( array_filter( get_post_types(), static fn ( string $type ): bool => str_starts_with( $type, 'acf-' ) ) );
 			$post  = is_numeric( $id ) ? get_post( (int) $id ) : ( get_posts(
 				array(
-					'name'        => $id,
-					'post_type'   => $types,
-					'post_status' => 'any',
-					'numberposts' => 1,
+					'name'                   => $id,
+					'post_type'              => $types,
+					'post_status'            => array( 'publish', 'acf-disabled', 'draft', 'pending', 'future', 'private' ),
+					'numberposts'            => 1,
+					'no_found_rows'          => true,
+					'update_post_meta_cache' => false,
+					'update_post_term_cache' => false,
 				)
 			)[0] ?? null );
 			if ( $post instanceof \WP_Post && in_array( $post->post_type, $types, true ) ) {

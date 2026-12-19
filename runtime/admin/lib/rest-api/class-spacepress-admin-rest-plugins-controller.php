@@ -26,24 +26,34 @@ class SpacePress_Admin_REST_Plugins_Controller extends WP_REST_Plugins_Controlle
 	 * @return void
 	 */
 	protected function purge_recently_activated_options(): void {
+		$now = time();
+
 		// Site-level option.
-		$recent = (array) get_option( 'recently_activated', array() );
+		$recent         = (array) get_option( 'recently_activated', array() );
+		$recent_changed = false;
 		foreach ( $recent as $key => $time ) {
-			if ( $time + WEEK_IN_SECONDS < time() ) {
+			if ( $time + WEEK_IN_SECONDS < $now ) {
 				unset( $recent[ $key ] );
+				$recent_changed = true;
 			}
 		}
-		update_option( 'recently_activated', $recent, false );
+		if ( $recent_changed ) {
+			update_option( 'recently_activated', $recent, false );
+		}
 
 		// Network-level option (Multisite), mirror behavior when network admin loads.
 		if ( is_multisite() ) {
-			$recent_network = (array) get_site_option( 'recently_activated', array() );
+			$recent_network         = (array) get_site_option( 'recently_activated', array() );
+			$recent_network_changed = false;
 			foreach ( $recent_network as $key => $time ) {
-				if ( $time + WEEK_IN_SECONDS < time() ) {
+				if ( $time + WEEK_IN_SECONDS < $now ) {
 					unset( $recent_network[ $key ] );
+					$recent_network_changed = true;
 				}
 			}
-			update_site_option( 'recently_activated', $recent_network );
+			if ( $recent_network_changed ) {
+				update_site_option( 'recently_activated', $recent_network );
+			}
 		}
 	}
 
@@ -410,7 +420,7 @@ class SpacePress_Admin_REST_Plugins_Controller extends WP_REST_Plugins_Controlle
 
 			$updates = get_site_transient( 'update_plugins' );
 			if ( is_object( $updates ) && ! empty( $updates->response[ $plugin_file ] ) ) {
-				set_site_transient( 'sp_admin_prev_update_plugins', $updates );
+				set_site_transient( 'sp_admin_prev_update_plugins', $updates, DAY_IN_SECONDS );
 				return $updates->response[ $plugin_file ];
 			}
 

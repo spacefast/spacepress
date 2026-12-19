@@ -424,6 +424,29 @@ final class CoreAccess {
 	}
 
 	/**
+	 * SQL JOIN + WHERE clauses enforcing the viewer's $op rule on a users collection against
+	 * `$wpdb->users`: null = unrestricted (every row), false = denied, array = compiled clauses.
+	 *
+	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string}|null|false
+	 */
+	public static function userClauses( string $collection, string $op, Viewer $viewer, bool $includeBaseWhere = true ): array|null|false { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
+		$scope = self::scope( $collection, $op, $viewer );
+		if ( null === $scope || false === $scope ) {
+			return $scope;
+		}
+		$users = Plugin::instance()?->connection()->wpdb()->users ?? throw new \LogicException( 'No SpacePress app' );
+		try {
+			return ( $scope['clauses'] )( $users, $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		} catch ( HttpError ) {
+			$key                 = self::key( $collection, $op, $viewer );
+			self::$scope[ $key ] = false;
+			self::$keys[ $key ]  = false;
+
+			return false;
+		}
+	}
+
+	/**
 	 * SQL JOIN + WHERE clauses enforcing the viewer's $op rule on a taxonomy collection against `tt`:
 	 * null = unrestricted (every row), false = denied, array = compiled clauses.
 	 *
@@ -700,17 +723,48 @@ final class CoreAccess {
 			return;
 		}
 		$viewer = self::viewer();
-		$keys   = null === $viewer ? false : self::keys( $collection, 'read', $viewer );
-		if ( is_array( $keys ) || false === $keys ) {
-			$allowed  = false === $keys || array() === $keys ? array( 0 ) : array_map( 'intval', $keys );
-			$existing = array_values( array_filter( array_map( 'intval', (array) $query->get( 'post__in' ) ) ) );
-			if ( array() !== $existing ) {
-				$allowed = array_values( array_intersect( $existing, $allowed ) );
-				if ( array() === $allowed ) {
-					$allowed = array( 0 );
-				}
+		if ( \SpacePress\Extensions::constraintReadsSafe() && ! $query->get( 'suppress_filters' ) ) {
+			$clauses = null === $viewer ? false : self::postClauses( $collection, 'read', $viewer );
+			if ( false === $clauses ) {
+				$query->set( 'post__in', array( 0 ) );
+			} elseif ( is_array( $clauses ) ) {
+				$conn   = Plugin::instance()?->connection() ?? throw new \LogicException( 'No SpacePress app' );
+				$filter = static function ( array $wp_clauses, \WP_Query $q ) use ( $query, $clauses, $conn, &$filter ): array {
+					if ( $q !== $query ) {
+						return $wp_clauses;
+					}
+					remove_filter( 'posts_clauses', $filter, PHP_INT_MAX );
+
+					return SpacePressQuery::applyPostClauses( $wp_clauses, $clauses, $conn );
+				};
+				add_filter( 'posts_clauses', $filter, PHP_INT_MAX, 2 );
+				$mark = static function ( mixed $posts, mixed $q ) use ( $query, $collection, $viewer, &$mark ): mixed {
+					if ( $q !== $query ) {
+						return $posts;
+					}
+					remove_filter( 'the_posts', $mark, 10 );
+					if ( is_array( $posts ) && \SpacePress\Extensions::constraintReadsSafe() ) {
+						$ids = array_values( array_filter( array_map( static fn ( $p ): int => (int) ( $p instanceof \WP_Post ? $p->ID : $p ), $posts ) ) );
+						self::readable( $collection, $ids, $viewer );
+					}
+
+					return $posts;
+				};
+				add_filter( 'the_posts', $mark, 10, 2 );
 			}
-			$query->set( 'post__in', $allowed );
+		} else {
+			$keys = null === $viewer ? false : self::keys( $collection, 'read', $viewer );
+			if ( is_array( $keys ) || false === $keys ) {
+				$allowed  = false === $keys || array() === $keys ? array( 0 ) : array_map( 'intval', $keys );
+				$existing = array_values( array_filter( array_map( 'intval', (array) $query->get( 'post__in' ) ) ) );
+				if ( array() !== $existing ) {
+					$allowed = array_values( array_intersect( $existing, $allowed ) );
+					if ( array() === $allowed ) {
+						$allowed = array( 0 );
+					}
+				}
+				$query->set( 'post__in', $allowed );
+			}
 		}
 		$spec = self::schema()->collection( $collection );
 		if ( $query->get( 's' ) !== '' ) {

@@ -17,8 +17,7 @@
  * @return bool
  */
 function sp_admin_pages_relevant() {
-	$plugin = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
-	return ! $plugin || \SpacePress\Wp\Editing::pages_relevant( $plugin );
+	return \SpacePress\Wp\Editing::pages_relevant( \SpacePress\Wp\Runtime::plugin() );
 }
 
 /**
@@ -104,23 +103,15 @@ function sp_admin_navigation_relevant(): bool {
  * @return bool
  */
 function sp_admin_discussion_relevant() {
-	if ( function_exists( 'sp_admin_comments_relevant' ) && sp_admin_comments_relevant() ) {
-		return true;
-	}
-	$plugin = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
-	if ( $plugin && method_exists( $plugin->schema, 'pings' ) && $plugin->schema->pings() ) {
-		return true;
-	}
-	return false;
+	return sp_admin_comments_relevant() || \SpacePress\Wp\Runtime::plugin()->schema->pings();
 }
 
 /**
  * Register core WordPress menu items for SpacePress Admin.
  */
 function sp_admin_register_menu_items() {
-	$plugin   = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
-	$managed  = class_exists( '\\SpacePress\\Wp\\Runtime' ) && \SpacePress\Wp\Runtime::managed();
-	$sealed   = $plugin !== null && $plugin->schema->sealed() !== null;
+	$managed  = \SpacePress\Wp\Runtime::managed();
+	$sealed   = sp_admin_sealed();
 	$identity = class_exists( '\\SpacePress\\Identity\\Plugin' );
 
 	sp_admin_register_menu_item(
@@ -369,9 +360,8 @@ function sp_admin_register_settings_menu_items() {
 		return;
 	}
 
-	$plugin  = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
-	$managed = class_exists( '\\SpacePress\\Wp\\Runtime' ) && \SpacePress\Wp\Runtime::managed();
-	$sealed  = $plugin !== null && $plugin->schema->sealed() !== null;
+	$managed = \SpacePress\Wp\Runtime::managed();
+	$sealed  = sp_admin_sealed();
 
 	if ( $can_manage_options ) {
 		sp_admin_register_menu_item(
@@ -581,7 +571,7 @@ function sp_admin_register_classic_menu_items() {
 			$menu_id   = 'classic-' . sanitize_key( $menu_slug );
 			$menu_args = array(
 				'to'       => sp_admin_get_menu_to_from_slug( $menu_slug ),
-				'label'    => trim( wp_strip_all_tags( preg_replace( '/<span.*/s', '', $menu_title ) ) ),
+				'label'    => sp_admin_classic_menu_label( $menu_title ),
 				'icon'     => $menu_icon ?: ( $is_commerce ? 'store' : 'plugins' ),
 				'section'  => $is_commerce ? 'commerce' : 'extensions',
 				'position' => $is_commerce ? 350 : ++$ext_pos,
@@ -594,24 +584,12 @@ function sp_admin_register_classic_menu_items() {
 			sp_admin_register_menu_item( $menu_id, $menu_args );
 
 			if ( $has_submenus ) {
-				foreach ( $submenu[ $menu_slug ] as $submenu_item ) {
-					if ( empty( $submenu_item[0] ) ) {
-						continue;
-					}
-
-					if ( ! empty( $submenu_item[1] ) && ! current_user_can( $submenu_item[1] ) ) {
-						continue;
-					}
-
-					if ( in_array( $submenu_item[2], $core_menu_items, true ) || sp_admin_hosted_jetpack_item( $submenu_item[2] ) ) {
-						continue;
-					}
-
+				foreach ( sp_admin_visible_classic_submenu( $menu_slug, $core_menu_items ) as $submenu_item ) {
 					sp_admin_register_menu_item(
 						'classic-submenu-' . sanitize_key( $menu_slug . '-' . $submenu_item[2] ),
 						array(
 							'to'     => sp_admin_get_menu_to_from_slug( $submenu_item[2], $menu_slug ),
-							'label'  => trim( wp_strip_all_tags( preg_replace( '/<span.*/s', '', $submenu_item[0] ) ) ),
+							'label'  => sp_admin_classic_menu_label( $submenu_item[0] ),
 							'parent' => $menu_id,
 						)
 					);

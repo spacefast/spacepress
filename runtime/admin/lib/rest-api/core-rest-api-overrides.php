@@ -25,12 +25,9 @@ add_filter(
 add_filter(
 	'rest_prepare_post_type',
 	function ( $response, $post_type ) {
-		// The registered post type, as sp_admin_register_default_view_arg_for_post_type() reads its
-		// arguments: its built capabilities stand in for the `capabilities` argument registration drops.
-		$args                              = sp_admin_register_default_view_arg_for_post_type(
-			array( 'capabilities' => (array) $post_type->cap ) + get_object_vars( $post_type ),
-			$post_type->name
-		);
+		// Only this response reads the admin's view settings, so they are built here, for the post
+		// types it returns, instead of for every post type on every request.
+		$args                              = sp_admin_post_type_view_settings( $post_type );
 		$response->data['default_view']    = $args['default_view'] ?? null;
 		$response->data['default_layouts'] = $args['default_layouts'] ?? null;
 		$response->data['quick_edit_form'] = $args['quick_edit_form'] ?? null;
@@ -119,138 +116,158 @@ function sp_admin_allow_auto_draft_in_rest_api() {
 add_action( 'rest_api_init', 'sp_admin_allow_auto_draft_in_rest_api' );
 
 /**
- * Add comment_status filtering support to REST API for all post types that support comments
+ * Limit a collection to posts with, or without, a comment status (`comment_status`, `comment_status_exclude`).
+ *
+ * @param array           $args    WP_Query arguments.
+ * @param WP_REST_Request $request REST request.
+ * @return array
  */
-function sp_admin_add_comment_status_filter_to_rest_api() {
-	$post_types = get_post_types( array( 'show_in_rest' => true ), 'objects' );
+function sp_admin_comment_status_query( $args, $request ) {
+	if ( ! empty( $request['comment_status'] ) ) {
+		$args['comment_status'] = sanitize_text_field( $request['comment_status'] );
+	}
 
-	foreach ( $post_types as $post_type ) {
-		if ( post_type_supports( $post_type->name, 'comments' ) ) {
-			add_filter(
-				"rest_{$post_type->name}_query",
-				function ( $args, $request ) {
-					if ( ! empty( $request['comment_status'] ) ) {
-						$args['comment_status'] = sanitize_text_field( $request['comment_status'] );
-					}
+	if ( ! empty( $request['comment_status_exclude'] ) ) {
+		$excluded_status        = sanitize_text_field( $request['comment_status_exclude'] );
+		$args['comment_status'] = 'open' === $excluded_status ? 'closed' : 'open';
+	}
 
-					if ( ! empty( $request['comment_status_exclude'] ) ) {
-						$excluded_status        = sanitize_text_field( $request['comment_status_exclude'] );
-						$args['comment_status'] = 'open' === $excluded_status ? 'closed' : 'open';
-					}
+	return $args;
+}
 
-					return $args;
-				},
-				10,
-				2
-			);
+/**
+ * The `comment_status` and `comment_status_exclude` collection parameters.
+ *
+ * @param array $params Collection parameters.
+ * @return array
+ */
+function sp_admin_comment_status_params( $params ) {
+	$params['comment_status'] = array(
+		'description' => 'Limit result set to posts with a specific comment status.',
+		'type'        => 'string',
+		'enum'        => array( 'open', 'closed' ),
+	);
+
+	$params['comment_status_exclude'] = array(
+		'description' => 'Exclude posts with a specific comment status.',
+		'type'        => 'string',
+		'enum'        => array( 'open', 'closed' ),
+	);
+
+	return $params;
+}
+
+/**
+ * Add comment_status filtering to the REST API for all post types that support comments.
+ */
+function sp_admin_add_comment_status_to_rest_api() {
+	foreach ( get_post_types( array( 'show_in_rest' => true ) ) as $post_type ) {
+		if ( post_type_supports( $post_type, 'comments' ) ) {
+			add_filter( "rest_{$post_type}_query", 'sp_admin_comment_status_query', 10, 2 );
+			add_filter( "rest_{$post_type}_collection_params", 'sp_admin_comment_status_params' );
 		}
 	}
 }
 
-add_action( 'rest_api_init', 'sp_admin_add_comment_status_filter_to_rest_api' );
+add_action( 'rest_api_init', 'sp_admin_add_comment_status_to_rest_api' );
 
 /**
- * Add comment_status parameters to REST API collection params for all post types that support comments
+ * Add a filter for the rest of the current REST request. With `$once`, it is removed after its
+ * first call; it is always removed when the request's callbacks finish.
+ *
+ * @param string   $hook          Hook name.
+ * @param callable $callback      Filter or action callback.
+ * @param int      $priority      Priority.
+ * @param int      $accepted_args Number of arguments the callback accepts.
+ * @param bool     $once          Whether to remove the filter after its first call.
+ * @return Closure Removes the filter now.
  */
-function sp_admin_add_comment_status_collection_params() {
-	$post_types = get_post_types( array( 'show_in_rest' => true ), 'objects' );
+function sp_admin_add_request_filter( string $hook, callable $callback, int $priority = 10, int $accepted_args = 1, bool $once = true ): Closure {
+	$filter  = null;
+	$cleanup = null;
+	$remove  = static function () use ( $hook, $priority, &$filter, &$cleanup ): void {
+		remove_filter( $hook, $filter, $priority );
+		remove_filter( 'rest_request_after_callbacks', $cleanup, 99 );
+		remove_filter( 'rest_post_dispatch', $cleanup, 99 );
+	};
+	$filter  = static function ( ...$args ) use ( $callback, $once, $remove ) {
+		if ( $once ) {
+			$remove();
+		}
+		return $callback( ...$args );
+	};
+	$cleanup = static function ( $response ) use ( $remove ) {
+		$remove();
+		return $response;
+	};
+	add_filter( $hook, $filter, $priority, $accepted_args );
+	add_filter( 'rest_request_after_callbacks', $cleanup, 99 );
+	add_filter( 'rest_post_dispatch', $cleanup, 99 );
+	return $remove;
+}
 
-	foreach ( $post_types as $post_type ) {
-		if ( post_type_supports( $post_type->name, 'comments' ) ) {
-			add_filter(
-				"rest_{$post_type->name}_collection_params",
-				function ( $params ) {
-					$params['comment_status'] = array(
-						'description' => 'Limit result set to posts with a specific comment status.',
-						'type'        => 'string',
-						'enum'        => array( 'open', 'closed' ),
-					);
+/**
+ * Per-page data for the REST `/wp/v2/users` collection request in progress, built once for all of
+ * its users so REST field callbacks (`post_count`, `sp_account`) avoid one query per user.
+ *
+ * `'arm'` starts a batch, which tracks the next WP_User_Query, and `'reset'` ends it. Any other key
+ * returns that key's map, computed on first use as `$compute( $user_ids )` for the tracked query's
+ * users; null when no query is tracked or `$compute` returns no array.
+ *
+ * @param string        $key     'arm', 'reset', or the map's key.
+ * @param callable|null $compute Builds the map from user IDs.
+ * @return array|null
+ */
+function sp_admin_rest_user_batch( string $key, ?callable $compute = null ): ?array {
+	static $query  = null;
+	static $maps   = array();
+	static $disarm = null;
 
-					$params['comment_status_exclude'] = array(
-						'description' => 'Exclude posts with a specific comment status.',
-						'type'        => 'string',
-						'enum'        => array( 'open', 'closed' ),
-					);
-
-					return $params;
+	if ( 'arm' === $key || 'reset' === $key ) {
+		if ( null !== $disarm ) {
+			$disarm();
+			$disarm = null;
+		}
+		$query = null;
+		$maps  = array();
+		if ( 'arm' === $key ) {
+			$disarm = sp_admin_add_request_filter(
+				'pre_user_query',
+				static function ( $wp_user_query ) use ( &$query ) {
+					$query = $wp_user_query;
 				}
 			);
 		}
-	}
-}
-
-add_action( 'rest_api_init', 'sp_admin_add_comment_status_collection_params' );
-
-/**
- * Track the active WP_User_Query for a REST `/wp/v2/users` collection request so REST field
- * callbacks (`post_count`, `sp_account`) can batch-prime per-page data in one query instead of N+1.
- *
- * @param string $action Operation: 'reset', 'arm', 'ids', 'get_post_counts', 'set_post_counts', 'get_statuses', 'set_statuses'.
- * @param mixed  $value  Optional payload for setters.
- * @return mixed
- */
-function sp_admin_rest_user_batch_state( string $action, $value = null ) {
-	static $query        = null;
-	static $post_counts  = null;
-	static $statuses     = null;
-	static $pre_callback = null;
-
-	if ( 'reset' === $action ) {
-		if ( null !== $pre_callback ) {
-			remove_action( 'pre_user_query', $pre_callback );
-			$pre_callback = null;
-		}
-		$query       = null;
-		$post_counts = null;
-		$statuses    = null;
 		return null;
 	}
-	if ( 'arm' === $action ) {
-		sp_admin_rest_user_batch_state( 'reset' );
-		$pre_callback = static function ( $wp_user_query ) use ( &$query, &$pre_callback ) {
-			$query = $wp_user_query;
-			if ( null !== $pre_callback ) {
-				remove_action( 'pre_user_query', $pre_callback );
-				$pre_callback = null;
-			}
-		};
-		add_action( 'pre_user_query', $pre_callback );
+	if ( isset( $maps[ $key ] ) ) {
+		return $maps[ $key ];
+	}
+	if ( ! $query instanceof WP_User_Query || null === $compute ) {
 		return null;
 	}
-	if ( 'ids' === $action ) {
-		if ( ! $query instanceof WP_User_Query ) {
-			return array();
+	$ids = array();
+	foreach ( (array) $query->get_results() as $item ) {
+		$id = $item instanceof WP_User ? (int) $item->ID : (int) $item;
+		if ( $id > 0 ) {
+			$ids[] = $id;
 		}
-		$ids = array();
-		foreach ( (array) $query->get_results() as $item ) {
-			$id = $item instanceof WP_User ? (int) $item->ID : (int) $item;
-			if ( $id > 0 ) {
-				$ids[] = $id;
-			}
-		}
-		return array_values( array_unique( $ids ) );
 	}
-	if ( 'get_post_counts' === $action ) {
-		return $post_counts;
+	if ( array() === $ids ) {
+		return null;
 	}
-	if ( 'set_post_counts' === $action ) {
-		$post_counts = is_array( $value ) ? $value : null;
-		return $post_counts;
+	$map = $compute( array_values( array_unique( $ids ) ) );
+	if ( ! is_array( $map ) ) {
+		return null;
 	}
-	if ( 'get_statuses' === $action ) {
-		return $statuses;
-	}
-	if ( 'set_statuses' === $action ) {
-		$statuses = is_array( $value ) ? $value : null;
-		return $statuses;
-	}
-	return null;
+	$maps[ $key ] = $map;
+	return $map;
 }
 
 add_filter(
 	'rest_user_query',
 	static function ( $prepared_args ) {
-		sp_admin_rest_user_batch_state( 'arm' );
+		sp_admin_rest_user_batch( 'arm' );
 		return $prepared_args;
 	},
 	20
@@ -259,7 +276,7 @@ add_filter(
 add_filter(
 	'rest_request_before_callbacks',
 	static function ( $response ) {
-		sp_admin_rest_user_batch_state( 'reset' );
+		sp_admin_rest_user_batch( 'reset' );
 		return $response;
 	},
 	1
@@ -268,7 +285,7 @@ add_filter(
 add_filter(
 	'rest_request_after_callbacks',
 	static function ( $response ) {
-		sp_admin_rest_user_batch_state( 'reset' );
+		sp_admin_rest_user_batch( 'reset' );
 		return $response;
 	},
 	99
@@ -277,7 +294,7 @@ add_filter(
 add_filter(
 	'rest_post_dispatch',
 	static function ( $response ) {
-		sp_admin_rest_user_batch_state( 'reset' );
+		sp_admin_rest_user_batch( 'reset' );
 		return $response;
 	},
 	99
@@ -296,16 +313,7 @@ function sp_admin_register_user_post_count_field() {
 				if ( $user_id <= 0 ) {
 					return 0;
 				}
-				$counts = sp_admin_rest_user_batch_state( 'get_post_counts' );
-				if ( null === $counts ) {
-					$ids = sp_admin_rest_user_batch_state( 'ids' );
-					if ( ! empty( $ids ) ) {
-						$counts = sp_admin_rest_user_batch_state(
-							'set_post_counts',
-							count_many_users_posts( $ids, 'post', false )
-						);
-					}
-				}
+				$counts = sp_admin_rest_user_batch( 'post_counts', static fn ( $ids ) => count_many_users_posts( $ids, 'post', false ) );
 				if ( is_array( $counts ) && array_key_exists( $user_id, $counts ) ) {
 					return (int) $counts[ $user_id ];
 				}
@@ -624,70 +632,57 @@ function sp_admin_apply_user_search_params( $prepared_args, $request ) {
 			'registered_before' => $registered_before ? $registered_before : '',
 		);
 
-		$cleanup  = null;
-		$callback = function ( $query ) use ( $search, &$callback, &$cleanup ) {
-			global $wpdb;
+		sp_admin_add_request_filter(
+			'pre_user_query',
+			static function ( $query ) use ( $search ) {
+				global $wpdb;
 
-			if ( ! empty( $search['email'] ) ) {
-				$term                = '%' . $wpdb->esc_like( $search['email'] ) . '%';
-				$query->query_where .= $wpdb->prepare( " AND {$wpdb->users}.user_email LIKE %s", $term );
-			}
+				if ( ! empty( $search['email'] ) ) {
+					$term                = '%' . $wpdb->esc_like( $search['email'] ) . '%';
+					$query->query_where .= $wpdb->prepare( " AND {$wpdb->users}.user_email LIKE %s", $term );
+				}
 
-			if ( ! empty( $search['email_not'] ) ) {
-				$term                = '%' . $wpdb->esc_like( $search['email_not'] ) . '%';
-				$query->query_where .= $wpdb->prepare( " AND {$wpdb->users}.user_email NOT LIKE %s", $term );
-			}
+				if ( ! empty( $search['email_not'] ) ) {
+					$term                = '%' . $wpdb->esc_like( $search['email_not'] ) . '%';
+					$query->query_where .= $wpdb->prepare( " AND {$wpdb->users}.user_email NOT LIKE %s", $term );
+				}
 
-			// Name search uses first_name and last_name usermeta to match the UI,
-			// which renders names from these meta fields (with display_name as fallback).
-			// Uses EXISTS/NOT EXISTS to avoid DISTINCT temporary tables and join fan-out.
-			if ( ! empty( $search['name'] ) ) {
-				$term                = '%' . $wpdb->esc_like( $search['name'] ) . '%';
-				$query->query_where .= $wpdb->prepare(
-					" AND ({$wpdb->users}.display_name LIKE %s OR EXISTS (SELECT 1 FROM {$wpdb->usermeta} AS sp_name_meta WHERE sp_name_meta.user_id = {$wpdb->users}.ID AND sp_name_meta.meta_key IN ('first_name', 'last_name') AND sp_name_meta.meta_value LIKE %s))",
-					$term,
-					$term
-				);
-			}
+				// Name search uses first_name and last_name usermeta to match the UI,
+				// which renders names from these meta fields (with display_name as fallback).
+				// Uses EXISTS/NOT EXISTS to avoid DISTINCT temporary tables and join fan-out.
+				if ( ! empty( $search['name'] ) ) {
+					$term                = '%' . $wpdb->esc_like( $search['name'] ) . '%';
+					$query->query_where .= $wpdb->prepare(
+						" AND ({$wpdb->users}.display_name LIKE %s OR EXISTS (SELECT 1 FROM {$wpdb->usermeta} AS sp_name_meta WHERE sp_name_meta.user_id = {$wpdb->users}.ID AND sp_name_meta.meta_key IN ('first_name', 'last_name') AND sp_name_meta.meta_value LIKE %s))",
+						$term,
+						$term
+					);
+				}
 
-			if ( ! empty( $search['name_not'] ) ) {
-				$term                = '%' . $wpdb->esc_like( $search['name_not'] ) . '%';
-				$query->query_where .= $wpdb->prepare(
-					" AND ({$wpdb->users}.display_name NOT LIKE %s AND NOT EXISTS (SELECT 1 FROM {$wpdb->usermeta} AS sp_name_not_meta WHERE sp_name_not_meta.user_id = {$wpdb->users}.ID AND sp_name_not_meta.meta_key IN ('first_name', 'last_name') AND sp_name_not_meta.meta_value LIKE %s))",
-					$term,
-					$term
-				);
-			}
+				if ( ! empty( $search['name_not'] ) ) {
+					$term                = '%' . $wpdb->esc_like( $search['name_not'] ) . '%';
+					$query->query_where .= $wpdb->prepare(
+						" AND ({$wpdb->users}.display_name NOT LIKE %s AND NOT EXISTS (SELECT 1 FROM {$wpdb->usermeta} AS sp_name_not_meta WHERE sp_name_not_meta.user_id = {$wpdb->users}.ID AND sp_name_not_meta.meta_key IN ('first_name', 'last_name') AND sp_name_not_meta.meta_value LIKE %s))",
+						$term,
+						$term
+					);
+				}
 
-			if ( ! empty( $search['registered_after'] ) ) {
-				$query->query_where .= $wpdb->prepare(
-					" AND {$wpdb->users}.user_registered >= %s",
-					$search['registered_after'] . ' 00:00:00'
-				);
-			}
+				if ( ! empty( $search['registered_after'] ) ) {
+					$query->query_where .= $wpdb->prepare(
+						" AND {$wpdb->users}.user_registered >= %s",
+						$search['registered_after'] . ' 00:00:00'
+					);
+				}
 
-			if ( ! empty( $search['registered_before'] ) ) {
-				$query->query_where .= $wpdb->prepare(
-					" AND {$wpdb->users}.user_registered <= %s",
-					$search['registered_before'] . ' 23:59:59'
-				);
+				if ( ! empty( $search['registered_before'] ) ) {
+					$query->query_where .= $wpdb->prepare(
+						" AND {$wpdb->users}.user_registered <= %s",
+						$search['registered_before'] . ' 23:59:59'
+					);
+				}
 			}
-
-			remove_action( 'pre_user_query', $callback );
-			if ( null !== $cleanup ) {
-				remove_filter( 'rest_request_after_callbacks', $cleanup, 99 );
-				remove_filter( 'rest_post_dispatch', $cleanup, 99 );
-			}
-		};
-		$cleanup  = static function ( $response ) use ( &$callback, &$cleanup ) {
-			remove_action( 'pre_user_query', $callback );
-			remove_filter( 'rest_request_after_callbacks', $cleanup, 99 );
-			remove_filter( 'rest_post_dispatch', $cleanup, 99 );
-			return $response;
-		};
-		add_action( 'pre_user_query', $callback );
-		add_filter( 'rest_request_after_callbacks', $cleanup, 99 );
-		add_filter( 'rest_post_dispatch', $cleanup, 99 );
+		);
 	}
 
 	return $prepared_args;

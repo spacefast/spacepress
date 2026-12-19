@@ -111,3 +111,19 @@ function sp_admin_load_build_index() {
 	}
 }
 add_action( 'sp_admin_init', 'sp_admin_load_build_index', 1 );
+
+/**
+ * The boot module's asset file from the committed module build: the classic scripts it needs
+ * and its version.
+ *
+ * @return array{dependencies: string[], version: string}
+ */
+function sp_admin_boot_asset() {
+	$file = SP_ADMIN_PLUGIN_DIR . 'build/packages/boot/index.asset.php';
+	return is_file( $file )
+		? include $file
+		: array(
+			'dependencies' => array(),
+			'version'      => SP_ADMIN_VERSION,
+		);
+}

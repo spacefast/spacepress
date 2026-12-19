@@ -481,7 +481,11 @@ final class Surfaces {
 				'description' => 'Runtime schema changes stored on this site, newest first.',
 				'capability'  => self::READ,
 				'classic'     => array( 'parent' => 'tools.php' ),
-				'menu'        => array( 'icon' => 'dashicons-backup' ),
+				// SpacePress Admin lists it inside Settings, as wp-admin does under Tools.
+				'menu'        => array(
+					'icon'   => 'dashicons-backup',
+					'parent' => 'settings',
+				),
 				'view'        => array(
 					'ability' => "$app/schema-read",
 					'items'   => 'versions',

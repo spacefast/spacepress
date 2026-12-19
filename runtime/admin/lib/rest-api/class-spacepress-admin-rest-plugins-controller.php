@@ -26,34 +26,13 @@ class SpacePress_Admin_REST_Plugins_Controller extends WP_REST_Plugins_Controlle
 	 * @return void
 	 */
 	protected function purge_recently_activated_options(): void {
-		$now = time();
+		$now   = time();
+		$purge = static fn ( $recent ) => array_filter( $recent, static fn ( $time ) => $time + WEEK_IN_SECONDS >= $now );
 
-		// Site-level option.
-		$recent         = (array) get_option( 'recently_activated', array() );
-		$recent_changed = false;
-		foreach ( $recent as $key => $time ) {
-			if ( $time + WEEK_IN_SECONDS < $now ) {
-				unset( $recent[ $key ] );
-				$recent_changed = true;
-			}
-		}
-		if ( $recent_changed ) {
-			update_option( 'recently_activated', $recent, false );
-		}
-
+		sp_admin_update_recently_activated( false, $purge );
 		// Network-level option (Multisite), mirror behavior when network admin loads.
 		if ( is_multisite() ) {
-			$recent_network         = (array) get_site_option( 'recently_activated', array() );
-			$recent_network_changed = false;
-			foreach ( $recent_network as $key => $time ) {
-				if ( $time + WEEK_IN_SECONDS < $now ) {
-					unset( $recent_network[ $key ] );
-					$recent_network_changed = true;
-				}
-			}
-			if ( $recent_network_changed ) {
-				update_site_option( 'recently_activated', $recent_network );
-			}
+			sp_admin_update_recently_activated( true, $purge );
 		}
 	}
 
@@ -148,29 +127,15 @@ class SpacePress_Admin_REST_Plugins_Controller extends WP_REST_Plugins_Controlle
 			return false;
 		}
 
-		// recently_active: check presence in the option (site-level mirrors wp-admin screen behavior for non-network admin).
-		if ( null !== $recently_active_param ) {
-			$recent             = (array) get_option( 'recently_activated', array() );
-			$is_recently_active = isset( $recent[ $plugin_file ] );
-			if ( $is_recently_active !== $recently_active_param ) {
-				return false;
-			}
-		}
-
-		// auto_update: check network-level option per core behavior.
-		if ( null !== $auto_update_param ) {
-			$auto_updates    = (array) get_site_option( 'auto_update_plugins', array() );
-			$has_auto_update = in_array( $plugin_file, $auto_updates, true );
-			if ( $has_auto_update !== $auto_update_param ) {
-				return false;
-			}
-		}
-
-		// update_available: presence in update_plugins->response.
-		if ( null !== $update_available_param ) {
-			$update_plugins = get_site_transient( 'update_plugins' );
-			$has_update     = isset( $update_plugins->response[ $plugin_file ] );
-			if ( $has_update !== $update_available_param ) {
+		$flags = $this->plugin_flags( $plugin_file );
+		foreach (
+			array(
+				'recently_active'  => $recently_active_param,
+				'update_available' => $update_available_param,
+				'auto_update'      => $auto_update_param,
+			) as $flag => $requested
+		) {
+			if ( null !== $requested && $flags[ $flag ] !== $requested ) {
 				return false;
 			}
 		}
@@ -179,23 +144,34 @@ class SpacePress_Admin_REST_Plugins_Controller extends WP_REST_Plugins_Controlle
 	}
 
 	/**
+	 * The extended fields of a plugin, which the response includes and the collection filters by.
+	 *
+	 * @param string $plugin_file Plugin file, relative to the plugins directory.
+	 * @return array{recently_active: bool, auto_update: bool, update_available: bool}
+	 */
+	private function plugin_flags( string $plugin_file ): array {
+		$update_plugins = get_site_transient( 'update_plugins' );
+		return array(
+			// Site-level option, as the wp-admin screen reads it for a non-network admin.
+			'recently_active'  => isset( ( (array) get_option( 'recently_activated', array() ) )[ $plugin_file ] ),
+			// Network-level option, per core behavior.
+			'auto_update'      => in_array( $plugin_file, (array) get_site_option( 'auto_update_plugins', array() ), true ),
+			'update_available' => isset( $update_plugins->response[ $plugin_file ] ),
+		);
+	}
+
+	/**
 	 * Registers the routes for the plugins controller using this class pattern.
 	 *
 	 * This overrides the core controller to ensure self::PATTERN resolves to this
 	 * class instead of the parent when building the route regex and args pattern.
 	 *
+	 * These routes take precedence over core's because they register first: load-libs.php adds
+	 * them on rest_api_init at the default priority, before create_initial_rest_routes (priority 99).
+	 *
 	 * @since 1.0.0
 	 */
 	public function register_routes() {
-		// Unregister core routes first to ensure our controller handles the endpoints.
-		if ( function_exists( 'unregister_rest_route' ) ) {
-			// Collection route: /wp/v2/plugins.
-			unregister_rest_route( $this->namespace, '/' . $this->rest_base );
-			// Single item route: unregister both the core pattern and our extended pattern.
-			unregister_rest_route( $this->namespace, '/' . $this->rest_base . '/(?P<plugin>' . WP_REST_Plugins_Controller::PATTERN . ')' );
-			unregister_rest_route( $this->namespace, '/' . $this->rest_base . '/(?P<plugin>' . self::PATTERN . ')' );
-		}
-
 		register_rest_route(
 			$this->namespace,
 			'/' . $this->rest_base,
@@ -313,23 +289,8 @@ class SpacePress_Admin_REST_Plugins_Controller extends WP_REST_Plugins_Controlle
 	 * @since 1.0.0
 	 */
 	public function prepare_item_for_response( $plugin, $request ): WP_REST_Response {
-		$response    = parent::prepare_item_for_response( $plugin, $request );
-		$data        = $response->get_data();
-		$plugin_file = $plugin['_file'];
-
-		// Add recently active status.
-		$recently_active         = get_option( 'recently_activated', array() );
-		$data['recently_active'] = isset( $recently_active[ $plugin_file ] );
-
-		// Add auto-update status.
-		$auto_updates        = (array) get_site_option( 'auto_update_plugins', array() );
-		$data['auto_update'] = in_array( $plugin_file, $auto_updates, true );
-
-		// Add update available status.
-		$update_plugins           = get_site_transient( 'update_plugins' );
-		$data['update_available'] = isset( $update_plugins->response[ $plugin_file ] );
-
-		$response->set_data( $data );
+		$response = parent::prepare_item_for_response( $plugin, $request );
+		$response->set_data( array_merge( $response->get_data(), $this->plugin_flags( $plugin['_file'] ) ) );
 
 		return $response;
 	}

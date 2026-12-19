@@ -16,35 +16,16 @@
  */
 class SpacePress_Admin_REST_Attachments_Controller extends WP_REST_Attachments_Controller {
 	/**
-	 * Retrieves a collection of attachments, priming parent post caches in bulk and
-	 * guaranteeing any temporary query filters are removed after execution.
+	 * Retrieves a collection of attachments, guaranteeing the temporary mime type ordering
+	 * filter is removed after execution. Core primes the parent post caches in bulk.
 	 *
 	 * @param WP_REST_Request $request Full details about the request.
 	 * @return WP_REST_Response|WP_Error Response object on success, or WP_Error object on failure.
 	 */
 	public function get_items( $request ) {
-		$prime_parents = static function ( $posts ) {
-			if ( ! is_array( $posts ) || empty( $posts ) ) {
-				return $posts;
-			}
-			$parent_ids = array();
-			foreach ( $posts as $post ) {
-				if ( $post instanceof WP_Post && ! empty( $post->post_parent ) ) {
-					$parent_ids[] = (int) $post->post_parent;
-				}
-			}
-			$parent_ids = array_values( array_unique( $parent_ids ) );
-			if ( ! empty( $parent_ids ) ) {
-				_prime_post_caches( $parent_ids, false, false );
-			}
-			return $posts;
-		};
-
-		add_filter( 'posts_results', $prime_parents );
 		try {
 			return parent::get_items( $request );
 		} finally {
-			remove_filter( 'posts_results', $prime_parents );
 			remove_filter( 'posts_orderby', array( $this, 'orderby_mime_type' ), 10 );
 		}
 	}
@@ -74,38 +55,35 @@ class SpacePress_Admin_REST_Attachments_Controller extends WP_REST_Attachments_C
 			$query_args['orderby'] = 'post_mime_type';
 		}
 
-		$all_mime_types = array();
-		$media_types    = $this->get_media_types();
-
 		/*
-		 * There is a Core patch for filtering attachments by multiple media/mime types in https://github.com/WordPress/wordpress-develop/pull/10054.
-		 * Can be removed when remove once required WordPress version >= 6.9.
+		 * Core filters by array `media_type` and `mime_type` values. This controller also accepts
+		 * comma-separated strings, so merge both parameters here when either one is a string.
 		 */
-		if ( ! empty( $request['media_type'] ) ) {
-			$requested_media_types = is_array( $request['media_type'] ) ? $request['media_type'] : explode( ',', $request['media_type'] );
-			foreach ( $requested_media_types as $type ) {
-				if ( isset( $media_types[ $type ] ) ) {
-					$all_mime_types = array_merge( $all_mime_types, $media_types[ $type ] );
+		if ( is_string( $request['media_type'] ) || is_string( $request['mime_type'] ) ) {
+			$all_mime_types = array();
+			$media_types    = $this->get_media_types();
+			$split          = static fn ( $value ) => is_array( $value ) ? $value : explode( ',', (string) $value );
+
+			if ( ! empty( $request['media_type'] ) ) {
+				foreach ( $split( $request['media_type'] ) as $type ) {
+					if ( isset( $media_types[ $type ] ) ) {
+						$all_mime_types = array_merge( $all_mime_types, $media_types[ $type ] );
+					}
 				}
 			}
-		}
 
-		/*
-		 * There is a Core patch for for filtering attachments by multiple media/mime types in https://github.com/WordPress/wordpress-develop/pull/10054.
-		 * Can be removed when remove once required WordPress version >= 6.9.
-		 */
-		if ( ! empty( $request['mime_type'] ) ) {
-			$requested_mime_types = is_array( $request['mime_type'] ) ? $request['mime_type'] : explode( ',', $request['mime_type'] );
-			foreach ( $requested_mime_types as $mime_type ) {
-				$parts = explode( '/', $mime_type );
-				if ( isset( $media_types[ $parts[0] ] ) && in_array( $mime_type, $media_types[ $parts[0] ], true ) ) {
-					$all_mime_types[] = $mime_type;
+			if ( ! empty( $request['mime_type'] ) ) {
+				foreach ( $split( $request['mime_type'] ) as $mime_type ) {
+					$parts = explode( '/', $mime_type );
+					if ( isset( $media_types[ $parts[0] ] ) && in_array( $mime_type, $media_types[ $parts[0] ], true ) ) {
+						$all_mime_types[] = $mime_type;
+					}
 				}
 			}
-		}
 
-		if ( ! empty( $all_mime_types ) ) {
-			$query_args['post_mime_type'] = array_values( array_unique( $all_mime_types ) );
+			if ( ! empty( $all_mime_types ) ) {
+				$query_args['post_mime_type'] = array_values( array_unique( $all_mime_types ) );
+			}
 		}
 
 		/*
@@ -165,37 +143,6 @@ class SpacePress_Admin_REST_Attachments_Controller extends WP_REST_Attachments_C
 			return "{$wpdb->posts}.post_mime_type {$order}, {$wpdb->posts}.ID {$order}";
 		}
 		return $orderby;
-	}
-
-	/**
-	 * Prepares links for the request.
-	 * Consistent with the WP_REST_Attachments_Controller response object,
-	 * `post` refers to the post that the media is attached to.
-	 *
-	 * @since 4.7.0
-	 *
-	 * @param WP_Post $post Post object.
-	 * @return array Links for the given post.
-	 */
-	protected function prepare_links( $post ) {
-		$links = parent::prepare_links( $post );
-
-		// Can be removed when remove once required WordPress version >= 6.9.
-		// See: https://core.trac.wordpress.org/ticket/64034.
-		if ( ! empty( $post->post_parent ) ) {
-			$post = get_post( $post->post_parent );
-
-			if ( ! empty( $post ) ) {
-				$links['https://api.w.org/attached-to'] = array(
-					'href'       => rest_url( rest_get_route_for_post( $post ) ),
-					'embeddable' => true,
-					'post_type'  => $post->post_type,
-					'id'         => $post->ID,
-				);
-			}
-		}
-
-		return $links;
 	}
 
 	/**

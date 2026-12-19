@@ -264,25 +264,22 @@ class SpacePress_Admin_REST_View_Config_Controller extends WP_REST_Controller {
 	 */
 	public function get_collection_params() {
 		$params = parent::get_collection_params();
+		// Case-preserving sanitizer — sanitize_key() lowercases, which
+		// breaks camelCase entity kinds like 'postType'.
+		$sanitize = static fn ( $value ) => preg_replace( '/[^a-zA-Z0-9_-]/', '', $value );
 
 		$params['kind'] = array(
 			'description'       => __( 'Entity kind (postType, taxonomy, root etc.).', 'spacepress-admin' ),
 			'type'              => 'string',
 			'required'          => true,
-			'sanitize_callback' => function ( $value ) {
-				// Case-preserving sanitizer — sanitize_key() lowercases, which
-				// breaks camelCase entity kinds like 'postType'.
-				return preg_replace( '/[^a-zA-Z0-9_-]/', '', $value );
-			},
+			'sanitize_callback' => $sanitize,
 		);
 
 		$params['name'] = array(
 			'description'       => __( 'Entity name (post, product, user, etc.).', 'spacepress-admin' ),
 			'type'              => 'string',
 			'required'          => true,
-			'sanitize_callback' => function ( $value ) {
-				return preg_replace( '/[^a-zA-Z0-9_-]/', '', $value );
-			},
+			'sanitize_callback' => $sanitize,
 		);
 
 		$params['variant'] = array(

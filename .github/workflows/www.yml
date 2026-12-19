@@ -89,11 +89,11 @@ jobs:
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
-              .github/workflows/www.yml|tools/www-sync/*)
+              tools/www-sync/*)
                 www_code=true; www_sync=true ;;
               www/content/*)
                 ;;
-              www/*|packages/docs/*|scripts/check-www-examples.mjs|.node-version)
+              .github/workflows/www.yml|www/*|packages/docs/*|scripts/check-www-examples.mjs|.node-version)
                 www_code=true ;;
             esac
           done <<< "$files"

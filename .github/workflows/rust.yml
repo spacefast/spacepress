@@ -114,10 +114,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --lib --bins -- -D warnings
       - name: Run unit tests
-        run: |
-          set -euo pipefail
-          cargo test --locked --workspace --lib
-          cargo test --locked --workspace --bin spacepress-migrate
+        run: cargo test --locked --workspace --lib --bin spacepress-migrate
       - if: github.event_name == 'workflow_dispatch'
         run: cargo test --locked --workspace --test kitchen_sink -- --skip kitchen_sink_renders_every_route_on_wordpress
       - name: Generate and type-check examples

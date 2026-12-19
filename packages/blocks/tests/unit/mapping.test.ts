@@ -7,6 +7,8 @@ import type { ContentNode } from "../../src/nodes.ts";
 import { blockAt, brief, names, text } from "./helpers.ts";
 
 const map = (rendered: unknown) => mapToBlocks(toContentNodes(rendered));
+/** The source position the dev JSX transform hands the runtime. */
+const at = (line: number, column = 1) => ({ fileName: "/t/page.tsx", lineNumber: line, columnNumber: column });
 
 test("a heading carries its level, class and anchor", () => {
   const { blocks, diagnostics } = map(jsx("h2", { class: "tight", id: "pricing", children: "Plans" }));
@@ -22,7 +24,6 @@ test("a paragraph keeps phrasing content as rich text", () => {
 });
 
 test("a prop value that is not text on a phrasing tag is refused rather than stringified into the markup", () => {
-  const at = (line: number) => ({ fileName: "/t/page.tsx", lineNumber: line, columnNumber: 1 });
   const { diagnostics } = map([
     jsx("p", { children: jsxDEV("a", { href: "/x", onClick: () => "tracked", children: "go" }, undefined, false, at(1)) }),
     jsx("p", { children: jsxDEV("span", { "data-x": { a: 1 }, children: "s" }, undefined, false, at(2)) }),
@@ -75,7 +76,6 @@ test("a list type outside HTML's vocabulary is refused", () => {
 });
 
 test("a prop with a value of the wrong kind is refused rather than dropped", () => {
-  const at = (line: number) => ({ fileName: "/t/page.tsx", lineNumber: line, columnNumber: 1 });
   const { blocks, diagnostics } = map([
     jsxDEV("ol", { start: "five", children: jsx("li", {}) }, undefined, false, at(1)),
     jsxDEV("details", { open: "yes", children: jsx("summary", { children: "S" }) }, undefined, false, at(2)),
@@ -105,7 +105,6 @@ test("text after a nested list in an item is refused rather than moved in front 
 });
 
 test("a prop the tag's block has no attribute for is refused rather than dropped", () => {
-  const at = (line: number) => ({ fileName: "/t/page.tsx", lineNumber: line, columnNumber: 1 });
   const { diagnostics } = map([
     jsxDEV("p", { "data-track": "hero", children: "x" }, undefined, false, at(1)),
     jsxDEV("img", { src: "/a.png", loading: "lazy" }, undefined, false, at(2)),
@@ -176,7 +175,6 @@ test("class and className on one element are a collision, not a silent choice", 
 });
 
 test("colSpan beside colspan, or rowSpan beside rowspan, on a cell is a collision", () => {
-  const at = (line: number) => ({ fileName: "/t/page.tsx", lineNumber: line, columnNumber: 1 });
   const { diagnostics } = map(jsx("table", { children: jsx("tr", { children: [jsxDEV("td", { colSpan: 2, colspan: 3, children: "c" }, undefined, false, at(1)), jsxDEV("td", { rowSpan: 2, rowspan: "3", children: "r" }, undefined, false, at(2))] }) }));
   assert.deepEqual(diagnostics.map((d) => [d.code, d.loc?.line]), [["unmappable_element", 1], ["unmappable_element", 2]]);
   assert.match(diagnostics[0]!.message, /both "colspan" and "colSpan"/);
@@ -221,7 +219,6 @@ test("a horizontal rule is a separator", () => {
 });
 
 test("structural children (figcaption, summary, table sections, rows) are checked for style props too", () => {
-  const at = (line: number) => ({ fileName: "/t/page.tsx", lineNumber: line, columnNumber: 1 });
   const { diagnostics } = map([
     jsxs("figure", { children: [jsx("img", { src: "/a.png" }), jsxDEV("figcaption", { style: "x", children: "c" }, undefined, false, at(1))] }),
     jsx("details", { children: jsxDEV("summary", { style: "x", children: "s" }, undefined, false, at(2)) }),
@@ -231,7 +228,6 @@ test("structural children (figcaption, summary, table sections, rows) are checke
 });
 
 test("an image or a rule with children, and a second summary, are refused rather than dropped", () => {
-  const at = (line: number) => ({ fileName: "/t/page.tsx", lineNumber: line, columnNumber: 1 });
   const { diagnostics } = map([
     jsx("img", { src: "/a.png", children: jsxDEV("span", { children: "lost" }, undefined, false, at(1)) }),
     jsx("figure", { children: jsx("img", { src: "/a.png", children: jsxDEV("b", {}, undefined, false, at(2)) }) }),
@@ -251,7 +247,6 @@ test("every table section of a kind contributes its rows, and loose rows are bod
 });
 
 test("a child that a construct has no place for is refused rather than dropped", () => {
-  const at = (line: number) => ({ fileName: "/t/page.tsx", lineNumber: line, columnNumber: 1 });
   const { diagnostics } = map([
     jsxs("pre", { children: [jsx("code", { children: "A" }), "B", jsxDEV("span", { children: "C" }, undefined, false, at(1))] }),
     jsxs("figure", { children: [jsx("img", { src: "/a.png" }), jsxDEV("p", { children: "stray" }, undefined, false, at(2))] }),
@@ -269,7 +264,6 @@ test("a child that a construct has no place for is refused rather than dropped",
 });
 
 test("every element in a tree is checked: a style prop or a block-level tag deep inside rich text is reported", () => {
-  const at = (line: number) => ({ fileName: "/t/page.tsx", lineNumber: line, columnNumber: 1 });
   const { diagnostics } = map([
     jsx("p", { children: jsx("strong", { children: jsxDEV("em", { style: "x", children: "deep" }, undefined, false, at(1)) }) }),
     jsx("figure", { children: jsxDEV("img", { src: "/a.png", style: "x" }, undefined, false, at(2)) }),
@@ -309,7 +303,6 @@ test("an authored block keeps its attrs and has its inner JSX mapped; rich text 
 });
 
 test("a style prop and an unmappable tag are located errors, and mapping continues past them", () => {
-  const at = (line: number, column: number) => ({ fileName: "/t/page.tsx", lineNumber: line, columnNumber: column });
   const { blocks, diagnostics } = map([
     jsx("p", { children: "kept" }),
     jsxDEV("div", { style: { color: "red" }, children: jsxDEV("marquee", {}, undefined, false, at(5, 7)) }, undefined, false, at(4, 5)),

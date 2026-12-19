@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spLoader } from "../src/index.js";
+import { context } from "./context.mjs";
 
 const DESC = { data: { kinds: { notes: { type: "table", key: "notes", route: "/wp/v2/notes", primaryKey: "id", columns: {}, relations: {} } } } };
 test("paging keeps every row exactly once and the pages near rows / size, through random writes", async () => {
@@ -24,9 +25,8 @@ for (const seed0 of [1, 2, 3, 4, 5, 6, 7, 8]) {
       const t = JSON.stringify([lo ?? null, hi ?? null, rows]); return q.token === t ? { changed: false, token: t } : { changed: true, token: t, data: rows };
     }) } }));
   };
-  const state = { entries: new Map(), meta: new Map() };
-  const ctx = { store: { get: (i) => state.entries.get(i), set: (e) => state.entries.set(e.id, e), has: (i) => state.entries.has(i), keys: () => [...state.entries.keys()], delete: (i) => state.entries.delete(i) },
-    meta: { get: (k) => state.meta.get(k), set: (k, v) => state.meta.set(k, v), delete: (k) => state.meta.delete(k) }, logger: { info() {} }, parseData: async ({ data }) => data, generateDigest: (d) => JSON.stringify(d) };
+  const ctx = context("notes");
+  const { state } = ctx;
   const loader = spLoader("notes", { site: "http://x", fetch, pageSize: 10, id: "id" });
   let maxPages = 0;
   for (let b = 0; b < 300; b++) {

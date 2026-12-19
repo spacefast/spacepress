@@ -19,14 +19,11 @@ export function DocsSearch({ entries, placeholder = "Search docs" }: { entries: 
   });
   const normalized = query.trim().toLowerCase();
   const terms = normalized.split(/\s+/);
-  const results = (
-    normalized === ""
-      ? pages
-      : pages.filter((entry) => {
-          const text = `${entry.title} ${entry.section} ${entry.description}`.toLowerCase();
-          return terms.every((term) => typeof term === "string" && text.includes(term));
-        })
-  ).slice(0, 12);
+  // An empty query is one empty term, which every page includes.
+  const results = pages.filter((entry) => {
+    const text = `${entry.title} ${entry.section} ${entry.description}`.toLowerCase();
+    return terms.every((term) => typeof term === "string" && text.includes(term));
+  }).slice(0, 12);
 
   const show = () => {
     dialog.current?.showModal();

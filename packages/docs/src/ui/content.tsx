@@ -95,8 +95,7 @@ export function Card({
   );
 }
 
-/** A responsive grid of cards. */
-export function CardGroup({ cols = 2, children }: { cols?: number; children?: ReactNode }) {
+function Grid({ cols, children }: { cols: number; children?: ReactNode }) {
   return (
     <div className="sd-grid" style={{ "--sd-cols": `${cols}` }}>
       {children}
@@ -104,13 +103,14 @@ export function CardGroup({ cols = 2, children }: { cols?: number; children?: Re
   );
 }
 
+/** A responsive grid of cards. */
+export function CardGroup({ cols = 2, children }: { cols?: number; children?: ReactNode }) {
+  return <Grid cols={cols}>{children}</Grid>;
+}
+
 /** A responsive grid of any blocks; each cell is a `Column`. */
 export function Columns({ cols = 2, children }: { cols?: number; children?: ReactNode }) {
-  return (
-    <div className="sd-grid" style={{ "--sd-cols": `${cols}` }}>
-      {children}
-    </div>
-  );
+  return <Grid cols={cols}>{children}</Grid>;
 }
 export function Column({ children }: { children?: ReactNode }) {
   return <div className="sd-column">{children}</div>;

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { fitsAttribute, isPlainObject, serializeBlocks, withBlockApi } from "../../src/compiler/serialize.ts";
-import { allValid, at, block, brief, reparse, text } from "./helpers.ts";
+import { allValid, at, block, brief, gate, reparse, text, turn } from "./helpers.ts";
 
 /**
  * The parity bar is WordPress's own parser, from the same pinned packages the
@@ -356,22 +356,18 @@ test("a second document serializes like the first", async () => {
 });
 
 test("the globals stay installed until a nested call the outer call left running has ended", async () => {
-  const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
-  let release!: () => void;
-  const hold = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const hold = gate();
   let nested!: Promise<void>;
   await withBlockApi(async () => {
     nested = withBlockApi(async () => {
-      await hold;
+      await hold.closed;
       assert.equal(typeof (globalThis as Record<string, unknown>).document, "object");
     });
   });
   // The outer call has returned; its nested call is still running, so the installation stays.
   await turn();
   assert.equal(typeof (globalThis as Record<string, unknown>).document, "object");
-  release();
+  hold.open();
   await nested;
   assert.equal("document" in globalThis, false);
 });

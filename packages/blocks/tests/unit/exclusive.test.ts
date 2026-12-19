@@ -2,18 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { exclusive } from "../../src/compiler/exclusive.ts";
-
-/** One turn of the event loop: enough for anything not blocked to have started. */
-const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
-
-/** A promise and the function that settles it. */
-function gate(): { open: () => void; closed: Promise<void> } {
-  let open!: () => void;
-  const closed = new Promise<void>((resolve) => {
-    open = resolve;
-  });
-  return { open, closed };
-}
+import { gate, turn } from "./helpers.ts";
 
 test("module work waits until dom work has finished", async () => {
   const order: string[] = [];

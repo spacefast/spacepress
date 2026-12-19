@@ -42,48 +42,49 @@ export function assetName({ version = metadata.version, target }) {
   return `spacepress-v${version}-${target}.tar.gz`;
 }
 
+/** HTTPS, or plain HTTP to this machine for a local release test. */
+const secure = (url) => url.protocol === 'https:' || (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
+
 function baseURL(env, version) {
   const url = new URL(env.SP_RELEASE_BASE_URL || `https://github.com/spacefast/spacepress/releases/download/v${version}/`);
   if (!url.pathname.endsWith('/')) url.pathname += '/';
-  if (!['https:', 'file:'].includes(url.protocol) && !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) {
+  if (url.protocol !== 'file:' && !secure(url)) {
     throw new Error('SP_RELEASE_BASE_URL must use HTTPS, file://, or loopback HTTP for a local release test.');
   }
   if (url.username || url.password || url.search || url.hash) throw new Error('Release base URLs cannot contain credentials, queries or fragments.');
   return url;
 }
 
+/** The body of a release asset: a local file, or an HTTPS response after at most five redirects. */
+async function fetchAsset(url) {
+  if (url.protocol === 'file:') return createReadStream(fileURLToPath(url));
+  let location = url;
+  let response;
+  for (let redirects = 0; redirects <= 5; redirects++) {
+    if (!secure(location)) throw new Error('Refusing an insecure release redirect.');
+    if (location.username || location.password) throw new Error('Refusing a release redirect with embedded credentials.');
+    response = await fetch(location, { signal: AbortSignal.timeout(120000), redirect: 'manual' });
+    if (![301, 302, 303, 307, 308].includes(response.status)) break;
+    await response.body?.cancel();
+    const next = response.headers.get('location');
+    if (!next || redirects === 5) throw new Error('Invalid or excessive release redirects.');
+    location = new URL(next, location);
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Release asset unavailable (HTTP ${response.status}): ${url}`);
+  }
+  return response.body;
+}
+
 async function download(url, destination, maxBytes) {
   const output = await open(destination, 'wx', 0o600);
   let length = 0;
   try {
-    if (url.protocol === 'file:') {
-      for await (const chunk of createReadStream(fileURLToPath(url))) {
-          length += chunk.byteLength;
-          if (length > maxBytes) throw new Error('Release asset exceeds the download size limit.');
-          await output.writeFile(chunk);
-      }
-    } else {
-      let location = url;
-      let response;
-      for (let redirects = 0; redirects <= 5; redirects++) {
-        if (location.protocol !== 'https:' && !(location.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname))) throw new Error('Refusing an insecure release redirect.');
-        if (location.username || location.password) throw new Error('Refusing a release redirect with embedded credentials.');
-        response = await fetch(location, { signal: AbortSignal.timeout(120000), redirect: 'manual' });
-        if (![301, 302, 303, 307, 308].includes(response.status)) break;
-        await response.body?.cancel();
-        const next = response.headers.get('location');
-        if (!next || redirects === 5) throw new Error('Invalid or excessive release redirects.');
-        location = new URL(next, location);
-      }
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error(`Release asset unavailable (HTTP ${response.status}): ${url}`);
-      }
-      for await (const chunk of response.body) {
-        length += chunk.byteLength;
-        if (length > maxBytes) throw new Error('Release asset exceeds the download size limit.');
-        await output.writeFile(chunk);
-      }
+    for await (const chunk of await fetchAsset(url)) {
+      length += chunk.byteLength;
+      if (length > maxBytes) throw new Error('Release asset exceeds the download size limit.');
+      await output.writeFile(chunk);
     }
   } finally { await output.close(); }
 }
@@ -167,7 +168,7 @@ export async function compiler({ env = process.env } = {}) {
     const binary = join(stage, 'spacepress');
     await writeFile(binary, stdout, { flag: 'wx', mode: 0o755 });
     await chmod(binary, 0o755);
-    await writeFile(join(stage, 'receipt.json'), JSON.stringify({ version, target, archiveSha256: entry[0], binarySha256: await digest(binary) }) + '\n', { flag: 'wx' });
+    await writeFile(join(stage, 'receipt.json'), JSON.stringify({ version, target, archiveSha256: entry[0], binarySha256: createHash('sha256').update(stdout).digest('hex') }) + '\n', { flag: 'wx' });
     try { await rename(stage, directory); }
     catch (error) { if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error; }
     const verified = await cached(directory, { version, target });

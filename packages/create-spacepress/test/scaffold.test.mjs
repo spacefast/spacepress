@@ -9,12 +9,18 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const command = fileURLToPath(new URL('../bin/create-spacepress.mjs', import.meta.url));
+// No compiler in reach: SP_BIN is the only one a --no-install scaffold can use.
+const { SP_BIN: _, ...env } = process.env;
+
+/** A temporary directory removed when the test ends. */
+async function scratch(t, prefix) {
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
 
 test('scaffolder explains usage and creates a portable app without touching occupied destinations', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'spacepress-scaffold-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  // No compiler in reach: SP_BIN is the only one a --no-install scaffold can use.
-  const { SP_BIN: _, ...env } = process.env;
+  const root = await scratch(t, 'spacepress-scaffold-');
   const run = (args) => exec(process.execPath, [command, ...args], { cwd: root, env });
   assert.match((await run(['--help'])).stdout, /npm run dev/);
   await assert.rejects(run(['example', '--unknown']), (error) => error.code === 1);
@@ -47,11 +53,9 @@ test('scaffolder explains usage and creates a portable app without touching occu
 });
 
 test('a new project includes the starter sources and the README names an existing module', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'spacepress-scaffold-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await scratch(t, 'spacepress-scaffold-');
   const app = join(root, 'shop');
   // No compiler in reach, so nothing but the template is written.
-  const { SP_BIN: _, ...env } = process.env;
   await exec(process.execPath, [command, app, '--no-install'], { cwd: root, env });
   const files = (await readdir(app, { recursive: true, withFileTypes: true }))
     .filter((entry) => entry.isFile())
@@ -81,10 +85,8 @@ test('a new project includes the starter sources and the README names an existin
 });
 
 test('scaffolder supports --dir to place the SpacePress app root in a custom folder', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'spacepress-scaffold-dir-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await scratch(t, 'spacepress-scaffold-dir-');
   const app = join(root, 'coexist-app');
-  const { SP_BIN: _, ...env } = process.env;
   const created = (await exec(process.execPath, [command, app, '--dir', 'cms', '--no-install'], { cwd: root, env })).stdout;
   assert.match(created, /cms\/app\/page\.tsx/);
   const cfg = await readFile(join(app, 'spacepress.config.ts'), 'utf8');
@@ -109,8 +111,7 @@ test('scaffolder supports --dir to place the SpacePress app root in a custom fol
 });
 
 test('the scaffold builds and renders every page on WordPress', { skip: !process.env.SP_BIN && 'Set SP_BIN to the built compiler to run WordPress' }, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'spacepress-starter-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await scratch(t, 'spacepress-starter-');
   const app = join(root, 'field-notes');
   const compiler = resolve(process.env.SP_BIN);
   await exec(process.execPath, [command, app, '--no-install'], { env: { ...process.env, SP_BIN: compiler } });
@@ -126,9 +127,7 @@ test('the scaffold builds and renders every page on WordPress', { skip: !process
 });
 
 test('names keep their base letters, missing parent folders are created, and the invoking package manager is named', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'spacepress-scaffold-names-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const { SP_BIN: _, ...env } = process.env;
+  const root = await scratch(t, 'spacepress-scaffold-names-');
   const app = join(root, 'nested/deeper/Ząb Ółty');
   const created = (await exec(process.execPath, [command, app, '--no-install'], { cwd: root, env: { ...env, npm_config_user_agent: 'pnpm/11.22.0 npm/? node/v22.23.5 darwin arm64' } })).stdout;
   assert.match(created, /Created zab-olty/);
@@ -139,8 +138,7 @@ test('names keep their base letters, missing parent folders are created, and the
 });
 
 test('the README and MCP config run the local compiler with the invoking package manager', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'spacepress-scaffold-runner-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await scratch(t, 'spacepress-scaffold-runner-');
   for (const [userAgent, runner, executable, args] of [
     ['pnpm/11.22.0', 'pnpm exec', 'pnpm', ['--silent', 'exec', 'spacepress', 'mcp']],
     ['bun/1.4.3', 'bunx', 'bunx', ['--no-install', 'spacepress', 'mcp']],
@@ -160,9 +158,7 @@ test('the README and MCP config run the local compiler with the invoking package
 });
 
 test('--dir rewrites every starter mention of sp/', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'spacepress-scaffold-dir-text-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const { SP_BIN: _, ...env } = process.env;
+  const root = await scratch(t, 'spacepress-scaffold-dir-text-');
   const app = join(root, 'cms-app');
   await exec(process.execPath, [command, app, '--dir', 'apps/cms', '--no-install'], { cwd: root, env });
   for (const file of ['README.md', 'apps/cms/app/page.tsx']) {

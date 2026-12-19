@@ -22,6 +22,11 @@ export interface SourceLocation {
   usedAt?: SourceLocation | undefined;
 }
 
+/** Whether two locations name the same file, line and column (`usedAt` aside). */
+export function sameLocation(a: SourceLocation, b: SourceLocation): boolean {
+  return a.file === b.file && a.line === b.line && a.column === b.column;
+}
+
 /**
  * Props as an author wrote them in JSX, before anything looked at them. Open
  * by construction: the mapper, not the type system, decides which of them a
@@ -69,7 +74,9 @@ export type ContentNode = ElementNode | BlockNode | TextNode;
  */
 /** A dense array of content nodes: `every()` would skip a hole, and a hole is not content. */
 function isContentList(value: unknown): value is ContentNode[] {
-  return Array.isArray(value) && Array.from(value).every(isContentNode);
+  if (!Array.isArray(value)) return false;
+  for (let i = 0; i < value.length; i++) if (!isContentNode(value[i])) return false;
+  return true;
 }
 
 export function isContentNode(value: unknown): value is ContentNode {

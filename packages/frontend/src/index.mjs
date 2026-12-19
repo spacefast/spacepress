@@ -25,12 +25,13 @@ const resourceQuery = /[?&](?:raw|url|worker|sharedworker|inline|no-inline)(?:=|
 const patterns = (root, globs = []) => globs.map((glob) => normalizePath(path.resolve(root, glob)));
 const ownRequire = createRequire(import.meta.url);
 const ownDir = path.dirname(fileURLToPath(import.meta.url));
+const projectRequire = (root) => createRequire(path.join(root, 'package.json'));
 // `@import "tailwindcss"` reads the project's own Tailwind when it installs one, and otherwise the
 // version this package pins: the compiler ships this package, so a project needs no Tailwind
 // install to use it. Everything else a browser entry imports comes from the project.
-function tailwindFallback(root) {
+function tailwindFallback(req) {
   try {
-    createRequire(path.join(root, 'package.json')).resolve('tailwindcss/package.json');
+    req.resolve('tailwindcss/package.json');
     return [];
   } catch {
     return [{ find: /^tailwindcss(?=\/|$)/, replacement: path.dirname(ownRequire.resolve('tailwindcss/package.json')) }];
@@ -38,9 +39,9 @@ function tailwindFallback(root) {
 }
 // `spacepress/ui` and `@spacepress/ui` resolve to the project's installed `@spacepress/ui` when
 // present, and otherwise to the React adapter embedded alongside this package.
-function uiFallback(root) {
+function uiFallback(req) {
   try {
-    const resolved = createRequire(path.join(root, 'package.json')).resolve('@spacepress/ui');
+    const resolved = req.resolve('@spacepress/ui');
     return [{ find: /^(?:@spacepress|spacepress)\/ui(?:\/react)?$/, replacement: resolved }];
   } catch {
     const embedded = path.resolve(ownDir, '../ui/index.mjs');
@@ -51,9 +52,9 @@ function uiFallback(root) {
 }
 // Let Vite select the installed package's export conditions. Native projects may use the
 // compiler without installing spacepress, so the binary carries the same React Link module.
-function appFallback(root) {
+function appFallback(req) {
   try {
-    createRequire(path.join(root, 'package.json')).resolve('spacepress/package.json');
+    req.resolve('spacepress/package.json');
     return [];
   } catch {
     const embedded = path.resolve(ownDir, '../app.mjs');
@@ -65,14 +66,8 @@ function appFallback(root) {
 // When an embedded adapter outside the project root (such as `ui/index.mjs` in the toolchain cache)
 // imports `react` or `react-dom`, resolve them from the project's own node_modules so there is
 // never a missing-peer error or a second React copy.
-function projectReactAliases(root) {
+function projectReactAliases(req) {
   const aliases = [];
-  let req;
-  try {
-    req = createRequire(path.join(root, 'package.json'));
-  } catch {
-    return aliases;
-  }
   for (const pkg of ['react', 'react-dom']) {
     try {
       const dir = path.dirname(req.resolve(`${pkg}/package.json`));
@@ -83,16 +78,19 @@ function projectReactAliases(root) {
   }
   return aliases;
 }
-const frontendResolve = (root, reactAliases = projectReactAliases(root)) => ({
-  alias: [
-    { find: /^@\//, replacement: `${path.join(root, 'src')}/` },
-    ...tailwindFallback(root),
-    ...uiFallback(root),
-    ...appFallback(root),
-    ...reactAliases,
-  ],
-  dedupe: ['react', 'react-dom', 'preact', 'vue'],
-});
+function frontendResolve(root, { react = true } = {}) {
+  const req = projectRequire(root);
+  return {
+    alias: [
+      { find: /^@\//, replacement: `${path.join(root, 'src')}/` },
+      ...tailwindFallback(req),
+      ...uiFallback(req),
+      ...appFallback(req),
+      ...(react ? projectReactAliases(req) : []),
+    ],
+    dedupe: ['react', 'react-dom', 'preact', 'vue'],
+  };
+}
 
 async function statIfPresent(file, inspect = lstat) {
   try {
@@ -203,36 +201,28 @@ async function entryMetadata(manifest, name, source, output, directory = assetDi
   const stylesheetEntry = entry.file.endsWith('.css');
   if (stylesheetEntry) styles.add(entry.file);
   const links = [...styles].map((file) => ({ rel: 'stylesheet', href: url(file) }));
-  if (stylesheetEntry) return { scripts: [], links };
+  if (stylesheetEntry) return { scripts: [], links, launcher: undefined };
 
   // WordPress versions the launcher. Every import of the Vite entry uses its bare hashed URL.
   const launcher = `entrypoints/${path.posix.basename(entry.file)}`;
   await writeFile(path.join(output, launcher), `import ${JSON.stringify(`../${entry.file}`)};\n`);
   for (const file of modules) links.push({ rel: 'modulepreload', href: url(file) });
-  return { scripts: [url(launcher)], links };
+  return { scripts: [url(launcher)], links, launcher };
 }
 
 function collectImmutableFiles(manifest, launchers = []) {
   const files = new Set();
-  const add = (rel) => {
-    if (typeof rel !== 'string' || !rel || rel.startsWith('/') || rel.includes('\\')) return;
+  const add = (rel, prefix) => {
+    if (typeof rel !== 'string' || !rel.startsWith(prefix) || rel.includes('\\')) return;
     const segments = rel.split('/');
     if (segments.some((seg) => !seg || seg === '.' || seg === '..' || seg.startsWith('.'))) return;
     files.add(rel);
   };
   for (const chunk of Object.values(manifest)) {
     if (!chunk || typeof chunk !== 'object') continue;
-    if (typeof chunk.file === 'string' && chunk.file.startsWith('assets/')) add(chunk.file);
-    for (const style of chunk.css ?? []) {
-      if (typeof style === 'string' && style.startsWith('assets/')) add(style);
-    }
-    for (const asset of chunk.assets ?? []) {
-      if (typeof asset === 'string' && asset.startsWith('assets/')) add(asset);
-    }
+    for (const file of [chunk.file, ...(chunk.css ?? []), ...(chunk.assets ?? [])]) add(file, 'assets/');
   }
-  for (const launcher of launchers) {
-    if (typeof launcher === 'string' && launcher.startsWith('entrypoints/')) add(launcher);
-  }
+  for (const launcher of launchers) add(launcher, 'entrypoints/');
   return [...files].sort();
 }
 
@@ -259,8 +249,7 @@ async function frameworkPlugins(root, frameworks) {
   }
   if (frameworks.vue) {
     const { default: vuePlugin } = await import('@vitejs/plugin-vue');
-    const require = createRequire(path.join(root, 'package.json'));
-    plugins.push(vuePlugin({ compiler: require('vue/compiler-sfc') }));
+    plugins.push(vuePlugin({ compiler: projectRequire(root)('vue/compiler-sfc') }));
   }
   return plugins;
 }
@@ -355,7 +344,7 @@ export async function buildFrontend({
     compilerEntries.delete(name);
   }
   return publishFrontend({
-    root, appDir, inputs: [...inputs], directory: assetDirectory, frameworks, compilerEntries,
+    root, appDir, inputs: [...inputs], frameworks, compilerEntries,
     pageImports: pageImports && requested.length > 0, logLevel, plugins: await frameworkPlugins(root, frameworks),
   });
 }
@@ -391,7 +380,9 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
   root = await realpath(root);
   const appDir = await resolveAppDir(root, dir);
   const rootPosix = normalizePath(root).replace(/\/+$/, '');
-  const { default: react } = await import('@vitejs/plugin-react');
+  // Loaded while the server starts listening; it is first needed for the Vite server below.
+  const reactPlugin = import('@vitejs/plugin-react');
+  reactPlugin.catch(() => {});
   const modules = new Map();
   const paths = {};
   function update(built) {
@@ -454,6 +445,7 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
   }
   try {
     update(entries);
+    const { default: react } = await reactPlugin;
     vite = await createServer({
       root,
       base: `${devBase}/`,
@@ -518,25 +510,42 @@ for (const link of document.querySelectorAll('link[rel="stylesheet"], link[rel="
 
 /** @internal Called by the native compiler while it holds the project build lock. */
 export async function buildStyles({ root, styles, dir }) {
-  const realRoot = await realpath(root);
-  const appDir = await resolveAppDir(realRoot, dir);
-  return publishFrontend({
-    root: realRoot,
-    appDir,
-    inputs: styles.map((file, index) => [`style-${index}`, file]),
-    directory: styleDirectory,
-  });
+  root = await realpath(root);
+  const appDir = await resolveAppDir(root, dir);
+  const header = '{"generatedBy":"spacepress-frontend","styles":';
+  const sources = uniqueInputs(styles.map((file, index) => [`style-${index}`, file]));
+  return withGeneratedLock(root, appDir, styleDirectory, ({ publicDir, generated }) => publishStaged({
+    appDir, publicDir, generated, directory: styleDirectory, metadataName: 'frontend-styles.json', leftovers: frontendLeftovers,
+    owns: (text) => text.startsWith(header),
+    serialize: (result) => `${header}${JSON.stringify(result)}}\n`,
+    kind: 'frontend', label: 'frontend build',
+    async produce(output) {
+      const result = {};
+      if (!styles.length) return { result, immutableFiles: [] };
+      const manifest = await viteBuild({ root, output, inputs: [...sources].map(([file, name]) => [name, file]), plugins: [], logLevel: 'warn' });
+      for (const file of styles) {
+        const source = manifestKey(file);
+        const entry = manifest[source];
+        if (!entry?.isEntry || !entry.file.endsWith('.css')) {
+          throw new Error(`Vite did not emit the stylesheet ${source}.`);
+        }
+        result[source] = `/${styleDirectory}/${entry.file}`;
+      }
+      return { result, immutableFiles: collectImmutableFiles(manifest) };
+    },
+  }));
 }
 
 // Vite derives shared chunk names from this file. Hidden files cannot ship in a plugin.
 const reactRootsFile = 'spacepress-react-roots.mjs';
 
+const componentImport = (island, specifier) => island.isDefault
+  ? `import Component from ${JSON.stringify(specifier)};`
+  : `import { ${island.exportName} as Component } from ${JSON.stringify(specifier)};`;
+
 function reactIslandHydratorSource(island, importSpecifier) {
-  const importLine = island.isDefault
-    ? `import Component from ${JSON.stringify(importSpecifier)};`
-    : `import { ${island.exportName} as Component } from ${JSON.stringify(importSpecifier)};`;
   return `import { register } from "./${reactRootsFile}";
-${importLine}
+${componentImport(island, importSpecifier)}
 register(${JSON.stringify(island.namespace)}, Component, ${JSON.stringify(island.loading ?? 'eager')});
 `;
 }
@@ -711,14 +720,11 @@ export function register(namespace, component, loading) {
 
 function reactBlockEditorSource(island, source) {
   const importSpecifier = source + '?sp-editor=' + encodeURIComponent(island.isDefault ? 'default' : island.exportName);
-  const importLine = island.isDefault
-    ? `import Component from ${JSON.stringify(importSpecifier)};`
-    : `import { ${island.exportName} as Component } from ${JSON.stringify(importSpecifier)};`;
   return `import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { Fields } from "virtual:spacepress/fields";
-${importLine}
+${componentImport(island, importSpecifier)}
 
 const BLOCK_NAME = ${JSON.stringify(island.blockName)};
 
@@ -766,17 +772,17 @@ async function renderStaticSsr(root, islands) {
   const withSsr = islands.filter((island) => Array.isArray(island.ssrCases) && island.ssrCases.length > 0);
   if (!withSsr.length) return new Map();
   const ssrByNamespace = new Map();
-  let projectRequire;
+  let req;
   try {
-    projectRequire = createRequire(path.join(root, 'package.json'));
+    req = projectRequire(root);
   } catch {
     return ssrByNamespace;
   }
   let React;
   let ReactDOMServer;
   try {
-    React = projectRequire('react');
-    ReactDOMServer = projectRequire('react-dom/server');
+    React = req('react');
+    ReactDOMServer = req('react-dom/server');
   } catch {
     return ssrByNamespace;
   }
@@ -791,7 +797,7 @@ async function renderStaticSsr(root, islands) {
     appType: 'custom',
     oxc: { jsx: { runtime: 'automatic' } },
     // The SSR plugin below resolves React to Node's instance in the project.
-    resolve: frontendResolve(root, []),
+    resolve: frontendResolve(root, { react: false }),
     ssr: {
       external: ['react', 'react-dom'],
       // A linked spacepress package can live outside the project's React dependency tree.
@@ -805,7 +811,7 @@ async function renderStaticSsr(root, islands) {
         resolveId(id) {
           if (/^react(?:-dom)?(?:\/|$)/.test(id)) {
             try {
-              return { id: pathToFileURL(projectRequire.resolve(id)).href, external: true };
+              return { id: pathToFileURL(req.resolve(id)).href, external: true };
             } catch {
               return null;
             }
@@ -817,12 +823,13 @@ async function renderStaticSsr(root, islands) {
     server: { middlewareMode: true, hmr: false, watch: null },
   });
   try {
-    for (const island of withSsr) {
+    // Islands load concurrently on the one server; the map keeps the islands' order.
+    const renders = await Promise.all(withSsr.map(async (island) => {
       const rendered = {};
       try {
         const mod = await server.ssrLoadModule(path.resolve(root, island.source));
         const Component = island.isDefault ? mod.default : mod[island.exportName];
-        if (typeof Component !== 'function') continue;
+        if (typeof Component !== 'function') return [island.namespace, rendered];
         for (const entry of island.ssrCases) {
           try {
             const props = entry.hasChildren
@@ -842,9 +849,10 @@ async function renderStaticSsr(root, islands) {
       } catch {
         // Module isn't SSR-safe in Node; fall back to client mount cleanly.
       }
-      if (Object.keys(rendered).length > 0) {
-        ssrByNamespace.set(island.namespace, rendered);
-      }
+      return [island.namespace, rendered];
+    }));
+    for (const [namespace, rendered] of renders) {
+      if (Object.keys(rendered).length > 0) ssrByNamespace.set(namespace, rendered);
     }
   } finally {
     await server.close();
@@ -852,171 +860,8 @@ async function renderStaticSsr(root, islands) {
   return ssrByNamespace;
 }
 
-/**
- * @internal Bundles discovered Tier 3 `"use client"` React 19 islands into `public/spacepress-islands/`,
- * optionally runs build-time `renderToString` SSR for static-prop call sites, and writes
- * `<dir>/_generated/react-islands.json`.
- */
-export async function buildReactIslands({ root = process.cwd(), dir, islands = [], logLevel = 'warn' } = {}) {
-  root = await realpath(root);
-  const appDir = await resolveAppDir(root, dir);
-  const publicDir = path.join(root, 'public');
-  const spacepress = path.join(root, appDir);
-  const generated = path.join(spacepress, '_generated');
-  await mkdir(publicDir, { recursive: true });
-  await mkdir(spacepress, { recursive: true });
-  await ensureDirectory(generated);
-
-  const held = path.join(generated, `.${islandDirectory}-lock`);
-  await lock(held);
-  try {
-    const destination = path.join(publicDir, islandDirectory);
-    const metadataName = 'react-islands.json';
-    const metadataFile = path.join(generated, metadataName);
-    const header = '{"generatedBy":"spacepress-frontend","islands":';
-    const previous = await statIfPresent(destination);
-    if (previous && (!previous.isDirectory() || !(await statIfPresent(path.join(destination, marker)))?.isFile())) {
-      throw new Error(`public/${islandDirectory} is reserved for generated React island files. Move the existing path first.`);
-    }
-    const previousMetadata = await statIfPresent(metadataFile);
-    if (previousMetadata) {
-      const metadata = previousMetadata.isFile() ? await readFile(metadataFile, 'utf8') : '';
-      if (!metadata.startsWith(header)) {
-        throw new Error(`${appRel(appDir, `_generated/${metadataName}`)} is reserved for generated metadata. Move the existing file first.`);
-      }
-    }
-
-    const prefix = `.${islandDirectory}-build-`;
-    for (const name of await readdir(generated)) {
-      const leftover = path.join(generated, name);
-      if (name.startsWith(prefix) && !(await statIfPresent(path.join(leftover, 'previous')))) {
-        await rm(leftover, { recursive: true, force: true });
-      }
-    }
-    const staging = await mkdtemp(path.join(generated, prefix));
-    const entryDir = path.join(staging, 'entries');
-    const output = path.join(staging, 'assets');
-    const backup = path.join(staging, 'previous');
-    let preserveBackup = false;
-    try {
-      await mkdir(entryDir, { recursive: true });
-      const inputs = [];
-      const islandEntries = new Map();
-      await writeFile(path.join(entryDir, reactRootsFile), reactRootsSource);
-      for (const island of islands) {
-        const targetAbs = path.resolve(root, island.source);
-        const relImport = normalizePath(path.relative(entryDir, targetAbs));
-        const specifier = relImport.startsWith('.') ? relImport : `./${relImport}`;
-        const clientFile = path.join(entryDir, `${island.id}.mjs`);
-        await writeFile(clientFile, reactIslandHydratorSource(island, specifier));
-        const clientRel = normalizePath(path.relative(root, clientFile));
-        inputs.push([island.id, clientRel]);
-        const recordEntry = { clientName: island.id, clientRel, blockName: null, blockRel: null };
-        if (island.isBlock && island.blockName) {
-          const blockId = `block-${island.id}`;
-          const blockFile = path.join(entryDir, `${blockId}.mjs`);
-          await writeFile(blockFile, reactBlockEditorSource(island, specifier));
-          const blockRel = normalizePath(path.relative(root, blockFile));
-          inputs.push([blockId, blockRel]);
-          recordEntry.blockName = blockId;
-          recordEntry.blockRel = blockRel;
-        }
-        islandEntries.set(island.namespace, recordEntry);
-      }
-
-      const result = {};
-      let immutableFiles = [];
-      if (inputs.length) {
-        await build({
-          root,
-          configFile: false,
-          logLevel,
-          base: './',
-          publicDir: false,
-          envPrefix: 'PUBLIC_',
-          plugins: [tailwind(), reactFields()],
-          oxc: { jsx: { runtime: 'automatic' } },
-          resolve: frontendResolve(root),
-          build: {
-            outDir: output,
-            manifest: true,
-            reportCompressedSize: false,
-            rolldownOptions: { input: Object.fromEntries(inputs.map(([name, file]) => [name, path.resolve(root, file)])) },
-          },
-        });
-        const manifestFile = path.join(output, '.vite', 'manifest.json');
-        const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
-        await mkdir(path.join(output, 'entrypoints'));
-        const ssrByNamespace = await renderStaticSsr(root, islands);
-        const launchers = [];
-        const prefixUrl = `/${islandDirectory}/`;
-        for (const island of islands) {
-          const info = islandEntries.get(island.namespace);
-          const clientMeta = await entryMetadata(manifest, info.clientName, info.clientRel, output, islandDirectory);
-          for (const script of clientMeta.scripts) {
-            if (script.startsWith(prefixUrl)) launchers.push(script.slice(prefixUrl.length));
-          }
-          const entry = {
-            scripts: clientMeta.scripts,
-            links: clientMeta.links,
-          };
-          if (info.blockName && info.blockRel) {
-            const blockMeta = await entryMetadata(manifest, info.blockName, info.blockRel, output, islandDirectory);
-            for (const script of blockMeta.scripts) {
-              if (script.startsWith(prefixUrl)) launchers.push(script.slice(prefixUrl.length));
-            }
-            entry.blockScripts = blockMeta.scripts;
-            entry.blockLinks = blockMeta.links;
-          }
-          const ssr = ssrByNamespace.get(island.namespace);
-          if (ssr && Object.keys(ssr).length > 0) {
-            entry.ssr = ssr;
-          }
-          if (island.loading) {
-            entry.loading = island.loading;
-          }
-          result[island.namespace] = entry;
-        }
-        immutableFiles = collectImmutableFiles(manifest, launchers);
-        await rm(path.dirname(manifestFile), { recursive: true });
-      } else {
-        await mkdir(output);
-      }
-      await writeFile(path.join(output, marker), '');
-      await writeFile(path.join(output, immutableRecord), `${JSON.stringify({ version: 1, files: immutableFiles })}\n`);
-      const metadata = path.join(staging, metadataName);
-      await writeFile(metadata, `${header}${JSON.stringify(result)}}\n`);
-
-      if (previous) await rename(destination, backup);
-      try {
-        await rename(output, destination);
-        try {
-          await rename(metadata, metadataFile);
-        } catch (error) {
-          await rename(destination, output);
-          throw error;
-        }
-      } catch (error) {
-        if (previous) {
-          try {
-            await rename(backup, destination);
-          } catch (restoreError) {
-            preserveBackup = true;
-            throw new AggregateError([error, restoreError], `The previous React islands build is at ${backup}.`);
-          }
-        }
-        throw error;
-      }
-      return result;
-    } finally {
-      if (!preserveBackup) await rm(staging, { recursive: true, force: true });
-    }
-  } finally {
-    await unlock(held);
-  }
-}
-
-async function publishFrontend({ root, appDir = 'sp', inputs, directory, frameworks, compilerEntries, pageImports, logLevel = 'warn', plugins = [] }) {
+// Creates public/ and <dir>/_generated/ and holds the build lock for public/<directory> while `use` runs.
+async function withGeneratedLock(root, appDir, directory, use) {
   const publicDir = path.join(root, 'public');
   const spacepress = path.join(root, appDir);
   const generated = path.join(spacepress, '_generated');
@@ -1027,57 +872,36 @@ async function publishFrontend({ root, appDir = 'sp', inputs, directory, framewo
   const held = path.join(generated, `.${directory}-lock`);
   await lock(held);
   try {
-    const output = await compileFrontend({ root, appDir, inputs, publicDir, generated, directory, plugins, logLevel });
-    if (frameworks) {
-      // Each entry's source, with the launchers and links this build gave it: enough to build it
-      // again (rebuildFrontend) and to put Vite in the launchers' place (spacepress dev).
-      const state = path.join(root, path.dirname(record));
-      await ensureDirectory(state);
-      const built = Object.fromEntries(inputs.map(([name, source]) => [name, {
-        source: normalizePath(source), compiler: compilerEntries.has(name),
-        scripts: output[name].scripts, links: output[name].links.map((link) => link.href),
-      }]));
-      const temp = path.join(state, `frontend-dev-${randomUUID()}.json`);
-      try {
-        // Removing the last page import must retire its output even when the source still exists.
-        await writeFile(temp, JSON.stringify({ entries: built, frameworks, pageImports }));
-        await rename(temp, path.join(root, record));
-      } finally {
-        await rm(temp, { force: true });
-      }
-    }
-    return output;
+    return await use({ publicDir, generated });
   } finally {
     await unlock(held);
   }
 }
 
-async function compileFrontend({ root, appDir = 'sp', inputs, publicDir, generated, directory, plugins, logLevel }) {
-  const stylesOnly = directory === styleDirectory;
+// Builds public/<directory> and _generated/<metadataName> in a staging directory, then swaps both
+// into place, putting the previous build back if the swap fails. `produce(output, staging)` fills
+// `output` and answers { result, immutableFiles }; `serialize(result)` is the metadata file's text,
+// and `owns(text)` says whether an existing metadata file is one this build wrote. `kind` and
+// `label` name the files and the build in errors.
+async function publishStaged({ appDir, publicDir, generated, directory, metadataName, owns, serialize, kind, label, leftovers = [], produce }) {
   const destination = path.join(publicDir, directory);
-  const metadataName = stylesOnly ? 'frontend-styles.json' : 'frontend.ts';
   const metadataFile = path.join(generated, metadataName);
-  const header = stylesOnly ? '{"generatedBy":"spacepress-frontend","styles":' : generatedHeader;
   const previous = await statIfPresent(destination);
   if (previous && (!previous.isDirectory() || !(await statIfPresent(path.join(destination, marker)))?.isFile())) {
-    throw new Error(`public/${directory} is reserved for generated frontend files. Move the existing path first.`);
+    throw new Error(`public/${directory} is reserved for generated ${kind} files. Move the existing path first.`);
   }
   const previousMetadata = await statIfPresent(metadataFile);
-  if (previousMetadata) {
-    const metadata = previousMetadata.isFile() ? await readFile(metadataFile, 'utf8') : '';
-    const contents = stylesOnly ? metadata : metadata.replace(/^\uFEFF/, '').replace('\r\n', '\n');
-    if (!contents.startsWith(header)) {
-      throw new Error(`${appRel(appDir, `_generated/${metadataName}`)} is reserved for generated metadata. Move the existing file first.`);
-    }
+  if (previousMetadata && !owns(previousMetadata.isFile() ? await readFile(metadataFile, 'utf8') : '')) {
+    throw new Error(`${appRel(appDir, `_generated/${metadataName}`)} is reserved for generated metadata. Move the existing file first.`);
   }
 
   // A build that was stopped (Ctrl+C) leaves its staging directory. Under the lock no other build
   // of this directory is running, so one is removed unless it holds the previous build it could
-  // not put back. `.frontend-` is the name 0.1.0 gave either kind.
+  // not put back.
   const prefix = `.${directory}-build-`;
   for (const name of await readdir(generated)) {
     const leftover = path.join(generated, name);
-    if ((name.startsWith(prefix) || name.startsWith('.frontend-')) && !(await statIfPresent(path.join(leftover, 'previous')))) {
+    if ([prefix, ...leftovers].some((start) => name.startsWith(start)) && !(await statIfPresent(path.join(leftover, 'previous')))) {
       await rm(leftover, { recursive: true, force: true });
     }
   }
@@ -1086,68 +910,12 @@ async function compileFrontend({ root, appDir = 'sp', inputs, publicDir, generat
   const backup = path.join(staging, 'previous');
   let preserveBackup = false;
   try {
-    // A Node script and a page import can refer to the same module by different names.
-    // Ask Vite for one launcher and give both names the corresponding metadata.
-    const sources = new Map();
-    for (const [name, file] of inputs) {
-      if (!sources.has(file)) sources.set(file, name);
-    }
-    if (inputs.length) await build({
-      root,
-      configFile: false,
-      logLevel,
-      base: './',
-      publicDir: false,
-      envPrefix: 'PUBLIC_',
-      plugins: [tailwind(), ...plugins],
-      oxc: { jsx: { runtime: 'automatic' } },
-      resolve: frontendResolve(root),
-      build: {
-        outDir: output,
-        manifest: true,
-        reportCompressedSize: false,
-        rolldownOptions: { input: Object.fromEntries([...sources].map(([file, name]) => [name, path.resolve(root, file)])) },
-      },
-    });
-
-    const result = {};
-    let immutableFiles = [];
-    if (inputs.length) {
-      const manifestFile = path.join(output, '.vite', 'manifest.json');
-      const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
-      const launchers = [];
-      const prefixUrl = `/${directory}/`;
-      if (!stylesOnly) await mkdir(path.join(output, 'entrypoints'));
-      for (const [name, file] of inputs) {
-        const source = file.split(path.sep).join('/');
-        if (stylesOnly) {
-          const entry = manifest[source];
-          if (!entry?.isEntry || !entry.file.endsWith('.css')) {
-            throw new Error(`Vite did not emit the stylesheet ${source}.`);
-          }
-          result[source] = `/${directory}/${entry.file}`;
-        } else if (sources.get(file) !== name) {
-          result[name] = result[sources.get(file)];
-        } else {
-          result[name] = await entryMetadata(manifest, name, source, output);
-          for (const script of result[name].scripts) {
-            if (script.startsWith(prefixUrl)) launchers.push(script.slice(prefixUrl.length));
-          }
-        }
-      }
-      immutableFiles = collectImmutableFiles(manifest, launchers);
-      await rm(path.dirname(manifestFile), { recursive: true });
-    } else {
-      await mkdir(output);
-    }
+    const { result, immutableFiles } = await produce(output, staging);
+    await mkdir(output, { recursive: true });
     await writeFile(path.join(output, marker), '');
     await writeFile(path.join(output, immutableRecord), `${JSON.stringify({ version: 1, files: immutableFiles })}\n`);
     const metadata = path.join(staging, metadataName);
-    if (stylesOnly) {
-      await writeFile(metadata, `${header}${JSON.stringify(result)}}\n`);
-    } else {
-      await writeFile(metadata, `${header}export const frontend = ${JSON.stringify(result, null, 2)};\n`);
-    }
+    await writeFile(metadata, serialize(result));
 
     if (previous) await rename(destination, backup);
     try {
@@ -1164,7 +932,7 @@ async function compileFrontend({ root, appDir = 'sp', inputs, publicDir, generat
           await rename(backup, destination);
         } catch (restoreError) {
           preserveBackup = true;
-          throw new AggregateError([error, restoreError], `The previous frontend build is at ${backup}.`);
+          throw new AggregateError([error, restoreError], `The previous ${label} is at ${backup}.`);
         }
       }
       throw error;
@@ -1173,4 +941,174 @@ async function compileFrontend({ root, appDir = 'sp', inputs, publicDir, generat
   } finally {
     if (!preserveBackup) await rm(staging, { recursive: true, force: true });
   }
+}
+
+// One production Vite build of `inputs` ([name, project-relative file]) into `output`; answers its manifest.
+async function viteBuild({ root, output, inputs, plugins, logLevel }) {
+  await build({
+    root,
+    configFile: false,
+    logLevel,
+    base: './',
+    publicDir: false,
+    envPrefix: 'PUBLIC_',
+    plugins: [tailwind(), ...plugins],
+    oxc: { jsx: { runtime: 'automatic' } },
+    resolve: frontendResolve(root),
+    build: {
+      outDir: output,
+      manifest: true,
+      reportCompressedSize: false,
+      rolldownOptions: { input: Object.fromEntries(inputs.map(([name, file]) => [name, path.resolve(root, file)])) },
+    },
+  });
+  const manifestFile = path.join(output, '.vite', 'manifest.json');
+  const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
+  await rm(path.dirname(manifestFile), { recursive: true });
+  return manifest;
+}
+
+// A Node script and a page import can refer to the same module by different names. Vite builds
+// one entry per file, named by the first name given for it.
+const uniqueInputs = (inputs) => {
+  const sources = new Map();
+  for (const [name, file] of inputs) {
+    if (!sources.has(file)) sources.set(file, name);
+  }
+  return sources;
+};
+const manifestKey = (file) => file.split(path.sep).join('/');
+// `.frontend-` is the staging name 0.1.0 gave either kind of frontend build.
+const frontendLeftovers = ['.frontend-'];
+
+/**
+ * @internal Bundles discovered Tier 3 `"use client"` React 19 islands into `public/spacepress-islands/`,
+ * optionally runs build-time `renderToString` SSR for static-prop call sites, and writes
+ * `<dir>/_generated/react-islands.json`.
+ */
+export async function buildReactIslands({ root = process.cwd(), dir, islands = [], logLevel = 'warn' } = {}) {
+  root = await realpath(root);
+  const appDir = await resolveAppDir(root, dir);
+  const header = '{"generatedBy":"spacepress-frontend","islands":';
+  return withGeneratedLock(root, appDir, islandDirectory, ({ publicDir, generated }) => publishStaged({
+    appDir, publicDir, generated, directory: islandDirectory, metadataName: 'react-islands.json',
+    owns: (text) => text.startsWith(header),
+    serialize: (result) => `${header}${JSON.stringify(result)}}\n`,
+    kind: 'React island', label: 'React islands build',
+    async produce(output, staging) {
+      const entryDir = path.join(staging, 'entries');
+      await mkdir(entryDir, { recursive: true });
+      const inputs = [];
+      const islandEntries = new Map();
+      const writes = [writeFile(path.join(entryDir, reactRootsFile), reactRootsSource)];
+      for (const island of islands) {
+        const targetAbs = path.resolve(root, island.source);
+        const relImport = normalizePath(path.relative(entryDir, targetAbs));
+        const specifier = relImport.startsWith('.') ? relImport : `./${relImport}`;
+        const clientFile = path.join(entryDir, `${island.id}.mjs`);
+        writes.push(writeFile(clientFile, reactIslandHydratorSource(island, specifier)));
+        const clientRel = normalizePath(path.relative(root, clientFile));
+        inputs.push([island.id, clientRel]);
+        const recordEntry = { clientName: island.id, clientRel, blockName: null, blockRel: null };
+        if (island.isBlock && island.blockName) {
+          const blockId = `block-${island.id}`;
+          const blockFile = path.join(entryDir, `${blockId}.mjs`);
+          writes.push(writeFile(blockFile, reactBlockEditorSource(island, specifier)));
+          const blockRel = normalizePath(path.relative(root, blockFile));
+          inputs.push([blockId, blockRel]);
+          recordEntry.blockName = blockId;
+          recordEntry.blockRel = blockRel;
+        }
+        islandEntries.set(island.namespace, recordEntry);
+      }
+      await Promise.all(writes);
+
+      const result = {};
+      if (!inputs.length) return { result, immutableFiles: [] };
+      // Build-time SSR reads only the island sources, so it runs beside the bundle build. Both
+      // settle before this returns, so the SSR server is closed whichever one fails.
+      const [built, rendered] = await Promise.allSettled([
+        viteBuild({ root, output, inputs, plugins: [reactFields()], logLevel }),
+        renderStaticSsr(root, islands),
+      ]);
+      if (built.status === 'rejected') throw built.reason;
+      if (rendered.status === 'rejected') throw rendered.reason;
+      const manifest = built.value;
+      const ssrByNamespace = rendered.value;
+      await mkdir(path.join(output, 'entrypoints'));
+      const metadata = await Promise.all(islands.map((island) => {
+        const info = islandEntries.get(island.namespace);
+        return Promise.all([
+          entryMetadata(manifest, info.clientName, info.clientRel, output, islandDirectory),
+          info.blockName && info.blockRel ? entryMetadata(manifest, info.blockName, info.blockRel, output, islandDirectory) : undefined,
+        ]);
+      }));
+      const launchers = [];
+      for (const [index, island] of islands.entries()) {
+        const [clientMeta, blockMeta] = metadata[index];
+        launchers.push(clientMeta.launcher);
+        const entry = {
+          scripts: clientMeta.scripts,
+          links: clientMeta.links,
+        };
+        if (blockMeta) {
+          launchers.push(blockMeta.launcher);
+          entry.blockScripts = blockMeta.scripts;
+          entry.blockLinks = blockMeta.links;
+        }
+        const ssr = ssrByNamespace.get(island.namespace);
+        if (ssr) entry.ssr = ssr;
+        if (island.loading) entry.loading = island.loading;
+        result[island.namespace] = entry;
+      }
+      return { result, immutableFiles: collectImmutableFiles(manifest, launchers) };
+    },
+  }));
+}
+
+async function publishFrontend({ root, appDir, inputs, frameworks, compilerEntries, pageImports, logLevel, plugins }) {
+  const directory = assetDirectory;
+  return withGeneratedLock(root, appDir, directory, async ({ publicDir, generated }) => {
+    const output = await publishStaged({
+      appDir, publicDir, generated, directory, metadataName: 'frontend.ts', leftovers: frontendLeftovers,
+      owns: (text) => text.replace(/^\uFEFF/, '').replace('\r\n', '\n').startsWith(generatedHeader),
+      serialize: (result) => `${generatedHeader}export const frontend = ${JSON.stringify(result, null, 2)};\n`,
+      kind: 'frontend', label: 'frontend build',
+      async produce(output) {
+        const result = {};
+        if (!inputs.length) return { result, immutableFiles: [] };
+        const sources = uniqueInputs(inputs);
+        const manifest = await viteBuild({ root, output, inputs: [...sources].map(([file, name]) => [name, file]), plugins, logLevel });
+        const launchers = [];
+        await mkdir(path.join(output, 'entrypoints'));
+        for (const [name, file] of inputs) {
+          if (sources.get(file) !== name) {
+            result[name] = result[sources.get(file)];
+          } else {
+            const { launcher, ...entry } = await entryMetadata(manifest, name, manifestKey(file), output);
+            result[name] = entry;
+            launchers.push(launcher);
+          }
+        }
+        return { result, immutableFiles: collectImmutableFiles(manifest, launchers) };
+      },
+    });
+    // Each entry's source, with the launchers and links this build gave it: enough to build it
+    // again (rebuildFrontend) and to put Vite in the launchers' place (spacepress dev).
+    const state = path.join(root, path.dirname(record));
+    await ensureDirectory(state);
+    const built = Object.fromEntries(inputs.map(([name, source]) => [name, {
+      source: normalizePath(source), compiler: compilerEntries.has(name),
+      scripts: output[name].scripts, links: output[name].links.map((link) => link.href),
+    }]));
+    const temp = path.join(state, `frontend-dev-${randomUUID()}.json`);
+    try {
+      // Removing the last page import must retire its output even when the source still exists.
+      await writeFile(temp, JSON.stringify({ entries: built, frameworks, pageImports }));
+      await rename(temp, path.join(root, record));
+    } finally {
+      await rm(temp, { force: true });
+    }
+    return output;
+  });
 }

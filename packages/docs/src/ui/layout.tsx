@@ -35,6 +35,8 @@ export function Sidebar({ items, label = "Docs" }: { items: NavItem[]; label?: s
   );
 }
 
+const navLinkClass = (item: NavItem) => (item.current ? "sd-nav-link is-current" : "sd-nav-link");
+
 function SidebarList({ items, depth }: { items: NavItem[]; depth: number }): JSX.Element {
   return (
     <ul className={depth === 0 ? "sd-nav sd-nav-root" : "sd-nav"}>
@@ -42,7 +44,7 @@ function SidebarList({ items, depth }: { items: NavItem[]; depth: number }): JSX
         item.children.length > 0 ? (
           <li key={item.id} className={item.open ? "sd-nav-group is-open" : "sd-nav-group"}>
             <details open={item.open || depth === 0}>
-              <summary className={item.current ? "sd-nav-link is-current" : "sd-nav-link"}>
+              <summary className={navLinkClass(item)}>
                 <span>{item.title}</span>
                 <span className="sd-chevron">
                   <Icon name="chevron-right" size={14} />
@@ -50,7 +52,7 @@ function SidebarList({ items, depth }: { items: NavItem[]; depth: number }): JSX
               </summary>
               <ul className="sd-nav">
                 <li>
-                  <Link href={item.href} className={item.current ? "sd-nav-link is-current" : "sd-nav-link"} aria-current={item.current ? "page" : undefined}>
+                  <Link href={item.href} className={navLinkClass(item)} aria-current={item.current ? "page" : undefined}>
                     Overview
                   </Link>
                 </li>
@@ -60,7 +62,7 @@ function SidebarList({ items, depth }: { items: NavItem[]; depth: number }): JSX
           </li>
         ) : (
           <li key={item.id}>
-            <Link href={item.href} className={item.current ? "sd-nav-link is-current" : "sd-nav-link"} aria-current={item.current ? "page" : undefined}>
+            <Link href={item.href} className={navLinkClass(item)} aria-current={item.current ? "page" : undefined}>
               {item.title}
             </Link>
           </li>

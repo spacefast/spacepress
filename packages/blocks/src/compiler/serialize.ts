@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import path from "node:path";
 
-import { nearest, type Diagnostic } from "../diagnostics.ts";
+import { hasErrors, nearest, type Diagnostic } from "../diagnostics.ts";
 import { exclusive } from "./exclusive.ts";
 import { renderRichTextHtml } from "../mapping.ts";
 import type { BlockAttributes, BlockNode, ContentNode, SourceLocation } from "../nodes.ts";
@@ -64,7 +64,6 @@ export interface BlockApi {
 
 interface WpBundle {
   blocks: BlockApi;
-  registerCoreBlocks(): void;
   element: { createElement: (...args: unknown[]) => unknown; RawHTML: unknown };
 }
 
@@ -195,7 +194,7 @@ async function loadBundle(): Promise<WpBundle> {
   const { registerCoreBlocks } = resolveWordPressModule<{ registerCoreBlocks(): void }>("@wordpress/block-library");
   const element = resolveWordPressModule<WpBundle["element"]>("@wordpress/element");
   registerCoreBlocks();
-  return { blocks, registerCoreBlocks, element };
+  return { blocks, element };
 }
 
 /**
@@ -301,11 +300,15 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
  * whole set of allowed values (WordPress's parser drops anything else); the
  * `type` applies otherwise, a `type` array being a union.
  */
+/** A schema's `type` as a list: none, one, or the members of a union. */
+const schemaTypes = (schema: AttributeSchema): string[] =>
+  schema.type === undefined ? [] : Array.isArray(schema.type) ? schema.type : [schema.type];
+
 export function fitsAttribute(schema: AttributeSchema, value: unknown): boolean {
   if (schema.enum && schema.enum.length > 0 && schema.enum.every((entry) => entry === null || typeof entry !== "object")) {
     return schema.enum.includes(value);
   }
-  const types = schema.type === undefined ? [] : Array.isArray(schema.type) ? schema.type : [schema.type];
+  const types = schemaTypes(schema);
   if (types.length === 0) return true;
   return types.some((type) => JSON_TYPE_CHECKS[type]?.(value) ?? true);
 }
@@ -331,13 +334,7 @@ function describeValue(value: unknown): string {
 
 function describeType(schema: AttributeSchema): string {
   if (schema.enum && schema.enum.length > 0) return schema.enum.map((v) => JSON.stringify(v)).join(" | ");
-  const types = schema.type === undefined ? [] : Array.isArray(schema.type) ? schema.type : [schema.type];
-  return types.join(" | ") || "unknown";
-}
-
-interface Prepared {
-  blocks: WpBlock[];
-  diagnostics: Diagnostic[];
+  return schemaTypes(schema).join(" | ") || "unknown";
 }
 
 class Serializer {
@@ -356,6 +353,18 @@ class Serializer {
     if (hint) diagnostic.hint = hint;
     if (loc) diagnostic.loc = loc;
     this.diagnostics.push(diagnostic);
+  }
+
+  /**
+   * Report an attribute value JSON cannot write exactly as it is; answers whether it was refused.
+   * The block comment is JSON: a value JSON cannot write (a BigInt) would throw at the end, and one
+   * it rewrites (NaN to null, a missing key for undefined) would change silently.
+   */
+  private unwritable(node: BlockNode, name: string, value: unknown): boolean {
+    const problem = jsonProblem(value);
+    if (problem === null) return false;
+    this.error("attribute_type", `${node.blockName}.${name} holds ${problem}, which block markup cannot store.`, "Use JSON values: strings, finite numbers, booleans, arrays and plain objects.", node.loc);
+    return true;
   }
 
   /** Validate one node against the registry; returns false when it cannot be built. */
@@ -388,10 +397,7 @@ class Serializer {
       // Unchecked against a registry, but still written as JSON in the block comment.
       let writable = true;
       for (const [name, value] of Object.entries(node.attrs)) {
-        const unwritable = jsonProblem(value);
-        if (unwritable === null) continue;
-        this.error("attribute_type", `${node.blockName}.${name} holds ${unwritable}, which block markup cannot store.`, "Use JSON values: strings, finite numbers, booleans, arrays and plain objects.", node.loc);
-        writable = false;
+        if (this.unwritable(node, name, value)) writable = false;
       }
       if (!writable) return false;
       if (!this.unverified.has(node.blockName)) {
@@ -426,13 +432,7 @@ class Serializer {
         ok = false;
         continue;
       }
-      // The block comment is JSON; a value JSON cannot write (a BigInt) would throw at the end, and one it
-      // rewrites (NaN to null, a missing key for undefined) would change silently.
-      const unwritable = jsonProblem(value);
-      if (unwritable !== null) {
-        this.error("attribute_type", `${node.blockName}.${name} holds ${unwritable}, which block markup cannot store.`, "Use JSON values: strings, finite numbers, booleans, arrays and plain objects.", node.loc);
-        ok = false;
-      }
+      if (this.unwritable(node, name, value)) ok = false;
     }
     return ok;
   }
@@ -561,7 +561,7 @@ function canonical(value: unknown): string {
     if (typeof entry === "function") return "«function»";
     if (typeof entry === "symbol") return "«symbol»";
     if (isPlainObject(entry)) return Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-    return typeof entry === "object" && entry !== null && !Array.isArray(entry) ? String(entry) : entry;
+    return normalizeRichText(entry);
   }) ?? "undefined";
 }
 
@@ -634,16 +634,15 @@ export function serializeBlocks(blocks: readonly BlockNode[]): Promise<Serialize
     for (const [name, attributeNames] of unregistered) await registerPassthrough(name, attributeNames);
 
     const serializer = new Serializer(api);
-    const prepared: Prepared = { blocks: [], diagnostics: serializer.diagnostics };
+    const { diagnostics } = serializer;
+    const built: WpBlock[] = [];
     for (const node of blocks) {
-      const built = serializer.build(node);
-      if (built !== null) prepared.blocks.push(built);
+      const block = serializer.build(node);
+      if (block !== null) built.push(block);
     }
-    if (prepared.diagnostics.some((d) => d.severity === "error")) return { markup: "", diagnostics: prepared.diagnostics };
-    if (prepared.blocks.length === 0) return { markup: "", diagnostics: prepared.diagnostics };
-    const markup = api.serialize(prepared.blocks);
-    serializer.verify(prepared.blocks, quietParse(api, markup), undefined);
-    if (prepared.diagnostics.some((d) => d.severity === "error")) return { markup: "", diagnostics: prepared.diagnostics };
-    return { markup, diagnostics: prepared.diagnostics };
+    if (hasErrors(diagnostics) || built.length === 0) return { markup: "", diagnostics };
+    const markup = api.serialize(built);
+    serializer.verify(built, quietParse(api, markup), undefined);
+    return { markup: hasErrors(diagnostics) ? "" : markup, diagnostics };
   });
 }

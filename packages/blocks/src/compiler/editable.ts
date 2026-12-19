@@ -1,8 +1,7 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parse, type DefaultTreeAdapterTypes as Html } from "parse5";
-import { tag, type Page } from "./import-page.ts";
-import { reactPage } from "./react-page.ts";
+import { safeUrl, tag, uniqueKey, type Page } from "./import-page.ts";
 
 type Files = Map<string, string | Uint8Array>;
 const webFile = /\.(?:html?|css|js|mjs|json|woff2?|ttf|otf|svg|jpe?g|png|gif|webp|avif|ico|mp[34]|webm|ogg|wav|pdf)$/i;
@@ -10,20 +9,28 @@ const assetName = (file: string) => file.replace(/^wp-content\//, "imported-cont
 const rewrite = (source: string) => source.replace(/(^|[\s'"`(=])\/wp-content\//g, "$1/imported-content/");
 
 // Only an explicitly supplied public directory can contribute public files.
-async function assets(root: string, entry: string, files: Files, prefix = "") {
-  for (const dirent of await readdir(path.join(root, prefix), { withFileTypes: true })) {
-    const name = dirent.name;
-    if (name.startsWith(".") || name === "node_modules" || name.includes("\\")) continue;
-    const relative = prefix + name;
-    const filename = path.join(root, relative);
-    if (dirent.isDirectory()) await assets(root, entry, files, relative + "/");
-    if (!dirent.isFile() || filename === entry || !webFile.test(name) ||
-      /^(?:index\.html?|package(?:-lock)?\.json|tsconfig\.json)$/i.test(relative)) continue;
-    const key = "public/" + assetName(relative);
-    if (files.has(key)) throw new Error("Asset name collision at " + relative);
-    const data = await readFile(filename);
-    files.set(key, /\.(?:html?|css|m?js)$/i.test(name) ? rewrite(data.toString("utf8")) : data);
+async function assets(root: string, entry: string, files: Files) {
+  // Walk first, in order, so a collision is found before anything is read; then read them all at once.
+  const found: { key: string; filename: string; text: boolean }[] = [];
+  const keys = new Set(files.keys());
+  async function walk(prefix: string) {
+    for (const dirent of await readdir(path.join(root, prefix), { withFileTypes: true })) {
+      const name = dirent.name;
+      if (name.startsWith(".") || name === "node_modules" || name.includes("\\")) continue;
+      const relative = prefix + name;
+      const filename = path.join(root, relative);
+      if (dirent.isDirectory()) await walk(relative + "/");
+      if (!dirent.isFile() || filename === entry || !webFile.test(name) ||
+        /^(?:index\.html?|package(?:-lock)?\.json|tsconfig\.json)$/i.test(relative)) continue;
+      const key = "public/" + assetName(relative);
+      if (keys.has(key)) throw new Error("Asset name collision at " + relative);
+      keys.add(key);
+      found.push({ key, filename, text: /\.(?:html?|css|m?js)$/i.test(name) });
+    }
   }
+  await walk("");
+  const data = await Promise.all(found.map(({ filename }) => readFile(filename)));
+  for (const [index, { key, text }] of found.entries()) files.set(key, text ? rewrite(data[index]!.toString("utf8")) : data[index]!);
 }
 
 const attr = (node: Html.Element, key: string) => node.attrs.find((item) => item.name === key)?.value;
@@ -123,8 +130,7 @@ function htmlPage(source: string, files: Files): Page {
   function render(node: Html.ChildNode, values?: Map<string, string>, parent = ""): string {
     function prop(key: string, value: string) {
       if (!values) return JSON.stringify(value);
-      let id = key;
-      for (let n = 2; values.has(id); n++) id = "item" + n + key[0]!.toUpperCase() + key.slice(1);
+      const id = uniqueKey(values, key);
       values.set(id, value);
       return "copy." + id;
     }
@@ -149,8 +155,7 @@ function htmlPage(source: string, files: Files): Page {
         warnings.add("Omitted unsupported attributes or inline event handlers.");
         continue;
       }
-      if (/^(href|src|action|formaction|poster|data-src|data-defer-src)$/i.test(key) &&
-        !/^(?:https?:|mailto:|tel:)$/.test(URL.parse(value, "https://local.invalid/")?.protocol ?? "")) {
+      if (/^(href|src|action|formaction|poster|data-src|data-defer-src)$/i.test(key) && !safeUrl(value, true)) {
         warnings.add("Omitted a URL with an unsupported scheme.");
         continue;
       }
@@ -209,7 +214,8 @@ export async function editableProject(entry: string, options: { out?: string; ti
   if (options.assets) await assets(path.resolve(options.assets), file, files);
   const source = await readFile(file, "utf8");
   const react = /\.[jt]sx$/i.test(file);
-  const page = react ? await reactPage(file, source, files) : htmlPage(source, files);
+  // The React importer loads the TypeScript compiler, which an HTML entry never needs.
+  const page = react ? await (await import("./react-page.ts")).reactPage(file, source, files) : htmlPage(source, files);
   if (!page.fields) throw new Error("No editable content found. Use a page with text, links or images.");
   const title = options.title ?? page.title;
   if (react) {

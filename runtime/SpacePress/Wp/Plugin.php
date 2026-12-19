@@ -1674,18 +1674,13 @@ final class Plugin {
 
 	/** @return array<string, array> post-backed collections */
 	private function post_backed(): array {
-		return array_filter( $this->schema->collections(), static fn ( array $c ) => ( $c['editor'] ?? true ) && ( $c['wp'] ?? null ) !== null );
+		return array_filter( $this->schema->collections(), CompositeStore::postBackedSpec( ... ) );
 	}
 
 	private function collection_of( int $postId ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$type = get_post_type( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		foreach ( $this->post_backed() as $name => $spec ) {
-			if ( $spec['wp']['postType'] === $type ) {
-				return (string) $name;
-			}
-		}
 
-		return null;
+		return is_string( $type ) ? CoreAccess::collectionIn( $this->schema, $type ) : null;
 	}
 
 	/** 1:1 shadow index coordinator for post-backed collections. */

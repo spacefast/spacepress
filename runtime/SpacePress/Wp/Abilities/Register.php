@@ -24,10 +24,28 @@ use SpacePress\Wp\Runtime;
  */
 final class Register {
 
+	private const READONLY = array(
+		'readonly'   => true,
+		'idempotent' => true,
+	);
+	/** A list's `limit` and `offset`. */
+	private const PAGING = array(
+		'limit'  => array(
+			'type'    => 'integer',
+			'minimum' => 0,
+		),
+		'offset' => array(
+			'type'    => 'integer',
+			'minimum' => 0,
+		),
+	);
+
 	/** @var ?list<array> */
 	private static ?array $operations = null;
 	/** @var array<string, true> */
 	private static array $names       = array();
+	/** @var ?array<string, array> {@see operations()} by name */
+	private static ?array $by_name    = null;
 	private static bool $query_string = false;
 	private static ?string $untyped   = null;
 	/** The REST run endpoint's JSON `input`, decoded with `{}` kept: [ability name, input]. */
@@ -96,9 +114,18 @@ final class Register {
 		if ( null === self::$operations ) {
 			self::$operations = self::build( $schema );
 			self::$names      = array_fill_keys( array_column( self::$operations, 'name' ), true );
+			self::$by_name    = null;
 		}
 
 		return self::$operations;
+	}
+
+	/** The active app's operation named $name (the first, as a scan of operations() finds it). */
+	private static function operation( string $name ): ?array {
+		$ops             = self::operations();
+		self::$by_name ??= array_column( array_reverse( $ops ), null, 'name' );
+
+		return self::$by_name[ $name ] ?? null;
 	}
 
 	/** Let the app validate its own inputs so callers get the same 422 and field pointer as REST. */
@@ -166,13 +193,7 @@ final class Register {
 		if ( ! is_string( $query['input'] ?? null ) || ! str_starts_with( ltrim( $query['input'] ), '{' ) ) {
 			return null;
 		}
-		$op = null;
-		foreach ( self::operations() as $candidate ) {
-			if ( $candidate['name'] === $name ) {
-				$op = $candidate;
-				break;
-			}
-		}
+		$op    = self::operation( $name );
 		$input = json_decode( $query['input'], true );
 		if ( null === $op || ! is_array( $input ) ) {
 			return null;
@@ -292,6 +313,11 @@ final class Register {
 		return array( self::$query_string, self::$untyped, self::$raw, self::$headers, self::$responded, self::$run_route );
 	}
 
+	/** Put back a state {@see state()} saved. */
+	private static function put_state( array $state ): void {
+		[self::$query_string, self::$untyped, self::$raw, self::$headers, self::$responded, self::$run_route] = $state;
+	}
+
 	/**
 	 * An ordinary REST request gets its own state once its route matches. A route miss leaves
 	 * the enclosing Ability run's state in place.
@@ -343,7 +369,7 @@ final class Register {
 			if ( self::$stack[ $i ][0] === $request ) {
 				if ( $i < $count - 1 ) {
 					// The frame above holds this request's state as the first abandoned request saved it.
-					[self::$query_string, self::$untyped, self::$raw, self::$headers, self::$responded, self::$run_route] = self::$stack[ $i + 1 ][1];
+					self::put_state( self::$stack[ $i + 1 ][1] );
 					array_splice( self::$stack, $i + 1 );
 				}
 
@@ -356,7 +382,7 @@ final class Register {
 	private static function restore( mixed $request ): void {
 		for ( $i = count( self::$stack ) - 1; $i >= 0; $i-- ) {
 			if ( self::$stack[ $i ][0] === $request ) {
-				[self::$query_string, self::$untyped, self::$raw, self::$headers, self::$responded, self::$run_route] = self::$stack[ $i ][1];
+				self::put_state( self::$stack[ $i ][1] );
 				array_splice( self::$stack, $i );
 
 				return;
@@ -559,13 +585,16 @@ final class Register {
 		return $ops;
 	}
 
-	/** @return list<array> */
-	/** @param list<string> $locales */
+	/**
+	 * @param list<string> $locales
+	 * @return list<array>
+	 */
 	private static function collection( string $app, string $app_label, string $name, array $spec, array $locales ): array {
 		$k         = self::kebab( $name );
 		$agents    = (bool) ( $spec['agents'] ?? true );
 		$rules     = Access::collectionRules( $spec );
 		$row       = JsonSchema::row( $spec );
+		$patch     = JsonSchema::patch( $spec );
 		$pk        = 'integer' === $spec['columns'][ $spec['primaryKey'] ]['type'] ? array( 'type' => 'integer' ) : array( 'type' => 'string' );
 		$localized = (bool) ( $spec['localized'] ?? false );
 		// A read's `locale`: one of the app's, or `*` for every row.
@@ -597,6 +626,7 @@ final class Register {
 		if ( array() !== $guard ) {
 			$row['properties'][ \SpacePress\Wp\Rev::FIELD ] = array( 'type' => 'string' );
 		}
+		$guarded = array() === $guard ? array() : array( 'guard' => true );
 		if ( $api['list'] ?? true ) {
 			$ops[] = $base + array(
 				'name'        => "$app/$k-list",
@@ -607,15 +637,7 @@ final class Register {
 					array(
 						'where'   => JsonSchema::where( $spec ),
 						'orderBy' => JsonSchema::orderBy( $columns ),
-						'limit'   => array(
-							'type'    => 'integer',
-							'minimum' => 0,
-						),
-						'offset'  => array(
-							'type'    => 'integer',
-							'minimum' => 0,
-						),
-					) + $with + $locale
+					) + self::PAGING + $with + $locale
 				),
 				'output'      => array(
 					'type'       => 'object',
@@ -627,15 +649,12 @@ final class Register {
 					),
 					'required'   => array( 'rows' ),
 				),
-				'annotations' => array(
-					'readonly'   => true,
-					'idempotent' => true,
-				),
+				'annotations' => self::READONLY,
 				'rule'        => array( $rules['read'], 'read', "read $name" ),
 				'defer'       => true,
 				'call'        => static fn ( array $in ): array => array( 'GET', "/$name", Invoke::listQuery( $in ), null ),
 				'result'      => static fn ( array $rows ): array => array( 'rows' => $rows ),
-			) + ( array() === $guard ? array() : array( 'guard' => true ) );
+			) + $guarded;
 		}
 		if ( $api['get'] ?? true ) {
 			$ops[] = $base + array(
@@ -645,14 +664,11 @@ final class Register {
 				'description' => "Get one $name row of the $app_label app by {$spec['primaryKey']}.",
 				'input'       => JsonSchema::input( array( 'id' => $pk ) + $with + $locale, array( 'id' ) ),
 				'output'      => $row,
-				'annotations' => array(
-					'readonly'   => true,
-					'idempotent' => true,
-				),
+				'annotations' => self::READONLY,
 				'rule'        => array( $rules['read'], 'read', "read $name" ),
 				'defer'       => true,
 				'call'        => static fn ( array $in ): array => array( 'GET', $item()( $in ), Invoke::listQuery( array_diff_key( $in, array( 'id' => 1 ) ) ), null ),
-			) + ( array() === $guard ? array() : array( 'guard' => true ) );
+			) + $guarded;
 			if ( \SpacePress\Wp\LiveMarkdown::enabled( $spec ) ) {
 				$ops[] = $base + array(
 					'name'        => "$app/$k-read-markdown",
@@ -683,10 +699,7 @@ final class Register {
 							'document'                => array( 'type' => 'string' ),
 						),
 					),
-					'annotations' => array(
-						'readonly'   => true,
-						'idempotent' => true,
-					),
+					'annotations' => self::READONLY,
 					'rule'        => array( $rules['read'], 'read', "read $name" ),
 					'defer'       => true,
 					'run'         => static fn ( array $in ): array => \SpacePress\Wp\LiveMarkdown::read_ability( $name, $in, Invoke::viewer() ),
@@ -706,7 +719,7 @@ final class Register {
 				'defer'       => true,
 				'call'        => static fn ( array $in ): array => array( 'POST', "/$name", array(), $in ),
 				// The new row carries its `_rev`, as the API's create answers.
-			) + ( array() === $guard ? array() : array( 'guard' => true ) );
+			) + $guarded;
 		}
 		if ( $api['update'] ?? true ) {
 			$ops[]         = $base + array(
@@ -718,7 +731,7 @@ final class Register {
 				'input'       => JsonSchema::input(
 					array(
 						'id'    => $pk,
-						'patch' => JsonSchema::patch( $spec ),
+						'patch' => $patch,
 					) + $guard,
 					array( 'id', 'patch' )
 				),
@@ -728,7 +741,7 @@ final class Register {
 				'dataShape'   => $spec['columns'],
 				'data'        => static fn ( array $in ): array => Invoke::object( $in['patch'] ?? null ) ?? throw new \InvalidArgumentException( 'patch' ),
 				'call'        => static fn ( array $in ): array => array( 'PATCH', $item()( $in ), array(), Invoke::object( $in['patch'] ?? false ) ?? throw HttpError::invalidInput( 'patch must be an object', '/patch' ) ),
-			) + ( array() === $guard ? array() : array( 'guard' => true ) );
+			) + $guarded;
 			$attest_fields = array();
 			foreach ( $spec['columns'] as $col_name => $col_def ) {
 				if ( 'attestation' === ( $col_def['type'] ?? null ) && ! ( $col_def['hidden'] ?? false ) ) {
@@ -758,7 +771,7 @@ final class Register {
 					'rule'        => array( $rules['update'], 'update', "attest $name rows" ),
 					'defer'       => true,
 					'run'         => static fn ( array $in ): array => \SpacePress\Attestation::ability( $name, $in, Invoke::viewer() ),
-				) + ( array() === $guard ? array() : array( 'guard' => true ) );
+				) + $guarded;
 			}
 		}
 		if ( $api['delete'] ?? true ) {
@@ -772,7 +785,7 @@ final class Register {
 				'annotations' => array( 'destructive' => true ),
 				'rule'        => array( $rules['delete'], 'delete', "delete $name rows" ),
 				'call'        => static fn ( array $in ): array => array( 'DELETE', $item()( $in ), array(), null ),
-			) + ( array() === $guard ? array() : array( 'guard' => true ) );
+			) + $guarded;
 		}
 		if ( $spec['revisions'] ?? false ) {
 			$ops[] = $base + array(
@@ -814,17 +827,14 @@ final class Register {
 						),
 					),
 				),
-				'annotations' => array(
-					'readonly'   => true,
-					'idempotent' => true,
-				),
+				'annotations' => self::READONLY,
 				'rule'        => array( $rules['update'], 'update', "update $name rows" ),
 				'call'        => static fn ( array $in ): array => array( 'GET', $item( '/revisions' )( $in ), array(), null ),
 				'result'      => static fn ( array $revisions ): array => array( 'revisions' => $revisions ),
 			);
 		}
 		if ( \SpacePress\Wp\Staged::enabled( $spec ) && ( $api['update'] ?? true ) ) {
-			array_push( $ops, ...self::staged( $app, $app_label, $name, $base, $rules['update'], $row, $pk, $spec ) );
+			array_push( $ops, ...self::staged( $app, $app_label, $name, $base, $rules['update'], $row, $pk, $spec, $patch ) );
 		}
 		// Content sync (§5.3) rides its `/sync` routes: these exist exactly when the sync feature does.
 		if ( ( $spec['sync'] ?? null ) !== null && empty( $spec['seedOnly'] ) && Extensions::routeHandler( 'sync' ) !== null ) {
@@ -916,7 +926,7 @@ final class Register {
 	 *
 	 * @return list<array>
 	 */
-	private static function staged( string $app, string $app_label, string $name, array $base, array $rule, array $row, array $pk, array $spec ): array {
+	private static function staged( string $app, string $app_label, string $name, array $base, array $rule, array $row, array $pk, array $spec, array $patch ): array {
 		$k                                   = self::kebab( $name );
 		$when                                = array(
 			'type'   => 'string',
@@ -949,7 +959,6 @@ final class Register {
 				),
 			) + $record,
 		);
-		$id                                  = static fn ( array $in ): int|string => is_int( $in['id'] ?? null ) || ( is_string( $in['id'] ?? null ) && '' !== $in['id'] ) ? $in['id'] : throw HttpError::invalidInput( 'id is required', '/id' );
 		$op                                  = static fn ( string $suffix, string $kind, string $label, string $description, array $input, array $output, array $annotations, \Closure $run ): array => $base + array(
 			'name'        => "$app/$k-$suffix",
 			'op'          => $kind,
@@ -960,13 +969,9 @@ final class Register {
 			'annotations' => $annotations,
 			'rule'        => array( $rule, 'update', "update $name rows" ),
 			'defer'       => true,
-			'run'         => static fn ( array $in ): mixed => $run( $id( $in ), $in, Invoke::viewer() ),
+			'run'         => static fn ( array $in ): mixed => $run( Invoke::requireId( $in ), $in, Invoke::viewer() ),
 		);
 		$one                                 = JsonSchema::input( array( 'id' => $pk ), array( 'id' ) );
-		$readonly                            = array(
-			'readonly'   => true,
-			'idempotent' => true,
-		);
 		// Writes take the staged version's `_rev` and `takeover` ({@see \SpacePress\Wp\Rev}).
 		$guard      = array(
 			\SpacePress\Wp\Rev::FIELD    => array( 'type' => 'string' ),
@@ -1023,7 +1028,7 @@ final class Register {
 						'id'       => $pk,
 						'content'  => array( 'type' => 'string' ),
 						'document' => array( 'type' => 'string' ),
-						'fields'   => JsonSchema::patch( $spec ),
+						'fields'   => $patch,
 					) + ( is_string( $spec['title'] ?? null ) ? array( 'title' => array( 'type' => 'string' ) ) : array() ) + $guard,
 					array( 'id', \SpacePress\Wp\Rev::FIELD )
 				),
@@ -1043,7 +1048,7 @@ final class Register {
 				JsonSchema::input(
 					array(
 						'id'    => $pk,
-						'patch' => JsonSchema::patch( $spec ),
+						'patch' => $patch,
 					) + $guard,
 					array( 'id', 'patch' )
 				),
@@ -1063,7 +1068,7 @@ final class Register {
 				"Read the staged version of one $name row of the $app_label app: the row as it would be once promoted, and the fields that are staged.",
 				$one,
 				$version,
-				$readonly,
+				self::READONLY,
 				static fn ( int|string $id, array $in, \SpacePress\Viewer $viewer ): array => \SpacePress\Wp\Staged::get( $name, $id, $viewer )
 			),
 			$op(
@@ -1086,7 +1091,7 @@ final class Register {
 						),
 					) + $record + ( isset( $rule['contributor'] ) ? array( 'proposal' => array( 'type' => 'boolean' ) ) : array() ),
 				),
-				$readonly,
+				self::READONLY,
 				static fn ( int|string $id, array $in, \SpacePress\Viewer $viewer ): array => \SpacePress\Wp\Staged::compare( $name, $id, $viewer )
 			),
 			$op(
@@ -1208,10 +1213,7 @@ final class Register {
 				'description' => "Read the $label values of the $app_label app.",
 				'input'       => JsonSchema::input( array() ),
 				'output'      => $values,
-				'annotations' => array(
-					'readonly'   => true,
-					'idempotent' => true,
-				),
+				'annotations' => self::READONLY,
 				'rule'        => array( $rules['read'], 'read', "read $name" ),
 				'call'        => static fn ( array $in ): array => array( 'GET', '/globals/' . rawurlencode( $name ), array(), null ),
 			),
@@ -1250,15 +1252,7 @@ final class Register {
 					array(
 						'where'   => JsonSchema::mediaWhere(),
 						'orderBy' => JsonSchema::orderBy( array( 'id', 'filename', 'mime', 'alt', 'createdAt' ) ),
-						'limit'   => array(
-							'type'    => 'integer',
-							'minimum' => 0,
-						),
-						'offset'  => array(
-							'type'    => 'integer',
-							'minimum' => 0,
-						),
-					)
+					) + self::PAGING
 				),
 				'output'      => array(
 					'type'       => 'object',
@@ -1270,10 +1264,7 @@ final class Register {
 					),
 					'required'   => array( 'rows' ),
 				),
-				'annotations' => array(
-					'readonly'   => true,
-					'idempotent' => true,
-				),
+				'annotations' => self::READONLY,
 				'rule'        => array( Access::MEDIA['read'], 'read', 'read media' ),
 				'call'        => static fn ( array $in ): array => array( 'GET', '/media', Invoke::listQuery( $in ), null ),
 				'result'      => static fn ( array $rows ): array => array( 'rows' => $rows ),
@@ -1285,10 +1276,7 @@ final class Register {
 				'description' => "Get one media item of the $app_label app by id.",
 				'input'       => JsonSchema::input( $id, array( 'id' ) ),
 				'output'      => $row,
-				'annotations' => array(
-					'readonly'   => true,
-					'idempotent' => true,
-				),
+				'annotations' => self::READONLY,
 				'rule'        => array( Access::MEDIA['read'], 'read', 'read media' ),
 				'call'        => static fn ( array $in ): array => array( 'GET', '/media/' . Invoke::id( $in ), array(), null ),
 			),
@@ -1377,8 +1365,7 @@ final class Register {
 
 	private static function has_media( array $spec ): bool {
 		foreach ( $spec['columns'] as $col ) {
-			if ( in_array( $col['type'], array( 'media', 'mediaList' ), true )
-				|| ( 'attestation' === $col['type'] && is_string( $col['attestation']['by'] ?? null ) ) ) {
+			if ( JsonSchema::withable( $col ) ) {
 				return true;
 			}
 		}

@@ -613,15 +613,30 @@ final class Markdown {
 	 */
 	public static function renderPost( \WP_Post $subject ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		Blocks::boot();
+		try {
+			$markdown = self::withPost( $subject, static fn (): string => trim( HtmlMarkdown::convert( (string) apply_filters( 'the_content', (string) $subject->post_content ) ) ) );
+		} catch ( \Throwable ) {
+			$markdown = '';
+		}
+
+		return '' === $markdown ? '' : self::escape_tags( $markdown ) . "\n";
+	}
+
+	/**
+	 * Run $fn with $subject as the global post, set up as on its own WordPress template, then put
+	 * the previous post back (or reset the post data when there was none).
+	 *
+	 * @template T
+	 * @param callable(): T $fn
+	 * @return T
+	 */
+	public static function withPost( \WP_Post $subject, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match SpacePress camelCase public API.
 		global $post;
 		$previous = $post ?? null;
 		$post     = $subject;
 		setup_postdata( $subject );
 		try {
-			$html     = (string) apply_filters( 'the_content', (string) $subject->post_content );
-			$markdown = trim( HtmlMarkdown::convert( $html ) );
-		} catch ( \Throwable ) {
-			$markdown = '';
+			return $fn();
 		} finally {
 			$post = $previous;
 			if ( $previous instanceof \WP_Post ) {
@@ -630,8 +645,6 @@ final class Markdown {
 				wp_reset_postdata();
 			}
 		}
-
-		return '' === $markdown ? '' : self::escape_tags( $markdown ) . "\n";
 	}
 
 	/**

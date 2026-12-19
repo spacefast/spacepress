@@ -308,13 +308,13 @@ final class Routes {
 					return;
 				}
 				$post_id  = (int) $current['row'][ $pk ];
-				$prev_rev = $footnotes_changed && ( $spec['revisions'] ?? false ) ? self::latest_revision_id( $post_id ) : 0;
+				$prev_rev = $footnotes_changed && ( $spec['revisions'] ?? false ) ? \SpacePress\Wp\RevisionVersions::latestId( $post_id ) : 0;
 				db()->update( $collection, $data, array( $pk => $current['row'][ $pk ] ), true, $viewer )[0]
 					?? throw HttpError::notFound( "No such $collection row" );
 				if ( $footnotes_changed ) {
 					self::write_footnotes( $post_id, $footnotes_json );
 					if ( $spec['revisions'] ?? false ) {
-						$new_rev = self::latest_revision_id( $post_id );
+						$new_rev = \SpacePress\Wp\RevisionVersions::latestId( $post_id );
 						if ( $new_rev > 0 && $new_rev !== $prev_rev ) {
 							self::write_revision_footnotes( $new_rev, $footnotes_json );
 						}
@@ -638,23 +638,6 @@ final class Routes {
 			}
 		};
 		self::write_post_meta( $revision_id, $write );
-	}
-
-	private static function latest_revision_id( int $post_id ): int {
-		if ( $post_id <= 0 || ! function_exists( 'wp_get_post_revisions' ) ) {
-			return 0;
-		}
-		$revs   = wp_get_post_revisions(
-			$post_id,
-			array(
-				'posts_per_page' => 1,
-				'orderby'        => 'ID',
-				'order'          => 'DESC',
-			)
-		);
-		$latest = reset( $revs );
-
-		return $latest instanceof \WP_Post ? (int) $latest->ID : 0;
 	}
 
 	/**

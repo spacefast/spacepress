@@ -16,14 +16,17 @@ final class Coediting {
 	public const HEADER   = 'X-SpacePress-Coediting-Schemas';
 	private const SCHEMA  = '_sp_coediting_schema';
 
+	private static ?Plugin $fingerprints_of = null;
+	/** @var array<string, string> collection => {@see fingerprint()} for {@see $fingerprints_of} */
+	private static array $fingerprints = array();
+
 	public static function register(): void {
 		add_filter( 'wp_is_post_type_collaboration_disabled', array( self::class, 'disabled' ), PHP_INT_MAX, 2 );
 		add_filter( 'rest_pre_dispatch', array( self::class, 'request' ), 5, 3 );
 		add_filter(
 			'__unstable_wp_sync_storage',
 			static fn ( $storage ) =>
-			defined( 'GUTENBERG_VERSION' ) && GUTENBERG_VERSION === self::VERSION
-				? new CoeditingStorage( $storage ) : $storage,
+			self::supported() ? new CoeditingStorage( $storage ) : $storage,
 			PHP_INT_MAX
 		);
 		add_filter( 'auth_post_meta_' . self::DOCUMENT, array( self::class, 'authorizeMeta' ), PHP_INT_MAX, 3 );
@@ -34,11 +37,16 @@ final class Coediting {
 		add_action( 'sp_admin_init', array( self::class, 'editor' ) );
 	}
 
+	/** Coediting runs only on the Gutenberg release its storage was built against. */
+	private static function supported(): bool {
+		return defined( 'GUTENBERG_VERSION' ) && GUTENBERG_VERSION === self::VERSION;
+	}
+
 	/** All participants must have the same field and HTML authority. */
 	public static function eligible( string $collection ): bool {
 		$plugin = Plugin::instance();
-		if ( null === $plugin || $plugin->unavailable() !== null || ! defined( 'GUTENBERG_VERSION' )
-			|| GUTENBERG_VERSION !== self::VERSION || ! function_exists( 'wp_is_collaboration_enabled' )
+		if ( null === $plugin || $plugin->unavailable() !== null || ! self::supported()
+			|| ! function_exists( 'wp_is_collaboration_enabled' )
 			|| ! wp_is_collaboration_enabled() || AgentScope::current() !== null
 			|| ! current_user_can( 'unfiltered_html' ) ) {
 			return false;
@@ -98,9 +106,14 @@ final class Coediting {
 	}
 
 	public static function fingerprint( string $collection ): string {
-		$spec = Plugin::instance()->schema->collection( $collection );
+		$plugin = Plugin::instance();
+		if ( self::$fingerprints_of !== $plugin ) {
+			// The schema and build hash are fixed for a plugin instance.
+			self::$fingerprints_of = $plugin;
+			self::$fingerprints    = array();
+		}
 
-		return hash( 'sha256', Json::encode( array( $spec, Plugin::instance()->buildHash() ) ) );
+		return self::$fingerprints[ $collection ] ??= hash( 'sha256', Json::encode( array( $plugin->schema->collection( $collection ), $plugin->buildHash() ) ) );
 	}
 
 	/** A schema change starts another upstream storage namespace; old updates remain intact. */
@@ -236,7 +249,7 @@ final class Coediting {
 
 	/** Bind an open editor to the schema it loaded, including in classic wp-admin. */
 	public static function editor(): void {
-		if ( ! defined( 'GUTENBERG_VERSION' ) || GUTENBERG_VERSION !== self::VERSION ) {
+		if ( ! self::supported() ) {
 			return;
 		}
 		// The SPA fetches editor assets after its import map has printed. Enqueue

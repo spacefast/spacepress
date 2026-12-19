@@ -40,6 +40,24 @@ final class AgentScope {
 	/** What a credential without `personal` sees of a WordPress user: what core shows anyone. */
 	private const USER_PUBLIC = array( 'id', 'name', 'url', 'description', 'link', 'slug', 'avatar_urls', 'meta', '_links', Kinds::ROW );
 	private const USERS       = '#^/wp/v2/users(/|$)#i';
+	/** A commenter's private fields in core's comment responses. */
+	public const COMMENT_PRIVATE = array(
+		'author_email'      => true,
+		'author_ip'         => true,
+		'author_user_agent' => true,
+	);
+	/**
+	 * WooCommerce is administration: its own REST namespaces, the core REST controllers it registers
+	 * for its post types and taxonomies (which must not bypass the app's native-store projection
+	 * and whole-kind scope checks), and its abilities.
+	 */
+	private const WOO_ROUTES = '#^/(wc/v[1-4]|wc-admin|wc-analytics|wc-push-notifications|wc-telemetry)(/|$)'
+		. '|^/wp/v2/(product|product_variation|product_cat|product_tag|product_shipping_class|shop_order|shop_order_refund)(/|$)'
+		. '|^/wp-abilities/v1/abilities/woocommerce/#i';
+	/** One ability's description route, capturing the ability name. */
+	private const ABILITY_ROUTE = '#^/wp-abilities/v1/abilities/(.+?)/?$#i';
+	/** The credential's own introspection route. */
+	private const INTROSPECT_ROUTE = '#/application-passwords/introspect/?$#i';
 	private const PASSWORDS   = '#^/wp/v2/users/[^/]+/application-passwords(/|$)#i';
 	/**
 	 * Routes that read and change an account itself, whatever plugin serves them: SpacePress Identity
@@ -336,16 +354,10 @@ final class AgentScope {
 			return $result;
 		}
 		$route = $request->get_route();
-		if ( preg_match( '#^/(wc/v[1-4]|wc-admin|wc-analytics|wc-push-notifications|wc-telemetry)(/|$)#i', $route ) ) {
-			return self::refused( 'administration' ); }
-		// Woo also registers core REST controllers for its post types and taxonomies. These
-		// must not bypass the app's native-store projection and whole-kind scope checks.
-		if ( preg_match( '#^/wp/v2/(product|product_variation|product_cat|product_tag|product_shipping_class|shop_order|shop_order_refund)(/|$)#i', $route ) ) {
-			return self::refused( 'administration' ); }
-		if ( preg_match( '#^/wp-abilities/v1/abilities/woocommerce/#i', $route ) ) {
+		if ( preg_match( self::WOO_ROUTES, $route ) ) {
 			return self::refused( 'administration' ); }
 		// One ability's description: answered as its place in the lists is, with the grant it needs.
-		if ( preg_match( '#^/wp-abilities/v1/abilities/(.+?)/?$#i', $route, $m ) && wp_has_ability( $m[1] )
+		if ( preg_match( self::ABILITY_ROUTE, $route, $m ) && wp_has_ability( $m[1] )
 			&& ( $grant = self::withheld( $scope, wp_get_ability( $m[1] ) ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return self::refused( $grant );
 		}
@@ -355,7 +367,7 @@ final class AgentScope {
 
 			return null === $refused ? $result : self::refused( $refused );
 		}
-		if ( preg_match( self::PASSWORDS, $route ) && ! ( $read && preg_match( '#/application-passwords/introspect/?$#i', $route ) ) ) {
+		if ( preg_match( self::PASSWORDS, $route ) && ! ( $read && preg_match( self::INTROSPECT_ROUTE, $route ) ) ) {
 			return self::refused( 'passwords' );
 		}
 		if ( preg_match( self::ADMINISTRATION, $route ) ) {
@@ -391,17 +403,17 @@ final class AgentScope {
 
 	/** What an ability-limited credential still reads: the abilities it may run, and the app's schema. */
 	private static function describes( string $route ): bool {
-		if ( preg_match( '#^/wp-abilities/v1/abilities/(.+?)/?$#i', $route, $m ) ) {
+		if ( preg_match( self::ABILITY_ROUTE, $route, $m ) ) {
 			return self::listed( $m[1], self::current()['abilities'] ?? array() );
 		}
 
-		return preg_match( '#/application-passwords/introspect/?$#i', $route ) === 1 || ( Facade::dispatching() && Facade::path() === '' );
+		return preg_match( self::INTROSPECT_ROUTE, $route ) === 1 || ( Facade::dispatching() && Facade::path() === '' );
 	}
 
 	/** A list query that would answer "which rows hold this personal value" without showing it. */
 	private static function probes( \WP_REST_Request $request ): bool {
 		$route = strtolower( rtrim( $request->get_route(), '/' ) );
-		$given = static fn ( mixed $v ): bool => is_array( $v ) ? array() !== $v : null !== $v && '' !== $v && false !== $v;
+		$given = CoreAccess::given( ... );
 
 		return match ( $route ) {
 			// Sorting by, or filtering on, what a user row no longer shows would still tell it apart.
@@ -425,7 +437,7 @@ final class AgentScope {
 		if ( null === $scope || ! is_string( $name ) || ! $ability instanceof \WP_Ability ) {
 			return $pre;
 		}
-		if ( str_starts_with( $name, 'woocommerce/' ) ) {
+		if ( self::woo_ability( $name ) ) {
 			return self::error( 'administration' ); }
 		if ( ! $scope['personal'] && self::orders( $ability ) ) {
 			return self::error( 'personal' ); }
@@ -479,7 +491,7 @@ final class AgentScope {
 	 * @param array{write: bool, personal: bool, abilities: ?list<string>} $scope
 	 */
 	private static function withheld( array $scope, \WP_Ability $ability ): ?string {
-		if ( str_starts_with( $ability->get_name(), 'woocommerce/' ) ) {
+		if ( self::woo_ability( $ability->get_name() ) ) {
 			return 'administration';
 		}
 		$marked = ( (array) $ability->get_meta_item( 'spacepress', array() ) )['personal'] ?? false;
@@ -562,6 +574,11 @@ final class AgentScope {
 		return self::$request = self::stored( \WP_Application_Passwords::get_user_application_password( $user->ID, $uuid ) ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 	}
 
+	/** WooCommerce's abilities are administration (its MCP tools are named `woocommerce-...`). */
+	private static function woo_ability( string $name ): bool {
+		return str_starts_with( $name, 'woocommerce/' );
+	}
+
 	/** @param list<string> $allowed exact names, or `<namespace>/*` */
 	public static function listed( string $name, array $allowed ): bool {
 		foreach ( $allowed as $pattern ) {
@@ -595,16 +612,7 @@ final class AgentScope {
 	/** rest_prepare_comment: a commenter's email and address are personal data. */
 	public static function comment( mixed $response ): mixed {
 		if ( ! self::may( 'personal' ) && $response instanceof \WP_REST_Response && is_array( $data = $response->get_data() ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
-			$response->set_data(
-				array_diff_key(
-					$data,
-					array(
-						'author_email'      => true,
-						'author_ip'         => true,
-						'author_user_agent' => true,
-					)
-				)
-			);
+			$response->set_data( array_diff_key( $data, self::COMMENT_PRIVATE ) );
 		}
 
 		return $response;

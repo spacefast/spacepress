@@ -878,8 +878,8 @@ final class MarkdownTwins {
 		return (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 	}
 
-	/** A request URI below the home path, for home_url(). */
-	private static function relative( string $uri ): string {
+	/** A request URI below the home path, for home_url() (unchanged when it isn't under it). */
+	public static function relative( string $uri ): string {
 		$base = AppRouter::homePath();
 
 		return '' !== $base && str_starts_with( $uri, $base ) ? ( substr( $uri, strlen( $base ) ) ?: '/' ) : $uri; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.

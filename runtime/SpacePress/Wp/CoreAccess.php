@@ -60,6 +60,10 @@ final class CoreAccess {
 	/** @var array<string, array<int, true>> rows a read as the viewer returned ({@see readable()}) */
 	private static array $readable = array();
 	private static int $generation = 0;
+	/** The schema {@see collection()}'s post type index was built from (an immutable Schema). */
+	private static ?Schema $post_types_of = null;
+	/** @var array<string, string> post type => post-backed collection */
+	private static array $post_types = array();
 
 	public static function register(): void {
 		add_filter( 'map_meta_cap', array( self::class, 'mapMetaCap' ), 10, 4 );
@@ -194,7 +198,7 @@ final class CoreAccess {
 
 	/** One term: its taxonomy's update or delete rule covers it; assigning is a write to an item. */
 	private static function term_allowed( string $taxonomy, string $cap, \WP_Term $term, int $userId ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$viewer = self::viewer_for( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$viewer = self::viewerFor( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null === $viewer || null === $viewer->user ) {
 			return false;
 		}
@@ -226,7 +230,7 @@ final class CoreAccess {
 	}
 
 	private static function post_allowed( string $collection, string $cap, \WP_Post $post, int $userId ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$viewer = self::viewer_for( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$viewer = self::viewerFor( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null === $viewer || ( 'read_post' !== $cap && null === $viewer->user ) ) {
 			return false;
 		}
@@ -257,7 +261,7 @@ final class CoreAccess {
 	}
 
 	private static function type_allowed( string $collection, string $kind, int $userId ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$viewer = self::viewer_for( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$viewer = self::viewerFor( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null === $viewer ) {
 			return false;
 		}
@@ -371,11 +375,16 @@ final class CoreAccess {
 		try {
 			return self::$checked[ $key ][ $id ] = ( $scope['check'] )( $pk ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the per-ID check inline.
 		} catch ( HttpError ) {
-			self::$scope[ $key ] = false;
-			self::$keys[ $key ]  = false;
-
-			return false;
+			return self::deny( $key );
 		}
+	}
+
+	/** A rule that threw while being checked denies every row for the rest of the request. */
+	private static function deny( string $key ): false {
+		self::$scope[ $key ] = false;
+		self::$keys[ $key ]  = false;
+
+		return false;
 	}
 
 	/** True when the viewer's $op rule covers every row without SQL filtering. */
@@ -392,11 +401,7 @@ final class CoreAccess {
 		try {
 			return ( $scope['hasAny'] )();
 		} catch ( HttpError ) {
-			$key                 = self::key( $collection, $op, $viewer );
-			self::$scope[ $key ] = false;
-			self::$keys[ $key ]  = false;
-
-			return false;
+			return self::deny( self::key( $collection, $op, $viewer ) );
 		}
 	}
 
@@ -407,20 +412,7 @@ final class CoreAccess {
 	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string}|null|false
 	 */
 	public static function postClauses( string $collection, string $op, Viewer $viewer, bool $includeBaseWhere = true ): array|null|false { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
-		$scope = self::scope( $collection, $op, $viewer );
-		if ( null === $scope || false === $scope ) {
-			return $scope;
-		}
-		$posts = Plugin::instance()?->connection()->wpdb()->posts ?? throw new \LogicException( 'No SpacePress app' );
-		try {
-			return ( $scope['clauses'] )( $posts, $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		} catch ( HttpError ) {
-			$key                 = self::key( $collection, $op, $viewer );
-			self::$scope[ $key ] = false;
-			self::$keys[ $key ]  = false;
-
-			return false;
-		}
+		return self::clauses_on( $collection, $op, $viewer, static fn (): string => Plugin::instance()?->connection()->wpdb()->posts ?? throw new \LogicException( 'No SpacePress app' ), $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
 	/**
@@ -430,20 +422,7 @@ final class CoreAccess {
 	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string}|null|false
 	 */
 	public static function userClauses( string $collection, string $op, Viewer $viewer, bool $includeBaseWhere = true ): array|null|false { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
-		$scope = self::scope( $collection, $op, $viewer );
-		if ( null === $scope || false === $scope ) {
-			return $scope;
-		}
-		$users = Plugin::instance()?->connection()->wpdb()->users ?? throw new \LogicException( 'No SpacePress app' );
-		try {
-			return ( $scope['clauses'] )( $users, $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		} catch ( HttpError ) {
-			$key                 = self::key( $collection, $op, $viewer );
-			self::$scope[ $key ] = false;
-			self::$keys[ $key ]  = false;
-
-			return false;
-		}
+		return self::clauses_on( $collection, $op, $viewer, static fn (): string => Plugin::instance()?->connection()->wpdb()->users ?? throw new \LogicException( 'No SpacePress app' ), $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
 	/**
@@ -453,18 +432,20 @@ final class CoreAccess {
 	 * @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string}|null|false
 	 */
 	public static function termClauses( string $collection, string $op, Viewer $viewer, bool $includeBaseWhere = true ): array|null|false { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
+		return self::clauses_on( $collection, $op, $viewer, static fn (): string => 'tt', $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/** The compiled clauses against the table $table resolves (only once the rule restricts rows). */
+	private static function clauses_on( string $collection, string $op, Viewer $viewer, \Closure $table, bool $include_base_where ): array|null|false {
 		$scope = self::scope( $collection, $op, $viewer );
 		if ( null === $scope || false === $scope ) {
 			return $scope;
 		}
+		$alias = $table();
 		try {
-			return ( $scope['clauses'] )( 'tt', $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			return ( $scope['clauses'] )( $alias, $include_base_where );
 		} catch ( HttpError ) {
-			$key                 = self::key( $collection, $op, $viewer );
-			self::$scope[ $key ] = false;
-			self::$keys[ $key ]  = false;
-
-			return false;
+			return self::deny( self::key( $collection, $op, $viewer ) );
 		}
 	}
 
@@ -503,9 +484,7 @@ final class CoreAccess {
 		try {
 			return self::$keys[ $key ] = ( $scope['all'] )(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the materialized keys inline.
 		} catch ( HttpError ) {
-			self::$scope[ $key ] = false;
-
-			return self::$keys[ $key ] = false; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the denied state inline.
+			return self::deny( $key );
 		}
 	}
 
@@ -533,8 +512,7 @@ final class CoreAccess {
 				self::$keys[ $key ] = null;
 			}
 		} catch ( HttpError ) {
-			self::$scope[ $key ] = false;
-			self::$keys[ $key ]  = false;
+			self::deny( $key );
 		}
 
 		return self::$scope[ $key ];
@@ -558,15 +536,11 @@ final class CoreAccess {
 
 	/** The viewer of this request (null when the account is suspended). */
 	public static function viewer(): ?Viewer {
-		return self::viewer_for( get_current_user_id() );
+		return self::viewerFor( get_current_user_id() );
 	}
 
 	/** Resolve the SpacePress Viewer for an explicit WordPress user ID (null when suspended/auth-failed). */
 	public static function viewerFor( int $userId ): ?Viewer { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Match CoreAccess camelCase public API.
-		return self::viewer_for( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-	}
-
-	private static function viewer_for( int $userId ): ?Viewer { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( IdentityBridge::available() && ( \SpacePress\Identity\Plugin::authenticationError() !== null || \SpacePress\Identity\Bearer::failure() !== null ) ) {
 			return null;
 		}
@@ -616,21 +590,11 @@ final class CoreAccess {
 			$fields       = array_keys( PostMeta::fields( $spec ) );
 			$data['meta'] = PostMeta::values( $collection, $hydrated, $fields ) + array_fill_keys( $fields, null ) + $data['meta'];
 		}
-		$visible = null === $viewer || null === $hydrated ? null : self::visible_fields( $hydrated, $collection, $viewer );
-		$dropped = false;
-		foreach ( $spec['columns'] as $col => $def ) {
-			$col = (string) $col;
-			if ( $col === $spec['primaryKey'] || ( $def['system'] ?? false ) || $col === ( $spec['title'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				continue; // the title is always readable (§4.4)
-			}
-			$hidden = null === $visible
-				? null === $viewer || FieldAccess::mayHide( $def, $viewer )
-				// A structured value with a hidden sub-field is dropped whole: core shows SCF's own shape.
-				: array_key_exists( $col, $hydrated ) && ( ! array_key_exists( $col, $visible ) || $visible[ $col ] !== $hydrated[ $col ] );
-			if ( ! $hidden ) {
-				continue;
-			}
-			$dropped = true;
+		// A structured value with a hidden sub-field is dropped whole: core shows SCF's own shape.
+		$hidden  = self::hidden_columns( $spec, $collection, $hydrated, $viewer );
+		$dropped = array() !== $hidden;
+		foreach ( $hidden as $col ) {
+			$def = $spec['columns'][ $col ];
 			if ( PostMeta::terms( $def ) ) {
 				// Core's own taxonomy field on the post.
 				unset( $data[ (string) ( self::schema()->collection( $def['references']['collection'] )['wp']['taxonomy'] ?? '' ) ] );
@@ -728,29 +692,7 @@ final class CoreAccess {
 			if ( false === $clauses ) {
 				$query->set( 'post__in', array( 0 ) );
 			} elseif ( is_array( $clauses ) ) {
-				$conn   = Plugin::instance()?->connection() ?? throw new \LogicException( 'No SpacePress app' );
-				$filter = static function ( array $wp_clauses, \WP_Query $q ) use ( $query, $clauses, $conn, &$filter ): array {
-					if ( $q !== $query ) {
-						return $wp_clauses;
-					}
-					remove_filter( 'posts_clauses', $filter, PHP_INT_MAX );
-
-					return SpacePressQuery::applyPostClauses( $wp_clauses, $clauses, $conn );
-				};
-				add_filter( 'posts_clauses', $filter, PHP_INT_MAX, 2 );
-				$mark = static function ( mixed $posts, mixed $q ) use ( $query, $collection, $viewer, &$mark ): mixed {
-					if ( $q !== $query ) {
-						return $posts;
-					}
-					remove_filter( 'the_posts', $mark, 10 );
-					if ( is_array( $posts ) && \SpacePress\Extensions::constraintReadsSafe() ) {
-						$ids = array_values( array_filter( array_map( static fn ( $p ): int => (int) ( $p instanceof \WP_Post ? $p->ID : $p ), $posts ) ) );
-						self::readable( $collection, $ids, $viewer );
-					}
-
-					return $posts;
-				};
-				add_filter( 'the_posts', $mark, 10, 2 );
+				self::constrain_query( $query, $collection, $viewer, $clauses );
 			}
 		} else {
 			$keys = null === $viewer ? false : self::keys( $collection, 'read', $viewer );
@@ -783,12 +725,7 @@ final class CoreAccess {
 			}
 			if ( count( $cols ) < 3 ) {
 				$query->set( 'search_columns', $cols );
-				// WordPress's relevance ORDER BY (parse_search_order) still inspects post_excerpt and
-				// post_content even when search_columns excludes them; use a safe ordering instead.
-				$orderby = $query->get( 'orderby' );
-				if ( '' === $orderby || null === $orderby || 'relevance' === $orderby ) {
-					$query->set( 'orderby', 'date' );
-				}
+				self::safe_search_order( $query );
 			}
 		}
 		$slug = $spec['slug'] ?? null;
@@ -800,23 +737,55 @@ final class CoreAccess {
 		}
 	}
 
+	/**
+	 * Apply the viewer's compiled read clauses to $query alone (one-shot `posts_clauses`), then mark
+	 * the posts it returns as readable (one-shot `the_posts`).
+	 */
+	private static function constrain_query( \WP_Query $query, string $collection, Viewer $viewer, array $clauses ): void {
+		$conn   = Plugin::instance()?->connection() ?? throw new \LogicException( 'No SpacePress app' );
+		$filter = static function ( array $wp_clauses, \WP_Query $q ) use ( $query, $clauses, $conn, &$filter ): array {
+			if ( $q !== $query ) {
+				return $wp_clauses;
+			}
+			remove_filter( 'posts_clauses', $filter, PHP_INT_MAX );
+
+			return SpacePressQuery::applyPostClauses( $wp_clauses, $clauses, $conn );
+		};
+		add_filter( 'posts_clauses', $filter, PHP_INT_MAX, 2 );
+		$mark = static function ( mixed $posts, mixed $q ) use ( $query, $collection, $viewer, &$mark ): mixed {
+			if ( $q !== $query ) {
+				return $posts;
+			}
+			remove_filter( 'the_posts', $mark, 10 );
+			if ( is_array( $posts ) && \SpacePress\Extensions::constraintReadsSafe() ) {
+				$ids = array_values( array_filter( array_map( static fn ( $p ): int => (int) ( $p instanceof \WP_Post ? $p->ID : $p ), $posts ) ) );
+				self::readable( $collection, $ids, $viewer );
+			}
+
+			return $posts;
+		};
+		add_filter( 'the_posts', $mark, 10, 2 );
+	}
+
+	/**
+	 * WordPress's relevance ORDER BY (parse_search_order) still inspects post_excerpt and post_content
+	 * even when search_columns excludes them; use a safe ordering instead.
+	 */
+	private static function safe_search_order( \WP_Query $query ): void {
+		$orderby = $query->get( 'orderby' );
+		if ( '' === $orderby || null === $orderby || 'relevance' === $orderby ) {
+			$query->set( 'orderby', 'date' );
+		}
+	}
+
 	private static function orders_by_slug( mixed $orderby ): bool {
-		if ( is_string( $orderby ) ) {
-			foreach ( preg_split( '/\s+/', trim( $orderby ) ) ?: array() as $part ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep falsey fallback.
-				if ( in_array( $part, array( 'name', 'post_name', 'post_name__in' ), true ) ) {
-					return true;
-				}
-			}
-			return false;
-		}
-		if ( is_array( $orderby ) ) {
-			foreach ( array_keys( $orderby ) as $part ) {
-				if ( in_array( (string) $part, array( 'name', 'post_name', 'post_name__in' ), true ) ) {
-					return true;
-				}
-			}
-		}
-		return false;
+		$parts = match ( true ) {
+			is_string( $orderby ) => preg_split( '/\s+/', trim( $orderby ) ) ?: array(), // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep falsey fallback.
+			is_array( $orderby ) => array_map( 'strval', array_keys( $orderby ) ),
+			default => array(),
+		};
+
+		return array() !== array_intersect( $parts, array( 'name', 'post_name', 'post_name__in' ) );
 	}
 
 	/**
@@ -864,20 +833,10 @@ final class CoreAccess {
 		$hydrated          = null === $stored ? null : ( $is_revision
 			? \SpacePress\Attestation::withFootnotesPostId( $post_id, static fn () => \SpacePress\Attestation::hydrateRow( $spec, $stored ) )
 			: \SpacePress\Attestation::hydrateRow( $spec, $stored ) );
-		$visible           = null === $hydrated ? null : self::visible_fields( $hydrated, $collection, $viewer );
 		$hidden_taxonomies = array();
 		$hidden_meta       = array();
-		foreach ( $spec['columns'] as $col => $def ) {
-			$col = (string) $col;
-			if ( $col === $spec['primaryKey'] || ( $def['system'] ?? false ) || $col === ( $spec['title'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				continue;
-			}
-			$hidden = null === $visible
-				? FieldAccess::mayHide( $def, $viewer )
-				: array_key_exists( $col, $hydrated ) && ( ! array_key_exists( $col, $visible ) || $visible[ $col ] !== $hydrated[ $col ] );
-			if ( ! $hidden ) {
-				continue;
-			}
+		foreach ( self::hidden_columns( $spec, $collection, $hydrated, $viewer ) as $col ) {
+			$def = $spec['columns'][ $col ];
 			if ( PostMeta::terms( $def ) ) {
 				$tax = (string) ( self::schema()->collection( $def['references']['collection'] )['wp']['taxonomy'] ?? '' );
 				if ( '' !== $tax ) {
@@ -998,7 +957,7 @@ final class CoreAccess {
 	}
 
 	/** A query value that was supplied ("0" counts; PHP's empty() would drop it). */
-	private static function given( mixed $v ): bool {
+	public static function given( mixed $v ): bool {
 		return is_array( $v ) ? array() !== $v : null !== $v && '' !== $v && false !== $v;
 	}
 
@@ -1023,37 +982,12 @@ final class CoreAccess {
 		if ( false === $clauses ) {
 			$query->set( 'post__in', array( 0 ) );
 		} elseif ( is_array( $clauses ) ) {
-			$conn   = Plugin::instance()?->connection() ?? throw new \LogicException( 'No SpacePress app' );
-			$filter = static function ( array $wp_clauses, \WP_Query $q ) use ( $query, $clauses, $conn, &$filter ): array {
-				if ( $q !== $query ) {
-					return $wp_clauses;
-				}
-				remove_filter( 'posts_clauses', $filter, PHP_INT_MAX );
-
-				return SpacePressQuery::applyPostClauses( $wp_clauses, $clauses, $conn );
-			};
-			add_filter( 'posts_clauses', $filter, PHP_INT_MAX, 2 );
-			$mark = static function ( mixed $posts, mixed $q ) use ( $query, $collection, $viewer, &$mark ): mixed {
-				if ( $q !== $query ) {
-					return $posts;
-				}
-				remove_filter( 'the_posts', $mark, 10 );
-				if ( is_array( $posts ) && \SpacePress\Extensions::constraintReadsSafe() ) {
-					$ids = array_values( array_filter( array_map( static fn ( $p ): int => (int) ( $p instanceof \WP_Post ? $p->ID : $p ), $posts ) ) );
-					self::readable( $collection, $ids, $viewer );
-				}
-
-				return $posts;
-			};
-			add_filter( 'the_posts', $mark, 10, 2 );
+			self::constrain_query( $query, $collection, $viewer, $clauses );
 		}
 		$content = self::schema()->collection( $collection )['content'] ?? null;
 		if ( $query->get( 's' ) !== '' && null !== $content && ( null === $viewer || FieldAccess::mayHide( self::schema()->collection( $collection )['columns'][ $content ], $viewer ) ) ) {
 			$query->set( 'search_columns', array( 'post_title' ) );
-			$orderby = $query->get( 'orderby' );
-			if ( '' === $orderby || null === $orderby || 'relevance' === $orderby ) {
-				$query->set( 'orderby', 'date' );
-			}
+			self::safe_search_order( $query );
 		}
 	}
 
@@ -1089,16 +1023,8 @@ final class CoreAccess {
 					? \SpacePress\Attestation::hydrateRow( $spec, $row )
 					: \SpacePress\Attestation::withFootnotesPostId( (int) $side->ID, static fn () => \SpacePress\Attestation::hydrateRow( $spec, $row ) );
 			}
-			foreach ( $spec['columns'] as $col => $def ) {
-				$col = (string) $col;
-				if ( $col === $spec['primaryKey'] || $col === ( $spec['title'] ?? null ) || ( $def['system'] ?? false ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-					continue;
-				}
-				if ( null === $viewer || null === $row
-					? null === $viewer || FieldAccess::mayHide( $def, $viewer )
-					: ! self::fully_visible( $collection, $col, $row, $viewer ) ) {
-					$hidden[ $col ] = true;
-				}
+			foreach ( self::hidden_columns( $spec, $collection, $row, $viewer ) as $col ) {
+				$hidden[ $col ] = true;
 			}
 		}
 		$ids = array();
@@ -1130,19 +1056,37 @@ final class CoreAccess {
 		);
 	}
 
-	/** WordPress fields always belong to the plugin, even inside a secondary Db operation. */
-	private static function visible_fields( array $row, string $collection, Viewer $viewer ): array {
-		$hydrated = \SpacePress\Attestation::hydrateRow( self::schema()->collection( $collection ), $row );
-
+	/**
+	 * The fields of a hydrated row ({@see \SpacePress\Attestation::hydrateRow()}) the viewer may read.
+	 * WordPress fields always belong to the plugin, even inside a secondary Db operation.
+	 */
+	private static function visible_fields( array $hydrated, string $collection, Viewer $viewer ): array {
 		return Plugin::instance()->db()->current( static fn () => FieldAccess::strip( array( $hydrated ), $collection, $viewer )[0] ?? array() );
 	}
 
-	/** Is $col of $row readable in full (a structured value with a hidden sub-field is not)? */
-	private static function fully_visible( string $collection, string $col, array $row, Viewer $viewer ): bool {
-		$hydrated = \SpacePress\Attestation::hydrateRow( self::schema()->collection( $collection ), $row );
-		$visible  = self::visible_fields( $hydrated, $collection, $viewer );
+	/**
+	 * The user-visible columns (not the key, a system column or the title) hidden from the viewer: judged
+	 * on $hydrated, where a structured value with a hidden sub-field is hidden whole; without a row (or
+	 * a viewer), every column that could be hidden, decided by the rules alone.
+	 *
+	 * @return list<string>
+	 */
+	private static function hidden_columns( array $spec, string $collection, ?array $hydrated, ?Viewer $viewer ): array {
+		$visible = null === $viewer || null === $hydrated ? null : self::visible_fields( $hydrated, $collection, $viewer );
+		$hidden  = array();
+		foreach ( $spec['columns'] as $col => $def ) {
+			$col = (string) $col;
+			if ( $col === $spec['primaryKey'] || ( $def['system'] ?? false ) || $col === ( $spec['title'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+				continue; // the title is always readable (§4.4)
+			}
+			if ( null === $visible
+				? null === $viewer || FieldAccess::mayHide( $def, $viewer )
+				: array_key_exists( $col, $hydrated ) && ( ! array_key_exists( $col, $visible ) || $visible[ $col ] !== $hydrated[ $col ] ) ) {
+				$hidden[] = $col;
+			}
+		}
 
-		return ! array_key_exists( $col, $hydrated ) || ( array_key_exists( $col, $visible ) && $visible[ $col ] === $hydrated[ $col ] );
+		return $hidden;
 	}
 
 	/** @param mixed $type the meta type (post, user, ...) */
@@ -1174,7 +1118,6 @@ final class CoreAccess {
 		return $post instanceof \WP_Post && self::native_hidden( $post->ID, 'slug' ) ? '' : $slug;
 	}
 
-	/** Is a core-column designation ('content', 'slug') of a SpacePress post hidden from this viewer? */
 	/**
 	 * A wp-admin save of a post whose content or slug is hidden from the viewer: the blank control the
 	 * form posted doesn't overwrite the stored value (a forged non-blank one still reaches EditorSave,
@@ -1205,9 +1148,12 @@ final class CoreAccess {
 			return null === $viewer || FieldAccess::mayHide( self::schema()->collection( $collection )['columns'][ $col ], $viewer );
 		}
 
-		return ! array_key_exists( $col, self::visible_fields( $stored, $collection, $viewer ) );
+		$hydrated = \SpacePress\Attestation::hydrateRow( self::schema()->collection( $collection ), $stored );
+
+		return ! array_key_exists( $col, self::visible_fields( $hydrated, $collection, $viewer ) );
 	}
 
+	/** Is a core-column designation ('content', 'slug') of a SpacePress post hidden from this viewer? */
 	private static function native_hidden( int $postId, string $designation ): bool { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$collection = $postId > 0 ? self::collection( (string) get_post_type( $postId ) ) : null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$col        = null === $collection ? null : ( self::schema()->collection( $collection )[ $designation ] ?? null );
@@ -1359,13 +1305,23 @@ final class CoreAccess {
 	}
 
 	public static function collection( string $postType ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		foreach ( self::post_backed() as $name => $spec ) {
-			if ( $spec['wp']['postType'] === $postType ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				return (string) $name;
+		return self::collectionIn( Plugin::instance()?->schema, $postType ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/** The post-backed collection of $schema whose rows are posts of $postType (indexed once per schema). */
+	public static function collectionIn( ?Schema $schema, string $postType ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Match CoreAccess camelCase public API.
+		if ( null === $schema ) {
+			return null;
+		}
+		if ( self::$post_types_of !== $schema ) {
+			self::$post_types_of = $schema;
+			self::$post_types    = array();
+			foreach ( array_filter( $schema->collections(), CompositeStore::postBackedSpec( ... ) ) as $name => $spec ) {
+				self::$post_types[ (string) $spec['wp']['postType'] ] ??= (string) $name;
 			}
 		}
 
-		return null;
+		return self::$post_types[ $postType ] ?? null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
 	/** The taxonomy kind a WordPress taxonomy (`sp_<name>`) is, or null when it isn't SpacePress's. */
@@ -1383,7 +1339,7 @@ final class CoreAccess {
 	private static function post_backed(): array {
 		$schema = Plugin::instance()?->schema;
 
-		return null === $schema ? array() : array_filter( $schema->collections(), static fn ( array $c ) => ( $c['editor'] ?? true ) && ( $c['wp'] ?? null ) !== null );
+		return null === $schema ? array() : array_filter( $schema->collections(), CompositeStore::postBackedSpec( ... ) );
 	}
 
 	private static function schema(): Schema {

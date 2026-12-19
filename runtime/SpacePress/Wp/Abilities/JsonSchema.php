@@ -233,7 +233,13 @@ final class JsonSchema {
 		foreach ( $relations as $name ) {
 			$props[ (string) $name ] ??= self::UNTYPED;
 		}
-		$nested       = $depth > 0 ? self::filter_object( $columns, $depth - 1, $relations ) : self::UNTYPED;
+
+		return self::filter_level( $props, $depth );
+	}
+
+	/** The column filters $props with AND/OR/NOT groups, $depth levels deep. */
+	private static function filter_level( array $props, int $depth ): array {
+		$nested       = $depth > 0 ? self::filter_level( $props, $depth - 1 ) : self::UNTYPED;
 		$props['AND'] = array(
 			'type'  => 'array',
 			'items' => $nested,
@@ -273,8 +279,7 @@ final class JsonSchema {
 			$props[ (string) $name ] = array( 'type' => array( 'boolean', 'object' ) );
 		}
 		foreach ( $spec['columns'] as $name => $col ) {
-			if ( in_array( $col['type'], array( 'media', 'mediaList' ), true )
-				|| ( 'attestation' === $col['type'] && is_string( $col['attestation']['by'] ?? null ) ) ) {
+			if ( self::withable( $col ) ) {
 				$props[ (string) $name ] = array(
 					'type' => 'boolean',
 					'enum' => array( true ),
@@ -286,6 +291,12 @@ final class JsonSchema {
 			'type'       => array( 'object', 'string' ),
 			'properties' => $props,
 		);
+	}
+
+	/** A column `with` can load: media, or an attestation whose `by` is a relation. */
+	public static function withable( array $col ): bool {
+		return in_array( $col['type'], array( 'media', 'mediaList' ), true )
+			|| ( 'attestation' === $col['type'] && is_string( $col['attestation']['by'] ?? null ) );
 	}
 
 	/** The built-in media row (§4.6); feature lanes may add keys. */

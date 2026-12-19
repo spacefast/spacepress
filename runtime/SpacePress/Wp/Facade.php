@@ -1440,7 +1440,8 @@ final class Facade {
 		return self::json( 200, array( 'data' => self::rev( $kind, Kinds::row( $kind, $restored ) ) ) );
 	}
 
-	private static function iso_gmt( string $gmt ): string {
+	/** A MySQL GMT datetime as the API's ISO 8601 string. */
+	public static function iso_gmt( string $gmt ): string {
 		return str_replace( ' ', 'T', $gmt ) . '.000Z';
 	}
 
@@ -1542,7 +1543,7 @@ final class Facade {
 	}
 
 	/** @return array<string, string> lower-cased request headers, as SpacePress's handlers read them */
-	private static function headers(): array {
+	public static function headers(): array {
 		$headers = array();
 		foreach ( $_SERVER as $key => $value ) {
 			if ( is_string( $value ) && str_starts_with( (string) $key, 'HTTP_' ) ) {

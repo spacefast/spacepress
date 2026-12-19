@@ -168,9 +168,9 @@ final class Editing {
 			if ( 'collection' === $entry['kind'] ) {
 				$name = $entry['id'];
 				$spec = $plugin->schema->collection( $name );
+				$k    = Register::kebab( $name );
 				if ( ( null !== $collection && $name !== $collection ) || ! ( $spec['api']['get'] ?? true ) || ! ( $spec['api']['update'] ?? true )
-					|| ! self::granted( $plugin, Register::kebab( $name ) . '-get' )
-					|| ! self::granted( $plugin, Register::kebab( $name ) . '-update' ) ) {
+					|| ! self::granted( $plugin, $k . '-get' ) || ! self::granted( $plugin, $k . '-update' ) ) {
 					return null;
 				}
 				// Add New belongs to the creator under the create rule until the first save.
@@ -205,7 +205,15 @@ final class Editing {
 
 	private static function granted( Plugin $plugin, string $operation ): bool {
 		$allowed = AgentScope::current()['abilities'] ?? null;
-		return null === $allowed || AgentScope::listed( Register::kebab( $plugin->schema->name() ) . '/' . $operation, $allowed );
+		if ( null === $allowed ) {
+			return true;
+		}
+		static $apps = array();
+		$app         = $plugin->schema->name();
+
+		$apps[ $app ] ??= Register::kebab( $app );
+
+		return AgentScope::listed( $apps[ $app ] . '/' . $operation, $allowed );
 	}
 
 	private static function entry( string $kind, string $name, array $spec, bool $create = false ): array {

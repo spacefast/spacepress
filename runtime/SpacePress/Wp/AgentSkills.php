@@ -32,6 +32,9 @@ final class AgentSkills {
 		'/.well-known/agent-skills/' => false,
 		'/.well-known/skills/'       => true,
 	);
+	/** A skill name: lowercase words joined by single hyphens, at most SLUG_MAX characters. */
+	private const SLUG     = '[a-z0-9]+(?:-[a-z0-9]+)*';
+	private const SLUG_MAX = 64;
 	/** Items listed at most; the index is one document. */
 	private const LIMIT = 500;
 	/** Zip timestamps are fixed, so the archive's bytes, and so its digest, depend on its files alone. */
@@ -47,7 +50,7 @@ final class AgentSkills {
 		if ( ! $parse || is_admin() || ! in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
 			return $parse;
 		}
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
+		$base = AppRouter::homePath();
 		$path = (string) ( wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH ) ?? '/' );
 		foreach ( self::PREFIXES as $prefix => $legacy ) {
 			if ( str_starts_with( $path, $base . $prefix ) ) {
@@ -80,7 +83,7 @@ final class AgentSkills {
 			return array( 200, array( 'Content-Type' => 'application/json; charset=UTF-8' ) + self::headers(), $body . "\n" );
 		}
 		$file = $legacy ? '/(.+)' : '(?:/SKILL\.md|\.zip)';
-		if ( preg_match( "#^([a-z0-9]+(?:-[a-z0-9]+)*)$file\$#D", $rest, $m ) === 1 && strlen( $m[1] ) <= 64 ) {
+		if ( preg_match( '#^(' . self::SLUG . ')' . $file . '$#D', $rest, $m ) === 1 && strlen( $m[1] ) <= self::SLUG_MAX ) {
 			$path = $legacy ? $m[2] : ( str_ends_with( $rest, '.zip' ) ? null : 'SKILL.md' );
 			foreach ( self::skills( $kind, $m[1], 'SKILL.md' !== $path ) as $skill ) {
 				if ( 'SKILL.md' === $path ) {
@@ -171,7 +174,7 @@ final class AgentSkills {
 			);
 			foreach ( $rows as $row ) {
 				$name = (string) ( $row[ $slug ] ?? '' );
-				if ( ( null !== $requested && $name !== $requested ) || strlen( $name ) > 64 || preg_match( '/^[a-z0-9]+(?:-[a-z0-9]+)*$/D', $name ) !== 1 || isset( $seen[ $name ] ) ) {
+				if ( ( null !== $requested && $name !== $requested ) || strlen( $name ) > self::SLUG_MAX || preg_match( '/^' . self::SLUG . '$/D', $name ) !== 1 || isset( $seen[ $name ] ) ) {
 					continue;
 				}
 				// MarkdownTwins renders the native post body. Only render it if the signed-out row includes that field.

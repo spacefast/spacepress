@@ -283,26 +283,32 @@ final class Sign implements Dispatch {
 		if ( 'rsa' !== $key->algorithm ) {
 			throw KeyObject::unsupported( 'This operation requires an RSA key' );
 		}
-		$padding   = $input instanceof JsObject ? self::integerOption( $input, 'padding' ) : null;
+		$padding   = $input instanceof JsObject ? self::rsaPaddingOption( $input ) : null;
 		$padding ??= $oaep_default ? self::OAEP_PADDING : self::PKCS1_PADDING;
 		$hash      = $input instanceof JsObject ? KeyObject::option( $input, 'oaepHash' ) : JsUndefined::Value;
-		if ( JsUndefined::Value !== $hash && ! is_string( $hash ) ) {
-			throw KeyObject::argument( 'options.oaepHash', 'a string' );
-		}
-		$digest = JsUndefined::Value === $hash ? 'sha1' : strtolower( $hash );
+		$digest    = self::rsaDigest( $hash );
 		if ( self::OAEP_PADDING === $padding && 'sha1' !== $digest ) {
 			if ( PHP_VERSION_ID < 80500 ) {
 				throw KeyObject::unsupported( 'RSA-OAEP with a digest other than SHA-1 requires PHP 8.5 or later' );
 			}
-			if ( ! in_array( $digest, array_map( 'strtolower', openssl_get_md_methods( true ) ), true ) ) {
-				throw JsError::node( 'Invalid digest used', 'Error', 'ERR_OSSL_EVP_INVALID_DIGEST' );
-			}
 		}
 		if ( $input instanceof JsObject ) {
 			$label = KeyObject::option( $input, 'oaepLabel' );
-			if ( JsUndefined::Value !== $label && '' !== self::byteInput( $label, 'oaepLabel' ) ) {
-				throw KeyObject::unsupported( 'PHP OpenSSL does not support a custom RSA-OAEP label' );
+			if ( JsUndefined::Value !== $label ) {
+				$label = is_string( $label ) ? KeyObject::bounded( $label ) : self::byteInput( $label, 'oaepLabel' );
+				if ( '' !== $label ) {
+					throw KeyObject::unsupported( 'PHP OpenSSL does not support a custom RSA-OAEP label' );
+				}
 			}
+		}
+		$supported_paddings = $oaep_default
+			? array( self::PKCS1_PADDING, self::NO_PADDING, self::OAEP_PADDING )
+			: array( self::PKCS1_PADDING, self::NO_PADDING );
+		if ( self::PSS_PADDING === $padding ) {
+			throw new JsError( 'error:00000000:lib(0)::reason(0)', 'Error' );
+		}
+		if ( ! in_array( $padding, $supported_paddings, true ) ) {
+			throw JsError::node( 'error:02000076:rsa routines::unknown padding type', 'Error', 'ERR_OSSL_RSA_UNKNOWN_PADDING_TYPE' );
 		}
 
 		// OpenSSL 3.2 added implicit rejection, which prevents a PKCS#1 v1.5 padding oracle.
@@ -319,5 +325,50 @@ final class Sign implements Dispatch {
 			throw KeyObject::unsupported( 'OpenSSL could not perform the RSA operation with the given key and padding' );
 		}
 		return Buffer::wrap( $result );
+	}
+
+	private static function rsaPaddingOption( JsObject $input ): ?int {
+		$value = KeyObject::option( $input, 'padding' );
+		if ( JsUndefined::Value === $value || null === $value ) {
+			return null;
+		}
+		if ( ! is_int( $value ) && ! is_float( $value ) ) {
+			throw KeyObject::argument( 'options.padding', 'a number' );
+		}
+		if ( 0.0 === (float) $value || is_nan( (float) $value ) ) {
+			return null;
+		}
+		if ( ! is_finite( (float) $value ) ) {
+			return -2147483648;
+		}
+		$integer = $value < 0 ? ceil( (float) $value ) : floor( (float) $value );
+		$integer = fmod( $integer, 4294967296.0 );
+		if ( $integer < 0 ) {
+			$integer += 4294967296.0;
+		}
+		return (int) ( $integer >= 2147483648.0 ? $integer - 4294967296.0 : $integer );
+	}
+
+	private static function rsaDigest( mixed $hash ): string {
+		if ( JsUndefined::Value === $hash ) {
+			return 'sha1';
+		}
+		if ( ! is_string( $hash ) ) {
+			throw KeyObject::argument( 'options.oaepHash', 'a string' );
+		}
+		$digest = match ( strtolower( $hash ) ) {
+			'sha-1' => 'sha1',
+			'sha-224', 'sha2-224' => 'sha224',
+			'sha-256', 'sha2-256' => 'sha256',
+			'sha-384', 'sha2-384' => 'sha384',
+			'sha-512', 'sha2-512' => 'sha512',
+			default => strtolower( $hash ),
+		};
+		static $digests = null;
+		$digests      ??= array_fill_keys( array_map( 'strtolower', openssl_get_md_methods( true ) ), true );
+		if ( ! isset( $digests[ $digest ] ) ) {
+			throw JsError::node( 'Invalid digest used', 'Error', 'ERR_OSSL_EVP_INVALID_DIGEST' );
+		}
+		return $digest;
 	}
 }

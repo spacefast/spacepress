@@ -464,6 +464,9 @@ final class KeyObject implements Dispatch, \Stringable {
 			return $bytes;
 		};
 		if ( 'OKP' === $type && 'Ed25519' === self::option( $input, 'crv' ) ) {
+			if ( $want_private && ! is_string( self::option( $input, 'x' ) ) ) {
+				throw self::argument( 'key.x', 'a string' );
+			}
 			return new self( $want_private ? 'private' : 'public', 'ed25519', $field( $want_private ? 'd' : 'x', 32 ) );
 		}
 		if ( 'RSA' === $type ) {
@@ -523,7 +526,22 @@ final class KeyObject implements Dispatch, \Stringable {
 			throw JsError::node( 'SpacePress supports RSA generation up to 4096 bits', 'RangeError', 'ERR_OUT_OF_RANGE' );
 		}
 		$exponent = self::option( $options, 'publicExponent' );
-		if ( JsUndefined::Value !== $exponent && 65537 !== $exponent && 65537.0 !== $exponent ) {
+		if ( JsUndefined::Value !== $exponent && null !== $exponent && ! is_int( $exponent ) && ! is_float( $exponent ) ) {
+			throw self::argument( 'options.publicExponent', 'a number' );
+		}
+		if (
+			JsUndefined::Value !== $exponent &&
+			null !== $exponent &&
+			(
+				! is_finite( (float) $exponent ) ||
+				$exponent < 0 ||
+				$exponent > 4294967295 ||
+				(float) (int) $exponent !== (float) $exponent
+			)
+		) {
+			throw JsError::node( 'The value of "options.publicExponent" is out of range', 'RangeError', 'ERR_OUT_OF_RANGE' );
+		}
+		if ( JsUndefined::Value !== $exponent && null !== $exponent && 65537 !== $exponent && 65537.0 !== $exponent ) {
 			throw self::unsupported( 'PHP OpenSSL only generates RSA keys with public exponent 65537' );
 		}
 		return array(
@@ -533,9 +551,17 @@ final class KeyObject implements Dispatch, \Stringable {
 	}
 
 	private static function ecConfig( JsObject $options ): array {
+		$curve = self::option( $options, 'namedCurve' );
+		if ( ! is_string( $curve ) ) {
+			throw self::argument( 'options.namedCurve', 'a string' );
+		}
+		$encoding = self::option( $options, 'paramEncoding' );
+		if ( ! in_array( $encoding, array( JsUndefined::Value, 'named', 'explicit' ), true ) ) {
+			throw self::optionError( 'paramEncoding' );
+		}
 		return array(
 			'private_key_type' => OPENSSL_KEYTYPE_EC,
-			'curve_name'       => self::curve( self::option( $options, 'namedCurve' ) ),
+			'curve_name'       => self::curve( $curve ),
 		);
 	}
 

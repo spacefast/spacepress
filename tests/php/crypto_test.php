@@ -79,6 +79,7 @@ eq('a one-shot digest enforces the same byte limit and output-before-input valid
 Env::isolate([]);
 
 $from = static fn (string $text) => Module::get('buffer')->member('Buffer')->invoke('from', [$text]);
+$object = static fn (array $values): \SpacePress\JsObject => new \SpacePress\JsObject($values);
 eq('timingSafeEqual compares bytes and throws on different byte lengths, as Node does', [
     $crypto->call('timingSafeEqual', [$from('abc'), $from('abc')]), $crypto->call('timingSafeEqual', [$from('abc'), $from('abd')]),
     $code(fn () => $crypto->call('timingSafeEqual', [$from('é'), $from('e')])),
@@ -108,6 +109,85 @@ eq('KeyObject imports refuse file URIs', [
     'Error ERR_OSSL_UNSUPPORTED: Expected an in-memory PEM key',
 ]);
 fclose($key_file);
+
+eq('RSA generation classifies publicExponent types and integer bounds before provider support', [
+    $code(fn () => $crypto->call('generateKeyPairSync', ['rsa', $object([
+        'modulusLength' => 512, 'publicExponent' => '65537',
+    ])])),
+    $code(fn () => $crypto->call('generateKeyPairSync', ['rsa', $object([
+        'modulusLength' => 512, 'publicExponent' => 65537.5,
+    ])])),
+], [
+    'TypeError ERR_INVALID_ARG_TYPE: The "options.publicExponent" argument must be a number',
+    'RangeError ERR_OUT_OF_RANGE: The value of "options.publicExponent" is out of range',
+]);
+eq('EC generation distinguishes a wrong namedCurve type from an unknown curve name', [
+    $code(fn () => $crypto->call('generateKeyPairSync', ['ec', $object(['namedCurve' => 1])])),
+    $code(fn () => $crypto->call('generateKeyPairSync', ['ec', $object(['namedCurve' => 'wat'])])),
+], [
+    'TypeError ERR_INVALID_ARG_TYPE: The "options.namedCurve" argument must be a string',
+    'TypeError ERR_CRYPTO_INVALID_CURVE: Invalid EC curve name',
+]);
+eq('EC generation rejects invalid paramEncoding values instead of silently ignoring them', [
+    $code(fn () => $crypto->call('generateKeyPairSync', ['ec', $object([
+        'namedCurve' => 'P-256', 'paramEncoding' => 1,
+    ])])),
+    $code(fn () => $crypto->call('generateKeyPairSync', ['ec', $object([
+        'namedCurve' => 'P-256', 'paramEncoding' => 'wat',
+    ])])),
+], [
+    'TypeError ERR_INVALID_ARG_VALUE: The property "options.paramEncoding" is invalid',
+    'TypeError ERR_INVALID_ARG_VALUE: The property "options.paramEncoding" is invalid',
+]);
+eq('private Ed25519 JWK imports require the public x member Node validates', $code(function () use ($crypto, $object) {
+    $pair = $crypto->call('generateKeyPairSync', ['ed25519', $object([])]);
+    $jwk = $pair->p['privateKey']->invoke('export', [$object(['format' => 'jwk'])]);
+    unset($jwk->p['x']);
+    $crypto->call('createPrivateKey', [$object(['key' => $jwk, 'format' => 'jwk'])]);
+}), 'TypeError ERR_INVALID_ARG_TYPE: The "key.x" argument must be a string');
+eq('RSA-OAEP accepts an empty string label just like an empty byte view', [
+    $crypto->call('publicEncrypt', [
+        $object(['key' => $crypto->call('createPublicKey', [$fixture_key]), 'oaepLabel' => '']),
+        $from('boundary'),
+    ])->length,
+    $crypto->call('publicEncrypt', [
+        $object(['key' => $crypto->call('createPublicKey', [$fixture_key]), 'oaepLabel' => $from('')]),
+        $from('boundary'),
+    ])->length,
+], [128, 128]);
+eq('RSA operations validate oaepHash even when the selected padding does not consume it', [
+    $code(fn () => $crypto->call('publicEncrypt', [
+        $object(['key' => $crypto->call('createPublicKey', [$fixture_key]), 'padding' => 1, 'oaepHash' => 'wat']),
+        $from('boundary'),
+    ])),
+    $code(fn () => $crypto->call('publicEncrypt', [
+        $object(['key' => $crypto->call('createPublicKey', [$fixture_key]), 'padding' => 1, 'oaepHash' => 'SHA-256']),
+        $from('boundary'),
+    ])),
+], ['Error ERR_OSSL_EVP_INVALID_DIGEST: Invalid digest used', 'ok']);
+eq('RSA encryption coerces a truthy fractional padding number to its native int32 value', [
+    $crypto->call('publicEncrypt', [
+        $object(['key' => $crypto->call('createPublicKey', [$fixture_key]), 'padding' => 1.5]),
+        $from('boundary'),
+    ])->length,
+    $crypto->call('publicEncrypt', [
+        $object(['key' => $crypto->call('createPublicKey', [$fixture_key]), 'padding' => 1]),
+        $from('boundary'),
+    ])->length,
+], [128, 128]);
+eq('RSA operations preserve Node\'s distinct invalid and PSS encryption padding errors', [
+    $code(fn () => $crypto->call('publicEncrypt', [
+        $object(['key' => $crypto->call('createPublicKey', [$fixture_key]), 'padding' => 999]),
+        $from('boundary'),
+    ])),
+    $code(fn () => $crypto->call('publicEncrypt', [
+        $object(['key' => $crypto->call('createPublicKey', [$fixture_key]), 'padding' => 6]),
+        $from('boundary'),
+    ])),
+], [
+    'Error ERR_OSSL_RSA_UNKNOWN_PADDING_TYPE: error:02000076:rsa routines::unknown padding type',
+    'Error: error:00000000:lib(0)::reason(0)',
+]);
 
 eq('a digest is finalized once, as in Node', $code(function () use ($crypto) {
     $h = $crypto->call('createHash', ['sha256']);

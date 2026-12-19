@@ -542,11 +542,11 @@ function wp_plugin_build_apps_discover_routes() {
 		),
 		array(
 			'path' => '/design/themes',
-			'content_module' => 'spacepress-admin-theme-list',
+			'content_module' => null,
 			'route_module' => 'spacepress-admin-theme-list-route',
 			'before_load' => true,
 			'name' => 'theme-list',
-			'has_content_asset' => true,
+			'has_content_asset' => false,
 			'has_route_asset' => true,
 			'static_data' => array(
 				'telemetry' => array(

@@ -19,6 +19,9 @@ let dirtyEntityRecords: Array< {
 } > = [];
 
 jest.mock( '@spacepress-admin/admin-toolkit', () => ( {
+	errorMessage: jest.requireActual(
+		'../../../../../admin-toolkit/src/utils/error-message'
+	).errorMessage,
 	getNoticeFromSettledResults: (
 		...args: unknown[]
 	): ReturnType< typeof mockGetNoticeFromSettledResults > =>

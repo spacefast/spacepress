@@ -183,8 +183,7 @@ export default function UserList() {
 	const deleteAction = useDeleteUserAction();
 	const updateRoleAction = useUpdateUserRoleAction();
 	const accountActions = useAccountActions();
-	const accountEnabled =
-		Array.isArray( enabledActions ) && enabledActions.includes( 'account' );
+	const accountEnabled = enabledActions.includes( 'account' );
 
 	const actions: Action< User >[] = useMemo( () => {
 		const actionsArray = [];

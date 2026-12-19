@@ -70,6 +70,10 @@ export function sanitizeHtml( html: string ): string {
 	}
 }
 
+// Built once: constructing an Intl formatter loads locale data.
+export const numberFormat = new Intl.NumberFormat();
+const relativeTime = new Intl.RelativeTimeFormat( 'en', { numeric: 'auto' } );
+
 // Create human-readable time difference like WordPress human_time_diff
 // but using Intl.RelativeTimeFormat for pluralization/localization.
 export function humanTimeDiff( from: string, to: Date = new Date() ): string {
@@ -114,19 +118,15 @@ export function humanTimeDiff( from: string, to: Date = new Date() ): string {
 		[ 'second', 1 ],
 	];
 
-	const timeFormatter = new Intl.RelativeTimeFormat( 'en', {
-		numeric: 'auto',
-	} );
-
 	for ( const [ unit, secondsInUnit ] of units ) {
 		const value = Math.floor( diffInSeconds / secondsInUnit );
 		if ( Math.abs( value ) >= 1 ) {
 			// We want "x units ago", so negative value.
-			return timeFormatter.format( -value, unit );
+			return relativeTime.format( -value, unit );
 		}
 	}
 
-	return timeFormatter.format( -1, 'second' );
+	return relativeTime.format( -1, 'second' );
 }
 
 export function formatActiveInstalls( n?: number ): string | undefined {
@@ -134,5 +134,5 @@ export function formatActiveInstalls( n?: number ): string | undefined {
 		return undefined;
 	}
 
-	return `${ new Intl.NumberFormat().format( n ) }+`;
+	return `${ numberFormat.format( n ) }+`;
 }

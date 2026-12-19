@@ -3,6 +3,7 @@
  */
 import {
 	type DirtyEntityRecord,
+	errorMessage,
 	getNoticeFromSettledResults,
 	saveDirtyEntitiesSettled,
 	useBlocker,
@@ -17,7 +18,6 @@ import { __ } from '@wordpress/i18n';
 import { error as errorIcon } from '@wordpress/icons';
 import { store as noticesStore } from '@wordpress/notices';
 import { useEffect, useRef, useState } from 'react';
-import { errorMessage } from '../../error-message';
 import { useUnsavedChanges } from '../../use-unsaved-changes';
 
 const SAVE_ERROR_NOTICE = {

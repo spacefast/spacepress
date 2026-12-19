@@ -14,6 +14,11 @@ jest.mock( '@wordpress/data', () => ( {
 } ) );
 
 jest.mock( '@wordpress/core-data', () => ( { store: 'core' } ) );
+jest.mock( '@spacepress-admin/admin-toolkit', () =>
+	jest.requireActual(
+		'../../../../packages/admin-toolkit/src/utils/error-message'
+	)
+);
 jest.mock( '@wordpress/notices', () => ( { store: 'core/notices' } ) );
 
 const user = ( id: number, account: Record< string, unknown > ) =>

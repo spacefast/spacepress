@@ -1,18 +1,7 @@
 import { test, expect, type Page, type Browser } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { adminAt, submitSignIn } from './sign-in';
+import { authHeaders, site, signIn } from './sign-in';
 
-const harness = JSON.parse(readFileSync(process.env.SP_WP_HARNESS ??
-	fileURLToPath(new URL('../../../../tests/wp/.harness.json', import.meta.url)), 'utf8'));
-const site: string = harness.url;
-const headers = { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` };
-
-async function signIn(page: Page, role: 'admin' | 'editor' = 'admin') {
-	await page.goto(`${site}/wp-login.php`);
-	await submitSignIn(page, role, `spacepress-test-${role}`);
-	await expect(page).toHaveURL(adminAt(site, `/`));
-}
+const headers = authHeaders('admin');
 
 async function hideColumn(page: Page, label: string) {
 	await expect(page.getByRole('columnheader', { name: label, exact: true })).toBeVisible();
@@ -62,14 +51,14 @@ test.beforeAll(async ({ request }) => {
 	const post = await request.post(`${site}/wp-json/spacepress/v1/posts`, { headers, data: { title: `View post ${Date.now()}` } });
 	expect(post.status(), await post.text()).toBe(201);
 	const comment = await request.post(`${site}/wp-json/spacepress/v1/comments`, {
-		headers: { Authorization: `Basic ${Buffer.from(`subscriber:${harness.users.subscriber.appPassword}`).toString('base64')}` },
+		headers: authHeaders('subscriber'),
 		data: { postId: (await post.json()).data.id, name: 'View reader', body: `View comment ${Date.now()}` },
 	});
 	expect(comment.status(), await comment.text()).toBe(201);
 });
 
 test('collection columns persist across reload and fresh sessions, separately for each user', async ({ page, browser }) => {
-	await signIn(page);
+	await signIn(page, 'admin');
 	const path = '/wp-admin/new/collections/authors';
 	const column = 'Status';
 	await page.goto(`${site}${path}`);
@@ -92,7 +81,7 @@ test('collection columns persist across reload and fresh sessions, separately fo
 });
 
 test('media remembers columns and sends its saved page size to WordPress after reload', async ({ page, browser }) => {
-	await signIn(page);
+	await signIn(page, 'admin');
 	const path = '/wp-admin/new/media';
 	await page.goto(`${site}${path}`);
 	await resetView(page);
@@ -118,7 +107,7 @@ test('media remembers columns and sends its saved page size to WordPress after r
 });
 
 test('custom screens share saved columns between SpacePress and classic admin', async ({ page, browser, request }) => {
-	await signIn(page);
+	await signIn(page, 'admin');
 	await page.goto(`${site}/wp-admin/new/screens/test-comments`);
 	await resetView(page);
 	await hideColumn(page, 'Approved');

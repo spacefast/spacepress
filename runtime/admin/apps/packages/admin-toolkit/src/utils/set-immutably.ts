@@ -2,6 +2,7 @@
  * Immutably sets a value inside an object. Like `lodash#set`, but returning a
  * new object. Treats nullish initial values as empty objects. Clones any
  * nested objects. Supports arrays, too.
+ * Same as `setImmutably` in `packages/global-styles-engine/src/utils/object.ts`.
  *
  * @param object Object to set a value in.
  * @param path   Path in the object to modify.

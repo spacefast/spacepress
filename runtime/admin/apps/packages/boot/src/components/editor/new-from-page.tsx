@@ -4,7 +4,7 @@ import { Button, Modal, Notice, TextControl } from '@wordpress/components';
 import { copy } from '@wordpress/icons';
 import { __ } from '@wordpress/i18n';
 import { IconButton } from '@wordpress/ui';
-import { errorMessage } from '../../error-message';
+import { errorMessage } from '@spacepress-admin/admin-toolkit';
 
 export function NewFromPage( { postId, postType }: { postId: string; postType: string } ) {
 	const [ open, setOpen ] = useState( false );

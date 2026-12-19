@@ -101,9 +101,6 @@ function sp_admin_get_entity_view_config( $kind, $name, $variant = null ) {
  * @return array
  */
 function sp_admin_compose_core_view_config( $config, $kind, $name ) {
-	if ( ! class_exists( 'WP_View_Config_Data' ) ) {
-		return $config;
-	}
 	$tabs = array();
 	foreach ( (array) ( $config['tabs'] ?? array() ) as $tab ) {
 		// The tab's other keys (a `default_view`, say) ride along and come back unchanged.

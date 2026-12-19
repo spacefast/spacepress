@@ -7,11 +7,8 @@ import { useSearch } from '@wordpress/route';
 
 const { Badge } = unlock( componentsPrivateApis );
 
-interface CurrentUserWarningProps {
-	actionType: 'delete' | 'update-role';
-}
-
-export function CurrentUserWarning( { actionType }: CurrentUserWarningProps ) {
+/** Shown in the role update form when the selection includes the current user. */
+export function CurrentUserWarning() {
 	const searchParams = useSearch( { from: '/users/list/$slug' } );
 	const userIds = searchParams.userIds;
 
@@ -27,30 +24,16 @@ export function CurrentUserWarning( { actionType }: CurrentUserWarningProps ) {
 		return null;
 	}
 
-	const getWarningMessage = () => {
-		switch ( actionType ) {
-			case 'delete':
-				return sprintf(
-					/* translators: %1$s is the user ID, %2$s is the username */
-					__(
-						"You can't delete your own account (%1$s).",
-						'spacepress-admin'
-					),
-					currentUser.slug
-				);
-			case 'update-role':
-				return sprintf(
-					/* translators: %1$s is the user ID, %2$s is the username */
-					__(
-						"This action won't apply to your own account (%1$s).",
-						'spacepress-admin'
-					),
-					currentUser.slug
-				);
-			default:
-				return '';
-		}
-	};
-
-	return <Badge intent="info">{ getWarningMessage() }</Badge>;
+	return (
+		<Badge intent="info">
+			{ sprintf(
+				/* translators: %1$s is the username */
+				__(
+					"This action won't apply to your own account (%1$s).",
+					'spacepress-admin'
+				),
+				currentUser.slug
+			) }
+		</Badge>
+	);
 }

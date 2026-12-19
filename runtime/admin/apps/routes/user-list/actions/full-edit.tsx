@@ -12,8 +12,7 @@ import type { User } from '@wordpress/core-data';
 export const useFullEditAction = (): Action< User > | null => {
 	const navigate = useNavigate();
 	const { actions } = useViewConfig( 'root', 'user' );
-	const isEnabled =
-		Array.isArray( actions ) && actions.includes( 'full_edit' );
+	const isEnabled = actions.includes( 'full_edit' );
 
 	return useMemo( () => {
 		// Don't show if disabled

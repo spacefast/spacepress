@@ -3,21 +3,8 @@
 // Both show the same fields and actions, run the same Ability, and the server decides access in
 // both: a subscriber sees the screen but may not approve, in either admin.
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { adminAt, submitSignIn } from './sign-in';
-const harness = JSON.parse(
-	readFileSync(
-		process.env.SP_WP_HARNESS ??
-			fileURLToPath( new URL( '../../../../tests/wp/.harness.json', import.meta.url ) ),
-		'utf8'
-	)
-);
-const site: string = harness.url;
+import { authHeaders as auth, site, signIn } from './sign-in';
 const subdir = new URL( site ).pathname !== '/';
-const auth = ( role: string ) => ( {
-	Authorization: `Basic ${ Buffer.from( `${ role }:${ harness.users[ role ].appPassword }` ).toString( 'base64' ) }`,
-} );
 
 /** A post for the comments to belong to. */
 async function post( request: APIRequestContext ): Promise< number > {
@@ -36,12 +23,6 @@ async function comment( request: APIRequestContext, postId: number, body: string
 	const row = ( await made.json() ).data;
 	expect( row.approved ).toBe( false );
 	return row.id;
-}
-
-async function signIn( page: Page, role: 'admin' | 'subscriber' ) {
-	await page.goto( `${ site }/wp-login.php` );
-	await submitSignIn( page, role, `spacepress-test-${ role }` );
-	await expect( page ).toHaveURL(adminAt(site, `/`));
 }
 
 /**

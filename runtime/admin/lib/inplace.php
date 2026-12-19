@@ -38,11 +38,11 @@ function sp_admin_inplace_request(): ?array {
 	}
 	$back = sp_admin_return_path_request();
 	$path = null !== $back ? sp_admin_app_path( $back ) : null;
-	if ( null === $path || ! is_callable( array( Editing::class, 'describe' ) ) ) {
+	if ( null === $path ) {
 		return null;
 	}
 	$record = Editing::describe( $path )['current'];
-	if ( empty( $record['inplace'] ) || sp_admin_record_route( $record ) !== $route['path'] || ! method_exists( AppRouter::class, 'editing_styles' ) ) {
+	if ( empty( $record['inplace'] ) || sp_admin_record_route( $record ) !== $route['path'] ) {
 		return null;
 	}
 	$index = $query['block'] ?? null;
@@ -59,16 +59,16 @@ function sp_admin_inplace_request(): ?array {
 function sp_admin_page_canvas( WP_REST_Request $request ): WP_REST_Response {
 	$id      = (int) $request['id'];
 	$type    = get_post_type( $id );
-	$version = class_exists( RevisionVersions::class ) && post_type_supports( $type, 'revisions' ) ? RevisionVersions::current() : null;
+	$version = post_type_supports( $type, 'revisions' ) ? RevisionVersions::current() : null;
 	if ( null !== $version && '1' === $request->get_param( 'history' ) ) {
 		$response = new WP_REST_Response( RevisionVersions::recent( get_post( $id ) ) );
 		$response->header( 'Cache-Control', 'private, no-store' );
 		return $response;
 	}
 	$router     = AppRouter::instance();
-	$path       = 'page' === $type && method_exists( AppRouter::class, 'page_layout_path' ) ? $router?->page_layout_path( $id ) : null;
-	$collection = null === $path && method_exists( AppRouter::class, 'item_canvas' ) ? CoreAccess::collection( $type ) : null;
-	if ( null === $collection && null === $path && is_callable( array( Editing::class, 'describe' ) ) ) {
+	$path       = 'page' === $type ? $router?->page_layout_path( $id ) : null;
+	$collection = null === $path ? CoreAccess::collection( $type ) : null;
+	if ( null === $collection && null === $path ) {
 		$permalink = get_permalink( $id );
 		$path      = $permalink ? sp_admin_app_path( $permalink ) : null;
 		$record    = null === $path ? null : Editing::describe( $path )['current'];
@@ -100,7 +100,7 @@ function sp_admin_page_canvas( WP_REST_Request $request ): WP_REST_Response {
 			'postId'      => (string) $id,
 			'postType'    => $type,
 			'layout'      => $layout,
-			'imageFields' => is_callable( array( FieldBindings::class, 'image_fields' ) ) ? FieldBindings::image_fields( $type, $creating ) : array(),
+			'imageFields' => FieldBindings::image_fields( $type, $creating ),
 			'styles'      => $styles,
 			'canCopyPage' => 'page' === $type && sp_admin_can_copy_page( $id ),
 		)

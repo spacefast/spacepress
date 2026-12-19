@@ -73,6 +73,21 @@ function sp_admin_collect_dashboards() {
 }
 
 /**
+ * The entries the current user may view, by each entry's `capability`.
+ *
+ * @param array $items Declared widgets or dashboards.
+ * @return array<int, array>
+ */
+function sp_admin_viewable( array $items ) {
+	return array_values(
+		array_filter(
+			$items,
+			static fn ( $item ) => current_user_can( (string) ( $item['capability'] ?? 'manage_options' ) )
+		)
+	);
+}
+
+/**
  * Declarative widgets the current user may view.
  *
  * @return array<int, array>
@@ -80,14 +95,7 @@ function sp_admin_collect_dashboards() {
 function sp_admin_get_declarative_widgets() {
 	global $sp_admin_declarative_widgets;
 	sp_admin_collect_dashboards();
-	$allowed = array();
-	foreach ( $sp_admin_declarative_widgets as $widget ) {
-		$cap = (string) ( $widget['capability'] ?? 'manage_options' );
-		if ( current_user_can( $cap ) ) {
-			$allowed[] = $widget;
-		}
-	}
-	return $allowed;
+	return sp_admin_viewable( $sp_admin_declarative_widgets );
 }
 
 /**
@@ -98,14 +106,7 @@ function sp_admin_get_declarative_widgets() {
 function sp_admin_get_dashboards() {
 	global $sp_admin_dashboards;
 	sp_admin_collect_dashboards();
-	$allowed = array();
-	foreach ( $sp_admin_dashboards as $dashboard ) {
-		$cap = (string) ( $dashboard['capability'] ?? 'manage_options' );
-		if ( current_user_can( $cap ) ) {
-			$allowed[] = $dashboard;
-		}
-	}
-	return $allowed;
+	return sp_admin_viewable( $sp_admin_dashboards );
 }
 
 /**
@@ -143,66 +144,35 @@ add_filter(
 		}
 
 		$layout = array();
-		$order  = 0;
+		$widget = static function ( $uid, $type ) use ( &$layout ) {
+			$layout[] = array(
+				'uid'    => $uid,
+				'type'   => $type,
+				'width'  => 2,
+				'height' => 2,
+				'order'  => count( $layout ),
+			);
+		};
 
-		$readable             = function_exists( 'sp_admin_navigation' ) ? sp_admin_navigation() : array();
-		$plugin               = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
-		$has_post_collections = false;
-		if ( $plugin ) {
-			foreach ( $readable as $name ) {
-				$c = $plugin->schema->collection( $name );
-				if ( isset( $c['wp']['postType'] ) ) {
-					$has_post_collections = true;
-					break;
-				}
-			}
+		$can_edit = current_user_can( 'edit_posts' );
+		$plugin   = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
+
+		// Editors always see content; only other viewers need the readable collections walk.
+		if ( $can_edit || ( function_exists( 'sp_admin_navigation' ) && ! empty( sp_admin_navigation() ) ) ) {
+			$widget( 'sp-default-content-overview', 'sp/content-overview' );
+			$widget( 'sp-default-recent-activity', 'sp/recent-activity' );
 		}
 
-		if ( ! empty( $readable ) || current_user_can( 'edit_posts' ) ) {
-			$layout[] = array(
-				'uid'    => 'sp-default-content-overview',
-				'type'   => 'sp/content-overview',
-				'width'  => 2,
-				'height' => 2,
-				'order'  => $order++,
-			);
-			$layout[] = array(
-				'uid'    => 'sp-default-recent-activity',
-				'type'   => 'sp/recent-activity',
-				'width'  => 2,
-				'height' => 2,
-				'order'  => $order++,
-			);
-		}
-
-		if ( ( $has_post_collections || current_user_can( 'edit_posts' ) ) && current_user_can( 'edit_posts' ) ) {
-			$layout[] = array(
-				'uid'    => 'sp-default-drafts-queue',
-				'type'   => 'sp/drafts-queue',
-				'width'  => 2,
-				'height' => 2,
-				'order'  => $order++,
-			);
+		if ( $can_edit ) {
+			$widget( 'sp-default-drafts-queue', 'sp/drafts-queue' );
 		}
 
 		if ( $plugin && $plugin->schema->commerce() !== null && current_user_can( 'manage_options' ) ) {
-			$layout[] = array(
-				'uid'    => 'sp-default-store-pulse',
-				'type'   => 'sp/store-pulse',
-				'width'  => 2,
-				'height' => 2,
-				'order'  => $order++,
-			);
+			$widget( 'sp-default-store-pulse', 'sp/store-pulse' );
 		}
 
 		if ( current_user_can( 'manage_options' ) ) {
-			$layout[] = array(
-				'uid'    => 'sp-default-app-status',
-				'type'   => 'sp/app-status',
-				'width'  => 2,
-				'height' => 2,
-				'order'  => $order++,
-			);
+			$widget( 'sp-default-app-status', 'sp/app-status' );
 		}
 
 		return $layout;

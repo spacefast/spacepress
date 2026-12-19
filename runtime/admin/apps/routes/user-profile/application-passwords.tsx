@@ -15,6 +15,18 @@ interface CreatedApplicationPassword extends ApplicationPassword {
 	password?: string;
 }
 
+const dateFormat = new Intl.DateTimeFormat( undefined, {
+	year: 'numeric',
+	month: 'short',
+	day: 'numeric',
+} );
+
+/** The error's `message` as a string, or a fallback when it has none. */
+const messageOr = ( err: unknown, fallback: string ): string =>
+	err && typeof err === 'object' && 'message' in err
+		? String( ( err as { message: unknown } ).message )
+		: fallback;
+
 function formatDate( value?: string | null ): string {
 	if ( ! value ) {
 		return __( 'Never', 'spacepress-admin' );
@@ -23,11 +35,7 @@ function formatDate( value?: string | null ): string {
 	if ( Number.isNaN( parsed.getTime() ) ) {
 		return value;
 	}
-	return new Intl.DateTimeFormat( undefined, {
-		year: 'numeric',
-		month: 'short',
-		day: 'numeric',
-	} ).format( parsed );
+	return dateFormat.format( parsed );
 }
 
 export function ApplicationPasswordsCard() {
@@ -69,12 +77,10 @@ export function ApplicationPasswordsCard() {
 					return;
 				}
 				setError(
-					err && typeof err === 'object' && 'message' in err
-						? String( ( err as { message: unknown } ).message )
-						: __(
-								'Could not load application passwords.',
-								'spacepress-admin'
-						  )
+					messageOr(
+						err,
+						__( 'Could not load application passwords.', 'spacepress-admin' )
+					)
 				);
 			} );
 	}, [] );
@@ -112,12 +118,10 @@ export function ApplicationPasswordsCard() {
 			load();
 		} catch ( err: unknown ) {
 			setError(
-				err && typeof err === 'object' && 'message' in err
-					? String( ( err as { message: unknown } ).message )
-					: __(
-							'Could not create application password.',
-							'spacepress-admin'
-					  )
+				messageOr(
+					err,
+					__( 'Could not create application password.', 'spacepress-admin' )
+				)
 			);
 		} finally {
 			setBusy( false );
@@ -137,12 +141,10 @@ export function ApplicationPasswordsCard() {
 			load();
 		} catch ( err: unknown ) {
 			setError(
-				err && typeof err === 'object' && 'message' in err
-					? String( ( err as { message: unknown } ).message )
-					: __(
-							'Could not revoke application password.',
-							'spacepress-admin'
-					  )
+				messageOr(
+					err,
+					__( 'Could not revoke application password.', 'spacepress-admin' )
+				)
 			);
 		} finally {
 			setBusy( false );

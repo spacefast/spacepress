@@ -20,31 +20,27 @@ function sp_admin_print_import_map() {
 		return;
 	}
 
-	// Determine the translation file (a JSON chunk file name) for each module URL.
+	// Determine the translation file (a JSON chunk file name) for each module URL. One dummy script
+	// takes each module's URL as its src in turn; its translations are intercepted, never printed.
+	$handle            = 'spacepress-admin-translations';
 	$translation_files = array();
-	foreach ( $import_map['imports'] as $module_id => $module_url ) {
-		// Register a dummy script with the module's relative path as src.
-		// phpcs:ignore WordPress.WP.EnqueuedResourceParameters.MissingVersion
-		wp_register_script( 'spacepress-admin-translations', $module_url, array(), null, false );
-
-		// Set script translations for this module.
-		wp_set_script_translations( 'spacepress-admin-translations', 'spacepress-admin', plugin_dir_path( __FILE__ ) . 'languages' );
-
-		// Intercept loading the translations for this module. The module relative path will be used to find the right JSON chunk file.
-		$intercept_translation_file = function ( $translations, $file ) use ( &$translation_files, $module_url ) {
-			if ( $translations && ! isset( $translation_files[ $module_url ] ) ) {
-				$translation_files[ $module_url ] = $file;
-				return null;
-			}
-		};
-
-		add_filter( 'load_script_translations', $intercept_translation_file, 10, 2 );
-		wp_scripts()->print_translations( 'spacepress-admin-translations' );
-		remove_filter( 'load_script_translations', $intercept_translation_file );
-
-		// Deregister the dummy script.
-		wp_deregister_script( 'spacepress-admin-translations' );
+	$module_url        = '';
+	// phpcs:ignore WordPress.WP.EnqueuedResourceParameters.MissingVersion
+	wp_register_script( $handle, '', array(), null, false );
+	wp_set_script_translations( $handle, 'spacepress-admin', plugin_dir_path( __FILE__ ) . 'languages' );
+	$intercept_translation_file = static function ( $translations, $file ) use ( &$translation_files, &$module_url ) {
+		if ( $translations && ! isset( $translation_files[ $module_url ] ) ) {
+			$translation_files[ $module_url ] = $file;
+			return null;
+		}
+	};
+	add_filter( 'load_script_translations', $intercept_translation_file, 10, 2 );
+	foreach ( $import_map['imports'] as $module_url ) {
+		wp_scripts()->registered[ $handle ]->src = $module_url;
+		wp_scripts()->print_translations( $handle );
 	}
+	remove_filter( 'load_script_translations', $intercept_translation_file );
+	wp_deregister_script( $handle );
 
 	// Initialize scopes if it doesn't exist.
 	if ( ! isset( $import_map['scopes'] ) ) {

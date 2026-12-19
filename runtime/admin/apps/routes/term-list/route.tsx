@@ -34,6 +34,14 @@ export const route = {
 		params: { type: string; taxonomy: string };
 		search: { page?: number; search?: string };
 	} ) => {
+		// Only the records query needs the view; start the rest right away.
+		const independent = Promise.all( [
+			preloadFieldCollections( 'taxonomy', params.taxonomy ),
+			resolveSelect( coreStore ).canUser( 'create', {
+				kind: 'taxonomy',
+				name: params.taxonomy,
+			} ),
+		] );
 		const [ taxonomyObject, viewConfig ] = await Promise.all( [
 			resolveSelect( coreStore ).getTaxonomy( params.taxonomy ),
 			loadViewConfig( 'taxonomy', params.taxonomy ),
@@ -48,16 +56,12 @@ export const route = {
 		} );
 
 		await Promise.all( [
-			preloadFieldCollections( 'postType', params.taxonomy ),
+			independent,
 			resolveSelect( coreStore ).getEntityRecords(
 				'taxonomy',
 				params.taxonomy,
 				viewToQuery( view )
 			),
-			resolveSelect( coreStore ).canUser( 'create', {
-				kind: 'taxonomy',
-				name: params.taxonomy,
-			} ),
 		] );
 	},
 };

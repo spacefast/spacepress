@@ -150,11 +150,9 @@ export function getDefaultView(
 	viewConfig?: ViewConfig | null
 ): View {
 	const targetSlug = slug ?? 'all';
-	const baseView =
-		viewConfig?.default_view !== undefined &&
-		viewConfig?.default_view !== null
-			? cloneView( viewConfig.default_view )
-			: getFallbackDefaultView( targetSlug );
+	const baseView = viewConfig?.default_view
+		? cloneView( viewConfig.default_view )
+		: getFallbackDefaultView( targetSlug );
 
 	const currentTab = viewConfig?.tabs?.find(
 		( tab ) => tab.slug === targetSlug

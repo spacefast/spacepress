@@ -18,8 +18,7 @@ export const useQuickEditAction = (): Action< User > | null => {
 	} );
 
 	const { viewConfig, actions } = useViewConfig( 'root', 'user' );
-	const isEnabled =
-		Array.isArray( actions ) && actions.includes( 'quick_edit' );
+	const isEnabled = actions.includes( 'quick_edit' );
 
 	return useMemo( () => {
 		// Don't show if disabled or if quick_edit_form is null

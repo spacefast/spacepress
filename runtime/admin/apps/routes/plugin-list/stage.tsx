@@ -18,6 +18,17 @@ import PluginDetailModal from './components/plugin-detail-modal/plugin-detail-mo
 
 const { useEntityRecordsWithPermissions } = unlock( coreDataPrivateApis );
 
+const DEFAULT_LAYOUTS = {
+	table: {
+		fields: getDefaultView().fields,
+		layout: {
+			density: 'balanced' as const,
+		},
+		descriptionField: 'description',
+		showDescription: true,
+	},
+};
+
 export default function PluginList() {
 	const { slug = 'all' } = useParams( { from: '/plugins/list/$slug' } );
 	const searchParams = useSearch( { from: '/plugins/list/$slug' } );
@@ -37,12 +48,11 @@ export default function PluginList() {
 		[ navigate ]
 	);
 
-	const defaultView = getDefaultView();
 	const { view, updateView, isModified, resetToDefault } = useView( {
 		kind: 'root',
 		name: 'plugin',
 		slug,
-		defaultView,
+		defaultView: getDefaultView(),
 		queryParams: searchParams,
 		onChangeQueryParams: handleQueryParamsChange,
 	} );
@@ -51,10 +61,9 @@ export default function PluginList() {
 	const { records: allPlugins, isResolving } =
 		useEntityRecordsWithPermissions( 'root', 'plugin', pluginQuery );
 
-	const { data: plugins, paginationInfo } = filterSortAndPaginate(
-		allPlugins || [],
-		view,
-		fields
+	const { data: plugins, paginationInfo } = useMemo(
+		() => filterSortAndPaginate( allPlugins || [], view, fields ),
+		[ allPlugins, view, fields ]
 	);
 
 	usePageView( isResolving, {
@@ -106,16 +115,7 @@ export default function PluginList() {
 				onReset={ isModified ? resetToDefault : false }
 				isLoading={ isResolving }
 				paginationInfo={ paginationInfo }
-				defaultLayouts={ {
-					table: {
-						fields: defaultView.fields,
-						layout: {
-							density: 'balanced',
-						},
-						descriptionField: 'description',
-						showDescription: true,
-					},
-				} }
+				defaultLayouts={ DEFAULT_LAYOUTS }
 				getItemId={ ( item: Plugin ) => item.plugin }
 				renderItemLink={ ( { item, ...props }: { item: Plugin } ) => (
 					<RouterLink

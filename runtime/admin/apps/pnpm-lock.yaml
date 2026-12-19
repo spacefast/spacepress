@@ -2242,73 +2242,15 @@ importers:
 
   routes/theme-list:
     dependencies:
-      '@spacepress-admin/admin-toolkit':
-        specifier: workspace:*
-        version: link:../../packages/admin-toolkit
-      '@spacepress-admin/core-data-next':
-        specifier: workspace:*
-        version: link:../../packages/core-data-next
-      '@spacepress-admin/dataviews':
-        specifier: workspace:*
-        version: link:../../packages/dataviews
-      '@spacepress-admin/design-system':
-        specifier: workspace:*
-        version: link:../../packages/design-system
-      '@spacepress-admin/fields-next':
-        specifier: workspace:*
-        version: link:../../packages/fields-next
-      '@spacepress-admin/telemetry':
-        specifier: workspace:*
-        version: link:../../packages/telemetry
-      '@spacepress-admin/views':
-        specifier: workspace:*
-        version: link:../../packages/views
-      '@wordpress/base-styles':
-        specifier: 15.3.1
-        version: 15.3.1
-      '@wordpress/components':
-        specifier: 45.2.1
-        version: 45.2.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/core-data':
-        specifier: 9.4.1
-        version: 9.4.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/data':
-        specifier: 11.4.1
-        version: 11.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/element':
-        specifier: 10.4.1
-        version: 10.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/escape-html':
-        specifier: 4.4.1
-        version: 4.4.1
-      '@wordpress/html-entities':
-        specifier: 5.4.1
-        version: 5.4.1
-      '@wordpress/i18n':
-        specifier: 7.4.1
-        version: 7.4.1
-      '@wordpress/notices':
-        specifier: 6.4.1
-        version: 6.4.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@wordpress/route':
         specifier: 0.28.1
         version: 0.28.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/ui':
-        specifier: 0.29.1
-        version: 0.29.1(@date-fns/tz@1.5.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      dequal:
-        specifier: 2.0.3
-        version: 2.0.3
-    devDependencies:
-      '@testing-library/react':
-        specifier: 'catalog:'
-        version: 16.3.3(@testing-library/dom@10.4.1)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@testing-library/user-event':
-        specifier: 'catalog:'
-        version: 14.6.6(@testing-library/dom@10.4.1)
 
   routes/user:
     dependencies:
+      '@spacepress-admin/admin-toolkit':
+        specifier: workspace:*
+        version: link:../../packages/admin-toolkit
       '@spacepress-admin/core-data-next':
         specifier: workspace:*
         version: link:../../packages/core-data-next

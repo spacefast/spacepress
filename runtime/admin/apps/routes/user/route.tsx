@@ -1,5 +1,4 @@
 import { redirect } from '@wordpress/route';
-import { preloadFieldCollections } from '@spacepress-admin/core-data-next';
 export const route = {
 	beforeLoad: () => {
 		throw redirect( {
@@ -8,8 +7,5 @@ export const route = {
 				slug: 'all',
 			},
 		} );
-	},
-	loader: async () => {
-		await preloadFieldCollections( 'root', 'user' );
 	},
 };

@@ -1,11 +1,11 @@
-import {
-	useNavigate,
-	useParams,
-	useSearch,
-	privateApis as routePrivateApis,
-} from '@wordpress/route';
+import { useNavigate, useParams, useSearch } from '@wordpress/route';
 import type { View } from '@spacepress-admin/dataviews';
-import { Page, RouterLink, unlock } from '@spacepress-admin/admin-toolkit';
+import {
+	Page,
+	RouterLink,
+	unlock,
+	useRouterState,
+} from '@spacepress-admin/admin-toolkit';
 import { Button } from '@wordpress/ui';
 // eslint-disable-next-line @spacepress-admin/design-system/use-new-components -- See: ARC-1359
 import { EmptyState, Tabs } from '@spacepress-admin/design-system';
@@ -46,8 +46,6 @@ const {
 		hasResolved: boolean;
 	};
 } = unlock( coreDataPrivateApis );
-// eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- WordPress private API
-const { useRouterState } = unlock( routePrivateApis );
 
 const FALLBACK_DEFAULT_LAYOUTS = {
 	table: {},
@@ -105,8 +103,8 @@ function TaxonomyTerms() {
 		[ configDefaultLayouts ]
 	);
 
-	const handleQueryParamsChange = useMemo(
-		() => ( params: { page?: number; search?: string } ) => {
+	const handleQueryParamsChange = useCallback(
+		( params: { page?: number; search?: string } ) => {
 			void navigate( {
 				to: '/types/$type/taxonomies/$taxonomy',
 				params: { type, taxonomy },
@@ -141,11 +139,8 @@ function TaxonomyTerms() {
 
 	const track = useTrack();
 
-	// eslint-disable-next-line @typescript-eslint/no-unsafe-call -- WordPress private API
-	const { isLoading: isRouterLoading } = useRouterState( {
-		select: ( state: { isLoading: boolean } ) => ( {
-			isLoading: state.isLoading,
-		} ),
+	const isRouterLoading = useRouterState( {
+		select: ( state ) => state.isLoading,
 	} );
 	const dataViewTracking = useTrackedDataView( view, {
 		tabName: 'all',
@@ -194,6 +189,14 @@ function TaxonomyTerms() {
 		return null;
 	}
 
+	const addLabel =
+		labels?.add_button_label || taxonomyObject.labels.add_new_item;
+	const goToAdd = () =>
+		void navigate( {
+			to: '/types/$type/taxonomies/$taxonomy/add',
+			params: { type, taxonomy },
+		} );
+
 	return (
 		<Page
 			title={
@@ -211,17 +214,10 @@ function TaxonomyTerms() {
 						size="compact"
 						onClick={ () => {
 							track.buttonClick( 'add_term' );
-							void navigate( {
-								to: '/types/$type/taxonomies/$taxonomy/add',
-								params: {
-									type,
-									taxonomy,
-								},
-							} );
+							goToAdd();
 						} }
 					>
-						{ labels?.add_button_label ||
-							taxonomyObject.labels.add_new_item }
+						{ addLabel }
 					</Button>
 				)
 			}
@@ -243,20 +239,8 @@ function TaxonomyTerms() {
 						) }
 					</EmptyState.Description>
 					<EmptyState.Actions>
-						<Button
-							variant="solid"
-							onClick={ () => {
-								void navigate( {
-									to: '/types/$type/taxonomies/$taxonomy/add',
-									params: {
-										type,
-										taxonomy,
-									},
-								} );
-							} }
-						>
-							{ labels?.add_button_label ||
-								taxonomyObject.labels.add_new_item }
+						<Button variant="solid" onClick={ goToAdd }>
+							{ addLabel }
 						</Button>
 					</EmptyState.Actions>
 				</EmptyState.Root>
@@ -346,20 +330,8 @@ function TaxonomyTerms() {
 								>
 									{ __( 'Clear search', 'spacepress-admin' ) }
 								</Button>
-								<Button
-									variant="solid"
-									onClick={ () => {
-										void navigate( {
-											to: '/types/$type/taxonomies/$taxonomy/add',
-											params: {
-												type,
-												taxonomy,
-											},
-										} );
-									} }
-								>
-									{ labels?.add_button_label ||
-										taxonomyObject.labels.add_new_item }
+								<Button variant="solid" onClick={ goToAdd }>
+									{ addLabel }
 								</Button>
 							</EmptyState.Actions>
 						</EmptyState.Root>

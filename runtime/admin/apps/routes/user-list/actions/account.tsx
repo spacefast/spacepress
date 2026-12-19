@@ -6,10 +6,28 @@ import { useDispatch, useSelect } from '@wordpress/data';
 import { useMemo } from '@wordpress/element';
 import { __ } from '@wordpress/i18n';
 import { store as noticesStore } from '@wordpress/notices';
+import { errorMessage } from '@spacepress-admin/admin-toolkit';
 import type { ExtendedUser } from '../../user/types';
 import { isSpaceMember, isSuspended } from '../../user/utils';
 
-type AccountAction = 'suspend' | 'restore' | 'sign-out' | 'password-reset';
+export type AccountAction =
+	| 'suspend'
+	| 'restore'
+	| 'sign-out'
+	| 'password-reset';
+
+/** The notice shown after an account action succeeds. */
+export const accountActionDone = ( action: AccountAction ): string =>
+	( {
+		suspend: __( 'Suspended and signed out.', 'spacepress-admin' ),
+		restore: __( 'Account restored.', 'spacepress-admin' ),
+		'sign-out': __( 'Every session was signed out.', 'spacepress-admin' ),
+		'password-reset': __( 'Password reset email sent.', 'spacepress-admin' ),
+	} )[ action ];
+
+/** The notice shown when an account action fails. */
+export const accountActionFailed = ( error: unknown ): string =>
+	errorMessage( error, __( 'The action failed.', 'spacepress-admin' ) );
 
 /** `POST /spacepress-admin/v1/users/<id>/<action>` (lib/users.php). */
 export function runAccountAction( id: number, action: AccountAction ) {
@@ -33,27 +51,20 @@ export const useAccountActions = (): Action< User >[] => {
 		useDispatch( noticesStore );
 
 	return useMemo( () => {
-		const run = async (
-			items: User[],
-			action: AccountAction,
-			done: string
-		) => {
+		const run = async ( items: User[], action: AccountAction ) => {
 			try {
 				for ( const item of items ) {
 					await runAccountAction( item.id, action );
 				}
 				void invalidateResolutionForStoreSelector( 'getEntityRecords' );
 				void invalidateResolutionForStoreSelector( 'getEntityRecord' );
-				void createSuccessNotice( done, { type: 'snackbar' } );
+				void createSuccessNotice( accountActionDone( action ), {
+					type: 'snackbar',
+				} );
 			} catch ( error: unknown ) {
-				const message =
-					error &&
-					typeof error === 'object' &&
-					'message' in error &&
-					typeof error.message === 'string'
-						? error.message
-						: __( 'The action failed.', 'spacepress-admin' );
-				void createErrorNotice( message, { type: 'snackbar' } );
+				void createErrorNotice( accountActionFailed( error ), {
+					type: 'snackbar',
+				} );
 			}
 		};
 		const appUser = ( item: User ) =>
@@ -74,12 +85,7 @@ export const useAccountActions = (): Action< User >[] => {
 					[ 'active', 'none' ].includes(
 						String( ( item as ExtendedUser ).sp_account?.status )
 					),
-				callback: ( items: User[] ) =>
-					void run(
-						items,
-						'suspend',
-						__( 'Suspended and signed out.', 'spacepress-admin' )
-					),
+				callback: ( items: User[] ) => void run( items, 'suspend' ),
 			},
 			{
 				id: 'restore-user',
@@ -87,24 +93,14 @@ export const useAccountActions = (): Action< User >[] => {
 				supportsBulk: true,
 				isEligible: ( item: User ) =>
 					tracked( item ) && isSuspended( item as ExtendedUser ),
-				callback: ( items: User[] ) =>
-					void run(
-						items,
-						'restore',
-						__( 'Account restored.', 'spacepress-admin' )
-					),
+				callback: ( items: User[] ) => void run( items, 'restore' ),
 			},
 			{
 				id: 'sign-out-user',
 				label: __( 'Sign out everywhere', 'spacepress-admin' ),
 				supportsBulk: true,
 				isEligible: tracked,
-				callback: ( items: User[] ) =>
-					void run(
-						items,
-						'sign-out',
-						__( 'Every session was signed out.', 'spacepress-admin' )
-					),
+				callback: ( items: User[] ) => void run( items, 'sign-out' ),
 			},
 			{
 				id: 'password-reset-user',
@@ -113,11 +109,7 @@ export const useAccountActions = (): Action< User >[] => {
 				isEligible: ( item: User ) =>
 					! isSpaceMember( item as ExtendedUser ),
 				callback: ( items: User[] ) =>
-					void run(
-						items,
-						'password-reset',
-						__( 'Password reset email sent.', 'spacepress-admin' )
-					),
+					void run( items, 'password-reset' ),
 			},
 		];
 	}, [

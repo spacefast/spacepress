@@ -2,14 +2,12 @@ import { useViewConfig } from '@spacepress-admin/views';
 import { useTrackedModal } from '@spacepress-admin/telemetry';
 import type { Action, RenderModalProps } from '@spacepress-admin/dataviews';
 import type { User } from '@wordpress/core-data';
-import { store as coreStore } from '@wordpress/core-data';
-import { useSelect } from '@wordpress/data';
 import { useCallback, useEffect, useMemo, useRef } from '@wordpress/element';
 import { __ } from '@wordpress/i18n';
 import { trash } from '@wordpress/icons';
 import { DeleteUserModalContent } from '../../user/components/delete-user-modal';
-import type { ExtendedUser } from '../../user/types';
-import { isSpaceMember, isStoreOwner } from '../../user/utils';
+import { isStoreOwner } from '../../user/utils';
+import { useCanManageUser } from './use-can-manage-user';
 
 const DeleteUsersModalWrapper = ( {
 	items,
@@ -48,19 +46,10 @@ const DeleteUsersModalWrapper = ( {
 };
 
 export const useDeleteUserAction = (): Action< User > | null => {
-	const { currentUser, canCreateUsers } = useSelect( ( select ) => {
-		const { getCurrentUser, canUser } = select( coreStore );
-		return {
-			currentUser: getCurrentUser(),
-			canCreateUsers: canUser( 'create', {
-				kind: 'root',
-				name: 'user',
-			} ),
-		};
-	}, [] );
+	const canManageUser = useCanManageUser();
 
 	const { actions } = useViewConfig( 'root', 'user' );
-	const isEnabled = Array.isArray( actions ) && actions.includes( 'delete' );
+	const isEnabled = actions.includes( 'delete' );
 
 	return useMemo( () => {
 		// Don't show if disabled
@@ -80,15 +69,9 @@ export const useDeleteUserAction = (): Action< User > | null => {
 					? __( 'Delete user?', 'spacepress-admin' )
 					: __( 'Delete users?', 'spacepress-admin' ),
 			RenderModal: DeleteUsersModalWrapper,
-			isEligible: ( item: User ) => {
-				// Cannot delete yourself, the store owner, or without proper permissions
-				return (
-					item.id !== currentUser.id &&
-					! isStoreOwner( item ) &&
-					! isSpaceMember( item as ExtendedUser ) &&
-					Boolean( canCreateUsers )
-				);
-			},
+			// Cannot delete yourself, the store owner, or without proper permissions
+			isEligible: ( item: User ) =>
+				canManageUser( item ) && ! isStoreOwner( item ),
 		};
-	}, [ currentUser, canCreateUsers, isEnabled ] );
+	}, [ canManageUser, isEnabled ] );
 };

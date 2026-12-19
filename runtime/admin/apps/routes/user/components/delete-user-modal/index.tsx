@@ -1,5 +1,6 @@
 import { __, sprintf } from '@wordpress/i18n';
 import { useSelect } from '@wordpress/data';
+import { useMemo } from '@wordpress/element';
 import { store as coreStore, type User } from '@wordpress/core-data';
 import {
 	Modal,
@@ -44,8 +45,9 @@ function DeleteUserModalContent( {
 		return select( coreStore ).getUser( 1 );
 	}, [] );
 
+	const excludeUserIds = useMemo( () => users.map( ( u ) => u.id ), [ users ] );
 	const { deleteUsers, isBusy } = useDeleteUser( {
-		excludeUserIds: users.map( ( u ) => u.id ),
+		excludeUserIds,
 		onSuccess: () => {
 			if ( onClose ) {
 				onClose();

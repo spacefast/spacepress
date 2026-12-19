@@ -7,6 +7,7 @@
 		"beforeLoad": true
 	},
 	"dependencies": {
+		"@spacepress-admin/admin-toolkit": "workspace:*",
 		"@spacepress-admin/core-data-next": "workspace:*",
 		"@spacepress-admin/design-system": "workspace:*",
 		"@spacepress-admin/user-data": "workspace:*",

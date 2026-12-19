@@ -19,8 +19,7 @@ import {
 	SelectControl,
 } from '@wordpress/components';
 import { CurrentUserWarning } from '../current-user-warning';
-import type { ExtendedUser } from '../../user/types';
-import { isSpaceMember } from '../../user/utils';
+import { useCanManageUser } from './use-can-manage-user';
 
 const UpdateUserRoleModal = ( {
 	items,
@@ -134,7 +133,7 @@ const UpdateUserRoleModal = ( {
 					) }
 				</Text>
 			) ) }
-			<CurrentUserWarning actionType="update-role" />
+			<CurrentUserWarning />
 			<Spacer />
 			<SelectControl
 				__nextHasNoMarginBottom
@@ -195,20 +194,10 @@ const UpdateUserRoleModal = ( {
 };
 
 export const useUpdateUserRoleAction = (): Action< User > | null => {
-	const { currentUser, canCreateUsers } = useSelect( ( select ) => {
-		const { getCurrentUser, canUser } = select( coreStore );
-		return {
-			currentUser: getCurrentUser(),
-			canCreateUsers: canUser( 'create', {
-				kind: 'root',
-				name: 'user',
-			} ),
-		};
-	}, [] );
+	const canManageUser = useCanManageUser();
 
 	const { actions } = useViewConfig( 'root', 'user' );
-	const isEnabled =
-		Array.isArray( actions ) && actions.includes( 'update_role' );
+	const isEnabled = actions.includes( 'update_role' );
 
 	return useMemo( () => {
 		// Don't show if disabled
@@ -224,14 +213,8 @@ export const useUpdateUserRoleAction = (): Action< User > | null => {
 			hideModalHeader: true,
 			modalFocusOnMount: 'firstContentElement',
 			RenderModal: UpdateUserRoleModal,
-			isEligible: ( item: User ) => {
-				// A Space member's role is synced from its host.
-				return (
-					item.id !== currentUser.id &&
-					! isSpaceMember( item as ExtendedUser ) &&
-					Boolean( canCreateUsers )
-				);
-			},
+			// A Space member's role is synced from its host.
+			isEligible: canManageUser,
 		};
-	}, [ currentUser, canCreateUsers, isEnabled ] );
+	}, [ canManageUser, isEnabled ] );
 };

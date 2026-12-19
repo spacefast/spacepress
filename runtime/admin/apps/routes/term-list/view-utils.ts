@@ -1,6 +1,27 @@
 import type { ViewConfig } from '@spacepress-admin/core-data-next';
 import type { Taxonomy } from '@wordpress/core-data';
-import type { View } from '@spacepress-admin/dataviews';
+import type { Form, View } from '@spacepress-admin/dataviews';
+
+export const DEFAULT_TERM_FORM: Form = {
+	layout: { type: 'regular' },
+	fields: [ 'name', 'description', 'slug' ],
+};
+
+/**
+ * The add or edit form for a term: the view config's layout and its fields
+ * when it lists any, otherwise the defaults.
+ *
+ * @param config The view config's `add_form` or `edit_form`.
+ */
+export function resolveTermForm( config?: Form | null ): Form {
+	return {
+		...DEFAULT_TERM_FORM,
+		layout: config?.layout ?? DEFAULT_TERM_FORM.layout,
+		fields: config?.fields?.length
+			? config.fields
+			: DEFAULT_TERM_FORM.fields,
+	};
+}
 
 const DEFAULT_VIEW: View = {
 	type: 'table',
@@ -21,16 +42,11 @@ function cloneView( view: View ): View {
 		: view.filters;
 	const fields = view.fields ? [ ...view.fields ] : view.fields;
 
-	if ( view.type === 'table' ) {
-		return {
-			...view,
-			layout: view.layout ? { ...view.layout } : view.layout,
-			filters,
-			fields,
-		};
-	}
-
-	if ( view.type === 'grid' || view.type === 'pickerGrid' ) {
+	if (
+		view.type === 'table' ||
+		view.type === 'grid' ||
+		view.type === 'pickerGrid'
+	) {
 		return {
 			...view,
 			layout: view.layout ? { ...view.layout } : view.layout,
@@ -50,20 +66,11 @@ export function getDefaultView(
 	taxonomy: Taxonomy | undefined,
 	viewConfig?: ViewConfig | null
 ) {
-	const baseViewSource =
-		viewConfig?.default_view !== undefined &&
-		viewConfig?.default_view !== null
-			? viewConfig.default_view
-			: DEFAULT_VIEW;
-
-	const baseView = cloneView( baseViewSource );
+	const baseView = cloneView( viewConfig?.default_view ?? DEFAULT_VIEW );
 
 	return {
 		...baseView,
-		showLevels:
-			baseView.showLevels !== undefined
-				? baseView.showLevels
-				: !! taxonomy?.hierarchical,
+		showLevels: baseView.showLevels ?? !! taxonomy?.hierarchical,
 	} as View;
 }
 

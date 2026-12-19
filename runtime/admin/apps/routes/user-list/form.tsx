@@ -1,4 +1,3 @@
-import { __ } from '@wordpress/i18n';
 import {
 	Button,
 	Notice,
@@ -6,7 +5,6 @@ import {
 } from '@wordpress/components';
 import type { User } from '@wordpress/core-data';
 import type { Form, Field } from '@spacepress-admin/dataviews';
-import { useFieldCollections } from '@spacepress-admin/core-data-next';
 import { DataForm } from '@spacepress-admin/dataviews';
 import { useUserForm } from '../user/hooks';
 
@@ -23,11 +21,10 @@ export default function UserForm( {
 		isSaving,
 		errorMessage,
 		saveButtonLabel,
+		fields,
 		handleOnChange,
 		handleSubmit,
 	} = useUserForm( userId );
-
-	const fields = useFieldCollections( 'root', 'user' );
 
 	if ( ! fields ) {
 		return null;

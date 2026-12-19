@@ -13,6 +13,61 @@ $sp_admin_menu_items      = array();
 $sp_admin_meta_menu_items = array();
 
 /**
+ * Build a menu item from registration arguments.
+ *
+ * @param string $id            Menu item id.
+ * @param array  $args          Arguments documented on sp_admin_register_menu_item().
+ * @param bool   $with_sections Whether to keep `section` and `section_label`. Switching keeps neither.
+ * @return array
+ */
+function sp_admin_build_menu_item( $id, $args, $with_sections = true ) {
+	$args = wp_parse_args(
+		$args,
+		array(
+			'to'            => '',
+			'label'         => '',
+			'icon'          => null,
+			'badge'         => null,
+			'parent'        => null,
+			'parent_type'   => null,
+			'position'      => null,
+			'section'       => null,
+			'section_label' => null,
+		)
+	);
+
+	$menu_item = array(
+		'id'          => $id,
+		'to'          => $args['to'],
+		'label'       => $args['label'],
+		'parent_type' => $args['parent_type'],
+		'position'    => $args['position'],
+	);
+
+	if ( ! empty( $args['icon'] ) ) {
+		$menu_item['icon'] = $args['icon'];
+	}
+
+	if ( null !== $args['badge'] ) {
+		$menu_item['badge'] = $args['badge'];
+	}
+
+	if ( ! empty( $args['parent'] ) ) {
+		$menu_item['parent'] = $args['parent'];
+	}
+
+	if ( $with_sections && ! empty( $args['section'] ) ) {
+		$menu_item['section'] = $args['section'];
+	}
+
+	if ( $with_sections && ! empty( $args['section_label'] ) ) {
+		$menu_item['sectionLabel'] = $args['section_label'];
+	}
+
+	return $menu_item;
+}
+
+/**
  * Register a menu item for the SpacePress Admin SPA.
  *
  * @since 1.0.0
@@ -34,51 +89,10 @@ $sp_admin_meta_menu_items = array();
 function sp_admin_register_menu_item( $id, $args, $is_meta = false ) {
 	global $sp_admin_menu_items, $sp_admin_meta_menu_items;
 
-	$defaults = array(
-		'to'            => '',
-		'label'         => '',
-		'icon'          => null,
-		'badge'         => null,
-		'parent'        => null,
-		'parent_type'   => null,
-		'position'      => null,
-		'section'       => null,
-		'section_label' => null,
-	);
-
-	$args = wp_parse_args( $args, $defaults );
-
-	if ( ( empty( $args['to'] ) && empty( $args['parent_type'] ) ) ) {
+	$menu_item = sp_admin_build_menu_item( $id, $args );
+	if ( empty( $menu_item['to'] ) && empty( $menu_item['parent_type'] ) ) {
 		_doing_it_wrong( __FUNCTION__, 'Menu item must have both "to" or "parent_type" arguments.', '1.0.0' );
 		return;
-	}
-
-	$menu_item = array(
-		'id'          => $id,
-		'to'          => $args['to'],
-		'label'       => $args['label'],
-		'parent_type' => $args['parent_type'],
-		'position'    => $args['position'],
-	);
-
-	if ( ! empty( $args['icon'] ) ) {
-		$menu_item['icon'] = $args['icon'];
-	}
-
-	if ( array_key_exists( 'badge', $args ) && null !== $args['badge'] ) {
-		$menu_item['badge'] = $args['badge'];
-	}
-
-	if ( ! empty( $args['parent'] ) ) {
-		$menu_item['parent'] = $args['parent'];
-	}
-
-	if ( ! empty( $args['section'] ) ) {
-		$menu_item['section'] = $args['section'];
-	}
-
-	if ( ! empty( $args['section_label'] ) ) {
-		$menu_item['sectionLabel'] = $args['section_label'];
 	}
 
 	if ( $is_meta ) {
@@ -106,16 +120,14 @@ function sp_admin_deregister_menu_item( $id, $is_meta = false ) {
 		$menu_items = &$sp_admin_menu_items;
 	}
 
-	foreach ( $menu_items as $index => $menu_item ) {
-		if ( isset( $menu_item['id'] ) && $menu_item['id'] === $id ) {
-			unset( $menu_items[ $index ] );
-			// Re-index the array to avoid gaps.
-			$menu_items = array_values( $menu_items );
-			return true;
-		}
+	$index = sp_admin_find_menu_item_index( $menu_items, $id );
+	if ( false === $index ) {
+		return false;
 	}
-
-	return false;
+	unset( $menu_items[ $index ] );
+	// Re-index the array to avoid gaps.
+	$menu_items = array_values( $menu_items );
+	return true;
 }
 
 /**
@@ -151,57 +163,45 @@ function sp_admin_switch_menu_item( $old_id, $new_id, $new_args, $is_meta = fals
 		$menu_items = &$sp_admin_menu_items;
 	}
 
-	// Find the position of the old menu item.
-	$position = false;
-	foreach ( $menu_items as $index => $menu_item ) {
-		if ( isset( $menu_item['id'] ) && $menu_item['id'] === $old_id ) {
-			$position = $index;
-			break;
-		}
-	}
-
-	// If old item not found, return false.
+	$position = sp_admin_find_menu_item_index( $menu_items, $old_id );
 	if ( false === $position ) {
 		return false;
 	}
 
-	// Prepare the new menu item.
-	$defaults = array(
-		'to'          => '',
-		'label'       => '',
-		'icon'        => null,
-		'badge'       => null,
-		'parent'      => null,
-		'parent_type' => null,
-		'position'    => null,
-	);
-
-	$new_args = wp_parse_args( $new_args, $defaults );
-
-	$new_menu_item = array(
-		'id'          => $new_id,
-		'to'          => $new_args['to'],
-		'label'       => $new_args['label'],
-		'parent_type' => $new_args['parent_type'],
-		'position'    => $new_args['position'],
-	);
-
-	if ( ! empty( $new_args['icon'] ) ) {
-		$new_menu_item['icon'] = $new_args['icon'];
-	}
-
-	if ( array_key_exists( 'badge', $new_args ) && null !== $new_args['badge'] ) {
-		$new_menu_item['badge'] = $new_args['badge'];
-	}
-
-	if ( ! empty( $new_args['parent'] ) ) {
-		$new_menu_item['parent'] = $new_args['parent'];
-	}
-
 	// Replace the old menu item with the new one at the same position.
-	$menu_items[ $position ] = $new_menu_item;
+	$menu_items[ $position ] = sp_admin_build_menu_item( $new_id, $new_args, false );
 
 	return true;
+}
+
+/**
+ * The key of the menu item with an id, or false when there is none.
+ *
+ * @param array  $menu_items Menu items.
+ * @param string $id         Menu item id.
+ * @return int|string|false
+ */
+function sp_admin_find_menu_item_index( array $menu_items, $id ) {
+	foreach ( $menu_items as $index => $menu_item ) {
+		if ( isset( $menu_item['id'] ) && $menu_item['id'] === $id ) {
+			return $index;
+		}
+	}
+	return false;
+}
+
+/**
+ * Sort menu items by position; items without a position go to the end.
+ *
+ * @param array $menu_items Menu items.
+ * @return array
+ */
+function sp_admin_sort_menu_items( array $menu_items ) {
+	usort(
+		$menu_items,
+		static fn ( $a, $b ) => ( $a['position'] ?? PHP_INT_MAX ) <=> ( $b['position'] ?? PHP_INT_MAX )
+	);
+	return $menu_items;
 }
 
 /**
@@ -212,20 +212,7 @@ function sp_admin_switch_menu_item( $old_id, $new_id, $new_args, $is_meta = fals
 function sp_admin_get_admin_menu_items() {
 	global $sp_admin_menu_items;
 
-	// Sort menu items by position (null positions go to the end).
-	$sorted_items = $sp_admin_menu_items;
-	usort(
-		$sorted_items,
-		function ( $a, $b ) {
-			$pos_a = isset( $a['position'] ) ? $a['position'] : PHP_INT_MAX;
-			$pos_b = isset( $b['position'] ) ? $b['position'] : PHP_INT_MAX;
-
-			if ( $pos_a === $pos_b ) {
-				return 0;
-			}
-			return ( $pos_a < $pos_b ) ? -1 : 1;
-		}
-	);
+	$sorted_items = sp_admin_sort_menu_items( $sp_admin_menu_items );
 
 	/**
 	 * Filter the menu items before they are passed to JavaScript.
@@ -248,20 +235,5 @@ function sp_admin_get_admin_menu_items() {
 function sp_admin_get_admin_meta_menu_items() {
 	global $sp_admin_meta_menu_items;
 
-	// Sort meta menu items by position (null positions go to the end).
-	$sorted_items = $sp_admin_meta_menu_items;
-	usort(
-		$sorted_items,
-		function ( $a, $b ) {
-			$pos_a = isset( $a['position'] ) ? $a['position'] : PHP_INT_MAX;
-			$pos_b = isset( $b['position'] ) ? $b['position'] : PHP_INT_MAX;
-
-			if ( $pos_a === $pos_b ) {
-				return 0;
-			}
-			return ( $pos_a < $pos_b ) ? -1 : 1;
-		}
-	);
-
-	return $sorted_items;
+	return sp_admin_sort_menu_items( $sp_admin_meta_menu_items );
 }

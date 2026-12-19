@@ -1,25 +1,22 @@
 import { useDispatch, useSelect } from '@wordpress/data';
 import type { Plugin } from '@wordpress/core-data';
-import {
-	store as coreStore,
-	store as coreDataStore,
-} from '@wordpress/core-data';
+import { store as coreStore } from '@wordpress/core-data';
 import { store as noticesStore } from '@wordpress/notices';
 import { __, sprintf } from '@wordpress/i18n';
 import { useCallback } from '@wordpress/element';
+import { errorMessage } from '@spacepress-admin/admin-toolkit';
 
 const noticeConfig = {
 	type: 'snackbar' as const,
 	id: 'plugin-service-notice',
 };
 
-const getErrorText = ( error: unknown ) =>
-	error &&
-	typeof error === 'object' &&
-	'message' in error &&
-	typeof error.message === 'string'
-		? error.message
-		: __( 'Unknown error occurred', 'spacepress-admin' );
+type NoticeOptions = { suppressNotice?: boolean };
+
+type Notices = {
+	success: ( p: string ) => string;
+	failure: ( p: string, m: string ) => string;
+};
 
 /**
  * The record edits the plugin list can make, each with its own notices.
@@ -103,8 +100,7 @@ const PLUGIN_EDITS = {
 export type PluginEdit = keyof typeof PLUGIN_EDITS;
 
 export default function usePluginService() {
-	const { saveEntityRecord, deleteEntityRecord } =
-		useDispatch( coreDataStore );
+	const { saveEntityRecord, deleteEntityRecord } = useDispatch( coreStore );
 	const { createSuccessNotice, createErrorNotice } =
 		useDispatch( noticesStore );
 
@@ -122,114 +118,125 @@ export default function usePluginService() {
 			} )
 		);
 
-	const deletePlugin = useCallback(
-		async ( plugin: Plugin, opts?: { suppressNotice?: boolean } ) => {
-			try {
-				await deleteEntityRecord(
-					'root',
-					'plugin',
-					plugin.plugin,
-					{},
-					{ throwOnError: true }
-				);
-
-				if ( ! opts?.suppressNotice ) {
-					const successMessage = sprintf(
-						// translators: %(name)s is the plugin name.
-						__( '%(name)s deleted.', 'spacepress-admin' ),
-						{ name: plugin.name }
-					);
-					createSuccessNotice( successMessage, noticeConfig );
-				}
-			} catch ( error ) {
-				if ( opts?.suppressNotice ) {
-					throw error;
-				}
-				const errorMessage = sprintf(
-					// translators: %(p)s is the plugin name, %(m)s is the error message from the API.
-					__( 'Failed to delete %(p)s: %(m)s', 'spacepress-admin' ),
-					{
-						p: plugin.name,
-						m: getErrorText( error ),
-					}
-				);
-				createErrorNotice( errorMessage, noticeConfig );
-			}
-		},
-		[ deleteEntityRecord, createSuccessNotice, createErrorNotice ]
-	);
-
-	const editPlugin = useCallback(
+	/**
+	 * Run a request and report it. With `suppressNotice`, no notice is shown and
+	 * a failure is rethrown for the caller to report.
+	 */
+	const run = useCallback(
 		async (
 			plugin: Plugin,
-			edit: PluginEdit,
-			opts?: { suppressNotice?: boolean }
+			opts: NoticeOptions | undefined,
+			request: () => Promise< unknown >,
+			notices: Notices
 		) => {
-			const { changes, success, failure } = PLUGIN_EDITS[ edit ];
 			try {
-				await saveEntityRecord(
-					'root',
-					'plugin',
-					{ ...plugin, ...changes },
-					{ throwOnError: true }
-				);
-
+				await request();
 				if ( ! opts?.suppressNotice ) {
-					createSuccessNotice( success( plugin.name ), noticeConfig );
-				}
-			} catch ( error ) {
-				if ( opts?.suppressNotice ) {
-					throw error;
-				}
-				createErrorNotice(
-					failure( plugin.name, getErrorText( error ) ),
-					noticeConfig
-				);
-			}
-		},
-		[ saveEntityRecord, createSuccessNotice, createErrorNotice ]
-	);
-
-	const updatePluginVersion = useCallback(
-		async ( plugin: Plugin, opts?: { suppressNotice?: boolean } ) => {
-			try {
-				await saveEntityRecord(
-					'root',
-					'plugin',
-					{ plugin: plugin.plugin, update: true },
-					{ throwOnError: true }
-				);
-
-				if ( ! opts?.suppressNotice ) {
-					const successMessage = sprintf(
-						// translators: %(name)s is the plugin name.
-						__(
-							'%(name)s updated to the latest version.',
-							'spacepress-admin'
-						),
-						{ name: plugin.name }
+					createSuccessNotice(
+						notices.success( plugin.name ),
+						noticeConfig
 					);
-
-					createSuccessNotice( successMessage, noticeConfig );
 				}
 			} catch ( error ) {
 				if ( opts?.suppressNotice ) {
 					throw error;
 				}
 				createErrorNotice(
-					sprintf(
-						// translators: %(p)s is the plugin name, %(m)s is the error message from the API.
-						__( 'Failed to update %(p)s: %(m)s', 'spacepress-admin' ),
-						{
-							p: plugin.name,
-							m: getErrorText( error ),
-						}
+					notices.failure(
+						plugin.name,
+						errorMessage(
+							error,
+							__( 'Unknown error occurred', 'spacepress-admin' )
+						)
 					),
 					noticeConfig
 				);
 			}
 		},
-		[ saveEntityRecord, createSuccessNotice, createErrorNotice ]
+		[ createSuccessNotice, createErrorNotice ]
+	);
+
+	const deletePlugin = useCallback(
+		( plugin: Plugin, opts?: NoticeOptions ) =>
+			run(
+				plugin,
+				opts,
+				() =>
+					deleteEntityRecord(
+						'root',
+						'plugin',
+						plugin.plugin,
+						{},
+						{ throwOnError: true }
+					),
+				{
+					success: ( name ) =>
+						sprintf(
+							// translators: %(name)s is the plugin name.
+							__( '%(name)s deleted.', 'spacepress-admin' ),
+							{ name }
+						),
+					failure: ( p, m ) =>
+						sprintf(
+							// translators: %(p)s is the plugin name, %(m)s is the error message from the API.
+							__( 'Failed to delete %(p)s: %(m)s', 'spacepress-admin' ),
+							{ p, m }
+						),
+				}
+			),
+		[ run, deleteEntityRecord ]
+	);
+
+	const editPlugin = useCallback(
+		( plugin: Plugin, edit: PluginEdit, opts?: NoticeOptions ) => {
+			const { changes, ...notices } = PLUGIN_EDITS[ edit ];
+			return run(
+				plugin,
+				opts,
+				() =>
+					saveEntityRecord(
+						'root',
+						'plugin',
+						{ ...plugin, ...changes },
+						{ throwOnError: true }
+					),
+				notices
+			);
+		},
+		[ run, saveEntityRecord ]
+	);
+
+	const updatePluginVersion = useCallback(
+		( plugin: Plugin, opts?: NoticeOptions ) =>
+			run(
+				plugin,
+				opts,
+				() =>
+					saveEntityRecord(
+						'root',
+						'plugin',
+						{ plugin: plugin.plugin, update: true },
+						{ throwOnError: true }
+					),
+				{
+					success: ( name ) =>
+						sprintf(
+							// translators: %(name)s is the plugin name.
+							__(
+								'%(name)s updated to the latest version.',
+								'spacepress-admin'
+							),
+							{ name }
+						),
+					failure: ( p, m ) =>
+						sprintf(
+							// translators: %(p)s is the plugin name, %(m)s is the error message from the API.
+							__( 'Failed to update %(p)s: %(m)s', 'spacepress-admin' ),
+							{ p, m }
+						),
+				}
+			),
+		[ run, saveEntityRecord ]
 	);
 
 	return {

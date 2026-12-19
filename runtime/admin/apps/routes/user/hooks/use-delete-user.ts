@@ -1,14 +1,36 @@
-import { Icon } from '@wordpress/ui';
 import { store as userDataStore } from '@spacepress-admin/user-data';
 import { __, _n, sprintf } from '@wordpress/i18n';
 import { select as wpSelect, useDispatch, useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 import { store as noticesStore } from '@wordpress/notices';
-import { useCallback, useState, createElement } from '@wordpress/element';
+import { useCallback, useRef, useState } from '@wordpress/element';
 import type { User } from '@wordpress/core-data';
-import { check, close } from '@wordpress/icons';
 import { isInviteUser, getUserDisplayName } from '../utils';
 import type { ExtendedUser } from '../types';
+import { dismissibleSnackbar } from './dismissible-snackbar';
+
+/**
+ * The message of a rejected deletion: the reason itself when it is a string,
+ * then its `message`, then its `data.message` (a REST error body).
+ *
+ * @param reason        The rejection reason.
+ * @param fallback      Message when none of those is set.
+ * @param acceptStrings Whether a string reason is its own message.
+ */
+function rejectionMessage(
+	reason: unknown,
+	fallback: string,
+	acceptStrings = true
+): string {
+	if ( typeof reason === 'string' ) {
+		return acceptStrings ? reason : fallback;
+	}
+	const error = reason as
+		| { message?: string; data?: { message?: string } }
+		| null
+		| undefined;
+	return error?.message || error?.data?.message || fallback;
+}
 
 interface DeleteUserOptions {
 	onSuccess?: () => void;
@@ -51,23 +73,19 @@ export function useDeleteUser( options: DeleteUserOptions = {} ) {
 	// Composite: busy if either regular users or invites are being deleted
 	const isBusy = isDeletingRegularUsers || isDeletingInvites;
 
-	// Get author users for post reassignment
+	// Get author users for post reassignment. Keyed on the ids, not the
+	// array, so a caller's new array with the same ids does not rerun it.
+	const exclude = options.excludeUserIds?.join( ',' );
+	// Callers pass new callbacks on every render; read the latest ones when a
+	// deletion settles instead of rebuilding deleteUsers.
+	const callbacksRef = useRef( options );
+	callbacksRef.current = options;
 	const authorUsers = useSelect(
-		( select ) => {
-			if (
-				! options.excludeUserIds ||
-				options.excludeUserIds.length === 0
-			) {
-				return select( coreStore ).getUsers( {
-					who: 'authors',
-				} );
-			}
-			return select( coreStore ).getUsers( {
-				who: 'authors',
-				exclude: options.excludeUserIds.join( ',' ),
-			} );
-		},
-		[ options.excludeUserIds ]
+		( select ) =>
+			select( coreStore ).getUsers(
+				exclude ? { who: 'authors', exclude } : { who: 'authors' }
+			),
+		[ exclude ]
 	);
 	const reassignToUserId = authorUsers?.[ 0 ]?.id;
 
@@ -89,25 +107,19 @@ export function useDeleteUser( options: DeleteUserOptions = {} ) {
 			}
 
 			try {
-				const promises: Promise< unknown >[] = [];
-
-				// Delete regular users via entity record
-				if ( regularUsers.length > 0 ) {
-					promises.push(
-						...regularUsers.map( ( user: User ) =>
-							deleteEntityRecord(
-								'root',
-								'user',
-								user.id.toString(),
-								{
-									reassign: reassignToUserId,
-									force: true,
-								},
-								{ throwOnError: true }
-							)
+				const promises: Promise< unknown >[] = regularUsers.map(
+					( user: User ) =>
+						deleteEntityRecord(
+							'root',
+							'user',
+							user.id.toString(),
+							{
+								reassign: reassignToUserId,
+								force: true,
+							},
+							{ throwOnError: true }
 						)
-					);
-				}
+				);
 
 				// Delete invite users via user data store
 				if ( inviteUsers.length > 0 ) {
@@ -120,14 +132,12 @@ export function useDeleteUser( options: DeleteUserOptions = {} ) {
 					}
 				}
 
-				const promiseResult = await Promise.allSettled( promises );
+				const rejected = ( await Promise.allSettled( promises ) ).filter(
+					( result ): result is PromiseRejectedResult =>
+						result.status === 'rejected'
+				);
 
-				// If all the promises were fulfilled with success.
-				if (
-					promiseResult.every(
-						( { status } ) => status === 'fulfilled'
-					)
-				) {
+				if ( rejected.length === 0 ) {
 					const successMessage =
 						usersArray.length === 1
 							? sprintf(
@@ -146,103 +156,39 @@ export function useDeleteUser( options: DeleteUserOptions = {} ) {
 									usersArray.length
 							  );
 
-					const noticeId = 'delete-user-success-notice';
-					void createSuccessNotice( successMessage, {
-						type: 'snackbar',
-						id: noticeId,
-						icon: createElement( Icon, {
-							icon: check,
-							size: 24,
-							fill: 'white',
-							style: { position: 'relative', top: '2px' },
-						} ),
-						actions: [
-							{
-								label: createElement( Icon, {
-									icon: close,
-									size: 16,
-									fill: 'white',
-									style: {
-										position: 'relative',
-										top: '2px',
-									},
-								} ),
-								onClick: () => removeNotice( noticeId ),
-							},
-						],
-					} );
-				} else {
-					// Extract error messages from rejected promises
-					/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument -- PromiseRejectedResult.reason is typed as any */
-					const errors = promiseResult
-						.filter(
-							( result ): result is PromiseRejectedResult =>
-								result.status === 'rejected'
+					void createSuccessNotice(
+						successMessage,
+						dismissibleSnackbar(
+							'delete-user-success-notice',
+							removeNotice
 						)
-						.map( ( result ) => {
-							const error = result.reason;
-							// Extract message from different error formats
-							if ( typeof error === 'string' ) {
-								return error;
-							}
-							if ( error?.message ) {
-								return error.message;
-							}
-							if ( error?.data?.message ) {
-								return error.data.message;
-							}
-							return __( 'Unknown error', 'spacepress-admin' );
-						} );
-
-					const errorMessage =
-						errors.length > 0
-							? errors[ 0 ]
-							: __(
-									'An error occurred while deleting users.',
-									'spacepress-admin'
-							  );
-					void createErrorNotice( errorMessage, {
-						type: 'snackbar',
-					} );
-					/* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument */
-				}
-
-				if (
-					promiseResult.every(
-						( { status } ) => status === 'fulfilled'
-					)
-				) {
-					if ( options.onSuccess ) {
-						options.onSuccess();
-					}
-				} else if (
-					promiseResult.some(
-						( { status } ) => status === 'rejected'
-					)
-				) {
-					// Extract the first error for the callback
-					const firstError = promiseResult.find(
-						( result ): result is PromiseRejectedResult =>
-							result.status === 'rejected'
 					);
-					/* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-argument -- Pre-existing: firstError.reason is typed as any */
-					const error =
-						firstError?.reason instanceof Error
-							? firstError.reason
-							: new Error(
-									firstError?.reason?.message ||
-										firstError?.reason?.data?.message ||
-										__(
-											'Some users failed to delete',
-											'spacepress-admin'
-										)
-							  );
-					/* eslint-enable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-argument */
-
-					if ( options.onError ) {
-						options.onError( error );
-					}
+					callbacksRef.current.onSuccess?.();
+					return;
 				}
+
+				const firstReason: unknown = rejected[ 0 ].reason;
+				void createErrorNotice(
+					rejectionMessage(
+						firstReason,
+						__( 'Unknown error', 'spacepress-admin' )
+					),
+					{ type: 'snackbar' }
+				);
+				callbacksRef.current.onError?.(
+					firstReason instanceof Error
+						? firstReason
+						: new Error(
+								rejectionMessage(
+									firstReason,
+									__(
+										'Some users failed to delete',
+										'spacepress-admin'
+									),
+									false
+								)
+						  )
+				);
 			} finally {
 				if ( regularUsers.length > 0 ) {
 					setIsDeletingRegularUsers( false );
@@ -255,7 +201,6 @@ export function useDeleteUser( options: DeleteUserOptions = {} ) {
 			deleteEntityRecord,
 			deleteInvites,
 			reassignToUserId,
-			options,
 			removeNotice,
 		]
 	);

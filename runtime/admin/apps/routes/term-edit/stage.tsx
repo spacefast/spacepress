@@ -1,5 +1,9 @@
 import { useParams, useNavigate } from '@wordpress/route';
-import { Page, type PageActionConfig } from '@spacepress-admin/admin-toolkit';
+import {
+	errorMessage,
+	Page,
+	type PageActionConfig,
+} from '@spacepress-admin/admin-toolkit';
 import { useViewConfig } from '@spacepress-admin/views';
 import { useTaxonomyTermFields } from '@spacepress-admin/fields-next';
 import {
@@ -23,11 +27,7 @@ import { store as noticesStore } from '@wordpress/notices';
 import { useTrack } from '@spacepress-admin/telemetry';
 import { viewTermAction } from '../term-list/actions/view-term';
 import { useDeleteTermAction } from '../term-list/actions/delete-term';
-
-const DEFAULT_FORM: Form = {
-	layout: { type: 'regular' },
-	fields: [ 'name', 'description', 'slug' ],
-};
+import { resolveTermForm } from '../term-list/view-utils';
 
 export default function TermEditStage() {
 	const {
@@ -80,19 +80,10 @@ export default function TermEditStage() {
 		useDispatch( noticesStore );
 	const fields = useTaxonomyTermFields( taxonomy );
 
-	const form = useMemo< Form >( () => {
-		const layout = editForm?.layout ?? DEFAULT_FORM.layout;
-		const formFields =
-			editForm?.fields && editForm.fields.length > 0
-				? editForm.fields
-				: DEFAULT_FORM.fields;
-
-		return {
-			...DEFAULT_FORM,
-			layout,
-			fields: formFields,
-		};
-	}, [ editForm ] );
+	const form = useMemo< Form >(
+		() => resolveTermForm( editForm ),
+		[ editForm ]
+	);
 
 	const { validity, isValid } = useFormValidity(
 		mergedRecord as Updatable< Term > | undefined,
@@ -123,13 +114,9 @@ export default function TermEditStage() {
 	const handleSaveError = useCallback(
 		( error: unknown ) => {
 			track.buttonError( 'save', error );
-			const message =
-				typeof error === 'object' &&
-				error !== null &&
-				'message' in error &&
-				typeof error.message === 'string'
-					? decodeEntities( error.message )
-					: __( 'Could not save term.', 'spacepress-admin' );
+			const message = decodeEntities(
+				errorMessage( error, __( 'Could not save term.', 'spacepress-admin' ) )
+			);
 
 			createErrorNotice( message, {
 				type: 'snackbar',
@@ -162,7 +149,7 @@ export default function TermEditStage() {
 		return actions;
 	}, [ deleteTermAction, canDelete, navigate, taxonomyListPath ] );
 
-	if ( ! taxonomyObject || isLoading || ! mergedRecord ) {
+	if ( ! taxonomyObject || isLoading ) {
 		return null;
 	}
 
@@ -173,7 +160,7 @@ export default function TermEditStage() {
 	const breadcrumbsItems = [
 		{
 			label: taxonomyLabel,
-			to: `/types/${ type }/taxonomies/${ taxonomy }`,
+			to: taxonomyListPath,
 		},
 		{
 			label: decodeEntities( breadcrumbTermName ?? '' ),

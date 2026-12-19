@@ -21,11 +21,7 @@ import { decodeEntities } from '@wordpress/html-entities';
 import { __, sprintf } from '@wordpress/i18n';
 import { Notice } from '@wordpress/components';
 import { store as noticesStore } from '@wordpress/notices';
-
-const DEFAULT_FORM: Form = {
-	layout: { type: 'regular' },
-	fields: [ 'name', 'description', 'slug' ],
-};
+import { resolveTermForm } from '../term-list/view-utils';
 
 export default function TermAddStage() {
 	const navigate = useNavigate();
@@ -53,19 +49,10 @@ export default function TermAddStage() {
 	const [ errorMessage, setErrorMessage ] = useState< string | undefined >();
 	const [ isSaving, setIsSaving ] = useState( false );
 
-	const form = useMemo< Form >( () => {
-		const layout = addForm?.layout ?? DEFAULT_FORM.layout;
-		const formFields =
-			addForm?.fields && addForm.fields.length > 0
-				? addForm.fields
-				: DEFAULT_FORM.fields;
-
-		return {
-			...DEFAULT_FORM,
-			layout,
-			fields: formFields,
-		};
-	}, [ addForm ] );
+	const form = useMemo< Form >(
+		() => resolveTermForm( addForm ),
+		[ addForm ]
+	);
 
 	const typedFields = useMemo(
 		() => ( fields ?? [] ) as Field< Updatable< Term > >[],

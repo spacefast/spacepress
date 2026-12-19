@@ -1,11 +1,15 @@
 import { Link, useParams, useSearch } from '@wordpress/route';
-import { Page } from '@spacepress-admin/admin-toolkit';
+import {
+	Page,
+	saveButtonLabel,
+	useSaveStatus,
+} from '@spacepress-admin/admin-toolkit';
 import { Button, IconButton } from '@wordpress/ui';
 import { usePostFields } from '@spacepress-admin/fields-next';
 import { __ } from '@wordpress/i18n';
 import { useDispatch, useRegistry, useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
-import { useEffect, useState, useMemo } from '@wordpress/element';
+import { useMemo } from '@wordpress/element';
 import { DataForm } from '@spacepress-admin/dataviews';
 import { Notice } from '@wordpress/components';
 import type {
@@ -25,15 +29,9 @@ function SaveButton( {
 	isSuccess: boolean | undefined;
 	isDirty: boolean;
 } ) {
-	let saveButtonLabel: string = __( 'Save', 'spacepress-admin' );
-	if ( isSaving ) {
-		saveButtonLabel = __( 'Saving…', 'spacepress-admin' );
-	} else if ( isSuccess && ! isDirty ) {
-		saveButtonLabel = __( 'Saved!', 'spacepress-admin' );
-	}
 	return (
 		<Button type="submit" disabled={ ! isDirty }>
-			{ saveButtonLabel }
+			{ saveButtonLabel( isSaving, isSuccess, isDirty ) }
 		</Button>
 	);
 }
@@ -80,14 +78,7 @@ function SingleEdit( {
 
 	const { saveEditedEntityRecord, editEntityRecord } =
 		useDispatch( coreStore );
-	const [ errorMessage, setErrorMessage ] = useState< string | undefined >();
-	const [ isSuccess, setIsSuccess ] = useState< true | undefined >();
-
-	useEffect( () => {
-		if ( isDirty ) {
-			setIsSuccess( undefined );
-		}
-	}, [ isDirty ] );
+	const { errorMessage, isSuccess, submit } = useSaveStatus( isDirty );
 
 	if ( ! data || isPostFieldsLoading ) {
 		return null;
@@ -95,25 +86,10 @@ function SingleEdit( {
 
 	async function onSubmit( event: React.FormEvent< HTMLFormElement > ) {
 		event.preventDefault();
-
-		try {
-			const result = await saveEditedEntityRecord(
-				'postType',
-				postType,
-				postId
-			);
-			// saveEntityRecord does not throw when the REST API errors.
-			if ( ! result ) {
-				throw new Error( 'Failed to save post' );
-			}
-		} catch ( error ) {
-			if ( error instanceof Error ) {
-				setErrorMessage( error.message );
-			}
-			return;
-		}
-
-		setIsSuccess( true );
+		await submit(
+			() => saveEditedEntityRecord( 'postType', postType, postId ),
+			'Failed to save post'
+		);
 	}
 
 	return (
@@ -216,14 +192,7 @@ function BulkEdit( {
 	const registry = useRegistry();
 	const { saveEditedEntityRecord, editEntityRecord } =
 		useDispatch( coreStore );
-	const [ errorMessage, setErrorMessage ] = useState< string | undefined >();
-	const [ isSuccess, setIsSuccess ] = useState< true | undefined >();
-
-	useEffect( () => {
-		if ( isDirty ) {
-			setIsSuccess( undefined );
-		}
-	}, [ isDirty ] );
+	const { errorMessage, isSuccess, submit } = useSaveStatus( isDirty );
 
 	const mappedFields = useMemo( () => {
 		return fields
@@ -256,27 +225,17 @@ function BulkEdit( {
 
 	async function onSubmit( event: React.FormEvent< HTMLFormElement > ) {
 		event.preventDefault();
-
-		try {
-			const results = await Promise.all(
-				postIds.map( ( postId ) =>
-					saveEditedEntityRecord( 'postType', postType, postId )
-				)
-			);
-			// saveEntityRecord does not throw when the REST API errors.
-			for ( const result of results ) {
-				if ( ! result ) {
-					throw new Error( 'Failed to save post' );
-				}
-			}
-		} catch ( error ) {
-			if ( error instanceof Error ) {
-				setErrorMessage( error.message );
-			}
-			return;
-		}
-
-		setIsSuccess( true );
+		await submit(
+			async () =>
+				(
+					await Promise.all(
+						postIds.map( ( postId ) =>
+							saveEditedEntityRecord( 'postType', postType, postId )
+						)
+					)
+				).every( Boolean ),
+			'Failed to save post'
+		);
 	}
 
 	return (

@@ -87,9 +87,8 @@ function sp_admin_initial_route( $request_uri = null, $p_param = null ) {
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- parsed into path/query, never printed.
 		$request_uri = wp_unslash( $_SERVER['REQUEST_URI'] ?? '' );
 	}
-	$below = function_exists( 'sp_admin_route_below' ) && function_exists( 'sp_admin_url' )
-		? sp_admin_route_below( (string) wp_parse_url( $request_uri, PHP_URL_PATH ), sp_admin_url( '/' ) )
-		: null;
+	$mount = sp_admin_url( '/' );
+	$below = sp_admin_route_below( (string) wp_parse_url( $request_uri, PHP_URL_PATH ), $mount );
 
 	$raw_path     = '/';
 	$query_string = '';
@@ -103,13 +102,8 @@ function sp_admin_initial_route( $request_uri = null, $p_param = null ) {
 		}
 		if ( '' !== $p_param ) {
 			$raw_path     = (string) ( wp_parse_url( $p_param, PHP_URL_PATH ) ?? '/' );
+			$raw_path     = sp_admin_route_below( $raw_path, $mount ) ?? $raw_path;
 			$query_string = (string) ( wp_parse_url( $p_param, PHP_URL_QUERY ) ?? '' );
-			if ( function_exists( 'sp_admin_route_below' ) && function_exists( 'sp_admin_url' ) ) {
-				$p_below = sp_admin_route_below( $raw_path, sp_admin_url( '/' ) );
-				if ( null !== $p_below ) {
-					$raw_path = $p_below;
-				}
-			}
 		}
 	}
 

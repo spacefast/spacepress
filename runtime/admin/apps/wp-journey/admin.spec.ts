@@ -1,17 +1,5 @@
 import { test, expect, type FrameLocator, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { adminAt, adminRoute, submitSignIn } from './sign-in';
-const harness = JSON.parse(
-	readFileSync(
-		process.env.SP_WP_HARNESS ??
-			fileURLToPath(
-				new URL('../../../../tests/wp/.harness.json', import.meta.url)
-			),
-		'utf8'
-	)
-);
-const site: string = harness.url;
+import { adminAt, adminRoute, authHeaders, harness, site, submitSignIn } from './sign-in';
 const subdir = new URL(site).pathname !== '/';
 async function login(page: Page, role: 'admin' | 'editor' | 'subscriber') {
 	await page.goto(`${site}/wp-admin/new/`);
@@ -280,7 +268,7 @@ if (!subdir) {
 	test('shared control colors and sizing reach nested themes, menus and dialogs', async ({ page, request }) => {
 		const title = `Theme journey ${Date.now()}`;
 		const event = await request.post(`${site}/wp-json/spacepress/v1/events`, {
-			headers: { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` },
+			headers: authHeaders('admin'),
 			data: { title },
 		});
 		expect(event.status(), await event.text()).toBe(201);
@@ -396,7 +384,7 @@ if (!subdir) {
 		const errors: string[] = [];
 		page.on('pageerror', (e) => errors.push(e.message));
 		const adminHeaders = {
-			Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}`,
+			...authHeaders('admin'),
 		};
 		const authorName = `Browser author ${Date.now()}`;
 		const author = await request.post(`${site}/wp-json/spacepress/v1/authors`, {
@@ -489,7 +477,7 @@ if (!subdir) {
 			path: test.info().outputPath('native-editor.png'),
 		});
 		const headers = {
-			Authorization: `Basic ${Buffer.from(`editor:${harness.users.editor.appPassword}`).toString('base64')}`,
+			...authHeaders('editor'),
 		};
 		const persisted = await request.get(`${site}/wp-json/spacepress/v1/posts/${id}`, {
 			headers,
@@ -596,7 +584,7 @@ if (!subdir) {
 		const errors: string[] = [];
 		page.on('pageerror', (e) => errors.push(e.message));
 		const adminHeaders = {
-			Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}`,
+			...authHeaders('admin'),
 		};
 		await login(page, 'admin');
 		// Invalid JSON is an unsaved draft even when core-data has no edits.
@@ -742,7 +730,7 @@ if (!subdir) {
 		const postTitle = `Read-only browser ${Date.now()}`;
 		const seeded = await request.post(`${site}/wp-json/spacepress/v1/posts`, {
 			headers: {
-				Authorization: `Basic ${Buffer.from(`editor:${harness.users.editor.appPassword}`).toString('base64')}`,
+				...authHeaders('editor'),
 			},
 			data: { title: postTitle, status: 'published' },
 		});
@@ -751,7 +739,7 @@ if (!subdir) {
 		const title = `Readable dossier ${Date.now()}`;
 		const dossier = await request.post(`${site}/wp-json/spacepress/v1/dossier`, {
 			headers: {
-				Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}`,
+				...authHeaders('admin'),
 			},
 			data: { title, body: '<p>Private original body</p>' },
 		});
@@ -759,7 +747,7 @@ if (!subdir) {
 		const dossierId = (await dossier.json()).data.id;
 		const claimTitle = `Readable foreign claim ${Date.now()}`;
 		const claim = await request.post(`${site}/wp-json/spacepress/v1/claims`, {
-			headers: { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` },
+			headers: authHeaders('admin'),
 			data: { title: claimTitle, ownerId: harness.users.admin.id, meta: {} },
 		});
 		expect(claim.status(), await claim.text()).toBe(201);
@@ -797,7 +785,7 @@ if (!subdir) {
 		await page.getByRole('button', { name: 'Save changes', exact: true }).click();
 		await expect(page.locator('.sp-ui-notice, .components-notice__content').getByText('Saved.', { exact: true })).toBeVisible();
 		const readback = await request.get(`${site}/wp-json/spacepress/v1/dossier/${dossierId}`, {
-			headers: { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` },
+			headers: authHeaders('admin'),
 		});
 		expect((await readback.json()).data).toMatchObject({ title: `${title} edited`, body: '<p>Private original body</p>' });
 		await page.goto(`${site}/wp-admin/new/collections/claims`);
@@ -810,13 +798,13 @@ if (!subdir) {
 		await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(claimTitle);
 		await page.screenshot({ path: test.info().outputPath('readable-rule-record.png'), animations: 'disabled' });
 		const denied = await request.patch(`${site}/wp-json/spacepress/v1/claims/${claimId}`, {
-			headers: { Authorization: `Basic ${Buffer.from(`editor:${harness.users.editor.appPassword}`).toString('base64')}` },
+			headers: authHeaders('editor'),
 			data: { title: 'Forbidden update' },
 		});
 		// Row-filtered updates conceal rows outside the caller's update scope.
 		expect(denied.status()).toBe(404);
 		const claimReadback = await request.get(`${site}/wp-json/spacepress/v1/claims/${claimId}`, {
-			headers: { Authorization: `Basic ${Buffer.from(`editor:${harness.users.editor.appPassword}`).toString('base64')}` },
+			headers: authHeaders('editor'),
 		});
 		expect(claimReadback.status()).toBe(200);
 		expect((await claimReadback.json()).data.title).toBe(claimTitle);
@@ -827,7 +815,7 @@ if (!subdir) {
 	}) => {
 		await login(page, 'editor');
 		const headers = {
-			Authorization: `Basic ${Buffer.from(`editor:${harness.users.editor.appPassword}`).toString('base64')}`,
+			...authHeaders('editor'),
 		};
 		// One to three readable globals are links directly under Site; a Globals group appears only for four or more.
 		await page
@@ -999,7 +987,7 @@ if (!subdir) {
 	});
 
 test('an editor sees a byline fallback for a draft whose writer is no longer assignable', async ({ page, request }) => {
-    const headers = { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` };
+    const headers = authHeaders('admin');
     const author = harness.users.subscriber.id;
     const title = `Restricted byline ${Date.now()}`;
     const draft = await request.post(`${site}/wp-json/wp/v2/posts`, {
@@ -1023,7 +1011,7 @@ test('an editor sees a byline fallback for a draft whose writer is no longer ass
 
 test('editing a page from its layout preview shows the document and preserves the preview preference', async ({ page, request }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    const headers = { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` };
+    const headers = authHeaders('admin');
     const title = `Journal page ${Date.now()}`;
     const body = 'The harbor at sunrise';
     const created = await request.post(`${site}/wp-json/wp/v2/pages`, {
@@ -1085,7 +1073,7 @@ test('restored native WordPress routes persist settings and published content an
     test.setTimeout(180_000);
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
-    const headers = { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` };
+    const headers = authHeaders('admin');
     const title = `Native editor ${Date.now()}`;
     const created = await request.post(`${site}/wp-json/wp/v2/posts`, {
         headers, data: { title, content: '<p>Native WordPress public body</p>', status: 'publish' },
@@ -1338,7 +1326,7 @@ test('restored native WordPress routes persist settings and published content an
     await expect(page.frameLocator('iframe[title="Classic admin page"]').locator('#blogdescription')).toHaveValue(description);
     await page.screenshot({ path: test.info().outputPath('native-classic-admin.png') });
 
-    const subscriber = { Authorization: `Basic ${Buffer.from(`subscriber:${harness.users.subscriber.appPassword}`).toString('base64')}` };
+    const subscriber = authHeaders('subscriber');
     const denied = await request.post(`${site}/wp-json/wp/v2/settings`, { headers: subscriber, data: { description: 'Unauthorized' } });
     expect(denied.status()).toBe(403);
     const afterDenial = await request.get(`${site}/wp-json/wp/v2/settings`, { headers });

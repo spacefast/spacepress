@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { buildFrontend, rebuildFrontend, serveFrontend } from '../src/index.mjs';
+import { serveWordPress } from './helpers.mjs';
+
+const command = fileURLToPath(new URL('../bin/spacepress-frontend.mjs', import.meta.url));
 
 async function fixture(t) {
   const project = await mkdtemp(fileURLToPath(new URL('../test/.frontend-', import.meta.url)));
@@ -133,7 +135,6 @@ test('a build stopped before it cleaned up does not block the next one', async (
   // Builds that start together over one stale lock: one runs at a time, and every build either
   // finishes or is refused while another runs. None removes a lock another one holds.
   await writeFile(lock, `${exited.pid}\n`);
-  const command = fileURLToPath(new URL('../bin/spacepress-frontend.mjs', import.meta.url));
   const results = await Promise.all(Array.from({ length: 4 }, async () => {
     const child = spawn(process.execPath, [command, root], { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
@@ -225,7 +226,6 @@ test('CLI and API infer configured app directory when dir is omitted, and honor 
     path.join(root, 'spacepress.config.ts'),
     '// dir: "commented"\nimport { defineConfig } from "spacepress";\nexport default defineConfig({ name: "cms", "dir": "cms" });\n',
   );
-  const command = fileURLToPath(new URL('../bin/spacepress-frontend.mjs', import.meta.url));
   execFileSync(process.execPath, [command, root]);
   assert.match(await readFile(path.join(root, 'cms/_generated/frontend.ts'), 'utf8'), /\/spacepress-assets\/entrypoints\/main-/);
   await assert.rejects(readFile(path.join(root, 'sp/_generated/frontend.ts')), { code: 'ENOENT' });
@@ -285,23 +285,6 @@ test('dir "." anchors Vite fs.deny to root/dist without blocking node_modules/*/
   assert.equal(allowed.status, 200, 'node_modules/*/dist/ must remain accessible under dir "."');
   assert.match(await allowed.text(), /ok\s*=\s*42/);
 });
-
-async function serveWordPress(t, root) {
-  const runner = fileURLToPath(new URL('../../../tests/php/wp.php', import.meta.url));
-  const child = spawn('php', [runner, 'serve', path.join(root, 'sp/dist/wp-content')], {
-    env: { ...process.env, SP_WP_THEMES: '1' },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  t.after(() => child.kill('SIGTERM'));
-  const reader = createInterface({ input: child.stdout });
-  const [line] = await Promise.race([
-    once(reader, 'line'),
-    once(child, 'exit').then(([code]) => { throw new Error(`WordPress fixture exited with ${code}`); }),
-  ]);
-  reader.close();
-  const { url } = JSON.parse(line);
-  return url;
-}
 
 test('serves frontend assets only on the route that uses them', { skip: !process.env.SP_BIN }, async (t) => {
   await t.test('page imports share layout modules and keep function metadata', async (t) => {
@@ -375,7 +358,6 @@ test('serves frontend assets only on the route that uses them', { skip: !process
   await symlink(fileURLToPath(new URL('../', import.meta.url)), path.join(root, 'node_modules/@spacepress/frontend'), 'junction');
   await file('browser/index.ts', 'import "./site.css"; document.title = "Browser entry";');
 
-  const command = fileURLToPath(new URL('../bin/spacepress-frontend.mjs', import.meta.url));
   execFileSync(process.execPath, [command, root]);
   execFileSync(process.env.SP_BIN, ['build', root]);
   const pageFile = 'sp/app/(site)/page.tsx';

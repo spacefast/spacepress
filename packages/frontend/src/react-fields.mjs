@@ -7,62 +7,72 @@ export function reactFields() {
   return {
     name: 'spacepress:react-fields',
     enforce: 'pre',
-    resolveId(id) {
-      if (id === context) return '\0' + id;
+    // Filters let Rolldown skip the JavaScript call for every module these hooks ignore.
+    resolveId: {
+      filter: { id: /^virtual:spacepress\/fields$/ },
+      handler(id) {
+        if (id === context) return '\0' + id;
+      },
     },
-    load(id) {
-      if (id === '\0' + context) return `
-        import { createContext, createElement, useContext } from 'react';
-        export const Fields = createContext(undefined);
-        export function useFields(component) {
-          const value = useContext(Fields);
-          return value?.component === component ? value?.resolve : undefined;
-        }
-        // Scope each child separately. Repeating the same component with
-        // different props must never write through another instance's path.
-        export function childFields(parent, bindings, child) {
-          if (!parent) return child;
-          const resolve = ([key, ...rest], kind) => {
-            const prefix = bindings[key];
-            return Array.isArray(prefix) ? parent([...prefix, ...rest], kind) : undefined;
-          };
-          const value = { component: child.type, resolve };
-          return createElement(Fields.Provider, { value, key: child.key }, child);
-        }
-      `;
+    load: {
+      filter: { id: /^\0virtual:spacepress\/fields$/ },
+      handler(id) {
+        if (id === '\0' + context) return `
+          import { createContext, createElement, useContext } from 'react';
+          export const Fields = createContext(undefined);
+          export function useFields(component) {
+            const value = useContext(Fields);
+            return value?.component === component ? value?.resolve : undefined;
+          }
+          // Scope each child separately. Repeating the same component with
+          // different props must never write through another instance's path.
+          export function childFields(parent, bindings, child) {
+            if (!parent) return child;
+            const resolve = ([key, ...rest], kind) => {
+              const prefix = bindings[key];
+              return Array.isArray(prefix) ? parent([...prefix, ...rest], kind) : undefined;
+            };
+            const value = { component: child.type, resolve };
+            return createElement(Fields.Provider, { value, key: child.key }, child);
+          }
+        `;
+      },
     },
-    async transform(source, id) {
-      const match = /\?sp-editor=([^&]+)$/.exec(id);
-      if (!match) return;
-      const name = decodeURIComponent(match[1]);
-      const { transformSync } = await import('@babel/core');
-      const options = {
-        babelrc: false,
-        configFile: false,
-        parserOpts: { plugins: ['typescript', 'jsx'] },
-        plugins: [({ types: t }) => ({
-          visitor: {
-            ExportDefaultDeclaration(path) {
-              if (name === 'default') instrument(t, path.get('declaration'));
-            },
-            ExportNamedDeclaration(path) {
-              const declared = path.get('declaration');
-              if (declared.isFunctionDeclaration() && declared.node.id.name === name) instrument(t, declared);
-              if (declared.isVariableDeclaration()) {
-                for (const variable of declared.get('declarations')) {
-                  if (variable.get('id').isIdentifier({ name })) instrument(t, variable.get('init'));
+    transform: {
+      filter: { id: /\?sp-editor=[^&]+$/ },
+      async handler(source, id) {
+        const match = /\?sp-editor=([^&]+)$/.exec(id);
+        if (!match) return;
+        const name = decodeURIComponent(match[1]);
+        const { transformSync } = await import('@babel/core');
+        const options = {
+          babelrc: false,
+          configFile: false,
+          parserOpts: { plugins: ['typescript', 'jsx'] },
+          plugins: [({ types: t }) => ({
+            visitor: {
+              ExportDefaultDeclaration(path) {
+                if (name === 'default') instrument(t, path.get('declaration'));
+              },
+              ExportNamedDeclaration(path) {
+                const declared = path.get('declaration');
+                if (declared.isFunctionDeclaration() && declared.node.id.name === name) instrument(t, declared);
+                if (declared.isVariableDeclaration()) {
+                  for (const variable of declared.get('declarations')) {
+                    if (variable.get('id').isIdentifier({ name })) instrument(t, variable.get('init'));
+                  }
                 }
-              }
+              },
             },
-          },
-        })],
-      };
-      try {
-        return { code: transformSync(source, options).code, map: null };
-      } catch (error) {
-        if (error.code !== 'BABEL_PARSE_ERROR') throw error;
-        this.warn(`Could not infer inline fields for ${name}. Use the component inspector.`);
-      }
+          })],
+        };
+        try {
+          return { code: transformSync(source, options).code, map: null };
+        } catch (error) {
+          if (error.code !== 'BABEL_PARSE_ERROR') throw error;
+          this.warn(`Could not infer inline fields for ${name}. Use the component inspector.`);
+        }
+      },
     },
   };
 }
@@ -109,6 +119,10 @@ function instrument(t, component, name, seen = new Set()) {
 
   function resolve(segments, kind) {
     return t.optionalCallExpression(field, [address(segments), t.stringLiteral(kind)], true);
+  }
+
+  function attribute(key, expression) {
+    return t.jsxAttribute(t.jsxIdentifier(key), t.jsxExpressionContainer(expression));
   }
 
   // Follow explicit prop forwarding through local components, including
@@ -182,13 +196,12 @@ function instrument(t, component, name, seen = new Set()) {
         if (!/^[a-z]/.test(tag)) return;
 
         function tabIndex(segments, kind) {
-          const index = t.conditionalExpression(resolve(segments, kind), t.numericLiteral(0), t.unaryExpression('void', t.numericLiteral(0)));
-          return t.jsxAttribute(t.jsxIdentifier('tabIndex'), t.jsxExpressionContainer(index));
+          return attribute('tabIndex', t.conditionalExpression(resolve(segments, kind), t.numericLiteral(0), t.unaryExpression('void', t.numericLiteral(0))));
         }
         function mark(key, segments, kind) {
           if (!segments?.length || attributes.some((a) => t.isJSXAttribute(a) && a.name.name === key)) return;
           marked = true;
-          attributes.push(t.jsxAttribute(t.jsxIdentifier(key), t.jsxExpressionContainer(resolve(segments, kind))));
+          attributes.push(attribute(key, resolve(segments, kind)));
           if ((kind === 'text' || kind === 'media') &&
               !attributes.some((a) => t.isJSXSpreadAttribute(a) || a.name.name === 'tabIndex')) {
             attributes.push(tabIndex(segments, kind));
@@ -220,8 +233,8 @@ function instrument(t, component, name, seen = new Set()) {
             // Editing a prop in "Hello {name}!" must preserve the surrounding text.
             marked = true;
             const span = t.jsxIdentifier('span');
-            const attr = t.jsxAttribute(t.jsxIdentifier('data-sp-edit'), t.jsxExpressionContainer(resolve(segments, 'text')));
-            const wrapped = t.jsxElement(t.jsxOpeningElement(span, [attr, tabIndex(segments, 'text')]), t.jsxClosingElement(span), [t.jsxExpressionContainer(child.expression)]);
+            const attrs = [attribute('data-sp-edit', resolve(segments, 'text')), tabIndex(segments, 'text')];
+            const wrapped = t.jsxElement(t.jsxOpeningElement(span, attrs), t.jsxClosingElement(span), [t.jsxExpressionContainer(child.expression)]);
             child.expression = t.conditionalExpression(resolve(segments, 'text'), wrapped, child.expression);
           }
         }

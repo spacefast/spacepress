@@ -303,6 +303,7 @@ final class BlockTemplates {
 		$_wp_current_template_content = $template->content;
 		self::$token                  = '<!-- spacepress-page-' . bin2hex( random_bytes( 8 ) ) . ' -->';
 		self::$placed                 = false;
+		$restore_preloads             = \SpacePress\Assets::preload_checkpoint();
 		try {
 			$html = get_the_block_template_html();
 		} finally {
@@ -318,6 +319,7 @@ final class BlockTemplates {
 		if ( false === $at ) {
 			// The page block didn't render where the template placed it (a filter removed it, a
 			// pattern hid it): the caller renders elsewhere rather than drop the page.
+			$restore_preloads();
 			error_log( 'SpacePress: the block template "' . $template->slug . '" rendered no Page content block; the page renders without it' );
 			return null;
 		}

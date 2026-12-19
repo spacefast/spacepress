@@ -345,7 +345,29 @@ $out['template without page'] = array(
 // enqueued, and its head tags print once. When sp-page loses it too, SpacePress's own document.
 $placed = "<!-- wp:paragraph --><p>Dropped render</p><!-- /wp:paragraph -->\n<!-- wp:search {\"buttonPosition\":\"button-only\"} /-->\n<!-- wp:sp/page /-->";
 fetch( "$url/wp-json/wp/v2/templates/$stylesheet//sp-blank", 'POST', $admin, json_encode( array( 'content' => $placed ) ) );
-file_put_contents( $site->dir . '/content/mu-plugins/drop-page.php', "<?php add_filter('render_block_sp/page', static fn (string \$html): string => isset(\$_GET['drop']) && (\$_GET['drop'] === 'all' || !str_contains((string) (\$GLOBALS['_wp_current_template_id'] ?? ''), 'sp-page')) ? '' : \$html);" );
+$drop_page = <<<'PHP'
+<?php
+if (isset($_GET['drop'])) {
+    // The plain document already has a route font. The successful fallback chooses its own.
+    if ('all' === $_GET['drop']) {
+        add_action('template_redirect', static function (): void {
+            \SpacePress\Assets::enqueue([], [['file' => 'route.woff2', 'type' => 'font/woff2']]);
+        }, 0);
+    }
+    add_filter('render_block_sp/page', static function (string $html): string {
+        $drop = 'all' === $_GET['drop'] || !str_contains((string) ($GLOBALS['_wp_current_template_id'] ?? ''), 'sp-page');
+        \SpacePress\Assets::enqueue([], [['file' => $drop ? 'discarded.woff2' : 'fallback.woff2', 'type' => 'font/woff2']]);
+        return $drop ? '' : $html;
+    });
+}
+PHP;
+file_put_contents( $site->dir . '/content/mu-plugins/drop-page.php', $drop_page );
+$font_hints = static function ( string $body ): array {
+	$doc = new DOMDocument();
+	$doc->loadHTML( $body, LIBXML_NOERROR | LIBXML_NOWARNING );
+	$fonts = ( new DOMXPath( $doc ) )->query( '//head/link[@rel="preload" and @as="font"]/@href' );
+	return array_map( static fn ( $href ) => basename( $href->value ), iterator_to_array( $fonts ) );
+};
 $dropped                            = fetch( "$url/bare/?drop=blank" );
 $out['page render dropped']         = array(
 	'status'       => $dropped['status'],
@@ -353,6 +375,7 @@ $out['page render dropped']         = array(
 	'template'     => shape( $dropped )['template'],
 	'dropped text' => str_contains( $dropped['body'], 'Dropped render' ),
 	'descriptions' => substr_count( $dropped['body'], '<meta name="description"' ),
+	'fonts'        => $font_hints( $dropped['body'] ),
 	'scripts'      => str_contains( $dropped['body'], 'block-library/search/view' ),
 );
 $plain                              = fetch( "$url/bare/?drop=all" );
@@ -368,6 +391,7 @@ $out['no template places the page'] = array(
 	'template'     => shape( $plain )['template'],
 	'titles'       => substr_count( $plain['body'], '<title>' ),
 	'descriptions' => substr_count( $plain['body'], '<meta name="description"' ),
+	'fonts'        => $font_hints( $plain['body'] ),
 	'scripts'      => str_contains( $plain['body'], 'block-library/search/view' ),
 	'hint first'   => $hint_first( $plain['body'] ),
 );

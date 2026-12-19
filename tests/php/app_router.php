@@ -12,10 +12,23 @@ declare(strict_types=1);
 require __DIR__ . '/wp.php';
 
 if ( ( $argv[2] ?? null ) === 'head-hygiene' ) {
+	$fail_error_template = <<<'PHP'
+<?php
+add_filter('render_block_sp/page', static function (string $html): string {
+    static $failed = false;
+    if (!$failed && 500 === http_response_code()) {
+        $failed = true;
+        \SpacePress\Assets::enqueue([], [['file' => 'abandoned.woff2', 'type' => 'font/woff2']]);
+        throw new RuntimeException('The custom error template failed');
+    }
+    return $html;
+});
+PHP;
 	$site = wpSite(
 		'head',
 		array(
 			'wpContent' => $argv[1],
+			'muPlugins' => array( 'fail-error-template' => $fail_error_template ),
 		)
 	);
 	$site->actAs( null );
@@ -51,10 +64,11 @@ if ( ( $argv[2] ?? null ) === 'head-hygiene' ) {
 	$head     = explode( '</head>', $home['body'] )[0] ?? '';
 	$doc      = new DOMDocument();
 	$doc->loadHTML( $home['body'], LIBXML_NOERROR | LIBXML_NOWARNING );
-	$rss_hrefs = array();
-	$has_rsd   = false;
-	$has_short = false;
-	$head_el   = $doc->getElementsByTagName( 'head' )->item( 0 );
+	$rss_hrefs  = array();
+	$font_hrefs = array();
+	$has_rsd    = false;
+	$has_short  = false;
+	$head_el    = $doc->getElementsByTagName( 'head' )->item( 0 );
 	if ( null !== $head_el ) {
 		foreach ( $head_el->getElementsByTagName( 'link' ) as $link ) {
 			$rel  = $link->getAttribute( 'rel' );
@@ -62,6 +76,9 @@ if ( ( $argv[2] ?? null ) === 'head-hygiene' ) {
 			$href = $link->getAttribute( 'href' );
 			if ( 'alternate' === $rel && 'application/rss+xml' === $type ) {
 				$rss_hrefs[] = (string) parse_url( $href, PHP_URL_PATH );
+			}
+			if ( 'preload' === $rel && 'font' === $link->getAttribute( 'as' ) ) {
+				$font_hrefs[] = (string) parse_url( $href, PHP_URL_PATH );
 			}
 			if ( 'EditURI' === $rel || str_contains( $href, 'xmlrpc.php?rsd' ) ) {
 				$has_rsd = true;
@@ -76,7 +93,9 @@ if ( ( $argv[2] ?? null ) === 'head-hygiene' ) {
 	echo json_encode(
 		array(
 			'homeStatus'    => $home['status'],
+			'genericError'  => str_contains( $home['body'], '<h1>Something went wrong.</h1>' ),
 			'rssHrefs'      => $rss_hrefs,
+			'fontHrefs'     => $font_hrefs,
 			'hasRsd'        => $has_rsd,
 			'hasShortlink'  => $has_short,
 			'feedSlash'     => array(

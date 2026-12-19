@@ -2,12 +2,14 @@
 declare(strict_types=1);
 namespace SpacePress\Node;
 
+use SpacePress\Js;
 use SpacePress\JsError;
 use SpacePress\JsUndefined;
 
 /** Buffers the trailing bytes of an incomplete UTF or base64 group until the next write. */
 final class StringDecoder implements Dispatch {
-	private string $pending = '';
+	private string $pending   = '';
+	private string $last_char = "\0\0\0\0";
 	private readonly string $encoding;
 
 	public function __construct( mixed $encoding = JsUndefined::Value ) {
@@ -28,7 +30,10 @@ final class StringDecoder implements Dispatch {
 	public function read( string $key ): mixed {
 		return match ( $key ) {
 			'encoding' => $this->encoding,
-			'write', 'end' => Module::method(
+			'lastNeed' => max( 0, $this->pending_total() - strlen( $this->pending ) ),
+			'lastTotal' => $this->pending_total(),
+			'lastChar' => Buffer::wrap( $this->last_char ),
+			'write', 'end', 'text' => Module::method(
 				'StringDecoder.' . $key,
 				static function ( mixed $receiver, array $args ) use ( $key ): string {
 					if ( ! $receiver instanceof self ) {
@@ -46,6 +51,7 @@ final class StringDecoder implements Dispatch {
 		return match ( $name ) {
 			'write' => $this->write( $input ),
 			'end' => $this->end( $input ),
+			'text' => $this->text( $input, $args[1] ?? 0 ),
 			default => Module::inherited( $this, $name ),
 		};
 	}
@@ -59,6 +65,15 @@ final class StringDecoder implements Dispatch {
 		return $out . $this->end_bytes();
 	}
 
+	public function text( mixed $input = JsUndefined::Value, mixed $offset = 0 ): string {
+		$bytes         = self::bytes( $input );
+		$length        = strlen( $bytes );
+		$offset        = Js::toInteger( Js::toNumber( $offset ) );
+		$offset        = $offset < 0 ? max( 0, $length + $offset ) : min( $length, $offset );
+		$this->pending = '';
+		return $this->write_bytes( substr( $bytes, $offset ) );
+	}
+
 	private static function bytes( mixed $input ): string {
 		if ( ! Buffer::isView( $input ) ) {
 			throw JsError::node( 'The "buf" argument must be an instance of Buffer, TypedArray, or DataView', 'TypeError', 'ERR_INVALID_ARG_TYPE' );
@@ -67,9 +82,11 @@ final class StringDecoder implements Dispatch {
 	}
 
 	public function write_bytes( string $bytes ): string {
-		$bytes   = $this->pending . $bytes;
-		$length  = strlen( $bytes );
-		$pending = match ( $this->encoding ) {
+		$previous = $this->pending;
+		$total    = $this->pending_total();
+		$bytes    = $previous . $bytes;
+		$length   = strlen( $bytes );
+		$pending  = match ( $this->encoding ) {
 			'utf8' => self::utf8_tail( $bytes ),
 			'utf16le' => self::utf16_tail( $bytes ),
 			'base64', 'base64url' => $length % 3,
@@ -77,6 +94,14 @@ final class StringDecoder implements Dispatch {
 		};
 		$end           = $length - $pending;
 		$this->pending = substr( $bytes, $end );
+		if ( '' !== $this->pending ) {
+			$this->last_char = str_pad( substr( $this->pending, 0, 4 ), 4, "\0" );
+		} elseif ( '' !== $previous ) {
+			$completed = substr( $bytes, 0, $total );
+			if ( 'utf8' !== $this->encoding || mb_check_encoding( $completed, 'UTF-8' ) ) {
+				$this->last_char = str_pad( substr( $completed, 0, 4 ), 4, "\0" );
+			}
+		}
 		return Buffer::encode( substr( $bytes, 0, $end ), $this->encoding );
 	}
 
@@ -112,5 +137,21 @@ final class StringDecoder implements Dispatch {
 			return $odd + 2;
 		}
 		return $odd;
+	}
+
+	private function pending_total(): int {
+		if ( '' === $this->pending ) {
+			return 0;
+		}
+		return match ( $this->encoding ) {
+			'utf8' => match ( true ) {
+				ord( $this->pending[0] ) <= 0xDF => 2,
+				ord( $this->pending[0] ) <= 0xEF => 3,
+				default => 4,
+			},
+			'utf16le' => 1 === strlen( $this->pending ) ? 2 : 4,
+			'base64', 'base64url' => 3,
+			default => 0,
+		};
 	}
 }

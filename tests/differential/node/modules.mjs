@@ -1,7 +1,7 @@
 import path, { _makeLong, posix, sep, delimiter } from "node:path";
 import querystring, { decode, encode, escape, parse, stringify, unescape, unescapeBuffer } from "node:querystring";
 import { StringDecoder } from "node:string_decoder";
-import util, { callbackify, deprecate, format, inherits, inspect, isDeepStrictEqual, promisify, TextDecoder, TextEncoder, types } from "node:util";
+import util, { callbackify, deprecate, format, formatWithOptions, inherits, inspect, isArray, isDeepStrictEqual, promisify, stripVTControlCharacters, TextDecoder, TextEncoder, toUSVString, types } from "node:util";
 import EventEmitter, { EventEmitter as NamedEmitter, errorMonitor, getEventListeners, getMaxListeners, listenerCount, once, setMaxListeners } from "node:events";
 import { createSecretKey, webcrypto } from "node:crypto";
 import { eventClassIdentity } from "./events.cjs";
@@ -186,6 +186,65 @@ export function nodeStringDecoder() {
   ];
 }
 
+export function nodeStringDecoderText() {
+  const decoder = new StringDecoder("utf8");
+  const complete = decoder.text(Buffer.from("€a"), 0);
+  const pending = decoder.text(Buffer.from([0xe2]), 0);
+  const ended = decoder.end(Buffer.from([0x82, 0xac]));
+  const sliced = new StringDecoder("utf8").text(Buffer.from("abc"), 1);
+  return [typeof decoder.text, complete, pending, ended, sliced];
+}
+
+export function nodeStringDecoderLastNeed() {
+  const utf8 = new StringDecoder("utf8");
+  const utf8Needs = [utf8.lastNeed];
+  for (const byte of [0xe2, 0x82, 0xac]) {
+    utf8.write(Buffer.from([byte]));
+    utf8Needs.push(utf8.lastNeed);
+  }
+  const utf16 = new StringDecoder("utf16le");
+  utf16.write(Buffer.from([0x3d, 0xd8]));
+  const utf16Needs = [utf16.lastNeed];
+  utf16.write(Buffer.from([0x00]));
+  utf16Needs.push(utf16.lastNeed);
+  const base64 = new StringDecoder("base64");
+  base64.write(Buffer.from("a"));
+  const base64Needs = [base64.lastNeed];
+  base64.write(Buffer.from("b"));
+  base64Needs.push(base64.lastNeed);
+  base64.write(Buffer.from("c"));
+  base64Needs.push(base64.lastNeed);
+  return [utf8Needs, utf16Needs, base64Needs];
+}
+
+export function nodeStringDecoderLastTotal() {
+  const utf8 = new StringDecoder("utf8");
+  const totals = [utf8.lastTotal];
+  for (const byte of [0xe2, 0x82, 0xac]) {
+    utf8.write(Buffer.from([byte]));
+    totals.push(utf8.lastTotal);
+  }
+  const utf16 = new StringDecoder("utf16le");
+  utf16.write(Buffer.from([0x3d, 0xd8]));
+  const base64 = new StringDecoder("base64");
+  base64.write(Buffer.from("a"));
+  return [totals, utf16.lastTotal, base64.lastTotal];
+}
+
+export function nodeStringDecoderLastChar() {
+  const utf8 = new StringDecoder("utf8");
+  const chars = [Buffer.isBuffer(utf8.lastChar), utf8.lastChar.length, utf8.lastChar.toString("hex")];
+  for (const byte of [0xe2, 0x82, 0xac, 0x61]) {
+    utf8.write(Buffer.from([byte]));
+    chars.push(utf8.lastChar.toString("hex"));
+  }
+  const utf16 = new StringDecoder("utf16le");
+  utf16.write(Buffer.from([0x3d, 0xd8]));
+  const base64 = new StringDecoder("base64");
+  base64.write(Buffer.from("a"));
+  return [chars, utf16.lastChar.toString("hex"), base64.lastChar.toString("hex")];
+}
+
 class UtilityBase {
   method() { return "base"; }
   static staticMethod() { return "static"; }
@@ -215,6 +274,43 @@ export function nodeUtil() {
     isDeepStrictEqual(Buffer.from("abc"), new Uint8Array([97, 98, 99])),
     child.method(), child instanceof UtilityBase, UtilityChild.super_ === UtilityBase, "super_" in UtilityChild, typeof UtilityChild.staticMethod,
     typeof deprecated, inspect(new TypeError("invalid")).split("\n")[0].replace(/^\[|\]$/g, ""),
+  ];
+}
+
+export function nodeUtilIsArray() {
+  return [
+    isArray === util.isArray, isArray([]), isArray(new Array(2)),
+    isArray(new Uint8Array(1)), isArray({ 0: "x", length: 1 }), isArray(),
+  ];
+}
+
+export function nodeUtilStripVTControlCharacters() {
+  return [
+    stripVTControlCharacters === util.stripVTControlCharacters,
+    stripVTControlCharacters("\x1b[31mred\x1b[39m plain"),
+    stripVTControlCharacters("\x1b]8;;https://x.test\x07link\x1b]8;;\x07"),
+    stripVTControlCharacters("a\x1b[2Kb"), stripVTControlCharacters("a\x9b31mb"),
+    stripVTControlCharacters("plain"), caught(() => stripVTControlCharacters(12)),
+  ];
+}
+
+export function nodeUtilToUSVString() {
+  return [
+    toUSVString === util.toUSVString, toUSVString("café"), toUSVString(12),
+    toUSVString(), toUSVString({ toString() { return "custom"; } }),
+    caught(() => toUSVString(Symbol("value"))),
+  ];
+}
+
+export function nodeUtilFormatWithOptions() {
+  const limited = { maxArrayLength: 1 };
+  return [
+    formatWithOptions === util.formatWithOptions,
+    formatWithOptions(limited, [1, 2, 3]),
+    formatWithOptions(limited, "%O", [1, 2, 3]),
+    formatWithOptions({ depth: 0 }, { a: { b: 1 } }),
+    formatWithOptions({}, "%s:%d", "ok", 3), format("%s:%d", "ok", 3),
+    caught(() => formatWithOptions(null, "x")), caught(() => formatWithOptions(1, "x")),
   ];
 }
 

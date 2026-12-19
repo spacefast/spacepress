@@ -141,7 +141,11 @@ impl BuiltinModule {
             ],
             BuiltinModule::Util => &[
                 "format",
+                "formatWithOptions",
+                "isArray",
                 "inspect",
+                "stripVTControlCharacters",
+                "toUSVString",
                 "promisify",
                 "callbackify",
                 "inherits",

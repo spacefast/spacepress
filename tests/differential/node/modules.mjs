@@ -2,6 +2,7 @@ import path, { _makeLong, posix, sep, delimiter } from "node:path";
 import querystring, { decode, encode, escape, parse, stringify, unescape, unescapeBuffer } from "node:querystring";
 import { StringDecoder } from "node:string_decoder";
 import util, { callbackify, deprecate, format, inherits, inspect, isDeepStrictEqual, promisify, TextDecoder, TextEncoder, types } from "node:util";
+import * as pathNamespace from "node:path";
 import EventEmitter, { EventEmitter as NamedEmitter, errorMonitor, getEventListeners, getMaxListeners, listenerCount, once, setMaxListeners } from "node:events";
 import { createSecretKey, webcrypto } from "node:crypto";
 import { eventClassIdentity } from "./events.cjs";
@@ -266,6 +267,64 @@ export function utilTypesIsUint16Array() {
   return [
     types.isUint16Array(new Uint16Array(1)), types.isUint16Array(new Uint8Array(2)),
     types.isUint16Array(new Int16Array(1)), types.isUint16Array(new DataView(new ArrayBuffer(2))),
+  ];
+}
+
+export function utilTypesIsWeakMap() {
+  return [types.isWeakMap(new WeakMap()), types.isWeakMap(new Map()), types.isWeakMap(new WeakSet()), types.isWeakMap({})];
+}
+
+export function utilTypesIsWeakSet() {
+  return [types.isWeakSet(new WeakSet()), types.isWeakSet(new Set()), types.isWeakSet(new WeakMap()), types.isWeakSet({})];
+}
+
+export function utilTypesIsMapIterator() {
+  return [
+    types.isMapIterator(new Map().entries()), types.isMapIterator(new Map().keys()),
+    types.isMapIterator(new Set().values()), types.isMapIterator([].values()),
+  ];
+}
+
+export function utilTypesIsSetIterator() {
+  return [
+    types.isSetIterator(new Set().values()), types.isSetIterator(new Set().entries()),
+    types.isSetIterator(new Map().values()), types.isSetIterator([].values()),
+  ];
+}
+
+export function utilTypesIsModuleNamespaceObject() {
+  return [
+    types.isModuleNamespaceObject(pathNamespace), types.isModuleNamespaceObject({}),
+    types.isModuleNamespaceObject(new Map()), types.isModuleNamespaceObject(null), types.isModuleNamespaceObject(),
+  ];
+}
+
+export function utilTypesIsGeneratorObject() {
+  function* syncGenerator() { yield 1; }
+  async function* asyncGenerator() { yield 1; }
+  return [
+    types.isGeneratorObject(syncGenerator()), types.isGeneratorObject(asyncGenerator()),
+    types.isGeneratorObject(syncGenerator), types.isGeneratorObject(new Map().values()), types.isGeneratorObject({}),
+  ];
+}
+
+export function utilTypesIsGeneratorFunction() {
+  function* syncGenerator() { yield 1; }
+  async function* asyncGenerator() { yield 1; }
+  async function asyncFunction() { return 1; }
+  return [
+    types.isGeneratorFunction(syncGenerator), types.isGeneratorFunction(asyncGenerator),
+    types.isGeneratorFunction(syncGenerator()), types.isGeneratorFunction(asyncFunction), types.isGeneratorFunction(() => 1),
+  ];
+}
+
+export function utilTypesIsAsyncFunction() {
+  async function asyncFunction() { return 1; }
+  async function* asyncGenerator() { yield 1; }
+  function* syncGenerator() { yield 1; }
+  return [
+    types.isAsyncFunction(asyncFunction), types.isAsyncFunction(asyncGenerator),
+    types.isAsyncFunction(syncGenerator), types.isAsyncFunction(asyncFunction()), types.isAsyncFunction(() => 1),
   ];
 }
 

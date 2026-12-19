@@ -53,10 +53,23 @@ if [[ ${1:-} == --single ]]; then
   exit $?
 fi
 
+fast_mode=false
+if [[ ${1:-} == --fast ]]; then
+  fast_mode=true
+  shift
+fi
+
 suites=("$@")
 # Slowest suites first so parallel workers stay balanced without a tail straggler.
+# On pull requests, run the fast high-signal subset (all pure PHP/lint/vendor suites plus core
+# WordPress-on-SQLite suites) unless SP_PHP_FULL=1 is set; push-to-main, manual dispatches, and
+# local invocations run every suite.
 if [ ${#suites[@]} -eq 0 ]; then
-  suites=(auth brand_upgrade brand_upgrade_identity staged db runtimeschema wpvip_surface_query wpvip_core_query wpvip_identity_admin vendor install_marker sync fetch taxonomy blog markdown security_hardening locales search files harness realtime coediting js bigint env crypto query content_blocks document_blocks three_tier_frontend deployments destructive_migrations schema field_validation sql jobs mail abilities searchable webhooks live images identity_callback connectors media sync_notrash boundary spam core_shape guard trash git_dispatch brand_upgrade_cron storage_engine storage_hardening postmeta_shadow page_reads image_cache columns mcp_boot admin_boot contributor_editor admin_home admin_hosted admin_home_fallback admin_screens users_admin theme_styles ultra_perf)
+  if [ "$fast_mode" = true ] || { [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ "${SP_PHP_FULL:-}" != 1 ]; }; then
+    suites=(vendor db security_hardening sync blog wpvip_core_query guard admin_boot js env fetch crypto query schema field_validation sql images boundary bigint brand_upgrade_cron content_blocks three_tier_frontend)
+  else
+    suites=(auth brand_upgrade brand_upgrade_identity staged db runtimeschema wpvip_surface_query wpvip_core_query wpvip_identity_admin vendor install_marker sync fetch taxonomy blog markdown security_hardening locales search files harness realtime coediting js bigint env crypto query content_blocks document_blocks three_tier_frontend deployments destructive_migrations schema field_validation sql jobs mail abilities searchable webhooks live images identity_callback connectors media sync_notrash boundary spam core_shape guard trash git_dispatch brand_upgrade_cron storage_engine storage_hardening postmeta_shadow page_reads image_cache columns mcp_boot admin_boot contributor_editor admin_home admin_hosted admin_home_fallback admin_screens users_admin theme_styles ultra_perf)
+  fi
 fi
 
 jobs="${SP_PHP_JOBS:-}"

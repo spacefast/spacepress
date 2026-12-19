@@ -65,6 +65,75 @@ export function nodePath() {
   ];
 }
 
+export function nodePathWin32Normalize() {
+  return [
+    path.win32.normalize("C:/foo/../bar//"),
+    path.win32.normalize("\\\\server\\share\\foo\\..\\"),
+    path.win32.isAbsolute("C:\\foo"), path.win32.isAbsolute("C:foo"),
+    path.win32.sep, path.win32.delimiter, path.win32.win32 === path.win32, path.win32.posix === path.posix,
+  ];
+}
+
+export function nodePathWin32Join() {
+  return [
+    path.win32.join("C:\\foo", "bar", "..", "baz"),
+    path.win32.join("//server", "share", "dir"),
+    path.win32.join("", "foo", ""), path.win32.join(),
+  ];
+}
+
+export function nodePathWin32Resolve() {
+  return [
+    path.win32.resolve("C:\\foo", "..\\bar"),
+    path.win32.resolve("C:\\base", "\\rooted"),
+    path.win32.resolve("D:\\x", "C:\\y"),
+  ];
+}
+
+export function nodePathWin32Relative() {
+  return [
+    path.win32.relative("C:\\foo\\bar", "c:\\foo\\baz\\x"),
+    path.win32.relative("C:\\foo", "D:\\bar"),
+    path.win32.relative("\\\\server\\share\\a", "\\\\server\\share\\b"),
+  ];
+}
+
+export function nodePathWin32Dirname() {
+  return [
+    path.win32.dirname("C:\\foo\\bar\\"),
+    path.win32.dirname("\\\\server\\share\\dir"),
+    path.win32.dirname("C:foo"), path.win32.dirname("foo"), path.win32.dirname("C:\\foo"),
+  ];
+}
+
+export function nodePathWin32Basename() {
+  return [
+    path.win32.basename("C:\\foo\\bar.txt", ".txt"),
+    path.win32.basename("C:/foo/bar/"),
+    path.win32.basename("C:", "C:"), path.win32.basename("\\\\server\\share\\"),
+  ];
+}
+
+export function nodePathWin32Extname() {
+  return [
+    path.win32.extname("C:\\foo\\bar.txt"),
+    path.win32.extname("C:\\foo\\.env"),
+    path.win32.extname("C:\\foo\\archive.tar.gz"),
+    path.win32.extname("C:\\foo\\..."), path.win32.extname("C:/foo/bar."),
+  ];
+}
+
+export function nodePathWin32Structures() {
+  return [
+    path.win32.parse("C:\\foo\\bar.txt"),
+    path.win32.parse("\\\\server\\share\\dir\\file"),
+    path.win32.format({ dir: "C:\\foo", name: "bar", ext: "txt" }),
+    path.win32.toNamespacedPath("C:\\foo\\bar"),
+    path.win32.toNamespacedPath("\\\\server\\share\\x"),
+    path.win32._makeLong === path.win32.toNamespacedPath,
+  ];
+}
+
 class QueryOptions {
   constructor() { this.calls = []; }
   get maxKeys() { this.calls.push("max"); return 1; }

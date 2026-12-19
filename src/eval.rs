@@ -5725,6 +5725,29 @@ fn node_export(module: crate::builtins::BuiltinModule, name: &str, span: Span) -
             "sep" => return Ok(Value::str("/")),
             "delimiter" => return Ok(Value::str(":")),
             "posix" => return Ok(Value::Builtin(Builtin::NodeModule(module, None))),
+            "win32" => {
+                return Ok(Value::Builtin(Builtin::NodeModule(
+                    crate::builtins::BuiltinModule::PathWin32,
+                    None,
+                )));
+            }
+            _ => {}
+        }
+    }
+    if module == crate::builtins::BuiltinModule::PathWin32 {
+        match f {
+            "_makeLong" => {
+                return Ok(Value::Builtin(Builtin::NodeModule(module, Some("toNamespacedPath"))));
+            }
+            "sep" => return Ok(Value::str("\\")),
+            "delimiter" => return Ok(Value::str(";")),
+            "win32" => return Ok(Value::Builtin(Builtin::NodeModule(module, None))),
+            "posix" => {
+                return Ok(Value::Builtin(Builtin::NodeModule(
+                    crate::builtins::BuiltinModule::Path,
+                    None,
+                )));
+            }
             _ => {}
         }
     }

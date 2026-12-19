@@ -18,8 +18,7 @@ export function useFullEditTermAction(): Action< Term > | null {
 	} );
 
 	const { actions } = useViewConfig( 'taxonomy', taxonomy );
-	const isEnabled =
-		Array.isArray( actions ) && actions.includes( 'full_edit' );
+	const isEnabled = actions.includes( 'full_edit' );
 
 	const canEditTerms = useSelect(
 		( select ) =>

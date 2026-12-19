@@ -106,6 +106,7 @@ export default function DesignStylesInspector() {
 			<GlobalStylesUI
 				value={ user }
 				baseValue={ base }
+				merged={ merged }
 				onChange={ handleGlobalStylesChange }
 				path={ currentSection }
 				onPathChange={ setSection }

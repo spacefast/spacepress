@@ -1,6 +1,11 @@
-import { isValidElement } from 'react';
+import { isValidElement, type ReactNode } from 'react';
 import { Icon } from '@wordpress/ui';
-import { Dashicon } from '@wordpress/components';
+// eslint-disable-next-line @spacepress-admin/design-system/use-new-components
+import { Stack } from '@spacepress-admin/design-system';
+import { Dashicon, FlexBlock } from '@wordpress/components';
+import { isRTL } from '@wordpress/i18n';
+import { chevronRightSmall, chevronLeftSmall } from '@wordpress/icons';
+import MenuBadge from '../sidebar/menu-badge';
 import { SVG } from '@wordpress/primitives';
 import { resolveNamedIcon } from '../../icons';
 import type { IconType } from '../../store/types';
@@ -75,4 +80,40 @@ export function wrapIcon( icon?: IconType ) {
 	}
 
 	return icon ?? null;
+}
+
+/** The reading-direction chevron for sidebar items that open a nested screen. */
+export function ForwardChevron() {
+	return <Icon icon={ isRTL() ? chevronLeftSmall : chevronRightSmall } />;
+}
+
+/**
+ * The shared sidebar item row: icon, label, badge and an optional trailing
+ * element such as a chevron.
+ */
+export function SidebarItemRow( {
+	icon,
+	badge,
+	trailing,
+	children,
+}: {
+	icon?: IconType;
+	badge?: string | number | null;
+	trailing?: ReactNode;
+	children: ReactNode;
+} ) {
+	return (
+		<Stack
+			direction="row"
+			justify="flex-start"
+			gap={ 2 }
+			align="center"
+			style={ { flexGrow: '1' } }
+		>
+			{ wrapIcon( icon ) }
+			<FlexBlock className="spacepress-admin-sidebar__item-label">{ children }</FlexBlock>
+			<MenuBadge badge={ badge } />
+			{ trailing }
+		</Stack>
+	);
 }

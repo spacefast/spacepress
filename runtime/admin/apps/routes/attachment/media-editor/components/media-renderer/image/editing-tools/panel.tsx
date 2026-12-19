@@ -20,6 +20,8 @@ import { AspectRatioSelect } from './aspect-ratio';
 import useEditingTools from './use-editing-tools';
 import './style.scss';
 
+const DEFAULT_FLIP = { horizontal: false, vertical: false };
+
 export default function EditingToolsPanel() {
 	const { resetState } = useImageCropper();
 
@@ -31,10 +33,12 @@ export default function EditingToolsPanel() {
 		defaultRatios,
 		themeRatios,
 		imageAspectRatios,
-		handleSetRotation,
 		handleSetAspectRatio,
-		handleSetFlip,
 		handleReset,
+		flipHorizontal,
+		flipVertical,
+		rotateLeft,
+		rotateRight,
 	} = useEditingTools();
 
 	// Extract individual values for easier access in the UI
@@ -42,10 +46,7 @@ export default function EditingToolsPanel() {
 
 	const resetPositionTools = useCallback( () => {
 		setCropperState( {
-			flip: resetState?.flip ?? {
-				horizontal: false,
-				vertical: false,
-			},
+			flip: resetState?.flip ?? DEFAULT_FLIP,
 			rotation: resetState?.rotation ?? 0,
 		} );
 	}, [ resetState, setCropperState ] );
@@ -147,7 +148,7 @@ export default function EditingToolsPanel() {
 							variant="secondary"
 							icon={ rotateLeftIcon }
 							label={ __( 'Rotate 90° left', 'spacepress-admin' ) }
-							onClick={ () => handleSetRotation( rotation - 90 ) }
+							onClick={ rotateLeft }
 						>
 							{ __( '90° left', 'spacepress-admin' ) }
 						</Button>
@@ -156,7 +157,7 @@ export default function EditingToolsPanel() {
 							variant="secondary"
 							icon={ rotateRightIcon }
 							label={ __( 'Rotate 90° right', 'spacepress-admin' ) }
-							onClick={ () => handleSetRotation( rotation + 90 ) }
+							onClick={ rotateRight }
 						>
 							{ __( '90° right', 'spacepress-admin' ) }
 						</Button>
@@ -164,11 +165,7 @@ export default function EditingToolsPanel() {
 				</ToolsPanelItem>
 				<ToolsPanelItem
 					hasValue={ () => {
-						const defaultFlip = {
-							horizontal: false,
-							vertical: false,
-						};
-						const resetFlip = resetState?.flip ?? defaultFlip;
+						const resetFlip = resetState?.flip ?? DEFAULT_FLIP;
 						return (
 							flip.horizontal !== resetFlip.horizontal ||
 							flip.vertical !== resetFlip.vertical
@@ -177,10 +174,7 @@ export default function EditingToolsPanel() {
 					label={ __( 'Flip', 'spacepress-admin' ) }
 					onDeselect={ () =>
 						setCropperState( {
-							flip: resetState?.flip ?? {
-								horizontal: false,
-								vertical: false,
-							},
+							flip: resetState?.flip ?? DEFAULT_FLIP,
 						} )
 					}
 					isShownByDefault
@@ -200,12 +194,7 @@ export default function EditingToolsPanel() {
 							variant="secondary"
 							icon={ flipHorizontalIcon }
 							label={ __( 'Flip horizontal', 'spacepress-admin' ) }
-							onClick={ () =>
-								handleSetFlip( {
-									vertical: flip.vertical,
-									horizontal: ! flip.horizontal,
-								} )
-							}
+							onClick={ flipHorizontal }
 						>
 							{ __( 'Horizontal', 'spacepress-admin' ) }
 						</Button>
@@ -214,12 +203,7 @@ export default function EditingToolsPanel() {
 							className="spacepress-admin-media-editor__tools-panel-button"
 							icon={ flipVerticalIcon }
 							label={ __( 'Flip vertical', 'spacepress-admin' ) }
-							onClick={ () =>
-								handleSetFlip( {
-									vertical: ! flip.vertical,
-									horizontal: flip.horizontal,
-								} )
-							}
+							onClick={ flipVertical }
 						>
 							{ __( 'Vertical', 'spacepress-admin' ) }
 						</Button>

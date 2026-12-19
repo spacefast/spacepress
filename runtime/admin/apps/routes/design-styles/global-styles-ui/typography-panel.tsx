@@ -1,6 +1,7 @@
 import { privateApis as blockEditorPrivateApis } from '@wordpress/block-editor';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import { useStyle, useSetting } from './hooks';
+import { getElementStylePath } from './utils';
 
 const { useSettingsForBlockElement, TypographyPanel: StylesTypographyPanel } =
 	unlock( blockEditorPrivateApis );
@@ -14,13 +15,7 @@ export default function TypographyPanel( {
 	element,
 	headingLevel,
 }: TypographyPanelProps ) {
-	let prefixParts: string[] = [];
-	if ( element === 'heading' ) {
-		prefixParts = prefixParts.concat( [ 'elements', headingLevel ] );
-	} else if ( element && element !== 'text' ) {
-		prefixParts = prefixParts.concat( [ 'elements', element ] );
-	}
-	const prefix = prefixParts.join( '.' );
+	const prefix = getElementStylePath( element, headingLevel );
 
 	const [ style ] = useStyle( prefix, '', 'user', false );
 	const [ inheritedStyle, setStyle ] = useStyle(

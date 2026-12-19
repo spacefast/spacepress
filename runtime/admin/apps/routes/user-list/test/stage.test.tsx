@@ -37,6 +37,7 @@ jest.mock( '@spacepress-admin/views', () => ( {
 	} ),
 	useViewConfig: () => ( {
 		viewConfig: {},
+		actions: [],
 		labels: {
 			title: 'Users',
 		},

@@ -1,8 +1,6 @@
-import { __ } from '@wordpress/i18n';
-import { useSelect } from '@wordpress/data';
 // eslint-disable-next-line @spacepress-admin/design-system/use-new-components -- See: ARC-1359
 import { Tabs } from '@spacepress-admin/design-system';
-import { store as coreDataNextStore } from '@spacepress-admin/core-data-next';
+import { useViewConfig } from '@spacepress-admin/views';
 
 export const RoleTabs = ( {
 	onChange,
@@ -11,17 +9,13 @@ export const RoleTabs = ( {
 	onChange: ( role: string ) => void;
 	value?: string;
 } ) => {
-	const viewConfig = useSelect( ( select ) => {
-		const { getEntityViewConfig } = select( coreDataNextStore );
-		return getEntityViewConfig( 'root', 'user' );
-	}, [] );
-
 	// Use tabs from PHP config
-	const roleTabs =
-		viewConfig?.tabs?.map( ( tab: { label: string; slug: string } ) => ( {
+	const roleTabs = useViewConfig( 'root', 'user' ).tabs.map(
+		( tab: { label: string; slug: string } ) => ( {
 			label: tab.label,
 			value: tab.slug,
-		} ) ) || [];
+		} )
+	);
 
 	return (
 		<Tabs.Root

@@ -16,8 +16,7 @@ function sp_admin_can_copy_page( int $id ): bool {
 	if ( ! is_user_logged_in() || null !== AgentScope::current() || ! $source instanceof WP_Post
 		|| 'page' !== $source->post_type || ! in_array( $source->post_status, array( 'publish', 'draft' ), true )
 		|| '' !== $source->post_password || ! current_user_can( 'read_post', $id ) || ! current_user_can( 'edit_post', $id )
-		|| ! current_user_can( get_post_type_object( 'page' )->cap->create_posts ) || null !== CoreAccess::collection( 'page' )
-		|| ! method_exists( AppRouter::class, 'page_layout_key' ) ) {
+		|| ! current_user_can( get_post_type_object( 'page' )->cap->create_posts ) || null !== CoreAccess::collection( 'page' ) ) {
 		return false;
 	}
 	// Guarded app documents must never become public just by copying their blocks.

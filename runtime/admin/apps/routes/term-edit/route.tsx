@@ -54,9 +54,11 @@ export const route = {
 				params.taxonomy,
 				termId
 			),
-			resolveSelect( coreStore ).canUser( 'create', {
+			// The stage reads delete permission for this term.
+			resolveSelect( coreStore ).canUser( 'delete', {
 				kind: 'taxonomy',
 				name: params.taxonomy,
+				id: termId,
 			} ),
 			loadViewConfig( 'taxonomy', params.taxonomy ),
 		] );

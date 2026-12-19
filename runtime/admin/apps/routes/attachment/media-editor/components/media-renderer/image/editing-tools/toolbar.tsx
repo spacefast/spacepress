@@ -20,14 +20,15 @@ export default function EditingToolsToolbar() {
 		defaultRatios,
 		themeRatios,
 		imageAspectRatios,
-		handleSetRotation,
 		handleSetAspectRatio,
-		handleSetFlip,
 		handleReset,
+		flipHorizontal,
+		flipVertical,
+		rotateLeft,
+		rotateRight,
 	} = useEditingTools();
 
-	// Extract individual values for easier access in the UI
-	const { zoom, rotation, flip } = cropperState;
+	const { zoom } = cropperState;
 
 	return (
 		<Stack
@@ -54,30 +55,20 @@ export default function EditingToolsToolbar() {
 				tone="neutral"
 				label={ __( 'Flip horizontal', 'spacepress-admin' ) }
 				icon={ flipHorizontalIcon }
-				onClick={ () =>
-					handleSetFlip( {
-						vertical: flip.vertical,
-						horizontal: ! flip.horizontal,
-					} )
-				}
+				onClick={ flipHorizontal }
 			/>
 			<IconButton
 				variant="minimal"
 				tone="neutral"
 				label={ __( 'Flip vertical', 'spacepress-admin' ) }
 				icon={ flipVerticalIcon }
-				onClick={ () =>
-					handleSetFlip( {
-						vertical: ! flip.vertical,
-						horizontal: flip.horizontal,
-					} )
-				}
+				onClick={ flipVertical }
 			/>
 			<IconButton
 				variant="minimal"
 				tone="neutral"
 				icon={ rotateLeftIcon }
-				onClick={ () => handleSetRotation( rotation - 90 ) }
+				onClick={ rotateLeft }
 				label={ __( 'Rotate 90° left', 'spacepress-admin' ) }
 			/>
 			<IconButton
@@ -85,7 +76,7 @@ export default function EditingToolsToolbar() {
 				tone="neutral"
 				icon={ rotateRightIcon }
 				label={ __( 'Rotate 90° right', 'spacepress-admin' ) }
-				onClick={ () => handleSetRotation( rotation + 90 ) }
+				onClick={ rotateRight }
 			/>
 			<Button variant="minimal" tone="neutral" onClick={ handleReset }>
 				{ __( 'Reset', 'spacepress-admin' ) }

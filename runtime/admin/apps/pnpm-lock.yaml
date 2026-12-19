@@ -51,9 +51,6 @@ catalogs:
     esbuild:
       specifier: 0.25.12
       version: 0.25.12
-    esbuild-sass-plugin:
-      specifier: 3.7.0
-      version: 3.7.0
     jest:
       specifier: 30.5.2
       version: 30.5.2
@@ -847,39 +844,21 @@ importers:
 
   packages/design-system:
     dependencies:
-      '@ariakit/react':
-        specifier: ^0.4.17
-        version: 0.4.42(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@base-ui/react':
         specifier: 'catalog:'
         version: 1.9.0(@date-fns/tz@1.5.0)(@types/react@18.3.27)(date-fns@4.4.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/a11y':
-        specifier: 5.4.1
-        version: 5.4.1
       '@wordpress/compose':
         specifier: 9.4.1
         version: 9.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/dom':
-        specifier: 5.4.1
-        version: 5.4.1
       '@wordpress/element':
         specifier: 10.4.1
         version: 10.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/html-entities':
-        specifier: 5.4.1
-        version: 5.4.1
       '@wordpress/i18n':
         specifier: 7.4.1
         version: 7.4.1
       '@wordpress/icons':
         specifier: 21.2.1
         version: 21.2.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/keycodes':
-        specifier: 5.4.1
-        version: 5.4.1(@types/react@18.3.27)
-      '@wordpress/primitives':
-        specifier: 5.4.1
-        version: 5.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@wordpress/theme':
         specifier: 5.2.1
         version: 5.2.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -889,9 +868,6 @@ importers:
       clsx:
         specifier: 'catalog:'
         version: 2.1.1
-      dequal:
-        specifier: 'catalog:'
-        version: 2.0.3
       react:
         specifier: 18.3.1
         version: 18.3.1
@@ -1213,9 +1189,6 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
-      esbuild-sass-plugin:
-        specifier: 'catalog:'
-        version: 3.7.0(esbuild@0.25.12)(sass-embedded@1.103.1)
       lightningcss:
         specifier: 'catalog:'
         version: 1.33.0
@@ -1405,9 +1378,6 @@ importers:
       '@spacepress-admin/design-system':
         specifier: workspace:*
         version: link:../../packages/design-system
-      '@spacepress-admin/telemetry':
-        specifier: workspace:*
-        version: link:../../packages/telemetry
       '@spacepress-admin/widgets':
         specifier: workspace:*
         version: link:../../packages/widgets
@@ -2269,73 +2239,15 @@ importers:
 
   routes/theme-list:
     dependencies:
-      '@spacepress-admin/admin-toolkit':
-        specifier: workspace:*
-        version: link:../../packages/admin-toolkit
-      '@spacepress-admin/core-data-next':
-        specifier: workspace:*
-        version: link:../../packages/core-data-next
-      '@spacepress-admin/dataviews':
-        specifier: workspace:*
-        version: link:../../packages/dataviews
-      '@spacepress-admin/design-system':
-        specifier: workspace:*
-        version: link:../../packages/design-system
-      '@spacepress-admin/fields-next':
-        specifier: workspace:*
-        version: link:../../packages/fields-next
-      '@spacepress-admin/telemetry':
-        specifier: workspace:*
-        version: link:../../packages/telemetry
-      '@spacepress-admin/views':
-        specifier: workspace:*
-        version: link:../../packages/views
-      '@wordpress/base-styles':
-        specifier: 15.3.1
-        version: 15.3.1
-      '@wordpress/components':
-        specifier: 45.2.1
-        version: 45.2.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/core-data':
-        specifier: 9.4.1
-        version: 9.4.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/data':
-        specifier: 11.4.1
-        version: 11.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/element':
-        specifier: 10.4.1
-        version: 10.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/escape-html':
-        specifier: 4.4.1
-        version: 4.4.1
-      '@wordpress/html-entities':
-        specifier: 5.4.1
-        version: 5.4.1
-      '@wordpress/i18n':
-        specifier: 7.4.1
-        version: 7.4.1
-      '@wordpress/notices':
-        specifier: 6.4.1
-        version: 6.4.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@wordpress/route':
         specifier: 0.28.1
         version: 0.28.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/ui':
-        specifier: 0.29.1
-        version: 0.29.1(@date-fns/tz@1.5.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      dequal:
-        specifier: 2.0.3
-        version: 2.0.3
-    devDependencies:
-      '@testing-library/react':
-        specifier: 'catalog:'
-        version: 16.3.3(@testing-library/dom@10.4.1)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@testing-library/user-event':
-        specifier: 'catalog:'
-        version: 14.6.6(@testing-library/dom@10.4.1)
 
   routes/user:
     dependencies:
+      '@spacepress-admin/admin-toolkit':
+        specifier: workspace:*
+        version: link:../../packages/admin-toolkit
       '@spacepress-admin/core-data-next':
         specifier: workspace:*
         version: link:../../packages/core-data-next
@@ -2546,17 +2458,8 @@ packages:
   '@adobe/css-tools@4.5.0':
     resolution: {integrity: sha512-6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cVGtve7dhPOtRkleRyx32GQCYSwDYgaHU3USMm84tNsvKzRCa1Q==}
 
-  '@ariakit/components@0.1.15':
-    resolution: {integrity: sha512-Rq8cU/DXURIHbvRPZHXmUd7RHkTG0cXDjkjSWSeQEOQHp8w1bNenYUygoe0MzM0gwWakHrctA78XWGFgHmzUWg==}
-
   '@ariakit/components@0.1.16':
     resolution: {integrity: sha512-c7Si9XlYxietoHb63ibgJCDNim30w6pMeGT3Pps9nJ7YS1rffCf+Y/YpqJYOlZ7BNQFk/qg3+1PvZc9kwH/DBw==}
-
-  '@ariakit/react-components@0.7.1':
-    resolution: {integrity: sha512-HOqqJqwtXYCrdwYRZeIg/hvXCPceGO+Ts+UIu9FIIIeaVqAxgyFYUb8Umbh40Wscek3PrYDdx/r5B5lpByUX8w==}
-    peerDependencies:
-      react: 18.3.1
-      react-dom: 18.3.1
 
   '@ariakit/react-components@0.7.3':
     resolution: {integrity: sha512-zKxdn+QbSxk2kPYurCH1FZYjJ8IVQxMYcDPxV6u2+JjmsmaCC6BZ0QCmxJ5BVPvCxc7A2zSkIDO1Fw4+OWOvJA==}
@@ -2564,18 +2467,8 @@ packages:
       react: 18.3.1
       react-dom: 18.3.1
 
-  '@ariakit/react-store@0.1.13':
-    resolution: {integrity: sha512-/4R0HVcx14RlYCNqffytY9v3E+HLn+kL/Iaef3iOGSSvzr+Po75ZFJzMrNv3jVZsuhXXTilI16XmRT8nSiSUsA==}
-    peerDependencies:
-      react: 18.3.1
-
   '@ariakit/react-store@0.1.14':
     resolution: {integrity: sha512-guEnGSPKvAzgNIOudhs3h6WvJQQVOSXDqvKg5+rtGTkoPfI6A5rjZTDdF50D0ej7T5JLG08lCFNmfbzrT0KBEQ==}
-    peerDependencies:
-      react: 18.3.1
-
-  '@ariakit/react-utils@0.2.8':
-    resolution: {integrity: sha512-F8bQ4tbPxK9oniw/XS2HB0bCvZA0djpkFlFsqx4rGH1RPrhwg17OCf6rOMCo1nMfAqrUT6rpdRkxlocmgaznvg==}
     peerDependencies:
       react: 18.3.1
 
@@ -2584,26 +2477,14 @@ packages:
     peerDependencies:
       react: 18.3.1
 
-  '@ariakit/react@0.4.42':
-    resolution: {integrity: sha512-D+nElmWhT2w0TV0BKUh84ox21AaflvMv1dTt6Fn9TEOQIdZmOAqF1B6VAv69L5R1oyLzNV7neLD8cMTku+vbEg==}
-    peerDependencies:
-      react: 18.3.1
-      react-dom: 18.3.1
-
   '@ariakit/react@0.4.44':
     resolution: {integrity: sha512-Spkk2nX/O6O8iVfv+Z4x8gjga+iXex4aRQpm8UyKiv2qvptW5am2/sXEus829mGTEhSTurSgiOBKtin4oTANUA==}
     peerDependencies:
       react: 18.3.1
       react-dom: 18.3.1
 
-  '@ariakit/store@0.1.11':
-    resolution: {integrity: sha512-rffsPgyf6MTVK3pZSS86oKIj8370F9229c/7QqCwvbEIl0zM0bfEEdE6K+djnsabwajhWlJ/2syURdD4x30rXg==}
-
   '@ariakit/store@0.1.12':
     resolution: {integrity: sha512-Kdn1Q4b/E+TRUaakvLgjLsvcKtBhzB4sU6wu461ExVRmwNJE7N4yK8+Oljz211CFt2cwhuVEtkrki63CejJWiw==}
-
-  '@ariakit/utils@0.2.2':
-    resolution: {integrity: sha512-OjdYlnJ8dW6XkBHirX0jx8bzLm577IL9Fe8T9dPrNKgCVvvJJiUL18iA5Oqqq9+FQ5ahhx5t4WgdE+2AaqG3IA==}
 
   '@ariakit/utils@0.2.3':
     resolution: {integrity: sha512-kdXn5ZtDngEIJAJ878WMeNYc+FZ3+XVc4FckuJlRpAXAVWX5ymDzSQ/UqAr4Y1YWPc9MbT90F8o+WVhiOyVN9Q==}
@@ -5321,12 +5202,6 @@ packages:
     peerDependencies:
       esbuild: '>=0.12 <1'
 
-  esbuild-sass-plugin@3.7.0:
-    resolution: {integrity: sha512-vxNSXFx3/0ZFApKo9036ek2iRfsT+yVO99qIYqa+JaDSuJuId2/N4s1TY+xfK+5LRpAMQkfdBVUTxb/1r2bq1A==}
-    peerDependencies:
-      esbuild: '>=0.27.3'
-      sass-embedded: ^1.97.3
-
   esbuild@0.25.12:
     resolution: {integrity: sha512-bbPBYYrtZbkt6Os6FiTLCTFxvq4tt3JKall1vRwshA3fdVztsLAatFaZobhkBC8/BrPetoa0oksYoKXoG4ryJg==}
     engines: {node: '>=18'}
@@ -6463,11 +6338,6 @@ packages:
     engines: {node: '>=20.19.0'}
     hasBin: true
 
-  sass@1.107.1:
-    resolution: {integrity: sha512-aJ1/LvxOOb04YhmiBjzZn3jVwdHKol+OVhoMV6fFl02fF9T3i+5Mg9l/CnzqtM+NX5Jn5o3lAbs/ZJivTCLHfQ==}
-    engines: {node: '>=20.19.0'}
-    hasBin: true
-
   saxes@6.0.0:
     resolution: {integrity: sha512-xAg7SOnEhrm5zI3puOOKyy1OMcMlIJZYNJY7xLBwSze0UjhPLnWfj2GF2EpT0jmzaJKIWKHLsaSSajf35bcYnA==}
     engines: {node: '>=v12.22.7'}
@@ -6864,26 +6734,10 @@ snapshots:
 
   '@adobe/css-tools@4.5.0': {}
 
-  '@ariakit/components@0.1.15':
-    dependencies:
-      '@ariakit/store': 0.1.11
-      '@ariakit/utils': 0.2.2
-
   '@ariakit/components@0.1.16':
     dependencies:
       '@ariakit/store': 0.1.12
       '@ariakit/utils': 0.2.3
-
-  '@ariakit/react-components@0.7.1(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
-    dependencies:
-      '@ariakit/components': 0.1.15
-      '@ariakit/react-store': 0.1.13(react@18.3.1)
-      '@ariakit/react-utils': 0.2.8(react@18.3.1)
-      '@ariakit/store': 0.1.11
-      '@ariakit/utils': 0.2.2
-      '@floating-ui/dom': 1.8.0
-      react: 18.3.1
-      react-dom: 18.3.1(react@18.3.1)
 
   '@ariakit/react-components@0.7.3(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
     dependencies:
@@ -6896,14 +6750,6 @@ snapshots:
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)
 
-  '@ariakit/react-store@0.1.13(react@18.3.1)':
-    dependencies:
-      '@ariakit/react-utils': 0.2.8(react@18.3.1)
-      '@ariakit/store': 0.1.11
-      '@ariakit/utils': 0.2.2
-      react: 18.3.1
-      use-sync-external-store: 1.7.0(react@18.3.1)
-
   '@ariakit/react-store@0.1.14(react@18.3.1)':
     dependencies:
       '@ariakit/react-utils': 0.2.9(react@18.3.1)
@@ -6912,23 +6758,11 @@ snapshots:
       react: 18.3.1
       use-sync-external-store: 1.7.0(react@18.3.1)
 
-  '@ariakit/react-utils@0.2.8(react@18.3.1)':
-    dependencies:
-      '@ariakit/store': 0.1.11
-      '@ariakit/utils': 0.2.2
-      react: 18.3.1
-
   '@ariakit/react-utils@0.2.9(react@18.3.1)':
     dependencies:
       '@ariakit/store': 0.1.12
       '@ariakit/utils': 0.2.3
       react: 18.3.1
-
-  '@ariakit/react@0.4.42(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
-    dependencies:
-      '@ariakit/react-components': 0.7.1(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      react: 18.3.1
-      react-dom: 18.3.1(react@18.3.1)
 
   '@ariakit/react@0.4.44(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
     dependencies:
@@ -6936,15 +6770,9 @@ snapshots:
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)
 
-  '@ariakit/store@0.1.11':
-    dependencies:
-      '@ariakit/utils': 0.2.2
-
   '@ariakit/store@0.1.12':
     dependencies:
       '@ariakit/utils': 0.2.3
-
-  '@ariakit/utils@0.2.2': {}
 
   '@ariakit/utils@0.2.3': {}
 
@@ -10403,6 +10231,7 @@ snapshots:
   chokidar@5.0.0:
     dependencies:
       readdirp: 5.1.1
+    optional: true
 
   ci-info@4.4.0: {}
 
@@ -10601,13 +10430,6 @@ snapshots:
       esbuild: 0.25.12
     transitivePeerDependencies:
       - supports-color
-
-  esbuild-sass-plugin@3.7.0(esbuild@0.25.12)(sass-embedded@1.103.1):
-    dependencies:
-      esbuild: 0.25.12
-      resolve: 1.22.13
-      sass: 1.107.1
-      sass-embedded: 1.103.1
 
   esbuild@0.25.12:
     optionalDependencies:
@@ -11668,7 +11490,8 @@ snapshots:
     dependencies:
       loose-envify: 1.4.0
 
-  readdirp@5.1.1: {}
+  readdirp@5.1.1:
+    optional: true
 
   recast@0.23.21:
     dependencies:
@@ -11853,14 +11676,6 @@ snapshots:
       '@parcel/watcher': 2.6.0
     optional: true
 
-  sass@1.107.1:
-    dependencies:
-      chokidar: 5.0.0
-      immutable: 5.1.9
-      source-map-js: 1.2.2
-    optionalDependencies:
-      '@parcel/watcher': 2.6.0
-
   saxes@6.0.0:
     dependencies:
       xmlchars: 2.2.0
@@ -11914,7 +11729,8 @@ snapshots:
       dot-case: 3.0.4
       tslib: 2.9.1
 
-  source-map-js@1.2.2: {}
+  source-map-js@1.2.2:
+    optional: true
 
   source-map-js@1.3.0: {}
 

@@ -99,48 +99,6 @@ export const STYLE_BOOK_THEME_SUBCATEGORIES: Omit<
 	},
 ];
 
-export const STYLE_BOOK_CATEGORIES: Category[] = [
-	{
-		slug: 'overview',
-		title: __( 'Overview', 'spacepress-admin' ),
-		blocks: [],
-	},
-	{
-		slug: 'text',
-		title: __( 'Text', 'spacepress-admin' ),
-		blocks: [
-			'core/post-content',
-			'core/home-link',
-			'core/navigation-link',
-		],
-	},
-	{
-		slug: 'colors',
-		title: __( 'Colors', 'spacepress-admin' ),
-		blocks: [],
-	},
-	{
-		slug: 'theme',
-		title: __( 'Page Elements', 'spacepress-admin' ),
-		subcategories: STYLE_BOOK_THEME_SUBCATEGORIES,
-	},
-	{
-		slug: 'media',
-		title: __( 'Media', 'spacepress-admin' ),
-		blocks: [ 'core/post-featured-image' ],
-	},
-	{
-		slug: 'widgets',
-		title: __( 'Widgets', 'spacepress-admin' ),
-		blocks: [],
-	},
-	{
-		slug: 'embed',
-		title: __( 'Embeds', 'spacepress-admin' ),
-		include: [],
-	},
-];
-
 // Style book preview subcategories for all blocks section.
 export const STYLE_BOOK_ALL_BLOCKS_SUBCATEGORIES: Category[] = [
 	...STYLE_BOOK_THEME_SUBCATEGORIES,

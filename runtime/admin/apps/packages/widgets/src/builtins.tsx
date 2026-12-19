@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Spinner } from '@wordpress/components';
 import { useSelect } from '@wordpress/data';
 import {
@@ -9,7 +9,7 @@ import {
 	store as storeIcon,
 } from '@wordpress/icons';
 import { RouterLink } from '@spacepress-admin/admin-toolkit';
-import { store as spAdminStore } from '@spacepress-admin/boot';
+import { store as spAdminStore, type DashboardContext } from '@spacepress-admin/boot';
 import type {
 	DashboardWidgetType,
 	WidgetRenderProps,
@@ -19,11 +19,15 @@ import {
 	getAdminClient,
 	list,
 	native,
+	recordPath,
 	schema,
 	singularLabel,
 	type Collection,
 	type Row,
+	type Schema,
 } from '@spacepress-admin/schema';
+
+type ListResult = Awaited<ReturnType<typeof list>>;
 
 function formatShortDate(value: unknown): string {
 	if (typeof value !== 'string' || !value) return '';
@@ -45,52 +49,47 @@ function rowTitle(c: Collection, row: Row): string {
 	return String(raw);
 }
 
+/** The total row count of a list result, or null when only a page is known. */
+function countOf(res: ListResult): number | null {
+	if (res.total !== undefined) return res.total;
+	return res.hasMore ? null : res.rows.length;
+}
+
+/** Collections the current role can read that are not hidden from the admin. */
+function visibleReadable(s: Schema, readable: string[]): Collection[] {
+	return Object.values(s.collections).filter(
+		(c) => readable.includes(c.name) && !c.ui?.hidden
+	);
+}
+
 /**
- * 1. Content Overview: live counts per readable collection & table + direct create actions.
+ * Load the schema, then run `load` with it and the readable collection names, and call
+ * `onReady` with the result. Reports a failure through setError with `errorMessage` as
+ * the fallback text.
  */
-function ContentOverviewWidget({ setError }: WidgetRenderProps) {
-	const [items, setItems] = useState<
-		Array<{
-			collection: Collection;
-			count: number | null;
-			canCreate: boolean;
-		}>
-	>([]);
+function useSchemaWidget<T>(
+	initial: T,
+	load: (s: Schema, readable: string[]) => Promise<T>,
+	errorMessage: string,
+	setError: WidgetRenderProps['setError'],
+	onReady?: (value: T) => void
+): { loading: boolean; value: T } {
+	const [value, setValue] = useState(initial);
 	const [loading, setLoading] = useState(true);
+	const loadRef = useRef(load);
+	loadRef.current = load;
+	const onReadyRef = useRef(onReady);
+	onReadyRef.current = onReady;
 
 	useEffect(() => {
 		let active = true;
 		const boot = bootstrap();
 		schema()
 			.then(async (s) => {
-				const readable = Object.values(s.collections).filter(
-					(c) => boot.readable.includes(c.name) && !c.ui?.hidden
-				);
-				const counts = await Promise.all(
-					readable.slice(0, 8).map(async (c) => {
-						try {
-							const res = await list(c, { page: 1, perPage: 1 });
-							return {
-								collection: c,
-								count:
-									res.total !== undefined
-										? res.total
-										: res.hasMore
-											? null
-											: res.rows.length,
-								canCreate: getAdminClient().canCreate(c),
-							};
-						} catch {
-							return {
-								collection: c,
-								count: null,
-								canCreate: getAdminClient().canCreate(c),
-							};
-						}
-					})
-				);
+				const next = await loadRef.current(s, boot.readable);
 				if (active) {
-					setItems(counts);
+					setValue(next);
+					onReadyRef.current?.(next);
 					setLoading(false);
 				}
 			})
@@ -98,22 +97,62 @@ function ContentOverviewWidget({ setError }: WidgetRenderProps) {
 				if (!active) return;
 				setLoading(false);
 				setError?.({
-					message:
-						err instanceof Error ? err.message : 'Unable to load collections.',
+					message: err instanceof Error ? err.message : errorMessage,
 				});
 			});
 		return () => {
 			active = false;
 		};
-	}, [setError]);
+	}, [setError, errorMessage]);
+
+	return { loading, value };
+}
+
+function WidgetLoading({ label }: { label: string }) {
+	return (
+		<div className="sp-widget__loading">
+			<Spinner />
+			<span>{label}</span>
+		</div>
+	);
+}
+
+/**
+ * 1. Content Overview: live counts per readable collection & table + direct create actions.
+ */
+function ContentOverviewWidget({ setError }: WidgetRenderProps) {
+	const { loading, value: items } = useSchemaWidget<
+		Array<{
+			collection: Collection;
+			count: number | null;
+			canCreate: boolean;
+		}>
+	>(
+		[],
+		(s, readable) =>
+			Promise.all(
+				visibleReadable(s, readable)
+					.slice(0, 8)
+					.map(async (c) => {
+						let count: number | null = null;
+						try {
+							count = countOf(await list(c, { page: 1, perPage: 1 }));
+						} catch {
+							// Leave the count unknown.
+						}
+						return {
+							collection: c,
+							count,
+							canCreate: getAdminClient().canCreate(c),
+						};
+					})
+			),
+		'Unable to load collections.',
+		setError
+	);
 
 	if (loading) {
-		return (
-			<div className="sp-widget__loading">
-				<Spinner />
-				<span>Loading collections…</span>
-			</div>
-		);
+		return <WidgetLoading label="Loading collections…" />;
 	}
 
 	if (items.length === 0) {
@@ -166,7 +205,7 @@ function ContentOverviewWidget({ setError }: WidgetRenderProps) {
  * 2. Recent Activity: recently updated items across readable collections.
  */
 function RecentActivityWidget({ setError }: WidgetRenderProps) {
-	const [entries, setEntries] = useState<
+	const { loading, value: entries } = useSchemaWidget<
 		Array<{
 			id: string;
 			title: string;
@@ -175,19 +214,13 @@ function RecentActivityWidget({ setError }: WidgetRenderProps) {
 			updated: string;
 			sortKey: number;
 		}>
-	>([]);
-	const [loading, setLoading] = useState(true);
-
-	useEffect(() => {
-		let active = true;
-		const boot = bootstrap();
-		schema()
-			.then(async (s) => {
-				const readable = Object.values(s.collections)
-					.filter((c) => boot.readable.includes(c.name) && !c.ui?.hidden)
-					.slice(0, 4);
-				const batches = await Promise.all(
-					readable.map(async (c) => {
+	>(
+		[],
+		async (s, readable) => {
+			const batches = await Promise.all(
+				visibleReadable(s, readable)
+					.slice(0, 4)
+					.map(async (c) => {
 						try {
 							const res = await list(c, {
 								page: 1,
@@ -205,7 +238,7 @@ function RecentActivityWidget({ setError }: WidgetRenderProps) {
 									id: `${c.name}:${String(row[c.primaryKey])}`,
 									title: rowTitle(c, row),
 									collectionLabel: c.label,
-									to: `/collections/${c.name}/${encodeURIComponent(String(row[c.primaryKey]))}`,
+									to: recordPath(c, row),
 									updated: formatShortDate(rawDate),
 									sortKey: Number.isNaN(ts) ? 0 : ts,
 								};
@@ -214,36 +247,18 @@ function RecentActivityWidget({ setError }: WidgetRenderProps) {
 							return [];
 						}
 					})
-				);
-				const merged = batches
-					.flat()
-					.sort((a, b) => b.sortKey - a.sortKey)
-					.slice(0, 7);
-				if (active) {
-					setEntries(merged);
-					setLoading(false);
-				}
-			})
-			.catch((err: unknown) => {
-				if (!active) return;
-				setLoading(false);
-				setError?.({
-					message:
-						err instanceof Error ? err.message : 'Unable to load recent activity.',
-				});
-			});
-		return () => {
-			active = false;
-		};
-	}, [setError]);
+			);
+			return batches
+				.flat()
+				.sort((a, b) => b.sortKey - a.sortKey)
+				.slice(0, 7);
+		},
+		'Unable to load recent activity.',
+		setError
+	);
 
 	if (loading) {
-		return (
-			<div className="sp-widget__loading">
-				<Spinner />
-				<span>Loading recent updates…</span>
-			</div>
-		);
+		return <WidgetLoading label="Loading recent updates…" />;
 	}
 
 	if (entries.length === 0) {
@@ -275,7 +290,7 @@ function RecentActivityWidget({ setError }: WidgetRenderProps) {
  * 3. Drafts & Review Queue: draft and scheduled content awaiting publication.
  */
 function DraftsQueueWidget({ setBadge, setError }: WidgetRenderProps) {
-	const [drafts, setDrafts] = useState<
+	const { loading, value: drafts } = useSchemaWidget<
 		Array<{
 			id: string;
 			title: string;
@@ -283,69 +298,41 @@ function DraftsQueueWidget({ setBadge, setError }: WidgetRenderProps) {
 			status: string;
 			to: string;
 		}>
-	>([]);
-	const [loading, setLoading] = useState(true);
-
-	useEffect(() => {
-		let active = true;
-		const boot = bootstrap();
-		schema()
-			.then(async (s) => {
-				const candidates = Object.values(s.collections)
-					.filter(
-						(c) =>
-							boot.readable.includes(c.name) &&
-							!c.ui?.hidden &&
-							Boolean(c.columns.status?.options?.includes('draft'))
-					)
-					.slice(0, 4);
-				const batches = await Promise.all(
-					candidates.map(async (c) => {
-						try {
-							const res = await list(c, {
-								page: 1,
-								perPage: 5,
-								status: 'draft',
-							});
-							return res.rows.map((row) => ({
-								id: `${c.name}:${String(row[c.primaryKey])}`,
-								title: rowTitle(c, row),
-								collectionLabel: c.label,
-								status: String(row.status ?? 'draft'),
-								to: `/collections/${c.name}/${encodeURIComponent(String(row[c.primaryKey]))}`,
-							}));
-						} catch {
-							return [];
-						}
-					})
-				);
-				const all = batches.flat().slice(0, 6);
-				if (active) {
-					setDrafts(all);
-					setBadge?.(all.length > 0 ? all.length : null);
-					setLoading(false);
-				}
-			})
-			.catch((err: unknown) => {
-				if (!active) return;
-				setLoading(false);
-				setError?.({
-					message:
-						err instanceof Error ? err.message : 'Unable to load drafts.',
-				});
-			});
-		return () => {
-			active = false;
-		};
-	}, [setBadge, setError]);
+	>(
+		[],
+		async (s, readable) => {
+			const candidates = visibleReadable(s, readable)
+				.filter((c) => Boolean(c.columns.status?.options?.includes('draft')))
+				.slice(0, 4);
+			const batches = await Promise.all(
+				candidates.map(async (c) => {
+					try {
+						const res = await list(c, {
+							page: 1,
+							perPage: 5,
+							status: 'draft',
+						});
+						return res.rows.map((row) => ({
+							id: `${c.name}:${String(row[c.primaryKey])}`,
+							title: rowTitle(c, row),
+							collectionLabel: c.label,
+							status: String(row.status ?? 'draft'),
+							to: recordPath(c, row),
+						}));
+					} catch {
+						return [];
+					}
+				})
+			);
+			return batches.flat().slice(0, 6);
+		},
+		'Unable to load drafts.',
+		setError,
+		(all) => setBadge?.(all.length > 0 ? all.length : null)
+	);
 
 	if (loading) {
-		return (
-			<div className="sp-widget__loading">
-				<Spinner />
-				<span>Checking drafts…</span>
-			</div>
-		);
+		return <WidgetLoading label="Checking drafts…" />;
 	}
 
 	if (drafts.length === 0) {
@@ -469,72 +456,40 @@ function AppStatusWidget() {
  * 5. Store Pulse: products & orders summary when Commerce is enabled.
  */
 function StorePulseWidget({ setError }: WidgetRenderProps) {
-	const [stats, setStats] = useState<
+	const { loading, value: stats } = useSchemaWidget<
 		Array<{ name: string; label: string; count: number | null; to: string }>
-	>([]);
-	const [loading, setLoading] = useState(true);
-
-	useEffect(() => {
-		let active = true;
-		const boot = bootstrap();
-		schema()
-			.then(async (s) => {
-				const commerce = Object.values(s.collections).filter(
-					(c) =>
-						boot.readable.includes(c.name) &&
-						(c.ui?.group === 'commerce' ||
-							/product|order|cart|customer|subscription/i.test(c.name))
-				);
-				const resolved = await Promise.all(
-					commerce.slice(0, 4).map(async (c) => {
-						try {
-							const res = await list(c, { page: 1, perPage: 1 });
-							return {
-								name: c.name,
-								label: c.label,
-								count:
-									res.total !== undefined
-										? res.total
-										: res.hasMore
-											? null
-											: res.rows.length,
-								to: `/collections/${c.name}`,
-							};
-						} catch {
-							return {
-								name: c.name,
-								label: c.label,
-								count: null,
-								to: `/collections/${c.name}`,
-							};
-						}
-					})
-				);
-				if (active) {
-					setStats(resolved);
-					setLoading(false);
-				}
-			})
-			.catch((err: unknown) => {
-				if (!active) return;
-				setLoading(false);
-				setError?.({
-					message:
-						err instanceof Error ? err.message : 'Unable to load store metrics.',
-				});
-			});
-		return () => {
-			active = false;
-		};
-	}, [setError]);
+	>(
+		[],
+		(s, readable) => {
+			const commerce = Object.values(s.collections).filter(
+				(c) =>
+					readable.includes(c.name) &&
+					(c.ui?.group === 'commerce' ||
+						/product|order|cart|customer|subscription/i.test(c.name))
+			);
+			return Promise.all(
+				commerce.slice(0, 4).map(async (c) => {
+					let count: number | null = null;
+					try {
+						count = countOf(await list(c, { page: 1, perPage: 1 }));
+					} catch {
+						// Leave the count unknown.
+					}
+					return {
+						name: c.name,
+						label: c.label,
+						count,
+						to: `/collections/${c.name}`,
+					};
+				})
+			);
+		},
+		'Unable to load store metrics.',
+		setError
+	);
 
 	if (loading) {
-		return (
-			<div className="sp-widget__loading">
-				<Spinner />
-				<span>Loading store…</span>
-			</div>
-		);
+		return <WidgetLoading label="Loading store…" />;
 	}
 
 	if (stats.length === 0) {
@@ -566,7 +521,12 @@ function StorePulseWidget({ setError }: WidgetRenderProps) {
 	);
 }
 
-export const BUILTIN_WIDGET_TYPES: DashboardWidgetType<unknown>[] = [
+type BuiltinWidgetType = DashboardWidgetType<unknown> & {
+	/** Whether the widget applies to a dashboard with this context. Default: always. */
+	available?: (context: Partial<DashboardContext>) => boolean;
+};
+
+export const BUILTIN_WIDGET_TYPES: BuiltinWidgetType[] = [
 	{
 		name: 'sp/content-overview',
 		title: 'Content Overview',
@@ -611,5 +571,15 @@ export const BUILTIN_WIDGET_TYPES: DashboardWidgetType<unknown>[] = [
 		example: {},
 		defaults: { width: 2, height: 2 },
 		render: StorePulseWidget,
+		available: (context) => context.has_store !== false,
 	},
 ];
+
+/** The built-in widget types available for a dashboard context. */
+export function builtinWidgetTypes(
+	context: Partial<DashboardContext>
+): DashboardWidgetType<unknown>[] {
+	return BUILTIN_WIDGET_TYPES.filter(
+		(w) => !w.available || w.available(context)
+	);
+}

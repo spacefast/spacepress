@@ -83,10 +83,9 @@ export default function WidgetPicker( {
 	const [ selection, setSelection ] = useState< string[] >( [] );
 	const [ view, setView ] = useState< View >( fallbackView );
 
-	const { data: widgetTypes } = filterSortAndPaginate(
-		allWidgetTypes || [],
-		view,
-		fields
+	const { data: widgetTypes } = useMemo(
+		() => filterSortAndPaginate( allWidgetTypes || [], view, fields ),
+		[ allWidgetTypes, view ]
 	);
 
 	const actions = useMemo(

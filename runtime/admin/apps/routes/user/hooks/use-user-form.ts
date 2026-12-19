@@ -1,5 +1,5 @@
 import { useFieldCollections } from '@spacepress-admin/core-data-next';
-import { __ } from '@wordpress/i18n';
+import { errorMessage as messageOf, saveButtonLabel } from '@spacepress-admin/admin-toolkit';
 import { select, useDispatch, useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 import { useEffect, useState } from '@wordpress/element';
@@ -12,7 +12,6 @@ interface UserFormProps {
 	isDirty: boolean;
 	isSaving: boolean;
 	errorMessage: string;
-	isSuccess: boolean;
 	saveButtonLabel: string;
 	fields: ReturnType< typeof useFieldCollections >;
 	handleOnChange: ( value: Partial< User > ) => void;
@@ -85,13 +84,6 @@ export function useUserForm( userId: number ): UserFormProps {
 	const [ errorMessage, setErrorMessage ] = useState< string >( '' );
 	const [ isSuccess, setIsSuccess ] = useState< boolean >( false );
 
-	let saveButtonLabel: string = __( 'Save', 'spacepress-admin' );
-	if ( isSaving ) {
-		saveButtonLabel = __( 'Saving…', 'spacepress-admin' );
-	} else if ( isSuccess && ! isDirty ) {
-		saveButtonLabel = __( 'Saved!', 'spacepress-admin' );
-	}
-
 	async function handleSubmit() {
 		try {
 			await saveEditedEntityRecord( 'root', 'user', userId, {
@@ -99,16 +91,7 @@ export function useUserForm( userId: number ): UserFormProps {
 			} );
 			setIsSuccess( true );
 		} catch ( error: unknown ) {
-			if (
-				error &&
-				typeof error === 'object' &&
-				'message' in error &&
-				typeof error.message === 'string'
-			) {
-				setErrorMessage( error.message );
-			} else {
-				setErrorMessage( String( error ) );
-			}
+			setErrorMessage( messageOf( error, String( error ) ) );
 		}
 	}
 
@@ -123,8 +106,7 @@ export function useUserForm( userId: number ): UserFormProps {
 		isDirty,
 		isSaving,
 		errorMessage,
-		isSuccess,
-		saveButtonLabel,
+		saveButtonLabel: saveButtonLabel( isSaving, isSuccess, isDirty ),
 		fields,
 		handleOnChange: ( value ) => {
 			// Don't allow changes for invite users (read-only)

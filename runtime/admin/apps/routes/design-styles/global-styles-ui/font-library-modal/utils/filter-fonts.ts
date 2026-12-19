@@ -31,12 +31,11 @@ export default function filterFonts(
 	}
 
 	if ( search ) {
+		const term = search.toLowerCase();
 		filteredFonts = filteredFonts.filter(
 			( font ) =>
 				font.font_family_settings &&
-				font.font_family_settings.name
-					.toLowerCase()
-					.includes( search.toLowerCase() )
+				font.font_family_settings.name.toLowerCase().includes( term )
 		);
 	}
 

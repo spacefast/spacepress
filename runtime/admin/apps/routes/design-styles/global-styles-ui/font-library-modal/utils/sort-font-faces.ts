@@ -1,4 +1,4 @@
-import type { FontFace } from '../types';
+import type { FontFace, FontFamily } from '../types';
 
 function getNumericFontWeight( value: string ): number {
 	switch ( value ) {
@@ -40,4 +40,24 @@ export function sortFontFaces( faces: FontFace[] ): FontFace[] {
 
 		return a.fontStyle.localeCompare( b.fontStyle );
 	} );
+}
+
+/**
+ * The faces to list for a font: its own faces sorted, or the single normal 400 face a
+ * font without faces (a system font) is assumed to have.
+ */
+export function getDisplayFontFaces( font: FontFamily | null ): FontFace[] {
+	if ( ! font ) {
+		return [];
+	}
+	if ( ! font.fontFace || ! font.fontFace.length ) {
+		return [
+			{
+				fontFamily: font.fontFamily,
+				fontStyle: 'normal',
+				fontWeight: '400',
+			},
+		];
+	}
+	return sortFontFaces( font.fontFace );
 }

@@ -1,6 +1,5 @@
 import { forwardRef } from 'react';
 import { useRender, mergeProps } from '@base-ui/react';
-import clsx from 'clsx';
 import { type EmptyStateDescriptionProps } from './types';
 import styles from './style.module.css';
 
@@ -12,13 +11,11 @@ export const Description = forwardRef<
 	HTMLParagraphElement,
 	EmptyStateDescriptionProps
 >( function EmptyStateDescription( { render, ...props }, ref ) {
-	const className = clsx( styles.description );
-
 	const element = useRender( {
 		defaultTagName: 'p',
 		render,
 		ref,
-		props: mergeProps< 'p' >( { className }, props ),
+		props: mergeProps< 'p' >( { className: styles.description }, props ),
 	} );
 
 	return element;

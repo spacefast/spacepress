@@ -1,4 +1,4 @@
-import { useMemo, useCallback, useState } from 'react';
+import { useMemo, useCallback, useEffect, useRef, useState } from 'react';
 import { useResizeObserver } from '@wordpress/compose';
 import { Grid, type GridLayoutItem } from '@automattic/grid';
 import SingleDashboardWidget from '../single-dashboard-widget';
@@ -46,17 +46,17 @@ function DashboardWidgetsGrid() {
 	);
 
 	const customizeLayout = useCallback(
-		( newLayout: { key: string }[] ) =>
+		( newLayout: { key: string }[] ) => {
+			const byKey = new Map( newLayout.map( ( item ) => [ item.key, item ] ) );
 			onChange(
 				layout.map( ( widget ) => {
-					const updatedWidget = newLayout.find(
-						( { key } ) => key === widget.uid
-					);
+					const updatedWidget = byKey.get( widget.uid );
 					return updatedWidget
 						? { ...widget, ...updatedWidget }
 						: widget;
 				} )
-			),
+			);
+		},
 		[ layout, onChange ]
 	);
 
@@ -73,23 +73,6 @@ function DashboardWidgetsGrid() {
 		[ layout, onSyncLayout ]
 	);
 
-	/*
-	 * Mark the widget as deleted adding the __meta.deleted flag.
-	 * It will prevent extending the layout with a new widget instance
-	 * through the sp_admin_dashboard_widgets filter.
-	 */
-	const removeWidget = useCallback(
-		( removedWidget: DashboardWidget< unknown > ) =>
-			onChange(
-				layout.map( ( widget ) =>
-					widget.uid === removedWidget.uid
-						? { ...widget, __meta: { deleted: true } }
-						: widget
-				)
-			),
-		[ layout, onChange ]
-	);
-
 	// Apply defaults to layout configuration values
 	const collapseWidth = collapseWidthProp ?? DEFAULT_COLLAPSE_WIDTH;
 	const minColumnWidth = minColumnWidthProp ?? DEFAULT_MIN_COLUMN_WIDTH;
@@ -98,16 +81,22 @@ function DashboardWidgetsGrid() {
 	 * Observe container width to determine layout strategy:
 	 * - Narrow (< collapseWidth): Force 1 column for better small-screen UX
 	 * - Wide (>= collapseWidth): Use minColumnWidth for responsive columns
+	 * Only the collapsed flag is state, so resizing re-renders the grid only
+	 * when it crosses collapseWidth.
 	 */
-	const [ layoutWidth, setLayoutWidth ] = useState( 0 );
+	const layoutWidthRef = useRef( 0 );
+	const [ isCollapsed, setIsCollapsed ] = useState( true );
 	const ref = useResizeObserver( ( entries ) => {
-		if ( ! entries?.[ 0 ]?.contentRect?.width ) {
+		const width = entries?.[ 0 ]?.contentRect?.width;
+		if ( ! width ) {
 			return;
 		}
-		setLayoutWidth( entries[ 0 ].contentRect.width );
+		layoutWidthRef.current = width;
+		setIsCollapsed( width < collapseWidth );
 	} );
-
-	const isCollapsed = layoutWidth < collapseWidth;
+	useEffect( () => {
+		setIsCollapsed( layoutWidthRef.current < collapseWidth );
+	}, [ collapseWidth ] );
 
 	// Prepare Grid props based on viewport
 	// Grid accepts either columnsNumber OR minColumnWidth,
@@ -137,14 +126,6 @@ function DashboardWidgetsGrid() {
 						widget={ widget }
 						isDisabled={ !! editMode }
 						onChange={ updateWidget }
-						actionableArea={
-							editMode && (
-								<SingleDashboardWidget.AdminActions
-									widget={ widget }
-									onWidgetRemove={ removeWidget }
-								/>
-							)
-						}
 					/>
 				) ) }
 			</Grid>

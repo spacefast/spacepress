@@ -15,9 +15,10 @@ const { useThemeProviderStyles } = unlock( themePrivateApis ) as {
 		color?: { primary?: string; background?: string };
 	} ) => { themeProviderStyles: Record< string, string > | null };
 };
-import { useEffect } from '@wordpress/element';
+import { useEffect, useMemo } from '@wordpress/element';
 import { useAbilitiesCleanupOnNavigation } from './use-abilities-cleanup';
-import { useEntityCacheInvalidation } from './use-entity-cache-invalidation';
+// Registers the apiFetch middleware that refreshes entity lists after abilities run.
+import './use-entity-cache-invalidation';
 
 // Export store, store name, and types for context management
 export { store, STORE_NAME } from './store';
@@ -70,6 +71,29 @@ function resolveCSSVar(
 	return value;
 }
 
+// The WPDS tokens passed to Big Sky, by the name it reads each color under.
+const COLOR_TOKENS = {
+	sidebarBg: '--wpds-color-background-surface-neutral-weak',
+	sidebarPrimary: '--wpds-color-background-interactive-brand-strong',
+	fgContentNeutral: '--wpds-color-foreground-content-neutral',
+	fgContentNeutralWeak: '--wpds-color-foreground-content-neutral-weak',
+	fgInteractiveBrandStrong: '--wpds-color-foreground-interactive-brand-strong',
+	strokeInteractiveNeutral: '--wpds-color-stroke-interactive-neutral',
+	bgSurfaceNeutral: '--wpds-color-background-surface-neutral',
+} as const;
+
+function extractColors( styles: Record< string, string > | null ) {
+	if ( ! styles ) {
+		return null;
+	}
+	return Object.fromEntries(
+		Object.entries( COLOR_TOKENS ).map( ( [ name, token ] ) => [
+			name,
+			resolveCSSVar( styles[ token ], styles ),
+		] )
+	) as Record< keyof typeof COLOR_TOKENS, string | undefined >;
+}
+
 /**
  * Minimal AI Agent slot component
  * Big Sky handles all UI rendering via DOM injection
@@ -86,50 +110,13 @@ export function AIAgent( { onClose }: AIAgentProps ) {
 	// Clean up route-scoped abilities on navigation
 	useAbilitiesCleanupOnNavigation();
 
-	// Enable automatic cache invalidation when abilities modify entities
-	useEntityCacheInvalidation();
-
-	// Extract colors helper
-	const extractColors = ( styles: Record< string, string > | null ) => {
-		if ( ! styles ) {
-			return null;
-		}
-
-		return {
-			sidebarBg: resolveCSSVar(
-				styles[ '--wpds-color-background-surface-neutral-weak' ],
-				styles
-			),
-			sidebarPrimary: resolveCSSVar(
-				styles[ '--wpds-color-background-interactive-brand-strong' ],
-				styles
-			),
-			fgContentNeutral: resolveCSSVar(
-				styles[ '--wpds-color-foreground-content-neutral' ],
-				styles
-			),
-			fgContentNeutralWeak: resolveCSSVar(
-				styles[ '--wpds-color-foreground-content-neutral-weak' ],
-				styles
-			),
-			fgInteractiveBrandStrong: resolveCSSVar(
-				styles[ '--wpds-color-foreground-interactive-brand-strong' ],
-				styles
-			),
-			strokeInteractiveNeutral: resolveCSSVar(
-				styles[ '--wpds-color-stroke-interactive-neutral' ],
-				styles
-			),
-			bgSurfaceNeutral: resolveCSSVar(
-				styles[ '--wpds-color-background-surface-neutral' ],
-				styles
-			),
-		};
-	};
+	const colors = useMemo(
+		() => extractColors( themeProviderStyles ),
+		[ themeProviderStyles ]
+	);
 
 	// Fire ready event once on mount
 	useEffect( () => {
-		const colors = extractColors( themeProviderStyles );
 		const event = new CustomEvent( 'spacepress-admin-ai-agent-ready', {
 			detail: {
 				onClose,
@@ -137,18 +124,17 @@ export function AIAgent( { onClose }: AIAgentProps ) {
 			},
 		} );
 		window.dispatchEvent( event );
-	}, [ onClose, themeProviderStyles ] ); // Fire when onClose or theme changes
+	}, [ onClose, colors ] ); // Fire when onClose or theme changes
 
 	// Fire theme change event when theme preferences change
 	useEffect( () => {
-		const colors = extractColors( themeProviderStyles );
 		const event = new CustomEvent( 'spacepress-admin-theme-preferences-change', {
 			detail: {
 				colors,
 			},
 		} );
 		window.dispatchEvent( event );
-	}, [ themeProviderStyles ] ); // Fire when theme changes
+	}, [ colors ] ); // Fire when theme changes
 
 	return (
 		<div

@@ -1,8 +1,6 @@
 import { getBlockType } from '@wordpress/blocks';
 import { privateApis as blockEditorPrivateApis } from '@wordpress/block-editor';
 import { useMemo } from '@wordpress/element';
-import { useSelect } from '@wordpress/data';
-import { store as coreStore } from '@wordpress/core-data';
 import {
 	PanelBody,
 	__experimentalVStack as VStack,
@@ -10,7 +8,7 @@ import {
 } from '@wordpress/components';
 import { __, sprintf } from '@wordpress/i18n';
 import { unlock } from '@spacepress-admin/admin-toolkit';
-import type { GlobalStylesConfig } from '@spacepress-admin/global-styles-engine';
+import { BACKGROUND_BLOCK_DEFAULT_VALUES } from '@spacepress-admin/global-styles-engine';
 import { ScreenHeader } from './screen-header';
 import BlockPreviewPanel from './block-preview-panel';
 import { Subtitle } from './subtitle';
@@ -18,13 +16,7 @@ import {
 	useBlockVariations,
 	VariationsPanel,
 } from './variations/variations-panel';
-import { useStyle, useSetting } from './hooks';
-
-// Initial control values.
-const BACKGROUND_BLOCK_DEFAULT_VALUES = {
-	backgroundSize: 'cover',
-	backgroundPosition: '50% 50%', // used only when backgroundSize is 'contain'.
-};
+import { useCanEditGlobalStylesCSS, useStyle, useSetting } from './hooks';
 
 function applyFallbackStyle( border: any ) {
 	if ( ! border ) {
@@ -86,11 +78,7 @@ interface ScreenBlockProps {
 }
 
 function ScreenBlock( { name, variation }: ScreenBlockProps ) {
-	let prefixParts: string[] = [];
-	if ( variation ) {
-		prefixParts = [ 'variations', variation ].concat( prefixParts );
-	}
-	const prefix = prefixParts.join( '.' );
+	const prefix = variation ? `variations.${ variation }` : '';
 
 	const [ style ] = useStyle( prefix, name, 'user', false );
 	const [ inheritedStyle, setStyle ] = useStyle(
@@ -123,21 +111,26 @@ function ScreenBlock( { name, variation }: ScreenBlockProps ) {
 	// for all three at once. Until there is the ability to set a different aspect
 	// ratio for each variation, we disable the aspect ratio controls for the
 	// grouping block in global styles.
-	let disableAspectRatio = false;
-	if (
-		settingsForBlockElement?.dimensions?.aspectRatio &&
-		name === 'core/group'
-	) {
-		disableAspectRatio = true;
-	}
+	const disableAspectRatio =
+		!! settingsForBlockElement?.dimensions?.aspectRatio &&
+		name === 'core/group';
 
 	const settings = useMemo( () => {
-		const updatedSettings = structuredClone( settingsForBlockElement );
+		if ( ! disableBlockGap && ! disableAspectRatio ) {
+			return settingsForBlockElement;
+		}
+		const updatedSettings = { ...settingsForBlockElement };
 		if ( disableBlockGap ) {
-			updatedSettings.spacing.blockGap = false;
+			updatedSettings.spacing = {
+				...updatedSettings.spacing,
+				blockGap: false,
+			};
 		}
 		if ( disableAspectRatio ) {
-			updatedSettings.dimensions.aspectRatio = false;
+			updatedSettings.dimensions = {
+				...updatedSettings.dimensions,
+				aspectRatio: false,
+			};
 		}
 		return updatedSettings;
 	}, [ settingsForBlockElement, disableBlockGap, disableAspectRatio ] );
@@ -155,21 +148,7 @@ function ScreenBlock( { name, variation }: ScreenBlockProps ) {
 		settings
 	);
 	const hasVariationsPanel = !! blockVariations?.length && ! variation;
-	const { canEditCSS } = useSelect( ( select ) => {
-		const { getEntityRecord, __experimentalGetCurrentGlobalStylesId } =
-			select( coreStore );
-
-		const globalStylesId = __experimentalGetCurrentGlobalStylesId();
-		const globalStyles = globalStylesId
-			? getEntityRecord( 'root', 'globalStyles', globalStylesId )
-			: undefined;
-
-		return {
-			canEditCSS: !! ( globalStyles as GlobalStylesConfig )?._links?.[
-				'wp:action-edit-css'
-			],
-		};
-	}, [] );
+	const canEditCSS = useCanEditGlobalStylesCSS();
 	const currentBlockStyle = variation
 		? blockVariations.find( ( s: any ) => s.name === variation )
 		: null;

@@ -1,30 +1,31 @@
 import type { FlatMenuItem } from '../../store/types';
 
+// Normalize paths by removing trailing slashes and ensuring leading slash
+const normalizePath = ( path: string ) => {
+	const normalized = path.startsWith( '/' ) ? path : '/' + path;
+	return normalized.endsWith( '/' ) && normalized.length > 1
+		? normalized.slice( 0, -1 )
+		: normalized;
+};
+
 /**
  * Checks if a menu path is a valid parent path of the current path.
  * A valid parent path must be a complete path prefix, not just share segments.
  *
- * @param currentPath Current page path
- * @param menuPath    Menu item path to check as potential parent
+ * @param currentPath       Current page path
+ * @param normalizedCurrent `currentPath` after normalizePath
+ * @param menuPath          Menu item path to check as potential parent
  * @return True if menuPath is a parent of currentPath
  */
 const isValidParentPath = (
 	currentPath: string,
+	normalizedCurrent: string,
 	menuPath: string
 ): boolean => {
 	if ( ! menuPath || menuPath === currentPath ) {
 		return false;
 	}
 
-	// Normalize paths by removing trailing slashes and ensuring leading slash
-	const normalizePath = ( path: string ) => {
-		const normalized = path.startsWith( '/' ) ? path : '/' + path;
-		return normalized.endsWith( '/' ) && normalized.length > 1
-			? normalized.slice( 0, -1 )
-			: normalized;
-	};
-
-	const normalizedCurrent = normalizePath( currentPath );
 	const normalizedMenu = normalizePath( menuPath );
 
 	// Menu path must be shorter and current path must start with menu path + '/'
@@ -52,6 +53,7 @@ export const findClosestMenuItem = (
 		return exactMatch;
 	}
 
+	const normalizedCurrent = normalizePath( currentPath );
 	let bestMatch: FlatMenuItem | null = null;
 	let bestPathLength = 0;
 
@@ -61,7 +63,7 @@ export const findClosestMenuItem = (
 		}
 
 		// Only consider items that are valid parents of the current path
-		if ( isValidParentPath( currentPath, item.to ) ) {
+		if ( isValidParentPath( currentPath, normalizedCurrent, item.to ) ) {
 			// Prefer the longest parent path (most specific)
 			if ( item.to.length > bestPathLength ) {
 				bestMatch = item;
@@ -72,6 +74,9 @@ export const findClosestMenuItem = (
 
 	return bestMatch;
 };
+
+const findItem = ( id: string | undefined, menuItems: FlatMenuItem[] ) =>
+	id ? menuItems.find( ( item ) => item.id === id ) : undefined;
 
 /**
  * Finds the drilldown parent of a menu item by traversing up the menu tree.
@@ -84,31 +89,14 @@ export const findDrilldownParent = (
 	id: string | undefined,
 	menuItems: FlatMenuItem[]
 ): string | undefined => {
-	if ( ! id ) {
+	const parentItem = findItem( findItem( id, menuItems )?.parent, menuItems );
+	if ( ! parentItem ) {
 		return undefined;
 	}
 
-	const currentItem = menuItems.find( ( item ) => item.id === id );
-	if ( ! currentItem ) {
-		return undefined;
-	}
-
-	// If the item has a parent, check if that parent is a drilldown
-	if ( currentItem.parent ) {
-		const parentItem = menuItems.find(
-			( item ) => item.id === currentItem.parent
-		);
-
-		if ( parentItem?.parent_type === 'drilldown' ) {
-			return parentItem.id;
-		}
-
-		if ( parentItem ) {
-			return findDrilldownParent( parentItem.id, menuItems );
-		}
-	}
-
-	return undefined;
+	return parentItem.parent_type === 'drilldown'
+		? parentItem.id
+		: findDrilldownParent( parentItem.id, menuItems );
 };
 
 /**
@@ -122,27 +110,8 @@ export const findDropdownParent = (
 	id: string | undefined,
 	menuItems: FlatMenuItem[]
 ): string | undefined => {
-	if ( ! id ) {
-		return undefined;
-	}
-
-	const currentItem = menuItems.find( ( item ) => item.id === id );
-	if ( ! currentItem ) {
-		return undefined;
-	}
-
-	// If the item has a parent, check if that parent is a dropdown
-	if ( currentItem.parent ) {
-		const parentItem = menuItems.find(
-			( item ) => item.id === currentItem.parent
-		);
-
-		if ( parentItem?.parent_type === 'dropdown' ) {
-			return parentItem.id;
-		}
-	}
-
-	return undefined;
+	const parentItem = findItem( findItem( id, menuItems )?.parent, menuItems );
+	return parentItem?.parent_type === 'dropdown' ? parentItem.id : undefined;
 };
 
 /**
@@ -156,11 +125,7 @@ export const findSubmenuParent = (
 	id: string | undefined,
 	menuItems: FlatMenuItem[]
 ): string | undefined => {
-	if ( ! id ) {
-		return undefined;
-	}
-
-	const currentItem = menuItems.find( ( item ) => item.id === id );
+	const currentItem = findItem( id, menuItems );
 	if ( ! currentItem ) {
 		return undefined;
 	}
@@ -169,13 +134,8 @@ export const findSubmenuParent = (
 		return currentItem.id;
 	}
 
-	// If the item has a parent, check if that parent is a submenu
-	if ( currentItem.parent ) {
-		const parentItem = menuItems.find(
-			( item ) => item.id === currentItem.parent
-		);
-
-		return findSubmenuParent( parentItem?.id, menuItems );
-	}
-	return undefined;
+	return findSubmenuParent(
+		findItem( currentItem.parent, menuItems )?.id,
+		menuItems
+	);
 };

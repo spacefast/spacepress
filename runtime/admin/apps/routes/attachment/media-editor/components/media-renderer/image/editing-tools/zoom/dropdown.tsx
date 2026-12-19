@@ -7,15 +7,13 @@ export default function ZoomDropdown( {
 	label,
 	zoom,
 	onChange,
-	Component = DropdownMenu,
 }: {
 	label: string;
 	zoom: number;
 	onChange: ( value: number ) => void;
-	Component?: React.ComponentType< any >;
 } ) {
 	return (
-		<Component
+		<DropdownMenu
 			className="spacepress-admin-media-editor__zoom-dropdown"
 			icon={ search }
 			label={ __( 'Zoom', 'spacepress-admin' ) }
@@ -36,6 +34,6 @@ export default function ZoomDropdown( {
 					showLabel={ false }
 				/>
 			) }
-		</Component>
+		</DropdownMenu>
 	);
 }

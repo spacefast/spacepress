@@ -1,1 +1,1 @@
-<?php return array('name' => 'term-add', 'dependencies' => array('wp-core-data', 'wp-data'), 'moduleDependencies' => array('@spacepress-admin/core-data-next', '@wordpress/route'), 'version' => '01cc90ab896ed2fadfa8');
+<?php return array('name' => 'term-add', 'dependencies' => array('wp-core-data', 'wp-data'), 'moduleDependencies' => array('@spacepress-admin/core-data-next', '@wordpress/route'), 'version' => '97141910b5ac4f852ea1');

@@ -6,10 +6,12 @@ import {
 	__experimentalText as Text,
 } from '@wordpress/components';
 import type { WpOrgPlugin } from './plugin-detail-types';
+import { useMemo } from '@wordpress/element';
 import {
 	sanitizeHtml,
 	humanTimeDiff,
 	formatActiveInstalls,
+	numberFormat,
 } from './plugin-detail-utils';
 
 interface PluginDetailsInfoProps {
@@ -30,6 +32,21 @@ function renderStars( percent: number ): JSX.Element {
 	);
 }
 
+function InfoRow( {
+	label,
+	children,
+}: {
+	label: string;
+	children: React.ReactNode;
+} ) {
+	return (
+		<Text variant="muted">
+			<strong className="plugin-details-label">{ label }</strong>
+			{ children }
+		</Text>
+	);
+}
+
 function getAvatarWithSize( avatar: string, size: number = 36 ): string {
 	return avatar + ( avatar.includes( '?' ) ? '&' : '?' ) + `s=${ size }`;
 }
@@ -39,6 +56,15 @@ export default function PluginDetailsInfo( {
 	baseUrl,
 	totalRatings,
 }: PluginDetailsInfoProps ) {
+	const authorHtml = useMemo(
+		() => ( data.author ? sanitizeHtml( data.author ) : '' ),
+		[ data.author ]
+	);
+	const donateLink = data.donate_link && (
+		<Link href={ data.donate_link } openInNewTab>
+			{ __( 'Donate', 'spacepress-admin' ) }
+		</Link>
+	);
 	return (
 		<VStack spacing={ 3 } className="plugin-details-info">
 			{ data.short_description && (
@@ -46,68 +72,49 @@ export default function PluginDetailsInfo( {
 			) }
 
 			{ data.author && (
-				<Text variant="muted">
-					<strong className="plugin-details-label">
-						{ __( 'Author:', 'spacepress-admin' ) }
-					</strong>
+				<InfoRow label={ __( 'Author:', 'spacepress-admin' ) }>
 					<span
 						className="plugin-details-author"
-						dangerouslySetInnerHTML={ {
-							__html: sanitizeHtml( data.author ),
-						} }
+						dangerouslySetInnerHTML={ { __html: authorHtml } }
 					/>
-				</Text>
+				</InfoRow>
 			) }
 
 			{ data.version && (
-				<Text variant="muted">
-					<strong className="plugin-details-label">
-						{ __( 'Version:', 'spacepress-admin' ) }
-					</strong>
+				<InfoRow label={ __( 'Version:', 'spacepress-admin' ) }>
 					{ data.version }
-				</Text>
+				</InfoRow>
 			) }
 
 			{ data.last_updated && (
-				<Text variant="muted">
-					<strong className="plugin-details-label">
-						{ __( 'Last updated:', 'spacepress-admin' ) }
-					</strong>
+				<InfoRow label={ __( 'Last updated:', 'spacepress-admin' ) }>
 					{ humanTimeDiff( data.last_updated ) }
-				</Text>
+				</InfoRow>
 			) }
 
 			{ data.requires && (
-				<Text variant="muted">
-					<strong className="plugin-details-label">
-						{ __( 'Requires WordPress version:', 'spacepress-admin' ) }
-					</strong>
+				<InfoRow
+					label={ __( 'Requires WordPress version:', 'spacepress-admin' ) }
+				>
 					{ data.requires } { __( 'or higher', 'spacepress-admin' ) }
-				</Text>
+				</InfoRow>
 			) }
 			{ data.tested && (
-				<Text variant="muted">
-					<strong className="plugin-details-label">
-						{ __( 'Compatible up to:', 'spacepress-admin' ) }
-					</strong>
+				<InfoRow label={ __( 'Compatible up to:', 'spacepress-admin' ) }>
 					{ data.tested }
-				</Text>
+				</InfoRow>
 			) }
 			{ data.requires_php && (
-				<Text variant="muted">
-					<strong className="plugin-details-label">
-						{ __( 'Requires PHP version:', 'spacepress-admin' ) }
-					</strong>
+				<InfoRow label={ __( 'Requires PHP version:', 'spacepress-admin' ) }>
 					{ data.requires_php } { __( 'or higher', 'spacepress-admin' ) }
-				</Text>
+				</InfoRow>
 			) }
 			{ typeof data.active_installs !== 'undefined' && (
-				<Text variant="muted">
-					<strong className="plugin-details-label">
-						{ __( 'Active installations:', 'spacepress-admin' ) }
-					</strong>
+				<InfoRow
+					label={ __( 'Active installations:', 'spacepress-admin' ) }
+				>
 					{ formatActiveInstalls( data.active_installs ) }
-				</Text>
+				</InfoRow>
 			) }
 
 			{ data.slug && ! data.external && (
@@ -117,11 +124,7 @@ export default function PluginDetailsInfo( {
 			) }
 
 			{ /* When we don't have contributors we render here, otherwise we render in the Contributors section below. */ }
-			{ data.donate_link && ! data.contributors && (
-				<Link href={ data.donate_link } openInNewTab>
-					{ __( 'Donate', 'spacepress-admin' ) }
-				</Link>
-			) }
+			{ ! data.contributors && donateLink }
 
 			{ /* Ratings */ }
 			{ totalRatings > 0 && (
@@ -141,7 +144,7 @@ export default function PluginDetailsInfo( {
 								totalRatings,
 								'spacepress-admin'
 							),
-							new Intl.NumberFormat().format( totalRatings )
+							numberFormat.format( totalRatings )
 						) }
 					</Text>
 					<Text className="plugin-details-side-title">
@@ -188,7 +191,7 @@ export default function PluginDetailsInfo( {
 									variant="muted"
 									className="plugin-details-breakdown-count"
 								>
-									{ new Intl.NumberFormat().format( count ) }
+									{ numberFormat.format( count ) }
 								</Text>
 							</HStack>
 						);
@@ -230,11 +233,7 @@ export default function PluginDetailsInfo( {
 							)
 						) }
 					</div>
-					{ data.donate_link && (
-						<Link href={ data.donate_link } openInNewTab>
-							{ __( 'Donate', 'spacepress-admin' ) }
-						</Link>
-					) }
+					{ donateLink }
 				</VStack>
 			) }
 		</VStack>

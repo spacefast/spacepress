@@ -1,6 +1,5 @@
 import { forwardRef } from 'react';
 import { useRender, mergeProps } from '@base-ui/react';
-import clsx from 'clsx';
 import { type EmptyStateVisualProps } from './types';
 import styles from './style.module.css';
 
@@ -10,13 +9,11 @@ import styles from './style.module.css';
  */
 export const Visual = forwardRef< HTMLDivElement, EmptyStateVisualProps >(
 	function EmptyStateVisual( { render, ...props }, ref ) {
-		const className = clsx( styles.visual );
-
 		const element = useRender( {
 			defaultTagName: 'div',
 			render,
 			ref,
-			props: mergeProps< 'div' >( { className }, props ),
+			props: mergeProps< 'div' >( { className: styles.visual }, props ),
 		} );
 
 		return element;

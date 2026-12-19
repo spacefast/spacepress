@@ -1,4 +1,5 @@
 import { useStyle } from './hooks';
+import { getElementStylePath } from './utils';
 
 interface TypographyPreviewProps {
 	name?: string;
@@ -11,12 +12,8 @@ export default function TypographyPreview( {
 	element,
 	headingLevel,
 }: TypographyPreviewProps ) {
-	let prefix = '';
-	if ( element === 'heading' ) {
-		prefix = `elements.${ headingLevel }.`;
-	} else if ( element && element !== 'text' ) {
-		prefix = `elements.${ element }.`;
-	}
+	const elementPath = getElementStylePath( element, headingLevel );
+	const prefix = elementPath && `${ elementPath }.`;
 
 	const [ fontFamily ] = useStyle( prefix + 'typography.fontFamily', name );
 	const [ gradientValue ] = useStyle( prefix + 'color.gradient', name );

@@ -1,10 +1,7 @@
 import { useEffect, useRef } from '@wordpress/element';
-import { privateApis as routePrivateApis } from '@wordpress/route';
-import { unlock } from '@spacepress-admin/admin-toolkit';
+import { useRouter } from '@spacepress-admin/admin-toolkit';
 import type { Ability } from '@wordpress/abilities';
 import { getAbilities, unregisterAbility } from '@wordpress/abilities';
-
-const { useRouter } = unlock( routePrivateApis );
 
 /**
  * Hook that automatically cleans up route-scoped abilities on navigation.

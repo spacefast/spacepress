@@ -2,6 +2,7 @@ import clsx from 'clsx';
 import {
 	useEffect,
 	useLayoutEffect,
+	useMemo,
 	useRef,
 	createContext,
 	useState,
@@ -14,6 +15,8 @@ import {
 	Page,
 	unlock,
 	EntityValidityProvider,
+	formatDocumentTitle,
+	useRouterState,
 	useSiteName,
 } from '@spacepress-admin/admin-toolkit';
 import { IconButton } from '@wordpress/ui';
@@ -55,7 +58,7 @@ const AIAgent = lazy(() => import('@spacepress-admin/ai-agent'));
 const Canvas = lazy( () => import('../canvas') );
 import UnsavedChangesModal from '../unsaved-changes-modal';
 
-const { Outlet, useLoaderData, useRouterState } = unlock( routePrivateApis );
+const { Outlet, useLoaderData } = unlock( routePrivateApis );
 
 const ANIMATION_DURATION = 0.2;
 
@@ -75,8 +78,8 @@ export const OutletContext = createContext< string >( '' );
  */
 function useDocumentTitleManager( currentRouteId: string ) {
 	const hasNavigatedRef = useRef( false );
-	const { pathname } = useRouterState( {
-		select: ( state: { location: { pathname: string } } ) => state.location,
+	const pathname = useRouterState( {
+		select: ( state ) => state.location.pathname,
 	} );
 
 	// eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call
@@ -91,50 +94,52 @@ function useDocumentTitleManager( currentRouteId: string ) {
 		: undefined;
 
 	const siteName = useSiteName();
-	const { fullTitle, leafTitle } = useSelect(
-		( select ) => {
-			let routeTitle = typeof rawTitle === 'string' ? rawTitle : undefined;
-			if ( ! routeTitle && editorType ) {
-				const labels = select( coreStore ).getPostType( editorType )?.labels;
-				routeTitle = pathname.endsWith( '/new' ) ? labels?.add_new_item : labels?.edit_item;
-			}
-			const menuItems = select( rootStore ).getMenuItems();
-			const match = findClosestMenuItem( pathname, menuItems );
-
-			if ( routeTitle ) {
-				// Route-level title: derive parent section from menu hierarchy.
-				// If the closest menu match's label differs from the route title,
-				// use it as the parent breadcrumb section.
-				let pageTitle = routeTitle;
-				if ( match?.label && match.to !== '/' && match.label !== routeTitle ) {
-					pageTitle = `${ routeTitle } \u2039 ${ match.label }`;
-				}
-				return {
-					fullTitle: `${ pageTitle } \u2014 ${ siteName }`,
-					leafTitle: routeTitle,
-				};
-			}
-
-			// Menu-based fallback (existing behavior).
-			if ( ! match?.label ) {
-				return { fullTitle: undefined, leafTitle: undefined };
-			}
-			let pageTitle = match.label;
-			if ( match.parent ) {
-				const parentItem = menuItems.find(
-					( item ) => item.id === match.parent
-				);
-				if ( parentItem?.label ) {
-					pageTitle = `${ pageTitle } \u2039 ${ parentItem.label }`;
-				}
-			}
-			return {
-				fullTitle: `${ pageTitle } \u2014 ${ siteName }`,
-				leafTitle: match.label,
-			};
-		},
-		[ pathname, rawTitle, editorType, siteName ]
+	const loaderTitle = typeof rawTitle === 'string' ? rawTitle : undefined;
+	// Only the raw inputs come from the stores; the menu scan below reruns only
+	// when one of them changes, not on every core-data update.
+	const { labels, menuItems } = useSelect(
+		( select ) => ( {
+			labels:
+				! loaderTitle && editorType
+					? select( coreStore ).getPostType( editorType )?.labels
+					: undefined,
+			menuItems: select( rootStore ).getMenuItems(),
+		} ),
+		[ loaderTitle, editorType ]
 	);
+	const { fullTitle, leafTitle } = useMemo( () => {
+		let routeTitle = loaderTitle;
+		if ( ! routeTitle && editorType ) {
+			routeTitle = pathname.endsWith( '/new' ) ? labels?.add_new_item : labels?.edit_item;
+		}
+		const match = findClosestMenuItem( pathname, menuItems );
+
+		if ( routeTitle ) {
+			// Route-level title: derive parent section from menu hierarchy.
+			// If the closest menu match's label differs from the route title,
+			// use it as the parent breadcrumb section.
+			const parent =
+				match?.label && match.to !== '/' && match.label !== routeTitle
+					? match.label
+					: undefined;
+			return {
+				fullTitle: formatDocumentTitle( routeTitle, parent, siteName ),
+				leafTitle: routeTitle,
+			};
+		}
+
+		// Menu-based fallback (existing behavior).
+		if ( ! match?.label ) {
+			return { fullTitle: undefined, leafTitle: undefined };
+		}
+		const parentLabel = match.parent
+			? menuItems.find( ( item ) => item.id === match.parent )?.label
+			: undefined;
+		return {
+			fullTitle: formatDocumentTitle( match.label, parentLabel, siteName ),
+			leafTitle: match.label,
+		};
+	}, [ pathname, loaderTitle, editorType, labels, menuItems, siteName ] );
 
 	useLayoutEffect( () => {
 		if ( fullTitle ) {
@@ -166,8 +171,14 @@ function Root() {
 	const [ isMobileSidebarOpen, setIsMobileSidebarOpen ] = useState( false );
 	const navigateRegionsProps = useNavigateRegions();
 	const disableMotion = useReducedMotion();
-	const { matches, location } = useRouterState();
-	const currentRouteId = String( matches.at( -1 )?.routeId ?? '' );
+	// Select only what Root reads, so other router state updates (loading flags,
+	// intent preloads) do not re-render the whole shell.
+	const currentRouteId = useRouterState( {
+		select: ( state ) => String( state.matches.at( -1 )?.routeId ?? '' ),
+	} );
+	const pathname = useRouterState( {
+		select: ( state ) => state.location.pathname,
+	} );
 	useDocumentTitleManager( currentRouteId );
 	useCommands();
 	useHostCommands();
@@ -196,14 +207,14 @@ function Root() {
 
 	useEffect( () => {
 		setIsMobileSidebarOpen( false );
-	}, [ location.pathname, isMobileViewport ] );
+	}, [ pathname, isMobileViewport ] );
 
 	// Embed mode: the host frame shows its own navigation, so the admin shows none.
 	const embedded = isEmbedded();
 	const showCanvasDrawer = canvas?.isPreview && isMobileViewport && ! embedded;
 	useEffect( () => {
-		announceRoute( location.pathname );
-	}, [ location.pathname ] );
+		announceRoute( pathname );
+	}, [ pathname ] );
 
 	useEffect(() => {
 		if (!agentEnabled) return;
@@ -232,8 +243,24 @@ function Root() {
 		};
 	}, [agentEnabled]);
 
-	const content = (
-		<>
+	const openSidebarButton = (
+		<IconButton
+			variant="minimal"
+			tone="neutral"
+			icon={ menu }
+			onClick={ () => setIsMobileSidebarOpen( true ) }
+			label={ __( 'Open sidebar', 'spacepress-admin' ) }
+			size="compact"
+		/>
+	);
+	const transition = {
+		type: 'tween',
+		duration: disableMotion ? 0 : ANIMATION_DURATION,
+		ease: 'easeOut',
+	} as const;
+
+	return (
+		<SlotFillProvider>
 			<EntityValidityProvider>
 				<ThemeProvider isRoot color={ themeColorSettings.app } cornerRadius="moderate">
 					<NavigationProgressBar />
@@ -243,16 +270,7 @@ function Root() {
 					<ThemeProvider color={ themeColorSettings.sidebar }>
 						{ isMobileViewport && ! embedded && (
 							<Page.SidebarToggleFill>
-								<IconButton
-									variant="minimal"
-									tone="neutral"
-									icon={ menu }
-									onClick={ () =>
-										setIsMobileSidebarOpen( true )
-									}
-									label={ __( 'Open sidebar', 'spacepress-admin' ) }
-									size="compact"
-								/>
+								{ openSidebarButton }
 							</Page.SidebarToggleFill>
 						) }
 						<UnsavedChangesWarning />
@@ -283,13 +301,7 @@ function Root() {
 												initial={ { opacity: '0' } }
 												animate={ { opacity: 1 } }
 												exit={ { opacity: 0 } }
-												transition={ {
-													type: 'tween',
-													duration: disableMotion
-														? 0
-														: ANIMATION_DURATION,
-													ease: 'easeOut',
-												} }
+												transition={ transition }
 												role="button"
 												tabIndex={ -1 }
 												className="spacepress-admin-layout__sidebar-backdrop"
@@ -318,13 +330,7 @@ function Root() {
 												initial={ { x: '-100%' } }
 												animate={ { x: 0 } }
 												exit={ { x: '-100%' } }
-												transition={ {
-													type: 'tween',
-													duration: disableMotion
-														? 0
-														: ANIMATION_DURATION,
-													ease: 'easeOut',
-												} }
+												transition={ transition }
 												className="spacepress-admin-layout__sidebar is-mobile"
 											>
 												<Sidebar />
@@ -363,21 +369,7 @@ function Root() {
 										<div className="spacepress-admin-layout__canvas-container">
 											{ showCanvasDrawer && (
 													<div className="spacepress-admin-layout__mobile-sidebar-drawer">
-														<IconButton
-															variant="minimal"
-															tone="neutral"
-															icon={ menu }
-															onClick={ () =>
-																setIsMobileSidebarOpen(
-																	true
-																)
-															}
-															label={ __(
-																'Open sidebar',
-																'spacepress-admin'
-															) }
-															size="compact"
-														/>
+														{ openSidebarButton }
 													</div>
 												) }
 											<div
@@ -410,10 +402,8 @@ function Root() {
 				<PluginArea onError={ onPluginAreaError } />
 				{agentEnabled && <ErrorBoundary><Suspense fallback={null}><AIAgent /></Suspense></ErrorBoundary>}
 			</EntityValidityProvider>
-		</>
+		</SlotFillProvider>
 	);
-
-	return <SlotFillProvider>{ content }</SlotFillProvider>;
 }
 
 export default Root;

@@ -338,13 +338,22 @@ function widgetIcon(display?: string) {
 	}
 }
 
+// One converted type per definition, so the render component keeps its identity across
+// recomputes and React does not remount (and refetch) the widget.
+const convertedTypes = new WeakMap<
+	DeclarativeWidgetDefinition,
+	DashboardWidgetType<unknown>
+>();
+
 export function toDashboardWidgetType(
 	definition: DeclarativeWidgetDefinition
 ): DashboardWidgetType<unknown> {
+	const cached = convertedTypes.get(definition);
+	if (cached) return cached;
 	const RenderComponent = (props: WidgetRenderProps<unknown>) => (
 		<DeclarativeWidgetBody definition={definition} setError={props.setError} />
 	);
-	return {
+	const type: DashboardWidgetType<unknown> = {
 		name: definition.type || `sp-widget/${definition.id}`,
 		title: definition.title,
 		description: definition.description,
@@ -357,4 +366,6 @@ export function toDashboardWidgetType(
 		},
 		render: RenderComponent,
 	};
+	convertedTypes.set(definition, type);
+	return type;
 }

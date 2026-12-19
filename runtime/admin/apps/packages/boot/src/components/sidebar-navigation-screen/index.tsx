@@ -12,30 +12,26 @@ import { chevronRight, chevronLeft } from '@wordpress/icons';
 import { useReducedMotion } from '@wordpress/compose';
 import './style.scss';
 import { useNavigate } from '@wordpress/route';
-import type { MenuItem } from '../../store/types';
+import type { MenuItem, SidebarNavigate } from '../../store/types';
 
 const ANIMATION_DURATION = 0.3;
+const offscreen = ( direction: 'forward' | 'backward' ) => ( {
+	x: direction === 'forward' ? 100 : -100,
+	opacity: 0,
+} );
 const slideVariants = {
-	initial: ( direction: 'forward' | 'backward' ) => ( {
-		x: direction === 'forward' ? 100 : -100,
-		opacity: 0,
-	} ),
+	initial: offscreen,
 	animate: {
 		x: 0,
 		opacity: 1,
 	},
-	exit: ( direction: 'forward' | 'backward' ) => ( {
-		x: direction === 'forward' ? 100 : -100,
-		opacity: 0,
-	} ),
+	exit: offscreen,
 };
 
 export default function SidebarNavigationScreen( {
 	isRoot,
 	title,
-	actions,
 	content,
-	description,
 	animationDirection,
 	backMenuItem,
 	navigationKey,
@@ -43,19 +39,11 @@ export default function SidebarNavigationScreen( {
 }: {
 	isRoot?: boolean;
 	title: string;
-	actions?: ReactNode;
 	content: ReactNode;
-	description?: ReactNode;
 	backMenuItem?: MenuItem;
 	animationDirection?: 'forward' | 'backward';
 	navigationKey?: string;
-	onNavigate: ( {
-		id,
-		direction,
-	}: {
-		id?: string;
-		direction: 'forward' | 'backward';
-	} ) => void;
+	onNavigate: SidebarNavigate;
 } ) {
 	const icon = isRTL() ? chevronRight : chevronLeft;
 	const disableMotion = useReducedMotion();
@@ -120,18 +108,7 @@ export default function SidebarNavigationScreen( {
 						>
 							{ title }
 						</Heading>
-						{ actions && (
-							<div className="spacepress-admin-sidebar-navigation-screen__actions">
-								{ actions }
-							</div>
-						) }
 					</Stack>
-
-					{ description && (
-						<div className="spacepress-admin-sidebar-navigation-screen__description">
-							{ description }
-						</div>
-					) }
 
 					{ content }
 				</motion.div>

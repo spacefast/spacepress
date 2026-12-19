@@ -7,33 +7,8 @@ import { seen, unseen } from '@wordpress/icons';
 import { Flex } from '@wordpress/components';
 import type { User } from '@wordpress/core-data';
 import type { Field } from '@spacepress-admin/dataviews';
-import { estimatePasswordStrength } from '../util/password';
+import { estimatePasswordStrength, generatePassword } from '../util/password';
 import './style.scss';
-
-function generatePassword(
-	length = 24,
-	specialChars = true,
-	extraSpecialChars = false
-): string {
-	let chars =
-		'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-	if ( specialChars ) {
-		chars += '!@#$%^&*()';
-	}
-	if ( extraSpecialChars ) {
-		chars += '-_ []{}<>~`+=,.;:/?|';
-	}
-
-	let password = '';
-	const array = new Uint32Array( length );
-	crypto.getRandomValues( array );
-
-	for ( let i = 0; i < length; i++ ) {
-		password += chars.charAt( array[ i ] % chars.length );
-	}
-
-	return password;
-}
 
 function PasswordStrengthMeter( { password }: { password: string } ) {
 	const strength = estimatePasswordStrength( password );

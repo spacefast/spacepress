@@ -121,13 +121,14 @@ export default function useGlobalStylesRevisions( {
 		}
 
 		// Adds author details to each revision.
+		const authorsById = new Map(
+			authors.map( ( author ) => [ author.id, author ] )
+		);
 		// @ts-expect-error - author is not typed
 		const _modifiedRevisions: Revision[] = revisions.map( ( revision ) => {
 			return {
 				...revision,
-				author: authors.find(
-					( author ) => author.id === revision.author
-				),
+				author: authorsById.get( revision.author as number ),
 			};
 		} );
 

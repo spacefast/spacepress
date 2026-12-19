@@ -13,13 +13,9 @@ const { useThemeProviderStyles } = unlock( themePrivateApis ) as {
 };
 import { store as coreDataNextStore } from '@spacepress-admin/core-data-next';
 import { store as coreStore } from '@wordpress/core-data';
-import { useMemo, useSyncExternalStore } from '@wordpress/element';
+import { useMemo } from '@wordpress/element';
 import { useSelect } from '@wordpress/data';
 import { useUserGlobalStyles } from './use-global-styles';
-import {
-	getEditorCanvasStyles,
-	subscribeEditorCanvasStyles,
-} from './editor-canvas-styles';
 
 /**
  * This is a React hook that provides the editor settings from the REST API.
@@ -79,28 +75,20 @@ export function useEditorSettings( { stylesId, post }: { stylesId: string; post?
 			`,
 		};
 	}, [ themeProviderStyles ] );
-	const canvasStyles = useSyncExternalStore(
-		subscribeEditorCanvasStyles,
-		getEditorCanvasStyles
-	);
 	const hasEditorSettings = !! editorSettings;
 	const styles = useMemo( () => {
 		if ( ! hasEditorSettings ) {
 			return [];
 		}
-		// The host's theme sheet follows the provider's tokens, so what it
-		// sets on the canvas root wins; the global styles come last and are
-		// written against it.
+		// The global styles come last, so they win over the editor's own
+		// sheets and the theme provider's tokens.
 		return [
-			...canvasStyles.base,
 			...( editorSettings?.styles ?? [] ),
 			themeProviderStylesString,
-			...canvasStyles.theme,
 			...globalStylesCSS,
 		];
 	}, [
 		hasEditorSettings,
-		canvasStyles,
 		editorSettings?.styles,
 		themeProviderStylesString,
 		globalStylesCSS,

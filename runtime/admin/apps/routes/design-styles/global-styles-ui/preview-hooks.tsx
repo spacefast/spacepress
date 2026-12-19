@@ -15,11 +15,9 @@ export function useStylesPreviewColors() {
 		'elements.button.color.background'
 	);
 
-	const [ coreColors ] = useSetting< Color[] >( 'color.palette.core' ) || [];
-	const [ themeColors ] =
-		useSetting< Color[] >( 'color.palette.theme' ) || [];
-	const [ customColors ] =
-		useSetting< Color[] >( 'color.palette.custom' ) || [];
+	const [ coreColors ] = useSetting< Color[] >( 'color.palette.core' );
+	const [ themeColors ] = useSetting< Color[] >( 'color.palette.theme' );
+	const [ customColors ] = useSetting< Color[] >( 'color.palette.custom' );
 
 	const paletteColors = ( themeColors ?? [] )
 		.concat( customColors ?? [] )

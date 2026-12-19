@@ -3,6 +3,7 @@
 import apiFetch from '@wordpress/api-fetch';
 import { store as coreStore } from '@wordpress/core-data';
 import { __ } from '@wordpress/i18n';
+import { errorMessage } from '@spacepress-admin/admin-toolkit';
 import type * as privateActions from './private-actions';
 
 /**
@@ -29,25 +30,6 @@ interface Registry {
 interface ThunkArgs {
 	dispatch: Dispatch;
 	registry: Registry;
-}
-
-/**
- * Extracts a human-readable message from an unknown error.
- *
- * @param error    The caught error value.
- * @param fallback Fallback message when extraction fails.
- * @return The extracted or fallback error message.
- */
-function extractErrorMessage( error: unknown, fallback: string ): string {
-	if (
-		error &&
-		typeof error === 'object' &&
-		'message' in error &&
-		typeof error.message === 'string'
-	) {
-		return error.message;
-	}
-	return fallback;
 }
 
 /**
@@ -92,7 +74,7 @@ export const createInvite =
 				.invalidateResolutionForStoreSelector( 'getEntityRecords' );
 		} catch ( error ) {
 			dispatch.receiveCreateInviteError(
-				extractErrorMessage(
+				errorMessage(
 					error,
 					__( 'Failed to create invite', 'spacepress-admin' )
 				)
@@ -110,7 +92,7 @@ export const createInvite =
 export const deleteInvites =
 	( inviteKeys: string[] ) =>
 	async ( { dispatch, registry }: ThunkArgs ) => {
-		dispatch.receiveDeleteInvitesStart( inviteKeys );
+		dispatch.receiveDeleteInvitesStart();
 
 		try {
 			await apiFetch< { success: boolean; message?: string } >( {
@@ -128,7 +110,7 @@ export const deleteInvites =
 				.invalidateResolutionForStoreSelector( 'getEntityRecords' );
 		} catch ( error ) {
 			dispatch.receiveDeleteInvitesError(
-				extractErrorMessage(
+				errorMessage(
 					error,
 					__( 'Failed to delete invites', 'spacepress-admin' )
 				)
@@ -146,15 +128,4 @@ export const resetCreateInviteState =
 	() =>
 	( { dispatch }: Pick< ThunkArgs, 'dispatch' > ) => {
 		dispatch.resetCreateInvite();
-	};
-
-/**
- * Resets the delete-invites loading and error state to defaults.
- *
- * @return Thunk action.
- */
-export const resetDeleteInvitesState =
-	() =>
-	( { dispatch }: Pick< ThunkArgs, 'dispatch' > ) => {
-		dispatch.resetDeleteInvites();
 	};

@@ -45,7 +45,7 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 				array(
 					'methods'             => WP_REST_Server::READABLE,
 					'callback'            => array( $this, 'get_settings' ),
-					'permission_callback' => array( $this, 'get_settings_permissions_check' ),
+					'permission_callback' => array( $this, 'editor_permissions_check' ),
 					'args'                => array( 'post' => $post ),
 				),
 				'schema' => array( $this, 'get_settings_schema' ),
@@ -59,7 +59,7 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 				array(
 					'methods'             => WP_REST_Server::READABLE,
 					'callback'            => array( $this, 'get_assets' ),
-					'permission_callback' => array( $this, 'get_assets_permissions_check' ),
+					'permission_callback' => array( $this, 'editor_permissions_check' ),
 					'args'                => array(
 						'post'       => $post,
 						'standalone' => array(
@@ -75,41 +75,18 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 	}
 
 	/**
-	 * Checks if a given request has access to read editor settings.
-	 *
-	 * @since 1.0.0
-	 *
-	 * @param WP_REST_Request $request Full details about the request.
-	 * @return true|WP_Error True if the request has read access, WP_Error object otherwise.
-	 */
-	public function get_settings_permissions_check( $request ) {
-		return $this->editor_permissions_check( $request );
-	}
-
-	/**
-	 * Checks if a given request has access to read editor assets.
-	 *
-	 * @since 1.0.0
-	 *
-	 * @param WP_REST_Request $request Full details about the request.
-	 * @return true|WP_Error True if the request has read access, WP_Error object otherwise.
-	 */
-	public function get_assets_permissions_check( $request ) {
-		return $this->editor_permissions_check( $request );
-	}
-
-	/**
 	 * The editor's settings and assets describe the block editor an editor sees; nobody else needs them.
 	 *
-	 * @return true|WP_Error
+	 * @param WP_REST_Request $request Full details about the request.
+	 * @return true|WP_Error True if the request has read access, WP_Error object otherwise.
 	 */
-	private function editor_permissions_check( $request ) {
+	public function editor_permissions_check( $request ) {
 		$can_edit = current_user_can( 'edit_posts' );
 		if ( isset( $request['post'] ) ) {
 			$post     = get_post( (int) $request['post'] );
 			$can_edit = $post instanceof WP_Post && (
 				( $can_edit && current_user_can( 'edit_post', $post->ID ) )
-				|| ( class_exists( \SpacePress\Wp\ContributorEditor::class ) && \SpacePress\Wp\ContributorEditor::allowed( $post ) )
+				|| \SpacePress\Wp\ContributorEditor::allowed( $post )
 			);
 		}
 		if ( $can_edit ) {
@@ -140,15 +117,7 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 	 * @return WP_REST_Response|WP_Error Response object on success, or WP_Error object on failure.
 	 */
 	public function get_settings( $request ) {
-		// Load WordPress admin environment.
-		$this->load_admin_environment();
-
-		// Set up the block editor context.
-		set_current_screen();
-		$current_screen = get_current_screen();
-		if ( $current_screen ) {
-			$current_screen->is_block_editor( true );
-		}
+		$this->enter_block_editor_screen();
 
 		// Get block editor settings.
 		$block_editor_context = $this->editor_context( $request );
@@ -166,15 +135,7 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 	 * @return WP_REST_Response|WP_Error Response object on success, or WP_Error object on failure.
 	 */
 	public function get_assets( $request ) {
-		// Load WordPress admin environment.
-		$this->load_admin_environment();
-
-		// Set up the block editor context.
-		set_current_screen();
-		$current_screen = get_current_screen();
-		if ( $current_screen ) {
-			$current_screen->is_block_editor( true );
-		}
+		$this->enter_block_editor_screen();
 
 		// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
 		$hook_suffix = 'spacepress-admin-editor';
@@ -182,18 +143,12 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 		// REST initializes the asset registries before there is an admin screen.
 		// Register core's admin dependencies now, before plugins enqueue editor
 		// assets such as SCF's alpha picker (which depends on Iris's Color global).
-		$defaults = new WP_Scripts();
-		foreach ( $defaults->registered as $handle => $dependency ) {
-			if ( ! isset( wp_scripts()->registered[ $handle ] ) ) {
-				wp_scripts()->add( $handle, $dependency->src, $dependency->deps, $dependency->ver, $dependency->args );
-				wp_scripts()->registered[ $handle ] = $dependency;
-			}
-		}
-		$defaults = new WP_Styles();
-		foreach ( $defaults->registered as $handle => $dependency ) {
-			if ( ! isset( wp_styles()->registered[ $handle ] ) ) {
-				wp_styles()->add( $handle, $dependency->src, $dependency->deps, $dependency->ver, $dependency->args );
-				wp_styles()->registered[ $handle ] = $dependency;
+		foreach ( array( array( new WP_Scripts(), wp_scripts() ), array( new WP_Styles(), wp_styles() ) ) as list( $defaults, $registry ) ) {
+			foreach ( $defaults->registered as $handle => $dependency ) {
+				if ( ! isset( $registry->registered[ $handle ] ) ) {
+					$registry->add( $handle, $dependency->src, $dependency->deps, $dependency->ver, $dependency->args );
+					$registry->registered[ $handle ] = $dependency;
+				}
 			}
 		}
 
@@ -320,22 +275,15 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 		);
 
 		// Get boot module dependencies to exclude from preloading.
-		$boot_asset_file   = include SP_ADMIN_PLUGIN_DIR . 'build/packages/boot/index.asset.php';
-		$boot_dependencies = isset( $boot_asset_file['dependencies'] ) ? $boot_asset_file['dependencies'] : array();
+		$boot_dependencies = sp_admin_boot_asset()['dependencies'] ?? array();
 
 		// Get all dependencies that should be excluded (boot dependencies + their deep dependencies).
-		$excluded_scripts = $standalone ? array() : $this->get_all_dependencies( $boot_dependencies, $wp_scripts );
-		$excluded_styles  = $standalone ? array() : $this->get_all_dependencies( array( 'wp-components', 'wp-commands', 'dashicons' ), $wp_styles );
+		$excluded_scripts = $standalone ? array() : array_flip( $this->get_all_dependencies( $boot_dependencies, $wp_scripts ) );
+		$excluded_styles  = $standalone ? array() : array_flip( $this->get_all_dependencies( array( 'wp-components', 'wp-commands', 'dashicons' ), $wp_styles ) );
 
 		// Process styles - include all dependencies of queued styles.
-		$all_needed_styles = array();
-		foreach ( $wp_styles->queue as $handle ) {
-			$all_needed_styles = array_merge( $all_needed_styles, $this->get_all_dependencies( array( $handle ), $wp_styles ) );
-		}
-		$all_needed_styles = array_unique( $all_needed_styles );
-
-		foreach ( $all_needed_styles as $handle ) {
-			if ( in_array( $handle, $excluded_styles, true ) ) {
+		foreach ( $this->get_all_dependencies( $wp_styles->queue, $wp_styles ) as $handle ) {
+			if ( isset( $excluded_styles[ $handle ] ) ) {
 				continue;
 			}
 
@@ -358,15 +306,9 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 		}
 
 		// Process scripts - include all dependencies of queued scripts.
-		$all_needed_scripts = array();
-		foreach ( $wp_scripts->queue as $handle ) {
-			$all_needed_scripts = array_merge( $all_needed_scripts, $this->get_all_dependencies( array( $handle ), $wp_scripts ) );
-		}
-		$all_needed_scripts = array_unique( $all_needed_scripts );
-
-		foreach ( $all_needed_scripts as $handle ) {
+		foreach ( $this->get_all_dependencies( $wp_scripts->queue, $wp_scripts ) as $handle ) {
 			// Skip scripts that are already loaded by the boot module.
-			if ( in_array( $handle, $excluded_scripts, true ) ) {
+			if ( isset( $excluded_scripts[ $handle ] ) ) {
 				continue;
 			}
 
@@ -453,44 +395,39 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 	}
 
 	/**
-	 * Get all dependencies recursively (works for both scripts and styles).
+	 * The registered handles and all their dependencies, each handle before its own dependencies,
+	 * in first-visit order (works for both scripts and styles).
 	 *
 	 * @since 1.0.0
 	 *
 	 * @param array|string    $handles   The handles to get dependencies for.
 	 * @param WP_Dependencies $wp_assets The WordPress dependencies object.
-	 * @return array Array of all dependencies.
+	 * @param array           $seen      Handles already visited, keyed by handle.
+	 * @return string[] Array of all dependencies.
 	 */
-	private function get_all_dependencies( $handles, $wp_assets ) {
+	private function get_all_dependencies( $handles, $wp_assets, &$seen = array() ) {
 		$all_deps = array();
-		$handles  = (array) $handles;
-
-		foreach ( $handles as $handle ) {
-			if ( isset( $wp_assets->registered[ $handle ] ) ) {
-				$asset      = $wp_assets->registered[ $handle ];
-				$all_deps[] = $handle;
-
-				if ( ! empty( $asset->deps ) ) {
-					$child_deps = $this->get_all_dependencies( $asset->deps, $wp_assets );
-					$all_deps   = array_merge( $all_deps, $child_deps );
-				}
+		foreach ( (array) $handles as $handle ) {
+			if ( isset( $seen[ $handle ] ) || ! isset( $wp_assets->registered[ $handle ] ) ) {
+				continue;
 			}
+			$seen[ $handle ] = true;
+			$all_deps[]      = $handle;
+			array_push( $all_deps, ...$this->get_all_dependencies( $wp_assets->registered[ $handle ]->deps, $wp_assets, $seen ) );
 		}
-
-		return array_unique( $all_deps );
+		return $all_deps;
 	}
 
 	/**
-	 * Load WordPress admin environment and required functions.
-	 *
-	 * This mirrors the initialization that happens in wp-admin context
-	 * to ensure all necessary functions and hooks are available.
+	 * Load the WordPress admin environment, as wp-admin initializes it, and make the current
+	 * screen a block editor screen.
 	 *
 	 * @since 1.0.0
 	 */
-	private function load_admin_environment() {
-		// Load core admin files that provide essential functions.
+	private function enter_block_editor_screen() {
 		require_once ABSPATH . 'wp-admin/includes/admin.php';
+		set_current_screen();
+		get_current_screen()?->is_block_editor( true );
 	}
 
 	/**

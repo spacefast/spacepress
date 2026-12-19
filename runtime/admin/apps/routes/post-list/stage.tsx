@@ -4,12 +4,7 @@ import {
 	useSearch,
 	useInvalidate,
 } from '@wordpress/route';
-import {
-	Page,
-	RouterLink,
-	unlock,
-	viewToQuery,
-} from '@spacepress-admin/admin-toolkit';
+import { Page, RouterLink, unlock } from '@spacepress-admin/admin-toolkit';
 // eslint-disable-next-line @spacepress-admin/design-system/use-new-components -- See: ARC-1359
 import { Select, Tabs } from '@spacepress-admin/design-system';
 import { useView, DataViews } from '@spacepress-admin/views';
@@ -31,7 +26,11 @@ import { useQuickEditAction } from './actions/quick-edit';
 import { useFullEditAction } from './actions/full-edit';
 import { AddNewMediaUploadButton } from './add-new-media';
 import './style.scss';
-import { getDefaultView } from './view-utils';
+import {
+	getDefaultView,
+	isClientSidePostType as isClientSide,
+	postListQuery,
+} from './view-utils';
 
 // Unlock WordPress private APIs
 const { useEntityRecordsWithPermissions } = unlock( coreDataPrivateApis );
@@ -119,17 +118,14 @@ function PostList() {
 		}
 	};
 
-	const isClientSidePostType = postType === 'wp_template';
+	const isClientSidePostType = isClientSide( postType );
 
 	const postTypeQuery = useMemo(
-		() => viewToQuery( view, postType ),
+		() => postListQuery( view, postType ),
 		[ view, postType ]
 	);
 	const { records, totalItems, totalPages, isResolving } =
-		useEntityRecordsWithPermissions( 'postType', postType, {
-			...postTypeQuery,
-			...( isClientSidePostType ? { per_page: -1 } : {} ),
-		} );
+		useEntityRecordsWithPermissions( 'postType', postType, postTypeQuery );
 
 	const { isLoading: isLoadingFields, fields: allFields } = usePostFields( {
 		postType,
@@ -217,10 +213,8 @@ function PostList() {
 		[ invalidate, searchParams, navigate ]
 	);
 
-	const postTypeActions: Action< Post >[] = usePostActions( {
-		postType,
-		context: 'list',
-		onActionPerformed: ( actionId: string, items: Post[] ) => {
+	const onActionPerformed = useCallback(
+		( actionId: string, items: Post[] ) => {
 			// Clean up URL when delete actions are performed
 			if (
 				actionId === 'move-to-trash' ||
@@ -229,6 +223,12 @@ function PostList() {
 				cleanupDeletedPostIdsFromUrl( items );
 			}
 		},
+		[ cleanupDeletedPostIdsFromUrl ]
+	);
+	const postTypeActions: Action< Post >[] = usePostActions( {
+		postType,
+		context: 'list',
+		onActionPerformed,
 	} );
 
 	const quickEditAction = useQuickEditAction();
@@ -317,6 +317,17 @@ function PostList() {
 
 	const selection = searchParams.postIds ?? [];
 
+	// The post type's import handler takes dropped files or HTML.
+	const importHandler =
+		'import_handler' in postTypeObject
+			? ( postTypeObject.import_handler as string )
+			: undefined;
+	const runImport = ( payload: File[] | string ) =>
+		import( importHandler as string ).then( ( module ) => {
+			module.default( registry, payload );
+		} );
+
+
 	// Auto-select first post in list view if none selected
 	if ( view.type === 'list' && selection.length === 0 && posts?.length > 0 ) {
 		selection.push( posts[ 0 ].id.toString() );
@@ -357,9 +368,14 @@ function PostList() {
 			}
 			className={ `post-list ${ postTypeObject.name.toLowerCase() }-page` }
 			actions={
-				( labels?.add_new_item &&
-					canCreateRecord &&
-					postType !== 'attachment' &&
+				labels?.add_new_item &&
+				canCreateRecord &&
+				( postType === 'attachment' ? (
+					<AddNewMediaUploadButton
+						buttonText={ labels.add_new_item }
+						buttonVariant="primary"
+					/>
+				) : (
 					postType !== 'wp_template' && (
 						<Button
 							variant="primary"
@@ -372,34 +388,15 @@ function PostList() {
 						>
 							{ labels.add_new_item }
 						</Button>
-					) ) ||
-				( labels?.add_new_item &&
-					canCreateRecord &&
-					postType === 'attachment' && (
-						<AddNewMediaUploadButton
-							buttonText={ labels?.add_new_item }
-							buttonVariant="primary"
-						/>
-					) )
+					)
+				) )
 			}
 			hasPadding={ false }
 		>
-			{ canCreateRecord && 'import_handler' in postTypeObject && (
+			{ canCreateRecord && importHandler && (
 				<DropZone
-					onFilesDrop={ ( files ) => {
-						import( postTypeObject.import_handler as string ).then(
-							( module ) => {
-								module.default( registry, files );
-							}
-						);
-					} }
-					onHTMLDrop={ ( html ) => {
-						import( postTypeObject.import_handler as string ).then(
-							( module ) => {
-								module.default( registry, html );
-							}
-						);
-					} }
+					onFilesDrop={ runImport }
+					onHTMLDrop={ runImport }
 					label={ __( 'Drop files to upload', 'spacepress-admin' ) }
 					className="post-list__drop-zone"
 				/>

@@ -13,6 +13,13 @@ import type { Action, RenderModalProps } from '@spacepress-admin/dataviews';
 import usePluginService from '../hooks/use-plugin-service';
 import { bulkAction } from './helpers/bulk-runner';
 
+const isDeletable =
+	( canUser: ( action: string, plugin: Plugin ) => boolean ) =>
+	( plugin: Plugin ) =>
+		canUser( 'delete', plugin ) &&
+		plugin.status === 'inactive' &&
+		! plugin.network_only;
+
 // @TODO: Generalize this modal to be used for other delete actions as well, and possibly other actions that require confirmation.
 const DeletePluginModal = ( {
 	items,
@@ -27,56 +34,35 @@ const DeletePluginModal = ( {
 	const [ first ] = items;
 	const name = decodeEntities( first?.name );
 
-	const isEligibleForDelete = ( plugin: Plugin ) =>
-		canUser( 'delete', plugin ) &&
-		plugin.status === 'inactive' &&
-		! plugin.network_only;
-
 	const handleDeletePlugin = async () => {
 		setIsBusy( true );
 		try {
-			const eligible = items.filter( isEligibleForDelete );
 			await bulkAction(
-				eligible,
-				( p ) =>
-					deletePluginService( p, {
-						suppressNotice: eligible.length > 1,
-					} ),
+				items.filter( isDeletable( canUser ) ),
+				deletePluginService,
 				{
-					buildMessage: ( fulfilled, rejected ) => {
-						let message = '';
-
-						if ( fulfilled > 0 ) {
-							message += sprintf(
-								// translators: %d is the number of plugins deleted.
-								_n(
-									'%d plugin deleted.',
-									'%d plugins deleted.',
-									fulfilled,
-									'spacepress-admin'
-								),
-								fulfilled
-							);
-						}
-
-						if ( rejected > 0 ) {
-							if ( fulfilled > 0 ) {
-								message += ' ';
-							}
-							message += sprintf(
-								// translators: %d is the number of plugins that failed to delete.
-								_n(
-									'%d plugin failed to delete.',
-									'%d plugins failed to delete.',
-									rejected,
-									'spacepress-admin'
-								),
-								rejected
-							);
-						}
-
-						return message;
-					},
+					succeeded: ( fulfilled ) =>
+						sprintf(
+							// translators: %d is the number of plugins deleted.
+							_n(
+								'%d plugin deleted.',
+								'%d plugins deleted.',
+								fulfilled,
+								'spacepress-admin'
+							),
+							fulfilled
+						),
+					failed: ( rejected ) =>
+						sprintf(
+							// translators: %d is the number of plugins that failed to delete.
+							_n(
+								'%d plugin failed to delete.',
+								'%d plugins failed to delete.',
+								rejected,
+								'spacepress-admin'
+							),
+							rejected
+						),
 				}
 			);
 		} finally {
@@ -151,10 +137,7 @@ export const useDeletePluginAction = (): Action< Plugin > => {
 		id: 'delete-plugin',
 		label: __( 'Delete', 'spacepress-admin' ),
 		RenderModal: DeletePluginModal,
-		isEligible: ( plugin: Plugin ) =>
-			canUser( 'delete', plugin ) &&
-			plugin.status === 'inactive' &&
-			! plugin.network_only,
+		isEligible: isDeletable( canUser ),
 		supportsBulk: true,
 		icon: trash,
 	};

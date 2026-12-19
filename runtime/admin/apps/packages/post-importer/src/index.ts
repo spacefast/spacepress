@@ -152,9 +152,7 @@ function parseMDFile( mdContent: string ): { title: string; content: string } {
 		}
 
 		// Everything else goes to content
-		if ( foundTitle || ! line.match( /^#+\s+/ ) ) {
-			content += line + '\n';
-		}
+		content += line + '\n';
 	}
 
 	return {

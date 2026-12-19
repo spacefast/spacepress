@@ -3,6 +3,7 @@ import type { Action } from '@spacepress-admin/dataviews';
 import type { Post } from '@wordpress/core-data';
 import { __ } from '@wordpress/i18n';
 import { pencil } from '@wordpress/icons';
+import { NAVIGATION_POST_TYPE } from '../view-utils';
 
 export function useEditNavigationAction(): Action< Post > {
 	const navigate = useNavigate();
@@ -20,7 +21,7 @@ export function useEditNavigationAction(): Action< Post > {
 		},
 		isEligible( item: Post ) {
 			return (
-				item.type === 'wp_navigation' &&
+				item.type === NAVIGATION_POST_TYPE &&
 				String( item.status ) !== 'trash'
 			);
 		},

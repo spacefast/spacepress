@@ -3,7 +3,11 @@ import { store as coreStore } from '@wordpress/core-data';
 import { parse } from '@wordpress/block-serialization-default-parser';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import { prepareLegacyContent } from './legacy-content';
-import type { RouteCanvas } from '../../store/types';
+import type {
+	FrontPageCanvas,
+	PostCanvas,
+	RouteCanvas,
+} from '../../store/types';
 
 // packages/block-serialization-default-parser/src/index.ts
 type ParsedBlock = {
@@ -14,17 +18,14 @@ type ParsedBlock = {
 	innerContent: Array< string | null >;
 };
 
-function flattenBlocks( blocks: ParsedBlock[] ): ParsedBlock[] {
-	const result: ParsedBlock[] = [];
-
-	blocks.forEach( ( block ) => {
-		result.push( block );
+// Every block, depth first, parents before their inner blocks.
+function* walkBlocks( blocks: ParsedBlock[] ): Generator< ParsedBlock > {
+	for ( const block of blocks ) {
+		yield block;
 		if ( block.innerBlocks ) {
-			result.push( ...flattenBlocks( block.innerBlocks ) );
+			yield* walkBlocks( block.innerBlocks );
 		}
-	} );
-
-	return result;
+	}
 }
 
 function getPostContentRaw( post: unknown ): string | undefined {
@@ -46,20 +47,15 @@ function getPostStylesId( post: unknown ): string | undefined {
 	return undefined;
 }
 
-async function preloadBlockContent(
-	content?: string,
-	post?: { postType: string; postId: string }
-) {
-	if ( ! content ) {
-		return;
-	}
+function preloadBlockContent( content?: string ) {
+	return content ? preloadBlocks( parse( content ) ) : undefined;
+}
 
+// Preload the records the editor's template-part, navigation and page-list
+// blocks read, recursing into the template parts and navigation posts.
+async function preloadBlocks( blocks: ParsedBlock[] ) {
 	const promises: Promise< unknown >[] = [];
-	const blocks = parse( content );
-	if ( post && blocks.some( ( block ) => ! block.blockName && block.innerHTML.trim() ) ) {
-		prepareLegacyContent( post.postType, post.postId, content );
-	}
-	for ( const block of flattenBlocks( blocks ) ) {
+	for ( const block of walkBlocks( blocks ) ) {
 		if ( block.blockName === 'core/template-part' && block.attrs ) {
 			const theme = block.attrs.theme;
 			const slug = block.attrs.slug;
@@ -198,18 +194,9 @@ async function preloadStylesPost( stylesPostId?: string | number ) {
  *
  * @param routeCanvas The canvas to resolve.
  */
-async function resolveTemplatePosts( routeCanvas: RouteCanvas ) {
-	if (
-		! routeCanvas ||
-		'url' in routeCanvas ||
-		'getTemplate' in routeCanvas
-	) {
-		return null;
-	}
-
-	let _postType: string | undefined;
-	let _postId: string | undefined;
-
+async function resolveTemplatePosts(
+	routeCanvas: FrontPageCanvas | PostCanvas
+) {
 	const postsToPreload: { postType: string; postId: string }[] = [];
 
 	if ( ! ( 'postId' in routeCanvas ) ) {
@@ -246,12 +233,12 @@ async function resolveTemplatePosts( routeCanvas: RouteCanvas ) {
 		}
 		/* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access */
 
-		_postType = routeCanvas.postType;
-		_postId = routeCanvas.postId;
-	}
-
-	if ( _postType && _postId ) {
-		postsToPreload.push( { postType: _postType, postId: _postId } );
+		if ( routeCanvas.postType && routeCanvas.postId ) {
+			postsToPreload.push( {
+				postType: routeCanvas.postType,
+				postId: routeCanvas.postId,
+			} );
+		}
 	}
 
 	return postsToPreload;
@@ -310,8 +297,14 @@ export async function canvasLoader(
 			resolveSelect( coreStore )
 				.getEntityRecord( 'postType', postType, postId )
 				.then( ( post ) => {
+					const raw = getPostContentRaw( post );
+					const blocks = raw ? parse( raw ) : [];
+					// Undelimited classic HTML at the top level of the document.
+					if ( raw && blocks.some( ( block ) => ! block.blockName && block.innerHTML.trim() ) ) {
+						prepareLegacyContent( postType, postId, raw );
+					}
 					return Promise.all( [
-						preloadBlockContent( getPostContentRaw( post ), { postType, postId } ),
+						preloadBlocks( blocks ),
 						preloadStylesPost( getPostStylesId( post ) ),
 					] );
 				} )

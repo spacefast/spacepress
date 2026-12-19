@@ -1,8 +1,8 @@
 import { Button } from '@wordpress/ui';
-import { store as coreStore } from '@wordpress/core-data';
-import { useRegistry, useSelect } from '@wordpress/data';
+import { useRegistry } from '@wordpress/data';
 import { useRef, useState } from '@wordpress/element';
 import { __ } from '@wordpress/i18n';
+import useDirtyEntityRecords from '../../hooks/use-dirty-entity-records';
 import { saveDirtyEntities } from '../../utils/save-dirty-entities';
 
 export type SaveButtonProps = {
@@ -22,17 +22,7 @@ export default function SaveButton( {
 	const [ isPendingSave, setIsPendingSave ] = useState( false );
 	const isPendingSaveRef = useRef( false );
 
-	const { dirtyEntityRecords, isSaving } = useSelect( ( select ) => {
-		const { __experimentalGetDirtyEntityRecords, isSavingEntityRecord } =
-			select( coreStore );
-		const entityRecords = __experimentalGetDirtyEntityRecords();
-		return {
-			dirtyEntityRecords: entityRecords,
-			isSaving: entityRecords.some( ( record ) =>
-				isSavingEntityRecord( record.kind, record.name, record.key )
-			),
-		};
-	}, [] );
+	const { dirtyEntityRecords, isSaving } = useDirtyEntityRecords();
 
 	const hasChanges = dirtyEntityRecords.length > 0;
 

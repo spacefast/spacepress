@@ -1,11 +1,8 @@
-import { MediaLoading } from '../../../packages/boot/src/media-loading';
-import { useMediaResource } from '../../../packages/boot/src/use-media-url';
+import { useFeaturedMedia } from './use-featured-media';
 import { Button, __experimentalGrid as Grid } from '@wordpress/components';
-import { useSelect } from '@wordpress/data';
-import { useCallback, useRef } from '@wordpress/element';
+import { useCallback } from '@wordpress/element';
 import { MediaUpload } from '@wordpress/block-editor';
 import { lineSolid } from '@wordpress/icons';
-import { store as coreStore } from '@wordpress/core-data';
 import { __ } from '@wordpress/i18n';
 import type { Post } from '@wordpress/core-data';
 import type { DataFormControlProps } from '@spacepress-admin/dataviews';
@@ -15,13 +12,7 @@ export const FeaturedImageEdit = ({ data, field, onChange }: DataFormControlProp
 
 	const value = field.getValue({ item: data });
 
-	const media = useSelect(
-		(select) => {
-			const { getEntityRecord } = select(coreStore);
-			return getEntityRecord('postType', 'attachment', value);
-		},
-		[value],
-	);
+	const media = useFeaturedMedia(value);
 
 	const onChangeControl = useCallback(
 		(newValue: number) =>
@@ -31,12 +22,8 @@ export const FeaturedImageEdit = ({ data, field, onChange }: DataFormControlProp
 		[id, onChange],
 	);
 
-	const resource = useMediaResource(media?.id, media?.source_url, media?.modified);
-	const url = resource.kind === 'ready' ? resource.url : undefined;
+	const url = media?.source_url;
 	const title = media?.title?.rendered;
-	const ref = useRef(null);
-
-	if (resource.kind !== 'ready') return <MediaLoading resource={resource} />;
 	return (
 		<fieldset className="fields-controls__featured-image">
 			<div className="fields-controls__featured-image-container">
@@ -48,7 +35,6 @@ export const FeaturedImageEdit = ({ data, field, onChange }: DataFormControlProp
 					render={({ open }: { open: () => void }) => {
 						return (
 							<div
-								ref={ref}
 								role="button"
 								tabIndex={-1}
 								onClick={() => {
@@ -57,7 +43,7 @@ export const FeaturedImageEdit = ({ data, field, onChange }: DataFormControlProp
 								onKeyDown={open}
 							>
 								<Grid rowGap={0} columnGap={8} templateColumns="24px 1fr 24px">
-									{url && (
+									{url ? (
 										<>
 											<img
 												className="fields-controls__featured-image-image"
@@ -69,24 +55,6 @@ export const FeaturedImageEdit = ({ data, field, onChange }: DataFormControlProp
 											<span className="fields-controls__featured-image-title">
 												{title}
 											</span>
-										</>
-									)}
-									{!url && (
-										<>
-											<span
-												className="fields-controls__featured-image-placeholder"
-												style={{
-													width: '24px',
-													height: '24px',
-												}}
-											/>
-											<span className="fields-controls__featured-image-title">
-												{__('Choose an image…', 'spacepress-admin')}
-											</span>
-										</>
-									)}
-									{url && (
-										<>
 											<Button
 												size="small"
 												className="fields-controls__featured-image-remove-button"
@@ -98,6 +66,19 @@ export const FeaturedImageEdit = ({ data, field, onChange }: DataFormControlProp
 													onChangeControl(0);
 												}}
 											/>
+										</>
+									) : (
+										<>
+											<span
+												className="fields-controls__featured-image-placeholder"
+												style={{
+													width: '24px',
+													height: '24px',
+												}}
+											/>
+											<span className="fields-controls__featured-image-title">
+												{__('Choose an image…', 'spacepress-admin')}
+											</span>
 										</>
 									)}
 								</Grid>

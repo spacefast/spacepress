@@ -229,34 +229,25 @@ function sp_admin_intercept_hierarchy_query( array $args, WP_REST_Request $reque
 	}
 
 	if ( ! $has_narrowing_filters && isset( $args['number'] ) && (int) $args['number'] > 0 ) {
-		$offset     = max( 0, (int) ( $args['offset'] ?? 0 ) );
-		$number     = (int) $args['number'];
-		$total      = count( $result['term_ids'] );
-		$page_ids   = array_slice( $result['term_ids'], $offset, $number );
-		$count_hook = null;
-		$cleanup    = null;
-
-		$count_hook = static function ( $terms, $query ) use ( $taxonomy, $total, &$count_hook, &$cleanup ) {
-			$taxonomies = (array) ( $query->query_vars['taxonomy'] ?? array() );
-			if ( 'count' === ( $query->query_vars['fields'] ?? '' ) && in_array( $taxonomy, $taxonomies, true ) ) {
-				remove_filter( 'terms_pre_query', $count_hook, 10 );
-				if ( null !== $cleanup ) {
-					remove_filter( 'rest_request_after_callbacks', $cleanup, 99 );
-					remove_filter( 'rest_post_dispatch', $cleanup, 99 );
+		$offset   = max( 0, (int) ( $args['offset'] ?? 0 ) );
+		$number   = (int) $args['number'];
+		$total    = count( $result['term_ids'] );
+		$page_ids = array_slice( $result['term_ids'], $offset, $number );
+		$remove   = null;
+		$remove   = sp_admin_add_request_filter(
+			'terms_pre_query',
+			static function ( $terms, $query ) use ( $taxonomy, $total, &$remove ) {
+				$taxonomies = (array) ( $query->query_vars['taxonomy'] ?? array() );
+				if ( 'count' === ( $query->query_vars['fields'] ?? '' ) && in_array( $taxonomy, $taxonomies, true ) ) {
+					$remove();
+					return (string) $total;
 				}
-				return (string) $total;
-			}
-			return $terms;
-		};
-		$cleanup    = static function ( $response ) use ( &$count_hook, &$cleanup ) {
-			remove_filter( 'terms_pre_query', $count_hook, 10 );
-			remove_filter( 'rest_request_after_callbacks', $cleanup, 99 );
-			remove_filter( 'rest_post_dispatch', $cleanup, 99 );
-			return $response;
-		};
-		add_filter( 'terms_pre_query', $count_hook, 10, 2 );
-		add_filter( 'rest_request_after_callbacks', $cleanup, 99 );
-		add_filter( 'rest_post_dispatch', $cleanup, 99 );
+				return $terms;
+			},
+			10,
+			2,
+			false
+		);
 
 		// Slice in PHP so SQL IN/FIELD only processes the requested page of IDs.
 		$args['include'] = ! empty( $page_ids ) ? $page_ids : array( 0 );

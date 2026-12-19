@@ -9,7 +9,6 @@ const DEFAULT_STATE: State = {
 	createInviteError: null,
 	isDeletingInvites: false,
 	deleteInvitesError: null,
-	deletingInviteKeys: [],
 };
 
 /**
@@ -32,6 +31,9 @@ export default function reducer(
 			};
 
 		case 'RECEIVE_CREATE_INVITE_SUCCESS':
+		// A user-initiated reset (e.g., when the user edits the form after an
+		// error) leaves the same state as a success.
+		case 'RESET_CREATE_INVITE':
 			return {
 				...state,
 				isCreatingInvite: false,
@@ -45,21 +47,11 @@ export default function reducer(
 				createInviteError: action.error,
 			};
 
-		// Same state shape as SUCCESS, but semantically a user-initiated
-		// reset (e.g., when the user edits the form after an error).
-		case 'RESET_CREATE_INVITE':
-			return {
-				...state,
-				isCreatingInvite: false,
-				createInviteError: null,
-			};
-
 		case 'RECEIVE_DELETE_INVITES_START':
 			return {
 				...state,
 				isDeletingInvites: true,
 				deleteInvitesError: null,
-				deletingInviteKeys: action.keys,
 			};
 
 		case 'RECEIVE_DELETE_INVITES_SUCCESS':
@@ -67,7 +59,6 @@ export default function reducer(
 				...state,
 				isDeletingInvites: false,
 				deleteInvitesError: null,
-				deletingInviteKeys: [],
 			};
 
 		case 'RECEIVE_DELETE_INVITES_ERROR':
@@ -75,17 +66,6 @@ export default function reducer(
 				...state,
 				isDeletingInvites: false,
 				deleteInvitesError: action.error,
-				deletingInviteKeys: [],
-			};
-
-		// Same state shape as SUCCESS, but semantically a user-initiated
-		// reset (e.g., when retrying after a deletion error).
-		case 'RESET_DELETE_INVITES':
-			return {
-				...state,
-				isDeletingInvites: false,
-				deleteInvitesError: null,
-				deletingInviteKeys: [],
 			};
 
 		default:

@@ -5,10 +5,12 @@ import {
 	useRef,
 	lazy,
 	type ComponentType,
+	type LazyExoticComponent,
 } from 'react';
 import { doAction } from '@wordpress/hooks';
 import { WidgetLoadingOverlay } from '../widget-loading-overlay';
 import { useDashboardWidgetContext } from '../widget-context';
+import { hasDefaultExport } from '../../utils/has-default-export';
 import type {
 	DashboardWidgetType,
 	DashboardWidget,
@@ -24,12 +26,35 @@ interface WidgetModule {
 }
 
 function isValidWidgetModule( module: unknown ): module is WidgetModule {
-	return (
-		typeof module === 'object' &&
-		module !== null &&
-		'default' in module &&
-		typeof ( module as { default: unknown } ).default === 'function'
-	);
+	return hasDefaultExport( module ) && typeof module.default === 'function';
+}
+
+// One lazy component per render module, shared by every instance of the
+// widget type, so a loaded module never suspends again.
+const lazyWidgets = new Map<
+	string,
+	LazyExoticComponent< WidgetComponentType >
+>();
+
+function lazyWidget( renderModule: string ) {
+	let component = lazyWidgets.get( renderModule );
+	if ( ! component ) {
+		component = lazy( async () => {
+			try {
+				const module: unknown = await import( renderModule );
+				if ( ! isValidWidgetModule( module ) ) {
+					throw new Error( `Invalid widget module: ${ renderModule }` );
+				}
+				return module;
+			} catch ( error ) {
+				// Let a later mount retry a failed load.
+				lazyWidgets.delete( renderModule );
+				throw error;
+			}
+		} );
+		lazyWidgets.set( renderModule, component );
+	}
+	return component;
 }
 
 /**
@@ -78,17 +103,13 @@ export default function WidgetRender( {
 			return InlineComponent;
 		}
 		const renderModule = widgetType.render_module;
+		if ( renderModule ) {
+			return lazyWidget( renderModule );
+		}
 		return lazy( async () => {
-			if ( ! renderModule ) {
-				throw new Error(
-					`Widget "${ widgetType.name }" has neither render nor render_module.`
-				);
-			}
-			const module: unknown = await import( renderModule );
-			if ( ! isValidWidgetModule( module ) ) {
-				throw new Error( `Invalid widget module: ${ renderModule }` );
-			}
-			return module;
+			throw new Error(
+				`Widget "${ widgetType.name }" has neither render nor render_module.`
+			);
 		} );
 	}, [ InlineComponent, widgetType.name, widgetType.render_module ] );
 

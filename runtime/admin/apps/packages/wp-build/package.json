@@ -25,7 +25,6 @@
 	"dependencies": {
 		"browserslist-to-esbuild": "catalog:",
 		"esbuild": "catalog:",
-		"esbuild-sass-plugin": "catalog:",
 		"lightningcss": "catalog:",
 		"listr2": "catalog:",
 		"sass-embedded": "catalog:",

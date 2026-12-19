@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
-import { privateApis as routePrivateApis } from '@wordpress/route';
-import { unlock } from '@spacepress-admin/admin-toolkit';
+import { useMatches } from '@spacepress-admin/admin-toolkit';
 import { useSelect } from '@wordpress/data';
 import { store as spAdminStore } from '../../store';
 import {
@@ -11,8 +10,6 @@ import {
 } from './path-matching';
 import type { FlatMenuItem } from '../../store/types';
 
-const { useMatches } = unlock( routePrivateApis );
-
 const getParentId = (
 	currentMenuItem: FlatMenuItem | null,
 	menuItems: FlatMenuItem[]
@@ -22,10 +19,19 @@ const getParentId = (
 	}
 
 	if ( currentMenuItem.parent_type === 'drilldown' ) {
-		return findDrilldownParent( currentMenuItem?.id, menuItems );
+		return findDrilldownParent( currentMenuItem.id, menuItems );
 	}
 
-	return findSubmenuParent( currentMenuItem?.id, menuItems );
+	return findSubmenuParent( currentMenuItem.id, menuItems );
+};
+
+/** The sidebar level and open dropdown for the menu item closest to `path`. */
+const resolveParents = ( path: string, menuItems: FlatMenuItem[] ) => {
+	const item = findClosestMenuItem( path, menuItems );
+	return [
+		getParentId( item, menuItems ),
+		findDropdownParent( item?.id, menuItems ),
+	] as const;
 };
 
 /**
@@ -47,25 +53,20 @@ export function useSidebarParent() {
 
 	const matchPath = matches[ matches.length - 1 ]?.pathname ?? '';
 
-	const currentMenuItem = findClosestMenuItem( matchPath, menuItems );
+	// Lazy initializers: the lookups only matter for the first render.
 	const [ parentId, setParentId ] = useState< string | undefined >(
-		getParentId( currentMenuItem, menuItems )
+		() => resolveParents( matchPath, menuItems )[ 0 ]
 	);
-
 	const [ parentDropdownId, setParentDropdownId ] = useState<
 		string | undefined
-	>( findDropdownParent( currentMenuItem?.id, menuItems ) );
+	>( () => resolveParents( matchPath, menuItems )[ 1 ] );
 
 	// Effect to update parent IDs when URL or menu items change
 	useEffect( () => {
-		const matchedMenuItem = findClosestMenuItem( matchPath, menuItems );
-		// Find the appropriate parents for the current route
-		const updatedParentId = getParentId( matchedMenuItem, menuItems );
-		const updatedDropdownParent = findDropdownParent(
-			matchedMenuItem?.id,
+		const [ updatedParentId, updatedDropdownParent ] = resolveParents(
+			matchPath,
 			menuItems
 		);
-
 		setParentId( updatedParentId );
 		setParentDropdownId( updatedDropdownParent );
 	}, [ matchPath, menuItems ] );

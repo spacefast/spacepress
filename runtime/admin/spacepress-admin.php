@@ -168,6 +168,13 @@ function sp_admin_has_app() {
 }
 
 /**
+ * Whether the app's schema is sealed. Only called after sp_admin_has_app() booted the admin.
+ */
+function sp_admin_sealed(): bool {
+	return null !== \SpacePress\Wp\Runtime::plugin()->schema->sealed();
+}
+
+/**
  * The part of the request path below a mount (`/wp-admin/new`), or null when it isn't under it.
  *
  * @param string $path  Request path.
@@ -191,13 +198,12 @@ function sp_admin_route_below( $path, $mount ) {
  */
 function sp_admin_front_request( $parse ) {
 	$uri   = wp_unslash( $_SERVER['REQUEST_URI'] ?? '/' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- compared, never printed.
-	$path  = (string) wp_parse_url( $uri, PHP_URL_PATH );
-	$query = (string) wp_parse_url( $uri, PHP_URL_QUERY );
-	$route = sp_admin_route_below( $path, sp_admin_url( '/' ) );
+	$route = sp_admin_route_below( (string) wp_parse_url( $uri, PHP_URL_PATH ), sp_admin_url( '/' ) );
 	if ( null === $route ) {
 		return $parse;
 	}
 	nocache_headers();
+	$query  = (string) wp_parse_url( $uri, PHP_URL_QUERY );
 	$target = $route . ( '' !== $query ? '?' . $query : '' );
 	if ( ! is_user_logged_in() ) {
 		wp_safe_redirect( wp_login_url( sp_admin_url( $target ) ), 302 );

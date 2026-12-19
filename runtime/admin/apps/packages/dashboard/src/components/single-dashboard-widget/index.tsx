@@ -1,9 +1,7 @@
-import { IconButton, Stack } from '@wordpress/ui';
+import { Stack } from '@wordpress/ui';
 import { useCallback, useState, useEffect } from 'react';
 import clsx from 'clsx';
 import { Card } from '@wordpress/components';
-import { __ } from '@wordpress/i18n';
-import { trash } from '@wordpress/icons';
 import './style.scss';
 import type { DashboardWidget, WidgetErrorConfig } from '../../types';
 import { useDashboardContext } from '../dashboard/context';
@@ -14,43 +12,10 @@ import WidgetRender from '../widget-render';
 import { WidgetErrorBoundary } from '../widget-error-boundary';
 import type { WidgetBadgeProp } from './badge';
 
-type SingleDashboardWidgetActionsProps = {
-	widget: DashboardWidget< unknown >;
-	onWidgetRemove: ( widget: DashboardWidget< unknown > ) => void;
-};
-
-function SingleDashboardWidgetAdminActions( {
-	widget,
-	onWidgetRemove,
-}: SingleDashboardWidgetActionsProps ) {
-	const removeHandler = useCallback( () => {
-		onWidgetRemove( widget );
-	}, [ onWidgetRemove, widget ] );
-
-	return (
-		<Stack
-			direction="row"
-			gap="sm"
-			justify="flex-end"
-			className="spacepress-admin-dashboard-widget-actions"
-		>
-			<IconButton
-				icon={ trash }
-				size="small"
-				variant="minimal"
-				tone="neutral"
-				onClick={ removeHandler }
-				label={ __( 'Remove', 'spacepress-admin' ) }
-			/>
-		</Stack>
-	);
-}
-
 type SingleDashboardWidgetProps = {
 	widget: DashboardWidget< unknown >;
 	isDisabled: boolean;
 	onChange: ( widget: DashboardWidget< unknown > ) => void;
-	actionableArea?: React.ReactNode;
 };
 
 export default function SingleDashboardWidget( {
@@ -62,30 +27,15 @@ export default function SingleDashboardWidget( {
 		useDashboardContext();
 
 	// State for badge updates from widget render component
-	const [ badge, setBadgeState ] = useState< WidgetBadgeProp >( null );
+	const [ badge, setBadge ] = useState< WidgetBadgeProp >( null );
 
 	// State for error config from widget render component
 	const [ errorConfig, setErrorConfig ] = useState<
 		WidgetErrorConfig | true | null
 	>( null );
 
-	// Callback for widget render component to update badge
-	const setBadge = useCallback( ( updatedBadge: WidgetBadgeProp ) => {
-		setBadgeState( updatedBadge );
-	}, [] );
-
-	// Callback for widget render component to report error
-	const setError = useCallback(
-		( error: WidgetErrorConfig | true | null ) => {
-			setErrorConfig( error );
-		},
-		[]
-	);
-
 	// Handler for error boundary caught errors (use default)
-	const handleBoundaryError = useCallback( () => {
-		setErrorConfig( true );
-	}, [] );
+	const handleBoundaryError = useCallback( () => setErrorConfig( true ), [] );
 
 	// Remove widget directly (persists immediately, no edit mode).
 	const onRemove = useCallback( () => {
@@ -128,7 +78,13 @@ export default function SingleDashboardWidget( {
 		!! widgetType.description;
 
 	// Settings are independent from header visibility
-	const hasSettings = ! isDisabled && !! widgetType.attributes?.length;
+	const settings = ! isDisabled && !! widgetType.attributes?.length && (
+		<DashboardWidgetSettings
+			widget={ widget }
+			widgetType={ widgetType }
+			onChange={ onChange }
+		/>
+	);
 
 	const widgetClasses = clsx(
 		'spacepress-admin-dashboard-widget',
@@ -148,7 +104,7 @@ export default function SingleDashboardWidget( {
 				className={ widgetClasses }
 				{ ...( isDisabled ? { inert: 'true' } : {} ) }
 			>
-				{ hasHeaderContent && (
+				{ hasHeaderContent ? (
 					<Stack
 						direction="row"
 						justify="space-between"
@@ -159,23 +115,10 @@ export default function SingleDashboardWidget( {
 							widgetType={ widgetType }
 							badge={ badge }
 						/>
-
-						{ hasSettings && (
-							<DashboardWidgetSettings
-								widget={ widget }
-								widgetType={ widgetType }
-								onChange={ onChange }
-							/>
-						) }
+						{ settings }
 					</Stack>
-				) }
-
-				{ ! hasHeaderContent && hasSettings && (
-					<DashboardWidgetSettings
-						widget={ widget }
-						widgetType={ widgetType }
-						onChange={ onChange }
-					/>
+				) : (
+					settings
 				) }
 
 				<div className={ contentClasses }>
@@ -188,7 +131,7 @@ export default function SingleDashboardWidget( {
 							widgetType={ widgetType }
 							onRemove={ onRemove }
 							setBadge={ setBadge }
-							setError={ setError }
+							setError={ setErrorConfig }
 						/>
 					</WidgetErrorBoundary>
 				</div>
@@ -196,5 +139,3 @@ export default function SingleDashboardWidget( {
 		</WidgetContextProvider>
 	);
 }
-
-SingleDashboardWidget.AdminActions = SingleDashboardWidgetAdminActions;

@@ -1,7 +1,6 @@
 import { resolveSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
-
-const NAVIGATION_POST_TYPE = 'wp_navigation';
+import { NAVIGATION_POST_TYPE } from '../design-navigation-list/view-utils';
 
 export const route = {
 	canvas: async ( {

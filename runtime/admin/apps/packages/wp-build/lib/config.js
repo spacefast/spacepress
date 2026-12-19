@@ -1,28 +1,12 @@
-import {
-	readFile,
-	writeFile,
-	stat,
-	mkdir,
-	copyFile,
-	readdir,
-} from 'node:fs/promises';
+import { readFile, writeFile, mkdir, copyFile, readdir, stat } from 'node:fs/promises';
 import { watch } from 'node:fs';
 import path from 'path';
 import { createRequire, findPackageJSON } from 'node:module';
 import { createHash } from 'node:crypto';
 import esbuild from 'esbuild';
-import { sassPlugin } from 'esbuild-sass-plugin';
 import { NodePackageImporter } from 'sass-embedded';
 import { transform } from 'lightningcss';
-
-async function exists( pathToCheck ) {
-	try {
-		await stat( pathToCheck );
-		return true;
-	} catch {
-		return false;
-	}
-}
+import { exists } from './utils.js';
 
 // Packages that should be bundled instead of externalized
 const bundledPackages = [
@@ -38,6 +22,12 @@ const bundledPackages = [
 	'@spacepress-admin/design-system',
 	'@wordpress/ui',
 ];
+
+// Bundled from npm even though they carry wpScriptModuleExports: the hosting
+// WordPress is not required to carry the Abilities API plugin, so there is no
+// `wp-abilities` module or classic handle to lean on. Each consumer bundles
+// its own registry.
+const forceBundled = new Set( [ '@wordpress/abilities' ] );
 
 const packageSpecificBundles = new Map(
 	Object.entries( {
@@ -79,6 +69,10 @@ async function isWpModule( importPath, resolvePath ) {
 
 	const { promise, resolve } = Promise.withResolvers();
 
+	// Cache the promise (not the result) before any await, so concurrent
+	// lookups for the same specifier share one read.
+	wpModuleCache.set( importPath, promise );
+
 	const packageJsonPath = findPackageJSON( importPath, resolvePath + '/' );
 	if ( packageJsonPath ) {
 		try {
@@ -97,10 +91,6 @@ async function isWpModule( importPath, resolvePath ) {
 		resolve( false );
 	}
 
-	// Cache the promise (not the result) to handle race conditions
-	wpModuleCache.set( importPath, promise );
-
-	// Return the promise
 	return promise;
 }
 
@@ -143,13 +133,11 @@ const wordpressExternalsAndAssetPlugin = ( options = {} ) => ( {
 		// Handle WP modules (packages marked with wpModule: true) - use dynamic detection
 		build.onResolve( { filter: /.*/ }, async ( args ) => {
 			// Skip non-package imports early.
-			if ( args.path.startsWith( '.' ) || path.isAbsolute( args.path ) ) {
-				return;
-			}
-
-			// Bundled from npm (see the @wordpress/ handler below), never an
-			// external module.
-			if ( args.path === '@wordpress/abilities' ) {
+			if (
+				args.path.startsWith( '.' ) ||
+				path.isAbsolute( args.path ) ||
+				forceBundled.has( args.path )
+			) {
 				return;
 			}
 
@@ -172,10 +160,7 @@ const wordpressExternalsAndAssetPlugin = ( options = {} ) => ( {
 
 		// Handle all @wordpress/* packages automatically
 		build.onResolve( { filter: /^@wordpress\// }, async ( args ) => {
-			// Bundled from npm: the hosting WordPress is not required to carry
-			// the Abilities API plugin, so there is no `wp-abilities` classic
-			// handle to lean on. Each consumer bundles its own registry.
-			if ( args.path === '@wordpress/abilities' ) {
+			if ( forceBundled.has( args.path ) ) {
 				return;
 			}
 
@@ -367,6 +352,10 @@ async function getBrowserslistTargets() {
 	}
 }
 
+// The browserslist config does not change during a run; resolve it once.
+let targetsPromise;
+const getTargets = () => ( targetsPromise ??= getBrowserslistTargets() );
+
 const hashString = ( value ) =>
 	createHash( 'sha1' ).update( value ).digest( 'hex' ).slice( 0, 10 );
 
@@ -535,25 +524,22 @@ function inlineStyle( { cssModules = false } = {} ) {
 	};
 }
 
-// Unified build function for both main and routes
-export async function buildScript( options ) {
+
+// The esbuild options buildScript and devScript share. `mode` adds what
+// differs: minification, source maps, NODE_ENV and extra plugins.
+async function scriptConfig( options, mode ) {
 	const {
 		entryPath,
 		outputPath,
 		outputDir,
-		minify = true,
-		nodeEnv = 'production',
 		stdin,
 		outfile,
 		packageName,
-		meta = false,
 		skipBanner = false,
 		absWorkingDir,
 		compiler,
 	} = options;
-
-	const target = await getBrowserslistTargets();
-	const plugins = [];
+	const { minify, sourcemap, nodeEnv, loaded, plugins = [] } = mode;
 
 	const entryPoints =
 		typeof entryPath === 'string' ? { index: entryPath } : entryPath;
@@ -564,34 +550,15 @@ export async function buildScript( options ) {
 		outputDir || path.dirname( outputPath )
 	);
 
-	// Use shared compiler when available, otherwise fall back to esbuild-sass-plugin
-	const sassLoaded = new Set();
-	const sassPlugins = compiler
-		? createSassPlugins( { compiler, absWorkingDir, loaded: sassLoaded } )
-		: [
-				sassPlugin( {
-					filter: /\.module\.s?css$/,
-					type: inlineStyle( { cssModules: true, minify } ),
-					embedded: true,
-					importers: [ new NodePackageImporter( absWorkingDir ) ],
-				} ),
-				sassPlugin( {
-					type: inlineStyle( { minify } ),
-					embedded: true,
-					importers: [ new NodePackageImporter( absWorkingDir ) ],
-				} ),
-		  ];
-
-	const config = {
+	return {
 		...( stdin
 			? { stdin, outfile: path.join( outdir, outfile ) }
 			: { entryPoints, outdir } ),
 		bundle: true,
 		format: 'esm',
-		target,
-		metafile: meta,
+		target: await getTargets(),
 		minify,
-		sourcemap: false,
+		sourcemap,
 		jsx: 'automatic',
 		tsconfig: path.join( process.cwd(), 'tsconfig.json' ),
 		...( skipBanner ? {} : { banner: { js: "import '__i18n__';" } } ),
@@ -606,7 +573,7 @@ export async function buildScript( options ) {
 			'.css',
 		],
 		plugins: [
-			...sassPlugins,
+			...createSassPlugins( { compiler, absWorkingDir, loaded } ),
 			wordpressExternalsAndAssetPlugin( { name: packageName } ),
 			...plugins,
 		],
@@ -614,63 +581,59 @@ export async function buildScript( options ) {
 			'process.env.NODE_ENV': `"${ nodeEnv }"`,
 		},
 	};
+}
 
-	return esbuild.build( config ).then( async ( result ) => {
-		if ( meta ) {
-			// Try to get output file
-			const outputs = Object.entries( result.metafile.outputs );
-			const mainOutput = outputs.find(
-				( [ , output ] ) => output.entryPoint
+// Unified build function for both main and routes
+export async function buildScript( options ) {
+	const {
+		minify = true,
+		nodeEnv = 'production',
+		meta = false,
+		absWorkingDir,
+	} = options;
+
+	const sassLoaded = new Set();
+	const config = {
+		...( await scriptConfig( options, {
+			minify,
+			sourcemap: false,
+			nodeEnv,
+			loaded: sassLoaded,
+		} ) ),
+		metafile: meta,
+	};
+
+	const result = await esbuild.build( config );
+	if ( meta ) {
+		// Try to get output file
+		const outputs = Object.entries( result.metafile.outputs );
+		const mainOutput = outputs.find( ( [ , output ] ) => output.entryPoint );
+		const outputFile = mainOutput?.[ 0 ];
+
+		// Write metadata file alongside the main output
+		if ( outputFile ) {
+			const metaPath = path.resolve(
+				absWorkingDir,
+				`${ outputFile }.meta.json`
 			);
-			const outputFile = mainOutput?.[ 0 ];
-
-			// Write metadata file alongside the main output
-			if ( outputFile ) {
-				const metaPath = path.resolve(
-					absWorkingDir,
-					`${ outputFile }.meta.json`
-				);
-				// Files Sass loaded, relative to the working directory like esbuild's inputs.
-				const sassInputs = [ ...sassLoaded ]
-					.map( ( file ) => path.relative( absWorkingDir, file ) )
-					.sort();
-				const metaContent = JSON.stringify( {
-					...result.metafile,
-					sassInputs,
-				} );
-				// Awaited: the aggregation step reads this file as soon as every build resolves.
-				await writeFile( metaPath, metaContent );
-			}
+			// Files Sass loaded, relative to the working directory like esbuild's inputs.
+			const sassInputs = [ ...sassLoaded ]
+				.map( ( file ) => path.relative( absWorkingDir, file ) )
+				.sort();
+			const metaContent = JSON.stringify( {
+				...result.metafile,
+				sassInputs,
+			} );
+			// Awaited: the aggregation step reads this file as soon as every build resolves.
+			await writeFile( metaPath, metaContent );
 		}
-		return result;
-	} );
+	}
+	return result;
 }
 
 // Unified dev function
 export async function devScript( options ) {
-	const {
-		entryPath,
-		outputPath,
-		outputDir,
-		stdin,
-		outfile,
-		packageName,
-		skipBanner = false,
-		absWorkingDir,
-		compiler,
-	} = options;
-
-	const target = await getBrowserslistTargets();
-	const plugins = [];
-
-	const entryPoints =
-		typeof entryPath === 'string' ? { index: entryPath } : entryPath;
-
-	// Determine output directory
-	const outdir = path.join(
-		process.cwd(),
-		outputDir || path.dirname( outputPath )
-	);
+	const { packageName } = options;
 
 	// A plugin for logging successful rebuilds after failures
 	const logRebuildsPlugin = {
@@ -699,57 +662,39 @@ export async function devScript( options ) {
 		},
 	};
 
-	// Use shared compiler when available, otherwise fall back to esbuild-sass-plugin
-	const sassPlugins = compiler
-		? createSassPlugins( { compiler, absWorkingDir } )
-		: [
-				sassPlugin( {
-					filter: /\.module\.s?css$/,
-					type: inlineStyle( { cssModules: true } ),
-					embedded: true,
-					importers: [ new NodePackageImporter( absWorkingDir ) ],
-				} ),
-				sassPlugin( {
-					type: inlineStyle(),
-					embedded: true,
-					importers: [ new NodePackageImporter( absWorkingDir ) ],
-				} ),
-		  ];
+	return esbuild.context(
+		await scriptConfig( options, {
+			minify: false,
+			sourcemap: true,
+			nodeEnv: 'development',
+			plugins: [ logRebuildsPlugin ],
+		} )
+	);
+}
 
-	const config = {
-		...( stdin
-			? { stdin, outfile: `${ outdir }/${ outfile }` }
-			: { entryPoints, outdir } ),
-		bundle: true,
-		format: 'esm',
-		target,
-		minify: false,
-		sourcemap: true,
-		jsx: 'automatic',
-		tsconfig: path.join( process.cwd(), 'tsconfig.json' ),
-		...( skipBanner ? {} : { banner: { js: "import '__i18n__';" } } ),
-		absWorkingDir,
-		resolveExtensions: [
-			'.tsx',
-			'.ts',
-			'.jsx',
-			'.js',
-			'.scss',
-			'.sass',
-			'.css',
-		],
-		plugins: [
-			...sassPlugins,
-			wordpressExternalsAndAssetPlugin( { name: packageName } ),
-			logRebuildsPlugin,
-			...plugins,
-		],
-		define: {
-			'process.env.NODE_ENV': '"development"',
+async function copyPackageJson( srcDir, outputDir ) {
+	await mkdir( outputDir, { recursive: true } );
+	await copyFile(
+		path.join( srcDir, 'package.json' ),
+		path.join( outputDir, 'package.json' )
+	);
+}
+
+// One object that rebuilds, watches and disposes several esbuild contexts.
+function combineContexts( contexts, onDispose = () => {} ) {
+	return {
+		contexts,
+		async rebuild() {
+			await Promise.all( contexts.map( ( ctx ) => ctx.rebuild() ) );
+		},
+		async watch() {
+			await Promise.all( contexts.map( ( ctx ) => ctx.watch() ) );
+		},
+		async dispose() {
+			await Promise.all( contexts.map( ( ctx ) => ctx.dispose() ) );
+			onDispose();
 		},
 	};
-
-	return esbuild.context( config );
 }
 
 async function generateEntryContent( routeDir ) {
@@ -777,102 +722,24 @@ async function generateEntryContent( routeDir ) {
 	`;
 }
 
-// Build single route
-export async function buildRoute(
-	routeDir,
-	routeName,
-	{ meta = false, compiler } = {}
-) {
-	const routeTsxPath = path.join( routeDir, 'route.tsx' );
-
+// The script targets of one route: the combined content module when stage.tsx
+// or inspector.tsx exists, and route.tsx when it exists.
+async function routeTargets( routeDir, routeName ) {
 	const [ hasRouteFile, content ] = await Promise.all( [
-		exists( routeTsxPath ),
-		generateEntryContent( routeDir ),
-	] );
-
-	const buildPromises = [];
-	const outputDir = `build/routes/${ routeName }`;
-
-	// Create combined content module if stage.tsx or inspector.tsx exists
-	if ( content ) {
-		buildPromises.push(
-			buildScript( {
-				stdin: {
-					contents: content,
-					sourcefile: 'content.tsx',
-					resolveDir: path.resolve( routeDir ),
-					loader: 'tsx',
-				},
-				outfile: 'content.js',
-				outputDir,
-				packageName: routeName,
-				meta,
-				compiler,
-				absWorkingDir: path.resolve( routeDir ),
-			} )
-		);
-	}
-
-	// Build route.tsx as ESM if it exists
-	if ( hasRouteFile ) {
-		buildPromises.push(
-			buildScript( {
-				entryPath: { route: 'route.tsx' },
-				outputDir,
-				packageName: routeName,
-				meta,
-				compiler,
-				absWorkingDir: path.resolve( routeDir ),
-			} )
-		);
-	}
-
-	if ( buildPromises.length === 0 ) {
-		throw new Error(
-			`No valid entry files found in ${ routeDir }. Expected stage.tsx, inspector.tsx, or route.tsx.`
-		);
-	}
-
-	await Promise.all( buildPromises );
-
-	// Copy package.json
-	await mkdir( outputDir, { recursive: true } );
-	await copyFile(
-		path.join( routeDir, 'package.json' ),
-		path.join( outputDir, 'package.json' )
-	);
-}
-
-// Dev single route
-export async function devRoute( routeDir, routeName, { compiler } = {} ) {
-	const routeTsxPath = path.join( routeDir, 'route.tsx' );
-
-	const [ hasRouteFile, content ] = await Promise.all( [
-		exists( routeTsxPath ),
+		exists( path.join( routeDir, 'route.tsx' ) ),
 		generateEntryContent( routeDir ),
 	] );
 
 	const outputDir = `build/routes/${ routeName }`;
-	const contexts = [];
+	const shared = {
+		outputDir,
+		packageName: routeName,
+		absWorkingDir: path.resolve( routeDir ),
+	};
+	const targets = [];
 
-	// Handle route.tsx separately in dev mode
-	if ( hasRouteFile ) {
-		const routeContext = await devScript( {
-			entryPath: { route: 'route.tsx' },
-			outputDir,
-			packageName: routeName,
-			compiler,
-			absWorkingDir: path.resolve( routeDir ),
-		} );
-
-		await routeContext.rebuild();
-		await routeContext.watch();
-		contexts.push( routeContext );
-	}
-
-	// Handle combined content module in dev mode
 	if ( content ) {
-		const contentContext = await devScript( {
+		targets.push( {
 			stdin: {
 				contents: content,
 				sourcefile: 'content.tsx',
@@ -880,44 +747,62 @@ export async function devRoute( routeDir, routeName, { compiler } = {} ) {
 				loader: 'tsx',
 			},
 			outfile: 'content.js',
-			outputDir,
-			packageName: routeName,
-			compiler,
-			absWorkingDir: path.resolve( routeDir ),
+			...shared,
 		} );
-
-		await contentContext.rebuild();
-		await contentContext.watch();
-		contexts.push( contentContext );
 	}
 
-	if ( contexts.length === 0 ) {
+	if ( hasRouteFile ) {
+		targets.push( { entryPath: { route: 'route.tsx' }, ...shared } );
+	}
+
+	if ( targets.length === 0 ) {
 		throw new Error(
 			`No valid entry files found in ${ routeDir }. Expected stage.tsx, inspector.tsx, or route.tsx.`
 		);
 	}
 
-	// Copy package.json
-	await mkdir( outputDir, { recursive: true } );
-	await copyFile(
-		path.join( routeDir, 'package.json' ),
-		path.join( outputDir, 'package.json' )
+	return { outputDir, targets };
+}
+
+// Build single route
+export async function buildRoute(
+	routeDir,
+	routeName,
+	{ meta = false, compiler } = {}
+) {
+	const { outputDir, targets } = await routeTargets( routeDir, routeName );
+
+	await Promise.all(
+		targets.map( ( target ) =>
+			buildScript( { ...target, meta, compiler } )
+		)
 	);
+
+	await copyPackageJson( routeDir, outputDir );
+}
+
+// Dev single route
+export async function devRoute( routeDir, routeName, { compiler } = {} ) {
+	const { outputDir, targets } = await routeTargets( routeDir, routeName );
+	const contexts = [];
+
+	for ( const target of targets ) {
+		const context = await devScript( { ...target, compiler } );
+		await context.rebuild();
+		await context.watch();
+		contexts.push( context );
+	}
+
+	await copyPackageJson( routeDir, outputDir );
 
 	return contexts;
 }
 
-// Build WP module
-export async function buildWpModule(
-	moduleDir,
-	moduleName,
-	packageName,
-	{ meta = false, compiler } = {}
-) {
+// Entry file, output directory and i18n banner choice for one WP module.
+async function resolveWpModule( moduleDir, moduleName ) {
 	let entryPath;
-	for await ( const basename of [ 'index.ts', 'index.tsx' ] ) {
-		const candidate = path.join( moduleDir, 'src', basename );
-		if ( await exists( candidate ) ) {
+	for ( const basename of [ 'index.ts', 'index.tsx' ] ) {
+		if ( await exists( path.join( moduleDir, 'src', basename ) ) ) {
 			entryPath = path.join( 'src', basename );
 			break;
 		}
@@ -931,19 +816,29 @@ export async function buildWpModule(
 
 	// Check package.json for frontendOnly flag to skip i18n banner
 	let skipBanner = false;
-	const packageJsonPath = path.join( moduleDir, 'package.json' );
-	if ( await exists( packageJsonPath ) ) {
-		try {
-			const packageJson = JSON.parse(
-				await readFile( packageJsonPath, 'utf8' )
-			);
-			skipBanner = packageJson.frontendOnly === true;
-		} catch {
-			// Ignore errors reading package.json
-		}
+	try {
+		const packageJson = JSON.parse(
+			await readFile( path.join( moduleDir, 'package.json' ), 'utf8' )
+		);
+		skipBanner = packageJson.frontendOnly === true;
+	} catch {
+		// Ignore a missing or unreadable package.json
 	}
 
-	const outputDir = `build/packages/${ moduleName }`;
+	return { entryPath, skipBanner, outputDir: `build/packages/${ moduleName }` };
+}
+
+// Build WP module
+export async function buildWpModule(
+	moduleDir,
+	moduleName,
+	packageName,
+	{ meta = false, compiler } = {}
+) {
+	const { entryPath, skipBanner, outputDir } = await resolveWpModule(
+		moduleDir,
+		moduleName
+	);
 
 	await buildScript( {
 		entryPath,
@@ -955,49 +850,7 @@ export async function buildWpModule(
 		absWorkingDir: path.resolve( moduleDir ),
 	} );
 
-	// Copy package.json
-	await mkdir( outputDir, { recursive: true } );
-	await copyFile(
-		path.join( moduleDir, 'package.json' ),
-		path.join( outputDir, 'package.json' )
-	);
-}
-
-// Build a single dashboard widget
-export async function buildDashboardWidget(
-	widgetDir,
-	widgetName,
-	{ meta = false, compiler } = {}
-) {
-	const renderPath = path.join( widgetDir, 'render.tsx' );
-	const widgetPath = path.join( widgetDir, 'widget.ts' );
-
-	const [ hasRenderFile, hasWidgetFile ] = await Promise.all( [
-		exists( renderPath ),
-		exists( widgetPath ),
-	] );
-
-	if ( hasRenderFile && hasWidgetFile ) {
-		const outputDir = `build/dashboard-widgets/${ widgetName }`;
-
-		const buildScriptArgs = {
-			outputDir,
-			packageName: widgetName,
-			meta,
-			compiler,
-			absWorkingDir: path.resolve( widgetDir ),
-		};
-		await Promise.all( [
-			buildScript( {
-				entryPath: { render: 'render.tsx' },
-				...buildScriptArgs,
-			} ),
-			buildScript( {
-				entryPath: { widget: 'widget.ts' },
-				...buildScriptArgs,
-			} ),
-		] );
-	}
+	await copyPackageJson( moduleDir, outputDir );
 }
 
 // Dev WP module
@@ -1007,36 +860,10 @@ export async function devWpModule(
 	packageName,
 	{ compiler } = {}
 ) {
-	let entryPath;
-	for await ( const basename of [ 'index.ts', 'index.tsx' ] ) {
-		const candidate = path.join( moduleDir, 'src', basename );
-		if ( await exists( candidate ) ) {
-			entryPath = path.join( 'src', basename );
-			break;
-		}
-	}
-
-	if ( ! entryPath ) {
-		throw new Error(
-			`No entry file found in ${ moduleDir }. Expected src/index.ts or src/index.tsx.`
-		);
-	}
-
-	// Check package.json for frontendOnly flag to skip i18n banner
-	let skipBanner = false;
-	const packageJsonPath = path.join( moduleDir, 'package.json' );
-	if ( await exists( packageJsonPath ) ) {
-		try {
-			const packageJson = JSON.parse(
-				await readFile( packageJsonPath, 'utf8' )
-			);
-			skipBanner = packageJson.frontendOnly === true;
-		} catch {
-			// Ignore errors reading package.json
-		}
-	}
-
-	const outputDir = `build/packages/${ moduleName }`;
+	const { entryPath, skipBanner, outputDir } = await resolveWpModule(
+		moduleDir,
+		moduleName
+	);
 
 	const context = await devScript( {
 		entryPath,
@@ -1047,14 +874,46 @@ export async function devWpModule(
 		absWorkingDir: path.resolve( moduleDir ),
 	} );
 
-	// Copy package.json
-	await mkdir( outputDir, { recursive: true } );
-	await copyFile(
-		path.join( moduleDir, 'package.json' ),
-		path.join( outputDir, 'package.json' )
-	);
+	await copyPackageJson( moduleDir, outputDir );
 
 	return context;
+}
+
+// The render.tsx and widget.ts targets of a dashboard widget, or [] when
+// either file is missing.
+async function dashboardWidgetTargets( widgetDir, widgetName ) {
+	const [ hasRenderFile, hasWidgetFile ] = await Promise.all( [
+		exists( path.join( widgetDir, 'render.tsx' ) ),
+		exists( path.join( widgetDir, 'widget.ts' ) ),
+	] );
+
+	if ( ! hasRenderFile || ! hasWidgetFile ) {
+		return [];
+	}
+
+	const shared = {
+		outputDir: `build/dashboard-widgets/${ widgetName }`,
+		packageName: widgetName,
+		absWorkingDir: path.resolve( widgetDir ),
+	};
+	return [
+		{ entryPath: { render: 'render.tsx' }, ...shared },
+		{ entryPath: { widget: 'widget.ts' }, ...shared },
+	];
+}
+
+// Build a single dashboard widget
+export async function buildDashboardWidget(
+	widgetDir,
+	widgetName,
+	{ meta = false, compiler } = {}
+) {
+	const targets = await dashboardWidgetTargets( widgetDir, widgetName );
+	await Promise.all(
+		targets.map( ( target ) =>
+			buildScript( { ...target, meta, compiler } )
+		)
+	);
 }
 
 // Dev a single dashboard widget
@@ -1063,59 +922,133 @@ export async function devDashboardWidget(
 	widgetName,
 	{ compiler } = {}
 ) {
-	const renderPath = path.join( widgetDir, 'render.tsx' );
-	const widgetPath = path.join( widgetDir, 'widget.ts' );
+	const targets = await dashboardWidgetTargets( widgetDir, widgetName );
+	const contexts = [];
+	for ( const target of targets ) {
+		contexts.push( await devScript( { ...target, compiler } ) );
+	}
+	return combineContexts( contexts );
+}
 
-	const [ hasRenderFile, hasWidgetFile ] = await Promise.all( [
-		exists( renderPath ),
-		exists( widgetPath ),
-	] );
+/**
+ * Copy index.php and every field's field.php from a field collection into
+ * outputDir, and return the field.tsx/field.ts modules to bundle, in sorted
+ * directory order. onField( fieldDirName, fieldPhpPath, buildFieldPhpPath )
+ * runs for each copied field.php.
+ */
+async function scanFieldCollection( collectionDir, outputDir, onField ) {
+	// Ensure output directory exists
+	await mkdir( outputDir, { recursive: true } );
 
-	if ( hasRenderFile && hasWidgetFile ) {
-		const outputDir = `build/dashboard-widgets/${ widgetName }`;
-		const contexts = [];
-
-		// Create dev context for render.tsx
-		const renderContext = await devScript( {
-			entryPath: { render: 'render.tsx' },
-			outputDir,
-			packageName: widgetName,
-			compiler,
-			absWorkingDir: path.resolve( widgetDir ),
-		} );
-
-		// Create dev context for widget.ts
-		const widgetContext = await devScript( {
-			entryPath: { widget: 'widget.ts' },
-			outputDir,
-			packageName: widgetName,
-			compiler,
-			absWorkingDir: path.resolve( widgetDir ),
-		} );
-
-		contexts.push( renderContext, widgetContext );
-
-		// Return combined context for this widget
-		return {
-			contexts,
-			async rebuild() {
-				await Promise.all( contexts.map( ( ctx ) => ctx.rebuild() ) );
-			},
-			async watch() {
-				await Promise.all( contexts.map( ( ctx ) => ctx.watch() ) );
-			},
-			async dispose() {
-				await Promise.all( contexts.map( ( ctx ) => ctx.dispose() ) );
-			},
-		};
+	// Read collection config from source
+	const collectionConfigPath = path.join( collectionDir, 'index.php' );
+	if ( ! ( await exists( collectionConfigPath ) ) ) {
+		throw new Error( `No index.php found in ${ collectionDir }` );
 	}
 
-	// Return empty context if no valid files found
+	// Sort directory entries alphabetically to ensure deterministic output across builds.
+	const fieldDirs = ( await readdir( collectionDir ) )
+		.sort()
+		.filter(
+			( name ) => name !== 'index.php' && name !== 'package.json'
+		);
+
+	const fieldExtensions = await Promise.all(
+		fieldDirs.map( async ( fieldDirName ) => {
+			const fieldDir = path.join( collectionDir, fieldDirName );
+			const fieldPhpPath = path.join( fieldDir, 'field.php' );
+			const fieldTsxPath = path.join( fieldDir, 'field.tsx' );
+			const fieldTsPath = path.join( fieldDir, 'field.ts' );
+
+			try {
+				const [ fieldStat, fieldPhpExists, fieldTsxExists, fieldTsExists ] =
+					await Promise.all( [
+						stat( fieldDir ),
+						exists( fieldPhpPath ),
+						exists( fieldTsxPath ),
+						exists( fieldTsPath ),
+					] );
+
+				if ( ! fieldStat.isDirectory() || ! fieldPhpExists ) {
+					return null;
+				}
+
+				// Copy field.php to build directory
+				const buildFieldDir = path.join( outputDir, fieldDirName );
+				const buildFieldPhpPath = path.join( buildFieldDir, 'field.php' );
+				await mkdir( buildFieldDir, { recursive: true } );
+				await copyFile( fieldPhpPath, buildFieldPhpPath );
+				onField?.( fieldDirName, fieldPhpPath, buildFieldPhpPath );
+
+				// Check for either field.tsx or field.ts
+				if ( ! fieldTsxExists && ! fieldTsExists ) {
+					return null;
+				}
+				const relativePath = path.relative(
+					collectionDir,
+					fieldTsxExists ? fieldTsxPath : fieldTsPath
+				);
+				return {
+					fieldId: fieldDirName,
+					fieldTsPath: relativePath.startsWith( '.' )
+						? relativePath
+						: './' + relativePath,
+				};
+			} catch {
+				// Skip invalid field directories
+				return null;
+			}
+		} )
+	);
+
+	// Copy index.php to build directory (similar to how routes copy package.json)
+	await copyFile( collectionConfigPath, path.join( outputDir, 'index.php' ) );
+
 	return {
-		contexts: [],
-		async rebuild() {},
-		async watch() {},
-		async dispose() {},
+		collectionConfigPath,
+		fieldExtensions: fieldExtensions.filter( Boolean ),
+	};
+}
+
+// The esbuild target for a field collection's generated index module.
+function fieldCollectionTarget(
+	collectionDir,
+	collectionName,
+	outputDir,
+	fieldExtensions
+) {
+	const imports = fieldExtensions
+		.map(
+			( field, index ) =>
+				`import { fieldExtensions as field${ index } } from '${ field.fieldTsPath }';`
+		)
+		.join( '\n' );
+
+	const exports = fieldExtensions
+		.map(
+			( field, index ) =>
+				`  Object.assign( { id: '${ field.fieldId }' }, field${ index } )`
+		)
+		.join( ',\n' );
+
+	const indexContent = `// Auto-generated field extensions module
+${ imports }
+
+export default [
+${ exports }
+];`;
+
+	return {
+		stdin: {
+			contents: indexContent,
+			sourcefile: 'index.ts',
+			resolveDir: '.',
+			loader: 'ts',
+		},
+		outfile: 'index.js',
+		outputDir,
+		packageName: collectionName,
+		absWorkingDir: path.resolve( collectionDir ),
 	};
 }
 
@@ -1126,113 +1059,40 @@ export async function buildFieldCollection(
 	{ meta = false, compiler } = {}
 ) {
 	const outputDir = `build/fields/${ collectionName }`;
-
-	// Ensure output directory exists
-	await mkdir( outputDir, { recursive: true } );
-
-	// Read collection config from source
-	const collectionConfigPath = path.join( collectionDir, 'index.php' );
-	if ( ! ( await exists( collectionConfigPath ) ) ) {
-		throw new Error( `No index.php found in ${ collectionDir }` );
-	}
-
-	// Find all field directories with field.ts files
-	// Sort directory entries alphabetically to ensure deterministic output across builds.
-	const fieldDirs = ( await readdir( collectionDir ) ).sort();
-	const fieldExtensions = [];
-	const fields = {};
-
-	for ( const fieldDirName of fieldDirs ) {
-		// Skip non-directories and special files
-		if ( fieldDirName === 'index.php' || fieldDirName === 'package.json' ) {
-			continue;
-		}
-
-		const fieldDir = path.join( collectionDir, fieldDirName );
-		const fieldPhpPath = path.join( fieldDir, 'field.php' );
-		const fieldTsxPath = path.join( fieldDir, 'field.tsx' );
-		const fieldTsPath = path.join( fieldDir, 'field.ts' );
-
-		try {
-			const fieldStat = await stat( fieldDir );
-			const fieldPhpExists = await exists( fieldPhpPath );
-			const fieldTsxExists = await exists( fieldTsxPath );
-			const fieldTsExists = await exists( fieldTsPath );
-
-			if ( fieldStat.isDirectory() && fieldPhpExists ) {
-				// Copy field.php to build directory
-				const buildFieldDir = path.join( outputDir, fieldDirName );
-				await mkdir( buildFieldDir, { recursive: true } );
-				await copyFile(
-					fieldPhpPath,
-					path.join( buildFieldDir, 'field.php' )
-				);
-
-				fields[ fieldDirName ] = true; // Mark that field exists
-
-				// Check for either field.tsx or field.ts
-				if ( fieldTsxExists || fieldTsExists ) {
-					const relativePath = fieldTsxExists
-						? path.relative( collectionDir, fieldTsxPath )
-						: path.relative( collectionDir, fieldTsPath );
-					fieldExtensions.push( {
-						fieldId: fieldDirName,
-						fieldTsPath: relativePath.startsWith( '.' )
-							? relativePath
-							: './' + relativePath,
-					} );
-				}
-			}
-		} catch {
-			// Skip invalid field directories
-			continue;
-		}
-	}
-
-	// Copy index.php to build directory (similar to how routes copy package.json)
-	await copyFile( collectionConfigPath, path.join( outputDir, 'index.php' ) );
+	const { fieldExtensions } = await scanFieldCollection(
+		collectionDir,
+		outputDir
+	);
 
 	// If no field extensions found, we're done (but we still copied the config files)
 	if ( fieldExtensions.length === 0 ) {
 		return;
 	}
 
-	// Generate the field collection index.ts content
-	const imports = fieldExtensions
-		.map(
-			( field, index ) =>
-				`import { fieldExtensions as field${ index } } from '${ field.fieldTsPath }';`
-		)
-		.join( '\n' );
-
-	const exports = fieldExtensions
-		.map(
-			( field, index ) =>
-				`  Object.assign( { id: '${ field.fieldId }' }, field${ index } )`
-		)
-		.join( ',\n' );
-
-	const indexContent = `// Auto-generated field extensions module
-${ imports }
-
-export default [
-${ exports }
-];`;
-
-	// Build the field collection index module
 	await buildScript( {
-		stdin: {
-			contents: indexContent,
-			sourcefile: 'index.ts',
-			resolveDir: '.',
-			loader: 'ts',
-		},
-		outfile: 'index.js',
-		outputDir,
-		packageName: collectionName,
+		...fieldCollectionTarget(
+			collectionDir,
+			collectionName,
+			outputDir,
+			fieldExtensions
+		),
 		meta,
 		compiler,
-		absWorkingDir: path.resolve( collectionDir ),
+	} );
+}
+
+// Copy source to destination whenever source changes, logging label.
+function watchCopy( source, destination, label ) {
+	return watch( source, async ( eventType ) => {
+		if ( eventType !== 'change' ) {
+			return;
+		}
+		try {
+			await copyFile( source, destination );
+			console.log( `📝 Updated ${ label }` );
+		} catch ( error ) {
+			console.error( `❌ Error copying ${ label }:`, error.message );
+		}
 	} );
 }
 
@@ -1243,177 +1103,46 @@ export async function devFieldCollection(
 	{ compiler } = {}
 ) {
 	const outputDir = `build/fields/${ collectionName }`;
-	const contexts = [];
 	const phpWatchers = [];
+	const closeWatchers = () =>
+		phpWatchers.forEach( ( watcher ) => watcher.close() );
 
-	// Ensure output directory exists
-	await mkdir( outputDir, { recursive: true } );
+	const { collectionConfigPath, fieldExtensions } =
+		await scanFieldCollection(
+			collectionDir,
+			outputDir,
+			( fieldDirName, fieldPhpPath, buildFieldPhpPath ) =>
+				phpWatchers.push(
+					watchCopy(
+						fieldPhpPath,
+						buildFieldPhpPath,
+						`${ fieldDirName }/field.php`
+					)
+				)
+		);
 
-	// Read collection config from source
-	const collectionConfigPath = path.join( collectionDir, 'index.php' );
-	if ( ! ( await exists( collectionConfigPath ) ) ) {
-		throw new Error( `No index.php found in ${ collectionDir }` );
-	}
-
-	// Find all field directories with field.ts files
-	// Sort directory entries alphabetically to ensure deterministic output across builds.
-	const fieldDirs = ( await readdir( collectionDir ) ).sort();
-	const fieldExtensions = [];
-	const fields = {};
-
-	for ( const fieldDirName of fieldDirs ) {
-		// Skip non-directories and special files
-		if ( fieldDirName === 'index.php' || fieldDirName === 'package.json' ) {
-			continue;
-		}
-
-		const fieldDir = path.join( collectionDir, fieldDirName );
-		const fieldPhpPath = path.join( fieldDir, 'field.php' );
-		const fieldTsxPath = path.join( fieldDir, 'field.tsx' );
-		const fieldTsPath = path.join( fieldDir, 'field.ts' );
-
-		try {
-			const fieldStat = await stat( fieldDir );
-			const fieldPhpExists = await exists( fieldPhpPath );
-			const fieldTsxExists = await exists( fieldTsxPath );
-			const fieldTsExists = await exists( fieldTsPath );
-
-			if ( fieldStat.isDirectory() && fieldPhpExists ) {
-				// Copy field.php to build directory
-				const buildFieldDir = path.join( outputDir, fieldDirName );
-				await mkdir( buildFieldDir, { recursive: true } );
-				await copyFile(
-					fieldPhpPath,
-					path.join( buildFieldDir, 'field.php' )
-				);
-
-				fields[ fieldDirName ] = true; // Mark that field exists
-
-				// Set up file watcher for PHP file
-				const phpWatcher = watch( fieldPhpPath, async ( eventType ) => {
-					if ( eventType === 'change' ) {
-						try {
-							await copyFile(
-								fieldPhpPath,
-								path.join( buildFieldDir, 'field.php' )
-							);
-							console.log(
-								`📝 Updated ${ fieldDirName }/field.php`
-							);
-						} catch ( error ) {
-							console.error(
-								`❌ Error copying ${ fieldDirName }/field.php:`,
-								error.message
-							);
-						}
-					}
-				} );
-				phpWatchers.push( phpWatcher );
-
-				// Check for either field.tsx or field.ts
-				if ( fieldTsxExists || fieldTsExists ) {
-					const relativePath = fieldTsxExists
-						? path.relative( collectionDir, fieldTsxPath )
-						: path.relative( collectionDir, fieldTsPath );
-					fieldExtensions.push( {
-						fieldId: fieldDirName,
-						fieldTsPath: relativePath.startsWith( '.' )
-							? relativePath
-							: './' + relativePath,
-					} );
-				}
-			}
-		} catch {
-			// Skip invalid field directories
-			continue;
-		}
-	}
-
-	// Copy index.php to build directory
-	await copyFile( collectionConfigPath, path.join( outputDir, 'index.php' ) );
-
-	// Set up file watcher for collection index.php
-	const indexWatcher = watch( collectionConfigPath, async ( eventType ) => {
-		if ( eventType === 'change' ) {
-			try {
-				await copyFile(
-					collectionConfigPath,
-					path.join( outputDir, 'index.php' )
-				);
-				console.log( `📝 Updated ${ collectionName }/index.php` );
-			} catch ( error ) {
-				console.error(
-					`❌ Error copying ${ collectionName }/index.php:`,
-					error.message
-				);
-			}
-		}
-	} );
-	phpWatchers.push( indexWatcher );
+	phpWatchers.push(
+		watchCopy(
+			collectionConfigPath,
+			path.join( outputDir, 'index.php' ),
+			`${ collectionName }/index.php`
+		)
+	);
 
 	// If no field extensions found, return context with only PHP watchers
 	if ( fieldExtensions.length === 0 ) {
-		return {
-			contexts: [],
-			async rebuild() {},
-			async watch() {},
-			async dispose() {
-				phpWatchers.forEach( ( watcher ) => watcher.close() );
-			},
-		};
+		return combineContexts( [], closeWatchers );
 	}
 
-	// Generate the field collection index.ts content
-	const imports = fieldExtensions
-		.map(
-			( field, index ) =>
-				`import { fieldExtensions as field${ index } } from '${ field.fieldTsPath }';`
-		)
-		.join( '\n' );
-
-	const exports = fieldExtensions
-		.map(
-			( field, index ) =>
-				`  Object.assign( { id: '${ field.fieldId }' }, field${ index } )`
-		)
-		.join( ',\n' );
-
-	const indexContent = `// Auto-generated field extensions module
-${ imports }
-
-export default [
-${ exports }
-];`;
-
-	// Create dev context for the field collection index module
 	const context = await devScript( {
-		stdin: {
-			contents: indexContent,
-			sourcefile: 'index.ts',
-			resolveDir: '.',
-			loader: 'ts',
-		},
-		outfile: 'index.js',
-		outputDir,
-		packageName: collectionName,
+		...fieldCollectionTarget(
+			collectionDir,
+			collectionName,
+			outputDir,
+			fieldExtensions
+		),
 		compiler,
-		absWorkingDir: path.resolve( collectionDir ),
 	} );
 
-	contexts.push( context );
-
-	// Return combined context for this field collection
-	return {
-		contexts,
-		async rebuild() {
-			await Promise.all( contexts.map( ( ctx ) => ctx.rebuild() ) );
-		},
-		async watch() {
-			await Promise.all( contexts.map( ( ctx ) => ctx.watch() ) );
-		},
-		async dispose() {
-			await Promise.all( contexts.map( ( ctx ) => ctx.dispose() ) );
-			phpWatchers.forEach( ( watcher ) => watcher.close() );
-		},
-	};
+	return combineContexts( [ context ], closeWatchers );
 }

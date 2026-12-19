@@ -34,16 +34,17 @@ function StyleVariationsContainer( {
 	}, [] );
 
 	// Filter out variations that are color or typography variations.
-	const fullStyleVariations = variations?.filter(
-		( variation: GlobalStylesConfig ) => {
-			return (
-				! isVariationWithProperties( variation, [ 'color' ] ) &&
-				! isVariationWithProperties( variation, [
-					'typography',
-					'spacing',
-				] )
-			);
-		}
+	const fullStyleVariations = useMemo(
+		() =>
+			variations?.filter(
+				( variation: GlobalStylesConfig ) =>
+					! isVariationWithProperties( variation, [ 'color' ] ) &&
+					! isVariationWithProperties( variation, [
+						'typography',
+						'spacing',
+					] )
+			),
+		[ variations ]
 	);
 
 	const themeVariations = useMemo( () => {

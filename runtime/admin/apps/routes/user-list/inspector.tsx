@@ -1,24 +1,15 @@
 import { Link, useSearch } from '@wordpress/route';
-import { store as coreDataNextStore } from '@spacepress-admin/core-data-next';
 import { Page } from '@spacepress-admin/admin-toolkit';
 import { __ } from '@wordpress/i18n';
 import { IconButton } from '@wordpress/ui';
 import { close } from '@wordpress/icons';
-import { useSelect } from '@wordpress/data';
-import { useMemo } from '@wordpress/element';
+import { useViewConfig } from '@spacepress-admin/views';
 import Form from './form';
 
 export default function Inspector() {
 	const searchParams = useSearch( { from: '/users/list/$slug' } );
 
-	const viewConfig = useSelect( ( select ) => {
-		const { getEntityViewConfig } = select( coreDataNextStore );
-		return getEntityViewConfig( 'root', 'user' );
-	}, [] );
-
-	const userForm = useMemo( () => {
-		return viewConfig?.quick_edit_form;
-	}, [ viewConfig?.quick_edit_form ] );
+	const { quickEditForm: userForm } = useViewConfig( 'root', 'user' );
 
 	if ( ! searchParams.userIds || searchParams.userIds.length !== 1 ) {
 		return null;

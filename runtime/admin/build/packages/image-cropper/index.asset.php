@@ -1,1 +1,1 @@
-<?php return array('name' => '@spacepress-admin/image-cropper', 'dependencies' => array('react', 'wp-element'), 'moduleDependencies' => array(), 'version' => 'b2ec3243006623b0bcca');
+<?php return array('name' => '@spacepress-admin/image-cropper', 'dependencies' => array('react', 'wp-element'), 'moduleDependencies' => array(), 'version' => '19af33984e7ef5ada754');

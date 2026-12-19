@@ -140,25 +140,19 @@ function sp_admin_user_status( $user_id ) {
 	if ( ! class_exists( '\\SpacePress\\Identity\\Users' ) || ! isset( \SpacePress\Identity\Plugin::$accounts ) ) {
 		return null;
 	}
-	$uid = (int) $user_id;
-	if ( function_exists( 'sp_admin_rest_user_batch_state' ) ) {
-		$statuses = sp_admin_rest_user_batch_state( 'get_statuses' );
-		if ( null === $statuses ) {
-			$ids = sp_admin_rest_user_batch_state( 'ids' );
-			if ( ! empty( $ids ) ) {
-				try {
-					$statuses = sp_admin_rest_user_batch_state(
-						'set_statuses',
-						\SpacePress\Identity\Plugin::$accounts->statuses( $ids )
-					);
-				} catch ( \Throwable $e ) {
-					$statuses = null;
-				}
+	$uid      = (int) $user_id;
+	$statuses = sp_admin_rest_user_batch(
+		'statuses',
+		static function ( $ids ) {
+			try {
+				return \SpacePress\Identity\Plugin::$accounts->statuses( $ids );
+			} catch ( \Throwable $e ) {
+				return null;
 			}
 		}
-		if ( is_array( $statuses ) && array_key_exists( $uid, $statuses ) ) {
-			return $statuses[ $uid ];
-		}
+	);
+	if ( is_array( $statuses ) && array_key_exists( $uid, $statuses ) ) {
+		return $statuses[ $uid ];
 	}
 	try {
 		return \SpacePress\Identity\Users::status( $uid );
@@ -506,6 +500,21 @@ function sp_admin_user_action( WP_REST_Request $request ) {
 }
 
 /**
+ * The query carried inside the route in `p` (`admin.php?page=spacepress-admin&p=/users?embed=1`).
+ *
+ * @return array
+ */
+function sp_admin_route_query() {
+	// phpcs:disable WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput -- read-only hints; callers compare or validate every value.
+	if ( ! is_string( $_GET['p'] ?? null ) ) {
+		return array();
+	}
+	parse_str( (string) wp_parse_url( wp_unslash( $_GET['p'] ), PHP_URL_QUERY ), $route_query );
+	// phpcs:enable
+	return $route_query;
+}
+
+/**
  * Embed mode: `/wp-admin/new/<route>?embed=1[&theme=light|dark]` renders the admin without its
  * sidebar for a host page that frames it. Read from the request, or from the route's own query
  * when the request came in the query form (`admin.php?page=spacepress-admin&p=/users?embed=1`).
@@ -513,13 +522,7 @@ function sp_admin_user_action( WP_REST_Request $request ) {
  * @return array{embed: bool, theme: string|null}
  */
 function sp_admin_embed_request() {
-	// phpcs:disable WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput -- a page render; compared against fixed values, never printed.
-	$query = $_GET;
-	if ( is_string( $_GET['p'] ?? null ) ) {
-		parse_str( (string) wp_parse_url( wp_unslash( $_GET['p'] ), PHP_URL_QUERY ), $route_query );
-		$query += $route_query;
-	}
-	// phpcs:enable
+	$query = $_GET + sp_admin_route_query(); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- a page render; compared against fixed values, never printed.
 	$theme = is_string( $query['theme'] ?? null ) && in_array( $query['theme'], array( 'light', 'dark' ), true ) ? $query['theme'] : null;
 	return array(
 		'embed' => '1' === ( $query['embed'] ?? null ),
@@ -590,29 +593,16 @@ function sp_admin_sanitize_return_path( $raw ) {
 		return null;
 	}
 	$decoded = rawurldecode( $raw_pathname );
+	// Decoding leaves literal `.` and `/` alone, so a raw `..` segment is still one after it.
 	if (
-		1 === preg_match( '#(?:^|/)\.\.(?:/|$)#', $raw_pathname )
-		|| 1 === preg_match( '#(?:^|/)\.\.(?:/|$)#', $decoded )
+		1 === preg_match( '#(?:^|/)\.\.(?:/|$)#', $decoded )
 		|| 1 === preg_match( '/[\\\\\x00-\x20\x7f]/', $decoded )
 	) {
 		return null;
 	}
 	$canonical = sp_admin_canonicalize_path( $decoded );
-	$prefixes  = array( '/wp-admin' );
-	if ( function_exists( 'admin_url' ) ) {
-		$admin_path = wp_parse_url( admin_url(), PHP_URL_PATH );
-		if ( is_string( $admin_path ) && '' !== $admin_path ) {
-			$prefixes[] = $admin_path;
-		}
-	}
-	if ( function_exists( 'sp_admin_url' ) ) {
-		$mount_path = wp_parse_url( sp_admin_url( '/' ), PHP_URL_PATH );
-		if ( is_string( $mount_path ) && '' !== $mount_path ) {
-			$prefixes[] = $mount_path;
-		}
-	}
-	foreach ( $prefixes as $prefix ) {
-		if ( sp_admin_path_within_prefix( $canonical, $prefix ) ) {
+	foreach ( array( '/wp-admin', wp_parse_url( admin_url(), PHP_URL_PATH ), wp_parse_url( sp_admin_url( '/' ), PHP_URL_PATH ) ) as $prefix ) {
+		if ( is_string( $prefix ) && '' !== $prefix && sp_admin_path_within_prefix( $canonical, $prefix ) ) {
 			return null;
 		}
 	}
@@ -627,11 +617,10 @@ function sp_admin_sanitize_return_path( $raw ) {
 function sp_admin_return_path_request() {
 	// phpcs:disable WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput -- read-only return hint validated by sp_admin_sanitize_return_path.
 	$raw = is_string( $_GET['return'] ?? null ) ? wp_unslash( $_GET['return'] ) : null;
-	if ( null === $raw && is_string( $_GET['p'] ?? null ) ) {
-		parse_str( (string) wp_parse_url( wp_unslash( $_GET['p'] ), PHP_URL_QUERY ), $route_query );
-		$raw = is_string( $route_query['return'] ?? null ) ? $route_query['return'] : null;
-	}
 	// phpcs:enable
+	if ( null === $raw ) {
+		$raw = sp_admin_route_query()['return'] ?? null;
+	}
 	return sp_admin_sanitize_return_path( $raw );
 }
 
@@ -642,7 +631,7 @@ function sp_admin_return_path_request() {
  * @return string[]
  */
 function sp_admin_frame_ancestors() {
-	$managed = class_exists( '\\SpacePress\\Wp\\Runtime' ) && \SpacePress\Wp\Runtime::managed();
+	$managed = \SpacePress\Wp\Runtime::managed();
 	/**
 	 * The frame-ancestors sources for SpacePress Admin's page (`'self'`, `https://my.example.com`).
 	 * An empty list sends no policy.

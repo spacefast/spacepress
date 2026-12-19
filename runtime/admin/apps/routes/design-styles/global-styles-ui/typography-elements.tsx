@@ -8,6 +8,7 @@ import {
 import { NavigationButtonAsItem } from './navigation-button';
 import { Subtitle } from './subtitle';
 import { useStyle } from './hooks';
+import { getElementStylePath } from './utils';
 
 interface ElementItemProps {
 	parentMenu: string;
@@ -16,8 +17,8 @@ interface ElementItemProps {
 }
 
 function ElementItem( { parentMenu, element, label }: ElementItemProps ) {
-	const prefix =
-		element === 'text' || ! element ? '' : `elements.${ element }.`;
+	const elementPath = getElementStylePath( element );
+	const prefix = elementPath && `${ elementPath }.`;
 	const extraStyles =
 		element === 'link'
 			? {

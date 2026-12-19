@@ -1,1 +1,1 @@
-<?php return array('name' => 'user-profile', 'dependencies' => array('wp-core-data', 'wp-data', 'wp-i18n'), 'moduleDependencies' => array('@spacepress-admin/core-data-next'), 'version' => '42a20afa49c36e43187c');
+<?php return array('name' => 'user-profile', 'dependencies' => array('wp-core-data', 'wp-data', 'wp-i18n'), 'moduleDependencies' => array('@spacepress-admin/core-data-next'), 'version' => '700ea88c90e362c8b730');

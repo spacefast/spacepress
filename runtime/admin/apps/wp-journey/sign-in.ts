@@ -1,4 +1,23 @@
 import { expect, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+/** The WordPress fixture the journeys run against (tests/wp/.harness.json, or `SP_WP_HARNESS`). */
+export const harness = JSON.parse(
+	readFileSync(
+		process.env.SP_WP_HARNESS ??
+			fileURLToPath( new URL( '../../../../tests/wp/.harness.json', import.meta.url ) ),
+		'utf8'
+	)
+);
+export const site: string = harness.url;
+
+/** Basic-auth headers with a fixture role's application password, for REST requests. */
+export function authHeaders( role: string ): { Authorization: string } {
+	return {
+		Authorization: `Basic ${ Buffer.from( `${ role }:${ harness.users[ role ].appPassword }` ).toString( 'base64' ) }`,
+	};
+}
 
 /**
  * Fills WordPress's sign-in form on the page that is open and submits it.
@@ -42,4 +61,11 @@ export function adminRoute( url: string ): string {
 		return query;
 	}
 	return parsed.pathname.replace( /^.*\/wp-admin\/new/, '' ) || '/';
+}
+
+/** Signs in as a fixture role through wp-login.php, which lands on SpacePress Admin's home. */
+export async function signIn( page: Page, role: string ): Promise< void > {
+	await page.goto( `${ site }/wp-login.php` );
+	await submitSignIn( page, role, `spacepress-test-${ role }` );
+	await expect( page ).toHaveURL( adminAt( site, '/' ) );
 }

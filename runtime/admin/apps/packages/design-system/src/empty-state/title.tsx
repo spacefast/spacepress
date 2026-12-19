@@ -1,6 +1,5 @@
 import { forwardRef } from 'react';
 import { useRender, mergeProps } from '@base-ui/react';
-import clsx from 'clsx';
 import { type EmptyStateTitleProps } from './types';
 import styles from './style.module.css';
 
@@ -9,13 +8,11 @@ import styles from './style.module.css';
  */
 export const Title = forwardRef< HTMLHeadingElement, EmptyStateTitleProps >(
 	function EmptyStateTitle( { render, ...props }, ref ) {
-		const className = clsx( styles.title );
-
 		const element = useRender( {
 			defaultTagName: 'h2',
 			render,
 			ref,
-			props: mergeProps< 'h2' >( { className }, props ),
+			props: mergeProps< 'h2' >( { className: styles.title }, props ),
 		} );
 
 		return element;

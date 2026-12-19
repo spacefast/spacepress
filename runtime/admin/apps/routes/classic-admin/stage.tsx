@@ -1,14 +1,8 @@
-import {
-	useParams,
-	useNavigate,
-	privateApis as routePrivateApis,
-} from '@wordpress/route';
+import { useParams, useNavigate } from '@wordpress/route';
 import { useEffect, useRef, useState } from 'react';
-import { unlock } from '@spacepress-admin/admin-toolkit';
+import { useRouter } from '@spacepress-admin/admin-toolkit';
 import { siteConfig } from '@spacepress-admin/boot';
 import { isUnderAdmin, resolveAdminUrl, slugOf } from './admin-url';
-
-const { useRouter } = unlock( routePrivateApis );
 
 function ClassicAdmin() {
 	const { slug } = useParams( { from: '/classic/$slug' } );
@@ -32,10 +26,9 @@ function ClassicAdmin() {
 
 	function initializeFrameNavigation( iframeWindow: Window ) {
 		function notifyParent( href: string ) {
-			const match = (
-				router.state.pendingMatches ?? router.state.matches
-			).at( -1 );
-			const currentSlug = match?.params.slug;
+			const match = router.state.matches.at( -1 );
+			const currentSlug = ( match?.params as { slug?: string } | undefined )
+				?.slug;
 
 			if ( ! currentSlug ) {
 				return;

@@ -51,22 +51,18 @@ export const List = forwardRef< HTMLDivElement, TabListProps >(
 			const localListEl = listEl;
 
 			function measureOverflow() {
-				if ( ! localListEl ) {
-					setOverflow( {
-						first: false,
-						last: false,
-					} );
-					return;
-				}
-
 				const { scrollWidth, clientWidth, scrollLeft } = localListEl;
+				const first = scrollLeft > DEFAULT_SCROLL_MARGIN;
+				const last =
+					scrollLeft + clientWidth < scrollWidth - DEFAULT_SCROLL_MARGIN;
 
-				setOverflow( {
-					first: scrollLeft > DEFAULT_SCROLL_MARGIN,
-					last:
-						scrollLeft + clientWidth <
-						scrollWidth - DEFAULT_SCROLL_MARGIN,
-				} );
+				// Keep the previous state when nothing changed, so scrolling and
+				// resizing do not re-render the list on every frame.
+				setOverflow( ( prev ) =>
+					prev.first === first && prev.last === last
+						? prev
+						: { first, last }
+				);
 			}
 
 			const resizeObserver = new ResizeObserver( measureOverflow );
@@ -99,10 +95,7 @@ export const List = forwardRef< HTMLDivElement, TabListProps >(
 			};
 		}, [ listEl ] );
 
-		const mergedListRef = useMergeRefs( [
-			forwardedRef,
-			( el: HTMLDivElement | null ) => setListEl( el ),
-		] );
+		const mergedListRef = useMergeRefs( [ forwardedRef, setListEl ] );
 
 		return (
 			<BaseUITabs.List

@@ -6,7 +6,6 @@ import {
 	useAsyncLoad,
 	type ListOptions,
 	type ListResult,
-	type LoadState,
 	type NativeCollectionMap,
 } from '@spacepress/admin-ui';
 import {
@@ -25,8 +24,27 @@ declare global {
 	}
 }
 
-export function bootstrap() {
-	const b = object(window.spAdmin);
+type Bootstrap = {
+	native: NativeCollectionMap;
+	api: string;
+	readable: string[];
+	role: string;
+	contributions: Row;
+};
+
+let cachedBoot: Bootstrap | null = null;
+let cachedBootSource: unknown;
+
+/** `window.spAdmin`, parsed once for each bootstrap object (it is replaced, never mutated). */
+export function bootstrap(): Bootstrap {
+	if (cachedBoot && cachedBootSource === window.spAdmin) return cachedBoot;
+	cachedBoot = parseBootstrap(window.spAdmin);
+	cachedBootSource = window.spAdmin;
+	return cachedBoot;
+}
+
+function parseBootstrap(value: unknown): Bootstrap {
+	const b = object(value);
 	const native: NativeCollectionMap = Object.fromEntries(
 		Object.entries(map(b.native)).map(([name, raw]) => {
 			const n = object(raw),
@@ -121,25 +139,17 @@ export function api(path: string): { url: string } {
 	return { url: bootstrap().api + path };
 }
 
-/** An api-fetch target for a collection: its core route when it has one, else SpacePress's API. */
-export function target(
-	collection: string,
-	suffix = ''
-): { path: string } | { url: string } {
-	const n = native(collection);
-	return n
-		? { path: n.path + suffix }
-		: api(`/${encodeURIComponent(collection)}${suffix}`);
-}
-
-export function unwrap(value: unknown): unknown {
-	const r = object(value);
-	return 'data' in r ? r.data : r;
+/** Stop serving the server-inlined schema for the current bootstrap; later reads fetch it. */
+function leaveInlineSchema(): void {
+	bypassInlineSchema = true;
+	bypassedBootstrap = window.spAdmin ?? null;
+	if (inlineScreenState) {
+		inlineScreenState.leftInitial = true;
+	}
 }
 
 export function resetSchemaCache(): void {
-	bypassInlineSchema = true;
-	bypassedBootstrap = window.spAdmin ?? null;
+	leaveInlineSchema();
 	inlineScreenState = null;
 	cachedClient?.clearSchemaCache();
 	cachedClient = null;
@@ -147,13 +157,7 @@ export function resetSchemaCache(): void {
 }
 
 export function schema(options?: { force?: boolean }): Promise<Schema> {
-	if (options?.force) {
-		bypassInlineSchema = true;
-		bypassedBootstrap = window.spAdmin ?? null;
-		if (inlineScreenState) {
-			inlineScreenState.leftInitial = true;
-		}
-	}
+	if (options?.force) leaveInlineSchema();
 	return getAdminClient().schema(options);
 }
 
@@ -161,13 +165,7 @@ export async function collectionSpec(
 	name: string,
 	options?: { force?: boolean }
 ): Promise<Collection> {
-	if (options?.force) {
-		bypassInlineSchema = true;
-		bypassedBootstrap = window.spAdmin ?? null;
-		if (inlineScreenState) {
-			inlineScreenState.leftInitial = true;
-		}
-	}
+	if (options?.force) leaveInlineSchema();
 	return getAdminClient().collectionSpec(name, options);
 }
 
@@ -181,14 +179,12 @@ export function peekUseInitialInlineSchema(
 	instanceToken: symbol
 ): boolean {
 	if (!readInlineSchema()) return false;
-	const currentBootstrap = window.spAdmin ?? null;
-	if (!inlineScreenState || inlineScreenState.bootstrap !== currentBootstrap) {
-		return true;
-	}
+	const state = inlineScreenState;
+	if (!state || state.bootstrap !== (window.spAdmin ?? null)) return true;
 	return (
-		!inlineScreenState.leftInitial &&
-		inlineScreenState.initialKey === screenKey &&
-		inlineScreenState.initialInstance === instanceToken
+		!state.leftInitial &&
+		state.initialKey === screenKey &&
+		state.initialInstance === instanceToken
 	);
 }
 
@@ -202,6 +198,7 @@ export function claimInitialInlineSchema(
 	instanceToken: symbol
 ): boolean {
 	if (!readInlineSchema()) return false;
+	const onInitialScreen = peekUseInitialInlineSchema(screenKey, instanceToken);
 	const currentBootstrap = window.spAdmin ?? null;
 	if (!inlineScreenState || inlineScreenState.bootstrap !== currentBootstrap) {
 		inlineScreenState = {
@@ -210,17 +207,10 @@ export function claimInitialInlineSchema(
 			initialInstance: instanceToken,
 			leftInitial: false,
 		};
-		return true;
+	} else if (!onInitialScreen) {
+		inlineScreenState.leftInitial = true;
 	}
-	if (
-		!inlineScreenState.leftInitial &&
-		inlineScreenState.initialKey === screenKey &&
-		inlineScreenState.initialInstance === instanceToken
-	) {
-		return true;
-	}
-	inlineScreenState.leftInitial = true;
-	return false;
+	return onInitialScreen;
 }
 
 export function screenCollectionSpec(
@@ -236,17 +226,7 @@ export function message(error: unknown): string {
 	return formatErrorMessage(error);
 }
 
-export type Load<T> =
-	| { kind: 'loading' }
-	| { kind: 'error'; message: string; error?: unknown }
-	| { kind: 'ready'; value: T };
-
-export function useLoad<T>(
-	load: () => Promise<T>,
-	deps: readonly unknown[]
-): LoadState<T> {
-	return useAsyncLoad(load, deps);
-}
+export { useAsyncLoad as useLoad };
 
 export function collectionForPostType(postType: string): string {
 	return getAdminClient().collectionForPostType(postType);
@@ -285,30 +265,16 @@ export async function save(
 	return getAdminClient().save(c, values, id);
 }
 
-/** parse:false keeps pagination headers; parse the same problem body on failures. */
-export async function response(
-	to: { path: string } | { url: string }
-): Promise<Response> {
-	try {
-		return await apiFetch({ ...to, parse: false });
-	} catch (e: unknown) {
-		if (e instanceof Response) {
-			const problem: unknown = await e.json();
-			throw problem;
-		}
-		throw e;
-	}
-}
-
-export async function remove(c: Collection, id: string): Promise<void> {
-	return getAdminClient().remove(c, id);
-}
-
 export async function list(
 	c: Collection,
 	opts: ListOptions
 ): Promise<ListResult> {
 	return getAdminClient().list(c, opts);
+}
+
+/** The admin route of one record in a SpacePress collection. */
+export function recordPath(c: Collection, row: Row): string {
+	return `/collections/${c.name}/${encodeURIComponent(String(row[c.primaryKey]))}`;
 }
 
 /** Resolve editor navigation through the active SpacePress adapter or the native WordPress routes. */

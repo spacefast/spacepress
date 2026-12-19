@@ -49,9 +49,9 @@ export default function GradientPalettePanel( {
 		name
 	);
 
-	const [ customDuotone ] = useSetting( 'color.duotone.custom' ) || [];
-	const [ defaultDuotone ] = useSetting( 'color.duotone.default' ) || [];
-	const [ themeDuotone ] = useSetting( 'color.duotone.theme' ) || [];
+	const [ customDuotone ] = useSetting( 'color.duotone.custom' );
+	const [ defaultDuotone ] = useSetting( 'color.duotone.default' );
+	const [ themeDuotone ] = useSetting( 'color.duotone.theme' );
 	const [ defaultDuotoneEnabled ] = useSetting( 'color.defaultDuotone' );
 
 	const duotonePalette = [

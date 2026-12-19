@@ -34,10 +34,6 @@ export const route = {
 		await Promise.all( [
 			preloadFieldCollections( 'taxonomy', params.taxonomy ),
 			resolveSelect( coreStore ).getTaxonomy( params.taxonomy ),
-			resolveSelect( coreStore ).canUser( 'create', {
-				kind: 'taxonomy',
-				name: params.taxonomy,
-			} ),
 			loadViewConfig( 'taxonomy', params.taxonomy ),
 		] );
 	},

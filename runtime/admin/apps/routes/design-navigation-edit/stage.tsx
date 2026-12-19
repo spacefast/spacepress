@@ -8,9 +8,8 @@ import { decodeEntities } from '@wordpress/html-entities';
 import { __ } from '@wordpress/i18n';
 import { useParams } from '@wordpress/route';
 import { Stack } from '@wordpress/ui';
+import { NAVIGATION_POST_TYPE } from '../design-navigation-list/view-utils';
 import NavigationMenuEditor from './editor';
-
-const NAVIGATION_POST_TYPE = 'wp_navigation';
 
 const WrappedNavigationMenuEditor = withStylesId(
 	withEditor( NavigationMenuEditor )

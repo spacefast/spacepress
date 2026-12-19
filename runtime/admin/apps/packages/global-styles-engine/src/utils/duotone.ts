@@ -7,7 +7,7 @@ import { colord } from 'colord';
  *
  * @return R, G, and B values.
  */
-export function getValuesFromColors( colors: string[] = [] ) {
+function getValuesFromColors( colors: string[] = [] ) {
 	const values: { r: number[]; g: number[]; b: number[]; a: number[] } = {
 		r: [],
 		g: [],
@@ -24,29 +24,6 @@ export function getValuesFromColors( colors: string[] = [] ) {
 	} );
 
 	return values;
-}
-
-/**
- * Stylesheet for disabling a global styles duotone filter.
- *
- * @param selector Selector to disable the filter for.
- *
- * @return Filter none style.
- */
-export function getDuotoneUnsetStylesheet( selector: string ) {
-	return `${ selector }{filter:none}`;
-}
-
-/**
- * SVG and stylesheet needed for rendering the duotone filter.
- *
- * @param {string} selector Selector to apply the filter to.
- * @param {string} id       Unique id for this duotone filter.
- *
- * @return {string} Duotone filter style.
- */
-export function getDuotoneStylesheet( selector: string, id: string ) {
-	return `${ selector }{filter:url(#${ id })}`;
 }
 
 /**

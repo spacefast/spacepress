@@ -1,7 +1,4 @@
-import {
-	loadViewConfig,
-	preloadFieldCollections,
-} from '@spacepress-admin/core-data-next';
+import { preloadFieldCollections } from '@spacepress-admin/core-data-next';
 import { resolveSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 import { ensureView, viewToQuery } from './view-utils';
@@ -32,20 +29,19 @@ export const route = {
 		params: { slug?: string };
 		search: { page?: number; search?: string };
 	} ) => {
-		const view = await ensureView( params.slug, search );
-		const userQuery = viewToQuery( view );
-
+		// ensureView loads the view config; only the records query needs the view.
 		await Promise.all( [
-			resolveSelect( coreStore ).getEntityRecords(
-				'root',
-				'user',
-				userQuery
+			ensureView( params.slug, search ).then( ( view ) =>
+				resolveSelect( coreStore ).getEntityRecords(
+					'root',
+					'user',
+					viewToQuery( view )
+				)
 			),
 			resolveSelect( coreStore ).canUser( 'create', {
 				kind: 'root',
 				name: 'user',
 			} ),
-			loadViewConfig( 'root', 'user' ),
 			preloadFieldCollections( 'root', 'user' ),
 		] );
 	},

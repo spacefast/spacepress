@@ -57,10 +57,9 @@ export async function fetchGetFontFamilyBySlug( slug: string ) {
 	return {
 		id: fontFamilyPost.id,
 		...fontFamilyPost.font_family_settings,
-		fontFace:
-			( fontFamilyPost?._embedded?.font_faces ?? [] ).map(
-				( face ) => face.font_face_settings
-			) || [],
+		fontFace: ( fontFamilyPost?._embedded?.font_faces ?? [] ).map(
+			( face ) => face.font_face_settings
+		),
 	};
 }
 

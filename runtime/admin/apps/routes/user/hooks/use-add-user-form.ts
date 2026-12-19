@@ -1,14 +1,13 @@
-import { Icon } from '@wordpress/ui';
 import { store as userDataStore } from '@spacepress-admin/user-data';
 import { __, sprintf } from '@wordpress/i18n';
 import { select, useDispatch, useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
-import { useCallback, useState, createElement } from '@wordpress/element';
+import { useCallback, useState } from '@wordpress/element';
 import type { User } from '@wordpress/core-data';
 import { store as noticesStore } from '@wordpress/notices';
-import { check, close } from '@wordpress/icons';
 import { getUserDisplayName } from '../utils';
 import type { ExtendedUser } from '../types';
+import { dismissibleSnackbar } from './dismissible-snackbar';
 
 interface AddUserFormCallbacks {
 	onSuccess?: () => void;
@@ -123,37 +122,16 @@ export function useAddUserForm(
 				);
 
 				// Create success message with email
-				const noticeId = 'invite-user-success-notice';
 				void createSuccessNotice(
 					sprintf(
 						/* translators: %s: email address of invited user */
 						__( '%s invited.', 'spacepress-admin' ),
 						getUserDisplayName( data )
 					),
-					{
-						type: 'snackbar',
-						id: noticeId,
-						icon: createElement( Icon, {
-							icon: check,
-							size: 24,
-							fill: 'white',
-							style: { position: 'relative', top: '2px' },
-						} ),
-						actions: [
-							{
-								label: createElement( Icon, {
-									icon: close,
-									size: 16,
-									fill: 'white',
-									style: {
-										position: 'relative',
-										top: '2px',
-									},
-								} ),
-								onClick: () => removeNotice( noticeId ),
-							},
-						],
-					}
+					dismissibleSnackbar(
+						'invite-user-success-notice',
+						removeNotice
+					)
 				);
 			} else {
 				// Regular Mode: Create actual user

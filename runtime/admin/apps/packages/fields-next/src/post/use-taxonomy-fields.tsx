@@ -32,52 +32,53 @@ export function useTaxonomyFields(postType: string): Field<Post>[] {
 		() => allTaxonomies?.filter((taxonomy) => taxonomy.visibility?.show_ui !== false),
 		[allTaxonomies],
 	);
-	// We load and organize all terms for each taxonomy in a single request
-	// to avoid multiple requests and recalculations for each taxonomy field.
-	const taxonomyTermMaps: Map<string, Map<number, Term>> = useSelect(
+	// We load all terms for each taxonomy in a single request to avoid multiple
+	// requests per taxonomy field. The selector returns the store's own record
+	// arrays, so useSelect only re-renders when one of them changes.
+	const taxonomyTerms: Record<string, Term[] | null> = useSelect(
 		(select) => {
 			const { getEntityRecords } = select(coreStore);
-			const maps = new Map<string, Map<number, Term>>();
+			const terms: Record<string, Term[] | null> = {};
 
 			for (const taxonomy of taxonomies || []) {
-				const allTerms = getEntityRecords<Term>('taxonomy', taxonomy.slug, {
+				terms[taxonomy.slug] = getEntityRecords<Term>('taxonomy', taxonomy.slug, {
 					per_page: -1,
 				});
-				maps.set(
-					taxonomy.slug,
-					new Map((allTerms || []).map((term: Term) => [term.id, term])),
-				);
 			}
 
-			return maps;
+			return terms;
 		},
 		[taxonomies],
 	);
 
-	if (!taxonomies?.length) {
-		return [];
-	}
+	return useMemo((): Field<Post>[] => {
+		if (!taxonomies?.length) {
+			return [];
+		}
 
-	return taxonomies.map((taxonomy: Taxonomy) => {
-		const getTermIds = (item: Post): number[] => {
-			const termIds = item[taxonomy.rest_base as keyof Post];
-			return Array.isArray(termIds) ? termIds.filter((id) => typeof id === 'number') : [];
-		};
+		return taxonomies.map((taxonomy: Taxonomy) => {
+			const termMap = new Map(
+				(taxonomyTerms[taxonomy.slug] || []).map((term: Term) => [term.id, term]),
+			);
+			const getTermIds = (item: Post): number[] => {
+				const termIds = item[taxonomy.rest_base as keyof Post];
+				return Array.isArray(termIds) ? termIds.filter((id) => typeof id === 'number') : [];
+			};
 
-		return {
-			id: taxonomy.slug,
-			label: taxonomy.name,
-			type: 'text',
-			enableSorting: false,
-			filterBy: false,
-			render: ({ item }: { item: Post }) => {
-				const termMap = taxonomyTermMaps.get(taxonomy.slug)!;
-				const termNames = getTermIds(item)
-					.map((termId) => termMap.get(termId)?.name)
-					.filter(Boolean) as string[];
+			return {
+				id: taxonomy.slug,
+				label: taxonomy.name,
+				type: 'text',
+				enableSorting: false,
+				filterBy: false,
+				render: ({ item }: { item: Post }) => {
+					const termNames = getTermIds(item)
+						.map((termId) => termMap.get(termId)?.name)
+						.filter(Boolean) as string[];
 
-				return <TaxonomyTerms termNames={termNames} />;
-			},
-		};
-	});
+					return <TaxonomyTerms termNames={termNames} />;
+				},
+			};
+		});
+	}, [taxonomies, taxonomyTerms]);
 }

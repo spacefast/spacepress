@@ -150,12 +150,10 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 			$this->collect_post( $post_type, $post_id );
 		}
 
-		// Fetch the resolved template and recursively collect block dependencies.
+		// Recursively collect the resolved template's block dependencies, from the copy
+		// collect_all_templates() already holds when it has one.
 		if ( $template_id ) {
-			$template = get_block_template( $template_id, 'wp_template' );
-			if ( $template && ! empty( $template->content ) ) {
-				$this->collect_block_dependencies( $template->content );
-			}
+			$this->collect_block_dependencies( $this->template_content( 'wp_template', $template_id ) );
 		}
 
 		return rest_ensure_response(
@@ -183,18 +181,9 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 			( ! $post_type && ! $post_id ) ||
 			( 'page' === $post_type && $page_on_front && (string) $post_id === $page_on_front )
 		) {
-			$templates           = get_block_templates( array(), 'wp_template' );
-			$front_page_template = null;
-
-			foreach ( $templates as $template ) {
-				if ( 'front-page' === $template->slug ) {
-					$front_page_template = $template;
-					break;
-				}
-			}
-
-			if ( $front_page_template ) {
-				return $front_page_template->id;
+			$front_page_template = $this->template_id_for_slug( 'front-page' );
+			if ( null !== $front_page_template ) {
+				return $front_page_template;
 			}
 
 			// Fall back to page template for page_on_front.
@@ -223,17 +212,31 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 		}
 
 		if ( ! empty( $post->page_template ) && 'default' !== $post->page_template ) {
-			$templates = get_block_templates( array(), 'wp_template' );
-			foreach ( $templates as $template ) {
-				if ( $template->slug === $post->page_template ) {
-					return $template->id;
-				}
+			$assigned = $this->template_id_for_slug( $post->page_template );
+			if ( null !== $assigned ) {
+				return $assigned;
 			}
 		}
 
 		// Default template for this post type.
 		$slug = $this->get_template_slug( $post->post_type, $post->post_name );
 		return $this->get_default_template_id( $slug );
+	}
+
+	/**
+	 * The ID of the active theme's template with this slug. Database templates come before
+	 * theme files, as get_block_templates() returns them.
+	 *
+	 * @param string $slug Template slug.
+	 * @return string|null Template ID.
+	 */
+	private function template_id_for_slug( $slug ) {
+		foreach ( get_block_templates( array( 'slug__in' => array( $slug ) ), 'wp_template' ) as $template ) {
+			if ( $template->slug === $slug ) {
+				return $template->id;
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -259,7 +262,7 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 	}
 
 	/**
-	 * Mirrors client-side getTemplateSlug utility.
+	 * Template slug for a post: `page-<slug>` or `single-<type>-<slug>`, by type when no slug.
 	 *
 	 * @param string $post_type Post type.
 	 * @param string $post_slug Post slug.
@@ -275,7 +278,7 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 	}
 
 	/**
-	 * Mirrors client-side normalizePageId utility.
+	 * Normalizes a page ID to a string, or null for empty and zero values.
 	 *
 	 * @param mixed $value Value to normalize.
 	 * @return string|null Normalized page ID or null.
@@ -352,28 +355,36 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 		$part_id = "{$theme}//{$slug}";
 
 		// Deduplicate to avoid infinite recursion.
-		if ( isset( $this->processed[ "template_part:{$part_id}" ] ) ) {
-			return;
-		}
-		$this->processed[ "template_part:{$part_id}" ] = true;
-
-		$part = get_block_template( $part_id, 'wp_template_part' );
-		if ( ! $part ) {
+		if ( ! $this->once( "template_part:{$part_id}" ) ) {
 			return;
 		}
 
-		// Collect via internal dispatch for proper REST format.
+		// Collect via internal dispatch for proper REST format, then recurse into the part's content.
 		$this->collect_entity_via_dispatch(
 			'postType',
 			'wp_template_part',
 			$part_id,
-			'/wp/v2/template-parts/' . rawurlencode( $part_id ) . '?context=edit'
+			'/wp/v2/template-parts/' . rawurlencode( $part_id ),
+			array( 'context' => 'edit' )
 		);
+		$this->collect_block_dependencies( $this->template_content( 'wp_template_part', $part_id ) );
+	}
 
-		// Recurse into the part's content.
-		if ( ! empty( $part->content ) ) {
-			$this->collect_block_dependencies( $part->content );
+	/**
+	 * A template's or template part's content: from its collected record (context=edit, or filled
+	 * by normalize_record()), else from the template itself.
+	 *
+	 * @param string $name Template post type, `wp_template` or `wp_template_part`.
+	 * @param string $id   Template ID.
+	 * @return string
+	 */
+	private function template_content( $name, $id ) {
+		$raw = $this->entities[ "postType/{$name}" ][ $id ]['content']['raw'] ?? null;
+		if ( is_string( $raw ) ) {
+			return $raw;
 		}
+		$template = get_block_template( $id, $name );
+		return $template && is_string( $template->content ) ? $template->content : '';
 	}
 
 	/**
@@ -388,91 +399,43 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 		// The client query uses per_page:-1, but the menus REST endpoint only
 		// accepts per_page:1-100. Dispatch with 100 to get all, but record
 		// the client query with -1 so finishResolution matches.
-		if ( ! isset( $this->processed['menus'] ) ) {
-			$this->processed['menus'] = true;
-
-			$client_query    = array(
+		if ( $this->once( 'menus' ) ) {
+			$client_query = array(
 				'per_page' => -1,
 				'context'  => 'view',
 			);
-			$dispatch_params = array(
-				'per_page' => 100,
-				'context'  => 'view',
-			);
-			$this->collect_records_via_dispatch(
-				'root',
-				'menu',
-				'/wp/v2/menus?' . http_build_query( $dispatch_params ),
-				$client_query
-			);
+			$this->collect_records_via_dispatch( 'root', 'menu', '/wp/v2/menus', array_replace( $client_query, array( 'per_page' => 100 ) ), $client_query );
 		}
 
 		// Collect top-level pages for navigation.
 		// Same per_page:-1 → 100 translation as menus.
-		if ( ! isset( $this->processed['nav_pages'] ) ) {
-			$this->processed['nav_pages'] = true;
-
-			$client_query    = array(
+		if ( $this->once( 'nav_pages' ) ) {
+			$client_query = array(
 				'parent'   => 0,
 				'order'    => 'asc',
 				'orderby'  => 'id',
 				'per_page' => -1,
 				'context'  => 'view',
 			);
-			$dispatch_params = array(
-				'parent'   => 0,
-				'order'    => 'asc',
-				'orderby'  => 'id',
-				'per_page' => 100,
-				'context'  => 'view',
-			);
-			$this->collect_records_via_dispatch(
-				'postType',
-				'page',
-				'/wp/v2/pages?' . http_build_query( $dispatch_params ),
-				$client_query
-			);
+			$this->collect_records_via_dispatch( 'postType', 'page', '/wp/v2/pages', array_replace( $client_query, array( 'per_page' => 100 ) ), $client_query );
 		}
 
-		// Collect navigation posts.
-		if ( ! isset( $this->processed['nav_posts'] ) ) {
-			$this->processed['nav_posts'] = true;
-
-			$query = array(
+		// Collect navigation posts. The client lists statuses, the endpoint reads them comma-separated.
+		if ( $this->once( 'nav_posts' ) ) {
+			$client_query = array(
 				'per_page' => 100,
 				'status'   => array( 'publish', 'draft' ),
 				'order'    => 'desc',
 				'orderby'  => 'date',
 			);
-			$path  = '/wp/v2/navigation?' . http_build_query(
-				array(
-					'per_page' => 100,
-					'status'   => 'publish,draft',
-					'order'    => 'desc',
-					'orderby'  => 'date',
-				)
-			);
-			$this->collect_records_via_dispatch(
-				'postType',
-				'wp_navigation',
-				$path,
-				$query
-			);
+			$this->collect_records_via_dispatch( 'postType', 'wp_navigation', '/wp/v2/navigation', array_replace( $client_query, array( 'status' => 'publish,draft' ) ), $client_query );
 		}
 
 		// Collect specific navigation post if ref exists.
 		if ( ! empty( $attrs['ref'] ) ) {
-			$ref     = (int) $attrs['ref'];
-			$ref_key = "nav_ref:{$ref}";
-			if ( ! isset( $this->processed[ $ref_key ] ) ) {
-				$this->processed[ $ref_key ] = true;
-
-				$this->collect_entity_via_dispatch(
-					'postType',
-					'wp_navigation',
-					$ref,
-					'/wp/v2/navigation/' . $ref . '?context=edit'
-				);
+			$ref = (int) $attrs['ref'];
+			if ( $this->once( "nav_ref:{$ref}" ) ) {
+				$this->collect_entity_via_dispatch( 'postType', 'wp_navigation', $ref, '/wp/v2/navigation/' . $ref, array( 'context' => 'edit' ) );
 
 				// Recurse into navigation post content.
 				$nav_post = get_post( $ref );
@@ -480,10 +443,9 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 					$this->collect_block_dependencies( $nav_post->post_content );
 				}
 			}
-		} elseif ( ! isset( $this->processed['nav_fallback'] ) ) {
+		} elseif ( $this->once( 'nav_fallback' ) ) {
 			// Fallback: reuse the most recent published wp_navigation already collected
 			// in `nav_posts` above (ordered by date DESC, per_page=100) before querying again.
-			$this->processed['nav_fallback'] = true;
 
 			$fallback_id      = null;
 			$fallback_content = '';
@@ -516,12 +478,7 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 			}
 
 			if ( null !== $fallback_id ) {
-				$this->collect_entity_via_dispatch(
-					'postType',
-					'wp_navigation',
-					$fallback_id,
-					'/wp/v2/navigation/' . $fallback_id . '?context=edit'
-				);
+				$this->collect_entity_via_dispatch( 'postType', 'wp_navigation', $fallback_id, '/wp/v2/navigation/' . $fallback_id, array( 'context' => 'edit' ) );
 
 				if ( '' !== $fallback_content ) {
 					$this->collect_block_dependencies( $fallback_content );
@@ -534,31 +491,18 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 	 * Collects pages for core/page-list block.
 	 */
 	private function collect_page_list() {
-		if ( isset( $this->processed['page_list'] ) ) {
+		if ( ! $this->once( 'page_list' ) ) {
 			return;
 		}
-		$this->processed['page_list'] = true;
 
-		$query = array(
+		// The client lists the fields, the endpoint reads them comma-separated.
+		$client_query = array(
 			'per_page' => 100,
 			'_fields'  => array( 'id', 'link', 'menu_order', 'parent', 'title', 'type' ),
 			'orderby'  => 'menu_order',
 			'order'    => 'asc',
 		);
-		$path  = '/wp/v2/pages?' . http_build_query(
-			array(
-				'per_page' => 100,
-				'_fields'  => 'id,link,menu_order,parent,title,type',
-				'orderby'  => 'menu_order',
-				'order'    => 'asc',
-			)
-		);
-		$this->collect_records_via_dispatch(
-			'postType',
-			'page',
-			$path,
-			$query
-		);
+		$this->collect_records_via_dispatch( 'postType', 'page', '/wp/v2/pages', array_replace( $client_query, array( '_fields' => implode( ',', $client_query['_fields'] ) ) ), $client_query );
 	}
 
 	/**
@@ -579,18 +523,15 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 	 * Collects all templates (matching client per_page:-1 query).
 	 */
 	private function collect_all_templates() {
-		if ( isset( $this->processed['all_templates'] ) ) {
+		if ( ! $this->once( 'all_templates' ) ) {
 			return;
 		}
-		$this->processed['all_templates'] = true;
 
-		$query = array( 'per_page' => -1 );
-		$this->collect_records_via_dispatch(
-			'postType',
-			'wp_template',
-			'/wp/v2/templates?per_page=-1&context=edit',
-			$query
+		$params = array(
+			'per_page' => -1,
+			'context'  => 'edit',
 		);
+		$this->collect_records_via_dispatch( 'postType', 'wp_template', '/wp/v2/templates', $params, array( 'per_page' => -1 ) );
 	}
 
 	/**
@@ -605,12 +546,7 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 			return;
 		}
 
-		$this->collect_entity_via_dispatch(
-			'postType',
-			$post_type,
-			$post_id,
-			"/wp/v2/{$rest_base}/{$post_id}?context=edit"
-		);
+		$this->collect_entity_via_dispatch( 'postType', $post_type, $post_id, "/wp/v2/{$rest_base}/{$post_id}", array( 'context' => 'edit' ) );
 	}
 
 	/**
@@ -628,14 +564,56 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 	}
 
 	/**
+	 * Whether a dependency key is new, marking it processed.
+	 *
+	 * @param string $key Dependency key.
+	 * @return bool
+	 */
+	private function once( $key ) {
+		if ( isset( $this->processed[ $key ] ) ) {
+			return false;
+		}
+		$this->processed[ $key ] = true;
+		return true;
+	}
+
+	/**
+	 * Dispatches an internal GET request, starting the entity group on success.
+	 *
+	 * @param string $key    Entity group key, "{kind}/{name}".
+	 * @param string $route  REST route.
+	 * @param array  $params Query parameters.
+	 * @return mixed|null The response data, or null on error.
+	 */
+	private function dispatch( $key, $route, $params ) {
+		$request = new WP_REST_Request( 'GET', $route );
+		foreach ( $params as $param_key => $param_value ) {
+			$request->set_param( $param_key, $param_value );
+		}
+
+		$response = rest_do_request( $request );
+		if ( $response->is_error() ) {
+			return null;
+		}
+
+		if ( ! isset( $this->entities[ $key ] ) ) {
+			$this->entities[ $key ] = array();
+			$this->queries[ $key ]  = array();
+		}
+
+		return rest_get_server()->response_to_data( $response, false );
+	}
+
+	/**
 	 * Collects a single entity record via internal REST dispatch.
 	 *
-	 * @param string     $kind Entity kind.
-	 * @param string     $name Entity name.
-	 * @param string|int $id   Entity ID.
-	 * @param string     $path REST API path.
+	 * @param string     $kind   Entity kind.
+	 * @param string     $name   Entity name.
+	 * @param string|int $id     Entity ID.
+	 * @param string     $route  REST route.
+	 * @param array      $params Query parameters, also recorded for finishResolution.
 	 */
-	private function collect_entity_via_dispatch( $kind, $name, $id, $path ) {
+	private function collect_entity_via_dispatch( $kind, $name, $id, $route, $params ) {
 		$key = "{$kind}/{$name}";
 
 		// Deduplicate by ID.
@@ -643,65 +621,32 @@ class SpacePress_Admin_REST_Resolved_Template_Controller extends WP_REST_Control
 			return;
 		}
 
-		$request      = new WP_REST_Request( 'GET', wp_parse_url( $path, PHP_URL_PATH ) );
-		$query_string = wp_parse_url( $path, PHP_URL_QUERY );
-		if ( $query_string ) {
-			parse_str( $query_string, $params );
-			foreach ( $params as $param_key => $param_value ) {
-				$request->set_param( $param_key, $param_value );
-			}
-		}
-
-		$response = rest_do_request( $request );
-		if ( $response->is_error() ) {
+		$record = $this->dispatch( $key, $route, $params );
+		if ( null === $record ) {
 			return;
 		}
 
-		if ( ! isset( $this->entities[ $key ] ) ) {
-			$this->entities[ $key ] = array();
-			$this->queries[ $key ]  = array();
-		}
-
-		$record = rest_get_server()->response_to_data( $response, false );
-
-		$this->entities[ $key ][ $id ] = $this->normalize_record( $kind, $name, $record, $id );
-
-		if ( $query_string ) {
-			$this->record_queries[ $key ][ $id ] = $params;
-		}
+		$this->entities[ $key ][ $id ]       = $this->normalize_record( $kind, $name, $record, $id );
+		$this->record_queries[ $key ][ $id ] = $params;
 	}
 
 	/**
 	 * Collects multiple entity records via internal REST dispatch.
 	 *
-	 * @param string $kind  Entity kind.
-	 * @param string $name  Entity name.
-	 * @param string $path  REST API path.
-	 * @param array  $query Query parameters to record for finishResolution.
+	 * @param string $kind   Entity kind.
+	 * @param string $name   Entity name.
+	 * @param string $route  REST route.
+	 * @param array  $params Query parameters to dispatch.
+	 * @param array  $query  Query parameters to record for finishResolution.
 	 */
-	private function collect_records_via_dispatch( $kind, $name, $path, $query ) {
+	private function collect_records_via_dispatch( $kind, $name, $route, $params, $query ) {
 		$key = "{$kind}/{$name}";
 
-		$request      = new WP_REST_Request( 'GET', wp_parse_url( $path, PHP_URL_PATH ) );
-		$query_string = wp_parse_url( $path, PHP_URL_QUERY );
-		if ( $query_string ) {
-			parse_str( $query_string, $params );
-			foreach ( $params as $param_key => $param_value ) {
-				$request->set_param( $param_key, $param_value );
-			}
-		}
-
-		$response = rest_do_request( $request );
-		if ( $response->is_error() ) {
+		$records = $this->dispatch( $key, $route, $params );
+		if ( null === $records ) {
 			return;
 		}
 
-		if ( ! isset( $this->entities[ $key ] ) ) {
-			$this->entities[ $key ] = array();
-			$this->queries[ $key ]  = array();
-		}
-
-		$records = rest_get_server()->response_to_data( $response, false );
 		if ( is_array( $records ) ) {
 			foreach ( $records as $record ) {
 				$id = isset( $record['id'] ) ? $record['id'] : null;

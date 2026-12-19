@@ -1,7 +1,4 @@
-import type {
-	FontFamilyPreset,
-	GlobalStylesConfig,
-} from '@spacepress-admin/global-styles-engine';
+import type { FontFamilyPreset } from '@spacepress-admin/global-styles-engine';
 import {
 	Button,
 	__experimentalConfirmDialog as ConfirmDialog,
@@ -17,27 +14,29 @@ import {
 	ProgressBar,
 	CheckboxControl,
 } from '@wordpress/components';
-import { useEntityRecord, store as coreStore } from '@wordpress/core-data';
+import { store as coreStore } from '@wordpress/core-data';
 import { useSelect } from '@wordpress/data';
-import { useContext, useEffect, useState } from '@wordpress/element';
+import { useContext, useEffect, useMemo, useState } from '@wordpress/element';
 import { __, _x, sprintf, isRTL } from '@wordpress/i18n';
 import { chevronLeft, chevronRight } from '@wordpress/icons';
 import { FontLibraryContext } from './context';
 import FontCard from './font-card';
 import LibraryFontVariant from './library-font-variant';
-import { sortFontFaces } from './utils/sort-font-faces';
+import { getDisplayFontFaces } from './utils/sort-font-faces';
 import {
-	setUIValuesNeeded,
+	withSource,
 	loadFontFaceInBrowser,
 	unloadFontFaceInBrowser,
 	getDisplaySrcFromFontFace,
 } from './utils';
 import { useSetting } from '../hooks';
-import type { FontFamily } from './types';
+import type { FontFamily, FontLibraryNotice } from './types';
 
 function InstalledFonts() {
 	const {
+		themeFonts,
 		baseCustomFonts,
+		fontFamiliesHasChanges,
 		libraryFontSelected,
 		handleSetLibraryFontSelected,
 		refreshLibrary,
@@ -53,39 +52,27 @@ function InstalledFonts() {
 	>( 'typography.fontFamilies' );
 	const [ isConfirmDeleteOpen, setIsConfirmDeleteOpen ] =
 		useState< boolean >( false );
-	const [ notice, setNotice ] = useState< {
-		type: 'success' | 'error' | 'info';
-		message: string;
-	} | null >( null );
+	const [ notice, setNotice ] = useState< FontLibraryNotice | null >(
+		null
+	);
 	const [ baseFontFamilies ] = useSetting<
 		Record< string, FontFamilyPreset[] > | undefined
 	>( 'typography.fontFamilies', undefined, 'base' );
-	const globalStylesId = useSelect( ( select ) => {
-		const { __experimentalGetCurrentGlobalStylesId } = select( coreStore );
-		return __experimentalGetCurrentGlobalStylesId();
-	}, [] );
-	const globalStyles = useEntityRecord< GlobalStylesConfig >(
-		'root',
-		'globalStyles',
-		globalStylesId
-	);
-	const fontFamiliesHasChanges =
-		!! globalStyles?.edits?.settings?.typography?.fontFamilies;
 
-	const themeFonts = fontFamilies?.theme
-		? fontFamilies.theme
-				.map( ( f ) => setUIValuesNeeded( f, { source: 'theme' } ) )
-				.sort( ( a, b ) => a.name.localeCompare( b.name ) )
-		: [];
-	const themeFontsSlugs = new Set( themeFonts.map( ( f ) => f.slug ) );
-	const baseThemeFonts = baseFontFamilies?.theme
-		? themeFonts.concat(
-				baseFontFamilies.theme
-					.filter( ( f ) => ! themeFontsSlugs.has( f.slug ) )
-					.map( ( f ) => setUIValuesNeeded( f, { source: 'theme' } ) )
-					.sort( ( a, b ) => a.name.localeCompare( b.name ) )
-		  )
-		: [];
+	const baseThemeFonts = useMemo( () => {
+		if ( ! baseFontFamilies?.theme ) {
+			return [];
+		}
+		const themeFontsSlugs = new Set( themeFonts.map( ( f ) => f.slug ) );
+		return themeFonts.concat(
+			withSource(
+				baseFontFamilies.theme.filter(
+					( f ) => ! themeFontsSlugs.has( f.slug )
+				),
+				'theme'
+			)
+		);
+	}, [ themeFonts, baseFontFamilies?.theme ] );
 
 	const customFontFamilyId =
 		libraryFontSelected?.source === 'custom' && libraryFontSelected?.id;
@@ -138,22 +125,6 @@ function InstalledFonts() {
 				),
 			} );
 		}
-	};
-
-	const getFontFacesToDisplay = ( font: FontFamily ) => {
-		if ( ! font ) {
-			return [];
-		}
-		if ( ! font.fontFace || ! font.fontFace.length ) {
-			return [
-				{
-					fontFamily: font.fontFamily,
-					fontStyle: 'normal',
-					fontWeight: '400',
-				},
-			];
-		}
-		return sortFontFaces( font.fontFace );
 	};
 
 	const getFontCardVariantsText = ( font: FontFamily ) => {
@@ -236,6 +207,11 @@ function InstalledFonts() {
 		}
 	};
 
+	const selectFont = ( font: FontFamily ) => {
+		setNotice( null );
+		handleSetLibraryFontSelected( font );
+	};
+
 	const hasFonts = baseThemeFonts.length > 0 || baseCustomFonts.length > 0;
 	return (
 		<div className="font-library-modal__tabpanel-layout">
@@ -270,96 +246,32 @@ function InstalledFonts() {
 										) }
 									</Text>
 								) }
-								{ baseThemeFonts.length > 0 && (
-									<VStack>
-										<h2 className="font-library-modal__fonts-title">
-											{
-												/* translators: Heading for a list of fonts provided by the theme. */
-												_x(
-													'Included',
-													'font source',
-													'spacepress-admin'
-												)
-											}
-										</h2>
-										{ /*
-										 * Disable reason: The `list` ARIA role is redundant but
-										 * Safari+VoiceOver won't announce the list otherwise.
-										 */
-										/* eslint-disable jsx-a11y/no-redundant-roles */ }
-										<ul
-											role="list"
-											className="font-library-modal__fonts-list"
-										>
-											{ baseThemeFonts.map( ( font ) => (
-												<li
-													key={ font.slug }
-													className="font-library-modal__fonts-list-item"
-												>
-													<FontCard
-														font={ font }
-														navigatorPath="/fontFamily"
-														variantsText={ getFontCardVariantsText(
-															font
-														) }
-														onClick={ () => {
-															setNotice( null );
-															handleSetLibraryFontSelected(
-																font
-															);
-														} }
-													/>
-												</li>
-											) ) }
-										</ul>
-										{ /* eslint-enable jsx-a11y/no-redundant-roles */ }
-									</VStack>
-								) }
-								{ baseCustomFonts.length > 0 && (
-									<VStack>
-										<h2 className="font-library-modal__fonts-title">
-											{
-												/* translators: Heading for a list of fonts installed by the user. */
-												_x(
-													'Custom',
-													'font source',
-													'spacepress-admin'
-												)
-											}
-										</h2>
-										{ /*
-										 * Disable reason: The `list` ARIA role is redundant but
-										 * Safari+VoiceOver won't announce the list otherwise.
-										 */
-										/* eslint-disable jsx-a11y/no-redundant-roles */ }
-										<ul
-											role="list"
-											className="font-library-modal__fonts-list"
-										>
-											{ baseCustomFonts.map( ( font ) => (
-												<li
-													key={ font.slug }
-													className="font-library-modal__fonts-list-item"
-												>
-													<FontCard
-														font={ font }
-														navigatorPath="/fontFamily"
-														variantsText={ getFontCardVariantsText(
-															font
-														) }
-														onClick={ () => {
-															setNotice( null );
-															handleSetLibraryFontSelected(
-																font
-															);
-														} }
-													/>
-												</li>
-											) ) }
-										</ul>
-										{ /* eslint-enable jsx-a11y/no-redundant-roles */ }
-									</VStack>
-								) }
+								<FontCardList
+									title={
+										/* translators: Heading for a list of fonts provided by the theme. */
+										_x(
+											'Included',
+											'font source',
+											'spacepress-admin'
+										)
+									}
+									fonts={ baseThemeFonts }
+									getVariantsText={ getFontCardVariantsText }
+									onSelect={ selectFont }
+								/>
+								<FontCardList
+									title={
+										/* translators: Heading for a list of fonts installed by the user. */
+										_x(
+											'Custom',
+											'font source',
+											'spacepress-admin'
+										)
+									}
+									fonts={ baseCustomFonts }
+									getVariantsText={ getFontCardVariantsText }
+									onSelect={ selectFont }
+								/>
 							</VStack>
 						</Navigator.Screen>
 
@@ -439,7 +351,7 @@ function InstalledFonts() {
 									className="font-library-modal__fonts-list"
 								>
 									{ libraryFontSelected &&
-										getFontFacesToDisplay(
+										getDisplayFontFaces(
 											libraryFontSelected
 										).map( ( face, i ) => (
 											<li
@@ -490,6 +402,48 @@ function InstalledFonts() {
 	);
 }
 
+function FontCardList( {
+	title,
+	fonts,
+	getVariantsText,
+	onSelect,
+}: {
+	title: string;
+	fonts: FontFamily[];
+	getVariantsText: ( font: FontFamily ) => string;
+	onSelect: ( font: FontFamily ) => void;
+} ) {
+	if ( ! fonts.length ) {
+		return null;
+	}
+	return (
+		<VStack>
+			<h2 className="font-library-modal__fonts-title">{ title }</h2>
+			{ /*
+			 * Disable reason: The `list` ARIA role is redundant but
+			 * Safari+VoiceOver won't announce the list otherwise.
+			 */
+			/* eslint-disable jsx-a11y/no-redundant-roles */ }
+			<ul role="list" className="font-library-modal__fonts-list">
+				{ fonts.map( ( font ) => (
+					<li
+						key={ font.slug }
+						className="font-library-modal__fonts-list-item"
+					>
+						<FontCard
+							font={ font }
+							navigatorPath="/fontFamily"
+							variantsText={ getVariantsText( font ) }
+							onClick={ () => onSelect( font ) }
+						/>
+					</li>
+				) ) }
+			</ul>
+			{ /* eslint-enable jsx-a11y/no-redundant-roles */ }
+		</VStack>
+	);
+}
+
 function ConfirmDeleteDialog( {
 	font,
 	isOpen,
@@ -501,12 +455,7 @@ function ConfirmDeleteDialog( {
 	font: FontFamily;
 	isOpen: boolean;
 	setIsOpen: ( isOpen: boolean ) => void;
-	setNotice: (
-		notice: {
-			type: 'success' | 'error' | 'info';
-			message: string;
-		} | null
-	) => void;
+	setNotice: ( notice: FontLibraryNotice | null ) => void;
 	uninstallFontFamily: (
 		fontFamily: FontFamily
 	) => Promise< { deleted: boolean } >;

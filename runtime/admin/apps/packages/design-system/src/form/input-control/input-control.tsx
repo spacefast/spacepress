@@ -1,5 +1,6 @@
 import { forwardRef } from 'react';
-import { Input, Field } from '../primitives';
+import { Input } from '../primitives';
+import { ControlField } from '../primitives/field/control-field';
 import type { InputControlProps } from './types';
 
 /**
@@ -12,13 +13,13 @@ export const InputControl = forwardRef< HTMLInputElement, InputControlProps >(
 		ref
 	) {
 		return (
-			<Field.Root className={ className }>
-				<Field.Label>{ label }</Field.Label>
+			<ControlField
+				className={ className }
+				label={ label }
+				description={ description }
+			>
 				<Input ref={ ref } { ...restProps } />
-				{ description && (
-					<Field.Description>{ description }</Field.Description>
-				) }
-			</Field.Root>
+			</ControlField>
 		);
 	}
 );

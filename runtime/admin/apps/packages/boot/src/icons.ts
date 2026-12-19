@@ -174,6 +174,39 @@ export function resolveNamedIcon( name: string ): IconType | undefined {
 	return undefined;
 }
 
+// Modern SVG icons from @wordpress/icons for the built-in menu items, by menu item id.
+const MENU_ITEM_ICONS: Record< string, IconType > = {
+	// Core menu items
+	dashboard: home,
+	settings,
+	'settings-general': settings,
+	'settings-users': people,
+	'settings-reading': paragraph,
+	'settings-discussion': commentContent,
+	'settings-plugins': plugins,
+	'settings-tools': tool,
+	'settings-deployments': archive,
+	'settings-experiments': tool,
+	design: brush,
+	'design-styles': styles,
+	'design-navigation': navigation,
+	// Common post types and core sections
+	page,
+	post: verse,
+	plugins,
+	attachment: image,
+	media: image,
+	comment: commentContent,
+	comments: commentContent,
+	globals: globe,
+	tools: tool,
+	users: people,
+	'users-identity': shield,
+	classic: wordpress,
+	// WooPayments Finance section
+	finance: payment,
+};
+
 /**
  * Updates menu items with modern SVG icons from @wordpress/icons.
  * This function should be called after menu items are registered to replace
@@ -184,110 +217,7 @@ export function resolveNamedIcon( name: string ): IconType | undefined {
 export function updateMenuIcons(
 	updateMenuItem: ( itemId: string, item: Partial< FlatMenuItem > ) => void
 ) {
-	// Core menu items
-	updateMenuItem( 'dashboard', {
-		icon: home,
-	} );
-
-	updateMenuItem( 'settings', {
-		icon: settings,
-	} );
-
-	updateMenuItem( 'settings-general', {
-		icon: settings,
-	} );
-
-	updateMenuItem( 'settings-users', {
-		icon: people,
-	} );
-
-	updateMenuItem( 'settings-reading', {
-		icon: paragraph,
-	} );
-
-	updateMenuItem( 'settings-discussion', {
-		icon: commentContent,
-	} );
-
-	updateMenuItem( 'settings-plugins', {
-		icon: plugins,
-	} );
-
-	updateMenuItem( 'settings-tools', {
-		icon: tool,
-	} );
-
-	updateMenuItem( 'settings-deployments', {
-		icon: archive,
-	} );
-
-	updateMenuItem( 'settings-experiments', {
-		icon: tool,
-	} );
-
-	updateMenuItem( 'design', {
-		icon: brush,
-	} );
-
-	updateMenuItem( 'design-styles', {
-		icon: styles,
-	} );
-
-	updateMenuItem( 'design-navigation', {
-		icon: navigation,
-	} );
-
-	// Common post types and core sections
-	updateMenuItem( 'page', {
-		icon: page,
-	} );
-
-	updateMenuItem( 'post', {
-		icon: verse,
-	} );
-
-	updateMenuItem( 'plugins', {
-		icon: plugins,
-	} );
-
-	updateMenuItem( 'attachment', {
-		icon: image,
-	} );
-
-	updateMenuItem( 'media', {
-		icon: image,
-	} );
-
-	updateMenuItem( 'comment', {
-		icon: commentContent,
-	} );
-
-	updateMenuItem( 'comments', {
-		icon: commentContent,
-	} );
-
-	updateMenuItem( 'globals', {
-		icon: globe,
-	} );
-
-	updateMenuItem( 'tools', {
-		icon: tool,
-	} );
-
-	updateMenuItem( 'users', {
-		icon: people,
-	} );
-
-	updateMenuItem( 'users-identity', {
-		icon: shield,
-	} );
-
-	updateMenuItem( 'classic', {
-		icon: wordpress,
-	} );
-
-	// WooPayments Finance section
-	updateMenuItem( 'finance', {
-		icon: payment,
-	} );
+	for ( const [ id, icon ] of Object.entries( MENU_ITEM_ICONS ) ) {
+		updateMenuItem( id, { icon } );
+	}
 }

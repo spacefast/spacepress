@@ -16,6 +16,7 @@ import {
 	store as coreStore,
 } from '@wordpress/core-data';
 import { __ } from '@wordpress/i18n';
+import { setImmutably } from '@spacepress-admin/admin-toolkit';
 import {
 	fetchGetFontFamilyBySlug,
 	fetchInstallFontFamily,
@@ -24,7 +25,7 @@ import {
 	fetchFontCollection,
 } from './resolvers';
 import {
-	setUIValuesNeeded,
+	withSource,
 	mergeFontFamilies,
 	loadFontFaceInBrowser,
 	unloadFontFaceInBrowser,
@@ -34,7 +35,6 @@ import {
 	batchInstallFontFaces,
 	checkFontFaceInstalled,
 } from './utils';
-import { setImmutably } from './utils/set-immutably';
 import { toggleFont } from './utils/toggleFont';
 import type {
 	CollectionFontFamily,
@@ -59,6 +59,30 @@ function getFontSelectionSignature( font: FontFamily ) {
 	return `${ font.source ?? '' }:${ font.slug }:${ font.id ?? '' }:${
 		font.fontFamily
 	}:${ faceSignature ?? '' }`;
+}
+
+function getAvailableFontsOutline(
+	availableFontFamilies: FontFamily[]
+) {
+	const outline: Record< string, string[] > =
+		availableFontFamilies.reduce(
+			( acc: Record< string, string[] >, font ) => {
+				const availableFontFaces =
+					font?.fontFace && font.fontFace?.length > 0
+						? font?.fontFace.map(
+								( face ) =>
+									`${ face.fontStyle ?? '' }${
+										face.fontWeight ?? ''
+									}`
+						  )
+						: [ 'normal400' ]; // If the font doesn't have fontFace, we assume it is a system font and we add the defaults: normal 400
+
+				acc[ font.slug ] = availableFontFaces;
+				return acc;
+			},
+			{}
+		);
+	return outline;
 }
 
 function FontLibraryProvider( { children }: { children: React.ReactNode } ) {
@@ -93,7 +117,7 @@ function FontLibraryProvider( { children }: { children: React.ReactNode } ) {
 
 	const libraryFonts: FontFamilyPreset[] = useMemo(
 		() =>
-			( libraryPosts || [] ).map( ( fontFamilyPost ) => {
+			( libraryPosts ?? [] ).map( ( fontFamilyPost ) => {
 				return {
 					id: fontFamilyPost.id,
 					...( fontFamilyPost.font_family_settings || {} ),
@@ -102,7 +126,7 @@ function FontLibraryProvider( { children }: { children: React.ReactNode } ) {
 							( face ) => face.font_face_settings
 						) || [],
 				};
-			} ) || [],
+			} ),
 		[ libraryPosts ]
 	);
 
@@ -150,40 +174,22 @@ function FontLibraryProvider( { children }: { children: React.ReactNode } ) {
 
 	// Themes Fonts are the fonts defined in the global styles (database persisted theme.json data).
 	const themeFonts = useMemo(
-		() =>
-			fontFamilies?.theme
-				? fontFamilies.theme
-						.map( ( f ) =>
-							setUIValuesNeeded( f, { source: 'theme' } )
-						)
-						.sort( ( a, b ) => a.name.localeCompare( b.name ) )
-				: [],
+		() => withSource( fontFamilies?.theme, 'theme' ),
 		[ fontFamilies?.theme ]
 	);
 
 	const customFonts = useMemo(
-		() =>
-			fontFamilies?.custom
-				? fontFamilies.custom
-						.map( ( f ) =>
-							setUIValuesNeeded( f, { source: 'custom' } )
-						)
-						.sort( ( a, b ) => a.name.localeCompare( b.name ) )
-				: [],
+		() => withSource( fontFamilies?.custom, 'custom' ),
 		[ fontFamilies?.custom ]
 	);
 
 	const baseCustomFonts = useMemo(
-		() =>
-			libraryFonts
-				? libraryFonts
-						.map( ( f ) =>
-							setUIValuesNeeded( f, { source: 'custom' } )
-						)
-						.sort( ( a, b ) => a.name.localeCompare( b.name ) )
-				: [],
+		() => withSource( libraryFonts, 'custom' ),
 		[ libraryFonts ]
 	);
+
+	const fontFamiliesHasChanges =
+		!! globalStyles?.edits?.settings?.typography?.fontFamilies;
 
 	useEffect( () => {
 		if ( ! modalTabOpen ) {
@@ -226,59 +232,41 @@ function FontLibraryProvider( { children }: { children: React.ReactNode } ) {
 	);
 
 	// Demo
-	const [ loadedFontUrls ] = useState( new Set() );
+	const [ loadedFontUrls ] = useState( () => new Set() );
 
-	const getAvailableFontsOutline = (
-		availableFontFamilies: FontFamily[]
-	) => {
-		const outline: Record< string, string[] > =
-			availableFontFamilies.reduce(
-				( acc: Record< string, string[] >, font ) => {
-					const availableFontFaces =
-						font?.fontFace && font.fontFace?.length > 0
-							? font?.fontFace.map(
-									( face ) =>
-										`${ face.fontStyle ?? '' }${
-											face.fontWeight ?? ''
-										}`
-							  )
-							: [ 'normal400' ]; // If the font doesn't have fontFace, we assume it is a system font and we add the defaults: normal 400
 
-					acc[ font.slug ] = availableFontFaces;
-					return acc;
-				},
-				{}
+	const themeOutline = useMemo(
+		() => getAvailableFontsOutline( themeFonts ),
+		[ themeFonts ]
+	);
+	const customOutline = useMemo(
+		() => getAvailableFontsOutline( customFonts ),
+		[ customFonts ]
+	);
+
+	const isFontActivated = useCallback(
+		(
+			slug: string,
+			style?: string,
+			weight?: string | number,
+			source?: string
+		) => {
+			const outline = source === 'theme' ? themeOutline : customOutline;
+			if ( ! style && ! weight ) {
+				return !! outline[ slug ];
+			}
+			return !! outline[ slug ]?.includes(
+				( style ?? '' ) + ( weight ?? '' )
 			);
-		return outline;
-	};
+		},
+		[ themeOutline, customOutline ]
+	);
 
-	const getActivatedFontsOutline = ( source?: string ) => {
-		switch ( source ) {
-			case 'theme':
-				return getAvailableFontsOutline( themeFonts );
-			case 'custom':
-			default:
-				return getAvailableFontsOutline( customFonts );
-		}
-	};
-
-	const isFontActivated = (
-		slug: string,
-		style?: string,
-		weight?: string | number,
-		source?: string
-	) => {
-		if ( ! style && ! weight ) {
-			return !! getActivatedFontsOutline( source )[ slug ];
-		}
-		return !! getActivatedFontsOutline( source )[ slug ]?.includes(
-			( style ?? '' ) + ( weight ?? '' )
-		);
-	};
-
-	const getFontFacesActivated = ( slug: string, source?: string ) => {
-		return getActivatedFontsOutline( source )[ slug ] || [];
-	};
+	const getFontFacesActivated = useCallback(
+		( slug: string, source?: string ) =>
+			( source === 'theme' ? themeOutline : customOutline )[ slug ] || [],
+		[ themeOutline, customOutline ]
+	);
 
 	async function installFonts( fontFamiliesToInstall: FontFamily[] ) {
 		setIsInstalling( true );
@@ -559,22 +547,25 @@ function FontLibraryProvider( { children }: { children: React.ReactNode } ) {
 		}
 	};
 
-	const loadFontFaceAsset = async ( fontFace: FontFace ) => {
-		// If the font doesn't have a src, don't load it.
-		if ( ! fontFace.src ) {
-			return;
-		}
-		// Get the src of the font.
-		const src = getDisplaySrcFromFontFace( fontFace.src );
-		// If the font is already loaded, don't load it again.
-		if ( ! src || loadedFontUrls.has( src ) ) {
-			return;
-		}
-		// Load the font in the browser.
-		loadFontFaceInBrowser( fontFace, src, 'document' );
-		// Add the font to the loaded fonts list.
-		loadedFontUrls.add( src );
-	};
+	const loadFontFaceAsset = useCallback(
+		async ( fontFace: FontFace ) => {
+			// If the font doesn't have a src, don't load it.
+			if ( ! fontFace.src ) {
+				return;
+			}
+			// Get the src of the font.
+			const src = getDisplaySrcFromFontFace( fontFace.src );
+			// If the font is already loaded, don't load it again.
+			if ( ! src || loadedFontUrls.has( src ) ) {
+				return;
+			}
+			// Load the font in the browser.
+			loadFontFaceInBrowser( fontFace, src, 'document' );
+			// Add the font to the loaded fonts list.
+			loadedFontUrls.add( src );
+		},
+		[ loadedFontUrls ]
+	);
 
 	// Font Collections
 	const [ collections, setFontCollections ] = useState< FontCollection[] >(
@@ -616,7 +607,9 @@ function FontLibraryProvider( { children }: { children: React.ReactNode } ) {
 				libraryFontSelected,
 				handleSetLibraryFontSelected,
 				fontFamilies: fontFamilies ?? {},
+				themeFonts,
 				baseCustomFonts,
+				fontFamiliesHasChanges,
 				isFontActivated,
 				getFontFacesActivated,
 				loadFontFaceAsset,

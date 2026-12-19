@@ -105,6 +105,32 @@ export default function useEditingTools() {
 		[ setCropperState ]
 	);
 
+	const { rotation, flip } = cropperState;
+	const flipHorizontal = useCallback(
+		() =>
+			handleSetFlip( {
+				vertical: flip.vertical,
+				horizontal: ! flip.horizontal,
+			} ),
+		[ handleSetFlip, flip ]
+	);
+	const flipVertical = useCallback(
+		() =>
+			handleSetFlip( {
+				vertical: ! flip.vertical,
+				horizontal: flip.horizontal,
+			} ),
+		[ handleSetFlip, flip ]
+	);
+	const rotateLeft = useCallback(
+		() => handleSetRotation( rotation - 90 ),
+		[ handleSetRotation, rotation ]
+	);
+	const rotateRight = useCallback(
+		() => handleSetRotation( rotation + 90 ),
+		[ handleSetRotation, rotation ]
+	);
+
 	const handleReset = useCallback( () => {
 		setSelectedAspectRatio( imageAspectRatios[ 0 ] ?? null );
 		reset();
@@ -126,5 +152,10 @@ export default function useEditingTools() {
 		handleSetAspectRatio,
 		handleSetFlip,
 		handleReset,
+		// One-step rotate and flip actions for the toolbar and panel buttons
+		flipHorizontal,
+		flipVertical,
+		rotateLeft,
+		rotateRight,
 	};
 }

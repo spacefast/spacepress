@@ -1,23 +1,12 @@
 import { test, expect, type Page, type Response } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { submitSignIn } from './sign-in';
+import { authHeaders as auth, harness, site, submitSignIn } from './sign-in';
 import { map, object } from '../packages/schema/src/model';
 
-const harness = object(JSON.parse(readFileSync(process.env.SP_WP_HARNESS ??
-	fileURLToPath(new URL('../../../../tests/wp/.harness.json', import.meta.url)), 'utf8')));
-if (typeof harness.url !== 'string') throw new Error('Missing fixture URL.');
-const site = harness.url;
 const apiUrl = `${site}/wp-json/spacepress/v1`;
 const users = object(harness.users);
 const adminId = object(users.admin).id;
 const editorId = object(users.editor).id;
 if (typeof adminId !== 'number' || typeof editorId !== 'number') throw new Error('Missing fixture user ids.');
-function auth(role: 'admin') {
-	const password = object(users[role]).appPassword;
-	if (typeof password !== 'string') throw new Error('Missing fixture application password.');
-	return { Authorization: `Basic ${Buffer.from(`${role}:${password}`).toString('base64')}` };
-}
 const title = (page: Page) => page.frameLocator('iframe[name="editor-canvas"]')
 	.getByRole('textbox', { name: 'Add title', exact: true });
 const paragraph = (page: Page) => page.frameLocator('iframe[name="editor-canvas"]')

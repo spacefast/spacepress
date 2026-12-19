@@ -8,13 +8,14 @@ export const route = {
 		const currentUser = await resolveSelect( coreStore ).getCurrentUser();
 
 		if ( currentUser?.id ) {
-			await resolveSelect( coreStore ).getEntityRecord(
-				'root',
-				'user',
-				currentUser.id
-			);
-
-			await preloadFieldCollections( 'root', 'user' );
+			await Promise.all( [
+				resolveSelect( coreStore ).getEntityRecord(
+					'root',
+					'user',
+					currentUser.id
+				),
+				preloadFieldCollections( 'root', 'user' ),
+			] );
 		}
 	},
 };

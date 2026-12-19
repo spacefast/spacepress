@@ -1,35 +1,17 @@
 import { renderHook, act } from '@testing-library/react';
+import { mockVisibilityState } from '../test-utils/visibility-state';
 import useIsTabActive from '../use-is-tab-active';
 
 describe( 'useIsTabActive', () => {
-	let originalVisibilityState: PropertyDescriptor | undefined;
+	let visibility: ReturnType< typeof mockVisibilityState >;
 
 	beforeEach( () => {
-		// Save the original descriptor so we can restore it.
-		originalVisibilityState = Object.getOwnPropertyDescriptor(
-			document,
-			'visibilityState'
-		);
-		// Default: tab is visible.
-		Object.defineProperty( document, 'visibilityState', {
-			configurable: true,
-			get: () => 'visible',
-		} );
+		visibility = mockVisibilityState();
 	} );
 
 	afterEach( () => {
 		jest.restoreAllMocks();
-		if ( originalVisibilityState ) {
-			Object.defineProperty(
-				document,
-				'visibilityState',
-				originalVisibilityState
-			);
-		} else {
-			// JSDOM default — remove the override so the prototype value shows through.
-			// eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-			delete ( document as Record< string, unknown > ).visibilityState;
-		}
+		visibility.restore();
 	} );
 
 	// -- Initial state ---------------------------------------------------
@@ -48,10 +30,7 @@ describe( 'useIsTabActive', () => {
 
 	it( 'returns false when the tab is initially hidden', () => {
 		jest.spyOn( document, 'hasFocus' ).mockReturnValue( true );
-		Object.defineProperty( document, 'visibilityState', {
-			configurable: true,
-			get: () => 'hidden',
-		} );
+		visibility.set( 'hidden' );
 		const { result } = renderHook( () => useIsTabActive() );
 		expect( result.current ).toBe( false );
 	} );
@@ -88,10 +67,7 @@ describe( 'useIsTabActive', () => {
 		expect( result.current ).toBe( true );
 
 		act( () => {
-			Object.defineProperty( document, 'visibilityState', {
-				configurable: true,
-				get: () => 'hidden',
-			} );
+			visibility.set( 'hidden' );
 			document.dispatchEvent( new Event( 'visibilitychange' ) );
 		} );
 
@@ -100,18 +76,12 @@ describe( 'useIsTabActive', () => {
 
 	it( 'updates to true when the tab becomes visible again', () => {
 		jest.spyOn( document, 'hasFocus' ).mockReturnValue( true );
-		Object.defineProperty( document, 'visibilityState', {
-			configurable: true,
-			get: () => 'hidden',
-		} );
+		visibility.set( 'hidden' );
 		const { result } = renderHook( () => useIsTabActive() );
 		expect( result.current ).toBe( false );
 
 		act( () => {
-			Object.defineProperty( document, 'visibilityState', {
-				configurable: true,
-				get: () => 'visible',
-			} );
+			visibility.set( 'visible' );
 			document.dispatchEvent( new Event( 'visibilitychange' ) );
 		} );
 
@@ -140,10 +110,7 @@ describe( 'useIsTabActive', () => {
 
 		// Tab becomes hidden (e.g. user switches to another browser tab).
 		act( () => {
-			Object.defineProperty( document, 'visibilityState', {
-				configurable: true,
-				get: () => 'hidden',
-			} );
+			visibility.set( 'hidden' );
 			document.dispatchEvent( new Event( 'visibilitychange' ) );
 		} );
 
@@ -160,20 +127,14 @@ describe( 'useIsTabActive', () => {
 			window.dispatchEvent( new Event( 'blur' ) );
 		} );
 		act( () => {
-			Object.defineProperty( document, 'visibilityState', {
-				configurable: true,
-				get: () => 'hidden',
-			} );
+			visibility.set( 'hidden' );
 			document.dispatchEvent( new Event( 'visibilitychange' ) );
 		} );
 		expect( result.current ).toBe( false );
 
 		// Restore visibility but not focus — still inactive.
 		act( () => {
-			Object.defineProperty( document, 'visibilityState', {
-				configurable: true,
-				get: () => 'visible',
-			} );
+			visibility.set( 'visible' );
 			document.dispatchEvent( new Event( 'visibilitychange' ) );
 		} );
 		expect( result.current ).toBe( false );

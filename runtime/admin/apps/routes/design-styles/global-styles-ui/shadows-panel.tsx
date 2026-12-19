@@ -20,7 +20,7 @@ import { Subtitle } from './subtitle';
 import { NavigationButtonAsItem } from './navigation-button';
 import { ScreenHeader } from './screen-header';
 import { getNewIndexFromPresets } from './utils';
-import ConfirmResetShadowDialog from './confirm-reset-shadow-dialog';
+import ConfirmActionDialog from './confirm-dialog';
 import { useSetting } from './hooks';
 
 const { Menu } = unlock( componentsPrivateApis );
@@ -50,7 +50,7 @@ export default function ShadowsPanel() {
 	return (
 		<>
 			{ isResetDialogOpen && (
-				<ConfirmResetShadowDialog
+				<ConfirmActionDialog
 					text={ __(
 						'Are you sure you want to remove all custom shadows?',
 						'spacepress-admin'

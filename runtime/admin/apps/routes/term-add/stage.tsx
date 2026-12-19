@@ -21,11 +21,7 @@ import { decodeEntities } from '@wordpress/html-entities';
 import { __, sprintf } from '@wordpress/i18n';
 import { Notice } from '@wordpress/components';
 import { store as noticesStore } from '@wordpress/notices';
-
-const DEFAULT_FORM: Form = {
-	layout: { type: 'regular' },
-	fields: [ 'name', 'description', 'slug' ],
-};
+import { resolveTermForm } from '../term-list/view-utils';
 
 export default function TermAddStage() {
 	const navigate = useNavigate();
@@ -38,8 +34,7 @@ export default function TermAddStage() {
 		[ taxonomy ]
 	);
 
-	const { fields, isLoading: isFieldsLoading } =
-		useTaxonomyTermFields( taxonomy );
+	const fields = useTaxonomyTermFields( taxonomy );
 	const { addForm } = useViewConfig( 'taxonomy', taxonomy );
 	const { createSuccessNotice } = useDispatch( noticesStore );
 	const { saveEntityRecord } = useDispatch( coreStore );
@@ -54,19 +49,10 @@ export default function TermAddStage() {
 	const [ errorMessage, setErrorMessage ] = useState< string | undefined >();
 	const [ isSaving, setIsSaving ] = useState( false );
 
-	const form = useMemo< Form >( () => {
-		const layout = addForm?.layout ?? DEFAULT_FORM.layout;
-		const formFields =
-			addForm?.fields && addForm.fields.length > 0
-				? addForm.fields
-				: DEFAULT_FORM.fields;
-
-		return {
-			...DEFAULT_FORM,
-			layout,
-			fields: formFields,
-		};
-	}, [ addForm ] );
+	const form = useMemo< Form >(
+		() => resolveTermForm( addForm ),
+		[ addForm ]
+	);
 
 	const typedFields = useMemo(
 		() => ( fields ?? [] ) as Field< Updatable< Term > >[],
@@ -80,7 +66,7 @@ export default function TermAddStage() {
 	);
 
 	const canSave = useMemo( () => {
-		if ( isSaving || isFieldsLoading ) {
+		if ( isSaving ) {
 			return false;
 		}
 		const hasValues = [
@@ -89,7 +75,7 @@ export default function TermAddStage() {
 			termData.slug ?? '',
 		].some( Boolean );
 		return isValid && hasValues;
-	}, [ isValid, termData, isSaving, isFieldsLoading ] );
+	}, [ isValid, termData, isSaving ] );
 
 	const submit = useCallback( async () => {
 		if ( ! canSave ) {
@@ -169,7 +155,7 @@ export default function TermAddStage() {
 	const addLabel =
 		taxonomyObject?.labels?.add_new_item || __( 'Add New', 'spacepress-admin' );
 
-	if ( ! taxonomyObject || isFieldsLoading ) {
+	if ( ! taxonomyObject ) {
 		return null;
 	}
 

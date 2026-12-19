@@ -37,23 +37,33 @@ export function useFieldCollections< T = any >(
 		Record< string, Partial< Field< T > >[] >
 	>( {} );
 
-	const loadModuleForCollection = useEvent(
-		async ( collection: FieldCollection< T > ) => {
-			if ( ! collection.fields_module ) {
-				setLoadedModules( ( prev ) => ( {
-					...prev,
-					[ collection.id ]: [],
-				} ) );
+	// Load the script modules of collections not loaded yet, in one state update.
+	const loadMissingModules = useEvent(
+		async ( collections: FieldCollection< T >[] ) => {
+			const missing = collections.filter(
+				( collection ) => ! ( collection.id in loadedModules )
+			);
+			if ( missing.length === 0 ) {
 				return;
 			}
-
-			/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access */
-			const module = await import( collection.fields_module );
+			const loaded = await Promise.all(
+				missing.map( async ( collection ) => {
+					if ( ! collection.fields_module ) {
+						return [ collection.id, [] ] as const;
+					}
+					/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access */
+					const module = await import( collection.fields_module );
+					return [
+						collection.id,
+						( module.default || [] ) as Partial< Field< T > >[],
+					] as const;
+					/* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access */
+				} )
+			);
 			setLoadedModules( ( prev ) => ( {
 				...prev,
-				[ collection.id ]: module.default || [],
+				...Object.fromEntries( loaded ),
 			} ) );
-			/* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access */
 		}
 	);
 
@@ -62,12 +72,8 @@ export function useFieldCollections< T = any >(
 		if ( ! fieldCollections || fieldCollections.length === 0 ) {
 			return;
 		}
-
-		// Process each collection that has a fields_module
-		for ( const collection of fieldCollections ) {
-			void loadModuleForCollection( collection );
-		}
-	}, [ fieldCollections, loadModuleForCollection ] );
+		void loadMissingModules( fieldCollections );
+	}, [ fieldCollections, loadMissingModules ] );
 
 	const enhancedFields: Field< T >[] = useMemo( () => {
 		if ( ! fieldCollections || fieldCollections.length === 0 ) {
@@ -85,18 +91,16 @@ export function useFieldCollections< T = any >(
 		}
 
 		return fieldCollections.flatMap( ( collection ) => {
-			const extensions = loadedModules[ collection.id ];
-			return collection.fields.map( ( field: Field< T > ) => {
-				const extensitionField = extensions.find(
-					( f ) => f.id === field.id
-				);
-				if ( extensitionField ) {
-					return {
-						...field,
-						...extensitionField,
-					};
+			// The first extension with a given id wins, as with find().
+			const extensions = new Map< unknown, Partial< Field< T > > >();
+			for ( const extension of loadedModules[ collection.id ] ) {
+				if ( ! extensions.has( extension.id ) ) {
+					extensions.set( extension.id, extension );
 				}
-				return field;
+			}
+			return collection.fields.map( ( field: Field< T > ) => {
+				const extensionField = extensions.get( field.id );
+				return extensionField ? { ...field, ...extensionField } : field;
 			} );
 		} );
 	}, [ fieldCollections, loadedModules ] );

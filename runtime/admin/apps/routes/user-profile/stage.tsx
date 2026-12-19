@@ -1,6 +1,6 @@
 import { useFieldCollections } from '@spacepress-admin/core-data-next';
 import { useViewConfig } from '@spacepress-admin/views';
-import { Page, unlock } from '@spacepress-admin/admin-toolkit';
+import { errorMessage, Page, unlock } from '@spacepress-admin/admin-toolkit';
 import { useParams, useNavigate } from '@wordpress/route';
 import { Button, Icon } from '@wordpress/ui';
 import { decodeEntities } from '@wordpress/html-entities';
@@ -32,7 +32,12 @@ import {
 	managedByText,
 	isSuspended,
 } from '../user/utils';
-import { runAccountAction } from '../user-list/actions/account';
+import {
+	accountActionDone,
+	accountActionFailed,
+	runAccountAction,
+	type AccountAction,
+} from '../user-list/actions/account';
 import type { ExtendedUser, UserViewConfigData } from '../user/types';
 import { DeleteUserModal } from '../user/components/delete-user-modal';
 import { ApplicationPasswordsCard } from './application-passwords';
@@ -234,13 +239,12 @@ export function UserEditContent( {
 				track.buttonError( 'save', error, {
 					field_name: fieldNames,
 				} );
-				const message =
-					typeof error === 'object' &&
-					error !== null &&
-					'message' in error &&
-					typeof error.message === 'string'
-						? decodeEntities( error.message )
-						: __( 'Could not update user.', 'spacepress-admin' );
+				const message = decodeEntities(
+					errorMessage(
+						error,
+						__( 'Could not update user.', 'spacepress-admin' )
+					)
+				);
 				void createErrorNotice( message, {
 					type: 'snackbar',
 					id: 'update-user-error',
@@ -270,18 +274,14 @@ export function UserEditContent( {
 	const isMember = isSpaceMember( data );
 	// Suspension and sign-out need SpacePress Identity, which reports a status.
 	const identityStatus = data.sp_account?.status;
-	const accountAction = ( action: Parameters< typeof runAccountAction >[ 1 ], done: string ) => {
+	const accountAction = ( action: AccountAction ) => {
 		runAccountAction( data.id, action )
 			.then( () => {
-				void createSuccessNotice( done, { type: 'snackbar' } );
+				void createSuccessNotice( accountActionDone( action ), { type: 'snackbar' } );
 				void invalidateResolution( 'getEntityRecord', [ 'root', 'user', data.id ] );
 			} )
 			.catch( ( error: unknown ) => {
-				const message =
-					error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
-						? decodeEntities( error.message )
-						: __( 'The action failed.', 'spacepress-admin' );
-				void createErrorNotice( message, { type: 'snackbar' } );
+				void createErrorNotice( decodeEntities( accountActionFailed( error ) ), { type: 'snackbar' } );
 			} );
 	};
 
@@ -367,9 +367,7 @@ export function UserEditContent( {
 									<>
 										<Menu.Item
 											onClick={ () =>
-												isSuspended( data )
-													? accountAction( 'restore', __( 'Account restored.', 'spacepress-admin' ) )
-													: accountAction( 'suspend', __( 'Suspended and signed out.', 'spacepress-admin' ) )
+												accountAction( isSuspended( data ) ? 'restore' : 'suspend' )
 											}
 										>
 											<Menu.ItemLabel>
@@ -379,9 +377,7 @@ export function UserEditContent( {
 											</Menu.ItemLabel>
 										</Menu.Item>
 										<Menu.Item
-											onClick={ () =>
-												accountAction( 'sign-out', __( 'Every session was signed out.', 'spacepress-admin' ) )
-											}
+											onClick={ () => accountAction( 'sign-out' ) }
 										>
 											<Menu.ItemLabel>
 												{ __( 'Sign out everywhere', 'spacepress-admin' ) }
@@ -390,9 +386,7 @@ export function UserEditContent( {
 									</>
 								) }
 								<Menu.Item
-									onClick={ () =>
-										accountAction( 'password-reset', __( 'Password reset email sent.', 'spacepress-admin' ) )
-									}
+									onClick={ () => accountAction( 'password-reset' ) }
 								>
 									<Menu.ItemLabel>
 										{ __( 'Send password reset', 'spacepress-admin' ) }

@@ -6,5 +6,4 @@ export interface State {
 	// Delete invite state
 	isDeletingInvites: boolean;
 	deleteInvitesError: string | null;
-	deletingInviteKeys: string[];
 }

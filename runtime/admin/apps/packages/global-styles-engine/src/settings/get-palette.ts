@@ -1,11 +1,10 @@
 import { _x } from '@wordpress/i18n';
 import { getSetting } from './get-setting';
 import type {
-	Color,
-	Gradient,
-	Duotone,
 	MultiOriginPalettes,
 	GlobalStylesConfig,
+	Palette,
+	PresetOrigin,
 } from '../types';
 
 /**
@@ -64,129 +63,81 @@ export default function getPalettes(
 		'color.duotone.default',
 	].map( ( path ) => getSetting( settings, path ) );
 
+	const themeName = _x(
+		'Theme',
+		'Indicates this palette comes from the theme.',
+		'spacepress-admin'
+	);
+	const defaultName = _x(
+		'Default',
+		'Indicates this palette comes from WordPress.',
+		'spacepress-admin'
+	);
+	const customName = _x(
+		'Custom',
+		'Indicates this palette is created by the user.',
+		'spacepress-admin'
+	);
+
+	// Each palette kind lists its non-empty origins in theme, default, custom order.
+	const origins = (
+		key: 'colors' | 'gradients' | 'duotones',
+		entries: [ PresetOrigin, string, unknown ][]
+	): Palette[] =>
+		entries.flatMap( ( [ slug, name, list ] ) =>
+			( list as unknown[] | undefined )?.length
+				? [ { name, slug, [ key ]: list } ]
+				: []
+		);
+
 	const palettes: MultiOriginPalettes = {
 		disableCustomColors: ! enableCustomColors,
 		disableCustomGradients: ! enableCustomGradients,
-		colors: [],
-		gradients: [],
-		duotones: [],
+		colors: origins( 'colors', [
+			[ 'theme', themeName, themeColors ],
+			[ 'default', defaultName, shouldDisplayDefaultColors && defaultColors ],
+			[ 'custom', customName, customColors ],
+		] ),
+		gradients: origins( 'gradients', [
+			[ 'theme', themeName, themeGradients ],
+			[
+				'default',
+				defaultName,
+				shouldDisplayDefaultGradients && defaultGradients,
+			],
+			[ 'custom', customName, customGradients ],
+		] ),
+		duotones: origins( 'duotones', [
+			[
+				'theme',
+				_x(
+					'Theme',
+					'Indicates these duotone filters come from the theme.',
+					'spacepress-admin'
+				),
+				themeDuotones,
+			],
+			[
+				'default',
+				_x(
+					'Default',
+					'Indicates these duotone filters come from WordPress.',
+					'spacepress-admin'
+				),
+				shouldDisplayDefaultDuotones && defaultDuotones,
+			],
+			[
+				'custom',
+				_x(
+					'Custom',
+					'Indicates these doutone filters are created by the user.',
+					'spacepress-admin'
+				),
+				customDuotones,
+			],
+		] ),
 		hasColorsOrGradients: false,
 	};
-
-	if ( themeColors && ( themeColors as Color[] ).length ) {
-		palettes.colors?.push( {
-			name: _x(
-				'Theme',
-				'Indicates this palette comes from the theme.',
-				'spacepress-admin'
-			),
-			slug: 'theme',
-			colors: themeColors as Color[],
-		} );
-	}
-	if (
-		shouldDisplayDefaultColors &&
-		defaultColors &&
-		( defaultColors as Color[] ).length
-	) {
-		palettes.colors?.push( {
-			name: _x(
-				'Default',
-				'Indicates this palette comes from WordPress.',
-				'spacepress-admin'
-			),
-			slug: 'default',
-			colors: defaultColors as Color[],
-		} );
-	}
-	if ( customColors && ( customColors as Color[] ).length ) {
-		palettes.colors?.push( {
-			name: _x(
-				'Custom',
-				'Indicates this palette is created by the user.',
-				'spacepress-admin'
-			),
-			slug: 'custom',
-			colors: customColors as Color[],
-		} );
-	}
-
-	if ( themeGradients && ( themeGradients as Gradient[] ).length ) {
-		palettes.gradients?.push( {
-			name: _x(
-				'Theme',
-				'Indicates this palette comes from the theme.',
-				'spacepress-admin'
-			),
-			slug: 'theme',
-			gradients: themeGradients as Gradient[],
-		} );
-	}
-	if (
-		shouldDisplayDefaultGradients &&
-		defaultGradients &&
-		( defaultGradients as Gradient[] ).length
-	) {
-		palettes.gradients?.push( {
-			name: _x(
-				'Default',
-				'Indicates this palette comes from WordPress.',
-				'spacepress-admin'
-			),
-			slug: 'default',
-			gradients: defaultGradients as Gradient[],
-		} );
-	}
-	if ( customGradients && ( customGradients as Gradient[] ).length ) {
-		palettes.gradients?.push( {
-			name: _x(
-				'Custom',
-				'Indicates this palette is created by the user.',
-				'spacepress-admin'
-			),
-			slug: 'custom',
-			gradients: customGradients as Gradient[],
-		} );
-	}
-
-	if ( themeDuotones && ( themeDuotones as Duotone[] ).length ) {
-		palettes.duotones?.push( {
-			name: _x(
-				'Theme',
-				'Indicates these duotone filters come from the theme.',
-				'spacepress-admin'
-			),
-			slug: 'theme',
-			duotones: themeDuotones as Duotone[],
-		} );
-	}
-
-	if (
-		shouldDisplayDefaultDuotones &&
-		defaultDuotones &&
-		( defaultDuotones as Duotone[] ).length
-	) {
-		palettes.duotones?.push( {
-			name: _x(
-				'Default',
-				'Indicates these duotone filters come from WordPress.',
-				'spacepress-admin'
-			),
-			slug: 'default',
-			duotones: defaultDuotones as Duotone[],
-		} );
-	}
-	if ( customDuotones && ( customDuotones as Duotone[] ).length ) {
-		palettes.duotones?.push( {
-			name: _x(
-				'Custom',
-				'Indicates these doutone filters are created by the user.',
-				'spacepress-admin'
-			),
-			slug: 'custom',
-			duotones: customDuotones as Duotone[],
-		} );
-	}
 
 	palettes.hasColorsOrGradients =
 		!! palettes.colors?.length || !! palettes.gradients?.length;

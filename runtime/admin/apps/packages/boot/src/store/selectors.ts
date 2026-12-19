@@ -40,8 +40,7 @@ export function getNudges( state: State ): State[ 'nudges' ] {
  * @return {Object|null} The current nudge or null.
  */
 export function getCurrentNudge( state: State ) {
-	const nudges = state.nudges;
-	return nudges?.[ 0 ] ?? null;
+	return state.nudges[ 0 ] ?? null;
 }
 
 /**

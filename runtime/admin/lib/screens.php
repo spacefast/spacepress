@@ -275,9 +275,7 @@ add_action( 'admin_menu', 'sp_admin_register_classic_screens' );
  */
 function sp_admin_enqueue_classic_screen( $id ) {
 	// The build registers its modules for the SpacePress Admin page; a classic page needs the same ones.
-	if ( function_exists( 'sp_admin_load_build_index' ) ) {
-		sp_admin_load_build_index();
-	}
+	sp_admin_load_build_index();
 	if ( function_exists( 'wp_plugin_build_apps_register_wp_modules' ) ) {
 		wp_plugin_build_apps_register_wp_modules();
 	}
@@ -287,25 +285,30 @@ function sp_admin_enqueue_classic_screen( $id ) {
 	if ( wp_style_is( 'wp-theme', 'registered' ) ) {
 		wp_enqueue_style( 'wp-theme' );
 	}
-	// Modules can import other modules whose classic WordPress globals must also load first.
-	$modules = array();
-	foreach ( glob( SP_ADMIN_PLUGIN_DIR . 'build/packages/*/index.asset.php' ) as $file ) {
-		$module                     = include $file;
-		$modules[ $module['name'] ] = $module;
-	}
+	// Modules can import other modules whose classic WordPress globals must also load first. Each
+	// built module `@spacepress-admin/<package>` has its asset file in `build/packages/<package>/`.
+	$asset        = null;
 	$pending      = array( '@spacepress-admin/screens' );
 	$seen         = array();
 	$dependencies = array();
 	while ( $pending ) {
 		$name = array_pop( $pending );
-		if ( isset( $seen[ $name ] ) || ! isset( $modules[ $name ] ) ) {
+		if ( isset( $seen[ $name ] ) || ! str_starts_with( $name, '@spacepress-admin/' ) ) {
 			continue;
 		}
 		$seen[ $name ] = true;
-		$dependencies  = array_merge( $dependencies, $modules[ $name ]['dependencies'] ?? array() );
-		$pending       = array_merge( $pending, $modules[ $name ]['moduleDependencies'] ?? array() );
+		$file          = SP_ADMIN_PLUGIN_DIR . 'build/packages/' . substr( $name, strlen( '@spacepress-admin/' ) ) . '/index.asset.php';
+		if ( ! is_file( $file ) ) {
+			continue;
+		}
+		$module = include $file;
+		if ( '@spacepress-admin/screens' === $name ) {
+			$asset = $module;
+		}
+		$dependencies = array_merge( $dependencies, $module['dependencies'] ?? array() );
+		$pending      = array_merge( $pending, $module['moduleDependencies'] ?? array() );
 	}
-	$asset = $modules['@spacepress-admin/screens'] ?? array( 'version' => SP_ADMIN_VERSION );
+	$asset ??= array( 'version' => SP_ADMIN_VERSION );
 	// Classic globals the module expects (React, wp.apiFetch with its nonce). The module mounts itself
 	// on the page's `#spacepress-admin-screen` element, which names the screen in `data-screen-id` (runtime/admin/classic-screen.js).
 	wp_register_script( 'spacepress-admin-screen-prerequisites', '', array_values( array_unique( $dependencies ) ), $asset['version'], true );
@@ -356,13 +359,8 @@ add_action(
 			if ( false === $screen['menu'] || ! current_user_can( $screen['capability'] ) ) {
 				continue;
 			}
-			$menu   = (array) $screen['menu'];
-			$parent = $menu['parent'] ?? null;
-			// Put built-in system screens (`schema-versions`, `deployments`) cleanly inside Settings
-			// unless the caller explicitly placed them elsewhere.
-			if ( null === $parent && in_array( $id, array( 'schema-versions', 'deployments' ), true ) ) {
-				$parent = 'settings';
-			}
+			$menu    = (array) $screen['menu'];
+			$parent  = $menu['parent'] ?? null;
 			$section = null === $parent ? ( $menu['section'] ?? 'content' ) : null;
 			sp_admin_register_menu_item(
 				'screen-' . $id,
@@ -392,11 +390,10 @@ add_action(
 add_action(
 	'sp_admin_screens',
 	static function () {
-		$plugin = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
-		if ( null === $plugin ) {
-			return;
-		}
-		$app = $plugin->schema->name();
+		$plugin = \SpacePress\Wp\Runtime::plugin();
+		$app    = $plugin->schema->name();
+		/* translators: %s: the dashboard name. */
+		$description = sprintf( __( 'Showing the 100 most recent rows. Open this collection in %s to see all rows.', 'spacepress-admin' ), sp_admin_host_dashboard_title() ?? 'SpacePress Admin' );
 		foreach ( $plugin->schema->collections() as $name => $kind ) {
 			$api = $kind['api'] ?? array();
 			if ( isset( $kind['wp']['postType'] ) || ! empty( $kind['auth'] ) || false === ( $api['list'] ?? true ) || false === ( $kind['agents'] ?? true ) ) {
@@ -436,8 +433,7 @@ add_action(
 				'table-' . $k,
 				array(
 					'title'       => $kind['label'] ?? $name,
-					/* translators: %s: the dashboard name. */
-					'description' => sprintf( __( 'Showing the 100 most recent rows. Open this collection in %s to see all rows.', 'spacepress-admin' ), sp_admin_host_dashboard_title() ?? 'SpacePress Admin' ),
+					'description' => $description,
 					'capability'  => 'read',
 					'classic'     => array( 'parent' => 'spacepress-' . $app ),
 					// SpacePress Admin lists every kind under Collections already.

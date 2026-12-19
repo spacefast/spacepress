@@ -1,5 +1,3 @@
-// Import required for TS to locate the underlying types
-import type { Select as _Select } from '@base-ui/react/select';
 import { forwardRef } from 'react';
 import { Select } from '../primitives';
 import { useSelectControlSizeContext } from './context';

@@ -2,6 +2,7 @@ import type {
 	DashboardWidgetType,
 	RegisteredDashboardWidgetType,
 } from '../types';
+import { hasDefaultExport } from './has-default-export';
 
 export interface ResolveWidgetTypesOptions {
 	/**
@@ -40,14 +41,9 @@ export async function resolveWidgetTypes(
 				try {
 					const { widget_module: widgetModule, ...rest } = entry;
 
-					// eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-					const importedModule = await import( widgetModule );
+					const importedModule: unknown = await import( widgetModule );
 
-					if (
-						! importedModule ||
-						typeof importedModule !== 'object' ||
-						! ( 'default' in importedModule )
-					) {
+					if ( ! hasDefaultExport( importedModule ) ) {
 						throw new Error(
 							'Widget module does not export a default'
 						);
@@ -56,7 +52,7 @@ export async function resolveWidgetTypes(
 					// eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- Dynamic imports return `any`, we validate structure above
 					return {
 						...rest,
-						// eslint-disable-next-line @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-type-assertion -- Required for dynamic import
+						// eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- Required for dynamic import
 						...( importedModule.default as Partial<
 							DashboardWidgetType< unknown >
 						> ),

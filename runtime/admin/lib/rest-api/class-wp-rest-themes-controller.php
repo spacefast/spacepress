@@ -88,16 +88,7 @@ class SpacePress_Admin_REST_Themes_Controller extends WP_REST_Themes_Controller 
 			require_once ABSPATH . 'wp-admin/includes/file.php';
 		}
 
-		$theme = wp_get_theme( $request['stylesheet'] );
-
-		if ( ! $theme->exists() ) {
-			return new WP_Error(
-				'rest_theme_not_found',
-				__( 'The requested theme does not exist.', 'spacepress-admin' ),
-				array( 'status' => 404 )
-			);
-		}
-
+		// The route's validate_callback (validate_theme) has already checked that the theme exists.
 		$result = delete_theme( $request['stylesheet'] );
 
 		if ( is_wp_error( $result ) ) {
@@ -237,35 +228,9 @@ class SpacePress_Admin_REST_Themes_Controller extends WP_REST_Themes_Controller 
 				isset( $current->response[ $stylesheet ] ) &&
 				version_compare( $current->response[ $stylesheet ]['new_version'], $request['version'], '=' );
 			if ( $is_requesting_update_to_new_version ) {
-				// Include the base upgrader class first.
-				if ( ! class_exists( 'WP_Upgrader_Skin' ) ) {
-					require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader-skin.php';
-				}
-
-				// Include the base upgrader skin class first.
-				if ( ! class_exists( 'Automatic_Upgrader_Skin' ) ) {
-					require_once ABSPATH . 'wp-admin/includes/class-automatic-upgrader-skin.php';
-				}
-
-				// Include the admin upgrade functions.
-				if ( ! class_exists( 'WP_Ajax_Upgrader_Skin' ) ) {
-					require_once ABSPATH . 'wp-admin/includes/class-wp-ajax-upgrader-skin.php';
-				}
-
-				// Include the base upgrader class first.
-				if ( ! class_exists( 'WP_Upgrader' ) ) {
-					require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
-				}
-
-				// Include the theme upgrader class.
-				if ( ! class_exists( 'Theme_Upgrader' ) ) {
-					require_once ABSPATH . 'wp-admin/includes/class-theme-upgrader.php';
-				}
-
-				// Include file functions if needed.
-				if ( ! function_exists( 'WP_Filesystem' ) ) {
-					require_once ABSPATH . 'wp-admin/includes/file.php';
-				}
+				// class-wp-upgrader.php loads every upgrader skin and Theme_Upgrader.
+				require_once ABSPATH . 'wp-admin/includes/file.php';
+				require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
 
 				$skin     = new WP_Ajax_Upgrader_Skin();
 				$upgrader = new Theme_Upgrader( $skin );

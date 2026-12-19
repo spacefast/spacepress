@@ -19,9 +19,8 @@ function sp_admin_home_labels(): array {
 }
 
 /** Return a create shortcut only for a visible collection the viewer can write to. */
-function sp_admin_collection_action( string $name, string $path, string $label ): ?array {
+function sp_admin_collection_action( string $name, string $path, string $label, ?\SpacePress\Viewer $viewer ): ?array {
 	$collection = \SpacePress\Wp\Runtime::plugin()->schema->collections()[ $name ] ?? null;
-	$viewer     = \SpacePress\Wp\CoreAccess::viewer();
 	if ( ! $collection || ! $viewer || ! empty( $collection['commerce'] ) || ! empty( $collection['auth'] ) || ! empty( $collection['ui']['hidden'] ) ) {
 		return null;
 	}
@@ -61,6 +60,7 @@ function sp_admin_collection_action( string $name, string $path, string $label )
 function sp_admin_home_data( array $menu ) {
 	$items   = array();
 	$actions = array();
+	$viewer  = false;
 	foreach ( $menu as $entry ) {
 		$path = $entry['to'] ?? '';
 		if ( ! is_string( $path ) || empty( $entry['label'] ) ) {
@@ -82,7 +82,10 @@ function sp_admin_home_data( array $menu ) {
 			}
 		} elseif ( str_starts_with( $path, '/collections/' ) ) {
 			$section = 'collections';
-			$action  = sp_admin_collection_action( rawurldecode( substr( $path, strlen( '/collections/' ) ) ), $path, $entry['label'] );
+			if ( false === $viewer ) {
+				$viewer = \SpacePress\Wp\CoreAccess::viewer();
+			}
+			$action = sp_admin_collection_action( rawurldecode( substr( $path, strlen( '/collections/' ) ) ), $path, $entry['label'], $viewer );
 			if ( $action ) {
 				$actions[ $action['path'] ] = $action;
 			}

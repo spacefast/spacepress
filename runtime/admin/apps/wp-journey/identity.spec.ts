@@ -1,16 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { adminAt, submitSignIn } from './sign-in';
-
-const harness = JSON.parse(
-	readFileSync(
-		process.env.SP_WP_HARNESS ??
-			fileURLToPath( new URL( '../../../../tests/wp/.harness.json', import.meta.url ) ),
-		'utf8'
-	)
-);
-const site: string = harness.url;
+import { adminAt, harness, site, submitSignIn } from './sign-in';
 
 test( 'standalone Identity searches the displayed date and sorts chronologically', async ( { page } ) => {
 	// Nine- and ten-digit seconds sort backwards as strings.

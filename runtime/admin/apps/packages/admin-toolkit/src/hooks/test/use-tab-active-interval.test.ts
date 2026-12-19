@@ -1,35 +1,20 @@
 import { renderHook, act } from '@testing-library/react';
+import { mockVisibilityState } from '../test-utils/visibility-state';
 import useTabActiveInterval from '../use-tab-active-interval';
 
 describe( 'useTabActiveInterval', () => {
-	let originalVisibilityState: PropertyDescriptor | undefined;
+	let visibility: ReturnType< typeof mockVisibilityState >;
 
 	beforeEach( () => {
 		jest.useFakeTimers();
 		jest.spyOn( document, 'hasFocus' ).mockReturnValue( true );
-		originalVisibilityState = Object.getOwnPropertyDescriptor(
-			document,
-			'visibilityState'
-		);
-		Object.defineProperty( document, 'visibilityState', {
-			configurable: true,
-			get: () => 'visible',
-		} );
+		visibility = mockVisibilityState();
 	} );
 
 	afterEach( () => {
 		jest.useRealTimers();
 		jest.restoreAllMocks();
-		if ( originalVisibilityState ) {
-			Object.defineProperty(
-				document,
-				'visibilityState',
-				originalVisibilityState
-			);
-		} else {
-			// eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-			delete ( document as Record< string, unknown > ).visibilityState;
-		}
+		visibility.restore();
 	} );
 
 	it( 'calls callback immediately when focused', () => {
@@ -107,10 +92,7 @@ describe( 'useTabActiveInterval', () => {
 
 		// Tab becomes hidden — interval should stop.
 		act( () => {
-			Object.defineProperty( document, 'visibilityState', {
-				configurable: true,
-				get: () => 'hidden',
-			} );
+			visibility.set( 'hidden' );
 			document.dispatchEvent( new Event( 'visibilitychange' ) );
 		} );
 
@@ -121,10 +103,7 @@ describe( 'useTabActiveInterval', () => {
 
 		// Tab becomes visible — should call immediately and restart interval.
 		act( () => {
-			Object.defineProperty( document, 'visibilityState', {
-				configurable: true,
-				get: () => 'visible',
-			} );
+			visibility.set( 'visible' );
 			document.dispatchEvent( new Event( 'visibilitychange' ) );
 		} );
 		expect( callback ).toHaveBeenCalledTimes( 2 );

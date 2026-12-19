@@ -1,16 +1,22 @@
-import { writeFile, readFile, readdir, mkdir, stat } from 'node:fs/promises';
+import { writeFile, readFile, readdir, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, basename } from 'node:path';
+import { exists } from './utils.js';
 
 const __dirname = dirname( fileURLToPath( import.meta.url ) );
 
-async function exists( filePath ) {
-	try {
-		await stat( filePath );
-		return true;
-	} catch {
-		return false;
-	}
+const allExist = async ( paths ) =>
+	( await Promise.all( paths.map( exists ) ) ).every( Boolean );
+
+// Run fn for every subdirectory of dirPath in parallel, keeping sorted order
+// and dropping the null results.
+async function mapSubdirs( dirPath, fn ) {
+	const results = await Promise.all(
+		( await listSubdirs( dirPath ) ).map( ( name ) =>
+			fn( name, join( dirPath, name ) )
+		)
+	);
+	return results.filter( ( result ) => result !== null );
 }
 
 async function listSubdirs( dirPath ) {
@@ -89,44 +95,48 @@ export async function generatePhpIndex() {
 	const modulePrefix = packageJson.name.replace( /[^a-zA-Z0-9_-]/g, '-' );
 
 	// Pre-discover WP modules (admin and frontendOnly)
-	const adminModules = [];
-	const frontendModules = [];
-	for ( const moduleName of await listSubdirs( 'build/packages' ) ) {
-		const dir = join( 'build/packages', moduleName );
+	const modules = await mapSubdirs( 'build/packages', async ( name, dir ) => {
 		if (
-			! ( await exists( join( dir, 'index.js' ) ) ) ||
-			! ( await exists( join( dir, 'index.asset.php' ) ) ) ||
-			! ( await exists( join( dir, 'package.json' ) ) )
+			! ( await allExist( [
+				join( dir, 'index.js' ),
+				join( dir, 'index.asset.php' ),
+				join( dir, 'package.json' ),
+			] ) )
 		) {
-			continue;
+			return null;
 		}
 		const metadata = JSON.parse(
 			await readFile( join( dir, 'package.json' ), 'utf8' )
 		);
-		if ( metadata && metadata.frontendOnly ) {
-			frontendModules.push( moduleName );
-		} else {
-			adminModules.push( {
-				name: moduleName,
-				init_module: Boolean( metadata && metadata.initModule ),
-			} );
-		}
-	}
+		return { name, metadata };
+	} );
+	const frontendModules = modules
+		.filter( ( { metadata } ) => metadata && metadata.frontendOnly )
+		.map( ( { name } ) => name );
+	const adminModules = modules
+		.filter( ( { metadata } ) => ! ( metadata && metadata.frontendOnly ) )
+		.map( ( { name, metadata } ) => ( {
+			name,
+			init_module: Boolean( metadata && metadata.initModule ),
+		} ) );
 
 	// Pre-discover routes
-	const routes = [];
-	for ( const routeName of await listSubdirs( 'build/routes' ) ) {
-		const dir = join( 'build/routes', routeName );
+	const routes = await mapSubdirs( 'build/routes', async ( routeName, dir ) => {
 		const packageFile = join( dir, 'package.json' );
 		if ( ! ( await exists( packageFile ) ) ) {
-			continue;
+			return null;
 		}
 		const pkg = JSON.parse( await readFile( packageFile, 'utf8' ) );
 		if ( ! pkg || ! pkg.route || typeof pkg.route.path !== 'string' ) {
-			continue;
+			return null;
 		}
-		const hasContent = await exists( join( dir, 'content.js' ) );
-		const hasRoute = await exists( join( dir, 'route.js' ) );
+		const [ hasContent, hasRoute, hasContentAsset, hasRouteAsset ] =
+			await Promise.all( [
+				exists( join( dir, 'content.js' ) ),
+				exists( join( dir, 'route.js' ) ),
+				exists( join( dir, 'content.asset.php' ) ),
+				exists( join( dir, 'route.asset.php' ) ),
+			] );
 		const contentModule = hasContent
 			? `${ modulePrefix }-${ routeName }`
 			: null;
@@ -134,7 +144,7 @@ export async function generatePhpIndex() {
 			? `${ modulePrefix }-${ routeName }-route`
 			: null;
 		if ( ! contentModule && ! routeModule ) {
-			continue;
+			return null;
 		}
 		const entry = {
 			path: pkg.route.path,
@@ -142,10 +152,8 @@ export async function generatePhpIndex() {
 			route_module: routeModule,
 			before_load: Boolean( pkg.route.beforeLoad ),
 			name: routeName,
-			has_content_asset:
-				hasContent && ( await exists( join( dir, 'content.asset.php' ) ) ),
-			has_route_asset:
-				hasRoute && ( await exists( join( dir, 'route.asset.php' ) ) ),
+			has_content_asset: hasContent && hasContentAsset,
+			has_route_asset: hasRoute && hasRouteAsset,
 		};
 		if (
 			pkg.route.staticData &&
@@ -156,47 +164,52 @@ export async function generatePhpIndex() {
 		if ( pkg.route.gcTime !== undefined ) {
 			entry.gc_time = pkg.route.gcTime;
 		}
-		routes.push( entry );
-	}
+		return entry;
+	} );
 
 	// Pre-discover dashboard widgets
-	const dashboardWidgets = [];
-	for ( const widgetName of await listSubdirs( 'build/dashboard-widgets' ) ) {
-		const dir = join( 'build/dashboard-widgets', widgetName );
-		if (
-			( await exists( join( dir, 'render.js' ) ) ) &&
-			( await exists( join( dir, 'render.asset.php' ) ) ) &&
-			( await exists( join( dir, 'widget.js' ) ) ) &&
-			( await exists( join( dir, 'widget.asset.php' ) ) )
-		) {
-			dashboardWidgets.push( widgetName );
-		}
-	}
+	const dashboardWidgets = await mapSubdirs(
+		'build/dashboard-widgets',
+		async ( widgetName, dir ) =>
+			( await allExist( [
+				join( dir, 'render.js' ),
+				join( dir, 'render.asset.php' ),
+				join( dir, 'widget.js' ),
+				join( dir, 'widget.asset.php' ),
+			] ) )
+				? widgetName
+				: null
+	);
 
 	// Pre-discover field collections and their field directories
-	const fieldCollections = [];
-	for ( const collectionName of await listSubdirs( 'build/fields' ) ) {
-		const dir = join( 'build/fields', collectionName );
-		if ( ! ( await exists( join( dir, 'index.php' ) ) ) ) {
-			continue;
-		}
-		const fields = [];
-		for ( const fieldName of await listSubdirs( dir ) ) {
-			if ( await exists( join( dir, fieldName, 'field.php' ) ) ) {
-				fields.push( fieldName );
+	const fieldCollections = await mapSubdirs(
+		'build/fields',
+		async ( collectionName, dir ) => {
+			const [ hasIndex, hasModule, hasAsset, fields ] = await Promise.all(
+				[
+					exists( join( dir, 'index.php' ) ),
+					exists( join( dir, 'index.js' ) ),
+					exists( join( dir, 'index.asset.php' ) ),
+					mapSubdirs( dir, async ( fieldName, fieldDir ) =>
+						( await exists( join( fieldDir, 'field.php' ) ) )
+							? fieldName
+							: null
+					),
+				]
+			);
+			if ( ! hasIndex ) {
+				return null;
 			}
+			return {
+				dir: collectionName,
+				fields_module: hasModule
+					? `${ modulePrefix }-${ collectionName }-fields-module`
+					: null,
+				has_asset: hasModule && hasAsset,
+				fields,
+			};
 		}
-		const hasModule = await exists( join( dir, 'index.js' ) );
-		fieldCollections.push( {
-			dir: collectionName,
-			fields_module: hasModule
-				? `${ modulePrefix }-${ collectionName }-fields-module`
-				: null,
-			has_asset:
-				hasModule && ( await exists( join( dir, 'index.asset.php' ) ) ),
-			fields,
-		} );
-	}
+	);
 
 	// Generate a unique function prefix based on the current working directory
 	const pluginName = basename( process.cwd() ).replace(

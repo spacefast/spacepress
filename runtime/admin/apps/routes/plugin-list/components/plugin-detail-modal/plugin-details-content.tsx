@@ -1,5 +1,6 @@
 import clsx from 'clsx';
 import { __ } from '@wordpress/i18n';
+import { useMemo } from '@wordpress/element';
 import {
 	__experimentalHStack as HStack,
 	__experimentalVStack as VStack,
@@ -32,15 +33,7 @@ export default function PluginDetailsContent( {
 }: PluginDetailsContentProps ) {
 	const baseUrl = `https://wordpress.org/plugins/${ data.slug }/`;
 	const sections = data.sections || {};
-	const order = [
-		'description',
-		'installation',
-		'faq',
-		'screenshots',
-		'changelog',
-		'reviews',
-		'other_notes',
-	];
+	const order = Object.keys( pluginsSectionTitles );
 	let keys = Object.keys( sections );
 	// Move the sections in the order specified in the order array and append the rest to the end.
 	keys = [
@@ -65,8 +58,18 @@ export default function PluginDetailsContent( {
 			sectionName
 				.replace( /_/g, ' ' )
 				.replace( /\b\w/g, ( c ) => c.toUpperCase() ),
-		content: sections[ sectionName ],
 	} ) );
+	// Sanitize each section once per plugin, not on every render or tab switch.
+	const safeSections = useMemo(
+		() =>
+			Object.fromEntries(
+				Object.entries( data.sections || {} ).map( ( [ name, html ] ) => [
+					name,
+					sanitizeHtml( html || '' ),
+				] )
+			),
+		[ data.sections ]
+	);
 
 	return (
 		<VStack spacing={ 4 }>
@@ -100,9 +103,8 @@ export default function PluginDetailsContent( {
 												`plugin-details-section-${ tab.name }`
 											) }
 											dangerouslySetInnerHTML={ {
-												__html: sanitizeHtml(
-													sections[ tab.name ] || ''
-												),
+												__html:
+													safeSections[ tab.name ] ?? '',
 											} }
 										/>
 									</CardBody>

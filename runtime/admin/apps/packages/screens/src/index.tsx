@@ -99,11 +99,9 @@ function Loading( { state }: { state: Load< unknown > } ) {
 
 function ScreenList( {
 	screen,
-	reload,
 	setNotice,
 }: {
 	screen: Screen;
-	reload: number;
 	setNotice: ( n: { status: 'success' | 'error'; text: string } | null ) => void;
 } ) {
 	const declared = screen.view!;
@@ -121,7 +119,7 @@ function ScreenList( {
 		return () => {
 			live = false;
 		};
-	}, [ declared, reload, round ] );
+	}, [ declared, round ] );
 	const viewFields = useMemo( () => fields( declared.fields ), [ declared ] );
 	const defaultView = useMemo< View >( () => ( {
 		type: 'table',
@@ -155,32 +153,47 @@ function ScreenList( {
 		},
 		[ setNotice ]
 	);
-	const actions: Action< Item >[] = screen.actions.map( ( action ) => ( {
-		id: action.id,
-		label: action.label,
-		isDestructive: action.destructive,
-		callback: ( selected: Item[] ) => {
-			const item = selected[ 0 ];
-			if ( action.confirm ) {
-				setConfirming( { action, item } );
-			} else {
-				void run( action, item );
-			}
-		},
-	} ) );
-	if ( state.kind !== 'ready' ) {
-		return <Loading state={ state } />;
-	}
+	const actions: Action< Item >[] = useMemo(
+		() =>
+			screen.actions.map( ( action ) => ( {
+				id: action.id,
+				label: action.label,
+				isDestructive: action.destructive,
+				callback: ( selected: Item[] ) => {
+					const item = selected[ 0 ];
+					if ( action.confirm ) {
+						setConfirming( { action, item } );
+					} else {
+						void run( action, item );
+					}
+				},
+			} ) ),
+		[ screen.actions, run ]
+	);
+	const textFields = useMemo(
+		() => declared.fields.filter( ( f ) => f.type === undefined || f.type === 'text' ),
+		[ declared ]
+	);
 	// Client-side paging and search over what the ability returned: the list abilities a screen
 	// declares return bounded lists (versions, credentials, staged changes).
 	const search = ( view.search ?? '' ).toLowerCase();
-	const filtered = sorted( search
-		? state.value.filter( ( item ) =>
-				declared.fields
-					.filter( ( f ) => f.type === undefined || f.type === 'text' )
-					.some( ( f ) => display( item[ f.id ] ).toLowerCase().includes( search ) )
-		  )
-		: state.value, view.sort as { field: string; direction: 'asc' | 'desc' } | undefined );
+	const sort = view.sort as { field: string; direction: 'asc' | 'desc' } | undefined;
+	const filtered = useMemo( () => {
+		if ( state.kind !== 'ready' ) {
+			return [];
+		}
+		return sorted(
+			search
+				? state.value.filter( ( item ) =>
+						textFields.some( ( f ) => display( item[ f.id ] ).toLowerCase().includes( search ) )
+				  )
+				: state.value,
+			sort
+		);
+	}, [ state, search, sort, textFields ] );
+	if ( state.kind !== 'ready' ) {
+		return <Loading state={ state } />;
+	}
 	const perPage = view.perPage ?? 20;
 	const page = view.page ?? 1;
 	const key = declared.id ?? 'id';
@@ -337,7 +350,7 @@ export function ScreenBody( {
 					{ display( line ) }
 				</p>
 			) ) }
-			{ screen.view && <ScreenList key={ screen.id } screen={ screen } reload={ 0 } setNotice={ setNotice } /> }
+			{ screen.view && <ScreenList key={ screen.id } screen={ screen } setNotice={ setNotice } /> }
 			{ screen.form && <ScreenForm screen={ screen } setNotice={ setNotice } /> }
 		</div>
 	);

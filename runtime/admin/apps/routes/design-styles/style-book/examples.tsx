@@ -19,6 +19,26 @@ import DuotoneExamples from './duotone-examples';
 import { STYLE_BOOK_COLOR_GROUPS } from './constants';
 
 /**
+ * Builds the blocks of a block type's example.
+ *
+ * CSS generated from style attributes will take precedence over global styles CSS,
+ * so remove the style attribute from the example to ensure the example
+ * demonstrates changes to global styles.
+ *
+ * @param name    The block name.
+ * @param example The block type's example.
+ */
+function getExampleBlocks( name: string, example: BlockType[ 'example' ] ) {
+	return getBlockFromExample( name, {
+		...example,
+		attributes: {
+			...example?.attributes,
+			style: undefined,
+		},
+	} );
+}
+
+/**
  * Returns examples color examples for each origin
  * e.g. Core (Default), Theme, and User.
  *
@@ -41,28 +61,23 @@ function getColorExamples( colors: MultiOriginPalettes ): Example[] {
 			: undefined;
 
 		if ( paletteFiltered?.[ group.type ] ) {
-			const example: Example = {
+			examples.push( {
 				name: group.slug,
 				title: group.title,
 				category: 'colors',
 				blocks: null,
-			};
-			if ( group.type === 'duotones' ) {
-				example.content = (
-					<DuotoneExamples
-						duotones={ paletteFiltered[ group.type ] as Duotone[] }
-					/>
-				);
-				examples.push( example );
-			} else {
-				example.content = (
-					<ColorExamples
-						colors={ paletteFiltered[ group.type ] as Color[] }
-						type={ group.type }
-					/>
-				);
-				examples.push( example );
-			}
+				content:
+					group.type === 'duotones' ? (
+						<DuotoneExamples
+							duotones={ paletteFiltered[ group.type ] as Duotone[] }
+						/>
+					) : (
+						<ColorExamples
+							colors={ paletteFiltered[ group.type ] as Color[] }
+							type={ group.type }
+						/>
+					),
+			} );
 		}
 	} );
 
@@ -180,18 +195,7 @@ function getOverviewBlockExamples( colors: MultiOriginPalettes ): Example[] {
 				name: blockName,
 				title: blockType.title,
 				category: 'overview',
-				/*
-				 * CSS generated from style attributes will take precedence over global styles CSS,
-				 * so remove the style attribute from the example to ensure the example
-				 * demonstrates changes to global styles.
-				 */
-				blocks: getBlockFromExample( blockName, {
-					...blockType.example,
-					attributes: {
-						...blockType.example?.attributes,
-						style: undefined,
-					},
-				} ),
+				blocks: getExampleBlocks( blockName, blockType.example ),
 			};
 			examples.push( blockExample );
 		}
@@ -220,18 +224,7 @@ export function getExamples( colors: MultiOriginPalettes ): Example[] {
 			name: blockType.name,
 			title: blockType.title,
 			category: blockType.category,
-			/*
-			 * CSS generated from style attributes will take precedence over global styles CSS,
-			 * so remove the style attribute from the example to ensure the example
-			 * demonstrates changes to global styles.
-			 */
-			blocks: getBlockFromExample( blockType.name, {
-				...blockType.example,
-				attributes: {
-					...blockType.example?.attributes,
-					style: undefined,
-				},
-			} ),
+			blocks: getExampleBlocks( blockType.name, blockType.example ),
 		} ) );
 	const isHeadingBlockRegistered = !! getBlockType( 'core/heading' );
 

@@ -22,6 +22,22 @@ export function setUIValuesNeeded(
 	};
 }
 
+/**
+ * The fonts with their UI values and `source` set, sorted by name unless `sort` is false.
+ */
+export function withSource(
+	fonts: FontFamily[] | undefined,
+	source: string,
+	{ sort = true }: { sort?: boolean } = {}
+): FontFamily[] {
+	const mapped = ( fonts ?? [] ).map( ( f ) =>
+		setUIValuesNeeded( f, { source } )
+	);
+	return sort
+		? mapped.sort( ( a, b ) => a.name.localeCompare( b.name ) )
+		: mapped;
+}
+
 export function isUrlEncoded( url: string ): boolean {
 	if ( typeof url !== 'string' ) {
 		return false;
@@ -43,11 +59,8 @@ export function mergeFontFaces(
 	incoming: FontFace[] = []
 ): FontFace[] {
 	const map = new Map();
-	for ( const face of existing ) {
-		map.set( `${ face.fontWeight }${ face.fontStyle }`, face );
-	}
-	for ( const face of incoming ) {
-		// This will overwrite if the src already exists, keeping it unique.
+	// Incoming faces overwrite existing ones with the same weight and style.
+	for ( const face of [ ...existing, ...incoming ] ) {
 		map.set( `${ face.fontWeight }${ face.fontStyle }`, face );
 	}
 	return Array.from( map.values() );
@@ -142,10 +155,11 @@ export function unloadFontFaceInBrowser(
 	fontFace: FontFace,
 	removeFrom: 'all' | 'document' | 'iframe' = 'all'
 ): void {
+	const family = formatFontFaceName( fontFace?.fontFamily );
 	const unloadFontFace = ( fonts: FontFaceSet ) => {
 		fonts.forEach( ( f ) => {
 			if (
-				f.family === formatFontFaceName( fontFace?.fontFamily ) &&
+				f.family === family &&
 				f.weight === fontFace?.fontWeight &&
 				f.style === fontFace?.fontStyle
 			) {
@@ -181,12 +195,7 @@ export function getDisplaySrcFromFontFace(
 		return;
 	}
 
-	let src;
-	if ( Array.isArray( input ) ) {
-		src = input[ 0 ];
-	} else {
-		src = input;
-	}
+	let src = Array.isArray( input ) ? input[ 0 ] : input;
 	// It's expected theme fonts will already be loaded in the browser.
 	if ( src.startsWith( 'file:.' ) ) {
 		return;
@@ -236,11 +245,8 @@ export function makeFontFacesFormData( font: FontFamily ): FormData[] {
 
 				face.src = src.length === 1 ? src[ 0 ] : src;
 				delete face.file;
-
-				formData.append( 'font_face_settings', JSON.stringify( face ) );
-			} else {
-				formData.append( 'font_face_settings', JSON.stringify( face ) );
 			}
+			formData.append( 'font_face_settings', JSON.stringify( face ) );
 			return formData;
 		}
 	);
@@ -252,15 +258,14 @@ export async function batchInstallFontFaces(
 	fontFamilyId: string,
 	fontFacesData: FormData[]
 ): Promise< FontUploadResult > {
-	const responses: {
-		status: 'fulfilled' | 'rejected';
-		value?: FontFace;
-		reason?: Error;
-	}[] = [];
+	const results: FontUploadResult = {
+		errors: [],
+		successes: [],
+	};
 
 	/*
-	 * Uses the same response format as Promise.allSettled, but executes requests in sequence to work
-	 * around a race condition that can cause an error when the fonts directory doesn't exist yet.
+	 * Executes requests in sequence to work around a race condition that can
+	 * cause an error when the fonts directory doesn't exist yet.
 	 */
 	for ( const faceData of fontFacesData ) {
 		try {
@@ -268,35 +273,19 @@ export async function batchInstallFontFaces(
 				fontFamilyId,
 				faceData
 			);
-			responses.push( { status: 'fulfilled', value: response } );
+			if ( response ) {
+				results.successes.push( response );
+			}
 		} catch ( error ) {
-			responses.push( { status: 'rejected', reason: error as Error } );
+			// Handle network errors or other fetch-related errors
+			if ( error ) {
+				results.errors.push( {
+					data: faceData,
+					message: ( error as Error ).message,
+				} );
+			}
 		}
 	}
-
-	const results: {
-		successes: FontFace[];
-		errors: Array< {
-			data: FormData;
-			message: string;
-		} >;
-	} = {
-		errors: [],
-		successes: [],
-	};
-
-	responses.forEach( ( result, index ) => {
-		if ( result.status === 'fulfilled' && result.value ) {
-			const response = result.value;
-			results.successes.push( response );
-		} else if ( result.reason ) {
-			// Handle network errors or other fetch-related errors
-			results.errors.push( {
-				data: fontFacesData[ index ],
-				message: result.reason.message,
-			} );
-		}
-	} );
 
 	return results;
 }

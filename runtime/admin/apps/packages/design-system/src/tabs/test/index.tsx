@@ -204,6 +204,33 @@ async function waitForComponentToBeInitializedWithSelectedTab(
 }
 
 describe( 'Tabs', () => {
+	it( 'forwards ref', () => {
+		const rootRef = React.createRef< HTMLDivElement >();
+		const listRef = React.createRef< HTMLDivElement >();
+		const tabRef = React.createRef< HTMLButtonElement >();
+		const panelRef = React.createRef< HTMLDivElement >();
+
+		render(
+			<Tabs.Root ref={ rootRef } defaultValue="tab1">
+				<Tabs.List ref={ listRef }>
+					<Tabs.Tab ref={ tabRef } value="tab1">
+						Tab 1
+					</Tabs.Tab>
+					<Tabs.Tab value="tab2">Tab 2</Tabs.Tab>
+				</Tabs.List>
+				<Tabs.Panel ref={ panelRef } value="tab1">
+					Panel 1 content
+				</Tabs.Panel>
+				<Tabs.Panel value="tab2">Panel 2 content</Tabs.Panel>
+			</Tabs.Root>
+		);
+
+		expect( rootRef.current ).toBeInstanceOf( HTMLDivElement );
+		expect( listRef.current ).toBeInstanceOf( HTMLDivElement );
+		expect( tabRef.current ).toBeInstanceOf( HTMLButtonElement );
+		expect( panelRef.current ).toBeInstanceOf( HTMLDivElement );
+	} );
+
 	beforeAll( () => {
 		originalGetClientRects = window.HTMLElement.prototype.getClientRects;
 		// Mocking `getClientRects()` is necessary to pass a check performed by

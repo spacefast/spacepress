@@ -21,10 +21,7 @@ interface State {
  * Renders WidgetError when either error condition is true.
  */
 export class WidgetErrorBoundary extends Component< Props, State > {
-	constructor( props: Props ) {
-		super( props );
-		this.state = { hasCaughtError: false };
-	}
+	state: State = { hasCaughtError: false };
 
 	static getDerivedStateFromError(): State {
 		return { hasCaughtError: true };
@@ -44,10 +41,7 @@ export class WidgetErrorBoundary extends Component< Props, State > {
 
 	render() {
 		const { errorConfig } = this.props;
-		const hasError =
-			this.state.hasCaughtError ||
-			errorConfig === true ||
-			( errorConfig !== null && errorConfig !== undefined );
+		const hasError = this.state.hasCaughtError || errorConfig != null;
 
 		if ( hasError ) {
 			// Use provided config, or empty object for default message when true

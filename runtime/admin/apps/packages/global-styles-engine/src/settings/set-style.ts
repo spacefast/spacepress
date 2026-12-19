@@ -1,4 +1,4 @@
-import { setImmutably } from '../utils/object';
+import { getGlobalStylesPath, setImmutably } from '../utils/object';
 import type { GlobalStylesConfig } from '../types';
 
 export function setStyle< T = any >(
@@ -7,14 +7,9 @@ export function setStyle< T = any >(
 	newValue: T | undefined,
 	blockName?: string
 ): GlobalStylesConfig {
-	const appendedPath = path ? '.' + path : '';
-	const finalPath = ! blockName
-		? `styles${ appendedPath }`
-		: `styles.blocks.${ blockName }${ appendedPath }`;
-
 	return setImmutably(
 		globalStyles,
-		finalPath.split( '.' ),
+		getGlobalStylesPath( 'styles', path, blockName ).split( '.' ),
 		newValue
 	) as GlobalStylesConfig;
 }

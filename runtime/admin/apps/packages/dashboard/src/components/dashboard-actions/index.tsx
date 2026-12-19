@@ -29,38 +29,18 @@ const DashboardActions = ( {
 	const {
 		editMode,
 		hasChanges,
-		layout,
+		dashboardWidgets,
 		onEdit,
 		onCancel,
 		onSyncStaging,
 		onOpenWidgetsModal,
 	} = useDashboardContext();
 
-	const isCommittedLayoutEmpty =
-		layout.filter( ( widget ) => ! widget.__meta?.deleted ).length === 0 &&
-		! hasChanges;
-
-	if ( isCommittedLayoutEmpty ) {
-		return (
-			<Stack
-				direction={ direction }
-				gap={ gap }
-				align={ align }
-				justify={ justify }
-			>
-				<Button
-					variant="outline"
-					size="compact"
-					onClick={ () => {
-						onClick?.( 'add-widget' );
-						onOpenWidgetsModal();
-					} }
-				>
-					{ __( 'Add widgets', 'spacepress-admin' ) }
-				</Button>
-			</Stack>
-		);
-	}
+	const isCommittedLayoutEmpty = dashboardWidgets.length === 0 && ! hasChanges;
+	const addWidget = () => {
+		onClick?.( 'add-widget' );
+		onOpenWidgetsModal();
+	};
 
 	return (
 		<Stack
@@ -69,44 +49,49 @@ const DashboardActions = ( {
 			align={ align }
 			justify={ justify }
 		>
-			{ editMode && (
+			{ isCommittedLayoutEmpty ? (
+				<Button variant="outline" size="compact" onClick={ addWidget }>
+					{ __( 'Add widgets', 'spacepress-admin' ) }
+				</Button>
+			) : (
 				<>
+					{ editMode && (
+						<>
+							<Button
+								variant="minimal"
+								size="compact"
+								onClick={ addWidget }
+							>
+								{ __( 'Add widget', 'spacepress-admin' ) }
+							</Button>
+							<Button
+								variant="minimal"
+								size="compact"
+								onClick={ () => {
+									onClick?.( 'cancel' );
+									onCancel();
+								} }
+							>
+								{ __( 'Cancel', 'spacepress-admin' ) }
+							</Button>
+						</>
+					) }
+
 					<Button
-						variant="minimal"
+						variant={ editMode ? 'solid' : 'outline' }
 						size="compact"
+						disabled={ editMode && ! hasChanges }
 						onClick={ () => {
-							onClick?.( 'add-widget' );
-							onOpenWidgetsModal();
+							onClick?.( editMode ? 'done' : 'customize' );
+							( editMode ? onSyncStaging : onEdit )();
 						} }
 					>
-						{ __( 'Add widget', 'spacepress-admin' ) }
-					</Button>
-					<Button
-						variant="minimal"
-						size="compact"
-						onClick={ () => {
-							onClick?.( 'cancel' );
-							onCancel();
-						} }
-					>
-						{ __( 'Cancel', 'spacepress-admin' ) }
+						{ editMode
+							? __( 'Done', 'spacepress-admin' )
+							: __( 'Customize', 'spacepress-admin' ) }
 					</Button>
 				</>
 			) }
-
-			<Button
-				variant={ editMode ? 'solid' : 'outline' }
-				size="compact"
-				disabled={ editMode && ! hasChanges }
-				onClick={ () => {
-					onClick?.( editMode ? 'done' : 'customize' );
-					( editMode ? onSyncStaging : onEdit )();
-				} }
-			>
-				{ editMode
-					? __( 'Done', 'spacepress-admin' )
-					: __( 'Customize', 'spacepress-admin' ) }
-			</Button>
 		</Stack>
 	);
 };

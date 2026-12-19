@@ -1,13 +1,10 @@
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
 import { Icon } from '@wordpress/ui';
-// eslint-disable-next-line @spacepress-admin/design-system/use-new-components
-import { Stack } from '@spacepress-admin/design-system';
-import { FlexBlock, __experimentalItem as Item } from '@wordpress/components';
+import { __experimentalItem as Item } from '@wordpress/components';
 import { arrowUpRight } from '@wordpress/icons';
 import RouterLinkItem from '../router-link-item';
-import { wrapIcon } from '../items';
-import MenuBadge from '../sidebar/menu-badge';
+import { SidebarItemRow } from '../items';
 import type { IconType } from '../../store/types';
 import './style.scss';
 
@@ -48,17 +45,9 @@ export default function SidebarNavigationItem( {
 		isExternal || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test( to );
 
 	const content = (
-		<Stack
-			direction="row"
-			justify="flex-start"
-			gap={ 2 }
-			align="center"
-			style={ { flexGrow: '1' } }
-		>
-			{ wrapIcon( icon ) }
-			<FlexBlock className="spacepress-admin-sidebar__item-label">{ children }</FlexBlock>
-			<MenuBadge badge={ badge } />
-		</Stack>
+		<SidebarItemRow icon={ icon } badge={ badge }>
+			{ children }
+		</SidebarItemRow>
 	);
 
 	if ( isDocumentNavigation ) {

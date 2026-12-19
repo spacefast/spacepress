@@ -16,19 +16,16 @@ const fieldDescriptions: Record< string, string > = {
  * Hook that returns taxonomy term fields for DataViews.
  *
  * @param taxonomy Taxonomy slug
- * @return Object with fields array and loading state
+ * @return Fields array
  */
-export function useTaxonomyTermFields( taxonomy: string ): {
-	fields: Field< Term >[];
-	isLoading: boolean;
-} {
+export function useTaxonomyTermFields( taxonomy: string ): Field< Term >[] {
 	const taxonomyObject = useSelect(
 		( select ) => select( coreStore ).getTaxonomy( taxonomy ),
 		[ taxonomy ]
 	);
 	const fieldCollections = useFieldCollections( 'taxonomy', taxonomy );
 
-	const fields: Field< Term >[] = useMemo( () => {
+	return useMemo( () => {
 		return fieldCollections.map( ( field ) => {
 			// Use field's description if specified, otherwise fall back to taxonomy label.
 			const labelKey = fieldDescriptions[ field.id ];
@@ -47,9 +44,4 @@ export function useTaxonomyTermFields( taxonomy: string ): {
 			};
 		} );
 	}, [ fieldCollections, taxonomyObject ] );
-
-	return {
-		fields,
-		isLoading: false,
-	};
 }

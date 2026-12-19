@@ -93,46 +93,45 @@ async function runBeforeSaveHandlers(
 	}
 }
 
-async function getDirtyEntityRecordsAfterBeforeSave( {
-	registry,
-	dirtyEntityRecords,
-}: SaveDirtyEntitiesOptions ): Promise< DirtyEntityRecord[] > {
-	const coreSelect = getCoreSelect( registry );
-	const currentDirtyEntityRecords =
-		dirtyEntityRecords ?? coreSelect.__experimentalGetDirtyEntityRecords();
-
-	await runBeforeSaveHandlers( {
-		registry,
-		dirtyEntityRecords: currentDirtyEntityRecords,
-	} );
-
-	return coreSelect.__experimentalGetDirtyEntityRecords();
-}
-
 async function runDirtyEntitySave( {
 	registry,
 	dirtyEntityRecords,
 }: SaveDirtyEntitiesOptions ): Promise< PromiseSettledResult< unknown >[] > {
+	const coreSelect = getCoreSelect( registry );
 	const coreDispatch = getCoreDispatch( registry );
-	const currentDirtyEntityRecords =
-		await getDirtyEntityRecordsAfterBeforeSave( {
-			registry,
-			dirtyEntityRecords,
-		} );
 
+	await runBeforeSaveHandlers( {
+		registry,
+		dirtyEntityRecords:
+			dirtyEntityRecords ??
+			coreSelect.__experimentalGetDirtyEntityRecords(),
+	} );
+
+	// Handlers may save or create records, so save what is dirty after them.
 	return Promise.allSettled(
-		currentDirtyEntityRecords.map( ( record ) =>
-			coreDispatch.saveEditedEntityRecord(
-				record.kind,
-				record.name,
-				record.key,
-				{ throwOnError: true }
+		coreSelect
+			.__experimentalGetDirtyEntityRecords()
+			.map( ( record ) =>
+				coreDispatch.saveEditedEntityRecord(
+					record.kind,
+					record.name,
+					record.key,
+					{ throwOnError: true }
+				)
 			)
-		)
 	);
 }
 
-function saveDirtyEntitiesInternal(
+/**
+ * Saves all dirty entities after running registered `beforeSave` handlers and
+ * returns the settled result for each entity save. Concurrent calls for the
+ * same registry share one in-flight save.
+ *
+ * Use this variant when callers need to inspect partial failures instead of
+ * rejecting the entire flow.
+ * @param options
+ */
+export async function saveDirtyEntitiesSettled(
 	options: SaveDirtyEntitiesOptions
 ): Promise< PromiseSettledResult< unknown >[] > {
 	const existingSavePromise = pendingSavesByRegistry.get( options.registry );
@@ -141,8 +140,7 @@ function saveDirtyEntitiesInternal(
 		return existingSavePromise;
 	}
 
-	const savePromise = runDirtyEntitySave( options );
-	const trackedSavePromise = savePromise.finally( () => {
+	const trackedSavePromise = runDirtyEntitySave( options ).finally( () => {
 		if (
 			pendingSavesByRegistry.get( options.registry ) ===
 			trackedSavePromise
@@ -157,20 +155,6 @@ function saveDirtyEntitiesInternal(
 }
 
 /**
- * Saves all dirty entities after running registered `beforeSave` handlers and
- * returns the settled result for each entity save.
- *
- * Use this variant when callers need to inspect partial failures instead of
- * rejecting the entire flow.
- * @param options
- */
-export async function saveDirtyEntitiesSettled(
-	options: SaveDirtyEntitiesOptions
-): Promise< PromiseSettledResult< unknown >[] > {
-	return saveDirtyEntitiesInternal( options );
-}
-
-/**
  * Saves all dirty entities after running registered `beforeSave` handlers.
  *
  * Use this variant when any failed entity save should reject the whole flow.
@@ -179,7 +163,7 @@ export async function saveDirtyEntitiesSettled(
 export async function saveDirtyEntities(
 	options: SaveDirtyEntitiesOptions
 ): Promise< unknown[] > {
-	const results = await saveDirtyEntitiesInternal( options );
+	const results = await saveDirtyEntitiesSettled( options );
 	const rejectedResult = results.find(
 		( result ): result is PromiseRejectedResult =>
 			result.status === 'rejected'
@@ -189,11 +173,7 @@ export async function saveDirtyEntities(
 		throw rejectedResult.reason;
 	}
 
-	return results.reduce< unknown[] >( ( values, result ) => {
-		if ( result.status === 'fulfilled' ) {
-			values.push( result.value );
-		}
-
-		return values;
-	}, [] );
+	return results.map(
+		( result ) => ( result as PromiseFulfilledResult< unknown > ).value
+	);
 }

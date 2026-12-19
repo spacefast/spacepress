@@ -1,10 +1,7 @@
 import clsx from 'clsx';
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Icon } from '@wordpress/ui';
-// eslint-disable-next-line @spacepress-admin/design-system/use-new-components
-import { Stack } from '@spacepress-admin/design-system';
 import {
-	FlexBlock,
 	__experimentalItem as Item,
 	__unstableMotion as motion,
 	__unstableAnimatePresence as AnimatePresence,
@@ -14,8 +11,7 @@ import { useReducedMotion } from '@wordpress/compose';
 import { useSelect } from '@wordpress/data';
 import { store as spAdminStore } from '../../store';
 import SidebarNavigationItem from '../sidebar-navigation-item';
-import { wrapIcon } from '../items';
-import MenuBadge from '../sidebar/menu-badge';
+import { SidebarItemRow } from '../items';
 import type { IconType } from '../../store/types';
 import './style.scss';
 
@@ -65,7 +61,10 @@ export default function SidebarDropdownItem( {
 		( select ) => select( spAdminStore ).getMenuItems(),
 		[]
 	);
-	const items = menuItems.filter( ( item ) => item.parent === id );
+	const items = useMemo(
+		() => menuItems.filter( ( item ) => item.parent === id ),
+		[ menuItems, id ]
+	);
 	const disableMotion = useReducedMotion();
 	return (
 		<div className="spacepress-admin-sidebar-dropdown-item">
@@ -81,24 +80,21 @@ export default function SidebarDropdownItem( {
 				} }
 				onMouseDown={ ( e ) => e.preventDefault() }
 			>
-				<Stack
-					direction="row"
-					justify="flex-start"
-					gap={ 2 }
-					align="center"
-					style={ { flexGrow: '1' } }
+				<SidebarItemRow
+					icon={ icon }
+					badge={ badge }
+					trailing={
+						<Icon
+							icon={ chevronDownSmall }
+							className={ clsx(
+								'spacepress-admin-sidebar-dropdown-item__chevron',
+								{ 'is-up': isExpanded }
+							) }
+						/>
+					}
 				>
-					{ wrapIcon( icon ) }
-					<FlexBlock className="spacepress-admin-sidebar__item-label">{ children }</FlexBlock>
-					<MenuBadge badge={ badge } />
-					<Icon
-						icon={ chevronDownSmall }
-						className={ clsx(
-							'spacepress-admin-sidebar-dropdown-item__chevron',
-							{ 'is-up': isExpanded }
-						) }
-					/>
-				</Stack>
+					{ children }
+				</SidebarItemRow>
 			</Item>
 			<AnimatePresence initial={ false }>
 				{ isExpanded && (

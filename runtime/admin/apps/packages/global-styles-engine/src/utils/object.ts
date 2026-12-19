@@ -46,3 +46,21 @@ export const getValueFromObjectPath = (
 	} );
 	return value ?? defaultValue;
 };
+
+/**
+ * Dot path to a global styles value: `<root>[.blocks.<blockName>][.<path>]`.
+ *
+ * @param root      Top-level key, `settings` or `styles`.
+ * @param path      Path inside the root or block node.
+ * @param blockName Block to scope the path to.
+ * @return Dot-separated path.
+ */
+export function getGlobalStylesPath(
+	root: 'settings' | 'styles',
+	path?: string,
+	blockName?: string
+) {
+	const blockPath = blockName ? `.blocks.${ blockName }` : '';
+	const propertyPath = path ? `.${ path }` : '';
+	return `${ root }${ blockPath }${ propertyPath }`;
+}

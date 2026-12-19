@@ -3,7 +3,7 @@ import {
 	__experimentalConfirmDialog as ConfirmDialog,
 	Spinner,
 } from '@wordpress/components';
-import { useContext, useState, useEffect } from '@wordpress/element';
+import { useContext, useState, useEffect, useMemo } from '@wordpress/element';
 import './style.scss';
 import { ScreenHeader } from '../screen-header';
 import { GlobalStylesContext } from '../context';
@@ -23,19 +23,15 @@ interface ScreenRevisionsProps {
 function ScreenRevisions( { onClose }: ScreenRevisionsProps = {} ) {
 	const { user: currentEditorGlobalStyles, onChange: setUserConfig } =
 		useContext( GlobalStylesContext );
-	// Local state instead of spacepress-admin store dependencies
-	const [ _, setViewMode ] = useState< 'revisions' | 'style-book' >(
-		'revisions'
-	);
 	const [ currentPage, setCurrentPage ] = useState( 1 );
 	const [ currentRevisions, setCurrentRevisions ] = useState< any[] >( [] );
+	// A stable query keeps the revisions selector from re-subscribing every render.
+	const query = useMemo(
+		() => ( { per_page: PAGE_SIZE, page: currentPage } ),
+		[ currentPage ]
+	);
 	const { revisions, isLoading, hasUnsavedChanges, revisionsCount } =
-		useGlobalStylesRevisions( {
-			query: {
-				per_page: PAGE_SIZE,
-				page: currentPage,
-			},
-		} );
+		useGlobalStylesRevisions( { query } );
 
 	const numPages = Math.ceil( revisionsCount / PAGE_SIZE );
 
@@ -52,10 +48,7 @@ function ScreenRevisions( { onClose }: ScreenRevisionsProps = {} ) {
 	);
 
 	const onCloseRevisions = () => {
-		if ( onClose ) {
-			onClose();
-		}
-		setViewMode( 'revisions' );
+		onClose?.();
 	};
 
 	const restoreRevision = ( revision: any ) => {

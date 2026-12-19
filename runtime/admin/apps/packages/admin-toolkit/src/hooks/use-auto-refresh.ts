@@ -122,11 +122,10 @@ export default function useAutoRefresh( {
 		prevFingerprintRef.current = '';
 	}
 
-	// Track consecutive background-refresh failures. After
-	// MAX_CONSECUTIVE_FAILURES the polling interval becomes a no-op.
-	// The counter resets on success or focus regain.
-	// IMPORTANT: Must run before the clear effect below so it can read
-	// isAutoRefreshingRef before it's reset.
+	// Once a background resolution settles: count consecutive failures (after
+	// MAX_CONSECUTIVE_FAILURES the polling interval becomes a no-op; the
+	// counter resets on success or focus regain), clear the auto-refresh flag,
+	// and announce to screen readers only when the data actually changed.
 	useEffect( () => {
 		if ( isResolving || ! isAutoRefreshingRef.current ) {
 			return;
@@ -143,39 +142,28 @@ export default function useAutoRefresh( {
 		} else {
 			consecutiveFailures.current = 0;
 		}
-	}, [ isResolving, error, kind, name ] );
 
-	// Clear the auto-refresh flag once the background resolution settles.
-	// Announce to screen readers only when the data actually changed.
-	useEffect( () => {
-		if ( ! isResolving && isAutoRefreshingRef.current ) {
-			isAutoRefreshingRef.current = false;
+		isAutoRefreshingRef.current = false;
 
-			const currentRecords = recordsRef.current;
+		const currentRecords = recordsRef.current;
+		if ( announceMessage && ! error && Array.isArray( currentRecords ) ) {
+			/* eslint-disable @typescript-eslint/no-unsafe-type-assertion */
+			const fingerprint = JSON.stringify(
+				currentRecords.map(
+					( r ) => ( r as Record< string, unknown > )[ recordIdKey ]
+				)
+			);
+			/* eslint-enable @typescript-eslint/no-unsafe-type-assertion */
 			if (
-				announceMessage &&
-				! error &&
-				Array.isArray( currentRecords )
+				prevFingerprintRef.current !== '' &&
+				prevFingerprintRef.current !== fingerprint
 			) {
-				/* eslint-disable @typescript-eslint/no-unsafe-type-assertion */
-				const fingerprint = JSON.stringify(
-					currentRecords.map(
-						( r ) =>
-							( r as Record< string, unknown > )[ recordIdKey ]
-					)
-				);
-				/* eslint-enable @typescript-eslint/no-unsafe-type-assertion */
-				if (
-					prevFingerprintRef.current !== '' &&
-					prevFingerprintRef.current !== fingerprint
-				) {
-					speak( announceMessage, 'polite' );
-				}
-				prevFingerprintRef.current = fingerprint;
+				speak( announceMessage, 'polite' );
 			}
+			prevFingerprintRef.current = fingerprint;
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- recordsRef avoids re-runs from records reference changes
-	}, [ isResolving, announceMessage, error, recordIdKey ] );
+	}, [ isResolving, error, kind, name, announceMessage, recordIdKey ] );
 
 	// Stable invalidation callback — reads query from ref so it always
 	// invalidates the current query without restarting the interval.

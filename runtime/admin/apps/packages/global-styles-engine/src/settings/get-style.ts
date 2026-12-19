@@ -1,4 +1,4 @@
-import { getValueFromObjectPath } from '../utils/object';
+import { getGlobalStylesPath, getValueFromObjectPath } from '../utils/object';
 import { getValueFromVariable } from '../utils/common';
 import type { GlobalStylesConfig, UnresolvedValue } from '../types';
 
@@ -8,10 +8,7 @@ export function getStyle< T = any >(
 	blockName?: string,
 	shouldDecodeEncode = true
 ): T | undefined {
-	const appendedPath = path ? '.' + path : '';
-	const finalPath = ! blockName
-		? `styles${ appendedPath }`
-		: `styles.blocks.${ blockName }${ appendedPath }`;
+	const finalPath = getGlobalStylesPath( 'styles', path, blockName );
 	if ( ! globalStyles ) {
 		return undefined;
 	}

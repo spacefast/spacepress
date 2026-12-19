@@ -12,6 +12,21 @@ import { useTaxonomyFields } from './use-taxonomy-fields';
 // Unlock WordPress private APIs
 const { usePostFields: useCorePostFields } = unlock( editorPrivateApis );
 
+// Core fields that cannot be filtered.
+const NO_FILTER_FIELD_IDS = new Set( [
+	// post & page post type
+	'password',
+	'slug',
+	'template',
+	'title',
+	'date',
+	// page post type
+	'parent',
+] );
+
+// Core fields filtered only with the `is` and `isNot` operators.
+const IS_ISNOT_FILTER_FIELD_IDS = new Set( [ 'author', 'comment_status' ] );
+
 /*
  * This needs to be ported to wordpress/fields,
  * but we can't until the DataViews wrapper is also ported.
@@ -65,27 +80,10 @@ export function usePostFields( { postType }: { postType: string } ) {
 					const field = { ...rawField };
 					// These are overrides to Gutenberg core fields.
 					// We should ideally move all these fields to the Fields collections API.
-					if (
-						[
-							// post & page post type
-							'password',
-							'slug',
-							'template',
-							'title',
-							'date',
-							// page post type
-							'parent',
-						].includes( field.id )
-					) {
+					if ( NO_FILTER_FIELD_IDS.has( field.id ) ) {
 						field.filterBy = false;
 					}
-					if ( field.id === 'author' ) {
-						field.filterBy = {
-							...field.filterBy,
-							operators: [ 'is', 'isNot' ],
-						};
-					}
-					if ( field.id === 'comment_status' ) {
+					if ( IS_ISNOT_FILTER_FIELD_IDS.has( field.id ) ) {
 						field.filterBy = {
 							...field.filterBy,
 							operators: [ 'is', 'isNot' ],
@@ -101,12 +99,9 @@ export function usePostFields( { postType }: { postType: string } ) {
 				? [ { id: 'description', type: 'text' } ]
 				: [] ),
 			...taxonomyFields,
-			...fieldCollections.filter( ( field ) => {
-				if ( fieldsVisibility[ field.id ] ) {
-					return fieldsVisibility[ field.id ]();
-				}
-				return true;
-			} ),
+			...fieldCollections.filter(
+				( field ) => fieldsVisibility[ field.id ]?.() ?? true
+			),
 		];
 	}, [
 		coreFields,

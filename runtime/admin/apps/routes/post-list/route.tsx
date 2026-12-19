@@ -4,7 +4,7 @@ import { preloadFieldCollections } from '@spacepress-admin/core-data-next';
 import { resolveSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 import { MediaEditor } from '../attachment/media-editor';
-import { ensureView } from './view-utils';
+import { ensureView, postListQuery } from './view-utils';
 
 export const route = {
 	inspector: async ( {
@@ -68,13 +68,6 @@ export const route = {
 		params: { type: string; slug?: string };
 		search: { page?: number; search?: string };
 	} ) => {
-		const view = await ensureView( params.type, params.slug, search );
-		const isClientSidePostType = params.type === 'wp_template';
-		const query = {
-			...viewToQuery( view, params.type ),
-			...( isClientSidePostType ? { per_page: -1 } : {} ),
-		};
-
 		const preloadTermsPromise = resolveSelect( coreStore )
 			.getPostType( params.type )
 			.then( ( postTypeObject: any ) =>
@@ -101,13 +94,21 @@ export const route = {
 				)
 			);
 
-		// Post type already preloaded in beforeLoad
-		await Promise.all( [
+		// Post type already preloaded in beforeLoad. Only the records query needs the view,
+		// so the other preloads start before it resolves.
+		const recordsPromise = ensureView(
+			params.type,
+			params.slug,
+			search
+		).then( ( view ) =>
 			resolveSelect( coreStore ).getEntityRecords(
 				'postType',
 				params.type,
-				query
-			),
+				postListQuery( view, params.type )
+			)
+		);
+		await Promise.all( [
+			recordsPromise,
 			// Preload users data (what usePostFields needs for author field)
 			resolveSelect( coreStore ).getEntityRecords( 'root', 'user', {
 				per_page: -1,

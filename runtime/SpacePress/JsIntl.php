@@ -83,6 +83,9 @@ final class JsIntl {
 	private string $notation                    = 'standard';
 	private string $compact_display             = 'short';
 	private string|false $use_grouping          = 'auto';
+	private string $rounding_mode               = 'halfExpand';
+	private int $rounding_increment             = 1;
+	private string $trailing_zero_display       = 'auto';
 	private int $min_int                        = 1;
 	private int $min_frac                       = 0;
 	private int $max_frac                       = 3;
@@ -252,6 +255,8 @@ final class JsIntl {
 
 	private static function create_date_time_format( mixed $locales, mixed $options, string $mode ): self {
 		[$locale, $icu_locale, $opts, $u_keywords] = self::resolve_locale( 'DateTimeFormat', $locales, $options );
+		self::string_option( $opts, 'formatMatcher', array( 'basic', 'best fit' ), 'best fit' );
+		self::string_option( $opts, 'hourCycle', array( 'h11', 'h12', 'h23', 'h24' ), null );
 
 		$tz_name = isset( $opts['timeZone'] ) && JsUndefined::Value !== $opts['timeZone']
 			? Js::str( $opts['timeZone'] )
@@ -266,17 +271,23 @@ final class JsIntl {
 
 		// Resolve calendar once and apply to ICU locale for pattern generation, formatting, and resolvedOptions().
 		if ( isset( $opts['calendar'] ) && JsUndefined::Value !== $opts['calendar'] ) {
-			$calendar   = strtolower( Js::str( $opts['calendar'] ) );
-			$icu_cal    = self::to_icu_calendar( $calendar );
-			$icu_locale = self::with_unicode_ext( $icu_locale, 'calendar', $icu_cal );
-			if ( isset( $u_keywords['ca'] ) && $u_keywords['ca'] === $calendar ) {
-				$kept_u_ext['ca'] = $calendar;
+			$requested = strtolower( Js::str( $opts['calendar'] ) );
+			if ( preg_match( '/^[a-z0-9]{3,8}(?:-[a-z0-9]{3,8})*$/D', $requested ) !== 1 ) {
+				throw new JsError( "Invalid calendar: $requested", 'RangeError' );
+			}
+			[$calendar, $icu_cal] = self::supported_calendar( $requested, $icu_locale, $tz );
+			if ( null !== $icu_cal ) {
+				$icu_locale = self::with_unicode_ext( $icu_locale, 'calendar', $icu_cal );
+				if ( isset( $u_keywords['ca'] ) && $u_keywords['ca'] === $calendar ) {
+					$kept_u_ext['ca'] = $calendar;
+				}
 			}
 		} elseif ( isset( $u_keywords['ca'] ) ) {
-			$calendar         = $u_keywords['ca'];
-			$icu_cal          = self::to_icu_calendar( $calendar );
-			$icu_locale       = self::with_unicode_ext( $icu_locale, 'calendar', $icu_cal );
-			$kept_u_ext['ca'] = $calendar;
+			[$calendar, $icu_cal] = self::supported_calendar( $u_keywords['ca'], $icu_locale, $tz );
+			if ( null !== $icu_cal ) {
+				$icu_locale       = self::with_unicode_ext( $icu_locale, 'calendar', $icu_cal );
+				$kept_u_ext['ca'] = $calendar;
+			}
 		} else {
 			$cal_obj  = \IntlCalendar::createInstance( $tz, $icu_locale );
 			$calendar = null !== $cal_obj ? self::from_icu_calendar( $cal_obj->getType() ) : 'gregory';
@@ -350,8 +361,21 @@ final class JsIntl {
 		return match ( $icu_calendar ) {
 			'gregorian'           => 'gregory',
 			'ethiopic-amete-alem' => 'ethioaa',
+			'islamic-civil'       => 'islamicc',
 			default               => $icu_calendar,
 		};
+	}
+
+	/** @return array{string, ?string} resolved BCP calendar and supported ICU calendar, if any */
+	private static function supported_calendar( string $requested, string $icu_locale, \DateTimeZone $tz ): array {
+		$icu_cal   = self::to_icu_calendar( $requested );
+		$available = iterator_to_array( \IntlCalendar::getKeywordValuesForLocale( 'calendar', $icu_locale, false ), false );
+		if ( in_array( $icu_cal, $available, true ) ) {
+			return array( self::from_icu_calendar( $icu_cal ), $icu_cal );
+		}
+		$calendar = \IntlCalendar::createInstance( $tz, $icu_locale );
+		$fallback = null !== $calendar ? self::from_icu_calendar( $calendar->getType() ) : 'gregory';
+		return array( $fallback, null );
 	}
 
 	private static function date_time_style_const( ?string $style ): int {
@@ -423,13 +447,23 @@ final class JsIntl {
 			};
 			$resolved['day'] = $day;
 		}
+		$day_period = $str_opt( 'dayPeriod' );
+		if ( null !== $day_period ) {
+			$skeleton .= match ( $day_period ) {
+				'long'   => 'BBBB',
+				'short'  => 'B',
+				'narrow' => 'BBBBB',
+				default  => throw new JsError( "Invalid dayPeriod option: $day_period", 'RangeError' ),
+			};
+			$resolved['dayPeriod'] = $day_period;
+		}
 
 		$hour12     = isset( $opts['hour12'] ) && JsUndefined::Value !== $opts['hour12'] ? Js::truthy( $opts['hour12'] ) : null;
 		$hour_cycle = $str_opt( 'hourCycle' );
 		if ( null !== $hour_cycle && ! in_array( $hour_cycle, array( 'h11', 'h12', 'h23', 'h24' ), true ) ) {
 			throw new JsError( "Invalid hourCycle option: $hour_cycle", 'RangeError' );
 		}
-		$hour_char = 'j';
+		$hour_char = null !== $day_period ? 'h' : 'j';
 		if ( true === $hour12 ) {
 			$hour_char = 'h';
 		} elseif ( false === $hour12 ) {
@@ -704,9 +738,9 @@ final class JsIntl {
 	private static function create_number_format( mixed $locales, mixed $options ): self {
 		[$locale, $icu_locale, $opts, $u_keywords] = self::resolve_locale( 'NumberFormat', $locales, $options );
 
-		$kept_u_ext = array();
+		$kept_u_ext               = array();
 		[$numbering, $icu_locale] = self::resolve_numbering_system( $icu_locale, $opts, $u_keywords, $kept_u_ext );
-		$locale = self::attach_unicode_keywords( $locale, $kept_u_ext );
+		$locale                   = self::attach_unicode_keywords( $locale, $kept_u_ext );
 
 		$style = self::string_option( $opts, 'style', array( 'decimal', 'percent', 'currency', 'unit' ), 'decimal' );
 
@@ -731,9 +765,19 @@ final class JsIntl {
 		}
 		$unit_display = self::string_option( $opts, 'unitDisplay', array( 'short', 'long', 'narrow' ), 'short' );
 
-		$notation        = self::string_option( $opts, 'notation', array( 'standard', 'scientific', 'engineering', 'compact' ), 'standard' );
-		$compact_display = self::string_option( $opts, 'compactDisplay', array( 'short', 'long' ), 'short' );
-		$sign_display    = self::string_option( $opts, 'signDisplay', array( 'auto', 'always', 'never', 'exceptZero', 'negative' ), 'auto' );
+		$notation              = self::string_option( $opts, 'notation', array( 'standard', 'scientific', 'engineering', 'compact' ), 'standard' );
+		$compact_display       = self::string_option( $opts, 'compactDisplay', array( 'short', 'long' ), 'short' );
+		$sign_display          = self::string_option( $opts, 'signDisplay', array( 'auto', 'always', 'never', 'exceptZero', 'negative' ), 'auto' );
+		$rounding_mode         = self::string_option( $opts, 'roundingMode', array( 'ceil', 'floor', 'expand', 'trunc', 'halfCeil', 'halfFloor', 'halfExpand', 'halfTrunc', 'halfEven' ), 'halfExpand' );
+		$trailing_zero_display = self::string_option( $opts, 'trailingZeroDisplay', array( 'auto', 'stripIfInteger' ), 'auto' );
+		$increment_value       = array_key_exists( 'roundingIncrement', $opts ) && JsUndefined::Value !== $opts['roundingIncrement']
+			? (float) Js::toNumber( $opts['roundingIncrement'] )
+			: 1.0;
+		$valid_increments      = array( 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000 );
+		if ( ! is_finite( $increment_value ) || floor( $increment_value ) !== $increment_value || ! in_array( (int) $increment_value, $valid_increments, true ) ) {
+			throw new JsError( 'roundingIncrement value is out of range', 'RangeError' );
+		}
+		$rounding_increment = (int) $increment_value;
 
 		$nf_style = match ( $style ) {
 			'currency' => 'accounting' === $currency_sign ? \NumberFormatter::CURRENCY_ACCOUNTING : \NumberFormatter::CURRENCY,
@@ -742,7 +786,18 @@ final class JsIntl {
 		};
 
 		$nf = new \NumberFormatter( $icu_locale, $nf_style );
-		$nf->setAttribute( \NumberFormatter::ROUNDING_MODE, \NumberFormatter::ROUND_HALFUP );
+		$nf->setAttribute(
+			\NumberFormatter::ROUNDING_MODE,
+			match ( $rounding_mode ) {
+				'ceil'       => \NumberFormatter::ROUND_CEILING,
+				'floor'      => \NumberFormatter::ROUND_FLOOR,
+				'expand'     => \NumberFormatter::ROUND_UP,
+				'trunc'      => \NumberFormatter::ROUND_DOWN,
+				'halfTrunc'  => \NumberFormatter::ROUND_HALFDOWN,
+				'halfEven'   => \NumberFormatter::ROUND_HALFEVEN,
+				default      => \NumberFormatter::ROUND_HALFUP,
+			}
+		);
 		if ( 'currency' === $style && null !== $currency ) {
 			$nf->setTextAttribute( \NumberFormatter::CURRENCY_CODE, $currency );
 		}
@@ -781,6 +836,9 @@ final class JsIntl {
 		$explicit_frac = false;
 
 		if ( $has_sig ) {
+			if ( 1 !== $rounding_increment ) {
+				throw new JsError( 'roundingIncrement cannot be combined with significant digits', 'TypeError' );
+			}
 			$min_sig = array_key_exists( 'minimumSignificantDigits', $opts ) && JsUndefined::Value !== $opts['minimumSignificantDigits']
 				? self::digit_opt( $opts['minimumSignificantDigits'], 1, 21, 'minimumSignificantDigits' )
 				: 1;
@@ -818,6 +876,12 @@ final class JsIntl {
 			}
 			$min_frac = (int) $nf->getAttribute( \NumberFormatter::MIN_FRACTION_DIGITS );
 			$max_frac = (int) $nf->getAttribute( \NumberFormatter::MAX_FRACTION_DIGITS );
+			if ( 1 !== $rounding_increment && $min_frac !== $max_frac ) {
+				throw new JsError( 'roundingIncrement requires equal fraction digit bounds', 'RangeError' );
+			}
+			if ( 1 !== $rounding_increment ) {
+				$nf->setAttribute( \NumberFormatter::ROUNDING_INCREMENT, $rounding_increment / ( 10 ** $max_frac ) );
+			}
 		}
 
 		$resolved = array(
@@ -828,6 +892,9 @@ final class JsIntl {
 			'useGrouping'          => $use_grouping,
 			'notation'             => $notation,
 			'signDisplay'          => $sign_display,
+			'roundingMode'         => $rounding_mode,
+			'roundingIncrement'    => $rounding_increment,
+			'trailingZeroDisplay'  => $trailing_zero_display,
 		);
 		if ( 'currency' === $style ) {
 			$resolved['currency']        = $currency;
@@ -854,25 +921,28 @@ final class JsIntl {
 			$resolved['maximumFractionDigits'] = $max_frac;
 		}
 
-		$instance                   = new self( 'NumberFormat', $locale, $icu_locale, $resolved );
-		$instance->number_formatter = $nf;
-		$instance->number_style     = $style;
-		$instance->currency         = $currency;
-		$instance->currency_display = $currency_display;
-		$instance->currency_sign    = $currency_sign;
-		$instance->unit             = $unit;
-		$instance->unit_display     = $unit_display;
-		$instance->sign_display     = $sign_display;
-		$instance->notation         = $notation;
-		$instance->compact_display  = $compact_display;
-		$instance->use_grouping     = $use_grouping;
-		$instance->min_int          = $min_int;
-		$instance->min_frac         = $min_frac ?? 0;
-		$instance->max_frac         = $max_frac ?? 3;
-		$instance->min_sig          = $min_sig;
-		$instance->max_sig          = $max_sig;
-		$instance->explicit_frac    = $explicit_frac;
-		$instance->number_skeleton  = $instance->build_number_skeleton( $numbering );
+		$instance                        = new self( 'NumberFormat', $locale, $icu_locale, $resolved );
+		$instance->number_formatter      = $nf;
+		$instance->number_style          = $style;
+		$instance->currency              = $currency;
+		$instance->currency_display      = $currency_display;
+		$instance->currency_sign         = $currency_sign;
+		$instance->unit                  = $unit;
+		$instance->unit_display          = $unit_display;
+		$instance->sign_display          = $sign_display;
+		$instance->notation              = $notation;
+		$instance->compact_display       = $compact_display;
+		$instance->use_grouping          = $use_grouping;
+		$instance->rounding_mode         = $rounding_mode;
+		$instance->rounding_increment    = $rounding_increment;
+		$instance->trailing_zero_display = $trailing_zero_display;
+		$instance->min_int               = $min_int;
+		$instance->min_frac              = $min_frac ?? 0;
+		$instance->max_frac              = $max_frac ?? 3;
+		$instance->min_sig               = $min_sig;
+		$instance->max_sig               = $max_sig;
+		$instance->explicit_frac         = $explicit_frac;
+		$instance->number_skeleton       = $instance->build_number_skeleton( $numbering );
 		return $instance;
 	}
 
@@ -947,14 +1017,25 @@ final class JsIntl {
 			$tokens[] = 'integer-width/+' . str_repeat( '0', $this->min_int );
 		}
 
-		if ( null !== $this->min_sig && null !== $this->max_sig ) {
+		if ( 1 !== $this->rounding_increment ) {
+			$tokens[] = 'precision-increment/' . self::increment_decimal( $this->rounding_increment, $this->max_frac );
+		} elseif ( null !== $this->min_sig && null !== $this->max_sig ) {
 			$tokens[] = str_repeat( '@', $this->min_sig ) . str_repeat( '#', $this->max_sig - $this->min_sig );
 		} elseif ( $this->explicit_frac || 'compact' !== $this->notation ) {
 			$tokens[] = '.' . str_repeat( '0', $this->min_frac ) . str_repeat( '#', max( 0, $this->max_frac - $this->min_frac ) );
 		}
 
-		$tokens[] = 'rounding-mode-half-up';
-
+		$tokens[] = match ( $this->rounding_mode ) {
+			'ceil'       => 'rounding-mode-ceiling',
+			'floor'      => 'rounding-mode-floor',
+			'expand'     => 'rounding-mode-up',
+			'trunc'      => 'rounding-mode-down',
+			'halfCeil'   => 'rounding-mode-half-ceiling',
+			'halfFloor'  => 'rounding-mode-half-floor',
+			'halfTrunc'  => 'rounding-mode-half-down',
+			'halfEven'   => 'rounding-mode-half-even',
+			default      => 'rounding-mode-half-up',
+		};
 		if ( 'currency' === $this->number_style && 'accounting' === $this->currency_sign ) {
 			$tokens[] = match ( $this->sign_display ) {
 				'always'     => 'sign-accounting-always',
@@ -983,6 +1064,14 @@ final class JsIntl {
 		return implode( ' ', $tokens );
 	}
 
+	private static function increment_decimal( int $increment, int $fraction_digits ): string {
+		if ( 0 === $fraction_digits ) {
+			return (string) $increment;
+		}
+		$digits = str_pad( (string) $increment, $fraction_digits + 1, '0', STR_PAD_LEFT );
+		return substr( $digits, 0, -$fraction_digits ) . '.' . substr( $digits, -$fraction_digits );
+	}
+
 	private function format_float_with_skeleton( float $num ): string {
 		$out = \MessageFormatter::formatMessage( $this->icu_locale, '{0, number, ::' . $this->number_skeleton . '}', array( $num ) );
 		if ( is_string( $out ) ) {
@@ -1000,14 +1089,30 @@ final class JsIntl {
 
 	private function format_number( mixed $value ): string {
 		if ( $value instanceof JsBigInt ) {
-			return $this->format_bigint( $value );
+			return $this->strip_integer_zeroes( $this->format_bigint( $value ) );
 		}
 		$n = (float) Js::toNumber( $value );
 		if ( is_nan( $n ) ) {
 			$nan_sym = $this->number_formatter->getSymbol( \NumberFormatter::NAN_SYMBOL );
 			return '' !== $nan_sym ? $nan_sym : 'NaN';
 		}
-		return $this->format_float_with_skeleton( $n );
+		return $this->strip_integer_zeroes( $this->format_float_with_skeleton( $n ) );
+	}
+
+	private function strip_integer_zeroes( string $formatted ): string {
+		if ( 'stripIfInteger' !== $this->trailing_zero_display ) {
+			return $formatted;
+		}
+		$core = $this->match_number_core( $formatted );
+		if ( null === $core || '' === $core['frac'] ) {
+			return $formatted;
+		}
+		$zero = $this->localize_digits( '0' );
+		if ( '' !== str_replace( $zero, '', $core['frac'] ) ) {
+			return $formatted;
+		}
+		$integer = $core['int'] . $core['exp_sep'] . $core['exp_sign'] . $core['exp_int'];
+		return substr_replace( $formatted, $integer, $core['offset'], strlen( $core['full'] ) );
 	}
 
 	/** Format a BigInt without float precision loss. */
@@ -1037,7 +1142,7 @@ final class JsIntl {
 
 		if ( null !== $this->min_sig && null !== $this->max_sig ) {
 			[$int_digits, $frac_digits] = self::round_decimal_sig( $digits, $this->min_sig, $this->max_sig );
-		} elseif ( $this->min_frac > 0 ) {
+		} elseif ( $this->min_frac > 0 && 'stripIfInteger' !== $this->trailing_zero_display ) {
 			$frac_digits = str_repeat( '0', $this->min_frac );
 		}
 
@@ -1532,24 +1637,27 @@ final class JsIntl {
 			throw new JsError( "Invalid caseFirst option: $case_first", 'RangeError' );
 		}
 
+		$requested_collation = null;
+		if ( isset( $opts['collation'] ) && JsUndefined::Value !== $opts['collation'] ) {
+			$requested_collation = strtolower( Js::str( $opts['collation'] ) );
+			if ( preg_match( '/^[a-z0-9]{3,8}(?:-[a-z0-9]{3,8})*$/D', $requested_collation ) !== 1 ) {
+				throw new JsError( "Invalid collation: $requested_collation", 'RangeError' );
+			}
+		} elseif ( isset( $u_keywords['co'] ) ) {
+			$requested_collation = $u_keywords['co'];
+		}
+
 		// ECMA-402: usage 'search' selects ICU search collation tailoring; 'sort' preserves selected sort collation.
 		if ( 'search' === $usage ) {
 			$collation  = 'default';
 			$icu_locale = self::with_unicode_ext( $icu_locale, 'collation', 'search' );
 		} else {
-			if ( isset( $opts['collation'] ) && JsUndefined::Value !== $opts['collation'] ) {
-				$collation = strtolower( Js::str( $opts['collation'] ) );
-				if ( 'search' === $collation || 'standard' === $collation ) {
-					$collation = 'default';
+			[$collation, $icu_collation] = self::supported_collation( $requested_collation, $icu_locale );
+			if ( null !== $icu_collation ) {
+				$icu_locale = self::with_unicode_ext( $icu_locale, 'collation', $icu_collation );
+				if ( isset( $u_keywords['co'] ) && $u_keywords['co'] === $collation ) {
+					$kept_u_ext['co'] = $collation;
 				}
-			} elseif ( isset( $u_keywords['co'] ) && ! in_array( $u_keywords['co'], array( 'search', 'standard' ), true ) ) {
-				$collation        = $u_keywords['co'];
-				$kept_u_ext['co'] = $collation;
-			} else {
-				$collation = 'default';
-			}
-			if ( 'default' !== $collation ) {
-				$icu_locale = self::with_unicode_ext( $icu_locale, 'collation', $collation );
 			}
 		}
 
@@ -1590,6 +1698,30 @@ final class JsIntl {
 		$instance           = new self( 'Collator', $locale, $icu_locale, $resolved );
 		$instance->collator = $col;
 		return $instance;
+	}
+
+	/** @return array{string, ?string} resolved BCP collation and ICU keyword, if supported */
+	private static function supported_collation( ?string $requested, string $icu_locale ): array {
+		if ( null === $requested || in_array( $requested, array( 'search', 'standard' ), true ) ) {
+			return array( 'default', null );
+		}
+		$to_icu  = array(
+			'dict'    => 'dictionary',
+			'gb2312'  => 'gb2312han',
+			'phonebk' => 'phonebook',
+			'trad'    => 'traditional',
+		);
+		$icu_key = $to_icu[ $requested ] ?? $requested;
+		$keys    = array();
+		foreach ( array( 'root', $icu_locale ) as $locale ) {
+			$bundle     = \ResourceBundle::create( $locale, 'ICUDATA-coll', true );
+			$collations = $bundle?->get( 'collations' );
+			if ( $collations instanceof \ResourceBundle ) {
+				foreach ( $collations as $key => $_ ) {
+					$keys[] = (string) $key; }
+			}
+		}
+		return in_array( $icu_key, $keys, true ) ? array( $requested, $icu_key ) : array( 'default', null );
 	}
 
 	// ---------------------------------------------------------------- PluralRules

@@ -2101,6 +2101,24 @@ $deviations = array_merge(
 			);
 		}, array( 'January 1, 2024', true, '$1,234.50', '$1,235', 'en-US-u-nu-arab', array( array( 'type' => 'minusSign', 'value' => '-' ), array( 'type' => 'infinity', 'value' => "\u{221E}" ) ), -1, array( 'one', 'two', 'few', 'other', 'other', 'one' ), '1,234,567.89' ) ),
 		array( 'Intl supportedLocalesOf rejects null options with TypeError', fn () => \SpacePress\JsIntl::supported_locales_of( 'NumberFormat', 'en', null ), array( '$err' => 'TypeError' ) ),
+		array( 'Intl DateTimeFormat validates and formats flexible day periods', function () {
+			$formatter = \SpacePress\JsIntl::construct( 'DateTimeFormat', 'en-US', new JsObject( array( 'timeZone' => 'UTC', 'hour' => 'numeric', 'dayPeriod' => 'long' ) ) );
+			return array( $formatter->format( 32400000 ), $formatter->resolvedOptions()->p['dayPeriod'] );
+		}, array( '9 in the morning', 'long' ) ),
+		array( 'Intl DateTimeFormat rejects an invalid format matcher', fn () => \SpacePress\JsIntl::construct( 'DateTimeFormat', 'en-US', new JsObject( array( 'formatMatcher' => 'bad' ) ) ), array( '$err' => 'RangeError' ) ),
+		array( 'Intl DateTimeFormat validates hourCycle even with a date style', fn () => \SpacePress\JsIntl::construct( 'DateTimeFormat', 'en-US', new JsObject( array( 'dateStyle' => 'short', 'hourCycle' => 'bad' ) ) ), array( '$err' => 'RangeError' ) ),
+		array( 'Intl DateTimeFormat rejects malformed calendar identifiers', fn () => \SpacePress\JsIntl::construct( 'DateTimeFormat', 'en-US', new JsObject( array( 'calendar' => '!' ) ) ), array( '$err' => 'RangeError' ) ),
+		array( 'Intl DateTimeFormat falls back from unsupported calendars', function () {
+			$unknown = \SpacePress\JsIntl::construct( 'DateTimeFormat', 'en-US', new JsObject( array( 'calendar' => 'unknown' ) ) );
+			$valid   = \SpacePress\JsIntl::construct( 'DateTimeFormat', 'en-US', new JsObject( array( 'calendar' => 'buddhist' ) ) );
+			return array( $unknown->resolvedOptions()->p['calendar'], $valid->resolvedOptions()->p['calendar'] );
+		}, array( 'gregory', 'buddhist' ) ),
+		array( 'Intl Collator rejects malformed collation identifiers', fn () => \SpacePress\JsIntl::construct( 'Collator', 'en', new JsObject( array( 'collation' => '!' ) ) ), array( '$err' => 'RangeError' ) ),
+		array( 'Intl Collator falls back from unsupported collations', function () {
+			$unknown = \SpacePress\JsIntl::construct( 'Collator', 'en', new JsObject( array( 'collation' => 'unknown' ) ) );
+			$valid   = \SpacePress\JsIntl::construct( 'Collator', 'en', new JsObject( array( 'collation' => 'emoji' ) ) );
+			return array( $unknown->resolvedOptions()->p['collation'], $valid->resolvedOptions()->p['collation'] );
+		}, array( 'default', 'emoji' ) ),
 		array( 'Intl supportedLocalesOf filters unsupported tags, canonicalizes aliases, and rejects malformed tags', function () {
 			$filtered = \SpacePress\JsIntl::supported_locales_of( 'NumberFormat', new JsArray( array( 'zz-ZZ', 'fr' ) ), new JsObject( array( 'localeMatcher' => 'lookup' ) ) )->a;
 			$dedup    = \SpacePress\JsIntl::supported_locales_of( 'NumberFormat', new JsArray( array( 'iw-IL', 'he-IL' ) ) )->a;
@@ -2141,6 +2159,21 @@ $deviations = array_merge(
 		}, array( '一二,三四五,六七八,九〇一,二三四,五六七,八九〇', array( 'integer', 'group', 'integer' ) ) ),
 		array( 'Intl rejects explicit null in locale lists', fn () => \SpacePress\JsIntl::supported_locales_of( 'NumberFormat', new JsArray( array( null ) ) ), array( '$err' => 'TypeError' ) ),
 		array( 'Intl NumberFormat rejects null notation', fn () => \SpacePress\JsIntl::construct( 'NumberFormat', 'en-US', new JsObject( array( 'notation' => null ) ) ), array( '$err' => 'RangeError' ) ),
+		array( 'Intl NumberFormat validates and applies rounding modes', function () {
+			$formatter = \SpacePress\JsIntl::construct( 'NumberFormat', 'en', new JsObject( array( 'maximumFractionDigits' => 0, 'roundingMode' => 'ceil' ) ) );
+			return array( $formatter->format( 1.1 ), $formatter->format( -1.1 ), $formatter->resolvedOptions()->p['roundingMode'] );
+		}, array( '2', '-1', 'ceil' ) ),
+		array( 'Intl NumberFormat rejects invalid rounding modes', fn () => \SpacePress\JsIntl::construct( 'NumberFormat', 'en', new JsObject( array( 'roundingMode' => 'bad' ) ) ), array( '$err' => 'RangeError' ) ),
+		array( 'Intl NumberFormat validates and applies rounding increments', function () {
+			$formatter = \SpacePress\JsIntl::construct( 'NumberFormat', 'en', new JsObject( array( 'minimumFractionDigits' => 2, 'maximumFractionDigits' => 2, 'roundingIncrement' => 5 ) ) );
+			return array( $formatter->format( 1.22 ), $formatter->format( 1.23 ), $formatter->resolvedOptions()->p['roundingIncrement'] );
+		}, array( '1.20', '1.25', 5 ) ),
+		array( 'Intl NumberFormat rejects unsupported rounding increments', fn () => \SpacePress\JsIntl::construct( 'NumberFormat', 'en', new JsObject( array( 'roundingIncrement' => 3 ) ) ), array( '$err' => 'RangeError' ) ),
+		array( 'Intl NumberFormat validates and strips integer trailing zeroes', function () {
+			$formatter = \SpacePress\JsIntl::construct( 'NumberFormat', 'en', new JsObject( array( 'minimumFractionDigits' => 2, 'trailingZeroDisplay' => 'stripIfInteger' ) ) );
+			return array( $formatter->format( 1 ), $formatter->format( 1.2 ), $formatter->resolvedOptions()->p['trailingZeroDisplay'] );
+		}, array( '1', '1.20', 'stripIfInteger' ) ),
+		array( 'Intl NumberFormat rejects invalid trailing zero displays', fn () => \SpacePress\JsIntl::construct( 'NumberFormat', 'en', new JsObject( array( 'trailingZeroDisplay' => 'bad' ) ) ), array( '$err' => 'RangeError' ) ),
 		array( 'Intl NumberFormat rejects invalid currency even with decimal style', fn () => \SpacePress\JsIntl::construct( 'NumberFormat', 'en-US', new JsObject( array( 'currency' => 'X!' ) ) ), array( '$err' => 'RangeError' ) ),
 		array( 'Intl NumberFormat rejects an invalid unit display with decimal style', fn () => \SpacePress\JsIntl::construct( 'NumberFormat', 'en-US', new JsObject( array( 'unitDisplay' => null ) ) ), array( '$err' => 'RangeError' ) ),
 		array( 'Intl NumberFormat min2 grouping applies to numbers and BigInts', function () {

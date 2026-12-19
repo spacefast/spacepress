@@ -610,7 +610,7 @@ final class PostMetaShadow {
 		if ( ! $e instanceof DbError || 1062 !== $e->getCode() ) {
 			return $e;
 		}
-		$key     = self::duplicate_key( $e );
+		$key     = $e->duplicateKey();
 		$logical = null === $key ? null : $this->resolve_unique_column( $collection, $key );
 
 		return new HttpError(
@@ -1030,12 +1030,7 @@ final class PostMetaShadow {
 	}
 
 	private static function is_primary_key_duplicate( DbError $e ): bool {
-		return 1062 === $e->getCode() && in_array( self::duplicate_key( $e ), array( 'PRIMARY', 'post_id' ), true );
-	}
-
-	/** The key a duplicate-key error names, or null. */
-	private static function duplicate_key( DbError $e ): ?string {
-		return preg_match( "/for key '(?:[^'.]*\\.)?([^']+)'/", $e->getMessage(), $m ) === 1 ? $m[1] : null;
+		return in_array( $e->duplicateKey(), array( 'PRIMARY', 'post_id' ), true );
 	}
 
 	private function resolve_unique_column( string $collection, string $key ): ?string {

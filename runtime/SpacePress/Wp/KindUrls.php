@@ -756,7 +756,7 @@ final class KindUrls {
 				if ( isset( $spec['columns']['createdAt']['access']['read'] ) || isset( $spec['columns']['status']['access']['read'] ) ) {
 					return false;
 				}
-				if ( ! self::site_is_utc() || 'published' !== ( $row['status'] ?? null ) ) {
+				if ( ! WpPostStore::is_utc_site() || 'published' !== ( $row['status'] ?? null ) ) {
 					return false;
 				}
 				$raw_date = $row['createdAt'] ?? null;
@@ -782,16 +782,6 @@ final class KindUrls {
 		}
 
 		return '/' . implode( '/', $parts );
-	}
-
-	/** True when the site's WordPress timezone is strictly UTC so `post_date` and `post_date_gmt` share calendar dates. */
-	private static function site_is_utc(): bool {
-		$tz = (string) get_option( 'timezone_string', '' );
-		if ( '' !== $tz ) {
-			return in_array( $tz, array( 'UTC', 'Etc/UTC' ), true );
-		}
-
-		return 0.0 === (float) get_option( 'gmt_offset', 0 );
 	}
 
 	/** `post_type_link`: the item's URL from its kind's pattern. */

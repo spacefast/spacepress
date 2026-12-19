@@ -21,6 +21,8 @@ use SpacePress\Store;
  */
 final class WpUserStore implements Store {
 
+	use ConnectionStore;
+
 	public function readGuards( string $collection, \SpacePress\Viewer $viewer, bool $forSelect = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return array();
 	}
@@ -186,17 +188,28 @@ final class WpUserStore implements Store {
 
 	/** Recompute stored `sp_role` for all existing users and record the current mapping version. */
 	public static function syncAllRoles(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		foreach ( get_users(
+		self::each_user(
+			static function ( int $id ): void {
+				if ( ! self::syncRole( $id ) ) {
+					throw new \RuntimeException( 'Failed to synchronize sp_role for user #' . $id );
+				}
+			}
+		);
+		self::markRolesCurrent();
+	}
+
+	/** Run $fn for every user ID, priming user rows and usermeta in batches instead of two queries per user. */
+	private static function each_user( callable $fn ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match the file's callback parameter name.
+		$ids = get_users(
 			array(
 				'fields' => 'ID',
 				'number' => -1,
 			)
-		) as $id ) {
-			if ( ! self::syncRole( (int) $id ) ) {
-				throw new \RuntimeException( 'Failed to synchronize sp_role for user #' . (int) $id );
-			}
+		);
+		foreach ( array_chunk( array_map( 'intval', $ids ), 500 ) as $chunk ) {
+			cache_users( $chunk );
+			array_walk( $chunk, static fn ( int $id ) => $fn( $id ) );
 		}
-		self::markRolesCurrent();
 	}
 
 	/** Keep `sp_role` current: role changes, capability edits, new users; backfill on activation. */
@@ -215,29 +228,11 @@ final class WpUserStore implements Store {
 		};
 		add_action( 'added_user_meta', $onMeta, 10, 3 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		add_action( 'updated_user_meta', $onMeta, 10, 3 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		add_action(
-			'deleted_user_meta',
-			static function ( $metaIds, $userId, $key ) use ( $sync ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				if ( str_ends_with( (string) $key, 'capabilities' ) ) {
-					/* phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name. */ $sync( $userId ); // remove_all_caps()
-				}
-			},
-			10,
-			3
-		);
+		add_action( 'deleted_user_meta', $onMeta, 10, 3 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- remove_all_caps().
 		// A role definition changed (add_cap/remove_cap on a role, add_role/remove_role): every user's
-		// ladder role may have moved.
-		$roles    = wp_roles()->role_key;
-		$everyone = static function () use ( $sync ): void {
-			foreach ( get_users(
-				array(
-					'fields' => 'ID',
-					'number' => -1,
-				)
-			) as $id ) {
-				$sync( $id );
-			}
-		};
+		// ladder role may have moved. WP_Roles::$role_key, without building WP_Roles before core does.
+		$roles    = $GLOBALS['wpdb']->get_blog_prefix() . 'user_roles';
+		$everyone = static fn () => self::each_user( $sync );
 		add_action( "update_option_$roles", $everyone );
 	}
 
@@ -341,30 +336,18 @@ final class WpUserStore implements Store {
 				'role' === $col => new ColumnRef( $role, $meta( self::ROLE_META ), '', 'scalar' ),
 				'guest' === $col => new ColumnRef( "CASE WHEN {j}.meta_value LIKE '%\"sp_guest\"%' THEN 1 ELSE 0 END", $meta( $capabilities ), '', 'scalar' ),
 				'passwordHash' === $col => new ColumnRef( 'NULL', '', '', 'scalar' ),
-				'suspendedAt' === $col => $this->identity_table( $status )
+				'suspendedAt' === $col => $this->db->hasTable( $status )
 					? new ColumnRef( "CASE WHEN {j}.status IN ('suspended','deletion_requested','deleted') THEN '1970-01-01T00:00:00.000Z' END", "LEFT JOIN `$status` {j} ON {j}.wp_user_id = {a}.ID", '', 'scalar' )
 					: new ColumnRef( 'NULL', '', '', 'scalar' ),
-				'integer' === $def['type'], 'media' === $def['type'] => new ColumnRef( $v, $meta( self::META . $col ), "CAST($v AS SIGNED)", 'scalar' ),
-				'real' === $def['type'] => new ColumnRef( $v, $meta( self::META . $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
-				// SCF's own forms where its user-form fields edit the value (as on posts, §3.5.1):
-				// multiple selects are PHP-serialized arrays, booleans '1'/'0', numbers numeric text.
-				'select' === $def['type'] => new ColumnRef( $v, $meta( self::META . $col ), '{j}.meta_value', 'serialized-list' ),
-				'integer' === $def['type'], 'media' === $def['type'] => new ColumnRef( $v, $meta( self::META . $col ), "CAST($v AS SIGNED)", 'scalar' ),
-				'real' === $def['type'] => new ColumnRef( $v, $meta( self::META . $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
-				'boolean' === $def['type'] => new ColumnRef( $v, $meta( self::META . $col ), $v, 'scalar' ),
-				// SCF's date/time pickers keep 'Y-m-d H:i:s' (UTC) and 'Ymd', as on posts (§3.5.1).
-				'timestamp' === $def['type'] => new ColumnRef( "CONCAT(REPLACE($v, ' ', 'T'), '.000Z')", $meta( self::META . $col ), $v, 'scalar' ),
-				'date' === $def['type'] => new ColumnRef( $this->dialect->isoDate( $v ), $meta( self::META . $col ), $v, 'scalar' ),
-				// Structured columns keep their storage form (§3.4), as custom tables do; no SCF field edits them.
-				default => new ColumnRef( $v, $meta( self::META . $col ), ColumnRef::kindFor( $def['type'] ) === 'scalar' ? $v : '', ColumnRef::kindFor( $def['type'] ) ),
+				// SCF's own forms where its user-form fields edit the value (as on posts, §3.5.1): multiple
+				// selects are PHP-serialized arrays, booleans '1'/'0', numbers numeric text. Structured
+				// columns keep their storage form (§3.4), as custom tables do; no SCF field edits them.
+				default => Scf::metaRef( $def['type'], $meta( self::META . $col ), $this->dialect )
+					?? new ColumnRef( $v, $meta( self::META . $col ), ColumnRef::kindFor( $def['type'] ) === 'scalar' ? $v : '', ColumnRef::kindFor( $def['type'] ) ),
 			};
 		}
 
 		return new Source( '`' . $wpdb->users . '`', '', $refs );
-	}
-
-	private function identity_table( string $table ): bool {
-		return $this->db->hasTable( $table );
 	}
 
 	public function select( string $collection, array $q ): array {
@@ -454,14 +437,7 @@ final class WpUserStore implements Store {
 	 */
 	public static function deleteUser( Connection $db, int $id ): void {
 		require_once ABSPATH . 'wp-admin/includes/user.php';
-		$posts = array_map( 'intval', array_column( $db->run( 'SELECT ID FROM `' . $db->wpdb()->posts . '` WHERE post_author = ?', array( $id ) ), 'ID' ) );
-		if ( array() !== $posts ) {
-			$db->run( 'UPDATE `' . $db->wpdb()->posts . '` SET post_author = 0 WHERE post_author = ?', array( $id ) );
-			foreach ( $posts as $post ) {
-				$db->touchPost( $post );
-				clean_post_cache( $post );
-			}
-		}
+		self::reassignPosts( $db, $id, 0 );
 		$db->core( static fn () => wp_delete_user( $id ) );
 	}
 
@@ -532,22 +508,6 @@ final class WpUserStore implements Store {
 	}
 
 	// ================================================================ the rest is shared with the custom-table store
-
-	public function transaction( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		return $this->db->transaction( $fn );
-	}
-
-	public function afterCommit( callable $fn ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		$this->db->afterCommit( $fn );
-	}
-
-	public function applySystemStatements( array $statements ): void {
-		$this->tables->applySystemStatements( $statements );
-	}
-
-	public function dialect(): Dialect {
-		return $this->dialect;
-	}
 
 	public function globalRead( string $name ): ?array {
 		return $this->tables->globalRead( $name );

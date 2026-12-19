@@ -130,7 +130,7 @@ final class WpMedia implements Media {
 			if ( ! isset( $meta['width'], $meta['height'] ) ) {
 				return $src;
 			}
-			$image = $cdn->size( (int) $meta['width'], (int) $meta['height'], $size, self::focalOf( $id ) );
+			$image = $cdn->size( (int) $meta['width'], (int) $meta['height'], $size, self::focal( $id ) );
 			return array( $image['url'], $image['width'], $image['height'], $image['width'] !== (int) $meta['width'] || $image['height'] !== (int) $meta['height'] );
 		};
 		add_filter( 'image_downsize', self::$image_downsize_cb, 10, 3 );
@@ -141,7 +141,7 @@ final class WpMedia implements Media {
 					return $sources;
 				}
 				$cdn = ImageCdn::for_attachment( (int) $id, native_only: true );
-				return $cdn ? $cdn->focal_sources( $sources, $src, $dimensions, $meta, self::focalOf( (int) $id ) ) : $sources;
+				return $cdn ? $cdn->focal_sources( $sources, $src, $dimensions, $meta, self::focal( (int) $id ) ) : $sources;
 			},
 			10,
 			5
@@ -234,9 +234,20 @@ final class WpMedia implements Media {
 			$previous[ 'sp_' . $name ] ??= array( 'file' => $file );
 		}
 		unset( self::$replaced[ $id ] );
-		$connection = Runtime::plugin()?->connection();
-		$dir        = dirname( (string) get_attached_file( $id ) );
-		foreach ( self::render( $id, $meta, self::focalOf( $id ), $which ) as $name => $size ) {
+
+		return self::apply_renditions( $id, $meta, self::render( $id, $meta, self::focal( $id ), $which ), $previous, Runtime::plugin()?->connection() );
+	}
+
+	/**
+	 * Put freshly rendered sizes into $meta: each new file is removed if the transaction rolls back,
+	 * and each rendition it replaces (in $previous, keyed by core size name) is removed after commit,
+	 * at once when there is no connection.
+	 *
+	 * @param array<string, ?array> $fresh what render() returned
+	 */
+	private static function apply_renditions( int $id, array $meta, array $fresh, array $previous, ?Connection $connection ): array {
+		$dir = dirname( (string) get_attached_file( $id ) );
+		foreach ( $fresh as $name => $size ) {
 			if ( null !== $size ) {
 				$new = $dir . '/' . $size['file'];
 				$connection?->onRollback( static fn () => @unlink( $new ) );
@@ -270,7 +281,9 @@ final class WpMedia implements Media {
 		if ( ! is_file( $file ) || ! Images::resizable( $file, $mime ) ) {
 			return array();
 		}
-		$out = array();
+		$info = pathinfo( $file );
+		$base = $info['dirname'] . '/' . $info['filename'] . '-sp_';
+		$out  = array();
 		foreach ( self::sizes() as $name => $size ) {
 			$cover = ( $size['fit'] ?? 'inside' ) === 'cover';
 			if ( null !== $which && ! $which( (string) $name, $cover ) ) {
@@ -283,8 +296,7 @@ final class WpMedia implements Media {
 			}
 			[, , $x, $y, $w, $h, $sw, $sh] = $dims;
 			$editor                        = wp_get_image_editor( $file );
-			$info                          = pathinfo( $file );
-			$dest                          = $info['dirname'] . '/' . $info['filename'] . '-sp_' . $name . '-' . bin2hex( random_bytes( 4 ) ) . '.' . $info['extension'];
+			$dest                          = $base . $name . '-' . bin2hex( random_bytes( 4 ) ) . '.' . $info['extension'];
 			$saved                         = is_wp_error( $editor ) ? $editor : $editor->crop( $x, $y, $sw, $sh, $w, $h );
 			$saved                         = is_wp_error( $saved ) ? $saved : $editor->save( $dest );
 			if ( is_wp_error( $saved ) ) {
@@ -305,11 +317,11 @@ final class WpMedia implements Media {
 
 	/** The attachment's focal point, or null (core REST's `sp_focal`). */
 	public static function focal( int $id ): ?array {
-		return self::focalOf( $id );
+		return self::decode_focal( get_post_meta( $id, self::FOCAL, true ) );
 	}
 
-	private static function focalOf( int $id ): ?array {
-		$raw   = get_post_meta( $id, self::FOCAL, true );
+	/** A stored `_sp_focal` value as {x, y}, or null. */
+	private static function decode_focal( mixed $raw ): ?array {
 		$focal = is_string( $raw ) && '' !== $raw ? json_decode( $raw, true ) : null;
 
 		return is_array( $focal ) && isset( $focal['x'], $focal['y'] ) ? array(
@@ -364,7 +376,8 @@ final class WpMedia implements Media {
 				|| (bool) apply_filters( 'wp_unique_post_slug_is_bad_attachment_slug', false, $slug );
 			$wpdb    = $this->db->wpdb();
 			$pid     = (int) $post_id;
-			if ( ! $bad_raw && $this->db->run( "SELECT 1 FROM `{$wpdb->posts}` WHERE post_name = ? AND ID <> ? LIMIT 1", array( $slug, $pid ) ) === array() ) {
+			$free    = fn ( string $s ): bool => $this->db->run( "SELECT 1 FROM `{$wpdb->posts}` WHERE post_name = ? AND ID <> ? LIMIT 1", array( $s, $pid ) ) === array();
+			if ( ! $bad_raw && $free( $slug ) ) {
 				return $slug;
 			}
 			$base = function_exists( 'wp_truncate_slug' )
@@ -372,16 +385,19 @@ final class WpMedia implements Media {
 				: ( function_exists( '_truncate_post_slug' ) ? _truncate_post_slug( $slug, 191 ) : mb_substr( $slug, 0, 191 ) );
 			for ( $attempt = 0; $attempt < 8; $attempt++ ) {
 				$candidate = $base . '-' . bin2hex( random_bytes( 4 ) );
-				if ( $this->db->run( "SELECT 1 FROM `{$wpdb->posts}` WHERE post_name = ? AND ID <> ? LIMIT 1", array( $candidate, $pid ) ) === array() ) {
+				if ( $free( $candidate ) ) {
 					return $candidate;
 				}
 			}
 
 			return null;
 		};
-		add_filter( 'pre_wp_unique_post_slug', $unique_slug, PHP_INT_MAX, 5 );
-		try {
-			$id = $this->db->core(
+		$id          = Hooks::with(
+			'pre_wp_unique_post_slug',
+			$unique_slug,
+			PHP_INT_MAX,
+			5,
+			fn () => $this->db->core(
 				static fn () => wp_insert_attachment(
 					array(
 						'post_mime_type' => (string) $moved['type'],
@@ -393,10 +409,8 @@ final class WpMedia implements Media {
 					0,
 					true
 				)
-			);
-		} finally {
-			remove_filter( 'pre_wp_unique_post_slug', $unique_slug, PHP_INT_MAX );
-		}
+			)
+		);
 		if ( $id instanceof \WP_Error ) {
 			throw new \RuntimeException( 'wp_insert_attachment failed: ' . $id->get_error_message() );
 		}
@@ -440,19 +454,18 @@ final class WpMedia implements Media {
 		if ( array() === $ids ) {
 			return array();
 		}
-		if ( ! $this->db->inTransaction() ) {
+		$in_tx = $this->db->inTransaction();
+		if ( ! $in_tx ) {
 			// row() uses core attachment and metadata APIs. Warm both caches in bulk.
 			_prime_post_caches( $ids, false, true );
-
-			return array_map( fn ( int $id ): array => $this->row( $id ), $ids );
 		}
-		if ( has_filter( 'get_post_metadata' ) || has_filter( 'default_post_metadata' ) || has_filter( 'wp_get_attachment_metadata' ) || has_filter( 'image_get_intermediate_size' ) ) {
+		if ( ! $in_tx || has_filter( 'get_post_metadata' ) || has_filter( 'default_post_metadata' ) || has_filter( 'wp_get_attachment_metadata' ) || has_filter( 'image_get_intermediate_size' ) ) {
 			return array_map( fn ( int $id ): array => $this->row( $id ), $ids );
 		}
 		// Inside a transaction, avoid polluting WP's object cache with uncommitted reads while
 		// still batch-fetching wp_posts + wp_postmeta in 2 queries instead of 2N+1 per-row calls.
 		$wpdb  = $this->db->wpdb();
-		$in    = implode( ', ', array_fill( 0, count( $ids ), '?' ) );
+		$in    = Sql::placeholders( $ids );
 		$posts = array();
 		foreach ( $this->db->run( "SELECT * FROM `{$wpdb->posts}` WHERE ID IN ($in)", $ids ) as $post_row ) {
 			$posts[ (int) $post_row['ID'] ] = new \WP_Post( (object) $post_row );
@@ -462,9 +475,15 @@ final class WpMedia implements Media {
 			$meta[ (int) $meta_row['post_id'] ][ (string) $meta_row['meta_key'] ][] = $meta_row['meta_value'];
 		}
 		$uploads = wp_get_upload_dir();
-		$out     = array();
+		// Sizes may be built from the metadata directly when nothing could change what core returns.
+		$direct_resize = ! Uploads::active()
+			&& ! self::has_external_image_downsize()
+			&& ! has_filter( 'image_get_intermediate_size' )
+			&& ! has_filter( 'wp_get_attachment_image_src' )
+			&& ! has_filter( 'editor_max_image_size' );
+		$out           = array();
 		foreach ( $ids as $id ) {
-			$out[] = $this->row( $id, $posts[ $id ] ?? null, $meta[ $id ] ?? array(), $uploads );
+			$out[] = $this->row( $id, $posts[ $id ] ?? null, $meta[ $id ] ?? array(), $uploads, $direct_resize );
 		}
 
 		return $out;
@@ -478,7 +497,7 @@ final class WpMedia implements Media {
 		if ( array_key_exists( 'alt', $patch ) ) {
 			null === $patch['alt'] ? delete_post_meta( $id, '_wp_attachment_image_alt' ) : update_post_meta( $id, '_wp_attachment_image_alt', wp_slash( $patch['alt'] ) );
 		}
-		if ( array_key_exists( 'focal', $patch ) && $patch['focal'] !== self::focalOf( $id ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+		if ( array_key_exists( 'focal', $patch ) && $patch['focal'] !== self::focal( $id ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 			null === $patch['focal'] ? delete_post_meta( $id, self::FOCAL ) : update_post_meta( $id, self::FOCAL, wp_slash( (string) \SpacePress\Js::jsonStringify( $patch['focal'] ) ) );
 			$meta = wp_get_attachment_metadata( $id );
 			if ( is_array( $meta ) && isset( $meta['width'], $meta['height'] ) && ! ImageCdn::active( $id ) ) {
@@ -486,22 +505,7 @@ final class WpMedia implements Media {
 				// Cover sizes follow the focal point; sizes configured after the upload are filled in.
 				self::$failed = array();
 				$fresh        = self::render( $id, $meta, $patch['focal'], static fn ( string $name, bool $cover ) => $cover || ! isset( $meta['sizes'][ 'sp_' . $name ] ) );
-				$dir          = dirname( (string) get_attached_file( $id ) );
-				foreach ( $fresh as $name => $size ) {
-					if ( null !== $size ) {
-						$new = $dir . '/' . $size['file'];
-						$this->db->onRollback( static fn () => @unlink( $new ) );
-					}
-					if ( isset( $meta['sizes'][ 'sp_' . $name ] ) ) {
-						$old = $dir . '/' . $meta['sizes'][ 'sp_' . $name ]['file'];
-						$this->db->afterCommit( static fn () => @unlink( $old ) );
-					}
-					if ( null === $size ) {
-						unset( $meta['sizes'][ 'sp_' . $name ] );
-					} else {
-						$meta['sizes'][ 'sp_' . $name ] = $size;
-					}
-				}
+				$meta         = self::apply_renditions( $id, $meta, $fresh, $meta['sizes'] ?? array(), $this->db );
 				self::requireRendered();
 				wp_update_attachment_metadata( $id, $meta );
 			}
@@ -538,8 +542,9 @@ final class WpMedia implements Media {
 	 *
 	 * @param ?array<string, list<mixed>> $prefetched_meta
 	 * @param ?array<string, mixed>       $uploads
+	 * @param bool                        $direct_resize sizes come from the prefetched metadata, not wp_get_attachment_image_src()
 	 */
-	private function row( int $id, ?\WP_Post $prefetched_post = null, ?array $prefetched_meta = null, ?array $uploads = null ): array {
+	private function row( int $id, ?\WP_Post $prefetched_post = null, ?array $prefetched_meta = null, ?array $uploads = null, bool $direct_resize = false ): array {
 		if ( null !== $prefetched_meta ) {
 			$post       = $prefetched_post;
 			$meta_first = static fn ( string $key ): mixed => isset( $prefetched_meta[ $key ][0] ) ? maybe_unserialize( $prefetched_meta[ $key ][0] ) : '';
@@ -547,14 +552,7 @@ final class WpMedia implements Media {
 			$meta       = is_array( $raw_meta ) ? $raw_meta : array();
 			$alt        = $meta_first( '_wp_attachment_image_alt' );
 			$rel        = (string) $meta_first( '_wp_attached_file' );
-			$focal_raw  = $meta_first( self::FOCAL );
-			$focal_dec  = is_string( $focal_raw ) && '' !== $focal_raw ? json_decode( $focal_raw, true ) : null;
-			$focal      = is_array( $focal_dec ) && isset( $focal_dec['x'], $focal_dec['y'] )
-				? array(
-					'x' => $focal_dec['x'],
-					'y' => $focal_dec['y'],
-				)
-				: null;
+			$focal      = self::decode_focal( $meta_first( self::FOCAL ) );
 			$file       = $rel;
 			if ( '' !== $file && ! str_starts_with( $file, '/' ) && ! preg_match( '|^.:\\\\|', $file ) && is_string( $uploads['basedir'] ?? null ) && '' !== $uploads['basedir'] ) {
 				$file = $uploads['basedir'] . '/' . $file;
@@ -585,7 +583,7 @@ final class WpMedia implements Media {
 			$meta  = wp_get_attachment_metadata( $id ) ?: array(); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 			$file  = (string) get_attached_file( $id, true );
 			$alt   = get_post_meta( $id, '_wp_attachment_image_alt', true );
-			$focal = self::focalOf( $id );
+			$focal = self::focal( $id );
 			$rel   = (string) get_post_meta( $id, '_wp_attached_file', true );
 			$url   = (string) wp_get_attachment_url( $id );
 		}
@@ -594,13 +592,7 @@ final class WpMedia implements Media {
 		$animated = 'image/gif' === $mime && ! ( Uploads::active() ? ( $object['resizable'] ?? false ) : Images::resizable( $file, $mime ) );
 		$sizes    = array();
 		if ( isset( $meta['width'], $meta['height'] ) && in_array( $mime, Images::RESIZABLE, true ) && ! $animated ) {
-			$cdn           = ImageCdn::for_attachment( $id, $url );
-			$direct_resize = null !== $prefetched_meta
-				&& ! Uploads::active()
-				&& ! self::has_external_image_downsize()
-				&& ! has_filter( 'image_get_intermediate_size' )
-				&& ! has_filter( 'wp_get_attachment_image_src' )
-				&& ! has_filter( 'editor_max_image_size' );
+			$cdn = ImageCdn::for_attachment( $id, $url );
 			foreach ( self::sizes() as $name => $size ) {
 				if ( $cdn ) {
 					$sizes[ $name ] = $cdn->size( (int) $meta['width'], (int) $meta['height'], $size, $focal );
@@ -629,7 +621,7 @@ final class WpMedia implements Media {
 		return array(
 			'id'        => $id,
 			'url'       => $url,
-			'mime'      => (string) $post?->post_mime_type,
+			'mime'      => $mime,
 			'size'      => (int) ( $meta['filesize'] ?? ( $object['size'] ?? null ) ?? ( is_file( $file ) ? filesize( $file ) : 0 ) ),
 			'width'     => isset( $meta['width'] ) ? (int) $meta['width'] : null,
 			'height'    => isset( $meta['height'] ) ? (int) $meta['height'] : null,

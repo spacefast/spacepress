@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
+use SpacePress\ColumnRef;
+use SpacePress\Dialect;
 use SpacePress\HttpError;
 use SpacePress\Js;
 use SpacePress\Schema;
@@ -582,6 +584,25 @@ final class Scf {
 	/** SCF unformatted value → storage form. */
 	public static function toStorage( array $def, mixed $raw, string $key ): int|float|string|null { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return Schema::store( $def, self::fromScf( $def, $raw, $key ) );
+	}
+
+	/**
+	 * How post, term and user meta stores read an SCF meta value of $type, with the meta row joined
+	 * as `{j}` by $join; null for a type each store maps itself. SCF's date/time pickers keep
+	 * 'Y-m-d H:i:s' (UTC) and 'Ymd', and a multiple select is a PHP-serialized array (§3.5.1).
+	 */
+	public static function metaRef( string $type, string $join, Dialect $dialect ): ?ColumnRef { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match the class's camelCase API.
+		$v = "NULLIF({j}.meta_value, '')";
+
+		return match ( $type ) {
+			'integer', 'media' => new ColumnRef( $v, $join, "CAST($v AS SIGNED)", 'scalar' ),
+			'real' => new ColumnRef( $v, $join, "CAST($v AS DECIMAL(30,10))", 'scalar' ),
+			'timestamp' => new ColumnRef( "CONCAT(REPLACE($v, ' ', 'T'), '.000Z')", $join, $v, 'scalar' ),
+			'date' => new ColumnRef( $dialect->isoDate( $v ), $join, $v, 'scalar' ),
+			'json' => new ColumnRef( $v, $join, '', 'json' ),
+			'select' => new ColumnRef( $v, $join, '{j}.meta_value', 'serialized-list' ),
+			default => null,
+		};
 	}
 
 	/** Storage form → the string SCF keeps in a scalar meta row (unique checks compare against it). */

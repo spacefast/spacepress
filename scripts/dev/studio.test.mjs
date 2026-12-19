@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, symlink, write
 import { tmpdir } from 'node:os';
 import { delimiter, join, sep } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { buildTimeout, setupSite, updateStudioSqlite, studioJson, studioPassword, ownedState, publishPlugins, pluginPrints, sourceDigest, watchSources, lock, siteAddress, listenAddress, addressPhp, withAddressLine, settingsOffset, forward, wordpressVersion, requireWordPress, detachedReport, migrationHistory, DEV_PLUGIN } from './studio.mjs';
+import { buildTimeout, retryWhileBuildLocked, setupSite, updateStudioSqlite, studioJson, studioPassword, ownedState, publishPlugins, pluginPrints, sourceDigest, watchSources, lock, siteAddress, listenAddress, addressPhp, withAddressLine, settingsOffset, forward, wordpressVersion, requireWordPress, detachedReport, migrationHistory, DEV_PLUGIN } from './studio.mjs';
 import { liveUpdates } from './live.mjs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { viteAddress, launcherMap, FRONTEND_PLUGIN } from './frontend.mjs';
@@ -1034,4 +1034,33 @@ test('dir "." ignores root _generated and dist while tracking root app page.md, 
   // migrationHistory reads _generated/migrations/ directly at project root.
   const history = await migrationHistory(project);
   assert.deepEqual(Object.keys(history), ['20261121120000_000001_init/ops.json']);
+});
+
+test('a rebuild waits for a build lock held by another build', async () => {
+  const locked = () => new Error('Failed (1): build\nerror: couldn\'t write wp-content: cannot acquire build lock /app/sp/.wp-plugins.build.lock: File exists (os error 17)');
+  let calls = 0;
+  const revision = await retryWhileBuildLocked(async () => {
+    calls += 1;
+    if (calls < 3) throw locked();
+    return 'revision';
+  }, { wait: 1 });
+  assert.equal(revision, 'revision');
+  assert.equal(calls, 3);
+
+  calls = 0;
+  await assert.rejects(retryWhileBuildLocked(async () => { calls += 1; throw locked(); }, { wait: 5, limit: 20 }), /cannot acquire build lock/);
+  assert.ok(calls >= 2 && calls <= 5, `${calls} attempts in 20 ms`);
+
+  calls = 0;
+  await assert.rejects(retryWhileBuildLocked(async () => { calls += 1; throw locked(); }, { wait: 1, stopped: () => true }), /cannot acquire build lock/);
+  assert.equal(calls, 1, 'a stopping watcher does not wait');
+
+  calls = 0;
+  let checks = 0;
+  await assert.rejects(retryWhileBuildLocked(async () => { calls += 1; throw locked(); }, { wait: 1, stopped: () => (checks += 1) > 1 }), /cannot acquire build lock/);
+  assert.equal(calls, 1, 'a stop that arrives during the wait admits no further attempt');
+
+  calls = 0;
+  await assert.rejects(retryWhileBuildLocked(async () => { calls += 1; throw new Error('Failed (1): build\nerror[SP0001]: unknown field'); }, { wait: 1 }), /unknown field/);
+  assert.equal(calls, 1, 'a compile error is not retried');
 });

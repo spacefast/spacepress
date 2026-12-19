@@ -960,6 +960,21 @@ async function exportSite(content, seed) {
 }
 
 // Node schedules an overflowing timer after one millisecond.
+// A `spacepress build` run by hand writes to the same output and holds the project's build lock
+// meanwhile. A rebuild that finds the lock held waits for it, up to `limit` ms, instead of failing.
+export async function retryWhileBuildLocked(run, { wait = 250, limit = 60000, stopped = () => false } = {}) {
+  const deadline = Date.now() + limit;
+  for (;;) {
+    try { return await run(); }
+    catch (error) {
+      if (!/cannot acquire build lock/.test(error.message) || stopped() || Date.now() + wait > deadline) throw error;
+      await new Promise((resolveWait) => setTimeout(resolveWait, wait));
+      // A stop that arrives during the wait admits no further attempt.
+      if (stopped()) throw error;
+    }
+  }
+}
+
 export function buildTimeout(value) {
   if (value === undefined) return 300_000;
   if (!/^[0-9]+$/.test(value) || Number(value) < 1 || Number(value) > 2_147_483_647) {
@@ -1127,7 +1142,12 @@ async function main() {
     await rm(diagnosticPath, { force: true });
     try {
       // While Vite serves the browser entries, the compiler leaves their built bundle alone.
-      await execute(first, args, { timeout, log: true, env: frontend?.serving ? { ...studioEnv, SP_DEV_SERVES_FRONTEND: '1' } : studioEnv });
+      // Retry only the compiler call. A build denied the lock writes no migration, so the history
+      // check above stays valid for each attempt.
+      await retryWhileBuildLocked(
+        () => execute(first, args, { timeout, log: true, env: frontend?.serving ? { ...studioEnv, SP_DEV_SERVES_FRONTEND: '1' } : studioEnv }),
+        { stopped: () => stopping },
+      );
     } catch (error) {
       error.diagnostics = (await json(diagnosticPath).catch(() => null))?.diagnostics;
       throw error;

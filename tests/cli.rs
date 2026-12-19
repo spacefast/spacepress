@@ -4191,3 +4191,28 @@ fn dev_status_reports_the_failed_build_of_the_process_that_is_watching() {
         text(&sync.stderr)
     );
 }
+
+/// A build that finds the project's build lock held fails before it writes the migration ledger.
+/// A retry after the lock clears then starts from the same history as the denied attempt.
+#[test]
+fn a_build_denied_the_build_lock_writes_no_migration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = scaffold(tmp.path());
+    let ledger = project.join("sp/_generated/migrations");
+    assert!(!ledger.exists());
+    let held = project.join("sp/.wp-plugins.build.lock");
+    std::fs::write(&held, "").unwrap();
+    let denied = first().arg("build").arg(&project).output().unwrap();
+    assert_ne!(denied.status.code(), Some(0));
+    assert!(
+        text(&denied.stderr).contains("cannot acquire build lock"),
+        "{}",
+        text(&denied.stderr)
+    );
+    assert!(!ledger.exists(), "a denied build wrote the migration ledger");
+
+    std::fs::remove_file(&held).unwrap();
+    let built = first().arg("build").arg(&project).output().unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", text(&built.stderr));
+    assert!(ledger.is_dir() && !held.exists());
+}

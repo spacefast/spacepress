@@ -381,7 +381,41 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
 }
 
 /// Stage the complete artifact, publish it, then persist the sole dependency lock.
-pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std::io::Result<PathBuf> {
+/// A held build lock: a file made with `create_new`, removed on drop.
+pub(super) struct BuildLock(PathBuf, std::fs::File);
+
+impl Drop for BuildLock {
+    fn drop(&mut self) {
+        let _ = self.1.sync_all();
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn build_lock(path: PathBuf) -> std::io::Result<BuildLock> {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| std::io::Error::other(format!("cannot acquire build lock {}: {e}", path.display())))?;
+    Ok(BuildLock(path, file))
+}
+
+/// Takes the project's build lock. A build holds it from before it writes migrations until it
+/// publishes wp-content, so a build that finds it held changes nothing. The lock lives in the
+/// SpacePress root, which no output may contain, so publication never renames it away.
+pub(super) fn lock_project(project: &Path, layout: &layout::Layout) -> std::io::Result<BuildLock> {
+    let root = layout.root_path(project);
+    std::fs::create_dir_all(&root)?;
+    build_lock(root.join(".wp-plugins.build.lock"))
+}
+
+/// Publishes wp-content. The caller holds the project's build lock (`lock_project`).
+pub(super) fn emit_wp_content(
+    project: &Path,
+    root: &Path,
+    built: &Built,
+    _project_lock: &BuildLock,
+) -> std::io::Result<PathBuf> {
     let empty = wp_plugins::Config { plugins: Vec::new() };
     let config = built.plugins.as_ref().unwrap_or(&empty);
     let plan = wp_plugins::resolve(
@@ -407,28 +441,11 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
             "wp-content output cannot contain the project or its dependency lock",
         ));
     }
-    struct Guard(PathBuf, std::fs::File);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            let _ = self.1.sync_all();
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-    fn guard(path: PathBuf) -> std::io::Result<Guard> {
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| std::io::Error::other(format!("cannot acquire build lock {}: {e}", path.display())))?;
-        Ok(Guard(path, file))
-    }
     let lock = project.join(built.layout.wp_plugins_lock());
     std::fs::create_dir_all(lock.parent().unwrap())?;
-    // Serialize the project lockfile and publication to a shared output root. The guard lives in
-    // the SpacePress root, which no output may contain (checked above), so publication never renames it
-    // away while a build holds it.
-    let _project_guard = guard(built.layout.root_path(project).join(".wp-plugins.build.lock"))?;
-    let _output_guard = guard(parent.join(format!(
+    // The project lock serializes the project lockfile. This one serializes publication to an
+    // output root that other projects can share.
+    let _output_guard = build_lock(parent.join(format!(
         ".{}.spacepress-build.lock",
         root.file_name().unwrap().to_string_lossy()
     )))?;
@@ -935,6 +952,13 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         }
     }
 
+    let project_lock = match lock_project(&project, &built.layout) {
+        Ok(lock) => lock,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(1);
+        }
+    };
     if let Err(e) = emit_project(&project, &built) {
         eprintln!("error: couldn't write migrations or the client: {e}");
         return ExitCode::from(1);
@@ -954,7 +978,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         .out
         .clone()
         .unwrap_or_else(|| project.join(built.layout.wp_content()));
-    let out = match emit_wp_content(&project, &root, &built) {
+    let out = match emit_wp_content(&project, &root, &built, &project_lock) {
         Ok(directory) => directory,
         Err(error) => {
             // Some I/O errors display as an empty string; their debug form still names the cause.

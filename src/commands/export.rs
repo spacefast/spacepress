@@ -173,10 +173,13 @@ fn run(flags: Flags) -> Result<(), String> {
             (site, credential, None)
         }
         None => {
+            let project_lock = super::build::lock_project(&project, layout).map_err(|e| e.to_string())?;
             super::build::emit_project(&project, &built)
                 .map_err(|e| format!("couldn't write {}: {e}", layout.generated()))?;
-            let content = super::build::emit_wp_content(&project, &project.join(layout.wp_content()), &built)
-                .map_err(|e| format!("couldn't write wp-content: {e}"))?;
+            let content =
+                super::build::emit_wp_content(&project, &project.join(layout.wp_content()), &built, &project_lock)
+                    .map_err(|e| format!("couldn't write wp-content: {e}"))?;
+            drop(project_lock);
             let seeds = crate::bundle::seed_records(&crate::loader::Disk, &project, &built.schema, true)
                 .map_err(|d| crate::diag::render(&d, &project).trim_end().to_string())?;
             let local = Local::start(&content, &seeds)?;

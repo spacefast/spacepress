@@ -529,7 +529,7 @@ pub(crate) fn parse_unicode_range(value: Option<&Value>, what: &str) -> Result<O
         (1..=6).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit() || (wild && c == '?'))
     };
     let mut parts = Vec::new();
-    for part in raw.split(',') {
+    for part in raw.split(',').filter(|part| !part.trim().is_empty()) {
         let part = part.trim().to_ascii_uppercase();
         let ok = part.strip_prefix("U+").is_some_and(|body| match body.split_once('-') {
             Some((lo, hi)) => point(lo, false) && point(hi, false),
@@ -544,6 +544,9 @@ pub(crate) fn parse_unicode_range(value: Option<&Value>, what: &str) -> Result<O
     }
     if raw.len() > 1024 {
         return Err(format!("{what} must be at most 1024 characters"));
+    }
+    if parts.is_empty() {
+        return Err(format!("{what} must list at least one code point"));
     }
     Ok(Some(parts.join(", ")))
 }
@@ -1180,7 +1183,7 @@ mod tests {
                 "bundle": [
                     "geist",
                     { "family": "Space Grotesk", "weights": [700, 400], "style": "italic" },
-                    { "family": "Brand", "src": "./assets/brand.woff2", "weight": "400 700", "preload": true, "unicodeRange": "u+0000-00ff,U+0131" }
+                    { "family": "Brand", "src": "./assets/brand.woff2", "weight": "400 700", "preload": true, "unicodeRange": "u+0000-00ff,U+0131," }
                 ]
             }
         }))
@@ -1232,7 +1235,7 @@ mod tests {
             ),
             (
                 json!({ "fonts": { "bundle": [{ "family": "B", "src": "./b.woff2", "unicodeRange": "" }] } }),
-                "must list code points",
+                "at least one code point",
             ),
             (
                 json!({ "fonts": { "bundle": [{ "family": "Geist", "unicodeRange": "U+0000-00FF" }] } }),

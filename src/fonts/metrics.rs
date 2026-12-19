@@ -78,14 +78,16 @@ impl Generic {
 
     /// The generic family a CSS font stack ends in, if it names one.
     pub fn of_stack(stack: &str) -> Option<Generic> {
-        stack.split(',').rev().find_map(|name| {
-            match name.trim().trim_matches(['"', '\'']).to_ascii_lowercase().as_str() {
+        let names: Vec<&str> = super::stack_families(stack).collect();
+        names
+            .into_iter()
+            .rev()
+            .find_map(|name| match name.to_ascii_lowercase().as_str() {
                 "monospace" | "ui-monospace" => Some(Generic::Mono),
                 "serif" | "ui-serif" => Some(Generic::Serif),
                 "sans-serif" | "ui-sans-serif" | "system-ui" => Some(Generic::Sans),
                 _ => None,
-            }
-        })
+            })
     }
 }
 
@@ -267,7 +269,8 @@ pub fn fallback_face(family: &str, metrics: &FaceMetrics, generic: Generic) -> S
         percent(size_adjust),
         percent(f64::from(metrics.ascent) / em),
         percent(f64::from(metrics.descent).abs() / em),
-        percent(f64::from(metrics.line_gap) / em),
+        // Browsers drop a negative override; a negative hhea lineGap acts as none.
+        percent(f64::from(metrics.line_gap.max(0)) / em),
     )
 }
 

@@ -959,7 +959,8 @@ downloads CDN fonts once and serves every face from the app plugin with
 to 24 MiB, with at most 4 MiB a file. A page downloads only the faces its text
 uses.
 
-- **No layout shift on swap.** For each bundled family, the build measures its
+- **No layout shift on swap.** For each bundled family that `sans`, `heading` or
+  `mono` names, the build measures its
   regular face and adds a `'<Family> Fallback'` face: Arial, Times New Roman or
   Courier New (or their metric-compatible Liberation and Croscore fonts),
   resized with `size-adjust`, `ascent-override`, `descent-override` and
@@ -976,9 +977,11 @@ uses.
   that the first screen needs. With any `preload: true`, SpacePress stops
   guessing a font to preload. A page's font preloads in `links` still print.
 - **Open Graph cards** load only the bundled faces, and fonts installed in the
-  WordPress Font Library, of families a card names in `font-family`. For a
-  family split into character subsets, they load the Basic Latin subset. The
-  default card uses `sans` and `heading`.
+  WordPress Font Library, of families a card names in `font-family` or `font`.
+  Glyphs those fonts lack come from the renderer's built-in Inter, so name a
+  symbol or script font in the card's stack if the card needs it. For a family
+  split into character subsets, cards load the Basic Latin subset. The default
+  card uses `sans` and `heading`.
 
 - **WordPress Global Styles.** A generated theme.json in the app plugin holds the palette, the font
   families, the radius sizes and the layout widths. It is merged into the theme layer, so the public

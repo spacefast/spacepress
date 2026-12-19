@@ -618,13 +618,13 @@ pub fn card_with_fonts(
     render_default_og_card_with_fonts(meta, style, &fonts).map(Some)
 }
 
-/// Every `fontFamily` value in a card's node tree.
+/// Every `fontFamily` and `font` (shorthand) value in a card's node tree.
 fn font_families<'a>(tree: &'a serde_json::Value, out: &mut Vec<&'a str>) {
     match tree {
         serde_json::Value::Object(map) => {
             for (key, value) in map {
                 match value {
-                    serde_json::Value::String(stack) if key == "fontFamily" => out.push(stack),
+                    serde_json::Value::String(stack) if key == "fontFamily" || key == "font" => out.push(stack),
                     _ => font_families(value, out),
                 }
             }
@@ -634,17 +634,17 @@ fn font_families<'a>(tree: &'a serde_json::Value, out: &mut Vec<&'a str>) {
     }
 }
 
-/// The faces of the families `stacks` name: the only bundled faces a card can draw with.
+/// The faces of the families `stacks` mention: the only bundled faces a card can draw with. A
+/// family counts when its name appears anywhere in a `font-family` or `font` value, so the shorthand
+/// (`700 64px Brand`) works and a family whose name contains another's loads both, which is harmless.
 fn named<'a>(fonts: &[CustomFont<'a>], stacks: &[&str]) -> Vec<CustomFont<'a>> {
+    let stacks: Vec<String> = stacks.iter().map(|s| s.to_ascii_lowercase()).collect();
     let mut total = 0usize;
     fonts
         .iter()
         .filter(|font| {
-            font.family.is_some_and(|family| {
-                stacks
-                    .iter()
-                    .any(|stack| crate::fonts::stack_families(stack).any(|f| f.eq_ignore_ascii_case(family)))
-            })
+            font.family
+                .is_some_and(|family| stacks.iter().any(|stack| stack.contains(&family.to_ascii_lowercase())))
         })
         .filter(|font| {
             let fits = total + font.bytes.len() <= crate::fonts::MAX_CARD_FONT_BYTES;
@@ -714,7 +714,7 @@ mod tests {
         .unwrap()
         .resolve();
         let source = r#"export default function Image(meta, style) {
-  return <div style={{ display: "flex", fontFamily: style.fonts.sans }}><span style={{ fontFamily: "'Code', monospace" }}>{meta.title}</span></div>;
+  return <div style={{ display: "flex", fontFamily: style.fonts.sans }}><span style={{ fontFamily: "'Code', monospace" }}>{meta.title}</span><p style={{ font: "700 64px Display" }}>!</p></div>;
 }"#;
         let tree = opengraph_tree(source, &Meta::default(), &style).unwrap();
         let mut stacks = Vec::new();
@@ -722,7 +722,7 @@ mod tests {
         fn families(chosen: Vec<CustomFont<'static>>) -> Vec<&'static str> {
             chosen.iter().map(|f| f.family.unwrap()).collect()
         }
-        assert_eq!(families(named(&fonts, &stacks)), ["Brand", "Brand", "Code"]);
+        assert_eq!(families(named(&fonts, &stacks)), ["Brand", "Brand", "Code", "Display"]);
         // The default card sets text in the sans and heading stacks only.
         assert_eq!(
             families(named(&fonts, &[style.sans.as_str(), style.heading.as_str()])),

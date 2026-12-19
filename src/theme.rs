@@ -123,8 +123,11 @@ pub fn local_font_faces(doc: &Value) -> Result<Vec<crate::style::FontBundleSpec>
                 _ => "normal".to_string(),
             };
             let weight = crate::style::parse_font_weight(face.get("fontWeight"), "sp/theme.json fontFace.fontWeight")?;
-            let unicode_range =
-                crate::style::parse_unicode_range(face.get("unicodeRange"), "sp/theme.json fontFace.unicodeRange")?;
+            // WordPress takes this value as written; one we can't read loads the face for all text,
+            // as before SpacePress carried it.
+            let unicode_range = crate::style::parse_unicode_range(face.get("unicodeRange"), "")
+                .ok()
+                .flatten();
             for rel in local_srcs {
                 let normalized = crate::style::validate_font_src(rel, "sp/theme.json fontFace.src")?;
                 out.push(crate::style::FontBundleSpec {

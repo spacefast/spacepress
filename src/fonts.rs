@@ -40,15 +40,6 @@ pub struct BundledFont {
 }
 
 impl BundledFont {
-    /// The `type` of a `<link rel="preload" as="font">` for this file.
-    pub fn mime(&self) -> &'static str {
-        match css_format(&self.file) {
-            "woff2" => "font/woff2",
-            "opentype" => "font/otf",
-            _ => "font/ttf",
-        }
-    }
-
     /// Whether this face holds Basic Latin letters ([`covers_latin`]).
     pub fn latin(&self) -> bool {
         covers_latin(self.unicode_range.as_deref())
@@ -144,9 +135,11 @@ pub fn with_fallbacks(stack: &str, fallbacks: &[String]) -> String {
     out.join(",")
 }
 
-/// The `@font-face` rule of each bundled family's fallback face ([`metrics::fallback_face`]),
-/// measured on its regular face (normal style, the weight nearest 400) and standing in for the
-/// generic family that ends the `style` stack naming it, else the one its tables declare, else sans.
+/// The `@font-face` rule of the fallback face ([`metrics::fallback_face`]) of each bundled family a
+/// `style` stack names (the stacks [`with_fallbacks`] rewrites; a family only `sp/theme.json` uses
+/// gets none, since nothing would name it). Measured on the family's regular face (normal style,
+/// the weight nearest 400), standing in for the generic family that ends the stack, else the one
+/// its tables declare, else sans.
 pub fn fallback_faces(fonts: &[BundledFont], style: Option<&crate::style::Resolved>) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for font in fonts {
@@ -182,13 +175,14 @@ pub fn fallback_faces(fonts: &[BundledFont], style: Option<&crate::style::Resolv
         else {
             continue;
         };
-        let stack = style.and_then(|style| {
+        let Some(stack) = style.and_then(|style| {
             [&style.sans, &style.heading, &style.mono]
                 .into_iter()
                 .find(|stack| stack_families(stack).any(|f| f.eq_ignore_ascii_case(&face.family)))
-        });
-        let generic = stack
-            .and_then(|stack| metrics::Generic::of_stack(stack))
+        }) else {
+            continue;
+        };
+        let generic = metrics::Generic::of_stack(stack)
             .or(metrics.class)
             .unwrap_or(metrics::Generic::Sans);
         out.push((
@@ -406,7 +400,7 @@ pub fn fetch_wpcom_fonts(specs: &[FontBundleSpec]) -> Result<Vec<ResolvedFontFac
             total_bytes += bytes.len();
             if total_bytes > MAX_TOTAL_FONT_BYTES {
                 return Err(format!(
-                    "bundled fonts exceed the {} MiB total budget",
+                    "bundled fonts exceed the {} MiB budget; bundle WOFF2 files, fewer weights, or a variable font",
                     MAX_TOTAL_FONT_BYTES / (1024 * 1024)
                 ));
             }
@@ -559,9 +553,14 @@ mod tests {
             },
             face("Logo", "400", None, "logo.woff2"),
             face("Logo Fallback", "400", None, "logo-fallback.woff2"),
+            face("Unused", "400", None, "unused.woff2"),
         ];
         let style = crate::style::Config::from_json(&serde_json::json!({
-            "fonts": { "sans": "Brand, sans-serif", "mono": "Code, ui-monospace, monospace" }
+            "fonts": {
+                "sans": "Brand, sans-serif",
+                "heading": "Logo, 'Logo Fallback', Broken, serif",
+                "mono": "Code, ui-monospace, monospace"
+            }
         }))
         .unwrap()
         .resolve();
@@ -570,7 +569,7 @@ mod tests {
         assert_eq!(
             families,
             ["Brand", "Code", "Logo Fallback"],
-            "a face that doesn't parse gets no fallback, and a bundled `Logo Fallback` keeps its name"
+            "a face that doesn't parse gets no fallback, a bundled `Logo Fallback` keeps its name, and a family no stack names gets none"
         );
         // Sized from Regular (978), not Bold (1008), against Arial.
         assert!(

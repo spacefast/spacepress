@@ -162,9 +162,9 @@ final class ImageAssets {
 	}
 
 	/**
-	 * The fonts of the families the card's markup names in a `font-family`: the renderer draws
-	 * everything else with its own Inter, so no other face is read. At most
-	 * {@see MAX_CARD_FONT_BYTES} of them.
+	 * The fonts of the families the card's markup mentions in a `font-family` or `font` declaration
+	 * (as `crate::og::named` does at build time): the renderer draws everything else with its own
+	 * Inter, so no other face is read. At most {@see MAX_CARD_FONT_BYTES} of them.
 	 *
 	 * @param list<array{path: string, family?: string, weight?: float, style?: string, stamp?: string}> $fonts
 	 * @return list<array{path: string, family?: string, weight?: float, style?: string, stamp?: string}>
@@ -173,23 +173,19 @@ final class ImageAssets {
 		if ( array() === $fonts ) {
 			return array();
 		}
-		$families = array();
+		$declared = '';
 		$tags     = new \WP_HTML_Tag_Processor( $html );
 		while ( $tags->next_tag() ) {
 			$style = $tags->get_attribute( 'style' );
-			if ( ! is_string( $style ) || preg_match_all( '/(?:^|;)\s*font-family\s*:([^;]*)/i', $style, $found ) < 1 ) {
-				continue;
-			}
-			foreach ( $found[1] as $stack ) {
-				foreach ( explode( ',', $stack ) as $name ) {
-					$families[ strtolower( trim( $name, " \t\n\r\0\x0B'\"" ) ) ] = true;
-				}
+			if ( is_string( $style ) && preg_match_all( '/(?:^|;)\s*font(?:-family)?\s*:([^;]*)/i', $style, $found ) > 0 ) {
+				$declared .= strtolower( implode( ';', $found[1] ) ) . ';';
 			}
 		}
 		$out   = array();
 		$total = 0;
 		foreach ( $fonts as $font ) {
-			if ( ! isset( $families[ strtolower( $font['family'] ?? '' ) ] ) ) {
+			$family = strtolower( $font['family'] ?? '' );
+			if ( '' === $family || ! str_contains( $declared, $family ) ) {
 				continue;
 			}
 			$size = @filesize( $font['path'] ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Font file may vanish concurrently.

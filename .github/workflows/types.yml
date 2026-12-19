@@ -1,0 +1,111 @@
+name: Types
+
+# Public TypeScript declarations, host types, WordPress catalog parity, CLI/release unit tests.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'types/**'
+      - 'runtime/client/**'
+      - 'packages/cli/**'
+      - 'packages/create-spacepress/**'
+      - 'packages/astro/**'
+      - 'scripts/release/**'
+      - 'scripts/dev/studio*'
+      - 'scripts/wordpress-catalog.py'
+      - 'tests/host-types/**'
+      - 'tests/showcase/**'
+      - 'LICENSE'
+      - 'LICENSING.md'
+      - 'licenses/**'
+      - 'Cargo.toml'
+      - '.node-version'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/types.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'types/**'
+      - 'runtime/client/**'
+      - 'packages/cli/**'
+      - 'packages/create-spacepress/**'
+      - 'packages/astro/**'
+      - 'scripts/release/**'
+      - 'scripts/dev/studio*'
+      - 'scripts/wordpress-catalog.py'
+      - 'tests/host-types/**'
+      - 'tests/showcase/**'
+      - 'LICENSE'
+      - 'LICENSING.md'
+      - 'licenses/**'
+      - 'Cargo.toml'
+      - '.node-version'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/types.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: types-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  types:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: tests/wp/cache/catalog
+          key: wordpress-catalog-${{ hashFiles('scripts/wordpress-catalog.py') }}
+      - name: Install TypeScript and host-types dependencies
+        run: |
+          set -euo pipefail
+          npm install --global typescript@5.9.3 &
+          p1=$!
+          npm ci --prefix tests/host-types --ignore-scripts --no-audit --no-fund &
+          p2=$!
+          wait "$p1"
+          wait "$p2"
+      - name: Run typechecks, catalog check, version check, and Node tests in parallel
+        run: |
+          set -euo pipefail
+          logdir=$(mktemp -d)
+          trap 'rm -rf "$logdir"' EXIT
+
+          tsc -p tests/host-types >"$logdir/host-types.log" 2>&1 &
+          p1=$!
+          tsc -p types/spacepress/tests >"$logdir/spacepress-types.log" 2>&1 &
+          p2=$!
+          python3 scripts/wordpress-catalog.py --check >"$logdir/catalog.log" 2>&1 &
+          p3=$!
+          node scripts/release/version.mjs >"$logdir/version.log" 2>&1 &
+          p4=$!
+          node --test \
+            runtime/client/*.test.ts \
+            tests/showcase/build-app.test.mjs \
+            tests/showcase/rebuild-service.test.mjs \
+            scripts/dev/studio.test.mjs \
+            packages/cli/test/*.test.mjs \
+            packages/create-spacepress/test/*.test.mjs \
+            scripts/release/*.test.mjs >"$logdir/node-tests.log" 2>&1 &
+          p5=$!
+
+          status=0
+          for pair in "host-types:$p1" "spacepress-types:$p2" "catalog:$p3" "version:$p4" "node-tests:$p5"; do
+            name=${pair%%:*}
+            pid=${pair##*:}
+            if ! wait "$pid"; then
+              echo "=== FAILED: $name ==="
+              status=1
+            fi
+            cat "$logdir/$name.log"
+          done
+          exit "$status"

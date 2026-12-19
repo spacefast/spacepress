@@ -257,7 +257,7 @@ both return the exact version shown in the target revision’s Quick Start.
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) runs on manual dispatch and on a
 pushed `v<Cargo version>` tag (PRs run the fast `scripts/release/*.test.mjs` unit tests in
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) instead of cross-compiling every platform).
+[`.github/workflows/types.yml`](.github/workflows/types.yml) instead of cross-compiling every platform).
 It builds seven native compiler archives (`spacepress-v<version>-<rust target>.tar.gz`, each with a `.sha256`)
 and `spacepress.wasm`, packs the CLI, starter and adapters and checks each tarball's file list
 (`scripts/release/pack-check.mjs`: required files present, no tests, fixtures, environment

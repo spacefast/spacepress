@@ -1,0 +1,142 @@
+name: Rust
+
+# Compiler formatting, lint, unit tests, and example type generation/checking.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'src/**'
+      - 'crates/**'
+      - 'migrate/**'
+      - 'packages/frontend/**'
+      - 'examples/**'
+      - 'tests/fixtures/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain'
+      - 'build.rs'
+      - 'tests/kitchen_sink.rs'
+      - 'scripts/check-example-types.sh'
+      - '.node-version'
+      - '.github/workflows/rust.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'crates/**'
+      - 'migrate/**'
+      - 'packages/frontend/**'
+      - 'examples/**'
+      - 'tests/fixtures/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain'
+      - 'build.rs'
+      - 'tests/kitchen_sink.rs'
+      - 'scripts/check-example-types.sh'
+      - '.node-version'
+      - '.github/workflows/rust.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Locales are turned off for apps; the suite still exercises them.
+  SPACEPRESS_LOCALES: '1'
+
+concurrency:
+  group: rust-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  rust:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: '0'
+      SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: github.event_name != 'pull_request'
+        with:
+          node-version-file: .node-version
+      - name: Install Rust and configure linker
+        id: linker
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$(cat rust-toolchain)" --profile minimal --component clippy --component rustfmt
+          host=$(rustc -vV | awk '/^host:/ {print $2}')
+          gcc_ld="$(rustc --print sysroot)/lib/rustlib/${host}/bin/gcc-ld"
+          smoke() {
+            local rc=0
+            printf 'fn main() {}\n' | rustc - "$@" -o "$RUNNER_TEMP/linker-smoke" >/dev/null 2>&1 || rc=$?
+            rm -f "$RUNNER_TEMP/linker-smoke"
+            return "$rc"
+          }
+          if command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1 && smoke -C linker=clang -C link-arg=-fuse-ld=lld; then
+            echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "tag=clang-lld" >> "$GITHUB_OUTPUT"
+          elif [ -x "${gcc_ld}/ld.lld" ] && smoke -C "link-arg=-B${gcc_ld}" -C link-arg=-fuse-ld=lld; then
+            echo "RUSTFLAGS=-C link-arg=-B${gcc_ld} -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "tag=rust-lld" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=ld" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Selected linker: $(tail -n 1 "$GITHUB_OUTPUT")"
+      - name: Cache Cargo dependencies
+        id: rust-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/debug/deps
+            target/debug/build
+            target/debug/.fingerprint
+          key: rust-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.linker.outputs.tag }}-${{ hashFiles('rust-toolchain', 'Cargo.toml', 'Cargo.lock', 'crates/oxc-browserslist/**') }}
+          restore-keys: |
+            rust-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.linker.outputs.tag }}-
+      - name: Stabilize patched path crate timestamps
+        run: |
+          if [ "${{ steps.rust-cache.outputs.cache-hit }}" != "true" ]; then
+            rm -rf target/debug/deps/*browserslist* target/debug/.fingerprint/oxc-browserslist-*
+          fi
+          find crates/oxc-browserslist -type f -exec touch -d '2020-01-01T00:00:00Z' {} +
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.event_name != 'pull_request'
+        with:
+          path: .sp/cache/plugins
+          key: plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --lib --bins -- -D warnings
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          cargo test --locked --workspace --lib
+          cargo test --locked --workspace --bin spacepress-migrate
+      - if: github.event_name == 'workflow_dispatch'
+        run: cargo test --locked --workspace --test kitchen_sink -- --skip kitchen_sink_renders_every_route_on_wordpress
+      - name: Generate and type-check examples
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          npm install --global typescript@5.9.3 &
+          npm_pid=$!
+          cargo build --locked --workspace --bin spacepress
+          wait "$npm_pid"
+          scripts/check-example-types.sh
+      - name: Prune workspace artifacts before saving cache
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        run: |
+          rm -rf \
+            target/debug/deps/spacepress-* \
+            target/debug/deps/libspacepress-* \
+            target/debug/deps/spacepress_image-* \
+            target/debug/deps/spacepress_migrate-* \
+            target/debug/deps/kitchen_sink-* \
+            target/debug/.fingerprint/spacepress-* \
+            target/debug/.fingerprint/spacepress-migrate-*

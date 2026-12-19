@@ -1,0 +1,103 @@
+name: Admin
+
+# SpacePress Admin bundle determinism, upstream drift check, typecheck, and Jest unit tests.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'runtime/admin/**'
+      - 'packages/admin-ui/**'
+      - 'tests/wp/admin/upstream-drift.test.mjs'
+      - '.node-version'
+      - '.github/workflows/admin.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'runtime/admin/**'
+      - 'packages/admin-ui/**'
+      - 'tests/wp/admin/upstream-drift.test.mjs'
+      - '.node-version'
+      - '.github/workflows/admin.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: admin-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  admin:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: runtime/admin/apps
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+      - run: corepack enable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-${{ runner.os }}-${{ hashFiles('runtime/admin/apps/pnpm-lock.yaml') }}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/jest-cache
+          key: jest-admin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/admin/apps/pnpm-lock.yaml', 'runtime/admin/apps/jest.config.cjs', 'runtime/admin/apps/babel.config.cjs') }}
+          restore-keys: |
+            jest-admin-${{ runner.os }}-${{ runner.arch }}-
+      - run: pnpm install --frozen-lockfile
+      # pnpm build compiles @spacepress/admin-ui/dist once and rebuilds runtime/admin/build.
+      - name: Build admin bundle
+        run: pnpm build
+      - name: Verify committed bundle, upstream sources, types, and tests in parallel
+        run: |
+          set -euo pipefail
+          logdir=$(mktemp -d)
+          trap 'rm -rf "$logdir"' EXIT
+
+          run_task() {
+            local name=$1
+            shift
+            "$@" >"$logdir/$name.log" 2>&1
+          }
+
+          (
+            cd "${{ github.workspace }}"
+            git diff --exit-code -- runtime/admin/build
+            untracked=$(git ls-files --others -- runtime/admin/build)
+            if [ -n "$untracked" ]; then
+              printf 'Untracked admin bundle files:\n%s\n' "$untracked"
+              exit 1
+            fi
+          ) >"$logdir/bundle.log" 2>&1 &
+          p_bundle=$!
+
+          (cd "${{ github.workspace }}" && node --test tests/wp/admin/upstream-drift.test.mjs) >"$logdir/drift.log" 2>&1 &
+          p_drift=$!
+
+          run_task tsc_apps pnpm exec tsc -p . --noEmit &
+          p_tsc_apps=$!
+
+          run_task tsc_journey pnpm exec tsc -p wp-journey &
+          p_tsc_journey=$!
+
+          run_task jest pnpm exec jest --cacheDirectory "$RUNNER_TEMP/jest-cache" --maxWorkers=3 &
+          p_jest=$!
+
+          status=0
+          for pair in "bundle:$p_bundle" "drift:$p_drift" "tsc_apps:$p_tsc_apps" "tsc_journey:$p_tsc_journey" "jest:$p_jest"; do
+            name=${pair%%:*}
+            pid=${pair##*:}
+            if ! wait "$pid"; then
+              echo "=== FAILED: $name ==="
+              status=1
+            fi
+            cat "$logdir/$name.log"
+          done
+          exit "$status"

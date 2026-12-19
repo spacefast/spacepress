@@ -665,3 +665,67 @@ export function utilInspectArrayBufferContents() {
     inspect(new Set([1, 2, 3]), { maxArrayLength: 1 }),
   ];
 }
+
+export function utilInspectMaxStringLength() {
+  return [
+    inspect("abcdefgh", { maxStringLength: 3 }), inspect("abc", { maxStringLength: 3 }),
+    inspect("abc", { maxStringLength: 0 }), inspect("abc", { maxStringLength: null }),
+    caught(() => inspect("abc", { maxStringLength: -1 })),
+  ];
+}
+
+export function utilInspectBreakLength() {
+  const value = { alpha: 1, beta: 2 };
+  return [
+    inspect(value, { breakLength: 1 }), inspect(value, { breakLength: 80 }),
+    inspect({ value }, { breakLength: 20 }), inspect([1, 2, 3], { breakLength: 1 }),
+  ];
+}
+
+export function utilInspectCompactFalse() {
+  const value = { a: { b: 1 }, c: 2 };
+  return [
+    inspect(value, { compact: false, breakLength: Infinity }),
+    inspect([1, 2], { compact: false, breakLength: Infinity }),
+    inspect({ a: 1 }, { compact: true, breakLength: Infinity }),
+  ];
+}
+
+export function utilInspectSortedValues() {
+  return [
+    inspect({ b: 1, a: 2, 10: 3, 2: 4 }, { sorted: true }),
+    inspect(new Map([["b", 1], ["a", 2]]), { sorted: true }),
+    inspect(new Set(["b", "a"]), { sorted: true }),
+    inspect({ b: 1, a: 2 }, { sorted: false }),
+  ];
+}
+
+export function utilInspectPromiseState() {
+  const pending = new Promise(() => {});
+  const rejected = Promise.reject("bad");
+  rejected.catch(() => {});
+  return [
+    inspect(Promise.resolve({ x: 1 })), inspect(pending), inspect(rejected),
+    inspect({ promise: Promise.resolve(1) }, { depth: 0 }),
+  ];
+}
+
+export function utilInspectDataView() {
+  const buffer = new Uint8Array([1, 2, 3, 4]).buffer;
+  return [
+    inspect(new DataView(buffer, 1, 2)), inspect(new DataView(new ArrayBuffer(0))),
+    inspect({ view: new DataView(buffer) }, { depth: 0 }),
+  ];
+}
+
+export function utilInspectWeakMap() {
+  const first = {};
+  const second = { id: 2 };
+  const value = new WeakMap([[first, 1], [second, null]]);
+  return [inspect(value), inspect(value, { showHidden: true }), inspect(new WeakMap(), { showHidden: true })];
+}
+
+export function utilInspectWeakSet() {
+  const value = new WeakSet([{}]);
+  return [inspect(value), inspect(value, { showHidden: true }), inspect(new WeakSet(), { showHidden: true })];
+}

@@ -21,6 +21,8 @@ use SpacePress\JsSymbol;
 use SpacePress\JsTypedArray;
 use SpacePress\JsUndefined;
 use SpacePress\JsUrl;
+use SpacePress\JsWeakMap;
+use SpacePress\JsWeakSet;
 use SpacePress\RegExp;
 
 /** Formatting, type checks, and callback adapters for Node-compatible packages. */
@@ -154,15 +156,29 @@ final class Util {
 			$limit = null === $limit ? PHP_INT_MAX : Js::toInteger( Js::toNumber( $limit ) );
 			$limit = (int) max( -PHP_INT_MAX, min( PHP_INT_MAX, $limit ) );
 		}
-		$references = array();
-		$deepest    = 0;
-		return self::render( $value, $depth, $hidden, $limit, 0, array(), $references, $deepest );
+		$string_limit = $options instanceof JsObject && array_key_exists( 'maxStringLength', $options->p ) ? $options->p['maxStringLength'] : 10000;
+		if ( ! is_int( $string_limit ) ) {
+			$string_limit = null === $string_limit ? PHP_INT_MAX : Js::toInteger( Js::toNumber( $string_limit ) );
+			$string_limit = (int) max( -PHP_INT_MAX, min( PHP_INT_MAX, $string_limit ) );
+		}
+		if ( $string_limit < 0 ) {
+			throw JsError::node( 'The value of "options.maxStringLength" is out of range', 'RangeError', 'ERR_OUT_OF_RANGE' );
+		}
+		$break_length = $options instanceof JsObject && array_key_exists( 'breakLength', $options->p ) ? Js::toInteger( Js::toNumber( $options->p['breakLength'] ) ) : 80;
+		$break_length = (int) max( -PHP_INT_MAX, min( PHP_INT_MAX, $break_length ) );
+		$compact      = ! $options instanceof JsObject || ! array_key_exists( 'compact', $options->p ) || Js::truthy( $options->p['compact'] );
+		$sorted       = $options instanceof JsObject && Js::truthy( Js::dynamicGet( $options, 'sorted' ) );
+		$references   = array();
+		$deepest      = 0;
+		return self::render( $value, $depth, $hidden, $limit, $string_limit, $break_length, $compact, $sorted, 0, array(), $references, $deepest );
 	}
 
 	/** @param array<int, true> $ancestors */
-	private static function render( mixed $value, int|float $depth, bool $hidden, int $limit, int $indent, array $ancestors, array &$references, int &$deepest ): string {
+	private static function render( mixed $value, int|float $depth, bool $hidden, int $limit, int $string_limit, int $break_length, bool $compact, bool $sorted, int $indent, array $ancestors, array &$references, int &$deepest ): string {
 		if ( is_string( $value ) ) {
-			return self::quote( $value );
+			$length = Js::length( $value );
+			return self::quote( $length > $string_limit ? Js::slice( $value, 0, $string_limit ) : $value )
+				. ( $length > $string_limit ? self::remaining( $length - $string_limit, 'character' ) : '' );
 		}
 		if ( is_int( $value ) || is_float( $value ) ) {
 			return self::number( $value );
@@ -183,7 +199,7 @@ final class Util {
 			return '<Buffer ' . self::hex_preview( $value->buffer->bytes, $value->offset, $value->length, 50 ) . '>';
 		}
 		if ( $value instanceof KeyObject ) {
-			return self::inspect_key( $value, $hidden, $indent );
+			return self::inspect_key( $value, $hidden, $indent, $break_length, $compact );
 		}
 		if ( Js::isError( $value ) ) {
 			$name    = Js::dynamicGet( $value, 'name' );
@@ -204,8 +220,8 @@ final class Util {
 		}
 		$ancestors[ $id ] = true;
 		$child_depth      = $indent;
-		$render           = static function ( mixed $item ) use ( $depth, $hidden, $limit, $indent, $ancestors, &$references, &$child_depth ): string {
-			return self::render( $item, $depth - 1, $hidden, $limit, $indent + 2, $ancestors, $references, $child_depth );
+		$render           = static function ( mixed $item ) use ( $depth, $hidden, $limit, $string_limit, $break_length, $compact, $sorted, $indent, $ancestors, &$references, &$child_depth ): string {
+			return self::render( $item, $depth - 1, $hidden, $limit, $string_limit, $break_length, $compact, $sorted, $indent + 2, $ancestors, $references, $child_depth );
 		};
 		$parts            = array();
 		$opening          = '{';
@@ -229,8 +245,18 @@ final class Util {
 				$parts[] = '[length]: ' . $length;
 			}
 			if ( ! $typed ) {
-				$parts = array_merge( $parts, self::object_fields( $value->p, array(), $render ) );
+				$parts = array_merge( $parts, self::object_fields( $value->p, array(), $render, $sorted ) );
 			}
+		} elseif ( $value instanceof JsDataView ) {
+			if ( $depth < 0 ) {
+				return '[DataView]';
+			}
+			$opening = 'DataView {';
+			$parts   = array(
+				'[byteLength]: ' . $value->length,
+				'[byteOffset]: ' . $value->offset,
+				'[buffer]: ' . $render( $value->buffer ),
+			);
 		} elseif ( $value instanceof JsArrayBuffer ) {
 			if ( $depth < 0 ) {
 				return '[ArrayBuffer]';
@@ -239,6 +265,52 @@ final class Util {
 			$opening = 'ArrayBuffer {';
 			$hex     = self::hex_preview( $value->bytes, 0, $length, $limit );
 			$parts   = array( '[Uint8Contents]: <' . $hex . '>', '[byteLength]: ' . $length );
+		} elseif ( $value instanceof JsPromise ) {
+			if ( $depth < 0 ) {
+				return '[Promise]';
+			}
+			$opening = 'Promise {';
+			$parts   = match ( $value->state ) {
+				JsPromise::PENDING => array( '<pending>' ),
+				JsPromise::REJECTED => array( '<rejected> ' . $render( $value->result ) ),
+				default => array( $render( $value->result ) ),
+			};
+		} elseif ( $value instanceof JsWeakMap ) {
+			if ( $depth < 0 ) {
+				return '[WeakMap]';
+			}
+			$opening = 'WeakMap {';
+			$parts   = array( '<items unknown>' );
+			if ( $hidden ) {
+				$parts = array();
+				foreach ( $value->inspectEntries() as [$key, $item] ) {
+					$parts[] = $render( $key ) . ' => ' . $render( $item );
+				}
+				if ( ! $parts ) {
+					$parts[] = '';
+				}
+				if ( $sorted ) {
+					sort( $parts, SORT_STRING );
+				}
+			}
+		} elseif ( $value instanceof JsWeakSet ) {
+			if ( $depth < 0 ) {
+				return '[WeakSet]';
+			}
+			$opening = 'WeakSet {';
+			$parts   = array( '<items unknown>' );
+			if ( $hidden ) {
+				$parts = array();
+				foreach ( $value->inspectValues() as $item ) {
+					$parts[] = $render( $item );
+				}
+				if ( ! $parts ) {
+					$parts[] = '';
+				}
+				if ( $sorted ) {
+					sort( $parts, SORT_STRING );
+				}
+			}
 		} elseif ( $value instanceof JsMap || $value instanceof JsSet ) {
 			$map    = $value instanceof JsMap;
 			$name   = $map ? 'Map' : 'Set';
@@ -254,6 +326,9 @@ final class Util {
 				}
 				$parts[] = $map ? $render( $entry[0] ) . ' => ' . $render( $entry[1] ) : $render( $entry );
 			}
+			if ( $sorted ) {
+				sort( $parts, SORT_STRING );
+			}
 		} elseif ( $value instanceof JsObject ) {
 			$name    = $value->class?->get( 'name' ) ?? 'Object';
 			$symbols = $hidden || ! $value->symbols ? $value->symbols : array_filter( $value->symbols, static fn ( array $entry ): bool => $entry[2] );
@@ -261,13 +336,13 @@ final class Util {
 				return "[$name]";
 			}
 			$opening = $value->nullPrototype ? '[Object: null prototype] {' : ( 'Object' === $name ? '{' : "$name {" ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Access the JavaScript runtime field.
-			$parts   = self::object_fields( $value->p, $symbols, $render );
+			$parts   = self::object_fields( $value->p, $symbols, $render, $sorted );
 		}
 		if ( isset( $references[ $id ] ) ) {
 			$opening = '<ref *' . $references[ $id ] . '> ' . $opening;
 		}
 		$deepest = max( $deepest, $child_depth );
-		return self::group( $opening, $closing, $parts, $indent, $child_depth - $indent >= 6 );
+		return self::group( $opening, $closing, $parts, $indent, $child_depth - $indent >= 6, $break_length, $compact );
 	}
 
 	private static function remaining( int $count, string $unit = 'item' ): string {
@@ -282,7 +357,7 @@ final class Util {
 		return $length > $limit ? $hex . ' ' . self::remaining( $length - $limit, 'byte' ) : $hex;
 	}
 
-	private static function inspect_key( KeyObject $value, bool $hidden, int $indent ): string {
+	private static function inspect_key( KeyObject $value, bool $hidden, int $indent, int $break_length, bool $compact ): string {
 		$opening = ucfirst( $value->type ) . 'KeyObject {';
 		$parts   = array( "[Symbol(kKeyType)]: '$value->type'" );
 		if ( $hidden ) {
@@ -296,29 +371,36 @@ final class Util {
 			$parts[] = '[type]: [Getter]';
 			$parts[] = "[Symbol(Symbol.toStringTag)]: 'KeyObject'";
 		}
-		return self::group( $opening, '}', $parts, $indent );
+		return self::group( $opening, '}', $parts, $indent, false, $break_length, $compact );
 	}
 
-	private static function object_fields( array $properties, array $symbols, \Closure $render ): array {
+	private static function object_fields( array $properties, array $symbols, \Closure $render, bool $sorted ): array {
 		$parts = array();
-		foreach ( Js::ownKeys( $properties ) as $key ) {
+		$keys  = Js::ownKeys( $properties );
+		if ( $sorted ) {
+			sort( $keys, SORT_STRING );
+		}
+		foreach ( $keys as $key ) {
 			$label   = preg_match( '/^[$_\p{L}][$_\p{L}\p{N}\p{M}]*$/uD', (string) $key ) ? $key : self::quote( (string) $key );
 			$parts[] = $label . ': ' . $render( $properties[ $key ] );
 		}
 		foreach ( $symbols as [$symbol, $item] ) {
 			$parts[] = '[' . $symbol->descriptiveString() . ']: ' . $render( $item );
 		}
+		if ( $sorted && $symbols ) {
+			sort( $parts, SORT_STRING );
+		}
 		return $parts;
 	}
 
-	private static function group( string $opening, string $closing, array $parts, int $indent, bool $multiline = false ): string {
+	private static function group( string $opening, string $closing, array $parts, int $indent, bool $multiline = false, int $break_length = 80, bool $compact = true ): string {
 		if ( ! $parts ) {
 			return $opening . $closing;
 		}
 		$preview = $opening . ' ' . implode( ', ', $parts ) . ' ' . $closing;
 		// Node reserves ten columns in its 80-column layout. Our preview already includes the closer.
-		$width = 80 - 9 - $indent;
-		if ( ! $multiline && ! str_contains( $preview, "\n" )
+		$width = $break_length - 9 - $indent;
+		if ( $compact && ! $multiline && ! str_contains( $preview, "\n" )
 			&& ( strlen( $preview ) <= $width || ( strlen( $preview ) <= 3 * $width && Js::length( $preview ) <= $width ) ) ) {
 			return $preview;
 		}

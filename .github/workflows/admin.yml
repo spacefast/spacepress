@@ -87,7 +87,12 @@ jobs:
           run_task tsc_journey pnpm exec tsc -p wp-journey &
           p_tsc_journey=$!
 
-          run_task jest pnpm exec jest --cacheDirectory "$RUNNER_TEMP/jest-cache" --maxWorkers=3 &
+          jest_args=(--cacheDirectory "$RUNNER_TEMP/jest-cache" --maxWorkers=3)
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            # Skip vendored WordPress UI/boot suites on PRs; run SpacePress-owned admin tests only.
+            jest_args+=(--testPathIgnorePatterns='/node_modules/|/packages/(design-system|boot|admin-toolkit|global-styles-engine)/')
+          fi
+          run_task jest pnpm exec jest "${jest_args[@]}" &
           p_jest=$!
 
           status=0

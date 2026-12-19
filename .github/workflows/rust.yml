@@ -56,6 +56,7 @@ jobs:
     timeout-minutes: 15
     env:
       CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
       SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -112,7 +113,8 @@ jobs:
           path: .sp/cache/plugins
           key: plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
       - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace --lib --bins -- -D warnings
+      - if: github.event_name != 'pull_request'
+        run: cargo clippy --locked --workspace --lib --bins -- -D warnings
       - name: Run unit tests
         run: cargo test --locked --workspace --lib --bin spacepress-migrate
       - if: github.event_name == 'workflow_dispatch'

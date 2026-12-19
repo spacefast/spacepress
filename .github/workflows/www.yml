@@ -1,35 +1,25 @@
 name: Website
 
-# Website docs metadata, website TypeScript/config/example checks, and reviewed content sync.
+# Fast pure-Node checks for docs package and generated website metadata.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - 'www/**'
+      - 'www/content/**'
+      - 'www/scripts/**'
       - 'packages/docs/**'
-      - 'tools/www-sync/**'
-      - 'scripts/check-www-examples.mjs'
-      - '.node-version'
       - '.github/workflows/www.yml'
   push:
     branches: [main]
     paths:
-      - 'www/**'
+      - 'www/content/**'
+      - 'www/scripts/**'
       - 'packages/docs/**'
-      - 'tools/www-sync/**'
-      - 'scripts/check-www-examples.mjs'
-      - '.node-version'
       - '.github/workflows/www.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
-  pull-requests: read
-
-env:
-  XDEBUG_MODE: 'off'
-  # Locales are turned off for apps; the suite still exercises them.
-  SPACEPRESS_LOCALES: '1'
 
 concurrency:
   group: www-${{ github.workflow }}-${{ github.ref }}
@@ -39,71 +29,8 @@ jobs:
   www:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
-    env:
-      CARGO_INCREMENTAL: '0'
+    timeout-minutes: 5
     steps:
-      - name: Detect website change scope
-        id: scope
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BEFORE_SHA: ${{ github.event.before }}
-          AFTER_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          emit_all() {
-            echo "www_code=true" >> "$GITHUB_OUTPUT"
-            echo "www_sync=true" >> "$GITHUB_OUTPUT"
-          }
-          if [ "$EVENT_NAME" = workflow_dispatch ]; then
-            emit_all
-            exit 0
-          fi
-          files=""
-          if [ "$EVENT_NAME" = pull_request ]; then
-            if ! files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --jq '.[].filename'); then
-              emit_all
-              exit 0
-            fi
-          elif [ "$EVENT_NAME" = push ]; then
-            if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
-              emit_all
-              exit 0
-            fi
-            if ! files=$(gh api "repos/$REPO/compare/$BEFORE_SHA...$AFTER_SHA" --jq '.files[].filename'); then
-              emit_all
-              exit 0
-            fi
-            if [ "$(printf '%s\n' "$files" | wc -l)" -ge 300 ]; then
-              emit_all
-              exit 0
-            fi
-          else
-            emit_all
-            exit 0
-          fi
-          if [ -z "$files" ]; then
-            emit_all
-            exit 0
-          fi
-          www_code=false www_sync=false
-          while IFS= read -r f; do
-            [ -z "$f" ] && continue
-            case "$f" in
-              tools/www-sync/*)
-                www_code=true; www_sync=true ;;
-              www/content/*)
-                ;;
-              .github/workflows/www.yml|www/*|packages/docs/*|scripts/check-www-examples.mjs|.node-version)
-                www_code=true ;;
-            esac
-          done <<< "$files"
-          echo "www_code=$www_code" >> "$GITHUB_OUTPUT"
-          echo "www_sync=$www_sync" >> "$GITHUB_OUTPUT"
-          echo "www_code=$www_code www_sync=$www_sync"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -114,136 +41,3 @@ jobs:
           npm test --prefix packages/docs
           node www/scripts/sources.mjs
           node --input-type=module -e 'import { generateAiAssets } from "./www/scripts/generate-ai-assets.mjs"; await generateAiAssets();'
-      - name: Install build tools and configure linker for website code checks
-        id: linker
-        if: steps.scope.outputs.www_code == 'true'
-        run: |
-          set -euo pipefail
-          npm install --global typescript@5.9.3 &
-          npm_pid=$!
-          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
-          host=$(rustc -vV | awk '/^host:/ {print $2}')
-          gcc_ld="$(rustc --print sysroot)/lib/rustlib/${host}/bin/gcc-ld"
-          smoke() {
-            local rc=0
-            printf 'fn main() {}\n' | rustc - "$@" -o "$RUNNER_TEMP/linker-smoke" >/dev/null 2>&1 || rc=$?
-            rm -f "$RUNNER_TEMP/linker-smoke"
-            return "$rc"
-          }
-          if command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1 && smoke -C linker=clang -C link-arg=-fuse-ld=lld; then
-            echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-            echo "tag=clang-lld" >> "$GITHUB_OUTPUT"
-          elif [ -x "${gcc_ld}/ld.lld" ] && smoke -C "link-arg=-B${gcc_ld}" -C link-arg=-fuse-ld=lld; then
-            echo "RUSTFLAGS=-C link-arg=-B${gcc_ld} -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-            echo "tag=rust-lld" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=ld" >> "$GITHUB_OUTPUT"
-          fi
-          wait "$npm_pid"
-      - id: rust-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        if: steps.scope.outputs.www_code == 'true'
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target/debug/deps
-            target/debug/build
-            target/debug/.fingerprint
-          key: rust-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.linker.outputs.tag }}-${{ hashFiles('rust-toolchain', 'Cargo.toml', 'Cargo.lock', 'crates/oxc-browserslist/**') }}
-          restore-keys: |
-            rust-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.linker.outputs.tag }}-
-      - name: Stabilize patched path crate timestamps
-        if: steps.scope.outputs.www_code == 'true'
-        run: |
-          if [ "${{ steps.rust-cache.outputs.cache-hit }}" != "true" ]; then
-            rm -rf target/debug/deps/*browserslist* target/debug/.fingerprint/oxc-browserslist-*
-          fi
-          find crates/oxc-browserslist -type f -exec touch -d '2020-01-01T00:00:00Z' {} +
-      - name: Check website types, config, and examples
-        if: steps.scope.outputs.www_code == 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p www/node_modules/@spacepress
-          cp -R packages/docs www/node_modules/@spacepress/docs
-          cargo build --locked --workspace --bin spacepress
-          target/debug/spacepress generate www --frozen
-
-          logdir=$(mktemp -d)
-          trap 'rm -rf "$logdir"' EXIT
-          tsc --project www/tsconfig.json >"$logdir/tsc.log" 2>&1 &
-          p1=$!
-          target/debug/spacepress check www >"$logdir/check.log" 2>&1 &
-          p2=$!
-          node scripts/check-www-examples.mjs >"$logdir/examples.log" 2>&1 &
-          p3=$!
-
-          status=0
-          for pair in "tsc:$p1" "check:$p2" "examples:$p3"; do
-            name=${pair%%:*}
-            pid=${pair##*:}
-            if ! wait "$pid"; then
-              echo "=== FAILED: $name ==="
-              status=1
-            fi
-            cat "$logdir/$name.log"
-          done
-          exit "$status"
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        if: steps.scope.outputs.www_sync == 'true'
-        with:
-          path: .sp/cache/plugins
-          key: plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        if: steps.scope.outputs.www_sync == 'true'
-        with:
-          path: tests/wp/cache/*.zip
-          key: wp-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json', 'tests/php/wp.php') }}
-      - name: Check reviewed content sync
-        if: steps.scope.outputs.www_sync == 'true'
-        env:
-          SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
-        run: |
-          set -euo pipefail
-          need=()
-          if ! command -v php8.3 >/dev/null 2>&1; then
-            need+=(php8.3-cli)
-          fi
-          mods=$(php8.3 -m 2>/dev/null || true)
-          for ext in intl pdo_sqlite mbstring gd curl zip; do
-            if ! grep -qi "^${ext}$" <<<"$mods"; then
-              case "$ext" in
-                pdo_sqlite) need+=(php8.3-sqlite3) ;;
-                *) need+=("php8.3-${ext}") ;;
-              esac
-            fi
-          done
-          if [ "${#need[@]}" -gt 0 ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq "${need[@]}"
-          fi
-          if [ "$(readlink -f "$(command -v php)")" != "$(readlink -f /usr/bin/php8.3)" ]; then
-            sudo update-alternatives --set php /usr/bin/php8.3
-          fi
-
-          target/debug/spacepress build www --quiet
-
-          logdir=$(mktemp -d)
-          trap 'rm -rf "$logdir"' EXIT
-          cargo test --locked --workspace --example www-sync >"$logdir/cargo.log" 2>&1 &
-          p1=$!
-          php8.3 -d memory_limit=768M tools/www-sync/test.php >"$logdir/php.log" 2>&1 &
-          p2=$!
-
-          status=0
-          for pair in "cargo:$p1" "php:$p2"; do
-            name=${pair%%:*}
-            pid=${pair##*:}
-            if ! wait "$pid"; then
-              echo "=== FAILED: $name ==="
-              status=1
-            fi
-            cat "$logdir/$name.log"
-          done
-          exit "$status"

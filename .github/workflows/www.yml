@@ -85,6 +85,10 @@ jobs:
             emit_all
             exit 0
           fi
+          if [ -z "$files" ]; then
+            emit_all
+            exit 0
+          fi
           www_code=false www_sync=false
           while IFS= read -r f; do
             [ -z "$f" ] && continue
@@ -196,8 +200,6 @@ jobs:
         with:
           path: tests/wp/cache/*.zip
           key: wp-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json', 'tests/php/wp.php') }}
-          restore-keys: |
-            wp-${{ runner.os }}-
       - name: Check reviewed content sync
         if: steps.scope.outputs.www_sync == 'true'
         env:

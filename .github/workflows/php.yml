@@ -86,8 +86,6 @@ jobs:
         with:
           path: tests/wp/cache/*.zip
           key: wp-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json', 'tests/php/wp.php') }}
-          restore-keys: |
-            wp-${{ runner.os }}-
       - name: Fetch legacy upgrade commit and test comparison tooling
         run: |
           set -euo pipefail

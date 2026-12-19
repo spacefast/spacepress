@@ -753,12 +753,9 @@ final class AppRouter {
 		}
 		// A form's result is read once, by the page it came back to: never by a probe.
 		$viewer = \SpacePress\Render\Forms::marked() ? null : CoreAccess::viewer();
-		if ( null !== $viewer && $this->renders( $match['route'], $match['params'], $path, $viewer, $reads, $also ) ) {
-			$raw_uri   = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
-			$plan      = $match['route']['plan'] ?? array();
-			$static    = ! isset( $match['route']['kind'] ) && array() === ( $reads ?? array() ) && array() === ( $also ?? array() );
-			$shareable = $static && $this->shareable_redirect( $match['route'], $viewer, $raw_uri, $url );
-			self::send_filtered_redirect( $url, 301, true, $shareable, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
+		if ( null !== $viewer && $this->renders( $match['route'], $match['params'], $path, $viewer ) ) {
+			// Old-slug redirects always depend on DB slug history, which Purges does not track.
+			self::send_filtered_redirect( $url, 301, true, false );
 			exit;
 		}
 		return true;
@@ -771,12 +768,12 @@ final class AppRouter {
 	 *
 	 * @param array<string, string|list<string>> $params
 	 */
-	private function renders( array $route, array $params, string $path, Viewer $viewer, ?array &$reads = null, ?array &$also = null ): bool {
+	private function renders( array $route, array $params, string $path, Viewer $viewer ): bool {
 		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
 			return false;
 		}
 		try {
-			return Reads::during( fn (): bool => null !== $this->page_head( $route, $params, $path, $viewer ), $reads, $also );
+			return Reads::during( fn (): bool => null !== $this->page_head( $route, $params, $path, $viewer ) );
 		} catch ( Halt $halt ) {
 			return null !== $halt->location;
 		} catch ( \Throwable ) {

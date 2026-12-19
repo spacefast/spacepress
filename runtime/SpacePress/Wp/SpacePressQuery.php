@@ -33,24 +33,14 @@ final class SpacePressQuery {
 	 *
 	 * @return ?array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, ordered: bool}
 	 */
-	public static function clauses( string $collection, \WP_REST_Request $request, Viewer $viewer, string $rootAlias, bool $search = true, ?bool &$searched = null, bool $includeBaseWhere = true ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$searched = false;
-		$given    = self::given( $request, array( 'where', 'orderBy' ) );
-		$locale   = self::locale( $collection, $request );
-		$db       = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
-		$search_q = $search ? self::search( $collection, $request ) : null;
-		if ( array() === $given && null === $search_q && null === $locale ) {
+	public static function clauses( string $collection, \WP_REST_Request $request, Viewer $viewer, string $rootAlias, bool $search = true, ?bool &$searched = null ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		[$opts, $locale] = self::list_options( $collection, $request, $search, $searched, false );
+		if ( null === $opts ) {
 			return null;
-		}
-		$opts = App::listOptions( $given );
-		unset( $opts['limit'], $opts['offset'] );
-		if ( null !== $search_q ) {
-			$opts    += $search_q;
-			$searched = true;
 		}
 		$opts    += ( $locale ?? self::all_locales( $collection ) );
 		$prebuilt = CoreAccess::evaluatedGuards( $collection, 'read', $viewer );
-		$compiled = $db->compileClauses( $collection, $rootAlias, $opts, $viewer, $prebuilt, $includeBaseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$compiled = Plugin::required()->db()->compileClauses( $collection, $rootAlias, $opts, $viewer, $prebuilt ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 
 		return $compiled + array( 'ordered' => null !== $request['orderBy'] && array() !== $compiled['orderBy'] );
 	}
@@ -64,14 +54,32 @@ final class SpacePressQuery {
 	 * @return ?list<int>
 	 */
 	public static function keys( string $collection, \WP_REST_Request $request, Viewer $viewer, bool $search = true, ?bool &$searched = null, bool $force = false, ?bool &$has_sp_params = null ): ?array {
-		$searched      = false;
-		$given         = self::given( $request, array( 'where', 'orderBy' ) );
-		$locale        = self::locale( $collection, $request );
-		$db            = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
-		$search_q      = $search ? self::search( $collection, $request ) : null;
-		$has_sp_params = array() !== $given || null !== $search_q || null !== $locale;
-		if ( ! $has_sp_params && ! $force ) {
+		[$opts, $locale, $has_sp_params] = self::list_options( $collection, $request, $search, $searched, $force );
+		if ( null === $opts ) {
 			return null;
+		}
+		$db   = Plugin::required()->db();
+		$pk   = $db->schema()->collection( $collection )['primaryKey'];
+		$rows = $db->findMany( $collection, $opts + array( 'columns' => array( $pk => true ) ) + ( $locale ?? self::all_locales( $collection ) ), $viewer );
+
+		return array_map( static fn ( array $r ): int => (int) $r[ $pk ], $rows );
+	}
+
+	/**
+	 * The request's `where`/`orderBy` (and SpacePress's search when $search) as list options without
+	 * paging, its `locale` filter, and whether it named any of them. The options are null when it
+	 * named none and $force is false. $searched is set when the search is part of the options.
+	 *
+	 * @return array{0: ?array, 1: ?array, 2: bool}
+	 */
+	private static function list_options( string $collection, \WP_REST_Request $request, bool $search, ?bool &$searched, bool $force ): array {
+		$searched = false;
+		$given    = self::given( $request, array( 'where', 'orderBy' ) );
+		$locale   = self::locale( $collection, $request );
+		$search_q = $search ? self::search( $collection, $request ) : null;
+		$named    = array() !== $given || null !== $search_q || null !== $locale;
+		if ( ! $named && ! $force ) {
+			return array( null, $locale, false );
 		}
 		$opts = App::listOptions( $given );
 		unset( $opts['limit'], $opts['offset'] );
@@ -79,10 +87,46 @@ final class SpacePressQuery {
 			$opts    += $search_q;
 			$searched = true;
 		}
-		$pk   = $db->schema()->collection( $collection )['primaryKey'];
-		$rows = $db->findMany( $collection, $opts + array( 'columns' => array( $pk => true ) ) + ( $locale ?? self::all_locales( $collection ) ), $viewer );
 
-		return array_map( static fn ( array $r ): int => (int) $r[ $pk ], $rows );
+		return array( $opts, $locale, $named );
+	}
+
+	/**
+	 * The JOIN and ` AND (...)` WHERE fragments for compiled clauses' filter: an `EXISTS` over
+	 * $table (one row per $outer_id, matched on its $id column) when the filter needs joins and
+	 * compiled a sub-select, else the joins and the inlined condition; both empty without a filter.
+	 *
+	 * @return array{0: string, 1: string}
+	 */
+	private static function filter( array $sp, Connection $conn, string $table, string $id, string $outer_id ): array {
+		if ( '' === $sp['where'] || '1 = 1' === $sp['where'] ) {
+			return array( '', '' );
+		}
+		$where_joins = (string) ( $sp['whereJoins'] ?? $sp['joins'] ?? '' );
+		if ( '' !== $where_joins && isset( $sp['subAlias'], $sp['subJoins'], $sp['subWhere'] ) ) {
+			$sub_where = $conn->inlineParams( $sp['subWhere'], $sp['params'] );
+
+			return array( '', " AND EXISTS (SELECT 1 FROM `{$table}` {$sp['subAlias']}{$sp['subJoins']} WHERE {$sp['subAlias']}.{$id} = {$outer_id} AND ({$sub_where}))" );
+		}
+
+		return array( $where_joins, ' AND (' . $conn->inlineParams( $sp['where'], $sp['params'] ) . ')' );
+	}
+
+	/**
+	 * $clauses with {@see filter()}'s JOIN and WHERE fragments appended.
+	 *
+	 * @param array<string, string> $clauses
+	 * @param array{0: string, 1: string} $filter
+	 * @return array<string, string>
+	 */
+	private static function append( array $clauses, array $filter ): array {
+		foreach ( array( 'join', 'where' ) as $i => $key ) {
+			if ( '' !== $filter[ $i ] ) {
+				$clauses[ $key ] = ( (string) ( $clauses[ $key ] ?? '' ) ) . $filter[ $i ];
+			}
+		}
+
+		return $clauses;
 	}
 
 	/**
@@ -96,21 +140,8 @@ final class SpacePressQuery {
 	 * @return array<string, string>
 	 */
 	public static function applyPostClauses( array $clauses, array $sp, Connection $conn ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$wpdb        = $conn->wpdb();
-		$where_joins = (string) ( $sp['whereJoins'] ?? $sp['joins'] ?? '' );
-		if ( '' !== $sp['where'] && '1 = 1' !== $sp['where'] ) {
-			if ( '' !== $where_joins && isset( $sp['subAlias'], $sp['subJoins'], $sp['subWhere'] ) ) {
-				$sub_where        = $conn->inlineParams( $sp['subWhere'], $sp['params'] );
-				$clauses['where'] = ( (string) ( $clauses['where'] ?? '' ) )
-					. " AND EXISTS (SELECT 1 FROM `{$wpdb->posts}` {$sp['subAlias']}{$sp['subJoins']} WHERE {$sp['subAlias']}.ID = {$wpdb->posts}.ID AND ({$sub_where}))";
-			} else {
-				if ( '' !== $where_joins ) {
-					$clauses['join'] = ( (string) ( $clauses['join'] ?? '' ) ) . $where_joins;
-				}
-				$where            = $conn->inlineParams( $sp['where'], $sp['params'] );
-				$clauses['where'] = ( (string) ( $clauses['where'] ?? '' ) ) . ' AND (' . $where . ')';
-			}
-		}
+		$wpdb    = $conn->wpdb();
+		$clauses = self::append( $clauses, self::filter( $sp, $conn, $wpdb->posts, 'ID', "{$wpdb->posts}.ID" ) );
 		if ( ( $sp['ordered'] ?? false ) && array() !== $sp['orderBy'] ) {
 			$order_joins = self::single_row_meta_joins( (string) ( $sp['orderJoins'] ?? '' ), $wpdb->postmeta, 'meta_id', 'post_id' );
 			if ( '' !== $order_joins ) {
@@ -148,21 +179,8 @@ final class SpacePressQuery {
 	 * @return array<string, string>
 	 */
 	public static function applyTermClauses( array $clauses, array $sp, Connection $conn ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$wpdb        = $conn->wpdb();
-		$where_joins = (string) ( $sp['whereJoins'] ?? $sp['joins'] ?? '' );
-		if ( '' !== $sp['where'] && '1 = 1' !== $sp['where'] ) {
-			if ( '' !== $where_joins && isset( $sp['subAlias'], $sp['subJoins'], $sp['subWhere'] ) ) {
-				$sub_where        = $conn->inlineParams( $sp['subWhere'], $sp['params'] );
-				$clauses['where'] = ( (string) ( $clauses['where'] ?? '' ) )
-					. " AND EXISTS (SELECT 1 FROM `{$wpdb->term_taxonomy}` {$sp['subAlias']}{$sp['subJoins']} WHERE {$sp['subAlias']}.term_taxonomy_id = tt.term_taxonomy_id AND ({$sub_where}))";
-			} else {
-				if ( '' !== $where_joins ) {
-					$clauses['join'] = ( (string) ( $clauses['join'] ?? '' ) ) . $where_joins;
-				}
-				$where            = $conn->inlineParams( $sp['where'], $sp['params'] );
-				$clauses['where'] = ( (string) ( $clauses['where'] ?? '' ) ) . ' AND (' . $where . ')';
-			}
-		}
+		$wpdb    = $conn->wpdb();
+		$clauses = self::append( $clauses, self::filter( $sp, $conn, $wpdb->term_taxonomy, 'term_taxonomy_id', 'tt.term_taxonomy_id' ) );
 		$fields = trim( (string) ( $clauses['fields'] ?? '' ) );
 		if ( ( $sp['ordered'] ?? false ) && array() !== $sp['orderBy'] && 'COUNT(*)' !== strtoupper( $fields ) ) {
 			$order_joins = self::single_row_meta_joins( (string) ( $sp['orderJoins'] ?? '' ), $wpdb->termmeta, 'meta_id', 'term_id' );
@@ -184,20 +202,10 @@ final class SpacePressQuery {
 	 * @param array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, subAlias?: string, subJoins?: string, subWhere?: string, whereJoins?: string, orderJoins?: string, ordered?: bool} $sp
 	 */
 	public static function applyUserQuery( \WP_User_Query $query, array $sp, Connection $conn ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$wpdb        = $conn->wpdb();
-		$where_joins = (string) ( $sp['whereJoins'] ?? $sp['joins'] ?? '' );
-		if ( '' !== $sp['where'] && '1 = 1' !== $sp['where'] ) {
-			if ( '' !== $where_joins && isset( $sp['subAlias'], $sp['subJoins'], $sp['subWhere'] ) ) {
-				$sub_where           = $conn->inlineParams( $sp['subWhere'], $sp['params'] );
-				$query->query_where .= " AND EXISTS (SELECT 1 FROM `{$wpdb->users}` {$sp['subAlias']}{$sp['subJoins']} WHERE {$sp['subAlias']}.ID = {$wpdb->users}.ID AND ({$sub_where}))";
-			} else {
-				if ( '' !== $where_joins ) {
-					$query->query_from .= $where_joins;
-				}
-				$where               = $conn->inlineParams( $sp['where'], $sp['params'] );
-				$query->query_where .= ' AND (' . $where . ')';
-			}
-		}
+		$wpdb                = $conn->wpdb();
+		[$join, $where]      = self::filter( $sp, $conn, $wpdb->users, 'ID', "{$wpdb->users}.ID" );
+		$query->query_from  .= $join;
+		$query->query_where .= $where;
 		if ( ( $sp['ordered'] ?? false ) && array() !== $sp['orderBy'] ) {
 			$order_joins = self::single_row_meta_joins( (string) ( $sp['orderJoins'] ?? '' ), $wpdb->usermeta, 'umeta_id', 'user_id' );
 			if ( '' !== $order_joins ) {
@@ -250,7 +258,7 @@ final class SpacePressQuery {
 		$single = ! array_is_list( $data );
 		$items  = $single ? array( $data ) : $data;
 		$ids    = array_values( array_filter( array_map( static fn ( $i ) => is_array( $i ) ? (int) ( $i['id'] ?? 0 ) : 0, $items ) ) );
-		$db     = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
+		$db     = Plugin::required()->db();
 		$pk     = $db->schema()->collection( $collection )['primaryKey'];
 		try {
 			$with = App::listOptions( $given )['with'];
@@ -300,7 +308,7 @@ final class SpacePressQuery {
 		if ( ! is_string( $term ) || '' === $term ) {
 			return null;
 		}
-		$spec    = Plugin::instance()?->schema->collection( $collection ) ?? throw new \LogicException( 'No SpacePress app' );
+		$spec    = Plugin::required()->schema->collection( $collection );
 		$columns = (array) ( $request['search_columns'] ?? array() );
 		if ( array() === $columns ) {
 			return array( 'search' => $term );

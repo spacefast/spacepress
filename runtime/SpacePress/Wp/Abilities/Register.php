@@ -154,15 +154,11 @@ final class Register {
 		if ( null !== $selected && $selected !== $name ) {
 			return self::wrong_run_name();
 		}
-		self::$stack[]   = array( $request, self::state() );
-		self::$untyped   = null;
-		self::$responded = array();
-		self::$run_route = ! \SpacePress\Wp\Facade::dispatching() && self::client_operation( $name ) ? $name : null;
-		$headers         = array();
-		foreach ( $request->get_headers() as $key => $values ) {
-			$headers[ str_replace( '_', '-', strtolower( (string) $key ) ) ] = implode( ', ', (array) $values );
-		}
-		self::$headers      = array( $name, $headers );
+		self::$stack[]      = array( $request, self::state() );
+		self::$untyped      = null;
+		self::$responded    = array();
+		self::$run_route    = ! \SpacePress\Wp\Facade::dispatching() && self::client_operation( $name ) ? $name : null;
+		self::$headers      = array( $name, \SpacePress\Wp\RouteRequest::headers( $request ) );
 		self::$raw          = self::raw_input( $request, $name );
 		self::$query_string = null === self::$raw && in_array( $request->get_method(), array( 'GET', 'DELETE' ), true );
 

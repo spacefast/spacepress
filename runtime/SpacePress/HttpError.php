@@ -29,6 +29,11 @@ class HttpError extends \Exception {
 		return new self( 404, 'not_found', $message );
 	}
 
+	/** The viewer's account is suspended (or its identity failed to resolve). */
+	public static function suspended(): self {
+		return new self( 403, 'suspended', 'This account is suspended' );
+	}
+
 	/** RFC 6901 pointer segment. */
 	public static function seg( string|int $key ): string {
 		return '/' . strtr(

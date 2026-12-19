@@ -211,9 +211,7 @@ final class EditorSave {
 		} catch ( HttpError | \SpacePress\JsError $e ) {
 			// A SpacePress hook refused the save (§1.7): the editor sees its status and message, as the API answers.
 			self::rollback();
-			$problem = \SpacePress\App::problem( $e );
-
-			return CoreAccess::error( new HttpError( $problem['status'], $problem['code'], $problem['detail'], $problem['pointer'] ?? null ) );
+			return CoreAccess::problemError( $e );
 		} catch ( \Throwable $e ) {
 			self::rollback();
 			throw $e;
@@ -546,7 +544,7 @@ final class EditorSave {
 			throw $e; // the controller answers it
 		}
 		self::rollback();
-		self::die_with_problem( $e );
+		self::problem_page( $e );
 		throw $e; // a wp_die handler that returns
 	}
 
@@ -582,8 +580,8 @@ final class EditorSave {
 		);
 	}
 
-	/** {@see die_with()} for any failure, as App::problem reports it. */
-	private static function die_with_problem( \Throwable $e ): void {
+	/** {@see die_with()} for any failure, as App::problem reports it (also ProfileForm's error page). */
+	public static function problem_page( \Throwable $e ): void {
 		$problem = \SpacePress\App::problem( $e );
 		self::die_with( $problem['detail'], $problem['status'], $problem['code'] );
 	}
@@ -630,7 +628,7 @@ final class EditorSave {
 			throw $error;
 		}
 		self::rollback();
-		self::die_with_problem( $error );
+		self::problem_page( $error );
 		throw $error;
 	}
 
@@ -664,7 +662,7 @@ final class EditorSave {
 		}
 		$signedIn  = get_current_user_id() !== 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$viewer    = $signedIn // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			? ( CoreAccess::viewer() ?? throw new Refused( new HttpError( 403, 'suspended', 'This account is suspended' ) ) )
+			? ( CoreAccess::viewer() ?? throw new Refused( HttpError::suspended() ) )
 			: null;
 		$spec      = $plugin->schema->collection( $collection );
 		$generated = array_flip( array( ...$plugin->editorFilled( $id ), $spec['primaryKey'] ) ); // trusted, not input

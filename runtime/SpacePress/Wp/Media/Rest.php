@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace SpacePress\Wp\Media;
 
 use SpacePress\Access;
-use SpacePress\App;
 use SpacePress\HttpError;
 use SpacePress\Viewer;
 use SpacePress\Wp\CoreAccess;
@@ -169,9 +168,7 @@ final class Rest {
 		} catch ( Refused $e ) {
 			return $e->error;
 		} catch ( \Throwable $e ) {
-			$problem = App::problem( $e );
-
-			return CoreAccess::error( new HttpError( $problem['status'], $problem['code'], $problem['detail'], $problem['pointer'] ?? null ) );
+			return CoreAccess::problemError( $e );
 		}
 	}
 

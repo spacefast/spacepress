@@ -541,7 +541,7 @@ final class CoreAccess {
 
 	/** {@see viewer()}, or a 403 `suspended` when the account is suspended (or its sign-in failed). */
 	public static function requireViewer(): Viewer { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match CoreAccess camelCase public API.
-		return self::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+		return self::viewer() ?? throw HttpError::suspended();
 	}
 
 	/** Resolve the SpacePress Viewer for an explicit WordPress user ID (null when suspended/auth-failed). */
@@ -565,7 +565,7 @@ final class CoreAccess {
 	/** The read rule's own refusal for this viewer (401/403), or null when it may allow rows. */
 	public static function readDenial( string $collection, ?Viewer $viewer, ?int $post_id = null ): ?\WP_Error { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null === $viewer ) {
-			return self::error( new HttpError( 403, 'suspended', 'This account is suspended' ) );
+			return self::error( HttpError::suspended() );
 		}
 		self::prime_password_cookie( $collection, $post_id );
 		if ( false === self::scope( $collection, 'read', $viewer, validate: true ) ) {
@@ -1307,6 +1307,18 @@ final class CoreAccess {
 
 	public static function error( HttpError $e ): \WP_Error {
 		return new \WP_Error( $e->errorCode, $e->getMessage(), array( 'status' => $e->status ) + ( null === $e->pointer ? array() : array( 'pointer' => $e->pointer ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+	}
+
+	/** Any throwable as the HttpError its RFC 9457 problem describes ({@see \SpacePress\App::problem()}). */
+	public static function problem( \Throwable $e ): HttpError {
+		$problem = \SpacePress\App::problem( $e );
+
+		return new HttpError( $problem['status'], $problem['code'], $problem['detail'], $problem['pointer'] ?? null );
+	}
+
+	/** Any throwable as core's WP_Error with its problem's code, status and pointer. */
+	public static function problemError( \Throwable $e ): \WP_Error { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match CoreAccess camelCase public API.
+		return self::error( self::problem( $e ) );
 	}
 
 	public static function collection( string $postType ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

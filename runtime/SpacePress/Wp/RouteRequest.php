@@ -86,6 +86,16 @@ final class RouteRequest {
 		return 'https://' . $host . $uri;
 	}
 
+	/** @return array<string, string> core's request headers by lower-cased, dash-separated name, multiple values joined */
+	public static function headers( \WP_REST_Request $request ): array {
+		$out = array();
+		foreach ( $request->get_headers() as $name => $values ) {
+			$out[ str_replace( '_', '-', strtolower( (string) $name ) ) ] = implode( ', ', (array) $values );
+		}
+
+		return $out;
+	}
+
 	/** `req.query` without the share-link secret, so it is not a second way to read the token. */
 	public static function query( string $query ): string {
 		if ( '' === $query || ! str_contains( $query, self::ACCESS_PARAM ) ) {

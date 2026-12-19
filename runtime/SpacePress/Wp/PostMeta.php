@@ -28,25 +28,27 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 	/** register_post_meta for every field of a post-backed collection (init). */
 	public static function register( array $spec ): void {
 		foreach ( self::fields( $spec ) as $col => $def ) {
-			$schema = JsonSchema::column( $def, true );
-			$types  = array_values( array_diff( (array) $schema['type'], array( 'null' ) ) );
-			register_post_meta(
-				$spec['wp']['postType'],
-				$spec['wp']['metaPrefix'] . $col,
-				array(
-					'single'        => true,
-					// register_meta's own type is one name; the schema carries the full (nullable) type.
-					'type'          => count( $types ) === 1 ? $types[0] : 'object',
-					'label'         => (string) ( $def['ui']['label'] ?? $col ),
-					'show_in_rest'  => array(
-						'name'   => $col,
-						'schema' => $schema,
-					),
-					// Never written through core's generic meta path (it would bypass SpacePress's codec).
-					'auth_callback' => '__return_false',
-				)
-			);
+			register_post_meta( $spec['wp']['postType'], $spec['wp']['metaPrefix'] . $col, self::metaArgs( (string) $col, $def ) );
 		}
+	}
+
+	/** register_post_meta/register_term_meta arguments for one SpacePress field. */
+	public static function metaArgs( string $col, array $def ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match SpacePress camelCase public API.
+		$schema = JsonSchema::column( $def, true );
+		$types  = array_values( array_diff( (array) $schema['type'], array( 'null' ) ) );
+
+		return array(
+			'single'        => true,
+			// register_meta's own type is one name; the schema carries the full (nullable) type.
+			'type'          => count( $types ) === 1 ? $types[0] : 'object',
+			'label'         => (string) ( $def['ui']['label'] ?? $col ),
+			'show_in_rest'  => array(
+				'name'   => $col,
+				'schema' => $schema,
+			),
+			// Never written through core's generic meta path (it would bypass SpacePress's codec).
+			'auth_callback' => '__return_false',
+		);
 	}
 
 	/**
@@ -297,15 +299,11 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 
 	public function get_value( $object_id, $request ) {
 		$spec   = $this->spec();
-		$out    = array();
 		$row    = ( null !== $this->row && $this->row[0] === (int) $object_id ? $this->row[1]
 			: Plugin::instance()?->db()->editorRow( $this->collection, (int) $object_id ) ) ?? array();
 		$row    = \SpacePress\Attestation::hydrateRow( $spec, $row );
 		$fields = array_keys( self::fields( $spec ) );
-		$out    = array_fill_keys( $fields, null );
-		foreach ( self::values( $this->collection, $row, $fields ) as $col => $v ) {
-			$out[ $col ] = $v;
-		}
+		$out    = array_replace( array_fill_keys( $fields, null ), self::values( $this->collection, $row, $fields ) );
 
 		return $out + $this->others( fn () => parent::get_value( $object_id, $request ) );
 	}
@@ -325,7 +323,7 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 		}
 		$values  = $norms = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 		$first   = $this->input ?? $meta;
-		$db      = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
+		$db      = Plugin::required()->db();
 		$viewer  = CoreAccess::viewer();
 		$before  = null;
 		$stamped = array();
@@ -367,11 +365,7 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 		// Media ids must name attachments (of an accepted kind), as every other write path checks.
 		$db->checkMedia( $fields, $norms );
 		if ( array() !== $values ) {
-			$store = $db->store();
-			if ( ! $store instanceof CompositeStore ) {
-				throw new \LogicException( 'SpacePress post meta needs the WordPress store' );
-			}
-			$store->posts->update( $this->collection, (int) $object_id, $values );
+			self::wp_store( $db )->posts->update( $this->collection, (int) $object_id, $values );
 			if ( array() !== $stamped ) {
 				if ( $this->saving_depth > 0 ) {
 					$this->pending_attestations[ (int) $object_id ] = array(
@@ -387,6 +381,12 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 		return $rest_result;
 	}
 
+	private static function wp_store( \SpacePress\Db $db ): CompositeStore {
+		$store = $db->store();
+
+		return $store instanceof CompositeStore ? $store : throw new \LogicException( 'SpacePress post meta needs the WordPress store' );
+	}
+
 	/**
 	 * Finalize stamped attestations from the persisted post row (after SCF/meta normalization and
 	 * WordPress 7.2's `wp_after_insert_post` revision save), updating live meta and — only when
@@ -395,12 +395,9 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 	 * @param array<string, array{by: ?int, at: string, digest: string, revision: ?int}> $stamped
 	 */
 	private function anchor_attestations( int $post_id, array $stamped, ?int $created_revision ): void {
-		$db    = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
-		$store = $db->store();
-		if ( ! $store instanceof CompositeStore ) {
-			throw new \LogicException( 'SpacePress post meta needs the WordPress store' );
-		}
-		$spec = $this->spec();
+		$db    = Plugin::required()->db();
+		$store = self::wp_store( $db );
+		$spec  = $this->spec();
 		$row  = $db->editorRow( $this->collection, $post_id );
 		if ( null === $row ) {
 			return;
@@ -431,6 +428,6 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 	}
 
 	private function spec(): array {
-		return Plugin::instance()?->schema->collection( $this->collection ) ?? throw new \LogicException( 'No SpacePress app' );
+		return Plugin::required()->schema->collection( $this->collection );
 	}
 }

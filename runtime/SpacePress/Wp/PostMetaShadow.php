@@ -391,26 +391,7 @@ final class PostMetaShadow {
 			}
 			$changes[ self::physical_column( $spec, $col ) ] = self::storage_to_shadow_value( $shadow[ $col ], $stored );
 		}
-		try {
-			if ( $this->row_exists( $table, $post_id ) ) {
-				$this->execute_update( $table, $post_id, $changes );
-
-				return;
-			}
-			$full = $this->hydrate_row( $spec, $post_id, $live, $values );
-			try {
-				$this->execute_insert( $table, $full );
-			} catch ( DbError $e ) {
-				if ( self::is_primary_key_duplicate( $e ) ) {
-					$this->execute_update( $table, $post_id, $changes );
-
-					return;
-				}
-				throw $e;
-			}
-		} catch ( DbError $e ) {
-			throw $this->map_error( $collection, $e );
-		}
+		$this->write_row( $collection, $table, $post_id, $this->row_exists( $table, $post_id ), fn (): array => $this->hydrate_row( $spec, $post_id, $live, $values ), $changes );
 	}
 
 	/** Fully synchronize one post's row from `wp_posts` + `wp_postmeta` into `{prefix}sp__meta_<kind>`. */
@@ -430,21 +411,30 @@ final class PostMetaShadow {
 		$row  = $this->hydrate_row( $spec, $post_id, $live, array() );
 		$sets = $row;
 		unset( $sets['post_id'] );
+		$this->write_row( $collection, $table, $post_id, $this->row_exists( $table, $post_id ), static fn (): array => $row, $sets );
+	}
+
+	/**
+	 * Update the shadow row when it exists, else insert $row(); an insert that races another writer's
+	 * insert (a primary-key duplicate) falls back to the update.
+	 *
+	 * @param callable(): array<string, int|float|string|null> $row
+	 * @param array<string, int|float|string|null> $changes
+	 */
+	private function write_row( string $collection, string $table, int $post_id, bool $exists, callable $row, array $changes ): void {
 		try {
-			if ( $this->row_exists( $table, $post_id ) ) {
-				$this->execute_update( $table, $post_id, $sets );
+			if ( $exists ) {
+				$this->execute_update( $table, $post_id, $changes );
 
 				return;
 			}
 			try {
-				$this->execute_insert( $table, $row );
+				$this->execute_insert( $table, $row() );
 			} catch ( DbError $e ) {
-				if ( self::is_primary_key_duplicate( $e ) ) {
-					$this->execute_update( $table, $post_id, $sets );
-
-					return;
+				if ( ! self::is_primary_key_duplicate( $e ) ) {
+					throw $e;
 				}
-				throw $e;
+				$this->execute_update( $table, $post_id, $changes );
 			}
 		} catch ( DbError $e ) {
 			throw $this->map_error( $collection, $e );
@@ -620,7 +610,7 @@ final class PostMetaShadow {
 		if ( ! $e instanceof DbError || 1062 !== $e->getCode() ) {
 			return $e;
 		}
-		$key     = preg_match( "/for key '(?:[^'.]*\\.)?([^']+)'/", $e->getMessage(), $m ) === 1 ? $m[1] : null;
+		$key     = self::duplicate_key( $e );
 		$logical = null === $key ? null : $this->resolve_unique_column( $collection, $key );
 
 		return new HttpError(
@@ -642,7 +632,8 @@ final class PostMetaShadow {
 	 */
 	public function after_migrate( int $inline_limit = self::INLINE_BACKFILL_LIMIT ): array {
 		self::forget_cache();
-		$results = array();
+		$results   = array();
+		$posts_tbl = self::quote( $this->db->wpdb()->posts );
 		foreach ( $this->schema->collections() as $collection => $spec ) {
 			$collection = (string) $collection;
 			if ( ! $this->has_table( $collection, true ) ) {
@@ -656,7 +647,6 @@ final class PostMetaShadow {
 				continue;
 			}
 			$post_type = (string) $spec['wp']['postType'];
-			$posts_tbl = self::quote( $this->db->wpdb()->posts );
 			$count_row = $this->db->run_on_primary(
 				"SELECT COUNT(*) AS n FROM $posts_tbl WHERE post_type = ? AND post_status NOT IN ('auto-draft', 'inherit')",
 				array( $post_type ),
@@ -729,56 +719,26 @@ final class PostMetaShadow {
 		?string $expected_signature = null,
 	): array {
 		if ( ! $this->has_table( $collection, true ) ) {
-			return array(
-				'done'      => true,
-				'status'    => 'skipped',
-				'processed' => 0,
-				'lastId'    => $after_id,
-				'conflicts' => array(),
-			);
+			return self::batch_result( true, 'skipped', 0, $after_id );
 		}
 		$sig        = $this->signature( $collection );
 		$prev_state = $this->state( true )[ $collection ] ?? array();
 		if ( null !== $expected_signature ) {
 			if ( $expected_signature !== $sig ) {
-				return array(
-					'done'      => true,
-					'status'    => 'stale',
-					'processed' => 0,
-					'lastId'    => $after_id,
-					'conflicts' => array(),
-				);
+				return self::batch_result( true, 'stale', 0, $after_id );
 			}
 			if ( is_array( $prev_state ) && ( $prev_state['signature'] ?? null ) === $sig ) {
 				if ( 'ready' === ( $prev_state['status'] ?? null ) ) {
-					return array(
-						'done'      => true,
-						'status'    => 'ready',
-						'processed' => 0,
-						'lastId'    => (int) ( $prev_state['cursor'] ?? $after_id ),
-						'conflicts' => array(),
-					);
+					return self::batch_result( true, 'ready', 0, (int) ( $prev_state['cursor'] ?? $after_id ) );
 				}
 				if ( 'pending' === ( $prev_state['status'] ?? null )
 					&& array_key_exists( 'cursor', $prev_state )
 					&& (int) $prev_state['cursor'] !== $after_id ) {
-					return array(
-						'done'      => true,
-						'status'    => 'stale',
-						'processed' => 0,
-						'lastId'    => $after_id,
-						'conflicts' => array(),
-					);
+					return self::batch_result( true, 'stale', 0, $after_id );
 				}
 			}
 		} elseif ( $after_id > 0 && ( ! is_array( $prev_state ) || ( $prev_state['signature'] ?? null ) !== $sig ) ) {
-			return array(
-				'done'      => true,
-				'status'    => 'stale',
-				'processed' => 0,
-				'lastId'    => $after_id,
-				'conflicts' => array(),
-			);
+			return self::batch_result( true, 'stale', 0, $after_id );
 		}
 		$spec       = $this->schema->collection( $collection );
 		$post_type  = (string) $spec['wp']['postType'];
@@ -819,13 +779,7 @@ final class PostMetaShadow {
 				|| ( 'pending' === ( $latest_state['status'] ?? null )
 					&& array_key_exists( 'cursor', $latest_state )
 					&& (int) $latest_state['cursor'] !== $after_id ) ) ) {
-			return array(
-				'done'      => true,
-				'status'    => 'stale',
-				'processed' => $synced,
-				'lastId'    => $last_id,
-				'conflicts' => array_values( array_unique( $conflicts ) ),
-			);
+			return self::batch_result( true, 'stale', $synced, $last_id, array_values( array_unique( $conflicts ) ) );
 		}
 
 		$conflicts = array_values( array_unique( $conflicts ) );
@@ -850,13 +804,7 @@ final class PostMetaShadow {
 				}
 			}
 
-			return array(
-				'done'      => false,
-				'status'    => $status,
-				'processed' => $synced,
-				'lastId'    => $last_id,
-				'conflicts' => $conflicts,
-			);
+			return self::batch_result( false, $status, $synced, $last_id, $conflicts );
 		}
 
 		$final_status = array() === $conflicts ? 'ready' : 'conflict';
@@ -872,10 +820,15 @@ final class PostMetaShadow {
 			)
 		);
 
+		return self::batch_result( true, $final_status, $synced, $last_id, $conflicts );
+	}
+
+	/** @return array{done: bool, status: string, processed: int, lastId: int, conflicts: list<int>} */
+	private static function batch_result( bool $done, string $status, int $processed, int $last_id, array $conflicts = array() ): array {
 		return array(
-			'done'      => true,
-			'status'    => $final_status,
-			'processed' => $synced,
+			'done'      => $done,
+			'status'    => $status,
+			'processed' => $processed,
 			'lastId'    => $last_id,
 			'conflicts' => $conflicts,
 		);
@@ -919,25 +872,7 @@ final class PostMetaShadow {
 				$row    = $this->hydrate_row( $spec, $post_id, $live, array() );
 				$sets   = $row;
 				unset( $sets['post_id'] );
-				try {
-					if ( $exists ) {
-						$this->execute_update( $table, $post_id, $sets );
-
-						return true;
-					}
-					try {
-						$this->execute_insert( $table, $row );
-					} catch ( DbError $e ) {
-						if ( self::is_primary_key_duplicate( $e ) ) {
-							$this->execute_update( $table, $post_id, $sets );
-
-							return true;
-						}
-						throw $e;
-					}
-				} catch ( DbError $e ) {
-					throw $this->map_error( $collection, $e );
-				}
+				$this->write_row( $collection, $table, $post_id, $exists, static fn (): array => $row, $sets );
 
 				return true;
 			}
@@ -1041,11 +976,6 @@ final class PostMetaShadow {
 		return false !== $scheduled && ! ( $scheduled instanceof \WP_Error );
 	}
 
-	/** @return array<string, array<string, mixed>> */
-	public function status(): array {
-		return $this->state();
-	}
-
 	// ================================================================ internals
 
 	/**
@@ -1100,14 +1030,12 @@ final class PostMetaShadow {
 	}
 
 	private static function is_primary_key_duplicate( DbError $e ): bool {
-		if ( 1062 !== $e->getCode() ) {
-			return false;
-		}
-		if ( preg_match( "/for key '(?:[^'.]*\\.)?([^']+)'/", $e->getMessage(), $m ) !== 1 ) {
-			return false;
-		}
+		return 1062 === $e->getCode() && in_array( self::duplicate_key( $e ), array( 'PRIMARY', 'post_id' ), true );
+	}
 
-		return 'PRIMARY' === $m[1] || 'post_id' === $m[1];
+	/** The key a duplicate-key error names, or null. */
+	private static function duplicate_key( DbError $e ): ?string {
+		return preg_match( "/for key '(?:[^'.]*\\.)?([^']+)'/", $e->getMessage(), $m ) === 1 ? $m[1] : null;
 	}
 
 	private function resolve_unique_column( string $collection, string $key ): ?string {

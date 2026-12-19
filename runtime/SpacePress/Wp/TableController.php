@@ -45,7 +45,8 @@ final class TableController extends \WP_REST_Controller {
 	}
 
 	public function register_routes(): void {
-		$id = array(
+		$params = $this->get_collection_params();
+		$id     = array(
 			'id' => array(
 				'description' => 'The row id.',
 				'type'        => array( 'integer', 'string' ),
@@ -59,7 +60,7 @@ final class TableController extends \WP_REST_Controller {
 					'methods'             => \WP_REST_Server::READABLE,
 					'callback'            => array( $this, 'get_items' ),
 					'permission_callback' => '__return_true',
-					'args'                => $this->get_collection_params(),
+					'args'                => $params,
 				),
 				array(
 					'methods'             => \WP_REST_Server::CREATABLE,
@@ -79,7 +80,7 @@ final class TableController extends \WP_REST_Controller {
 					'methods'             => \WP_REST_Server::READABLE,
 					'callback'            => array( $this, 'get_item' ),
 					'permission_callback' => '__return_true',
-					'args'                => array( 'with' => $this->get_collection_params()['with'] ),
+					'args'                => array( 'with' => $params['with'] ),
 				),
 				array(
 					'methods'             => \WP_REST_Server::EDITABLE,
@@ -251,7 +252,7 @@ final class TableController extends \WP_REST_Controller {
 			$request,
 			function ( Viewer $viewer ) use ( $request ): \WP_REST_Response {
 				$body     = (string) $request->get_body();
-				$headers  = self::headers( $request );
+				$headers  = RouteRequest::headers( $request );
 				$result   = null;
 				$around   = function ( callable $write ) use ( $body, $headers, $viewer, &$result ): array {
 					$result = Extensions::execute(
@@ -430,7 +431,7 @@ final class TableController extends \WP_REST_Controller {
 	}
 
 	public function prepare_item_for_response( $item, $request ) {
-		$data = PostMeta::values( $this->collection, $item, array_map( 'strval', array_keys( $item ) ) );
+		$data = PostMeta::row( $this->collection, $item );
 		if ( ! empty( $request['_fields'] ) ) {
 			$data = self::fields( $data, self::field_tree( wp_parse_list( $request['_fields'] ) ) );
 		}
@@ -556,7 +557,7 @@ final class TableController extends \WP_REST_Controller {
 	 * status and pointer.
 	 */
 	private function run( string $op, \WP_REST_Request $request, callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		$plugin = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
+		$plugin = Plugin::required();
 		if ( $plugin->unavailable() !== null ) {
 			return new \WP_Error( 'sp_unavailable', Plugin::UNAVAILABLE, array( 'status' => 503 ) );
 		}
@@ -564,25 +565,13 @@ final class TableController extends \WP_REST_Controller {
 			if ( ! ( $this->spec()['api'][ $op ] ?? false ) ) {
 				throw new HttpError( 405, 'method_not_allowed', "The $op operation is disabled for this collection" );
 			}
-			$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+			$viewer = CoreAccess::requireViewer();
 			$db     = $this->db();
 			$run    = in_array( strtoupper( $request->get_method() ), array( 'GET', 'HEAD' ), true ) ? $db->reading( ... ) : $db->transaction( ... );
 
-			return $run(
-				function () use ( $db, $viewer, $fn ) {
-					$previous = $db->actor();
-					$db->setActor( $viewer->user );
-					try {
-						return $fn( $viewer );
-					} finally {
-						$db->setActor( $previous );
-					}
-				}
-			);
+			return $run( fn () => $db->asActor( $viewer->user, fn () => $fn( $viewer ) ) );
 		} catch ( HttpError | \SpacePress\JsError $e ) {
-			$problem = App::problem( $e );
-
-			return CoreAccess::error( new HttpError( $problem['status'], $problem['code'], $problem['detail'], $problem['pointer'] ?? null ) );
+			return CoreAccess::problemError( $e );
 		}
 	}
 
@@ -629,16 +618,6 @@ final class TableController extends \WP_REST_Controller {
 		return HttpError::notFound( "No {$this->collection} row with {$this->pk()} {$request['id']}" );
 	}
 
-	/** @return array<string, string> lower-cased request headers */
-	private static function headers( \WP_REST_Request $request ): array {
-		$out = array();
-		foreach ( $request->get_headers() as $name => $values ) {
-			$out[ str_replace( '_', '-', strtolower( (string) $name ) ) ] = implode( ', ', (array) $values );
-		}
-
-		return $out;
-	}
-
 	private function pk(): string {
 		return $this->spec()['primaryKey'];
 	}
@@ -648,6 +627,6 @@ final class TableController extends \WP_REST_Controller {
 	}
 
 	private function db(): \SpacePress\Db {
-		return Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
+		return Plugin::required()->db();
 	}
 }

@@ -106,7 +106,7 @@ final class Module {
 		if ( count( $queries ) > self::MAX_QUERIES ) {
 			throw HttpError::invalidInput( 'At most ' . self::MAX_QUERIES . ' queries per request', '/queries' );
 		}
-		$viewer          = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+		$viewer          = CoreAccess::requireViewer();
 		$db              = $plugin->app()->db;
 		$evaluated       = self::evaluate_with_revisions( $db, $viewer, $queries );
 		$results         = $evaluated['results'];
@@ -155,7 +155,7 @@ final class Module {
 	 */
 	public static function serve_region( Plugin $plugin, string $method, array $query ): array {
 		App::allow( $method, array( 'GET', 'HEAD' ) );
-		$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+		$viewer = CoreAccess::requireViewer();
 		$url    = $query['url'] ?? null;
 		$region = $query['region'] ?? null;
 		$token  = isset( $query['token'] ) && is_string( $query['token'] ) && '' !== $query['token'] ? $query['token'] : null;

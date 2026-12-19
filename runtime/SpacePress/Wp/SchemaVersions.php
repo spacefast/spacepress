@@ -91,10 +91,7 @@ final class SchemaVersions {
 				}
 				$db->applySystemStatements( array( 'CREATE TABLE IF NOT EXISTS `{prefix}' . self::TABLE . '` (`app` VARCHAR(191) NOT NULL, `version` BIGINT NOT NULL, `parent` BIGINT NOT NULL, `format` INT NOT NULL, `build` CHAR(64) NOT NULL, `actor` LONGTEXT NOT NULL, `changes` LONGTEXT NOT NULL, `hash` CHAR(64) NOT NULL, `createdAt` CHAR(24) NOT NULL, PRIMARY KEY (`app`, `version`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin' ) );
 				$rows   = $this->verified();
-				$newest = array() === $rows ? array(
-					'version' => 0,
-					'hash'    => '',
-				) : end( $rows );
+				$newest = self::newest( $rows );
 				if ( $parent !== $newest['version'] ) {
 					throw new Refused( 'schema_conflict', "The schema is at version {$newest['version']}, not $parent: another change was applied first. Read the schema and propose the change again", null, '/parent', 409 );
 				}
@@ -326,6 +323,14 @@ final class SchemaVersions {
 		return $state;
 	}
 
+	/** The newest stored version, or version 0 with an empty hash when there is none. */
+	private static function newest( array $rows ): array {
+		return array() === $rows ? array(
+			'version' => 0,
+			'hash'    => '',
+		) : end( $rows );
+	}
+
 	private function exists(): bool {
 		$db = $this->plugin->connection();
 		try {
@@ -344,7 +349,7 @@ final class SchemaVersions {
 	 */
 	public function lock(): array {
 		$rows  = $this->list();
-		$state = array() === $rows ? Loader::EMPTY : $this->replay( $rows );
+		$state = $this->replay( $rows );
 
 		return Changes::lock( $state, $this->compiled() );
 	}
@@ -376,7 +381,7 @@ final class SchemaVersions {
 
 	/** The comparison both checks make, on versions already read and verified. */
 	private function compare( array $rows ): array {
-		$state    = array() === $rows ? Loader::EMPTY : $this->replay( $rows );
+		$state    = $this->replay( $rows );
 		$compiled = $this->compiled();
 		$build    = array(
 			'version' => (int) ( $compiled['runtimeSchema']['version'] ?? 0 ),
@@ -401,10 +406,7 @@ final class SchemaVersions {
 				}
 			}
 		}
-		$newest = array() === $rows ? array(
-			'version' => 0,
-			'hash'    => '',
-		) : end( $rows );
+		$newest = self::newest( $rows );
 
 		return array(
 			'site'     => array(

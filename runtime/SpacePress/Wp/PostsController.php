@@ -18,6 +18,9 @@ namespace SpacePress\Wp;
  */
 final class PostsController extends \WP_REST_Posts_Controller {
 
+	/** The post statuses SpacePress's rows live in. */
+	private const STATUSES = array( 'publish', 'future', 'draft', 'pending', 'private' );
+
 	private string $collection;
 	/** @var ?array{request: \WP_REST_Request, ids: list<int>, rows: array, generation: int} */
 	private ?array $projectedPage = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -58,9 +61,13 @@ final class PostsController extends \WP_REST_Posts_Controller {
 	public function get_items_permissions_check( $request ) {
 		return $this->read_request(
 			$request,
-			fn () => CoreAccess::readDenial( $this->collection, CoreAccess::viewer() )
-			?? CoreAccess::queryDenial( $this->collection, $request, CoreAccess::viewer() )
-			?? parent::get_items_permissions_check( $request )
+			function () use ( $request ) {
+				$viewer = CoreAccess::viewer();
+
+				return CoreAccess::readDenial( $this->collection, $viewer )
+				?? CoreAccess::queryDenial( $this->collection, $request, $viewer )
+				?? parent::get_items_permissions_check( $request );
+			}
 		);
 	}
 
@@ -123,7 +130,7 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		if ( ! \SpacePress\Extensions::constraintReadsSafe() ) {
 			return $this->read_items_filtered( $request, $viewer );
 		}
-		$conn = Plugin::instance()?->connection() ?? throw new \LogicException( 'No SpacePress app' );
+		$conn = Plugin::required()->connection();
 		try {
 			$sp_query = SpacePressQuery::clauses( $this->collection, $request, $viewer, $conn->wpdb()->posts, searched: $searched );
 		} catch ( \SpacePress\HttpError $e ) {
@@ -143,7 +150,7 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		// status filter (published only, for most viewers) must not drop them again.
 		// Only a `status` the caller sent counts: core's own default (`publish`) is not a request.
 		$sent       = $request->get_query_params() + $request->get_body_params();
-		$statuses   = null !== $sp_query && ! isset( $sent['status'] ) ? array( 'post_status' => array( 'publish', 'future', 'draft', 'pending', 'private' ) ) : array();
+		$statuses   = null !== $sp_query && ! isset( $sent['status'] ) ? array( 'post_status' => self::STATUSES ) : array();
 		$token      = SpacePressQuery::token();
 		$query_fn   = static function ( array $args, mixed $req = null ) use ( $request, $statuses, $searched, $token ): array {
 			if ( $req !== $request ) {
@@ -202,7 +209,7 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		$keys     = null === $keys ? $query : array_values( array_intersect( $query ?? array(), $keys ) );
 		$ordered  = $has_sp_params && null !== $request['orderBy'];
 		$sent     = $request->get_query_params() + $request->get_body_params();
-		$statuses = $has_sp_params && ! isset( $sent['status'] ) ? array( 'post_status' => array( 'publish', 'future', 'draft', 'pending', 'private' ) ) : array();
+		$statuses = $has_sp_params && ! isset( $sent['status'] ) ? array( 'post_status' => self::STATUSES ) : array();
 		$limit    = static function ( array $args, mixed $req = null ) use ( $request, $keys, $ordered, $statuses, $searched ): array {
 			if ( $req !== $request ) {
 				return $args;
@@ -332,12 +339,13 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		// For the facade's own dispatches, SpacePress's row as this viewer reads it (field masks, system
 		// fields such as `uid`, `locale` and `translations`): core already decided the item is
 		// readable; the facade only reshapes. Core's own clients keep core's shape.
-		if ( Facade::dispatching() && $response instanceof \WP_REST_Response && is_array( $data = $response->get_data() ) && ( $viewer = CoreAccess::viewer() ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
+		$viewer = CoreAccess::viewer();
+		if ( Facade::dispatching() && $response instanceof \WP_REST_Response && is_array( $data = $response->get_data() ) && null !== $viewer ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			$data[ Kinds::ROW ] = Facade::spRow( $this->collection, (int) $item->ID, $viewer );
 			$response->set_data( $data );
 		}
 
-		return CoreAccess::strip( $response, $this->collection, $stored, CoreAccess::viewer() );
+		return CoreAccess::strip( $response, $this->collection, $stored, $viewer );
 	}
 
 	/**
@@ -365,7 +373,7 @@ final class PostsController extends \WP_REST_Posts_Controller {
 				)
 			)
 			: CoreAccess::incoming( $this->collection, $request )[0];
-		if ( ! $post instanceof \WP_Post || null === $viewer || null === $viewer->user || ! in_array( $post->post_status, array( 'publish', 'future', 'draft', 'pending', 'private' ), true )
+		if ( ! $post instanceof \WP_Post || null === $viewer || null === $viewer->user || ! in_array( $post->post_status, self::STATUSES, true )
 			|| ! CoreAccess::mayUpdateWith( $this->collection, $post->ID, $incoming, $viewer ) ) {
 			return $allowed;
 		}
@@ -392,7 +400,7 @@ final class PostsController extends \WP_REST_Posts_Controller {
 	 * The answer is core's item shape, as the users route answers its creates ({@see UserMeta}).
 	 */
 	private function sp_write( \WP_REST_Request $request, ?int $id ): mixed {
-		$plugin  = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
+		$plugin  = Plugin::required();
 		$spec    = $plugin->schema->collection( $this->collection );
 		$pending = LiveMarkdown::take_write( $this->collection );
 		if ( null !== $pending ) {
@@ -408,9 +416,7 @@ final class PostsController extends \WP_REST_Posts_Controller {
 					create: null === $id
 				);
 			} catch ( \SpacePress\HttpError | \SpacePress\JsError $e ) {
-				$problem = \SpacePress\App::problem( $e );
-
-				return CoreAccess::error( new \SpacePress\HttpError( $problem['status'], $problem['code'], $problem['detail'], $problem['pointer'] ?? null ) );
+				return CoreAccess::problemError( $e );
 			}
 			$rewritten = new \WP_REST_Request( $request->get_method(), $request->get_route() );
 			$rewritten->set_url_params( $request->get_url_params() );
@@ -442,9 +448,10 @@ final class PostsController extends \WP_REST_Posts_Controller {
 			$date                = $sent['date_gmt'];
 			$data['publishedAt'] = is_string( $date ) && '' !== $date ? substr( $date, 0, 19 ) . '.000Z' : null;
 		}
-		$meta = PostMeta::input( $request );
+		$meta   = PostMeta::input( $request );
+		$fields = PostMeta::fields( $spec );
 		if ( is_array( $meta ) ) {
-			$data += array_intersect_key( $meta, PostMeta::fields( $spec ) );
+			$data += array_intersect_key( $meta, $fields );
 		}
 		// The API's other fields as sent (`uid`, or a field the kind doesn't have): SpacePress decides them.
 		$body = (string) $request->get_body();
@@ -461,20 +468,17 @@ final class PostsController extends \WP_REST_Posts_Controller {
 			}
 		}
 		try {
-			$viewer = CoreAccess::viewer() ?? throw new \SpacePress\HttpError( 403, 'suspended', 'This account is suspended' );
+			$viewer = CoreAccess::requireViewer();
 			$db     = $plugin->db();
 			$pk     = $spec['primaryKey'];
 			$row    = $db->transaction(
-				function () use ( $db, $viewer, $data, $id, $pk, $request ) {
-					$previous = $db->actor();
-					$db->setActor( $viewer->user );
-					try {
-						$row = null === $id
-						? $db->insert( $this->collection, $data, true, $viewer )[0]
-						: ( $db->update( $this->collection, $data, array( $pk => $id ), true, $viewer )[0] ?? throw \SpacePress\HttpError::notFound( "No {$this->collection} row with $pk $id" ) );
-					} finally {
-						$db->setActor( $previous );
-					}
+				function () use ( $db, $viewer, $data, $id, $pk, $request, $meta, $fields ) {
+					$row = $db->asActor(
+						$viewer->user,
+						fn () => null === $id
+							? $db->insert( $this->collection, $data, true, $viewer )[0]
+							: ( $db->update( $this->collection, $data, array( $pk => $id ), true, $viewer )[0] ?? throw \SpacePress\HttpError::notFound( "No {$this->collection} row with $pk $id" ) )
+					);
 					// The rest of core's create_item/update_item after its save, in the same transaction:
 					// `rest_insert_{type}`, the registered REST fields, `rest_after_insert_{type}`. Other
 					// plugins hooked there see the API's writes as they see core's.
@@ -483,8 +487,7 @@ final class PostsController extends \WP_REST_Posts_Controller {
 					$this->core_fields( $post, $request );
 					do_action( "rest_insert_{$this->post_type}", $post, $request, null === $id );
 					// Other plugins' registered meta (outside SpacePress's fields), as core's save writes it.
-					$meta   = PostMeta::input( $request );
-					$others = is_array( $meta ) ? array_diff_key( $meta, PostMeta::fields( Plugin::instance()?->schema->collection( $this->collection ) ?? array() ) ) : array();
+					$others = is_array( $meta ) ? array_diff_key( $meta, $fields ) : array();
 					if ( array() !== $others && null !== $this->meta ) {
 						$done = $this->meta->update_value( $others, $post->ID );
 						if ( is_wp_error( $done ) ) {
@@ -502,9 +505,7 @@ final class PostsController extends \WP_REST_Posts_Controller {
 				}
 			);
 		} catch ( \SpacePress\HttpError | \SpacePress\JsError $e ) {
-			$problem = \SpacePress\App::problem( $e );
-
-			return CoreAccess::error( new \SpacePress\HttpError( $problem['status'], $problem['code'], $problem['detail'], $problem['pointer'] ?? null ) );
+			return CoreAccess::problemError( $e );
 		}
 		clean_post_cache( (int) $row[ $pk ] );
 		$response = rest_ensure_response( $this->prepare_item_for_response( get_post( (int) $row[ $pk ] ), $request ) );
@@ -588,9 +589,7 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		try {
 			return parent::delete_item( $request );
 		} catch ( \SpacePress\HttpError | \SpacePress\JsError $e ) {
-			$problem = \SpacePress\App::problem( $e );
-
-			return CoreAccess::error( new \SpacePress\HttpError( $problem['status'], $problem['code'], $problem['detail'], $problem['pointer'] ?? null ) );
+			return CoreAccess::problemError( $e );
 		}
 	}
 

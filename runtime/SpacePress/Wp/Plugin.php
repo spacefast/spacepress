@@ -514,6 +514,11 @@ final class Plugin {
 		return self::$instance;
 	}
 
+	/** The booted plugin; a LogicException when there is none. */
+	public static function required(): self {
+		return self::$instance ?? throw new \LogicException( 'No SpacePress app' );
+	}
+
 	public function connection(): Connection {
 		global $wpdb;
 		if ( null === $this->connection ) {

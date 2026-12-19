@@ -88,13 +88,14 @@ final class Access {
 			return match ( $rule['role'] ) {
 				'anyone' => true,
 				'authenticated' => null !== $user,
-				default => null !== $user && Schema::roleRank( $user['role'] ) >= Schema::roleRank( $rule['role'] ),
+				default => self::atLeast( $viewer, $rule['role'] ),
 			};
 		}
 		if ( isset( $rule['fn'] ) ) {
 			$slot      = $rule['fn'];
+			$named     = is_string( $slot );
 			$cache_key = null;
-			if ( is_string( $slot ) && null === $data ) {
+			if ( $named && null === $data ) {
 				$cache_key = Db::currentId() . "\0" . $slot . "\0" . ( $user['id'] ?? '' ) . "\0" . ( $user['role'] ?? '' ) . "\0" . $op . "\0" . ( $collection ?? '' );
 				if ( array_key_exists( $cache_key, self::$cache ) ) {
 					$cached = self::$cache[ $cache_key ];
@@ -103,16 +104,17 @@ final class Access {
 					return $cached['result'];
 				}
 			}
-			if ( is_string( $slot ) ) {
-				App::ensureFunction( $slot );
-			}
-			$fn  = is_string( $slot ) ? '\\SpacePressApp\\' . $slot : $slot;
+			$fn  = $slot;
 			$ctx = array(
 				'user' => $user,
 				'op'   => $op,
 				'data' => $data,
 			);
-			$ctx = is_string( $slot ) ? Seam::ctx( $ctx, $dataShape ) : $ctx; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			if ( $named ) {
+				App::ensureFunction( $slot );
+				$fn  = '\\SpacePressApp\\' . $slot;
+				$ctx = Seam::ctx( $ctx, $dataShape ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			}
 			// Access-rule queries always run trusted, never under an outer render's bound viewer,
 			// so `db.query.*` and file hydration can't re-enter access rules recursively.
 			$run = static fn () => Seam::asViewer( null, static fn () => $fn( $ctx ) );
@@ -146,7 +148,12 @@ final class Access {
 	}
 
 	public static function editor( Viewer $viewer ): bool {
-		return null !== $viewer->user && Schema::roleRank( $viewer->user['role'] ) >= Schema::roleRank( 'editor' );
+		return self::atLeast( $viewer, 'editor' );
+	}
+
+	/** The viewer is signed in with $role or a higher one. */
+	public static function atLeast( Viewer $viewer, string $role ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the camelCase Access API.
+		return null !== $viewer->user && Schema::roleRank( $viewer->user['role'] ) >= Schema::roleRank( $role );
 	}
 
 	public static function contributes( array $rule, Viewer $viewer ): bool {

@@ -245,7 +245,7 @@ final class Facade {
 	 * @return array{int, array<string, string>, string|\Closure}
 	 */
 	private static function route_dispatch( Plugin $plugin, string $method, string $path, array $query, string $body ): array {
-		$segments = array_map( 'rawurldecode', array_values( array_filter( explode( '/', $path ), static fn ( $s ) => '' !== $s ) ) );
+		$segments = \SpacePress\App::segments( $path );
 		$kinds    = Kinds::all( $plugin );
 		$name     = $segments[0] ?? null;
 

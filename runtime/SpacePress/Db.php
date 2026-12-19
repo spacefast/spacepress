@@ -161,6 +161,11 @@ final class Db {
 		);
 	}
 
+	/** {@see reading()} for a GET or HEAD request, {@see transaction()} for any other method. */
+	public function forMethod( string $method, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Matches the camelCase Db API. Preserve the existing PHP parameter name.
+		return in_array( strtoupper( $method ), array( 'GET', 'HEAD' ), true ) ? $this->reading( $fn ) : $this->transaction( $fn );
+	}
+
 	/**
 	 * {@see transaction()} for work that usually only reads: on WordPress the transaction starts at
 	 * the first write ({@see Wp\Connection::reading()}), so work that writes nothing sends the
@@ -284,38 +289,51 @@ final class Db {
 		return $value;
 	}
 
+	/**
+	 * A read through the per-request read memo: a hit replays the rows it read (for purges and live
+	 * regions) and returns a copy; a miss runs $compute and keeps a copy under $key. A null key skips
+	 * the memo. $track_reads records what $compute read, for reads that run the read hooks.
+	 */
+	private function memo( ?string $key, callable $compute, bool $track_reads = false ): mixed {
+		if ( null === $key ) {
+			return $compute();
+		}
+		if ( isset( self::$read_memo[ $key ] ) ) {
+			$hit = self::$read_memo[ $key ];
+			Render\Reads::replay( $hit['reads'], $hit['also'] );
+
+			return self::memo_clone( $hit['value'] );
+		}
+		$reads = array();
+		$also  = array();
+		if ( $track_reads ) {
+			$value = Render\Reads::during( $compute, $reads, $also );
+			Render\Reads::replay( $reads, $also );
+		} else {
+			$value = $compute();
+		}
+		if ( null !== self::$read_memo ) {
+			self::$read_memo[ $key ] = array(
+				'value' => self::memo_clone( $value ),
+				'reads' => $reads,
+				'also'  => $also,
+			);
+		}
+
+		return $value;
+	}
+
 	/** @return list<array> */
 	public function findMany( string $collection, array|JsObject $opts = array(), ?Viewer $viewer = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return $this->current(
 			function () use ( $collection, $opts, $viewer ): array {
 				$opts = Seam::query( $collection, $opts, $this->schema );
-				$key  = $this->read_memo_key( 'many', $collection, $opts, $viewer );
-				if ( null !== $key && isset( self::$read_memo[ $key ] ) ) {
-					$hit = self::$read_memo[ $key ];
-					Render\Reads::replay( $hit['reads'], $hit['also'] );
-					return self::memo_clone( $hit['value'] );
-				}
-				if ( null !== $key ) {
-					$sub_reads = array();
-					$sub_also  = array();
-					$result    = Render\Reads::during(
-						fn (): array => $this->project( $this->fetch( $collection, $opts, '', $viewer ), $collection, $opts, '' ),
-						$sub_reads,
-						$sub_also
-					);
-					Render\Reads::replay( $sub_reads, $sub_also );
-					if ( null !== self::$read_memo ) {
-						self::$read_memo[ $key ] = array(
-							'value' => self::memo_clone( $result ),
-							'reads' => $sub_reads,
-							'also'  => $sub_also,
-						);
-					}
-					return $result;
-				}
-				$rows = $this->fetch( $collection, $opts, '', $viewer );
 
-				return $this->project( $rows, $collection, $opts, '' );
+				return $this->memo(
+					$this->read_memo_key( 'many', $collection, $opts, $viewer ),
+					fn (): array => $this->project( $this->fetch( $collection, $opts, '', $viewer ), $collection, $opts, '' ),
+					track_reads: true
+				);
 			}
 		);
 	}
@@ -535,7 +553,7 @@ final class Db {
 		$columns = $opts['columns'] ?? null;
 		$spec    = $this->schema->collection( $collection );
 		$known   = $spec['columns'];
-		if ( ! is_array( $columns ) || ( array() !== $columns && array_is_list( $columns ) ) || array_diff_key( $columns, $known ) !== array() ) {
+		if ( ! Seam::isObject( $columns ) || array_diff_key( $columns, $known ) !== array() ) {
 			return null;
 		}
 		$extra = Extensions::readColumns( $collection, $viewer );
@@ -616,20 +634,10 @@ final class Db {
 		// depends on every write to it (its purges, and live regions).
 		Render\Reads::listed( $collection );
 
-		$key = $this->read_memo_key( 'count', $collection, array( $q['sql'], $q['params'] ), $viewer );
-		if ( null !== $key && isset( self::$read_memo[ $key ] ) ) {
-			return (int) self::$read_memo[ $key ]['value'];
-		}
-
-		$n = (int) ( $store->db->run( $q['sql'], $q['params'] )[0]['n'] ?? 0 );
-		if ( null !== $key && null !== self::$read_memo ) {
-			self::$read_memo[ $key ] = array(
-				'value' => $n,
-				'reads' => array(),
-				'also'  => array(),
-			);
-		}
-		return $n;
+		return $this->memo(
+			$this->read_memo_key( 'count', $collection, array( $q['sql'], $q['params'] ), $viewer ),
+			static fn (): int => (int) ( $store->db->run( $q['sql'], $q['params'] )[0]['n'] ?? 0 )
+		);
 	}
 
 	/**
@@ -647,49 +655,16 @@ final class Db {
 				if ( ! $this->schema->hasCollection( $collection ) ) {
 					throw HttpError::invalidQuery( "Unknown collection '$collection'" );
 				}
-				$opts = Seam::query( $collection, $opts, $this->schema );
-				$spec = $this->schema->collection( $collection );
-				Extensions::query( $collection, $opts, $viewer, '' );
-				foreach ( $opts as $k => $_ ) {
-					if ( ! in_array( $k, self::QUERY_OPTS, true ) ) {
-						throw HttpError::invalidQuery( "Unknown query option '$k'", HttpError::seg( $k ) );
-					}
-				}
-				$deleted = $opts['deleted'] ?? 'exclude';
-				if ( ! in_array( $deleted, array( 'exclude', 'include', 'only' ), true ) ) {
-					throw HttpError::invalidQuery( "deleted must be 'exclude', 'include', or 'only'", '/deleted' );
-				}
-				if ( 'exclude' !== $deleted && ! ( $spec['softDelete'] ?? false ) ) {
-					throw HttpError::invalidQuery( "`$collection` does not use softDelete", '/deleted' );
-				}
-				$guards = array();
-				if ( 'exclude' !== $deleted && null !== $viewer ) {
-					$restore_rule = Access::collectionRules( $spec )['restore'];
-					$allowed      = $this->current( fn () => Access::evaluate( $restore_rule, $viewer, 'restore', null, $spec['columns'], $collection ) );
-					if ( false === $allowed ) {
-						throw Access::deny( $viewer->user, "read deleted $collection rows" );
-					}
-					if ( is_array( $allowed ) ) {
-						$guards[] = $allowed;
-					}
-				}
-				$build = function () use ( $collection, $root_alias, &$opts, $viewer, &$guards, $prebuilt_guards, $deleted, $include_base_where ): array {
+				$opts    = Seam::query( $collection, $opts, $this->schema );
+				$guards  = array();
+				$deleted = $this->prepare_read( $collection, $this->schema->collection( $collection ), $opts, '', $viewer, $viewer, $guards );
+				$build   = function () use ( $collection, $root_alias, &$opts, $viewer, &$guards, $prebuilt_guards, $deleted, $include_base_where ): array {
 					if ( null !== $prebuilt_guards && 'exclude' === $deleted ) {
 						array_push( $guards, ...$prebuilt_guards );
 					} elseif ( null !== $viewer ) {
 						array_push( $guards, ...$this->readGuards( $collection, $viewer, for_select: true, deleted: $deleted ) );
 					}
-					if ( array_key_exists( 'search', $opts ) ) {
-						$search = $opts['search'];
-						unset( $opts['search'] );
-						if ( null !== $search && ! is_string( $search ) ) {
-							throw HttpError::invalidQuery( 'search must be a string', '/search' );
-						}
-						if ( is_string( $search ) && trim( $search ) !== '' ) {
-							array_push( $guards, ...Search\Module::guard( $collection, $search, $viewer, $opts['searchFields'] ?? null ) );
-						}
-					}
-					unset( $opts['searchFields'] );
+					self::apply_search( $collection, $opts, '', $viewer, $guards );
 
 					return Sql::clauses(
 						$this->schema,
@@ -709,6 +684,58 @@ final class Db {
 		);
 	}
 
+	/**
+	 * The checks every read runs before its SQL: query extensions (seeing $query_viewer), known
+	 * options, the `deleted` mode, and for a viewer reading deleted rows the restore rule, whose
+	 * filter joins $guards. Returns the `deleted` mode.
+	 */
+	private function prepare_read( string $collection, array $spec, array &$opts, string $ptr, ?Viewer $query_viewer, ?Viewer $viewer, array &$guards ): string {
+		Extensions::query( $collection, $opts, $query_viewer, $ptr );
+		foreach ( $opts as $k => $_ ) {
+			if ( ! in_array( $k, self::QUERY_OPTS, true ) ) {
+				throw HttpError::invalidQuery( "Unknown query option '$k'", $ptr . HttpError::seg( $k ) );
+			}
+		}
+		$deleted = $opts['deleted'] ?? 'exclude';
+		if ( ! in_array( $deleted, array( 'exclude', 'include', 'only' ), true ) ) {
+			throw HttpError::invalidQuery( "deleted must be 'exclude', 'include', or 'only'", $ptr . '/deleted' );
+		}
+		if ( 'exclude' !== $deleted && ! ( $spec['softDelete'] ?? false ) ) {
+			throw HttpError::invalidQuery( "`$collection` does not use softDelete", $ptr . '/deleted' );
+		}
+		if ( 'exclude' !== $deleted && null !== $viewer ) {
+			$restore_rule = Access::collectionRules( $spec )['restore'];
+			$allowed      = $this->current( fn () => Access::evaluate( $restore_rule, $viewer, 'restore', null, $spec['columns'], $collection ) );
+			if ( false === $allowed ) {
+				throw Access::deny( $viewer->user, "read deleted $collection rows" );
+			}
+			if ( is_array( $allowed ) ) {
+				$guards[] = $allowed;
+			}
+		}
+
+		return $deleted;
+	}
+
+	/**
+	 * `search`: the rows whose searchable fields $viewer may read hold every word, as one more
+	 * condition on this same read (docs/decisions/2026-11-13-search-index.md). Consumes the
+	 * `search` and `searchFields` options.
+	 */
+	private static function apply_search( string $collection, array &$opts, string $ptr, ?Viewer $viewer, array &$guards ): void {
+		if ( array_key_exists( 'search', $opts ) ) {
+			$search = $opts['search'];
+			unset( $opts['search'] );
+			if ( null !== $search && ! is_string( $search ) ) {
+				throw HttpError::invalidQuery( 'search must be a string', $ptr . '/search' );
+			}
+			if ( is_string( $search ) && trim( $search ) !== '' ) {
+				array_push( $guards, ...Search\Module::guard( $collection, $search, $viewer, $opts['searchFields'] ?? null ) );
+			}
+		}
+		unset( $opts['searchFields'] );
+	}
+
 	/** One read compiled: query extensions, option checks, the viewer's read guards. */
 	private function compile_read( string $collection, array &$opts, string $ptr, ?Viewer $viewer, ?array $partition = null, array $guards = array(), ?Viewer $filter_viewer = null, bool $prune = false, ?array &$only = null, ?bool &$published_only = null, bool $count = false, bool $forUpdate = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return $this->current(
@@ -718,30 +745,8 @@ final class Db {
 				}
 				$spec = $this->schema->collection( $collection );
 				// A viewer-bound mutation selector is a query too: extensions see its viewer.
-				Extensions::query( $collection, $opts, $viewer ?? $filter_viewer, $ptr );
-				foreach ( $opts as $k => $_ ) {
-					if ( ! in_array( $k, self::QUERY_OPTS, true ) ) {
-						throw HttpError::invalidQuery( "Unknown query option '$k'", $ptr . HttpError::seg( $k ) );
-					}
-				}
-				$deleted = $opts['deleted'] ?? 'exclude';
-				if ( ! in_array( $deleted, array( 'exclude', 'include', 'only' ), true ) ) {
-					throw HttpError::invalidQuery( "deleted must be 'exclude', 'include', or 'only'", $ptr . '/deleted' );
-				}
-				if ( 'exclude' !== $deleted && ! ( $spec['softDelete'] ?? false ) ) {
-					throw HttpError::invalidQuery( "`$collection` does not use softDelete", $ptr . '/deleted' );
-				}
-				if ( 'exclude' !== $deleted && null !== $viewer ) {
-					$restore_rule = Access::collectionRules( $spec )['restore'];
-					$allowed      = $this->current( fn () => Access::evaluate( $restore_rule, $viewer, 'restore', null, $spec['columns'], $collection ) );
-					if ( false === $allowed ) {
-						throw Access::deny( $viewer->user, "read deleted $collection rows" );
-					}
-					if ( is_array( $allowed ) ) {
-						$guards[] = $allowed;
-					}
-				}
-				$build = function () use ( $collection, &$opts, $ptr, $viewer, $partition, &$guards, $filter_viewer, $prune, &$only, &$published_only, $spec, $deleted, $count, $forUpdate ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$deleted = $this->prepare_read( $collection, $spec, $opts, $ptr, $viewer ?? $filter_viewer, $viewer, $guards );
+				$build   = function () use ( $collection, &$opts, $ptr, $viewer, $partition, &$guards, $filter_viewer, $prune, &$only, &$published_only, $spec, $deleted, $count, $forUpdate ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					if ( null !== $viewer ) {
 						$single_id = self::single_post_id( $spec, $opts['where'] ?? null );
 						$read      = fn (): array => $this->readGuards( $collection, $viewer, for_select: true, deleted: $deleted );
@@ -761,19 +766,7 @@ final class Db {
 						}
 					}
 					$fv = $filter_viewer ?? $viewer;
-					// `search`: the rows whose searchable fields this reader may read hold every word, as one
-					// more condition on this same read (docs/decisions/2026-11-13-search-index.md).
-					if ( array_key_exists( 'search', $opts ) ) {
-						$search = $opts['search'];
-						unset( $opts['search'] );
-						if ( null !== $search && ! is_string( $search ) ) {
-							throw HttpError::invalidQuery( 'search must be a string', $ptr . '/search' );
-						}
-						if ( is_string( $search ) && trim( $search ) !== '' ) {
-							array_push( $guards, ...Search\Module::guard( $collection, $search, $fv, $opts['searchFields'] ?? null ) );
-						}
-					}
-					unset( $opts['searchFields'] );
+					self::apply_search( $collection, $opts, $ptr, $fv, $guards );
 					// After the query extensions: they may consume options (`with` on a file column) the selection reads.
 					$only = match ( true ) {
 						$count => array( $spec['primaryKey'] => true ),
@@ -997,7 +990,7 @@ final class Db {
 	}
 
 	/** The read rule (+ draft visibility) as filters; throws 401/403 when the rule is false. */
-	private function readGuards( string $collection, Viewer $viewer, bool $for_select = false, string $deleted = 'exclude', bool $select_when_restricted = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+	private function readGuards( string $collection, Viewer $viewer, bool $for_select = false, string $deleted = 'exclude' ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$spec = $this->schema->collection( $collection );
 		$rule = Access::collectionRules( $spec )['read'];
 		$r    = $this->current( fn () => Access::evaluate( $rule, $viewer, 'read', null, $spec['columns'], $collection ) );
@@ -1010,8 +1003,7 @@ final class Db {
 			$guards[] = $draft;
 		}
 
-		// If the app already restricts the scope, the keys must go through SQL anyway.
-		return array( ...$guards, ...$this->store->readGuards( $collection, $viewer, $for_select || ( $select_when_restricted && array() !== $guards ) ) );
+		return array( ...$guards, ...$this->store->readGuards( $collection, $viewer, $for_select ) );
 	}
 
 	/**
@@ -1111,7 +1103,7 @@ final class Db {
 
 	/** Load each requested relation with one query, never N+1; populate media columns in place. */
 	private function attach( string $collection, array $rows, mixed $with, string $ptr, ?Viewer $viewer, array $decoded ): array {
-		if ( ! is_array( $with ) || ( array() !== $with && array_is_list( $with ) ) ) {
+		if ( ! Seam::isObject( $with ) ) {
 			throw HttpError::invalidQuery( 'with must be an object', $ptr );
 		}
 		$spec      = $this->schema->collection( $collection );
@@ -1308,7 +1300,7 @@ final class Db {
 			return $rows;
 		}
 		$known = $this->schema->collection( $collection )['columns'];
-		if ( ! is_array( $columns ) || ( array() !== $columns && array_is_list( $columns ) ) ) {
+		if ( ! Seam::isObject( $columns ) ) {
 			throw HttpError::invalidQuery( 'columns must be an object', $ptr . '/columns' );
 		}
 		foreach ( $columns as $name => $on ) {
@@ -1336,15 +1328,16 @@ final class Db {
 	 */
 	public function insert( string $collection, array|JsObject|JsArray $values, bool $returning = false, ?Viewer $viewer = null, ?callable $around = null ): ?array {
 		// Only the row containers unwrap here: a json() value inside a row keeps its `{}`.
-		$values = Seam::container( $values );
-		$rows   = array() !== $values && array_is_list( $values ) ? array_map( fn ( $r ) => Seam::toPhp( $r, $this->schema->collection( $collection )['columns'] ), $values ) : array( Seam::toPhp( $values, $this->schema->collection( $collection )['columns'] ) );
+		$values  = Seam::container( $values );
+		$columns = $this->schema->collection( $collection )['columns'];
+		$rows    = array() !== $values && array_is_list( $values ) ? array_map( static fn ( $r ) => Seam::toPhp( $r, $columns ), $values ) : array( Seam::toPhp( $values, $columns ) );
 
 		return $this->nested(
 			function () use ( $collection, $rows, $returning, $viewer, $around ) {
 				$spec = $this->schema->collection( $collection );
 				$out  = array();
 				foreach ( $rows as $data ) {
-					if ( ! is_array( $data ) || ( array() !== $data && array_is_list( $data ) ) ) {
+					if ( ! Seam::isObject( $data ) ) {
 						throw HttpError::invalidInput( 'Each row must be an object', '' );
 					}
 					$data = array_filter( $data, static fn ( mixed $v ): bool => JsUndefined::Value !== $v );
@@ -1638,10 +1631,8 @@ final class Db {
 			}
 		}
 		$this->requireGeneratedVisibility( $collection, $generations, $viewer ?? $errorViewer ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		foreach ( $columns as $name => $col ) {
-			if ( isset( $col['onUpdate'] ) && ! array_key_exists( $name, $patch ) ) {
-				$patch[ $name ] = Schema::generate( $col['onUpdate'], $col );
-			}
+		foreach ( $generations as $name => $generate ) {
+			$patch[ $name ] = Schema::generate( $generate, $columns[ $name ] );
 		}
 		if ( ( $spec['drafts'] ?? false ) && ( array_key_exists( 'status', $patch ) || array_key_exists( 'publishedAt', $patch ) ) ) {
 			$patch = $this->draft_rules( $patch, null, $existing );
@@ -1776,23 +1767,35 @@ final class Db {
 
 	/** A prior row's cascade can delete a later row in the same selection. @return list<array> */
 	private function delete_rows( string $collection, array $rows, ?Viewer $viewer, ?string $group = null ): array {
+		$spec = $this->schema->collection( $collection );
+
+		return $this->with_delete_traversal(
+			function ( int $selected_at ) use ( $collection, $rows, $viewer, $group, $spec ): array {
+				$out = array();
+				foreach ( $rows as $row ) {
+					$pk = $this->pk_value( $spec, $row );
+					if ( ( $this->deleted[ $collection ][ $pk ] ?? 0 ) <= $selected_at ) {
+						$deleted = $this->delete_one( $collection, $spec, $row, $pk, $viewer, $group );
+						$out[]   = $deleted ?? $this->deletedRows[ $collection ][ $pk ] ?? $row; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					} else {
+						$out[] = $this->deletedRows[ $collection ][ $pk ] ?? $row; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					}
+				}
+
+				return $out;
+			}
+		);
+	}
+
+	/**
+	 * Run one delete or purge traversal. The outermost one starts and finally clears the record of
+	 * rows deleted so far; $fn gets the sequence number its selection was taken at.
+	 */
+	private function with_delete_traversal( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
 		$root            = null === $this->deleted;
 		$this->deleted ??= array();
-		$selected_at     = $this->deleteSequence; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		$spec            = $this->schema->collection( $collection );
-		$out             = array();
 		try {
-			foreach ( $rows as $row ) {
-				$pk = $this->pk_value( $spec, $row );
-				if ( ( $this->deleted[ $collection ][ $pk ] ?? 0 ) <= $selected_at ) {
-					$deleted = $this->delete_one( $collection, $spec, $row, $pk, $viewer, $group );
-					$out[]   = $deleted ?? $this->deletedRows[ $collection ][ $pk ] ?? $row; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				} else {
-					$out[] = $this->deletedRows[ $collection ][ $pk ] ?? $row; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				}
-			}
-
-			return $out;
+			return $fn( $this->deleteSequence ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		} finally {
 			if ( $root ) {
 				$this->deleted        = null;
@@ -1811,8 +1814,9 @@ final class Db {
 			$existing = $row;
 			Extensions::write( 'delete', $collection, $row, $existing, $viewer, $existing );
 			$this->hook( $collection, $spec, 'beforeDelete', $row );
-			if ( ( $spec['softDelete'] ?? false ) && method_exists( $this->store, 'softDelete' ) ) {
-				$group ??= $this->activeDeleteGroup ?? self::uuid(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$soft = ( $spec['softDelete'] ?? false ) && method_exists( $this->store, 'softDelete' );
+			if ( $soft ) {
+				$group ??= $this->activeDeleteGroup ?? Crypto::randomUUID(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				$this->soft_referential_actions( $collection, $row, $group, $viewer );
 				$at     = Js::iso( Js::now() );
 				$userId = $this->actor['id'] ?? null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -1830,26 +1834,21 @@ final class Db {
 				if ( array_key_exists( '_live', $row ) ) {
 					$row['_live'] = null;
 				}
-				$this->deleted[ $collection ][ $pk ]     = ++$this->deleteSequence; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				$this->deletedRows[ $collection ][ $pk ] = $row; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				if ( $spec['revisions'] ?? false ) {
-					[, $raw_deleted] = $this->read_by_pk( $collection, $spec, $pk, deleted: 'include' );
-					$this->record_revision( $collection, $spec, $pk, $raw_deleted, 'delete', $existing, $row );
+			} else {
+				$this->referential_actions( $collection, $row, $viewer );
+				try {
+					$this->store->delete( $collection, $pk );
+				} catch ( \Throwable $e ) {
+					throw $this->store->mapError( $e );
 				}
-				$this->hook( $collection, $spec, 'afterDelete', $row );
-				Extensions::written( 'delete', $collection, $row, $existing );
-
-				return $row;
+				Access::clearCache();
 			}
-			$this->referential_actions( $collection, $row, $viewer );
-			try {
-				$this->store->delete( $collection, $pk );
-			} catch ( \Throwable $e ) {
-				throw $this->store->mapError( $e );
-			}
-			Access::clearCache();
 			$this->deleted[ $collection ][ $pk ]     = ++$this->deleteSequence; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$this->deletedRows[ $collection ][ $pk ] = $row; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			if ( $soft && ( $spec['revisions'] ?? false ) ) {
+				[, $raw_deleted] = $this->read_by_pk( $collection, $spec, $pk, deleted: 'include' );
+				$this->record_revision( $collection, $spec, $pk, $raw_deleted, 'delete', $existing, $row );
+			}
 			$this->hook( $collection, $spec, 'afterDelete', $row );
 			Extensions::written( 'delete', $collection, $row, $existing );
 
@@ -1922,24 +1921,17 @@ final class Db {
 
 	/** A prior row's cascade purge can purge a later row in the same selection. */
 	private function purge_rows( string $collection, array $rows, ?Viewer $viewer ): void {
-		$root            = null === $this->deleted;
-		$this->deleted ??= array();
-		$selected_at     = $this->deleteSequence; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		$spec            = $this->schema->collection( $collection );
-		try {
-			foreach ( $rows as $row ) {
-				$pk = $this->pk_value( $spec, $row );
-				if ( ( $this->deleted[ $collection ][ $pk ] ?? 0 ) <= $selected_at ) {
-					$this->purge_one( $collection, $spec, $row, $pk, $viewer );
+		$spec = $this->schema->collection( $collection );
+		$this->with_delete_traversal(
+			function ( int $selected_at ) use ( $collection, $rows, $viewer, $spec ): void {
+				foreach ( $rows as $row ) {
+					$pk = $this->pk_value( $spec, $row );
+					if ( ( $this->deleted[ $collection ][ $pk ] ?? 0 ) <= $selected_at ) {
+						$this->purge_one( $collection, $spec, $row, $pk, $viewer );
+					}
 				}
 			}
-		} finally {
-			if ( $root ) {
-				$this->deleted        = null;
-				$this->deletedRows    = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				$this->deleteSequence = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			}
-		}
+		);
 	}
 
 	private function purge_one( string $collection, array $spec, array $row, int|string $pk_value, ?Viewer $viewer ): void {
@@ -2070,14 +2062,6 @@ final class Db {
 				}
 			}
 		}
-	}
-
-	private static function uuid(): string {
-		$b    = random_bytes( 16 );
-		$b[6] = chr( ( ord( $b[6] ) & 0x0f ) | 0x40 );
-		$b[8] = chr( ( ord( $b[8] ) & 0x3f ) | 0x80 );
-
-		return vsprintf( '%s%s-%s-%s-%s-%s%s%s', str_split( bin2hex( $b ), 4 ) );
 	}
 
 	/** Run the viewer's delete visibility check inside the transaction that will remove the row. */
@@ -2252,17 +2236,23 @@ final class Db {
 	 * @return list<array{string, array, string, array}> child, its spec, column, column def
 	 */
 	private function relationships( string $collection ): array {
-		$out = array();
-		foreach ( $this->schema->kinds() as $child => $spec ) {
-			foreach ( $spec['columns'] as $col => $def ) {
-				if ( ( $def['references']['collection'] ?? null ) === $collection ) {
-					$out[] = array( (string) $child, $spec, (string) $col, $def );
+		if ( null === $this->relationships ) {
+			$this->relationships = array();
+			foreach ( $this->schema->kinds() as $child => $spec ) {
+				foreach ( $spec['columns'] as $col => $def ) {
+					$target = $def['references']['collection'] ?? null;
+					if ( null !== $target ) {
+						$this->relationships[ $target ][] = array( (string) $child, $spec, (string) $col, $def );
+					}
 				}
 			}
 		}
 
-		return $out;
+		return $this->relationships[ $collection ] ?? array();
 	}
+
+	/** @var ?array<string, list<array{string, array, string, array}>> relationships() per referenced collection; the schema is fixed. */
+	private ?array $relationships = null;
 
 	/** The referencing rows as $viewer reads them, every locale, WordPress's trash included. */
 	private function referencing_rows( string $child, array $spec, array $where, Viewer $viewer ): array {
@@ -2564,7 +2554,11 @@ final class Db {
 	}
 
 	public static function slugify( string $s ): string {
-		if ( class_exists( \Transliterator::class ) && ( $t = \Transliterator::create( 'Any-Latin; Latin-ASCII' ) ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
+		static $t = false;
+		if ( false === $t ) {
+			$t = class_exists( \Transliterator::class ) ? \Transliterator::create( 'Any-Latin; Latin-ASCII' ) : null;
+		}
+		if ( null !== $t ) {
 			$s = (string) $t->transliterate( $s );
 		}
 		$s = trim( (string) preg_replace( '/[^a-z0-9]+/', '-', strtolower( $s ) ), '-' );
@@ -3104,10 +3098,15 @@ final class Db {
 	}
 
 	private function as_editor( ?array $user, callable $fn ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
+		$this->asActor( $user, fn () => $this->nested( $fn ) );
+	}
+
+	/** Run $fn with $user as the actor hooks and stamps see, restoring the previous actor after. */
+	public function asActor( ?array $user, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Matches the camelCase Db API. Preserve the existing PHP parameter name.
 		$prev        = $this->actor;
 		$this->actor = $user;
 		try {
-			$this->nested( $fn );
+			return $fn();
 		} finally {
 			$this->actor = $prev;
 		}
@@ -3385,28 +3384,22 @@ final class Db {
 					Access::require( Access::globalRules( $g )['read'], $viewer, 'read', null, "read $name" );
 				}
 				Render\Reads::global( $name );
-				$key = $this->read_memo_key( 'global', $name, null, $viewer );
-				if ( null !== $key && isset( self::$read_memo[ $key ] ) ) {
-					return self::memo_clone( self::$read_memo[ $key ]['value'] );
-				}
-				$stored = $this->store->globalRead( $name ) ?? array();
-				$out    = array();
-				foreach ( $g['fields'] as $field => $f ) {
-					if ( array_key_exists( $field, $stored ) ) {
-						$out[ $field ] = Schema::decode( $f, $stored[ $field ] );
-					} else {
-						$out[ $field ] = isset( $f['default'] ) ? Schema::normalize( $f, Schema::generate( $f['default'], $f ), (string) $field, '' ) : null;
-					}
-				}
-				if ( null !== $key && null !== self::$read_memo ) {
-					self::$read_memo[ $key ] = array(
-						'value' => self::memo_clone( $out ),
-						'reads' => array(),
-						'also'  => array(),
-					);
-				}
+				return $this->memo(
+					$this->read_memo_key( 'global', $name, null, $viewer ),
+					function () use ( $name, $g ): array {
+						$stored = $this->store->globalRead( $name ) ?? array();
+						$out    = array();
+						foreach ( $g['fields'] as $field => $f ) {
+							if ( array_key_exists( $field, $stored ) ) {
+								$out[ $field ] = Schema::decode( $f, $stored[ $field ] );
+							} else {
+								$out[ $field ] = isset( $f['default'] ) ? Schema::normalize( $f, Schema::generate( $f['default'], $f ), (string) $field, '' ) : null;
+							}
+						}
 
-				return $out;
+						return $out;
+					}
+				);
 			}
 		);
 	}

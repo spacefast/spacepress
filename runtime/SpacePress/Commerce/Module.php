@@ -430,15 +430,21 @@ final class Module {
 		$store = $plugin->schema->commerce();
 		if ( null === $store || ! array_key_exists( 'shipping', $store ) ) {
 			return array(); }
-		$key  = 'sp_' . $plugin->schema->name() . '_shipping';
-		$hash = hash( 'sha256', (string) wp_json_encode( $store['shipping'] ) );
+		[$key, $receipt] = self::shipping_receipt( $plugin, $store );
 		wp_cache_delete( $key, 'options' );
 		wp_cache_delete( 'alloptions', 'options' );
 		wp_cache_delete( 'notoptions', 'options' );
-		return get_option( $key ) === array(
-			'source' => $hash,
-			'state'  => self::shipping_state(),
-		) ? array() : array( Runtime::step( 'commerce-shipping', 'commerce-shipping' ) );
+		return get_option( $key ) === $receipt ? array() : array( Runtime::step( 'commerce-shipping', 'commerce-shipping' ) );
+	}
+	/** @return array{string, array{source: string, state: mixed}} the shipping receipt's option name, and the receipt the current source and zones give */
+	private static function shipping_receipt( Plugin $plugin, array $store ): array {
+		return array(
+			'sp_' . $plugin->schema->name() . '_shipping',
+			array(
+				'source' => hash( 'sha256', (string) wp_json_encode( $store['shipping'] ) ),
+				'state'  => self::shipping_state(),
+			),
+		);
 	}
 	public static function initialize( Plugin $plugin ): void {
 		if ( self::plan( $plugin ) === array() ) {
@@ -456,8 +462,6 @@ final class Module {
 		if ( self::plan( $plugin ) === array() ) {
 			return; }
 		$store    = $plugin->schema->commerce();
-		$key      = 'sp_' . $plugin->schema->name() . '_shipping';
-		$hash     = hash( 'sha256', (string) wp_json_encode( $store['shipping'] ) );
 		$existing = \WC_Shipping_Zones::get_zones();
 		$kept     = array();
 		foreach ( $store['shipping'] as $index => $zone ) {
@@ -539,14 +543,8 @@ final class Module {
 			$rest = new \WC_Shipping_Zone( 0 );
 			self::clear_methods( $rest ); }
 		\WC_Cache_Helper::get_transient_version( 'shipping', true );
-		update_option(
-			$key,
-			array(
-				'source' => $hash,
-				'state'  => self::shipping_state(),
-			),
-			false
-		);
+		[$key, $receipt] = self::shipping_receipt( $plugin, $store );
+		update_option( $key, $receipt, false );
 	}
 	private static function persisted_methods( \WC_Shipping_Zone $zone ): array {
 		global $wpdb;
@@ -623,10 +621,15 @@ final class Module {
 		return false;
 	}
 
+	/** The checkout page's path, without a trailing slash. */
+	private static function checkout_path( Plugin $plugin ): string {
+		return rtrim( $plugin->schema->commerce()['checkout'] ?? '/checkout', '/' );
+	}
+
 	public static function checkoutPage( Plugin $plugin ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$path = $plugin->schema->commerce()['checkout'] ?? '/checkout';
+		$path = self::checkout_path( $plugin );
 		foreach ( $plugin->schema->app()['content'] ?? array() as $route => $page ) {
-			if ( rtrim( $page['path'], '/' ) === rtrim( $path, '/' ) ) {
+			if ( rtrim( $page['path'], '/' ) === $path ) {
 				// The id comes from the autoloaded page record and the post cache: no query of its own,
 				// on a filter Woo applies to every request (WC_Cache_Helper::prevent_caching).
 				$id = ContentPages::pageId( (string) $route ) ?? 0;
@@ -638,13 +641,14 @@ final class Module {
 	public static function privatePath( Plugin $plugin, string $path ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $plugin->schema->commerce() === null ) {
 			return false; }
-		$path    = '/' . implode( '/', array_map( 'rawurldecode', array_values( array_filter( explode( '/', $path ), static fn ( $part ) => '' !== $part ) ) ) );
-		$private = array( '/cart', rtrim( $plugin->schema->commerce()['checkout'] ?? '/checkout', '/' ), '/my-account' );
+		$path    = '/' . implode( '/', \SpacePress\App::segments( $path ) );
+		$private = array( '/cart', self::checkout_path( $plugin ), '/my-account' );
+		$front   = 'page' === get_option( 'show_on_front' ) ? (int) get_option( 'page_on_front' ) : 0;
 		foreach ( self::shopper_page_ids() as $id ) {
 			$page = get_page_uri( $id );
 			if ( $page ) {
 				$private[] = '/' . rawurldecode( $page ); }
-			if ( $id === (int) get_option( 'page_on_front' ) && get_option( 'show_on_front' ) === 'page' ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+			if ( $id === $front ) {
 				$private[] = '/'; }
 		}
 		foreach ( $private as $root ) {
@@ -733,7 +737,7 @@ final class Module {
 	public static function routePath( Plugin $plugin, string $path ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $plugin->schema->commerce() === null ) {
 			return $path; }
-		$checkout = rtrim( $plugin->schema->commerce()['checkout'] ?? '/checkout', '/' );
+		$checkout = self::checkout_path( $plugin );
 		foreach ( array(
 			'order-pay'      => 'woocommerce_checkout_pay_endpoint',
 			'order-received' => 'woocommerce_checkout_order_received_endpoint',

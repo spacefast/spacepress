@@ -45,7 +45,7 @@ final class Attestation {
 	 * `EditorSave`). External inputs must NEVER be passed through this helper.
 	 */
 	public static function stripStored( mixed $value ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match SpacePress camelCase public API.
-		if ( ! is_array( $value ) || ( array() !== $value && array_is_list( $value ) ) ) {
+		if ( ! Seam::isObject( $value ) ) {
 			return $value;
 		}
 		unset( $value['digest'], $value['revision'] );
@@ -241,16 +241,11 @@ final class Attestation {
 				if ( Wp\Rev::enabled( $spec ) ) {
 					Wp\Rev::require( $collection, $id, $rev, $takeover, $viewer, staged: false, data: $patch );
 				}
-				$previous = $db->actor();
-				$db->setActor( $viewer->user );
-				try {
-					$updated = $db->update( $collection, $patch, array( $pk => $id ), true, $viewer )[0]
-						?? throw HttpError::notFound( "No $collection row with $pk $id" );
-				} finally {
-					$db->setActor( $previous );
-				}
-
-				return $updated;
+				return $db->asActor(
+					$viewer->user,
+					static fn (): array => $db->update( $collection, $patch, array( $pk => $id ), true, $viewer )[0]
+						?? throw HttpError::notFound( "No $collection row with $pk $id" )
+				);
 			}
 		);
 
@@ -312,30 +307,24 @@ final class Attestation {
 		}
 	}
 
-	/** Deterministic canonical value representation (key-order independent, preserving list vs object). */
-	private static function canon( mixed $v ): mixed {
-		if ( $v instanceof JsArray ) {
-			return array( 'l' => array_map( self::canon( ... ), $v->a ) );
+	/**
+	 * Deterministic canonical value representation (key-order independent, preserving list vs
+	 * object). Objects are tagged so key sorting can never turn one into a list.
+	 */
+	public static function canon( mixed $v ): mixed {
+		if ( $v instanceof JsArray || ( is_array( $v ) && array() !== $v && array_is_list( $v ) ) ) {
+			return array( 'l' => array_map( self::canon( ... ), $v instanceof JsArray ? $v->a : $v ) );
 		}
-		if ( $v instanceof JsObject ) {
-			$o = array_map( self::canon( ... ), $v->p );
-			ksort( $o, SORT_STRING );
-
-			return array( 'o' => array_map( null, array_map( 'strval', array_keys( $o ) ), array_values( $o ) ) );
-		}
-		if ( $v instanceof \stdClass ) {
-			$o = array_map( self::canon( ... ), get_object_vars( $v ) );
-			ksort( $o, SORT_STRING );
-
-			return array( 'o' => array_map( null, array_map( 'strval', array_keys( $o ) ), array_values( $o ) ) );
-		}
-		if ( ! is_array( $v ) ) {
+		$o = match ( true ) {
+			$v instanceof JsObject => $v->p,
+			$v instanceof \stdClass => get_object_vars( $v ),
+			is_array( $v ) => $v,
+			default => null,
+		};
+		if ( null === $o ) {
 			return $v;
 		}
-		if ( array() !== $v && array_is_list( $v ) ) {
-			return array( 'l' => array_map( self::canon( ... ), $v ) );
-		}
-		$o = array_map( self::canon( ... ), $v );
+		$o = array_map( self::canon( ... ), $o );
 		ksort( $o, SORT_STRING );
 
 		return array( 'o' => array_map( null, array_map( 'strval', array_keys( $o ) ), array_values( $o ) ) );

@@ -73,7 +73,7 @@ final class Mail {
 		}
 		// `replyTo?: MailAddress` invites `replyTo: settings.replyTo ?? undefined`: a field holding
 		// JavaScript's undefined is a field left out, here and inside an address.
-		$message = self::without_undefined( $message );
+		$message = Seam::withoutUndefined( $message );
 		foreach ( array_keys( $message ) as $key ) {
 			if ( ! in_array( $key, array( 'from', 'to', 'subject', 'text', 'html', 'cc', 'bcc', 'replyTo', 'headers', 'attachments' ), true ) ) {
 				throw HttpError::invalidInput( "Unknown message field $key.", '/' . $key );
@@ -324,19 +324,6 @@ final class Mail {
 		}
 
 		return array_map( fn ( mixed $a, int $i ): array => self::address( $a, $pointer . '/' . $i ), $list, array_keys( $list ) );
-	}
-
-	/** A value with every field that holds JavaScript's undefined removed, at any depth. */
-	private static function without_undefined( array $value ): array {
-		$out = array();
-		foreach ( $value as $key => $item ) {
-			if ( JsUndefined::Value === $item ) {
-				continue;
-			}
-			$out[ $key ] = is_array( $item ) ? self::without_undefined( $item ) : $item;
-		}
-
-		return array_is_list( $value ) ? array_values( $out ) : $out;
 	}
 
 	/** `noreply@` the site's own host, the original runtime's default sender. */

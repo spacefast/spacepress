@@ -28,8 +28,8 @@ final class Document {
 		$out     = array();
 		foreach ( $matches as $block ) {
 			$out[] = match ( $block_name ) {
-				'core/accordion' => self::to_accordion_object( self::extractAccordion( $block, true ) ),
-				'core/code'      => new JsObject( self::extractCode( $block ) ),
+				'core/accordion' => self::items_object( self::extractAccordion( $block, true ) ),
+				'core/code'      => new JsObject( Code::parse( $block ) ),
 				default          => self::to_generic_object( self::extractGeneric( $block, null, true ) ),
 			};
 		}
@@ -58,7 +58,7 @@ final class Document {
 					$props['innerHtml'] = self::sanitize_html( self::block_inner_html( $block, true ) );
 				}
 			} else {
-				$props     = self::to_js_map( $attrs );
+				$props     = array_map( Seam::value_to_js( ... ), $attrs );
 				$has_inner = ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) )
 					|| ( is_string( $block['innerHTML'] ?? null ) && '' !== trim( $block['innerHTML'] ) );
 				if ( $has_inner ) {
@@ -136,34 +136,15 @@ final class Document {
 	 */
 	public static function extractBlockProps( string $block_name, array $block, string $rendered_html, mixed $instance = null ): JsObject { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches JS camelCase export convention.
 		if ( 'core/code' === $block_name ) {
-			$props         = self::extractCode( $block, $rendered_html );
+			$props         = Code::parse( $block, $rendered_html );
 			$props['html'] = self::sanitize_html( $rendered_html );
 			return new JsObject( $props );
 		}
 		if ( 'core/footnotes' === $block_name ) {
-			$post_id = self::resolve_block_post_id( $instance );
-			$items   = array();
-			foreach ( self::extractFootnotes( $post_id, $rendered_html ) as $entry ) {
-				$items[] = new JsObject( $entry );
-			}
-			return new JsObject(
-				array(
-					'items' => new JsArray( $items ),
-					'html'  => self::sanitize_html( $rendered_html ),
-				)
-			);
+			return self::items_object( self::extractFootnotes( self::resolve_block_post_id( $instance ), $rendered_html ), self::sanitize_html( $rendered_html ) );
 		}
 		if ( 'core/accordion' === $block_name ) {
-			$items = array();
-			foreach ( self::extractAccordion( $block, false ) as $entry ) {
-				$items[] = new JsObject( $entry );
-			}
-			return new JsObject(
-				array(
-					'items' => new JsArray( $items ),
-					'html'  => self::sanitize_html( $rendered_html ),
-				)
-			);
+			return self::items_object( self::extractAccordion( $block, false ), self::sanitize_html( $rendered_html ) );
 		}
 		if ( 'core/quote' === $block_name ) {
 			return new JsObject( self::extractQuote( $block, $rendered_html ) );
@@ -174,15 +155,6 @@ final class Document {
 		$generic         = self::extractGeneric( $block, $rendered_html, false );
 		$generic['html'] = self::sanitize_html( $rendered_html );
 		return self::to_generic_object( $generic );
-	}
-
-	/**
-	 * Extracts structured `core/code` props (`code`, `language`, optional `title`, `highlight`, `group`).
-	 *
-	 * @return array{code: string, language: string, title?: string, highlight?: string, group?: string}
-	 */
-	public static function extractCode( array $block, ?string $rendered_html = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches JS camelCase export convention.
-		return Code::parse( $block, $rendered_html );
 	}
 
 	/**
@@ -220,11 +192,7 @@ final class Document {
 				}
 			}
 			if ( '' === $id ) {
-				$base = Nav::slug( $heading );
-				$id   = $base;
-				for ( $n = 1; isset( $seen[ $id ] ); $n++ ) {
-					$id = $base . '-' . $n;
-				}
+				$id = Nav::uniqueSlug( Nav::slug( $heading ), $seen );
 			}
 			$seen[ $id ] = true;
 			$items[]     = array(
@@ -257,16 +225,9 @@ final class Document {
 	 * @return array{html: string, citation?: string}
 	 */
 	public static function extractQuote( array $block, string $rendered_html ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches JS camelCase export convention.
-		$out    = array( 'html' => self::sanitize_html( $rendered_html ) );
-		$source = '' !== $rendered_html ? $rendered_html : ( is_string( $block['innerHTML'] ?? null ) ? $block['innerHTML'] : '' );
-		if ( preg_match( '/<cite\b[^>]*>(.*?)<\/cite>/si', $source, $m ) === 1 ) {
-			$citation = trim( (string) preg_replace( '/\s+/u', ' ', html_entity_decode( self::strip_tags_plain( $m[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
-			if ( '' !== $citation ) {
-				$out['citation'] = $citation;
-			}
-		}
+		$citation = self::tag_text( $block, $rendered_html, 'cite' );
 
-		return $out;
+		return array( 'html' => self::sanitize_html( $rendered_html ) ) + ( null !== $citation ? array( 'citation' => $citation ) : array() );
 	}
 
 	/**
@@ -275,16 +236,20 @@ final class Document {
 	 * @return array{html: string, caption?: string}
 	 */
 	public static function extractTable( array $block, string $rendered_html ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches JS camelCase export convention.
-		$out    = array( 'html' => self::sanitize_html( $rendered_html ) );
-		$source = '' !== $rendered_html ? $rendered_html : ( is_string( $block['innerHTML'] ?? null ) ? $block['innerHTML'] : '' );
-		if ( preg_match( '/<figcaption\b[^>]*>(.*?)<\/figcaption>/si', $source, $m ) === 1 ) {
-			$caption = trim( (string) preg_replace( '/\s+/u', ' ', html_entity_decode( self::strip_tags_plain( $m[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
-			if ( '' !== $caption ) {
-				$out['caption'] = $caption;
-			}
-		}
+		$caption = self::tag_text( $block, $rendered_html, 'figcaption' );
 
-		return $out;
+		return array( 'html' => self::sanitize_html( $rendered_html ) ) + ( null !== $caption ? array( 'caption' => $caption ) : array() );
+	}
+
+	/** The plain text of the first `<$tag>` in the rendered HTML (else the block's own), white space collapsed; null when absent or empty. */
+	private static function tag_text( array $block, string $rendered_html, string $tag ): ?string {
+		$source = '' !== $rendered_html ? $rendered_html : ( is_string( $block['innerHTML'] ?? null ) ? $block['innerHTML'] : '' );
+		if ( preg_match( '/<' . $tag . '\b[^>]*>(.*?)<\/' . $tag . '>/si', $source, $m ) !== 1 ) {
+			return null;
+		}
+		$text = trim( (string) preg_replace( '/\s+/u', ' ', html_entity_decode( self::strip_tags_plain( $m[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
+
+		return '' !== $text ? $text : null;
 	}
 
 	/**
@@ -433,7 +398,7 @@ final class Document {
 	/**
 	 * Extracts the raw block markup string from a collection row's richText column.
 	 */
-	private static function content_string( mixed $row, string $column ): string {
+	public static function content_string( mixed $row, string $column ): string {
 		$row = Seam::container( $row );
 		return is_array( $row ) && is_string( $row[ $column ] ?? null ) ? $row[ $column ] : '';
 	}
@@ -589,25 +554,25 @@ final class Document {
 		return strip_tags( $cleaned ); // phpcs:ignore WordPress.WP.AlternativeFunctions.strip_tags_strip_tags -- Fallback when WordPress is not loaded.
 	}
 
-	/** @param list<array{id: string, heading: string, content: string}> $items */
-	private static function to_accordion_object( array $items ): JsObject {
-		$wrapped = array();
-		foreach ( $items as $item ) {
-			$wrapped[] = new JsObject( $item );
+	/**
+	 * `{ items, html? }`: each extracted entry as an object.
+	 *
+	 * @param list<array<string, string>> $items
+	 */
+	private static function items_object( array $items, ?string $html = null ): JsObject {
+		$props = array( 'items' => new JsArray( array_map( static fn ( array $item ): JsObject => new JsObject( $item ), $items ) ) );
+		if ( null !== $html ) {
+			$props['html'] = $html;
 		}
 
-		return new JsObject(
-			array(
-				'items' => new JsArray( $wrapped ),
-			)
-		);
+		return new JsObject( $props );
 	}
 
 	/** @param array{name: string, attrs: array<string, mixed>, innerHtml: string, html?: string} $data */
 	private static function to_generic_object( array $data ): JsObject {
 		$props = array(
 			'name'      => $data['name'],
-			'attrs'     => new JsObject( self::to_js_map( $data['attrs'] ) ),
+			'attrs'     => new JsObject( array_map( Seam::value_to_js( ... ), $data['attrs'] ) ),
 			'innerHtml' => $data['innerHtml'],
 		);
 		if ( array_key_exists( 'html', $data ) ) {
@@ -615,32 +580,5 @@ final class Document {
 		}
 
 		return new JsObject( $props );
-	}
-
-	/**
-	 * Converts an associative PHP array to a map suitable for `new JsObject(...)`.
-	 *
-	 * @param array<mixed> $map
-	 * @return array<string, mixed>
-	 */
-	private static function to_js_map( array $map ): array {
-		$out = array();
-		foreach ( $map as $key => $value ) {
-			$out[ (string) $key ] = self::to_js_value( $value );
-		}
-
-		return $out;
-	}
-
-	/** Recursively converts PHP arrays into `JsArray` (lists) or `JsObject` (maps). */
-	private static function to_js_value( mixed $value ): mixed {
-		if ( ! is_array( $value ) ) {
-			return $value;
-		}
-		if ( array_is_list( $value ) ) {
-			return new JsArray( array_map( array( self::class, 'to_js_value' ), $value ) );
-		}
-
-		return new JsObject( self::to_js_map( $value ) );
 	}
 }

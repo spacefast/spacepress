@@ -214,11 +214,7 @@ final class FieldAccess {
 
 	/** True when some row could hide this column (or a sub-field inside it) from $viewer. */
 	public static function mayHide( array $def, Viewer $viewer ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( self::withheld( $def ) ) {
-			return true;
-		}
-		$rule = $def['access']['read'] ?? null;
-		if ( null !== $rule && ( ! Access::isShorthand( $rule ) || ! self::allows( $rule, $viewer, 'read', null ) ) ) {
+		if ( self::may_hide_self( $def, $viewer ) ) {
 			return true;
 		}
 		foreach ( in_array( $def['type'] ?? '', self::STRUCTURED, true ) ? self::nested( $def ) : array() as $sub ) {
@@ -359,7 +355,7 @@ final class FieldAccess {
 			throw self::denied( $viewer, $name, $ptr );
 		}
 		$resolved ??= self::resolve_value( $op, $def, $value, $before, $merge, $viewer, $page );
-		if ( 'group' === $def['type'] && self::is_object( $value ) ) {
+		if ( 'group' === $def['type'] && Seam::isObject( $value ) ) {
 			return self::guard_item( $op, $def['fields'] ?? array(), $value, is_array( $before ) ? $before : null, $merge, $viewer, $page, $ptr, $resolved );
 		}
 		if ( 'group' !== $def['type'] && is_array( $value ) && array_is_list( $value ) ) {
@@ -448,7 +444,7 @@ final class FieldAccess {
 	 */
 	private static function resolve_value( string $op, array $def, mixed $value, mixed $before, bool $merge, Viewer $viewer, array &$page ): mixed {
 		if ( 'group' === $def['type'] ) {
-			return self::is_object( $value ) ? self::resolve_item( $op, $def['fields'] ?? array(), $value, is_array( $before ) ? $before : null, $merge, $viewer, $page ) : $value;
+			return Seam::isObject( $value ) ? self::resolve_item( $op, $def['fields'] ?? array(), $value, is_array( $before ) ? $before : null, $merge, $viewer, $page ) : $value;
 		}
 		if ( ! is_array( $value ) || ! array_is_list( $value ) ) {
 			return $value;
@@ -526,7 +522,7 @@ final class FieldAccess {
 				continue;
 			}
 			$value = $item[ $sub ];
-			if ( 'group' === $sdef['type'] && self::is_object( $value ) ) {
+			if ( 'group' === $sdef['type'] && Seam::isObject( $value ) ) {
 				if ( self::omits_sensitive( $op, $sdef['fields'] ?? array(), $value, $viewer ) ) {
 					return true;
 				}
@@ -553,10 +549,6 @@ final class FieldAccess {
 		$seen = self::strip_item( $shape, $stored_in, $viewer, $page );
 
 		return array_key_exists( $name, $seen ) && self::same( $seen[ $name ], $stored_in[ $name ] );
-	}
-
-	private static function is_object( mixed $v ): bool {
-		return is_array( $v ) && ( array() === $v || ! array_is_list( $v ) );
 	}
 
 	/** Order-independent comparison form; null and absent compare equal. */
@@ -692,26 +684,6 @@ final class FieldAccess {
 	 * null-vs-absent preserved. Objects are tagged so key sorting can never turn one into a list.
 	 */
 	private static function same( mixed $a, mixed $b ): bool {
-		$form = static function ( mixed $v ) use ( &$form ): mixed {
-			if ( $v instanceof JsArray ) {
-				return array( 'l' => array_map( $form, $v->a ) ); }
-			if ( $v instanceof JsObject ) {
-				$o = array_map( $form, $v->p );
-				ksort( $o, SORT_STRING );
-				return array( 'o' => array_map( null, array_map( 'strval', array_keys( $o ) ), array_values( $o ) ) );
-			}
-			if ( ! is_array( $v ) ) {
-				return $v;
-			}
-			if ( array() !== $v && array_is_list( $v ) ) {
-				return array( 'l' => array_map( $form, $v ) );
-			}
-			$o = array_map( $form, $v );
-			ksort( $o, SORT_STRING );
-
-			return array( 'o' => array_map( null, array_map( 'strval', array_keys( $o ) ), array_values( $o ) ) );
-		};
-
-		return Js::jsonStringify( $form( $a ) ) === Js::jsonStringify( $form( $b ) );
+		return Js::jsonStringify( Attestation::canon( $a ) ) === Js::jsonStringify( Attestation::canon( $b ) );
 	}
 }

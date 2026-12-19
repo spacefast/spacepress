@@ -661,7 +661,26 @@ final class Seam {
 		return self::rowToJs( $collection, Db::instance()->restoreRevision( $collection, self::toPhp( $id ), $ver, self::as( $trusted ), byVersion: true ) );
 	}
 
-	private static function value_to_js( mixed $value ): mixed {
+	/** A PHP array that stands for a JSON object: `{}` (empty) or a map, never a non-empty list. */
+	public static function isObject( mixed $value ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the camelCase Seam API.
+		return is_array( $value ) && ( array() === $value || ! array_is_list( $value ) );
+	}
+
+	/** A value with every field that holds JavaScript's undefined removed, at any depth (as JSON would). */
+	public static function withoutUndefined( array $value ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the camelCase Seam API.
+		$out = array();
+		foreach ( $value as $key => $item ) {
+			if ( JsUndefined::Value === $item ) {
+				continue;
+			}
+			$out[ $key ] = is_array( $item ) ? self::withoutUndefined( $item ) : $item;
+		}
+
+		return array_is_list( $value ) ? array_values( $out ) : $out;
+	}
+
+	/** Plain PHP arrays to the values compiled code reads: a list is an array, a map an object. */
+	public static function value_to_js( mixed $value ): mixed {
 		if ( is_array( $value ) ) {
 			return array_is_list( $value )
 				? new JsArray( array_map( self::value_to_js( ... ), $value ) )

@@ -143,40 +143,29 @@ final class Connectors {
 		if ( '' === $tool ) {
 			throw HttpError::invalidInput( 'Connector tool must be a non-empty string.', '/tool' );
 		}
-		if ( ! self::connected() ) {
-			throw new HttpError( 503, 'connectors_unavailable', 'This host has not connected a connectors transport (sp_connectors_call).' );
-		}
+		self::require_connected();
 		$payload = array();
 		if ( null !== $args && JsUndefined::Value !== $args ) {
 			$converted = Seam::toPhp( $args );
 			if ( ! is_array( $converted ) ) {
 				throw HttpError::invalidInput( 'Connector arguments must be an object.', '/args' );
 			}
-			$payload = self::without_undefined( $converted );
+			$payload = Seam::withoutUndefined( $converted );
 		}
 
 		return array( $role, $tool, $payload );
 	}
 
 	private static function invoke( string $role, string $tool, array $args, array $context ): mixed {
-		if ( ! self::connected() ) {
-			throw new HttpError( 503, 'connectors_unavailable', 'This host has not connected a connectors transport (sp_connectors_call).' );
-		}
+		self::require_connected();
 
 		return apply_filters( 'sp_connectors_call', null, $role, $tool, $args, $context );
 	}
 
-	/** A value with every field that holds JavaScript's undefined removed, at any depth (as JSON would). */
-	private static function without_undefined( array $value ): array {
-		$out = array();
-		foreach ( $value as $key => $item ) {
-			if ( JsUndefined::Value === $item ) {
-				continue;
-			}
-			$out[ $key ] = is_array( $item ) ? self::without_undefined( $item ) : $item;
+	private static function require_connected(): void {
+		if ( ! self::connected() ) {
+			throw new HttpError( 503, 'connectors_unavailable', 'This host has not connected a connectors transport (sp_connectors_call).' );
 		}
-
-		return array_is_list( $value ) ? array_values( $out ) : $out;
 	}
 
 	private static function connected(): bool {

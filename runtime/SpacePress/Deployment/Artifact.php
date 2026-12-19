@@ -156,6 +156,8 @@ final class Artifact {
 			);
 		}
 		$prefix     = 'plugins/spacepress-app-' . $app . '/sp/app/';
+		$folder     = $prefix . 'migrations/';
+		$quoted     = preg_quote( $folder, '~' );
 		$env        = array();
 		$migrations = array();
 		foreach ( $files as $name => $record ) {
@@ -171,14 +173,14 @@ final class Artifact {
 					);
 				}
 			}
-			if ( str_starts_with( $name, $prefix . 'migrations/' ) && str_ends_with( $name, '.sql' ) ) {
-				$folder_match = preg_match( '~^' . preg_quote( $prefix, '~' ) . 'migrations/([0-9]{14}_[0-9a-hjkmnp-tv-z]{6}_[a-z0-9_]+)/migration\.sql$~D', $name, $matches ) === 1;
+			if ( str_starts_with( $name, $folder ) && str_ends_with( $name, '.sql' ) ) {
+				$folder_match = preg_match( '~^' . $quoted . '([0-9]{14}_[0-9a-hjkmnp-tv-z]{6}_[a-z0-9_]+)/migration\.sql$~D', $name, $matches ) === 1;
 				if ( $folder_match ) {
-					$ops_path = $prefix . 'migrations/' . $matches[1] . '/ops.json';
+					$ops_path = $folder . $matches[1] . '/ops.json';
 					Files::require( isset( $files[ $ops_path ] ), 'invalid_migration', 'Migration folder is missing ops.json beside migration.sql.' );
 				} else {
 					Files::require(
-						preg_match( '~^' . preg_quote( $prefix, '~' ) . 'migrations/([0-9]{4}_[a-z0-9_]+)\.sql$~D', $name, $matches ) === 1,
+						preg_match( '~^' . $quoted . '([0-9]{4}_[a-z0-9_]+)\.sql$~D', $name, $matches ) === 1,
 						'invalid_migration',
 						'Migration filenames must use the compiler sortable folder or legacy numbering convention.'
 					);
@@ -247,9 +249,8 @@ final class Artifact {
 			$name         = substr( $token[1], 1, -1 );
 			$key          = $tokens[ $i - 2 ] ?? null;
 			$call         = $tokens[ $i - 4 ] ?? null;
-			$member       = $tokens[ $i - 2 ] ?? null;
 			$is_env_value = is_array( $key ) && in_array( $key[1], array( "'env'", '"env"' ), true ) && is_array( $tokens[ $i - 1 ] ?? null ) && T_DOUBLE_ARROW === $tokens[ $i - 1 ][0];
-			$is_env_call  = is_array( $call ) && ltrim( $call[1], '\\' ) === 'SpacePress\\Env' && is_array( $member ) && 'get' === $member[1] && ( $tokens[ $i - 1 ] ?? null ) === '(';
+			$is_env_call  = is_array( $call ) && ltrim( $call[1], '\\' ) === 'SpacePress\\Env' && is_array( $key ) && 'get' === $key[1] && ( $tokens[ $i - 1 ] ?? null ) === '(';
 			if ( ( $is_env_value || $is_env_call ) && preg_match( '/^[A-Za-z_][A-Za-z0-9_]*$/D', $name ) ) {
 				$names[] = $name;
 			}

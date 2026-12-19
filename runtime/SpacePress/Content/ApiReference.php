@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace SpacePress\Content;
 
-use SpacePress\JsArray;
 use SpacePress\JsObject;
 use SpacePress\OpenApi;
+use SpacePress\Seam;
 use SpacePress\Wp\Plugin;
 
 /**
@@ -51,7 +51,7 @@ final class ApiReference {
 			set_transient( $cache, $reference, DAY_IN_SECONDS );
 		}
 
-		return self::$read[ $key ] = self::js( $reference ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+		return self::$read[ $key ] = Seam::value_to_js( $reference ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 	}
 
 	/** The app's own document, with this site as its server. */
@@ -620,17 +620,5 @@ final class ApiReference {
 		}
 
 		return $out;
-	}
-
-	/** PHP arrays to the values compiled code reads: a list is an array, a map an object. */
-	private static function js( mixed $value ): mixed {
-		if ( ! is_array( $value ) ) {
-			return $value;
-		}
-		if ( array_is_list( $value ) ) {
-			return new JsArray( array_map( self::js( ... ), $value ) );
-		}
-
-		return new JsObject( array_map( self::js( ... ), $value ) );
 	}
 }

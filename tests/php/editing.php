@@ -99,7 +99,7 @@ eq( 'Discovering static TSX needs no backing post', array( $studio['editableTsx'
 eq( 'Guarded TSX never creates editable fields', isset( $describe( '/staff/manual/' )['editableTsx'] ), false );
 eq( 'Opted-out TSX stays in code', isset( $describe( '/internal/' )['editableTsx'] ), false );
 eq( 'Dynamic routes never gain a shared TSX editor', isset( $describe( '/memos/x/new/' )['editableTsx'] ), false );
-( static function () {
+( static function () use ( $site ) {
 	require __DIR__ . '/tsx-storage.php';
 } )();
 $memo = wp_insert_post(

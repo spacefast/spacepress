@@ -251,6 +251,7 @@ PHP;
 eq( 'valid hierarchical keys normalize cleanly', Files::key( 'avatars/u1.png' ), 'avatars/u1.png' );
 eq( 'single leading slash is stripped from key', Files::key( '/avatars/u1.png' ), 'avatars/u1.png' );
 eq( 'nested multi-segment key is accepted', Files::key( 'docs/2026/q4/report.pdf' ), 'docs/2026/q4/report.pdf' );
+eq( 'valid UTF-8 remains byte-exact', Files::key( 'café/猫.png' ), 'café/猫.png' );
 eq( 'single-segment key is accepted', Files::key( 'plain.txt' ), 'plain.txt' );
 
 foreach ( array(
@@ -264,6 +265,7 @@ foreach ( array(
 	'blobs segment'    => 'avatars/.blobs/abc',
 	'backslash'        => 'avatars\\u1.png',
 	'control char'     => "avatars/u1\x00.png",
+	'invalid UTF-8'    => "avatars/\xFF.png",
 	'padded segment'   => 'avatars/ u1.png',
 	'too long'         => str_repeat( 'a', 513 ),
 	'long segment'     => 'a/' . str_repeat( 'b', 201 ),
@@ -770,13 +772,14 @@ eq( 'commitStaged sanitizes filename once identically to Files::upload()', $spac
 $decks_bytes_before = Files::storage()->usedBytes( 'decks' );
 $wp->connection()->run(
 	'INSERT INTO `' . $prefix . 'sp__files` (`app`, `bucket`, `filename`, `mime`, `size`, `path`, `ownerId`, `createdAt`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-	array( 'filesstaged', 'Decks', 'shadow.txt', 'text/plain', 999, 'Decks/shadow', $bob_id, '2026-12-20T00:00:00.000Z' )
+	array( \SpacePress\db()->schema()->name(), 'Decks', 'shadow.txt', 'text/plain', 999, 'Decks/shadow', $bob_id, '2026-12-20T00:00:00.000Z' )
 );
 $shadow_id = (int) $wp->scalar( 'SELECT MAX(id) FROM {prefix}sp__files' );
 $wp->connection()->run(
 	'INSERT INTO `' . $prefix . 'sp__file_state` (`id`, `sha256`, `retired`, `object_key`) VALUES (?, ?, 0, ?)',
 	array( $shadow_id, str_repeat( 'c', 64 ), 'mixed/a.txt' )
 );
+eq( 'the shadow row counts towards its own bucket', Files::storage()->usedBytes( 'Decks' ), 999 );
 $found_decks_key  = Files::storage()->findByKey( 'decks', 'mixed/a.txt' );
 $listed_decks_key = Files::storage()->listByPrefix( 'decks', 'mixed/' );
 eq(

@@ -842,7 +842,7 @@ final class Files {
 	 * backslashes, control characters, `.` / `..` / `.blobs` segments, and keys over 512 bytes.
 	 */
 	public static function key( string $raw ): string {
-		if ( 1 === preg_match( '/[\\\\\x00-\x1F\x7F]/', $raw ) || str_contains( $raw, '//' ) ) {
+		if ( ! mb_check_encoding( $raw, 'UTF-8' ) || 1 === preg_match( '/[\\\\\x00-\x1F\x7F]/', $raw ) || str_contains( $raw, '//' ) ) {
 			throw HttpError::invalidInput( 'Invalid file key path', '/key' );
 		}
 		$value = str_starts_with( $raw, '/' ) ? substr( $raw, 1 ) : $raw;

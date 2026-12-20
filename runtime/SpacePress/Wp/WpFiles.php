@@ -362,12 +362,10 @@ final class WpFiles implements IndexedFileStorage {
 		$where  = 'FROM `' . $this->table() . '` f LEFT JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND (s.retired = 0 OR s.retired IS NULL)';
 		$params = array( $this->app );
 		if ( null !== $bucket ) {
-			$where   .= ' AND f.bucket = ?';
+			// Keep the indexed lookup and reject case-insensitive matches on both SQLite and MySQL.
+			$where   .= ' AND f.bucket = ? AND HEX(f.bucket) = HEX(?)';
 			$params[] = $bucket;
-			if ( ! $this->db->sqlite() ) {
-				$where   .= ' AND CAST(f.bucket AS BINARY) = CAST(? AS BINARY)';
-				$params[] = $bucket;
-			}
+			$params[] = $bucket;
 		}
 		if ( $for_update && ! $this->db->sqlite() ) {
 			// MySQL 8.0 forbids FOR UPDATE with aggregate functions; sum row sizes after a locking current read.

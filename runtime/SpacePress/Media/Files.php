@@ -257,9 +257,10 @@ final class Files {
 		if ( null !== $input_hash && 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $input_hash ) ) {
 			throw HttpError::invalidInput( 'Expected a lowercase SHA-256 digest', '/sha256' );
 		}
-		$normalized_key = null !== $key ? self::key( $key ) : null;
-		$resolved_name  = '' === trim( $filename ) && null !== $normalized_key ? $normalized_key : $filename;
-		$safe_filename  = self::filename( $resolved_name );
+		$normalized_key      = null !== $key ? self::key( $key ) : null;
+		$resolved_name       = '' === trim( $filename ) && null !== $normalized_key ? $normalized_key : $filename;
+		$safe_filename       = self::filename( $resolved_name );
+		$descriptor_filename = '' === trim( $filename ) && null !== $normalized_key ? $safe_filename : $filename;
 		if ( null !== $expected_size && $expected_size < 0 ) {
 			throw HttpError::invalidInput( 'Expected a non-negative byte count', '/size' );
 		}
@@ -298,36 +299,35 @@ final class Files {
 				}
 			};
 
-			$run = static function () use ( $name, $safe_filename, $normalized_key, $expected_size, $expected_sha256, $input_hash, $idempotency_key, $receipt_scope, $viewer, $commit ): Response {
-				if ( null !== $idempotency_key ) {
-					if ( null !== $input_hash ) {
-						$receipt_hash = $input_hash;
-					} else {
-						$descriptor = array(
-							'bucket'   => $name,
-							'filename' => $safe_filename,
-							'size'     => $expected_size,
-							'sha256'   => $expected_sha256,
-						);
-						if ( null !== $normalized_key ) {
-							$descriptor['key'] = $normalized_key;
-						}
-						$receipt_hash = hash( 'sha256', (string) json_encode( $descriptor, JSON_THROW_ON_ERROR ) );
+			// Claim the receipt before acquiring the quota lock (via self::upload()) so every upload
+			// path follows one lock order (sp__receipts -> quota sentinel -> sp__files) and replays
+			// never contend on the quota lock.
+			if ( null !== $idempotency_key ) {
+				if ( null !== $input_hash ) {
+					$receipt_hash = $input_hash;
+				} else {
+					$descriptor = array(
+						'bucket'   => $name,
+						'filename' => $descriptor_filename,
+						'size'     => $expected_size,
+						'sha256'   => $expected_sha256,
+					);
+					if ( null !== $normalized_key ) {
+						$descriptor['key'] = $normalized_key;
 					}
-
-					return Receipts::aroundHash(
-						$receipt_scope,
-						$idempotency_key,
-						$receipt_hash,
-						$viewer,
-						$commit
-					)->withHeaders( array( 'Cache-Control' => 'private, no-store' ) );
+					$receipt_hash = hash( 'sha256', (string) json_encode( $descriptor, JSON_THROW_ON_ERROR ) );
 				}
 
-				return db()->transaction( $commit )->withHeaders( array( 'Cache-Control' => 'private, no-store' ) );
-			};
+				return Receipts::aroundHash(
+					$receipt_scope,
+					$idempotency_key,
+					$receipt_hash,
+					$viewer,
+					$commit
+				)->withHeaders( array( 'Cache-Control' => 'private, no-store' ) );
+			}
 
-			return self::withQuotaLock( $bucket, $name, $run );
+			return db()->transaction( $commit )->withHeaders( array( 'Cache-Control' => 'private, no-store' ) );
 		} finally {
 			db()->setActor( $previous );
 		}
@@ -462,7 +462,7 @@ final class Files {
 		$rows = self::indexed_storage( self::storage() )->listByPrefix( $name, $normalized, $limit, $owner_id );
 		$out  = array();
 		foreach ( $rows as $row ) {
-			if ( self::allowed( $bucket, 'read', $viewer, $row ) ) {
+			if ( ( $row['bucket'] ?? null ) === $name && self::allowed( $bucket, 'read', $viewer, $row ) ) {
 				$out[] = self::present( $row );
 			}
 		}

@@ -531,14 +531,24 @@ eq(
 );
 problem( 'staged putStaged() followed by tampered raw put() returns 409 idempotency_mismatch', static fn () => SignedUpload::put( 'decks', $mix_b_q, str_rot13( $mix_b_bytes ), $anon_viewer ), 409, 'idempotency_mismatch' );
 
-// Revoked creator permission on putStaged() wins over byte count AND blocks replays.
+// Revoked creator permission on putStaged() wins over byte count, digest mismatch, missing file, AND blocks replays.
 $alice_user = get_userdata( $alice_id );
 $alice_user->set_role( 'subscriber' );
 $wrong_size_tmp = stage_temp( $mix_b_bytes . '!' );
 problem( 'revoked create permission takes precedence over byte count on putStaged()', static fn () => SignedUpload::putStaged( 'decks', $mix_b_q, $wrong_size_tmp, $anon_viewer ), 403, 'forbidden' );
+problem( 'revoked create permission takes precedence over missing file without verified_sha256 on putStaged()', static fn () => SignedUpload::putStaged( 'decks', $mix_b_q, '/nonexistent/revoked.tmp', $anon_viewer ), 403, 'forbidden' );
+problem( 'revoked create permission takes precedence over mismatched verified_sha256 on putStaged()', static fn () => SignedUpload::putStaged( 'decks', $mix_b_q, $wrong_size_tmp, $anon_viewer, str_repeat( 'f', 64 ) ), 403, 'forbidden' );
 problem( 'revoked create permission blocks putStaged() lost-response replay', static fn () => SignedUpload::putStaged( 'decks', $mix_b_q, $mix_b_tmp, $anon_viewer, $mix_b_sha ), 403, 'forbidden' );
 @unlink( $wrong_size_tmp );
 $alice_user->set_role( 'author' );
+
+// Scalar JSON bodies to SignedUpload::issue() return 422 invalid_input (never 500 TypeError).
+wp_set_current_user( $alice_id );
+$alice_auth_viewer = new Viewer( \SpacePress\Wp\WpAuth::active( get_userdata( $alice_id ) ) );
+foreach ( array( 'null', 'true', '42', '"hello"' ) as $scalar_json ) {
+	problem( "SignedUpload::issue rejects scalar JSON $scalar_json with 422", static fn () => SignedUpload::issue( 'decks', $scalar_json, $alice_auth_viewer ), 422, 'invalid_input', '/filename' );
+}
+wp_set_current_user( 0 );
 
 // ================================================================ 6. Projected-principal commitStaged() validation & JSON fingerprint binding
 
@@ -665,6 +675,100 @@ eq(
 	array( $mono_replay->status, $mono_replay->headers['Idempotent-Replayed'] ?? null, $mono_replay->data ),
 	array( 201, 'true', $mono_seeded['data'] )
 );
+
+// (c) #7561 >200-char filename boundary: descriptor hashes the incoming filename (not truncated 200-char storage name).
+$long_filename  = str_repeat( 'a', 200 ) . '.txt';
+$long_other     = str_repeat( 'a', 200 ) . '.bin';
+$long_bytes     = "Long filename boundary\n";
+$long_sha       = hash( 'sha256', $long_bytes );
+$long_idem_key  = hash( 'sha256', 'sf-bucket-upload:upl_7561_long_001' );
+$long_hash_7561 = hash(
+	'sha256',
+	json_encode(
+		array(
+			'bucket'   => 'decks',
+			'filename' => $long_filename,
+			'size'     => strlen( $long_bytes ),
+			'sha256'   => $long_sha,
+		),
+		JSON_THROW_ON_ERROR
+	)
+);
+$long_seeded = array(
+	'status' => 201,
+	'data'   => array(
+		'id'       => 75611,
+		'bucket'   => 'decks',
+		'filename' => Files::filename( $long_filename ),
+		'mime'     => 'text/plain',
+		'size'     => strlen( $long_bytes ),
+		'sha256'   => $long_sha,
+	),
+);
+$wp->connection()->run(
+	'INSERT INTO `' . $prefix . 'sp__receipts` (`scope`, `key`, `userId`, `inputHash`, `state`, `result`, `createdAt`) VALUES (?, ?, ?, ?, \'done\', ?, ?)',
+	array( 'files:put', $long_idem_key, $alice_id, $long_hash_7561, serialize( $long_seeded ), '2026-12-20T00:00:00.000Z' )
+);
+$long_replay = Files::commitStaged(
+	'decks',
+	'/nonexistent/already-consumed-long-tmp',
+	$long_filename,
+	$long_sha,
+	$projected,
+	key: null,
+	idempotency_key: $long_idem_key,
+	expected_size: strlen( $long_bytes ),
+	receipt_only: true,
+	receipt_scope: 'files:put'
+);
+eq(
+	'commitStaged replays #7561 files:put receipt across >200-char filename boundary',
+	array( $long_replay->status, $long_replay->headers['Idempotent-Replayed'] ?? null, $long_replay->data ),
+	array( 201, 'true', $long_seeded['data'] )
+);
+problem(
+	'commitStaged rejects different >200-char filename sharing the same 200-char prefix with 409',
+	static fn () => Files::commitStaged(
+		'decks',
+		'/nonexistent/already-consumed-long-tmp',
+		$long_other,
+		$long_sha,
+		$projected,
+		key: null,
+		idempotency_key: $long_idem_key,
+		expected_size: strlen( $long_bytes ),
+		receipt_only: true,
+		receipt_scope: 'files:put'
+	),
+	409,
+	'idempotency_mismatch'
+);
+
+// (d) Case-sensitive bucket isolation: a newer row in a differently cased bucket ('Decks') never shadows 'decks'.
+$decks_bytes_before = Files::storage()->usedBytes( 'decks' );
+$wp->connection()->run(
+	'INSERT INTO `' . $prefix . 'sp__files` (`app`, `bucket`, `filename`, `mime`, `size`, `path`, `ownerId`, `createdAt`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+	array( 'filesstaged', 'Decks', 'shadow.txt', 'text/plain', 999, 'Decks/shadow', $bob_id, '2026-12-20T00:00:00.000Z' )
+);
+$shadow_id = (int) $wp->scalar( 'SELECT MAX(id) FROM {prefix}sp__files' );
+$wp->connection()->run(
+	'INSERT INTO `' . $prefix . 'sp__file_state` (`id`, `sha256`, `retired`, `object_key`) VALUES (?, ?, 0, ?)',
+	array( $shadow_id, str_repeat( 'c', 64 ), 'mixed/a.txt' )
+);
+$found_decks_key  = Files::storage()->findByKey( 'decks', 'mixed/a.txt' );
+$listed_decks_key = Files::storage()->listByPrefix( 'decks', 'mixed/' );
+eq(
+	'findByKey, listByPrefix, and usedBytes isolate differently cased bucket names exactly',
+	array(
+		$found_decks_key['bucket'] ?? null,
+		(int) ( $found_decks_key['id'] ?? 0 ) !== $shadow_id,
+		array_values( array_unique( array_column( $listed_decks_key, 'bucket' ) ) ),
+		Files::storage()->usedBytes( 'decks' ),
+	),
+	array( 'decks', true, array( 'decks' ), $decks_bytes_before )
+);
+$wp->connection()->run( 'DELETE FROM `' . $prefix . 'sp__file_state` WHERE `id` = ?', array( $shadow_id ) );
+$wp->connection()->run( 'DELETE FROM `' . $prefix . 'sp__files` WHERE `id` = ?', array( $shadow_id ) );
 
 // ================================================================ 7. Multi-process quota concurrency (Bucket quota + Cross-bucket Space quota)
 

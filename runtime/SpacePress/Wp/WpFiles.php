@@ -300,9 +300,16 @@ final class WpFiles implements IndexedFileStorage {
 	}
 
 	public function findByKey( string $bucket, string $key ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match sibling getMany() naming.
-		$sql = 'SELECT f.*, s.sha256, s.retired, s.object_key FROM `' . $this->table() . '` f INNER JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.bucket = ? AND s.object_key = ? AND (s.retired = 0 OR s.retired IS NULL) ORDER BY f.id DESC';
-		foreach ( $this->db->run( $sql, array( $this->app, $bucket, $key ) ) as $r ) {
-			if ( (string) ( $r['object_key'] ?? '' ) === $key ) {
+		$sql    = 'SELECT f.*, s.sha256, s.retired, s.object_key FROM `' . $this->table() . '` f INNER JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.bucket = ? AND s.object_key = ?';
+		$params = array( $this->app, $bucket, $key );
+		if ( ! $this->db->sqlite() ) {
+			$sql     .= ' AND CAST(f.bucket AS BINARY) = CAST(? AS BINARY) AND CAST(s.object_key AS BINARY) = CAST(? AS BINARY)';
+			$params[] = $bucket;
+			$params[] = $key;
+		}
+		$sql .= ' AND (s.retired = 0 OR s.retired IS NULL) ORDER BY f.id DESC';
+		foreach ( $this->db->run( $sql, $params ) as $r ) {
+			if ( (string) ( $r['bucket'] ?? '' ) === $bucket && (string) ( $r['object_key'] ?? '' ) === $key ) {
 				return Files::normalizeRow( $r ) + array( 'retired' => (bool) $r['retired'] );
 			}
 		}
@@ -314,6 +321,10 @@ final class WpFiles implements IndexedFileStorage {
 		$limit  = max( 1, min( $limit, 1000 ) );
 		$sql    = 'SELECT f.*, s.sha256, s.retired, s.object_key FROM `' . $this->table() . '` f INNER JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.bucket = ? AND s.object_key IS NOT NULL AND (s.retired = 0 OR s.retired IS NULL)';
 		$params = array( $this->app, $bucket );
+		if ( ! $this->db->sqlite() ) {
+			$sql     .= ' AND CAST(f.bucket AS BINARY) = CAST(? AS BINARY)';
+			$params[] = $bucket;
+		}
 		if ( null !== $owner_id ) {
 			$sql     .= ' AND f.ownerId = ?';
 			$params[] = $owner_id;
@@ -327,6 +338,9 @@ final class WpFiles implements IndexedFileStorage {
 		$seen = array();
 		$out  = array();
 		foreach ( $this->db->run( $sql, $params ) as $r ) {
+			if ( (string) ( $r['bucket'] ?? '' ) !== $bucket ) {
+				continue;
+			}
 			$object_key = (string) ( $r['object_key'] ?? '' );
 			if ( '' === $object_key || isset( $seen[ $object_key ] ) ) {
 				continue;
@@ -350,6 +364,10 @@ final class WpFiles implements IndexedFileStorage {
 		if ( null !== $bucket ) {
 			$where   .= ' AND f.bucket = ?';
 			$params[] = $bucket;
+			if ( ! $this->db->sqlite() ) {
+				$where   .= ' AND CAST(f.bucket AS BINARY) = CAST(? AS BINARY)';
+				$params[] = $bucket;
+			}
 		}
 		if ( $for_update && ! $this->db->sqlite() ) {
 			// MySQL 8.0 forbids FOR UPDATE with aggregate functions; sum row sizes after a locking current read.
@@ -372,13 +390,11 @@ final class WpFiles implements IndexedFileStorage {
 			return $this->db->inTransaction() ? $fn() : $this->db->transaction( $fn );
 		}
 		$lock_and_run = function () use ( $fn ): mixed {
-			// Sentinel id=0 (retired=1) never matches any auto-increment sp__files row and
-			// serializes concurrent bucket and space quota checks across InnoDB transactions.
+			// Sentinel id=0 (retired=1) never matches any auto-increment sp__files row.
+			// INSERT ... ON DUPLICATE KEY UPDATE acquires an InnoDB exclusive (X) lock directly
+			// in one statement, avoiding the S-to-X upgrade deadlock of INSERT IGNORE + FOR UPDATE.
 			$this->db->run(
-				'INSERT IGNORE INTO `' . $this->state_table() . '` (`id`, `sha256`, `retired`) VALUES (0, NULL, 1)'
-			);
-			$this->db->run(
-				'SELECT `id` FROM `' . $this->state_table() . '` WHERE `id` = 0 FOR UPDATE'
+				'INSERT INTO `' . $this->state_table() . '` (`id`, `sha256`, `retired`) VALUES (0, NULL, 1) ON DUPLICATE KEY UPDATE `retired` = VALUES(`retired`)'
 			);
 			return $fn();
 		};

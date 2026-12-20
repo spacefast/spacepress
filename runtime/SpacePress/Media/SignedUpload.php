@@ -34,6 +34,9 @@ final class SignedUpload {
 		} catch ( \JsonException ) {
 			throw new HttpError( 400, 'invalid_json', 'Expected a JSON upload specification' );
 		}
+		if ( ! is_array( $input ) ) {
+			$input = array();
+		}
 		$filename = $input['filename'] ?? null;
 		$size     = $input['size'] ?? null;
 		$sha256   = $input['sha256'] ?? null;
@@ -134,16 +137,24 @@ final class SignedUpload {
 			static function () use ( $body ): array {
 				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Return a safe error if temporary storage is unavailable.
 				$tmp = @tempnam( sys_get_temp_dir(), 'sp-put-' );
-				if ( false === $tmp || file_put_contents( $tmp, $body ) !== strlen( $body ) ) {
-					if ( is_string( $tmp ) && is_file( $tmp ) ) {
-						@unlink( $tmp );
-					}
+				if ( false === $tmp ) {
 					throw new HttpError( 503, 'files_unavailable', 'Cannot stage the uploaded file' );
 				}
-				return array(
-					'path'    => $tmp,
-					'cleanup' => true,
-				);
+				$staged = false;
+				try {
+					if ( file_put_contents( $tmp, $body ) !== strlen( $body ) ) {
+						throw new HttpError( 503, 'files_unavailable', 'Cannot stage the uploaded file' );
+					}
+					$staged = true;
+					return array(
+						'path'    => $tmp,
+						'cleanup' => true,
+					);
+				} finally {
+					if ( ! $staged && is_file( $tmp ) ) {
+						@unlink( $tmp );
+					}
+				}
 			},
 			$verified['filename'],
 			$verified['sha256'],
@@ -163,30 +174,41 @@ final class SignedUpload {
 	}
 
 	/**
-	 * Streaming counterpart to `put()`: commits an already-streamed local temporary file for a
-	 * signed upload grant without buffering file bytes in memory, sharing the exact same receipt
-	 * scope, grant idempotency key, creator identity, and raw-byte SHA-256 fingerprint as `put()`.
+	 * Streaming counterpart to `put()`: commits an already-streamed trusted local temporary file
+	 * for a signed upload grant without buffering file bytes in memory, sharing the exact same
+	 * receipt scope, grant idempotency key, creator identity, and raw-byte SHA-256 fingerprint as
+	 * `put()`. The caller retains ownership of `$tmp_path`. When retrying after `$tmp_path` has
+	 * already been consumed, callers must pass `$verified_sha256` to match the stored receipt.
 	 */
 	public static function putStaged( string $name, array $query, string $tmp_path, Viewer $viewer, ?string $verified_sha256 = null ): Response { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match runtime camelCase helpers.
 		$verified = self::verify_grant( $name, $query, $viewer );
+		$bucket   = Files::bucket( $name );
 		$size     = $verified['size'];
 
 		if ( null !== $verified_sha256 && 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $verified_sha256 ) ) {
 			throw HttpError::invalidInput( 'Expected a lowercase SHA-256 digest', '/sha256' );
 		}
 
+		// Enforce create access under the creator actor before inspecting or hashing the staged file on disk.
+		$previous = db()->actor();
+		db()->setActor( $verified['creator']->user );
+		try {
+			Files::require( $bucket, $name, 'create', $verified['creator'], null );
+		} finally {
+			db()->setActor( $previous );
+		}
+
 		$has_file = is_file( $tmp_path );
-		if ( ! $has_file && null === $verified_sha256 ) {
-			// Still let create-permission revocation win before reporting missing upload bytes.
-			$actual_hash = $verified['sha256'];
-		} elseif ( $has_file ) {
+		if ( $has_file ) {
 			$hashed = hash_file( 'sha256', $tmp_path );
 			if ( false === $hashed ) {
 				throw new HttpError( 422, 'file_unreadable', 'Cannot read the uploaded file', '/file' );
 			}
 			$actual_hash = $hashed;
+		} elseif ( null !== $verified_sha256 ) {
+			$actual_hash = $verified_sha256;
 		} else {
-			$actual_hash = (string) $verified_sha256;
+			throw HttpError::invalidInput( 'No file was uploaded', '/file' );
 		}
 
 		return Files::finalizeUpload(
@@ -212,8 +234,6 @@ final class SignedUpload {
 					if ( null !== $verified_sha256 && ! hash_equals( $verified_sha256, $actual_hash ) ) {
 						throw new HttpError( 422, 'file_digest_mismatch', 'The uploaded file does not match the expected SHA-256', '/file' );
 					}
-				} elseif ( null === $verified_sha256 ) {
-					throw HttpError::invalidInput( 'No file was uploaded', '/file' );
 				}
 			}
 		);

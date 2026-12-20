@@ -53,11 +53,7 @@ pub struct Built {
     pub wordpress_uses: Vec<compile::WordPressUse>,
     /// With `runtimeSchema`: which fields the project's source names (`sp/app/references.php`).
     pub references: Option<serde_json::Value>,
-    /// `sp/theme.json`, when the project has one: shipped as the app plugin's `sp/app/theme.json`.
-    /// With `defineConfig({ style })` the runtime applies `crate::theme::PRESET_SHIPPED` in its place.
-    pub theme: Option<serde_json::Value>,
-    /// `sp/_generated/theme.css`: Tailwind v4 tokens on WordPress's preset
-    /// variables ([`crate::theme`]).
+    /// `sp/_generated/theme.css`: Tailwind v4 tokens for `defineConfig({ style })` ([`crate::theme`]).
     pub theme_css: String,
     /// Resolved project directory layout (`defineConfig({ dir })`, default `"sp"`).
     pub layout: crate::layout::Layout,
@@ -294,14 +290,13 @@ pub(crate) fn build_with_options(
         }
     };
     let catalog = crate::wordpress::abilities::Catalog::new(&ext.schema, &lock);
-    let theme = match read_theme(program) {
-        Ok(theme) => theme,
-        Err(d) => {
-            diagnostics.push(d);
-            return Err(diagnostics);
-        }
-    };
-    if let Err(d) = resolve_fonts(program, root, theme.as_ref(), &mut ext, options.emit) {
+    let legacy_theme = program.layout.rel("theme.json");
+    if program.fs.exists(&program.root.join(&legacy_theme)) {
+        ext.hints.push(format!(
+            "{legacy_theme} no longer applies. Move its styles to CSS or defineConfig({{ style }})."
+        ));
+    }
+    if let Err(d) = resolve_fonts(program, root, &mut ext, options.emit) {
         diagnostics.push(d);
     }
     // Each bundled family's metric-matched fallback goes right after it in the style's stacks, so
@@ -763,12 +758,7 @@ pub(crate) fn build_with_options(
             .runtime_schema
             .is_some()
             .then(|| crate::runtime_schema::references_with_layout(&schema, &program.root, &program.layout));
-        // Tailwind's names come from both layers, the project's file over the generated one, as WordPress merges them.
-        let layered = crate::theme::combine(schema.style.as_ref().map(crate::theme::theme_json), theme.clone());
-        let theme_css = crate::theme::tokens(
-            layered.as_ref().unwrap_or(&serde_json::Value::Null),
-            schema.style.as_ref(),
-        );
+        let theme_css = crate::theme::tokens(schema.style.as_ref());
         let lint_warnings = crate::lint::check_project_with_layout(root, &program.layout);
         (
             client_files,
@@ -797,7 +787,6 @@ pub(crate) fn build_with_options(
         )
     };
     Ok(Built {
-        theme,
         theme_css,
         layout: program.layout.clone(),
         #[cfg(feature = "typecheck")]
@@ -1328,39 +1317,21 @@ fn resolve_meta(program: &loader::Program, root: &Path, ext: &mut extract::Extra
     Ok(())
 }
 
-/// Resolves local font files (`style.fonts.bundle` and `sp/theme.json` `fontFace`) plus any
-/// WordPress.com CDN families declared in `style.fonts.bundle` into `schema.assets` and
-/// `schema.bundled_fonts`.
-fn resolve_fonts(
-    program: &loader::Program,
-    root: &Path,
-    theme: Option<&serde_json::Value>,
-    ext: &mut extract::Extracted,
-    emit: bool,
-) -> Result<(), Diag> {
+/// Resolves local font files (`style.fonts.bundle`) plus any WordPress.com CDN families
+/// declared in `style.fonts.bundle` into `schema.assets` and `schema.bundled_fonts`.
+fn resolve_fonts(program: &loader::Program, root: &Path, ext: &mut extract::Extracted, emit: bool) -> Result<(), Diag> {
     let config_specs = ext
         .schema
         .style
         .as_ref()
         .map(|s| s.font_bundle.clone())
         .unwrap_or_default();
-    let theme_specs = if let Some(doc) = theme {
-        crate::theme::local_font_faces(doc).map_err(|e| Diag::new(Span::NONE, e).phase(diag::Code::Schema))?
-    } else {
-        Vec::new()
-    };
-    if config_specs.is_empty() && theme_specs.is_empty() {
+    if config_specs.is_empty() {
         return Ok(());
     }
-    let theme_path = root.join(program.layout.theme_file());
-    let theme_dir = theme_path.parent().unwrap_or(root);
     let mut resolved = Vec::new();
     let mut total_bytes = 0usize;
-    let local_entries = config_specs
-        .iter()
-        .map(|spec| (root, spec))
-        .chain(theme_specs.iter().map(|spec| (theme_dir, spec)));
-    for (base_dir, spec) in local_entries {
+    for spec in &config_specs {
         let crate::style::FontSourceSpec::File {
             src,
             weight,
@@ -1369,7 +1340,7 @@ fn resolve_fonts(
         else {
             continue;
         };
-        let path = base_dir.join(src);
+        let path = root.join(src);
         let bytes = program.project.read(&*program.fs, &path).map_err(|e| {
             Diag::new(Span::NONE, format!("bundled font `{src}` couldn't be read: {e}")).phase(diag::Code::Schema)
         })?;
@@ -1457,7 +1428,7 @@ fn resolve_fonts(
                 && f.style == entry.style
                 && f.unicode_range == entry.unicode_range
         }) {
-            // The same face in the config and `sp/theme.json`: preloaded if either asks.
+            // Preload a duplicate face when either entry requests it.
             Some(existing) => existing.preload |= entry.preload,
             None => ext.schema.bundled_fonts.push(entry),
         }
@@ -1476,31 +1447,13 @@ fn over_font_budget() -> Diag {
     .phase(diag::Code::Schema)
 }
 
-/// `<dir>/theme.json` beside the program's `spacepress.config.ts`, read like the abilities lock so the
-/// command line, the browser and a hosted source bundle see the same file. Absent means no styles of
-/// the project's own.
-fn read_theme(program: &loader::Program) -> Result<Option<serde_json::Value>, Diag> {
-    let theme_rel = program.layout.theme_file();
-    let path = program.root.join(&theme_rel);
-    if !program.fs.exists(&path) {
-        return Ok(None);
-    }
-    let text = program
-        .project
-        .read_to_string(&*program.fs, &path)
-        .map_err(|e| Diag::new(Span::NONE, format!("can't read {theme_rel}: {e}")).phase(diag::Code::Import))?;
-    crate::theme::parse(&text)
-        .map(Some)
-        .map_err(|m| Diag::new(Span::NONE, m).phase(diag::Code::Schema))
-}
-
 impl Built {
-    /// The site's light palette: `defineConfig({ style })`'s with `sp/theme.json`'s colors over it.
+    /// The site's active palette from `defineConfig({ style })`.
     pub fn light_palette(&self) -> crate::style::Colors {
         self.schema
             .style
             .as_ref()
-            .map(|style| crate::theme::site_palette(style, self.theme.as_ref()))
+            .map(|style| crate::theme::base_colors(style).clone())
             .unwrap_or_default()
     }
 

@@ -113,7 +113,6 @@ fn a_build_command_with_help_prints_what_help_prints_for_it() {
         (&["build", "--quiet", "--help"], &["build"]),
         (&["generate", "--help"], &["generate"]),
         (&["abilities", "pull", "--help"], &["abilities", "pull"]),
-        (&["styles", "--help"], &["styles"]),
         (&["add", "--help"], &["add"]),
     ] {
         let out = first().args(args).output().unwrap();
@@ -232,6 +231,25 @@ fn migrate_takes_flags_only_and_points_an_import_at_the_importer() {
 }
 
 #[test]
+fn retired_styles_pull_explains_migration_and_preserves_local_styles() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sp/theme.json");
+    std::fs::create_dir(dir.path().join("sp")).unwrap();
+    std::fs::write(&file, r#"{"version":3}"#).unwrap();
+    std::fs::write(dir.path().join("spacepress.config.ts"), CONFIG).unwrap();
+    let out = first().args(["styles", "pull"]).arg(dir.path()).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("defineConfig"), "{}", text(&out.stderr));
+    let out = first().arg("check").arg(dir.path()).output().unwrap();
+    assert!(
+        out.status.success() && text(&out.stderr).contains("sp/theme.json"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), r#"{"version":3}"#);
+}
+
+#[test]
 fn abilities_pull_runs_here_and_bare_abilities_forwards_to_the_site() {
     // `abilities pull` reads a site over HTTP from this binary; `abilities` alone is `wp spacepress abilities`.
     let wp = fake_wp();
@@ -249,41 +267,6 @@ fn abilities_pull_runs_here_and_bare_abilities_forwards_to_the_site() {
     assert!(out.stdout.is_empty(), "pull must not reach WP-CLI");
     assert!(
         text(&out.stderr).starts_with("--site is required"),
-        "{}",
-        text(&out.stderr)
-    );
-}
-
-#[test]
-fn styles_pull_reads_the_site_through_wp_cli_and_refuses_a_url() {
-    // The site answers through WP-CLI: an alias runs `wp @alias spacepress styles export`.
-    let wp = fake_wp();
-    let project = tempfile::tempdir().unwrap();
-    let mut command = first();
-    command
-        .args(["styles", "pull"])
-        .arg(project.path())
-        .args(["--site", "@prod"]);
-    with_path(&mut command, wp.path());
-    let out = command.output().unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    // The stand-in prints its arguments, which is no answer: nothing is written.
-    assert!(
-        text(&out.stderr).contains("\"args\":[\"@prod\",\"spacepress\",\"styles\",\"export\"]"),
-        "{}",
-        text(&out.stderr)
-    );
-    assert!(!project.path().join("sp/theme.json").exists());
-    let out = first()
-        .args(["styles", "pull", "--site", "https://example.test"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("@alias"), "{}", text(&out.stderr));
-    let out = first().args(["styles", "push"]).output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert!(
-        text(&out.stderr).starts_with("no command styles push\nusage: spacepress styles pull"),
         "{}",
         text(&out.stderr)
     );
@@ -864,51 +847,12 @@ fn site_commands_reach_wp_zero_on_a_real_wordpress_and_answer_the_same_json() {
         "{unknown}"
     );
     mcp.finish();
-    // `spacepress styles pull`: the owner's Global Styles on the site become the project's sp/theme.json
-    // and sp/_generated/theme.css; a second pull with --check finds nothing to change.
-    let mut command = Command::new(&wp);
-    command.args([
-        "@lane",
-        "eval",
-        "--user=admin",
-        // As the Styles screen saves it: the user origin's palette, unkeyed.
-        "$p = WP_Theme_JSON_Resolver::get_user_data_from_wp_global_styles(wp_get_theme(), true); \
-         wp_update_post(['ID' => $p['ID'], 'post_content' => wp_slash(wp_json_encode(['version' => 3, 'isGlobalStylesUserThemeJSON' => true, \
-         'settings' => ['color' => ['palette' => [['slug' => 'brand', 'color' => '#123456', 'name' => 'Brand']]]]]))]);",
-    ]);
-    env(&mut command);
-    let saved = command.output().unwrap();
-    assert!(saved.status.success(), "{}", text(&saved.stderr));
-    let pull = |extra: &[&str]| {
-        let mut command = first();
-        command
-            .args(["styles", "pull"])
-            .arg(project.path())
-            .args(["--site", "@lane"])
-            .args(extra);
-        env(&mut command);
-        command.output().unwrap()
-    };
-    let pulled = pull(&[]);
-    assert!(
-        pulled.status.success(),
-        "{}{}",
-        text(&pulled.stdout),
-        text(&pulled.stderr)
-    );
-    let theme: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(project.path().join("sp/theme.json")).unwrap()).unwrap();
-    assert_eq!(
-        theme["settings"]["color"]["palette"],
-        serde_json::json!([{ "slug": "brand", "color": "#123456", "name": "Brand" }])
-    );
-    let tokens = std::fs::read_to_string(project.path().join("sp/_generated/theme.css")).unwrap();
-    assert!(
-        tokens.contains("  --color-brand: var(--wp--preset--color--brand);\n"),
-        "{tokens}"
-    );
-    let again = pull(&["--check"]);
-    assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+    // A legacy CLI must receive a structured error, never an empty export that overwrites local styles.
+    let retired = direct(&["styles", "export"]);
+    assert!(!retired.status.success());
+    let reply: serde_json::Value = serde_json::from_slice(&retired.stdout).unwrap();
+    assert_eq!(reply["error"]["code"], "styles_retired");
+    assert!(reply["error"]["message"].as_str().unwrap().contains("defineConfig"));
     // `spacepress wp` reaches plain WordPress commands.
     let mut command = first();
     command.args(["wp", "--site", "@lane", "option", "get", "blogname"]);

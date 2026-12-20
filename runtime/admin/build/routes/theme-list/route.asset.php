@@ -1,1 +1,0 @@
-<?php return array('name' => 'theme-list', 'dependencies' => array(), 'moduleDependencies' => array('@wordpress/route'), 'version' => '76db64e2a2f1be60d28e');

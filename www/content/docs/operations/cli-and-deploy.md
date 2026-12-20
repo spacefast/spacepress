@@ -27,7 +27,7 @@ Run the project's CLI with `npx spacepress` from the directory that contains `sp
 | `spacepress push [--site <url>] [--dry-run]` | Compile, install the plugins the build needs, upload it, show what it changes, and make it live. |
 | `spacepress deploy <inspect \| publish \| init \| status \| backup \| restore>` | Run the offline PHP deployment adapter against a local workspace. |
 | `spacepress doctor [--site <url> [--links]]` | Check a build. Add `--site` to check a running site and `--links` to check internal links and anchors. |
-| `spacepress pull` / `styles pull` / `abilities pull` | Write a site's runtime schema versions, Global Styles, or Abilities into `sp/`. |
+| `spacepress pull` / `abilities pull` | Write a site's runtime schema versions or Abilities into `sp/`. |
 
 Local development allows five minutes for each compiler run. For larger projects, set `SP_DEV_BUILD_TIMEOUT_MS` to a positive integer in milliseconds before starting the site. For example, `SP_DEV_BUILD_TIMEOUT_MS=3600000 npx spacepress dev` allows one hour for the initial build and each rebuild. Studio commands keep their own time limits.
 

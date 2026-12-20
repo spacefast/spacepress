@@ -616,8 +616,13 @@ final class Kinds {
 			);
 		}
 
-		if ( ContentPages::can_export() ) {
+		// Older push checks still need to see pending edits on TSX-only sites.
+		$tsx = EditableTsx::can_export();
+		if ( ContentPages::can_export() || $tsx ) {
 			$described['pageSync'] = true;
+		}
+		if ( $tsx ) {
+			$described['pageSyncTsx'] = true;
 		}
 		if ( ! isset( $kinds['page-fragments'] ) && ! isset( $described['globals']['page-fragments'] ) && has_filter( 'sp_public_page_fragments' ) ) {
 			$described['pageFragments'] = true;

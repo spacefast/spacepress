@@ -1,7 +1,7 @@
 {
   "name": "@spacepress/blocks",
   "version": "0.1.0",
-  "description": "Write Gutenberg content and whole WordPress block themes in TSX.",
+  "description": "Write Gutenberg content in TSX and import HTML or React into SpacePress.",
   "license": "MIT",
   "homepage": "https://github.com/spacefast/spacepress/tree/main/packages/blocks#readme",
   "keywords": [
@@ -9,7 +9,6 @@
     "wordpress",
     "gutenberg",
     "blocks",
-    "block-theme",
     "tsx"
   ],
   "type": "module",

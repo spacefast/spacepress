@@ -32,6 +32,7 @@ final class Editing {
 				'required'   => array( 'current', 'destinations' ),
 				'properties' => array(
 					'current'      => array( 'type' => array( 'object', 'null' ) ),
+					'editableTsx'  => array( 'type' => 'boolean' ),
 					'destinations' => array(
 						'type'  => 'array',
 						'items' => array( 'type' => 'object' ),
@@ -95,7 +96,7 @@ final class Editing {
 		return user_trailingslashit( $path );
 	}
 
-	/** @return array{current: ?array, destinations: list<array>} */
+	/** @return array{current: ?array, destinations: list<array>, editableTsx?: bool} */
 	public static function describe( ?string $path = null ): array {
 		$plugin = Runtime::plugin();
 		$viewer = CoreAccess::viewer();
@@ -107,14 +108,17 @@ final class Editing {
 		}
 		$plugin->app();
 		$destinations = self::destinations( $plugin, $viewer );
-		$current      = null;
-		if ( null !== $path && self::valid_path( $path ) && AgentScope::may( 'write' ) && null === $plugin->schema->frontend() ) {
-			$current = self::current( $plugin, $viewer, $path, $destinations );
-		}
-		return array(
-			'current'      => $current,
+		$result       = array(
+			'current'      => null,
 			'destinations' => $destinations,
 		);
+		if ( null !== $path && self::valid_path( $path ) && AgentScope::may( 'write' ) && null === $plugin->schema->frontend() ) {
+			$result['current'] = self::current( $plugin, $viewer, $path, $destinations );
+			if ( null !== AppRouter::instance()?->editable_tsx_route( $path ) ) {
+				$result['editableTsx'] = true;
+			}
+		}
+		return $result;
 	}
 
 	private static function current( Plugin $plugin, Viewer $viewer, string $path, array $destinations ): ?array {
@@ -160,6 +164,13 @@ final class Editing {
 		$id = $post->ID;
 		if ( in_array( $post->post_status, array( 'trash', 'inherit' ), true ) || ! current_user_can( 'read_post', $id ) || ! current_user_can( 'edit_post', $id ) ) {
 			return null;
+		}
+		if ( EditableTsx::POST_TYPE === $post->post_type && null === $collection ) {
+			// A contextual editor has no list in the navigation.
+			$destinations[] = array(
+				'kind'     => 'tsx',
+				'postType' => $post->post_type,
+			);
 		}
 		foreach ( $destinations as $entry ) {
 			if ( ( $entry['postType'] ?? null ) !== $post->post_type ) {
@@ -304,15 +315,6 @@ final class Editing {
 				$out[] = self::entry( 'reading', 'reading', array( 'label' => __( 'Reading' ) ) );
 			}
 		}
-		if ( null === $scope && current_user_can( 'edit_theme_options' ) && null === $plugin->schema->frontend() ) {
-			// A separately installed admin knows which parts of the layout are mounted.
-			if ( function_exists( 'sp_admin_styles_relevant' ) ? sp_admin_styles_relevant() : ThemeStyles::has_layer() ) {
-				$out[] = self::entry( 'styles', 'styles', array( 'label' => __( 'Styles' ) ) );
-			}
-			if ( function_exists( 'sp_admin_navigation_relevant' ) && sp_admin_navigation_relevant() ) {
-				$out[] = self::entry( 'navigation', 'navigation', array( 'label' => __( 'Navigation' ) ) );
-			}
-		}
 		return $out;
 	}
 
@@ -324,7 +326,30 @@ final class Editing {
 				unset( $types[ $collection['wp']['postType'] ] );
 			}
 		}
+		if ( isset( $types['post'] ) && null !== $plugin->schema->app() && ! self::has_authored_posts() ) {
+			unset( $types['post'] );
+		}
 		return array_filter( $types, static fn ( $type ) => current_user_can( $type->cap->edit_posts ) );
+	}
+
+	/** A single untouched installer post should not turn a React app into a blog in Admin. */
+	private static function has_authored_posts(): bool {
+		global $wpdb;
+		$first = get_post( 1 );
+		if ( $first instanceof \WP_Post && 'post' === $first->post_type && 'publish' === $first->post_status
+			&& __( 'Hello world!' ) === $first->post_title && $first->post_modified_gmt === $first->post_date_gmt
+			&& __( 'Welcome to WordPress. This is your first post. Edit or delete it, then start writing!' ) === trim( wp_strip_all_tags( $first->post_content ) ) ) {
+			$ignore = 1;
+		} else {
+			$ignore = 0;
+		}
+		return null !== $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT ID FROM {$wpdb->posts} WHERE post_type = 'post' AND ID <> %d"
+				. " AND post_status IN ('publish', 'draft', 'future', 'pending', 'private') LIMIT 1",
+				$ignore
+			)
+		);
 	}
 
 	public static function pages_relevant( Plugin $plugin ): bool {
@@ -332,19 +357,25 @@ final class Editing {
 		if ( null === $app || ! empty( $app['content'] ) ) {
 			return true;
 		}
-		$route_pages = array_values( array_unique( array_map( 'intval', RoutePages::instance()?->pages() ?? array() ) ) );
-		$ids         = get_posts(
-			array(
-				'post_type'              => 'page',
-				'fields'                 => 'ids',
-				'numberposts'            => count( $route_pages ) + 1,
-				'post_status'            => array( 'publish', 'draft', 'future', 'pending', 'private' ),
-				'no_found_rows'          => true,
-				'update_post_meta_cache' => false,
-				'update_post_term_cache' => false,
+		global $wpdb;
+		$privacy = (int) get_option( 'wp_page_for_privacy_policy' );
+		$found   = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT p.ID FROM {$wpdb->posts} p WHERE p.post_type = 'page'"
+				. " AND p.post_status IN ('publish', 'draft', 'future', 'pending', 'private')"
+				. " AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} m WHERE m.post_id = p.ID AND m.meta_key = %s)"
+				. " AND NOT (((p.ID = 2 AND p.post_name = %s AND p.post_title = %s) OR (p.ID = 3 AND p.ID = %d AND p.post_status = 'draft' AND p.post_title = %s))"
+				. ' AND p.post_modified_gmt = p.post_date_gmt'
+				. " AND NOT EXISTS (SELECT 1 FROM {$wpdb->posts} r WHERE r.post_parent = p.ID AND r.post_type = 'revision'))"
+				. ' LIMIT 1',
+				RoutePages::OWNER,
+				__( 'sample-page' ),
+				__( 'Sample Page' ),
+				$privacy,
+				__( 'Privacy Policy' )
 			)
 		);
 
-		return array() !== array_diff( array_map( 'intval', $ids ), $route_pages );
+		return null !== $found;
 	}
 }

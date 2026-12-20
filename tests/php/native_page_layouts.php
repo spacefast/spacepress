@@ -1,0 +1,127 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Native WordPress Pages render inside the app's React layout (tests/app_router.rs
+ * `native_wordpress_pages_render_inside_react_layouts`): verifies an app's React layout wraps
+ * native WordPress Pages and unrouted 404s cleanly with zero Twenty Twenty-Five header/footer,
+ * and that `Editing::pages_relevant()` ignores unedited WordPress installer pages.
+ *
+ *   SP_WP_THEMES=1 php tests/php/native_page_layouts.php <label> <wp-content dir>
+ */
+
+require __DIR__ . '/wp.php';
+
+function fetch_page( string $url, string $cookie = '' ): array {
+	$ch    = curl_init( $url );
+	$cache = '';
+	curl_setopt_array(
+		$ch,
+		array(
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_FOLLOWLOCATION => true,
+			CURLOPT_MAXREDIRS      => 1,
+			CURLOPT_TIMEOUT        => 30,
+			CURLOPT_COOKIE         => $cookie,
+			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$cache ): int {
+				if ( str_starts_with( strtolower( $line ), 'cache-control:' ) ) {
+					$cache = trim( explode( ':', $line, 2 )[1] );
+				}
+				return strlen( $line );
+			},
+		)
+	);
+	$body = (string) curl_exec( $ch );
+	return array(
+		'status' => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
+		'body'   => $body,
+		'cache'  => $cache,
+	);
+}
+
+$site = wpSite( $argv[1], array( 'wpContent' => $argv[2] ) );
+wp_set_current_user( 1 );
+
+$plugin = \SpacePress\Wp\Runtime::plugin();
+if ( null === $plugin ) {
+	throw new RuntimeException( 'Expected SpacePress runtime plugin to be booted.' );
+}
+
+// Immediately after WP install: Sample Page (#2) and Privacy Policy (#3) are unedited starter pages.
+$relevant_fresh = \SpacePress\Wp\Editing::pages_relevant( $plugin );
+
+// Before a first save there is no permalink from which to infer the layout.
+require_once dirname( __DIR__, 2 ) . '/runtime/admin/lib/inplace.php';
+require_once dirname( __DIR__, 2 ) . '/runtime/admin/lib/new-from-page.php';
+$canvas = static function ( int $id ): ?string {
+	$request       = new WP_REST_Request( 'GET' );
+	$request['id'] = $id;
+	return sp_admin_page_canvas( $request )->get_data()['layout'];
+};
+$draft = wp_insert_post( array(
+	'post_type'   => 'page',
+	'post_status' => 'auto-draft',
+	'post_title'  => 'Auto Draft',
+) );
+$draft_layout = $canvas( $draft );
+
+// Add a custom native WordPress Page (not backed by page.md or page.tsx).
+$custom_id = wp_insert_post(
+	array(
+		'post_type'    => 'page',
+		'post_title'   => 'Legal Notice',
+		'post_name'    => 'legal-notice',
+		'post_status'  => 'publish',
+		'post_content' => '<!-- wp:paragraph --><p>Native WordPress page content.</p><!-- /wp:paragraph -->',
+	),
+	true
+);
+if ( is_wp_error( $custom_id ) ) {
+	throw new RuntimeException( $custom_id->get_error_message() );
+}
+$relevant_after_custom = \SpacePress\Wp\Editing::pages_relevant( $plugin );
+
+$saved_layout = $canvas( $custom_id );
+wp_insert_post(
+	array(
+		'post_type'     => 'page',
+		'post_title'    => 'Private preview',
+		'post_name'     => 'private-preview',
+		'post_status'   => 'publish',
+		'post_password' => 'locked',
+		'post_content'  => 'Unpublished body',
+		'post_excerpt'  => 'Unpublished excerpt',
+	)
+);
+$site->actAs( null );
+$site->startServer();
+$url = $site->url();
+require_once ABSPATH . WPINC . '/class-phpass.php';
+$cookie = static fn ( string $password ): string => 'wp-postpass_' . COOKIEHASH . '=' . rawurlencode( ( new PasswordHash( 8, true ) )->HashPassword( $password ) );
+
+$summary = static function ( array $res ): array {
+	return $res + array(
+		'hasThemeParts' => str_contains( $res['body'], 'wp-block-template-part' ) || str_contains( $res['body'], 'wp-block-page-list' ),
+		'template'      => preg_match( '/data-sp-template="([^"]*)"/', $res['body'], $m ) === 1 ? $m[1] : null,
+	);
+};
+
+echo json_encode(
+	array(
+		'stylesheet'            => get_stylesheet(),
+		'draft_layout'          => $draft_layout,
+		'saved_layout'          => $saved_layout,
+		'relevant_fresh'        => $relevant_fresh,
+		'relevant_after_custom' => $relevant_after_custom,
+		'home'                  => $summary( fetch_page( "$url/" ) ),
+		'native_slug'           => $summary( fetch_page( "$url/legal-notice/" ) ),
+		'native_id'             => $summary( fetch_page( "$url/?page_id=$custom_id" ) ),
+		'protected'             => $summary( fetch_page( "$url/private-preview/" ) ),
+		'wrong_password'        => $summary( fetch_page( "$url/private-preview/", $cookie( 'wrong' ) ) ),
+		'unlocked'              => $summary( fetch_page( "$url/private-preview/", $cookie( 'locked' ) ) ),
+		'missing'               => $summary( fetch_page( "$url/does-not-exist/" ) ),
+	),
+	JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT
+), "\n";
+$site->destroy();

@@ -13,7 +13,9 @@ export function useCanvasMode( body: HTMLElement | null, postType: string, postI
 		setInteracting( false );
 	}, [ postType, postId, preview ] );
 
-	const mode: Mode = interacting ? 'interact' : editing;
+	// The component owns the whole document. Only its extracted values can be saved.
+	const fixed = postType === 'sp_tsx_page';
+	const mode: Mode = fixed ? 'content' : interacting ? 'interact' : editing;
 	function choose( next: Mode ) {
 		if ( next !== 'interact' ) setEditing( next );
 		setInteracting( next === 'interact' );
@@ -22,10 +24,27 @@ export function useCanvasMode( body: HTMLElement | null, postType: string, postI
 	useLayoutEffect( () => {
 		if ( ! body || preview ) return;
 		body.dataset.spEditorMode = mode;
-		return () => { delete body.dataset.spEditorMode; };
-	}, [ body, preview, mode ] );
+		// The backing post title labels the editor. Only the component draws a title on the page.
+		const style = fixed ? body.ownerDocument.createElement( 'style' ) : null;
+		if ( style ) {
+			style.textContent = `
+				.editor-visual-editor__post-title-wrapper { display: none; }
+				body.editor-styles-wrapper .is-root-container,
+				body.editor-styles-wrapper .is-root-container > .sp-inline-block {
+					max-width: none !important;
+					padding: 0;
+					margin: 0;
+				}
+			`;
+			body.ownerDocument.head.append( style );
+		}
+		return () => {
+			style?.remove();
+			delete body.dataset.spEditorMode;
+		};
+	}, [ body, preview, mode, fixed ] );
 
-	return { mode, choose, exit: () => setInteracting( false ) };
+	return { mode, fixed, choose, exit: () => setInteracting( false ) };
 }
 
 export function ModePicker( { mode, choose }: { mode: Mode; choose: ( mode: Mode ) => void } ) {

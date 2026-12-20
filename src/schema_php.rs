@@ -833,7 +833,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             let files = r.layouts.iter().chain(r.page.iter());
             let mut guard_files = Vec::new();
             let mut requires_login = None;
-            let mut template = "theme";
             for path in files {
                 let Some(file) = app.files.get(path) else { continue };
                 if let Some(guard) = &file.guard {
@@ -846,9 +845,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                             _ => Some(false),
                         };
                     }
-                }
-                if let Some(choice) = file.template.as_deref() {
-                    template = choice;
                 }
             }
             let image = r
@@ -873,9 +869,8 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                     format!(", 'image' => {}{cache}", php_str(&file))
                 });
             let navigation = format!(
-                ", 'guards' => [{}], 'template' => {}{}",
+                ", 'guards' => [{}]{}",
                 guard_files.join(", "),
-                php_str(template),
                 if requires_login == Some(true) {
                     ", 'loginRequired' => true"
                 } else {
@@ -926,6 +921,35 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             "        'notFound' => {},",
             app.not_found.as_ref().map(route).unwrap_or_else(|| "null".into())
         );
+        let page_layout_php = match &app.page_layout {
+            None => "null".into(),
+            Some(pl) => {
+                let guards: Vec<String> = pl
+                    .layouts
+                    .iter()
+                    .filter(|l| app.files.get(*l).and_then(|f| f.guard.as_ref()).is_some())
+                    .map(|l| php_str(l))
+                    .collect();
+                let preloads = if pl.preloads.is_empty() {
+                    String::new()
+                } else {
+                    let items: Vec<String> = pl
+                        .preloads
+                        .iter()
+                        .map(|p| format!("['file' => {}, 'type' => {}]", php_str(&p.file), php_str(p.mime)))
+                        .collect();
+                    format!(", 'preloads' => [{}]", items.join(", "))
+                };
+                format!(
+                    "['layouts' => [{}], 'error' => {}, 'styles' => [{}]{preloads}, 'guards' => [{}]]",
+                    pl.layouts.iter().map(|l| php_str(l)).collect::<Vec<_>>().join(", "),
+                    opt(&pl.error),
+                    pl.styles.iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", "),
+                    guards.join(", ")
+                )
+            }
+        };
+        let _ = writeln!(out, "        'pageLayout' => {page_layout_php},");
         // App routes have unique literal paths with precedence over parameter matches.
         // Dynamic routes also carry pre-split segment descriptors and first-segment prefix buckets
         // so AppRouter::match() avoids per-candidate explode() and linear scanning on large apps.
@@ -1069,6 +1093,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         if !app.content.is_empty() {
             out.push_str(&crate::content_page::schema_php(app));
         }
+        if !app.editable_tsx.is_empty() {
+            out.push_str(&crate::editable_tsx::schema_php(&app.editable_tsx));
+        }
         out.push_str("        'files' => [\n");
         for (path, f) in &app.files {
             let browser = if f.browser.is_empty() {
@@ -1101,11 +1128,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 f.static_params
                     .as_ref()
                     .map(|n| format!(", 'staticParams' => {}", php_str(n)))
-                    .unwrap_or_default()
-                    + &f.template
-                        .as_ref()
-                        .map(|t| format!(", 'template' => {}", php_str(t)))
-                        .unwrap_or_default(),
+                    .unwrap_or_default(),
             );
         }
         out.push_str("        ],\n");

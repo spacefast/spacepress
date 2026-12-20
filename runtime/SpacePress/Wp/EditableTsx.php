@@ -1,0 +1,501 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SpacePress\Wp;
+
+use SpacePress\Access;
+use SpacePress\Content\Blocks;
+use SpacePress\Html;
+use SpacePress\HttpError;
+use SpacePress\JsArray;
+use SpacePress\JsObject;
+use SpacePress\Sync\GitDispatch;
+
+/**
+ * An editor opens a static route as one locked, revisionable block. Its private post holds the
+ * document. A separate autoloaded option per opened route holds only the changed fields, so a
+ * public render never needs a post query and simultaneous saves of different routes cannot collide.
+ */
+final class EditableTsx {
+
+	public const POST_TYPE   = 'sp_tsx_page';
+	private const ROUTE_META = '_sp_tsx_route';
+	private const SOURCE     = '_spSource';
+
+	private static ?self $instance = null;
+	/** @var ?array{route: string, values: array} Only while rendering the matching editor block. */
+	private static ?array $preview = null;
+	/** @var array<string, array> */
+	private array $values = array();
+
+	private function __construct( private readonly Plugin $plugin, private readonly array $pages ) {
+	}
+
+	public static function register( Plugin $plugin ): void {
+		$pages = $plugin->schema->app()['editableTsx'] ?? array();
+		if ( array() === $pages || null !== self::$instance ) {
+			return;
+		}
+		$self           = new self( $plugin, $pages );
+		self::$instance = $self;
+		add_action( 'init', array( $self, 'register_post_type' ), 4 );
+		if ( Runtime::installs() ) {
+			add_action( 'init', array( self::class, 'install' ), 5 );
+		}
+		add_filter( 'map_meta_cap', array( $self, 'capabilities' ), 10, 4 );
+		add_filter( 'rest_pre_insert_' . self::POST_TYPE, array( $self, 'validate_save' ) );
+		add_filter( 'wp_insert_post_data', array( $self, 'protect_post' ), 10, 2 );
+		add_action( 'wp_after_insert_post', array( $self, 'on_save' ), 20, 2 );
+	}
+
+	public function register_post_type(): void {
+		register_post_type(
+			self::POST_TYPE,
+			array(
+				'labels'          => array(
+					'name'          => __( 'App Pages' ),
+					'singular_name' => __( 'App Page' ),
+				),
+				'public'          => false,
+				'show_ui'         => true,
+				'show_in_menu'    => false,
+				'show_in_rest'    => true,
+				'rest_base'       => 'sp-tsx-pages',
+				'capability_type' => 'page',
+				'capabilities'    => array( 'create_posts' => 'do_not_allow' ),
+				'map_meta_cap'    => true,
+				'supports'        => array( 'title', 'editor', 'revisions' ),
+				'template_lock'   => 'all',
+			)
+		);
+	}
+
+	/** Core also serves posts, autosaves and revisions directly by ID. Recheck the active route. */
+	public function capabilities( array $caps, string $cap, int $user_id, array $args ): array {
+		if ( ! isset( $args[0] ) || ! in_array( $cap, array( 'read_post', 'edit_post', 'delete_post', 'read_page', 'edit_page', 'delete_page' ), true ) ) {
+			return $caps;
+		}
+		$post = get_post( $args[0] );
+		if ( 'revision' === $post?->post_type ) {
+			$post = get_post( $post->post_parent );
+		}
+		if ( self::POST_TYPE !== $post?->post_type ) {
+			return $caps;
+		}
+		$route = get_post_meta( $post->ID, self::ROUTE_META, true );
+		if ( str_starts_with( $cap, 'delete_' ) || ! is_string( $route ) || ! self::has_route( $route )
+			|| get_current_user_id() !== $user_id || ! AppRouter::instance()?->can_edit_tsx( $route ) ) {
+			return array( 'do_not_allow' );
+		}
+		$caps[] = 'edit_pages';
+		$caps[] = 'publish_pages';
+
+		return $caps;
+	}
+
+	/** Expose the schema, never source values, in the block registry. */
+	public static function blocks(): array {
+		$out = array();
+		foreach ( self::$instance?->pages ?? array() as $route => $page ) {
+			$attributes = array( self::SOURCE => array( 'type' => 'string' ) );
+			$fields     = $page['fields'];
+			foreach ( $fields as $key => $field ) {
+				$attributes[ $key ] = self::attribute( $field );
+				unset( $fields[ $key ]['default'] );
+				if ( 'list' === $field['kind'] ) {
+					$fields[ $key ]['minItems'] = 1;
+				}
+			}
+			$out[ $page['block'] ] = array(
+				'tag'         => self::label( $page['path'] ),
+				'route'       => (string) $route,
+				'editableTsx' => true,
+				'attributes'  => $attributes,
+				'fields'      => $fields,
+				'required'    => array_keys( $fields ),
+				'supports'    => array(
+					'html'     => false,
+					'inserter' => false,
+					'reusable' => false,
+					'multiple' => false,
+				),
+			);
+		}
+
+		return $out;
+	}
+
+	private static function attribute( array $field ): array {
+		return match ( $field['kind'] ) {
+			'list'   => array(
+				'type'     => 'array',
+				'minItems' => 1,
+				'items'    => self::attribute( $field['item'] ),
+			),
+			'object' => array(
+				'type'                 => 'object',
+				'properties'           => array_map( self::attribute( ... ), $field['fields'] ),
+				'additionalProperties' => false,
+			),
+			default  => array( 'type' => 'string' ),
+		};
+	}
+
+	/** A pasted block in an ordinary post must never run the page or reveal any of its content. */
+	public static function render_block( array $spec, array $attrs ): string {
+		global $post;
+		$router = AppRouter::instance();
+		$route  = $spec['route'];
+		$page   = self::$instance?->pages[ $route ] ?? null;
+		if ( null === $page || null === $router || null !== self::$preview || ! Blocks::marking()
+			|| ! $post instanceof \WP_Post || self::post_id( $route ) !== $post->ID || ! self::valid_attributes( $page, $attrs ) ) {
+			return '';
+		}
+		self::$preview = array(
+			'route'  => $route,
+			'values' => $attrs,
+		);
+		try {
+			return $router->render_tsx_preview( $route );
+		} finally {
+			self::$preview = null;
+		}
+	}
+
+	/** Compiled expressions use the original literal until an editor changes this source version. */
+	private static function value( string $route, string $key ): mixed {
+		$self = self::$instance;
+		if ( ! isset( $self->pages[ $route ] ) ) {
+			return null;
+		}
+		if ( ( self::$preview['route'] ?? null ) === $route ) {
+			return Blocks::mark( self::$preview['values'][ $key ], $self->pages[ $route ]['fields'][ $key ], $key );
+		}
+		if ( ! isset( $self->values[ $route ] ) ) {
+			$entry                  = $self->entry( $route );
+			$self->values[ $route ] = self::current( $self->pages[ $route ], $entry ) ? $entry['overrides'] : array();
+		}
+
+		return $self->values[ $route ][ $key ] ?? null;
+	}
+
+	public static function text( string $route, string $key, string $literal, string $leading = '', string $trailing = '' ): string {
+		return $leading . ( self::value( $route, $key ) ?? $literal ) . $trailing;
+	}
+
+	public static function attr( string $route, string $key, string $literal ): string {
+		return self::value( $route, $key ) ?? $literal;
+	}
+
+	public static function list( string $route, string $key, JsArray $literal ): JsArray {
+		$items = self::value( $route, $key );
+
+		return null === $items ? $literal : new JsArray( array_map( static fn ( $item ) => is_array( $item ) ? new JsObject( $item ) : $item, $items ) );
+	}
+
+	public static function has_route( string $route ): bool {
+		return isset( self::$instance?->pages[ $route ] );
+	}
+
+	public static function route_path_for_post( int $post_id ): ?string {
+		$route = get_post_meta( $post_id, self::ROUTE_META, true );
+
+		return is_string( $route ) && self::post_id( $route ) === $post_id ? self::$instance->pages[ $route ]['path'] : null;
+	}
+
+	/** Discovery is read-only. Only a deliberate editor launch can provision or refresh a post. */
+	public static function post_id( string $route ): ?int {
+		$self = self::$instance;
+		if ( ! self::has_route( $route ) ) {
+			return null;
+		}
+		$entry = $self->entry( $route );
+		$id    = $entry['post'] ?? null;
+
+		return null !== $id && self::current( $self->pages[ $route ], $entry )
+			&& self::can_access( $route, $id ) ? $id : null;
+	}
+
+	private static function can_access( string $route, int $id ): bool {
+		$post = get_post( $id );
+
+		return self::POST_TYPE === $post?->post_type && 'private' === $post->post_status
+			&& get_post_meta( $id, self::ROUTE_META, true ) === $route
+			&& current_user_can( 'read_post', $id ) && current_user_can( 'edit_post', $id );
+	}
+
+	public static function ensure_post( string $route ): ?int {
+		$self = self::$instance;
+		if ( ! self::has_route( $route ) || ! current_user_can( 'edit_pages' ) || ! current_user_can( 'publish_pages' )
+			|| ! AgentScope::may( 'write' ) || ! AppRouter::instance()?->can_edit_tsx( $route ) ) {
+			return null;
+		}
+
+		return self::post_id( $route ) ?? Migrator::locked( $self->plugin->connection(), $self->option( $route ), fn () => $self->open( $route ) );
+	}
+
+	private function open( string $route ): ?int {
+		// Another editor may have created the post while we waited for the lease.
+		wp_cache_delete( 'alloptions', 'options' );
+		$page  = $this->pages[ $route ];
+		$entry = $this->entry( $route );
+		$id    = $entry['post'] ?? 0;
+		if ( $id ) {
+			if ( ! self::can_access( $route, $id ) ) {
+				return null;
+			}
+			if ( self::current( $page, $entry ) ) {
+				return $id;
+			}
+			// A redeploy may have incorporated all the edits. Never overwrite an unsynced conflict.
+			if ( self::pending( $page, $entry ) ) {
+				throw new HttpError( 409, 'source_conflict', 'Sync the pending page edits before editing this version.' );
+			}
+		}
+		$attrs = array( self::SOURCE => $page['sourceHash'] );
+		foreach ( $page['fields'] as $key => $field ) {
+			$attrs[ $key ] = $field['default'];
+		}
+		$data = array(
+			'ID'           => $id,
+			'post_type'    => self::POST_TYPE,
+			'post_status'  => 'private',
+			'post_title'   => self::label( $page['path'] ),
+			'post_content' => get_comment_delimited_block_content( $page['block'], $attrs, '' ),
+		);
+		$id   = wp_insert_post( wp_slash( $data ), true );
+		if ( is_wp_error( $id ) || ! $id ) {
+			return null;
+		}
+		update_post_meta( $id, self::ROUTE_META, wp_slash( $route ) );
+		$this->store( $route, $id, array() );
+
+		return $id;
+	}
+
+	/** Require one complete block, rejecting stale tabs as well as added or malformed fields. */
+	private static function document( array $page, string $content ): ?array {
+		$blocks = parse_blocks( trim( $content ) );
+		if ( 1 !== count( $blocks ) || $page['block'] !== $blocks[0]['blockName'] || '' !== $blocks[0]['innerHTML'] || $blocks[0]['innerBlocks'] ) {
+			return null;
+		}
+		$attrs = $blocks[0]['attrs'];
+
+		return is_array( $attrs ) && self::valid_attributes( $page, $attrs ) ? $attrs : null;
+	}
+
+	private static function valid_attributes( array $page, array $attrs ): bool {
+		if ( ( $attrs[ self::SOURCE ] ?? null ) !== $page['sourceHash'] ) {
+			return false;
+		}
+		unset( $attrs[ self::SOURCE ] );
+
+		return self::valid_object( $page['fields'], $attrs );
+	}
+
+	private static function valid_object( array $fields, array $values ): bool {
+		if ( count( $values ) !== count( $fields ) ) {
+			return false;
+		}
+		foreach ( $fields as $key => $field ) {
+			if ( ! self::fits( $field, $values[ $key ] ?? null ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	private static function fits( array $field, mixed $value ): bool {
+		if ( 'object' === $field['kind'] ) {
+			return is_array( $value ) && self::valid_object( $field['fields'], $value );
+		}
+		if ( 'list' === $field['kind'] ) {
+			if ( ! is_array( $value ) || array() === $value || ! array_is_list( $value ) ) {
+				return false;
+			}
+			foreach ( $value as $item ) {
+				if ( ! self::fits( $field['item'], $item ) ) {
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		return is_string( $value ) && ( 'text' === $field['kind'] || Html::safeUrl( $value ) );
+	}
+
+	public function validate_save( object $prepared ): object {
+		if ( is_wp_error( $prepared ) ) {
+			return $prepared;
+		}
+		$route = get_post_meta( $prepared->ID ?? 0, self::ROUTE_META, true );
+		if ( ! is_string( $route ) || ! self::has_route( $route ) || self::post_id( $route ) !== ( $prepared->ID ?? 0 )
+			|| 'private' !== ( $prepared->post_status ?? 'private' ) ) {
+			return new \WP_Error( 'source_conflict', __( 'Open the current page before saving.' ), array( 'status' => 409 ) );
+		}
+		if ( isset( $prepared->post_content ) && null === self::document( $this->pages[ $route ], $prepared->post_content ) ) {
+			return new \WP_Error( 'invalid_tsx_page', __( 'Check the page fields and links, then reopen the page if its code has changed.' ), array( 'status' => 422 ) );
+		}
+
+		return $prepared;
+	}
+
+	/** Also cover classic saves and revision restores, which skip the REST controller. */
+	public function protect_post( array $data, array $postarr ): array {
+		if ( self::POST_TYPE !== $data['post_type'] ) {
+			return $data;
+		}
+		$data['post_status'] = 'private';
+		if ( ! empty( $postarr['ID'] ) ) {
+			$id    = (int) $postarr['ID'];
+			$route = get_post_meta( $id, self::ROUTE_META, true );
+			$page  = $this->pages[ $route ] ?? null;
+			if ( null === $page || null === self::document( $page, wp_unslash( $data['post_content'] ) ) ) {
+				$data['post_content'] = wp_slash( get_post( $id )->post_content );
+			}
+			if ( null !== $page ) {
+				$data['post_title'] = wp_slash( self::label( $page['path'] ) );
+			}
+			wp_save_post_revision( $id );
+		}
+
+		return $data;
+	}
+
+	public function on_save( int $id, \WP_Post $post ): void {
+		if ( self::POST_TYPE !== $post->post_type || 'private' !== $post->post_status ) {
+			return;
+		}
+		$route = get_post_meta( $id, self::ROUTE_META, true );
+		$page  = $this->pages[ $route ] ?? null;
+		if ( null === $page || self::post_id( $route ) !== $id ) {
+			return;
+		}
+		$attrs = self::document( $page, $post->post_content );
+		if ( null === $attrs ) {
+			return;
+		}
+		$entry     = $this->entry( $route );
+		$overrides = array();
+		foreach ( $page['fields'] as $key => $field ) {
+			// Preserve a deliberate revert even when a previous sync already pulled the first edit.
+			if ( $field['default'] !== $attrs[ $key ] || isset( $entry['overrides'][ $key ] ) ) {
+				$overrides[ $key ] = $attrs[ $key ];
+			}
+		}
+		if ( $overrides === $entry['overrides'] ) {
+			return;
+		}
+		$this->store( $route, $id, $overrides );
+		$url = home_url( $page['path'] );
+		Purges::announce( array( $url, trailingslashit( $url ) ) );
+		GitDispatch::notify();
+	}
+
+	public static function can_export(): bool {
+		return null !== self::$instance && is_user_logged_in() && null !== CoreAccess::viewer()
+			&& current_user_can( 'edit_pages' ) && current_user_can( 'publish_pages' ) && AgentScope::may( 'personal' );
+	}
+
+	/** Bounded like ContentPages::changes(), with offsets relative to the TSX routes. */
+	public static function changes( int $after = 0, bool $history = false, int $limit = 50 ): array {
+		if ( ! self::can_export() ) {
+			throw Access::deny( CoreAccess::viewer()?->user, 'sync pages' );
+		}
+		$self    = self::$instance;
+		$records = array();
+		foreach ( array_slice( $self->pages, $after, $limit, true ) as $route => $page ) {
+			$route = (string) $route;
+			$entry = $self->entry( $route );
+			if ( ! self::pending( $page, $entry ) || ! self::can_access( $route, $entry['post'] ) ) {
+				continue;
+			}
+			$post      = get_post( $entry['post'] );
+			$records[] = array(
+				'kind'  => 'tsx',
+				'route' => $route,
+				'file'  => $page['file'],
+			) + ( $history ? array(
+				'postId'     => $post->ID,
+				'title'      => $post->post_title,
+				'modifiedAt' => str_replace( ' ', 'T', $post->post_modified_gmt ) . '.000Z',
+				'revisions'  => RevisionVersions::recent( $post ),
+			) : array(
+				'base'      => $entry['sourceHash'],
+				'overrides' => (object) $entry['overrides'],
+			) );
+		}
+
+		return array(
+			'records' => $records,
+			'next'    => $after + $limit < count( $self->pages ) ? $after + $limit : null,
+		);
+	}
+
+	/** Remember the exact save incorporated by this build, even if nobody opens its editor
+	 * before the next build changes the same field again. Never mutate the saved document. */
+	public static function install(): void {
+		foreach ( self::$instance?->pages ?? array() as $route => $page ) {
+			$entry = self::$instance->entry( (string) $route );
+			if ( ! empty( $entry['overrides'] ) && self::incorporated( $page, $entry ) ) {
+				update_post_meta( $entry['post'], '_sp_tsx_published', $entry['save'] );
+			}
+		}
+	}
+
+	private static function incorporated( array $page, array $entry ): bool {
+		if ( $entry['sourceHash'] === $page['sourceHash'] ) {
+			return false;
+		}
+		foreach ( $entry['overrides'] as $key => $value ) {
+			if ( ( $page['fields'][ $key ]['default'] ?? null ) !== $value ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/** Reverting source can restore the same hash after a build already published this save. */
+	private static function current( array $page, array $entry ): bool {
+		return ( $entry['sourceHash'] ?? null ) === $page['sourceHash']
+			&& ( empty( $entry['overrides'] ) || self::pending( $page, $entry ) );
+	}
+
+	private static function pending( array $page, array $entry ): bool {
+		return ! empty( $entry['overrides'] ) && ! self::incorporated( $page, $entry )
+			&& get_post_meta( $entry['post'], '_sp_tsx_published', true ) !== $entry['save'];
+	}
+
+	private function option( string $route ): string {
+		return 'sp_' . $this->plugin->schema->name() . '_tsx_' . hash( 'sha256', $route );
+	}
+
+	private function entry( string $route ): array {
+		$key = $this->option( $route );
+
+		// Explicit autoload means an unopened route is a cache miss, not a query per page.
+		return isset( wp_load_alloptions()[ $key ] ) ? get_option( $key ) : array();
+	}
+
+	private function store( string $route, int $id, array $overrides ): void {
+		unset( $this->values[ $route ] );
+		update_option(
+			$this->option( $route ),
+			array(
+				'post'       => $id,
+				'save'       => wp_generate_uuid4(),
+				'sourceHash' => $this->pages[ $route ]['sourceHash'],
+				'overrides'  => $overrides,
+			),
+			true
+		);
+	}
+
+	private static function label( string $path ): string {
+		return '/' === $path ? __( 'Home' ) : ucwords( str_replace( array( '-', '_' ), ' ', basename( $path ) ) );
+	}
+}

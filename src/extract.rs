@@ -576,7 +576,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                     other.describe()
                 ),
             )
-            .help("leave it out for the default: the theme, or sp/app when it exists"));
+            .help("omit it to serve the site here using sp/app routes and WordPress pages"));
         }
     };
     out.schema.output = match cfg_map.get("output") {

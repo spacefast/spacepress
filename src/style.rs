@@ -6,9 +6,8 @@
 //! a style from a package. The compiler only reads the result: [`Config::from_json`] checks it and
 //! [`Config::resolve`] fills what it leaves out from [`base`], SpacePress's neutral style.
 //!
-//! [`Resolved`] is what every output is generated from (`crate::theme`): the theme.json WordPress
-//! merges into Global Styles, the CSS variables, the Tailwind tokens, the host token sheet and the
-//! manifest's `style` entry, with [`login_fonts`] for the sign-in screen. This module does no I/O and
+//! [`Resolved`] supplies CSS variables, Tailwind tokens, the host token sheet and the manifest's
+//! `style` entry, with [`login_fonts`] for the sign-in screen. This module does no I/O and
 //! builds for wasm32, so a host validates a style with the same code the build runs.
 
 use indexmap::IndexMap;
@@ -97,7 +96,7 @@ pub enum FontSourceSpec {
     WpCom { weights: Vec<u16> },
 }
 
-/// One entry in `defineConfig({ style: { fonts: { bundle } } })` or `sp/theme.json` `fontFace`.
+/// One entry in `defineConfig({ style: { fonts: { bundle } } })`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontBundleSpec {
     pub family: String,

@@ -12,23 +12,10 @@ declare(strict_types=1);
 require __DIR__ . '/wp.php';
 
 if ( ( $argv[2] ?? null ) === 'head-hygiene' ) {
-	$fail_error_template = <<<'PHP'
-<?php
-add_filter('render_block_sp/page', static function (string $html): string {
-    static $failed = false;
-    if (!$failed && 500 === http_response_code()) {
-        $failed = true;
-        \SpacePress\Assets::enqueue([], [['file' => 'abandoned.woff2', 'type' => 'font/woff2']]);
-        throw new RuntimeException('The custom error template failed');
-    }
-    return $html;
-});
-PHP;
 	$site = wpSite(
 		'head',
 		array(
 			'wpContent' => $argv[1],
-			'muPlugins' => array( 'fail-error-template' => $fail_error_template ),
 		)
 	);
 	$site->actAs( null );
@@ -577,25 +564,13 @@ $out       = array(
 			'note has shortlink'        => str_contains( $note_head, 'rel="shortlink"' ) || str_contains( $note_head, "rel='shortlink'" ),
 		);
 	} )( explode( '</head>', $home['body'] )[0], explode( '</head>', fetch( "$url/notes/hello/" )['body'] )[0] ),
-	// The theme's presets as CSS variables, the owner's Global Styles and Additional CSS, the site icon.
+	// The root layout declares its own icon, so WordPress's site icon isn't printed too.
 	'styles'              => ( static function ( string $head ): array {
 		return array(
-			'theme preset'   => str_contains( $head, '--wp--preset--font-family--system:' ),
-			'core preset'    => str_contains( $head, '--wp--preset--color--black:' ),
-			// The project's sp/theme.json, over the theme's...
-			'project preset' => str_contains( $head, '--wp--preset--color--code: #0000aa' ),
-			// ...and the owner's Global Styles over the project's, for the slug both name.
-			'global styles'  => str_contains( $head, '--wp--preset--color--brand: #123456' ) && ! str_contains( $head, '#000001' ),
-			'additional css' => str_contains( $head, '.owner-css { color: #654321; }' ),
-			// The root layout declares its own icon, so WordPress's site icon isn't printed too.
-			'site icon'      => (bool) preg_match( '#<link rel="icon" href="[^"]*/uploads/[^"]*icon\.png"#', $head ),
-			'layout icon'    => 1 === preg_match_all( '#<link rel="icon"#', $head ),
+			'site icon'   => (bool) preg_match( '#<link rel="icon" href="[^"]*/uploads/[^"]*icon\.png"#', $head ),
+			'layout icon' => 1 === preg_match_all( '#<link rel="icon"#', $head ),
 		);
 	} )( explode( '</head>', fetch( "$url/notes/hello/" )['body'] )[0] ),
 );
-// `wp spacepress styles export`, which `spacepress styles pull` writes to sp/theme.json: the project's file
-// with the owner's Global Styles merged over it, settings and styles only.
-$export               = \SpacePress\Wp\ThemeStyles::export();
-$out['styles export'] = array( array_keys( $export ), array_map( static fn ( array $c ): string => $c['slug'] . ' ' . $c['color'], $export['settings']['color']['palette'] ?? array() ) );
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

@@ -56,8 +56,7 @@ export function usePostFields( { postType }: { postType: string } ) {
 				coreFields.some(
 					( field: Field< Post > ) => field.id === 'date'
 				),
-			'content-preview': () =>
-				!! postTypeObject.supports.editor || postType === 'wp_template',
+			'content-preview': () => !! postTypeObject.supports.editor,
 			excerpt: () => !! postTypeObject.supports.excerpt,
 			'featured-mixed': () => !! postTypeObject.supports.excerpt,
 		};
@@ -95,9 +94,6 @@ export function usePostFields( { postType }: { postType: string } ) {
 					return field;
 				} )
 				.filter( Boolean ), // Remove null values
-			...( postType === 'wp_template'
-				? [ { id: 'description', type: 'text' } ]
-				: [] ),
 			...taxonomyFields,
 			...fieldCollections.filter(
 				( field ) => fieldsVisibility[ field.id ]?.() ?? true

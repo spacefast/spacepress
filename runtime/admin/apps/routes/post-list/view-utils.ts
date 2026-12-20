@@ -1,5 +1,4 @@
 import { loadView } from '@spacepress-admin/views';
-import { viewToQuery } from '@spacepress-admin/admin-toolkit';
 import { resolveSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 import type { View } from '@spacepress-admin/dataviews';
@@ -47,23 +46,4 @@ export async function ensureView(
 		defaultView,
 		queryParams: search,
 	} );
-}
-
-/**
- * `wp_template` has no server-side search, so its list loads every record and
- * DataViews filters, sorts and paginates them locally.
- */
-export function isClientSidePostType( postType: string ) {
-	return postType === 'wp_template';
-}
-
-/**
- * The records query for a post list. The route loader preloads this exact
- * query, so the stage must request the same one.
- */
-export function postListQuery( view: View, postType: string ) {
-	return {
-		...viewToQuery( view, postType ),
-		...( isClientSidePostType( postType ) ? { per_page: -1 } : {} ),
-	};
 }

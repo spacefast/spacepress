@@ -2680,14 +2680,88 @@ export default async function Card({ db }: ImageProps) {
 }
 
 #[test]
+fn wordpress_pages_can_be_the_only_pages_in_a_react_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    write_app(
+        app.join("spacepress.config.ts"),
+        r#"export default { name: "nativepages", admin: false };"#,
+    )
+    .unwrap();
+    write_app(
+        app.join("sp/app/layout.tsx"),
+        r#"import "./site.css";
+export const access = "subscriber";
+export default function Layout({ children }) { return <main>{children}</main>; }"#,
+    )
+    .unwrap();
+    write_app(app.join("sp/app/site.css"), "main { color: red; }").unwrap();
+    let compile = || {
+        let schema = build_wp(app).join("plugins/spacepress-app-nativepages/sp/app/schema.php");
+        php(
+            r#"$schema = require $argv[1]; echo json_encode($schema["app"]);"#,
+            &[&schema],
+        )
+    };
+    let root = compile();
+    assert_eq!(root["routes"], json!([]));
+    assert_eq!(root["pageLayout"]["layouts"], json!(["app/layout.tsx"]));
+    assert_eq!(root["pageLayout"]["guards"], json!(["app/layout.tsx"]));
+    assert_eq!(root["pageLayout"]["styles"].as_array().unwrap().len(), 1);
+    write_app(
+        app.join("sp/app/(site)/layout.tsx"),
+        r#"export const pageLayout = true;
+export default function Site({ children }) { return <article>{children}</article>; }"#,
+    )
+    .unwrap();
+    write_app(
+        app.join("sp/app/(site)/error.tsx"),
+        "export default function ErrorPage() { return <p>Unavailable</p>; }",
+    )
+    .unwrap();
+    let group = compile();
+    let layout = &group["pageLayout"];
+    assert_eq!(layout["layouts"], json!(["app/layout.tsx", "app/(site)/layout.tsx"]));
+    assert_eq!(layout["guards"], root["pageLayout"]["guards"]);
+    assert_eq!(layout["styles"], root["pageLayout"]["styles"]);
+    assert_eq!(layout["error"], "app/(site)/error.tsx");
+}
+
+#[test]
+fn page_layout_and_editable_exports_require_booleans() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    write_app(app.join("spacepress.config.ts"), r#"export default { name: "flags" };"#).unwrap();
+    write_app(
+        app.join("sp/app/layout.tsx"),
+        r#"export const pageLayout = "yes"; export default ({ children }) => <main>{children}</main>;"#,
+    )
+    .unwrap();
+    write_app(
+        app.join("sp/app/page.tsx"),
+        r#"export const editable = "yes"; export default () => <p>Hello</p>;"#,
+    )
+    .unwrap();
+    let (out, report) = checked(app);
+    assert_eq!(out.status.code(), Some(1), "{report}");
+    for name in ["pageLayout", "editable"] {
+        assert!(
+            report["diagnostics"].as_array().unwrap().iter().any(|d| {
+                let message = d["message"].as_str().unwrap();
+                message.contains(name) && message.contains("true or false")
+            }),
+            "{report}"
+        );
+    }
+}
+
+#[test]
 fn managed_cards_support_explicit_max_age_and_bundled_fonts() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     let font_bytes = include_bytes!("../src/og-fonts/Inter-Bold.woff2");
     std::fs::create_dir_all(app.join("assets/fonts")).unwrap();
-    std::fs::create_dir_all(app.join("sp/assets/fonts")).unwrap();
     std::fs::write(app.join("assets/fonts/brand.woff2"), font_bytes).unwrap();
-    std::fs::write(app.join("sp/assets/fonts/theme-face.woff2"), font_bytes).unwrap();
     write_app(
         app.join("spacepress.config.ts"),
         r#"import { defineConfig } from "spacepress";
@@ -2697,31 +2771,13 @@ export default defineConfig({
   style: {
     fonts: {
       sans: "'Brand', sans-serif",
-      bundle: [{ family: "Brand", src: "./assets/fonts/brand.woff2", weight: "700" }],
+      bundle: [
+        { family: "Brand", src: "./assets/fonts/brand.woff2", weight: "700" },
+        { family: "Display", src: "./assets/fonts/brand.woff2", weight: "400" },
+      ],
     },
   },
 });"#,
-    )
-    .unwrap();
-    write_app(
-        app.join("sp/theme.json"),
-        r#"{
-  "version": 3,
-  "settings": {
-    "typography": {
-      "fontFamilies": [
-        {
-          "name": "ThemeFace",
-          "slug": "theme-face",
-          "fontFamily": "'ThemeFace', sans-serif",
-          "fontFace": [
-            { "fontFamily": "ThemeFace", "fontWeight": "400", "fontStyle": "normal", "src": ["file:./assets/fonts/theme-face.woff2"] }
-          ]
-        }
-      ]
-    }
-  }
-}"#,
     )
     .unwrap();
     write_app(
@@ -2750,7 +2806,7 @@ export default async function Card({ meta }: ImageProps) {
     let fonts = data["fonts"].as_array().unwrap();
     assert_eq!(fonts.len(), 2, "{data}");
     assert_eq!(fonts[0]["family"], "Brand");
-    assert_eq!(fonts[1]["family"], "ThemeFace");
+    assert_eq!(fonts[1]["family"], "Display");
     for font in fonts {
         let file = font["file"].as_str().unwrap();
         assert!(built.join("sp/app/assets").join(file).is_file(), "missing {file}");

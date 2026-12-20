@@ -351,6 +351,7 @@ mod tests {
                 fixed_purge: true,
             }),
             kind: None,
+            editable_tsx: false,
         });
         app.routes.push(AppRoute {
             id: "dashboard".into(),
@@ -371,6 +372,7 @@ mod tests {
                 fixed_purge: false,
             }),
             kind: None,
+            editable_tsx: false,
         });
         schema.app = Some(app);
 

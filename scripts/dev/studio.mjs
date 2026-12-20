@@ -689,8 +689,7 @@ const ignoredPathFor = (generated) => (name) => IGNORED_NAMES.has(name.split('/'
 const isSourceFor = (appDir) => {
   const appPrefix = appDir === '.' ? 'app/' : `${appDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/app/`;
   const pageMd = new RegExp(`^${appPrefix}(?:.*/)?page\\.md$`);
-  const themeJson = appRel(appDir, 'theme.json');
-  return (name) => /\.(?:[cm]?[jt]sx?|css|svg)$/.test(name) || name.split('/')[0] === 'public' || pageMd.test(name) || name === themeJson || name === 'package.json';
+  return (name) => /\.(?:[cm]?[jt]sx?|css|svg)$/.test(name) || name.split('/')[0] === 'public' || pageMd.test(name) || name === 'package.json';
 };
 // Tailwind can scan markup and Vite can read fonts and images referenced from CSS.
 const isFrontendSource = (name) => /\.(?:html?|mdx?|png|jpe?g|gif|webp|avif|woff2?|ttf|otf)$/.test(name);

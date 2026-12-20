@@ -19,6 +19,16 @@
 
 	// ------------------------------------------------------------------ sidebar fields
 
+	// The embedded editor can run without the classic wp-admin icon font.
+	const listIcons = Object.fromEntries(Object.entries({
+		up: 'M12 20V4m-7 7 7-7 7 7',
+		down: 'M12 4v16m-7-7 7 7 7-7',
+		duplicate: 'M8 8h12v12H8zM4 16V4h12',
+		add: 'M12 4v16M4 12h16',
+		remove: 'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+	}).map(([key, d]) => [key, el('svg', { viewBox: '0 0 24 24', width: 20, height: 20, 'aria-hidden': true },
+		el('path', { d, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinejoin: 'round', strokeLinecap: 'round' }))]));
+
 	function choices(field, required) {
 		const options = (field.options || []).map((value) => ({ label: value, value }));
 		return required ? options : [{ label: __('Not set'), value: '' }, ...options];
@@ -63,17 +73,17 @@
 						el(
 							'div',
 							{ key: i, className: 'sp-field-item', style: { borderLeft: '2px solid #ddd', paddingLeft: 8, marginBottom: 8 } },
-							control(f.item, item, (v) => onChange(inline.set(items, String(i), v)), label + ' ' + (i + 1)),
+							control(f.item, item, (v) => onChange(inline.set(items, String(i), v)), label + ' ' + (i + 1), true),
 							el(
 								'div',
 								null,
-								el(Button, { size: 'small', icon: 'arrow-up-alt2', label: __('Move up'), disabled: i === 0, onClick: () => onChange(inline.move(items, i, -1)) }),
-								el(Button, { size: 'small', icon: 'arrow-down-alt2', label: __('Move down'), disabled: i === items.length - 1, onClick: () => onChange(inline.move(items, i, 1)) }),
-								el(Button, { size: 'small', icon: 'trash', label: __('Remove'), isDestructive: true, onClick: () => onChange(inline.remove(items, i)) })
+								el(Button, { size: 'small', icon: listIcons.up, label: __('Move up'), disabled: i === 0, onClick: () => onChange(inline.move(items, i, -1)) }),
+								el(Button, { size: 'small', icon: listIcons.down, label: __('Move down'), disabled: i === items.length - 1, onClick: () => onChange(inline.move(items, i, 1)) }),
+								el(Button, { size: 'small', icon: listIcons.remove, label: __('Remove'), isDestructive: true, disabled: items.length <= (f.minItems ?? 0), onClick: () => onChange(inline.remove(items, i)) })
 							)
 						)
 					),
-					el(Button, { variant: 'secondary', icon: 'plus', onClick: () => onChange(inline.add(items, inline.empty(f.item))) }, __('Add'))
+					el(Button, { variant: 'secondary', icon: listIcons.add, onClick: () => onChange(inline.add(items, inline.empty(f.item))) }, __('Add'))
 				);
 			}
 			default:
@@ -96,17 +106,17 @@
 		const controls = fields.map(([key, field]) => {
 			const label = field.label || key;
 			const change = (value) => setAttributes({ [key]: value });
-			const requiredChoice = field.kind === 'choice' && spec.required?.includes(key);
+			const required = spec.required?.includes(key);
 			if (field.kind === 'boolean') {
 				toolbar.push(el(ToolbarButton, { key, label, isPressed: !!attributes[key], onClick: () => change(!attributes[key]) }, label));
 			} else if (field.kind === 'choice') {
-				const value = attributes[key] ?? (requiredChoice ? inline.empty(field) : '');
+				const value = attributes[key] ?? (required ? inline.empty(field) : '');
 				toolbar.push(el(ToolbarDropdownMenu, {
 					key,
 					icon: null,
 					text: value ? label + ': ' + value : label,
 					label,
-					controls: choices(field, requiredChoice).map((option) => ({
+					controls: choices(field, required).map((option) => ({
 						title: option.label,
 						role: 'menuitemradio',
 						isActive: value === option.value,
@@ -114,7 +124,7 @@
 					})),
 				}));
 			}
-			return control(field, attributes[key], change, key, requiredChoice);
+			return control(field, attributes[key], change, key, required);
 		});
 		return el(
 			Fragment,
@@ -438,11 +448,11 @@
 							el(
 								'div',
 								{ style: { display: 'flex' } },
-								el(Button, { icon: 'arrow-up-alt2', label: __('Move up'), disabled: index === 0, onClick: () => setList(inline.move(list, index, -1)) }),
-								el(Button, { icon: 'arrow-down-alt2', label: __('Move down'), disabled: index === list.length - 1, onClick: () => setList(inline.move(list, index, 1)) }),
-								el(Button, { icon: 'admin-page', label: __('Duplicate'), onClick: () => setList(inline.add(list, JSON.parse(JSON.stringify(list[index] ?? null)), index)) }),
-								el(Button, { icon: 'plus', label: __('Add after'), onClick: () => setList(inline.add(list, inline.empty(listField.item), index)) }),
-								el(Button, { icon: 'trash', label: __('Remove'), isDestructive: true, onClick: () => setList(inline.remove(list, index)) })
+								el(Button, { icon: listIcons.up, label: __('Move up'), disabled: index === 0, onClick: () => setList(inline.move(list, index, -1)) }),
+								el(Button, { icon: listIcons.down, label: __('Move down'), disabled: index === list.length - 1, onClick: () => setList(inline.move(list, index, 1)) }),
+								el(Button, { icon: listIcons.duplicate, label: __('Duplicate'), onClick: () => setList(inline.add(list, JSON.parse(JSON.stringify(list[index] ?? null)), index)) }),
+								el(Button, { icon: listIcons.add, label: __('Add after'), onClick: () => setList(inline.add(list, inline.empty(listField.item), index)) }),
+								el(Button, { icon: listIcons.remove, label: __('Remove'), isDestructive: true, disabled: list.length <= (listField.minItems ?? 0), onClick: () => setList(inline.remove(list, index)) })
 							)
 						)
 					: null
@@ -526,6 +536,7 @@
 			__experimentalLabel: blockLabel,
 			category: 'design',
 			attributes,
+			supports: spec.supports || { html: false },
 			edit: spec.reactIsland ? reactEdit(name, spec) : edit(name, spec),
 			deprecated: spec.reactIsland ? [{ attributes, save: saveContent }] : [],
 			// Tier 3 React island blocks serialize static SSR HTML on save() for frontend hydrateRoot();

@@ -1680,17 +1680,18 @@ fn static_pages_move_to_tsx_pages_and_interactive_ones_refuse() {
     ] {
         assert!(out.join(file).is_file(), "{file}");
     }
-    let layout = std::fs::read_to_string(out.join("sp/app/layout.tsx")).unwrap();
-    assert!(
-        layout.contains("export const template = \"blank\";"),
-        "the 0.8 layout draws the whole page, so it renders in the blank template: {layout}"
-    );
     let pricing = std::fs::read_to_string(out.join("sp/app/pricing/page.tsx")).unwrap();
     assert!(
         pricing.contains("import { plans } from '../../shared/plans';"),
         "a single-quoted relative import moves with the page, one folder down, into sp/: {pricing}"
     );
     build(&out);
+    let schema = compiled_schema(&out);
+    let routes = schema["app"]["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 3);
+    for route in routes {
+        assert_eq!(route["layouts"], serde_json::json!(["app/layout.tsx"]));
+    }
     // Only parsed import declarations move, side-effect imports included; a string, a comment or
     // JSX text that merely reads like one keeps its exact bytes.
     let site = temp.path().join("site-src");

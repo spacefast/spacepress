@@ -1,14 +1,8 @@
-import { useSelect } from '@wordpress/data';
-import { store as coreStore } from '@wordpress/core-data';
 import { privateApis as routePrivateApis } from '@wordpress/route';
 import { useEffect, useState } from '@wordpress/element';
 import { ProgressBar } from '@wordpress/components';
 import { unlock } from '@spacepress-admin/admin-toolkit';
-import type {
-	FrontPageCanvas,
-	PostCanvas,
-	RouteCanvas,
-} from '../../store/types';
+import type { RouteCanvas } from '../../store/types';
 import Editor from '../editor';
 import CenteredFill from '../centered-fill';
 import EditorPreview from '../editor-preview';
@@ -18,56 +12,6 @@ import { canvasLoader, EditorAssetError } from '../app/canvas-loader';
 // unlock() returns `any` — useLoaderData is untyped until @wordpress/route exports proper types.
 // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
 const { useLoaderData } = unlock( routePrivateApis );
-
-function CanvasEditor( canvas: PostCanvas | FrontPageCanvas ) {
-	const postType = 'postType' in canvas ? canvas.postType : undefined;
-	const postId = 'postId' in canvas ? canvas.postId : undefined;
-
-	// Resolve homepage when no postType/postId provided
-	const homePage = useSelect(
-		( select ) => {
-			// Only resolve homepage when both postType and postId are missing
-			if ( postType || postId ) {
-				return null;
-			}
-			const { getHomePage } = unlock( select( coreStore ) );
-			return getHomePage();
-		},
-		[ postType, postId ]
-	);
-
-	// Use provided postType/postId, or fall back to homepage resolution
-	const resolvedPostType = postType || homePage?.postType;
-	const resolvedPostId = postId || homePage?.postId;
-
-	// Resolve template ID from post type/ID
-	const templateId = useSelect(
-		( select ) => {
-			if ( ! resolvedPostType || ! resolvedPostId ) {
-				return undefined;
-			}
-			if ( resolvedPostType === 'wp_template' ) {
-				return resolvedPostId;
-			}
-			// Use private API to get template ID for this post
-			return unlock( select( coreStore ) ).getTemplateId(
-				resolvedPostType,
-				resolvedPostId
-			);
-		},
-		[ resolvedPostType, resolvedPostId ]
-	);
-
-	return (
-		<Editor
-			postType={ resolvedPostType }
-			postId={ resolvedPostId }
-			templateId={ templateId }
-			isPreview={ canvas.isPreview }
-			editLink={ canvas.editLink }
-		/>
-	);
-}
 
 function DefaultCanvas(
 	props: Exclude< RouteCanvas, undefined > & {
@@ -95,7 +39,14 @@ function DefaultCanvas(
 		);
 	}
 
-	return <CanvasEditor { ...props } />;
+	return props.postId ? (
+		<Editor
+			postType={ props.postType }
+			postId={ props.postId }
+			isPreview={ props.isPreview }
+			editLink={ props.editLink }
+		/>
+	) : null;
 }
 
 const getCanvasData = async (
@@ -123,7 +74,7 @@ const getCanvasData = async (
 };
 
 type CanvasLoaderData = {
-	canvas?: RouteCanvas;
+	canvas?: RouteCanvas & { component?: typeof DefaultCanvas };
 	canvasLoaded?: Promise< void >;
 };
 
@@ -184,11 +135,8 @@ export default function Canvas( {
 
 	if ( assetError ) throw assetError;
 
-	const { component, ...canvasProps } = ( canvas ?? {} ) as {
-		component?: typeof DefaultCanvas;
-	};
-
-	const CanvasComponent = component ?? DefaultCanvas;
+	if ( ! canvas ) return null;
+	const { component: CanvasComponent = DefaultCanvas, ...canvasProps } = canvas;
 
 	if ( ! canvasData.isLoaded ) {
 		return (

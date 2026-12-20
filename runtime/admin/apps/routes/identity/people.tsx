@@ -15,7 +15,6 @@ import {
 import type { ExtendedUser } from '../user/types';
 import { isInviteUser, isSpaceMember, manageInText } from '../user/utils';
 import { runAccountAction } from '../user-list/actions/account';
-import { bootFlag } from '../design-styles/home-preview';
 
 const labels: PeopleViewLabels = {
 	search: __( 'Search people', 'spacepress-admin' ),
@@ -63,7 +62,7 @@ export function useIdentityPeople( enabled: boolean ) {
 	const [ search, setSearch ] = useState( '' );
 	const [ query, setQuery ] = useState( { search: '', page: 1 } );
 	const applySearch = useDebounce( setQuery, 250 );
-	const canEditUsers = bootFlag( 'canEditUsers' );
+	const canEditUsers = ( window.spAdmin as { canEditUsers?: boolean } | undefined )?.canEditUsers === true;
 	const { invalidateResolution, receiveEntityRecords } = useDispatch( coreStore );
 	// Core drops users without individual edit permission from edit-context pages.
 	const args = {

@@ -191,12 +191,29 @@ add_action(
  * @return bool
  */
 function sp_admin_comments_relevant() {
-	foreach ( \SpacePress\Wp\Runtime::plugin()->schema->collections() as $collection ) {
-		if ( true === ( $collection['comments'] ?? false ) ) {
-			return true;
-		}
+	$schema = \SpacePress\Wp\Runtime::plugin()->schema;
+	if ( $schema->has_comments() ) {
+		return true;
 	}
-	return (int) wp_count_comments()->total_comments > 0;
+	if ( null === $schema->app() ) {
+		return (int) wp_count_comments()->total_comments > 0;
+	}
+	// The installer comment is not a moderation queue. A real or pending comment always counts.
+	$comments = get_comments(
+		array(
+			'status'                    => array( 'approve', 'hold', 'spam' ),
+			'number'                    => 2,
+			'orderby'                   => 'none',
+			'update_comment_meta_cache' => false,
+		)
+	);
+	if ( 1 !== count( $comments ) ) {
+		return ! empty( $comments );
+	}
+	$first = $comments[0];
+	return 1 !== (int) $first->comment_ID || 1 !== (int) $first->comment_post_ID || '1' !== $first->comment_approved
+		|| 'wapuu@wordpress.example' !== $first->comment_author_email
+		|| __( 'A WordPress Commenter' ) !== $first->comment_author;
 }
 
 /**

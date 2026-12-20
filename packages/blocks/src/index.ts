@@ -1,5 +1,5 @@
 /**
- * `@spacepress/blocks`: the authoring surface for `.tsx` content and themes.
+ * `@spacepress/blocks`: author Gutenberg content in TSX.
  *
  * A file default-exports a component. Imports, loops and conditionals are real
  * code and run once, at build time; what ships is serialized Gutenberg block

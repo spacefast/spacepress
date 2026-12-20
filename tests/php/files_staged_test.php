@@ -137,8 +137,8 @@ while ( file_exists( $barrier ) && microtime( true ) < $deadline ) {
 
 try {
 	$mode = (string) $job['mode'];
-	if ( 'commitStaged' === $mode ) {
-		$res = \SpacePress\Media\Files::commitStaged(
+	if ( 'commitStaged' === $mode || 'readingCommitStaged' === $mode ) {
+		$run = static fn () => \SpacePress\Media\Files::commitStaged(
 			(string) $job['bucket'],
 			(string) $job['tmpPath'],
 			(string) $job['filename'],
@@ -148,6 +148,7 @@ try {
 			idempotency_key: $job['idempotencyKey'] ?? null,
 			expected_size: isset( $job['size'] ) ? (int) $job['size'] : null
 		);
+		$res = 'readingCommitStaged' === $mode ? \SpacePress\db()->reading( $run ) : $run();
 		echo json_encode( array( 'status' => $res->status, 'data' => $res->data, 'replayed' => $res->headers['Idempotent-Replayed'] ?? null ), JSON_THROW_ON_ERROR );
 	} elseif ( 'signedPut' === $mode ) {
 		$res = $app->dispatch( 'PUT', '/files/' . $job['bucket'] . '/upload', $job['query'], (string) $job['body'], new \SpacePress\Viewer( null ) );
@@ -744,6 +745,15 @@ problem(
 	'idempotency_mismatch'
 );
 
+// Single-sanitization filename check: a filename with a space at character 200 keeps the exact
+// same stored filename through commitStaged() as through direct Files::upload().
+$space200_name  = str_repeat( 'a', 199 ) . ' .txt';
+$space200_bytes = "Space at 200\n";
+$space200_tmp   = stage_temp( $space200_bytes );
+$space200_res   = Files::commitStaged( 'shared', $space200_tmp, $space200_name, hash( 'sha256', $space200_bytes ), $projected, expected_size: strlen( $space200_bytes ) );
+@unlink( $space200_tmp );
+eq( 'commitStaged sanitizes filename once identically to Files::upload()', $space200_res->data['filename'] ?? null, Files::filename( $space200_name ) );
+
 // (d) Case-sensitive bucket isolation: a newer row in a differently cased bucket ('Decks') never shadows 'decks'.
 $decks_bytes_before = Files::storage()->usedBytes( 'decks' );
 $wp->connection()->run(
@@ -941,6 +951,40 @@ eq(
 		1,
 		strlen( $race_grant_bytes ),
 	)
+);
+
+// 7d. Deferred db()->reading() quota concurrency: 4 parallel OS workers calling no-key commitStaged()
+// inside db()->reading() must materialize BEGIN IMMEDIATE before the quota SUM executes.
+delete_option( 'sp_test_space_quota' );
+$reading_baseline = Files::storage()->usedBytes( 'decks' );
+update_option( 'sp_test_bucket_quota_decks', (string) ( $reading_baseline + 20 ) );
+$reading_jobs = array();
+$reading_tmps = array();
+for ( $i = 0; $i < 4; $i++ ) {
+	$bytes          = sprintf( "rd-race-%d\n", $i ); // 10 bytes each
+	$tmp            = stage_temp( $bytes );
+	$reading_tmps[] = $tmp;
+	$reading_jobs[] = array(
+		'mode'     => 'readingCommitStaged',
+		'bucket'   => 'decks',
+		'tmpPath'  => $tmp,
+		'filename' => "reading-$i.txt",
+		'sha256'   => hash( 'sha256', $bytes ),
+		'size'     => strlen( $bytes ),
+		'userId'   => $alice_id,
+		'role'     => 'author',
+	);
+}
+$reading_results  = run_concurrent_workers( $wp, $reading_jobs );
+$reading_statuses = array_column( $reading_results, 'status' );
+sort( $reading_statuses );
+foreach ( $reading_tmps as $tmp ) {
+	@unlink( $tmp );
+}
+eq(
+	'concurrent no-key uploads inside deferred db()->reading() serialize quota checks before SUM',
+	array( $reading_statuses, Files::storage()->usedBytes( 'decks' ) - $reading_baseline ),
+	array( array( 201, 201, 413, 413 ), 20 )
 );
 
 delete_option( 'sp_test_space_quota' );

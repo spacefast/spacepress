@@ -274,7 +274,7 @@ final class Files {
 				$before_receipt();
 			}
 
-			$commit = static function () use ( $name, $stage, $safe_filename, $expected_sha256, $input_hash, $viewer, $normalized_key, $expected_size, $receipt_only ): Response {
+			$commit = static function () use ( $name, $stage, $resolved_name, $expected_sha256, $input_hash, $viewer, $normalized_key, $expected_size, $receipt_only ): Response {
 				if ( null !== $input_hash && ! hash_equals( $expected_sha256, $input_hash ) ) {
 					throw new HttpError( 422, 'file_digest_mismatch', 'The uploaded file does not match the expected SHA-256', '/file' );
 				}
@@ -289,7 +289,7 @@ final class Files {
 						throw HttpError::invalidInput( 'The staged file length does not match the expected byte count', '/size' );
 					}
 					return Response::json(
-						self::upload( $name, $tmp_path, $safe_filename, $viewer, $expected_sha256, receipt_only: $receipt_only, key: $normalized_key ),
+						self::upload( $name, $tmp_path, $resolved_name, $viewer, $expected_sha256, receipt_only: $receipt_only, key: $normalized_key ),
 						201
 					);
 				} finally {

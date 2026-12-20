@@ -383,16 +383,12 @@ final class WpFiles implements IndexedFileStorage {
 	}
 
 	public function withQuotaLock( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match sibling getMany() and Connection::transaction() naming.
-		if ( $this->db->sqlite() ) {
-			// WordPress's SQLite driver translates START TRANSACTION to BEGIN IMMEDIATE, which
-			// acquires the database-wide exclusive write lock before any statement executes.
-			// Reusing that single lock avoids AB-BA deadlocks with App::dispatch() transactions.
-			return $this->db->inTransaction() ? $fn() : $this->db->transaction( $fn );
-		}
 		$lock_and_run = function () use ( $fn ): mixed {
 			// Sentinel id=0 (retired=1) never matches any auto-increment sp__files row.
-			// INSERT ... ON DUPLICATE KEY UPDATE acquires an InnoDB exclusive (X) lock directly
-			// in one statement, avoiding the S-to-X upgrade deadlock of INSERT IGNORE + FOR UPDATE.
+			// On MySQL, INSERT ... ON DUPLICATE KEY UPDATE acquires an InnoDB exclusive (X) lock
+			// directly in one statement (avoiding the S-to-X upgrade deadlock of INSERT IGNORE +
+			// FOR UPDATE). On SQLite, running this write statement materializes any deferred
+			// db()->reading() transaction into BEGIN IMMEDIATE before the quota SUM executes.
 			$this->db->run(
 				'INSERT INTO `' . $this->state_table() . '` (`id`, `sha256`, `retired`) VALUES (0, NULL, 1) ON DUPLICATE KEY UPDATE `retired` = VALUES(`retired`)'
 			);

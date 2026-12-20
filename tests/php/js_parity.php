@@ -1473,6 +1473,8 @@ foreach ( array(
 
 // Compare the return value and the whole buffer, including both untouched ends.
 $integer_methods = array(
+	'writeUIntBE',
+	'writeUintBE',
 	'writeUIntLE',
 	'writeUintLE',
 	'readIntBE',

@@ -46,6 +46,7 @@ final class Buffer {
 
 	/** Variable-width methods supply byteLength at the call site. */
 	private const VARIABLE_INTS = array(
+		'writeUIntBE' => array( null, false, true, true ),
 		'writeUIntLE' => array( null, false, false, true ),
 		'readIntBE'   => array( null, true, true, false ),
 		'readIntLE'   => array( null, true, false, false ),

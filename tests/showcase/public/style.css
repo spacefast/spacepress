@@ -36,6 +36,7 @@ button:disabled {
 a:focus-visible,
 button:focus-visible,
 input:focus-visible,
+select:focus-visible,
 summary:focus-visible {
   outline: 3px solid #b54d20;
   outline-offset: 5px;
@@ -129,7 +130,8 @@ p {
   padding-top: 24px;
 }
 .section-title button,
-.command button {
+.command button,
+.story-edit button {
   background: transparent;
   border: 1px solid var(--line);
   border-radius: 5px;
@@ -214,14 +216,6 @@ p {
   margin-top: 24px;
   font-size: 13px;
 }
-.story-edit button {
-  background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 8px 12px;
-  color: inherit;
-  font-size: 12px;
-}
 .story-details .hint {
   font-size: 12px;
 }
@@ -289,6 +283,7 @@ p {
   list-style: none;
   margin: 0;
   padding: 0;
+  align-self: center;
 }
 .task > div {
   min-width: 0;
@@ -321,9 +316,6 @@ p {
 .workbench p,
 .try-it p {
   max-width: 440px;
-}
-.task-list {
-  align-self: center;
 }
 .task {
   padding: 17px 0;
@@ -703,10 +695,6 @@ footer {
 }
 #pantry-status {
   font-size: 13px;
-}
-select:focus-visible {
-  outline: 3px solid #b54d20;
-  outline-offset: 5px;
 }
 @media (max-width: 1000px) {
   .pantry-items {

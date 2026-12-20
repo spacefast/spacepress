@@ -13,9 +13,6 @@ declare(strict_types=1);
 
 require __DIR__ . '/wp.php';
 
-$dir  = $argv[1];
-$site = json_decode( (string) file_get_contents( "$dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
-wpDefine( $dir, $site['url'] );
 $_SERVER['REQUEST_METHOD'] = 'GET';
 // Registered before WordPress loads: the pause is in place when `init` stores the pages.
 $GLOBALS['wp_filter']['wp_insert_post_data'][10]['pause'] = array(
@@ -31,5 +28,5 @@ $GLOBALS['wp_filter']['wp_insert_post_data'][10]['pause'] = array(
 		return $data;
 	},
 );
-require_once ABSPATH . 'wp-settings.php';
+wpLoad( $argv[1] );
 echo "stored\n";

@@ -48,7 +48,7 @@ rsync -a --delete "$build_app/sp/dist/wp-content/" tests/wp/.wp-content/
 cat "$here/.harness.json"
 
 if [[ ${SP_WP_S3:-0} == 1 ]]; then
-  node --test "$here/media.test.ts"
+  node --test "$here/s3/media.test.ts"
   exit
 fi
 # The React hooks test bundles a React app with the generated client and runs it in Chromium.

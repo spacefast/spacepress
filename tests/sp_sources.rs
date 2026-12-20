@@ -117,11 +117,7 @@ fn every_kept_source_matches_its_manifest() {
             ("app.spacepress.json", "app_sha256"),
             ("vendor.spacepress.json", "vendor_sha256"),
         ] {
-            use sha2::{Digest, Sha256};
-            let digest: String = Sha256::digest(fs::read(fixture.join("sources").join(file)).unwrap())
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
+            let digest = spacepress::wp_plugins::digest(&fs::read(fixture.join("sources").join(file)).unwrap());
             assert_eq!(
                 manifest[key].as_str(),
                 Some(digest.as_str()),
@@ -151,12 +147,7 @@ fn a_new_filter_plans_an_inferred_index_and_stores_the_same() {
     app["files"]["spacepress.config.ts"] = filtered.into();
     let bytes = serde_json::to_vec(&app).unwrap();
     let mut manifest = json(&fixture.join("sources/manifest.json"));
-    use sha2::{Digest, Sha256};
-    manifest["app_sha256"] = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>()
-        .into();
+    manifest["app_sha256"] = spacepress::wp_plugins::digest(&bytes).into();
     fs::write(sources.join("app.spacepress.json"), bytes).unwrap();
     fs::write(sources.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
     fs::copy(

@@ -8,11 +8,12 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createClient, type Client } from "../../tests/site/sp/_generated/client/index.ts";
+import { connectMcp } from "../wp/mcp.ts";
 import { siteJourney, type EditorPost, type Role } from "./journey.ts";
-import { clientOf, copySite, doctor, failing, receiver, repo, sync, upgrade, work, first } from "./project.ts";
+import { clientOf, copySite, doctor, failing, harness, install as installInto, receiver, repo, sync, upgrade, work, first, wp } from "./project.ts";
 
 interface Receipt {
   url: string;
@@ -24,7 +25,6 @@ const receipt: Receipt = JSON.parse(readFileSync(join(repo, "tests/system/.harne
 const wpContent = join(repo, "tests/system/.wp-content");
 const api = `${receipt.url}/wp-json/spacepress/v1`;
 const core = `${receipt.url}/wp-json/wp/v2`;
-const harness = join(repo, "tests/wp/harness.sh");
 const project = join(work, "wp-site");
 const artifact = join(work, "wp-artifact");
 const migrationIds = (dir: string) => readdirSync(join(dir, "sp/_generated/migrations")).sort();
@@ -34,7 +34,6 @@ const initialMigrations = migrationIds(join(repo, "tests/site"));
 // SpacePress Admin ships with every build and registers only once the app has (plugins_loaded order): last.
 const ORDER = ["secure-custom-fields", "action-scheduler", "mcp-adapter", "two-factor", "spacepress-runtime", "spacepress-identity", "spacepress-app-site", "spacepress-admin"];
 
-const wp = (...args: string[]) => execFileSync(harness, ["wp", ...args], { encoding: "utf8" }).trim();
 const wpFails = (...args: string[]) => {
   try {
     execFileSync(harness, ["wp", ...args], { encoding: "utf8", stdio: "pipe" });
@@ -56,13 +55,7 @@ async function assertRejects(fn: () => Promise<unknown>, status: number) {
 }
 
 /** Copies the built plugins into the site's wp-content/plugins, replacing what a previous build put there. */
-function install(from: string): void {
-  for (const name of readdirSync(join(from, "plugins"))) {
-    if (name.endsWith(".zip")) continue;
-    rmSync(join(wpContent, "plugins", name), { recursive: true, force: true });
-    cpSync(join(from, "plugins", name), join(wpContent, "plugins", name), { recursive: true });
-  }
-}
+const install = (from: string) => installInto(from, wpContent);
 
 /** A core /wp/v2 call as the block editor makes it; returns the JSON body. */
 async function wpRest(role: Exclude<Role, "anonymous">, method: string, path: string, body?: unknown, raw?: { bytes: Uint8Array; type: string; filename: string }) {
@@ -101,9 +94,12 @@ function acf(p: EditorPost) {
 async function browserSignIn(email: string, password: string): Promise<Client> {
   const store = new Map<string, string>();
   let at = frontend.redirectUri;
+  // Settles when signIn() sends the browser away from the page.
+  let left!: () => void;
+  const leaving = new Promise<void>((resolve) => { left = resolve; });
   const page = {
     sessionStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) },
-    location: { get search() { return new URL(at).search; }, get href() { return at; }, assign: (url: string) => { at = url; } },
+    location: { get search() { return new URL(at).search; }, get href() { return at; }, assign: (url: string) => { at = url; left(); } },
   };
   const globals = globalThis as unknown as Record<string, unknown>;
   Object.assign(globals, page);
@@ -111,11 +107,10 @@ async function browserSignIn(email: string, password: string): Promise<Client> {
     // Tokens in memory: they outlive this simulated page. (sessionStorage holds the PKCE state across the redirect.)
     const reader = createClient({ url: api, auth: { clientId: frontend.clientId, redirectUri: frontend.redirectUri } });
     void reader.auth.signIn();
-    const deadline = Date.now() + 10_000;
-    while (!at.includes("/identity/authorize")) {
-      assert.ok(Date.now() < deadline, "signIn() never left the page");
-      await new Promise((r) => setImmediate(r));
-    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([leaving, new Promise<void>((resolve) => { timer = setTimeout(resolve, 10_000); })]);
+    clearTimeout(timer);
+    assert.ok(at.includes("/identity/authorize"), "signIn() never left the page");
     const authorize = new URL(at);
     const origin = receipt.url;
     const signedIn = await fetch(`${origin}/wp-json/spacepress-identity/v1/sign-in/password`, {
@@ -270,13 +265,9 @@ test("the site journey on WordPress", async (t) => {
         assert.deepEqual(expectedMigrations.slice(0, -1), initialMigrations, "the upgrade appends one migration");
         install(artifact);
         // The new plugin is on disk and nobody opens wp-admin: the next public API request migrates.
-        // PHP's opcache revalidates files every couple of seconds, so poll that request.
+        // (The harness's PHP ini sets opcache.revalidate_freq=0, so that request runs the new files.)
         assert.deepEqual(appliedMigrations(), initialMigrations);
-        const deadline = Date.now() + 30_000;
-        while (appliedMigrations().length < expectedMigrations.length) {
-          assert.ok(Date.now() < deadline, "the upgrade's migration never ran");
-          assert.equal((await fetch(`${api}/comments?limit=1`)).status, 200, "the site serves throughout the upgrade");
-        }
+        assert.equal((await fetch(`${api}/comments?limit=1`)).status, 200, "the site serves throughout the upgrade");
         assert.deepEqual(appliedMigrations(), expectedMigrations);
         assert.deepEqual(failing(doctor(project, "--out", artifact, "--site", receipt.url)), []);
         return clientOf(project, (make, role) => make({ url: api, headers: headers(role) }));
@@ -288,20 +279,8 @@ test("the site journey on WordPress", async (t) => {
 
 test("an agent works the site over MCP with each user's REST permissions", async () => {
   const mcp = async (role: Exclude<Role, "anonymous">) => {
-    const url = `${receipt.url}/wp-json/mcp/spacepress-site`;
-    let headers: Record<string, string> = { ...basic(role), "content-type": "application/json", accept: "application/json, text/event-stream" };
-    let id = 0;
-    const call = async (method: string, params?: unknown) => {
-      const res = await fetch(url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: id++, method, params }) });
-      const body = await res.json();
-      assert.ok("result" in body, `${method}: ${JSON.stringify(body)}`);
-      return { body: body.result, session: res.headers.get("mcp-session-id") };
-    };
-    const init = await call("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "spacepress-system", version: "1" } });
-    assert.ok(init.session, "initialize returns an Mcp-Session-Id");
-    headers = { ...headers, "mcp-session-id": init.session, "mcp-protocol-version": init.body.protocolVersion };
-    await fetch(url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) });
-    return async (method: string, params?: unknown) => (await call(method, params)).body;
+    const session = await connectMcp(`${receipt.url}/wp-json/mcp/spacepress-site`, basic(role));
+    return (method: string, params?: unknown) => session.call(method, params);
   };
 
   const editor = await mcp("editor");
@@ -337,32 +316,41 @@ test("deactivate and reactivate keep every row; uninstall leaves content in plac
   const anon = client("anonymous");
   const editor = client("editor");
   const admin = client("admin");
+  // A served file's status and the SHA-256 of its bytes.
+  const served = async (url: string) => {
+    const res = await fetch(new URL(url, receipt.url));
+    return [res.status, createHash("sha256").update(new Uint8Array(await res.arrayBuffer())).digest("hex")] as const;
+  };
   const snapshot = async () => {
-    const posts = await editor.posts.list({ orderBy: { id: "asc" }, limit: 200 });
-    const media = await anon.media.list({ limit: 200 });
+    // The reads are independent: make them together.
+    const [posts, media, authors, comments, subscribers, announcements, settings] = await Promise.all([
+      editor.posts.list({ orderBy: { id: "asc" }, limit: 200 }),
+      anon.media.list({ limit: 200 }),
+      admin.authors.list({ orderBy: { id: "asc" }, limit: 200 }),
+      editor.comments.list({ orderBy: { id: "asc" }, limit: 200 }),
+      admin.subscribers.list({ orderBy: { id: "asc" }, limit: 200 }),
+      editor.announcements.list({ orderBy: { id: "asc" }, limit: 200 }),
+      anon.globals.settings.get(),
+    ]);
     return {
       posts,
       // Full revision rows, SCF fields included, not just the summaries.
       revisions: await Promise.all(posts.map(async (p) =>
         Promise.all((await editor.posts.revisions.list(p.id)).map(async (r) => [r, await editor.posts.revisions.get(p.id, r.id)])))),
-      authors: await admin.authors.list({ orderBy: { id: "asc" }, limit: 200 }),
-      comments: await editor.comments.list({ orderBy: { id: "asc" }, limit: 200 }),
-      subscribers: await admin.subscribers.list({ orderBy: { id: "asc" }, limit: 200 }),
-      announcements: await editor.announcements.list({ orderBy: { id: "asc" }, limit: 200 }),
+      authors,
+      comments,
+      subscribers,
+      announcements,
       // Members are WordPress users; nobody but each member reads them over the API, so read them as the site owner.
       members: JSON.parse(wp("spacepress", "find", "members", JSON.stringify({ orderBy: { id: "asc" } }))).data,
-      settings: await anon.globals.settings.get(),
+      settings,
       media,
       // Every original and generated size, by the bytes served.
-      files: await Promise.all(media.flatMap((m) => [m.url, ...Object.values(m.sizes ?? {}).map((s) => s.url)]).map(async (url) => {
-        const res = await fetch(new URL(url, receipt.url));
-        return [url, res.status, createHash("sha256").update(new Uint8Array(await res.arrayBuffer())).digest("hex")];
-      })),
+      files: await Promise.all(media.flatMap((m) => [m.url, ...Object.values(m.sizes ?? {}).map((s) => s.url)]).map(async (url) => [url, ...(await served(url))])),
       // Private manuscripts referenced by posts: their rows (minus the time-limited link) and bytes.
       manuscripts: await Promise.all([...new Set(posts.map((p) => p.manuscript).filter((id): id is number => id !== null))].map(async (id) => {
         const { url, ...row } = await editor.files.manuscripts.get(id);
-        const res = await fetch(new URL(url, receipt.url));
-        return [row, res.status, createHash("sha256").update(new Uint8Array(await res.arrayBuffer())).digest("hex")];
+        return [row, ...(await served(url))];
       })),
     };
   };

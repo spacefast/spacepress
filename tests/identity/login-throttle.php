@@ -244,16 +244,13 @@ for ( $i = 0; $i < 11; $i++ ) {
 check( $code( wp_authenticate( $login, $password ) ) === 'rate_limited', "WordPress's sign-in is limited" );
 $before = $limits();
 ob_start(); // sign-in sets cookies as a browser response would
-$request = new WP_REST_Request( 'POST' );
-$request->set_url_params( array( 'operation' => 'sign-in/password' ) );
-$request->set_header( 'Origin', untrailingslashit( home_url() ) );
-$request->set_body_params(
+$own = identity_request(
+	'sign-in/password',
 	array(
 		'login'    => $login,
 		'password' => $password,
 	)
 );
-$own = Plugin::$api->dispatch( $request );
 ob_end_clean();
 check( $own->get_status() === 200 && ( $own->get_data()['error'] ?? null ) === null, "Identity's own sign-in still answers (" . $own->get_status() . ')' );
 check( $limits() === $before + 2, 'and counts its own two counters, once' );

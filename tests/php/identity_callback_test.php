@@ -48,7 +48,7 @@ add_filter('pre_http_request', static function (mixed $pre, array $args, string 
     if (!str_starts_with($url, TEST_IDP . '/')) {
         return $pre;
     }
-    $b64 = static fn (string $s): string => rtrim(strtr(base64_encode($s), '+/', '-_'), '=');
+    $b64 = \SpacePress\Identity\Vendor\Firebase\JWT\JWT::urlsafeB64Encode(...);
     $answer = static fn (array $body, int $status = 200): array => ['headers' => [], 'body' => json_encode($body), 'response' => ['code' => $status, 'message' => 'OK'], 'cookies' => [], 'filename' => null];
     $pem = {PEM};
     [, $name, $endpoint] = explode('/', substr($url, strlen(TEST_IDP)), 3) + [2 => ''];
@@ -121,22 +121,15 @@ function visit( string $target, string $jar ): array {
 /** The provider's authorize step: what it would redirect the browser back to, with a code it can check. */
 function authorize( string $location ): array {
 	parse_str( (string) parse_url( $location, PHP_URL_QUERY ), $request );
-	$code = rtrim(
-		strtr(
-			base64_encode(
-				json_encode(
-					array(
-						'client_id'      => $request['client_id'],
-						'redirect_uri'   => $request['redirect_uri'],
-						'code_challenge' => $request['code_challenge'],
-						'nonce'          => $request['nonce'],
-					)
-				)
-			),
-			'+/',
-			'-_'
-		),
-		'='
+	$code = \SpacePress\Identity\Vendor\Firebase\JWT\JWT::urlsafeB64Encode(
+		(string) json_encode(
+			array(
+				'client_id'      => $request['client_id'],
+				'redirect_uri'   => $request['redirect_uri'],
+				'code_challenge' => $request['code_challenge'],
+				'nonce'          => $request['nonce'],
+			)
+		)
 	);
 	$back = $request['redirect_uri'] . ( str_contains( $request['redirect_uri'], '?' ) ? '&' : '?' ) . http_build_query(
 		array(
@@ -173,7 +166,7 @@ eq(
 	array( 'spacefast', 'generic', null, null )
 );
 
-$signIn = static function ( string $name, string $expectedCallback ) use ( $url, $prefix ): array {
+$signIn = static function ( string $name ) use ( $url, $prefix ): array {
 	$jar                               = tempnam( sys_get_temp_dir(), 'sp-identity-jar' );
 	[$status, $location, , $startBody] = visit( "$url$prefix/provider/start?provider=$name", $jar );
 	if ( '' === $location ) {
@@ -186,11 +179,11 @@ $signIn = static function ( string $name, string $expectedCallback ) use ( $url,
 	return array( $started, array( $status, $location, in_array( 'zi_session', $cookies, true ) ), $body, array( $status, $location, $cookies, $back ) );
 };
 
-[$started, $finished, $body, $debug] = $signIn( 'spacefast', "$url$prefix/callback/spacefast" );
+[$started, $finished, $body, $debug] = $signIn( 'spacefast' );
 eq( 'the Spacefast provider starts with the path-form redirect URI under the prefix', $started, array( 302, true, "$url$prefix/callback/spacefast" ) );
 check( 'its callback at /__spacefast/auth/callback/spacefast signs the browser in and returns to the issuer', $finished === array( 302, "$url$prefix", true ), array( $finished, $debug, substr( $body, 0, 400 ) ) );
 
-[$started, $finished, $body, $debug] = $signIn( 'generic', "$url$prefix/provider/callback?provider=generic" );
+[$started, $finished, $body, $debug] = $signIn( 'generic' );
 eq( 'a generic provider keeps the query-form redirect URI, under the prefix', $started, array( 302, true, "$url$prefix/provider/callback?provider=generic" ) );
 check( 'its callback at /__spacefast/auth/provider/callback?provider=generic signs the browser in', $finished === array( 302, "$url$prefix", true ), array( $finished, $debug, substr( $body, 0, 400 ) ) );
 

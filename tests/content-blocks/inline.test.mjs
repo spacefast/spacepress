@@ -4,7 +4,7 @@
 // elements that show each prop, and the attribute edits the editor makes by path.
 //
 // Run: npm ci --prefix tests/content-blocks && node --test tests/content-blocks/*.test.mjs
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { Window } from "happy-dom";
@@ -38,11 +38,15 @@ const fields = {
   },
 };
 
-function render(html) {
-  const window = new Window();
+// One DOM for the file: each render annotates its own detached root in it.
+const window = new Window();
+after(() => window.happyDOM.close());
+
+// `attributes` are the block's stored values, when a test gives them.
+function render(html, attributes, f = fields) {
   const root = window.document.createElement("div");
   root.innerHTML = html;
-  inline.annotate(root, fields);
+  inline.annotate(root, f, attributes);
   return root;
 }
 
@@ -147,7 +151,6 @@ test("a picture's alt text is the field beside it", () => {
 });
 
 test("annotate works on an inert template's content, as the editor uses it", () => {
-  const window = new Window();
   const template = window.document.createElement("template");
   template.innerHTML = `<h1>${mark("heading", "Hi")}</h1><img src="${mark("image", "/a.png", true)}">`;
   inline.annotate(template.content, fields);
@@ -157,16 +160,8 @@ test("annotate works on an inert template's content, as the editor uses it", () 
 
 // Post-merge review of #659: inline edits never store what the preview shows in place of the value.
 
-function renderWith(html, attributes) {
-  const window = new Window();
-  const root = window.document.createElement("div");
-  root.innerHTML = html;
-  inline.annotate(root, fields, attributes);
-  return root;
-}
-
 test("text the component shows as stored is editable in place", () => {
-  const root = renderWith("<h2>" + mark("heading", "Plans") + "</h2>", { heading: "Plans" });
+  const root = render("<h2>" + mark("heading", "Plans") + "</h2>", { heading: "Plans" });
   assert.equal(root.querySelector("h2").getAttribute("data-sp-edit"), "heading");
   assert.equal(root.textContent, "Plans");
 });
@@ -174,7 +169,7 @@ test("text the component shows as stored is editable in place", () => {
 test("text the component shortens or transforms is left to the sidebar", () => {
   // `heading.slice(0, 5)` and `heading.toUpperCase()`: the marks hold the shown text, not the value.
   for (const shown of ["A ver", "A VERY LONG HEADING"]) {
-    const root = renderWith("<h2>" + mark("heading", shown) + "</h2>", { heading: "A very long heading" });
+    const root = render("<h2>" + mark("heading", shown) + "</h2>", { heading: "A very long heading" });
     assert.equal(root.querySelector("[data-sp-edit]"), null, shown);
     assert.equal(root.textContent, shown, "the marks are still removed");
   }
@@ -184,17 +179,14 @@ test("a text mark whose end is in another text node is left to the sidebar", () 
   // The component split the marked string across elements: no single node holds the prop.
   const marked = mark("heading", "Plans");
   const cut = marked.length - 2;
-  const root = renderWith("<h2>" + marked.slice(0, cut) + "<em>" + marked.slice(cut) + "</em></h2>", { heading: "Plans" });
+  const root = render("<h2>" + marked.slice(0, cut) + "<em>" + marked.slice(cut) + "</em></h2>", { heading: "Plans" });
   assert.equal(root.querySelector("[data-sp-edit]"), null);
   assert.equal(root.textContent, "Plans");
 });
 
 test("a path with non-ASCII characters round-trips through its mark", () => {
   const fieldsUtf8 = { başlık: { kind: "text", label: "Başlık" } };
-  const window = new Window();
-  const root = window.document.createElement("div");
-  root.innerHTML = "<p>" + mark("başlık", "Merhaba") + "</p>";
-  inline.annotate(root, fieldsUtf8, { başlık: "Merhaba" });
+  const root = render("<p>" + mark("başlık", "Merhaba") + "</p>", { başlık: "Merhaba" }, fieldsUtf8);
   assert.equal(root.querySelector("p").getAttribute("data-sp-edit"), "başlık");
   assert.equal(inline.parse(mark("başlık", "x")).marks[0].path, "başlık");
 });

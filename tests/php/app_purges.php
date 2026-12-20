@@ -44,23 +44,6 @@ $site->actAs( null );
 $site->startServer();
 $url = $site->url();
 
-function fetch( string $url ): array {
-	$ch = curl_init( $url );
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-		)
-	);
-	$body = (string) curl_exec( $ch );
-	return array(
-		'status'   => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'location' => curl_getinfo( $ch, CURLINFO_REDIRECT_URL ) ?: null,
-		'body'     => $body,
-	);
-}
-
 global $wpdb;
 $reads = "{$wpdb->prefix}sp__app_reads";
 $stale = \SpacePress\Render\Prebuilt::ACTION;
@@ -96,15 +79,15 @@ $edit      = static fn ( string $title ) => static fn () => \SpacePress\db()->up
 
 $out = array();
 // Both spellings of the item's address, as a visitor may type either: the bare one redirects.
-$slash            = fetch( "$url/notes/hello/" );
-$bare             = fetch( "$url/notes/hello" );
+$slash            = wpGet( "$url/notes/hello/" );
+$bare             = wpGet( "$url/notes/hello" );
 $out['base']      = $url;
 $out['spellings'] = array(
 	'slash' => array( $slash['status'], $slash['location'] ),
 	'bare'  => array( $bare['status'], $bare['location'] ),
 );
-fetch( "$url/" );
-fetch( "$url/notes/hello.md" );
+wpGet( "$url/" );
+wpGet( "$url/notes/hello.md" );
 // Each recorded address once: the home page lists notes, so it holds a listing row and the note's.
 $out['index']      = $wpdb->get_col( "SELECT DISTINCT url FROM $reads ORDER BY url" );
 $out['home reads'] = $wpdb->get_col( "SELECT CASE WHEN item = '*' THEN '*' ELSE 'row' END FROM $reads WHERE url = '/' ORDER BY item" );
@@ -148,17 +131,13 @@ $out['rolled back'] = $announced(
 // Over the limit across both sources (neither alone over it): one whole-host purge.
 $own    = count( $out['edit']['calls'][0] ?? array() );
 $listed = intdiv( \SpacePress\Wp\Purges::PURGE_LIMIT - $own, 2 ) + 1; // each listed page: its address and its twin
-for ( $i = 0; $i < $listed; $i++ ) {
-	$wpdb->insert(
-		$reads,
-		array(
-			'kind'   => 'notes',
-			'item'   => '*',
-			'url'    => "/many/$i/",
-			'seenAt' => gmdate( 'Y-m-d\TH:i:s.000\Z' ),
-		)
-	);
-}
+$seenAt = gmdate( 'Y-m-d\TH:i:s.000\Z' );
+$wpdb->query(
+	$wpdb->prepare(
+		"INSERT INTO `$reads` (`kind`, `item`, `url`, `seenAt`) VALUES " . implode( ', ', array_fill( 0, $listed, '(%s, %s, %s, %s)' ) ),
+		...array_merge( ...array_map( static fn ( int $i ): array => array( 'notes', '*', "/many/$i/", $seenAt ), range( 0, $listed - 1 ) ) )
+	)
+);
 $out['limit'] = array(
 	'index alone' => 2 * $listed <= \SpacePress\Wp\Purges::PURGE_LIMIT,
 	'union over'  => $own + 2 * $listed > \SpacePress\Wp\Purges::PURGE_LIMIT,

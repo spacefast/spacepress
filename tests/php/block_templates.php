@@ -49,31 +49,7 @@ $password = 'correct horse battery stapler';
 $site->addUser( 'ana', 'subscriber', $password );
 
 function fetch( string $url, string $method = 'GET', array $headers = array(), ?string $body = null ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_CUSTOMREQUEST  => $method,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 60,
-			CURLOPT_HTTPHEADER     => array( ...$headers, 'Cookie: wordpress_test_cookie=WP+Cookie+check' ),
-			CURLOPT_POSTFIELDS     => $body,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$text = (string) curl_exec( $ch );
-	return array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'headers' => $out,
-		'body'    => $text,
-	);
+	return wpHttp( $url, $method, array( ...$headers, 'Cookie: wordpress_test_cookie=WP+Cookie+check' ), $body ?? '', 60 );
 }
 
 /** What a page shows: the theme's parts, the app's markup, the head. */

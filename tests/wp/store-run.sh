@@ -9,21 +9,13 @@
 #   SP_WP_PROJECT=spacepress-wp-store SP_WP_PORT=8901 tests/wp/store-run.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-repo="$(cd "$here/../.." && pwd)"
-target="${CARGO_TARGET_DIR:-$repo/target}"
-[[ $target == /* ]] || target="$repo/$target"
+source "$here/lane.sh"
 bin="$target/debug/spacepress"
 export SP_WP_PROJECT="${SP_WP_PROJECT:-spacepress-wp-store}"
 export SP_WP_PORT="${SP_WP_PORT:-8901}"
 work="$(mktemp -d)"
 cleanup() { "$here/harness.sh" down; rm -rf "$work"; }
 trap cleanup EXIT
-fail() { echo "not ok: $*" >&2; exit 1; }
-ok() { echo "ok: $*"; }
-wp() { "$here/harness.sh" wp "$@"; }
-json() { python3 -c 'import json,sys; v=json.load(sys.stdin)
-for k in sys.argv[1].split("."): v=v[int(k)] if isinstance(v,list) else v[k]
-print(v if not isinstance(v,(dict,list,bool)) and v is not None else json.dumps(v))' "$1"; }
 
 # The same app, two builds: only the action's returned label differs.
 for label in one two; do
@@ -50,7 +42,6 @@ echo "compile: first $(( (mid - start) / 1000000 )) ms, second $(( (end - mid) /
 [[ $(ls "$store/runtime" | wc -l) -eq 1 ]] || fail "both builds share one runtime tree"
 [[ $(ls "$store/app" | wc -l) -eq 2 ]] || fail "each build has its own app tree"
 ok "two builds, one runtime tree, two app trees"
-runtime=$(ls "$store/runtime")
 
 # Only the platform plugins are installed and activated; the runtime and app come from the store
 # through the must-use loader, not as WordPress plugins.

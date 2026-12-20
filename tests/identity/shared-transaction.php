@@ -3,11 +3,10 @@
 // identity work joins it instead of committing it: the host's rollback undoes both. No host hook.
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
-use SpacePress\Identity\{Plugin, Security};
+use SpacePress\Identity\Plugin;
 
 global $wpdb;
 $tag = bin2hex( random_bytes( 4 ) );
-add_role( 'sp_guest', 'Guest', array( 'read' => true ) );
 do_action( 'sp_runtime_loaded' );
 Plugin::$db->insert(
 	'applications',
@@ -18,13 +17,7 @@ Plugin::$db->insert(
 		'origins'   => '[]',
 	)
 );
-$guest = wp_insert_user(
-	array(
-		'user_login' => "ztx_$tag",
-		'user_pass'  => Security::token(),
-		'role'       => 'sp_guest',
-	)
-);
+$guest = make_guest( "ztx_$tag" );
 
 $wpdb->query( 'START TRANSACTION' );
 update_option( "sp_tx_marker_$tag", 'host write', false );
@@ -45,13 +38,7 @@ add_action(
 		$touched[] = $uid;
 	}
 );
-$guest2 = wp_insert_user(
-	array(
-		'user_login' => "ztx2_$tag",
-		'user_pass'  => Security::token(),
-		'role'       => 'sp_guest',
-	)
-);
+$guest2 = make_guest( "ztx2_$tag" );
 Plugin::$accounts->ensure( $guest2 );
 $session = Plugin::$sessions->create( $guest2 )['session'];
 $wpdb->query( 'START TRANSACTION' );

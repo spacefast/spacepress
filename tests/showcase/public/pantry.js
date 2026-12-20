@@ -62,20 +62,24 @@ async function session() {
   );
 }
 
-function storyCover(story) {
-  const value = story.cover?.sizes?.card?.url ?? story.cover?.url;
+function safeUrl(value) {
   if (typeof value !== "string" || !value.trim()) return null;
   try {
     const url = new URL(value, window.location.href);
-    if (!["http:", "https:"].includes(url.protocol)) return null;
-    const image = node("img");
-    image.src = url.href;
-    image.alt = story.cover.alt ?? "";
-    image.loading = "lazy";
-    return image;
+    return ["http:", "https:"].includes(url.protocol) ? url.href : null;
   } catch {
     return null;
   }
+}
+
+function storyCover(story) {
+  const src = safeUrl(story.cover?.sizes?.card?.url ?? story.cover?.url);
+  if (!src) return null;
+  const image = node("img");
+  image.src = src;
+  image.alt = story.cover.alt ?? "";
+  image.loading = "lazy";
+  return image;
 }
 
 function render() {
@@ -226,12 +230,15 @@ async function listAll(collection, options = {}) {
   }
 }
 
-async function load() {
-  const [newItems, locations, newShopping] = await Promise.all([
+function fetchData() {
+  return Promise.all([
     listAll(publicClient.items, { with: { locationId: true, storyId: true } }),
     listAll(publicClient.locations),
     listAll(publicClient.shoppingList, { with: { itemId: true } }),
   ]);
+}
+
+function apply([newItems, locations, newShopping]) {
   items = newItems;
   shopping = newShopping;
   const filter = element("pantry-location");
@@ -258,8 +265,9 @@ async function refresh() {
   element("pantry-refresh").disabled = true;
   element("pantry-status").textContent = "Refreshing pantry…";
   try {
-    await session();
-    await load();
+    // The public lists don't depend on the editor session: both are asked for at once.
+    const [, data] = await Promise.all([session(), fetchData()]);
+    apply(data);
     element("pantry-status").textContent =
       "Up to date. Use 1 to try the stock → shopping-list loop.";
     element("pantry-status").className = "";
@@ -284,7 +292,7 @@ async function changeStock(action, itemId, amount, focusId) {
   try {
     const result = await editorClient.actions[action]({ itemId, amount });
     saved = true;
-    await load();
+    apply(await fetchData());
     element("pantry-status").textContent = result.message;
     element("pantry-status").className = "";
   } catch (error) {

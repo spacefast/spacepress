@@ -23,19 +23,4 @@ if ( isset( $argv[2] ) ) {
 }
 $site->startServer();
 echo json_encode( array( 'url' => $site->url() ) ), "\n";
-fclose( STDOUT );
-pcntl_signal(
-	SIGTERM,
-	static function () use ( $site ): void {
-		$site->destroy();
-		exit( 0 );
-	}
-);
-while ( true ) {
-	pcntl_signal_dispatch();
-	if ( ! $site->serving() ) {
-		$site->destroy();
-		exit( 1 );
-	}
-	usleep( 100_000 );
-}
+wpServeUntilKilled( $site );

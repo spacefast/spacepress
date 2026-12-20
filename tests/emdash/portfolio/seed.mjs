@@ -32,8 +32,13 @@ async function content(blocks, upload) {
   return result.join('\n');
 }
 
-export async function seedPortfolio({ api, upload }) {
+export async function seedPortfolio({ api, upload, prefetch }) {
   const seed = JSON.parse(await readFile(new URL('./seed.json', import.meta.url), 'utf8'));
+  prefetch?.([...seed.projects, ...seed.pages].flatMap(({ data }) => [
+    data.featured_image?.$media.url,
+    ...(data.gallery ?? []).map((g) => g.image.$media.url),
+    ...(data.content ?? []).filter((b) => b._type === 'image').map((b) => b.asset.$media.url),
+  ]).filter(Boolean));
   const settings = await api('/settings', { method: 'PATCH', body: {
     title: seed.settings.title, tagline: seed.settings.tagline, separator: '—',
     social: { github: '@norma', instagram: 'norma.studio', linkedin: 'https://www.linkedin.com/company/norma/' },

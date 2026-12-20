@@ -1,6 +1,10 @@
 // Content model adapted from EmDash's MIT-licensed marketing seed; see NOTICE and LICENSE-MIT.
 import { defineConfig, collection, global, f } from "spacepress";
 
+// A CTA link: empty, a same-site path, an http(s)/mailto/tel URL or a fragment.
+const ctaUrl = /^(?:$|\/(?![\/\\])[^\s]*|(?:https?:\/\/|mailto:|tel:|#)[^\s]+)$/;
+const anchorId = () => f.text().pattern(/^(?:$|[a-z][a-z0-9_-]*)$/).optional();
+
 export const pages = collection(
   {
     title: f.text().min(1),
@@ -16,21 +20,15 @@ export const pages = collection(
           headline: f.text().min(1),
           subheadline: f.text({ multiline: true }).optional(),
           primary_cta_label: f.text().optional(),
-          primary_cta_url: f.text().pattern(
-            /^(?:$|\/(?![\/\\])[^\s]*|(?:https?:\/\/|mailto:|tel:|#)[^\s]+)$/,
-          ).optional(),
+          primary_cta_url: f.text().pattern(ctaUrl).optional(),
           secondary_cta_label: f.text().optional(),
-          secondary_cta_url: f.text().pattern(
-            /^(?:$|\/(?![\/\\])[^\s]*|(?:https?:\/\/|mailto:|tel:|#)[^\s]+)$/,
-          ).optional(),
+          secondary_cta_url: f.text().pattern(ctaUrl).optional(),
           image: f.media({ accept: "image" }).optional(),
           image_caption: f.text().optional(),
           eyebrow: f.text().optional(),
-          eyebrow_url: f.text().pattern(
-            /^(?:$|\/(?![\/\\])[^\s]*|(?:https?:\/\/|mailto:|tel:|#)[^\s]+)$/,
-          ).optional(),
+          eyebrow_url: f.text().pattern(ctaUrl).optional(),
           centered: f.boolean().default(false),
-          anchor_id: f.text().pattern(/^(?:$|[a-z][a-z0-9_-]*)$/).optional(),
+          anchor_id: anchorId(),
         },
         features: {
           headline: f.text().min(1),
@@ -63,7 +61,7 @@ export const pages = collection(
               title: f.text().min(1),
               description: f.text({ multiline: true }).min(1),
             }).min(1).max(12),
-          anchor_id: f.text().pattern(/^(?:$|[a-z][a-z0-9_-]*)$/).optional(),
+          anchor_id: anchorId(),
         },
         testimonials: {
           headline: f.text().optional(),
@@ -74,7 +72,7 @@ export const pages = collection(
               company: f.text().optional(),
               avatar: f.media({ accept: "image" }).optional(),
             }).min(1).max(12),
-          anchor_id: f.text().pattern(/^(?:$|[a-z][a-z0-9_-]*)$/).optional(),
+          anchor_id: anchorId(),
         },
         pricing: {
           headline: f.text().optional(),
@@ -85,13 +83,11 @@ export const pages = collection(
               description: f.text({ multiline: true }).optional(),
               features: f.text({ multiline: true }).optional(),
               cta_label: f.text().min(1),
-              cta_url: f.text().pattern(
-                  /^(?:$|\/(?![\/\\])[^\s]*|(?:https?:\/\/|mailto:|tel:|#)[^\s]+)$/,
-                ).min(1),
+              cta_url: f.text().pattern(ctaUrl).min(1),
               highlighted: f.boolean().default(false),
               badge: f.text().optional(),
             }).min(1).max(3),
-          anchor_id: f.text().pattern(/^(?:$|[a-z][a-z0-9_-]*)$/).optional(),
+          anchor_id: anchorId(),
         },
         faq: {
           headline: f.text().optional(),
@@ -100,7 +96,7 @@ export const pages = collection(
               question: f.text().min(1),
               answer: f.text({ multiline: true }).min(1),
             }).min(1).max(12),
-          anchor_id: f.text().pattern(/^(?:$|[a-z][a-z0-9_-]*)$/).optional(),
+          anchor_id: anchorId(),
         },
         logos: {
           headline: f.text().optional(),
@@ -108,7 +104,7 @@ export const pages = collection(
               name: f.text().min(1),
               logo: f.media({ accept: "image" }).optional(),
             }).min(1).max(24),
-          anchor_id: f.text().pattern(/^(?:$|[a-z][a-z0-9_-]*)$/).optional(),
+          anchor_id: anchorId(),
         },
         split: {
           headline: f.text().min(1),
@@ -116,13 +112,11 @@ export const pages = collection(
           body: f.text({ multiline: true }).optional(),
           points: f.text({ multiline: true }).optional(),
           cta_label: f.text().optional(),
-          cta_url: f.text().pattern(
-            /^(?:$|\/(?![\/\\])[^\s]*|(?:https?:\/\/|mailto:|tel:|#)[^\s]+)$/,
-          ).optional(),
+          cta_url: f.text().pattern(ctaUrl).optional(),
           image: f.media({ accept: "image" }).optional(),
           image_caption: f.text().optional(),
           image_first: f.boolean().default(false),
-          anchor_id: f.text().pattern(/^(?:$|[a-z][a-z0-9_-]*)$/).optional(),
+          anchor_id: anchorId(),
         },
         stats: {
           headline: f.text().optional(),
@@ -131,21 +125,17 @@ export const pages = collection(
               value: f.text().min(1),
               label: f.text().min(1),
             }).min(1).max(6),
-          anchor_id: f.text().pattern(/^(?:$|[a-z][a-z0-9_-]*)$/).optional(),
+          anchor_id: anchorId(),
         },
         cta: {
           headline: f.text().min(1),
           body: f.text({ multiline: true }).optional(),
           primary_cta_label: f.text().optional(),
-          primary_cta_url: f.text().pattern(
-            /^(?:$|\/(?![\/\\])[^\s]*|(?:https?:\/\/|mailto:|tel:|#)[^\s]+)$/,
-          ).optional(),
+          primary_cta_url: f.text().pattern(ctaUrl).optional(),
           secondary_cta_label: f.text().optional(),
-          secondary_cta_url: f.text().pattern(
-            /^(?:$|\/(?![\/\\])[^\s]*|(?:https?:\/\/|mailto:|tel:|#)[^\s]+)$/,
-          ).optional(),
+          secondary_cta_url: f.text().pattern(ctaUrl).optional(),
           image: f.media({ accept: "image" }).optional(),
-          anchor_id: f.text().pattern(/^(?:$|[a-z][a-z0-9_-]*)$/).optional(),
+          anchor_id: anchorId(),
         },
         contact: {
           headline: f.text().optional(),
@@ -163,16 +153,14 @@ export const pages = collection(
               title: f.text().min(1),
               description: f.text({ multiline: true }).optional(),
               link_label: f.text().min(1),
-              link_url: f.text().pattern(
-                  /^(?:$|\/(?![\/\\])[^\s]*|(?:https?:\/\/|mailto:|tel:|#)[^\s]+)$/,
-                ),
+              link_url: f.text().pattern(ctaUrl),
             }).min(1).max(6),
-          anchor_id: f.text().pattern(/^(?:$|[a-z][a-z0-9_-]*)$/).optional(),
+          anchor_id: anchorId(),
         },
         text: {
           headline: f.text().optional(),
           body: f.richText().min(1),
-          anchor_id: f.text().pattern(/^(?:$|[a-z][a-z0-9_-]*)$/).optional(),
+          anchor_id: anchorId(),
         },
       }).max(20).optional(),
   },

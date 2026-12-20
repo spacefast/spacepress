@@ -31,4 +31,4 @@ rsync -a "$app/compiled/plugins/" "$app/content/plugins/"
 "$here/harness.sh" wp spacepress migrate > /dev/null
 # The signed route reads its secret like any `env()` value: a wp-config constant on this site.
 "$here/harness.sh" wp config set FULLSITE_WEBHOOK_SECRET hosted-pages-secret --type=constant > /dev/null
-SP_HOSTED_APP="$app" SP_HOSTED_HARNESS="$here/harness.sh" node --test "$here/hosted-pages.test.mjs"
+SP_HOSTED_APP="$app" SP_WP_HARNESS="$app/harness.json" node --test "$here/hosted-pages.test.mjs"

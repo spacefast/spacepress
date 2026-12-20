@@ -4,9 +4,8 @@
 // directly, or the values themselves.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { auth, core, harness, http, ok, qs, run, sql, wp, first, type Role } from "./env.ts";
+import { agent, api as facade, auth, core, harness, http, muPlugin, ok, qs, removeMuPlugin, run, sql, wp, wpJson, first, type Role } from "./env.ts";
 
-const facade = `${harness.url}/wp-json/spacepress/v1`;
 const f = (method: string, path: string, opts: { as?: Role; body?: unknown } = {}) => http(method, facade + path, opts);
 // The API adds `_rev` and leaves storage-only soft-delete fields out of the row.
 const publicRow = ({ deletedGroup, _live, ...row }: Record<string, unknown>) => row;
@@ -249,8 +248,7 @@ test("a percent-encoded path segment is decoded once, the same under /wp-json an
   }
   assert.equal((await both("/menus/a%20b")).status, 404, "`a b` is no location: `a%2520b` above was decoded once, not twice");
   // A scoped credential is judged on the same decoded path the API answers.
-  const agent = JSON.parse(wp("spacepress", "identity", "agent", "add", "editor", `--name=encoded-${run}`, "--abilities=blog/nothing")).data;
-  const header = { Authorization: "Basic " + btoa(`editor:${agent.password}`) };
+  const { header } = agent("editor", "--abilities=blog/nothing");
   for (const path of ["/events", "/%65vents", "/%2565vents"]) {
     for (const url of [facade + path, `${harness.url}/?rest_route=/spacepress/v1${path}`]) {
       const res = await fetch(url, { headers: header });
@@ -261,7 +259,7 @@ test("a percent-encoded path segment is decoded once, the same under /wp-json an
 
 test("globals run through their Abilities on core's run route: the global's own rules, { data }", async () => {
   const before = await f("GET", "/settings");
-  const ran = JSON.parse(wp("spacepress", "run", "blog/global-settings-get", "--user=admin")).data;
+  const ran = first("run", "blog/global-settings-get", "--user=admin");
   assert.deepEqual(before.json.data, ran, "the app's `settings` global answers, as its Ability does, not the built-in");
   const tagline = `Facade global ${run}`;
   assert.equal((await f("PATCH", "/settings", { as: "subscriber", body: { tagline } })).status, 403);
@@ -313,7 +311,7 @@ test("a kind's api flags switch its operations off on the API: 405 method_not_al
 
 test("the API's writes run core's insert hooks and other plugins' registered REST fields", async () => {
   // tests/wp/mu-plugins/rest-insert-probe.php: a `probe_note` REST field and rest_(after_)insert hooks.
-  const hooks = (id: number) => JSON.parse(wp("eval", `echo wp_json_encode(get_post_meta(${id}, 'probe_hooks'));`));
+  const hooks = (id: number) => wpJson(`echo wp_json_encode(get_post_meta(${id}, 'probe_hooks'));`);
   const created = await f("POST", "/events", { as: "editor", body: { title: `Probe ${run}`, probe_note: "made" } });
   assert.equal(created.status, 201, JSON.stringify(created.json));
   const id = created.json.data.id;
@@ -408,7 +406,7 @@ test("a core error code the facade doesn't name reaches clients by its status, a
   const plugin = "spacepress-test-new-codes";
   // The facade's own dispatch is in-process: the plugin reads the outer request's headers.
   const php = "<?php\nadd_filter('rest_pre_dispatch', function ($r, $s, $req) { $c = $_SERVER['HTTP_X_SPACEPRESS_TEST_CODE'] ?? ''; return $c !== '' && str_starts_with($req->get_route(), '/wp/v2/') ? new WP_Error($c, 'From a newer core', ['status' => (int) ($_SERVER['HTTP_X_SPACEPRESS_TEST_STATUS'] ?? 0)]) : $r; }, 10, 3);\n";
-  wp("eval", `wp_mkdir_p(WPMU_PLUGIN_DIR); file_put_contents(WPMU_PLUGIN_DIR . '/${plugin}.php', base64_decode('${Buffer.from(php).toString("base64")}'));`);
+  muPlugin(plugin, php);
   try {
     const answer = async (code: string, status: number, as?: Role) => {
       const res = await fetch(`${facade}/posts`, { headers: { ...(as ? auth(as) : {}), "x-spacepress-test-code": code, "x-spacepress-test-status": String(status) } });
@@ -423,6 +421,6 @@ test("a core error code the facade doesn't name reaches clients by its status, a
     assert.deepEqual(await answer("plugin_says_no", 403, "editor"), [403, "plugin_says_no"]);
     assert.deepEqual(await answer("rest_frob_conflict", 409, "editor"), [409, "rest_frob_conflict"]);
   } finally {
-    wp("eval", `@unlink(WPMU_PLUGIN_DIR . '/${plugin}.php');`);
+    removeMuPlugin(plugin);
   }
 });

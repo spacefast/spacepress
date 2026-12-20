@@ -5,9 +5,7 @@ declare(strict_types=1);
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
-use SpacePress\Viewer;
 use SpacePress\Wp\Comments;
-use SpacePress\Wp\Connection;
 use SpacePress\Wp\CoreAccess;
 use SpacePress\Wp\Editing;
 use SpacePress\Wp\Facade;
@@ -185,29 +183,6 @@ $site = wpSite(
 );
 $site->app();
 
-/** Capture every SQL query run through both `$wpdb->query` and `Connection::$observer`. */
-$capture_sql = static function ( callable $fn ): array {
-	$wpdb_queries = array();
-	$conn_queries = array();
-	$filter       = static function ( string $sql ) use ( &$wpdb_queries ): string {
-		$wpdb_queries[] = $sql;
-		return $sql;
-	};
-	$prev_obs     = Connection::$observer;
-	Connection::$observer = static function ( string $sql ) use ( &$conn_queries ): void {
-		$conn_queries[] = $sql;
-	};
-	add_filter( 'query', $filter );
-	try {
-		$result = $fn();
-	} finally {
-		remove_filter( 'query', $filter );
-		Connection::$observer = $prev_obs;
-	}
-
-	return array( $result, $wpdb_queries, $conn_queries );
-};
-
 $db     = \SpacePress\db();
 $plugin = Plugin::instance();
 check( 'Plugin booted for surface query tests', $plugin instanceof Plugin );
@@ -248,7 +223,7 @@ update_option( 'woocommerce_custom_orders_table_data_sync_enabled', 'no', true )
 get_option( 'woocommerce_custom_orders_table_enabled' );
 get_option( 'woocommerce_custom_orders_table_data_sync_enabled' );
 $_SERVER['REQUEST_URI'] = '/notes/';
-[, $live_sql] = $capture_sql( static fn () => \SpacePressPlugin\Site::checkCommerce( $commerce_manifest ) );
+[, $live_sql] = wpCaptureSql( static fn () => \SpacePressPlugin\Site::checkCommerce( $commerce_manifest ) );
 $raw_hpos_queries = array_values( array_filter( $live_sql, static fn ( string $q ): bool => str_contains( $q, 'woocommerce_custom_orders_table_enabled' ) ) );
 eq( 'Site::checkCommerce live request runs zero raw wp_options SQL queries', count( $raw_hpos_queries ), 0 );
 
@@ -330,11 +305,11 @@ for ( $i = 1; $i <= 5; ++$i ) {
 // ---------------------------------------------------------------------------
 $urls = KindUrls::instance();
 check( 'KindUrls instance available', $urls instanceof KindUrls );
-[, $prime_sql] = $capture_sql( static fn () => $urls->prime( 'guides', $guide_ids ) );
+[, $prime_sql] = wpCaptureSql( static fn () => $urls->prime( 'guides', $guide_ids ) );
 $term_rel_queries = array_values( array_filter( $prime_sql, static fn ( string $q ): bool => str_contains( $q, 'term_relationships' ) ) );
 eq( 'KindUrls::prime() loads first term slugs for 5 guides in 1 SQL query', count( $term_rel_queries ), 1 );
 
-[$guide_paths, $path_sql] = $capture_sql(
+[$guide_paths, $path_sql] = wpCaptureSql(
 	static function () use ( $urls, $guide_ids ): array {
 		$out = array();
 		foreach ( $guide_ids as $gid ) {
@@ -353,7 +328,7 @@ eq( 'KindUrls::path() reflects updated first term slug after set_object_terms', 
 
 // feed_child() finds child 'feed' using fields => 'ids' without priming term meta.
 $alpha_term = get_term( $topic_ids[0], 'sp_topics' );
-[$found_feed_child, $feed_child_sql] = $capture_sql( static fn () => $urls->feed_child( $alpha_term, 'feed' ) );
+[$found_feed_child, $feed_child_sql] = wpCaptureSql( static fn () => $urls->feed_child( $alpha_term, 'feed' ) );
 eq( 'KindUrls::feed_child() resolves child feed term', $found_feed_child instanceof \WP_Term ? $found_feed_child->term_id : 0, (int) $feed_child_row['id'] );
 check(
 	'KindUrls::feed_child() selects only term_id without priming term meta',
@@ -366,8 +341,8 @@ check(
 $GLOBALS['wp_query']->is_404 = true;
 $GLOBALS['wp_query']->set( 'post_type', 'sp_notes' );
 $GLOBALS['wp_query']->set( 'name', 'does-not-exist-404-storm' );
-[, $old1_sql] = $capture_sql( static fn () => $urls->oldSlug() );
-[, $old2_sql] = $capture_sql( static fn () => $urls->oldSlug() );
+[, $old1_sql] = wpCaptureSql( static fn () => $urls->oldSlug() );
+[, $old2_sql] = wpCaptureSql( static fn () => $urls->oldSlug() );
 check( 'KindUrls::oldSlug() queries DB on first missing slug lookup', count( array_filter( $old1_sql, static fn ( string $q ): bool => str_contains( $q, '_wp_old_slug' ) ) ) === 1 );
 eq( 'KindUrls::oldSlug() hits negative wp_cache with zero DB queries on repeat 404', count( $old2_sql ), 0 );
 $GLOBALS['wp_query']->is_404 = false;
@@ -381,14 +356,14 @@ $GLOBALS['wp_query']->set( 'name', '' );
 $max_two = static fn (): int => 2;
 add_filter( 'wp_sitemaps_max_urls', $max_two );
 wp_set_current_user( 0 );
-[$note_pages, $pages_sql] = $capture_sql( static fn () => Sitemap::pages( $plugin, 'notes' ) );
+[$note_pages, $pages_sql] = wpCaptureSql( static fn () => Sitemap::pages( $plugin, 'notes' ) );
 eq( 'Sitemap::pages() counts 5 public notes across 3 pages (excluding secret note 6)', $note_pages, 3 );
 check(
 	'Sitemap::pages() uses SQL COUNT(*) directly',
 	count( array_filter( $pages_sql, static fn ( string $q ): bool => str_contains( $q, 'SELECT COUNT(*)' ) ) ) >= 1
 );
 
-[$page2_urls, $page2_sql] = $capture_sql( static fn () => Sitemap::urls( $plugin, 'notes', 2 ) );
+[$page2_urls, $page2_sql] = wpCaptureSql( static fn () => Sitemap::urls( $plugin, 'notes', 2 ) );
 eq( 'Sitemap::urls() page 2 returns exactly 2 entries', count( $page2_urls ), 2 );
 check(
 	'Sitemap::urls() page 2 contains note-3 and note-4',
@@ -402,7 +377,7 @@ remove_filter( 'wp_sitemaps_max_urls', $max_two );
 
 // wp_sitemaps_index_entry + flushRemembered(): writes at most once on change, zero on steady state.
 delete_option( 'sp_sitemap_pages' );
-[, $index1_sql] = $capture_sql(
+[, $index1_sql] = wpCaptureSql(
 	static function (): void {
 		for ( $p = 1; $p <= 5; ++$p ) {
 			apply_filters( 'wp_sitemaps_index_entry', array( 'loc' => "https://example.test/wp-sitemap-posts-post-$p.xml" ), 'posts', 'post', $p );
@@ -414,7 +389,7 @@ $opt_writes_1 = array_values( array_filter( $index1_sql, static fn ( string $q )
 eq( 'Sitemap index flush writes sp_sitemap_pages once for 5 pages', count( $opt_writes_1 ), 1 );
 eq( 'Sitemap persisted final page count = 5', ( get_option( 'sp_sitemap_pages' )['posts:post'] ?? null ), 5 );
 
-[, $index2_sql] = $capture_sql(
+[, $index2_sql] = wpCaptureSql(
 	static function (): void {
 		for ( $p = 1; $p <= 5; ++$p ) {
 			apply_filters( 'wp_sitemaps_index_entry', array( 'loc' => "https://example.test/wp-sitemap-posts-post-$p.xml" ), 'posts', 'post', $p );
@@ -435,8 +410,8 @@ $front_post = wp_insert_post(
 	)
 );
 wp_set_current_user( 0 );
-[$front1, $front1_sql] = $capture_sql( static fn () => apply_filters( 'wp_sitemaps_posts_show_on_front_entry', array( 'loc' => home_url( '/' ) ) ) );
-[$front2, $front2_sql] = $capture_sql( static fn () => apply_filters( 'wp_sitemaps_posts_show_on_front_entry', array( 'loc' => home_url( '/' ) ) ) );
+[$front1, $front1_sql] = wpCaptureSql( static fn () => apply_filters( 'wp_sitemaps_posts_show_on_front_entry', array( 'loc' => home_url( '/' ) ) ) );
+[$front2, $front2_sql] = wpCaptureSql( static fn () => apply_filters( 'wp_sitemaps_posts_show_on_front_entry', array( 'loc' => home_url( '/' ) ) ) );
 check( 'Front sitemap entry includes lastmod', is_string( $front1['lastmod'] ?? null ) && '' !== $front1['lastmod'] );
 eq( 'Repeat front sitemap entry matches cached lastmod', $front2, $front1 );
 eq( 'Repeat front sitemap entry runs zero SQL queries (wp_cache hit)', count( $front2_sql ), 0 );
@@ -465,7 +440,7 @@ Staged::discard( 'notes', $note_ids[0], CoreAccess::viewer() );
 $site->actAs( 'ed' );
 $rest_posts_req = new \WP_REST_Request( 'GET', '/wp/v2/sp_notes' );
 $rest_posts_req->set_param( 'per_page', 10 );
-[$rest_posts_res, , $rest_posts_conn_sql] = $capture_sql( static fn () => rest_do_request( $rest_posts_req ) );
+[$rest_posts_res, , $rest_posts_conn_sql] = wpCaptureSql( static fn () => rest_do_request( $rest_posts_req ) );
 eq( 'GET /wp/v2/sp_notes without _fields returns 200', $rest_posts_res->get_status(), 200 );
 eq( 'GET /wp/v2/sp_notes returns all 6 notes for editor', count( $rest_posts_res->get_data() ), 6 );
 $per_post_editor_rows = array_values( array_filter( $rest_posts_conn_sql, static fn ( string $q ): bool => str_contains( $q, 'sp_notes' ) && str_contains( $q, 'LIMIT 1' ) ) );
@@ -480,8 +455,7 @@ $site->actAs( 'alice' );
 $staged_abilities = array( 'stage', 'stage-block', 'stage-markdown', 'staged-get', 'staged-compare', 'staged-promote', 'staged-discard', 'staged-preview', 'attest' );
 $app_name         = $plugin->schema->name();
 $refl_offered     = new ReflectionMethod( Staged::class, 'offered' );
-$refl_offered->setAccessible( true );
-[, , $offered_sql] = $capture_sql(
+[, , $offered_sql] = wpCaptureSql(
 	static function () use ( $refl_offered, $staged_abilities, $app_name ): void {
 		foreach ( $staged_abilities as $op ) {
 			$refl_offered->invoke( null, "$app_name/notes-$op" );
@@ -493,7 +467,7 @@ check( 'Staged::offered() runs CoreAccess::hasAny at most once across 9 staged a
 
 // TermsController batch prefetch via Facade dispatch.
 $site->actAs( 'ed' );
-[$terms_resp, , $terms_conn_sql] = $capture_sql( static fn () => Facade::route( $plugin, 'GET', 'topics', array( 'limit' => '10' ), '' ) );
+[$terms_resp, , $terms_conn_sql] = wpCaptureSql( static fn () => Facade::route( $plugin, 'GET', 'topics', array( 'limit' => '10' ), '' ) );
 eq( 'Facade GET /topics returns 200', $terms_resp[0], 200 );
 $terms_body = json_decode( $terms_resp[2], true );
 check( 'Facade GET /topics returns all 6 topics', count( $terms_body['data'] ?? array() ) === 6 );
@@ -504,7 +478,7 @@ eq( 'TermsController batches term rows without N+1 LIMIT 1 findFirst queries', c
 wp_set_current_user( 1 );
 $users_req = new \WP_REST_Request( 'GET', '/wp/v2/users' );
 $users_req->set_param( 'per_page', 10 );
-[$users_res, , $users_conn_sql] = $capture_sql( static fn () => rest_do_request( $users_req ) );
+[$users_res, , $users_conn_sql] = wpCaptureSql( static fn () => rest_do_request( $users_req ) );
 eq( 'GET /wp/v2/users returns 200', $users_res->get_status(), 200 );
 check( 'GET /wp/v2/users returns >= 4 users', count( $users_res->get_data() ) >= 4 );
 $batched_user_selects = array_values( array_filter( $users_conn_sql, static fn ( string $q ): bool => str_contains( $q, 'wp_users' ) && str_contains( $q, 't0.ID IN (' ) ) );
@@ -521,7 +495,7 @@ $block->context = array(
 	'postType' => 'sp_notes',
 	'postId'   => $note_ids[0],
 );
-[$bound_vals, , $bind_sql] = $capture_sql(
+[$bound_vals, , $bind_sql] = wpCaptureSql(
 	static fn (): array => array(
 		FieldBindings::value( array( 'key' => 'summary' ), $block, 'content' ),
 		FieldBindings::value( array( 'key' => 'tagline' ), $block, 'content' ),
@@ -539,7 +513,7 @@ eq( 'FieldBindings runs 1 DB query across 4 bindings on the same post', count( $
 wp_set_current_user( 0 );
 $prev_public = $GLOBALS['wp_post_types']['sp_notes']->public;
 $GLOBALS['wp_post_types']['sp_notes']->public = true;
-[$llms_txt, $llms_wp_sql, $llms_conn_sql] = $capture_sql( static fn () => MarkdownTwins::llms() );
+[$llms_txt, $llms_wp_sql, $llms_conn_sql] = wpCaptureSql( static fn () => MarkdownTwins::llms() );
 $GLOBALS['wp_post_types']['sp_notes']->public = $prev_public;
 check( 'MarkdownTwins::llms() includes public Note 1 and excludes secret Note 6', str_contains( $llms_txt, 'Note 1' ) && ! str_contains( $llms_txt, 'Note 6' ), $llms_txt );
 $covers_n1 = array_values( array_filter( $llms_conn_sql, static fn ( string $q ): bool => str_contains( $q, 'sp_notes' ) && str_contains( $q, 'LIMIT 1' ) ) );
@@ -552,8 +526,7 @@ eq( 'MarkdownTwins::llms() runs 1 batched visibility query for sp_notes', count(
 // ---------------------------------------------------------------------------
 wp_set_current_user( $alice_id );
 $refl_mod = new ReflectionMethod( Comments::class, 'moderate' );
-$refl_mod->setAccessible( true );
-[$mod1, $mod1_sql] = $capture_sql( static fn () => $refl_mod->invoke( null, 'notes', array( 'user_id' => $alice_id ) ) );
+[$mod1, $mod1_sql] = wpCaptureSql( static fn () => $refl_mod->invoke( null, 'notes', array( 'user_id' => $alice_id ) ) );
 eq( 'Comments::moderate() holds first-time commenter with no prior approved comments', $mod1, 0 );
 check(
 	'Comments::moderate() uses LIMIT 1 IDs check instead of COUNT(*)',
@@ -569,7 +542,7 @@ wp_insert_comment(
 	)
 );
 eq( 'Comments::moderate() approves commenter once they have an approved comment', $refl_mod->invoke( null, 'notes', array( 'user_id' => $alice_id ) ), 1 );
-[$thread, $thread_sql] = $capture_sql( static fn () => Comments::thread( $note_ids[0], $alice_id ) );
+[$thread, $thread_sql] = wpCaptureSql( static fn () => Comments::thread( $note_ids[0], $alice_id ) );
 eq( 'Comments::thread() returns approved comment', count( $thread ), 1 );
 check(
 	'Comments::thread() avoids comment meta cache priming without silently truncating threads',
@@ -587,7 +560,7 @@ foreach ( get_posts( array( 'post_type' => 'page', 'post_status' => 'any', 'numb
 	wp_delete_post( (int) $pid, true );
 }
 RoutePages::instance()->reconcile();
-[$rel_false, $rel_sql] = $capture_sql( static fn () => Editing::pages_relevant( $plugin ) );
+[$rel_false, $rel_sql] = wpCaptureSql( static fn () => Editing::pages_relevant( $plugin ) );
 eq( 'Editing::pages_relevant() is false when only route pages exist', $rel_false, false );
 check(
 	'Editing::pages_relevant() does not emit NOT IN SQL',
@@ -658,7 +631,7 @@ $db->update( 'notes', array( 'title' => 'Note 2 v2' ), array( 'id' => $note_ids[
 $db->update( 'notes', array( 'title' => 'Note 2 v3' ), array( 'id' => $note_ids[1] ) );
 $db->update( 'notes', array( 'title' => 'Note 2 v4' ), array( 'id' => $note_ids[1] ) );
 
-[$rev_resp, $rev_wp_sql] = $capture_sql( static fn () => Facade::route( $plugin, 'GET', 'notes/' . $note_ids[1] . '/revisions', array( 'limit' => '2' ), '' ) );
+[$rev_resp, $rev_wp_sql] = wpCaptureSql( static fn () => Facade::route( $plugin, 'GET', 'notes/' . $note_ids[1] . '/revisions', array( 'limit' => '2' ), '' ) );
 eq( 'Facade GET /notes/<id>/revisions returns 200', $rev_resp[0], 200 );
 $rev_body = json_decode( $rev_resp[2], true );
 eq( 'Facade revisions returns requested page of 2 revisions', count( $rev_body['data'] ?? array() ), 2 );
@@ -681,14 +654,14 @@ problem(
 );
 wp_delete_post( $auto_draft_note, true );
 
-[$recent_revs, $recent_sql] = $capture_sql( static fn () => RevisionVersions::recent( get_post( $note_ids[1] ) ) );
+[$recent_revs, $recent_sql] = wpCaptureSql( static fn () => RevisionVersions::recent( get_post( $note_ids[1] ) ) );
 check( 'RevisionVersions::recent() returns recent revisions', count( $recent_revs ) >= 2 );
 check(
 	'RevisionVersions::recent() uses prefix NOT LIKE without leading wildcard',
 	count( array_filter( $recent_sql, static fn ( string $q ): bool => str_contains( $q, 'NOT LIKE' ) && ! str_contains( $q, "'%" . $note_ids[1] . '-autosave' ) ) ) >= 1
 );
 
-[$swept, , $retention_sql] = $capture_sql( static fn () => Retention::sweep( $plugin, 50 ) );
+[$swept, , $retention_sql] = wpCaptureSql( static fn () => Retention::sweep( $plugin, 50 ) );
 check( 'Retention::sweep() prunes excess revisions under keepLast=2', $swept['revisionsPruned'] >= 1, $swept );
 check(
 	'Retention::sweep() uses no leading-wildcard %autosave% LIKE',
@@ -739,10 +712,8 @@ $c3_id = wp_insert_comment(
 	)
 );
 $refl_items = new ReflectionProperty( \SpacePress\Wp\Feeds::class, 'items' );
-$refl_items->setAccessible( true );
 $refl_items->setValue( $feeds, array() );
 $refl_current = new ReflectionMethod( \SpacePress\Wp\Feeds::class, 'current' );
-$refl_current->setAccessible( true );
 $cfeed_q                  = new \WP_Query();
 $cfeed_q->is_feed         = true;
 $cfeed_q->is_comment_feed = true;
@@ -750,7 +721,7 @@ $cfeed_q->comments        = array( get_comment( $c2_id ), get_comment( $c3_id ) 
 $prev_wp_q                = $GLOBALS['wp_query'] ?? null;
 $prev_post                = $GLOBALS['post'] ?? null;
 $GLOBALS['wp_query']      = $cfeed_q;
-[, , $cfeed_conn_sql]     = $capture_sql(
+[, , $cfeed_conn_sql]     = wpCaptureSql(
 	static function () use ( $refl_current, $feeds, $note_ids ): void {
 		$GLOBALS['post'] = get_post( $note_ids[1] );
 		$refl_current->invoke( $feeds );
@@ -798,7 +769,7 @@ $block_kept_guest = static function ( int $uid ) use ( $kept_guest_id ): void {
 add_action( 'delete_user', $block_kept_guest, 1, 1 );
 try {
 	// Cursor after $kept_guest_id skips the lower-ID kept guest and prunes higher-ID stale guests.
-	[$cursor_res, , $cursor_sql] = $capture_sql( static fn () => \SpacePress\Wp\Guests::prune( $kept_guest_id ) );
+	[$cursor_res, , $cursor_sql] = wpCaptureSql( static fn () => \SpacePress\Wp\Guests::prune( $kept_guest_id ) );
 	eq( 'Guests::prune(after_id) skips lower-ID kept guest', $cursor_res['kept'], array() );
 	eq( 'Guests::prune(after_id) prunes higher-ID stale guests', $cursor_res['pruned'], array( $pruned_guest_1, $pruned_guest_2 ) );
 	check(
@@ -818,15 +789,15 @@ wp_delete_user( $kept_guest_id );
 // ---------------------------------------------------------------------------
 // 13. IdentityBridge transaction filter & account status cache invalidation
 // ---------------------------------------------------------------------------
-[$outer_outside, $outer_outside_sql] = $capture_sql( static fn () => apply_filters( 'sp_identity_in_outer_transaction', null ) );
+[$outer_outside, $outer_outside_sql] = wpCaptureSql( static fn () => apply_filters( 'sp_identity_in_outer_transaction', null ) );
 eq( 'sp_identity_in_outer_transaction is null outside SpacePress transaction', $outer_outside, null );
 eq( 'sp_identity_in_outer_transaction runs 0 SQL queries outside transaction', count( $outer_outside_sql ), 0 );
 
 $outer_inside     = null;
 $outer_inside_sql = array();
 $db->transaction(
-	static function () use ( &$outer_inside, &$outer_inside_sql, $capture_sql ): void {
-		[$outer_inside, $outer_inside_sql] = $capture_sql( static fn () => apply_filters( 'sp_identity_in_outer_transaction', null ) );
+	static function () use ( &$outer_inside, &$outer_inside_sql ): void {
+		[$outer_inside, $outer_inside_sql] = wpCaptureSql( static fn () => apply_filters( 'sp_identity_in_outer_transaction', null ) );
 	}
 );
 eq( 'sp_identity_in_outer_transaction is true inside SpacePress transaction', $outer_inside, true );
@@ -883,7 +854,7 @@ $acf_post = wp_insert_post(
 	)
 );
 add_filter( 'wp_insert_post_empty_content', array( SchemaLock::class, 'saving' ), PHP_INT_MAX, 2 );
-[$lock_res, $lock_sql] = $capture_sql(
+[$lock_res, $lock_sql] = wpCaptureSql(
 	static fn () => SchemaLock::ability( null, 'scf/update-field-group', array( 'identifier' => 'group_custom_attached' ) )
 );
 check( 'SchemaLock::ability() refuses update on SCF group attached to SpacePress kind', $lock_res instanceof \WP_Error );

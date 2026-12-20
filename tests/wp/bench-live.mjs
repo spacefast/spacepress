@@ -4,17 +4,10 @@
 //   node tests/wp/bench-live.mjs [--requests 200]
 // Prints, per request shape: median and p95 wall time from this process, response bytes, and SQL
 // statements per request (MariaDB's `Questions` counter, less what reading the counter itself costs).
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { api, auth as basic, harness, sql } from "./env.ts";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const harness = JSON.parse(readFileSync(process.env.SP_WP_HARNESS ?? join(here, ".harness.json"), "utf8"));
-const api = `${harness.url}/wp-json/spacepress/v1`;
 const requests = Number(process.argv[process.argv.indexOf("--requests") + 1]) || 200;
-const basic = (role) => ({ Authorization: "Basic " + btoa(`${role}:${harness.users[role].appPassword}`) });
-const questions = () => Number(execFileSync(join(here, "harness.sh"), ["sql", "SHOW GLOBAL STATUS LIKE 'Questions'"], { encoding: "utf8" }).trim().split("\n").at(-1).split("\t")[1]);
+const questions = () => Number(sql("SHOW GLOBAL STATUS LIKE 'Questions'")[0].Value);
 
 async function call(method, url, headers = {}, body) {
   const res = await fetch(url, { method, headers: body === undefined ? headers : { ...headers, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -59,8 +52,8 @@ for (const [name, prepare] of shapes) {
     bytes = (await request()).length;
     times.push(performance.now() - t);
   }
-  const sql = (questions() - before - idle) / requests;
+  const statements = (questions() - before - idle) / requests;
   times.sort((a, b) => a - b);
-  rows.push({ request: name, "p50 ms": times[Math.floor(requests / 2)].toFixed(1), "p95 ms": times[Math.floor(requests * 0.95)].toFixed(1), bytes, "SQL statements": sql.toFixed(1) });
+  rows.push({ request: name, "p50 ms": times[Math.floor(requests / 2)].toFixed(1), "p95 ms": times[Math.floor(requests * 0.95)].toFixed(1), bytes, "SQL statements": statements.toFixed(1) });
 }
 console.table(rows);

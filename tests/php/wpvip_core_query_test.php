@@ -42,10 +42,7 @@ use SpacePress\Wp\Connection;
 use SpacePress\Wp\CoreAccess;
 use SpacePress\Wp\Plugin;
 use SpacePress\Wp\Purges;
-use SpacePress\Wp\Staged;
 use SpacePress\Wp\WpFiles;
-use SpacePress\Wp\WpMedia;
-use SpacePress\Wp\WpPostStore;
 use SpacePress\Wp\WpTableStore;
 use SpacePress\Wp\WpUserStore;
 
@@ -418,17 +415,10 @@ $post_id  = (int) $post_row['id'];
 $posts_store = $db->store()->posts;
 $rid         = $posts_store->stagedWrite( 'posts', $post_id, null, array( 'title' => 'Staged Title' ), $wp->userId( 'ed' ) );
 
-$staged_sql           = array();
-Connection::$observer = static function ( string $sql ) use ( &$staged_sql ): void {
-	if ( str_contains( $sql, "post_type = 'revision'" ) ) {
-		$staged_sql[] = $sql;
-	}
-};
-try {
-	$staged_map = $posts_store->stagedIds( null, 'posts' );
-} finally {
-	Connection::$observer = null;
-}
+[$staged_map, , $staged_sql] = wpCaptureSql(
+	static fn () => $posts_store->stagedIds( null, 'posts' ),
+	static fn ( string $sql ): bool => str_contains( $sql, "post_type = 'revision'" )
+);
 eq( 'stagedIds(null, posts) returns the staged revision', $staged_map[ $post_id ] ?? null, $rid );
 check(
 	'stagedIds(null, posts) filters on r.post_status = ? to hit type_status_date index',
@@ -436,29 +426,23 @@ check(
 	$staged_sql
 );
 
-// UTC vs non-UTC published_order_expr (managed-only default + opt-in filter)
+// UTC vs non-UTC published_order_expr (managed-only default + opt-in filter): the SQL of a published-posts list by $column, newest first.
+$publishedOrder = static fn ( string $column ): array => Sql::select(
+	$db->schema(),
+	$posts_store,
+	'posts',
+	array( 'orderBy' => array( $column => 'desc' ) ),
+	guards: array( array( 'status' => 'published' ) ),
+	only: array( 'id' => true )
+);
 $orig_tz     = get_option( 'timezone_string', '' );
 $orig_offset = get_option( 'gmt_offset', 0 );
 try {
 	// Self-hosted site defaults to post_date_gmt / CASE even on UTC so timezone switches never misorder old posts.
 	update_option( 'timezone_string', 'UTC' );
 	update_option( 'gmt_offset', 0 );
-	$q_unmanaged_pub = Sql::select(
-		$db->schema(),
-		$posts_store,
-		'posts',
-		array( 'orderBy' => array( 'publishedAt' => 'desc' ) ),
-		guards: array( array( 'status' => 'published' ) ),
-		only: array( 'id' => true )
-	);
-	$q_unmanaged_cre = Sql::select(
-		$db->schema(),
-		$posts_store,
-		'posts',
-		array( 'orderBy' => array( 'createdAt' => 'desc' ) ),
-		guards: array( array( 'status' => 'published' ) ),
-		only: array( 'id' => true )
-	);
+	$q_unmanaged_pub = $publishedOrder( 'publishedAt' );
+	$q_unmanaged_cre = $publishedOrder( 'createdAt' );
 	check( 'unmanaged UTC site defaults to post_date_gmt for publishedAt', str_ends_with( $q_unmanaged_pub['sql'], 'ORDER BY t0.post_date_gmt DESC' ), $q_unmanaged_pub['sql'] );
 	check( 'unmanaged UTC site keeps CASE fallback for createdAt', str_contains( $q_unmanaged_cre['sql'], "CASE WHEN t0.post_date_gmt <> '0000-00-00 00:00:00'" ), $q_unmanaged_cre['sql'] );
 
@@ -466,22 +450,8 @@ try {
 	$enable_utc_order = static fn (): bool => true;
 	add_filter( 'spacepress_utc_post_date_order', $enable_utc_order );
 	try {
-		$q_utc_pub = Sql::select(
-			$db->schema(),
-			$posts_store,
-			'posts',
-			array( 'orderBy' => array( 'publishedAt' => 'desc' ) ),
-			guards: array( array( 'status' => 'published' ) ),
-			only: array( 'id' => true )
-		);
-		$q_utc_cre = Sql::select(
-			$db->schema(),
-			$posts_store,
-			'posts',
-			array( 'orderBy' => array( 'createdAt' => 'desc' ) ),
-			guards: array( array( 'status' => 'published' ) ),
-			only: array( 'id' => true )
-		);
+		$q_utc_pub = $publishedOrder( 'publishedAt' );
+		$q_utc_cre = $publishedOrder( 'createdAt' );
 		check( 'UTC post_date order sorts publishedAt by t0.post_date to hit type_status_date', str_ends_with( $q_utc_pub['sql'], 'ORDER BY t0.post_date DESC' ), $q_utc_pub['sql'] );
 		check( 'UTC post_date order sorts createdAt by t0.post_date when status=published', str_ends_with( $q_utc_cre['sql'], 'ORDER BY t0.post_date DESC' ), $q_utc_cre['sql'] );
 	} finally {
@@ -494,25 +464,11 @@ try {
 	$managed_ref->setValue( null, true );
 	try {
 		update_option( 'timezone_string', 'Etc/UTC' );
-		$q_etc_pub = Sql::select(
-			$db->schema(),
-			$posts_store,
-			'posts',
-			array( 'orderBy' => array( 'publishedAt' => 'desc' ) ),
-			guards: array( array( 'status' => 'published' ) ),
-			only: array( 'id' => true )
-		);
+		$q_etc_pub = $publishedOrder( 'publishedAt' );
 		check( 'managed Etc/UTC site sorts publishedAt by t0.post_date', str_ends_with( $q_etc_pub['sql'], 'ORDER BY t0.post_date DESC' ), $q_etc_pub['sql'] );
 
 		update_option( 'timezone_string', 'America/New_York' );
-		$q_ny_pub = Sql::select(
-			$db->schema(),
-			$posts_store,
-			'posts',
-			array( 'orderBy' => array( 'publishedAt' => 'desc' ) ),
-			guards: array( array( 'status' => 'published' ) ),
-			only: array( 'id' => true )
-		);
+		$q_ny_pub = $publishedOrder( 'publishedAt' );
 		check( 'managed non-UTC site keeps post_date_gmt for publishedAt', str_ends_with( $q_ny_pub['sql'], 'ORDER BY t0.post_date_gmt DESC' ), $q_ny_pub['sql'] );
 	} finally {
 		$managed_ref->setValue( null, $prev_managed );
@@ -523,25 +479,23 @@ try {
 }
 
 // Positive post_status IN (...) on password_guards() and password_guard()
-$pw_sql               = array();
-Connection::$observer = static function ( string $sql ) use ( &$pw_sql ): void {
-	if ( str_contains( $sql, 'post_password' ) ) {
-		$pw_sql[] = $sql;
-	}
-};
 require_once ABSPATH . WPINC . '/class-phpass.php';
 $hasher                       = new \PasswordHash( 8, true );
 $cookie_key                   = 'wp-postpass_' . COOKIEHASH;
 $_COOKIE[ $cookie_key ]       = $hasher->HashPassword( 'nope' );
 try {
-	CoreAccess::flush();
-	wp_cache_flush();
-	$db->findMany( 'posts', array(), $editor );
-	CoreAccess::flush();
-	$db->findMany( 'posts', array(), $anon );
+	[, , $pw_sql] = wpCaptureSql(
+		static function () use ( $db, $editor, $anon ): void {
+			CoreAccess::flush();
+			wp_cache_flush();
+			$db->findMany( 'posts', array(), $editor );
+			CoreAccess::flush();
+			$db->findMany( 'posts', array(), $anon );
+		},
+		static fn ( string $sql ): bool => str_contains( $sql, 'post_password' )
+	);
 } finally {
 	unset( $_COOKIE[ $cookie_key ] );
-	Connection::$observer = null;
 	CoreAccess::flush();
 }
 $select_id_pw = array_values( array_filter( $pw_sql, static fn ( string $s ): bool => str_starts_with( $s, 'SELECT ID, post_password' ) ) );
@@ -560,17 +514,10 @@ check(
 // ================================================================ 4. WpMedia inherit baseWhere & O(1) duplicate slug
 
 $media     = $db->media();
-$media_sql = array();
-Connection::$observer = static function ( string $sql ) use ( &$media_sql ): void {
-	if ( str_contains( $sql, "post_type = 'attachment'" ) ) {
-		$media_sql[] = $sql;
-	}
-};
-try {
-	$media->list( array() );
-} finally {
-	Connection::$observer = null;
-}
+[, , $media_sql] = wpCaptureSql(
+	static fn () => $media->list( array() ),
+	static fn ( string $sql ): bool => str_contains( $sql, "post_type = 'attachment'" )
+);
 check(
 	"WpMedia list includes post_status = 'inherit' in baseWhere",
 	1 === count( $media_sql ) && str_contains( $media_sql[0], "post_status = 'inherit'" ),
@@ -634,20 +581,13 @@ $target_user = wp_insert_user(
 		'user_email' => 'target_user@example.test',
 	)
 );
-$login_queries        = 0;
-Connection::$observer = static function ( string $sql ) use ( &$login_queries ): void {
-	if ( str_contains( $sql, 'user_nicename' ) && str_starts_with( $sql, 'SELECT' ) ) {
-		++$login_queries;
-	}
-};
-try {
-	WpUserStore::setLogin( $conn, (int) $target_user, 'samename' );
-} finally {
-	Connection::$observer = null;
-}
+[, , $login_sql] = wpCaptureSql(
+	static fn () => WpUserStore::setLogin( $conn, (int) $target_user, 'samename' ),
+	static fn ( string $sql ): bool => str_contains( $sql, 'user_nicename' ) && str_starts_with( $sql, 'SELECT' )
+);
 $assigned_nicename = get_userdata( (int) $target_user )->user_nicename;
 eq( 'WpUserStore::setLogin() picks exact next -9 suffix across 8 collisions', $assigned_nicename, 'samename-9' );
-eq( 'WpUserStore::setLogin() resolves 8 nicename collisions in exactly 2 queries', $login_queries, 2 );
+eq( 'WpUserStore::setLogin() resolves 8 nicename collisions in exactly 2 queries', count( $login_sql ), 2 );
 
 // ================================================================ 6. Db::derive_slug() & batched check_references()
 
@@ -664,14 +604,8 @@ for ( $i = 0; $i < 7; $i++ ) {
 	)[0];
 	$slug_ids[] = (int) $r['id'];
 }
-$slug_selects         = array();
-Connection::$observer = static function ( string $sql ) use ( &$slug_selects ): void {
-	if ( ( str_contains( $sql, 't0.post_name = ?' ) || str_contains( $sql, 't0.post_name LIKE' ) ) && str_starts_with( $sql, 'SELECT' ) ) {
-		$slug_selects[] = $sql;
-	}
-};
-try {
-	$eighth = $db->insert(
+[$eighth, , $slug_selects] = wpCaptureSql(
+	static fn () => $db->insert(
 		'posts',
 		array(
 			'title'  => 'Duplicate Slug',
@@ -679,10 +613,9 @@ try {
 		),
 		true,
 		$editor
-	)[0];
-} finally {
-	Connection::$observer = null;
-}
+	)[0],
+	static fn ( string $sql ): bool => ( str_contains( $sql, 't0.post_name = ?' ) || str_contains( $sql, 't0.post_name LIKE' ) ) && str_starts_with( $sql, 'SELECT' )
+);
 eq( 'derive_slug() preserves exact -8 numbering', $eighth['slug'], 'duplicate-slug-8' );
 check(
 	'derive_slug() runs only 2 narrow queries on 7 collisions (no body/notes column fetched)',
@@ -699,14 +632,8 @@ $tag_ids = array();
 for ( $i = 1; $i <= 10; $i++ ) {
 	$tag_ids[] = (int) $db->insert( 'tags', array( 'name' => "Tag $i" ), true, $editor )[0]['id'];
 }
-$tag_checks           = 0;
-Connection::$observer = static function ( string $sql ) use ( &$tag_checks ): void {
-	if ( str_contains( $sql, 'sp_tags' ) && str_starts_with( $sql, 'SELECT' ) ) {
-		++$tag_checks;
-	}
-};
-try {
-	$tagged = $db->insert(
+[$tagged, , $tag_sql] = wpCaptureSql(
+	static fn () => $db->insert(
 		'posts',
 		array(
 			'title'  => 'Tagged Post',
@@ -715,12 +642,11 @@ try {
 		),
 		true,
 		$editor
-	)[0];
-} finally {
-	Connection::$observer = null;
-}
+	)[0],
+	static fn ( string $sql ): bool => str_contains( $sql, 'sp_tags' ) && str_starts_with( $sql, 'SELECT' )
+);
 eq( 'refList insert attaches all 10 tags', count( $tagged['tags'] ), 10 );
-eq( 'refList check_references() validates 10 target IDs in 1 batched IN query', $tag_checks, 1 );
+eq( 'refList check_references() validates 10 target IDs in 1 batched IN query', count( $tag_sql ), 1 );
 
 // Missing ID at index 7 still reports exact pointer /tags/7
 $bad_tags    = $tag_ids;
@@ -816,35 +742,25 @@ check(
 
 delete_option( 'sp_runtime_site_id' );
 $minted      = SyncModule::siteId();
-$site_writes = 0;
-Connection::$observer = static function ( string $sql ) use ( &$site_writes ): void {
-	if ( str_contains( $sql, 'sp_runtime_site_id' ) || str_contains( $sql, 'options' ) ) {
-		++$site_writes;
-	}
-};
-try {
-	$second = SyncModule::siteId();
-	$third  = SyncModule::siteId();
-} finally {
-	Connection::$observer = null;
-}
-eq( 'Sync\Module::siteId() returns stable UUID with zero DB queries after first mint', array( $second, $third, $site_writes ), array( $minted, $minted, 0 ) );
+[[$second, $third], , $site_sql] = wpCaptureSql(
+	static fn () => array( SyncModule::siteId(), SyncModule::siteId() ),
+	static fn ( string $sql ): bool => str_contains( $sql, 'sp_runtime_site_id' ) || str_contains( $sql, 'options' )
+);
+eq( 'Sync\Module::siteId() returns stable UUID with zero DB queries after first mint', array( $second, $third, count( $site_sql ) ), array( $minted, $minted, 0 ) );
 
 // ================================================================ 9. Render\Cache::changed() & itemUrls() LIMIT
 
 $purge_listener = static function (): void {};
 add_action( 'sp_purge_urls', $purge_listener );
-$cache_sql            = array();
-Connection::$observer = static function ( string $sql ) use ( &$cache_sql ): void {
-	if ( str_contains( $sql, 'sp__app_reads' ) && str_starts_with( $sql, 'SELECT DISTINCT' ) ) {
-		$cache_sql[] = $sql;
-	}
-};
 try {
-	RenderCache::written( 'update', 'posts', array( 'id' => $post_id ), null );
-	RenderCache::itemUrls( 'posts', $post_id );
+	[, , $cache_sql] = wpCaptureSql(
+		static function () use ( $post_id ): void {
+			RenderCache::written( 'update', 'posts', array( 'id' => $post_id ), null );
+			RenderCache::itemUrls( 'posts', $post_id );
+		},
+		static fn ( string $sql ): bool => str_contains( $sql, 'sp__app_reads' ) && str_starts_with( $sql, 'SELECT DISTINCT' )
+	);
 } finally {
-	Connection::$observer = null;
 	remove_action( 'sp_purge_urls', $purge_listener );
 }
 $expected_limit = 'LIMIT ' . ( Purges::PURGE_LIMIT + 1 );
@@ -919,17 +835,10 @@ $db->insert(
 	true,
 	$editor
 );
-$locale_sql           = array();
-Connection::$observer = static function ( string $sql ) use ( &$locale_sql ): void {
-	if ( str_contains( $sql, 'sp_articles' ) && str_starts_with( $sql, 'SELECT' ) ) {
-		$locale_sql[] = $sql;
-	}
-};
-try {
-	$localized_rows = $db->findMany( 'articles', array( 'locale' => 'en' ), $anon );
-} finally {
-	Connection::$observer = null;
-}
+[$localized_rows, , $locale_sql] = wpCaptureSql(
+	static fn () => $db->findMany( 'articles', array( 'locale' => 'en' ), $anon ),
+	static fn ( string $sql ): bool => str_contains( $sql, 'sp_articles' ) && str_starts_with( $sql, 'SELECT' )
+);
 eq( 'localized read still populates translations map for en + fr', array_keys( $localized_rows[0]['translations'] ?? array() ), array( 'en', 'fr' ) );
 // Query 0 is the main list query; queries 1 & 2 are Locale\Read::groups().
 check(
@@ -970,18 +879,10 @@ check( 'Connection::applySystemStatements() skips existing indexes idempotently'
 for ( $i = 1; $i <= 5; $i++ ) {
 	Jobs::enqueue( 'ping', array( 'n' => $i ) );
 }
-$jobs_list_sql        = array();
-Connection::$observer = static function ( string $sql ) use ( &$jobs_list_sql ): void {
-	if ( str_contains( $sql, 'sp__jobs' ) && str_starts_with( $sql, 'SELECT' ) ) {
-		$jobs_list_sql[] = $sql;
-	}
-};
-try {
-	$default_jobs = JobsModule::list( null );
-	$limited_jobs = JobsModule::list( null, 2 );
-} finally {
-	Connection::$observer = null;
-}
+[[$default_jobs, $limited_jobs], , $jobs_list_sql] = wpCaptureSql(
+	static fn () => array( JobsModule::list( null ), JobsModule::list( null, 2 ) ),
+	static fn ( string $sql ): bool => str_contains( $sql, 'sp__jobs' ) && str_starts_with( $sql, 'SELECT' )
+);
 eq( 'Jobs\Module::list() honors explicit limit', count( $limited_jobs ), 2 );
 check(
 	'Jobs\Module::list() emits defensive LIMIT 500 by default',

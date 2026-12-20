@@ -70,18 +70,19 @@ global $wpdb;
  * @return array{0: mixed, 1: list<string>}
  */
 function capture_queries( callable $fn ): array {
-	$queries = array();
-	$hook    = static function ( string $sql ) use ( &$queries ): string {
-		$queries[] = $sql;
-		return $sql;
-	};
-	add_filter( 'query', $hook );
-	try {
-		$result = $fn();
-	} finally {
-		remove_filter( 'query', $hook );
+	return array_slice( wpCaptureSql( $fn ), 0, 2 );
+}
+
+/** An identity API request for $operation from the site's own origin, with a REST nonce unless $nonce is null. */
+function identity_request( string $operation, string $method = 'GET', ?string $nonce = '' ): WP_REST_Request {
+	$request = new WP_REST_Request( $method );
+	$request->set_url_params( array( 'operation' => $operation ) );
+	$request->set_header( 'Origin', untrailingslashit( home_url() ) );
+	if ( null !== $nonce ) {
+		$request->set_header( 'X-WP-Nonce', '' === $nonce ? wp_create_nonce( 'wp_rest' ) : $nonce );
 	}
-	return array( $result, $queries );
+
+	return $request;
 }
 
 $db       = \SpacePress\Identity\Plugin::$db;
@@ -400,10 +401,7 @@ $no_row_uid = wp_insert_user(
 	)
 );
 wp_set_current_user( $admin_id );
-$people_req = new WP_REST_Request( 'GET' );
-$people_req->set_url_params( array( 'operation' => 'admin/people' ) );
-$people_req->set_header( 'Origin', untrailingslashit( home_url() ) );
-$people_req->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+$people_req = identity_request( 'admin/people' );
 [$people_res, $people_queries] = capture_queries(
 	static fn () => \SpacePress\Identity\Plugin::$api->dispatch( $people_req )
 );
@@ -420,9 +418,7 @@ eq( 'GET /admin/people includes verified emails for identity users', $people_by_
 // GET /sessions projection omits secrets and enforces ORDER BY + LIMIT 200.
 $sess = $sessions->create( $alpha_id );
 $_COOKIE[ \SpacePress\Identity\Sessions::cookieName() ] = $sess['secret'];
-$sess_req = new WP_REST_Request( 'GET' );
-$sess_req->set_url_params( array( 'operation' => 'sessions' ) );
-$sess_req->set_header( 'Origin', untrailingslashit( home_url() ) );
+$sess_req = identity_request( 'sessions', nonce: null );
 [$sess_res, $sess_queries] = capture_queries(
 	static fn () => \SpacePress\Identity\Plugin::$api->dispatch( $sess_req )
 );
@@ -435,10 +431,7 @@ check( 'GET /sessions selects only non-secret columns with ORDER BY + LIMIT 200'
 wp_set_current_user( $admin_id );
 $nonce = wp_create_nonce( 'wp_rest' );
 foreach ( array( 'admin/applications', 'admin/sessions', 'admin/security-events', 'admin/organizations' ) as $op ) {
-	$r = new WP_REST_Request( 'GET' );
-	$r->set_url_params( array( 'operation' => $op ) );
-	$r->set_header( 'Origin', untrailingslashit( home_url() ) );
-	$r->set_header( 'X-WP-Nonce', $nonce );
+	$r = identity_request( $op, nonce: $nonce );
 	[$resp, $qs] = capture_queries( static fn () => \SpacePress\Identity\Plugin::$api->dispatch( $r ) );
 	$ordered     = array_values( array_filter( $qs, static fn ( string $q ): bool => str_contains( $q, 'ORDER BY' ) && str_contains( $q, 'LIMIT 200' ) ) );
 	check( "GET /{$op} uses explicit ORDER BY with LIMIT 200", 200 === $resp->get_status() && count( $ordered ) === 1, $qs );
@@ -679,10 +672,7 @@ eq( 'OAuth::allowedOrigin caches miss in wp_cache (0 queries on 2nd call)', arra
 eq( 'Applications::add invalidates origin cache and caches hit', array( $allowed2, $allowed3, count( $oq2 ), count( $oq3 ) ), array( true, true, 1, 0 ) );
 
 wp_set_current_user( $admin_id );
-$disable_req = new WP_REST_Request( 'POST' );
-$disable_req->set_url_params( array( 'operation' => 'admin/applications/status' ) );
-$disable_req->set_header( 'Origin', untrailingslashit( home_url() ) );
-$disable_req->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+$disable_req = identity_request( 'admin/applications/status', 'POST' );
 $disable_req->set_body_params( array( 'id' => $app_id, 'enabled' => false ) );
 \SpacePress\Identity\Plugin::$api->dispatch( $disable_req );
 wp_set_current_user( 0 );
@@ -854,18 +844,25 @@ $cyclic = sp_admin_sort_terms_hierarchically(
 );
 eq( 'sp_admin_sort_terms_hierarchically terminates cleanly on cycles and keeps valid tree order', array( $cyclic['term_ids'][0], $cyclic['term_ids'][1], $cyclic['levels'][1], $cyclic['levels'][2], count( $cyclic['term_ids'] ) ), array( 1, 2, 0, 1, 4 ) );
 
+// A hierarchy-ordered REST term list request (hide_empty off) for one page.
+$hierarchy = static function ( string $route, int $perPage, int $page ): WP_REST_Request {
+	$request = new WP_REST_Request( 'GET', $route );
+	$request->set_param( 'orderby_hierarchy', true );
+	$request->set_param( 'hide_empty', false );
+	$request->set_param( 'per_page', $perPage );
+	$request->set_param( 'page', $page );
+
+	return $request;
+};
+
 // Create hierarchical categories and verify REST pagination, headers, caching, and SQL IN slicing.
 $cat_a  = wp_insert_term( 'AA Parent', 'category' )['term_id'];
 $cat_a1 = wp_insert_term( 'AA Child 1', 'category', array( 'parent' => $cat_a ) )['term_id'];
 $cat_a2 = wp_insert_term( 'AA Child 2', 'category', array( 'parent' => $cat_a1 ) )['term_id'];
 $cat_b  = wp_insert_term( 'BB Parent', 'category' )['term_id'];
-$cat_b1 = wp_insert_term( 'BB Child', 'category', array( 'parent' => $cat_b ) )['term_id'];
+wp_insert_term( 'BB Child', 'category', array( 'parent' => $cat_b ) );
 
-$cat_req1 = new WP_REST_Request( 'GET', '/wp/v2/categories' );
-$cat_req1->set_param( 'orderby_hierarchy', true );
-$cat_req1->set_param( 'hide_empty', false );
-$cat_req1->set_param( 'per_page', 2 );
-$cat_req1->set_param( 'page', 1 );
+$cat_req1 = $hierarchy( '/wp/v2/categories', 2, 1 );
 $cat_res1 = rest_do_request( $cat_req1 );
 $total_cats = (int) ( $cat_res1->get_headers()['X-WP-Total'] ?? 0 );
 $total_pages = (int) ( $cat_res1->get_headers()['X-WP-TotalPages'] ?? 0 );
@@ -873,11 +870,7 @@ check( 'hierarchical categories page 1 preserves accurate X-WP-Total and X-WP-To
 eq( 'hierarchical categories page 1 returns AA Parent (level 0) then AA Child 1 (level 1)', array_map( static fn ( array $c ): array => array( $c['id'], $c['level'] ), $cat_res1->get_data() ), array( array( $cat_a, 0 ), array( $cat_a1, 1 ) ) );
 
 // Page 2 hits cached hierarchy and slices SQL IN() to only 2 IDs (not all terms!).
-$cat_req2 = new WP_REST_Request( 'GET', '/wp/v2/categories' );
-$cat_req2->set_param( 'orderby_hierarchy', true );
-$cat_req2->set_param( 'hide_empty', false );
-$cat_req2->set_param( 'per_page', 2 );
-$cat_req2->set_param( 'page', 2 );
+$cat_req2 = $hierarchy( '/wp/v2/categories', 2, 2 );
 [$cat_res2, $cat_q2] = capture_queries( static fn () => rest_do_request( $cat_req2 ) );
 eq( 'hierarchical categories page 2 returns AA Child 2 (level 2) then BB Parent (level 0)', array_map( static fn ( array $c ): array => array( $c['id'], $c['level'] ), $cat_res2->get_data() ), array( array( $cat_a2, 2 ), array( $cat_b, 0 ) ) );
 eq( 'hierarchical categories page 2 keeps exact X-WP-Total', (int) ( $cat_res2->get_headers()['X-WP-Total'] ?? 0 ), $total_cats );
@@ -893,32 +886,20 @@ $pub_top2  = $sp_db->insert( 'topics', array( 'name' => 'Public D', 'visibility'
 
 // Admin sees all 4 topics.
 wp_set_current_user( $admin_id );
-$admin_topics_req = new WP_REST_Request( 'GET', '/wp/v2/sp_topics' );
-$admin_topics_req->set_param( 'orderby_hierarchy', true );
-$admin_topics_req->set_param( 'hide_empty', false );
-$admin_topics_req->set_param( 'per_page', 2 );
-$admin_topics_req->set_param( 'page', 1 );
+$admin_topics_req = $hierarchy( '/wp/v2/sp_topics', 2, 1 );
 $admin_topics_res = rest_do_request( $admin_topics_req );
 eq( 'admin sees all 4 topics in X-WP-Total', (int) ( $admin_topics_res->get_headers()['X-WP-Total'] ?? 0 ), 4 );
 
 // Subscriber only sees the 2 public topics; hidden terms are NOT leaked in X-WP-Total and page 1 returns both public topics!
 wp_set_current_user( $gamma_id );
-$sub_topics_req = new WP_REST_Request( 'GET', '/wp/v2/sp_topics' );
-$sub_topics_req->set_param( 'orderby_hierarchy', true );
-$sub_topics_req->set_param( 'hide_empty', false );
-$sub_topics_req->set_param( 'per_page', 2 );
-$sub_topics_req->set_param( 'page', 1 );
+$sub_topics_req = $hierarchy( '/wp/v2/sp_topics', 2, 1 );
 $sub_topics_res = rest_do_request( $sub_topics_req );
 eq( 'subscriber X-WP-Total excludes hidden SpacePress taxonomy terms', (int) ( $sub_topics_res->get_headers()['X-WP-Total'] ?? 0 ), 2 );
 eq( 'subscriber page 1 returns both visible public topics (no hidden-term pagination gap)', array_column( $sub_topics_res->get_data(), 'id' ), array( $pub_top, $pub_top2 ) );
 
 // Admin with ?where= filtering to private visibility counts and paginates only matching terms.
 wp_set_current_user( $admin_id );
-$where_req = new WP_REST_Request( 'GET', '/wp/v2/sp_topics' );
-$where_req->set_param( 'orderby_hierarchy', true );
-$where_req->set_param( 'hide_empty', false );
-$where_req->set_param( 'per_page', 1 );
-$where_req->set_param( 'page', 2 );
+$where_req = $hierarchy( '/wp/v2/sp_topics', 1, 2 );
 $where_req->set_param( 'where', wp_json_encode( array( 'visibility' => 'private' ) ) );
 $where_res = rest_do_request( $where_req );
 eq( 'orderby_hierarchy with ?where= computes accurate filtered X-WP-Total and page 2', array( (int) ( $where_res->get_headers()['X-WP-Total'] ?? 0 ), array_column( $where_res->get_data(), 'id' ) ), array( 2, array( $hid_child ) ) );
@@ -977,12 +958,12 @@ $recent_updates = array_values( array_filter( $plugins_queries, static fn ( stri
 eq( 'GET /wp/v2/plugins skips update_option when recently_activated has no expired entries', $recent_updates, array() );
 
 update_option( 'recently_activated', array( 'expired-old/plugin.php' => time() - ( 2 * WEEK_IN_SECONDS ) ), false );
-[$plugins_res2, $plugins_queries2] = capture_queries( static fn () => rest_do_request( $plugins_req ) );
+[, $plugins_queries2] = capture_queries( static fn () => rest_do_request( $plugins_req ) );
 eq( 'GET /wp/v2/plugins prunes expired recently_activated entries when present', get_option( 'recently_activated' ), array() );
 
 // ================================================================ 14. Resolved template controller: normalize_record & nav fallback reuse
 
-$nav_post_id = wp_insert_post(
+wp_insert_post(
 	array(
 		'post_type'    => 'wp_navigation',
 		'post_status'  => 'publish',

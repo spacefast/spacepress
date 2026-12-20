@@ -8,17 +8,22 @@
 // was sent shows an error and posts nothing again. A `<Live>` update or a `<Link>` click during a
 // submit wins over neither. Only a router module that can't load falls back to the browser's post.
 // Prints JSON.
-import { createRequire } from "node:module";
-import { chromiumPath } from "./chromium.mjs";
-
-const { chromium } = createRequire(import.meta.url)("playwright-core");
+import { launch } from "./chromium.mjs";
 
 const [url] = process.argv.slice(2);
-const browser = await chromium.launch({ executablePath: chromiumPath() });
+const browser = await launch();
 const out = { errors: [] };
 const path = (href) => { const u = new URL(href); return u.pathname + u.search; };
 // The form's busy state and its buttons' disabled states.
 const busy = (page, form) => page.$eval(form, (f) => ({ busy: f.getAttribute("aria-busy"), disabled: [...f.querySelectorAll("button")].map((b) => b.disabled) }));
+// Whether the page has an element matching `selector`.
+const has = (page, selector) => page.$(selector).then((el) => el !== null);
+// The window marker a scenario sets: still there after a swap in the same document.
+const marker = (page) => page.evaluate(() => window.spMarker ?? null);
+// Another visitor's entry, written straight to the API.
+const addEntry = (name) => fetch(`${url}/wp-json/spacepress/v1/entries`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) });
+// The next `<Live>` answer in which a region changed.
+const liveChanged = (page) => page.waitForResponse(async (r) => r.url().endsWith("/wp-json/spacepress/v1/_live") && (await r.json().catch(() => ({}))).data?.results?.some((x) => x.changed), { timeout: 20000 });
 
 // A page whose errors are collected. A failed load this test causes itself (an aborted request or a
 // 500 it answers) is the browser's console noise, not an error of the page.
@@ -44,6 +49,14 @@ async function hold(page, pattern) {
   const held = new Promise((r) => { release = r; });
   await page.route(pattern, async (route) => { await held; await route.continue().catch(() => {}); });
   return async () => { release(); await page.unroute(pattern); };
+}
+
+// Lets the posts to `pattern` run on the server, then answers them with a 500.
+async function failAfterRunning(page, pattern) {
+  await page.route(pattern, async (route) => {
+    await route.fetch({ maxRedirects: 0 }); // the action runs
+    await route.fulfill({ status: 500, contentType: "text/html", body: "<!DOCTYPE html><h1>Server error</h1>" });
+  });
 }
 
 try {
@@ -73,7 +86,7 @@ try {
   out.success = {
     done: await page.textContent(".done"),
     posts: [...posts],
-    marker: await page.evaluate(() => window.spMarker ?? null),
+    marker: await marker(page),
     navigations: await page.evaluate(() => performance.getEntriesByType("navigation").length),
     url: path(page.url()),
     historyAdded: (await page.evaluate(() => history.length)) - historyBefore,
@@ -96,11 +109,11 @@ try {
   out.refused = {
     error: await page.textContent(".error"),
     code: await page.getAttribute(".error", "data-code"),
-    done: await page.$(".done").then((el) => el !== null),
+    done: await has(page, ".done"),
     email: await page.inputValue("form.subscribe [name=email]"),
     // A refused form keeps what was typed, and says so.
     kept: await page.$eval("form.subscribe", (f) => [f.getAttribute("data-sp-form-state"), f.elements.note.value]),
-    marker: await page.evaluate(() => window.spMarker ?? null),
+    marker: await marker(page),
     url: path(page.url()),
     requests: [...pages],
   };
@@ -130,10 +143,7 @@ try {
   };
 
   // The post reached the server and the answer is a 500: an error in the form, nothing sent again.
-  await page.route("**/wp-json/spacepress/v1/actions/subscribe", async (route) => {
-    await route.fetch({ maxRedirects: 0 }); // the action runs
-    await route.fulfill({ status: 500, contentType: "text/html", body: "<!DOCTYPE html><h1>Server error</h1>" });
-  });
+  await failAfterRunning(page, "**/wp-json/spacepress/v1/actions/subscribe");
   await page.fill("form.subscribe [name=email]", "fail@example.test");
   await page.fill("form.subscribe [name=seats]", "1");
   posts.length = 0;
@@ -144,7 +154,7 @@ try {
     posts: [...posts],
     message: await page.$eval("form.subscribe [data-sp-form-error]", (p) => [p.getAttribute("role"), p.textContent.length > 0]),
     afterPending: await busy(page, "form.subscribe"),
-    marker: await page.evaluate(() => window.spMarker ?? null),
+    marker: await marker(page),
   };
   await page.unroute("**/wp-json/spacepress/v1/actions/subscribe");
 
@@ -156,8 +166,8 @@ try {
   await page.waitForTimeout(1000);
   out.dropped = {
     posts: [...posts],
-    message: await page.$("form.subscribe [data-sp-form-error]").then((el) => el !== null),
-    marker: await page.evaluate(() => window.spMarker ?? null),
+    message: await has(page, "form.subscribe [data-sp-form-error]"),
+    marker: await marker(page),
   };
   await page.unroute("**/wp-json/spacepress/v1/actions/subscribe");
 
@@ -177,9 +187,9 @@ try {
   );
   out.link = {
     url: path(page.url()),
-    other: await page.$(".other-page").then((el) => el !== null),
-    voted: await page.$(".voted").then((el) => el !== null),
-    marker: await page.evaluate(() => window.spMarker ?? null),
+    other: await has(page, ".other-page"),
+    voted: await has(page, ".voted"),
+    marker: await marker(page),
   };
   await page.close();
 
@@ -188,9 +198,7 @@ try {
   {
     const { page } = await open(`${url}/?ref=nav`);
     await page.evaluate(() => { window.spMarker = "same document"; });
-    let releaseLink;
-    const linkHeld = new Promise((r) => { releaseLink = r; });
-    await page.route("**/other/", async (route) => { await linkHeld; await route.continue().catch(() => {}); });
+    const releaseLink = await hold(page, "**/other/");
     const releasePost = await hold(page, "**/wp-json/spacepress/v1/actions/vote");
     await page.click(".vote .maybe");
     await page.waitForFunction(() => document.querySelector("form.vote")?.getAttribute("aria-busy") === "true");
@@ -199,15 +207,14 @@ try {
     await releasePost();
     await flashed;
     await page.waitForTimeout(500);
-    const beforeLink = { url: path(page.url()), voted: await page.$(".voted").then((el) => el !== null) };
-    releaseLink();
-    await page.unroute("**/other/");
+    const beforeLink = { url: path(page.url()), voted: await has(page, ".voted") };
+    await releaseLink();
     await page.waitForSelector(".other-page", { timeout: 15000 });
     out.slowLink = {
       beforeLink,
       url: path(page.url()),
-      other: await page.$(".other-page").then((el) => el !== null),
-      marker: await page.evaluate(() => window.spMarker ?? null),
+      other: await has(page, ".other-page"),
+      marker: await marker(page),
     };
     await page.close();
   }
@@ -229,7 +236,7 @@ try {
     out.linkScroll = {
       scrolledBefore: before > 500,
       after: await page.evaluate(() => window.scrollY),
-      marker: await page.evaluate(() => window.spMarker ?? null),
+      marker: await marker(page),
     };
     // A fragment the next page has no element for: the top too, as a page load would leave it.
     await page.evaluate(() => {
@@ -274,7 +281,7 @@ try {
     await page.waitForFunction(() => !document.querySelector("form.vote").hasAttribute("aria-busy"), null, { timeout: 15000 });
     out.overtaken = {
       done: await page.textContent(".done"),
-      voted: await page.$(".voted").then((el) => el !== null),
+      voted: await has(page, ".voted"),
       message: await page.$eval("form.vote", (f) => f.querySelectorAll("[data-sp-form-error]").length),
     };
     await page.close();
@@ -311,8 +318,8 @@ try {
     await page.click("form.sign button");
     await page.waitForFunction(() => document.querySelector("form.sign")?.getAttribute("aria-busy") === "true");
     // Another visitor's entry, and the region asked again at once (as a tab shown again asks).
-    const write = await fetch(`${url}/wp-json/spacepress/v1/entries`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Theirs" }) });
-    const changed = page.waitForResponse(async (r) => r.url().endsWith("/wp-json/spacepress/v1/_live") && (await r.json().catch(() => ({}))).data?.results?.some((x) => x.changed), { timeout: 20000 });
+    const write = await addEntry("Theirs");
+    const changed = liveChanged(page);
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await changed;
     await page.waitForTimeout(500);
@@ -352,8 +359,8 @@ try {
       await page.fill("form.sign [name=name]", "Before");
       await page.click("form.sign button");
       await page.waitForFunction(() => window.__rendered === true, null, { timeout: 15000 });
-      await fetch(`${url}/wp-json/spacepress/v1/entries`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Newer" }) });
-      const changed = page.waitForResponse(async (r) => r.url().endsWith("/wp-json/spacepress/v1/_live") && (await r.json().catch(() => ({}))).data?.results?.some((x) => x.changed), { timeout: 20000 });
+      await addEntry("Newer");
+      const changed = liveChanged(page);
       await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
       await changed;
       await page.waitForTimeout(300);
@@ -366,10 +373,7 @@ try {
     // The `sign` post runs, then a 500: one entry, one post, an error in the form.
     const posts = [];
     page.on("request", (r) => { if (r.method() === "POST" && r.url().includes("/actions/sign")) posts.push(1); });
-    await page.route("**/wp-json/spacepress/v1/actions/sign", async (route) => {
-      await route.fetch({ maxRedirects: 0 });
-      await route.fulfill({ status: 500, contentType: "text/html", body: "<!DOCTYPE html><h1>Server error</h1>" });
-    });
+    await failAfterRunning(page, "**/wp-json/spacepress/v1/actions/sign");
     await page.fill("form.sign [name=name]", "Once");
     await page.click("form.sign button");
     await page.waitForSelector("form.sign [data-sp-form-error]", { timeout: 15000 });
@@ -379,7 +383,7 @@ try {
     // A region update while the error shows: the message stays one, in the form, not copied into
     // the page the update builds. The next submit clears it.
     await page.unroute("**/wp-json/spacepress/v1/actions/sign");
-    await fetch(`${url}/wp-json/spacepress/v1/entries`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Later" }) });
+    await addEntry("Later");
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await page.waitForFunction(() => [...document.querySelectorAll(".entry")].some((li) => li.textContent === "Later"), null, { timeout: 20000 });
     const boxesAfterLive = await page.$$eval("[data-sp-form-error]", (b) => b.length);
@@ -407,15 +411,15 @@ try {
   // An action that runs and comes back to a page that is a 404 now (its entry was deleted): that
   // page is shown in place, not an error.
   {
-    const made = await (await fetch(`${url}/wp-json/spacepress/v1/entries`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Doomed" }) })).json();
+    const made = await (await addEntry("Doomed")).json();
     const { page } = await open(`${url}/entries/${made.data.id}`);
     await page.evaluate(() => { window.spMarker = "same document"; });
     await page.click("form.remove button");
     await page.waitForSelector(".missing", { timeout: 15000 });
     out.gone = {
       missing: await page.textContent(".missing"),
-      error: await page.$("[data-sp-form-error]").then((el) => el !== null),
-      marker: await page.evaluate(() => window.spMarker ?? null),
+      error: await has(page, "[data-sp-form-error]"),
+      marker: await marker(page),
       url: path(page.url()),
     };
     await page.close();
@@ -444,9 +448,8 @@ try {
     await page.close();
   }
 
-  // A stale answer in another block template arriving after a `<Link>` navigation is dropped, not
-  // navigated to (#537).
-  {
+  // A vote whose answer renders in another block template (it returns to /bare/), held in flight.
+  async function staleBareVote() {
     const { page } = await open(`${url}/?ref=nav`);
     await page.evaluate(() => {
       window.spMarker = "same document";
@@ -456,6 +459,13 @@ try {
     const releaseVote = await hold(page, "**/wp-json/spacepress/v1/actions/vote");
     await page.click(".vote .yes");
     await page.waitForFunction(() => document.querySelector("form.vote")?.getAttribute("aria-busy") === "true");
+    return { page, releaseVote };
+  }
+
+  // A stale answer in another block template arriving after a `<Link>` navigation is dropped, not
+  // navigated to (#537).
+  {
+    const { page, releaseVote } = await staleBareVote();
     await page.click("a.other");
     await page.waitForSelector(".other-page", { timeout: 15000 });
     const flashed = page.waitForResponse((r) => r.url().includes("_flash="), { timeout: 15000 });
@@ -464,9 +474,9 @@ try {
     await page.waitForFunction(() => window.spSubmittedVote?.getAttribute("aria-busy") === null);
     out.otherTemplateStaleLink = {
       url: path(page.url()),
-      other: await page.$(".other-page").then((el) => el !== null),
+      other: await has(page, ".other-page"),
       template: await page.evaluate(() => document.body.dataset.spTemplate),
-      marker: await page.evaluate(() => window.spMarker ?? null),
+      marker: await marker(page),
     };
     await page.close();
   }
@@ -474,15 +484,7 @@ try {
   // A stale answer in another block template overtaken by a later submit stays on the newer submit's
   // page and marks the older form overtaken (#537).
   {
-    const { page } = await open(`${url}/?ref=nav`);
-    await page.evaluate(() => {
-      window.spMarker = "same document";
-      window.spSubmittedVote = document.querySelector("form.vote");
-      window.spSubmittedVote.querySelector("[name=_sp_return]").value = "/bare/";
-    });
-    const releaseVote = await hold(page, "**/wp-json/spacepress/v1/actions/vote");
-    await page.click(".vote .yes");
-    await page.waitForFunction(() => document.querySelector("form.vote")?.getAttribute("aria-busy") === "true");
+    const { page, releaseVote } = await staleBareVote();
     await page.fill("form.subscribe [name=email]", "three@example.test");
     await page.fill("form.subscribe [name=seats]", "1");
     await page.click("form.subscribe button");
@@ -493,7 +495,7 @@ try {
       url: path(page.url()),
       done: await page.textContent(".done"),
       template: await page.evaluate(() => document.body.dataset.spTemplate),
-      marker: await page.evaluate(() => window.spMarker ?? null),
+      marker: await marker(page),
       message: await page.$eval("form.vote", (f) => f.querySelectorAll("[data-sp-form-error]").length),
     };
     await page.close();
@@ -512,7 +514,7 @@ try {
     await page.waitForSelector(".rename-error", { timeout: 15000 });
     await page.fill("form.row:nth-of-type(1) [name=name]", "Typing here");
     const before = await page.textContent(".count");
-    await fetch(`${url}/wp-json/spacepress/v1/entries`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Another" }) });
+    await addEntry("Another");
     await page.waitForFunction((b) => document.querySelector(".count")?.textContent !== b, before, { timeout: 15000 });
     const afterLive = await page.$eval(second, (f) => ({ name: f.elements.name.value, red: f.querySelector("[name=tags][value=red]").checked, invalid: f.elements.name.getAttribute("aria-invalid") }));
     const typing = await page.inputValue("form.row:nth-of-type(1) [name=name]");
@@ -542,7 +544,7 @@ try {
     await page.waitForSelector(".done", { timeout: 15000 });
     out.fallback = {
       done: await page.textContent(".done"),
-      marker: await page.evaluate(() => window.spMarker ?? null),
+      marker: await marker(page),
       url: path(page.url()),
     };
     await page.close();

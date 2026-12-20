@@ -23,22 +23,14 @@ function admin_page(): void {
 		check_admin_referer( 'sp_plugin_form' );
 		$decoded = json_decode( wp_unslash( $_POST['form_definition'] ), true );
 		$result  = is_array( $decoded ) ? valid_form( $decoded ) : problem( 'invalid_form', 'Enter a valid JSON form definition' );
-		if ( is_wp_error( $result ) ) {
-			$notice = $result->get_error_message(); } else {
-			$id = absint( $_POST['form_id'] ?? 0 );
-			if ( $id && ! require_post( $id, 'zpl_form' ) ) {
-				$notice = 'Form not found.'; } else {
-				if ( $id ) {
-					wp_update_post(
-						array(
-							'ID'           => $id,
-							'post_content' => wp_slash( wp_json_encode( $result ) ),
-						)
-					); } else {
-					$id = store( 'zpl_form', $result['name'], $result ); }
-								$notice = 'Form ' . $id . ' saved.';
-				}
-			}
+		$saved   = is_wp_error( $result ) ? $result : save_form( absint( $_POST['form_id'] ?? 0 ), $result );
+		if ( ! is_wp_error( $saved ) ) {
+			$notice = 'Form ' . $saved . ' saved.';
+		} elseif ( 'not_found' === $saved->get_error_code() ) {
+			$notice = 'Form not found.';
+		} else {
+			$notice = $saved->get_error_message();
+		}
 	} elseif ( 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 		check_admin_referer( 'sp_plugin_settings' );
 		$input = array(
@@ -116,18 +108,13 @@ endif;
 		?>
 <div class="prose"><?php echo wp_kses_post( do_blocks( $post->post_content ) ); ?></div>
     <?php
-		$profile     = get_field( 'sp_profile', $post->ID );
-		$ingredients = get_field( 'sp_ingredients', $post->ID );
-		$grid        = get_field( 'sp_grid', $post->ID );
-		$tags        = get_field( 'sp_tags', $post->ID );
-		?>
-    <?php
 		foreach ( array(
-			'Profile'     => $profile,
-			'Ingredients' => $ingredients,
-			'Grid'        => $grid,
-			'Tags'        => $tags,
-		) as $label => $value ) :
+			'Profile'     => 'sp_profile',
+			'Ingredients' => 'sp_ingredients',
+			'Grid'        => 'sp_grid',
+			'Tags'        => 'sp_tags',
+		) as $label => $name ) :
+			$value = get_field( $name, $post->ID );
 			if ( $value ) :
 				?>
 <details><summary><?php echo esc_html( $label ); ?></summary><pre><?php echo esc_html( is_string( $value ) ? $value : wp_json_encode( $value, JSON_PRETTY_PRINT ) ); ?></pre></details><?php

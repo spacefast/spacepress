@@ -1,35 +1,43 @@
 #![cfg(feature = "host")]
 use std::{fs, path::Path};
 
-fn copy(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        if name == ".sp" || name == "node_modules" {
-            continue;
-        }
-        if entry.file_type().unwrap().is_dir() {
-            copy(&entry.path(), &to.join(name));
-        } else {
-            fs::copy(entry.path(), to.join(name)).unwrap();
-        }
-    }
-}
+mod common;
 
 /// Capture pantry with its `consume` message changed to `label`.
 fn capture(work: &Path, label: &str) -> std::path::PathBuf {
+    capture_with(work, label, |text| {
+        text.replace("left` };", &format!("left ({label})` }};"))
+    })
+}
+
+/// Capture pantry with `edit` applied to its config.
+fn capture_with(work: &Path, label: &str, edit: impl Fn(&str) -> String) -> std::path::PathBuf {
     // The app name comes from the directory name: both builds are of one app, `pantry`.
     let project = work.join(label).join("pantry");
-    copy(Path::new("examples/pantry"), &project);
+    common::copy_tree(Path::new("examples/pantry"), &project, &[".sp", "node_modules"]);
     let config = project.join("spacepress.config.ts");
     let text = fs::read_to_string(&config).unwrap();
-    let changed = text.replace("left` };", &format!("left ({label})` }};"));
+    let changed = edit(&text);
     assert_ne!(text, changed, "the fixture edit applies");
     fs::write(&config, changed).unwrap();
     let sources = work.join(format!("sources-{label}"));
     spacepress::host::sources(&project, &sources).unwrap();
     sources
+}
+
+/// `php -r <code>` with the build loader of `built`, the store `root` and the build id as arguments.
+fn loader_php(root: &Path, built: &spacepress::store::StoredBuild, code: &str) -> std::process::Output {
+    std::process::Command::new("php")
+        .args(["-r", code])
+        .arg(
+            root.join("runtime")
+                .join(&built.runtime_revision)
+                .join("spacepress-loader.php"),
+        )
+        .arg(root)
+        .arg(&built.build_id)
+        .output()
+        .unwrap()
 }
 
 fn entries(dir: &Path) -> Vec<String> {
@@ -93,7 +101,6 @@ fn rebuilding_a_page_with_images_keeps_its_public_asset_urls() {
     let runtime = store.join("runtime").join(revision);
     let mut images = 0;
     for file in &inventory.files {
-        use sha2::Digest;
         let (tree, relative) = file.path.split_once('/').unwrap();
         let base = match tree {
             "app" => &app,
@@ -101,8 +108,7 @@ fn rebuilding_a_page_with_images_keeps_its_public_asset_urls() {
             _ => panic!("unexpected tree {tree}"),
         };
         let bytes = fs::read(base.join(relative)).unwrap();
-        let sha256: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(file.sha256, sha256);
+        assert_eq!(file.sha256, spacepress::wp_plugins::digest(&bytes));
         assert!(file.immutable);
         assert!(!relative.ends_with(".php") && !relative.contains("disabled.php") && !relative.contains(".htaccess"));
         if let Some(name) = relative.strip_prefix("plugins/spacepress-app-gallery/sp/app/assets/") {
@@ -145,10 +151,10 @@ fn rebuilding_a_page_with_images_keeps_its_public_asset_urls() {
     );
 
     // A cached mount table and a loader mounting a retained build agree without reading the full inventory.
-    let output = std::process::Command::new("php")
-        .args([
-            "-r",
-            r#"
+    let output = loader_php(
+        &store,
+        &first,
+        r#"
 define('ABSPATH', '/');
 require $argv[1];
 $manifest = SpacePress\Loader\Store::manifestFast($argv[2], $argv[3], $mounts);
@@ -156,12 +162,7 @@ $paths = SpacePress\Loader\Loader::asset_paths($manifest, $mounts);
 $old = SpacePress\Loader\Loader::asset_paths($manifest);
 echo json_encode([$mounts, $paths == $old]);
 "#,
-        ])
-        .arg(runtime.join("spacepress-loader.php"))
-        .arg(&store)
-        .arg(&first.build_id)
-        .output()
-        .unwrap();
+    );
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
@@ -286,17 +287,11 @@ fn a_sealed_build_lists_the_plugins_a_host_lets_load() {
     let hosted = fs::read_to_string(root.join("app").join(&built.app_hash).join("manifest.json")).unwrap();
     assert!(!hosted.contains("\"sealed\""), "{hosted}");
 
-    let project = work.path().join("sealed").join("pantry");
-    copy(Path::new("examples/pantry"), &project);
-    let config = project.join("spacepress.config.ts");
-    let text = fs::read_to_string(&config).unwrap();
-    let sealed = text.replacen("defineConfig({", "defineConfig({\n  sealed: true,", 1);
-    assert_ne!(text, sealed, "the fixture edit applies");
-    fs::write(&config, sealed).unwrap();
-    let sources = work.path().join("sources-sealed");
-    spacepress::host::sources(&project, &sources).unwrap();
+    let sources = capture_with(work.path(), "sealed", |text| {
+        text.replacen("defineConfig({", "defineConfig({\n  sealed: true,", 1)
+    });
     let built = spacepress::host::compile_to_store(&sources, &root, &sources, None).unwrap();
-    let listed = built.manifest.sealed.expect("a sealed build lists its plugins");
+    let listed = built.manifest.sealed.clone().expect("a sealed build lists its plugins");
     // Exactly the plugins this host mounts for this app, plus the SpacePress plugin and SpacePress's admin
     // (always listed): no
     // identity (no users kind), no pages, no Polylang (no locales).
@@ -324,20 +319,7 @@ fn a_sealed_build_lists_the_plugins_a_host_lets_load() {
     assert_eq!(hosted["sealed"], serde_json::json!(listed));
     // The build loader accepts this manifest and a host reads the list from it; a manifest whose
     // list isn't plugin directory names is refused, like any other malformed manifest.
-    let loader = root
-        .join("runtime")
-        .join(&built.runtime_revision)
-        .join("spacepress-loader.php");
-    let php = |code: &str| {
-        let out = std::process::Command::new("php")
-            .args(["-r", code])
-            .arg(&loader)
-            .arg(&root)
-            .arg(&built.build_id)
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
+    let php = |code: &str| String::from_utf8_lossy(&loader_php(&root, &built, code).stdout).into_owned();
     let read = php(
         "define('ABSPATH', '/'); require $argv[1]; echo json_encode(SpacePress\\Loader\\Loader::sealed($argv[2], $argv[3]));",
     );
@@ -373,7 +355,6 @@ fn a_sealed_build_lists_the_plugins_a_host_lets_load() {
 /// baseline it was compiled against, its storage description, its jobs and its WordPress floor.
 #[test]
 fn every_build_keeps_a_baseline_and_describes_its_storage() {
-    use sha2::{Digest, Sha256};
     let work = tempfile::tempdir().unwrap();
     let root = work.path().join("store");
     let one = capture(work.path(), "one");
@@ -407,7 +388,7 @@ fn every_build_keeps_a_baseline_and_describes_its_storage() {
         for (rel, hash) in &hashes {
             let bytes = fs::read(baseline.join(rel)).unwrap();
             assert_eq!(bytes, fs::read(app.join(rel)).unwrap(), "{rel} is the app tree's");
-            let digest: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+            let digest = spacepress::wp_plugins::digest(&bytes);
             assert_eq!(hash.as_str(), Some(digest.as_str()), "{rel}");
         }
         assert_eq!(
@@ -440,13 +421,9 @@ fn every_build_keeps_a_baseline_and_describes_its_storage() {
         serde_json::json!(["fridge", "freezer", "pantry"])
     );
     // Storage only: no access rules, actions, jobs or hooks.
+    let stored = String::from_utf8(storage(&first)).unwrap();
     for key in ["access", "actions", "jobs", "hooks", "ui"] {
-        assert!(
-            !String::from_utf8(storage(&first))
-                .unwrap()
-                .contains(&format!("\"{key}\"")),
-            "{key}"
-        );
+        assert!(!stored.contains(&format!("\"{key}\"")), "{key}");
     }
 
     // Written once: compiling the same thing again leaves the baseline as it was.
@@ -470,17 +447,11 @@ fn manifests_with_and_without_the_deployment_fields_load() {
     let root = work.path().join("store");
     let one = capture(work.path(), "one");
     let built = spacepress::host::compile_to_store(&one, &root, &one, None).unwrap();
-    let loader = root
-        .join("runtime")
-        .join(&built.runtime_revision)
-        .join("spacepress-loader.php");
-    let out = std::process::Command::new("php")
-        .args(["-r", "define('ABSPATH', '/'); require $argv[1]; echo json_encode(SpacePress\\Loader\\Store::manifest($argv[2], $argv[3])['jobs'] ?? null);"])
-        .arg(&loader)
-        .arg(&root)
-        .arg(&built.build_id)
-        .output()
-        .unwrap();
+    let out = loader_php(
+        &root,
+        &built,
+        "define('ABSPATH', '/'); require $argv[1]; echo json_encode(SpacePress\\Loader\\Store::manifest($argv[2], $argv[3])['jobs'] ?? null);",
+    );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "[\"notifyLowStock\",\"weeklyList\"]",
@@ -505,10 +476,6 @@ fn the_loader_tells_the_runtime_about_a_preview_binding() {
     let root = work.path().join("store");
     let one = capture(work.path(), "one");
     let built = spacepress::host::compile_to_store(&one, &root, &one, None).unwrap();
-    let loader = root
-        .join("runtime")
-        .join(&built.runtime_revision)
-        .join("spacepress-loader.php");
     // Before WordPress initializes: the loader only registers its mount for plugins_loaded.
     let load = |options: &str| {
         let code = format!(
@@ -520,13 +487,7 @@ fn the_loader_tells_the_runtime_about_a_preview_binding() {
              catch (InvalidArgumentException $e) {{ echo json_encode(['refused' => $e->getMessage()]); return; }}
              echo json_encode(['preview' => SpacePress\\Preview::on(), 'loaded' => SpacePress\\Loader\\Loader::loaded()['preview']]);"
         );
-        let out = std::process::Command::new("php")
-            .args(["-r", &code])
-            .arg(&loader)
-            .arg(&root)
-            .arg(&built.build_id)
-            .output()
-            .unwrap();
+        let out = loader_php(&root, &built, &code);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap_or_else(|_| {
             panic!(

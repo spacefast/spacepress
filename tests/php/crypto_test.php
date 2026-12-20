@@ -96,9 +96,9 @@ eq('randomUUID is RFC 4122 version 4; randomBytes is a Buffer of the asked lengt
         'TypeError ERR_INVALID_ARG_TYPE: The "size" argument must be number']);
 
 // A native OpenSSL string can be a file URI. Compiled Node calls accept in-memory data only.
+// The import refuses the URI before reading it, so the file holds PEM armour around no real key.
 $key_file = tmpfile();
-openssl_pkey_export(openssl_pkey_new(['private_key_bits' => 1024, 'private_key_type' => OPENSSL_KEYTYPE_RSA]), $fixture_key);
-fwrite($key_file, $fixture_key);
+fwrite($key_file, "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n");
 $fixture_uri = 'file://' . stream_get_meta_data($key_file)['uri'];
 eq('KeyObject imports refuse file URIs', [
     $code(fn () => $crypto->call('createPrivateKey', [$fixture_uri])),

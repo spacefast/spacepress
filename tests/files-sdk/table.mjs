@@ -6,7 +6,6 @@
 //
 // --probes adds a second section: one small app per host API (probes.mjs), in
 // typed TS and in imported JS, because the syntax pass hides that layer.
-import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -14,29 +13,21 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { buildRawSrc } from "./raw-src.mjs";
 import { probeTable, runProbes } from "./probes.mjs";
+import { binary, cell, runCheck } from "./util.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
-export function check(first, app) {
-  const result = spawnSync(first, ["check", app, "--json"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  if (result.error) throw result.error;
-  let report;
-  try {
-    report = JSON.parse(result.stdout);
-  } catch {
-    throw new Error(`spacepress check printed no JSON (exit ${result.status}):\n${result.stderr}`);
-  }
+export async function check(first, app) {
+  const { report, stderr, status } = await runCheck(first, app);
+  if (!report) throw new Error(`spacepress check printed no JSON (exit ${status}):\n${stderr}`);
   return { ok: report.ok === true, compilerVersion: report.compilerVersion, diagnostics: report.diagnostics };
 }
 
+// One check at a time: each `spacepress check` peaks at several GB.
 export async function measure(first) {
-  const variants = { dist: path.join(root, "app"), raw: await buildRawSrc() };
-  const out = {};
-  for (const [name, app] of Object.entries(variants)) out[name] = check(first, app);
-  return out;
+  const dist = await check(first, path.join(root, "app"));
+  return { dist, raw: await check(first, await buildRawSrc()) };
 }
-
-const cell = (text) => text.replaceAll("|", "\\|").replaceAll("\n", " ");
 
 export function table(results, label) {
   const rows = new Map();
@@ -69,7 +60,7 @@ if (realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({
     options: { json: { type: "string" }, label: { type: "string" }, probes: { type: "boolean", default: false } },
   });
-  const first = path.resolve(process.env.SP_BIN ?? path.join(root, "../../target/debug/spacepress"));
+  const first = binary();
   const results = await measure(first);
   if (values.probes) results.probes = await runProbes(first, path.join(root, ".work/probes"));
   if (values.json) await writeFile(values.json, JSON.stringify(results, null, 2) + "\n");

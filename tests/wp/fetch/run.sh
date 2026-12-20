@@ -23,13 +23,13 @@ openssl x509 -req -in "$work/origin.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key
   -days 1 -extfile "$work/ext" -out "$work/origin.pem" 2>/dev/null
 : > "$work/requests.log"
 # A second origin on the same name and another port, which a redirect may not carry credentials to.
-node "$here/receiver.mjs" "$work/origin.key" "$work/origin.pem" "$work/other.log" > "$work/other-port" &
+# Each receiver prints its port once it listens; reading that line waits for it.
+exec 3< <(exec node "$here/receiver.mjs" "$work/origin.key" "$work/origin.pem" "$work/other.log")
 other=$!
-for _ in $(seq 50); do [[ -s $work/other-port ]] && break; sleep 0.1; done
-node "$here/receiver.mjs" "$work/origin.key" "$work/origin.pem" "$work/requests.log" "$(cat "$work/other-port")" > "$work/port" &
+read -r other_port <&3
+exec 4< <(exec node "$here/receiver.mjs" "$work/origin.key" "$work/origin.pem" "$work/requests.log" "$other_port")
 receiver=$!
-for _ in $(seq 50); do [[ -s $work/port ]] && break; sleep 0.1; done
-port="$(cat "$work/port")"
+read -r port <&4
 mkdir "$work/app"
 cp "$here/spacepress.config.ts" "$work/app/"
 "$target/debug/spacepress" build "$work/app" --quiet >/dev/null

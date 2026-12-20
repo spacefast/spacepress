@@ -1,20 +1,19 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { cp, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const exec = promisify(execFile);
+import { command, wp } from "../starter/local.mjs";
+
+export { command, wp };
 const here = dirname(fileURLToPath(import.meta.url));
-export const first = resolve(process.env.SP_BIN ?? "target/debug/spacepress");
-export const command = async (args) =>
-  (
-    await exec(first, args, { timeout: 600000, maxBuffer: 8 * 1024 * 1024 })
-  ).stdout.trim();
-export const wp = (project, ...args) =>
-  command(['wp', '--site', project, ...args]);
+// SpacePress block sections as SCF flexible-content rows.
+export const acfSections = (sections) =>
+  sections.map(({ layout, ...fields }) => ({
+    acf_fc_layout: layout,
+    ...fields,
+  }));
 export async function installFrontend(project) {
   const site = join(project, ".sp/dev/wordpress");
   await cp(
@@ -171,10 +170,7 @@ async function seed(client, seedFile) {
         slug: page.slug,
         status: "publish",
         acf: {
-          sp_sections: page.sections.map(({ layout, ...fields }) => ({
-            acf_fc_layout: layout,
-            ...fields,
-          })),
+          sp_sections: acfSections(page.sections),
         },
       },
     });

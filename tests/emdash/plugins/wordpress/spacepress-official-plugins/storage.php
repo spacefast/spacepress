@@ -60,9 +60,19 @@ function stored( int $id ): array {
 	return $post ? ( json_decode( $post->post_content, true ) ?? array() ) : array();
 }
 
+/** Replace a stored record's data (default JSON flags, as every update has written it). */
+function update_stored( int $id, array $data ): void {
+	wp_update_post(
+		array(
+			'ID'           => $id,
+			'post_content' => wp_slash( wp_json_encode( $data ) ),
+		)
+	);
+}
+
 function records( string $type, int $limit = 100 ): array {
 	return array_map(
-		static fn ( $post ): array => array( 'id' => $post->ID ) + stored( $post->ID ),
+		static fn ( $post ): array => array( 'id' => $post->ID ) + ( json_decode( $post->post_content, true ) ?? array() ),
 		get_posts(
 			array(
 				'post_type'   => $type,
@@ -86,6 +96,12 @@ function record( string $event, array $data ): int {
 			'data'  => $data,
 		)
 	);
+}
+
+/** Settings as the admin API shows them: without the webhook secret. */
+function public_settings( array $config ): array {
+	unset( $config['secretToken'] );
+	return $config;
 }
 
 function settings(): array {

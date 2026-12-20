@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import { createClient, SpacePressError } from "./app/sp/_generated/client/index.ts";
 import assert from "node:assert/strict";
-import { api, auth, core, harness, http, ok, problem, run, sql, wp, wpTry, first } from "./env.ts";
+import { api, auth, core, harness, http, ok, problem, run, sql, wp, wpJson, wpTry, first } from "./env.ts";
 
 test("comments are rows in wp_sp_comments; references to posts are checked and cascade", async () => {
   const post = await ok("POST", "/posts", { as: "editor", body: { title: `Table ${run}` } });
@@ -71,7 +71,7 @@ test("db.globals in compiled code reads and writes the WordPress-stored global",
 
 test("a trusted conditional table update preserves a competing commit", () => {
   const signup = first("insert", "signups", JSON.stringify({ email: `pending-${run}@example.test` }))[0];
-  const result = JSON.parse(wp("eval", `
+  const result = wpJson(`
     $db = \\SpacePress\\db();
     $other = new wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
     $table = $GLOBALS['wpdb']->prefix . 'sp_signups';
@@ -89,14 +89,14 @@ test("a trusted conditional table update preserves a competing commit", () => {
     });
     $current = $db->findFirst('signups', ['where' => ['id' => $id]]);
     echo wp_json_encode([$rows, $current['email']]);
-  `));
+  `);
 
   assert.deepEqual(result, [[], `winner-${run}@example.test`]);
 });
 
 test("an empty trusted conditional update returns a signup committed after the snapshot", () => {
   const signup = first("insert", "signups", JSON.stringify({ email: `snapshot-${run}@example.test` }))[0];
-  const result = JSON.parse(wp("eval", `
+  const result = wpJson(`
     $db = \\SpacePress\\db();
     $schema = $db->schema();
     $other_wpdb = new wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
@@ -115,7 +115,7 @@ test("an empty trusted conditional update returns a signup committed after the s
       return array_column($rows, 'email');
     });
     echo wp_json_encode($emails);
-  `));
+  `);
 
   assert.deepEqual(result, [`arrived-${run}@example.test`]);
 });

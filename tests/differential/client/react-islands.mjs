@@ -3,12 +3,10 @@
 // reads the server's markup of the view, React's static markup of the same view and props (the
 // /oracle page renders it in the browser), hydrates the island, clicks it, and reports what React
 // said about hydration. Prints JSON.
-import { createRequire } from "node:module";
-import { chromiumPath } from "./chromium.mjs";
+import { launch } from "./chromium.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright-core");
 const [url] = process.argv.slice(2);
-const browser = await chromium.launch({ executablePath: chromiumPath() });
+const browser = await launch();
 try {
   const page = await browser.newPage();
   const console = [];

@@ -2,7 +2,7 @@
 // exports registers under its export name, and a name another lane or the app uses fails the build.
 // Lane D (§6.1): a hook that enqueues, a job with a visible effect that can be made to fail, and an
 // idempotent action built on once().
-import { collection, env, job, table, mutation, f } from "spacepress";
+import { env, job, table, mutation, f } from "spacepress";
 import { HttpError } from "spacepress/server";
 import { abilities } from "spacepress/server/wp";
 

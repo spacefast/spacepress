@@ -8,16 +8,14 @@
 export const stores = new Map();
 const scopes = [];
 const started = new Set();
-const configs = new Map();
 const scope = (method) => {
   const current = scopes.at(-1);
   if (!current) throw new Error(`Cannot call \`${method}()\` when there is no scope.`);
   return current;
 };
-export function setConfig(ns, value) { configs.set(ns, value); }
 export const getContext = () => scope("getContext").context;
 export const getElement = () => ({ ref: scope("getElement").ref });
-export const getConfig = (ns) => configs.get(ns) ?? {};
+export const getConfig = () => ({});
 export const withSyncEvent = (fn) => { fn.sync = true; return fn; };
 export function withScope(fn) {
   const captured = scopes.at(-1);

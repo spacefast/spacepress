@@ -1,6 +1,8 @@
 #![cfg(feature = "host")]
 use std::{fs, path::Path};
 
+mod common;
+
 #[test]
 fn host_capture_matches_native_bundle_bytes_and_compiles() {
     let work = tempfile::tempdir().unwrap();
@@ -63,22 +65,21 @@ fn host_capture_refuses_npm_before_resolution() {
 fn host_capture_carries_markdown_pages() {
     let work = tempfile::tempdir().unwrap();
     let project = work.path().join("app");
-    fs::create_dir_all(project.join("sp/app/about")).unwrap();
-    fs::write(
-        project.join("spacepress.config.ts"),
+    write(
+        &project,
+        "spacepress.config.ts",
         "import { defineConfig } from 'spacepress'; export default defineConfig({ name: 'mdsite' });",
-    )
-    .unwrap();
-    fs::write(
-        project.join("sp/app/layout.tsx"),
+    );
+    write(
+        &project,
+        "sp/app/layout.tsx",
         "export default function Root({ children }: { children: JSX.Element }) { return <main>{children}</main>; }\n",
-    )
-    .unwrap();
-    fs::write(
-        project.join("sp/app/about/page.md"),
+    );
+    write(
+        &project,
+        "sp/app/about/page.md",
         "---\ntitle: About\n---\n\nWho we are.\n",
-    )
-    .unwrap();
+    );
     let source = work.path().join("source");
     spacepress::host::sources(&project, &source).unwrap();
     // The project is gone: only the bundle is left to compile from.
@@ -107,21 +108,26 @@ fn host_capture_carries_markdown_pages() {
     );
 }
 
+/// Write `content` to `root/path`, creating its directories.
+fn write(root: &Path, path: &str, content: &str) {
+    let target = root.join(path);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(target, content).unwrap();
+}
+
 fn synced_project(root: &Path) {
-    fs::create_dir_all(root.join("content/posts")).unwrap();
-    fs::create_dir_all(root.join("content/items")).unwrap();
-    fs::write(root.join("spacepress.config.ts"), "import { defineConfig, collection, f, table } from 'spacepress'; const posts = collection({ title: f.text(), body: f.richText().optional() }, { title: 'title', content: 'body', sync: 'content/posts/*.md' }); const items = table({ title: f.text().optional() }, { sync: 'content/items/*.json' }); export { posts }; export { items }; export default defineConfig({});").unwrap();
-    fs::write(
-        root.join("content/posts/hello.md"),
-        "---\ntitle: Hello\n---\nA **seed**.\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("content/items/item.json"),
+    write(
+        root,
+        "spacepress.config.ts",
+        "import { defineConfig, collection, f, table } from 'spacepress'; const posts = collection({ title: f.text(), body: f.richText().optional() }, { title: 'title', content: 'body', sync: 'content/posts/*.md' }); const items = table({ title: f.text().optional() }, { sync: 'content/items/*.json' }); export { posts }; export { items }; export default defineConfig({});",
+    );
+    write(root, "content/posts/hello.md", "---\ntitle: Hello\n---\nA **seed**.\n");
+    write(
+        root,
+        "content/items/item.json",
         r#"{"uid":"zr_00000000000000000001","title":"Explicit"}"#,
-    )
-    .unwrap();
-    fs::write(root.join("content/posts/ignored.txt"), "not a sync input").unwrap();
+    );
+    write(root, "content/posts/ignored.txt", "not a sync input");
 }
 
 #[test]
@@ -187,22 +193,6 @@ fn sync_capture_refuses_more_than_eight_mebibytes_and_escaping_files() {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        if name == ".sp" || name == "node_modules" {
-            continue;
-        }
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &to.join(&name));
-        } else {
-            fs::copy(entry.path(), to.join(&name)).unwrap();
-        }
-    }
-}
-
 fn tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     let mut out = std::collections::BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
@@ -228,7 +218,7 @@ fn tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
 fn host_capture_of_a_pages_site_matches_native_and_renders_from_the_app_plugin() {
     let work = tempfile::tempdir().unwrap();
     let project = work.path().join("site");
-    copy_tree(Path::new("examples/full-site"), &project);
+    common::copy_tree(Path::new("examples/full-site"), &project, &[".sp", "node_modules"]);
     let host = work.path().join("host");
     let native = work.path().join("native");
     spacepress::host::sources(&project, &host).unwrap();
@@ -324,12 +314,12 @@ fn host_capture_of_a_pages_site_matches_native_and_renders_from_the_app_plugin()
 fn a_capture_with_old_renderer_pages_is_refused_on_the_host() {
     let work = tempfile::tempdir().unwrap();
     let project = work.path().join("site");
-    copy_tree(Path::new("examples/full-site"), &project);
+    common::copy_tree(Path::new("examples/full-site"), &project, &[".sp", "node_modules"]);
     let captured = work.path().join("captured");
     spacepress::host::sources(&project, &captured).unwrap();
     for carried in ["sp/pages.json", "pages/page.tsx"] {
         let bundle = work.path().join(carried.replace('/', "-"));
-        copy_tree(&captured, &bundle);
+        common::copy_tree(&captured, &bundle, &[".sp", "node_modules"]);
         let mut app: serde_json::Value =
             serde_json::from_slice(&fs::read(bundle.join("app.spacepress.json")).unwrap()).unwrap();
         app["files"][carried] = "{}".into();
@@ -337,14 +327,7 @@ fn a_capture_with_old_renderer_pages_is_refused_on_the_host() {
         fs::write(bundle.join("app.spacepress.json"), &bytes).unwrap();
         let mut manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(bundle.join("manifest.json")).unwrap()).unwrap();
-        manifest["app_sha256"] = {
-            use sha2::Digest;
-            sha2::Sha256::digest(&bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-                .into()
-        };
+        manifest["app_sha256"] = spacepress::wp_plugins::digest(&bytes).into();
         fs::write(bundle.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
         let out = work.path().join(format!("{}-out", carried.replace('/', "-")));
         let error = spacepress::host::compile_sources(&bundle, &out, &bundle, None).unwrap_err();
@@ -366,17 +349,16 @@ fn a_capture_with_old_renderer_pages_is_refused_on_the_host() {
 #[test]
 fn app_routes_capture_and_compile_on_the_host() {
     let work = tempfile::tempdir().unwrap();
-    fs::create_dir_all(work.path().join("sp/app/api/[id]/feed.json")).unwrap();
-    fs::write(
-        work.path().join("spacepress.config.ts"),
+    write(
+        work.path(),
+        "spacepress.config.ts",
         "import { defineConfig } from 'spacepress'; export default defineConfig({ name: 'r' });",
-    )
-    .unwrap();
-    fs::write(
-        work.path().join("sp/app/api/[id]/feed.json/route.ts"),
+    );
+    write(
+        work.path(),
+        "sp/app/api/[id]/feed.json/route.ts",
         "import type { RouteRequest } from 'spacepress';\nexport const access = 'anyone';\nexport async function GET(req: RouteRequest) { return { body: req.params['id'] + (req.query.get('k') ?? '') + req.query.getAll('k').join(',') }; }\n",
-    )
-    .unwrap();
+    );
     let out = work.path().join("src");
     spacepress::host::sources(work.path(), &out).expect("captures");
     let compiled = work.path().join("compiled");

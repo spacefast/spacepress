@@ -38,10 +38,11 @@ function image( mixed $id, string $caption = '', bool $priority = false ): void 
 	echo '</figure>';
 }
 function button( mixed $label, mixed $url, bool $secondary = false ): void {
-	if ( ! $label || ! $url || ! href( $url ) ) {
+	$safe = $url ? href( $url ) : '';
+	if ( ! $label || ! $safe ) {
 		return;
 	}
-	echo '<a class="button' . ( $secondary ? ' secondary' : '' ) . '" href="' . href( $url ) . '">' . text( $label ) . ' <span aria-hidden="true">↗</span></a>';
+	echo '<a class="button' . ( $secondary ? ' secondary' : '' ) . '" href="' . $safe . '">' . text( $label ) . ' <span aria-hidden="true">↗</span></a>';
 }
 function actions( array $s ): void {
 	echo '<div class="actions">';
@@ -57,11 +58,9 @@ function heading( array $s, string $tag = 'h2' ): void {
 		echo '<' . $tag . '>' . text( $s['headline'] ) . '</' . $tag . '>';
 	}
 	if ( ! empty( $s['subheadline'] ) ) {
-		echo '<div class="lead">' . ( function () use ( $s ) {
-				ob_start();
-				paragraphs( $s['subheadline'] );
-				return ob_get_clean();
-		} )() . '</div>';
+		echo '<div class="lead">';
+		paragraphs( $s['subheadline'] );
+		echo '</div>';
 	}
 }
 function icon( string $name ): string {
@@ -248,11 +247,10 @@ add_action(
 			exit;
 		}
 		$viewer  = new \SpacePress\Viewer( null );
-		$page    = $db->findFirst( 'pages', array( 'where' => array( 'slug' => '' === $path ? 'home' : rawurldecode( $path ) ) ), $viewer );
 		$preview = isset( $_GET['preview'], $_GET['p'] ) ? absint( $_GET['p'] ) : 0;
-		if ( $preview && current_user_can( 'edit_post', $preview ) ) {
-			$page = $db->findFirst( 'pages', array( 'where' => array( 'id' => $preview ) ) );
-		}
+		$page    = $preview && current_user_can( 'edit_post', $preview )
+			? $db->findFirst( 'pages', array( 'where' => array( 'id' => $preview ) ) )
+			: $db->findFirst( 'pages', array( 'where' => array( 'slug' => '' === $path ? 'home' : rawurldecode( $path ) ) ), $viewer );
 		$site = $db->globalGet( 'site', $viewer );
 		status_header( $page || '' === $path ? 200 : 404 );
 		nocache_headers();

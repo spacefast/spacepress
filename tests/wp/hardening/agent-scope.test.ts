@@ -4,11 +4,10 @@
 // working exactly as WordPress ships it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { auth, core, harness, run, sql, wp, wpTry, type Role } from "../env.ts";
+import { agent as scopedAgent, api, auth, core, first, harness, run, sql, wp, wpTry, type Role } from "../env.ts";
 import { loginCookie } from "../login.ts";
 
 const site = harness.url;
-const api = `${site}/wp-json/spacepress/v1`;
 const abilities = `${site}/wp-json/wp-abilities/v1/abilities`;
 const app = "hardening-lane";
 
@@ -18,10 +17,9 @@ interface Scope {
   abilities?: string[] | null;
 }
 /** A new application password for $role through `spacepress identity agent add`, with the flags for $scope. */
-function agent(role: Role, scope: Scope = {}): { header: Record<string, string>; id: string } {
+function agent(role: Role, scope: Scope = {}) {
   const flags = [scope.write ? "--write" : "", scope.personal ? "--personal" : "", scope.abilities ? `--abilities=${scope.abilities.join(",")}` : ""].filter(Boolean);
-  const out = JSON.parse(wp("spacepress", "identity", "agent", "add", role, `--name=agent-${run}-${Math.random().toString(36).slice(2)}`, ...flags)).data;
-  return { header: { Authorization: "Basic " + btoa(`${role}:${out.password}`) }, id: out.id };
+  return scopedAgent(role, ...flags);
 }
 async function call(header: Record<string, string>, method: string, url: string, body?: unknown, extra: Record<string, string> = {}) {
   const res = await fetch(url, { method, headers: { ...header, ...extra, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -43,7 +41,7 @@ const notes = () => Number(sql(`SELECT COUNT(*) AS n FROM wp_posts WHERE post_ty
 
 test("a password created through SpacePress's flows is read-only with no personal data, and says so", async () => {
   const { header, id } = agent("editor");
-  const listed = JSON.parse(wp("spacepress", "identity", "agent", "list", "editor")).data.find((p: any) => p.id === id);
+  const listed = first("identity", "agent", "list", "editor").find((p: any) => p.id === id);
   assert.deepEqual(listed.scope, { write: false, personal: false, abilities: null });
   const schema = await call(header, "GET", api);
   assert.deepEqual(schema.json.data.runtime.credential, { scope: { write: false, personal: false, abilities: null } });
@@ -273,10 +271,10 @@ test("existing passwords keep working exactly as before; grant and revoke act on
   wp("spacepress", "identity", "agent", "revoke", "editor", id);
   assert.equal((await call(header, "GET", `${api}/notes`)).status, 401);
   // `--abilities` with no list is an error, never "every ability".
-  const before = JSON.parse(wp("spacepress", "identity", "agent", "list", "author")).data.length;
+  const before = first("identity", "agent", "list", "author").length;
   const refused = JSON.parse(wpTry("spacepress", "identity", "agent", "add", "author", `--name=noval-${run}`, "--abilities"));
   assert.equal(refused.error.code, "invalid_command", JSON.stringify(refused));
-  assert.equal(JSON.parse(wp("spacepress", "identity", "agent", "list", "author")).data.length, before, "no password was created");
+  assert.equal(first("identity", "agent", "list", "author").length, before, "no password was created");
 });
 
 test("a scoped password signs in only where its scope is enforced", async () => {

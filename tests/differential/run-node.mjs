@@ -5,7 +5,7 @@
 import { register } from "node:module";
 import { pathToFileURL } from "node:url";
 register(new URL("./resolve-spacepress.mjs", import.meta.url));
-const { once, transaction } = await import("./spacepress-shim.mjs");
+const { transaction } = await import("./spacepress-shim.mjs");
 const mod = await import(pathToFileURL(process.argv[2]).href);
 // Kinds and actions register by export name, as the compiler reads them (docs/spec/spec.md §1.1).
 const exported = (what) => Object.fromEntries(Object.entries(mod).filter(([, v]) => v?.$first === what));
@@ -17,15 +17,15 @@ const run = async (name, fn) => {
     out[name] = { error: e.message };
   }
 };
-const hookCtx = { user: null, once };
+// The shim's callable action passes its handler the hook ctx { user: null, once }.
 for (const [name, a] of Object.entries(exported("action"))) {
-  await run(name, () => transaction(() => a.handler(hookCtx, {})));
+  await run(name, () => transaction(() => a({})));
 }
 function* columns(fields, prefix = [], dataPath = []) {
   for (const [name, b] of Object.entries(fields)) {
     const key = [...prefix, name], path = [...dataPath, name];
-    yield { col: key.join("."), b, path };
     const meta = b.$meta;
+    yield { col: key.join("."), meta, path };
     if (meta.fields) yield* columns(meta.fields, key, meta.kind === "repeater" ? [...path, 0] : path);
     for (const [layout, children] of Object.entries(meta.layouts ?? {})) yield* columns(children, [...key, layout], [...path, 0]);
   }
@@ -37,14 +37,14 @@ for (const [name, c] of Object.entries(exported("kind"))) {
       await run(`access:${name}:${op}:${i}`, () => rule({ ...ctx, op }));
     }
   }
-  for (const { col, b, path } of columns(c.cols)) {
-    for (const [op, rule] of Object.entries(b.$meta?.access ?? {})) {
+  for (const { col, meta, path } of columns(c.cols)) {
+    for (const [op, rule] of Object.entries(meta.access ?? {})) {
       if (typeof rule !== "function") continue;
       for (const [i, ctx] of (mod.FIELD_CTXS ?? []).entries()) {
         await run(`field:${name}:${col}:${op}:${i}`, () => rule({ ...ctx, op }));
       }
     }
-    const v = b.$meta?.validate;
+    const v = meta.validate;
     if (!v) continue;
     for (const [i, value] of (mod.VALIDATE_VALUES?.[`${name}.${col}`] ?? []).entries()) {
       await run(`validate:${name}:${col}:${i}`, () => {
@@ -58,4 +58,6 @@ for (const [name, c] of Object.entries(exported("kind"))) {
   }
 }
 if (Object.keys(out).length === 0) throw new Error("differential oracle executed no cases");
-process.stdout.write(JSON.stringify({ schema: "spacepress-differential", version: 1, complete: true, cases: out }));
+// The fake ctxs and values the cases ran with, so the PHP half can call with the same ones.
+const fixtures = { ctxs: mod.ACCESS_CTXS, fctxs: mod.FIELD_CTXS ?? [], values: mod.VALIDATE_VALUES, vctx: mod.VALIDATE_CTX };
+process.stdout.write(JSON.stringify({ schema: "spacepress-differential", version: 1, complete: true, cases: out, fixtures }));

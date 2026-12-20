@@ -25,11 +25,6 @@ $site = wpSite(
 			'secret' => "<?php define('APPROUTER_HOOK_SECRET', 'hook-secret');",
 			'host'   => <<<'PHP'
 <?php
-// Let the request reach the application's 30-second lock deadline on PHP builds
-// whose own request timeout includes time spent sleeping.
-if (PHP_SAPI === 'cli-server' && ($_SERVER['REQUEST_URI'] ?? '') === '/news/') {
-    set_time_limit(60);
-}
 add_action('sp_purge_urls', static function (array $paths): void {
     $seen = get_option('test_purges', []);
     $seen[] = $paths;
@@ -43,30 +38,9 @@ $site->actAs( null );
 $site->startServer();
 $url = $site->url();
 
+// Long enough to see a request out-wait the application's 30-second lock deadline.
 function fetch( string $url, array $headers = array() ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 120,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$text = (string) curl_exec( $ch );
-	return array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'headers' => $out,
-		'body'    => $text,
-	);
+	return wpHttp( $url, headers: $headers, timeout: 120 );
 }
 
 /** The router region's contents, the document title and the headers that matter. */
@@ -90,23 +64,9 @@ function page( array $r ): array {
 $sessions = array();
 $session  = static function ( string $user, ?string $action = null ) use ( $site, &$sessions ): string {
 	$id                  = $site->userId( $user );
-	$sessions[ $user ] ??= ( static function () use ( $id ): array {
-		$expires = time() + 3600;
-		$token   = WP_Session_Tokens::get_instance( $id )->create( $expires );
-		return array( $token, wp_generate_auth_cookie( $id, $expires, 'logged_in', $token ) );
-	} )();
-	[, $value]           = $sessions[ $user ];
-	if ( null === $action ) {
-		return 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $value );
-	}
-	$_COOKIE[ LOGGED_IN_COOKIE ] = $value;
-	wp_set_current_user( $id );
-	$nonce = wp_create_nonce( $action );
-	wp_set_current_user( 0 );
-	unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
-	return $nonce;
+	$sessions[ $user ] ??= wpLoginCookie( $id );
+	return null === $action ? wpCookieHeader( $sessions[ $user ] ) : wpNonce( $id, $sessions[ $user ], $action );
 };
-$cookie   = static fn ( string $user ): string => $session( $user );
 /** The stored Page of a route, read fresh (the server process writes it). */
 $stored = static function ( string $route ): ?array {
 	wp_cache_flush();
@@ -162,25 +122,26 @@ $out = array();
 // ---- the first build: each page.md is a Page, rendered inside the route's layouts.
 $out['guide']           = page( fetch( "$url/guide/" ) );
 $out['guide stored']    = $stored( '/guide' );
-$out['guide twin']      = array( fetch( "$url/guide.md" )['status'], fetch( "$url/guide.md" )['body'], fetch( "$url/guide.md" )['headers']['content-type'][0] ?? null );
-$out['guide twin link'] = null !== $out['guide twin'] ? ( fetch( "$url/guide/" )['headers']['link'] ?? array() ) : array();
+$twin                   = fetch( "$url/guide.md" );
+$out['guide twin']      = array( $twin['status'], $twin['body'], $twin['headers']['content-type'][0] ?? null );
+$out['guide twin link'] = fetch( "$url/guide/" )['headers']['link'] ?? array();
 $out['colophon']        = page( fetch( "$url/colophon/" ) );
 $out['colophon stored'] = $stored( '/colophon' );
 // A draft: the Page exists for its editors, and no anonymous surface shows it.
 $out['hidden']               = page( fetch( "$url/hidden/" ) );
 $out['hidden stored']        = $stored( '/hidden' );
-$out['hidden as editor']     = page( fetch( "$url/hidden/", array( $cookie( 'chief' ) ) ) );
-$out['hidden as subscriber'] = page( fetch( "$url/hidden/", array( $cookie( 'reader' ) ) ) )['status'];
+$out['hidden as editor']     = page( fetch( "$url/hidden/", array( $session( 'chief' ) ) ) );
+$out['hidden as subscriber'] = page( fetch( "$url/hidden/", array( $session( 'reader' ) ) ) )['status'];
 $out['hidden twin']          = fetch( "$url/hidden.md" )['status'];
 // The bare spelling of a draft page.md is the same 404, not a redirect that says it exists.
 $out['hidden bare']           = fetch( "$url/hidden" )['status'];
-$out['hidden twin as editor'] = fetch( "$url/hidden.md", array( $cookie( 'chief' ) ) )['status'];
+$out['hidden twin as editor'] = fetch( "$url/hidden.md", array( $session( 'chief' ) ) )['status'];
 // A page under a layout guard: stored private, shown to whoever the guard admits.
 $terms                   = fetch( "$url/account/terms/" );
 $out['terms anonymous']  = array( $terms['status'], str_contains( $terms['headers']['location'][0] ?? '', 'wp-login.php' ) );
-$out['terms subscriber'] = page( fetch( "$url/account/terms/", array( $cookie( 'reader' ) ) ) );
+$out['terms subscriber'] = page( fetch( "$url/account/terms/", array( $session( 'reader' ) ) ) );
 $out['terms stored']     = $stored( '/account/terms' );
-$out['terms twin']       = fetch( "$url/account/terms.md", array( $cookie( 'reader' ) ) )['status'];
+$out['terms twin']       = fetch( "$url/account/terms.md", array( $session( 'reader' ) ) )['status'];
 $leaks                   = $public();
 $out['leaks']            = array_values( array_filter( array( 'launch is on the ninth', 'Unannounced', 'Not for visitors yet', 'house rules', 'Member terms' ), static fn ( string $needle ): bool => str_contains( $leaks, $needle ) ) );
 $out['llms']             = fetch( "$url/llms.txt" )['body'];
@@ -227,8 +188,8 @@ update_option( 'sp_approuter_content', $legacy );
 \SpacePress\Wp\ContentPages::install();
 $out['upgrade source'] = $initial_hash && $initial_hash === ( get_option( 'sp_approuter_content' )['pages']['/guide']['sourceHash'] ?? null );
 
-$history = static function ( ?string $user = 'chief', int $after = 0 ) use ( $url, $session, $cookie ): array|int {
-	$headers  = null === $user ? array() : array( $cookie( $user ), 'X-WP-Nonce: ' . $session( $user, 'wp_rest' ) );
+$history = static function ( ?string $user = 'chief', int $after = 0 ) use ( $url, $session ): array|int {
+	$headers  = null === $user ? array() : array( $session( $user ), 'X-WP-Nonce: ' . $session( $user, 'wp_rest' ) );
 	$response = fetch( "$url/wp-json/spacepress/v1/sync/pages/history?after=$after", $headers );
 	return json_decode( $response['body'], true )['data'] ?? $response['status'];
 };
@@ -330,8 +291,8 @@ wp_create_post_autosave(
 );
 $site->actAs( null );
 $preview                      = "$url/guide/?preview=true&preview_id=$guide&preview_nonce=";
-$out['preview as editor']     = page( fetch( $preview . $session( 'chief', 'post_preview_' . $guide ), array( $cookie( 'chief' ) ) ) );
-$out['preview without nonce'] = fetch( $preview . 'nope', array( $cookie( 'chief' ) ) );
+$out['preview as editor']     = page( fetch( $preview . $session( 'chief', 'post_preview_' . $guide ), array( $session( 'chief' ) ) ) );
+$out['preview without nonce'] = fetch( $preview . 'nope', array( $session( 'chief' ) ) );
 $out['preview anonymous']     = fetch( $preview . $session( 'chief', 'post_preview_' . $guide ) );
 foreach ( array( 'preview without nonce', 'preview anonymous' ) as $key ) {
 	$out[ $key ] = array( $out[ $key ]['status'], str_contains( $out[ $key ]['body'], 'Not saved yet.' ) );
@@ -438,7 +399,7 @@ $out['third guide'] = array( page( fetch( "$url/guide/" ) )['status'], fetch( "$
 // The editor's text is still the Page's; only its status followed the file.
 $out['third guide stored']        = $stored( '/guide' );
 $out['third colophon anonymous']  = fetch( "$url/account/colophon/" )['status'];
-$out['third colophon subscriber'] = page( fetch( "$url/account/colophon/", array( $cookie( 'reader' ) ) ) );
+$out['third colophon subscriber'] = page( fetch( "$url/account/colophon/", array( $session( 'reader' ) ) ) );
 $out['third colophon stored']     = $stored( '/account/colophon' );
 // The route moved, so its Page is a new one; the old one stays where WordPress has it.
 $out['third old colophon'] = $stored( '/colophon' );
@@ -455,7 +416,7 @@ $edit(
 	)
 );
 wp_cache_flush();
-$export = fetch( "$url/wp-json/spacepress/v1/sync/pages/export", array( $cookie( 'chief' ), 'X-WP-Nonce: ' . $session( 'chief', 'wp_rest' ) ) );
+$export = fetch( "$url/wp-json/spacepress/v1/sync/pages/export", array( $session( 'chief' ), 'X-WP-Nonce: ' . $session( 'chief', 'wp_rest' ) ) );
 $out['published draft'] = json_decode( $export['body'], true )['data']['records'] ?? $export['status'];
 $out['third record'] = get_option( 'sp_approuter_content' )['pages']['/guide']['status'] ?? null;
 $install( $argv[4] );

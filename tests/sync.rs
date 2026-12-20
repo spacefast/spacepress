@@ -11,6 +11,10 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
+use spacepress::wp_plugins::digest;
+
+mod common;
+
 const CONFIG: &str = r#"import { collection, defineConfig, f, table } from "spacepress";
 
 const people = table({
@@ -139,13 +143,11 @@ impl Site {
     }
 
     fn call(&self, method: &str, path: &str, body: Option<serde_json::Value>) -> (u16, serde_json::Value) {
-        http_call(self.port, &self.token, method, path, body)
+        self.as_user(&self.token).call(method, path, body)
     }
 
     fn rows(&self, collection: &str) -> Vec<serde_json::Value> {
-        let (s, out) = self.call("GET", &format!("/{collection}?limit=200&orderBy=id"), None);
-        assert_eq!(s, 200, "{out}");
-        out["data"].as_array().unwrap().clone()
+        self.as_user(&self.token).rows(collection)
     }
 
     /// The same site as another user: the calls go to the same server with that credential.
@@ -188,9 +190,12 @@ impl SiteAs {
     }
 
     fn rows(&self, collection: &str) -> Vec<serde_json::Value> {
-        let (s, out) = self.call("GET", &format!("/{collection}?limit=200&orderBy=id"), None);
+        let (s, mut out) = self.call("GET", &format!("/{collection}?limit=200&orderBy=id"), None);
         assert_eq!(s, 200, "{out}");
-        out["data"].as_array().unwrap().clone()
+        match out["data"].take() {
+            serde_json::Value::Array(rows) => rows,
+            other => panic!("{other}"),
+        }
     }
 }
 
@@ -201,10 +206,16 @@ fn http_call(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> (u16, serde_json::Value) {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let body = body.map(|b| b.to_string()).unwrap_or_default();
+    let (status, json) = raw_call(port, token, method, &format!("/wp-json/spacepress/v1{path}"), &body);
+    (status, serde_json::from_str(&json).unwrap_or(serde_json::Value::Null))
+}
+
+/// One HTTP/1.1 request to the served site with Basic auth: the status and the response body.
+fn raw_call(port: u16, token: &str, method: &str, path: &str, body: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let request = format!(
-        "{method} /wp-json/spacepress/v1{path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAuthorization: Basic {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAuthorization: Basic {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         base64(token.as_bytes()),
         body.len()
     );
@@ -212,8 +223,8 @@ fn http_call(
     let mut raw = String::new();
     s.read_to_string(&mut raw).unwrap();
     let status = raw[9..12].parse().unwrap();
-    let json = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
-    (status, serde_json::from_str(json).unwrap_or(serde_json::Value::Null))
+    let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    (status, body.to_string())
 }
 
 fn root() -> PathBuf {
@@ -251,15 +262,11 @@ fn git(project: &Path, args: &[&str]) -> String {
 }
 
 fn setup() -> (PathBuf, Site) {
-    setup_with(&[])
+    setup_config(CONFIG, &[])
 }
 
-/// `setup()`, with `env` in the served site's environment (its `php -S` reads it).
-fn setup_with(env: &[(&str, &str)]) -> (PathBuf, Site) {
-    setup_config(CONFIG, env)
-}
-
-/// `setup_with()`, for a project whose config is `config`.
+/// `setup()`, for a project whose config is `config`, with `env` in the served site's environment
+/// (its `php -S` reads it).
 fn setup_config(config: &str, env: &[(&str, &str)]) -> (PathBuf, Site) {
     setup_page(config, env, None)
 }
@@ -284,14 +291,26 @@ fn setup_page(config: &str, env: &[(&str, &str)], page: Option<&str>) -> (PathBu
     .unwrap();
     let out = first().arg("build").arg(&project).output().unwrap();
     assert!(out.status.success(), "build: {}", String::from_utf8_lossy(&out.stderr));
-    // A fresh WordPress on SQLite with the built plugins active, served by php -S: one JSON line with
-    // its url and the users' application passwords, then it serves until it's told to stop.
+    let site = serve(
+        &project.join("sp/dist/wp-content"),
+        &["ed=editor", "au=author", "root=admin"],
+        env,
+    );
+    git_start(&project);
+    (project, site)
+}
+
+/// A fresh WordPress on SQLite with the built plugins in `content` active, served by php -S with
+/// `env` in its environment: it prints one JSON line with its url and the users' application
+/// passwords, then serves until it's told to stop. The editor is `ed`; `au` and `root` (an author
+/// and an admin) are empty unless `users` names them.
+fn serve(content: &Path, users: &[&str], env: &[(&str, &str)]) -> Site {
     let mut child = Command::new("php")
         .args(["-d", "memory_limit=512M"])
         .arg(root().join("tests/php/wp.php"))
         .arg("serve")
-        .arg(project.join("sp/dist/wp-content"))
-        .args(["ed=editor", "au=author", "root=admin"])
+        .arg(content)
+        .args(users)
         .envs(env.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -302,7 +321,12 @@ fn setup_page(config: &str, env: &[(&str, &str)], page: Option<&str>) -> (PathBu
         .read_line(&mut line)
         .expect("the served site's description");
     let served: serde_json::Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("serve: {line}"));
-    let credential = |name: &str| served["users"][name]["appPassword"].as_str().unwrap().to_string();
+    let credential = |name: &str| {
+        served["users"][name]["appPassword"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
     let port: u16 = served["url"]
         .as_str()
         .unwrap()
@@ -311,30 +335,23 @@ fn setup_page(config: &str, env: &[(&str, &str)], page: Option<&str>) -> (PathBu
         .unwrap()
         .parse()
         .unwrap();
-    let site = Site {
+    Site {
         child,
         port,
         dir: PathBuf::from(served["dir"].as_str().unwrap()),
-        token: credential("ed"),
+        token: served["users"]["ed"]["appPassword"]
+            .as_str()
+            .expect("an editor")
+            .to_string(),
         author: credential("au"),
         admin: credential("root"),
-    };
-    git(&project, &["init", "-q"]);
-    git(
-        &project,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.test",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "start",
-        ],
-    );
-    (project, site)
+    }
+}
+
+/// A git repository at `project` with one empty commit.
+fn git_start(project: &Path) {
+    git(project, &["init", "-q"]);
+    git_as_person(project, &["commit", "-q", "--allow-empty", "-m", "start"]);
 }
 
 fn sync(project: &Path, site: &Site, extra: &[&str]) -> Output {
@@ -353,14 +370,17 @@ fn sync(project: &Path, site: &Site, extra: &[&str]) -> Output {
 }
 
 fn data(out: &Output) -> serde_json::Value {
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+    let mut json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
         panic!(
             "stdout {} stderr {}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         )
     });
-    json.get("data").cloned().unwrap_or_else(|| panic!("{json}"))
+    match json.get_mut("data") {
+        Some(data) => data.take(),
+        None => panic!("{json}"),
+    }
 }
 
 fn read(project: &Path, rel: &str) -> String {
@@ -1170,7 +1190,7 @@ fn proxy_with_outage(
                     break;
                 }
             }
-            let head = String::from_utf8_lossy(&request).to_string();
+            let head = String::from_utf8_lossy(&request).into_owned();
             // `trigger` is a path (matched on POST), or "GET <path prefix>".
             let hit = match trigger.strip_prefix("GET ") {
                 Some(prefix) => head.starts_with(&format!("GET {prefix}")),
@@ -1180,7 +1200,7 @@ fn proxy_with_outage(
                 act();
             }
             // Forward as one write with Connection: close, and relay the answer.
-            let text = String::from_utf8_lossy(&request).replace("Connection: keep-alive", "Connection: close");
+            let text = head.replace("Connection: keep-alive", "Connection: close");
             let text = if text.to_ascii_lowercase().contains("\r\nconnection:") {
                 text
             } else {
@@ -1760,8 +1780,9 @@ fn a_conflict_draft_is_never_rewritten_and_a_kept_draft_resolves_again() {
     .unwrap();
     assert_eq!(sync(&project, &site, &["--only", "notes"]).status.code(), Some(0));
     let file = project.join("content/notes/n.md");
-    let id = site.rows("notes")[0]["id"].as_i64().unwrap();
-    let uid = site.rows("notes")[0]["uid"].as_str().unwrap().to_string();
+    let note = site.rows("notes").remove(0);
+    let id = note["id"].as_i64().unwrap();
+    let uid = note["uid"].as_str().unwrap().to_string();
     std::fs::write(
         &file,
         std::fs::read_to_string(&file)
@@ -1852,8 +1873,9 @@ fn a_draft_that_lost_its_header_gets_it_back_and_resolves() {
     .unwrap();
     assert_eq!(sync(&project, &site, &["--only", "notes"]).status.code(), Some(0));
     let file = project.join("content/notes/n.md");
-    let id = site.rows("notes")[0]["id"].as_i64().unwrap();
-    let uid = site.rows("notes")[0]["uid"].as_str().unwrap().to_string();
+    let note = site.rows("notes").remove(0);
+    let id = note["id"].as_i64().unwrap();
+    let uid = note["uid"].as_str().unwrap().to_string();
     std::fs::write(
         &file,
         std::fs::read_to_string(&file)
@@ -2218,8 +2240,9 @@ fn a_file_edited_while_resolve_deletes_it_is_kept() {
     .unwrap();
     assert_eq!(sync(&project, &site, &["--only", "notes"]).status.code(), Some(0));
     let file = project.join("content/notes/n.md");
-    let id = site.rows("notes")[0]["id"].as_i64().unwrap();
-    let uid = site.rows("notes")[0]["uid"].as_str().unwrap().to_string();
+    let note = site.rows("notes").remove(0);
+    let id = note["id"].as_i64().unwrap();
+    let uid = note["uid"].as_str().unwrap().to_string();
     // An edit/edit conflict, resolved as a deletion; the file is edited while the trash request runs.
     std::fs::write(
         &file,
@@ -3038,7 +3061,7 @@ fn sync_pr_opens_one_pull_request_with_the_sites_changes_and_keeps_it_up_to_date
 fn astro_content_collections_are_synced_kinds() {
     let project = std::env::temp_dir().join(format!("spacepress-astro-content-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&project);
-    copy_dir(&root().join("tests/fixtures/astro-content"), &project);
+    common::copy_tree(&root().join("tests/fixtures/astro-content"), &project, &[]);
     let out = first().arg("build").arg(&project).output().unwrap();
     assert!(out.status.success(), "build: {}", String::from_utf8_lossy(&out.stderr));
     let db = std::fs::read_to_string(project.join("sp/_generated/db.d.ts")).unwrap();
@@ -3047,53 +3070,9 @@ fn astro_content_collections_are_synced_kinds() {
         "{db}"
     );
 
-    let mut child = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(root().join("tests/php/wp.php"))
-        .arg("serve")
-        .arg(project.join("sp/dist/wp-content"))
-        .arg("ed=editor")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .expect("php");
-    let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let served: serde_json::Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("serve: {line}"));
-    let token = served["users"]["ed"]["appPassword"].as_str().unwrap().to_string();
-    let port: u16 = served["url"]
-        .as_str()
-        .unwrap()
-        .rsplit(':')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let site = Site {
-        child,
-        port,
-        dir: PathBuf::from(served["dir"].as_str().unwrap()),
-        token: token.clone(),
-        author: token.clone(),
-        admin: token.clone(),
-    };
-    git(&project, &["init", "-q"]);
-    git(
-        &project,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.test",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "start",
-        ],
-    );
+    let site = serve(&project.join("sp/dist/wp-content"), &["ed=editor"], &[]);
+    let (port, token) = (site.port, site.token.clone());
+    git_start(&project);
 
     let pushed = sync(&project, &site, &[]);
     assert_eq!(
@@ -3273,7 +3252,7 @@ fn astro_content_fields_first_cant_map_are_build_errors_naming_the_field() {
         ),
     ] {
         let _ = std::fs::remove_dir_all(&project);
-        copy_dir(&root().join("tests/fixtures/astro-content"), &project);
+        common::copy_tree(&root().join("tests/fixtures/astro-content"), &project, &[]);
         assert!(base.contains(from), "{from}");
         let source = base.replacen(from, to, 1);
         std::fs::write(project.join("src/content.config.ts"), &source).unwrap();
@@ -3296,18 +3275,6 @@ fn astro_content_fields_first_cant_map_are_build_errors_naming_the_field() {
     let _ = std::fs::remove_dir_all(&project);
 }
 
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &to.join(entry.file_name()));
-        } else {
-            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
-        }
-    }
-}
-
 /// The loop end to end, with nothing real but WordPress: an edit saved in wp-admin (core's REST
 /// route, as the block editor saves) sends the site's debounced `repository_dispatch`; the run the
 /// workflow starts for it (`spacepress sync --pr`) puts the edit on the sync pull request's branch; a
@@ -3315,12 +3282,15 @@ fn copy_dir(from: &Path, to: &Path) {
 #[test]
 fn an_edit_in_wp_admin_reaches_a_pull_request_and_a_merged_file_reaches_the_site() {
     let (api, github) = fake_github("acme/docs");
-    let (project, site) = setup_with(&[
-        ("SP_GITHUB_REPOSITORY", "acme/docs"),
-        ("SP_GITHUB_DISPATCH_TOKEN", "dispatch-token"),
-        ("SP_GITHUB_API_URL", api.as_str()),
-        ("SP_GITHUB_DISPATCH_WINDOW", "0"),
-    ]);
+    let (project, site) = setup_config(
+        CONFIG,
+        &[
+            ("SP_GITHUB_REPOSITORY", "acme/docs"),
+            ("SP_GITHUB_DISPATCH_TOKEN", "dispatch-token"),
+            ("SP_GITHUB_API_URL", api.as_str()),
+            ("SP_GITHUB_DISPATCH_WINDOW", "0"),
+        ],
+    );
     // Let only the fake GitHub server receive the background job's dispatch.
     std::fs::copy(
         root().join("tests/wp/mu-plugins/webhook-receiver.php"),
@@ -3524,18 +3494,13 @@ fn an_edit_in_wp_admin_reaches_a_pull_request_and_a_merged_file_reaches_the_site
 
 /// A call to one of WordPress core's REST routes (`/wp-json<path>`) as the editor.
 fn core_call(site: &Site, method: &str, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
-    let mut s = TcpStream::connect(("127.0.0.1", site.port)).unwrap();
-    let body = body.to_string();
-    let request = format!(
-        "{method} /wp-json{path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAuthorization: Basic {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        base64(site.token.as_bytes()),
-        body.len()
+    let (status, json) = raw_call(
+        site.port,
+        &site.token,
+        method,
+        &format!("/wp-json{path}"),
+        &body.to_string(),
     );
-    s.write_all(request.as_bytes()).unwrap();
-    let mut raw = String::new();
-    s.read_to_string(&mut raw).unwrap();
-    let status = raw[9..12].parse().unwrap();
-    let json = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
     let json = json.find('{').map_or("", |i| &json[i..]);
     (status, serde_json::from_str(json).unwrap_or(serde_json::Value::Null))
 }
@@ -3679,8 +3644,7 @@ fn root_files_and_skill_folders_sync_both_ways_and_publish_public_skills() {
     let id = skills[0]["id"].as_i64().unwrap();
     let mut files = skills[0]["files"].clone();
     let readme = "Read me.\n";
-    files["README.md"] =
-        serde_json::json!({"sha256": sha256_hex(readme.as_bytes()), "size": readme.len(), "text": readme});
+    files["README.md"] = serde_json::json!({"sha256": digest(readme.as_bytes()), "size": readme.len(), "text": readme});
     let (s, body) = site.call(
         "PATCH",
         &format!("/skills/{id}"),
@@ -3756,7 +3720,7 @@ fn root_files_and_skill_folders_sync_both_ways_and_publish_public_skills() {
         &format!("/.well-known/agent-skills/{}", entries[0]["url"].as_str().unwrap()),
     );
     assert_eq!(s, 200);
-    assert_eq!(entries[0]["digest"], format!("sha256:{}", sha256_hex(&zip)));
+    assert_eq!(entries[0]["digest"], format!("sha256:{}", digest(&zip)));
     // The archive is the skill folder itself: `SKILL.md` and its companions at the root.
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&zip)).unwrap();
     let names: Vec<String> = (0..archive.len())
@@ -3917,7 +3881,7 @@ fn one_named_file_cannot_represent_two_records() {
 #[test]
 fn a_bundle_pull_checks_the_entry_and_finishes_an_interrupted_deletion() {
     let (project, site) = setup_config(KNOWLEDGE, &[]);
-    let file = serde_json::json!({"sha256": sha256_hex(b"sample"), "size":6, "text":"sample"});
+    let file = serde_json::json!({"sha256": digest(b"sample"), "size":6, "text":"sample"});
     let (status, response) = site.call(
         "POST",
         "/skills",
@@ -3961,7 +3925,7 @@ fn a_bundle_pull_checks_the_entry_and_finishes_an_interrupted_deletion() {
 #[test]
 fn public_skill_requests_render_only_the_requested_visible_content() {
     let (project, site) = setup_config(KNOWLEDGE, &[]);
-    let neg = serde_json::json!({"sha256": sha256_hex(b"minus-one"), "size": 9, "text": "minus-one"});
+    let neg = serde_json::json!({"sha256": digest(b"minus-one"), "size": 9, "text": "minus-one"});
     for (title, slug, files) in [
         ("Numeric", "123", Some(serde_json::json!({"-1": neg}))),
         ("Another", "another", None),
@@ -4018,7 +3982,7 @@ fn skills_with_an_unreadable_body_are_absent_from_public_resources() {
         "POST",
         "/skills",
         Some(serde_json::json!({
-            "title":"Sample", "body":"Private draft", "files":{"a.txt":{"text":"a","size":1,"sha256":sha256_hex(b"a")}}
+            "title":"Sample", "body":"Private draft", "files":{"a.txt":{"text":"a","size":1,"sha256":digest(b"a")}}
         })),
     );
     assert_eq!(status, 201, "{response}");
@@ -4089,7 +4053,7 @@ fn signed_in_skill_requests_render_as_a_signed_out_visitor() {
         Some(serde_json::json!({
             "title": "Sample",
             "body": "Public body",
-            "files": {"a.txt": {"text": "a", "size": 1, "sha256": sha256_hex(b"a")}}
+            "files": {"a.txt": {"text": "a", "size": 1, "sha256": digest(b"a")}}
         })),
     );
     assert_eq!(status, 201, "{response}");
@@ -4151,7 +4115,7 @@ fn a_markdown_export_lists_only_public_pages_with_digests() {
     assert!(!text.contains("Unfinished") && !text.contains("Draft."), "{text}");
     for page in export["pages"].as_array().unwrap() {
         let markdown = page["markdown"].as_str().unwrap();
-        assert_eq!(page["sha256"], sha256_hex(markdown.as_bytes()));
+        assert_eq!(page["sha256"], digest(markdown.as_bytes()));
     }
     let _ = std::fs::remove_dir_all(&project);
 }
@@ -4240,37 +4204,7 @@ export default defineConfig({ name: "slugrefs", seed: true });
     );
 
     // Boot WordPress on SQLite and verify the compiled seed lands cleanly on the site.
-    let mut child = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(root().join("tests/php/wp.php"))
-        .arg("serve")
-        .arg(project.join("sp/dist/wp-content"))
-        .args(["ed=editor"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .expect("php");
-    let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .expect("served site");
-    let served: serde_json::Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("serve: {line}"));
-    let port: u16 = served["url"]
-        .as_str()
-        .unwrap()
-        .rsplit(':')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let site = Site {
-        child,
-        port,
-        dir: PathBuf::from(served["dir"].as_str().unwrap()),
-        token: served["users"]["ed"]["appPassword"].as_str().unwrap().to_string(),
-        author: String::new(),
-        admin: String::new(),
-    };
+    let site = serve(&project.join("sp/dist/wp-content"), &["ed=editor"], &[]);
 
     let authors = site.rows("authors");
     let ada_id = authors.iter().find(|r| r["slug"] == "ada").expect("ada")["id"].clone();
@@ -4287,11 +4221,6 @@ export default defineConfig({ name: "slugrefs", seed: true });
         articles[0]["website"], "https://example.com/2025–2026/café",
         "{articles:?}"
     );
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[test]
@@ -4312,10 +4241,10 @@ fn editor_changes_to_app_pages_are_checked_before_push_and_pulled_without_overwr
     let schema = site.call("GET", "", None).1;
     assert_eq!(schema["data"]["pageSync"], true);
     let site_id = schema["data"]["site"]["id"].as_str().unwrap();
-    let key = sha256_hex(format!("{site_id}\napp/guide/page.md").as_bytes());
+    let key = digest(format!("{site_id}\napp/guide/page.md").as_bytes());
     let marker = project.join(".sp/page-bases").join(format!("{key}.sha256"));
     let receipt = |base: &str, content: &str| {
-        sha256_hex(format!("{}\n{}", sha256_hex(base.as_bytes()), sha256_hex(content.as_bytes())).as_bytes())
+        digest(format!("{}\n{}", digest(base.as_bytes()), digest(content.as_bytes())).as_bytes())
     };
     let id = site
         .rows("pages")

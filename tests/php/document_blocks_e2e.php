@@ -152,22 +152,7 @@ update_post_meta(
 $site->actAs( null );
 $site->startServer();
 
-$fetch = static function ( string $path ) use ( $site ): array {
-	$ch = curl_init( $site->url() . $path );
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 60,
-		)
-	);
-	$body   = (string) curl_exec( $ch );
-	$status = (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
-	return array(
-		'status' => $status,
-		'body'   => $body,
-	);
-};
+$fetch = static fn ( string $path ): array => array_diff_key( wpHttp( $site->url() . $path, timeout: 60 ), array( 'headers' => 1 ) );
 
 echo wp_json_encode(
 	array(

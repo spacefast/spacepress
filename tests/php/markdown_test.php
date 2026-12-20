@@ -597,7 +597,8 @@ check( 'the twin never varies on Accept: it is its own URL', ! isset( $twin['hea
 eq( 'the twin is the same whatever Accept says', fetch( "$url/hello-world.md", headers: array( 'Accept: text/html' ) )['body'], $twin['body'] );
 eq( 'a trailing slash form has the same twin', fetch( "$url/hello-world/.md" )['status'], 404 );
 eq( 'a page\'s twin', fetch( "$url/about.md" )['body'], "# About\n\nAbout this site.\n" );
-eq( 'HEAD answers headers only', array( fetch( "$url/hello-world.md", 'HEAD' )['status'], fetch( "$url/hello-world.md", 'HEAD' )['body'] ), array( 200, '' ) );
+$head_twin = fetch( "$url/hello-world.md", 'HEAD' );
+eq( 'HEAD answers headers only', array( $head_twin['status'], $head_twin['body'] ), array( 200, '' ) );
 
 $html = fetch( "$url/hello-world/" );
 eq(
@@ -850,7 +851,7 @@ foreach ( $hidden as $how => [$id, $slug, $marker] ) {
 		check( "$how stays hidden in $where", ! str_contains( $body, $marker ) && ! str_contains( $body, '[members]' ), $body );
 	}
 	$visible = isset( $meta[ $how ] ) && 'paywalled' === $meta[ $how ] ? 'Subscribe to read.' : 'Public intro.';
-	check( "$how: the twin shows what WordPress shows ($visible)", str_contains( fetch( "$url/$slug.md" )['body'], $visible ) && str_contains( $rendered, $visible ), array( fetch( "$url/$slug.md" )['body'], $rendered ) );
+	check( "$how: the twin shows what WordPress shows ($visible)", str_contains( $surfaces['its twin'], $visible ) && str_contains( $rendered, $visible ), array( $surfaces['its twin'], $rendered ) );
 }
 $surfaces = array( 'the blog index twin' => fetch( "$url/index.md?s=public+intro" )['body'] );
 check( 'the listing summary is the rendered text', (bool) preg_match( '#\[Members \d+\]\(' . preg_quote( $url, '#' ) . '/members-\d+\.md\): Public intro\.\n#', $surfaces['the blog index twin'] ), $surfaces['the blog index twin'] );
@@ -862,7 +863,8 @@ wp_update_post(
 	)
 );
 wp_set_current_user( 0 );
-check( 'a hand-written excerpt is plain text, a spelled tag kept inert', str_contains( fetch( "$url/llms.txt" )['body'], '): Hand &lt;i> excerpt.' ), fetch( "$url/llms.txt" )['body'] );
+$llms_now = fetch( "$url/llms.txt" )['body'];
+check( 'a hand-written excerpt is plain text, a spelled tag kept inert', str_contains( $llms_now, '): Hand &lt;i> excerpt.' ), $llms_now );
 
 // ?format=md on core item routes: the item as post(), after core's own permission check.
 $rest = fetch( "$url/wp-json/wp/v2/posts/$hello?format=md" );
@@ -875,7 +877,8 @@ file_put_contents( "$site->content/mu-plugins/count-content.php", '<?php add_fil
 eq( '?format=md runs the_content once', fetch( "$url/wp-json/wp/v2/posts/$hello?format=md" )['headers']['x-content-runs'] ?? null, array( '1' ) );
 unlink( "$site->content/mu-plugins/count-content.php" );
 eq( 'the same route without format is still JSON', str_starts_with( fetch( "$url/wp-json/wp/v2/posts/$hello" )['headers']['content-type'][0] ?? '', 'application/json' ), true );
-eq( 'core\'s permission check decides: a draft is still 401 JSON', array( fetch( "$url/wp-json/wp/v2/posts/$draft?format=md" )['status'], str_starts_with( fetch( "$url/wp-json/wp/v2/posts/$draft?format=md" )['headers']['content-type'][0] ?? '', 'application/json' ) ), array( 401, true ) );
+$draft_rest = fetch( "$url/wp-json/wp/v2/posts/$draft?format=md" );
+eq( 'core\'s permission check decides: a draft is still 401 JSON', array( $draft_rest['status'], str_starts_with( $draft_rest['headers']['content-type'][0] ?? '', 'application/json' ) ), array( 401, true ) );
 $note_rest = fetch( "$url/wp-json/wp/v2/sp_notes/$note?format=md" );
 eq( 'a SpacePress collection row answers as core and its access rules decide (readable by anyone here)', array( $note_rest['status'], $note_rest['body'] ), array( 200, MarkdownTwins::post( get_post( $note ) ) ) );
 eq( 'a list route is not an item route: JSON', str_starts_with( fetch( "$url/wp-json/wp/v2/posts?format=md" )['headers']['content-type'][0] ?? '', 'application/json' ), true );
@@ -908,7 +911,8 @@ eq( 'a page item route works the same', fetch( "$url/wp-json/wp/v2/pages/$about?
 // A plugin that renders a URL itself (the pages add-on's code Pages) takes the twin away.
 file_put_contents( "$site->content/mu-plugins/own-about.php", '<?php add_filter("sp_markdown_twin", static fn (bool $twin, WP_Post $post): bool => $twin && $post->post_name !== "about", 10, 2);' );
 eq( 'sp_markdown_twin false: no twin and no link', array( fetch( "$url/about.md" )['status'], fetch( "$url/about/" )['headers']['link'] ?? array() ), array( 404, array() ) );
-check( '…and llms.txt links no twin for it', ! str_contains( fetch( "$url/llms.txt" )['body'], '/about.md' ), fetch( "$url/llms.txt" )['body'] );
+$llms_now = fetch( "$url/llms.txt" )['body'];
+check( '…and llms.txt links no twin for it', ! str_contains( $llms_now, '/about.md' ), $llms_now );
 unlink( "$site->content/mu-plugins/own-about.php" );
 // A dynamic block renders as an anonymous visitor, even for a signed-in request.
 wp_set_current_user( 1 );
@@ -920,8 +924,9 @@ wp_update_post(
 );
 wp_set_current_user( 0 );
 $cookie = 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( 1, time() + 3600, 'logged_in' ) );
-eq( 'a signed-in request gets the anonymous twin', fetch( "$url/second-post.md", headers: array( $cookie ) )['body'], fetch( "$url/second-post.md" )['body'] );
-check( 'the anonymous twin shows the log-in link', str_contains( fetch( "$url/second-post.md" )['body'], '[Log in](' ), fetch( "$url/second-post.md" )['body'] );
+$anonymous_twin = fetch( "$url/second-post.md" )['body'];
+eq( 'a signed-in request gets the anonymous twin', fetch( "$url/second-post.md", headers: array( $cookie ) )['body'], $anonymous_twin );
+check( 'the anonymous twin shows the log-in link', str_contains( $anonymous_twin, '[Log in](' ), $anonymous_twin );
 
 $negotiated = fetch( "$url/hello-world/", headers: array( 'Accept: text/markdown', 'X-Test-Engine: 1' ) );
 eq( 'negotiate() answers the twin', array( $negotiated['status'], $negotiated['body'] ), array( 200, $twin['body'] ) );
@@ -971,12 +976,13 @@ eq(
 	array( fetch( "$url/index.md", headers: array( $cookie ) )['body'], fetch( "$url/index.md?s=second", headers: array( $cookie ) )['body'] ),
 	array( fetch( "$url/index.md" )['body'], fetch( "$url/index.md?s=second" )['body'] )
 );
+$conditional_feed = fetch( "$url/feed.md", headers: array( 'If-Modified-Since: ' . gmdate( 'D, d M Y H:i:s', time() + 86400 ) . ' GMT' ) );
 eq(
 	'a feed has no twin, even conditionally',
 	array(
 		fetch( "$url/feed.md" )['status'],
-		fetch( "$url/feed.md", headers: array( 'If-Modified-Since: ' . gmdate( 'D, d M Y H:i:s', time() + 86400 ) . ' GMT' ) )['status'],
-		fetch( "$url/feed.md", headers: array( 'If-Modified-Since: ' . gmdate( 'D, d M Y H:i:s', time() + 86400 ) . ' GMT' ) )['headers']['content-type'] ?? null,
+		$conditional_feed['status'],
+		$conditional_feed['headers']['content-type'] ?? null,
 	),
 	array( 404, 404, array( 'text/markdown; charset=UTF-8' ) )
 );
@@ -992,8 +998,9 @@ $slashed = $insert(
 	)
 );
 wp_set_current_user( 0 );
-eq( 'negotiate() keeps backslashes in query values', fetch( "$url/?s=back%5Cslash", headers: array( 'Accept: text/markdown', 'X-Test-Engine: 1' ) )['body'], fetch( "$url/index.md?s=back%5Cslash" )['body'] );
-check( '…and finds the post', str_contains( fetch( "$url/index.md?s=back%5Cslash" )['body'], '/backslash.md' ), fetch( "$url/index.md?s=back%5Cslash" )['body'] );
+$backslash = fetch( "$url/index.md?s=back%5Cslash" )['body'];
+eq( 'negotiate() keeps backslashes in query values', fetch( "$url/?s=back%5Cslash", headers: array( 'Accept: text/markdown', 'X-Test-Engine: 1' ) )['body'], $backslash );
+check( '…and finds the post', str_contains( $backslash, '/backslash.md' ), $backslash );
 // Servers that set PATH_INFO (index.php/…-style front controllers) are rewritten the same way.
 $reflection           = new ReflectionMethod( MarkdownTwins::class, 'rewrite' );
 $_SERVER['PATH_INFO'] = '/index.md';

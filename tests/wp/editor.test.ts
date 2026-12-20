@@ -4,7 +4,7 @@
 // app's posts hooks (tests/wp/app) record each run as a comment.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { core, http, ok, problem, run, sql, wp, first } from "./env.ts";
+import { core, http, ok, problem, qs, run, sql, wp, wpJson, first } from "./env.ts";
 
 test("a core REST save with acf fields reads back identically through /wp-json/spacepress/v1 and runs the after hooks", async () => {
   const created = await http("POST", core + "/sp_posts", {
@@ -68,7 +68,7 @@ test("a core REST save with acf fields reads back identically through /wp-json/s
   // A core-side status change needs no sync: the next read sees it.
   wp("post", "update", String(id), "--post_status=draft");
   assert.equal((await ok("GET", `/posts/${id}`, { as: "editor" })).status, "draft");
-  const extensionRows = JSON.parse(wp("eval", `
+  const extensionRows = wpJson(`
     $db = \\SpacePress\\Wp\\Plugin::instance()->db();
     wp_set_current_user(get_user_by('login', 'editor')->ID);
     \\SpacePress\\Extensions::onRead(static function (array $rows, string $c): array {
@@ -95,7 +95,7 @@ test("a core REST save with acf fields reads back identically through /wp-json/s
       'where' => ['postId' => ${id}, 'name' => ['in' => ['create', 'update', 'beforeDelete', 'delete']]],
       'columns' => ['name' => true, 'body' => true], 'orderBy' => ['id' => 'asc']
     ]));
-  `));
+  `);
   assert.deepEqual(extensionRows.map((row: { name: string; body: string }) => ({ name: row.name, body: JSON.parse(row.body) })), [
     { name: "create", body: ["Editor extension", "stored before", null] },
     { name: "update", body: ["Editor extension updated", "stored after", "stored before"] },
@@ -120,7 +120,7 @@ test("SpacePress's rules block an editor save with SpacePress's message", async 
   assert.equal(nested.json.data.params.acf, "heading must be at most 80 characters");
   assert.equal(sql("SELECT COUNT(*) AS n FROM wp_posts WHERE post_type = 'sp_posts'")[0].n, before, "nothing was saved");
   // wp-admin's form save validates through acf_validate_value: same message.
-  const form = JSON.parse(wp("eval", `acf_validate_value(str_repeat('x', 301), acf_get_field('field_sp_posts_excerpt'), 'acf[field_sp_posts_excerpt]'); echo wp_json_encode(acf_get_validation_errors());`));
+  const form = wpJson(`acf_validate_value(str_repeat('x', 301), acf_get_field('field_sp_posts_excerpt'), 'acf[field_sp_posts_excerpt]'); echo wp_json_encode(acf_get_validation_errors());`);
   assert.deepEqual(form, [{ input: "acf[field_sp_posts_excerpt]", message: "excerpt must be at most 300 characters" }]);
 });
 
@@ -128,11 +128,11 @@ test("SpacePress's rules block an editor save with SpacePress's message", async 
 // back through SCF's own API. A rule on a sibling SCF can't watch (the core `status`) is settled when
 // the edit form prepares the field for the post being edited.
 test("showIf becomes SCF conditional_logic, including rules on core post columns", () => {
-  const logic = JSON.parse(wp("eval", `echo wp_json_encode(array_map(fn ($k) => acf_get_field($k)['conditional_logic'], [
+  const logic = wpJson(`echo wp_json_encode(array_map(fn ($k) => acf_get_field($k)['conditional_logic'], [
     'plan' => 'field_sp_field_staff_plan', 'discount' => 'field_sp_field_staff_discount',
     'private' => 'field_sp_field_staff_notes_private', 'kind' => 'field_sp_field_staff_kind',
     'postNote' => 'field_sp_field_staff_postNote', 'always' => 'field_sp_field_staff_always',
-  ]));`));
+  ]));`);
   assert.deepEqual(logic, {
     plan: [[{ field: "field_sp_field_staff_kind", operator: "==", value: "pro" }]],
     discount: [
@@ -146,13 +146,13 @@ test("showIf becomes SCF conditional_logic, including rules on core post columns
     always: 0,
   });
   // SCF's own registry of condition types: each emitted operator has one for its trigger field type.
-  const types = JSON.parse(wp("eval", `echo wp_json_encode(array_map(fn ($k) => acf_get_field($k)['type'], ['kind' => 'field_sp_field_staff_kind', 'active' => 'field_sp_field_staff_active', 'public' => 'field_sp_field_staff_notes_public', 'postId' => 'field_sp_field_staff_postId']));`));
+  const types = wpJson(`echo wp_json_encode(array_map(fn ($k) => acf_get_field($k)['type'], ['kind' => 'field_sp_field_staff_kind', 'active' => 'field_sp_field_staff_active', 'public' => 'field_sp_field_staff_notes_public', 'postId' => 'field_sp_field_staff_postId']));`);
   assert.deepEqual(types, { kind: "select", active: "true_false", public: "text", postId: "post_object" });
 
   // headline: showIf({ status: "published", kind: "pro" }) on a published and on a draft post.
   const published = first("insert", "field_staff", JSON.stringify({ name: `Shown ${run}`, kind: "pro" }))[0].id;
   const draft = first("insert", "field_staff", JSON.stringify({ name: `Hidden ${run}`, kind: "pro", status: "draft" }))[0].id;
-  const prepared = (id: number) => JSON.parse(wp("eval", `acf_set_form_data('post_id', ${id}); echo wp_json_encode(acf_prepare_field(acf_get_field('field_sp_field_staff_headline')));`));
+  const prepared = (id: number) => wpJson(`acf_set_form_data('post_id', ${id}); echo wp_json_encode(acf_prepare_field(acf_get_field('field_sp_field_staff_headline')));`);
   assert.deepEqual(prepared(published).conditional_logic, [[{ field: "field_sp_field_staff_kind", operator: "==", value: "pro" }]], "published: only the live kind rule remains");
   assert.equal(prepared(draft), false, "draft: the field is not rendered");
 });
@@ -170,7 +170,7 @@ test("core /wp/v2 saves follow the field access /wp-json/spacepress/v1 enforces"
 });
 
 test("presentation metadata survives native SCF registration with stable nested keys", () => {
-  const result: unknown = JSON.parse(wp("eval", `
+  const result: unknown = wpJson(`
     $schema = \\SpacePress\\Wp\\Plugin::instance()->schema;
     $def = ['type' => 'group', 'ui' => ['label' => 'Search preview'], 'fields' => [
       'summary' => ['type' => 'text', 'ui' => [
@@ -186,7 +186,7 @@ test("presentation metadata survives native SCF registration with stable nested 
       'label' => $child['label'], 'help' => $child['instructions'],
       'placeholder' => $child['placeholder'], 'width' => (int) $child['wrapper']['width']
     ]);
-  `));
+  `);
   assert.deepEqual(result, {
     parentLabel: "Search preview", key: "field_sp_ui_probe_summary", name: "summary",
     label: "Search title", help: "&lt;b&gt;Plain text&lt;/b&gt;", placeholder: "Write a title", width: 50,
@@ -197,7 +197,7 @@ test("editor password writes invalidate visibility and keep relations private", 
   const row = await ok("POST", "/posts", { as: "editor", body: { title: `Password write ${run}`, status: "published" } });
   const id = row.id;
   await ok("POST", "/comments", { as: "editor", body: { postId: id, name: "Visibility", body: "Related" } });
-  const comments = () => ok("GET", `/comments?with=postId&where=${encodeURIComponent(JSON.stringify({ postId: id }))}`, { as: "subscriber" });
+  const comments = () => ok("GET", "/comments" + qs({ with: "postId", where: { postId: id } }), { as: "subscriber" });
   assert.equal((await comments())[0].postId.id, id);
   const protectedPost = await http("POST", `${core}/sp_posts/${id}`, { as: "editor", body: { password: "editor-secret" } });
   assert.equal(protectedPost.status, 200);

@@ -18,36 +18,12 @@ $site = wpSite( 'public-generated-fallback', array( 'wpContent' => $argv[1] ) );
 $site->startServer();
 $url = $site->url();
 
+/** wpHttp() as sent (curl would otherwise remove `..` before the server sees it), one value per header. */
 function fetch( string $url, string $method = 'GET', array $headers = array() ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_PATH_AS_IS     => true,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 60,
-			CURLOPT_CUSTOMREQUEST  => $method,
-			CURLOPT_NOBODY         => 'HEAD' === $method,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                     = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ] = trim( $value );
-				}
+	$r            = wpHttp( $url, $method, $headers, timeout: 60, curl: array( CURLOPT_PATH_AS_IS => true ) );
+	$r['headers'] = array_map( static fn ( array $values ): string => end( $values ), $r['headers'] );
 
-				return strlen( $line );
-			},
-		)
-	);
-	$body = (string) curl_exec( $ch );
-
-	return array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'type'    => $out['content-type'] ?? null,
-		'body'    => $body,
-		'headers' => $out,
-	);
+	return $r + array( 'type' => $r['headers']['content-type'] ?? null );
 }
 
 $public_root   = $site->dir . '/public-root';
@@ -133,21 +109,33 @@ $out['afterRuntimeUpgrade'] = array(
 );
 
 // Legacy root URLs still resolve cleanly via `PublicFiles::serve_fallback()` even without symlinks.
-$style_resp          = fetch( "$url/$style_rel" );
-$unhashed_style_resp = fetch( "$url/$unhashed_style_rel" );
-$default2_style_resp = fetch( "$url/$default2_style_rel" );
-$descendant_resp     = fetch( "$url/$descendant_rel" );
-$nested_public_resp  = fetch( "$url/$nested_public_rel" );
-$sibling_style_resp  = fetch( "$url/$sibling_style_rel" );
-$asset_resp          = fetch( "$url/$asset_rel" );
-$unhashed_asset_resp = fetch( "$url/$unhashed_asset_rel" );
-$mobilev2_asset_resp = fetch( "$url/$mobilev2_asset_rel" );
-$island_resp         = fetch( "$url/$island_rel" );
-$typed_style_resp    = fetch( "$url/$typed_style_rel" );
-$style_head          = fetch( "$url/$style_rel", 'HEAD' );
-$etag                = $style_resp['headers']['etag'] ?? '';
-$style_304           = fetch( "$url/$style_rel", 'GET', array( "If-None-Match: $etag" ) );
-$missing_resp        = fetch( "$url/spacepress-styles/assets/missing.css/" );
+$view       = static fn ( array $r ): array => array(
+	'status'  => $r['status'],
+	'type'    => $r['type'],
+	'body'    => $r['body'],
+	'cache'   => $r['headers']['cache-control'] ?? null,
+	'nosniff' => $r['headers']['x-content-type-options'] ?? null,
+);
+$style_resp = fetch( "$url/$style_rel" );
+$fallback   = array_map(
+	static fn ( string $rel ): array => $view( fetch( "$url/$rel" ) ),
+	array(
+		'unhashedStyle'     => $unhashed_style_rel,
+		'default2Style'     => $default2_style_rel,
+		'descendantStyle'   => $descendant_rel,
+		'nestedPublicStyle' => $nested_public_rel,
+		'siblingStyle'      => $sibling_style_rel,
+		'asset'             => $asset_rel,
+		'unhashedAsset'     => $unhashed_asset_rel,
+		'mobilev2Asset'     => $mobilev2_asset_rel,
+		'island'            => $island_rel,
+		'typedStyle'        => $typed_style_rel,
+	)
+);
+$style_head   = fetch( "$url/$style_rel", 'HEAD' );
+$etag         = $style_resp['headers']['etag'] ?? '';
+$style_304    = fetch( "$url/$style_rel", 'GET', array( "If-None-Match: $etag" ) );
+$missing_resp = fetch( "$url/spacepress-styles/assets/missing.css/" );
 
 // Verify the emitted directory-scoped Apache <If> regexes via PCRE match ONLY direct recorded files.
 $styles_htaccess  = (string) file_get_contents( $plugin_public . '/spacepress-styles/assets/.htaccess' );
@@ -171,85 +159,11 @@ if ( preg_match( '/<If "%\{REQUEST_FILENAME\} =~ m#([^#]+)# && !\(%\{REQUEST_FIL
 }
 
 $out['fallback'] = array(
-	'style'             => array(
-		'status'  => $style_resp['status'],
-		'type'    => $style_resp['type'],
-		'body'    => $style_resp['body'],
-		'cache'   => $style_resp['headers']['cache-control'] ?? null,
-		'nosniff' => $style_resp['headers']['x-content-type-options'] ?? null,
+	'style' => $view( $style_resp ) + array(
 		'cors'    => $style_resp['headers']['access-control-allow-origin'] ?? null,
 		'hasEtag' => '' !== $etag,
 	),
-	'unhashedStyle'     => array(
-		'status'  => $unhashed_style_resp['status'],
-		'type'    => $unhashed_style_resp['type'],
-		'body'    => $unhashed_style_resp['body'],
-		'cache'   => $unhashed_style_resp['headers']['cache-control'] ?? null,
-		'nosniff' => $unhashed_style_resp['headers']['x-content-type-options'] ?? null,
-	),
-	'default2Style'     => array(
-		'status'  => $default2_style_resp['status'],
-		'type'    => $default2_style_resp['type'],
-		'body'    => $default2_style_resp['body'],
-		'cache'   => $default2_style_resp['headers']['cache-control'] ?? null,
-		'nosniff' => $default2_style_resp['headers']['x-content-type-options'] ?? null,
-	),
-	'descendantStyle'   => array(
-		'status'  => $descendant_resp['status'],
-		'type'    => $descendant_resp['type'],
-		'body'    => $descendant_resp['body'],
-		'cache'   => $descendant_resp['headers']['cache-control'] ?? null,
-		'nosniff' => $descendant_resp['headers']['x-content-type-options'] ?? null,
-	),
-	'nestedPublicStyle' => array(
-		'status'  => $nested_public_resp['status'],
-		'type'    => $nested_public_resp['type'],
-		'body'    => $nested_public_resp['body'],
-		'cache'   => $nested_public_resp['headers']['cache-control'] ?? null,
-		'nosniff' => $nested_public_resp['headers']['x-content-type-options'] ?? null,
-	),
-	'siblingStyle'      => array(
-		'status'  => $sibling_style_resp['status'],
-		'type'    => $sibling_style_resp['type'],
-		'body'    => $sibling_style_resp['body'],
-		'cache'   => $sibling_style_resp['headers']['cache-control'] ?? null,
-		'nosniff' => $sibling_style_resp['headers']['x-content-type-options'] ?? null,
-	),
-	'asset'           => array(
-		'status'  => $asset_resp['status'],
-		'type'    => $asset_resp['type'],
-		'body'    => $asset_resp['body'],
-		'cache'   => $asset_resp['headers']['cache-control'] ?? null,
-		'nosniff' => $asset_resp['headers']['x-content-type-options'] ?? null,
-	),
-	'unhashedAsset'   => array(
-		'status'  => $unhashed_asset_resp['status'],
-		'type'    => $unhashed_asset_resp['type'],
-		'body'    => $unhashed_asset_resp['body'],
-		'cache'   => $unhashed_asset_resp['headers']['cache-control'] ?? null,
-		'nosniff' => $unhashed_asset_resp['headers']['x-content-type-options'] ?? null,
-	),
-	'mobilev2Asset'   => array(
-		'status'  => $mobilev2_asset_resp['status'],
-		'type'    => $mobilev2_asset_resp['type'],
-		'body'    => $mobilev2_asset_resp['body'],
-		'cache'   => $mobilev2_asset_resp['headers']['cache-control'] ?? null,
-		'nosniff' => $mobilev2_asset_resp['headers']['x-content-type-options'] ?? null,
-	),
-	'island'          => array(
-		'status'  => $island_resp['status'],
-		'type'    => $island_resp['type'],
-		'body'    => $island_resp['body'],
-		'cache'   => $island_resp['headers']['cache-control'] ?? null,
-		'nosniff' => $island_resp['headers']['x-content-type-options'] ?? null,
-	),
-	'typedStyle'      => array(
-		'status'  => $typed_style_resp['status'],
-		'type'    => $typed_style_resp['type'],
-		'body'    => $typed_style_resp['body'],
-		'cache'   => $typed_style_resp['headers']['cache-control'] ?? null,
-		'nosniff' => $typed_style_resp['headers']['x-content-type-options'] ?? null,
-	),
+) + $fallback + array(
 	'htaccessMatches' => $htaccess_matches,
 	'head'            => array(
 		'status' => $style_head['status'],

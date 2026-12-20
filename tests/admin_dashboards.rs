@@ -121,9 +121,15 @@ export default defineConfig({ name: "site" });
 
 #[test]
 fn rejects_non_readonly_widget_action_and_duplicate_home_dashboards() {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(
-        tmp.path().join("spacepress.config.ts"),
+    let refuses = |config: &str, message: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("spacepress.config.ts"), config).unwrap();
+        let out = check(tmp.path());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "should fail with {message:?}:\n{err}");
+        assert!(err.contains(message), "{err}");
+    };
+    refuses(
         r#"import { mutation, defineConfig } from "spacepress";
 import { adminWidget } from "spacepress/admin";
 
@@ -139,15 +145,9 @@ export const bad = adminWidget({
 
 export default defineConfig({ name: "site" });
 "#,
-    )
-    .unwrap();
-    let out = check(tmp.path());
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("isn't readonly"), "{err}");
-
-    std::fs::write(
-        tmp.path().join("spacepress.config.ts"),
+        "isn't readonly",
+    );
+    refuses(
         r#"import { defineConfig } from "spacepress";
 import { adminDashboard } from "spacepress/admin";
 
@@ -165,10 +165,6 @@ export const two = adminDashboard({
 
 export default defineConfig({ name: "site" });
 "#,
-    )
-    .unwrap();
-    let out2 = check(tmp.path());
-    assert!(!out2.status.success());
-    let err2 = String::from_utf8_lossy(&out2.stderr);
-    assert!(err2.contains("home: true"), "{err2}");
+        "home: true",
+    );
 }

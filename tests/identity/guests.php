@@ -6,14 +6,7 @@ require __DIR__ . '/bootstrap.php';
 use SpacePress\Identity\{Plugin, OAuth, Security};
 
 $tag = bin2hex( random_bytes( 4 ) );
-add_role( 'sp_guest', 'Guest', array( 'read' => true ) );
-$guest = wp_insert_user(
-	array(
-		'user_login' => 'zg_' . $tag,
-		'user_pass'  => Security::token(),
-		'role'       => 'sp_guest',
-	)
-);
+$guest = make_guest( 'zg_' . $tag );
 Plugin::$db->insert(
 	'applications',
 	array(
@@ -65,13 +58,7 @@ clean_user_cache( $guest );
 check( get_userdata( $guest )->roles === array( 'subscriber' ) && Plugin::$accounts->owner( $email ) === $guest && get_userdata( $guest )->user_email === $email, 'the guest is now a subscriber owning that email, same user id' );
 check( $upgraded === array( $guest ), 'sp_identity_guest_upgraded fired once with the id' );
 
-$second = wp_insert_user(
-	array(
-		'user_login' => 'zg2_' . $tag,
-		'user_pass'  => Security::token(),
-		'role'       => 'sp_guest',
-	)
-);
+$second = make_guest( 'zg2_' . $tag );
 $owner  = Plugin::$accounts->verifiedSignIn( $email, session_for( $second )['session'] );
 clean_user_cache( $second );
 check( $owner === $guest && get_userdata( $second )->roles === array( 'sp_guest' ), 'an email that belongs to someone signs into that account and leaves the guest as is' );
@@ -79,13 +66,7 @@ $member = Plugin::$accounts->emailLogin( 'member-' . $tag . '@example.test' );
 $other  = 'other-' . $tag . '@example.test';
 check( Plugin::$accounts->verifiedSignIn( $other, session_for( $member )['session'] ) !== $member, 'a non-guest session never absorbs a newly verified email' );
 
-$handoffGuest = wp_insert_user(
-	array(
-		'user_login' => 'zg3_' . $tag,
-		'user_pass'  => Security::token(),
-		'role'       => 'sp_guest',
-	)
-);
+$handoffGuest = make_guest( 'zg3_' . $tag );
 $guestTokens  = Plugin::$accounts->issueForUser( $handoffGuest, 'app_guests_' . $tag );
 $handoff      = $oauth->handoff( $guestTokens['access_token'] );
 check( (int) $oauth->redeemHandoff( $handoff )['session']['wp_user_id'] === $handoffGuest, 'a guest access token hands its browser an identity session' );
@@ -99,13 +80,7 @@ Plugin::$sessions->revoke( $handoffGuest );
 rejects( fn () => $oauth->redeemHandoff( $pending ), 'invalid_challenge', 'revoking the guest sessions first voids an outstanding handoff' );
 
 // Fixation: an attacker keeps a guest's tokens and lures another browser into upgrading it.
-$fixed    = wp_insert_user(
-	array(
-		'user_login' => 'zg4_' . $tag,
-		'user_pass'  => Security::token(),
-		'role'       => 'sp_guest',
-	)
-);
+$fixed    = make_guest( 'zg4_' . $tag );
 $attacker = Plugin::$accounts->issueForUser( $fixed, 'app_guests_' . $tag );
 check( Plugin::$accounts->verifiedSignIn( 'victim-' . $tag . '@example.test', session_for( $fixed )['session'] ) === $fixed, 'the victim browser upgrades the guest it was handed' );
 rejects( fn () => $oauth->userinfo( $attacker['access_token'] ), 'invalid_token', 'the upgrade ends every earlier guest access token' );
@@ -124,21 +99,12 @@ rejects( fn () => $oauth->handoff( Plugin::$accounts->issueForUser( $guest, 'app
 
 // Durable credentials: whatever a former holder planted on the guest dies with the upgrade, and a
 // guest can't enroll such credentials in the first place.
-$planted = wp_insert_user(
-	array(
-		'user_login' => 'zg5_' . $tag,
-		'user_pass'  => Security::token(),
-		'role'       => 'sp_guest',
-	)
-);
+$planted = make_guest( 'zg5_' . $tag );
 Plugin::$accounts->ensure( $planted );
 $plantedSession        = session_for( $planted );
 $_COOKIE['zi_session'] = $plantedSession['secret'];
-$request               = new WP_REST_Request( 'POST' );
-$request->set_url_params( array( 'operation' => 'passkeys/options' ) );
-$request->set_header( 'Origin', untrailingslashit( home_url() ) );
-$request->set_header( 'X-Identity-CSRF', $plantedSession['session']['csrf'] );
-check( ( Plugin::$api->dispatch( $request )->get_data()['error']['code'] ?? '' ) === 'guest_account', 'a guest session cannot enroll a passkey or other credential' );
+$enroll                = identity_call( 'passkeys/options', array(), array( 'X-Identity-CSRF' => $plantedSession['session']['csrf'] ) );
+check( ( $enroll['error']['code'] ?? '' ) === 'guest_account', 'a guest session cannot enroll a passkey or other credential' );
 unset( $_COOKIE['zi_session'] );
 Plugin::$db->insert(
 	'passkeys',
@@ -154,13 +120,7 @@ Plugin::$accounts->verifiedSignIn( 'planted-' . $tag . '@example.test', session_
 check( ! Plugin::$db->row( 'SELECT id FROM ' . Plugin::$db->prefix . 'passkeys WHERE wp_user_id=%d', $planted ), 'an upgrade removes every credential planted before it' );
 
 // A disabled application voids its outstanding handoffs.
-$appGuest  = wp_insert_user(
-	array(
-		'user_login' => 'zg6_' . $tag,
-		'user_pass'  => Security::token(),
-		'role'       => 'sp_guest',
-	)
-);
+$appGuest  = make_guest( 'zg6_' . $tag );
 $appTokens = Plugin::$accounts->issueForUser( $appGuest, 'app_guests_' . $tag );
 $pending   = $oauth->handoff( $appTokens['access_token'] );
 Plugin::$db->run( 'UPDATE ' . Plugin::$db->prefix . 'applications SET enabled=0 WHERE id=%s', 'app_guests_' . $tag );
@@ -185,13 +145,7 @@ rejects(
 );
 
 // A rolled-back upgrade leaves no cached trace in WordPress.
-$rolled  = wp_insert_user(
-	array(
-		'user_login' => 'zg7_' . $tag,
-		'user_pass'  => Security::token(),
-		'role'       => 'sp_guest',
-	)
-);
+$rolled  = make_guest( 'zg7_' . $tag );
 $session = session_for( $rolled )['session'];
 get_userdata( $rolled ); // warm the cache
 $boom = static function (): never {
@@ -207,13 +161,7 @@ $after = get_userdata( $rolled );
 check( $after->roles === array( 'sp_guest' ) && '' === $after->user_email, 'a failed upgrade rolls back, cached user included' );
 
 // The upgrade also resets core WordPress credentials a former holder could have created.
-$core = wp_insert_user(
-	array(
-		'user_login' => 'zg8_' . $tag,
-		'user_pass'  => 'planted-password-123',
-		'role'       => 'sp_guest',
-	)
-);
+$core = make_guest( 'zg8_' . $tag, 'planted-password-123' );
 WP_Application_Passwords::create_new_application_password( $core, array( 'name' => 'planted' ) );
 Plugin::$accounts->verifiedSignIn( 'core-' . $tag . '@example.test', session_for( $core )['session'] );
 clean_user_cache( $core );

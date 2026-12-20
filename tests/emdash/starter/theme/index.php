@@ -203,8 +203,9 @@ endif;
 	?>
 </header>
 <?php
-	if ( zp_cover( $entry ) ) {
-		echo wp_get_attachment_image( zp_cover( $entry ), 'large', false, array( 'class' => 'hero-image' ) );}
+	$cover = zp_cover( $entry );
+	if ( $cover ) {
+		echo wp_get_attachment_image( $cover, 'large', false, array( 'class' => 'hero-image' ) );}
 	?>
 <div class="prose"><?php the_content(); ?></div>
 <?php

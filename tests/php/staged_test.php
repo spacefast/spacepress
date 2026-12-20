@@ -176,15 +176,15 @@ foreach ( array( 'admin', 'ed', 'alice', 'bob', 'sub' ) as $name ) {
 	$users[ $name ] = $site->user( $name );
 }
 
-/** One request of the API's router as $as: [status, data or problem document]. */
-function api( string $method, string $path, mixed $body = null, ?string $as = null, array $query = array() ): array {
+/** One request of the API's router as $as: [status, data (or with $raw the whole answer) or problem document]. */
+function api( string $method, string $path, mixed $body = null, ?string $as = null, array $query = array(), bool $raw = false ): array {
 	global $site, $plugin;
 	$site->actAs( $as );
 	try {
 		[$code, , $out] = Facade::route( $plugin, $method, $path, $query, null === $body ? '' : (string) json_encode( $body ) );
 		$json           = json_decode( (string) $out, true );
 
-		return array( $code, $json['data'] ?? null );
+		return array( $code, $raw ? $json : ( $json['data'] ?? null ) );
 	} catch ( HttpError | \SpacePress\JsError $e ) {
 		$problem = App::problem( $e );
 
@@ -194,39 +194,9 @@ function api( string $method, string $path, mixed $body = null, ?string $as = nu
 	}
 }
 
-function isProblem( string $label, array $r, int $status, string $code, ?string $pointer = null ): void {
-	[$s, $p] = $r;
-	check( "$label → $status $code" . ( null === $pointer ? '' : " $pointer" ), $s === $status && ( $p['code'] ?? null ) === $code && ( $p['pointer'] ?? null ) === $pointer, $p );
-}
-
 /** @return array{status: int, headers: array<string, list<string>>, body: string} */
 function fetch( string $url, array $headers = array(), string $method = 'GET', ?string $body = null ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_CUSTOMREQUEST  => $method,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 60,
-			CURLOPT_HTTPHEADER     => array( ...$headers, ...( null === $body ? array() : array( 'Content-Type: application/json' ) ) ),
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-
-				return strlen( $line );
-			},
-		) + ( null === $body ? array() : array( CURLOPT_POSTFIELDS => $body ) )
-	);
-	$text = (string) curl_exec( $ch );
-
-	return array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'headers' => $out,
-		'body'    => $text,
-	);
+	return wpHttp( $url, $method, array( ...$headers, ...( null === $body ? array() : array( 'Content-Type: application/json' ) ) ), $body, 60 );
 }
 $basic        = static fn ( string $name ): string => 'Authorization: Basic ' . base64_encode( $site->appPassword( $name ) );
 $notes        = static fn ( int $item ): array => array_column(
@@ -536,7 +506,8 @@ check( 'the item\'s page renders the staged title, content and field with the li
 // A live edit to a field that is not staged, after staging: the staged version follows it.
 $db->update( 'posts', array( 'kicker' => 'Edited kicker' ), array( 'id' => $pid ) );
 eq( 'a later live edit to a field that was not staged shows in the staged row', api( 'GET', "/posts/$pid/staged", as: 'ed' )[1]['row']['kicker'], 'Edited kicker' );
-check( '… and on the previewed page', str_contains( fetch( (string) $link['url'] )['body'], 'Edited kicker' ) && str_contains( fetch( (string) $link['url'] )['body'], 'Staged excerpt' ) );
+$previewed = fetch( (string) $link['url'] )['body'];
+check( '… and on the previewed page', str_contains( $previewed, 'Edited kicker' ) && str_contains( $previewed, 'Staged excerpt' ) );
 $db->update( 'posts', array( 'kicker' => 'Live kicker' ), array( 'id' => $pid ) );
 check(
 	'a previewed page is never stored by a cache, indexed, or named in a Referer',
@@ -685,7 +656,10 @@ $list = api( 'GET', "/posts/$pid/revisions", as: 'admin' )[1];
 eq( 'history gained the update\'s revision and the promoted version', array( count( $list ), in_array( $staged['id'], array_column( $list, 'id' ), true ) ), array( $history + 2, true ) );
 eq( 'the promoted version is recorded as promoted, by whom', json_decode( (string) get_post_meta( $staged['id'], Staged::META, true ), true )['promoted']['by'] ?? null, $users['admin']['id'] );
 eq( 'the preview link stopped working', array( Staged::previewed( 'posts', $pid, $link['token'] ), fetch( $link['api'] )['status'] ), array( null, 404 ) );
-$live = $public();
+$live = array(
+	'api item'   => fetch( "$url/wp-json/spacepress/v1/posts/$pid" )['body'],
+	'api search' => fetch( "$url/wp-json/spacepress/v1/posts?search=stagedmarker" )['body'],
+);
 check(
 	'readers now get the promoted item',
 	str_contains( $live['api item'], 'Staged title' ) && str_contains( fetch( "$url/blog/staged-post/" )['body'], '<h1>Staged title</h1>' )
@@ -1082,10 +1056,13 @@ foreach ( array( 'ed', 'admin', null ) as $as ) {
 	$tokens = $listed( $as, $batch );
 	ksort( $tokens );
 	eq( 'each row of a list carries the token its own read gives (' . ( $as ?? 'anonymous' ) . ')', $tokens, $single( $as, $batch ) );
+	if ( 'ed' === $as ) {
+		$edTokens = $tokens;
+	}
 }
-eq( '… six different tokens', count( array_unique( $listed( 'ed', $batch ) ) ), 6 );
+eq( '… six different tokens', count( array_unique( $edTokens ) ), 6 );
 $staging = static fn ( int $id ): ?string => api( 'GET', "/posts/$id/staged", as: 'ed' )[1]['_rev'] ?? null;
-check( 'a staged token differs from the item\'s, and from another item\'s staged token', $staging( $batch[2] ) !== $listed( 'ed', $batch )[ $batch[2] ] && $staging( $batch[2] ) !== $staging( $batch[3] ) );
+check( 'a staged token differs from the item\'s, and from another item\'s staged token', $staging( $batch[2] ) !== $edTokens[ $batch[2] ] && $staging( $batch[2] ) !== $staging( $batch[3] ) );
 // The token itself, worked out here one item at a time from what the database holds: reading a
 // page's tokens together must not change one byte of any of them.
 $token_of = static function ( int $id, bool $staged ) use ( $site, $schema ): string {
@@ -1171,8 +1148,9 @@ $statements = static function ( array $ids ) use ( $listed ): int {
 // The item with one meta key stored twice is left out: its stored row is read on its own
 // (Db::editorRows), as before.
 $unstaged = array( $batch[0], $batch[1], $batch[5] );
-eq( 'a list of three items runs as many statements as a list of two', $statements( $unstaged ), $statements( array_slice( $unstaged, 0, 2 ) ) );
-check( '… at most six', $statements( $unstaged ) <= 6, $statements( $unstaged ) );
+$n_unstaged = $statements( $unstaged );
+eq( 'a list of three items runs as many statements as a list of two', $n_unstaged, $statements( array_slice( $unstaged, 0, 2 ) ) );
+check( '… at most six', $n_unstaged <= 6, $n_unstaged );
 $with_staged = array( ...$unstaged, $batch[2], $batch[3] );
 eq( 'staged versions add no queries to a live list', $statements( $with_staged ), $statements( $unstaged ) );
 
@@ -1474,11 +1452,12 @@ $db->update( 'posts', array( 'excerpt' => 'another ordinary update' ), array( 'i
 $afterUpdate = $reader();
 api( 'PATCH', "/posts/$traceless/staged", array( 'title' => 'Promoted' ), 'ed' );
 api( 'POST', "/posts/$traceless/staged/promote", null, 'ed' );
-eq( 'a promote adds one to the count, as one update does', $reader()[0] - $afterUpdate[0], $afterUpdate[0] - $before[0] );
+$afterPromote = $reader();
+eq( 'a promote adds one to the count, as one update does', $afterPromote[0] - $afterUpdate[0], $afterUpdate[0] - $before[0] );
 check(
 	'… and the predecessor is the promote\'s own revision, not the staged one',
-	$reader()[1] !== $afterUpdate[1] && ! in_array(
-		$reader()[1],
+	$afterPromote[1] !== $afterUpdate[1] && ! in_array(
+		$afterPromote[1],
 		array_map(
 			'intval',
 			array_column(
@@ -1696,20 +1675,7 @@ eq( '… and the staged version is as it was', api( 'GET', "/posts/$bare/staged"
 
 // ================================================================ live Markdown+JSX wire format & abilities
 
-$api_raw = static function ( string $method, string $path, mixed $body = null, ?string $as = null, array $query = array() ) use ( $site, $plugin ): array {
-	$site->actAs( $as );
-	try {
-		[$code, , $out] = Facade::route( $plugin, $method, $path, $query, null === $body ? '' : (string) json_encode( $body ) );
-
-		return array( $code, json_decode( (string) $out, true ) );
-	} catch ( HttpError | \SpacePress\JsError $e ) {
-		$problem = App::problem( $e );
-
-		return array( $problem['status'], $problem );
-	} finally {
-		wp_set_current_user( 0 );
-	}
-};
+$api_raw = static fn ( string $method, string $path, mixed $body = null, ?string $as = null, array $query = array() ): array => api( $method, $path, $body, $as, $query, true );
 
 $rich_md = <<<'MD'
 ## Getting started

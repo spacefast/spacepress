@@ -10,6 +10,8 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
+mod common;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -134,8 +136,7 @@ impl Site {
         let built = project.join("sp/dist/wp-content/plugins/spacepress-app-rtschema");
         let live = self.dir.join("content/plugins/spacepress-app-rtschema");
         std::fs::remove_dir_all(&live).unwrap();
-        let out = Command::new("cp").arg("-R").arg(&built).arg(&live).output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        common::copy_tree(&built, &live, &[]);
     }
 }
 
@@ -163,22 +164,10 @@ fn text(out: &Output) -> String {
     )
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &to.join(entry.file_name()));
-        } else {
-            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
-        }
-    }
-}
-
 fn setup() -> (PathBuf, Site) {
     let project = std::env::temp_dir().join(format!("spacepress-rtschema-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&project);
-    copy_tree(&root().join("tests/runtime-schema/base"), &project);
+    common::copy_tree(&root().join("tests/runtime-schema/base"), &project, &[]);
     let out = build(&project);
     assert!(out.status.success(), "build: {}", text(&out));
     let mut child = Command::new("php")
@@ -394,10 +383,11 @@ fn a_site_changes_its_schema_the_project_pulls_it_and_the_next_build_contains_it
     // A build made without pulling (the original project with the same committed initial migration) is deployed over the site's changes: nothing is dropped.
     let stale = std::env::temp_dir().join(format!("spacepress-rtschema-stale-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stale);
-    copy_tree(&root().join("tests/runtime-schema/base"), &stale);
-    copy_tree(
+    common::copy_tree(&root().join("tests/runtime-schema/base"), &stale, &[]);
+    common::copy_tree(
         &project.join("sp/_generated/migrations"),
         &stale.join("sp/_generated/migrations"),
+        &[],
     );
     assert!(build(&stale).status.success());
     site.deploy(&stale);
@@ -427,8 +417,7 @@ fn a_site_changes_its_schema_the_project_pulls_it_and_the_next_build_contains_it
     );
     // `wp spacepress migrate` (what a deploy runs) says the same.
     let migrated = site.php(
-        "if (!class_exists('WP_CLI')) { eval('final class WP_CLI { public static array $lines = []; public static function line(string $s): void { self::$lines[] = $s; } public static function halt(int $c): never { throw new RuntimeException(\"halt $c\"); } }'); } \
-         \\SpacePress\\Wp\\Runtime::plugin()->cli(['migrate']); return json_decode(implode(\"\\n\", WP_CLI::$lines), true);",
+        "wpCliStub(); \\SpacePress\\Wp\\Runtime::plugin()->cli(['migrate']); return json_decode(implode(\"\\n\", WP_CLI::$lines), true);",
         &serde_json::Value::Null,
     );
     assert_eq!(

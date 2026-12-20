@@ -2,34 +2,23 @@
 //! `If-None-Match` with an empty 304 (as public files do), and the facade's API reads stay
 //! `private, no-store` with no validator (tests/php/validators.php).
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
+mod common;
 
 #[test]
 fn prebuilt_pages_and_the_openapi_document_answer_if_none_match() {
-    let project = std::env::temp_dir().join(format!("spacepress-validators-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&project);
-    copy(&root().join("tests/fixtures/app-prebuilt"), &project);
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path();
+    common::copy_tree(&root().join("tests/fixtures/app-prebuilt"), project, &[]);
     let built = Command::new(env!("CARGO_BIN_EXE_spacepress"))
         .arg("build")
-        .arg(&project)
+        .arg(project)
         .output()
         .unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
@@ -40,7 +29,6 @@ fn prebuilt_pages_and_the_openapi_document_answer_if_none_match() {
         .env("SP_WP_THEMES", "1")
         .output()
         .unwrap();
-    let _ = std::fs::remove_dir_all(&project);
     assert!(
         out.status.success(),
         "{}{}",

@@ -85,6 +85,9 @@ add_filter(
 	10,
 	2
 );
+function zp_term_url( WP_Term $term, string $taxonomy ): string {
+	return home_url( ( 'category' === $taxonomy ? '/category/' : '/tag/' ) . $term->slug );
+}
 function zp_terms( WP_Post $post, string $taxonomy ): void {
 	$terms = get_the_terms( $post, $taxonomy );
 	if ( ! $terms || is_wp_error( $terms ) ) {
@@ -92,8 +95,7 @@ function zp_terms( WP_Post $post, string $taxonomy ): void {
 	}
 	echo '<div class="terms" aria-label="' . esc_attr( 'category' === $taxonomy ? 'Categories' : 'Tags' ) . '">';
 	foreach ( $terms as $term ) {
-		$prefix = 'category' === $taxonomy ? '/category/' : '/tag/';
-		echo '<a href="' . esc_url( home_url( $prefix . $term->slug ) ) . '">' . esc_html( $term->name ) . '</a>';
+		echo '<a href="' . esc_url( zp_term_url( $term, $taxonomy ) ) . '">' . esc_html( $term->name ) . '</a>';
 	}
 	echo '</div>';
 }
@@ -136,14 +138,16 @@ function zp_byline( WP_Post $post ): string {
 }
 function zp_card( WP_Post $post ): void {
 	echo '<article class="card"><a href="' . esc_url( zp_url( $post ) ) . '">';
-	if ( zp_cover( $post ) ) {
-		echo wp_get_attachment_image( zp_cover( $post ), 'large', false, array( 'loading' => 'lazy' ) );
+	$cover = zp_cover( $post );
+	if ( $cover ) {
+		echo wp_get_attachment_image( $cover, 'large', false, array( 'loading' => 'lazy' ) );
 	}
 	echo '<h2>' . esc_html( get_the_title( $post ) ) . '</h2></a>';
 	$byline = zp_byline( $post );
 	echo '<p class="byline">' . ( '' !== $byline ? esc_html( $byline ) . ' · ' : '' ) . '<time datetime="' . esc_attr( get_post_time( 'c', true, $post ) ) . '">' . esc_html( get_the_date( '', $post ) ) . '</time></p>';
-	if ( zp_excerpt( $post ) !== '' ) {
-		echo '<p>' . esc_html( zp_excerpt( $post ) ) . '</p>';
+	$excerpt = zp_excerpt( $post );
+	if ( '' !== $excerpt ) {
+		echo '<p>' . esc_html( $excerpt ) . '</p>';
 	}
 	zp_terms( $post, 'category' );
 	zp_terms( $post, 'post_tag' );
@@ -157,6 +161,13 @@ function zp_sidebar(): void {
 		return;
 	}
 	echo '<h2>Explore</h2>';
+	$published = zp_query(
+		array(
+			'posts_per_page' => -1,
+			'fields'         => 'ids',
+			'no_found_rows'  => true,
+		)
+	)->posts;
 	foreach ( array(
 		'category' => 'Categories',
 		'post_tag' => 'Tags',
@@ -166,19 +177,12 @@ function zp_sidebar(): void {
 			array(
 				'taxonomy'   => $taxonomy,
 				'hide_empty' => true,
-				'object_ids' => zp_query(
-					array(
-						'posts_per_page' => -1,
-						'fields'         => 'ids',
-						'no_found_rows'  => true,
-					)
-				)->posts,
+				'object_ids' => $published,
 			)
 		);
 		if ( ! is_wp_error( $terms ) ) {
 			foreach ( $terms as $term ) {
-				$prefix = 'category' === $taxonomy ? '/category/' : '/tag/';
-				echo '<li><a href="' . esc_url( home_url( $prefix . $term->slug ) ) . '">' . esc_html( $term->name ) . '</a></li>';
+				echo '<li><a href="' . esc_url( zp_term_url( $term, $taxonomy ) ) . '">' . esc_html( $term->name ) . '</a></li>';
 			}
 		}
 		echo '</ul>';

@@ -4,6 +4,7 @@
 // runs when the template serves pages.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { sectionTemplates } from './templates.mjs';
 
 const escape = (s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 /** A link target the seed may write: http(s) and mailto only. */
@@ -51,16 +52,16 @@ export function blocksHtml(blocks = []) {
 
 export async function seed({ backend, authorization, mode, seedFile, wp }) {
   const data = JSON.parse(await readFile(seedFile, 'utf8'));
-  async function api(method, path, body, headers = {}) {
-    const init = { method, headers: { authorization, ...headers } };
+  /** A SpacePress API call as the administrator. */
+  async function first(path, method = 'GET', body) {
+    const init = { method, headers: { authorization } };
     if (body instanceof FormData) init.body = body;
     else if (body !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body); }
-    const response = await fetch(`${backend}${path}`, init);
+    const response = await fetch(`${backend}/wp-json/spacepress/v1${path}`, init);
     const json = await response.json();
-    if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${JSON.stringify(json)}`);
+    if (!response.ok) throw new Error(`${method} /wp-json/spacepress/v1${path}: ${response.status} ${JSON.stringify(json)}`);
     return json.data ?? json;
   }
-  const first = (path, ...rest) => api(rest.length ? rest[0] : 'GET', `/wp-json/spacepress/v1${path}`, ...rest.slice(1));
 
   await first('/settings', 'PATCH', { title: data.settings.title, tagline: data.settings.tagline });
   await wp('option', 'update', 'comment_moderation', '1');
@@ -79,11 +80,19 @@ export async function seed({ backend, authorization, mode, seedFile, wp }) {
   const credits = {};
   for (const byline of data.bylines ?? []) credits[byline.id] = (await first('/credits', 'POST', { name: byline.displayName, slug: byline.slug, isGuest: byline.isGuest ?? false, description: byline.bio ?? "" })).id;
   if (data.widgetAreas) await first('/widgets', 'PATCH', { areas: data.widgetAreas });
-  if (mode === 'marketing' || mode === 'portfolio') return seedSections(data, first, mode, terms);
-  return seedContent(data, first, mode, { terms, credits });
+  const upload = (image) => uploadMedia(first, image);
+  if (sectionTemplates.has(mode)) return seedSections(data, first, upload, terms);
+  return seedContent(data, first, upload, { terms, credits });
 }
 
-async function seedContent(data, first, mode, { terms = {}, credits = {} }) {
+/** Download an upstream image: its bytes and content type. */
+async function download(url) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(45000) });
+  if (!response.ok) throw new Error(`Official seed media failed: ${response.status} ${url}`);
+  return { bytes: Buffer.from(await response.arrayBuffer()), type: response.headers.get('content-type') ?? 'image/jpeg' };
+}
+
+async function seedContent(data, first, upload, { terms = {}, credits = {} }) {
   const entries = [];
   const media = [];
   for (const [collection, list] of Object.entries(data.content)) {
@@ -109,7 +118,7 @@ async function seedContent(data, first, mode, { terms = {}, credits = {} }) {
   }
   for (const entry of entries) {
     if (!entry.image) continue;
-    const uploaded = await uploadMedia(first, entry.image);
+    const uploaded = await upload(entry.image);
     await first(`/${entry.collection}/${entry.id}`, 'PATCH', { cover: uploaded.id });
     media.push({ ...uploaded, post: entry.id });
   }
@@ -117,21 +126,19 @@ async function seedContent(data, first, mode, { terms = {}, credits = {} }) {
 }
 
 async function uploadMedia(first, image) {
-  const response = await fetch(image.url, { signal: AbortSignal.timeout(45000) });
-  if (!response.ok) throw new Error(`Official seed media failed: ${response.status} ${image.url}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
+  const { bytes, type } = await download(image.url);
   const form = new FormData();
-  form.append('file', new Blob([bytes], { type: response.headers.get('content-type') ?? 'image/jpeg' }), image.filename);
+  form.append('file', new Blob([bytes], { type }), image.filename);
   form.append('alt', image.alt ?? '');
   const uploaded = await first('/media', 'POST', form);
   return { id: uploaded.id, source: image.url, url: uploaded.url, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 
-async function seedSections(data, first, mode, terms) {
+async function seedSections(data, first, uploadMedia, terms) {
   const media = [];
   const entries = [];
   async function upload(image) {
-    const attachment = await uploadMedia(first, image);
+    const attachment = await uploadMedia(image);
     media.push(attachment);
     return attachment;
   }
@@ -169,11 +176,13 @@ async function seedSections(data, first, mode, terms) {
     return row;
   }
   for (const [collection, items] of Object.entries(data.content)) {
+    // `content` is section blocks (kept as `content`) or Portable Text (the native `body`).
+    const contentField = data.collections.find(c => c.slug === collection)?.fields.find(field => field.slug === 'content');
     for (const [index, item] of items.entries()) {
       const { content, featured_image, ...fields } = item.data;
       const body = await nativeValue(fields);
       if (featured_image) body.cover = await nativeValue(featured_image);
-      if (mode === 'marketing') body.content = await nativeValue(content);
+      if (contentField?.type === 'blocks') body.content = await nativeValue(content);
       else if (content) body.body = await richText(content);
       for (const [taxonomy, slugs] of Object.entries(item.taxonomies ?? {})) body[taxonomy] = slugs.map(slug => terms[taxonomy][slug]);
       const row = await first(`/${collection}`, 'POST', {

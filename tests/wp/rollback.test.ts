@@ -2,7 +2,7 @@
 // meta and its revision back, and the object cache doesn't keep a ghost of it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { api, core, http, problem, run, sql, wp, first } from "./env.ts";
+import { api, core, http, problem, qs, run, sql, wp, wpJson, first } from "./env.ts";
 
 test("a hook throwing after wp_insert_post leaves no post behind", async () => {
   const max = () => Number(sql("SELECT COALESCE(MAX(ID), 0) AS m FROM wp_posts")[0].m);
@@ -11,12 +11,12 @@ test("a hook throwing after wp_insert_post leaves no post behind", async () => {
   await problem("POST", "/posts", { as: "editor", body: { title: "Explode", excerpt: "doomed", tags: ["news"] } }, { status: 500, code: "boom", pointer: undefined });
   assert.deepEqual(sql(`SELECT ID FROM wp_posts WHERE ID > ${before}`), []);
   assert.deepEqual(sql(`SELECT meta_id FROM wp_postmeta WHERE post_id > ${before}`), []);
-  assert.deepEqual((await http("GET", api + "/posts" + "?where=" + encodeURIComponent(JSON.stringify({ title: "Explode" })), { as: "editor" })).json.data, []);
+  assert.deepEqual((await http("GET", api + "/posts" + qs({ where: { title: "Explode" } }), { as: "editor" })).json.data, []);
   assert.equal(wp("post", "list", "--post_type=sp_posts", "--post_status=any", "--title=Explode", "--format=count"), "0");
 });
 
 test("extension effects share WordPress transactions and commit callbacks", () => {
-  const result = JSON.parse(wp("eval", `
+  const result = wpJson(`
     $app = \\SpacePress\\Wp\\Plugin::instance()->app();
     $db = $app->db;
     \\SpacePress\\Extensions::onWritten(static function (string $op, string $c, array $row) use ($db): void {
@@ -42,7 +42,7 @@ test("extension effects share WordPress transactions and commit callbacks", () =
       $afterRollback, $during, get_option('sp_seam_commit'), get_option('sp_seam_nested')
     ]);
     delete_option('sp_seam_commit'); delete_option('sp_seam_nested');
-  `));
+  `);
   assert.deepEqual(result, [422, [], [], "absent", "absent", "committed", "committed"]);
 });
 
@@ -69,13 +69,13 @@ test("a hook throwing on a core REST update leaves the post, its meta and its re
   assert.deepEqual([wp("post", "get", String(id), "--field=post_title"), wp("post", "meta", "get", String(id), "sp_note"), revisions(), logged(`updated Explode later ${run}`)],
     [`Steady ${run}`, "kept", before, "0"]);
   // Within one request too: no cache keeps the rolled-back values.
-  const same = JSON.parse(wp("eval", `
+  const same = wpJson(`
     wp_set_current_user(get_user_by('login', 'editor')->ID);
     $r = new WP_REST_Request('POST', '/wp/v2/sp_fuses/${id}');
     $r->set_body_params(['title' => 'Explode cached ${run}', 'acf' => ['sp_note' => 'cached']]);
     $status = rest_do_request($r)->get_status();
     echo wp_json_encode([$status, get_post(${id})->post_title, get_post_meta(${id}, 'sp_note', true), \\SpacePress\\Wp\\Plugin::instance()->db()->findFirst('fuses', ['where' => ['id' => ${id}]])['note']]);
-  `));
+  `);
   assert.deepEqual(same, [422, `Steady ${run}`, "kept", "kept"]);
 });
 
@@ -88,7 +88,7 @@ test("a hook throwing on a core delete keeps the post, and its beforeDelete writ
 
 test("a hook refusing a core REST delete inside an open transaction aborts that transaction", () => {
   const id = first("insert", "fuses", JSON.stringify({ title: `Keep nested ${run}` }))[0].id;
-  const out = JSON.parse(wp("eval", `
+  const out = wpJson(`
     wp_set_current_user(get_user_by('login', 'editor')->ID);
     $db = \\SpacePress\\Wp\\Plugin::instance()->db();
     try {
@@ -102,19 +102,19 @@ test("a hook refusing a core REST delete inside an open transaction aborts that 
     } catch (Throwable $e) { $caught = $e->getMessage(); }
     clean_post_cache(${id});
     echo wp_json_encode([$caught, get_post_status(${id})]);
-  `));
+  `);
   assert.deepEqual(out, ["afterDelete refused this", "publish"]);
   assert.deepEqual([logged(`outer ${run}`), logged(`deleting Keep nested ${run}`)], ["0", "0"], "the enclosing work rolled back too");
 });
 
 test("a hook throwing on a wp-admin style save gets an error page, not a critical error, and saves nothing", () => {
-  const out = JSON.parse(wp("eval", `
+  const out = wpJson(`
     wp_set_current_user(get_user_by('login', 'editor')->ID);
     add_filter('wp_die_handler', fn () => static function ($message, $title, $args) { throw new RuntimeException(wp_json_encode([$args['response'] ?? null, (string) $message])); });
     try { wp_insert_post(['post_type' => 'sp_fuses', 'post_title' => 'Explode admin ${run}', 'post_status' => 'publish'], true); $died = null; }
     catch (RuntimeException $e) { $died = json_decode($e->getMessage(), true); }
     echo wp_json_encode([$died, (int) (new WP_Query(['post_type' => 'sp_fuses', 'title' => 'Explode admin ${run}', 'post_status' => 'any', 'fields' => 'ids']))->found_posts]);
-  `));
+  `);
   assert.deepEqual(out, [[422, "afterCreate refused this"], 0]);
   assert.equal(logged(`created Explode admin ${run}`), "0");
 });

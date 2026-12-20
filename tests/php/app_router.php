@@ -35,30 +35,7 @@ PHP;
 	$site->startServer();
 	$url = $site->url();
 
-	$get = static function ( string $target ): array {
-		$ch  = curl_init( $target );
-		$out = array();
-		curl_setopt_array(
-			$ch,
-			array(
-				CURLOPT_RETURNTRANSFER => true,
-				CURLOPT_TIMEOUT        => 30,
-				CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-					if ( str_contains( $line, ':' ) ) {
-						[$name, $value]                       = explode( ':', $line, 2 );
-						$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-					}
-					return strlen( $line );
-				},
-			)
-		);
-		$body = (string) curl_exec( $ch );
-		return array(
-			'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-			'headers' => $out,
-			'body'    => $body,
-		);
-	};
+	$get = static fn ( string $target ): array => wpHttp( $target );
 
 	$home     = $get( "$url/" );
 	$head     = explode( '</head>', $home['body'] )[0] ?? '';
@@ -208,33 +185,9 @@ $site->actAs( null );
 $site->startServer();
 $url = $site->url();
 
+// Every request sends a form body, an empty one by default (a GET too), as this suite always has.
 function fetch( string $url, string $method = 'GET', array $headers = array(), ?string $body = null ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_CUSTOMREQUEST  => $method,
-			CURLOPT_NOBODY         => 'HEAD' === $method,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_POSTFIELDS     => $body,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$text = (string) curl_exec( $ch );
-	return array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'headers' => $out,
-		'body'    => $text,
-	);
+	return wpHttp( $url, $method, $headers, $body ?? '' );
 }
 
 /** The router region's contents and the document title. */
@@ -252,22 +205,7 @@ function page( array $r ): array {
 // as a browser holds them after signing in.
 $sessions = array();
 $session  = static function ( string $user ) use ( $site, &$sessions ): array {
-	if ( isset( $sessions[ $user ] ) ) {
-		return $sessions[ $user ];
-	}
-	$id                          = $site->userId( $user );
-	$expires                     = time() + 3600;
-	$token                       = WP_Session_Tokens::get_instance( $id )->create( $expires );
-	$cookie                      = wp_generate_auth_cookie( $id, $expires, 'logged_in', $token );
-	$_COOKIE[ LOGGED_IN_COOKIE ] = $cookie;
-	wp_set_current_user( $id );
-	$nonce = wp_create_nonce( 'wp_rest' );
-	wp_set_current_user( 0 );
-	unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
-	return $sessions[ $user ] = array(
-		'cookie' => 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $cookie ),
-		'nonce'  => 'X-WP-Nonce: ' . $nonce,
-	);
+	return $sessions[ $user ] ??= array_combine( array( 'cookie', 'nonce' ), $site->browserSession( $user ) );
 };
 $cookie   = static fn ( string $user ): string => $session( $user )['cookie'];
 

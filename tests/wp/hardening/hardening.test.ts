@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { auth, core, harness, wp } from "../env.ts";
+import { agent as scopedAgent, api, auth, core, harness, page as sitePage, wp, wpJson } from "../env.ts";
 import { loginCookie } from "../login.ts";
 
 const site = harness.url;
@@ -17,10 +17,9 @@ const listedMethods = async (response: Response) => [...(await response.text()).
 const SETUP_METHODS = ["jetpack.remoteAuthorize", "jetpack.remoteRegister", "jetpack.verifyRegistration", "system.getCapabilities", "system.listMethods", "system.multicall"];
 /** `current_user_can()` for the administrator, in a WP-CLI process that loads every active plugin. */
 const adminCan = (...caps: string[]) =>
-  JSON.parse(wp("eval", `wp_set_current_user(${harness.users.admin.id}); echo wp_json_encode(array_map('current_user_can', json_decode('${JSON.stringify(caps)}')));`)) as boolean[];
-const evalJson = (php: string) => JSON.parse(wp("eval", php));
+  wpJson(`wp_set_current_user(${harness.users.admin.id}); echo wp_json_encode(array_map('current_user_can', json_decode('${JSON.stringify(caps)}')));`) as boolean[];
 const post = (type: string, title: string) => Number(wp("post", "create", `--post_type=${type}`, `--post_title=${title}`, "--post_status=publish", "--comment_status=open", "--ping_status=open", "--porcelain"));
-const page = (path: string, cookie?: string) => fetch(`${site}${path}`, { redirect: "manual", headers: cookie ? { cookie } : {} });
+const page = (path: string, cookie?: string) => sitePage(path, cookie ? { cookie } : {});
 /** A REST comment as the editor; `?rest_route=` works with plain permalinks too. */
 const comment = (id: number, endpoint = `${core}/comments`) =>
   fetch(endpoint, { method: "POST", headers: { "content-type": "application/json", ...auth("editor") }, body: JSON.stringify({ post: id, content: `on ${id}` }) });
@@ -30,7 +29,7 @@ const FILE_CAPS = ["edit_files", "edit_plugins", "edit_themes"];
 const INSTALL_CAPS = ["install_plugins", "upload_plugins", "update_plugins", "delete_plugins", "install_themes", "upload_themes", "update_themes", "delete_themes", "update_core"];
 
 test("the active app lists every switch it applies", async () => {
-  const schema = (await (await fetch(`${harness.url}/wp-json/spacepress/v1`, { headers: auth("admin") })).json()) as { data: { runtime: { wp: { hardening: string[] } } } };
+  const schema = (await (await fetch(api, { headers: auth("admin") })).json()) as { data: { runtime: { wp: { hardening: string[] } } } };
   assert.deepEqual(schema.data.runtime.wp.hardening, ["xmlrpc", "pings", "emoji", "adminBar", "fileEditors", "pluginAndThemeInstalls", "autoUpdates", "customizer", "comments", "authors", "schemaLock", "loginErrors", "permalinks", "timezone", "blockTheme"]);
 });
 
@@ -124,7 +123,7 @@ test("xmlrpc: a Jetpack request signed with the blog token reaches Jetpack's sig
 
 test("pings: pingbacks and trackbacks are closed, and none go out", () => {
   const id = post("post", "Pinged");
-  assert.deepEqual(evalJson(`echo wp_json_encode([pings_open(${id}), get_option('default_ping_status'), get_option('default_pingback_flag'), get_default_comment_status('post', 'pingback'), has_action('do_pings', 'do_all_pings')]);`), [false, "closed", "0", "closed", false]);
+  assert.deepEqual(wpJson(`echo wp_json_encode([pings_open(${id}), get_option('default_ping_status'), get_option('default_pingback_flag'), get_default_comment_status('post', 'pingback'), has_action('do_pings', 'do_all_pings')]);`), [false, "closed", "0", "closed", false]);
 });
 
 /** This app's schema.php with `xmlrpc: true` and `pings` omitted (default true); restored after. */
@@ -141,7 +140,7 @@ async function withWordPressDefaults(run: () => Promise<void>) {
 
 test("xmlrpc explicitly enabled and pings left out of the config: WordPress's own, the site's Discussion settings included", async () => {
   await withWordPressDefaults(async () => {
-    const listing = (await (await fetch(`${site}/wp-json/spacepress/v1`, { headers: auth("admin") })).json()).data.runtime.wp.hardening;
+    const listing = (await (await fetch(api, { headers: auth("admin") })).json()).data.runtime.wp.hardening;
     assert.deepEqual(listing, ["emoji", "adminBar", "fileEditors", "pluginAndThemeInstalls", "autoUpdates", "customizer", "comments", "authors", "schemaLock", "loginErrors", "permalinks", "timezone", "blockTheme"]);
     // XML-RPC answers, signed-in methods included (an unscoped application password, as WordPress allows).
     const listed = await xmlrpc("system.listMethods");
@@ -153,7 +152,7 @@ test("xmlrpc explicitly enabled and pings left out of the config: WordPress's ow
     assert.match(answer, /<name>isAdmin<\/name><value><boolean>1<\/boolean>/, answer);
     assert.match(await (await page("/")).text(), /EditURI|xmlrpc\.php\?rsd/);
     // A scoped agent password still signs in only where its scope is enforced: never over XML-RPC.
-    const agent = JSON.parse(wp("spacepress", "identity", "agent", "add", "admin", `--name=xmlrpc-${Date.now()}`, "--write")).data;
+    const agent = scopedAgent("admin", "--write");
     try {
       const scoped = await (await xmlrpc("wp.getUsersBlogs", "/xmlrpc.php", call("wp.getUsersBlogs", `<param><value><string>admin</string></value></param><param><value><string>${agent.password}</string></value></param>`))).text();
       assert.match(scoped, /<name>faultCode<\/name>/, scoped);
@@ -162,9 +161,9 @@ test("xmlrpc explicitly enabled and pings left out of the config: WordPress's ow
       wp("spacepress", "identity", "agent", "revoke", "admin", agent.id);
     }
     // Pings: what the site's own Discussion settings say, here as a new WordPress ships them (open, notify).
-    assert.deepEqual(evalJson("echo wp_json_encode([get_option('default_ping_status'), get_option('default_pingback_flag'), has_action('do_pings', 'do_all_pings')]);"), ["open", "1", 10]);
+    assert.deepEqual(wpJson("echo wp_json_encode([get_option('default_ping_status'), get_option('default_pingback_flag'), has_action('do_pings', 'do_all_pings')]);"), ["open", "1", 10]);
     const open = post("post", "Pingable");
-    assert.deepEqual(evalJson(`echo wp_json_encode([pings_open(${open}), get_default_comment_status('post', 'pingback'), get_default_comment_status('post')]);`), [true, "open", "closed"], "pings follow WordPress, comments stay SpacePress's");
+    assert.deepEqual(wpJson(`echo wp_json_encode([pings_open(${open}), get_default_comment_status('post', 'pingback'), get_default_comment_status('post')]);`), [true, "open", "closed"], "pings follow WordPress, comments stay SpacePress's");
     const single = await page(`/?p=${open}`);
     const permalink = single.headers.get("location") ?? `/?p=${open}`;
     assert.ok((await fetch(new URL(permalink, site))).headers.get("x-pingback")?.endsWith("/xmlrpc.php"));
@@ -172,7 +171,7 @@ test("xmlrpc explicitly enabled and pings left out of the config: WordPress's ow
     wp("option", "update", "default_ping_status", "closed");
     try {
       const closed = Number(wp("post", "create", "--post_type=post", "--post_title=Unpingable", "--post_status=publish", "--porcelain"));
-      assert.deepEqual(evalJson(`echo wp_json_encode([pings_open(${closed}), get_default_comment_status('post', 'pingback')]);`), [false, "closed"]);
+      assert.deepEqual(wpJson(`echo wp_json_encode([pings_open(${closed}), get_default_comment_status('post', 'pingback')]);`), [false, "closed"]);
     } finally {
       wp("option", "update", "default_ping_status", "open");
     }
@@ -182,7 +181,7 @@ test("xmlrpc explicitly enabled and pings left out of the config: WordPress's ow
 });
 
 test("the facade's built-in settings: public fields for everyone, writes for admins, as core decides", async () => {
-  const settings = `${site}/wp-json/spacepress/v1/settings`;
+  const settings = `${api}/settings`;
   const patch = (who: "editor" | "admin", body: unknown) =>
     fetch(settings, { method: "PATCH", headers: { "content-type": "application/json", ...auth(who) }, body: JSON.stringify(body) });
   const anon = await (await fetch(settings)).json();
@@ -214,11 +213,11 @@ test("fileEditors and pluginAndThemeInstalls: refused to the administrator in wp
   }
   const install = await fetch(`${core}/plugins`, { method: "POST", headers: { "content-type": "application/json", ...auth("admin") }, body: JSON.stringify({ slug: "hello-dolly" }) });
   assert.equal(install.status, 403);
-  assert.equal(evalJson("echo wp_json_encode(wp_is_file_mod_allowed('capability_update_core'));"), false);
+  assert.equal(wpJson("echo wp_json_encode(wp_is_file_mod_allowed('capability_update_core'));"), false);
 });
 
 test("autoUpdates: core, plugin and theme updates never run on their own", () => {
-  assert.deepEqual(evalJson(`require_once ABSPATH . 'wp-admin/includes/class-wp-automatic-updater.php';
+  assert.deepEqual(wpJson(`require_once ABSPATH . 'wp-admin/includes/class-wp-automatic-updater.php';
     echo wp_json_encode([(new WP_Automatic_Updater())->is_disabled(), wp_is_auto_update_enabled_for_type('plugin'), wp_is_auto_update_enabled_for_type('theme'), apply_filters('auto_update_core', true, (object) [])]);`), [true, false, false, false]);
 });
 
@@ -242,10 +241,10 @@ test("comments: closed on core posts, pages and kinds without `comments`; open w
   const ids = { post: post("post", "Core post"), page: post("page", "Core page"), memo: post("sp_memos", "Memo"), note: post("sp_notes", "Note") };
   assert.deepEqual([await comment(ids.post), await comment(ids.page), await comment(ids.memo)].map((r) => r.status), [403, 403, 403]);
   assert.equal((await comment(ids.note)).status, 201);
-  assert.deepEqual(evalJson("echo wp_json_encode([get_default_comment_status('post'), get_default_comment_status('sp_memos'), get_default_comment_status('sp_notes')]);"), ["closed", "closed", "open"]);
+  assert.deepEqual(wpJson("echo wp_json_encode([get_default_comment_status('post'), get_default_comment_status('sp_memos'), get_default_comment_status('sp_notes')]);"), ["closed", "closed", "open"]);
   // The facade's built-in `comments` kind (spec §2.1, this app declares none): core's route and rules,
   // SpacePress's field names, and the same refusal on a closed item.
-  const facade = `${site}/wp-json/spacepress/v1/comments`;
+  const facade = `${api}/comments`;
   const write = (on: number) => fetch(facade, { method: "POST", headers: { "content-type": "application/json", ...auth("editor") }, body: JSON.stringify({ on, content: `facade on ${on}` }) });
   const closed = await write(ids.memo);
   assert.equal(closed.status, 403, await closed.text());
@@ -324,7 +323,7 @@ test("blockTheme: SpacePress's minimal block theme renders when no installed the
   wp("option", "update", "template", "gone-theme", "--skip-plugins", "--skip-themes");
   wp("option", "update", "stylesheet", "gone-theme", "--skip-plugins", "--skip-themes");
   try {
-    assert.deepEqual(evalJson("echo wp_json_encode([get_stylesheet(), wp_is_block_theme()]);"), ["spacepress-default", true]);
+    assert.deepEqual(wpJson("echo wp_json_encode([get_stylesheet(), wp_is_block_theme()]);"), ["spacepress-default", true]);
     const response = await page("/");
     assert.equal(response.status, 200);
     assert.match(await response.text(), /wp-block-site-title/);
@@ -332,7 +331,7 @@ test("blockTheme: SpacePress's minimal block theme renders when no installed the
     wp("option", "update", "template", stored, "--skip-plugins", "--skip-themes");
     wp("option", "update", "stylesheet", stored, "--skip-plugins", "--skip-themes");
   }
-  assert.equal(evalJson("echo wp_json_encode(get_stylesheet());"), stored, "an installed theme stays the owner's");
+  assert.equal(wpJson("echo wp_json_encode(get_stylesheet());"), stored, "an installed theme stays the owner's");
 });
 
 // Last: everything above must be the active app's doing. With the runtime still active but no app,
@@ -356,7 +355,7 @@ test("without an active SpacePress app, WordPress keeps XML-RPC, comments, the C
   const homeAsAdmin = await (await page("/", cookie)).text();
   assert.match(homeAsAdmin, /wp-emoji|_wpemojiSettings/);
   assert.match(homeAsAdmin, /wpadminbar/);
-  assert.deepEqual(evalJson(`echo wp_json_encode([pings_open(${id}), get_option('permalink_structure'), get_option('sp_rewrite_rules', null)]);`), [true, "", null]);
+  assert.deepEqual(wpJson(`echo wp_json_encode([pings_open(${id}), get_option('permalink_structure'), get_option('sp_rewrite_rules', null)]);`), [true, "", null]);
   assert.equal((await page(`/?p=${id}`)).status, 200, "plain permalinks route again");
   assert.match((await signIn("nobody-here", "guess"))[2], /is not registered on this site/, "wp-login.php's own errors again");
   assert.equal((await lostPassword("nobody-here"))[0], 200, "lost password reports the unknown account again");

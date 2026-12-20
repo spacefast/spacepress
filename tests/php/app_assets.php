@@ -38,26 +38,15 @@ PHP,
 $site->startServer();
 $url = $site->url();
 
-function get( string $url ): array {
-	$ch = curl_init( $url );
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-		)
-	);
-	$body = (string) curl_exec( $ch );
-	return array(
-		'status' => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'type'   => (string) curl_getinfo( $ch, CURLINFO_CONTENT_TYPE ),
-		'body'   => $body,
-	);
+/** A stylesheet or image: static, so each is fetched once however many pages link it. */
+function asset( string $url ): array {
+	static $seen = array();
+	return $seen[ $url ] ??= wpGet( $url );
 }
 
 $out = array();
 foreach ( array( 'about', 'plain', 'colophon' ) as $path ) {
-	$page = get( "$url/$path/" );
+	$page = wpGet( "$url/$path/" );
 	$html = new DOMDocument();
 	$html->loadHTML( $page['body'], LIBXML_NOERROR | LIBXML_NOWARNING );
 	$xpath      = new DOMXPath( $html );
@@ -69,7 +58,7 @@ foreach ( array( 'about', 'plain', 'colophon' ) as $path ) {
 	foreach ( $xpath->query( '//link[@rel="stylesheet"][starts-with(@id, "spacepress-app-")] | //style[starts-with(@id, "spacepress-app-")]' ) as $node ) {
 		if ( 'link' === $node->nodeName ) {
 			$href    = (string) $node->getAttribute( 'href' );
-			$file    = get( $href );
+			$file    = asset( $href );
 			$links[] = array(
 				'file'   => basename( (string) parse_url( $href, PHP_URL_PATH ) ),
 				'inline' => false,
@@ -97,7 +86,7 @@ foreach ( array( 'about', 'plain', 'colophon' ) as $path ) {
 	}
 	$images = array();
 	foreach ( $xpath->query( '//img' ) as $img ) {
-		$file     = get( (string) $img->getAttribute( 'src' ) );
+		$file     = asset( (string) $img->getAttribute( 'src' ) );
 		$images[] = array(
 			'src'    => basename( (string) parse_url( $img->getAttribute( 'src' ), PHP_URL_PATH ) ),
 			'status' => $file['status'],

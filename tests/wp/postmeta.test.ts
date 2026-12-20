@@ -177,7 +177,8 @@ test("core meta writes go through SpacePress's codec and validation", async () =
   assert.deepEqual(meta, { sp_day: "20260304", sp_startsAt: "2026-03-04 08:00:00" });
   const updated = await http("POST", `${core}/sp_events/${id}`, { as: "editor", body: { meta: { seats: null, open: true } } });
   assert.deepEqual([updated.status, updated.json.meta.seats, updated.json.meta.open], [200, null, true]);
-  assert.deepEqual([(await ok("GET", `/events/${id}`)).seats, (await ok("GET", `/events/${id}`)).open], [null, true]);
+  const event = await ok("GET", `/events/${id}`);
+  assert.deepEqual([event.seats, event.open], [null, true]);
   const bad = await http("POST", `${core}/sp_events/${id}`, { as: "editor", body: { meta: { day: "2026-02-30" } } });
   assert.deepEqual([bad.status, bad.json.code, bad.json.data.pointer], [422, "invalid_input", "/day"]);
   assert.equal((await ok("GET", `/events/${id}`)).day, "2026-03-04", "a refused save changes nothing");

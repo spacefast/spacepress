@@ -24,26 +24,31 @@ $schema['collections']['comments']['hooks']['afterUpdate'] = 'comments__afterUpd
 // Items with addresses, for core's /wp/v2/search (the editor's link picker).
 $schema['collections']['posts']['url']   = '/blog/:slug';
 $schema['collections']['authors']['url'] = '/authors/:id';
+/** A new kind cloned from authors: its own key, label and WordPress names, no relations, and $url when given. */
+$clone = static function ( string $key, string $label, ?string $url = null ) use ( $schema ): array {
+	$kind              = $schema['collections']['authors'];
+	$kind['key']       = $key;
+	$kind['label']     = $label;
+	$kind['relations'] = array();
+	if ( null !== $url ) {
+		$kind['url'] = $url;
+	}
+	$kind['wp'] = array(
+		'postType'       => "sp_$key",
+		'groupKey'       => "group_sp_$key",
+		'metaPrefix'     => 'sp_',
+		'fieldKeyPrefix' => "field_sp_{$key}_",
+	);
+
+	return $kind;
+};
 // A kind whose read rule hides some rows from everyone but editors, and whose title only editors read.
-$notes                              = $schema['collections']['authors'];
-$notes['key']                       = 'notes';
-$notes['label']                     = 'Notes';
-$notes['relations']                 = array();
-$notes['url']                       = '/notes/:id';
-$notes['wp']                        = array(
-	'postType'       => 'sp_notes',
-	'groupKey'       => 'group_sp_notes',
-	'metaPrefix'     => 'sp_',
-	'fieldKeyPrefix' => 'field_sp_notes_',
-);
+$notes = $clone( 'notes', 'Notes', '/notes/:id' );
 $notes['access']['read']            = array( 'fn' => 'notes__access__read' );
 $notes['columns']['name']['access'] = array( 'read' => array( 'role' => 'editor' ) );
 $schema['collections']['notes']     = $notes;
 // A kind whose address shows a referenced item's slug that only editors read (`/stories/:topic.slug/:id`).
-$topics                                = $schema['collections']['authors'];
-$topics['key']                         = 'topics';
-$topics['label']                       = 'Topics';
-$topics['relations']                   = array();
+$topics = $clone( 'topics', 'Topics' );
 $topics['slug']                        = 'slug';
 $topics['columns']['slug']             = array(
 	'type'   => 'slug',
@@ -51,18 +56,8 @@ $topics['columns']['slug']             = array(
 	'access' => array( 'read' => array( 'role' => 'editor' ) ),
 );
 $topics['columns']['email']['unique']  = false;
-$topics['wp']                          = array(
-	'postType'       => 'sp_topics',
-	'groupKey'       => 'group_sp_topics',
-	'metaPrefix'     => 'sp_',
-	'fieldKeyPrefix' => 'field_sp_topics_',
-);
 $schema['collections']['topics']       = $topics;
-$stories                               = $schema['collections']['authors'];
-$stories['key']                        = 'stories';
-$stories['label']                      = 'Stories';
-$stories['relations']                  = array();
-$stories['url']                        = '/stories/:topic.slug/:id';
+$stories = $clone( 'stories', 'Stories', '/stories/:topic.slug/:id' );
 $stories['columns']['email']['unique'] = false;
 $stories['columns']['topic']           = array(
 	'type'       => 'integer',
@@ -71,12 +66,6 @@ $stories['columns']['topic']           = array(
 		'column'     => 'id',
 		'onDelete'   => 'set null',
 	),
-);
-$stories['wp']                         = array(
-	'postType'       => 'sp_stories',
-	'groupKey'       => 'group_sp_stories',
-	'metaPrefix'     => 'sp_',
-	'fieldKeyPrefix' => 'field_sp_stories_',
 );
 $schema['collections']['stories']      = $stories;
 $wp                                    = wpSite(
@@ -174,15 +163,17 @@ wp_set_current_user( 0 );
 
 // ---------------------------------------------------------------- the index follows every write
 
+$entries = $index( 'posts' );
 check(
 	'a create indexes the row as a reader sees it: no markup, entities decoded',
-	in_array( 'body:Steep the leaves & wait.', $index( 'posts' ), true ),
-	$index( 'posts' )
+	in_array( 'body:Steep the leaves & wait.', $entries, true ),
+	$entries
 );
 check( 'the draft is indexed too: whether it shows is the read\'s decision', in_array( 'title:Draft about teapots', $index( 'posts' ), true ) );
 wp_set_current_user( 1 );
 $db->update( 'posts', array( 'title' => 'Brewing oolong' ), array( 'id' => $public['id'] ) );
-check( 'an update replaces the row\'s entries', in_array( 'title:Brewing oolong', $index( 'posts' ), true ) && ! in_array( 'title:Brewing green tea', $index( 'posts' ), true ), $index( 'posts' ) );
+$entries = $index( 'posts' );
+check( 'an update replaces the row\'s entries', in_array( 'title:Brewing oolong', $entries, true ) && ! in_array( 'title:Brewing green tea', $entries, true ), $entries );
 // wp-admin's and core REST's saves run SpacePress's hooks through EditorSave, and report the same way.
 wp_update_post(
 	array(
@@ -190,7 +181,8 @@ wp_update_post(
 		'post_title' => 'Brewing green tea',
 	)
 );
-check( 'a core save (wp-admin, /wp/v2) re-indexes the row', in_array( 'title:Brewing green tea', $index( 'posts' ), true ), $index( 'posts' ) );
+$entries = $index( 'posts' );
+check( 'a core save (wp-admin, /wp/v2) re-indexes the row', in_array( 'title:Brewing green tea', $entries, true ), $entries );
 $gone = $db->insert(
 	'posts',
 	array(
@@ -228,10 +220,11 @@ $hooked = $db->insert(
 	true
 )[0];
 $db->update( 'comments', array( 'body' => 'Please rewrite me' ), array( 'id' => $hooked['id'] ) );
+$entries = $index( 'comments' );
 check(
 	'an after-hook\'s own write is what stays indexed, not the outer write\'s older row',
-	in_array( 'body:Rewritten by the hook', $index( 'comments' ), true ) && ! in_array( 'body:Please rewrite me', $index( 'comments' ), true ),
-	$index( 'comments' )
+	in_array( 'body:Rewritten by the hook', $entries, true ) && ! in_array( 'body:Please rewrite me', $entries, true ),
+	$entries
 );
 $db->delete( 'comments', array( 'id' => $hooked['id'] ) );
 // A write that changes no searchable field leaves the row's entries alone (WooCommerce's product
@@ -243,22 +236,26 @@ $plant = static fn () => $wp->exec(
 );
 $plant();
 $db->update( 'posts', array( 'tags' => array( 'news' ) ), array( 'id' => $public['id'] ) );
-check( 'an update of no searchable field does not rewrite the entries', in_array( 'title:Planted', $index( 'posts' ), true ), $index( 'posts' ) );
+$entries = $index( 'posts' );
+check( 'an update of no searchable field does not rewrite the entries', in_array( 'title:Planted', $entries, true ), $entries );
 wp_update_post(
 	array(
 		'ID'         => $public['id'],
 		'menu_order' => 3,
 	)
 );
-check( 'nor does a core save that changes none', in_array( 'title:Planted', $index( 'posts' ), true ), $index( 'posts' ) );
+$entries = $index( 'posts' );
+check( 'nor does a core save that changes none', in_array( 'title:Planted', $entries, true ), $entries );
 $db->update( 'posts', array( 'excerpt' => 'Short summary' ), array( 'id' => $public['id'] ) );
+$entries = $index( 'posts' );
 check(
 	'an update of any searchable field rewrites every entry of the row',
-	in_array( 'title:Brewing green tea', $index( 'posts' ), true ) && in_array( 'excerpt:Short summary', $index( 'posts' ), true ),
-	$index( 'posts' )
+	in_array( 'title:Brewing green tea', $entries, true ) && in_array( 'excerpt:Short summary', $entries, true ),
+	$entries
 );
 $db->update( 'posts', array( 'excerpt' => null ), array( 'id' => $public['id'] ) );
-check( 'and a field emptied by an update loses its entry', ! in_array( 'excerpt:Short summary', $index( 'posts' ), true ), $index( 'posts' ) );
+$entries = $index( 'posts' );
+check( 'and a field emptied by an update loses its entry', ! in_array( 'excerpt:Short summary', $entries, true ), $entries );
 $plant();
 wp_update_post(
 	array(
@@ -272,7 +269,8 @@ wp_update_post(
 		'post_title' => 'Brewing green tea',
 	)
 );
-check( 'a core save that changes the title rewrites it', in_array( 'title:Brewing green tea', $index( 'posts' ), true ), $index( 'posts' ) );
+$entries = $index( 'posts' );
+check( 'a core save that changes the title rewrites it', in_array( 'title:Brewing green tea', $entries, true ), $entries );
 wp_set_current_user( 0 );
 
 // ---------------------------------------------------------------- `search` on a kind, as the reader
@@ -716,19 +714,25 @@ wp_set_current_user( 0 );
 
 // Enough rows for more than one batch: each run queues the next, and rows stay searchable meanwhile.
 wp_set_current_user( 1 );
-$many = array();
-for ( $n = 0; $n < \SpacePress\Search\Index::BATCH + 5; $n++ ) {
-	$many[] = (int) $db->insert(
-		'comments',
-		array(
-			'postId'   => $public['id'],
-			'name'     => 'Bulk',
-			'body'     => "Bulk note $n",
-			'approved' => true,
+$many = array_map(
+	'intval',
+	array_column(
+		$db->insert(
+			'comments',
+			array_map(
+				static fn ( int $n ): array => array(
+					'postId'   => $public['id'],
+					'name'     => 'Bulk',
+					'body'     => "Bulk note $n",
+					'approved' => true,
+				),
+				range( 0, \SpacePress\Search\Index::BATCH + 4 )
+			),
+			true
 		),
-		true
-	)[0]['id'];
-}
+		'id'
+	)
+);
 $wp->exec( "DELETE FROM `{$prefix}sp__search` WHERE `kind` = ? AND `item` = ?", array( $bytes( 'comments' ), $bytes( (string) $many[0] ) ) );
 // A stale entry of a row that no longer exists, and of a field that is no longer searchable.
 $wp->exec(
@@ -745,13 +749,15 @@ $before = count( $jobs() );
 );
 $next = array_values( array_filter( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), static fn ( array $i ): bool => 'comments' === $i['kind'] && null !== $i['after'] ) );
 eq( 'a full batch queues the next run, after its last row', array( count( $jobs() ) - $before, count( $next ) ), array( 1, 1 ) );
-eq( 'the first run re-indexed the row whose entry was missing', $list( 'comments', 'bulk', 'sub' ) !== array() && in_array( $many[0], $list( 'comments', 'bulk', 'sub' ), true ), true );
-check( 'rows not yet reached stay searchable: nothing was cleared first', in_array( 'body:Orphan tea', $index( 'comments' ), true ) && count( $list( 'comments', 'bulk', 'sub' ) ) === count( $many ), count( $list( 'comments', 'bulk', 'sub' ) ) );
+$bulk = $list( 'comments', 'bulk', 'sub' );
+eq( 'the first run re-indexed the row whose entry was missing', $bulk !== array() && in_array( $many[0], $bulk, true ), true );
+check( 'rows not yet reached stay searchable: nothing was cleared first', in_array( 'body:Orphan tea', $index( 'comments' ), true ) && count( $bulk ) === count( $many ), count( $bulk ) );
 \SpacePress\Search\Index::rebuild( $next[0] );
+$entries = $index( 'comments' );
 check(
 	'the last run removes entries of rows that are gone and of fields no longer searchable',
-	! in_array( 'body:Orphan tea', $index( 'comments' ), true ) && ! in_array( 'postId:Stale tea', $index( 'comments' ), true ),
-	$index( 'comments' )
+	! in_array( 'body:Orphan tea', $entries, true ) && ! in_array( 'postId:Stale tea', $entries, true ),
+	$entries
 );
 eq( 'and every row is still found', count( $list( 'comments', 'bulk', 'sub' ) ), count( $many ) );
 check(

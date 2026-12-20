@@ -43,6 +43,7 @@ const stripComments = (source) =>
 
 export async function sourceFiles(modules) {
   const seen = new Map();
+  const bare = new Map(); // spec -> its resolved file: a package.json is read once
   const queue = [];
   for (const [name, file] of ENTRIES) queue.push(path.join(modules, name, file));
   while (queue.length) {
@@ -55,14 +56,17 @@ export async function sourceFiles(modules) {
     specs.push(...[...source.matchAll(REQUIRE)].map((m) => m[1]));
     for (const spec of specs) {
       if (spec.startsWith("node:")) continue;
-      queue.push(spec.startsWith(".") ? resolveFile(path.resolve(path.dirname(file), spec)) : await resolveBare(modules, spec));
+      if (spec.startsWith(".")) queue.push(resolveFile(path.resolve(path.dirname(file), spec)));
+      else {
+        if (!bare.has(spec)) bare.set(spec, await resolveBare(modules, spec));
+        queue.push(bare.get(spec));
+      }
     }
   }
   return [...seen]
-    .map(([file, bytes]) => ({
-      package: packageOf(modules, file),
-      path: path.relative(path.join(modules, packageOf(modules, file)), file).split(path.sep).join("/"),
-      bytes,
-    }))
+    .map(([file, bytes]) => {
+      const name = packageOf(modules, file);
+      return { package: name, path: path.relative(path.join(modules, name), file).split(path.sep).join("/"), bytes };
+    })
     .sort((a, b) => (a.package + a.path < b.package + b.path ? -1 : 1));
 }

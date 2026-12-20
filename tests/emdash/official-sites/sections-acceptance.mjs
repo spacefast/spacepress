@@ -36,12 +36,12 @@ export async function verifySections({ mode, seed, receipt, browser, rest, html,
   // Verify every upstream image made it into this site's media library, including galleries.
   const sources = JSON.stringify(seed.content).match(/"\$media":/g) ?? [];
   assert.equal(media.length, sources.length);
-  for (const attachment of media) {
+  await Promise.all(media.map(async attachment => {
     const response = await fetch(attachment.url);
     assert.equal(new URL(response.url).origin, new URL(backend).origin);
     assert.equal(response.status, 200);
     assert.equal(createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex'), attachment.sha256);
-  }
+  }));
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   try {
     const page = await context.newPage();

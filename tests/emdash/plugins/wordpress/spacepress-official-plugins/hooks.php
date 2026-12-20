@@ -41,8 +41,7 @@ function defer_save( int $id, bool $is_new, ?array $before = null ): void {
 				'before'     => $before,
 				'after'      => $after,
 			);
-			record( $event, $data );
-			notify( $event, $data );
+			emit( $event, $data );
 			record(
 				'sandbox-example.hook',
 				array(
@@ -76,34 +75,30 @@ add_action(
 	200,
 	3
 );
+/** Emit $event with the post's last state once WordPress has deleted it. */
+function emit_after_delete( int $id, string $event ): void {
+	$before   = snapshot( $id );
+	$listener = static function ( int $deleted ) use ( $id, $before, $event, &$listener ): void {
+		if ( $deleted !== $id ) {
+			return; }
+		remove_action( 'deleted_post', $listener );
+		emit(
+			$event,
+			array(
+				'resourceId' => $id,
+				'before'     => $before,
+			)
+		);
+	};
+	add_action( 'deleted_post', $listener );
+}
+
+// wp_delete_post() hands attachments to wp_delete_attachment() before this hook; see delete_attachment below.
 add_action(
 	'before_delete_post',
 	static function ( int $id, \WP_Post $post ): void {
-		if ( $post->post_type !== ENTRY_TYPE && 'attachment' !== $post->post_type ) {
-			return; }
-		$before = snapshot( $id );
-		add_action(
-			'deleted_post',
-			static function ( int $deleted ) use ( $id, $before, $post ): void {
-				if ( $deleted !== $id ) {
-					return; }
-				$event = 'attachment' === $post->post_type ? 'media.deleted' : 'content.deleted';
-				record(
-					$event,
-					array(
-						'resourceId' => $id,
-						'before'     => $before,
-					)
-				);
-				notify(
-					$event,
-					array(
-						'resourceId' => $id,
-						'before'     => $before,
-					)
-				);
-			}
-		);
+		if ( ENTRY_TYPE === $post->post_type ) {
+			emit_after_delete( $id, 'content.deleted' ); }
 	},
 	200,
 	2
@@ -119,8 +114,7 @@ add_action(
 					'url'        => wp_get_attachment_url( $id ),
 					'mime'       => get_post_mime_type( $id ),
 				);
-				record( 'media.uploaded', $data );
-				notify( 'media.uploaded', $data );
+				emit( 'media.uploaded', $data );
 			},
 			200
 		);
@@ -134,6 +128,11 @@ function local_webhook( string $url ): bool {
 }
 function validate_webhook( string $url ): bool {
 	return local_webhook( $url ) || ( str_starts_with( $url, 'https://' ) && wp_http_validate_url( $url ) !== false );
+}
+/** Record an event in the audit history and send it to the webhook. */
+function emit( string $event, array $data ): void {
+	record( $event, $data );
+	notify( $event, $data );
 }
 function notify( string $event, array $data ): void {
 	$config = settings();
@@ -187,12 +186,7 @@ function deliver( int $id ): void {
 		$row['status']     = $row['httpStatus'] >= 200 && $row['httpStatus'] < 300 ? 'success' : 'failed';
 		$row['error']      = is_wp_error( $response ) ? $response->get_error_message() : null;
 	}
-	wp_update_post(
-		array(
-			'ID'           => $id,
-			'post_content' => wp_slash( wp_json_encode( $row ) ),
-		)
-	);
+	update_stored( $id, $row );
 	if ( 'failed' === $row['status'] && $row['attempts'] < 3 ) {
 		as_schedule_single_action( time() + ( 2 ** $row['attempts'] ), 'sp_plugins_deliver', array( $id ), 'spacepress-official-plugins' );
 	}
@@ -242,23 +236,4 @@ function standard_document( int $id ): array {
 }
 
 // Core attachment deletion uses a separate admission hook from wp_delete_post().
-add_action(
-	'delete_attachment',
-	static function ( int $id ): void {
-		$before = snapshot( $id );
-		add_action(
-			'deleted_post',
-			static function ( int $deleted ) use ( $id, $before ): void {
-				if ( $deleted !== $id ) {
-					return; }
-				$data = array(
-					'resourceId' => $id,
-					'before'     => $before,
-				);
-				record( 'media.deleted', $data );
-				notify( 'media.deleted', $data );
-			}
-		);
-	},
-	200
-);
+add_action( 'delete_attachment', static fn ( int $id ) => emit_after_delete( $id, 'media.deleted' ), 200 );

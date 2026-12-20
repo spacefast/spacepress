@@ -122,8 +122,7 @@ $wp  = wpSite(
 		'users'  => array( 'ed' => 'editor' ),
 	)
 );
-$app = $wp->app();
-$db  = \SpacePress\db();
+$db = \SpacePress\db();
 
 $note = $db->insert(
 	'notes',

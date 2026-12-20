@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,8 +31,8 @@ if (requested.includes('--help') || requested.includes('--list')) {
   const selected = requested.length ? [...new Set(requested)] : Object.keys(suites).filter((name) => !['lifecycle', 'native-blog'].includes(name));
   const unknown = selected.filter((name) => !Object.hasOwn(suites, name));
   if (unknown.length) throw new Error(`Unknown suite: ${unknown.join(', ')}. Use --list.`);
-  if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('Node.js 22 or newer is required.');
   const [major, minor, patch] = process.versions.node.split('.').map(Number);
+  if (major < 22) throw new Error('Node.js 22 or newer is required.');
   if (selected.includes('official-source') && major === 22 && (minor < 23 || (minor === 23 && patch < 4))) {
     throw new Error('The official-source suite requires Node.js 22.23.4 or newer.');
   }
@@ -44,7 +46,9 @@ if (requested.includes('--help') || requested.includes('--list')) {
     run('cargo', ['build', '--locked'], { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? '2' });
   }
   const binary = resolve(root, process.env.SP_BIN ?? join(process.env.CARGO_TARGET_DIR ?? 'target', 'debug/spacepress'));
-  const binarySha256 = createHash('sha256').update(await readFile(binary)).digest('hex');
+  const hash = createHash('sha256');
+  await pipeline(createReadStream(binary), hash);
+  const binarySha256 = hash.digest('hex');
   run('npm', ['--prefix', here, 'ci', '--ignore-scripts']);
   run('npm', ['--prefix', here, 'exec', '--', 'playwright', 'install', 'chromium']);
   if (selected.includes('official-source')) run('npm', ['--prefix', join(here, 'official-sites'), 'ci', '--ignore-scripts']);

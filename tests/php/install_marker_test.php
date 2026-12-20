@@ -63,6 +63,9 @@ function request( string $url, string $path ): array {
 	return array( $status, json_decode( (string) @file_get_contents( $log ), true ) ?? array() );
 }
 
+/** Drop the answer InstallMarker caches in this process, per blog. */
+$resetCached = static fn () => ( new ReflectionProperty( \SpacePress\Wp\InstallMarker::class, 'current' ) )->setValue( null, array() );
+
 /** The install checks among a request's statements, by what they look for. */
 function checks( array $statements ): array {
 	$found = array();
@@ -96,7 +99,8 @@ $marker = static function () use ( $wp ): mixed {
 \SpacePress\Wp\InstallMarker::forget();
 eq( 'no marker to begin with', $marker(), null );
 [$status, $first] = request( $url, '/' );
-check( 'a request with no marker runs the install checks', 200 === $status && in_array( 'ledger', checks( $first ), true ) && in_array( 'system tables', checks( $first ), true ), array( $status, checks( $first ) ) );
+$found            = checks( $first );
+check( 'a request with no marker runs the install checks', 200 === $status && in_array( 'ledger', $found, true ) && in_array( 'system tables', $found, true ), array( $status, $found ) );
 check( 'the request that found everything installed records the marker, autoloaded', in_array( $marker()[0] ?? null, array( 'yes', 'on', 'auto-on' ), true ), $marker() );
 [$status, $next] = request( $url, '/' );
 eq( 'with the marker, a request runs none of the install checks', array( $status, checks( $next ) ), array( 200, array() ) );
@@ -113,7 +117,8 @@ $recheck = static function ( string $label, callable $change, bool $dropped = tr
 		eq( "$label: the marker is gone", $marker(), null );
 	}
 	[$status, $statements] = request( $url, '/' );
-	check( "$label: the next request checks again", 200 === $status && in_array( 'ledger', checks( $statements ), true ), checks( $statements ) );
+	$found                 = checks( $statements );
+	check( "$label: the next request checks again", 200 === $status && in_array( 'ledger', $found, true ), $found );
 	check( "$label: and records the marker again", $marker() !== null && ( $dropped || $marker() !== $before ), array( $before, $marker() ) );
 };
 // A new build isn't announced to the site: its marker no longer matches (the key holds the build's hash).
@@ -180,7 +185,8 @@ $broken                                  = $schema;
 $broken['collections']['posts']['label'] = 'Broken build';
 $wp->writeSchema( $broken );
 [, $statements] = request( $url, '/' );
-check( 'a failing migration is tried', in_array( 'ledger', checks( $statements ), true ), checks( $statements ) );
+$found          = checks( $statements );
+check( 'a failing migration is tried', in_array( 'ledger', $found, true ), $found );
 eq( 'and leaves no marker', $marker(), null );
 [$status, $statements] = request( $url, '/wp-json/spacepress/v1/posts' );
 eq( 'the next request retries it, and SpacePress refuses meanwhile', array( $status, in_array( 'schema hash', checks( $statements ), true ), $marker() ), array( 503, true, null ) );
@@ -197,7 +203,7 @@ check( 'once the build is fixed, the marker is recorded again', $marker() !== nu
 request( $url, '/' );
 wp_cache_flush();
 // This process cached blog 1's answer when the test began (forget()); start from no cached answer.
-( new ReflectionProperty( \SpacePress\Wp\InstallMarker::class, 'current' ) )->setValue( null, is_array( ( new ReflectionProperty( \SpacePress\Wp\InstallMarker::class, 'current' ) )->getValue() ) ? array() : null );
+$resetCached();
 check( 'this site matches its marker', \SpacePress\Wp\InstallMarker::current(), array( $marker(), get_current_blog_id() ) );
 $GLOBALS['blog_id'] = 2;
 delete_option( 'sp_installed' ); // the options this process reads now stand for blog 2's, which has none
@@ -211,7 +217,8 @@ $recorded = $marker()[1] ?? null;
 $wp->sql( "UPDATE {prefix}options SET option_value = ? WHERE option_name = 'active_plugins'", array( serialize( array( ...get_option( 'active_plugins' ), 'hello-not-installed/hello.php' ) ) ) );
 wp_cache_flush();
 [$status, $statements] = request( $url, '/' );
-check( 'a changed plugin list is checked again on the next request, without any option hook', 200 === $status && in_array( 'ledger', checks( $statements ), true ), checks( $statements ) );
+$found                 = checks( $statements );
+check( 'a changed plugin list is checked again on the next request, without any option hook', 200 === $status && in_array( 'ledger', $found, true ), $found );
 check( 'and recorded under a new key', ( $marker()[1] ?? null ) !== null && $marker()[1] !== $recorded, array( $recorded, $marker() ) );
 
 // ---- an invalidation while recording (review 2, S5) ---------------------------------------------------
@@ -223,13 +230,14 @@ $pending = static fn (): bool => as_has_scheduled_action( 'sp_jobs_maintain', ar
 wp_cache_flush();
 check( 'the maintenance action is scheduled before the race', $pending() );
 \SpacePress\Wp\InstallMarker::$beforeWrite = static fn () => as_unschedule_all_actions( 'sp_jobs_maintain', array(), 'spacepress' );
-( new ReflectionProperty( \SpacePress\Wp\InstallMarker::class, 'current' ) )->setValue( null, array() );
+$resetCached();
 \SpacePress\Wp\InstallMarker::record();
 \SpacePress\Wp\InstallMarker::$beforeWrite = null;
 wp_cache_flush();
 eq( 'a cancellation between the check and the write leaves no marker', array( $pending(), $marker() ), array( false, null ) );
 [$status, $statements] = request( $url, '/' );
-check( 'so the next request checks and schedules it again', 200 === $status && in_array( 'scheduled actions', checks( $statements ), true ) && $pending(), array( checks( $statements ), $pending() ) );
+$found                 = checks( $statements );
+check( 'so the next request checks and schedules it again', 200 === $status && in_array( 'scheduled actions', $found, true ) && $pending(), array( $found, $pending() ) );
 check( 'and records the marker', $marker() !== null, $marker() );
 
 // The other process's cancellation (review 3): the maintenance action goes, but this process's
@@ -253,7 +261,7 @@ check( 'the maintenance action is scheduled before the second race', $pending() 
 		}
 	}
 };
-( new ReflectionProperty( \SpacePress\Wp\InstallMarker::class, 'current' ) )->setValue( null, array() );
+$resetCached();
 \SpacePress\Wp\InstallMarker::record();
 \SpacePress\Wp\InstallMarker::$beforeWrite = null;
 wp_cache_flush();

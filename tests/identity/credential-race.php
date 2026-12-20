@@ -8,31 +8,25 @@ foreach ( array( 'email', 'password' ) as $effect ) {
 	$session = Plugin::$sessions->create( $uid )['session'];
 	$value   = 'email' === $effect ? 'claim-' . bin2hex( random_bytes( 5 ) ) . '@example.test' : Security::token();
 	$old     = get_userdata( $uid )->user_pass;
-	$db->transaction(
-		function () use ( $db, $uid, $session, $effect, $value, &$process, &$pipes ) {
+	$worker = $db->transaction(
+		function () use ( $db, $uid, $session, $effect, $value ) {
 			$db->lock( $uid );
 			$db->run( "UPDATE {$db->prefix}sessions SET revoked_at=%d WHERE id=%s", time(), $session['id'] );
-			$process = proc_open( array( 'php', __DIR__ . '/credential-worker.php' ), array( array( 'pipe', 'r' ), array( 'pipe', 'w' ), array( 'pipe', 'w' ) ), $pipes );
-			fwrite(
-				$pipes[0],
-				json_encode(
-					array(
-						'session' => $session,
-						'effect'  => $effect,
-						'value'   => $value,
-					)
+			$worker = worker(
+				'credential-worker.php',
+				array(
+					'session' => $session,
+					'effect'  => $effect,
+					'value'   => $value,
 				)
 			);
-			fclose( $pipes[0] );
-			if ( trim( fgets( $pipes[1] ) ) !== 'READY' ) {
+			if ( trim( fgets( $worker[1][1] ) ) !== 'READY' ) {
 				throw new RuntimeException( 'Worker not ready' );}
+			return $worker;
 		}
 	);
-	$output = stream_get_contents( $pipes[1] );
-	$err    = stream_get_contents( $pipes[2] );
-	fclose( $pipes[1] );
-	fclose( $pipes[2] );
-	if ( proc_close( $process ) !== 0 || trim( $output ) !== 'reverification_required' ) {
+	[$output, $err, $code] = finish_worker( $worker );
+	if ( 0 !== $code || 'reverification_required' !== $output ) {
 		throw new RuntimeException( 'Revocation race failed: ' . $output . $err );}
 	clean_user_cache( $uid );
 	if ( 'email' === $effect ? Plugin::$accounts->owner( $value ) !== 0 : get_userdata( $uid )->user_pass !== $old ) {

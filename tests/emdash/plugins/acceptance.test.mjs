@@ -6,6 +6,7 @@ import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, expect } from '@playwright/test';
 import { command, dispose, freePort, install, project } from './studio.mjs';
+import { applicationAuthorization } from '../starter/local.mjs';
 
 test('official plugin counterparts persist in real native Studio WordPress and coexist with its admin', { timeout: 900000 }, async (t) => {
   const owned = await project();
@@ -36,8 +37,7 @@ test('official plugin counterparts persist in real native Studio WordPress and c
   const { base, wp, site } = installed;
   await cp(join(owned.directory, '.sp/dev'), join(evidence, 'receipt'), { recursive: true, filter: (source) => !source.includes('/wordpress') });
   await wp('config', 'set', 'SP_PLUGINS_LOCAL_WEBHOOK', webhookUrl);
-  const password = await wp('user', 'application-password', 'create', 'admin', 'official-plugin-acceptance', '--porcelain');
-  const authorization = `Basic ${Buffer.from(`admin:${password}`).toString('base64')}`;
+  const authorization = await applicationAuthorization(wp, 'admin', 'official-plugin-acceptance');
   async function request(path, { method = 'GET', body, auth = authorization, status = 200, headers = {} } = {}) {
     const response = await fetch(`${base}${path}`, { method, headers: {
       ...(auth ? { authorization: auth } : {}), ...(body === undefined || body instanceof FormData ? {} : { 'content-type': 'application/json' }), ...headers,
@@ -203,8 +203,7 @@ test('official plugin counterparts persist in real native Studio WordPress and c
   await api('/atproto/sync', { method: 'POST', body: { id: entry.id }, status: 424 });
   await api('/sandbox/probe', { method: 'POST', body: {}, status: 501 });
   await wp('user', 'create', 'plugin-reader', 'plugin-reader@example.test', '--role=subscriber', '--user_pass=disposable-reader-password');
-  const readerPassword = await wp('user', 'application-password', 'create', 'plugin-reader', 'plugin-reader-acceptance', '--porcelain');
-  const readerAuth = `Basic ${Buffer.from(`plugin-reader:${readerPassword}`).toString('base64')}`;
+  const readerAuth = await applicationAuthorization(wp, 'plugin-reader', 'plugin-reader-acceptance');
   await api('/settings', { auth: readerAuth, status: 403 });
   await api('/submissions', { auth: readerAuth, status: 403 });
   await first('/actions/echo', { method: 'POST', auth: readerAuth, body: { message: 'Denied' }, status: 403 });

@@ -5,7 +5,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "./app/sp/_generated/client/index.ts";
 import { blogScenario, type ScenarioRole } from "../e2e/blog-scenario.ts";
-import { api, auth, harness, ok, run, sql, wp, first } from "./env.ts";
+import { api, auth, harness, notices, ok, run, sql, wp, wpJson, first } from "./env.ts";
 
 before(() => {
   // The scenario's author owns an `authors` row (authors are admin-only over the API; the CLI is trusted).
@@ -25,14 +25,10 @@ test("blog scenario over /wp-json/spacepress/v1", async (t) => {
         // (`publish_future_post` only publishes once post_date_gmt has passed), then put the date back.
         const due = at.slice(0, 19).replace("T", " ");
         const ids = sql(`SELECT ID FROM wp_posts WHERE post_type = 'sp_posts' AND post_status = 'future' AND post_date_gmt <= '${due}'`).map((r) => Number(r.ID));
-        for (const id of ids) {
-          sql(`UPDATE wp_posts SET post_date_gmt = '2000-01-01 00:00:00', post_date = '2000-01-01 00:00:00' WHERE ID = ${id}`);
-          wp("cron", "event", "schedule", "publish_future_post", "now", `--0=${id}`);
-        }
+        if (ids.length > 0) sql(`UPDATE wp_posts SET post_date_gmt = '2000-01-01 00:00:00', post_date = '2000-01-01 00:00:00' WHERE ID IN (${ids.join(",")})`);
+        for (const id of ids) wp("cron", "event", "schedule", "publish_future_post", "now", `--0=${id}`);
         wp("cron", "event", "run", "--due-now");
-        for (const id of ids) {
-          sql(`UPDATE wp_posts SET post_date_gmt = '${due}', post_date = '${due}' WHERE ID = ${id}`);
-        }
+        if (ids.length > 0) sql(`UPDATE wp_posts SET post_date_gmt = '${due}', post_date = '${due}' WHERE ID IN (${ids.join(",")})`);
         wp("cache", "flush");
       },
     },
@@ -59,13 +55,12 @@ test("WP cron promotion runs no SpacePress hooks, fills nothing and writes no re
     sql(`UPDATE wp_posts SET post_date_gmt = '2000-01-01 00:00:00', post_date = '2000-01-01 00:00:00' WHERE ID = ${id}`);
     wp("cron", "event", "schedule", "publish_future_post", "now", `--0=${id}`);
   }
-  const noticeLog = () => wp("eval", "$f = WP_CONTENT_DIR . '/spacepress-test-realtime.jsonl'; echo is_file($f) ? file_get_contents($f) : '';");
-  const noticesBefore = noticeLog().split("\n").filter(Boolean).length;
+  const noticesBefore = notices().length;
   wp("cron", "event", "run", "--due-now");
   wp("cache", "flush");
   assert.equal((await ok("GET", `/posts/${post.id}`, { as: "editor" })).status, "published");
   // Promotion runs no hooks, but watchers still hear that the row changed.
-  const promoted = noticeLog().split("\n").filter(Boolean).slice(noticesBefore).map((l) => JSON.parse(l).changes).flat();
+  const promoted = notices().slice(noticesBefore).flatMap((n) => n.changes);
   assert.deepEqual(promoted.filter((c: { collection: string }) => c.collection === "posts"), [{ collection: "posts", ops: ["update"], ids: [post.id] }]);
   assert.deepEqual(await trace(), { ...before, row: { updatedAt: "2001-01-01T00:00:00.000Z", comments: ["afterCreate"] } });
   assert.equal(wp("post", "get", String(native), "--field=post_status"), "publish");
@@ -76,7 +71,7 @@ test("WP cron promotion runs no SpacePress hooks, fills nothing and writes no re
 // §6.1 on WordPress: SpacePress keeps its explicit "published" (core would make a future date `future`), and
 // only for its own write: a post a save hook writes meanwhile is scheduled by core as usual.
 test("SpacePress's explicit status applies to its own write, not to posts written from its save hooks", () => {
-  const [firstStatus, nested] = JSON.parse(wp("eval", `
+  const [firstStatus, nested] = wpJson(`
     $at = gmdate('Y-m-d H:i:s', time() + 7200);
     $nested = null;
     $hook = static function () use ($at, &$nested): void {
@@ -93,7 +88,7 @@ test("SpacePress's explicit status applies to its own write, not to posts writte
     $native = get_post_status($nested);
     wp_delete_post($nested, true);
     echo wp_json_encode([$status, $native]);
-  `));
+  `);
   assert.deepEqual([firstStatus, nested], ["published", "future"]);
 });
 
@@ -102,7 +97,7 @@ test("SpacePress's explicit status applies to its own write, not to posts writte
 // cross-origin caller without `Access-Control-Allow-Origin`, `Allow-Credentials` and `Vary: Origin`,
 // so the browser discards the response.
 test("a cross-origin First response carries WordPress's CORS headers", async () => {
-  const origin = JSON.parse(wp("eval", "echo wp_json_encode(get_allowed_http_origins());"))[0] as string;
+  const origin = wpJson("echo wp_json_encode(get_allowed_http_origins());")[0] as string;
   for (const [method, path, init] of [
     ["GET", "", {}],
     ["GET", "/posts", {}],

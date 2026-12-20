@@ -213,36 +213,23 @@ $draft_row = $db->insert(
 )[0];
 
 // Run REST /wp/v2/sp_posts with where + orderBy + per_page + page and inspect every executed SQL query.
-$captured_queries = array();
-$query_spy        = static function ( mixed $sql ) use ( &$captured_queries ): mixed {
-	if ( is_string( $sql ) ) {
-		$captured_queries[] = $sql;
-	}
+[$res, $captured_queries, $observer_queries] = wpCaptureSql(
+	static function (): \WP_REST_Response {
+		wp_set_current_user( 0 );
+		CoreAccess::flush();
+		$req = new \WP_REST_Request( 'GET', '/wp/v2/sp_posts' );
+		$req->set_query_params(
+			array(
+				'where'    => json_encode( array( 'status' => 'published' ) ),
+				'orderBy'  => '-title',
+				'per_page' => 3,
+				'page'     => 2,
+			)
+		);
 
-	return $sql;
-};
-$observer_queries     = array();
-Connection::$observer = static function ( string $sql ) use ( &$observer_queries ): void {
-	$observer_queries[] = $sql;
-};
-add_filter( 'query', $query_spy );
-try {
-	wp_set_current_user( 0 );
-	CoreAccess::flush();
-	$req = new \WP_REST_Request( 'GET', '/wp/v2/sp_posts' );
-	$req->set_query_params(
-		array(
-			'where'    => json_encode( array( 'status' => 'published' ) ),
-			'orderBy'  => '-title',
-			'per_page' => 3,
-			'page'     => 2,
-		)
-	);
-	$res = rest_do_request( $req );
-} finally {
-	remove_filter( 'query', $query_spy );
-	Connection::$observer = null;
-}
+		return rest_do_request( $req );
+	}
+);
 eq( 'paginated REST list returns 200', $res->get_status(), 200 );
 $page_titles = array_map( static fn ( array $item ): string => (string) ( $item['title']['rendered'] ?? '' ), $res->get_data() );
 eq( 'paginated REST list returns exact page 2 in descending title order', $page_titles, array( 'Item 09', 'Item 08', 'Item 07' ) );
@@ -295,20 +282,15 @@ eq( 'clauses-pushed WP_Query returns page of 4 posts and excludes editor draft',
 
 // CoreAccess::covers() checks multiple distinct IDs with exact-ID queries only (zero full-table scans).
 CoreAccess::flush();
-$covers_queries       = array();
-Connection::$observer = static function ( string $sql ) use ( &$covers_queries ): void {
-	if ( str_contains( $sql, $GLOBALS['wpdb']->posts ) ) {
-		$covers_queries[] = $sql;
+[, , $covers_queries] = wpCaptureSql(
+	static function () use ( $post_ids, $anonymous, $draft_row ): void {
+		foreach ( array_slice( $post_ids, 0, 5 ) as $id ) {
+			eq( "covers() allows published post #$id", CoreAccess::covers( 'posts', 'read', $id, $anonymous ), true );
+		}
+		eq( 'covers() denies draft post', CoreAccess::covers( 'posts', 'read', (int) $draft_row['id'], $anonymous ), false );
 	}
-};
-try {
-	foreach ( array_slice( $post_ids, 0, 5 ) as $id ) {
-		eq( "covers() allows published post #$id", CoreAccess::covers( 'posts', 'read', $id, $anonymous ), true );
-	}
-	eq( 'covers() denies draft post', CoreAccess::covers( 'posts', 'read', (int) $draft_row['id'], $anonymous ), false );
-} finally {
-	Connection::$observer = null;
-}
+);
+$covers_queries = array_values( array_filter( $covers_queries, static fn ( string $sql ): bool => str_contains( $sql, $GLOBALS['wpdb']->posts ) ) );
 $non_exact = array_filter( $covers_queries, static fn ( string $q ): bool => preg_match( '/\bID\s*=\s*\?/', $q ) !== 1 );
 eq( 'covers() runs exact-ID queries for every distinct ID and never scans the full table', array( count( $covers_queries ), array_values( $non_exact ) ), array( 6, array() ) );
 
@@ -320,31 +302,11 @@ foreach ( array_slice( $post_ids, 0, 5 ) as $i => $id ) {
 }
 
 $count_rev_queries = static function ( int $limit ) use ( $wp ): int {
-	$rev_queries = 0;
-	$spy         = static function ( mixed $sql ) use ( &$rev_queries ): mixed {
-		if ( is_string( $sql ) && str_contains( $sql, "post_type = 'revision'" ) ) {
-			++$rev_queries;
-		}
+	[[$status, $body], $wpdb_queries, $conn_queries] = wpCaptureSql( static fn () => $wp->call( 'GET', '/posts', null, 'ed', array( 'limit' => (string) $limit ) ) );
+	$rows = is_array( $body ) ? ( array_is_list( $body ) ? $body : ( $body['data'] ?? array() ) ) : array();
+	eq( "GET /posts?limit=$limit returns 200 with $limit rows", array( $status, count( $rows ) ), array( 200, $limit ) );
 
-		return $sql;
-	};
-	$obs = static function ( string $sql ) use ( &$rev_queries ): void {
-		if ( str_contains( $sql, "post_type = 'revision'" ) ) {
-			++$rev_queries;
-		}
-	};
-	add_filter( 'query', $spy );
-	Connection::$observer = $obs;
-	try {
-		[$status, $body] = $wp->call( 'GET', '/posts', null, 'ed', array( 'limit' => (string) $limit ) );
-		$rows            = is_array( $body ) ? ( array_is_list( $body ) ? $body : ( $body['data'] ?? array() ) ) : array();
-		eq( "GET /posts?limit=$limit returns 200 with $limit rows", array( $status, count( $rows ) ), array( 200, $limit ) );
-	} finally {
-		remove_filter( 'query', $spy );
-		Connection::$observer = null;
-	}
-
-	return $rev_queries;
+	return count( array_filter( array( ...$wpdb_queries, ...$conn_queries ), static fn ( string $sql ): bool => str_contains( $sql, "post_type = 'revision'" ) ) );
 };
 $rev_for_2 = $count_rev_queries( 2 );
 $rev_for_5 = $count_rev_queries( 5 );
@@ -409,27 +371,27 @@ for ( $i = 1; $i <= 22; $i++ ) {
 	$pw_posts[ $i ] = (int) $pid;
 }
 $cookie_key = 'wp-postpass_' . COOKIEHASH;
-try {
-	// 4a. Malformed and high-cost phpass cookies perform zero phpass hash checks (CWE-834 DoS protection).
-	$_COOKIE[ $cookie_key ]          = 'garbage-cookie-value';
+/** A request carrying this post-password cookie: hash checks counted from zero, nothing remembered. */
+$withCookie = static function ( string $value ) use ( $cookie_key ): void {
+	$_COOKIE[ $cookie_key ]          = $value;
 	WpPostStore::$passwordHashChecks = 0;
 	CoreAccess::flush();
+};
+try {
+	// 4a. Malformed and high-cost phpass cookies perform zero phpass hash checks (CWE-834 DoS protection).
+	$withCookie( 'garbage-cookie-value' );
 	$rows = $db->findMany( 'posts', array(), $anonymous );
 	eq( 'malformed wp-postpass cookie performs 0 password hash checks', WpPostStore::$passwordHashChecks, 0 );
 	eq( 'malformed cookie unlocks 0 password-protected posts', count( $rows ), 12 );
 
-	$_COOKIE[ $cookie_key ]          = '$P$S' . str_repeat( 'a', 30 ); // cost 30 => 2^30 MD5 iterations
-	WpPostStore::$passwordHashChecks = 0;
-	CoreAccess::flush();
+	$withCookie( '$P$S' . str_repeat( 'a', 30 ) ); // cost 30 => 2^30 MD5 iterations
 	eq( 'high-cost phpass cookie ($P$S...) is rejected before CheckPassword', WpPostStore::hasPostPassCookie(), false );
 	$rows = $db->findMany( 'posts', array(), $anonymous );
 	eq( 'high-cost phpass cookie performs 0 password hash checks', WpPostStore::$passwordHashChecks, 0 );
 	eq( 'high-cost phpass cookie unlocks 0 password-protected posts', count( $rows ), 12 );
 
 	// 4b. Valid-shape wrong cookie is bounded by MAX_PASSWORD_HASH_CHECKS (16), not all 22 distinct passwords.
-	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'definitely-wrong' );
-	WpPostStore::$passwordHashChecks = 0;
-	CoreAccess::flush();
+	$withCookie( $hasher->HashPassword( 'definitely-wrong' ) );
 	$db->findMany( 'posts', array(), $anonymous );
 	$first_checks = WpPostStore::$passwordHashChecks;
 	check(
@@ -442,38 +404,28 @@ try {
 	eq( 'repeat collection read in same request performs 0 additional password hash checks', WpPostStore::$passwordHashChecks, $first_checks );
 
 	// 4c. Single-post read, item REST route, CoreAccess::covers(), and authenticated non-editor all unlock post #22 in 1 hash check.
-	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
-	WpPostStore::$passwordHashChecks = 0;
-	CoreAccess::flush();
+	$withCookie( $hasher->HashPassword( 'secret-pw-22' ) );
 	$unlocked = $db->findFirst( 'posts', array( 'where' => array( 'id' => $pw_posts[22] ) ), $anonymous );
 	eq( 'single-post findFirst unlocks post #22 beyond collection cap', (int) ( $unlocked['id'] ?? 0 ), $pw_posts[22] );
 	eq( 'single-post findFirst checks exactly 1 password hash', WpPostStore::$passwordHashChecks, 1 );
 
 	// Fresh salted cookie for post #22: direct CoreAccess::covers() checks post #22 FIRST (not after 16 unrelated posts).
-	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
-	WpPostStore::$passwordHashChecks = 0;
-	CoreAccess::flush();
+	$withCookie( $hasher->HashPassword( 'secret-pw-22' ) );
 	eq( 'fresh-cookie CoreAccess::covers() unlocks post #22 with matching cookie', CoreAccess::covers( 'posts', 'read', $pw_posts[22], $anonymous ), true );
 	eq( 'fresh-cookie CoreAccess::covers() checks exactly 1 password hash', WpPostStore::$passwordHashChecks, 1 );
 
 	// Fresh salted cookie for post #22 on REST item route (readDenial runs before covers): must return 200, not 404.
-	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
-	WpPostStore::$passwordHashChecks = 0;
-	CoreAccess::flush();
+	$withCookie( $hasher->HashPassword( 'secret-pw-22' ) );
 	wp_set_current_user( 0 );
 	$item_res = rest_do_request( new \WP_REST_Request( 'GET', '/wp/v2/sp_posts/' . $pw_posts[22] ) );
 	eq( 'anonymous REST item route unlocks post #22 beyond cap in 1 hash check', array( $item_res->get_status(), WpPostStore::$passwordHashChecks ), array( 200, 1 ) );
 
 	// Fresh salted cookie for post #22 as authenticated non-editor (alice cannot edit ed's post): must prioritize target post #22.
-	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
-	WpPostStore::$passwordHashChecks = 0;
-	CoreAccess::flush();
+	$withCookie( $hasher->HashPassword( 'secret-pw-22' ) );
 	$alice_unlocked = $db->findFirst( 'posts', array( 'where' => array( 'id' => $pw_posts[22] ) ), $alice );
 	eq( 'authenticated non-editor findFirst unlocks post #22 beyond cap in 1 hash check', array( (int) ( $alice_unlocked['id'] ?? 0 ), WpPostStore::$passwordHashChecks ), array( $pw_posts[22], 1 ) );
 
-	$_COOKIE[ $cookie_key ]          = $hasher->HashPassword( 'secret-pw-22' );
-	WpPostStore::$passwordHashChecks = 0;
-	CoreAccess::flush();
+	$withCookie( $hasher->HashPassword( 'secret-pw-22' ) );
 	wp_set_current_user( $wp->userId( 'alice' ) );
 	$alice_item_res = rest_do_request( new \WP_REST_Request( 'GET', '/wp/v2/sp_posts/' . $pw_posts[22] ) );
 	eq( 'authenticated non-editor REST item route unlocks post #22 beyond cap in 1 hash check', array( $alice_item_res->get_status(), WpPostStore::$passwordHashChecks ), array( 200, 1 ) );
@@ -1166,10 +1118,11 @@ $total_old  = Runner::RECEIPT_SWEEP_LIMIT + 25;
 $db->transaction(
 	static function () use ( $wp, $total_old, $expired_at ): void {
 		$hash = hash( 'sha256', '{}' );
-		for ( $i = 0; $i < $total_old; $i++ ) {
+		foreach ( array_chunk( range( 0, $total_old - 1 ), 200 ) as $chunk ) {
 			$wp->exec(
-				'INSERT INTO {prefix}sp__receipts (`scope`, `key`, `userId`, `inputHash`, `state`, `result`, `createdAt`) VALUES (?, ?, 0, ?, \'done\', \'N;\', ?)',
-				array( 'action:test', 'k-' . $i, $hash, $expired_at )
+				'INSERT INTO {prefix}sp__receipts (`scope`, `key`, `userId`, `inputHash`, `state`, `result`, `createdAt`) VALUES '
+					. implode( ', ', array_fill( 0, count( $chunk ), '(?, ?, 0, ?, \'done\', \'N;\', ?)' ) ),
+				array_merge( ...array_map( static fn ( int $i ): array => array( 'action:test', 'k-' . $i, $hash, $expired_at ), $chunk ) )
 			);
 		}
 	}

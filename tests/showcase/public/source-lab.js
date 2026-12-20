@@ -121,7 +121,11 @@ async function start() {
   editor.setAttribute('aria-describedby', 'lab-editor-help');
   const editorHelp = element('p', 'Edits are saved in this browser for this version of the source. Copy or download to keep a separate file.', 'lab-help');
   editorHelp.id = 'lab-editor-help';
-  if (!hasStorage) editorHelp.textContent = 'Browser storage is unavailable. Copy or download your edits before leaving.';
+  const storageFailed = () => {
+    hasStorage = false;
+    editorHelp.textContent = 'Browser storage is unavailable. Copy or download your edits before leaving.';
+  };
+  if (!hasStorage) storageFailed();
   const status = element('p', restored ? 'Restored your browser draft. Compile preview to update the output.' : 'Showing the exact source and generated output used to build this demo.', 'lab-status');
   status.role = 'status';
   status.setAttribute('aria-live', 'polite');
@@ -189,10 +193,11 @@ async function start() {
   buildPanel.setAttribute('aria-label', 'Apply source to the running demo');
   buildPanel.append(element('h3', 'Rebuild the running demo'), element('p', 'Administrator access required. Your submitted draft is kept while the build runs; a failed build leaves it available to correct or download.', 'lab-help'), buildActions, buildStatus, buildLog);
   const actions = element('div', undefined, 'lab-toolbar');
-  actions.append(compile, reset, button('Download all sources', () => download('showcase-sources.json', `${JSON.stringify({name: manifest.name, files: draft}, null, 2)}\n`)));
+  const downloadFiles = (filename, files) => download(filename, `${JSON.stringify({name: manifest.name, files}, null, 2)}\n`);
+  actions.append(compile, reset, button('Download all sources', () => downloadFiles('showcase-sources.json', draft)));
   if (earlierDraft) {
     status.textContent = 'An earlier source draft is saved. Download it if you want to carry changes into this version.';
-    actions.append(button('Download earlier draft', () => download('showcase-earlier-draft.json', `${JSON.stringify({name: manifest.name, files: earlierDraft}, null, 2)}\n`)));
+    actions.append(button('Download earlier draft', () => downloadFiles('showcase-earlier-draft.json', earlierDraft)));
   }
   const editTools = element('div', undefined, 'lab-toolbar');
   editTools.append(button('Copy source', () => copy(draft[sourceSelect.value])), button('Download source', () => download(sourceSelect.value, draft[sourceSelect.value])));
@@ -226,15 +231,17 @@ async function start() {
   let highlighting = true;
   highlighter.catch(() => { highlighting = false; });
 
+  // The earlier draft never changes after startup: it is written once.
+  let earlierSaved = false;
   function saveDraft() {
     try {
-      if (earlierDraft) localStorage.setItem(`${storageKey}:earlier`, JSON.stringify({files: earlierDraft}));
+      if (earlierDraft && !earlierSaved) {
+        localStorage.setItem(`${storageKey}:earlier`, JSON.stringify({files: earlierDraft}));
+        earlierSaved = true;
+      }
       localStorage.setItem(storageKey, JSON.stringify({baseline, files: draft}));
     }
-    catch {
-      hasStorage = false;
-      editorHelp.textContent = 'Browser storage is unavailable. Copy or download your edits before leaving.';
-    }
+    catch { storageFailed(); }
   }
   async function copy(contents) {
     try {
@@ -282,17 +289,20 @@ async function start() {
       renderer.render({file: {name, contents, lang: language(name)}, containerWrapper: container});
     }
   }
+  function showOutputStale(stale) {
+    outputStatus.textContent = stale ? 'Output is from the last successful build. Compile preview to include your latest edits.' : 'Output matches the current source. Preview compilation does not run PHP or apply SQL.';
+    outputStatus.classList.toggle('lab-stale', stale);
+  }
   async function updatePreview() {
     const render = ++renderSequence;
     for (const [name, control] of viewButtons) control.setAttribute('aria-pressed', String(name === activeView));
     split.setAttribute('aria-pressed', String(layout === 'split'));
     unified.setAttribute('aria-pressed', String(layout === 'unified'));
     previewTools.hidden = activeView !== 'changes';
-    outputTools.hidden = activeView === 'source' || (activeView === 'changes' && target.value === 'Source changes');
-    const stale = !sameFiles(draft, compiledFiles);
-    outputStatus.textContent = stale ? 'Output is from the last successful build. Compile preview to include your latest edits.' : 'Output matches the current source. Preview compilation does not run PHP or apply SQL.';
-    outputStatus.classList.toggle('lab-stale', stale);
-    outputStatus.hidden = activeView === 'source' || (activeView === 'changes' && target.value === 'Source changes');
+    const hideOutput = activeView === 'source' || (activeView === 'changes' && target.value === 'Source changes');
+    outputTools.hidden = hideOutput;
+    outputStatus.hidden = hideOutput;
+    showOutputStale(!sameFiles(draft, compiledFiles));
     try { await highlighter; } catch { /* Plain text remains usable if the local highlighter fails. */ }
     if (render !== renderSequence) return;
     clearRenderers();
@@ -361,8 +371,7 @@ async function start() {
       else localStorage.removeItem(buildStorageKey);
       return true;
     } catch {
-      hasStorage = false;
-      editorHelp.textContent = 'Browser storage is unavailable. Copy or download your edits before leaving.';
+      storageFailed();
       return false;
     }
   }
@@ -544,9 +553,7 @@ async function start() {
       const currentWorker = worker;
       const id = ++sequence;
       const timer = setTimeout(() => {
-        currentWorker.terminate();
-        if (worker === currentWorker) worker = undefined;
-        cleanup();
+        retire();
         reject(new Error('Compilation exceeded 25 seconds. Your edits are preserved; simplify the source and try again.'));
       }, 25000);
       const cleanup = () => {
@@ -554,19 +561,24 @@ async function start() {
         currentWorker.removeEventListener('message', message);
         currentWorker.removeEventListener('error', failure);
       };
-      const message = ({data}) => {
-        if (data.id !== id) return;
-        cleanup();
-        if (data.error) {
-          currentWorker.terminate();
-          if (worker === currentWorker) worker = undefined;
-          reject(new Error(data.error));
-        } else resolve(data.result);
-      };
-      const failure = () => {
+      // Stop listening, and stop this worker; the next compile starts another if it was current.
+      const retire = () => {
         cleanup();
         currentWorker.terminate();
         if (worker === currentWorker) worker = undefined;
+      };
+      const message = ({data}) => {
+        if (data.id !== id) return;
+        if (data.error) {
+          retire();
+          reject(new Error(data.error));
+        } else {
+          cleanup();
+          resolve(data.result);
+        }
+      };
+      const failure = () => {
+        retire();
         reject(new Error('The browser compiler stopped. Your edits are preserved; try compiling again.'));
       };
       currentWorker.addEventListener('message', message);
@@ -625,8 +637,7 @@ async function start() {
     clearTimeout(scheduled);
     scheduled = setTimeout(updatePreview, 200);
     // Retire the old output claim as soon as the user types.
-    outputStatus.textContent = 'Output is from the last successful build. Compile preview to include your latest edits.';
-    outputStatus.classList.add('lab-stale');
+    showOutputStale(true);
   });
   sourceSelect.addEventListener('change', () => { editorFile(); updatePreview(); });
   outputSelect.addEventListener('change', updatePreview);

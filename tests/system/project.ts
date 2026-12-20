@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { crc32, deflateSync, inflateSync } from "node:zlib";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -12,13 +12,25 @@ import type { Role, UpgradedClient } from "./journey.ts";
 
 export const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const work = join(repo, "tests/system/.work");
-const spBin = join(process.env.CARGO_TARGET_DIR ?? join(repo, "target"), "debug/spacepress");
+export const spBin = join(process.env.CARGO_TARGET_DIR ?? join(repo, "target"), "debug/spacepress");
+export const harness = join(repo, "tests/wp/harness.sh");
+/** WP-CLI on the harness's site; returns its trimmed output. */
+export const wp = (...args: string[]) => execFileSync(harness, ["wp", ...args], { encoding: "utf8" }).trim();
 
-/** A fresh copy of tests/site (config, committed migrations and freshly built client; no build output). */
-export function copySite(dest: string): string {
+/** A fresh copy of `src` (by default tests/site: config, committed migrations and freshly built client; no build output). */
+export function copySite(dest: string, src = "tests/site"): string {
   rmSync(dest, { recursive: true, force: true });
-  cpSync(join(repo, "tests/site"), dest, { recursive: true, filter: (src) => !src.includes("/.sp") });
+  cpSync(join(repo, src), dest, { recursive: true, filter: (path) => !path.includes("/.sp") });
   return dest;
+}
+
+/** Copies the built plugins in `from` into `wpContent`/plugins, replacing what a previous build put there. */
+export function install(from: string, wpContent: string): void {
+  for (const name of readdirSync(join(from, "plugins"))) {
+    if (name.endsWith(".zip")) continue;
+    rmSync(join(wpContent, "plugins", name), { recursive: true, force: true });
+    cpSync(join(from, "plugins", name), join(wpContent, "plugins", name), { recursive: true });
+  }
 }
 
 /** The next release of the app: one new post field and one new comment column, both additive. */
@@ -65,8 +77,9 @@ export const failing = (d: Doctor) => d.checks.filter((c) => !c.ok).map((c) => c
 export function splitPng(): Uint8Array {
   const [w, h] = [400, 200];
   const raw = Buffer.alloc((w * 3 + 1) * h);
+  const [red, blue] = [[255, 0, 0], [0, 0, 255]];
   for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) raw.set(x < w / 2 ? [255, 0, 0] : [0, 0, 255], y * (w * 3 + 1) + 1 + x * 3);
+    for (let x = 0; x < w; x++) raw.set(x < w / 2 ? red : blue, y * (w * 3 + 1) + 1 + x * 3);
   }
   const chunk = (type: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(type), data]);

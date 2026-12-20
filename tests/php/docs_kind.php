@@ -53,29 +53,7 @@ $site->startServer();
 $url = $site->url();
 
 function fetch( string $url, array $headers = array() ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 60,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$text = (string) curl_exec( $ch );
-	return array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'headers' => $out,
-		'body'    => $text,
-	);
+	return wpHttp( $url, headers: $headers, timeout: 60 );
 }
 
 /** What a docs page shows: its heading, tree, table of contents, pager and title. */
@@ -99,6 +77,7 @@ function doc( array $r ): array {
 		return $out;
 	};
 	$root  = $x->query( '//nav[@class="tree"]/ul' )->item( 0 );
+	$pager = static fn ( string $rel ): array => array_map( static fn ( DOMNode $a ): string => trim( $a->textContent ) . ' ' . parse_url( $a->getAttribute( 'href' ), PHP_URL_PATH ), iterator_to_array( $x->query( "//footer//a[@rel=\"$rel\"]" ) ) );
 	preg_match( '#<title>(.*?)</title>#s', $r['body'], $t );
 	return array(
 		'status'  => $r['status'],
@@ -107,8 +86,8 @@ function doc( array $r ): array {
 		'tree'    => null === $root ? null : $tree( $root ),
 		'toc'     => array_map( static fn ( DOMNode $a ): string => $a->getAttribute( 'href' ) . ' ' . trim( $a->textContent ) . ' ' . $a->parentNode->getAttribute( 'class' ), iterator_to_array( $x->query( '//aside[@class="toc"]//a' ) ) ),
 		'anchors' => array_map( static fn ( DOMNode $h ): string => $h->nodeName . '#' . $h->getAttribute( 'id' ), iterator_to_array( $x->query( '//article//*[self::h2 or self::h3]' ) ) ),
-		'prev'    => array_map( static fn ( DOMNode $a ): string => trim( $a->textContent ) . ' ' . parse_url( $a->getAttribute( 'href' ), PHP_URL_PATH ), iterator_to_array( $x->query( '//footer//a[@rel="prev"]' ) ) ),
-		'next'    => array_map( static fn ( DOMNode $a ): string => trim( $a->textContent ) . ' ' . parse_url( $a->getAttribute( 'href' ), PHP_URL_PATH ), iterator_to_array( $x->query( '//footer//a[@rel="next"]' ) ) ),
+		'prev'    => $pager( 'prev' ),
+		'next'    => $pager( 'next' ),
 		'cache'   => $r['headers']['cache-control'][0] ?? null,
 	);
 }
@@ -129,14 +108,13 @@ function wordpress( array $r ): array {
 	);
 }
 
-$cookie = static function ( string $user ) use ( $site ): string {
-	$id = $site->userId( $user );
-	return 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( $id, time() + 3600, 'logged_in' ) );
-};
+$cookie = static fn ( string $user ): string => 'Cookie: ' . $site->loginCookie( $user );
 
 // The rows as WordPress stores them: a Page-like tree in post_parent and menu_order.
 global $wpdb;
 $type = \SpacePress\Wp\Runtime::plugin()->schema->collection( 'docs' )['wp']['postType'];
+/** The id of the docs post with this post_name, drafts and nested items included. */
+$postId = static fn ( string $slug ): int => (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_name = %s", $type, $slug ) );
 $rows = $wpdb->get_results( $wpdb->prepare( "SELECT ID, post_name, post_parent, menu_order, post_status FROM {$wpdb->posts} WHERE post_type = %s AND post_status NOT IN ('auto-draft', 'inherit') ORDER BY post_name", $type ), ARRAY_A );
 $byId = array_column( $rows, 'post_name', 'ID' );
 foreach ( $rows as $row ) {
@@ -244,18 +222,20 @@ $out['wrong parent'] = fetch( "$url/docs/reference/install/" )['status'];
 $out['missing']      = fetch( "$url/docs/guides/nothing/" )['status'];
 // The optional catch-all's empty match: no item, so not this page (the landing page is an app page).
 $out['landing']    = fetch( "$url/docs/" )['status'];
-$out['slug alone'] = array( fetch( "$url/docs/install/" )['status'], fetch( "$url/docs/install/" )['headers']['location'][0] ?? null );
+$slugAlone         = fetch( "$url/docs/install/" );
+$out['slug alone'] = array( $slugAlone['status'], $slugAlone['headers']['location'][0] ?? null );
 // Its Markdown twin.
-$out['twin']       = array( fetch( "$url/docs/guides/install.md" )['status'], fetch( "$url/docs/guides/install.md" )['body'] );
+$twin              = fetch( "$url/docs/guides/install.md" );
+$out['twin']       = array( $twin['status'], $twin['body'] );
 $out['twin draft'] = fetch( "$url/docs/guides/roadmap.md" )['status'];
 // WordPress's own address for an item is the kind's URL.
-$space            = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_name = 'space'", $type ) );
+$space            = $postId( 'space' );
 $out['permalink'] = parse_url( (string) get_permalink( $space ), PHP_URL_PATH );
 
 // An editor moves a page in wp-admin: parent and order are the post's own, so the tree follows.
 wp_set_current_user( $site->userId( 'chief' ) );
-$reference = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_name = 'reference'", $type ) );
-$guides    = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_name = 'guides'", $type ) );
+$reference = $postId( 'reference' );
+$guides    = $postId( 'guides' );
 fetch( "$url/docs/reference" ); // the alternate spelling returns a redirect
 fetch( "$url/docs/reference/" );
 fetch( "$url/docs/reference.md" );
@@ -310,7 +290,7 @@ wp_set_current_user( 0 );
 $out['moved']     = doc( fetch( "$url/docs/guides/reference/" ) );
 $out['moved old'] = array( fetch( "$url/docs/reference/" )['status'] );
 // A published page under a draft: unreachable like its parent, so not served at a path that names the draft.
-$roadmap = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_name = 'roadmap'", $type ) );
+$roadmap = $postId( 'roadmap' );
 wp_set_current_user( $site->userId( 'chief' ) );
 $under = wp_insert_post(
 	array(
@@ -342,7 +322,8 @@ $page                        = wp_insert_post(
 		'post_name'   => 'introduction',
 	)
 );
-$out['page with a doc slug'] = array( fetch( "$url/docs/introduction/" )['status'], doc( fetch( "$url/docs/introduction/" ) )['h1'] );
+$introduction                = fetch( "$url/docs/introduction/" );
+$out['page with a doc slug'] = array( $introduction['status'], doc( $introduction )['h1'] );
 // Nor do Pages at a nested doc's whole path (`guides/install`): WordPress's queried object is the doc.
 $above                      = wp_insert_post(
 	array(
@@ -361,14 +342,17 @@ $below                      = wp_insert_post(
 		'post_parent' => $above,
 	)
 );
+$top                        = fetch( "$url/docs/introduction/" );
+$nested                     = fetch( "$url/docs/guides/install/" );
+$itself                     = fetch( "$url/guides/install/" );
 $out['pages at a doc path'] = array(
-	'top'             => wordpress( fetch( "$url/docs/introduction/" ) ) + array( 'expected id' => $doc( 'introduction' ) ),
-	'nested'          => wordpress( fetch( "$url/docs/guides/install/" ) ) + array(
+	'top'             => wordpress( $top ) + array( 'expected id' => $doc( 'introduction' ) ),
+	'nested'          => wordpress( $nested ) + array(
 		'expected id' => $doc( 'guides/install' ),
-		'h1'          => doc( fetch( "$url/docs/guides/install/" ) )['h1'],
+		'h1'          => doc( $nested )['h1'],
 	),
 	// The Pages keep their own addresses.
-	'the page itself' => array( fetch( "$url/guides/install/" )['status'], str_contains( fetch( "$url/guides/install/" )['body'], 'Install page' ) ),
+	'the page itself' => array( $itself['status'], str_contains( $itself['body'], 'Install page' ) ),
 );
 wp_delete_post( $below, true );
 wp_delete_post( $above, true );
@@ -391,7 +375,7 @@ $out['same slug elsewhere'] = array(
 );
 // Headings beside a block whose markup changes per render (a gallery's per-request ids): the
 // table of contents and the page's anchors still agree.
-$intro = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_name = 'introduction'", $type ) );
+$intro = $postId( 'introduction' );
 $wpdb->update( $wpdb->posts, array( 'post_content' => get_post_field( 'post_content', $intro ) . "\n\n<!-- wp:gallery {\"linkTo\":\"none\"} -->\n<figure class=\"wp-block-gallery has-nested-images columns-default is-cropped\"></figure>\n<!-- /wp:gallery -->" ), array( 'ID' => $intro ) );
 clean_post_cache( $intro );
 $gallery                          = doc( fetch( "$url/docs/introduction/" ) );
@@ -421,7 +405,7 @@ $out['api'] = array_map(
 
 // Components in Markdown: the file's tags are the app's blocks, stored as blocks, rendered through
 // the components on the route, and written back as the same tags.
-$installPost              = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_name = 'install'", $type ) );
+$installPost              = $postId( 'install' );
 $stored                   = (string) get_post_field( 'post_content', $installPost );
 $out['blocks stored']     = array_values( array_map( static fn ( array $b ): array => array( $b['blockName'], $b['attrs'], array_map( static fn ( array $i ): ?string => $i['blockName'], $b['innerBlocks'] ) ), array_filter( parse_blocks( $stored ), static fn ( array $b ): bool => null !== $b['blockName'] ) ) );
 $out['blocks registered'] = array_values( array_filter( array_keys( WP_Block_Type_Registry::get_instance()->get_all_registered() ), static fn ( string $n ): bool => str_starts_with( $n, 'docskind/' ) ) );
@@ -454,37 +438,33 @@ $plans_stored          = \SpacePress\Sync\Markdown::toBlocks( $plans );
 $out['blocks list']    = array( parse_blocks( $plans_stored )[0]['attrs'], render_block( parse_blocks( $plans_stored )[0] ), \SpacePress\Sync\Markdown::fromBlocks( $plans_stored ) );
 // The editor's preview marks each text and link prop with its path (Blocks::mark, read by
 // client/inline.js), only for an editor asking for it; the route's HTML never has them.
-wp_set_current_user( 1 );
-$preview = rest_do_request(
-	( static function (): \WP_REST_Request {
-		$request = new \WP_REST_Request( 'POST', '/wp/v2/block-renderer/docskind/plans' );
-		$request->set_param( 'context', 'edit' );
+/** The block editor's server-side preview of a docskind block, with the editor's marks when $marked. */
+$renderBlock = static function ( string $block, array $attributes, bool $marked ): \WP_REST_Response {
+	$request = new \WP_REST_Request( 'POST', "/wp/v2/block-renderer/docskind/$block" );
+	$request->set_param( 'context', 'edit' );
+	if ( $marked ) {
 		$request->set_param( 'spEdit', '1' );
-		$request->set_param(
-			'attributes',
+	}
+	$request->set_param( 'attributes', $attributes );
+	return rest_do_request( $request );
+};
+wp_set_current_user( 1 );
+$preview = $renderBlock(
+	'plans',
+	array(
+		'heading'  => 'Pick',
+		'ctaLabel' => 'Go',
+		'ctaHref'  => '/go',
+		'tiers'    => array(
 			array(
-				'heading' => 'Pick',
-				'ctaLabel' => 'Go',
-				'ctaHref' => '/go',
-				'tiers'   => array(
-					array(
-						'name'  => 'Pro',
-						'price' => 9,
-					),
-				),
-			)
-		);
-		return $request;
-	} )()
+				'name'  => 'Pro',
+				'price' => 9,
+			),
+		),
+	),
+	true
 );
-$plain   = rest_do_request(
-	( static function (): \WP_REST_Request {
-		$request = new \WP_REST_Request( 'POST', '/wp/v2/block-renderer/docskind/plans' );
-		$request->set_param( 'context', 'edit' );
-		$request->set_param( 'attributes', array( 'heading' => 'Pick', 'tiers' => array() ) );
-		return $request;
-	} )()
-);
+$plain   = $renderBlock( 'plans', array( 'heading' => 'Pick', 'tiers' => array() ), false );
 wp_set_current_user( 0 );
 $marked                = (string) ( $preview->get_data()['rendered'] ?? '' );
 $out['blocks preview'] = array(
@@ -499,15 +479,7 @@ $closer                 = \SpacePress\Sync\Markdown::toBlocks( "<Badge label=\"a
 $out['blocks closer']   = array( substr_count( $closer, '-->' ), str_contains( $closer, 'a } \\u002d\\u002d\\u003e b' ), parse_blocks( $closer )[0]['attrs'], \SpacePress\Sync\Markdown::fromBlocks( $closer ) );
 // A component that uses a prop as a key still previews: the marked render throws, the unmarked one runs.
 wp_set_current_user( 1 );
-$glyph = rest_do_request(
-	( static function (): \WP_REST_Request {
-		$request = new \WP_REST_Request( 'POST', '/wp/v2/block-renderer/docskind/glyph' );
-		$request->set_param( 'context', 'edit' );
-		$request->set_param( 'spEdit', '1' );
-		$request->set_param( 'attributes', array( 'name' => 'star' ) );
-		return $request;
-	} )()
-);
+$glyph = $renderBlock( 'glyph', array( 'name' => 'star' ), true );
 wp_set_current_user( 0 );
 $out['blocks key preview'] = array( $glyph->get_status(), (string) ( $glyph->get_data()['rendered'] ?? '' ) );
 // A block stored before an object field became required still renders (core validates the registered
@@ -590,7 +562,7 @@ $out['code css']  = array(
 	// A page's own theme switch wins over the scheme: data-theme="dark" or "light" on <html>.
 	str_contains( $css['body'], ':root[data-theme="dark"] .spacepress-code .hljs-keyword' ) && str_contains( $css['body'], ':root:not([data-theme="light"]) .spacepress-code .hljs-keyword' ),
 );
-$setupPost        = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_name = 'setup'", $type ) );
+$setupPost        = $postId( 'setup' );
 $out['code back'] = \SpacePress\Sync\Markdown::fromBlocks( (string) get_post_field( 'post_content', $setupPost ) );
 
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT ), "\n";

@@ -21,6 +21,8 @@ declare(strict_types=1);
  * runs on it), and the WordPress suites on MariaDB stay the reference for engine behaviour.
  */
 
+require_once __DIR__ . '/browser.php';
+
 // WordPress plus SCF want more than the CLI default; the suites run with this limit either way.
 if ( -1 !== (int) ini_get( 'memory_limit' ) && (int) ini_get( 'memory_limit' ) < 512 ) {
 	ini_set( 'memory_limit', '512M' );
@@ -37,6 +39,14 @@ final class WpCliHalt extends \RuntimeException {
 
 	public function __construct( public readonly int $exit ) {
 		parent::__construct( "WP_CLI::halt($exit)" );
+	}
+}
+
+/** What wpCatchDie() throws in place of wp_die(): its message, HTTP status and error code. */
+final class WpDie extends \RuntimeException {
+
+	public function __construct( string $message, public readonly int $status = 500, public readonly string $errorCode = '' ) {
+		parent::__construct( $message );
 	}
 }
 
@@ -88,9 +98,7 @@ final class WpSite {
 				}
 			}
 		);
-		foreach ( array( 'content/plugins', 'content/mu-plugins', 'content/themes', 'content/database', 'content/uploads' ) as $d ) {
-			mkdir( "$dir/$d", 0777, true );
-		}
+		wpSiteDirs( $dir );
 		$core = wpCore();
 		wpInstallSqlite( $dir );
 		$activate = array();
@@ -121,18 +129,11 @@ final class WpSite {
 				'locales' => $manifest['locales'] ?? null,
 			);
 		} else {
-			$platform  = json_decode( (string) file_get_contents( "$repo/tests/fixtures/platform.json" ), true, 512, JSON_THROW_ON_ERROR );
-			$localized = ( $fixture['schema']['locales'] ?? null ) !== null;
-			foreach ( $platform['plugins'] as $slug => $pin ) {
-				if ( 'polylang' === $slug && ! $localized ) {
-					continue;
+			foreach ( array( wpPlatformPlugins( ( $fixture['schema']['locales'] ?? null ) !== null ), $fixture['plugins'] ?? array() ) as $pins ) {
+				foreach ( $pins as $slug => $pin ) {
+					wpLinkTree( wpPlugin( $slug, $pin['version'], $pin['sha256'] ), "$dir/content/plugins/$slug" );
+					$activate[] = $slug;
 				}
-				wpLinkTree( wpPlugin( $slug, $pin['version'], $pin['sha256'] ), "$dir/content/plugins/$slug" );
-				$activate[] = $slug;
-			}
-			foreach ( $fixture['plugins'] ?? array() as $slug => $pin ) {
-				wpLinkTree( wpPlugin( $slug, $pin['version'], $pin['sha256'] ), "$dir/content/plugins/$slug" );
-				$activate[] = $slug;
 			}
 			// Not a platform plugin: a site gets Akismet through Jetpack. `akismet: true` activates the copy
 			// WordPress core ships, the one a Jetpack setup turns on.
@@ -140,15 +141,7 @@ final class WpSite {
 				wpLinkTree( "$core/wp-content/plugins/akismet", "$dir/content/plugins/akismet" );
 				$activate[] = 'akismet';
 			}
-			$site->runtimePlugin( $repo, $fixture );
-			$activate[] = 'spacepress-runtime';
-			if ( $fixture['identity'] ?? false ) {
-				wpLinkTree( "$repo/runtime/identity", "$dir/content/plugins/spacepress-identity", array( 'apps', 'composer.json', 'composer.lock' ) );
-				$activate[] = 'spacepress-identity';
-			}
-			$name = (string) ( $fixture['schema']['name'] ?? 'app' );
-			$site->appPlugin( $repo, $name, $fixture );
-			$activate[] = "spacepress-app-$name";
+			array_push( $activate, ...$site->ownPlugins( $repo, $fixture ) );
 		}
 		// Test-only must-use plugin: no outgoing mail, isolated public symlink root, and the private-file probe goes to our server.
 		$publicRoot = var_export( "$dir/public-root", true );
@@ -198,10 +191,7 @@ PHP
 			// Clone the pre-installed WordPress SQLite database and patch site URL + active plugins directly,
 			// avoiding repeated wp_install() and 8x default-user bcrypt password hashing per suite.
 			copy( $baseTemplate['sqlite'], "$dir/content/database/wp.sqlite" );
-			$activeFiles = array_map(
-				static fn ( string $slug ): string => 'sqlite-database-integration' === $slug ? 'sqlite-database-integration/load.php' : "$slug/$slug.php",
-				$activate
-			);
+			$activeFiles = array_map( 'wpPluginFile', $activate );
 			sort( $activeFiles );
 			$pdo = new PDO( "sqlite:$dir/content/database/wp.sqlite", null, null, array( PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION ) );
 			$pdo->beginTransaction();
@@ -218,15 +208,7 @@ PHP
 			if ( array() !== $extraUsers ) {
 				// Insert fixture-specific users in a WP_INSTALLING child so plugins and mu-plugins
 				// see them from initial boot without firing runtime user_register hooks prematurely.
-				$out = array();
-				exec( wpPhpCommand() . ' ' . escapeshellarg( __FILE__ ) . ' add-users ' . escapeshellarg( $dir ) . ' ' . escapeshellarg( json_encode( $extraUsers, JSON_THROW_ON_ERROR ) ) . ' 2>&1', $out, $code );
-				if ( 0 !== $code ) {
-					throw new RuntimeException( "WordPress fixture user setup failed:\n" . implode( "\n", $out ) );
-				}
-				$added = json_decode( (string) end( $out ), true );
-				if ( ! is_array( $added ) ) {
-					throw new RuntimeException( "WordPress fixture user setup printed no result:\n" . implode( "\n", $out ) );
-				}
+				$added = wpChild( 'WordPress fixture user setup', 'printed no result', 'add-users', $dir, json_encode( $extraUsers, JSON_THROW_ON_ERROR ) );
 				$site->users     += $added['users'];
 				$site->passwords += $added['passwords'];
 			}
@@ -247,15 +229,7 @@ PHP
 			return $site;
 		}
 		// Install and activate in a child, so this process loads WordPress with everything active.
-		$out = array();
-		exec( wpPhpCommand() . ' ' . escapeshellarg( __FILE__ ) . ' install ' . escapeshellarg( $dir ) . ' 2>&1', $out, $code );
-		if ( 0 !== $code ) {
-			throw new RuntimeException( "WordPress install failed:\n" . implode( "\n", $out ) );
-		}
-		$installed = json_decode( (string) end( $out ), true );
-		if ( ! is_array( $installed ) ) {
-			throw new RuntimeException( "WordPress install printed no site description:\n" . implode( "\n", $out ) );
-		}
+		$installed = wpChild( 'WordPress install', 'printed no site description', 'install', $dir );
 		$site->users     = $installed['users'];
 		$site->passwords = $installed['passwords'];
 		$site->load( $core, $fixture );
@@ -276,23 +250,15 @@ PHP
 	public static function adopt( string $dir, array $fixture, array $replaced = array() ): self {
 		$repo       = dirname( __DIR__, 2 );
 		$site       = new self( $dir );
-		$saved      = json_decode( (string) file_get_contents( "$dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
+		$saved      = wpSiteJson( $dir );
 		$saved['staticRoots'] = array_values( array_unique( array( ...( $saved['staticRoots'] ?? array() ), "$repo/runtime", wpCache() ) ) );
 		$site->port = (int) parse_url( $saved['url'], PHP_URL_PORT );
 		$site->base = (string) ( $saved['base'] ?? '' );
-		$site->runtimePlugin( $repo, $fixture );
-		$activate = array( 'spacepress-runtime' );
-		if ( $fixture['identity'] ?? false ) {
-			wpLinkTree( "$repo/runtime/identity", "$dir/content/plugins/spacepress-identity", array( 'apps', 'composer.json', 'composer.lock' ) );
-			$activate[] = 'spacepress-identity';
-		}
-		$name = (string) ( $fixture['schema']['name'] ?? 'app' );
-		$site->appPlugin( $repo, $name, $fixture );
-		$activate[] = "spacepress-app-$name";
+		$activate = $site->ownPlugins( $repo, $fixture );
 		// The web server first: the activation request may probe through it (the private files' move).
 		if ( $fixture['server'] ?? false ) {
 			$site->startServer();
-			$saved = json_decode( (string) file_get_contents( "$dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
+			$saved = wpSiteJson( $dir );
 		}
 		// Two requests, as from the Plugins screen: the earlier plugins are deactivated (their code
 		// still runs in that request), then the new ones activated in a request that loads only them.
@@ -322,6 +288,26 @@ PHP
 		}
 
 		return $site;
+	}
+
+	/**
+	 * This checkout's runtime, identity (when the fixture asks for it) and app plugins, written into the
+	 * site: their slugs in activation order.
+	 *
+	 * @return list<string>
+	 */
+	private function ownPlugins( string $repo, array $fixture ): array {
+		$this->runtimePlugin( $repo, $fixture );
+		$slugs = array( 'spacepress-runtime' );
+		if ( $fixture['identity'] ?? false ) {
+			wpLinkTree( "$repo/runtime/identity", "$this->content/plugins/spacepress-identity", array( 'apps', 'composer.json', 'composer.lock' ) );
+			$slugs[] = 'spacepress-identity';
+		}
+		$name = (string) ( $fixture['schema']['name'] ?? 'app' );
+		$this->appPlugin( $repo, $name, $fixture );
+		$slugs[] = "spacepress-app-$name";
+
+		return $slugs;
 	}
 
 	/** spacepress-runtime as `spacepress build` lays it out: runtime/SpacePress under sp/, the plugin templates rendered. */
@@ -508,7 +494,7 @@ PHP
 			self::terminateServer( $server, $processGroup );
 			// Another port: the site's URL moves with it (WP_HOME is defined per process from site.json).
 			$this->port  = wpFreePort();
-			$site        = json_decode( (string) file_get_contents( "$this->dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
+			$site        = wpSiteJson( $this->dir );
 			$site['url'] = $this->url();
 			file_put_contents( "$this->dir/site.json", json_encode( $site, JSON_THROW_ON_ERROR ) );
 		}
@@ -516,8 +502,7 @@ PHP
 	}
 
 	private function load( string $core, array $fixture ): void {
-		$site = json_decode( (string) file_get_contents( "$this->dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
-		wpDefine( $this->dir, $site['url'] );
+		wpDefine( $this->dir );
 		$_SERVER['REQUEST_METHOD'] = 'GET';
 		require_once ABSPATH . 'wp-settings.php';
 		require_once ABSPATH . 'wp-admin/includes/plugin.php';
@@ -621,20 +606,7 @@ PHP
 
 	/** A new WordPress user; the role is one of SpacePress's (admin, editor, author, subscriber). */
 	public function addUser( string $name, string $role, string $password = 'spacepress-test-pass' ): int {
-		$id = wp_insert_user(
-			array(
-				'user_login'   => $name,
-				'user_pass'    => $password,
-				'user_email'   => "$name@example.test",
-				'display_name' => $name,
-				'role'         => 'admin' === $role ? 'administrator' : $role,
-			)
-		);
-		if ( $id instanceof WP_Error ) {
-			throw new RuntimeException( $id->get_error_message() );
-		}
-
-		return $this->users[ $name ] = (int) $id;
+		return $this->users[ $name ] = wpInsertTestUser( $name, $role, $password );
 	}
 
 	/** SpacePress's user array for a test user, as hooks and rules see it. */
@@ -642,9 +614,27 @@ PHP
 		return \SpacePress\Wp\WpAuth::map( get_userdata( $this->userId( $name ) ) );
 	}
 
+	/** A signed-in browser's `logged_in` cookie (`name=value`) for test user $who, valid for an hour. */
+	public function loginCookie( string $who ): string {
+		return LOGGED_IN_COOKIE . '=' . rawurlencode( wpLoginCookie( $this->userId( $who ) ) );
+	}
+
 	/** Make $who the current WordPress user (a test user name or a user id; null: anonymous), as the REST authentication would. */
 	public function actAs( string|int|null $who ): void {
 		wp_set_current_user( null === $who ? 0 : ( is_int( $who ) ? $who : $this->userId( $who ) ) );
+	}
+
+	/**
+	 * A browser session for a test user, as WordPress's sign-in makes one: its logged-in cookie
+	 * and the REST nonce for that session, as request headers.
+	 *
+	 * @return array{string, string} the `Cookie:` header, the `X-WP-Nonce:` header
+	 */
+	public function browserSession( string $name ): array {
+		$id     = $this->userId( $name );
+		$cookie = wpLoginCookie( $id );
+
+		return array( wpCookieHeader( $cookie ), 'X-WP-Nonce: ' . wpNonce( $id, $cookie ) );
 	}
 
 	/**
@@ -717,18 +707,7 @@ PHP
 	 * that records the output: [exit code, decoded JSON].
 	 */
 	public function wpCli( array $args, array $assoc = array() ): array {
-		if ( ! class_exists( 'WP_CLI' ) ) {
-			eval( 'final class WP_CLI { public static array $lines = []; public static function line(string $s): void { self::$lines[] = $s; } public static function halt(int $c): never { throw new WpCliHalt($c); } }' );
-		}
-		\WP_CLI::$lines = array();
-		try {
-			$this->plugin()->cli( $args, $assoc );
-			$code = 0;
-		} catch ( WpCliHalt $halt ) {
-			$code = $halt->exit;
-		}
-
-		return array( $code, json_decode( implode( "\n", \WP_CLI::$lines ), true ) );
+		return wpCliCapture( fn () => $this->plugin()->cli( $args, $assoc ) );
 	}
 
 	/** Rows of one SQL statement on the site's connection; `{prefix}` is the table prefix. */
@@ -789,6 +768,8 @@ function wpDdl( array $schema ): string {
 		}
 	}
 	$autoPk     = static fn ( string $c ) => (bool) ( $collections[ $c ]['columns'][ $collections[ $c ]['primaryKey'] ?? 'id' ]['autoIncrement'] ?? false );
+	$joinTable  = static fn ( string $join, string $fks = '' ): string => "CREATE TABLE `{prefix}sp__join_$join` (\n\t`owner_id` BIGINT UNSIGNED NOT NULL,\n\t`target_id` BIGINT UNSIGNED NOT NULL,\n\t`position` BIGINT NOT NULL,"
+		. "\n\tPRIMARY KEY (`owner_id`, `target_id`),\n\tKEY `target_id` (`target_id`)" . $fks . "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
 	$statements = array();
 	$joins      = array();
 	$revisions  = false;
@@ -807,8 +788,7 @@ function wpDdl( array $schema ): string {
 				$join    = $def['references']['join'];
 				$fk      = static fn ( string $side, string $c ) => isset( $tables[ $c ] ) && isset( $tables[ $def['references']['collection'] ] )
 					? ",\n\tCONSTRAINT `sp_{$join}_{$side}_fk` FOREIGN KEY (`$side`) REFERENCES `{prefix}{$tables[$c]}` (`id`) ON DELETE CASCADE" : '';
-				$joins[] = "CREATE TABLE `{prefix}sp__join_$join` (\n\t`owner_id` BIGINT UNSIGNED NOT NULL,\n\t`target_id` BIGINT UNSIGNED NOT NULL,\n\t`position` BIGINT NOT NULL,"
-					. "\n\tPRIMARY KEY (`owner_id`, `target_id`),\n\tKEY `target_id` (`target_id`)" . $fk( 'owner_id', $name ) . $fk( 'target_id', $def['references']['collection'] ) . "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
+				$joins[] = $joinTable( $join, $fk( 'owner_id', $name ) . $fk( 'target_id', $def['references']['collection'] ) );
 				continue;
 			}
 			$type        = $def['type'] ?? 'text';
@@ -874,9 +854,7 @@ function wpDdl( array $schema ): string {
 		foreach ( $spec['columns'] ?? array() as $def ) {
 			// A `terms` field's links are core's term relationships (`term:<taxonomy>`): no table.
 			if ( ( $def['type'] ?? null ) === 'refList' && ! str_starts_with( $def['references']['join'], 'term:' ) ) {
-				$join    = $def['references']['join'];
-				$joins[] = "CREATE TABLE `{prefix}sp__join_$join` (\n\t`owner_id` BIGINT UNSIGNED NOT NULL,\n\t`target_id` BIGINT UNSIGNED NOT NULL,\n\t`position` BIGINT NOT NULL,"
-					. "\n\tPRIMARY KEY (`owner_id`, `target_id`),\n\tKEY `target_id` (`target_id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
+				$joins[] = $joinTable( $def['references']['join'] );
 			}
 		}
 	}
@@ -891,11 +869,107 @@ function wpDdl( array $schema ): string {
 	return implode( "\n--> statement-breakpoint\n", $statements ) . ( array() === $statements ? '' : "\n" );
 }
 
+/**
+ * Runs a WP-CLI command body with a WP_CLI stand-in that records its output: [exit code, decoded JSON].
+ * The exit code is WP_CLI::halt()'s, else what $run returns (an int), else 0.
+ */
+function wpCliCapture( callable $run ): array {
+	if ( ! class_exists( 'WP_CLI' ) ) {
+		eval( 'final class WP_CLI { public static array $lines = []; public static function line(string $s): void { self::$lines[] = $s; } public static function halt(int $c): never { throw new WpCliHalt($c); } }' );
+	}
+	\WP_CLI::$lines = array();
+	try {
+		$code = (int) ( $run() ?? 0 );
+	} catch ( WpCliHalt $halt ) {
+		$code = $halt->exit;
+	}
+
+	return array( $code, json_decode( implode( "\n", \WP_CLI::$lines ), true ) );
+}
+
+/** The port a listening socket is bound to. */
+function wpPort( $listener ): int {
+	return (int) substr( strrchr( (string) stream_socket_get_name( $listener, false ), ':' ), 1 );
+}
+
+/**
+ * Runs $fn with wp_die() throwing a WpDie instead of exiting: the WpDie it raised, or null when it never died.
+ * The handler is removed again either way.
+ */
+function wpCatchDie( callable $fn ): ?WpDie {
+	$handler = static fn (): callable => static function ( mixed $message, mixed $title = '', mixed $args = array() ): never {
+		throw new WpDie( is_string( $message ) ? $message : 'wp_die', is_array( $args ) ? (int) ( $args['response'] ?? 500 ) : 500, is_array( $args ) ? (string) ( $args['code'] ?? '' ) : '' );
+	};
+	add_filter( 'wp_die_handler', $handler, PHP_INT_MAX );
+	try {
+		$fn();
+
+		return null;
+	} catch ( WpDie $die ) {
+		return $die;
+	} finally {
+		remove_filter( 'wp_die_handler', $handler, PHP_INT_MAX );
+	}
+}
+
+/** A realtime Publisher that appends every notice it is given to $sent. */
+function wpRecordingPublisher( array &$sent ): \SpacePress\Realtime\Publisher {
+	return new class( $sent ) implements \SpacePress\Realtime\Publisher {
+		public function __construct( private array &$sent ) {
+		}
+
+		public function publish( array $notice ): void {
+			$this->sent[] = $notice;
+		}
+	};
+}
+
+/** After the site's URL is printed: serve until SIGTERM (then clean up), or exit 1 if the server dies. */
+function wpServeUntilKilled( WpSite $site ): never {
+	fclose( STDOUT );
+	pcntl_signal(
+		SIGTERM,
+		static function () use ( $site ): void {
+			$site->destroy();
+			exit( 0 );
+		}
+	);
+	while ( true ) {
+		pcntl_signal_dispatch();
+		if ( ! $site->serving() ) {
+			$site->destroy();
+			exit( 1 );
+		}
+		usleep( 100_000 );
+	}
+}
+
 /** A free TCP port on the loopback interface. */
 function wpFreePort(): int {
 	$listener = stream_socket_server( 'tcp://127.0.0.1:0' ) ?: throw new RuntimeException( 'cannot bind a loopback port' );
-	$port     = (int) substr( strrchr( (string) stream_socket_get_name( $listener, false ), ':' ), 1 );
+	$port     = wpPort( $listener );
 	fclose( $listener );
+
+	return $port;
+}
+
+/**
+ * A stand-in server: `php $script ...$args` with a socket listening on $address as its STDIN (the
+ * script accepts connections from it), stopped at shutdown. Returns the port.
+ */
+function wpServeScript( string $script, array $args = array(), string $address = '127.0.0.1' ): int {
+	$listener = stream_socket_server( "tcp://$address:0" ) ?: throw new RuntimeException( "cannot bind $address" );
+	$port     = wpPort( $listener );
+	$server   = proc_open(
+		array( PHP_BINARY, $script, ...$args ),
+		array(
+			0 => $listener,
+			2 => array( 'file', '/dev/null', 'w' ),
+		),
+		$pipes
+	);
+	fclose( $listener );
+	register_shutdown_function( static fn () => proc_terminate( $server ) );
 
 	return $port;
 }
@@ -918,32 +992,8 @@ function wpArchive( string $file, string $url, string $sha256, string $root ): s
 		return "$dir/$root";
 	}
 	if ( ! is_file( $zip ) ) {
-		// Download under a private name, publish by rename: a concurrent suite never sees a partial ZIP.
-		$tmp = "$zip." . getmypid();
-		$ch  = curl_init( $url );
-		$fh  = fopen( $tmp, 'wb' ) ?: throw new RuntimeException( "cannot write $tmp" );
-		curl_setopt_array(
-			$ch,
-			array(
-				CURLOPT_FILE           => $fh,
-				CURLOPT_FOLLOWLOCATION => true,
-				CURLOPT_FAILONERROR    => true,
-				CURLOPT_TIMEOUT        => 600,
-			)
-		);
-		$ok = curl_exec( $ch );
-		fclose( $fh );
-		if ( true !== $ok ) {
-			@unlink( $tmp );
-			throw new RuntimeException( "download of $url failed: " . curl_error( $ch ) );
-		}
-		if ( hash_file( 'sha256', $tmp ) !== $sha256 ) {
-			@unlink( $tmp );
-			throw new RuntimeException( "$url does not match its pinned SHA-256" );
-		}
-		rename( $tmp, $zip );
-	}
-	if ( hash_file( 'sha256', $zip ) !== $sha256 ) {
+		wpDownload( $url, $zip, $sha256 );
+	} elseif ( hash_file( 'sha256', $zip ) !== $sha256 ) {
 		throw new RuntimeException( "$zip does not match its pinned SHA-256; delete it" );
 	}
 	$tmp     = "$dir." . getmypid();
@@ -959,29 +1009,41 @@ function wpArchive( string $file, string $url, string $sha256, string $root ): s
 	return "$dir/$root";
 }
 
+/**
+ * Download $url to $dest under a private name, checked against $sha256, then publish it by rename,
+ * so a concurrent suite never sees a partial file.
+ */
+function wpDownload( string $url, string $dest, string $sha256 ): void {
+	$tmp = "$dest." . getmypid();
+	$ch  = curl_init( $url );
+	$fh  = fopen( $tmp, 'wb' ) ?: throw new RuntimeException( "cannot write $tmp" );
+	curl_setopt_array(
+		$ch,
+		array(
+			CURLOPT_FILE           => $fh,
+			CURLOPT_FOLLOWLOCATION => true,
+			CURLOPT_FAILONERROR    => true,
+			CURLOPT_TIMEOUT        => 600,
+		)
+	);
+	$ok = curl_exec( $ch );
+	fclose( $fh );
+	if ( true !== $ok ) {
+		@unlink( $tmp );
+		throw new RuntimeException( "download of $url failed: " . curl_error( $ch ) );
+	}
+	if ( hash_file( 'sha256', $tmp ) !== $sha256 ) {
+		@unlink( $tmp );
+		throw new RuntimeException( "$url does not match its pinned SHA-256" );
+	}
+	rename( $tmp, $dest );
+}
+
 /** The pinned WP-CLI phar, downloaded once into the cache. */
 function wpCliPhar(): string {
 	$phar = wpCache() . '/wp-cli-' . WP_CLI_PHAR_VERSION . '.phar';
 	if ( ! is_file( $phar ) || hash_file( 'sha256', $phar ) !== WP_CLI_PHAR_SHA256 ) {
-		$tmp = "$phar." . getmypid();
-		$ch  = curl_init( 'https://github.com/wp-cli/wp-cli/releases/download/v' . WP_CLI_PHAR_VERSION . '/wp-cli-' . WP_CLI_PHAR_VERSION . '.phar' );
-		$fh  = fopen( $tmp, 'wb' ) ?: throw new RuntimeException( "cannot write $tmp" );
-		curl_setopt_array(
-			$ch,
-			array(
-				CURLOPT_FILE           => $fh,
-				CURLOPT_FOLLOWLOCATION => true,
-				CURLOPT_FAILONERROR    => true,
-				CURLOPT_TIMEOUT        => 600,
-			)
-		);
-		$ok = curl_exec( $ch );
-		fclose( $fh );
-		if ( true !== $ok || hash_file( 'sha256', $tmp ) !== WP_CLI_PHAR_SHA256 ) {
-			@unlink( $tmp );
-			throw new RuntimeException( 'WP-CLI ' . WP_CLI_PHAR_VERSION . ' download failed or does not match its pinned SHA-256' );
-		}
-		rename( $tmp, $phar );
+		wpDownload( 'https://github.com/wp-cli/wp-cli/releases/download/v' . WP_CLI_PHAR_VERSION . '/wp-cli-' . WP_CLI_PHAR_VERSION . '.phar', $phar, WP_CLI_PHAR_SHA256 );
 	}
 
 	return $phar;
@@ -992,9 +1054,9 @@ function wpCliPhar(): string {
  * wp-config.php that defines the site as wpDefine() does.
  */
 function wpCliRoot( string $dir ): string {
-	$site = json_decode( (string) file_get_contents( "$dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
 	$root = "$dir/wp-cli-root";
 	if ( ! is_dir( $root ) ) {
+		$site = wpSiteJson( $dir );
 		// Built aside and moved in, so a concurrent request (the test server's) never sees half of it.
 		$final = $root;
 		$root  = "$final." . getmypid() . '.' . bin2hex( random_bytes( 4 ) );
@@ -1119,6 +1181,111 @@ function wpPhpCommand(): string {
 	return $cmd;
 }
 
+/**
+ * Run a wp.php child mode (`install`, `add-users`, ...) and decode the JSON line it prints last.
+ * $what names the step in the error; $silent says what a run that printed no JSON did.
+ */
+function wpChild( string $what, string $silent, string $mode, string ...$args ): array {
+	$out = array();
+	exec( wpPhpCommand() . ' ' . escapeshellarg( __FILE__ ) . ' ' . $mode . implode( '', array_map( static fn ( string $a ): string => ' ' . escapeshellarg( $a ), $args ) ) . ' 2>&1', $out, $code );
+	if ( 0 !== $code ) {
+		throw new RuntimeException( "$what failed:\n" . implode( "\n", $out ) );
+	}
+	$decoded = json_decode( (string) end( $out ), true );
+	if ( ! is_array( $decoded ) ) {
+		throw new RuntimeException( "$what $silent:\n" . implode( "\n", $out ) );
+	}
+
+	return $decoded;
+}
+
+/** A site directory's empty wp-content layout. */
+function wpSiteDirs( string $dir ): void {
+	foreach ( array( 'content/plugins', 'content/mu-plugins', 'content/themes', 'content/database', 'content/uploads' ) as $d ) {
+		mkdir( "$dir/$d", 0777, true );
+	}
+}
+
+/** tests/fixtures/platform.json: the pinned WordPress, PHP and platform plugins. */
+function wpPlatform(): array {
+	static $platform = null;
+
+	return $platform ??= json_decode( (string) file_get_contents( dirname( __DIR__ ) . '/fixtures/platform.json' ), true, 512, JSON_THROW_ON_ERROR );
+}
+
+/**
+ * The pinned platform plugins a site gets (slug => {version, sha256}); Polylang only for a localized app.
+ *
+ * @return array<string, array{version: string, sha256: string}>
+ */
+function wpPlatformPlugins( bool $localized ): array {
+	return array_filter( wpPlatform()['plugins'], static fn ( string $slug ): bool => $localized || 'polylang' !== $slug, ARRAY_FILTER_USE_KEY );
+}
+
+/** A plugin's main file, relative to the plugins directory. */
+function wpPluginFile( string $slug ): string {
+	return 'sqlite-database-integration' === $slug ? 'sqlite-database-integration/load.php' : "$slug/$slug.php";
+}
+
+/** A WordPress user for a test (role: one of SpacePress's, `admin` meaning administrator): its id. */
+function wpInsertTestUser( string $name, string $role, string $password ): int {
+	$id = wp_insert_user(
+		array(
+			'user_login'   => $name,
+			'user_pass'    => $password,
+			'user_email'   => "$name@example.test",
+			'display_name' => $name,
+			'role'         => 'admin' === $role ? 'administrator' : $role,
+		)
+	);
+	if ( $id instanceof WP_Error ) {
+		throw new RuntimeException( $id->get_error_message() );
+	}
+
+	return (int) $id;
+}
+
+/** A new application password for a user: the `name:password` Basic credential. */
+function wpAppPassword( int $id, string $name ): string {
+	[$password] = WP_Application_Passwords::create_new_application_password( $id, array( 'name' => 'first tests' ) );
+
+	return "$name:$password";
+}
+
+/**
+ * Run $fn on a loaded site and record the SQL it sends: through `$wpdb->query` and through the
+ * runtime's Connection, each kept only when $keep accepts it. The observer in place before is
+ * restored afterwards.
+ *
+ * @return array{0: mixed, 1: list<string>, 2: list<string>} result, wpdb statements, Connection statements
+ */
+function wpCaptureSql( callable $fn, ?callable $keep = null ): array {
+	$wpdb     = array();
+	$conn     = array();
+	$keep   ??= static fn ( string $sql ): bool => true;
+	$filter   = static function ( string $sql ) use ( &$wpdb, $keep ): string {
+		if ( $keep( $sql ) ) {
+			$wpdb[] = $sql;
+		}
+		return $sql;
+	};
+	$previous = \SpacePress\Wp\Connection::$observer;
+	\SpacePress\Wp\Connection::$observer = static function ( string $sql ) use ( &$conn, $keep ): void {
+		if ( $keep( $sql ) ) {
+			$conn[] = $sql;
+		}
+	};
+	add_filter( 'query', $filter );
+	try {
+		$result = $fn();
+	} finally {
+		remove_filter( 'query', $filter );
+		\SpacePress\Wp\Connection::$observer = $previous;
+	}
+
+	return array( $result, $wpdb, $conn );
+}
+
 /** Return the pre-installed base WordPress template metadata when eligible for fast cloning. */
 function wpBaseTemplate( string $core, array $activate ): ?array {
 	if ( in_array( 'woocommerce', $activate, true ) ) {
@@ -1178,10 +1345,11 @@ function wpCopy( string $from, string $to, array $skip = array() ): void {
 function wpTemplate( string $file, array $fixture ): string {
 	$repo            = dirname( __DIR__, 2 );
 	$name            = (string) ( $fixture['schema']['name'] ?? 'app' );
-	$platform        = json_decode( (string) file_get_contents( "$repo/tests/fixtures/platform.json" ), true, 512, JSON_THROW_ON_ERROR );
+	$platform        = wpPlatform();
 	$localized       = ( $fixture['schema']['locales'] ?? null ) !== null;
-	$runtimeRequires = array_keys( array_filter( $platform['plugins'], static fn ( string $slug ): bool => 'polylang' !== $slug, ARRAY_FILTER_USE_KEY ) );
+	$runtimeRequires = array_keys( wpPlatformPlugins( false ) );
 	$requires        = implode( ', ', array( ...$runtimeRequires, ...( $localized ? array( 'polylang' ) : array() ), 'spacepress-runtime' ) );
+	$version         = wpConstant( "$repo/runtime/SpacePress/Wp/Runtime.php", 'VERSION' );
 	$vars            = array(
 		'name'            => $name,
 		'slug'            => "spacepress-app-$name",
@@ -1192,17 +1360,17 @@ function wpTemplate( string $file, array $fixture ): string {
 		'wpVersion'       => $platform['wordpress'],
 		'phpVersion'      => $platform['php'],
 		'runtimeSeries'   => wpConstant( "$repo/runtime/SpacePress/Schema.php", 'SERIES' ),
-		'spVersion'       => wpConstant( "$repo/runtime/SpacePress/Wp/Runtime.php", 'VERSION' ),
-		'version'         => wpConstant( "$repo/runtime/SpacePress/Wp/Runtime.php", 'VERSION' ),
+		'spVersion'       => $version,
+		'version'         => $version,
 		'schemaHash'      => substr( hash( 'sha256', json_encode( $fixture['schema'] ) ), 0, 16 ),
 		'runtimeHash'     => 'tests',
 	);
-	$out             = (string) file_get_contents( $file );
+	$map             = array();
 	foreach ( $vars as $k => $v ) {
-		$out = str_replace( '{{' . $k . '}}', (string) $v, $out );
+		$map[ '{{' . $k . '}}' ] = (string) $v;
 	}
 
-	return $out;
+	return strtr( (string) file_get_contents( $file ), $map );
 }
 
 /** A string class constant read from source: the runtime isn't loaded until WordPress loads the plugin. */
@@ -1216,14 +1384,22 @@ function wpConstant( string $file, string $name ): string {
 
 /** Load an existing site (made by WpSite::create) into this process, with everything active. */
 function wpLoad( string $dir ): void {
-	$site = json_decode( (string) file_get_contents( "$dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
-	wpDefine( $dir, $site['url'] );
+	wpDefine( $dir );
 	require_once ABSPATH . 'wp-settings.php';
 }
 
-/** The constants a wp-config.php would define, for a site directory. */
-function wpDefine( string $dir, string $url ): void {
-	$site = json_decode( (string) file_get_contents( "$dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
+/** A site directory's site.json (what WpSite::create wrote: core, url, users, plugins to activate, ...). */
+function wpSiteJson( string $dir ): array {
+	return json_decode( (string) file_get_contents( "$dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
+}
+
+/**
+ * The constants a wp-config.php would define, for a site directory. $url defaults to the site's own;
+ * $site is its site.json when the caller has already read it.
+ */
+function wpDefine( string $dir, ?string $url = null, ?array $site = null ): void {
+	$site ??= wpSiteJson( $dir );
+	$url  ??= $site['url'];
 	defined( 'ABSPATH' ) || define( 'ABSPATH', $site['core'] . '/' ); // WP-CLI defines it from --path
 	define( 'WP_CONTENT_DIR', "$dir/content" );
 	define( 'WP_CONTENT_URL', "$url/wp-content" );
@@ -1267,12 +1443,16 @@ function wpDefine( string $dir, string $url ): void {
 	);
 }
 
+// ================================================================ child modes (`php tests/php/wp.php <mode> ...`)
+
+$wpMode = PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __FILE__ ? ( $argv[1] ?? '' ) : '';
+
 // ================================================================ the install child
 
-if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __FILE__ && ( $argv[1] ?? '' ) === 'install' ) {
+if ( 'install' === $wpMode ) {
 	$dir  = $argv[2];
-	$site = json_decode( (string) file_get_contents( "$dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
-	wpDefine( $dir, $site['url'] );
+	$site = wpSiteJson( $dir );
+	wpDefine( $dir, site: $site );
 	define( 'WP_INSTALLING', true );
 	require_once ABSPATH . 'wp-settings.php';
 	require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -1281,31 +1461,21 @@ if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __F
 	// Pretty permalinks, so rest_url() is /wp-json/… (what the router serves) rather than ?rest_route=.
 	update_option( 'permalink_structure', '/%postname%/' );
 	$users = array( 'admin' => (int) $installed['user_id'] );
-	foreach ( $site['users'] as $name => $role ) {
-		$id = wp_insert_user(
-			array(
-				'user_login'   => $name,
-				'user_pass'    => "spacepress-test-$name",
-				'user_email'   => "$name@example.test",
-				'display_name' => $name,
-				'role'         => 'admin' === $role ? 'administrator' : $role,
-			)
-		);
-		if ( $id instanceof WP_Error ) {
-			fwrite( STDERR, $id->get_error_message() . "\n" );
-			exit( 1 );
+	try {
+		foreach ( $site['users'] as $name => $role ) {
+			$users[ $name ] = wpInsertTestUser( $name, $role, "spacepress-test-$name" );
 		}
-		$users[ $name ] = (int) $id;
+	} catch ( RuntimeException $error ) {
+		fwrite( STDERR, $error->getMessage() . "\n" );
+		exit( 1 );
 	}
 	// One application password per user, for clients over HTTP (WordPress's own Basic auth channel).
 	$passwords = array();
 	foreach ( $users as $name => $id ) {
-		[$password]         = WP_Application_Passwords::create_new_application_password( $id, array( 'name' => 'first tests' ) );
-		$passwords[ $name ] = "$name:$password";
+		$passwords[ $name ] = wpAppPassword( $id, $name );
 	}
 	foreach ( $site['activate'] as $slug ) {
-		$main  = 'sqlite-database-integration' === $slug ? 'load.php' : "$slug.php";
-		$error = activate_plugin( "$slug/$main", '', false, 'woocommerce' !== $slug );
+		$error = activate_plugin( wpPluginFile( $slug ), '', false, 'woocommerce' !== $slug );
 		if ( $error instanceof WP_Error ) {
 			fwrite( STDERR, "activating $slug: " . $error->get_error_message() . "\n" );
 			exit( 1 );
@@ -1322,25 +1492,18 @@ if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __F
 
 // ================================================================ make-base: reusable WordPress+SQLite snapshot
 
-if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __FILE__ && ( $argv[1] ?? '' ) === 'make-base' ) {
-	$baseDir  = $argv[2];
-	$repo     = dirname( __DIR__, 2 );
-	$core     = wpCore();
-	$platform = json_decode( (string) file_get_contents( "$repo/tests/fixtures/platform.json" ), true, 512, JSON_THROW_ON_ERROR );
+if ( 'make-base' === $wpMode ) {
+	$baseDir = $argv[2];
+	$core    = wpCore();
 	// Warm every pinned platform plugin archive once so parallel workers never race to extract them.
-	foreach ( $platform['plugins'] as $slug => $pin ) {
+	foreach ( wpPlatformPlugins( true ) as $slug => $pin ) {
 		wpPlugin( $slug, $pin['version'], $pin['sha256'] );
 	}
 	$dir = "$baseDir/site";
-	foreach ( array( 'content/plugins', 'content/mu-plugins', 'content/themes', 'content/database', 'content/uploads' ) as $d ) {
-		mkdir( "$dir/$d", 0777, true );
-	}
+	wpSiteDirs( $dir );
 	wpInstallSqlite( $dir );
 	$basePlugins = array();
-	foreach ( $platform['plugins'] as $slug => $pin ) {
-		if ( 'polylang' === $slug ) {
-			continue;
-		}
+	foreach ( wpPlatformPlugins( false ) as $slug => $pin ) {
 		wpLinkTree( wpPlugin( $slug, $pin['version'], $pin['sha256'] ), "$dir/content/plugins/$slug" );
 		$basePlugins[] = $slug;
 	}
@@ -1362,15 +1525,10 @@ if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __F
 			JSON_THROW_ON_ERROR
 		)
 	);
-	$out = array();
-	exec( wpPhpCommand() . ' ' . escapeshellarg( __FILE__ ) . ' install ' . escapeshellarg( $dir ) . ' 2>&1', $out, $code );
-	if ( 0 !== $code ) {
-		fwrite( STDERR, "base WordPress install failed:\n" . implode( "\n", $out ) . "\n" );
-		exit( 1 );
-	}
-	$installed = json_decode( (string) end( $out ), true );
-	if ( ! is_array( $installed ) ) {
-		fwrite( STDERR, "base WordPress install printed no site description:\n" . implode( "\n", $out ) . "\n" );
+	try {
+		$installed = wpChild( 'base WordPress install', 'printed no site description', 'install', $dir );
+	} catch ( RuntimeException $error ) {
+		fwrite( STDERR, $error->getMessage() . "\n" );
 		exit( 1 );
 	}
 	// Boot WordPress once with the base platform plugins active so Action Scheduler tables,
@@ -1399,32 +1557,22 @@ if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __F
 
 // ================================================================ add-users: add fixture-specific users before boot
 
-if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __FILE__ && ( $argv[1] ?? '' ) === 'add-users' ) {
+if ( 'add-users' === $wpMode ) {
 	$dir        = $argv[2];
 	$extraUsers = json_decode( $argv[3], true, 512, JSON_THROW_ON_ERROR );
-	$site       = json_decode( (string) file_get_contents( "$dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
-	wpDefine( $dir, $site['url'] );
+	wpDefine( $dir );
 	define( 'WP_INSTALLING', true );
 	require_once ABSPATH . 'wp-settings.php';
 	$users     = array();
 	$passwords = array();
-	foreach ( $extraUsers as $name => $role ) {
-		$id = wp_insert_user(
-			array(
-				'user_login'   => $name,
-				'user_pass'    => "spacepress-test-$name",
-				'user_email'   => "$name@example.test",
-				'display_name' => $name,
-				'role'         => 'admin' === $role ? 'administrator' : $role,
-			)
-		);
-		if ( $id instanceof WP_Error ) {
-			fwrite( STDERR, $id->get_error_message() . "\n" );
-			exit( 1 );
+	try {
+		foreach ( $extraUsers as $name => $role ) {
+			$users[ $name ]     = wpInsertTestUser( $name, $role, "spacepress-test-$name" );
+			$passwords[ $name ] = wpAppPassword( $users[ $name ], $name );
 		}
-		$users[ $name ]     = (int) $id;
-		[$password]         = WP_Application_Passwords::create_new_application_password( (int) $id, array( 'name' => 'first tests' ) );
-		$passwords[ $name ] = "$name:$password";
+	} catch ( RuntimeException $error ) {
+		fwrite( STDERR, $error->getMessage() . "\n" );
+		exit( 1 );
 	}
 	echo json_encode(
 		array(
@@ -1437,15 +1585,15 @@ if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __F
 
 // ================================================================ the activate child (WpSite::adopt)
 
-if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __FILE__ && ( $argv[1] ?? '' ) === 'activate' ) {
+if ( 'activate' === $wpMode ) {
 	$dir  = $argv[2];
-	$site = json_decode( (string) file_get_contents( "$dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
-	wpDefine( $dir, $site['url'] );
+	$site = wpSiteJson( $dir );
+	wpDefine( $dir, site: $site );
 	require_once ABSPATH . 'wp-settings.php';
 	require_once ABSPATH . 'wp-admin/includes/plugin.php';
-	deactivate_plugins( array_map( static fn ( string $slug ): string => "$slug/$slug.php", $site['deactivate'] ), true );
+	deactivate_plugins( array_map( 'wpPluginFile', $site['deactivate'] ), true );
 	foreach ( $site['activate'] as $slug ) {
-		$error = activate_plugin( "$slug/$slug.php" );
+		$error = activate_plugin( wpPluginFile( $slug ) );
 		if ( $error instanceof WP_Error ) {
 			fwrite( STDERR, "activating $slug: " . $error->get_error_message() . "\n" );
 			exit( 1 );
@@ -1462,7 +1610,7 @@ if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __F
 // the code with `$app` (the SpacePress\App), `$wp` (the WpSite), `$arg` (the decoded JSON argument) and
 // `$site` bound; the site goes when the process ends. For Rust tests that drive compiled PHP.
 
-if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __FILE__ && ( $argv[1] ?? '' ) === 'eval' ) {
+if ( 'eval' === $wpMode ) {
 	$users = array();
 	foreach ( array_slice( $argv, 5 ) as $pair ) {
 		[$name, $role]  = explode( '=', $pair, 2 );
@@ -1490,7 +1638,7 @@ if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __F
 // line ({url, dir, users: {name: {id, appPassword}}}) and serves until killed (tests/sync.rs).
 // SP_WP_IDENTITY=1 activates spacepress-identity too; SP_WP_CLI=1 adds {wpCli: {phar, path}} (tests/cli.rs).
 
-if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __FILE__ && ( $argv[1] ?? '' ) === 'serve' ) {
+if ( 'serve' === $wpMode ) {
 	$users = array();
 	foreach ( array_slice( $argv, 3 ) as $pair ) {
 		[$name, $role]  = explode( '=', $pair, 2 );
@@ -1518,20 +1666,5 @@ if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === __F
 		);
 	}
 	echo json_encode( $out ), "\n";
-	fclose( STDOUT );
-	pcntl_signal(
-		SIGTERM,
-		static function () use ( $site ): void {
-			$site->destroy();
-			exit( 0 );
-		}
-	);
-	while ( true ) {
-		pcntl_signal_dispatch();
-		if ( ! $site->serving() ) {
-			$site->destroy();
-			exit( 1 );
-		}
-		usleep( 100_000 );
-	}
+	wpServeUntilKilled( $site );
 }

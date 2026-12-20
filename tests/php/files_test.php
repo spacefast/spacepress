@@ -173,13 +173,16 @@ $private = WpFiles::root() . '/talks/decks';
 /** @return array{int, mixed, array<string, string>, string|\Closure} */
 function call( string $method, string $path, ?string $as = null, mixed $body = null, array $query = array(), array $files = array() ): array {
 	global $wp;
-	[$status, $data, $headers, $payload] = $wp->call( $method, $path, $body, $as, $query, $files );
 
-	return array( $status, $data, $headers, $payload );
+	return $wp->call( $method, $path, $body, $as, $query, $files );
 }
 
-function isProblem( string $label, array $r, int $status, string $code, ?string $pointer = null ): void {
-	check( "$label → $status $code", $r[0] === $status && ( $r[1]['code'] ?? null ) === $code && ( $r[1]['pointer'] ?? null ) === $pointer, $r[1] );
+/** What Response::emit() writes for $payload. */
+function emitted( mixed $payload ): string {
+	ob_start();
+	\SpacePress\Response::emit( $payload );
+
+	return (string) ob_get_clean();
 }
 
 $upload = static function ( string $bucket, string $bytes, string $name, ?string $as ): array {
@@ -204,10 +207,8 @@ $download = static function ( string $url ) use ( $wp ): array {
 	$parts = parse_url( $url );
 	parse_str( $parts['query'] ?? '', $query );
 	[$status, $headers, $payload] = $wp->handle( 'GET', (string) preg_replace( '#^.*?/wp-json/spacepress/v1#', '', $parts['path'] ), '', null, array(), $query );
-	ob_start();
-	\SpacePress\Response::emit( $payload );
 
-	return array( $status, $headers, (string) ob_get_clean() );
+	return array( $status, $headers, emitted( $payload ) );
 };
 
 // ================================================================ upload rules
@@ -435,18 +436,14 @@ $serve = static function ( array $download, string $method = 'GET', ?string $pat
 	);
 };
 [$status, $headers, $stream] = $serve( $asset );
-ob_start();
-\SpacePress\Response::emit( $stream );
-$bytes = ob_get_clean();
+$bytes                       = emitted( $stream );
 eq(
 	'a public download streams the verified file as an immutable attachment',
 	array( $status, $bytes, $headers['Content-Length'], $headers['Content-Type'], $headers['Content-Disposition'], $headers['Content-Security-Policy'], $headers['X-Content-Type-Options'], $headers['ETag'], $headers['Cache-Control'] ),
 	array( 200, 'everyone', '8', 'application/octet-stream', 'attachment; filename="example-1.zip"', 'sandbox', 'nosniff', '"' . hash( 'sha256', 'everyone' ) . '"', 'public, max-age=31536000, s-maxage=31536000, immutable, no-transform' )
 );
 [$head_status, $head_headers, $head_stream] = $serve( $asset, 'HEAD' );
-ob_start();
-\SpacePress\Response::emit( $head_stream );
-eq( 'HEAD has the verified headers and no body', array( $head_status, $head_headers, ob_get_clean() ), array( 200, $headers, '' ) );
+eq( 'HEAD has the verified headers and no body', array( $head_status, $head_headers, emitted( $head_stream ) ), array( 200, $headers, '' ) );
 
 $url = $wp->url() . "/downloads/{$asset['fileId']}/{$asset['sha256']}/{$asset['filename']}";
 $get = wp_remote_get( $url );
@@ -501,9 +498,7 @@ foreach ( array( 'bytes=0-', 'bytes=-1' ) as $empty_range ) {
 		array( 'Content-Length' => '0' )
 	);
 	[$empty_status, $empty_headers, $empty_body] = $empty->http();
-	ob_start();
-	\SpacePress\Response::emit( $empty_body );
-	eq( "empty download rejects $empty_range", array( $empty_status, $empty_headers['Content-Range'], $empty_headers['Content-Length'], ob_get_clean() ), array( 416, 'bytes */0', '0', '' ) );
+	eq( "empty download rejects $empty_range", array( $empty_status, $empty_headers['Content-Range'], $empty_headers['Content-Length'], emitted( $empty_body ) ), array( 416, 'bytes */0', '0', '' ) );
 }
 eq( 'conditional requests take priority over Range', $range( 'bytes=-2', array( 'If-None-Match' => $headers['ETag'] ) ), array( 304, '', '', 'no-cache' ) );
 $private_get = wp_remote_get( $url, array( 'headers' => array( 'Cookie' => 'session=private' ) ) );

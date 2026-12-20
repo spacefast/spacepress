@@ -2,30 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtemp, mkdir, cp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { command, wp, setup } from "./setup.mjs";
+import { acfSections, command, wp, setup } from "./setup.mjs";
+import { freePort } from "../starter/local.mjs";
 
 const exec = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
-async function freePort() {
-  // SP_EXAMPLE_PORT pins the WordPress port (a shared machine's assigned lane); otherwise any free one.
-  if (process.env.SP_EXAMPLE_PORT) return Number(process.env.SP_EXAMPLE_PORT);
-  const server = createServer();
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  const port = server.address().port;
-  await new Promise((done) => server.close(done));
-  return port;
-}
-const acfSections = (sections) =>
-  sections.map(({ layout, ...fields }) => ({
-    acf_fc_layout: layout,
-    ...fields,
-  }));
 const layouts = (html) =>
   [...html.matchAll(/data-layout="([^"]+)"/g)].map((match) => match[1]);
 
@@ -223,6 +209,7 @@ test(
     };
     // Each layout has different rendering logic; these checks hold the actual eleven public renderers.
     const allLayouts = new Set();
+    let originalHome;
     for (const page of client.pages) {
       const html = await publicHtml(
         page.slug === "home" ? "/" : "/" + page.slug,
@@ -233,9 +220,9 @@ test(
       );
       for (const section of page.sections) allLayouts.add(section.layout);
       await writeFile(join(evidence, `${page.slug}-initial.html`), html);
+      if (page.slug === "home") originalHome = html;
     }
     assert.equal(allLayouts.size, 11);
-    const originalHome = await publicHtml("/");
     const imageUrl = originalHome.match(
       /<figure class="photo"><img[^>]* src="([^"]+)"/,
     )?.[1];
@@ -351,11 +338,11 @@ test(
       ),
     );
     const native = await saveNativeSiteTitle(base, "Halden Native");
-    assert.equal((await api("/site")).identity.title, "Halden Native");
+    const nav = await api("/site");
+    assert.equal(nav.identity.title, "Halden Native");
     const globalHtml = await publicHtml("/");
     assert.match(globalHtml, /class="wordmark"[^>]*>Halden Native/);
     await writeFile(join(evidence, "native-scf-options.html"), native.html);
-    const nav = await api("/site");
     assert.equal(
       nav.navigation.length,
       6,
@@ -495,10 +482,9 @@ test(
     );
     assert.ok(active.some((p) => p.name === "marketing-acceptance-extra"));
     assert.ok(active.some((p) => p.name === "spacepress-marketing-frontend"));
-    assert.ok(
-      (await publicHtml("/")).includes("Every building, edited in WordPress."),
-    );
-    await writeFile(join(evidence, "home-edited.html"), await publicHtml("/"));
+    const editedHome = await publicHtml("/");
+    assert.ok(editedHome.includes("Every building, edited in WordPress."));
+    await writeFile(join(evidence, "home-edited.html"), editedHome);
     await writeFile(
       join(evidence, "results.json"),
       JSON.stringify(

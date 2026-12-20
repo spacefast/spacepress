@@ -16,35 +16,28 @@ const LEGACY_COMMIT = '45d81e72857beb2d2f6b6c15bc3d749ead96baf2';
 // The children. `settled`: one boot of the moved site, printing every query it sent. `cronfail`: one
 // boot whose save of the cron events fails, printing the identity options it left. `boot`: one boot,
 // printing every identity option; `boot throw` makes the save of the cron events throw instead.
-if (($argv[1] ?? '') === 'boot') {
-    $site = json_decode((string) file_get_contents("{$argv[2]}/site.json"), true, 512, JSON_THROW_ON_ERROR);
-    wpDefine($argv[2], $site['url']);
-    if (($argv[3] ?? '') === 'throw') {
-        $GLOBALS['wp_filter']['pre_update_option_cron'][10]['throw'] = ['accepted_args' => 2, 'function' => static fn () => throw new \RuntimeException('the cron save threw')];
-    }
-    require_once ABSPATH . 'wp-settings.php';
-    echo json_encode($GLOBALS['wpdb']->get_col("SELECT option_name FROM {$GLOBALS['wpdb']->options} WHERE option_name LIKE '%identity\\_%' ORDER BY option_name")), "\n";
-    exit(0);
-}
-if (($argv[1] ?? '') === 'cronfail') {
-    $site = json_decode((string) file_get_contents("{$argv[2]}/site.json"), true, 512, JSON_THROW_ON_ERROR);
-    wpDefine($argv[2], $site['url']);
-    $GLOBALS['wp_filter']['pre_update_option_cron'][10]['fail'] = ['accepted_args' => 2, 'function' => static fn ($new, $old) => $old];
-    require_once ABSPATH . 'wp-settings.php';
-    echo json_encode($GLOBALS['wpdb']->get_col("SELECT option_name FROM {$GLOBALS['wpdb']->options} WHERE option_name LIKE '%identity\\_schema\\_version'")), "\n";
-    exit(0);
-}
-if (($argv[1] ?? '') === 'settled') {
-    $site = json_decode((string) file_get_contents("{$argv[2]}/site.json"), true, 512, JSON_THROW_ON_ERROR);
-    wpDefine($argv[2], $site['url']);
+$mode = $argv[1] ?? '';
+if (in_array($mode, ['boot', 'cronfail', 'settled'], true)) {
+    // Filters registered before WordPress loads, as WP_Hook::build_preinitialized_hooks() reads them.
     $sent = [];
-    $GLOBALS['wp_filter']['query'][10]['probe'] = ['accepted_args' => 1, 'function' => static function (string $query) use (&$sent): string {
-        $sent[] = $query;
+    if ($mode === 'boot' && ($argv[3] ?? '') === 'throw') {
+        $GLOBALS['wp_filter']['pre_update_option_cron'][10]['throw'] = ['accepted_args' => 2, 'function' => static fn () => throw new \RuntimeException('the cron save threw')];
+    } elseif ($mode === 'cronfail') {
+        $GLOBALS['wp_filter']['pre_update_option_cron'][10]['fail'] = ['accepted_args' => 2, 'function' => static fn ($new, $old) => $old];
+    } elseif ($mode === 'settled') {
+        $GLOBALS['wp_filter']['query'][10]['probe'] = ['accepted_args' => 1, 'function' => static function (string $query) use (&$sent): string {
+            $sent[] = $query;
 
-        return $query;
-    }];
-    require_once ABSPATH . 'wp-settings.php';
-    echo json_encode($sent), "\n";
+            return $query;
+        }];
+    }
+    wpLoad($argv[2]);
+    $options = static fn (string $like): array => $GLOBALS['wpdb']->get_col("SELECT option_name FROM {$GLOBALS['wpdb']->options} WHERE option_name LIKE '$like' ORDER BY option_name");
+    echo json_encode(match ($mode) {
+        'boot' => $options('%identity\\_%'),
+        'cronfail' => $options('%identity\\_schema\\_version'),
+        'settled' => $sent,
+    }), "\n";
     exit(0);
 }
 
@@ -55,11 +48,12 @@ $repo = dirname(__DIR__, 2);
 wpLinkTree("$repo/runtime/identity", "$dir/content/plugins/spacepress-identity", ['apps', 'composer.json', 'composer.lock']);
 $site = json_decode((string) file_get_contents("$dir/site.json"), true, 512, JSON_THROW_ON_ERROR);
 file_put_contents("$dir/site.json", json_encode(['activate' => ['spacepress-identity'], 'deactivate' => ['typedpress-app-blog', 'typedpress-identity', 'typedpress-runtime']] + $site, JSON_THROW_ON_ERROR));
-exec(escapeshellarg(PHP_BINARY) . ' -d memory_limit=512M ' . escapeshellarg(__DIR__ . '/wp.php') . ' activate ' . escapeshellarg($dir) . ' 2>&1', $out, $code);
+exec(wpPhpCommand() . ' ' . escapeshellarg(__DIR__ . '/wp.php') . ' activate ' . escapeshellarg($dir) . ' 2>&1', $out, $code);
 $code === 0 || throw new RuntimeException("switching to identity alone failed:\n" . implode("\n", $out));
 file_put_contents("$dir/site.json", json_encode($site, JSON_THROW_ON_ERROR));
-$boot = static function (string $mode = '') use ($dir): array {
-    exec(escapeshellarg(PHP_BINARY) . ' -d memory_limit=512M ' . escapeshellarg(__FILE__) . ' boot ' . escapeshellarg($dir) . ($mode === '' ? '' : ' ' . escapeshellarg($mode)) . ' 2>&1', $out, $code);
+/** One child boot of the site in $mode: its exit code and the JSON it printed last. */
+$child = static function (string $mode, string ...$extra) use ($dir): array {
+    exec(wpPhpCommand() . ' ' . implode(' ', array_map('escapeshellarg', [__FILE__, $mode, $dir, ...$extra])) . ' 2>&1', $out, $code);
 
     return [$code, json_decode((string) end($out), true)];
 };
@@ -68,22 +62,19 @@ $boot = static function (string $mode = '') use ($dir): array {
 // current names meanwhile, so none sets one aside, and nothing piles up.
 $sqlite = new PDO("sqlite:$dir/content/database/wp.sqlite", null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 $sqlite->exec('CREATE VIEW spacepress_test_broken AS SELECT * FROM spacepress_test_missing');
-[$code, $first] = $boot();
-[, $second] = $boot();
+[$code, $first] = $child('boot');
+[, $second] = $child('boot');
 $sqlite->exec('DROP VIEW spacepress_test_broken');
 $sqlite = null;
 check('a boot whose table rename fails reports it', $code === 0 && str_contains((string) @file_get_contents("$dir/content/debug.log"), "Cannot move identity's tables"));
 eq('… and writes nothing under the current names, so the next boot sets nothing aside', [array_values(array_filter((array) $first, static fn (string $o): bool => str_starts_with($o, 'sp_identity_'))), $second], [[], $first]);
 // Something other than a Failure out of the move is reported too, not fatal to the request.
-[$code, $after] = $boot('throw');
+[$code, $after] = $child('boot', 'throw');
 check('a move that throws something else is reported, not fatal', $code === 0 && is_array($after) && str_contains((string) @file_get_contents("$dir/content/debug.log"), 'the cron save threw'));
 // A boot that cannot save the moved cron events leaves the move unfinished, for the next boot.
-$out = [];
-exec(escapeshellarg(PHP_BINARY) . ' -d memory_limit=512M ' . escapeshellarg(__FILE__) . ' cronfail ' . escapeshellarg($dir) . ' 2>&1', $out, $code);
-eq('a failed cron save keeps the schema version under the earlier name', [$code, json_decode((string) end($out), true)], [0, ['tp_identity_schema_version']]);
+eq('a failed cron save keeps the schema version under the earlier name', $child('cronfail'), [0, ['tp_identity_schema_version']]);
 
-wpDefine($dir, $site['url']);
-require_once ABSPATH . 'wp-settings.php';
+wpLoad($dir);
 global $wpdb;
 $p = $wpdb->prefix;
 $tables = static fn (string $like): array => $wpdb->get_col($wpdb->prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE %s ORDER BY name", $like));
@@ -101,9 +92,7 @@ $once = $snapshot();
 \SpacePress\Identity\Legacy::move($wpdb);
 eq('a second move changes nothing', $snapshot(), $once);
 // A settled site pays nothing for the move: no boot asks for the earlier name again.
-$out = [];
-exec(escapeshellarg(PHP_BINARY) . ' -d memory_limit=512M ' . escapeshellarg(__FILE__) . ' settled ' . escapeshellarg($dir) . ' 2>&1', $out, $code);
-$sent = json_decode((string) end($out), true);
+[$code, $sent] = $child('settled');
 check('a settled boot sends queries', $code === 0 && is_array($sent) && $sent !== []);
 eq('… none naming the earlier schema version', array_values(array_filter((array) $sent, static fn (string $q): bool => str_contains($q, 'tp_identity_'))), []);
 check('… since identity recorded that it has nothing left to move', $wpdb->get_var("SELECT autoload FROM {$wpdb->options} WHERE option_name = 'sp_identity_upgrade'") === 'on');
@@ -113,9 +102,8 @@ check('… since identity recorded that it has nothing left to move', $wpdb->get
 $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name = 'sp_identity_upgrade'");
 $wpdb->query("INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES ('tp_identity_schema_version', '4', 'off')");
 $wpdb->query("CREATE TABLE `{$p}tp_identity_sessions` (id char(32) NOT NULL, PRIMARY KEY (id))");
-$out = [];
-exec(escapeshellarg(PHP_BINARY) . ' -d memory_limit=512M ' . escapeshellarg(__FILE__) . ' settled ' . escapeshellarg($dir) . ' 2>&1', $out, $code);
-check('a boot of a site with identity\'s storage under both names looks for the earlier one', $code === 0 && array_filter((array) json_decode((string) end($out), true), static fn (string $q): bool => str_contains($q, 'tp_identity_schema_version')) !== []);
+[$code, $sent] = $child('settled');
+check('a boot of a site with identity\'s storage under both names looks for the earlier one', $code === 0 && array_filter((array) $sent, static fn (string $q): bool => str_contains($q, 'tp_identity_schema_version')) !== []);
 check('… and reports the collision', str_contains((string) @file_get_contents("$dir/content/debug.log"), "Identity storage exists under both {$p}tp_identity_sessions and {$p}sp_identity_sessions"));
 eq('… without recording identity as settled', $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name = 'sp_identity_upgrade'"), '0');
 

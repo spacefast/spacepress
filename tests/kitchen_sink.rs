@@ -20,7 +20,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
 use oxc_ast::ast::{
     BindingPattern, Declaration, ExportDefaultDeclarationKind, Expression, ImportDeclarationSpecifier, JSXElementName,
-    ObjectPropertyKind, PropertyKey, Statement, TSSignature, TSType,
+    ObjectPropertyKind, PropertyKey, Statement, TSInterfaceDeclaration, TSSignature, TSType,
 };
 use oxc_parser::Parser;
 use oxc_semantic::{AstNodes, SemanticBuilder};
@@ -192,8 +192,15 @@ struct Declared {
     /// object (`wp.posts`) is `wp.posts` → {extend, clone}.
     objects: BTreeMap<String, BTreeSet<String>>,
     interfaces: BTreeMap<String, BTreeSet<String>>,
-    /// Exported functions whose declared result is a `ColumnBuilder`: `text`, `ref`, `select`, ...
-    builders: BTreeSet<String>,
+}
+
+impl Declared {
+    fn interface(&mut self, interface: &TSInterfaceDeclaration) {
+        self.interfaces
+            .entry(interface.id.name.to_string())
+            .or_default()
+            .extend(members(&interface.body.body));
+    }
 }
 
 fn members(signatures: &[TSSignature]) -> BTreeSet<String> {
@@ -244,31 +251,17 @@ fn declared(path: &Path) -> Declared {
     let mut out = Declared::default();
     for statement in &parsed.program.body {
         let declaration = match statement {
-            Statement::ExportDeclaration(export) => Some(&export.declaration),
-            _ => None,
-        };
-        // An interface that is not exported still shapes exported values (`KindApi` is, some are not).
-        let declaration = match (declaration, statement) {
-            (Some(declaration), _) => declaration,
-            (None, Statement::TSInterfaceDeclaration(interface)) => {
-                out.interfaces
-                    .entry(interface.id.name.to_string())
-                    .or_default()
-                    .extend(members(&interface.body.body));
+            Statement::ExportDeclaration(export) => &export.declaration,
+            // An interface that is not exported still shapes exported values (`KindApi` is, some are not).
+            Statement::TSInterfaceDeclaration(declaration) => {
+                out.interface(declaration);
                 continue;
             }
             _ => continue,
         };
         match declaration {
             Declaration::FunctionDeclaration(function) => {
-                let Some(id) = &function.id else { continue };
-                out.values.insert(id.name.to_string());
-                if let Some(TSType::TSTypeReference(result)) =
-                    function.return_type.as_deref().map(|r| &r.type_annotation)
-                    && result.type_name.to_string() == "ColumnBuilder"
-                {
-                    out.builders.insert(id.name.to_string());
-                }
+                out.values.extend(function.id.as_ref().map(|id| id.name.to_string()));
             }
             Declaration::ClassDeclaration(class) => {
                 out.values.extend(class.id.as_ref().map(|id| id.name.to_string()));
@@ -291,12 +284,7 @@ fn declared(path: &Path) -> Declared {
             Declaration::TSNamespaceDeclaration(namespace) => {
                 out.values.insert(namespace.id.name.to_string());
             }
-            Declaration::TSInterfaceDeclaration(interface) => {
-                out.interfaces
-                    .entry(interface.id.name.to_string())
-                    .or_default()
-                    .extend(members(&interface.body.body));
-            }
+            Declaration::TSInterfaceDeclaration(declaration) => out.interface(declaration),
             _ => {}
         }
     }
@@ -579,16 +567,6 @@ fn scan(path: &Path, app: &Path, used: &mut Used) {
                     used.called.insert((module.clone(), name.clone()));
                 }
             }
-            AstKind::ObjectExpression(object) => {
-                for property in &object.properties {
-                    if let ObjectPropertyKind::SpreadProperty(spread) = property
-                        && let Expression::Identifier(id) = unwrap(&spread.argument)
-                        && let Some((module, name)) = resolve(id)
-                    {
-                        used.called.insert((module.clone(), name.clone()));
-                    }
-                }
-            }
             AstKind::NewExpression(new) => {
                 if let Expression::Identifier(id) = unwrap(&new.callee)
                     && let Some((module, name)) = resolve(id)
@@ -663,9 +641,11 @@ fn unused(types: &Path, app: &Path) -> BTreeSet<String> {
             .unwrap_or_else(|| panic!("{module} declares no interface {interface}"));
         for method in methods {
             let reached = reaches.iter().any(|reach| match reach {
-                Reach::Builder => used.chain_calls.iter().any(|(m, root, called)| {
-                    m == module && called == method && (root == "f" || declarations[module].builders.contains(root))
-                }),
+                // Every column builder is a method of `export declare const f`: `f.text().min(1)`.
+                Reach::Builder => used
+                    .chain_calls
+                    .iter()
+                    .any(|(m, root, called)| m == module && root == "f" && called == method),
                 Reach::Chain(module, name) => used
                     .chain_calls
                     .iter()

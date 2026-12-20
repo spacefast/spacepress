@@ -116,8 +116,9 @@ test('official portfolio runs on native Studio: uploads, native editing, public 
   assert.match(changed.text, /name="robots" content="noindex,follow"/);
   assert.doesNotMatch((await get('/')).text, /data-project="hotel-wilde"/);
   assert.match((await get('/work?tag=digital')).text, /data-project="hotel-wilde"/);
-  assert.doesNotMatch((await get('/work?tag=spatial')).text, /data-project="hotel-wilde"/);
-  assert.match((await get('/work?tag=spatial')).text, /No Spatial projects yet/);
+  const spatial = (await get('/work?tag=spatial')).text;
+  assert.doesNotMatch(spatial, /data-project="hotel-wilde"/);
+  assert.match(spatial, /No Spatial projects yet/);
   assert.match((await get('/rss.xml')).text, /<title>Hotel Wilde &amp; Friends<\/title>/);
   const revisions = await request(`/wp-json/wp/v2/sp_projects/${hotel.id}/revisions`);
   assert.ok(revisions.length >= 1, 'Native project edits must retain WordPress revisions');

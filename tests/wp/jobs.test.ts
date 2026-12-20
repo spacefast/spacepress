@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { api, auth, harness, http, ok, problem, run, sql, wp, first } from "./env.ts";
+import { api, auth, harness, harnessSh, http, ok, problem, qs, run, sql, wp, wpJson, first } from "./env.ts";
 
 const jobRow = (id: string) => sql(`SELECT state, attempts, runAt, lastError FROM wp_sp__jobs WHERE id = '${id}'`)[0];
 const actions = (id: string) =>
@@ -33,9 +33,10 @@ test("a hook's enqueue becomes an Action Scheduler action, and AS runs the handl
   assert.deepEqual(actions(id), ["pending"], "one pending AS action carries the job id");
 
   runQueue();
-  assert.deepEqual({ state: jobRow(id).state, attempts: jobRow(id).attempts }, { state: "done", attempts: "1" });
+  const ran = jobRow(id);
+  assert.deepEqual({ state: ran.state, attempts: ran.attempts }, { state: "done", attempts: "1" });
   assert.deepEqual(actions(id), ["complete"]);
-  const [stamped] = await ok("GET", `/job_notes?where=${encodeURIComponent(JSON.stringify({ id: note.id }))}`, { as: "editor" });
+  const [stamped] = await ok("GET", "/job_notes" + qs({ where: { id: note.id } }), { as: "editor" });
   assert.equal(stamped.stamped, `${id}:1`, "the handler's write is visible through the API");
 });
 
@@ -43,7 +44,7 @@ test("an action's nested JSON reaches the queued handler byte for byte", async (
   const note = await ok("POST", "/job_notes", { as: "editor", body: { title: `json ${run}` } });
   const queued = await ok("POST", "/actions/refsEnqueue", { as: "editor", body: { noteId: note.id, meta: { "1": 1, "0": 2, empty: {} } } });
   runPending(queued.id);
-  const [stored] = await ok("GET", `/job_notes?where=${encodeURIComponent(JSON.stringify({ id: note.id }))}`, { as: "editor" });
+  const [stored] = await ok("GET", "/job_notes" + qs({ where: { id: note.id } }), { as: "editor" });
   assert.equal(stored.stamped, queued.sent);
   assert.equal(queued.sent, '{"0":2,"1":1,"empty":{}}');
 });
@@ -60,7 +61,7 @@ test("a rolled-back request leaves no job or AS action", async () => {
 // rollback, commit, a rolled-back group creation under a persistent-style object cache, a crash after commit.
 test("on MariaDB, a job and its Action Scheduler action commit or roll back together", () => {
   const cases = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../php/jobs_transaction_cases.php"), "utf8").replace(/^<\?php\s*declare\(strict_types=1\);/, "");
-  const results: [string, unknown, unknown][] = JSON.parse(wp("eval", `${cases}\necho wp_json_encode(firstJobsTransactionCases('stamp', ['noteId' => 0]));`));
+  const results: [string, unknown, unknown][] = wpJson(`${cases}\necho wp_json_encode(firstJobsTransactionCases('stamp', ['noteId' => 0]));`);
   assert.equal(results.length, 5);
   for (const [label, actual, expected] of results) assert.deepEqual(actual, expected, label);
 });
@@ -94,7 +95,7 @@ test("a failing job is retried through Action Scheduler with backoff, then dead 
  * `body` and keeps the transaction open until the test writes to its stdin. Every wait has a deadline.
  */
 function evalProcess(body: string, hold: boolean) {
-  const child = spawn(join(dirname(fileURLToPath(import.meta.url)), "harness.sh"), ["wp", "eval", `
+  const child = spawn(harnessSh, ["wp", "eval", `
     $db = \\SpacePress\\Wp\\Runtime::plugin()->app()->db;
     echo json_encode($db->transaction(static function () {
       $out = (static function () { ${body} })();
@@ -131,7 +132,7 @@ function evalProcess(body: string, hold: boolean) {
 
 /** One MariaDB count with a hard timeout, so a stuck database fails the test instead of hanging it. */
 function boundedCount(query: string): number {
-  const out = execFileSync(join(dirname(fileURLToPath(import.meta.url)), "harness.sh"), ["sql", query], { encoding: "utf8", timeout: 10_000 });
+  const out = execFileSync(harnessSh, ["sql", query], { encoding: "utf8", timeout: 10_000 });
   return Number(out.trim().split("\n")[1]);
 }
 
@@ -187,12 +188,12 @@ test("concurrent same-key enqueues on MariaDB agree on one job", async () => {
 });
 
 test("job keys compare byte for byte on MariaDB", () => {
-  const ids = JSON.parse(wp("eval", `echo json_encode(\\SpacePress\\Wp\\Runtime::plugin()->app()->db->transaction(fn () => [
+  const ids = wpJson(`echo json_encode(\\SpacePress\\Wp\\Runtime::plugin()->app()->db->transaction(fn () => [
     \\SpacePress\\Jobs\\Jobs::enqueue('stamp', ['noteId' => 0], ['key' => 'pad-${run}'])['id'],
     \\SpacePress\\Jobs\\Jobs::enqueue('stamp', ['noteId' => 0], ['key' => 'pad-${run} '])['id'],
     \\SpacePress\\Jobs\\Receipts::once('fn', 'pad-${run}', fn () => 'plain'),
     \\SpacePress\\Jobs\\Receipts::once('fn', 'pad-${run} ', fn () => 'padded'),
-  ]));`));
+  ]));`);
   assert.notEqual(ids[0], ids[1], "a trailing space is a different job key");
   assert.deepEqual(ids.slice(2), ["plain", "padded"], "and a different once() key");
   wp("eval", `\\SpacePress\\Wp\\Runtime::plugin()->app()->db->transaction(fn () => \\SpacePress\\Jobs\\Storage::run('UPDATE {jobs} SET "state" = \\'dead\\', "dedupe" = NULL WHERE "key" LIKE ?', ['pad-${run}%']));`);
@@ -286,11 +287,13 @@ test("a committed write reaches a local receiver through Action Scheduler, signe
   runQueue();
   const mine = () => deliveries().filter((d) => d.headers["spacepress-event-id"] === job.id);
   assert.equal(mine().length, 1, "the first attempt reached the receiver");
-  assert.deepEqual([jobRow(job.id).state, jobRow(job.id).attempts], ["failed", "1"]);
-  assert.match(jobRow(job.id).lastError, /answered 500/);
+  const failed = jobRow(job.id);
+  assert.deepEqual([failed.state, failed.attempts], ["failed", "1"]);
+  assert.match(failed.lastError, /answered 500/);
   writeFileSync(statusFile, "200");
   runPending(job.id);
-  assert.deepEqual([jobRow(job.id).state, jobRow(job.id).attempts], ["done", "2"]);
+  const done = jobRow(job.id);
+  assert.deepEqual([done.state, done.attempts], ["done", "2"]);
 
   assert.equal(mine().length, 2, "the retry delivered again with the same event id");
   const last = mine()[1];

@@ -29,9 +29,7 @@ PHP,
 	)
 );
 wp_set_current_user( 1 );
-// WordPress's own sample post, so "a post the theme renders" exists in every mode.
-$hello  = get_post( 1 );
-$note   = \SpacePress\db()->insert(
+\SpacePress\db()->insert(
 	'notes',
 	array(
 		'title'  => 'Hello note',
@@ -39,8 +37,8 @@ $note   = \SpacePress\db()->insert(
 		'body'   => '<!-- wp:paragraph --><p>Body text.</p><!-- /wp:paragraph -->',
 		'status' => 'published',
 	)
-)[0] ?? null;
-$draft  = \SpacePress\db()->insert(
+);
+\SpacePress\db()->insert(
 	'notes',
 	array(
 		'title'  => 'Draft note',
@@ -48,7 +46,7 @@ $draft  = \SpacePress\db()->insert(
 		'status' => 'draft',
 	)
 );
-$entry  = \SpacePress\db()->insert(
+\SpacePress\db()->insert(
 	'journal',
 	array(
 		'title'       => 'Day one',
@@ -174,29 +172,12 @@ $testBrowser = getenv( 'SP_TEST_BROWSER' ) === '1';
 $site->startServer( $testBrowser ? 4 : 1 );
 $url = $site->url();
 
-function fetch( string $url, string $method = 'GET' ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_CUSTOMREQUEST  => $method,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$body = (string) curl_exec( $ch );
+function fetch( string $url, string $method = 'GET', array $headers = array() ): array {
+	$r = wpHttp( $url, $method, $headers );
 	return array(
-		'status'   => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'location' => $out['location'][0] ?? null,
-		'body'     => $body,
+		'status'   => $r['status'],
+		'location' => $r['headers']['location'][0] ?? null,
+		'body'     => $r['body'],
 	);
 }
 
@@ -213,13 +194,18 @@ $rendered = static function ( array $r ): array {
 	);
 };
 $hello    = $got( '/hello-world/' );
+$home     = $got( '/' );
+$missing  = $got( '/no-such-page/' );
+$moved    = $got( '/journal/2025/day-one/' );
+$about    = $got( '/about/' );
+$byP      = $got( '/?p=1' );
 $out      = array(
-	'home rendered'        => $rendered( $got( '/' ) ),
+	'home rendered'        => $rendered( $home ),
 	'note rendered'        => $rendered( $note1 ),
 	'post rendered'        => $rendered( $hello ),
 	'post body'            => str_contains( $hello['body'], 'Welcome to WordPress' ),
-	'missing rendered'     => $rendered( $got( '/no-such-page/' ) ),
-	'missing by wordpress' => str_contains( $got( '/no-such-page/' )['body'], 'class="error404' ),
+	'missing rendered'     => $rendered( $missing ),
+	'missing by wordpress' => str_contains( $missing['body'], 'class="error404' ),
 	// A page with parameters and no metadata: a 200 with the site's name, not WordPress's 404.
 	'dynamic'              => ( static function ( array $r ): array {
 		preg_match( '#<title>(.*?)</title>#s', $r['body'], $t );
@@ -233,7 +219,7 @@ $out      = array(
 	} )( $got( '/things/42/' ) ),
 	'site name'            => get_bloginfo( 'name' ),
 	// WordPress's own title on its 404, whoever rendered it.
-	'missing title'        => preg_match( '#<title>(.*?)</title>#s', $got( '/no-such-page/' )['body'], $t ) === 1 ? html_entity_decode( $t[1], ENT_QUOTES ) : null,
+	'missing title'        => preg_match( '#<title>(.*?)</title>#s', $missing['body'], $t ) === 1 ? html_entity_decode( $t[1], ENT_QUOTES ) : null,
 	'note status'          => $note1['status'],
 	'note by theme'        => str_contains( $note1['body'], 'wp-block-post-title' ) || str_contains( $note1['body'], 'Hello note' ),
 	'note by app'          => str_contains( $note1['body'], 'class="app-note"' ),
@@ -241,11 +227,11 @@ $out      = array(
 	'draft'                => $got( '/notes/draft-note/' )['status'],
 	'missing note'         => $got( '/notes/nope/' )['status'],
 	'journal'              => $got( '/journal/2026/day-one/' )['status'],
-	'journal wrong year'   => array( $got( '/journal/2025/day-one/' )['status'], $strip( $got( '/journal/2025/day-one/' )['location'] ) ),
+	'journal wrong year'   => array( $moved['status'], $strip( $moved['location'] ) ),
 	'permalink'            => $strip( get_permalink( $noteId ) ),
-	'about'                => array( $got( '/about/' )['status'], str_contains( $got( '/about/' )['body'], 'class="app-about"' ) ),
-	'post'                 => array( $got( '/?p=1' )['status'], $strip( $got( '/?p=1' )['location'] ) ),
-	'home'                 => $got( '/' )['status'],
+	'about'                => array( $about['status'], str_contains( $about['body'], 'class="app-about"' ) ),
+	'post'                 => array( $byP['status'], $strip( $byP['location'] ) ),
+	'home'                 => $home['status'],
 	'rest'                 => $got( '/wp-json/' )['status'],
 	'rest note'            => $got( '/wp-json/wp/v2/sp_notes/' . $noteId )['status'],
 	'feed'                 => $got( '/feed/' )['status'],
@@ -274,26 +260,25 @@ $out['authors'] = array(
 	'api unlisted'   => $got( '/wp-json/spacepress/v1/members/1' )['status'],
 	'api missing'    => $got( '/wp-json/spacepress/v1/members/99999999' )['status'],
 );
+/** The paths a write purges: $write runs as the admin, and the purges it fires are read back. */
+$purgedBy = static function ( callable $write ) use ( $site ): array {
+	delete_option( 'test_purges' );
+	wp_set_current_user( 1 );
+	$write();
+	$site->actAs( null );
+	wp_cache_delete( 'test_purges', 'options' );
+	return get_option( 'test_purges', array() );
+};
 // A write to a user's row purges their archive: whether it answers depends on that row.
-delete_option( 'test_purges' );
-wp_set_current_user( 1 );
-\SpacePress\db()->update( 'members', array( 'listed' => false ), array( 'id' => $editorId ) );
-$site->actAs( null );
-wp_cache_delete( 'test_purges', 'options' );
-$out['authors']['purged']         = in_array( '/author/editor/', get_option( 'test_purges', array() ), true );
+$out['authors']['purged']         = in_array( '/author/editor/', $purgedBy( static fn () => \SpacePress\db()->update( 'members', array( 'listed' => false ), array( 'id' => $editorId ) ) ), true );
 $out['authors']['unlisted after'] = $got( '/author/editor/' )['status'];
 wp_set_current_user( 1 );
 \SpacePress\db()->update( 'members', array( 'listed' => true ), array( 'id' => $editorId ) );
 $site->actAs( null );
 // A slug change: the old URL 301s to the new one, and both URLs (with twins) are purged.
-delete_option( 'test_purges' );
-wp_set_current_user( 1 );
-\SpacePress\db()->update( 'notes', array( 'slug' => 'renamed-note' ), array( 'id' => $noteId ) );
-$site->actAs( null );
-$old            = $got( '/notes/hello-note/' );
-$out['renamed'] = array( $old['status'], $strip( $old['location'] ) );
-wp_cache_delete( 'test_purges', 'options' );
-$purged                = get_option( 'test_purges', array() );
+$purged                = $purgedBy( static fn () => \SpacePress\db()->update( 'notes', array( 'slug' => 'renamed-note' ), array( 'id' => $noteId ) ) );
+$old                   = $got( '/notes/hello-note/' );
+$out['renamed']        = array( $old['status'], $strip( $old['location'] ) );
 $out['renamed purges'] = array_values( array_intersect( array( '/notes/hello-note/', '/notes/hello-note.md', '/notes/renamed-note/', '/notes/renamed-note.md' ), $purged ) );
 $out['new url']        = $got( '/notes/renamed-note/' )['status'];
 // The sitemap, as a crawler reads it: the index, then every file it names. Core renders the XML.
@@ -319,37 +304,14 @@ $out['sitemap'] = array(
 	'unknown kind'         => $got( '/wp-sitemap-spacepress-memos-1.xml' )['status'],
 	'past the end'         => $got( '/wp-sitemap-spacepress-notes-2.xml' )['status'],
 	// An editor's own request lists what a visitor sees: the sitemap is one document for everyone.
-	'as editor'            => ( static function () use ( $site, $url, $locs, $strip ): array {
-		$id      = $site->userId( 'editor' );
-		$expires = time() + 3600;
-		$cookie  = wp_generate_auth_cookie( $id, $expires, 'logged_in', WP_Session_Tokens::get_instance( $id )->create( $expires ) );
-		$ch      = curl_init( "$url/wp-sitemap-spacepress-briefs-1.xml" );
-		curl_setopt_array(
-			$ch,
-			array(
-				CURLOPT_RETURNTRANSFER => true,
-				CURLOPT_TIMEOUT        => 30,
-				CURLOPT_HTTPHEADER     => array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $cookie ) ),
-			)
-		);
-		return array_map( $strip, $locs( (string) curl_exec( $ch ) ) );
-	} )(),
+	'as editor'            => array_map( $strip, $locs( fetch( "$url/wp-sitemap-spacepress-briefs-1.xml", headers: array( 'Cookie: ' . $site->loginCookie( 'editor' ) ) )['body'] ) ),
 	// A visitor who has entered a post's password still gets the document everyone gets.
 	'with a post password' => ( static function () use ( $url, $locs, $strip ): array {
 		require_once ABSPATH . WPINC . '/class-phpass.php';
 		$cookie = 'Cookie: wp-postpass_' . COOKIEHASH . '=' . rawurlencode( ( new PasswordHash( 8, true ) )->HashPassword( 'secret' ) );
 		$out    = array();
 		foreach ( array( '/wp-sitemap-spacepress-notes-1.xml', '/wp-sitemap-posts-post-1.xml' ) as $file ) {
-			$ch = curl_init( $url . $file );
-			curl_setopt_array(
-				$ch,
-				array(
-					CURLOPT_RETURNTRANSFER => true,
-					CURLOPT_TIMEOUT        => 30,
-					CURLOPT_HTTPHEADER     => array( $cookie ),
-				)
-			);
-			$out[ $file ] = array_map( $strip, $locs( (string) curl_exec( $ch ) ) );
+			$out[ $file ] = array_map( $strip, $locs( fetch( $url . $file, headers: array( $cookie ) )['body'] ) );
 		}
 		return $out;
 	} )(),
@@ -389,22 +351,14 @@ $out['sitemap']['newest public post'] = (string) wp_date(
 	)
 );
 // A write purges the sitemap files that list the item, with its other URLs.
-delete_option( 'test_purges' );
-wp_set_current_user( 1 );
-\SpacePress\db()->update( 'briefs', array( 'title' => 'Open brief, revised' ), array( 'slug' => 'open-brief' ) );
-$site->actAs( null );
-wp_cache_delete( 'test_purges', 'options' );
-$out['sitemap']['purged'] = array_values( array_filter( get_option( 'test_purges', array() ), static fn ( string $p ): bool => str_contains( $p, 'wp-sitemap' ) ) );
+$sitemaps                 = static fn ( array $paths ): array => array_values( array_filter( $paths, static fn ( string $p ): bool => str_contains( $p, 'wp-sitemap' ) ) );
+$out['sitemap']['purged'] = $sitemaps( $purgedBy( static fn () => \SpacePress\db()->update( 'briefs', array( 'title' => 'Open brief, revised' ), array( 'slug' => 'open-brief' ) ) ) );
 // A write that only changes who may read a row (the field the rule filters on) purges the kind's
 // files too, and the next sitemap no longer lists the row.
-delete_option( 'test_purges' );
-wp_set_current_user( 1 );
-\SpacePress\db()->update( 'briefs', array( 'embargoed' => true ), array( 'slug' => 'open-brief' ) );
-$site->actAs( null );
-wp_cache_delete( 'test_purges', 'options' );
-$out['sitemap']['purged by a field']   = array_values( array_filter( get_option( 'test_purges', array() ), static fn ( string $p ): bool => str_contains( $p, 'wp-sitemap' ) ) );
-$out['sitemap']['briefs after']        = array_map( $strip, $locs( fetch( "$url/wp-sitemap-spacepress-briefs-1.xml" )['body'] ) );
-$out['sitemap']['briefs status after'] = fetch( "$url/wp-sitemap-spacepress-briefs-1.xml" )['status'];
+$out['sitemap']['purged by a field']   = $sitemaps( $purgedBy( static fn () => \SpacePress\db()->update( 'briefs', array( 'embargoed' => true ), array( 'slug' => 'open-brief' ) ) ) );
+$briefs                                = fetch( "$url/wp-sitemap-spacepress-briefs-1.xml" );
+$out['sitemap']['briefs after']        = array_map( $strip, $locs( $briefs['body'] ) );
+$out['sitemap']['briefs status after'] = $briefs['status'];
 // `publicAuthors: true` with a users kind: every author is in the sitemap, as WordPress ships it.
 $schemaFile = \SpacePress\Wp\Runtime::plugin()->dir . '/sp/app/schema.php';
 $schemaPhp  = (string) file_get_contents( $schemaFile );

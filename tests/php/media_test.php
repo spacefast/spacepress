@@ -48,13 +48,6 @@ PHP
 		),
 	)
 );
-$as_editor = 'editor';
-$as_author = 'author';
-$media_req = static function ( string $method, string $path, ?string $as, string $body = '', array $files = array(), array $query = array() ) use ( $wp ): array {
-	[$status, $data] = $wp->call( $method, $path, '' === $body ? null : $body, $as, $query, $files );
-
-	return array( $status, $data );
-};
 $on_disk   = static fn ( string $url ): string => $wp->uploadPath( $url );
 
 $png    = static function ( int $w, int $h ): string {
@@ -66,12 +59,12 @@ $png    = static function ( int $w, int $h ): string {
 
 	return $file;
 };
-$upload = static fn ( string $file, string $name ) => $media_req(
+$upload = static fn ( string $file, string $name ) => $wp->call(
 	'POST',
 	'/media',
-	$as_author,
-	'',
-	array(
+	null,
+	'author',
+	files: array(
 		'file' => array(
 			'name'     => $name,
 			'tmp_name' => $file,
@@ -112,8 +105,8 @@ $focal = json_encode(
 		'alt'   => 'Left',
 	)
 );
-check( 'PATCH /media needs editor', 403 === $media_req( 'PATCH', "/media/{$img['id']}", $as_author, $focal )[0] );
-[$s, $patched] = $media_req( 'PATCH', "/media/{$img['id']}", $as_editor, $focal );
+check( 'PATCH /media needs editor', 403 === $wp->call( 'PATCH', "/media/{$img['id']}", $focal, 'author' )[0] );
+[$s, $patched] = $wp->call( 'PATCH', "/media/{$img['id']}", $focal, 'editor' );
 eq(
 	'PATCH sets focal + alt; inside sizes keep their file',
 	array( $s, $patched['focal'], $patched['alt'], $patched['sizes']['wide'] ),
@@ -138,14 +131,14 @@ $red = imagecolorsforindex( $t, imagecolorat( $t, 50, 50 ) );
 eq( 'the regenerated crop follows the focal point (left half is red)', array( $red['red'], $red['blue'] ), array( 255, 0 ) );
 eq(
 	'GET returns the stored focal',
-	$media_req( 'GET', "/media/{$img['id']}", null )[1]['focal'],
+	$wp->call( 'GET', "/media/{$img['id']}" )[1]['focal'],
 	array(
 		'x' => 0,
 		'y' => 0.5,
 	)
 );
-check( 'focal is validated with a pointer', ( $media_req( 'PATCH', "/media/{$img['id']}", $as_editor, '{"focal":{"x":2,"y":0}}' )[1]['pointer'] ?? null ) === '/focal/x' );
-check( 'PATCH unknown media → 404', 404 === $media_req( 'PATCH', '/media/999999', $as_editor, '{"alt":"x"}' )[0] );
+check( 'focal is validated with a pointer', ( $wp->call( 'PATCH', "/media/{$img['id']}", '{"focal":{"x":2,"y":0}}', 'editor' )[1]['pointer'] ?? null ) === '/focal/x' );
+check( 'PATCH unknown media → 404', 404 === $wp->call( 'PATCH', '/media/999999', '{"alt":"x"}', 'editor' )[0] );
 
 $txt = tempnam( sys_get_temp_dir(), 'ztxt' );
 file_put_contents( $txt, 'plain text' );
@@ -157,12 +150,12 @@ $legacy        = $upload( $png( 300, 300 ), 'old.png' )[1];
 $meta          = wp_get_attachment_metadata( $legacy['id'] );
 $meta['sizes'] = array();
 wp_update_attachment_metadata( $legacy['id'], $meta );
-$upgraded = $media_req( 'PATCH', "/media/{$legacy['id']}", $as_editor, '{"focal":{"x":0.5,"y":0.5}}' )[1];
+$upgraded = $wp->call( 'PATCH', "/media/{$legacy['id']}", '{"focal":{"x":0.5,"y":0.5}}', 'editor' )[1];
 eq( 'an attachment uploaded before sizes were configured gets every size on its first focal change', array( array_keys( $upgraded['sizes'] ), array_values( array_filter( array_keys( wp_get_attachment_metadata( $legacy['id'] )['sizes'] ), static fn ( $k ) => str_starts_with( $k, 'sp_' ) ) ) ), array( array( 'thumb', 'wide', 'huge' ), array( 'sp_thumb', 'sp_wide' ) ) );
 eq(
 	'internal media fields are not queryable at any depth',
 	array_map(
-		static fn ( string $w ) => $media_req( 'GET', '/media', null, query: array( 'where' => $w ) )[0],
+		static fn ( string $w ) => $wp->call( 'GET', '/media', query: array( 'where' => $w ) )[0],
 		array( '{"focal":null}', '{"OR":[{"sizes":{"isNull":true}}]}', '{"NOT":{"path":"x"}}' ),
 	),
 	array( 400, 400, 400 )
@@ -201,17 +194,17 @@ $sequence  = static function ( bool $rollback ) use ( $img, $on_disk, $base ): a
 
 	return glob( $on_disk( "$base-sp_thumb-*" ) );
 };
-$committed = $media_req( 'GET', "/media/{$img['id']}", null )[1]['sizes']['thumb']['url'];
+$committed = $wp->call( 'GET', "/media/{$img['id']}" )[1]['sizes']['thumb']['url'];
 eq( 'A → B → A rolled back: only the committed crop remains', $sequence( true ), array( $on_disk( $committed ) ) );
 $files = $sequence( false );
-$final = $media_req( 'GET', "/media/{$img['id']}", null )[1]['sizes']['thumb']['url'];
+$final = $wp->call( 'GET', "/media/{$img['id']}" )[1]['sizes']['thumb']['url'];
 eq( 'A → B → A committed: exactly the final crop remains, and the row points at it', $files, array( $on_disk( $final ) ) );
 
 // A size configured after the upload is filled in on the next focal change.
 $meta = wp_get_attachment_metadata( $img['id'] );
 unset( $meta['sizes']['sp_wide'] );
 wp_update_attachment_metadata( $img['id'], $meta );
-$filled = $media_req( 'PATCH', "/media/{$img['id']}", $as_editor, '{"focal":{"x":0.5,"y":0.5}}' )[1];
+$filled = $wp->call( 'PATCH', "/media/{$img['id']}", '{"focal":{"x":0.5,"y":0.5}}', 'editor' )[1];
 eq( 'a size missing from the row is rendered on the next focal change', array( $filled['sizes']['wide']['width'], $filled['sizes']['wide']['height'] ), array( 200, 100 ) );
 
 // A size the original now fits (config changed) drops its old rendition: file and metadata entry.
@@ -226,11 +219,11 @@ $meta['sizes']['sp_thumb'] = array(
 	'mime-type' => 'image/png',
 );
 wp_update_attachment_metadata( $small['id'], $meta );
-$refit = $media_req( 'PATCH', "/media/{$small['id']}", $as_editor, '{"focal":{"x":0.5,"y":0.5}}' )[1];
+$refit = $wp->call( 'PATCH', "/media/{$small['id']}", '{"focal":{"x":0.5,"y":0.5}}', 'editor' )[1];
 eq( 'a size the original now fits is served by the original and its old file is gone', array( $refit['sizes']['thumb']['url'], is_file( $stale ), isset( wp_get_attachment_metadata( $small['id'] )['sizes']['sp_thumb'] ) ), array( $small['url'], false, false ) );
 
-$final = $media_req( 'GET', "/media/{$img['id']}", null )[1];
-$media_req( 'DELETE', "/media/{$img['id']}", $as_editor );
+$final = $wp->call( 'GET', "/media/{$img['id']}" )[1];
+$wp->call( 'DELETE', "/media/{$img['id']}", as: 'editor' );
 check( 'deleting media removes the attachment and its size files after commit', ! is_file( $on_disk( $final['sizes']['thumb']['url'] ) ) && ! is_file( $on_disk( "$base.png" ) ) && get_post( $img['id'] ) === null );
 
 // The rectangles are core's image_resize_dimensions(); SpacePress moves a cover crop's origin to the focal
@@ -426,21 +419,7 @@ while ($conn = stream_socket_accept(STDIN, -1)) {
 }
 PHP
 );
-$serve   = static function ( string $address ) use ( $store ): int {
-	$listener = stream_socket_server( "tcp://$address:0" );
-	$port     = (int) substr( strrchr( stream_socket_get_name( $listener, false ), ':' ), 1 );
-	$server   = proc_open(
-		array( PHP_BINARY, "$store/serve.php", $store ),
-		array(
-			0 => $listener,
-			2 => array( 'file', '/dev/null', 'w' ),
-		),
-		$pipes
-	);
-	fclose( $listener );
-	register_shutdown_function( static fn () => proc_terminate( $server ) );
-	return $port;
-};
+$serve   = static fn ( string $address ): int => wpServeScript( "$store/serve.php", array( $store ), $address );
 $port    = $serve( '127.0.0.1' );
 register_shutdown_function( static fn () => exec( 'rm -rf ' . escapeshellarg( $store ) ) );
 $requests = static fn (): array => is_file( "$store/log" ) ? file( "$store/log", FILE_IGNORE_NEW_LINES ) : array();
@@ -634,7 +613,7 @@ eq(
 );
 eq( 'themes see the same crop and intermediate flag', wp_get_attachment_image_src( $id, 'sp_thumb' ), array( $native['sizes']['thumb']['url'], 100, 100, true ) );
 eq( 'a theme requesting a larger size gets the original', wp_get_attachment_image_src( $id, 'sp_huge' ), array( $url, 400, 200, false ) );
-$moved = $media_req( 'PATCH', "/media/$id", $as_editor, $focal )[1];
+$moved = $wp->call( 'PATCH', "/media/$id", $focal, 'editor' )[1];
 eq( 'changing the focal point updates only the cover URL', array( $moved['sizes']['thumb']['url'], $moved['sizes']['wide'] ), array( "$url?crop=0px,0px,200px,200px&resize=100,100&ver=$version", $native['sizes']['wide'] ) );
 eq( 'themes follow the changed focal point', wp_get_attachment_image_src( $id, 'sp_thumb' )[0], $moved['sizes']['thumb']['url'] );
 $responsive = wp_get_attachment_image_srcset( $id, 'sp_thumb' );

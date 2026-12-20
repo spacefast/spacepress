@@ -52,11 +52,6 @@ export function jsAbort() {
   return [before, order, c.signal.reason.message, thrown, plain.signal.reason.name, plain.signal.reason.message, pre.aborted, pre.reason.message, any.aborted, timeout.aborted, feature, typeof handle];
 }
 
-export function jsPendingTimer() {
-  setTimeout(() => {}, 5);
-  return "returned";
-}
-
 // Timers drain while the request waits (agent 4's JsJobs calls Timers::runNext when microtasks
 // are empty): backoff sleeps, microtask/timer interleaving and AbortSignal.timeout.
 export async function jsTimers() {

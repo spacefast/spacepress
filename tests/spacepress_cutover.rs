@@ -128,6 +128,22 @@ fn compile_config(config: &str) -> Result<String, String> {
     Ok(std::fs::read_to_string(functions).unwrap())
 }
 
+/// An app whose one `kind` ("query" or "mutation") action runs `handler`, for the refusal tests.
+#[cfg(feature = "host")]
+fn refusal_app(handler: &str, kind: &str) -> String {
+    format!(
+        r#"
+import {{ defineConfig, collection, f, mutation, query }} from "spacepress";
+export const orders = collection({{ title: f.text() }});
+export const run = {kind}({{ access: "anyone" }}, async (ctx, {{ order }}: {{ order: string }}) => {{
+    {handler}
+    return {{ ok: true }};
+}});
+export default defineConfig({{ name: "outbox-app" }});
+"#
+    )
+}
+
 #[cfg(feature = "host")]
 #[test]
 fn connectors_enqueue_compiles_to_the_queued_runtime_call() {
@@ -163,19 +179,6 @@ export default defineConfig({ name: "outbox-app" });
 #[cfg(feature = "host")]
 #[test]
 fn connectors_enqueue_refuses_what_it_cannot_queue() {
-    let app = |handler: &str, kind: &str| {
-        format!(
-            r#"
-import {{ defineConfig, collection, f, mutation, query }} from "spacepress";
-export const orders = collection({{ title: f.text() }});
-export const run = {kind}({{ access: "anyone" }}, async (ctx, {{ order }}: {{ order: string }}) => {{
-    {handler}
-    return {{ ok: true }};
-}});
-export default defineConfig({{ name: "outbox-app" }});
-"#
-        )
-    };
     for (handler, kind, expected) in [
         (
             r#"await ctx.connectors.enqueue("fulfilment", "create_shipment", { order });"#,
@@ -208,7 +211,7 @@ export default defineConfig({{ name: "outbox-app" }});
             "`connectors` has no function `publish`",
         ),
     ] {
-        let refused = compile_config(&app(handler, kind)).expect_err(handler);
+        let refused = compile_config(&refusal_app(handler, kind)).expect_err(handler);
         assert!(
             refused.contains(expected),
             "{handler}: expected `{expected}`, got `{refused}`"
@@ -264,19 +267,6 @@ export default defineConfig({ name: "outbox-app" });
 #[cfg(feature = "host")]
 #[test]
 fn connector_tool_paths_refuse_what_they_cannot_call() {
-    let app = |handler: &str, kind: &str| {
-        format!(
-            r#"
-import {{ defineConfig, collection, f, mutation, query }} from "spacepress";
-export const orders = collection({{ title: f.text() }});
-export const run = {kind}({{ access: "anyone" }}, async (ctx, {{ order }}: {{ order: string }}) => {{
-    {handler}
-    return {{ ok: true }};
-}});
-export default defineConfig({{ name: "outbox-app" }});
-"#
-        )
-    };
     for (handler, kind, expected) in [
         (r#"await ctx.connectors.crm.find({ q: order });"#, "query", "connectors"),
         (
@@ -315,7 +305,7 @@ export default defineConfig({{ name: "outbox-app" }});
             "`connectors` has no function `publish`",
         ),
     ] {
-        let refused = compile_config(&app(handler, kind)).expect_err(handler);
+        let refused = compile_config(&refusal_app(handler, kind)).expect_err(handler);
         assert!(
             refused.contains(expected),
             "{handler}: expected `{expected}`, got `{refused}`"

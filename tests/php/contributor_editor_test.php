@@ -190,6 +190,16 @@ function editor_request( string $method, string $path, array $params = array() )
 	return rest_do_request( $request );
 }
 
+/** Runs the contributor-editor/$name ability as the current user: a WP_Error as is, a result as plain JSON arrays. */
+$ability = static function ( string $name, array $input ): mixed {
+	$result = wp_get_ability( "contributor-editor/$name" )->execute( $input );
+	return is_wp_error( $result ) ? $result : json_decode( (string) wp_json_encode( $result ), true );
+};
+/** The HTTP status an ability's WP_Error carries, or null when it succeeded. */
+$errorStatus = static fn ( mixed $r ): mixed => is_wp_error( $r ) ? ( $r->get_error_data()['status'] ?? null ) : null;
+/** What the abilities REST API answers for contributor-editor/$name: 200 when the current user is offered it. */
+$offered = static fn ( string $name ): int => rest_do_request( new WP_REST_Request( 'GET', "/wp-abilities/v1/abilities/contributor-editor/$name" ) )->get_status();
+
 $writer = get_userdata( $site->userId( 'writer' ) );
 $writer->add_cap( 'sp_contribute' );
 get_userdata( $site->userId( 'peer' ) )->add_cap( 'sp_contribute_guides' );
@@ -292,8 +302,8 @@ check( 'reviewer publishes guide for contributor Markdown tests', 201 === $statu
 $md_guide_id = $md_live['id'];
 
 $site->actAs( 'writer' );
-eq( 'contributor is offered guides-stage-markdown', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/contributor-editor/guides-stage-markdown' ) )->get_status(), 200 );
-eq( 'contributor is NOT offered guides-staged-promote', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/contributor-editor/guides-staged-promote' ) )->get_status(), 404 );
+eq( 'contributor is offered guides-stage-markdown', $offered( 'guides-stage-markdown' ), 200 );
+eq( 'contributor is NOT offered guides-staged-promote', $offered( 'guides-staged-promote' ), 404 );
 $writer_read = wp_get_ability( 'contributor-editor/guides-read-markdown' )->execute( array( 'id' => $md_guide_id ) );
 check(
 	'contributor reads published guide via guides-read-markdown',
@@ -305,7 +315,8 @@ check(
 $writer_rev = (string) ( $writer_read['_rev'] ?? '' );
 
 // Contributor cannot set non-title/content field (`summary`) or `takeover` via stage-markdown or frontmatter.
-$bad_field = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+$bad_field = $ability(
+	'guides-stage-markdown',
 	array(
 		'id'      => $md_guide_id,
 		'_rev'    => $writer_rev,
@@ -313,8 +324,9 @@ $bad_field = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execu
 		'fields'  => array( 'summary' => 'Blocked' ),
 	)
 );
-eq( 'contributor cannot stage disallowed field via stage-markdown (403)', is_wp_error( $bad_field ) ? $bad_field->get_error_data()['status'] ?? null : null, 403 );
-$bad_takeover = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+eq( 'contributor cannot stage disallowed field via stage-markdown (403)', $errorStatus( $bad_field ), 403 );
+$bad_takeover = $ability(
+	'guides-stage-markdown',
 	array(
 		'id'       => $md_guide_id,
 		'_rev'     => $writer_rev,
@@ -322,23 +334,25 @@ $bad_takeover = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->ex
 		'takeover' => true,
 	)
 );
-eq( 'contributor cannot use takeover via stage-markdown (403)', is_wp_error( $bad_takeover ) ? $bad_takeover->get_error_data()['status'] ?? null : null, 403 );
-$bad_doc_field = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+eq( 'contributor cannot use takeover via stage-markdown (403)', $errorStatus( $bad_takeover ), 403 );
+$bad_doc_field = $ability(
+	'guides-stage-markdown',
 	array(
 		'id'       => $md_guide_id,
 		'_rev'     => $writer_rev,
 		'document' => "---\nsummary: Blocked via frontmatter\n---\n\n## Attempt\n",
 	)
 );
-eq( 'contributor cannot stage disallowed field via document frontmatter (403)', is_wp_error( $bad_doc_field ) ? $bad_doc_field->get_error_data()['status'] ?? null : null, 403 );
-$stale_bomb = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+eq( 'contributor cannot stage disallowed field via document frontmatter (403)', $errorStatus( $bad_doc_field ), 403 );
+$stale_bomb = $ability(
+	'guides-stage-markdown',
 	array(
 		'id'       => $md_guide_id,
 		'_rev'     => 'stale-rev',
 		'document' => "---\na: &a [\"x\"]\nb: [*a]\n---\n\nBody\n",
 	)
 );
-eq( 'contributor stale _rev is checked (409) before YAML frontmatter parsing', is_wp_error( $stale_bomb ) ? $stale_bomb->get_error_data()['status'] ?? null : null, 409 );
+eq( 'contributor stale _rev is checked (409) before YAML frontmatter parsing', $errorStatus( $stale_bomb ), 409 );
 
 // Contributor stages valid Markdown+JSX proposal with <Callout> via PATCH .../staged?format=markdown.
 [$code, , $raw_resp] = \SpacePress\Wp\Facade::route(
@@ -366,23 +380,24 @@ check(
 check( 'live guide stays untouched during contributor proposal', str_contains( (string) get_post( $md_guide_id )->post_content, 'Live guide text.' ) );
 
 // Contributor updates their own proposal via guides-stage-markdown ability (must pass updated staged _rev).
-$stale_prop = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+$stale_prop = $ability(
+	'guides-stage-markdown',
 	array(
 		'id'      => $md_guide_id,
 		'_rev'    => $writer_rev,
 		'content' => "## Stale\n",
 	)
 );
-eq( 'contributor stage-markdown rejects stale _rev (409)', is_wp_error( $stale_prop ) ? $stale_prop->get_error_data()['status'] ?? null : null, 409 );
+eq( 'contributor stage-markdown rejects stale _rev (409)', $errorStatus( $stale_prop ), 409 );
 $prop_rev   = (string) ( $staged_json['data']['_rev'] ?? '' );
-$prop_stage_raw = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+$prop_stage = $ability(
+	'guides-stage-markdown',
 	array(
 		'id'      => $md_guide_id,
 		'_rev'    => $prop_rev,
 		'content' => "## Proposed v2\n\n<Callout type=\"warning\">\nRefined **change**.\n</Callout>\n",
 	)
 );
-$prop_stage     = is_wp_error( $prop_stage_raw ) ? $prop_stage_raw : json_decode( (string) wp_json_encode( $prop_stage_raw ), true );
 check(
 	'contributor updates proposal via guides-stage-markdown ability',
 	is_array( $prop_stage )
@@ -393,13 +408,14 @@ check(
 
 // Another contributor cannot read or overwrite writer's proposal.
 $site->actAs( 'peer' );
-$peer_read = wp_get_ability( 'contributor-editor/guides-read-markdown' )->execute(
+$peer_read = $ability(
+	'guides-read-markdown',
 	array(
 		'id'     => $md_guide_id,
 		'staged' => true,
 	)
 );
-eq( 'peer contributor cannot read another writer\'s staged proposal (404)', is_wp_error( $peer_read ) ? $peer_read->get_error_data()['status'] ?? null : null, 404 );
+eq( 'peer contributor cannot read another writer\'s staged proposal (404)', $errorStatus( $peer_read ), 404 );
 
 // Reviewer reviews and promotes the contributor's Markdown+JSX proposal.
 $site->actAs( 'reviewer' );
@@ -446,7 +462,7 @@ $att_id = $att_live['id'];
 
 // 1. Contributor can propose a field with propose: "contributor" (`dek`), even though its update rule is "editor".
 $site->actAs( 'writer' );
-eq( 'contributor is NOT offered guides-attest ability', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/contributor-editor/guides-attest' ) )->get_status(), 404 );
+eq( 'contributor is NOT offered guides-attest ability', $offered( 'guides-attest' ), 404 );
 $att_rev              = \SpacePress\Wp\Rev::live( 'guides', $att_id );
 [$st_dek, , $dek_raw] = \SpacePress\Wp\Facade::route(
 	$site->plugin(),
@@ -469,14 +485,14 @@ check(
 
 // Contributor can also propose `dek` via stage-markdown (`fields` and `document` frontmatter) and see it in compare.
 $dek_rev     = (string) ( $dek_json['data']['_rev'] ?? '' );
-$md_dek_res  = wp_get_ability( 'contributor-editor/guides-stage-markdown' )->execute(
+$md_dek_json = $ability(
+	'guides-stage-markdown',
 	array(
 		'id'       => $att_id,
 		'_rev'     => $dek_rev,
 		'document' => "---\ndek: Proposed via frontmatter\n---\n\n## Verified\n\nChecked facts.\n",
 	)
 );
-$md_dek_json = is_wp_error( $md_dek_res ) ? $md_dek_res : json_decode( (string) wp_json_encode( $md_dek_res ), true );
 check(
 	'contributor can propose field with propose: "contributor" via stage-markdown document frontmatter',
 	is_array( $md_dek_json ) && 'Proposed via frontmatter' === ( $md_dek_json['row']['dek'] ?? null ),
@@ -648,35 +664,37 @@ check(
 // 5. Re-attesting via `<app>/<kind>-attest` WordPress 7.2 Ability flips `current` back to `true` on the new revision,
 //    while anonymous (401) and contributor (403) callers fail closed.
 $site->actAs( null );
-$anon_att = wp_get_ability( 'contributor-editor/guides-attest' )->execute(
+$anon_att = $ability(
+	'guides-attest',
 	array(
 		'id'    => $att_id,
 		'field' => 'factChecked',
 		'by'    => $person_id,
 	)
 );
-eq( 'anonymous caller to guides-attest fails closed (401)', is_wp_error( $anon_att ) ? $anon_att->get_error_data()['status'] ?? null : null, 401 );
+eq( 'anonymous caller to guides-attest fails closed (401)', $errorStatus( $anon_att ), 401 );
 
 $site->actAs( 'writer' );
-$writer_att = wp_get_ability( 'contributor-editor/guides-attest' )->execute(
+$writer_att = $ability(
+	'guides-attest',
 	array(
 		'id'    => $att_id,
 		'field' => 'factChecked',
 		'by'    => $person_id,
 	)
 );
-eq( 'contributor caller to guides-attest fails closed (403)', is_wp_error( $writer_att ) ? $writer_att->get_error_data()['status'] ?? null : null, 403 );
+eq( 'contributor caller to guides-attest fails closed (403)', $errorStatus( $writer_att ), 403 );
 
 $site->actAs( 'reviewer' );
-eq( 'editor is offered guides-attest ability', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/contributor-editor/guides-attest' ) )->get_status(), 200 );
-$reattest_raw = wp_get_ability( 'contributor-editor/guides-attest' )->execute(
+eq( 'editor is offered guides-attest ability', $offered( 'guides-attest' ), 200 );
+$reattest = $ability(
+	'guides-attest',
 	array(
 		'id'    => $att_id,
 		'field' => 'factChecked',
 		'by'    => $person_id,
 	)
 );
-$reattest     = is_wp_error( $reattest_raw ) ? $reattest_raw : json_decode( (string) wp_json_encode( $reattest_raw ), true );
 check(
 	'guides-attest ability flips current back to true on the newer revision',
 	is_array( $reattest )
@@ -689,13 +707,13 @@ check(
 );
 
 // Attestation without `by` collection defaults `by` to acting WP user ID.
-$legal_raw = wp_get_ability( 'contributor-editor/guides-attest' )->execute(
+$legal = $ability(
+	'guides-attest',
 	array(
 		'id'    => $att_id,
 		'field' => 'legalApproved',
 	)
 );
-$legal     = is_wp_error( $legal_raw ) ? $legal_raw : json_decode( (string) wp_json_encode( $legal_raw ), true );
 check(
 	'attestation omitting by target defaults by to acting WP user ID',
 	is_array( $legal )
@@ -803,31 +821,31 @@ check(
 );
 
 // 13. Attestation tracking an f.file() column stays current: true when queried with `with: { deck: true }`.
-$deck1_id = \SpacePress\Media\Files::storage()->insert(
+/** A stored deck file `deck-$version.txt` (7 bytes, `deck $version`), owned by the reviewer. */
+$deck     = static fn ( string $version, string $at ): mixed => \SpacePress\Media\Files::storage()->insert(
 	array(
 		'bucket'    => 'decks',
-		'filename'  => 'deck-v1.txt',
+		'filename'  => "deck-$version.txt",
 		'mime'      => 'text/plain',
 		'size'      => 7,
-		'sha256'    => hash( 'sha256', 'deck v1' ),
-		'path'      => 'decks/deck-v1.txt',
+		'sha256'    => hash( 'sha256', "deck $version" ),
+		'path'      => "decks/deck-$version.txt",
 		'ownerId'   => $site->userId( 'reviewer' ),
-		'createdAt' => '2026-06-15T00:00:00.000Z',
+		'createdAt' => $at,
 	)
 );
-$deck2_id = \SpacePress\Media\Files::storage()->insert(
+$deck1_id = $deck( 'v1', '2026-06-15T00:00:00.000Z' );
+$deck2_id = $deck( 'v2', '2026-06-15T00:00:01.000Z' );
+/** The guide read with its deck file joined in. */
+$guideWithDeck = static fn (): mixed => $site->plugin()->db()->findFirst(
+	'guides',
 	array(
-		'bucket'    => 'decks',
-		'filename'  => 'deck-v2.txt',
-		'mime'      => 'text/plain',
-		'size'      => 7,
-		'sha256'    => hash( 'sha256', 'deck v2' ),
-		'path'      => 'decks/deck-v2.txt',
-		'ownerId'   => $site->userId( 'reviewer' ),
-		'createdAt' => '2026-06-15T00:00:01.000Z',
-	)
+		'where' => array( 'id' => $att_id ),
+		'with'  => array( 'deck' => true ),
+	),
+	\SpacePress\Wp\CoreAccess::viewer()
 );
-[, $deck_stamped] = $site->call(
+$site->call(
 	'PATCH',
 	"/guides/$att_id",
 	array(
@@ -836,14 +854,7 @@ $deck2_id = \SpacePress\Media\Files::storage()->insert(
 	),
 	'reviewer'
 );
-$with_deck = $site->plugin()->db()->findFirst(
-	'guides',
-	array(
-		'where' => array( 'id' => $att_id ),
-		'with'  => array( 'deck' => true ),
-	),
-	\SpacePress\Wp\CoreAccess::viewer()
-);
+$with_deck = $guideWithDeck();
 check(
 	'attestation tracking f.file() stays current: true when queried with with: { deck: true }',
 	is_array( $with_deck['deck'] ?? null )
@@ -852,14 +863,7 @@ check(
 	array( 'deck' => $with_deck['deck'] ?? null, 'deckReviewed' => $with_deck['deckReviewed'] ?? null )
 );
 $site->call( 'PATCH', "/guides/$att_id", array( 'deck' => $deck2_id ), 'reviewer' );
-$with_deck2 = $site->plugin()->db()->findFirst(
-	'guides',
-	array(
-		'where' => array( 'id' => $att_id ),
-		'with'  => array( 'deck' => true ),
-	),
-	\SpacePress\Wp\CoreAccess::viewer()
-);
+$with_deck2 = $guideWithDeck();
 check(
 	'changing tracked f.file() flips attestation current: false even with with: { deck: true }',
 	is_array( $with_deck2['deck'] ?? null )
@@ -954,33 +958,21 @@ $raw_att_before = (string) get_metadata( 'post', $att_id, 'sp_factChecked', true
 $store_posts->update( 'guides', $att_id, array( 'factChecked' => $raw_att_before ) );
 check( 'WpPostStore allows unchanged attestation metadata value as a no-op', true );
 
-$block_update = static function ( mixed $check, int $object_id, string $meta_key ) use ( $att_id ): mixed {
-	return $object_id === $att_id && 'sp_factChecked' === $meta_key ? false : $check;
+/** Whether writing $patch throws while WordPress refuses the attestation's metadata on $hook. */
+$throwsWhenBlocked = static function ( string $hook, array $patch ) use ( $att_id, $store_posts ): bool {
+	$block = static fn ( mixed $check, int $object_id, string $meta_key ): mixed => $object_id === $att_id && 'sp_factChecked' === $meta_key ? false : $check;
+	add_filter( $hook, $block, 10, 3 );
+	try {
+		$store_posts->update( 'guides', $att_id, $patch );
+		return false;
+	} catch ( \RuntimeException ) {
+		return true;
+	} finally {
+		remove_filter( $hook, $block, 10 );
+	}
 };
-add_filter( 'update_post_metadata', $block_update, 10, 3 );
-$update_threw = false;
-try {
-	$store_posts->update( 'guides', $att_id, array( 'factChecked' => '{"by":1,"at":"2026-06-15T00:00:00.000Z","digest":"' . str_repeat( 'a', 64 ) . '","revision":null}' ) );
-} catch ( \RuntimeException ) {
-	$update_threw = true;
-} finally {
-	remove_filter( 'update_post_metadata', $block_update, 10 );
-}
-check( 'WpPostStore throws RuntimeException when attestation metadata update fails', $update_threw );
-
-$block_delete = static function ( mixed $check, int $object_id, string $meta_key ) use ( $att_id ): mixed {
-	return $object_id === $att_id && 'sp_factChecked' === $meta_key ? false : $check;
-};
-add_filter( 'delete_post_metadata', $block_delete, 10, 3 );
-$delete_threw = false;
-try {
-	$store_posts->update( 'guides', $att_id, array( 'factChecked' => null ) );
-} catch ( \RuntimeException ) {
-	$delete_threw = true;
-} finally {
-	remove_filter( 'delete_post_metadata', $block_delete, 10 );
-}
-check( 'WpPostStore throws RuntimeException when attestation metadata delete fails', $delete_threw );
+check( 'WpPostStore throws RuntimeException when attestation metadata update fails', $throwsWhenBlocked( 'update_post_metadata', array( 'factChecked' => '{"by":1,"at":"2026-06-15T00:00:00.000Z","digest":"' . str_repeat( 'a', 64 ) . '","revision":null}' ) ) );
+check( 'WpPostStore throws RuntimeException when attestation metadata delete fails', $throwsWhenBlocked( 'delete_post_metadata', array( 'factChecked' => null ) ) );
 
 $site->actAs( 'writer' );
 $writer->remove_cap( 'sp_contribute' );

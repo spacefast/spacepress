@@ -141,7 +141,6 @@ $request = static function ( string $method, string $path, mixed $body = null, a
 
 	return array( $status, json_decode( $raw, true ), array_change_key_case( $out, CASE_LOWER ) );
 };
-$cli     = static fn ( string ...$args ) => $wp->cli( ...$args );
 $post    = static fn ( string $title, ?string $excerpt = null ) => $request(
 	'POST',
 	'/posts',
@@ -356,12 +355,12 @@ check(
 );
 
 // ---- CLI: list, retry, cancel ------------------------------------------------------------------------------------
-[, $out] = $cli( 'jobs', 'list', '--state', 'dead' );
+[, $out] = $wp->cli( 'jobs', 'list', '--state', 'dead' );
 eq( '`jobs list --state dead`', array_column( $out['data'], 'id' ), array( $failing['id'] ) );
 $holder = $db->transaction( static fn () => Jobs::enqueue( 'notify', array( 'postId' => $pid ), array( 'key' => 'doomed' ) ) );
-eq( '`jobs retry` is refused while another pending job holds the key', $cli( 'jobs', 'retry', $failing['id'] )[1]['error']['code'] ?? null, 'key_in_use' );
+eq( '`jobs retry` is refused while another pending job holds the key', $wp->cli( 'jobs', 'retry', $failing['id'] )[1]['error']['code'] ?? null, 'key_in_use' );
 $wp->exec( 'DELETE FROM {prefix}sp__jobs WHERE `id` = ?', array( $holder['id'] ) );
-[, $out] = $cli( 'jobs', 'retry', $failing['id'] );
+[, $out] = $wp->cli( 'jobs', 'retry', $failing['id'] );
 eq(
 	'`jobs retry` re-queues a dead job from attempt 0',
 	array( $out['data'] ?? null, $jobs( 'pending' ) !== array() ),
@@ -373,7 +372,7 @@ eq(
 		true,
 	)
 );
-[, $out] = $cli( 'jobs', 'cancel', $delayed['id'] );
+[, $out] = $wp->cli( 'jobs', 'cancel', $delayed['id'] );
 eq(
 	'`jobs cancel`',
 	$out['data'] ?? null,
@@ -382,12 +381,18 @@ eq(
 		'state' => 'dead',
 	)
 );
-eq( '`jobs cancel` on a dead job is refused', $cli( 'jobs', 'cancel', $delayed['id'] )[1]['error']['code'] ?? null, 'not_cancellable' );
+eq( '`jobs cancel` on a dead job is refused', $wp->cli( 'jobs', 'cancel', $delayed['id'] )[1]['error']['code'] ?? null, 'not_cancellable' );
 
 // ---- stuck running jobs are re-queued after 10 minutes ---------------------------------------------------------
 $wp->exec( "UPDATE {prefix}sp__jobs SET `state` = 'running', `lockedAt` = ? WHERE `id` = ?", array( $at( -241 ), $failing['id'] ) );
 eq( 'maintain re-queues a stuck job', Runner::maintain()['requeued'], 1 );
 eq( 'the stuck job is pending again, with a delivery', array( $job( $failing['id'] )['state'], $delivery( $failing['id'] ) !== null ), array( 'pending', true ) );
+
+/** Take a job out of the way of later cases: dead, its key free, its action gone. */
+$retire = static function ( string $id ) use ( $wp ): void {
+	$wp->exec( "UPDATE {prefix}sp__jobs SET `state` = 'dead', `dedupe` = NULL WHERE `id` = ?", array( $id ) );
+	as_unschedule_all_actions( 'sp_job', array( 'id' => $id ) );
+};
 
 // ---- a waiting job with no action gets one, once ---------------------------------------------------------------
 // Only a job from before this runtime, one queued before Action Scheduler was ready in a request that died,
@@ -398,8 +403,7 @@ eq( 'maintain gives a waiting job without an action one, at its runAt', array( R
 eq( 'and leaves it alone once it has one', array( Runner::recover(), $actionsFor( $orphan['id'] ) ), array( 0, 1 ) );
 as_unschedule_all_actions( 'sp_job', array( 'id' => $orphan['id'] ) ); // what Tools > Scheduled Actions > Cancel does
 eq( 'an action an administrator cancelled is not brought back', array( Runner::recover(), $actionsFor( $orphan['id'] ) ), array( 0, 0 ) );
-$wp->exec( "UPDATE {prefix}sp__jobs SET `state` = 'dead', `dedupe` = NULL WHERE `id` = ?", array( $orphan['id'] ) );
-as_unschedule_all_actions( 'sp_job', array( 'id' => $orphan['id'] ) );
+$retire( $orphan['id'] );
 
 // ---- queued before Action Scheduler is ready (a wp-hooks `init` handler at priority 0) ----------------------------
 $ready = new \ReflectionProperty( \ActionScheduler::class, 'data_store_initialized' );
@@ -414,8 +418,7 @@ try {
 delete_option( \SpacePress\Wp\Jobs\ActionSchedulerQueue::PREPARED );
 do_action( 'action_scheduler_init' );
 eq( 'then gets one action once Action Scheduler is ready, even when preparing recovered it first', $actionsFor( $early['id'] ), 1 );
-$wp->exec( "UPDATE {prefix}sp__jobs SET `state` = 'dead', `dedupe` = NULL WHERE `id` = ?", array( $early['id'] ) );
-as_unschedule_all_actions( 'sp_job', array( 'id' => $early['id'] ) );
+$retire( $early['id'] );
 
 // ---- a connection wpdb replaced mid-transaction never commits ------------------------------------------------------
 // wpdb::check_connection() leaves a new handle after a reconnect. The stand-in: the transaction began on
@@ -722,7 +725,7 @@ $wp->exec(
 $wp->exec( "INSERT INTO {prefix}sp__receipts VALUES ('action:remember', 'old', 0, ?, 'done', 'null', ?)", array( hash( 'sha256', '{}' ), $at( 0 ) ) );
 $done = static fn (): int => (int) $wp->scalar( "SELECT COUNT(*) FROM {prefix}sp__jobs WHERE `state` = 'done'" );
 
-[$code, $first] = $cli( 'jobs', 'tick', '--limit', '4' );
+[$code, $first] = $wp->cli( 'jobs', 'tick', '--limit', '4' );
 eq( 'a tick exits 0 and prints its counts', $code, 0 );
 $pass = $first['data'];
 check(
@@ -736,7 +739,7 @@ eq( 'the stuck job is pending again', $wp->scalar( 'SELECT `state` FROM {prefix}
 eq( 'the expired receipt is gone', (int) $wp->scalar( "SELECT COUNT(*) FROM {prefix}sp__receipts WHERE CAST(`key` AS CHAR) = 'old'" ), 0 );
 $ticks = 1;
 do {
-	$result = $cli( 'jobs', 'tick', '--limit', '4' )[1]['data'];
+	$result = $wp->cli( 'jobs', 'tick', '--limit', '4' )[1]['data'];
 	++$ticks;
 } while ( $result['remaining'] && $ticks < 20 );
 eq( 'later ticks finish the queue: every job but the failing one is done', $done(), 9 );
@@ -750,7 +753,7 @@ check(
 eq(
 	'a tick with nothing due does nothing',
 	array_intersect_key(
-		$cli( 'jobs', 'tick' )[1]['data'],
+		$wp->cli( 'jobs', 'tick' )[1]['data'],
 		array(
 			'processed' => 0,
 			'remaining' => 0,
@@ -762,9 +765,9 @@ eq(
 	)
 );
 putenv( 'SP_NOW=' . $at( 8 * 86400 + 120 ) );
-$retry = $cli( 'jobs', 'tick' )[1]['data'];
+$retry = $wp->cli( 'jobs', 'tick' )[1]['data'];
 check( 'once its backoff has passed, a tick retries it (and counts the failure again)', $retry['failures'] >= 1 && 2 === (int) $job( $tickId( 9 ) )['attempts'], array( $retry, $job( $tickId( 9 ) ) ) );
-eq( 'a limit outside 1..100 is clamped, not refused', $cli( 'jobs', 'tick', '--limit', '0' )[0], 0 );
+eq( 'a limit outside 1..100 is clamped, not refused', $wp->cli( 'jobs', 'tick', '--limit', '0' )[0], 0 );
 
 // ---- overlapping ticks run each action and each cron event once --------------------------------------------------
 // A second tick starts while the first has checked an action is pending and is loading it to run: the window
@@ -854,29 +857,27 @@ check( 'an event another run already ran is not run again from a stale cache', 0
 
 // While a tick runs an action, Action Scheduler's fatal-error monitor holds its claim: a fatal error in
 // the action fails it and releases the claim, instead of leaving both for the 5-minute timeouts.
-$monitored = null;
-as_schedule_single_action( time() - 10, 'sp_test_monitor', array(), 'spacepress-tests' );
-add_action(
-	'sp_test_monitor',
-	static function () use ( &$monitored ): void {
-		global $wp_filter;
-		$monitored = false;
-		foreach ( $wp_filter['shutdown']->callbacks ?? array() as $callbacks ) {
-			foreach ( $callbacks as $callback ) {
-				$monitored = $monitored || ( is_array( $callback['function'] ) && $callback['function'][0] instanceof ActionScheduler_FatalErrorMonitor );
+$monitoring = static function (): bool {
+	global $wp_filter;
+	foreach ( $wp_filter['shutdown']->callbacks ?? array() as $callbacks ) {
+		foreach ( $callbacks as $callback ) {
+			if ( is_array( $callback['function'] ) && $callback['function'][0] instanceof ActionScheduler_FatalErrorMonitor ) {
+				return true;
 			}
 		}
 	}
+	return false;
+};
+$monitored  = null;
+as_schedule_single_action( time() - 10, 'sp_test_monitor', array(), 'spacepress-tests' );
+add_action(
+	'sp_test_monitor',
+	static function () use ( &$monitored, $monitoring ): void {
+		$monitored = $monitoring();
+	}
 );
 \SpacePress\Jobs\Tick::run();
-global $wp_filter;
-$left = false;
-foreach ( $wp_filter['shutdown']->callbacks ?? array() as $callbacks ) {
-	foreach ( $callbacks as $callback ) {
-		$left = $left || ( is_array( $callback['function'] ) && $callback['function'][0] instanceof ActionScheduler_FatalErrorMonitor );
-	}
-}
-eq( 'the fatal-error monitor watches the claim while an action runs, and is detached after', array( $monitored, $left ), array( true, false ) );
+eq( 'the fatal-error monitor watches the claim while an action runs, and is detached after', array( $monitored, $monitoring() ), array( true, false ) );
 
 // An older delivery of a job that a failed attempt moved later doesn't run it early: the backoff holds.
 $backoffId = $tickId( 20 );

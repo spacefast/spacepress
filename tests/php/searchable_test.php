@@ -13,19 +13,27 @@ require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
 $schema = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
+/** A new kind cloned from authors: its own key, label and WordPress names, no relations, and $url when given. */
+$clone = static function ( string $key, string $label, ?string $url = null ) use ( $schema ): array {
+	$kind              = $schema['collections']['authors'];
+	$kind['key']       = $key;
+	$kind['label']     = $label;
+	$kind['relations'] = array();
+	if ( null !== $url ) {
+		$kind['url'] = $url;
+	}
+	$kind['wp'] = array(
+		'postType'       => "sp_$key",
+		'groupKey'       => "group_sp_$key",
+		'metaPrefix'     => 'sp_',
+		'fieldKeyPrefix' => "field_sp_{$key}_",
+	);
+
+	return $kind;
+};
 // `recipes`: name (the title) searched by default, `bio` marked, `email` marked but only editors
 // read it, `notes` an unmarked text field, and a read rule that hides some rows from all but editors.
-$recipes                                   = $schema['collections']['authors'];
-$recipes['key']                            = 'recipes';
-$recipes['label']                          = 'Recipes';
-$recipes['relations']                      = array();
-$recipes['url']                            = '/recipes/:id';
-$recipes['wp']                             = array(
-	'postType'       => 'sp_recipes',
-	'groupKey'       => 'group_sp_recipes',
-	'metaPrefix'     => 'sp_',
-	'fieldKeyPrefix' => 'field_sp_recipes_',
-);
+$recipes = $clone( 'recipes', 'Recipes', '/recipes/:id' );
 $recipes['access']['read']                 = array( 'fn' => 'recipes__access__read' );
 $recipes['columns']['bio']['searchable']   = true;
 $recipes['columns']['email']['searchable'] = true;
@@ -34,33 +42,13 @@ $recipes['columns']['email']['access']     = array( 'read' => array( 'role' => '
 $recipes['columns']['notes']               = array( 'type' => 'text' );
 $schema['collections']['recipes']          = $recipes;
 // `codes`: a title marked `.searchable(false)`, so only the marked `bio` is searched.
-$codes                                  = $schema['collections']['authors'];
-$codes['key']                           = 'codes';
-$codes['label']                         = 'Codes';
-$codes['relations']                     = array();
-$codes['url']                           = '/codes/:id';
-$codes['wp']                            = array(
-	'postType'       => 'sp_codes',
-	'groupKey'       => 'group_sp_codes',
-	'metaPrefix'     => 'sp_',
-	'fieldKeyPrefix' => 'field_sp_codes_',
-);
+$codes = $clone( 'codes', 'Codes', '/codes/:id' );
 $codes['columns']['name']['searchable'] = false;
 $codes['columns']['bio']['searchable']  = true;
 $codes['columns']['email']['unique']    = false;
 $schema['collections']['codes']         = $codes;
 // `ledger`: every text field `.searchable(false)`: the kind isn't searched at all.
-$ledger                                  = $schema['collections']['authors'];
-$ledger['key']                           = 'ledger';
-$ledger['label']                         = 'Ledger';
-$ledger['relations']                     = array();
-$ledger['url']                           = '/ledger/:id';
-$ledger['wp']                            = array(
-	'postType'       => 'sp_ledger',
-	'groupKey'       => 'group_sp_ledger',
-	'metaPrefix'     => 'sp_',
-	'fieldKeyPrefix' => 'field_sp_ledger_',
-);
+$ledger = $clone( 'ledger', 'Ledger', '/ledger/:id' );
 $ledger['columns']['name']['searchable'] = false;
 $ledger['columns']['bio']['searchable']  = false;
 $ledger['columns']['email']['unique']    = false;
@@ -136,7 +124,7 @@ $code  = $db->insert(
 	),
 	true
 )[0];
-$entry = $db->insert(
+$db->insert(
 	'ledger',
 	array(
 		'name'   => 'Pecan entry',
@@ -145,7 +133,7 @@ $entry = $db->insert(
 		'status' => 'published',
 	),
 	true
-)[0];
+);
 wp_set_current_user( 0 );
 
 $soup_entries = array_values( array_filter( $index( 'recipes' ), static fn ( string $e ): bool => in_array( $e, array( 'name:Tomato soup', 'email:chef@saffron.test', 'bio:Slow roasted', 'notes:Basil garnish' ), true ) ) );

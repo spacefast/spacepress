@@ -276,25 +276,21 @@ foreach ( $requests as $ch ) {
 // Bounded TTL (`maxAge`) caches cards on private disk and expires cleanly when past its timestamp.
 $ttl_renders = 0;
 $ttl_image   = '/__sp/og/docs/getting-started/image';
-$ttl_bytes   = \SpacePress\Render\ImageCache::remember(
-	$ttl_image,
-	'rev-ttl-1',
-	static function () use ( &$ttl_renders, $black ): ?string {
-		++$ttl_renders;
-		return $black;
-	},
-	3600
-);
+/** The TTL card through the cache: a render (counted) gives $bytes. */
+$remember    = static function ( string $bytes, int $ttl ) use ( &$ttl_renders, $ttl_image ): ?string {
+	return \SpacePress\Render\ImageCache::remember(
+		$ttl_image,
+		'rev-ttl-1',
+		static function () use ( &$ttl_renders, $bytes ): ?string {
+			++$ttl_renders;
+			return $bytes;
+		},
+		$ttl
+	);
+};
+$ttl_bytes = $remember( $black, 3600 );
 eq( 'ttl card renders once on cold miss', array( $ttl_renders, $ttl_bytes ), array( 1, $black ) );
-$ttl_hit = \SpacePress\Render\ImageCache::remember(
-	$ttl_image,
-	'rev-ttl-1',
-	static function () use ( &$ttl_renders, $white ): ?string {
-		++$ttl_renders;
-		return $white;
-	},
-	3600
-);
+$ttl_hit = $remember( $white, 3600 );
 eq( 'ttl card serves from private disk cache within maxAge', array( $ttl_renders, $ttl_hit ), array( 1, $black ) );
 $offset = strlen( $ttl_image ) + 1 + 64;
 foreach ( glob( $wp->dir . '/private/images/site-*/*.card' ) ?: array() as $card_file ) {
@@ -303,25 +299,9 @@ foreach ( glob( $wp->dir . '/private/images/site-*/*.card' ) ?: array() as $card
 		file_put_contents( $card_file, substr( $raw, 0, $offset ) . pack( 'N', time() - 1 ) . substr( $raw, $offset + 4 ) );
 	}
 }
-$ttl_expired = \SpacePress\Render\ImageCache::remember(
-	$ttl_image,
-	'rev-ttl-1',
-	static function () use ( &$ttl_renders, $white ): ?string {
-		++$ttl_renders;
-		return $white;
-	},
-	3600
-);
+$ttl_expired = $remember( $white, 3600 );
 eq( 'expired ttl card re-renders after maxAge', array( $ttl_renders, $ttl_expired ), array( 2, $white ) );
-$ttl_zero = \SpacePress\Render\ImageCache::remember(
-	$ttl_image,
-	'rev-ttl-1',
-	static function () use ( &$ttl_renders, $black ): ?string {
-		++$ttl_renders;
-		return $black;
-	},
-	0
-);
+$ttl_zero = $remember( $black, 0 );
 eq( 'zero ttl bypasses private disk cache', array( $ttl_renders, $ttl_zero ), array( 3, $black ) );
 
 // ImageAssets::fonts_revision() changes when font stamps change and stays empty when no fonts are active.

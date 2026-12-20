@@ -3,13 +3,10 @@
 // the page it opens on, previous and next, the table of contents and its anchors, a component
 // block, a code group's tabs (switched with no script on the page), colours in light and dark, a
 // draft doc, the Markdown page, and every page's Markdown twin. Prints JSON.
-import { createRequire } from "node:module";
-import { chromiumPath } from "./chromium.mjs";
+import { launch } from "./chromium.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright-core");
-const executablePath = chromiumPath();
 const [site, fontSubset] = process.argv.slice(2);
-const browser = await chromium.launch({ executablePath });
+const browser = await launch();
 const out = { errors: [] };
 try {
   const page = await browser.newPage();

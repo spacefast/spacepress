@@ -1,4 +1,6 @@
 export const templates = ['blank', 'starter', 'blog', 'marketing', 'portfolio'];
+/** The templates built from page sections: their schema and seed come from seed.json. */
+export const sectionTemplates = new Set(['marketing', 'portfolio']);
 
 export function selectedTemplates(names = []) {
   for (const name of names) {

@@ -418,9 +418,17 @@ function req( string $method, string $path, mixed $body = null, ?string $as = 'e
 	return array( $status, $data );
 }
 
-function isProblem( string $label, array $r, int $status, string $code, ?string $pointer = null ): void {
-	[$s, $p] = $r;
-	check( "$label → $status $code" . ( null === $pointer ? '' : " $pointer" ), $s === $status && ( $p['code'] ?? null ) === $code && ( $p['pointer'] ?? null ) === $pointer, $p );
+/** @return array{int, mixed} a `POST /sync/notes` push of one record, as $as (default ed) */
+function push( mixed $record, mixed $expect, ?string $as = 'ed' ): array {
+	return req(
+		'POST',
+		'/sync/notes',
+		array(
+			'record' => $record,
+			'expect' => $expect,
+		),
+		$as
+	);
 }
 
 /** @return array<string, array> live and trashed records by uid, across every page */
@@ -449,9 +457,9 @@ function pull( string $collection, int $first = 100 ): array {
 
 foreach ( glob( dirname( __DIR__ ) . '/fixtures/canon/*.json' ) as $file ) {
 	$base  = substr( $file, 0, -5 );
-	$canon = Canon::json( json_decode( file_get_contents( $file ), false, 512, JSON_THROW_ON_ERROR ) );
-	eq( 'canonical JSON ' . basename( $base ), $canon, file_get_contents( "$base.canon" ) );
-	eq( 'digest ' . basename( $base ), Canon::digest( json_decode( file_get_contents( $file ), false ) ), trim( file_get_contents( "$base.sha256" ) ) );
+	$value = json_decode( file_get_contents( $file ), false, 512, JSON_THROW_ON_ERROR );
+	eq( 'canonical JSON ' . basename( $base ), Canon::json( $value ), file_get_contents( "$base.canon" ) );
+	eq( 'digest ' . basename( $base ), Canon::digest( $value ), trim( file_get_contents( "$base.sha256" ) ) );
 }
 
 // ================================================================ uid
@@ -480,7 +488,8 @@ eq(
 	),
 	'{"title":"T","meta":{"a":{}},"body":null}'
 );
-eq( 'and the row keeps its uid and title', array( $db->findFirst( 'notes', array( 'where' => array( 'id' => $hooked['id'] ) ) )['uid'], $db->findFirst( 'notes', array( 'where' => array( 'id' => $hooked['id'] ) ) )['title'] ), array( $hooked['uid'], 'Hooked' ) );
+$hookedRow = $db->findFirst( 'notes', array( 'where' => array( 'id' => $hooked['id'] ) ) );
+eq( 'and the row keeps its uid and title', array( $hookedRow['uid'], $hookedRow['title'] ), array( $hooked['uid'], 'Hooked' ) );
 $given = $db->insert(
 	'people',
 	array(
@@ -533,14 +542,7 @@ $nativeRecord = array(
 	'fields' => array( 'title' => 'Native block' ),
 	'body'   => "<!-- wp:woocommerce/checkout /-->\n",
 );
-[$ns, $nativeRes] = req(
-	'POST',
-	'/sync/notes',
-	array(
-		'record' => $nativeRecord,
-		'expect' => 'absent',
-	)
-);
+[$ns, $nativeRes] = push( $nativeRecord, 'absent' );
 eq( 'unknown/native Gutenberg blocks sync losslessly without 422 refusal', array( $ns, $nativeRes['record']['body'] ?? null ), array( 201, "<!-- wp:woocommerce/checkout /-->\n" ) );
 $db->delete( 'notes', array( 'uid' => $nativeUid ) );
 
@@ -560,14 +562,7 @@ $record        = array(
 	),
 	'body'   => "# Hello\n\nWorld.\n",
 );
-[$s, $created] = req(
-	'POST',
-	'/sync/notes',
-	array(
-		'record' => $record,
-		'expect' => 'absent',
-	)
-);
+[$s, $created] = push( $record, 'absent' );
 eq( 'push creates with expect absent', array( $s, $created['status'], $created['uid'] ), array( 201, 'applied', $noteUid ) );
 $row = $db->findFirst( 'notes', array( 'where' => array( 'uid' => $noteUid ) ) );
 eq(
@@ -583,26 +578,12 @@ check( 'pull includes drafts', 'draft' === $pulled[ $noteUid ]['record']['fields
 
 eq(
 	'same record again is unchanged',
-	req(
-		'POST',
-		'/sync/notes',
-		array(
-			'record' => $record,
-			'expect' => $created['digest'],
-		)
-	)[1]['status'],
+	push( $record, $created['digest'] )[1]['status'],
 	'unchanged'
 );
 isProblem(
 	'expect absent on an existing uid is stale',
-	req(
-		'POST',
-		'/sync/notes',
-		array(
-			'record' => $record,
-			'expect' => 'absent',
-		)
-	),
+	push( $record, 'absent' ),
 	409,
 	'sync_stale'
 );
@@ -620,14 +601,7 @@ isProblem(
 	)
 );
 check( 'a push with fields: {} is accepted as an object (then the required title is what is missing)', 422 === $s && ( $empty['pointer'] ?? null ) === '/title', $empty );
-$stale = req(
-	'POST',
-	'/sync/notes',
-	array(
-		'record' => array( 'fields' => array( 'title' => 'Later' ) ) + $record,
-		'expect' => 'sha256:' . str_repeat( '0', 64 ),
-	)
-);
+$stale = push( array( 'fields' => array( 'title' => 'Later' ) ) + $record, 'sha256:' . str_repeat( '0', 64 ) );
 isProblem( 'wrong expected digest is stale', $stale, 409, 'sync_stale' );
 eq( 'stale carries the current record and digest', array( $stale[1]['current']['digest'], $stale[1]['current']['record'] ), array( $created['digest'], $record ) );
 eq( 'stale wrote nothing', $db->findFirst( 'notes', array( 'where' => array( 'uid' => $noteUid ) ) )['title'], 'SpacePress' );
@@ -640,14 +614,7 @@ $spaced           = array(
 	),
 	'body'   => null,
 );
-[$s, $normalized] = req(
-	'POST',
-	'/sync/notes',
-	array(
-		'record' => $spaced,
-		'expect' => 'absent',
-	)
-);
+[$s, $normalized] = push( $spaced, 'absent' );
 eq(
 	'a hook that reshapes the write reports normalized with the stored record',
 	array( $s, $normalized['status'], $normalized['record']['fields']['title'] ),
@@ -673,14 +640,7 @@ $shapes     = array(
 	),
 	'body'   => null,
 );
-[, $shaped] = req(
-	'POST',
-	'/sync/notes',
-	array(
-		'record' => $shapes,
-		'expect' => 'absent',
-	)
-);
+[, $shaped] = push( $shapes, 'absent' );
 [, , $raw]  = $wp->handle(
 	'GET',
 	'/sync/notes',
@@ -729,14 +689,7 @@ $hidden     = array(
 	),
 	'body'   => null,
 );
-[, $answer] = req(
-	'POST',
-	'/sync/notes',
-	array(
-		'record' => $hidden,
-		'expect' => 'absent',
-	)
-);
+[, $answer] = push( $hidden, 'absent' );
 check( 'a normalized answer carries only what the viewer reads', ! array_key_exists( 'meta', $answer['record']['fields'] ), $answer['record'] );
 eq( 'and the digest a pull by that viewer returns', $answer['digest'], pull( 'notes' )['zr_eeeeeeeeeeeeeeeeeeee']['digest'] );
 
@@ -807,42 +760,20 @@ $orphan = array(
 );
 isProblem(
 	'unknown reference uid',
-	req(
-		'POST',
-		'/sync/notes',
-		array(
-			'record' => $orphan,
-			'expect' => 'absent',
-		)
-	),
+	push( $orphan, 'absent' ),
 	409,
 	'reference_violation',
 	'/authorId'
 );
 isProblem(
 	'references are not resolved for a caller who may not write',
-	req(
-		'POST',
-		'/sync/notes',
-		array(
-			'record' => $orphan,
-			'expect' => 'absent',
-		),
-		as: null
-	),
+	push( $orphan, 'absent', null ),
 	401,
 	'unauthenticated'
 );
 isProblem(
 	'generated columns are not writable',
-	req(
-		'POST',
-		'/sync/notes',
-		array(
-			'record' => array( 'fields' => array( 'updatedAt' => '2000-01-01T00:00:00Z' ) ) + $orphan,
-			'expect' => 'absent',
-		)
-	),
+	push( array( 'fields' => array( 'updatedAt' => '2000-01-01T00:00:00Z' ) ) + $orphan, 'absent' ),
 	422,
 	'invalid_input',
 	'/fields/updatedAt'
@@ -943,15 +874,7 @@ $own        = array(
 	),
 	'body'   => null,
 );
-[$s, $mine] = req(
-	'POST',
-	'/sync/notes',
-	array(
-		'record' => $own,
-		'expect' => 'absent',
-	),
-	as: 'ed'
-);
+[$s, $mine] = push( $own, 'absent', 'ed' );
 eq( 'the create rule authorizes a new uid', array( $s, $mine['status'] ), array( 201, 'applied' ) );
 foreach ( array( 'mine', 'free-slug' ) as $slug ) {
 	$probe = array(
@@ -964,15 +887,7 @@ foreach ( array( 'mine', 'free-slug' ) as $slug ) {
 	);
 	isProblem(
 		'a writer who cannot read drafts cannot probe unique slugs',
-		req(
-			'POST',
-			'/sync/notes',
-			array(
-				'record' => $probe,
-				'expect' => 'absent',
-			),
-			as: 'au'
-		),
+		push( $probe, 'absent', 'au' ),
 		403,
 		'forbidden',
 		'/slug'
@@ -982,70 +897,30 @@ $ownPatch = $own;
 unset( $ownPatch['fields']['slug'] );
 eq(
 	'a filtered update rule authorizes rows it matches',
-	req(
-		'POST',
-		'/sync/notes',
-		array(
-			'record' => array( 'body' => "Edited.\n" ) + $ownPatch,
-			'expect' => $mine['digest'],
-		),
-		as: 'au'
-	)[1]['status'],
+	push( array( 'body' => "Edited.\n" ) + $ownPatch, $mine['digest'], 'au' )[1]['status'],
 	'normalized'
 );
 eq( 'the authorized body edit was saved', $db->findFirst( 'notes', array( 'where' => array( 'uid' => $own['uid'] ) ) )['body'], \SpacePress\Sync\Markdown::toBlocks( "Edited.\n" ) );
 $theirs = pull( 'notes' )['zr_cccccccccccccccccccc'];
 isProblem(
 	'and masks rows it does not, as item routes do',
-	req(
-		'POST',
-		'/sync/notes',
-		array(
-			'record' => array( 'body' => 'Mine now' ) + $theirs['record'],
-			'expect' => $theirs['digest'],
-		),
-		as: 'au'
-	),
+	push( array( 'body' => 'Mine now' ) + $theirs['record'], $theirs['digest'], 'au' ),
 	404,
 	'not_found'
 );
 isProblem(
 	'authorization comes before staleness, so a probe learns nothing',
-	req(
-		'POST',
-		'/sync/notes',
-		array(
-			'record' => $theirs['record'],
-			'expect' => 'absent',
-		),
-		as: 'au'
-	),
+	push( $theirs['record'], 'absent', 'au' ),
 	404,
 	'not_found'
 );
 isProblem(
 	'nor does an anonymous no-op push',
-	req(
-		'POST',
-		'/sync/notes',
-		array(
-			'record' => $theirs['record'],
-			'expect' => $theirs['digest'],
-		),
-		as: null
-	),
+	push( $theirs['record'], $theirs['digest'], null ),
 	401,
 	'unauthenticated'
 );
-$leak = req(
-	'POST',
-	'/sync/notes',
-	array(
-		'record' => $own,
-		'expect' => 'absent',
-	),
-	as: 'au'
-);
+$leak = push( $own, 'absent', 'au' );
 isProblem( 'a stale write on a row the caller may update', $leak, 409, 'sync_stale' );
 check( 'carries no current record for a caller who cannot pull', ! array_key_exists( 'current', $leak[1] ), $leak[1] );
 isProblem(
@@ -1072,14 +947,7 @@ $nulRow                  = $db->insert(
 	true
 )[0];
 $nul                     = pull( 'notes' )[ $nulRow['uid'] ];
-[$nulStatus, $nulResult] = req(
-	'POST',
-	'/sync/notes',
-	array(
-		'record' => $nul['record'],
-		'expect' => $nul['digest'],
-	)
-);
+[$nulStatus, $nulResult] = push( $nul['record'], $nul['digest'] );
 eq( 'a NUL-key JSON record keeps its sent digest when echoed', array( $nulStatus, $nulResult['status'] ?? null ), array( 200, 'unchanged' ) );
 
 // Sync authorizes post-backed trash through the same schema-aware JSON filter as Db.
@@ -1245,14 +1113,7 @@ eq(
 	'unchanged'
 );
 // A push of the trashed uid with `expect: absent` restores the post in place (same id), under the delete-and-update rules.
-[$s, $restored] = req(
-	'POST',
-	'/sync/notes',
-	array(
-		'record' => $current['record'],
-		'expect' => 'absent',
-	)
-);
+[$s, $restored] = push( $current['record'], 'absent' );
 eq( 'pushing a trashed uid restores the post', array( $s, $restored['status'] ?? null, $db->findFirst( 'notes', array( 'where' => array( 'uid' => $noteUid ) ) )['id'] ?? null ), array( 200, 'applied', $trashedId ) );
 
 // ================================================================ convert (fixtures) and merge
@@ -1345,18 +1206,20 @@ $seedDir = sys_get_temp_dir() . '/sp-cycle-seed-' . bin2hex( random_bytes( 4 ) )
 mkdir( $seedDir );
 file_put_contents( $seedDir . '/.ignored.json', 'not seed input' );
 file_put_contents( $seedDir . '/README.txt', 'not seed input' );
-$writeSeed = static function ( string $name, array $records ) use ( $seedDir ): void {
+// A seed file as the build writes it: one collection's records.
+$writeSeedFile = static function ( string $dir, string $name, array $records, string $format = 'json' ): void {
 	file_put_contents(
-		$seedDir . '/' . $name . '.json',
+		"$dir/$name.json",
 		wp_json_encode(
 			array(
 				'collection' => $name,
-				'format'     => 'json',
+				'format'     => $format,
 				'records'    => $records,
 			)
 		)
 	);
 };
+$writeSeed     = static fn ( string $name, array $records ) => $writeSeedFile( $seedDir, $name, $records );
 foreach ( array( 'seedAuthors', 'seedArticles' ) as $name ) {
 	$writeSeed( $name, array() ); }
 $empty = \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir );
@@ -1508,18 +1371,7 @@ $receiptDir    = sys_get_temp_dir() . '/sp-seed-receipts-' . bin2hex( random_byt
 $receiptOption = 'sp_notes_seed_collections';
 mkdir( $receiptDir );
 delete_option( $receiptOption );
-$writeReceiptSeed = static function ( string $name, array $records ) use ( $receiptDir ): void {
-	file_put_contents(
-		$receiptDir . '/' . $name . '.json',
-		wp_json_encode(
-			array(
-				'collection' => $name,
-				'format'     => 'json',
-				'records'    => $records,
-			)
-		)
-	);
-};
+$writeReceiptSeed = static fn ( string $name, array $records ) => $writeSeedFile( $receiptDir, $name, $records );
 $rAuthor  = \SpacePress\Sync\Uid::mint();
 $rArticle = \SpacePress\Sync\Uid::mint();
 $rNode    = \SpacePress\Sync\Uid::mint();
@@ -1746,8 +1598,19 @@ $own        = $wp->plugin();
 $ownDir     = $own->dir . '/sp/app/seed';
 $ownVersion = $own->dir . '/sp/app/seed-version.php';
 mkdir( $ownDir );
-$ownUid   = \SpacePress\Sync\Uid::mint();
-$writeOwn = static function ( string $body, array $extra_fields = array() ) use ( $ownDir, $ownVersion, $ownUid ): array {
+$ownUid     = \SpacePress\Sync\Uid::mint();
+// The compiled seed file and its version, as a build writes them (and fresh to OPcache).
+$publishOwn = static function ( string $php ) use ( $ownDir, $ownVersion ): array {
+	file_put_contents( $ownDir . '/notes.php', $php );
+	$version = array( 'notes.php' => hash( 'sha256', $php ) );
+	file_put_contents( $ownVersion, '<?php return ' . var_export( $version, true ) . ';' );
+	if ( function_exists( 'opcache_invalidate' ) ) {
+		opcache_invalidate( $ownDir . '/notes.php', true );
+		opcache_invalidate( $ownVersion, true ); }
+
+	return $version;
+};
+$writeOwn   = static function ( string $body, array $extra_fields = array() ) use ( $ownUid, $publishOwn ): array {
 	$php = '<?php $GLOBALS[\'spOwnSeedReads\'] = ( $GLOBALS[\'spOwnSeedReads\'] ?? 0 ) + 1; return ' . var_export(
 		array(
 			'collection' => 'notes',
@@ -1763,14 +1626,8 @@ $writeOwn = static function ( string $body, array $extra_fields = array() ) use 
 		),
 		true
 	) . ';';
-	file_put_contents( $ownDir . '/notes.php', $php );
-	$version = array( 'notes.php' => hash( 'sha256', $php ) );
-	file_put_contents( $ownVersion, '<?php return ' . var_export( $version, true ) . ';' );
-	if ( function_exists( 'opcache_invalidate' ) ) {
-		opcache_invalidate( $ownDir . '/notes.php', true );
-		opcache_invalidate( $ownVersion, true ); }
 
-	return $version;
+	return $publishOwn( $php );
 };
 $writeOwn( "Hello\n", array( 'status' => 'not_a_real_status' ) );
 $seedLock = static fn ( callable $fn ) => \SpacePress\Wp\Migrator::locked( $own->connection(), 'seed', $fn );
@@ -1841,12 +1698,7 @@ $hookSeed['records'][0] = array(
 	'fields' => array( 'title' => 'forbidden title' ),
 	'path'   => 'content/notes/forbidden.md',
 );
-$hookPhp                = '<?php return ' . var_export( $hookSeed, true ) . ';';
-file_put_contents( $ownDir . '/notes.php', $hookPhp );
-file_put_contents( $ownVersion, '<?php return ' . var_export( array( 'notes.php' => hash( 'sha256', $hookPhp ) ), true ) . ';' );
-if ( function_exists( 'opcache_invalidate' ) ) {
-	opcache_invalidate( $ownDir . '/notes.php', true );
-	opcache_invalidate( $ownVersion, true ); }
+$publishOwn( '<?php return ' . var_export( $hookSeed, true ) . ';' );
 $hooked = clone $own;
 $hooked->installSeed();
 check(
@@ -1873,39 +1725,29 @@ delete_option( $receiptOption );
 $atomicArticleUid = \SpacePress\Sync\Uid::mint();
 $atomicAuthorUid  = \SpacePress\Sync\Uid::mint();
 $missingPeerUid   = \SpacePress\Sync\Uid::mint();
-file_put_contents(
-	$atomicDir . '/seedArticles.json',
-	wp_json_encode(
+$writeSeedFile(
+	$atomicDir,
+	'seedArticles',
+	array(
 		array(
-			'collection' => 'seedArticles',
-			'format'     => 'json',
-			'records'    => array(
-				array(
-					'uid'    => $atomicArticleUid,
-					'fields' => array( 'name' => 'Atomic article' ),
-					'path'   => 'content/seedArticles/atomic.json',
-				),
-			),
-		)
+			'uid'    => $atomicArticleUid,
+			'fields' => array( 'name' => 'Atomic article' ),
+			'path'   => 'content/seedArticles/atomic.json',
+		),
 	)
 );
-file_put_contents(
-	$atomicDir . '/seedAuthors.json',
-	wp_json_encode(
+$writeSeedFile(
+	$atomicDir,
+	'seedAuthors',
+	array(
 		array(
-			'collection' => 'seedAuthors',
-			'format'     => 'json',
-			'records'    => array(
-				array(
-					'uid'    => $atomicAuthorUid,
-					'fields' => array(
-						'name' => 'Broken author',
-						'peer' => $missingPeerUid,
-					),
-					'path'   => 'content/seedAuthors/broken.json',
-				),
+			'uid'    => $atomicAuthorUid,
+			'fields' => array(
+				'name' => 'Broken author',
+				'peer' => $missingPeerUid,
 			),
-		)
+			'path'   => 'content/seedAuthors/broken.json',
+		),
 	)
 );
 $atomicRefusal = null;
@@ -1937,22 +1779,18 @@ eq( 'a refusal in collection 2 rolls back collection 1 completely', $db->findFir
 eq( 'a refused multi-collection seed remembers no collection digests', get_option( $receiptOption ), false );
 // A JsError thrown by a hook in collection 2 also wraps as SeedRefused and rolls back collection 1.
 unlink( $atomicDir . '/seedAuthors.json' );
-file_put_contents(
-	$atomicDir . '/notes.json',
-	wp_json_encode(
+$writeSeedFile(
+	$atomicDir,
+	'notes',
+	array(
 		array(
-			'collection' => 'notes',
-			'format'     => 'md',
-			'records'    => array(
-				array(
-					'uid'    => \SpacePress\Sync\Uid::mint(),
-					'fields' => array( 'title' => 'forbidden title' ),
-					'body'   => "Hello\n",
-					'path'   => 'content/notes/hook-refusal.md',
-				),
-			),
-		)
-	)
+			'uid'    => \SpacePress\Sync\Uid::mint(),
+			'fields' => array( 'title' => 'forbidden title' ),
+			'body'   => "Hello\n",
+			'path'   => 'content/notes/hook-refusal.md',
+		),
+	),
+	'md'
 );
 $hookRefusal = null;
 try {
@@ -1989,11 +1827,9 @@ $loaderTmp   = sys_get_temp_dir() . '/sp-loader-seed-' . bin2hex( random_bytes( 
 $loaderSite  = "$loaderTmp/site";
 $loaderStore = "$loaderTmp/store";
 register_shutdown_function( static fn () => exec( 'rm -rf ' . escapeshellarg( $loaderTmp ) ) );
-foreach ( array( 'content/plugins', 'content/mu-plugins', 'content/themes', 'content/database', 'content/uploads' ) as $d ) {
-	mkdir( "$loaderSite/$d", 0777, true );
-}
+wpSiteDirs( $loaderSite );
 copy( "$wp->content/db.php", "$loaderSite/content/db.php" );
-$origSiteMeta = json_decode( (string) file_get_contents( "$wp->dir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
+$origSiteMeta = wpSiteJson( $wp->dir );
 $loaderActive = array( 'sqlite-database-integration' );
 wpCopy( "$wp->content/plugins/sqlite-database-integration", "$loaderSite/content/plugins/sqlite-database-integration" );
 foreach ( $origSiteMeta['activate'] as $slug ) {
@@ -2016,7 +1852,7 @@ file_put_contents(
 	)
 );
 $installOut = array();
-exec( escapeshellarg( PHP_BINARY ) . ' -d memory_limit=512M ' . escapeshellarg( __DIR__ . '/wp.php' ) . ' install ' . escapeshellarg( $loaderSite ) . ' 2>&1', $installOut, $installCode );
+exec( wpPhpCommand() . ' ' . escapeshellarg( __DIR__ . '/wp.php' ) . ' install ' . escapeshellarg( $loaderSite ) . ' 2>&1', $installOut, $installCode );
 eq( 'loader test site installs cleanly', $installCode, 0 );
 $rtHash      = hash( 'sha256', 'loader-test-runtime' );
 $appBadHash  = hash( 'sha256', 'loader-test-app-bad' );
@@ -2028,39 +1864,29 @@ mkdir( "$loaderStore/ready", 0777, true );
 $loaderArticleUid = \SpacePress\Sync\Uid::mint();
 $loaderAuthorUid  = \SpacePress\Sync\Uid::mint();
 $loaderMissingUid = \SpacePress\Sync\Uid::mint();
-$writeLoaderBuild = static function ( string $appHash, array $authorFields, string $authorPath ) use ( $wp, $loaderStore, $rtHash, $loaderArticleUid, $loaderAuthorUid ): string {
+$writeLoaderBuild = static function ( string $appHash, array $authorFields, string $authorPath ) use ( $wp, $loaderStore, $rtHash, $loaderArticleUid, $loaderAuthorUid, $writeSeedFile ): string {
 	wpCopy( "$wp->content/plugins/spacepress-app-notes", "$loaderStore/app/$appHash/plugins/spacepress-app-notes" );
 	mkdir( "$loaderStore/app/$appHash/seed", 0777, true );
-	file_put_contents(
-		"$loaderStore/app/$appHash/seed/seedArticles.json",
-		wp_json_encode(
+	$writeSeedFile(
+		"$loaderStore/app/$appHash/seed",
+		'seedArticles',
+		array(
 			array(
-				'collection' => 'seedArticles',
-				'format'     => 'json',
-				'records'    => array(
-					array(
-						'uid'    => $loaderArticleUid,
-						'fields' => array( 'name' => 'Loader article' ),
-						'path'   => 'content/seedArticles/loader.json',
-					),
-				),
-			)
+				'uid'    => $loaderArticleUid,
+				'fields' => array( 'name' => 'Loader article' ),
+				'path'   => 'content/seedArticles/loader.json',
+			),
 		)
 	);
-	file_put_contents(
-		"$loaderStore/app/$appHash/seed/seedAuthors.json",
-		wp_json_encode(
+	$writeSeedFile(
+		"$loaderStore/app/$appHash/seed",
+		'seedAuthors',
+		array(
 			array(
-				'collection' => 'seedAuthors',
-				'format'     => 'json',
-				'records'    => array(
-					array(
-						'uid'    => $loaderAuthorUid,
-						'fields' => $authorFields,
-						'path'   => $authorPath,
-					),
-				),
-			)
+				'uid'    => $loaderAuthorUid,
+				'fields' => $authorFields,
+				'path'   => $authorPath,
+			),
 		)
 	);
 	$manifestBytes = (string) json_encode(
@@ -2108,10 +1934,8 @@ require_once $argv[1];
 $siteDir = $argv[2];
 $store   = $argv[3];
 $build   = $argv[4];
-$meta    = json_decode( (string) file_get_contents( "$siteDir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
-wpDefine( $siteDir, $meta['url'] );
 try {
-	require_once ABSPATH . 'wp-settings.php';
+	wpLoad( $siteDir );
 } catch ( RuntimeException $error ) {
 	echo json_encode( array( 'mountError' => $error->getMessage(), 'cause' => $error->getPrevious()?->getMessage() ) ), "\n";
 	exit;
@@ -2161,16 +1985,15 @@ try {
 }
 PHP
 );
-$runLoader = static function ( string $buildId ) use ( $loaderSite, $loaderStore, $rtHash, $loaderRunner ): array {
-	$env = 'SP_TEST_LOADER=' . escapeshellarg( "$loaderStore/runtime/$rtHash/spacepress-loader.php" )
+// One child process on the loader site, booted through the build's loader: its last line, decoded.
+$runLoader = static function ( string $buildId, ?string $runner = null, string ...$extra ) use ( $loaderSite, $loaderStore, $rtHash, $loaderRunner ): array {
+	$env  = 'SP_TEST_LOADER=' . escapeshellarg( "$loaderStore/runtime/$rtHash/spacepress-loader.php" )
 		. ' SP_TEST_STORE=' . escapeshellarg( $loaderStore )
 		. ' SP_TEST_BUILD=' . escapeshellarg( $buildId );
-	$cmd = $env . ' ' . escapeshellarg( PHP_BINARY ) . ' -d memory_limit=512M ' . escapeshellarg( $loaderRunner )
-		. ' ' . escapeshellarg( __DIR__ . '/wp.php' )
-		. ' ' . escapeshellarg( $loaderSite )
-		. ' ' . escapeshellarg( $loaderStore )
-		. ' ' . escapeshellarg( $buildId ) . ' 2>&1';
-	$out = array();
+	$args = array( __DIR__ . '/wp.php', $loaderSite, $loaderStore, $buildId, ...$extra );
+	$cmd  = $env . ' ' . wpPhpCommand() . ' ' . escapeshellarg( $runner ?? $loaderRunner )
+		. implode( '', array_map( static fn ( string $a ): string => ' ' . escapeshellarg( $a ), $args ) ) . ' 2>&1';
+	$out  = array();
 	exec( $cmd, $out, $code );
 	if ( 0 !== $code ) {
 		$debug = is_file( "$loaderSite/content/debug.log" ) ? "\n--- debug.log\n" . file_get_contents( "$loaderSite/content/debug.log" ) : '';
@@ -2212,9 +2035,7 @@ $siteDir = $argv[2];
 $store   = $argv[3];
 $build   = $argv[4];
 $rtHash  = $argv[5];
-$meta    = json_decode( (string) file_get_contents( "$siteDir/site.json" ), true, 512, JSON_THROW_ON_ERROR );
-wpDefine( $siteDir, $meta['url'] );
-require_once ABSPATH . 'wp-settings.php';
+wpLoad( $siteDir );
 update_option( 'sp_live_build', $build, false );
 \SpacePress\Loader\Store::writeJson(
 	$store,
@@ -2257,19 +2078,7 @@ try {
 }
 PHP
 );
-$deferredCmd = 'SP_TEST_LOADER=' . escapeshellarg( "$loaderStore/runtime/$rtHash/spacepress-loader.php" )
-	. ' SP_TEST_STORE=' . escapeshellarg( $loaderStore )
-	. ' SP_TEST_BUILD=' . escapeshellarg( $badBuildId )
-	. ' ' . escapeshellarg( PHP_BINARY ) . ' -d memory_limit=512M ' . escapeshellarg( $deferredRunner )
-	. ' ' . escapeshellarg( __DIR__ . '/wp.php' )
-	. ' ' . escapeshellarg( $loaderSite )
-	. ' ' . escapeshellarg( $loaderStore )
-	. ' ' . escapeshellarg( $badBuildId )
-	. ' ' . escapeshellarg( $rtHash ) . ' 2>&1';
-$deferredOut = array();
-exec( $deferredCmd, $deferredOut, $deferredCode );
-eq( 'Loader::runDeferredSeed() child exited cleanly', $deferredCode, 0 );
-$deferredRes = json_decode( (string) end( $deferredOut ), true );
+$deferredRes = $runLoader( $badBuildId, $deferredRunner, $rtHash );
 eq(
 	'Loader::runDeferredSeed() rethrows SeedRefused, clears pending seed, rolls back collection 1, and records refusal in ready/<build>.json',
 	array(
@@ -2506,27 +2315,13 @@ eq( 'sync pull reconstructs GFM footnotes verbatim with matching digest', array(
 
 // Updating ONLY the footnote text updates `footnotes` post meta and pulls back the new text.
 $fnBodyV2 = "Opening sentence[^1] and second point[^src].\n\n[^1]: Revised footnote with *italics*.\n[^src]: Reference [link](https://example.com/a?x=1&y=2).\n";
-[$fnUStatus, $fnUpdated] = req(
-	'POST',
-	'/sync/notes',
-	array(
-		'record' => array( 'body' => $fnBodyV2 ) + $fnPulled['record'],
-		'expect' => $fnPulled['digest'],
-	)
-);
+[$fnUStatus, $fnUpdated] = push( array( 'body' => $fnBodyV2 ) + $fnPulled['record'], $fnPulled['digest'] );
 eq( 'sync push updates footnote-only edits cleanly', array( $fnUStatus, $fnUpdated['status'] ?? null ), array( 200, 'applied' ) );
 check( 'footnote-only edit updates stored footnotes post meta', str_contains( (string) get_post_meta( (int) $fnRow['id'], 'footnotes', true ), 'Revised footnote with <em>italics</em>.' ) );
 eq( 'pull returns updated footnote text', pull( 'notes' )[ $fnSyncUid ]['record']['body'] ?? null, $fnBodyV2 );
 
 // Removing footnotes clears `footnotes` post meta.
-[$fnClearStatus] = req(
-	'POST',
-	'/sync/notes',
-	array(
-		'record' => array( 'body' => "No footnotes left.\n" ) + $fnPulled['record'],
-		'expect' => $fnUpdated['digest'],
-	)
-);
+[$fnClearStatus] = push( array( 'body' => "No footnotes left.\n" ) + $fnPulled['record'], $fnUpdated['digest'] );
 eq( 'removing footnotes via sync clears footnotes post meta', array( $fnClearStatus, get_post_meta( (int) $fnRow['id'], 'footnotes', true ) ), array( 200, '' ) );
 
 // `/sync/notes/convert` supports footnotes on both toBlocks and toMarkdown.
@@ -2669,28 +2464,22 @@ check(
 
 // 3. Unified sourceHash-based seeding in Routes::seedRecord(): untouched seeded records update, edited records skip.
 $shUid       = \SpacePress\Sync\Uid::mint();
-$writeShSeed = static function ( string $title, string $body ) use ( $seedDir, $shUid ): void {
-	file_put_contents(
-		"$seedDir/notes.json",
-		wp_json_encode(
-			array(
-				'collection' => 'notes',
-				'format'     => 'md',
-				'records'    => array(
-					array(
-						'uid'    => $shUid,
-						'fields' => array(
-							'title'  => $title,
-							'slug'   => 'seed-hash-note',
-							'status' => 'published',
-						),
-						'body'   => $body,
-					),
-				),
-			)
-		)
-	);
-};
+$writeShSeed = static fn ( string $title, string $body ) => $writeSeedFile(
+	$seedDir,
+	'notes',
+	array(
+		array(
+			'uid'    => $shUid,
+			'fields' => array(
+				'title'  => $title,
+				'slug'   => 'seed-hash-note',
+				'status' => 'published',
+			),
+			'body'   => $body,
+		),
+	),
+	'md'
+);
 $shBodyV1 = "Initial seeded text[^a].\n\n[^a]: First seed note.\n";
 $writeShSeed( 'Seed Hash V1', $shBodyV1 );
 $shCreate = \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir );
@@ -2751,25 +2540,21 @@ $db->insert(
 		'status' => 'published',
 	)
 );
-file_put_contents(
-	"$seedDir/notes.json",
-	wp_json_encode(
+$writeSeedFile(
+	$seedDir,
+	'notes',
+	array(
 		array(
-			'collection' => 'notes',
-			'format'     => 'md',
-			'records'    => array(
-				array(
-					'uid'    => $manualUid,
-					'fields' => array(
-						'title'  => 'Seed tries to overwrite',
-						'slug'   => 'created-in-wp',
-						'status' => 'published',
-					),
-					'body'   => "Overwritten?\n",
-				),
+			'uid'    => $manualUid,
+			'fields' => array(
+				'title'  => 'Seed tries to overwrite',
+				'slug'   => 'created-in-wp',
+				'status' => 'published',
 			),
-		)
-	)
+			'body'   => "Overwritten?\n",
+		),
+	),
+	'md'
 );
 $manualSeed = \SpacePress\Sync\Seed::run( $wp->plugin(), $seedDir );
 eq(

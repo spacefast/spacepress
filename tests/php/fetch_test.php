@@ -79,9 +79,9 @@ eq(
 	$allowed
 );
 
-$code            = static function ( string $url ): string {
+$code            = static function ( string $url, ?array $hosts = null ): string {
 	try {
-		Fetch::target( $url );
+		Fetch::target( $url, $hosts );
 		return 'allowed';
 	} catch ( JsError $e ) {
 		assert( 'TypeError' === $e->jsName, 'Fetch::target refusals must be TypeError' );
@@ -136,15 +136,7 @@ eq(
 eq(
 	'a plugin\'s locked hosts are checked before resolution, on every hop',
 	array_map(
-		static function ( string $url ): string {
-			try {
-				Fetch::target( $url, array( 'public.example' ) );
-				return 'allowed';
-			} catch ( JsError $e ) {
-				assert( 'TypeError' === $e->jsName );
-				return $e->errorCode ?? $e->jsName;
-			}
-		},
+		static fn ( string $url ): string => $code( $url, array( 'public.example' ) ),
 		array( 'https://public.example/x', 'https://PUBLIC.example./y', 'https://other.example/', 'https://internal.example/' )
 	),
 	array( 'allowed', 'allowed', 'sp_fetch_host_denied', 'sp_fetch_host_denied' )
@@ -365,14 +357,13 @@ eq(
 	),
 	array( true, true, true, false, 1 )
 );
-$failing_fresh               = static fn ( \CurlHandle $c, int $option, mixed $value ): bool => $option === CURLOPT_FRESH_CONNECT ? false : curl_setopt( $c, $option, $value );
-[$pinned_fresh, $sent_fresh] = $attempt( $failing_fresh, 'localhost', false );
+/** A curl_setopt that fails for $failed and sets every other option. */
+$failing_on                  = static fn ( int $failed ): \Closure => static fn ( \CurlHandle $c, int $option, mixed $value ): bool => $option === $failed ? false : curl_setopt( $c, $option, $value );
+[$pinned_fresh, $sent_fresh] = $attempt( $failing_on( CURLOPT_FRESH_CONNECT ), 'localhost', false );
 eq( 'when CURLOPT_FRESH_CONNECT fails on PHP < 8.4, pin fails closed with zero bytes sent', array( $pinned_fresh, $accepted(), $sent_fresh ), array( false, 0, 0 ) );
-$failing_reuse               = static fn ( \CurlHandle $c, int $option, mixed $value ): bool => $option === CURLOPT_FORBID_REUSE ? false : curl_setopt( $c, $option, $value );
-[$pinned_reuse, $sent_reuse] = $attempt( $failing_reuse, 'localhost', false );
+[$pinned_reuse, $sent_reuse] = $attempt( $failing_on( CURLOPT_FORBID_REUSE ), 'localhost', false );
 eq( 'when CURLOPT_FORBID_REUSE fails on PHP < 8.4, pin fails closed with zero bytes sent', array( $pinned_reuse, $accepted(), $sent_reuse ), array( false, 0, 0 ) );
-$failing         = static fn ( \CurlHandle $c, int $option, mixed $value ): bool => $option === CURLOPT_RESOLVE ? false : curl_setopt( $c, $option, $value );
-[$pinned, $sent] = $attempt( $failing );
+[$pinned, $sent] = $attempt( $failing_on( CURLOPT_RESOLVE ) );
 eq( 'when the pin can\'t be set, the handle never reaches the target and sends no request', array( $pinned, $accepted(), $sent ), array( false, 0, 0 ) );
 fclose( $server );
 // An IP-literal host is the checked address: no name to pin, and libcurl can't parse an IPv6
@@ -845,43 +836,24 @@ try {
 	$body_results = JsJobs::run(
 		static fn () => JsJobs::async(
 			static function () use ( $test_origin ): array {
+				// What the echo endpoint saw of a POST with this body.
+				$echo = static fn ( mixed $body ): mixed => JsJobs::await(
+					JsJobs::await(
+						Fetch::call(
+							$test_origin . '/echo',
+							array(
+								'method' => 'POST',
+								'body'   => $body,
+							)
+						)
+					)->json()
+				);
 				$form = new JsFormData();
 				$form->append( 'field', 'hello' );
 				$form->append( 'upload', new JsBlob( 'file-bytes', 'text/plain', null, 0, array( 10 ) ), 'note.txt' );
-				$r_form = JsJobs::await(
-					Fetch::call(
-						$test_origin . '/echo',
-						array(
-							'method' => 'POST',
-							'body'   => $form,
-						)
-					)
-				);
-				$j_form = JsJobs::await( $r_form->json() );
-
-				$blob   = new JsBlob( '{"k":"v"}', 'application/json', null, 0, array( 9 ) );
-				$r_blob = JsJobs::await(
-					Fetch::call(
-						$test_origin . '/echo',
-						array(
-							'method' => 'POST',
-							'body'   => $blob,
-						)
-					)
-				);
-				$j_blob = JsJobs::await( $r_blob->json() );
-
-				$bytes   = JsTypedArray::fromBytes( "\x00\x01\x02\xff" );
-				$r_bytes = JsJobs::await(
-					Fetch::call(
-						$test_origin . '/echo',
-						array(
-							'method' => 'POST',
-							'body'   => $bytes,
-						)
-					)
-				);
-				$j_bytes = JsJobs::await( $r_bytes->json() );
+				$j_form  = $echo( $form );
+				$j_blob  = $echo( new JsBlob( '{"k":"v"}', 'application/json', null, 0, array( 9 ) ) );
+				$j_bytes = $echo( JsTypedArray::fromBytes( "\x00\x01\x02\xff" ) );
 
 				return array(
 					'formContentType' => str_starts_with( (string) $j_form->p['contentType'], 'multipart/form-data; boundary=' ),
@@ -1102,16 +1074,15 @@ try {
 			return null;
 		}
 	};
-	if ( ! function_exists( '\\SpacePressApp\\route__stream_binary_proxy' ) ) {
-		// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Register a test route handler in the SpacePressApp namespace.
-		eval(
-			'namespace SpacePressApp; function route__stream_binary_proxy($req, $ctx) { return \\SpacePress\\JsJobs::run(static fn () => \\SpacePress\\JsJobs::async(static fn () => \\SpacePress\\JsJobs::await(\\SpacePress\\Fetch::call($req->p["headers"]->p["x-target"]))), array()); }'
-		);
-	}
-	$route_app                                = App::boot( sys_get_temp_dir(), new Schema( array() ), $route_store, $route_auth, $route_media );
-	[$proxy_status, $proxy_headers, $proxy_b] = $route_app->serveRoute(
+	// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Register a test route handler in the SpacePressApp namespace.
+	eval(
+		'namespace SpacePressApp; function route__stream_binary_proxy($req, $ctx) { return \\SpacePress\\JsJobs::run(static fn () => \\SpacePress\\JsJobs::async(static fn () => \\SpacePress\\JsJobs::await(\\SpacePress\\Fetch::call($req->p["headers"]->p["x-target"]))), array()); }'
+	);
+	$route_app = App::boot( sys_get_temp_dir(), new Schema( array() ), $route_store, $route_auth, $route_media );
+	/** A GET of $path on the public route $name that forwards whatever fetch() answers for $target. */
+	$proxy                                    = static fn ( string $name, string $path, string $target ): array => $route_app->serveRoute(
 		array(
-			'name'   => 'stream_proxy',
+			'name'   => $name,
 			'params' => array(),
 			'route'  => array(
 				'handler' => 'route__stream_binary_proxy',
@@ -1119,23 +1090,22 @@ try {
 			),
 		),
 		'GET',
-		'/proxy',
+		$path,
 		'',
 		'',
-		array( 'X-Target' => $test_origin . '/binary-stream' ),
+		array( 'X-Target' => $target ),
 		null,
-		'https://site.example/proxy'
+		"https://site.example$path"
 	);
+	[$proxy_status, $proxy_headers, $proxy_b] = $proxy( 'stream_proxy', '/proxy', $test_origin . '/binary-stream' );
 	eq( 'App::serveRoute returns 200 for a route returning an in-flight streaming FetchResponse', $proxy_status, 200 );
 	eq( 'App::serveRoute preserves raw binary bytes and UTF-8 BOM without UTF-8 decoding', bin2hex( $proxy_b ), bin2hex( "\xEF\xBB\xBF\xFF\xFE\x00\x80\x81" ) );
 
 	// Run the same verified proxy through a compiled route's nested JavaScript objects.
-	if ( ! function_exists( '\\SpacePressApp\\route__attachment' ) ) {
-		// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Register a fixture handler in the SpacePressApp namespace.
-		eval(
-			'namespace SpacePressApp; function route__attachment($req) { return new \SpacePress\JsObject(["download" => new \SpacePress\JsObject(json_decode($req->p["body"], true))]); }'
-		);
-	}
+	// phpcs:ignore Squiz.PHP.Eval.Discouraged -- Register a fixture handler in the SpacePressApp namespace.
+	eval(
+		'namespace SpacePressApp; function route__attachment($req) { return new \SpacePress\JsObject(["download" => new \SpacePress\JsObject(json_decode($req->p["body"], true))]); }'
+	);
 	$path = "/downloads/$digest/example.bin";
 	[$status, $headers, $stream] = $route_app->serveRoute(
 		array(
@@ -1193,23 +1163,7 @@ try {
 		),
 		array( 'gzip', true, 'kept', '/internal/file', 'decoded-gzip-payload-for-route-forwarding' )
 	);
-	[$gz_status, $gz_headers, $gz_body] = $route_app->serveRoute(
-		array(
-			'name'   => 'gzip_proxy',
-			'params' => array(),
-			'route'  => array(
-				'handler' => 'route__stream_binary_proxy',
-				'access'  => array( 'role' => 'anyone' ),
-			),
-		),
-		'GET',
-		'/gzip-proxy',
-		'',
-		'',
-		array( 'X-Target' => $test_origin . '/gzip' ),
-		null,
-		'https://site.example/gzip-proxy'
-	);
+	[$gz_status, $gz_headers, $gz_body] = $proxy( 'gzip_proxy', '/gzip-proxy', $test_origin . '/gzip' );
 	$gz_headers_lower                   = array_change_key_case( $gz_headers, CASE_LOWER );
 	eq(
 		'Atomic routes strip internal redirects and stale gzip headers when forwarding a fetched response',
@@ -1335,36 +1289,31 @@ try {
 	}
 
 	// 11. CWE-863: Honor WordPress WP_HTTP_BLOCK_EXTERNAL / WP_ACCESSIBLE_HOSTS on initial requests and redirects.
-	if ( ! defined( 'WP_HTTP_BLOCK_EXTERNAL' ) ) {
-		define( 'WP_HTTP_BLOCK_EXTERNAL', true );
-	}
-	if ( ! defined( 'WP_ACCESSIBLE_HOSTS' ) ) {
-		define( 'WP_ACCESSIBLE_HOSTS', 'async-origin.example,*.allowed.example' );
-	}
-	if ( ! class_exists( 'WP_Http', false ) ) {
-		// Minimal WordPress WP_Http::block_request() equivalent for standalone PHP testing.
-		class WP_Http {
-			public function block_request( string $uri ): bool {
-				if ( ! defined( 'WP_HTTP_BLOCK_EXTERNAL' ) || ! WP_HTTP_BLOCK_EXTERNAL ) {
-					return false;
-				}
-				$check = parse_url( $uri );
-				if ( ! is_array( $check ) || ! isset( $check['host'] ) ) {
-					return true;
-				}
-				if ( ! defined( 'WP_ACCESSIBLE_HOSTS' ) ) {
-					return true;
-				}
-				$accessible = preg_split( '|,\s*|', (string) WP_ACCESSIBLE_HOSTS );
-				if ( str_contains( (string) WP_ACCESSIBLE_HOSTS, '*' ) ) {
-					$patterns = array();
-					foreach ( $accessible as $host ) {
-						$patterns[] = str_replace( '\*', '.+', preg_quote( $host, '/' ) );
-					}
-					return ! preg_match( '/^(' . implode( '|', $patterns ) . ')$/i', $check['host'] );
-				}
-				return ! in_array( $check['host'], $accessible, true );
+	// This suite runs on the runtime alone (no WordPress), so it declares what WordPress would.
+	define( 'WP_HTTP_BLOCK_EXTERNAL', true );
+	define( 'WP_ACCESSIBLE_HOSTS', 'async-origin.example,*.allowed.example' );
+	// Minimal WordPress WP_Http::block_request() equivalent for standalone PHP testing.
+	class WP_Http {
+		public function block_request( string $uri ): bool {
+			if ( ! defined( 'WP_HTTP_BLOCK_EXTERNAL' ) || ! WP_HTTP_BLOCK_EXTERNAL ) {
+				return false;
 			}
+			$check = parse_url( $uri );
+			if ( ! is_array( $check ) || ! isset( $check['host'] ) ) {
+				return true;
+			}
+			if ( ! defined( 'WP_ACCESSIBLE_HOSTS' ) ) {
+				return true;
+			}
+			$accessible = preg_split( '|,\s*|', (string) WP_ACCESSIBLE_HOSTS );
+			if ( str_contains( (string) WP_ACCESSIBLE_HOSTS, '*' ) ) {
+				$patterns = array();
+				foreach ( $accessible as $host ) {
+					$patterns[] = str_replace( '\*', '.+', preg_quote( $host, '/' ) );
+				}
+				return ! preg_match( '/^(' . implode( '|', $patterns ) . ')$/i', $check['host'] );
+			}
+			return ! in_array( $check['host'], $accessible, true );
 		}
 	}
 
@@ -1400,14 +1349,12 @@ try {
 		Fetch::$resolver = null;
 	}
 
-	if ( ! function_exists( '_wp_http_get_object' ) ) {
-		function _wp_http_get_object(): \WP_Http {
-			static $http = null;
-			if ( null === $http ) {
-				$http = new \WP_Http();
-			}
-			return $http;
+	function _wp_http_get_object(): \WP_Http {
+		static $http = null;
+		if ( null === $http ) {
+			$http = new \WP_Http();
 		}
+		return $http;
 	}
 
 	$block_external_results = JsJobs::run(

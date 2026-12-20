@@ -65,15 +65,14 @@ export async function checkDeferredIslands(browser, base) {
 
       if (navigate) {
         // Keyboard activation during the module download must reach the original action once.
-        let release;
-        const held = new Promise((resolve) => { release = resolve; });
-        await page.route(storeFile("visible"), async (route) => { await held; await route.continue(); });
+        const held = Promise.withResolvers();
+        await page.route(storeFile("visible"), async (route) => { await held.promise; await route.continue(); });
         const requested = page.waitForRequest((request) => storeFile("visible").test(request.url()));
         await button.evaluate((element) => element.focus({ preventScroll: true }));
         await requested;
         await page.keyboard.press("Enter");
         assert.equal(hits(like), 0);
-        release();
+        held.resolve();
       } else {
         const requested = page.waitForRequest((request) => storeFile("visible").test(request.url()));
         await button.scrollIntoViewIfNeeded();
@@ -124,9 +123,8 @@ export async function checkDeferredIslands(browser, base) {
   const requests = [];
   leaving.on("request", (request) => requests.push(decodeURIComponent(request.url())));
   try {
-    let release;
-    const held = new Promise((resolve) => { release = resolve; });
-    await leaving.route(storeFile("visible"), async (route) => { await held; await route.continue(); });
+    const held = Promise.withResolvers();
+    await leaving.route(storeFile("visible"), async (route) => { await held.promise; await route.continue(); });
     await leaving.goto(new URL("deferred", base).href, { waitUntil: "networkidle" });
     await leaving.evaluate(() => { window.originalDocument = document; });
     const requested = leaving.waitForRequest((request) => storeFile("visible").test(request.url()));
@@ -136,7 +134,7 @@ export async function checkDeferredIslands(browser, base) {
     await leaving.getByText("Open islands").waitFor();
     assert.equal(await leaving.evaluate(() => document === window.originalDocument), true);
     const response = leaving.waitForResponse((response) => storeFile("visible").test(response.url()));
-    release();
+    held.resolve();
     await response;
     await leaving.waitForLoadState("networkidle");
     assert.deepEqual(requests.filter((url) => live.test(url) || like.test(url)), []);

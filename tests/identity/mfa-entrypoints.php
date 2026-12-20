@@ -2,33 +2,23 @@
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 ob_start(); // sign-in sets cookies as a browser response would
-use SpacePress\Identity\{Plugin, Security, Mfa};
+use SpacePress\Identity\{Plugin, Security};
 $db       = Plugin::$db;
 $email    = 'mfa-entry-' . bin2hex( random_bytes( 6 ) ) . '@example.test';
 $uid      = Plugin::$accounts->emailLogin( $email );
 $password = Security::token();
 wp_set_password( $password, $uid );
-$mfa   = new Mfa( $db, Plugin::$security );
-$setup = $mfa->setup( $uid, 'Entrypoints' );
-$otp   = \SpacePress\Identity\Vendor\OTPHP\TOTP::createFromSecret( $setup['secret'] );
-if ( ! $mfa->verify( $uid, $otp->now(), true ) ) {
-	throw new RuntimeException( 'MFA setup failed' );}
-function call( string $op, array $body ): array {
-	$r = new WP_REST_Request( 'POST' );
-	$r->set_url_params( array( 'operation' => $op ) );
-	$r->set_header( 'Origin', untrailingslashit( home_url() ) );
-	$r->set_body_params( $body );
-	return Plugin::$api->dispatch( $r )->get_data();}
+$mfa = enroll_totp( $uid, 'Entrypoints' );
 $challenge = Plugin::$security->challenge( 'login', 0, '', array( 'email' => $email ), '123456' );
 foreach ( array(
-	call(
+	identity_call(
 		'sign-in/password',
 		array(
 			'login'    => $email,
 			'password' => $password,
 		)
 	),
-	call(
+	identity_call(
 		'sign-in/verify',
 		array(
 			'challenge_id' => $challenge,
@@ -48,7 +38,7 @@ if ( ! is_wp_error( $user ) || $user->get_error_code() !== 'identity_mfa_require
 echo "PASS password, email and external-provider primary factors require MFA before session issuance; WordPress native password cannot bypass it\n";
 
 // A pending second factor doesn't outlive a password reset made before it completes.
-$pending = call(
+$pending = identity_call(
 	'sign-in/password',
 	array(
 		'login'    => $email,
@@ -62,7 +52,7 @@ $db->run( "UPDATE {$db->prefix}challenges SET secret_hash=%s WHERE id=%s", Secur
 wp_set_password( Security::token(), $uid ); // reset in between
 $_COOKIE['zi_factor'] = $binding;
 $codes                = $mfa->recoveryCodes( $uid );
-$done                 = call(
+$done                 = identity_call(
 	'sign-in/mfa',
 	array(
 		'challenge_id' => $cid,

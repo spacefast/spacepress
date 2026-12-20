@@ -2,6 +2,12 @@
 declare(strict_types=1);
 namespace SpacePressOfficialPlugins;
 
+/** The body of a 200 response from a public URL, or null. */
+function remote_body( string $url, array $args ): ?string {
+	$response = wp_safe_remote_get( $url, array( 'timeout' => 8 ) + $args );
+	return ! is_wp_error( $response ) && wp_remote_retrieve_response_code( $response ) === 200 ? wp_remote_retrieve_body( $response ) : null;
+}
+
 function embed( array $block ): string {
 	$kind = $block['_type'] ?? '';
 	$id   = $block['id'] ?? '';
@@ -48,59 +54,48 @@ function embed( array $block ): string {
 	if ( false === $html ) {
 		$html = '';
 		if ( 'linkPreview' === $kind ) {
-			$response = wp_safe_remote_get(
+			$body = remote_body(
 				$id,
 				array(
-					'timeout'             => 8,
 					'limit_response_size' => 512000,
 					'redirection'         => 2,
 				)
 			);
-			if ( ! is_wp_error( $response ) && wp_remote_retrieve_response_code( $response ) === 200 ) {
+			if ( null !== $body ) {
 				$document = new \DOMDocument();
 				$prior    = libxml_use_internal_errors( true );
-				$document->loadHTML( wp_remote_retrieve_body( $response ) );
+				$document->loadHTML( $body );
 				libxml_clear_errors();
 				libxml_use_internal_errors( $prior );
 				$title       = $document->getElementsByTagName( 'title' )->item( 0 )?->textContent ?? $host;
 				$description = '';
 				foreach ( $document->getElementsByTagName( 'meta' ) as $meta ) {
-					if ( in_array( $meta->getAttribute( 'property' ), array( 'og:title', 'og:description' ), true ) ) {
-						if ( $meta->getAttribute( 'property' ) === 'og:title' ) {
-							$title = $meta->getAttribute( 'content' ); } else {
-							$description = $meta->getAttribute( 'content' ); }
+					$property = $meta->getAttribute( 'property' );
+					if ( 'og:title' === $property ) {
+						$title = $meta->getAttribute( 'content' );
+					} elseif ( 'og:description' === $property ) {
+						$description = $meta->getAttribute( 'content' );
 					}
 				}
 				$html = '<a rel="noopener noreferrer" href="' . esc_url( $id ) . '"><strong>' . esc_html( $title ) . '</strong><p>' . esc_html( $description ) . '</p></a>';
 			}
-		} elseif ( 'gist' === $kind ) {
-			$response = wp_safe_remote_get(
-				rtrim( $id, '/' ) . '.json',
-				array(
-					'timeout'             => 8,
-					'limit_response_size' => 512000,
-				)
-			);
-			if ( ! is_wp_error( $response ) && wp_remote_retrieve_response_code( $response ) === 200 ) {
-				$data = json_decode( wp_remote_retrieve_body( $response ), true );
-				$html = wp_kses_post( is_string( $data['div'] ?? null ) ? $data['div'] : '' );
-			}
 		} else {
-			$endpoint = match ( $kind ) {
-				'bluesky' => 'https://embed.bsky.app/oembed?url=' . rawurlencode( $id ),
-				'tweet' => 'https://publish.twitter.com/oembed?omit_script=true&url=' . rawurlencode( $id ),
-				'mastodon' => 'https://' . $host . '/api/oembed?url=' . rawurlencode( $id ),
-			};
-			$response = wp_safe_remote_get(
-				$endpoint,
-				array(
-					'timeout'             => 8,
-					'limit_response_size' => 256000,
-				)
-			);
-			if ( ! is_wp_error( $response ) && wp_remote_retrieve_response_code( $response ) === 200 ) {
-				$data = json_decode( wp_remote_retrieve_body( $response ), true );
-				$html = wp_kses_post( is_string( $data['html'] ?? null ) ? $data['html'] : '' );
+			// A gist's JSON carries its markup in `div`; an oEmbed answer in `html`.
+			[$url, $key, $limit] = 'gist' === $kind
+				? array( rtrim( $id, '/' ) . '.json', 'div', 512000 )
+				: array(
+					match ( $kind ) {
+						'bluesky' => 'https://embed.bsky.app/oembed?url=' . rawurlencode( $id ),
+						'tweet' => 'https://publish.twitter.com/oembed?omit_script=true&url=' . rawurlencode( $id ),
+						'mastodon' => 'https://' . $host . '/api/oembed?url=' . rawurlencode( $id ),
+					},
+					'html',
+					256000,
+				);
+			$body = remote_body( $url, array( 'limit_response_size' => $limit ) );
+			if ( null !== $body ) {
+				$data = json_decode( $body, true );
+				$html = wp_kses_post( is_string( $data[ $key ] ?? null ) ? $data[ $key ] : '' );
 			}
 		}
 		if ( '' !== $html ) {

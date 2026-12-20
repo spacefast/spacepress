@@ -14,7 +14,7 @@ import {
   renameSync,
   rmSync,
 } from "node:fs";
-import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -28,6 +28,10 @@ import {
 } from "./build-app.mjs";
 
 const terminal = new Set(["succeeded", "failed", "interrupted"]);
+const inspectionNeeded =
+  "A previous Apply needs inspection. See the private builds journal before restarting.";
+// A journal entry that blocks further builds: marked for recovery, or interrupted mid-publication.
+const needsInspection = (job) => job.recoveryRequired || job.status === "applying";
 const socketFor = (state) => join(state, "control/control.sock");
 const ownerFor = (state) => createHash("sha256").update(resolve(state)).digest("hex");
 function atomicJson(file, value) {
@@ -79,20 +83,14 @@ export async function stopControl(state) {
           const file = join(journal, id, "job.json");
           if (!existsSync(file)) continue;
           const job = JSON.parse(readFileSync(file, "utf8"));
-          if (job.recoveryRequired || job.status === "applying")
-            throw new Error(
-              "A previous Apply needs inspection. See the private builds journal before restarting.",
-            );
+          if (needsInspection(job)) throw new Error(inspectionNeeded);
         }
       return;
     }
     throw error;
   }
   if (result.body.owner !== ownerFor(state)) throw new Error("Refusing a foreign rebuild service.");
-  if (result.body.recoveryRequired)
-    throw new Error(
-      "A previous Apply needs inspection. See the private builds journal before restarting.",
-    );
+  if (result.body.recoveryRequired) throw new Error(inspectionNeeded);
   const stopped = await requestControl(state, "POST", "/shutdown");
   if (stopped.status !== 200) throw new Error(stopped.body.message);
 }
@@ -158,6 +156,7 @@ async function serve(options) {
   let recoveryRequired = false;
   let stopping = false;
   const save = (job) => atomicJson(join(jobsDir, job.id, "job.json"), job);
+  const owner = ownerFor(state);
   for (const id of await readdir(jobsDir)) {
     if (!/^[a-f0-9-]{36}$/.test(id)) continue;
     const job = JSON.parse(await readFile(join(jobsDir, id, "job.json"), "utf8"));
@@ -169,7 +168,7 @@ async function serve(options) {
         : "Compilation was interrupted. Your running demo is unchanged; submit again.";
       save(job);
     }
-    if (job.recoveryRequired) recoveryRequired = true;
+    if (needsInspection(job)) recoveryRequired = true;
     jobs.set(id, job);
   }
   const baseline = () => {
@@ -181,7 +180,6 @@ async function serve(options) {
   async function build(request, job) {
     const dir = join(jobsDir, job.id);
     const candidate = join(dir, "app");
-    let maintenance = false;
     let installed = false;
     let publicationStarted = false;
     let committed = false;
@@ -233,7 +231,6 @@ async function serve(options) {
       job.message = "Publishing the compiled plugin and applying added fields.";
       save(job);
       publicationStarted = true;
-      maintenance = true;
       log(await wp(["maintenance-mode", "activate", "--skip-plugins", "--skip-themes"]));
       await rename(live, backup);
       await rename(stage, live);
@@ -278,7 +275,7 @@ async function serve(options) {
       };
     } finally {
       await rm(stage, { recursive: true, force: true }).catch((error) => log(error.message));
-      if (maintenance) {
+      if (publicationStarted) {
         try {
           log(await wp(["maintenance-mode", "deactivate", "--skip-plugins", "--skip-themes"]));
         } catch (error) {
@@ -307,7 +304,7 @@ async function serve(options) {
     try {
       if (request.method === "GET" && request.url === "/control")
         return send(200, {
-          owner: ownerFor(state),
+          owner,
           available: !recoveryRequired,
           recoveryRequired,
           revision: baseline().revision,
@@ -333,10 +330,11 @@ async function serve(options) {
       if (request.method !== "POST" || request.url !== "/builds")
         return send(404, { message: "Unknown route." });
       let body = "";
+      let size = 0;
       for await (const chunk of request) {
+        size += chunk.length;
+        if (size > 1048576) return send(413, { message: "Source exceeds 1 MiB." });
         body += chunk;
-        if (Buffer.byteLength(body) > 1048576)
-          return send(413, { message: "Source exceeds 1 MiB." });
       }
       if (stopping)
         return send(409, {

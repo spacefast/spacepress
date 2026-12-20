@@ -14,7 +14,7 @@ require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
 $wp        = wpSite( 'server-functions', array( 'wpContent' => $argv[1] ) );
-$call      = static fn ( string $name, array $input, array $headers = array() ) => $wp->call( 'POST', "/actions/$name", (object) $input, null, array(), array(), array(), $headers );
+$call      = static fn ( string $name, array $input ) => $wp->call( 'POST', "/actions/$name", (object) $input );
 $schedules = static fn (): array => array_map(
 	static fn ( array $row ): array => array( $row['args'], null === $row['schedule'] ? null : get_class( unserialize( $row['schedule'] ) ) ),
 	$wp->sql( "SELECT `args`, `schedule` FROM {prefix}actionscheduler_actions WHERE `hook` = 'sp_job_schedule' AND `status` = 'pending' ORDER BY `args`" ),

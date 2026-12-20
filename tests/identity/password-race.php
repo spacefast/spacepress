@@ -19,13 +19,7 @@ $worker   = worker(
 		'password' => 'old-password-123',
 	)
 );
-$thread   = (int) trim( fgets( $worker[1][1] ) );
-$deadline = microtime( true ) + 10;
-while ( ! str_contains( (string) ( $db->row( "SELECT INFO FROM information_schema.PROCESSLIST WHERE ID=%d AND COMMAND='Query'", $thread )['INFO'] ?? '' ), $db->prefix . 'accounts' ) ) {
-	if ( microtime( true ) > $deadline ) {
-		throw new RuntimeException( 'FAIL the sign-in never waited on the account lock' );
-	}
-}
+await_lock_wait( $worker, $db->prefix . 'accounts', 'FAIL the sign-in never waited on the account lock' );
 wp_set_password( 'new-password-456', $uid );
 $db->run( 'COMMIT' );
 [$output] = finish_worker( $worker );

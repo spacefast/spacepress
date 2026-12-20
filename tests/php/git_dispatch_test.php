@@ -48,23 +48,8 @@ while ($conn = stream_socket_accept(STDIN, -1)) {
 }
 PHP
 );
-$listener = stream_socket_server( 'tcp://127.0.0.1:0' );
-$port     = (int) substr( strrchr( stream_socket_get_name( $listener, false ), ':' ), 1 );
-$server   = proc_open(
-	array( PHP_BINARY, "$inbox/serve.php", $inbox ),
-	array(
-		0 => $listener,
-		2 => array( 'file', '/dev/null', 'w' ),
-	),
-	$pipes
-);
-fclose( $listener );
-register_shutdown_function(
-	static function () use ( $server, $inbox ): void {
-		proc_terminate( $server );
-		exec( 'rm -rf ' . escapeshellarg( $inbox ) );
-	}
-);
+$port = wpServeScript( "$inbox/serve.php", array( $inbox ) );
+register_shutdown_function( static fn () => exec( 'rm -rf ' . escapeshellarg( $inbox ) ) );
 $received = static fn (): array => is_file( "$inbox/log" ) ? array_map( static fn ( $l ) => json_decode( $l, true ), file( "$inbox/log", FILE_IGNORE_NEW_LINES ) ) : array();
 
 $editor = array(
@@ -192,13 +177,15 @@ $all     = static fn () => $wp->sql( 'SELECT * FROM {prefix}sp__jobs WHERE `job`
 /** Due Action Scheduler actions, run by its own queue runner, as cron runs them. */
 $drain    = static fn () => ActionScheduler_QueueRunner::instance()->run( 'SpacePress tests' );
 $asEditor = static function ( callable $fn ) use ( $wp ) {
-	wp_set_current_user( $wp->userId( 'ed' ) );
+	$wp->actAs( 'ed' );
 	try {
 		return $fn();
 	} finally {
-		wp_set_current_user( 0 );
+		$wp->actAs( null );
 	}
 };
+/** The token's copies in the options table (always none). */
+$leaked = static fn (): int => (int) $wp->scalar( "SELECT COUNT(*) FROM {prefix}options WHERE `option_value` LIKE '%ghp_secret_value%'" );
 
 // No repository configured: saves queue nothing.
 $db->transaction( static fn () => $db->insert( 'docs', array( 'title' => 'Before' ), true ) );
@@ -217,7 +204,7 @@ if ( ! $coreSecrets ) {
 	[$code, $status] = $wp->cli( 'git-dispatch', 'status' );
 	check( 'status explains how to enable sync on save', 0 === $code && str_contains( $status['data']['problem'] ?? '', 'Set SP_GITHUB_DISPATCH_TOKEN in the environment or wp-config.php' ), $status );
 	problem( 'set --token without a Secrets API is refused', static fn () => GitDispatch::storeToken( 'ghp_secret_value' ), 409, 'secrets_unavailable' );
-	eq( '…and the token is in no option', (int) $wp->scalar( "SELECT COUNT(*) FROM {prefix}options WHERE `option_value` LIKE '%ghp_secret_value%'" ), 0 );
+	eq( '…and the token is in no option', $leaked(), 0 );
 	putenv( 'SP_GITHUB_DISPATCH_TOKEN=ghp_from_env' );
 	$db->transaction( static fn () => $db->insert( 'docs', array( 'title' => 'Token in the environment' ), true ) );
 	eq( 'a token in the environment is enough: the save queues a dispatch', count( $pending() ), 1 );
@@ -266,19 +253,20 @@ $postId = $asEditor(
 	)
 );
 check( 'wp-admin saved the post', is_int( $postId ) && $postId > 0, $postId );
+$retitle = static fn ( string $title ) => $asEditor(
+	static fn () => wp_update_post(
+		array(
+			'ID'         => $postId,
+			'post_title' => $title,
+		)
+	)
+);
 $queued = $pending();
 eq( 'a wp-admin save queues one dispatch', count( $queued ), 1 );
 eq( '…due after the debounce window (60 s)', $queued[0]['runAt'] ?? null, '2026-11-13T10:01:00.000Z' );
 
 // More saves in the window, through wp-admin and through the API, join the same dispatch.
-$asEditor(
-	static fn () => wp_update_post(
-		array(
-			'ID'         => $postId,
-			'post_title' => 'Edited twice',
-		)
-	)
-);
+$retitle( 'Edited twice' );
 [$status] = $wp->handle( 'POST', '/docs', json_encode( array( 'title' => 'Through the API' ) ), 'ed' );
 eq( 'the API save succeeds', $status, 201 );
 eq( 'saves in the window join the one waiting dispatch', count( $pending() ), 1 );
@@ -312,28 +300,11 @@ eq( 'spacepress sync pushes a record', $status, 201 );
 eq( "spacepress sync's writes queue no dispatch", count( $pending() ), 0 );
 
 // A rolled-back save sends nothing.
-try {
-	$db->transaction(
-		static function () use ( $db ): void {
-			$db->insert( 'docs', array( 'title' => 'Doomed' ), true );
-			throw new RuntimeException( 'rollback' );
-		}
-	);
-} catch ( RuntimeException ) {
-}
+rolledBack( $db->transaction( ... ), static fn () => $db->insert( 'docs', array( 'title' => 'Doomed' ), true ) );
 eq( 'a rolled-back save queues nothing', count( $pending() ), 0 );
 
-$stdin = static fn ( string $token ) => fopen( 'data://text/plain,' . rawurlencode( $token ), 'r' );
-
 // A Secrets API without a token in it: the dispatch fails loudly (and retries); nothing reaches GitHub.
-$asEditor(
-	static fn () => wp_update_post(
-		array(
-			'ID'         => $postId,
-			'post_title' => 'Needs a token',
-		)
-	)
-);
+$retitle( 'Needs a token' );
 $job = $pending()[0];
 putenv( 'SP_NOW=2026-11-13T10:01:00.000Z' );
 $run = \SpacePress\Jobs\Runner::run( $job['id'] );
@@ -343,14 +314,13 @@ eq( '…and sends nothing', $received(), array() );
 // Where the Secrets API takes no writes, a token is refused, never stored in the database.
 $GLOBALS['spTestSecretsOn'] = false;
 problem( 'set --token where the Secrets API takes no writes is refused', static fn () => GitDispatch::storeToken( 'ghp_secret_value' ), 409, 'secrets_unavailable' );
-$leak = (int) $wp->scalar( "SELECT COUNT(*) FROM {prefix}options WHERE `option_value` LIKE '%ghp_secret_value%'" );
-eq( '…and the token is in no option', $leak, 0 );
+eq( '…and the token is in no option', $leaked(), 0 );
 
 // With the Secrets API: the token is stored there, the dispatch runs on Action Scheduler.
 $GLOBALS['spTestSecretsOn'] = true;
 GitDispatch::storeToken( 'ghp_secret_value' );
 eq( 'the token goes to the Secrets API', $GLOBALS['spTestSecrets'][ GitDispatch::SECRET ] ?? null, 'ghp_secret_value' );
-eq( '…never to an option', (int) $wp->scalar( "SELECT COUNT(*) FROM {prefix}options WHERE `option_value` LIKE '%ghp_secret_value%'" ), 0 );
+eq( '…never to an option', $leaked(), 0 );
 [, $status] = $wp->cli( 'git-dispatch', 'status' );
 eq( 'status names where the token is, never the token', array( $status['data']['token'] ?? null, str_contains( json_encode( $status ), 'ghp_' ) ), array( 'secrets', false ) );
 putenv( 'SP_NOW=2026-11-13T10:02:00.000Z' );
@@ -366,14 +336,7 @@ eq( 'the dispatch is done', $wp->scalar( 'SELECT `state` FROM {prefix}sp__jobs W
 
 // After it ran, the next save starts a new window; the environment's token wins over the stored one.
 putenv( 'SP_GITHUB_DISPATCH_TOKEN=ghp_from_env' );
-$asEditor(
-	static fn () => wp_update_post(
-		array(
-			'ID'         => $postId,
-			'post_title' => 'A later edit',
-		)
-	)
-);
+$retitle( 'A later edit' );
 $next = $pending();
 eq( 'a save after the dispatch queues a new one', count( $next ), 1 );
 file_put_contents( "$inbox/status", '403' );

@@ -306,10 +306,10 @@ export async function siteJourney(env: SiteJourneyEnv, t: Steps): Promise<void> 
   await t.test("the card crop follows the image's focal point", async () => {
     // 400×200, red left half, blue right half: a 120×120 `card` taken at the focal point shows its side.
     const photo = await author.media.upload(new Blob([splitPng()], { type: "image/png" }), { filename: `split-${run}.png`, alt: "Two halves" });
-    const card = async (m: { sizes: Record<string, { url: string }> }) => pngCentre(new Uint8Array(await (await fetch(new URL(m.sizes.card.url, env.origin))).arrayBuffer()));
     const bytes = async (m: { sizes: Record<string, { url: string }> }) => new Uint8Array(await (await fetch(new URL(m.sizes.card.url, env.origin))).arrayBuffer());
+    const card = async (m: { sizes: Record<string, { url: string }> }) => pngCentre(await bytes(m));
     const centred = await bytes(photo);
-    assert.deepEqual([photo.focal, (await card(photo)).width], [null, 120]);
+    assert.deepEqual([photo.focal, pngCentre(centred).width], [null, 120]);
     // Authors can't move the focal point: the image and its crop are byte-for-byte as they were.
     await rejects(() => author.media.update(photo.id, { focal: { x: 0, y: 0.5 } }), { status: 403, code: "forbidden" });
     const untouched = await anon.media.get(photo.id);

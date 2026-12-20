@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
 import { jose } from "./jose.mjs";
+
+export const hash = (source) => createHash("sha256").update(source).digest("hex");
 
 // Calls stay in source form so both Node and SpacePress execute the same expressions.
 export const probes = [
@@ -67,7 +70,8 @@ export const probes = [
     body: `let invalid = ""; try { capitalize(null); } catch (error) { invalid = error.name + ":" + error.message; } return { mixed: capitalize("hELLO WORLD"), empty: capitalize(""), unicode: capitalize("éCOLE"), punctuation: capitalize("!WOW"), invalid };`,
   },
   {
-    typedAdapter: "unknown-number",
+    // Each `typed` probe also runs as TypeScript: these annotations are all that changes in its source.
+    typed: (source) => source.replace("function isNumber(num)", "function isNumber(num: unknown)"),
     name: "is-number",
     javascript: ["bare"],
     version: "7.0.0",
@@ -92,7 +96,7 @@ export const probes = [
     format: "esm",
     named: true,
     specifier: "@thi.ng/math/safe-div",
-    typedAdapter: "number-pair",
+    typed: (source) => source.replace("(a, b)", "(a: number, b: number)"),
     body: `return {fraction: safeDiv(7, 2), first: safeDiv(7, 0), negativeZero: safeDiv(7, -0), negative: safeDiv(-7, 2)};`,
   },
   {
@@ -103,7 +107,7 @@ export const probes = [
     format: "esm",
     named: true,
     specifier: "@thi.ng/strings/case",
-    typedAdapter: "string-callbacks",
+    typed: (source) => source.replaceAll("= (x)", "= (x: string)").replaceAll("= (x, delim =", "= (x: string, delim ="),
     body: `return {ascii: upper("Hello World"), empty: upper(""), unicode: upper("école 你好"), expansion: upper("Straße")};`,
   },
   jose,

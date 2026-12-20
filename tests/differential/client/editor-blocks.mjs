@@ -4,13 +4,10 @@
 // tests/differential/client/package.json): signs in as the harness's admin, opens a new Page,
 // inserts the fixture's `Badge` (props only), `Callout` (children: inner blocks) and `Plans` (a list,
 // a link), edits their props on the canvas and in the sidebar, saves, and prints JSON.
-import { createRequire } from "node:module";
-import { chromiumPath } from "./chromium.mjs";
+import { launch, signIn } from "./chromium.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright-core");
-const executablePath = chromiumPath();
 const [url] = process.argv.slice(2);
-const browser = await chromium.launch({ executablePath });
+const browser = await launch();
 const out = { errors: [] };
 try {
   const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
@@ -19,15 +16,7 @@ try {
   page.on("response", (r) => { if (r.status() >= 400 && !r.url().endsWith("favicon.ico")) out.errors.push(`${r.status()} ${r.url()}`); });
 
   await page.goto(`${url}/wp-login.php`);
-  // wp-login.php focuses and selects its username field 200 ms after it loads; a fill that lands on
-  // that moment types the password over the username. Fill until both fields hold their text.
-  for (let attempt = 0; ; attempt++) {
-    await page.fill("#user_login", "admin");
-    await page.fill("#user_pass", "spacepress-test-admin");
-    if ((await page.inputValue("#user_login")) === "admin" && (await page.inputValue("#user_pass")) === "spacepress-test-admin") break;
-    if (attempt === 20) throw new Error("the WordPress sign-in form would not keep its values");
-  }
-  await Promise.all([page.waitForNavigation(), page.click("#wp-submit")]);
+  await signIn(page);
   await page.goto(`${url}/wp-admin/post-new.php?post_type=page`, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => window.wp?.data?.select("core/editor")?.getCurrentPostId?.() && window.wp.blocks.getBlockTypes().length > 0, null, { timeout: 60000 });
   // The welcome guide covers the editor on a first visit.
@@ -39,23 +28,30 @@ try {
     return [name, type === undefined ? null : Object.keys(type.attributes).filter((key) => !["lock", "metadata", "className", "style"].includes(key)).sort()];
   })));
 
-  // A Badge with props: the canvas shows the component as the server renders it.
-  const badge = await page.evaluate(() => {
-    const block = window.wp.blocks.createBlock("docskind/badge", { label: "New", count: 3 });
+  // Inserts a block (with inner blocks, each [name, attributes]), selects it unless told not to,
+  // and returns its clientId.
+  const insert = (name, attributes, { inner = [], select = true } = {}) => page.evaluate(([n, a, i, s]) => {
+    const { createBlock } = window.wp.blocks;
+    const block = createBlock(n, a, i.map(([innerName, innerAttributes]) => createBlock(innerName, innerAttributes)));
     window.wp.data.dispatch("core/block-editor").insertBlocks(block);
+    if (s) window.wp.data.dispatch("core/block-editor").selectBlock(block.clientId);
     return block.clientId;
-  });
+  }, [name, attributes, inner, select]);
+  const attributes = (id) => page.evaluate((i) => window.wp.data.select("core/block-editor").getBlockAttributes(i), id);
+
+  // A Badge with props: the canvas shows the component as the server renders it.
+  const badge = await insert("docskind/badge", { label: "New", count: 3 }, { select: false });
   const canvas = () => page.frameLocator("iframe[name='editor-canvas']");
   // The block shows the component as the server renders it, each prop it shows marked for editing.
   const preview = () => canvas().locator(`[data-block='${badge}'] .sp-inline-preview`);
   const shown = async () => preview().evaluate((n) => n.innerHTML.replace(/ (tabindex|role|aria-label)="[^"]*"/g, ""));
-  await canvas().locator(`[data-block='${badge}'] .badge`).waitFor({ timeout: 30000 });
+  await canvas().locator(`[data-block='${badge}'] .badge`).waitFor();
   out.badgePreview = await shown();
   // Selected, its props are fields in the sidebar, and changing one re-renders the preview.
   await page.evaluate((id) => window.wp.data.dispatch("core/block-editor").selectBlock(id), badge);
   await page.evaluate(() => window.wp.data.dispatch("core/edit-post").openGeneralSidebar("edit-post/block"));
   const sidebar = page.locator(".block-editor-block-inspector");
-  await sidebar.getByLabel("Label", { exact: true }).waitFor({ timeout: 30000 });
+  await sidebar.getByLabel("Label", { exact: true }).waitFor();
   out.badgeFields = await Promise.all(["Label", "Count"].map((name) => sidebar.getByLabel(name, { exact: true }).count()));
   // Clicked on the canvas, the label is typed in place; the preview follows once it is done.
   async function editText(field, value) {
@@ -66,60 +62,44 @@ try {
     await field.press("Enter");
   }
   await editText(canvas().locator(`[data-block='${badge}'] [data-sp-edit='label']`), "Fresh");
-  out.badgeTyped = await page.evaluate((id) => window.wp.data.select("core/block-editor").getBlockAttributes(id).label, badge);
+  out.badgeTyped = (await attributes(badge)).label;
   await sidebar.getByLabel("Count", { exact: true }).fill("4");
-  await canvas().locator(`[data-block='${badge}'] .badge`, { hasText: "4" }).waitFor({ timeout: 30000 });
+  await canvas().locator(`[data-block='${badge}'] .badge`, { hasText: "4" }).waitFor();
   out.badgeEdited = await shown();
 
   // A Callout holds inner blocks, edited in place; its props are fields in the sidebar too.
-  const callout = await page.evaluate(() => {
-    const { createBlock } = window.wp.blocks;
-    const block = createBlock("docskind/callout", { type: "warning" }, [createBlock("core/paragraph", { content: "Mind the gap." })]);
-    window.wp.data.dispatch("core/block-editor").insertBlocks(block);
-    window.wp.data.dispatch("core/block-editor").selectBlock(block.clientId);
-    return block.clientId;
-  });
-  await canvas().locator(`[data-block='${callout}'] [data-type='core/paragraph']`).waitFor({ timeout: 30000 });
+  const callout = await insert("docskind/callout", { type: "warning" }, { inner: [["core/paragraph", { content: "Mind the gap." }]] });
+  await canvas().locator(`[data-block='${callout}'] [data-type='core/paragraph']`).waitFor();
   out.calloutInner = await canvas().locator(`[data-block='${callout}'] [data-type='core/paragraph']`).innerText();
-  await sidebar.getByLabel("Type", { exact: true }).waitFor({ timeout: 30000 });
+  await sidebar.getByLabel("Type", { exact: true }).waitFor();
   out.calloutFields = await Promise.all(["Type", "Title"].map((name) => sidebar.getByLabel(name, { exact: true }).count()));
   // The inner blocks sit where the component places its children.
   out.calloutPlaced = await canvas().locator(`[data-block='${callout}'] aside.callout .callout-body [data-type='core/paragraph']`).count();
 
   // A Status that renders nothing yet still has a box to select, and its optional choice starts
   // unset: the select shows the empty choice, and picking one then clearing it unsets it again.
-  const status = await page.evaluate(() => {
-    const block = window.wp.blocks.createBlock("docskind/status", {});
-    window.wp.data.dispatch("core/block-editor").insertBlocks(block);
-    window.wp.data.dispatch("core/block-editor").selectBlock(block.clientId);
-    return block.clientId;
-  });
-  await canvas().locator(`[data-block='${status}'] .spacepress-block-preview`).waitFor({ timeout: 30000 });
+  const status = await insert("docskind/status", {});
+  await canvas().locator(`[data-block='${status}'] .spacepress-block-preview`).waitFor();
   out.statusEmpty = await canvas().locator(`[data-block='${status}'] .sp-inline-preview`).innerText();
   const kind = sidebar.getByLabel("Kind", { exact: true });
-  await kind.waitFor({ timeout: 30000 });
+  await kind.waitFor();
   out.statusKind = [await kind.inputValue()];
   await kind.selectOption("live");
-  out.statusKind.push(await page.evaluate((id) => window.wp.data.select("core/block-editor").getBlockAttributes(id).kind ?? null, status));
+  out.statusKind.push((await attributes(status)).kind ?? null);
   await kind.selectOption("");
-  out.statusKind.push(await page.evaluate((id) => window.wp.data.select("core/block-editor").getBlockAttributes(id).kind ?? null, status));
+  out.statusKind.push((await attributes(status)).kind ?? null);
   // A text prop typed then cleared leaves nothing the file would write.
   const label = sidebar.getByLabel("Label", { exact: true });
   await label.fill("Shipped");
-  await canvas().locator(`[data-block='${status}'] .status`, { hasText: "Shipped" }).waitFor({ timeout: 30000 });
+  await canvas().locator(`[data-block='${status}'] .status`, { hasText: "Shipped" }).waitFor();
   await label.fill("");
-  await canvas().locator(`[data-block='${status}'] .spacepress-block-preview`).waitFor({ timeout: 30000 });
-  out.statusCleared = await page.evaluate((id) => window.wp.data.select("core/block-editor").getBlockAttributes(id).label ?? null, status);
+  await canvas().locator(`[data-block='${status}'] .spacepress-block-preview`).waitFor();
+  out.statusCleared = (await attributes(status)).label ?? null;
 
   // Plans: a list of objects and a link, edited on the canvas.
-  const plans = await page.evaluate(() => {
-    const block = window.wp.blocks.createBlock("docskind/plans", { heading: "Pick", ctaLabel: "Start", ctaHref: "/start", tiers: [{ name: "Free", price: 0 }, { name: "Pro", price: 9 }] });
-    window.wp.data.dispatch("core/block-editor").insertBlocks(block);
-    window.wp.data.dispatch("core/block-editor").selectBlock(block.clientId);
-    return block.clientId;
-  });
+  const plans = await insert("docskind/plans", { heading: "Pick", ctaLabel: "Start", ctaHref: "/start", tiers: [{ name: "Free", price: 0 }, { name: "Pro", price: 9 }] });
   const plan = (selector) => canvas().locator(`[data-block='${plans}'] ${selector}`);
-  await plan("[data-sp-edit='tiers.1.name']").waitFor({ timeout: 30000 });
+  await plan("[data-sp-edit='tiers.1.name']").waitFor();
   out.plansMarked = await plan(".sp-inline-preview").evaluate((n) => [...n.querySelectorAll("[data-sp-edit], [data-sp-edit-item], [data-sp-edit-list], [data-sp-edit-link]")].map((e) => [e.tagName.toLowerCase(), ...["data-sp-edit", "data-sp-edit-item", "data-sp-edit-list", "data-sp-edit-link"].filter((a) => e.hasAttribute(a)).map((a) => e.getAttribute(a))]));
   // The second tier's name, typed in place.
   await editText(plan("[data-sp-edit='tiers.1.name']"), "Team");
@@ -130,10 +110,10 @@ try {
   await page.keyboard.press("Escape");
   await plan("a.cta").click();
   const linkUrl = page.locator(".sp-inline-link input");
-  await linkUrl.waitFor({ timeout: 30000 });
+  await linkUrl.waitFor();
   await linkUrl.fill("/signup");
-  out.plansAttributes = await page.evaluate((id) => window.wp.data.select("core/block-editor").getBlockAttributes(id), plans);
-  await canvas().locator(`[data-block='${plans}'] [data-sp-edit='tiers.0.name']`, { hasText: "Team" }).waitFor({ timeout: 30000 });
+  out.plansAttributes = await attributes(plans);
+  await canvas().locator(`[data-block='${plans}'] [data-sp-edit='tiers.0.name']`, { hasText: "Team" }).waitFor();
   out.plansShown = await plan(".sp-inline-preview").evaluate((n) => [...n.querySelectorAll("li.tier")].map((li) => li.textContent));
 
   // Saved, the post holds the blocks as stored blocks.
@@ -141,7 +121,7 @@ try {
     window.wp.data.dispatch("core/editor").editPost({ title: "Blocks in the editor", status: "publish" });
     return window.wp.data.dispatch("core/editor").savePost();
   });
-  await page.waitForFunction(() => !window.wp.data.select("core/editor").isSavingPost() && !window.wp.data.select("core/editor").isEditedPostDirty(), null, { timeout: 30000 });
+  await page.waitForFunction(() => !window.wp.data.select("core/editor").isSavingPost() && !window.wp.data.select("core/editor").isEditedPostDirty());
   out.saved = await page.evaluate(() => window.wp.data.select("core/editor").getCurrentPostAttribute("content"));
   const link = await page.evaluate(() => window.wp.data.select("core/editor").getCurrentPostAttribute("link"));
   // The page as a visitor sees it: each block rendered by its component.

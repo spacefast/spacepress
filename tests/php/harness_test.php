@@ -47,21 +47,31 @@ if ( ( $argv[1] ?? '' ) === 'child' ) {
 
 // SP_WP_KEEP=1 keeps a suite's site on purpose; these children must clean up whatever the caller set.
 putenv( 'SP_WP_KEEP' );
+// The cases are independent (each its own site, port and report files): start them all, then check each.
+$children = array();
 foreach ( array(
 	'fatal'     => 255,
 	'exception' => 255,
 	'done'      => 0,
 ) as $case => $status ) {
-	$report = tempnam( sys_get_temp_dir(), 'spacepress-harness-' );
-	$errors = tempnam( sys_get_temp_dir(), 'spacepress-harness-' );
-	$child  = proc_open(
-		array( PHP_BINARY, '-d', 'memory_limit=512M', __FILE__, 'child', $case, $report ),
-		array(
-			1 => array( 'file', '/dev/null', 'w' ),
-			2 => array( 'file', $errors, 'w' ),
+	$report     = tempnam( sys_get_temp_dir(), 'spacepress-harness-' );
+	$errors     = tempnam( sys_get_temp_dir(), 'spacepress-harness-' );
+	$children[] = array(
+		$case,
+		$status,
+		$report,
+		$errors,
+		proc_open(
+			array( PHP_BINARY, '-d', 'memory_limit=512M', __FILE__, 'child', $case, $report ),
+			array(
+				1 => array( 'file', '/dev/null', 'w' ),
+				2 => array( 'file', $errors, 'w' ),
+			),
+			$pipes
 		),
-		$pipes
 	);
+}
+foreach ( $children as [$case, $status, $report, $errors, $child] ) {
 	$code   = proc_close( $child );
 	$site   = json_decode( (string) file_get_contents( $report ), true );
 	$stderr = (string) file_get_contents( $errors );

@@ -14,7 +14,17 @@ export async function command(args) {
   return (await execute(first, args, { cwd: repository, timeout: 600000, maxBuffer: 8 * 1024 * 1024 })).stdout.trim();
 }
 export const wp = (project, ...args) => command(['wp', '--site', project, ...args]);
-async function freePort() {
+/** The Studio CLI release whose `studio delete` removes a site's registration. */
+export const STUDIO_PACKAGE = 'wp-studio@2.7.0';
+/** Remove the Studio registration of an exact, already stopped site, keeping its files. */
+export const deleteStudioRegistration = (site, { cwd = repository } = {}) =>
+  execute('npx', ['--yes', '--package', STUDIO_PACKAGE, '--', 'studio', 'delete', '--path', site, '--no-files'], { cwd, timeout: 120000 });
+/** A new application password for `login`, as a Basic authorization header. `run` runs `spacepress wp` args. */
+export async function applicationAuthorization(run, login, name) {
+  const password = await run('user', 'application-password', 'create', login, name, '--porcelain');
+  return `Basic ${Buffer.from(`${login}:${password}`).toString('base64')}`;
+}
+export async function freePort() {
   // SP_EXAMPLE_PORT pins the WordPress port (a shared machine's assigned lane); otherwise any free one.
   if (process.env.SP_EXAMPLE_PORT) return Number(process.env.SP_EXAMPLE_PORT);
   const server = createServer();
@@ -54,7 +64,7 @@ export async function cleanup(project) {
   await command(['dev', 'stop', project]);
   const status = JSON.parse(await command(['dev', 'status', project]));
   if (status.isOnline !== false) throw new Error('Owned site is still online.');
-  await execute('npx', ['--yes', '--package', 'wp-studio@2.7.0', '--', 'studio', 'delete', '--path', site, '--no-files'], { cwd: repository, timeout: 120000 });
+  await deleteStudioRegistration(site);
   await rm(project, { recursive: true });
   return { project, site, stopped: true, registrationDeleted: true, filesDeleted: true };
 }

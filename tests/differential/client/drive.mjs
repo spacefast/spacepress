@@ -4,17 +4,16 @@
 // export, which drives actions and prints observations as JSON.
 import { register } from "node:module";
 import { pathToFileURL } from "node:url";
-import path from "node:path";
 
-const here = path.dirname(new URL(import.meta.url).pathname);
+const fakeUrl = new URL("./fake-interactivity.mjs", import.meta.url).href;
 const [storeFile, scriptFile, clientFile] = process.argv.slice(2);
 register("data:text/javascript," + encodeURIComponent(`
 export async function resolve(specifier, context, next) {
-  if (specifier === "@wordpress/interactivity") return { url: ${JSON.stringify(pathToFileURL(path.join(here, "fake-interactivity.mjs")).href)}, shortCircuit: true };
+  if (specifier === "@wordpress/interactivity") return { url: ${JSON.stringify(fakeUrl)}, shortCircuit: true };
   if (specifier === "@spacepress/client" && ${JSON.stringify(clientFile ?? null)}) return { url: ${JSON.stringify(clientFile ? pathToFileURL(clientFile).href : "")}, shortCircuit: true };
   return next(specifier, context);
 }`));
-const fake = await import(pathToFileURL(path.join(here, "fake-interactivity.mjs")).href);
+const fake = await import(fakeUrl);
 const script = await import(pathToFileURL(scriptFile).href);
 await import(pathToFileURL(storeFile).href);
 const out = await script.default(fake);

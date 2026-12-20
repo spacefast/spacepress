@@ -6,10 +6,10 @@ import { templates } from './templates.mjs';
 const root = dirname(fileURLToPath(import.meta.url));
 const manifest = JSON.parse(await readFile(join(root,'upstream.json'),'utf8'));
 // Every vendored original keeps its pinned bytes.
-for (const file of manifest.files) {
+await Promise.all(manifest.files.map(async file => {
   const actual = createHash('sha256').update(await readFile(join(root,file.file))).digest('hex');
   if (actual !== file.sha256) throw new Error(`Pinned upstream source changed: ${file.file}`);
-}
+}));
 // Only the Astro and SpacePress configuration files may differ from the pinned source.
 // Marketing retains its original package manifest so astro-iconset can discover its icon pack.
 const pinned = new Set(manifest.files.map(file => file.file));

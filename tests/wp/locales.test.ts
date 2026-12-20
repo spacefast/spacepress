@@ -6,11 +6,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { api, core, harness, http, ok, problem, qs, run, wp } from "./env.ts";
+import { api, core, harness, http, ok, problem, qs, run, wp, wpJson } from "./env.ts";
 
 /** Polylang's view of a post: [language slug, translations]. */
 function polylang(id: number): [string, Record<string, number>] {
-  return JSON.parse(wp("eval", `echo wp_json_encode([pll_get_post_language(${id}), pll_get_post_translations(${id})]);`));
+  return wpJson(`echo wp_json_encode([pll_get_post_language(${id}), pll_get_post_translations(${id})]);`);
 }
 
 const titles = (rows: { locale: string; title: string }[]) => rows.map((r) => `${r.locale}:${r.title}`);
@@ -24,7 +24,7 @@ async function pair(tag: string) {
 }
 
 test("Polylang treats localized post types as translatable and has every configured language", () => {
-  const out = JSON.parse(wp("eval", `echo wp_json_encode([pll_is_translated_post_type('sp_tours'), pll_is_translated_post_type('sp_posts'), pll_languages_list(['fields' => 'slug']), pll_default_language()]);`));
+  const out = wpJson(`echo wp_json_encode([pll_is_translated_post_type('sp_tours'), pll_is_translated_post_type('sp_posts'), pll_languages_list(['fields' => 'slug']), pll_default_language()]);`);
   assert.deepEqual(out, [true, false, ["en", "de", "fr"], "en"]);
 });
 
@@ -100,7 +100,7 @@ test("a translation linked outside the API (Polylang's +) adopts the group's syn
 
 test("a link made outside the API: adoption a hook would split is rolled back; the link stands, as for editor saves", async () => {
   const en = await ok("POST", "/tours", { as: "editor", body: { title: `Linked ${run}`, price: 7 } });
-  const out = JSON.parse(wp("eval", `
+  const out = wpJson(`
     $de = pll_insert_post(['post_type' => 'sp_tours', 'post_title' => 'Bump DE ${run}', 'post_status' => 'publish'], 'de');
     try {
       pll_save_post_translations(['en' => ${en.id}, 'de' => $de]);
@@ -108,7 +108,7 @@ test("a link made outside the API: adoption a hook would split is rolled back; t
     } catch (\\SpacePress\\HttpError $e) {
       $result = $e->status . ' ' . $e->errorCode;
     }
-    echo wp_json_encode([$result, $de]);`));
+    echo wp_json_encode([$result, $de]);`);
   // The adoption that would leave en=7, de=8 is refused and rolled back (no adopted price, no hook
   // effects); like an editor save (design-wp-parity §1.7), the link Polylang already wrote stands.
   assert.deepEqual([out[0], wp("eval", `echo get_post_meta(${out[1]}, 'sp_price', true);`)], ["409 conflict", ""]);
@@ -117,7 +117,7 @@ test("a link made outside the API: adoption a hook would split is rolled back; t
 });
 
 test("a hook failing after a translation joined leaves Polylang's group as it was", () => {
-  const out = JSON.parse(wp("eval", `
+  const out = wpJson(`
     $db = \\SpacePress\\Wp\\Plugin::instance()->db();
     $en = $db->insert('tours', ['title' => 'Rollback ${run}'], true)[0]['id'];
     try {
@@ -126,7 +126,7 @@ test("a hook failing after a translation joined leaves Polylang's group as it wa
         throw new \\RuntimeException('later failure');
       });
     } catch (\\RuntimeException $e) {}
-    echo wp_json_encode([$en, pll_get_post_translations($en)]);`));
+    echo wp_json_encode([$en, pll_get_post_translations($en)]);`);
   assert.deepEqual(out[1], { en: out[0] }, "the rolled-back join is not visible through Polylang in the same process");
 });
 
@@ -158,7 +158,7 @@ test("a write based on a group another connection changed first is refused, not 
   const { en, fr } = await pair("Race");
   // Inside one SpacePress transaction: read the group (the snapshot), let a second MySQL connection commit
   // a synced change, then write. Both a stale update and a stale join must fail with 409 conflict.
-  const out = JSON.parse(wp("eval", `
+  const out = wpJson(`
     $db = \\SpacePress\\Wp\\Plugin::instance()->db();
     $other = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
     $race = function (callable $write) use ($db, $other): string {
@@ -177,7 +177,7 @@ test("a write based on a group another connection changed first is refused, not 
     echo wp_json_encode([
       $race(fn () => $db->update('tours', ['price' => 3], ['id' => ${fr.id}])),
       $race(fn () => $db->insert('tours', ['title' => 'Race DE ${run}', 'locale' => 'de', 'translationOf' => ${en.id}])),
-    ]);`));
+    ]);`);
   assert.deepEqual(out, ["409 conflict", "409 conflict"]);
   const both = await ok("GET", "/tours" + qs({ locale: "*", where: { id: { in: [en.id, fr.id] } }, orderBy: "id" }), { as: "editor" });
   assert.deepEqual(both.map((r: any) => r.price), [5, 5], "the group stays equal at the other connection's value");
@@ -231,7 +231,7 @@ test("a core create with `locale` keeps core's own post fields and other plugins
   } });
   assert.equal(made.status, 201, JSON.stringify(made.json));
   const id = made.json.id;
-  const post = JSON.parse(wp("eval", `$p = get_post(${id}); echo wp_json_encode([(int) $p->post_author, (int) $p->menu_order, get_post_meta(${id}, 'other_plugin_note', true), pll_get_post_language(${id})]);`));
+  const post = wpJson(`$p = get_post(${id}); echo wp_json_encode([(int) $p->post_author, (int) $p->menu_order, get_post_meta(${id}, 'other_plugin_note', true), pll_get_post_language(${id})]);`);
   assert.deepEqual(post, [author, 7, "kept", "de"], "author, menu order and the other plugin's meta survive SpacePress's write");
   const asAuthor = await http("POST", `${core}/sp_tours`, { as: "author", body: { title: `Other author ${run}`, locale: "de", author: harness.users.editor.id } });
   assert.equal(asAuthor.status, 403, "an author can't create as someone else, as core checks");

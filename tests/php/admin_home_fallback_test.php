@@ -51,8 +51,7 @@ ob_start();
 require SP_ADMIN_PLUGIN_DIR . 'lib/pages/admin.php';
 $html         = (string) ob_get_clean();
 $destinations = array_column( $sp_admin_menu, 'to' );
-preg_match( '/window\.spAdmin = (\{[^\n]*\});/', $html, $matches );
-$bootstrap = json_decode( $matches[1], true, 512, JSON_THROW_ON_ERROR );
+$bootstrap = spAdminBoot( $html );
 eq( 'the homepage canvas cannot preview app code', $bootstrap['canPreviewHome'], false );
 eq(
 	'a code-owned homepage still uses styles but owns its header and homepage selection',

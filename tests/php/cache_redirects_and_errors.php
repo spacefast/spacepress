@@ -16,32 +16,16 @@ declare(strict_types=1);
 require __DIR__ . '/wp.php';
 
 function fetch_response( string $url, array $headers = array() ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$body = (string) curl_exec( $ch );
+	$r   = wpHttp( $url, headers: $headers );
+	$out = $r['headers'];
 	return array(
-		'status'   => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
+		'status'   => $r['status'],
 		'cache'    => $out['cache-control'][0] ?? null,
 		'edge'     => $out['a8c-edge-cache'][0] ?? null,
 		'expires'  => $out['expires'][0] ?? null,
 		'location' => $out['location'][0] ?? null,
 		'batcache' => isset( $out['x-test-batcache'] ) ? 'cancel' : null,
-		'body'     => $body,
+		'body'     => $r['body'],
 	);
 }
 
@@ -106,15 +90,17 @@ wp_set_current_user( 1 );
 $site->actAs( null );
 $site->startServer();
 $url          = $site->url();
-$editor_id    = $site->userId( 'chief' );
-$editor_hdr   = 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( $editor_id, time() + 3600, 'logged_in' ) );
-$summary      = static fn ( array $r ): array => array(
-	'status'   => $r['status'],
-	'cache'    => $r['cache'],
-	'edge'     => $r['edge'],
-	'expires'  => $r['expires'],
-	'location' => $r['location'],
-	'batcache' => $r['batcache'],
+$editor_hdr   = wpCookieHeader( wpLoginCookie( $site->userId( 'chief' ) ) );
+$summary      = static fn ( array $r ): array => array_diff_key( $r, array( 'body' => true ) );
+/** An error page: how it was cached, whether $marker (the layout around it) is there, and which error UI it shows. */
+$failure      = static fn ( array $r, string $key, string $marker ): array => array(
+	'status'       => $r['status'],
+	'cache'        => $r['cache'],
+	'edge'         => $r['edge'],
+	'batcache'     => $r['batcache'],
+	$key           => str_contains( $r['body'], $marker ),
+	'has_error_ui' => str_contains( $r['body'], 'Custom Error Page' ),
+	'has_fallback' => str_contains( $r['body'], 'Something went wrong.' ),
 );
 
 $guide_error        = fetch_response( "$url/guides/install/" );
@@ -166,24 +152,8 @@ $out = array(
 		'docs_200_editor' => $summary( fetch_response( "$url/docs/getting-started/", array( $editor_hdr ) ) ),
 	),
 	'errors' => array(
-		'dynamic_layout_params' => array(
-			'status'        => $guide_error['status'],
-			'cache'         => $guide_error['cache'],
-			'edge'          => $guide_error['edge'],
-			'batcache'      => $guide_error['batcache'],
-			'has_layout'    => str_contains( $guide_error['body'], 'GUIDE-LAYOUT:INSTALL' ),
-			'has_error_ui'  => str_contains( $guide_error['body'], 'Custom Error Page' ),
-			'has_fallback'  => str_contains( $guide_error['body'], 'Something went wrong.' ),
-		),
-		'crashing_nested_layout' => array(
-			'status'        => $layout_crash_error['status'],
-			'cache'         => $layout_crash_error['cache'],
-			'edge'          => $layout_crash_error['edge'],
-			'batcache'      => $layout_crash_error['batcache'],
-			'has_root'      => str_contains( $layout_crash_error['body'], 'ROOT-SHELL' ),
-			'has_error_ui'  => str_contains( $layout_crash_error['body'], 'Custom Error Page' ),
-			'has_fallback'  => str_contains( $layout_crash_error['body'], 'Something went wrong.' ),
-		),
+		'dynamic_layout_params'  => $failure( $guide_error, 'has_layout', 'GUIDE-LAYOUT:INSTALL' ),
+		'crashing_nested_layout' => $failure( $layout_crash_error, 'has_root', 'ROOT-SHELL' ),
 	),
 );
 $site->destroy();

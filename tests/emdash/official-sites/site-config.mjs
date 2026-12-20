@@ -1,6 +1,9 @@
 // Build the two section-based sites' native schemas from the same pinned declarations
 // as the frontend. blocks() and repeater() give wp-admin editable SCF layouts and rows.
 const quote = JSON.stringify;
+// What a seed's validation pattern declares: an address, or an absolute http(s) URL.
+const ADDRESS = /^\^\[\^\\s@[^\]]*\]\+@/;
+const ABSOLUTE_URL = /^\^https\?:\/\//;
 const fieldName = (name) => ({ featured_image: 'cover', content: 'body' })[name] ?? name;
 
 function fields(list, seed) {
@@ -16,11 +19,12 @@ function builder(field, seed) {
   switch (field.type) {
     // The seed's email pattern is a loose shape check that accepts "a@b.com#press"; the native
     // path validates the address itself, so a mailto: link built from it can't carry a fragment.
-    case 'string': expression = field.slug === 'email' && rules.pattern ? 'f.email()' : 'f.text()'; break;
+    case 'string': expression = ADDRESS.test(rules.pattern ?? '') ? 'f.email()' : 'f.text()'; break;
     case 'text': expression = 'f.text({ multiline: true })'; break;
     case 'url':
-      // EmDash accepts site-relative paths, fragments and mailto: links in action buttons.
-      expression = field.slug === 'url' ? 'f.url()' : 'f.text()';
+      // EmDash accepts site-relative paths, fragments and mailto: links in action buttons: only a
+      // field whose pattern requires an absolute http(s) URL becomes f.url().
+      expression = ABSOLUTE_URL.test(rules.pattern ?? '') ? 'f.url()' : 'f.text()';
       break;
     case 'boolean': expression = 'f.boolean()'; break;
     case 'image': expression = 'f.media({ accept: "image" })'; break;

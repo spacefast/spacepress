@@ -7,13 +7,8 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { api, core, harness, http, ok, problem, qs, run, sql, wp, wpTry, first } from "./env.ts";
-
-const here = dirname(fileURLToPath(import.meta.url));
-/** The binary run.sh built; honours CARGO_TARGET_DIR. */
-const spBinary = () => `${process.env.CARGO_TARGET_DIR ?? join(here, "../../target")}/debug/spacepress`;
+import { join } from "node:path";
+import { api, core, harness, http, ok, problem, qs, run, spBinary, sql, wp, wpJson, wpTry, first } from "./env.ts";
 
 const canon = (v: unknown): string => {
   if (v === null || typeof v !== "object") return JSON.stringify(v);
@@ -117,14 +112,14 @@ test("sync on WordPress", async (t) => {
   await t.test("a post created in wp-admin gains a uid before any write observer sees it", async () => {
     // A post created the way wp-admin does, in one PHP process with an onWritten observer (webhooks
     // and other features use this seam) recording the uid it receives.
-    const seen = JSON.parse(wp("eval", `
+    const seen = wpJson(`
       $seen = 'not called';
       \\SpacePress\\Wp\\Plugin::instance()->app();
       \\SpacePress\\Extensions::onWritten(function (string $op, string $c, array $row) use (&$seen) { if ($c === 'guides') { $seen = $row['uid']; } });
       wp_set_current_user(get_user_by('login', 'editor')->ID);
       $id = wp_insert_post(['post_type' => 'sp_guides', 'post_title' => 'Admin ${run}', 'post_status' => 'publish'], true);
       echo wp_json_encode([$id, $seen, get_post_meta($id, '_sp_uid', true)]);
-    `));
+    `);
     const [id, observed, stored] = seen;
     assert.match(stored, /^zr_[0-9a-f]{20}$/);
     assert.equal(observed, stored, `onWritten saw the uid for post ${id}`);
@@ -198,9 +193,9 @@ test("sync on WordPress", async (t) => {
     assert.equal((await ok("POST", "/sync/guides", { as: "editor", body: { record: edited, expect: seen.digest } })).status, "applied");
     assert.equal(stored(), gone.id, "the stored reference is untouched");
     wp("eval", `wp_untrash_post(${gone.id});`);
-    assert.equal((await pull("guides")).get(citing.uid).record.fields.writerId, gone.uid, "restoring the writer brings the reference back into view");
-    // Clearing a reference the pull can name still clears it.
     const named = (await pull("guides")).get(citing.uid);
+    assert.equal(named.record.fields.writerId, gone.uid, "restoring the writer brings the reference back into view");
+    // Clearing a reference the pull can name still clears it.
     await ok("POST", "/sync/guides", { as: "editor", body: { record: { ...named.record, fields: { ...named.record.fields, writerId: null } }, expect: named.digest } });
     assert.equal(stored(), null, "a visible reference set to null is cleared");
   });
@@ -249,7 +244,7 @@ test("sync on WordPress", async (t) => {
   await t.test("concurrent writers: a change committed after this request's snapshot is stale, and a uid is never replaced", () => {
     // Two connections, interleaved deterministically: the request reads (its REPEATABLE READ snapshot),
     // then another connection commits, then the request writes.
-    const result = JSON.parse(wp("eval", `
+    const result = wpJson(`
       $app = \\SpacePress\\Wp\\Plugin::instance()->app();
       $db = $app->db;
       $other = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
@@ -260,7 +255,7 @@ test("sync on WordPress", async (t) => {
       $record = $seen['record'];
       $record['fields']['summary'] = 'ours';
       wp_set_current_user(get_user_by('login', 'editor')->ID);
-      $viewer = new \\SpacePress\\Viewer(\\SpacePress\\Wp\\WpAuth::current(), 'wp');
+      $viewer = new \\SpacePress\\Viewer(\\SpacePress\\Wp\\WpAuth::current());
       $status = $db->transaction(function () use ($app, $db, $other, $id, $record, $seen, $viewer) {
         $db->findFirst('guides', ['where' => ['id' => $id]]);
         $other->query("UPDATE {$GLOBALS['wpdb']->posts} SET post_title = 'Theirs' WHERE ID = $id");
@@ -290,7 +285,7 @@ test("sync on WordPress", async (t) => {
       // anything (its actions run outside the transaction's reach).
       $untrashed = 0;
       add_action('untrash_post', function () use (&$untrashed) { $untrashed++; });
-      $author = new \\SpacePress\\Viewer(\\SpacePress\\Wp\\WpAuth::map(get_user_by('login', 'author')), 'wp');
+      $author = new \\SpacePress\\Viewer(\\SpacePress\\Wp\\WpAuth::map(get_user_by('login', 'author')));
       try {
         $db->transaction(fn () => $app->dispatch('POST', '/sync/guides', [], wp_json_encode(['record' => $record, 'expect' => 'absent']), $author));
         $refused = 'allowed';
@@ -306,7 +301,7 @@ test("sync on WordPress", async (t) => {
       $other->query("INSERT INTO {$GLOBALS['wpdb']->postmeta} (post_id, meta_key, meta_value) VALUES ($id, '_sp_uid', '$assigned')");
       $kept = $db->transaction(fn () => \\SpacePress\\Sync\\Module::ensureUids('guides', $stale)[0]['uid']);
       echo wp_json_encode([...$status, $title, ...$mismatch, $restore, $statusAfter, $refused, $untrashedByPush, $kept, get_post_meta($id, '_sp_uid')]);
-    `));
+    `);
     assert.deepEqual(result, [409, false, "Theirs", 409, false, 409, "trash", 403, 0, "zr_" + "e".repeat(20), ["zr_" + "e".repeat(20)]],
       "stale without an outdated current (also for a mismatched expect), their title kept, the stale restore left in the trash, an unauthorized restore refused before WordPress untrashes, their uid kept");
   });
@@ -327,7 +322,7 @@ test("sync on WordPress", async (t) => {
     const names = first("abilities").map((a: any) => a.name).filter((n: string) => n.startsWith("blog/guides-sync-")).sort();
     assert.deepEqual(names, ["blog/guides-sync-apply", "blog/guides-sync-read", "blog/guides-sync-trash"]);
     const [{ ID }] = sql(`SELECT post_id AS ID FROM wp_postmeta WHERE meta_key = '_sp_uid' AND meta_value = '${guideUid}'`);
-    const read = JSON.parse(wp("spacepress", "run", "blog/guides-sync-read", `--input=${JSON.stringify({ after: Number(ID) - 1, first: 1 })}`, "--user=editor")).data;
+    const read = first("run", "blog/guides-sync-read", `--input=${JSON.stringify({ after: Number(ID) - 1, first: 1 })}`, "--user=editor");
     assert.deepEqual(read.records, [(await pull("guides")).get(guideUid)]);
     const denied = JSON.parse(wpTry("spacepress", "run", "blog/guides-sync-read", "--input={}", "--user=author"));
     assert.ok("error" in denied, JSON.stringify(denied));
@@ -348,7 +343,8 @@ test("sync on WordPress", async (t) => {
     // Pushing back what the editor pulled, with an edit, leaves the hidden field alone.
     const pushed = await ok("POST", "/sync/guides", { as: "editor", body: { record: { ...item.record, fields: { ...item.record.fields, summary: "edited" } }, expect: item.digest } });
     assert.equal(pushed.status, "applied");
-    assert.deepEqual([row(guarded.id).summary, row(guarded.id).internal], ["edited", "admins only"]);
+    const edited = row(guarded.id);
+    assert.deepEqual([edited.summary, edited.internal], ["edited", "admins only"]);
 
     // Changing a field the editor may read but not set is refused at its pointer, and nothing is written.
     const current = (await ok("GET", "/sync/guides" + qs({ after: String(ID - 1), first: "1" }), { as: "editor" })).records[0];
@@ -357,7 +353,8 @@ test("sync on WordPress", async (t) => {
     // Naming a field the editor can't read is refused the same way.
     await problem("POST", "/sync/guides", { as: "editor", body: { record: { ...current.record, fields: { ...current.record.fields, internal: "leaked?" } }, expect: current.digest } },
       { status: 403, code: "forbidden", pointer: "/internal" });
-    assert.deepEqual([row(guarded.id).review, row(guarded.id).internal, row(guarded.id).summary], ["approved", "admins only", "edited"]);
+    const kept = row(guarded.id);
+    assert.deepEqual([kept.review, kept.internal, kept.summary], ["approved", "admins only", "edited"]);
   });
 
   await t.test("content behind field access survives an editor's title-only push", async () => {

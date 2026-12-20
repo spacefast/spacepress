@@ -71,40 +71,13 @@ $site->startServer();
 $url = $site->url();
 
 function fetch( string $url, array $headers = array() ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$body = (string) curl_exec( $ch );
-	return array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'headers' => $out,
-		'body'    => $body,
-	);
+	return wpHttp( $url, headers: $headers );
 }
 
-function x( string $html ): DOMXPath {
-	$doc = new DOMDocument();
-	$doc->loadHTML( '<?xml encoding="utf-8"?>' . $html, LIBXML_NOERROR | LIBXML_NOWARNING );
-	return new DOMXPath( $doc );
-}
 
 /** What a results page shows: count text, result titles with their paths, group headings, "more" links, pagination. */
 function seen( array $r ): array {
-	$x     = x( $r['body'] );
+	$x     = htmlXPath( $r['body'] );
 	$texts = static fn ( string $q ): array => array_map( static fn ( $n ) => trim( $n->textContent ), iterator_to_array( $x->query( $q ) ) );
 	return array(
 		'status'        => $r['status'],
@@ -126,7 +99,7 @@ $reads = static fn (): int => (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb
 $out   = array();
 // The bare form: cacheable, indexable, and the form posts nowhere but a GET with `q`.
 $home           = fetch( "$url/" );
-$hx             = x( $home['body'] );
+$hx             = htmlXPath( $home['body'] );
 $form           = $hx->query( "//form[@role='search']" )->item( 0 );
 $out['form']    = array(
 	'method' => $form?->getAttribute( 'method' ),

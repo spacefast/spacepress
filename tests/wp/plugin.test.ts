@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { api, auth as authHeader, harness, http, run, sql, wp, wpTry } from "./env.ts";
+import { api, harness, harnessSh, http, muPlugin, removeMuPlugin, run, spBinary, sql, until, wp, wpEvalFile, wpJson, wpTry } from "./env.ts";
 
 /** The runtime's system-tables marker: `<series>+<fingerprint of registered tables>`. */
 const tablesVersion = () => wp("eval", "echo \\SpacePress\\Wp\\Runtime::tablesVersion();");
@@ -17,12 +17,29 @@ const probeFile = `${probeDir}/migration.sql`;
 const probeFilter = `app = 'blog' AND SUBSTRING_INDEX(id, ':', 1) = '${probeId}'`;
 const probeLedger = () => sql(`SELECT id FROM wp_sp__migrations WHERE ${probeFilter}`).map((r) => r.id);
 
-// The binary run.sh built; honours CARGO_TARGET_DIR so parallel worktrees can share none.
-function spBinary(): string {
-  const root = fileURLToPath(new URL("../..", import.meta.url));
-  const target = process.env.CARGO_TARGET_DIR ?? `${root}/target`;
-  return `${target}/debug/spacepress`;
+/** A WP-CLI process that runs $body inside `Migrator::locked($lock)`, then holds the lock until released. */
+function holdLock(lock: string, body = "") {
+  const child = spawn(harnessSh, ["wp", "eval", `
+    \\SpacePress\\Wp\\Migrator::locked(\\SpacePress\\Wp\\Runtime::plugin()->connection(), '${lock}', static function (): void {
+      ${body}
+      fwrite(STDOUT, "held\\n"); fflush(STDOUT); fgets(STDIN);
+    });`], { stdio: ["pipe", "pipe", "pipe"] });
+  let out = "";
+  child.stdout.on("data", (c) => (out += c));
+  const exited = new Promise((resolve) => child.on("close", resolve));
+  return {
+    held: () => until("the holder", () => out.includes("held")),
+    async release() {
+      child.stdin.end("go\n");
+      await exited;
+    },
+    kill: () => child.kill(),
+  };
 }
+/** MariaDB sessions waiting in GET_LOCK (requests queued on a lock). */
+const lockWaiters = () => Number(sql("SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE INFO LIKE 'SELECT GET_LOCK%'")[0].n);
+/** A job note created as the editor over the API (its afterCreate enqueues `stamp`). */
+const jobNote = async (title: string) => (await http("POST", `${api}/job_notes`, { as: "editor", body: { title } })).json;
 
 test("activation registers the post types, field groups and options page, and creates InnoDB tables", () => {
   assert.equal(wp("plugin", "get", harness.plugin, "--field=status"), "active");
@@ -35,10 +52,10 @@ test("activation registers the post types, field groups and options page, and cr
     [["sp_authors", false, true, "sp_authors"], ["sp_events", false, true, "sp_events"], ["sp_posts", false, true, "sp_posts"]],
   );
 
-  const scf = JSON.parse(wp("eval", `echo wp_json_encode([
+  const scf = wpJson(`echo wp_json_encode([
     'groups' => array_map(fn ($g) => [$g['key'], $g['location'][0][0]['value'], array_column(acf_get_fields($g['key']), 'name', 'key')], acf_get_field_groups()),
     'pages' => array_map(fn ($p) => [$p['menu_slug'], $p['post_id'], $p['parent_slug']], array_values(acf_get_options_pages() ?: [])),
-  ]);`));
+  ]);`);
   const posts = scf.groups.find((g: any) => g[0] === "group_sp_posts");
   assert.equal(posts[1], "sp_posts");
   // Title, content and slug are core post columns, not fields; the rest are `sp_<col>` meta.
@@ -55,7 +72,7 @@ test("activation registers the post types, field groups and options page, and cr
   assert.deepEqual(sql("SELECT app, id FROM wp_sp__migrations").map((r) => [r.app, r.id]), [["blog", initialMigration]]);
 
   const manifest = JSON.parse(readFileSync(new URL(".wp-content/spacepress-manifest.json", import.meta.url), "utf8"));
-  const registry: unknown = JSON.parse(wp("eval", `
+  const registry: unknown = wpJson(`
     $plugin = \\SpacePress\\Wp\\Runtime::plugin();
     $description = $plugin->schema->describe();
     echo wp_json_encode([
@@ -69,9 +86,9 @@ test("activation registers the post types, field groups and options page, and cr
       \\SpacePress\\Wp\\Runtime::app($plugin->dir, $plugin->dir . '/other-app.php'),
       \\SpacePress\\Wp\\Runtime::plugin() === $plugin,
     ]);
-  `));
+  `);
   assert.deepEqual(registry, [true, manifest.runtime, true, manifest.plugins["action-scheduler"], manifest.plugins["mcp-adapter"], [], [], null, true]);
-  const incompatible: unknown = JSON.parse(wp("eval", `
+  const incompatible: unknown = wpJson(`
     $dir = sys_get_temp_dir() . '/spacepress-series-' . bin2hex(random_bytes(6));
     mkdir($dir . '/sp/app', 0777, true);
     $file = $dir . '/sp/app/schema.php';
@@ -83,7 +100,7 @@ test("activation registers the post types, field groups and options page, and cr
     } finally {
       unlink($file); rmdir($dir . '/sp/app'); rmdir($dir . '/sp'); rmdir($dir);
     }
-  `, "--skip-plugins=spacepress-app-blog"));
+  `, "--skip-plugins=spacepress-app-blog");
   assert.deepEqual(incompatible, [null, null, true, true]);
   const diagnosis: unknown = JSON.parse(execFileSync(spBinary(), [
     "doctor", fileURLToPath(new URL("app", import.meta.url)),
@@ -146,43 +163,26 @@ function copyUpdate(migration: string) {
   };
 }
 
-/** Blocks until `ok()` holds or a deadline passes; each turn yields to the event loop (no sleeps). */
-async function until(what: string, ok: () => boolean) {
-  const deadline = Date.now() + 30_000;
-  while (!ok()) {
-    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
-    await new Promise((r) => setImmediate(r));
-  }
-}
-
 test("concurrent first requests create each Polylang language once, and each stores its language", async () => {
   const configured = languages();
   // Another WordPress process takes the provisioning lock, then leaves the site with no languages and
   // no marker (a first install), and holds the lock while requests arrive and queue on it.
-  const holder = spawn(fileURLToPath(new URL("harness.sh", import.meta.url)), ["wp", "eval", `
-    \\SpacePress\\Wp\\Migrator::locked(\\SpacePress\\Wp\\Runtime::plugin()->connection(), 'sp_polylang_languages', static function (): void {
+  const holder = holdLock("sp_polylang_languages", `
       foreach (PLL()->model->get_languages_list() as $l) { PLL()->model->delete_language($l->term_id); }
-      delete_option('sp_polylang_languages');
-      fwrite(STDOUT, "held\\n"); fflush(STDOUT); fgets(STDIN);
-    });`], { stdio: ["pipe", "pipe", "pipe"] });
-  let out = "";
-  holder.stdout.on("data", (c) => (out += c));
-  const exited = new Promise((resolve) => holder.on("close", resolve));
+      delete_option('sp_polylang_languages');`);
   try {
-    await until("the holder", () => out.includes("held"));
+    await holder.held();
     assert.deepEqual(languages(), []);
-    const waiting = () => Number(sql("SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE INFO LIKE 'SELECT GET_LOCK%'")[0].n);
     // Localized creates, each in its own language: a request that waited holds the language list it
     // loaded before provisioning, and must still store its post's language.
     const queued = configured.map((locale: string) => http("POST", `${api}/tours`, { as: "editor", body: { title: `Queued ${locale} ${run}`, locale } }));
-    await until("every create waiting on the provisioning lock", () => waiting() >= configured.length);
+    await until("every create waiting on the provisioning lock", () => lockWaiters() >= configured.length);
     assert.deepEqual(languages(), [], "nothing was created while the lock was held");
-    holder.stdin.end("go\n");
-    await exited;
+    await holder.release();
     const created = await Promise.all(queued);
     assert.deepEqual(created.map((r) => r.status), configured.map(() => 201), JSON.stringify(created.map((r) => r.json)));
     assert.deepEqual(languages(), configured, "each language exists once");
-    const stored = JSON.parse(wp("eval", `echo wp_json_encode(array_map('pll_get_post_language', ${JSON.stringify(created.map((r) => r.json.data.id))}));`));
+    const stored = wpJson(`echo wp_json_encode(array_map('pll_get_post_language', ${JSON.stringify(created.map((r) => r.json.data.id))}));`);
     assert.deepEqual(stored, configured, "every post stored its language");
   } finally {
     holder.kill();
@@ -195,11 +195,11 @@ test("a request that loaded no languages still stores the language another reque
   // A request boots and loads Polylang's (empty) language list, then pauses at the start of init,
   // before SpacePress's provisioning check. Meanwhile another request provisions every language, so when
   // this one resumes the marker says done, and it writes a German post with the list it loaded.
-  const late = spawn(fileURLToPath(new URL("harness.sh", import.meta.url)), [
+  const late = spawn(harnessSh, [
     "wp", "--user=editor",
     `--exec=WP_CLI::add_wp_hook('init', static function () { fwrite(STDOUT, wp_json_encode(pll_languages_list(['fields' => 'slug'])) . "\\n"); fflush(STDOUT); fgets(STDIN); }, 0);`,
     "eval", `
-    $row = \\SpacePress\\Wp\\Runtime::plugin()->app()->dispatch('POST', '/tours', [], wp_json_encode(['title' => 'Late ${run}', 'locale' => 'de']), new \\SpacePress\\Viewer(\\SpacePress\\Wp\\WpAuth::current(), 'wp'));
+    $row = \\SpacePress\\Wp\\Runtime::plugin()->app()->dispatch('POST', '/tours', [], wp_json_encode(['title' => 'Late ${run}', 'locale' => 'de']), new \\SpacePress\\Viewer(\\SpacePress\\Wp\\WpAuth::current()));
     $id = (int) ($row->data['id'] ?? 0);
     echo wp_json_encode([$row->status, $id ? (pll_get_post_language($id) ?: null) : null]);`,
   ], { stdio: ["pipe", "pipe", "pipe"] });
@@ -223,7 +223,7 @@ test("while Polylang languages can't be created, SpacePress refuses writes; the 
   const configured = languages();
   // Polylang refuses every new language (a term insert failing, as a database error would).
   const mu = "spacepress-test-refuse-languages";
-  wp("eval", `wp_mkdir_p(WPMU_PLUGIN_DIR); file_put_contents(WPMU_PLUGIN_DIR . '/${mu}.php', "<?php add_filter('pre_insert_term', fn (\\$t, \\$tax) => \\$tax === 'language' ? new WP_Error('refused', 'refused') : \\$t, 10, 2);");`);
+  muPlugin(mu, "<?php add_filter('pre_insert_term', fn ($t, $tax) => $tax === 'language' ? new WP_Error('refused', 'refused') : $t, 10, 2);");
   try {
     forgetLanguages();
     const title = `Unprovisioned ${run}`;
@@ -231,7 +231,7 @@ test("while Polylang languages can't be created, SpacePress refuses writes; the 
     assert.deepEqual([refused.status, refused.json.code], [503, "unavailable"]);
     assert.deepEqual(sql(`SELECT ID FROM wp_posts WHERE post_title = '${title}'`), [], "nothing was written without its language");
   } finally {
-    wp("eval", `unlink(WPMU_PLUGIN_DIR . '/${mu}.php');`);
+    removeMuPlugin(mu);
   }
   const created = await http("POST", `${api}/tours`, { as: "editor", body: { title: `Provisioned ${run}`, locale: "fr" } });
   assert.equal(created.status, 201, JSON.stringify(created.json));
@@ -241,25 +241,18 @@ test("while Polylang languages can't be created, SpacePress refuses writes; the 
 
 test("an app updated by copying files in migrates on the first request, once, while requests queue on the lock", async () => {
   // Another WordPress process holds the app's migration lock (the runtime's own Migrator::locked).
-  const holder = spawn(fileURLToPath(new URL("harness.sh", import.meta.url)), ["wp", "eval", `
-    \\SpacePress\\Wp\\Migrator::locked(\\SpacePress\\Wp\\Runtime::plugin()->connection(), 'sp_blog_schema', static function (): void {
-      fwrite(STDOUT, "held\\n"); fflush(STDOUT); fgets(STDIN);
-    });`], { stdio: ["pipe", "pipe", "pipe"] });
-  let out = "";
-  holder.stdout.on("data", (c) => (out += c));
-  const exited = new Promise((resolve) => holder.on("close", resolve));
+  const holder = holdLock("sp_blog_schema");
   // The holder boots WordPress first: copied in before that, the update would be applied by its own init.
-  await until("the holder", () => out.includes("held"));
+  await holder.held();
   const update = copyUpdate("CREATE TABLE `{prefix}upgrade_probe` (`n` INT NOT NULL) ENGINE=InnoDB;\n--> statement-breakpoint\nINSERT INTO `{prefix}upgrade_probe` (`n`) VALUES (1);\n");
   try {
     // No activation and no wp-admin visit: anonymous API requests only. Until PHP's opcache
     // revalidates schema.php (a couple of seconds) a request still sees the old build and is served
     // straight away; keep one request in flight at a time until four are queued on the lock.
-    const waiting = () => Number(sql("SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE INFO LIKE 'SELECT GET_LOCK%'")[0].n);
     const queued: Promise<number>[] = [];
     let inFlight = 0;
     await until("four requests waiting on the migration lock", () => {
-      const blocked = waiting();
+      const blocked = lockWaiters();
       if (blocked >= 4) return true;
       if (inFlight <= blocked) {
         inFlight++;
@@ -268,8 +261,7 @@ test("an app updated by copying files in migrates on the first request, once, wh
       return false;
     });
     assert.deepEqual(probeLedger(), [], "nothing ran while the lock was held");
-    holder.stdin.end("go\n");
-    await exited;
+    await holder.release();
     assert.deepEqual(new Set(await Promise.all(queued)), new Set([200]), "every request was served, before or after the upgrade");
     assert.deepEqual(probeLedger(), [probeId]);
     assert.deepEqual(sql("SELECT n FROM wp_upgrade_probe"), [{ n: "1" }], "applied exactly once");
@@ -446,25 +438,16 @@ test("`wp spacepress migrate --mark-applied` waits for the migration lock, marks
   mkdirSync(probeDir);
   writeFileSync(probeFile, "CREATE TABLE `{prefix}upgrade_probe` (`n` INT NOT NULL) ENGINE=InnoDB;\n--> statement-breakpoint\nINSERT INTO `{prefix}upgrade_probe` (`n`) VALUES (3);\n");
   sql("CREATE TABLE wp_upgrade_probe (`n` INT NOT NULL) ENGINE=InnoDB");
-  const harnessSh = fileURLToPath(new URL("harness.sh", import.meta.url));
-  const holder = spawn(harnessSh, ["wp", "eval", `
-    \\SpacePress\\Wp\\Migrator::locked(\\SpacePress\\Wp\\Runtime::plugin()->connection(), 'sp_blog_schema', static function (): void {
-      fwrite(STDOUT, "held\\n"); fflush(STDOUT); fgets(STDIN);
-    });`], { stdio: ["pipe", "pipe", "pipe"] });
-  let held = "";
-  holder.stdout.on("data", (c) => (held += c));
-  const holderDone = new Promise((resolve) => holder.on("close", resolve));
+  const holder = holdLock("sp_blog_schema");
   try {
-    await until("the holder", () => held.includes("held"));
+    await holder.held();
     let cli = "";
     const marking = spawn(harnessSh, ["wp", "spacepress", "migrate", `--mark-applied=${probeId}:1`], { stdio: ["ignore", "pipe", "pipe"] });
     marking.stdout.on("data", (c) => (cli += c));
     const markingDone = new Promise((resolve) => marking.on("close", resolve));
-    const waiting = () => Number(sql("SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE INFO LIKE 'SELECT GET_LOCK%'")[0].n);
-    await until("the marking command waiting on the migration lock", () => waiting() >= 1);
+    await until("the marking command waiting on the migration lock", () => lockWaiters() >= 1);
     assert.deepEqual(probeLedger(), [], "nothing marked while the lock is held");
-    holder.stdin.end("go\n");
-    await holderDone;
+    await holder.release();
     await markingDone;
     assert.deepEqual(JSON.parse(cli).data.applied, [probeId], "marked statement 1, ran statement 2, finished the file");
     assert.deepEqual(sql("SELECT n FROM wp_upgrade_probe"), [{ n: "3" }]);
@@ -477,8 +460,7 @@ test("`wp spacepress migrate --mark-applied` waits for the migration lock, marks
 });
 
 /** Runs a PHP fixture from tests/wp/fixtures inside WordPress (`wp eval`) and parses its JSON output. */
-const evalFixture = (name: string) =>
-  JSON.parse(wp("eval", readFileSync(fileURLToPath(new URL(`fixtures/${name}`, import.meta.url)), "utf8").replace(/^<\?php\s*/, "")));
+const evalFixture = (name: string) => JSON.parse(wpEvalFile(new URL(`fixtures/${name}`, import.meta.url)));
 
 test("a statement that committed without its marker keeps failing until the operator marks it", () => {
   // Nothing guesses that an existing object is the right one: `wp spacepress migrate --mark-applied` is the
@@ -511,7 +493,7 @@ test("two apps' uninstallers run in one request, remove only derived capabilitie
 
 test("a job falling due while the app is deactivated keeps its delivery and runs once the app is back", async () => {
   // jobNotes' afterCreate enqueues `stamp`; deactivate the app before Action Scheduler runs it.
-  const note = await (await fetch(`${api}/job_notes`, { method: "POST", headers: { ...authHeader("editor"), "content-type": "application/json" }, body: JSON.stringify({ title: `away ${run}` }) })).json();
+  const note = await jobNote(`away ${run}`);
   const [job] = sql(`SELECT id FROM wp_sp__jobs WHERE job = 'stamp' AND JSON_VALUE(input, '$.noteId') = ${note.data.id}`);
   const deliveries = () => sql(`SELECT a.status AS s, g.slug AS g FROM wp_actionscheduler_actions a JOIN wp_actionscheduler_groups g USING (group_id) WHERE a.hook = 'sp_job' AND a.args = '{"id":"${job.id}"}' ORDER BY a.action_id`).map((r) => `${r.g}:${r.s}`);
   wp("plugin", "deactivate", harness.plugin);
@@ -528,7 +510,7 @@ test("a job falling due while the app is deactivated keeps its delivery and runs
 });
 
 test("a cancelled job's delivery isn't kept while the app is away", async () => {
-  const note = await (await fetch(`${api}/job_notes`, { method: "POST", headers: { ...authHeader("editor"), "content-type": "application/json" }, body: JSON.stringify({ title: `cancelled ${run}` }) })).json();
+  const note = await jobNote(`cancelled ${run}`);
   const [job] = sql(`SELECT id FROM wp_sp__jobs WHERE job = 'stamp' AND JSON_VALUE(input, '$.noteId') = ${note.data.id}`);
   wp("spacepress", "jobs", "cancel", job.id);
   wp("plugin", "deactivate", harness.plugin);
@@ -542,7 +524,7 @@ test("a cancelled job's delivery isn't kept while the app is away", async () => 
 });
 
 test("if the job's state can't be read while the app is away, the action fails instead of completing", async () => {
-  const note = await (await fetch(`${api}/job_notes`, { method: "POST", headers: { ...authHeader("editor"), "content-type": "application/json" }, body: JSON.stringify({ title: `unreadable ${run}` }) })).json();
+  const note = await jobNote(`unreadable ${run}`);
   const [job] = sql(`SELECT id FROM wp_sp__jobs WHERE job = 'stamp' AND JSON_VALUE(input, '$.noteId') = ${note.data.id}`);
   wp("plugin", "deactivate", harness.plugin);
   sql("RENAME TABLE wp_sp__jobs TO wp_sp__jobs_away");
@@ -558,7 +540,7 @@ test("if the job's state can't be read while the app is away, the action fails i
 });
 
 test("if the delivery can't be kept while the app is away, the action fails visibly instead of completing", async () => {
-  const note = await (await fetch(`${api}/job_notes`, { method: "POST", headers: { ...authHeader("editor"), "content-type": "application/json" }, body: JSON.stringify({ title: `refused ${run}` }) })).json();
+  const note = await jobNote(`refused ${run}`);
   const [job] = sql(`SELECT id FROM wp_sp__jobs WHERE job = 'stamp' AND JSON_VALUE(input, '$.noteId') = ${note.data.id}`);
   const statuses = () => sql(`SELECT status FROM wp_actionscheduler_actions WHERE hook = 'sp_job' AND args = '{"id":"${job.id}"}' ORDER BY action_id`).map((r) => r.status);
   wp("plugin", "deactivate", harness.plugin);
@@ -566,11 +548,11 @@ test("if the delivery can't be kept while the app is away, the action fails visi
     // Action Scheduler refuses the replacement (its pre_as_schedule_single_action filter returns 0),
     // via a must-use plugin for just this run.
     const mu = "spacepress-test-refuse-schedule";
-    wp("eval", `wp_mkdir_p(WPMU_PLUGIN_DIR); file_put_contents(WPMU_PLUGIN_DIR . '/${mu}.php', "<?php add_filter('pre_as_schedule_single_action', fn () => 0);");`);
+    muPlugin(mu, "<?php add_filter('pre_as_schedule_single_action', fn () => 0);");
     try {
       wp("action-scheduler", "run", "--hooks=sp_job");
     } finally {
-      wp("eval", `@unlink(WPMU_PLUGIN_DIR . '/${mu}.php');`);
+      removeMuPlugin(mu);
     }
     assert.deepEqual(statuses(), ["failed"], "recorded as failed, not complete");
     assert.deepEqual(sql(`SELECT state FROM wp_sp__jobs WHERE id = '${job.id}'`).map((r) => r.state), ["pending"]);
@@ -608,10 +590,10 @@ test("a runtime update whose system tables fail refuses SpacePress until they ap
 
 test("collection capabilities come from the access rules, not from roles", () => {
   // posts: create "author", update editor-or-own, delete "editor"; vault (lane R fixture): admin only.
-  const can = JSON.parse(wp("eval", `echo wp_json_encode(array_map(fn ($u) => [
+  const can = wpJson(`echo wp_json_encode(array_map(fn ($u) => [
     user_can($u, 'create_sp_posts'), user_can($u, 'edit_sp_posts'), user_can($u, 'delete_others_sp_posts'), user_can($u, 'edit_others_sp_posts'),
     user_can($u, 'create_sp_vault'), user_can($u, 'edit_sp_vault'),
-  ], ['admin' => get_user_by('login', 'admin'), 'editor' => get_user_by('login', 'editor'), 'author' => get_user_by('login', 'author'), 'subscriber' => get_user_by('login', 'subscriber')]));`));
+  ], ['admin' => get_user_by('login', 'admin'), 'editor' => get_user_by('login', 'editor'), 'author' => get_user_by('login', 'author'), 'subscriber' => get_user_by('login', 'subscriber')]));`);
   assert.deepEqual(can, {
     // edit_others needs an update rule that covers every row; editing one's own is edit_sp_posts.
     admin: [true, true, true, true, true, true],
@@ -619,12 +601,12 @@ test("collection capabilities come from the access rules, not from roles", () =>
     author: [true, true, false, false, false, false],
     subscriber: [false, true, false, false, false, false],
   });
-  const roleCaps = JSON.parse(wp("eval", `echo wp_json_encode(array_values(array_filter(array_keys(get_role('author')->capabilities), fn ($c) => str_ends_with($c, 'sp_posts'))));`));
+  const roleCaps = wpJson(`echo wp_json_encode(array_values(array_filter(array_keys(get_role('author')->capabilities), fn ($c) => str_ends_with($c, 'sp_posts'))));`);
   assert.deepEqual(roleCaps, [], "no role carries a SpacePress capability");
 });
 
 test("runtime registrations extend system tables and every generated SCF field", () => {
-  const result = JSON.parse(wp("eval", `
+  const result = wpJson(`
     $plugin = \\SpacePress\\Wp\\Plugin::instance();
     \\SpacePress\\SystemTables::register('seam', [
       'CREATE TABLE IF NOT EXISTS {prefix}sp__seam (id bigint PRIMARY KEY, value text NOT NULL) ENGINE=InnoDB'
@@ -650,7 +632,7 @@ test("runtime registrations extend system tables and every generated SCF field",
       ])
     ]);
     $plugin->connection()->run('DROP TABLE wp_sp__seam');
-  `));
+  `);
   assert.deepEqual(result, [[{ value: "preserved" }], [
     "excerpt:text:sibling", "metaTitle:text:sibling", "image:media:sibling",
     "heading:text:sibling", "siteTitle:text:sibling", "href:url:sibling",
@@ -663,7 +645,7 @@ test("runtime registrations extend system tables and every generated SCF field",
   `));
   assert.deepEqual(flags, { data: [["work"], { once: true, state: "pending" }] });
 
-  const stream: unknown = JSON.parse(wp("eval", `
+  const stream: unknown = wpJson(`
     $app = \\SpacePress\\Wp\\Plugin::instance()->app();
     \\SpacePress\\Extensions::route('download-proof', static function (): \\SpacePress\\Response {
       \\SpacePress\\Extensions::afterCommit(static fn () => update_option('sp_stream_committed', 'committed', false));
@@ -678,22 +660,22 @@ test("runtime registrations extend system tables and every generated SCF field",
     $out = ob_get_clean();
     echo wp_json_encode([$status, $headers['Content-Type'], $headers['Content-Disposition'], $body instanceof Closure, $out]);
     delete_option('sp_stream_committed');
-  `));
+  `);
   assert.deepEqual(stream, [200, "application/octet-stream", 'attachment; filename="proof.bin"', true, "file\0bytes:committed"]);
 });
 
 test("the pinned Polylang has the language model SpacePress calls, as real methods", () => {
   // PLL()->model->languages (WP_Syntex\Polylang\Model\Languages): get, add, update_default, public.
-  const seen = JSON.parse(wp("eval", `
+  const seen = wpJson(`
     $l = PLL()->model->languages;
-    echo wp_json_encode(array_map(fn ($m) => method_exists($l, $m) ? [(new ReflectionMethod($l, $m))->isPublic(), (new ReflectionMethod($l, $m))->getNumberOfRequiredParameters()] : null, ['get' => 'get', 'add' => 'add', 'update_default' => 'update_default']));`));
+    echo wp_json_encode(array_map(fn ($m) => method_exists($l, $m) ? [(new ReflectionMethod($l, $m))->isPublic(), (new ReflectionMethod($l, $m))->getNumberOfRequiredParameters()] : null, ['get' => 'get', 'add' => 'add', 'update_default' => 'update_default']));`);
   assert.deepEqual(seen, { get: [true, 1], add: [true, 1], update_default: [true, 1] });
 });
 
 test("a Polylang without the language model SpacePress calls is a platform problem, not a fatal", () => {
   // SpacePress calls PLL()->model->languages (Polylang 3.7+); the older PLL()->model->get_language() names
   // answer only through Polylang's compatibility forwarder. A Polylang that has neither form:
-  const seen = JSON.parse(wp("eval", `
+  const seen = wpJson(`
     $model = PLL()->model;
     $saved = $model->languages;
     $before = \\SpacePress\\Wp\\Platform::problems(true);
@@ -705,7 +687,7 @@ test("a Polylang without the language model SpacePress calls is a platform probl
     } finally {
       $model->languages = $saved;
     }
-    echo wp_json_encode([$before, $after, $refused, \\SpacePress\\Wp\\Polylang::hasLanguageModel()]);`));
+    echo wp_json_encode([$before, $after, $refused, \\SpacePress\\Wp\\Polylang::hasLanguageModel()]);`);
   assert.deepEqual(seen[0], [], "the pinned Polylang has it");
   assert.equal(seen[1].length, 1, JSON.stringify(seen[1]));
   assert.match(seen[1][0], /^polylang 3\.9\+ with PLL\(\)->model->languages is required \(found 3\.9[^)]*\)$/);

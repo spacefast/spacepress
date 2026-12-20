@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
-use SpacePress\Identity\{Plugin, Security, Mfa};
+use SpacePress\Identity\{Plugin, Security};
 $tag   = bin2hex( random_bytes( 5 ) );
 $uid   = Plugin::$accounts->emailLogin( 'native-' . $tag . '@example.test' );
 $alias = 'alias-' . $tag . '@example.test';
@@ -13,10 +13,7 @@ $user->set_role( 'editor' );
 $authenticated = wp_authenticate( strtoupper( $alias ), $password );
 if ( ! $authenticated instanceof WP_User || $authenticated->ID !== $uid || $authenticated->roles !== array( 'editor' ) ) {
 	throw new RuntimeException( 'Native secondary-email password did not preserve account/roles' );}
-$mfa   = new Mfa( Plugin::$db, Plugin::$security );
-$setup = $mfa->setup( $uid, 'Native test' );
-$otp   = \SpacePress\Identity\Vendor\OTPHP\TOTP::createFromSecret( $setup['secret'] );
-$mfa->verify( $uid, $otp->now(), true );
+enroll_totp( $uid, 'Native test' );
 $blocked = wp_authenticate( $alias, $password );
 if ( ! is_wp_error( $blocked ) || $blocked->get_error_code() !== 'identity_mfa_required' ) {
 	throw new RuntimeException( 'Native secondary-email login bypassed MFA' );}
@@ -61,13 +58,7 @@ $db = Plugin::$db;
 $db->run( 'START TRANSACTION' );
 $db->row( "SELECT option_value FROM {$db->wp->options} WHERE option_name=%s FOR UPDATE", $inventory );
 $worker   = worker( 'password-inventory-worker.php', array() );
-$thread   = (int) trim( fgets( $worker[1][1] ) );
-$deadline = microtime( true ) + 10;
-while ( ! str_contains( (string) ( $db->row( "SELECT INFO FROM information_schema.PROCESSLIST WHERE ID=%d AND COMMAND='Query'", $thread )['INFO'] ?? '' ), $db->wp->options ) ) {
-	if ( microtime( true ) > $deadline ) {
-		throw new RuntimeException( 'Inventory worker never waited on the progress row lock' );
-	}
-}
+await_lock_wait( $worker, $db->wp->options, 'Inventory worker never waited on the progress row lock' );
 echo "PASS concurrent inventory worker waits on the progress row lock\n";
 do_action( 'sp_identity_password_inventory' );
 $committed = get_option( $inventory );

@@ -194,13 +194,14 @@ function choose(id) {
   document.getElementById("spacepress-pantry-name")?.focus();
 }
 
+// The records and the collection of the screen's section.
+const sectionRows = () =>
+  section === "items" ? items : section === "locations" ? locations : shopping;
+const sectionCollection = () =>
+  section === "shopping" ? client.shoppingList : client[section];
+
 function editorForm() {
-  const records =
-    section === "items"
-      ? items
-      : section === "locations"
-        ? locations
-        : shopping;
+  const records = sectionRows();
   const record = records.find((row) => row.id === editing);
   if (section === "shopping" && !record) {
     content.append(
@@ -325,8 +326,7 @@ function editorForm() {
       });
     } else if (section === "locations") values.kind = data.get("kind");
     else values.done = data.has("done");
-    const collection =
-      section === "shopping" ? client.shoppingList : client[section];
+    const collection = sectionCollection();
     const patch = record
       ? Object.fromEntries(
           Object.entries(values).filter(
@@ -359,9 +359,7 @@ function deleteRow(row) {
         ? " Items will keep their stock and have no location."
         : " The item and its stock will stay.";
   if (!window.confirm(`Delete “${row.name}”?${consequence}`)) return;
-  const collection =
-    section === "shopping" ? client.shoppingList : client[section];
-  void mutate(() => collection.delete(row.id), "Record deleted.");
+  void mutate(() => sectionCollection().delete(row.id), "Record deleted.");
 }
 
 function list() {
@@ -385,12 +383,11 @@ function list() {
   }
   head.append(header);
   const body = node("tbody");
-  const records =
-    section === "items"
-      ? items
-      : section === "locations"
-        ? locations
-        : shopping;
+  const records = sectionRows();
+  const locationName = new Map(locations.map((place) => [place.id, place.name]));
+  const itemsAt = new Map();
+  for (const item of items)
+    itemsAt.set(item.locationId, (itemsAt.get(item.locationId) ?? 0) + 1);
   for (const row of records) {
     const tr = node("tr");
     tr.dataset.recordId = String(row.id);
@@ -399,8 +396,7 @@ function list() {
         ? [
             row.name,
             `${row.quantity} ${row.unit}${row.quantity <= row.lowStockAt ? " — Low stock" : ""}`,
-            locations.find((place) => place.id === row.locationId)?.name ??
-              "No location",
+            locationName.get(row.locationId) ?? "No location",
             [
               row.brand,
               row.opened ? "Opened" : "Unopened",
@@ -414,7 +410,7 @@ function list() {
           ? [
               row.name,
               row.kind,
-              String(items.filter((item) => item.locationId === row.id).length),
+              String(itemsAt.get(row.id) ?? 0),
             ]
           : [
               row.name,

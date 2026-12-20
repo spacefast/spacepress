@@ -48,7 +48,9 @@ function facade( string $method, string $path, mixed $body = null, ?string $as =
 
 		return array( $code, $json['data'] ?? $json );
 	} catch ( \SpacePress\HttpError | \SpacePress\JsError $e ) {
-		return array( \SpacePress\App::problem( $e )['status'], \SpacePress\App::problem( $e ) );
+		$problem = \SpacePress\App::problem( $e );
+
+		return array( $problem['status'], $problem );
 	} finally {
 		wp_set_current_user( 0 );
 	}
@@ -249,7 +251,7 @@ eq( 'writers cannot open an editor’s staged changes', facade( 'GET', $path, nu
 eq( 'writers cannot replace an editor’s staged changes', facade( 'PATCH', $path, array( 'title' => 'No', '_rev' => $held['_rev'] ), 'writer' )[0], 404 );
 
 // A post as the WordPress editor writes one, with the app's field as its post meta.
-wp_set_current_user( $wp->userId( 'ed' ) );
+$wp->actAs( 'ed' );
 $hello = wp_insert_post(
 	array(
 		'post_type'    => 'post',
@@ -263,7 +265,7 @@ $hello = wp_insert_post(
 );
 check( 'wp_insert_post writes a post', is_int( $hello ) && $hello > 0, $hello );
 update_post_meta( $hello, 'sp_minutes', '4' );
-wp_set_current_user( 0 );
+$wp->actAs( null );
 
 $row = $db->findFirst( 'posts', array( 'where' => array( 'id' => $hello ) ) );
 check(
@@ -323,7 +325,7 @@ check( 'core keeps revisions of the edit', count( wp_get_post_revisions( $apiId 
 check( 'a field rule still applies', 422 === $s, array( $s, $p ) );
 
 // Core's own REST route for posts answers through SpacePress's controller, as the block editor uses it.
-wp_set_current_user( $wp->userId( 'alice' ) );
+$wp->actAs( 'alice' );
 $request = new WP_REST_Request( 'POST', "/wp/v2/posts/$apiId" );
 $request->set_body_params(
 	array(
@@ -332,7 +334,7 @@ $request->set_body_params(
 	)
 );
 $response = rest_do_request( $request );
-wp_set_current_user( 0 );
+$wp->actAs( null );
 check(
 	'core\'s /wp/v2/posts writes the app\'s field',
 	$response->get_status() === 200 && get_post_meta( $apiId, 'sp_minutes', true ) === '5'
@@ -342,7 +344,7 @@ check(
 
 // Comments: open on posts, through core's comment API.
 check( 'comments are open on a post', comments_open( $hello ), get_post( $hello )->comment_status );
-wp_set_current_user( $wp->userId( 'sub' ) );
+$wp->actAs( 'sub' );
 $request = new WP_REST_Request( 'POST', '/wp/v2/comments' );
 $request->set_body_params(
 	array(
@@ -351,7 +353,7 @@ $request->set_body_params(
 	)
 );
 $response = rest_do_request( $request );
-wp_set_current_user( 0 );
+$wp->actAs( null );
 check( 'a signed-in reader comments on a post (core\'s comments route)', $response->get_status() === 201, array( $response->get_status(), $response->get_data() ) );
 check(
 	'the comment is core\'s',
@@ -405,9 +407,9 @@ $private = wp_insert_post(
 	),
 	true
 );
-wp_set_current_user( $wp->userId( 'bob' ) );
+$wp->actAs( 'bob' );
 check( 'read_post on another author\'s draft and private post stays core\'s answer', ! current_user_can( 'read_post', $draftId ) && ! current_user_can( 'read_post', $private ), null );
-wp_set_current_user( 0 );
+$wp->actAs( null );
 check( 'a visitor has no read_post on a draft', ! current_user_can( 'read_post', $draftId ), null );
 $response = rest_do_request( new WP_REST_Request( 'GET', "/wp/v2/posts/$private" ) );
 check( 'a visitor can\'t read a private post on core\'s route', $response->get_status() !== 200, $response->get_status() );
@@ -470,7 +472,7 @@ $bound = static function ( int $id, string $key, array $context = array(), array
 	$block   = parse_blocks( '<!-- wp:paragraph ' . wp_json_encode( $attrs ) . ' --><p>Fallback</p><!-- /wp:paragraph -->' )[0];
 	return wp_strip_all_tags( ( new WP_Block( $block, $context + array( 'postId' => $id, 'postType' => get_post_type( $id ) ) ) )->render() );
 };
-wp_set_current_user( $wp->userId( 'alice' ) );
+$wp->actAs( 'alice' );
 $edit_field = static function ( string $key, string $value ) use ( $apiId ): int {
 	$request = new WP_REST_Request( 'POST', "/wp/v2/posts/$apiId" );
 	$request->set_body_params( array( 'meta' => array( $key => $value ) ) );
@@ -502,7 +504,7 @@ eq( 'the catalogue includes no hidden fields or values', $fields['post'], array(
 	'minutes' => array( 'label' => 'minutes', 'type' => 'integer', 'writable' => false ),
 ) );
 update_post_meta( $apiId, 'sp_minutes', '7' );
-wp_set_current_user( 0 );
+$wp->actAs( null );
 eq( 'an anonymous visitor sees escaped text', $bound( $apiId, 'tagline' ), 'New &amp; &lt;b&gt;literal&lt;/b&gt;' );
 eq( 'a write-restricted field is readable', $bound( $apiId, 'imprint' ), 'Imprint' );
 eq( 'a hidden field uses the fallback', $bound( $apiId, 'internal' ), 'Fallback' );
@@ -510,9 +512,9 @@ eq( 'an integer scalar field binds cleanly', $bound( $apiId, 'minutes' ), '7' );
 eq( 'a non-scalar media field uses the fallback', $bound( $apiId, 'cover' ), 'Fallback' );
 eq( 'the context must match the type', $bound( $apiId, 'tagline', array( 'postType' => 'sp_notes' ) ), 'Fallback' );
 eq( 'query-loop records are outside current-post bindings', $bound( $apiId, 'tagline', array( 'queryId' => 0 ) ), 'Fallback' );
-wp_set_current_user( $wp->userId( 'ed' ) );
+$wp->actAs( 'ed' );
 eq( 'an authorized viewer sees the field', $bound( $apiId, 'internal' ), 'Restricted' );
-wp_set_current_user( 0 );
+$wp->actAs( null );
 $filtered = wp_insert_post( array( 'post_status' => 'publish', 'post_title' => 'Hidden by app' ) );
 foreach ( array( $draftId, $locked, $private, $filtered ) as $unreadable ) {
 	update_post_meta( $unreadable, 'sp_tagline', 'Not public' );

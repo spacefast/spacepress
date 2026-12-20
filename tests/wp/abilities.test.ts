@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { api, auth, harness, http, ok, run, wp, wpTry, first, type Role } from "./env.ts";
+import { connectMcp } from "./mcp.ts";
 
 type Who = Role | "anonymous";
 const here = dirname(fileURLToPath(import.meta.url));
@@ -252,39 +253,8 @@ test("an MCP write forbidden to a subscriber over REST is forbidden as a tool ca
   assert.equal((await ok("GET", `/posts/${postId}`, { as: "editor" })).id, postId);
 });
 
-/** Streamable HTTP, protocol 2025-11-25: initialize → session id → requests on that session. */
-class McpClient {
-  private id = 0;
-  private headers: Record<string, string>;
-  readonly server: any;
-  private constructor(headers: Record<string, string>, server: any) {
-    this.headers = headers;
-    this.server = server;
-  }
-  static readonly url = `${harness.url}/wp-json/mcp/spacepress-blog`;
-
-  static async connect(who: Role): Promise<McpClient> {
-    const headers = { ...auth(who), "content-type": "application/json", accept: "application/json, text/event-stream" };
-    const res = await fetch(McpClient.url, { method: "POST", headers, body: JSON.stringify({
-      jsonrpc: "2.0", id: 0, method: "initialize",
-      params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "spacepress-tests", version: "1" } },
-    }) });
-    const body = await res.json();
-    assert.equal(res.status, 200, JSON.stringify(body));
-    const session = res.headers.get("mcp-session-id");
-    assert.ok(session, "initialize returns an Mcp-Session-Id");
-    const client = new McpClient({ ...headers, "mcp-session-id": session, "mcp-protocol-version": body.result.protocolVersion }, body.result);
-    await fetch(McpClient.url, { method: "POST", headers: client.headers, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) });
-    return client;
-  }
-
-  async call(method: string, params?: unknown): Promise<any> {
-    const res = await fetch(McpClient.url, { method: "POST", headers: this.headers, body: JSON.stringify({ jsonrpc: "2.0", id: ++this.id, method, params }) });
-    const body = await res.json();
-    assert.ok("result" in body, `${method}: ${JSON.stringify(body)}`);
-    return body.result;
-  }
-}
+/** The blog's MCP server as `who`. */
+const McpClient = { connect: (who: Role) => connectMcp(`${harness.url}/wp-json/mcp/spacepress-blog`, auth(who)) };
 
 // Actions as Abilities (spec §3a): annotations from the action's options, the output schema from the
 // handler's TypeScript return type, run through core's own /run route.

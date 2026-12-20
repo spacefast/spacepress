@@ -88,9 +88,10 @@ foreach ( array( 'site', 'locales', 'media', 'files', 'auth', 'jobs', 'webhooks'
 	eq( "v3 $key passes through", $phase2->$key(), $phase2_raw[ $key ] );
 }
 eq( 'v3 nested column metadata passes through', $phase2->collection( 'posts' ), $phase2_raw['collections']['posts'] );
+$described = $phase2->describe();
 eq(
 	'v3 describes field rules without function names',
-	$phase2->describe()['collections']['authors']['columns']['email']['access'],
+	$described['collections']['authors']['columns']['email']['access'],
 	array(
 		'read'   => 'editor',
 		'create' => 'anyone',
@@ -99,14 +100,13 @@ eq(
 );
 eq(
 	'v3 describes safe file metadata',
-	$phase2->describe()['files']['decks'],
+	$described['files']['decks'],
 	array(
 		'accept'   => array( 'application/pdf', 'image/*' ),
 		'maxBytes' => 20000000,
 	)
 );
-eq( 'v3 self summary', $phase2->describe()['collections']['members']['access']['read'], 'self' );
-$described = $phase2->describe();
+eq( 'v3 self summary', $described['collections']['members']['access']['read'], 'self' );
 eq(
 	'/_schema lists every entry; `agents: false` is carried for the agent surfaces to read (§7.1)',
 	array(
@@ -127,7 +127,8 @@ eq(
 	)
 );
 
-$described = json_encode( $schema->describe() );
+$schemaDescribed = $schema->describe();
+$described       = json_encode( $schemaDescribed );
 check(
 	'describe hides function names, hooks and wp identifiers',
 	! str_contains( $described, '__' ) && ! str_contains( $described, 'hooks' ) && ! str_contains( $described, 'postType' ) && ! str_contains( $described, 'handler' ),
@@ -135,7 +136,7 @@ check(
 );
 eq(
 	'describe summarises access',
-	array( $schema->describe()['collections']['posts']['access'], $schema->describe()['actions']['publishedCount']['access'] ),
+	array( $schemaDescribed['collections']['posts']['access'], $schemaDescribed['actions']['publishedCount']['access'] ),
 	array(
 		array(
 			'read'    => 'rule',

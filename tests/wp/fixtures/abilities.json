@@ -10619,6 +10619,100 @@
     }
   },
   {
+    "name": "blog/posts-read-markdown",
+    "label": "Read posts as Markdown",
+    "description": "Read one posts row of the Blog app as lossless Markdown+JSX, with visible fields and YAML frontmatter. Pass id or slug, and staged: true to read the staged version.",
+    "category": "blog",
+    "input_schema": {
+      "type": "object",
+      "default": [],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "staged": {
+          "type": "boolean"
+        },
+        "slug": {
+          "type": "string"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "id",
+        "format",
+        "lossless",
+        "fields",
+        "content",
+        "document"
+      ],
+      "properties": {
+        "id": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "slug": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "_rev": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "markdown"
+          ]
+        },
+        "lossless": {
+          "type": "boolean"
+        },
+        "fields": {
+          "type": "object"
+        },
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "document": {
+          "type": "string"
+        }
+      }
+    },
+    "meta": {
+      "public": true,
+      "show_in_rest": true,
+      "mcp": {
+        "public": true
+      },
+      "annotations": {
+        "readonly": true,
+        "idempotent": true
+      },
+      "spacepress": {
+        "collection": "posts",
+        "op": "read-markdown"
+      }
+    }
+  },
+  {
     "name": "blog/posts-create",
     "label": "Create in posts",
     "description": "Create one posts row in the Blog app; the input is the row.",
@@ -12326,6 +12420,522 @@
       "spacepress": {
         "collection": "posts",
         "op": "stage"
+      }
+    }
+  },
+  {
+    "name": "blog/posts-stage-markdown",
+    "label": "Stage a Markdown change to posts",
+    "description": "Stage a Markdown+JSX change to one posts row of the Blog app for review. Send the _rev of the version you read and updated Markdown+JSX content (with optional title, fields, or full YAML frontmatter document). Live content stays unchanged until promoted.",
+    "category": "blog",
+    "input_schema": {
+      "type": "object",
+      "default": [],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "content": {
+          "type": "string"
+        },
+        "document": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "slug": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "maxLength": 200
+            },
+            "body": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "excerpt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 300
+            },
+            "cover": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "news",
+                  "guide",
+                  "release"
+                ]
+              },
+              "uniqueItems": true
+            },
+            "authorId": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "seo": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "metaTitle": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 70
+                },
+                "metaDescription": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 160
+                },
+                "noindex": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "gallery": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "image": {
+                    "type": "integer"
+                  },
+                  "caption": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 120
+                  }
+                },
+                "required": [
+                  "image"
+                ]
+              },
+              "maxItems": 12
+            },
+            "sections": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "object",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "layout": {
+                        "type": "string",
+                        "enum": [
+                          "hero"
+                        ]
+                      },
+                      "heading": {
+                        "type": "string",
+                        "maxLength": 80
+                      },
+                      "image": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "layout",
+                      "heading"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "layout": {
+                        "type": "string",
+                        "enum": [
+                          "quote"
+                        ]
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "cite": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "maxLength": 80
+                      }
+                    },
+                    "required": [
+                      "layout",
+                      "text"
+                    ]
+                  }
+                ]
+              }
+            },
+            "createdAt": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "updatedAt": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "draft",
+                "published",
+                "scheduled"
+              ]
+            },
+            "publishedAt": {
+              "type": [
+                "string",
+                "integer",
+                "null"
+              ]
+            }
+          }
+        },
+        "title": {
+          "type": "string"
+        },
+        "_rev": {
+          "type": "string"
+        },
+        "takeover": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "_rev"
+      ]
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "id",
+        "row",
+        "fields",
+        "format",
+        "lossless",
+        "document"
+      ],
+      "properties": {
+        "row": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "slug": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 200
+            },
+            "body": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "excerpt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 300
+            },
+            "cover": {
+              "type": [
+                "integer",
+                "object",
+                "null"
+              ]
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "news",
+                  "guide",
+                  "release"
+                ]
+              },
+              "uniqueItems": true
+            },
+            "authorId": {
+              "type": [
+                "integer",
+                "string",
+                "object",
+                "null"
+              ]
+            },
+            "seo": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "metaTitle": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 70
+                },
+                "metaDescription": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 160
+                },
+                "noindex": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "gallery": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "image": {
+                    "type": [
+                      "integer",
+                      "object"
+                    ]
+                  },
+                  "caption": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 120
+                  }
+                }
+              },
+              "maxItems": 12
+            },
+            "sections": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "object",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "layout": {
+                        "type": "string",
+                        "enum": [
+                          "hero"
+                        ]
+                      },
+                      "heading": {
+                        "type": "string",
+                        "maxLength": 80
+                      },
+                      "image": {
+                        "type": [
+                          "integer",
+                          "object",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "layout"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "layout": {
+                        "type": "string",
+                        "enum": [
+                          "quote"
+                        ]
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "cite": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "maxLength": 80
+                      }
+                    },
+                    "required": [
+                      "layout"
+                    ]
+                  }
+                ]
+              }
+            },
+            "createdAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "updatedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "draft",
+                "published",
+                "scheduled"
+              ]
+            },
+            "publishedAt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "author": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "deletedAt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "deletedBy": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "_rev": {
+              "type": "string"
+            }
+          }
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": "integer"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "promoteAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "by": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "id": {
+              "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            }
+          }
+        },
+        "_rev": {
+          "type": "string"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "markdown"
+          ]
+        },
+        "lossless": {
+          "type": "boolean"
+        },
+        "document": {
+          "type": "string"
+        }
+      }
+    },
+    "meta": {
+      "public": true,
+      "show_in_rest": true,
+      "mcp": {
+        "public": true
+      },
+      "annotations": [],
+      "spacepress": {
+        "collection": "posts",
+        "op": "stage-markdown"
       }
     }
   },

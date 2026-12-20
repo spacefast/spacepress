@@ -3,7 +3,8 @@
 // ledger: owners read and edit their own rows; payroll: anyone reads, salary admin-only).
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { api, core, harness, http, ok, run, sql, wp, first } from "./env.ts";
+import { api, auth, core, harness, http, muPlugin, ok, qs, removeMuPlugin, run, sql, wp, wpJson, first } from "./env.ts";
+import { wpLoginCookies } from "./login.ts";
 
 let vaultId: number;
 let mine: number;
@@ -30,7 +31,7 @@ test("reads answer the read rule: denied, filtered, or whole", async () => {
   // A filtering rule: the author's list holds her row only, and the other row is 404 as on /wp-json/spacepress/v1.
   const listed = await http("GET", `${core}/sp_ledger?per_page=100&search=${run}`, { as: "author" });
   assert.deepEqual([ids(listed), listed.type.startsWith("application/json")], [[mine], true]);
-  assert.equal(Number((await fetch(`${core}/sp_ledger?search=${run}`, { headers: { Authorization: "Basic " + btoa(`author:${harness.users.author.appPassword}`) } })).headers.get("x-wp-total")), 1, "the total counts only her rows");
+  assert.equal(Number((await fetch(`${core}/sp_ledger?search=${run}`, { headers: auth("author") })).headers.get("x-wp-total")), 1, "the total counts only her rows");
   assert.equal((await http("GET", `${core}/sp_ledger/${theirs}`, { as: "author" })).status, 404);
   assert.deepEqual(ids(await http("GET", `${core}/sp_ledger?per_page=100&search=${run}`, { as: "editor" })), [mine, theirs]);
 });
@@ -98,7 +99,7 @@ test("hidden fields need an explicit update rule, including nested fields", asyn
 
   // A second Db shares WordPress storage but owns different field policy. Both its read and write
   // must use that schema, then restore the booted app's Db even when the operation throws.
-  const scoped = JSON.parse(wp("eval", `
+  const scoped = wpJson(`
     $app = \\SpacePress\\Wp\\Plugin::instance()->db();
     \\SpacePress\\Db::setInstance($app);
     $spec = $app->schema()->collection('payroll');
@@ -112,8 +113,8 @@ test("hidden fields need an explicit update rule, including nested fields", asyn
       'secondary_global' => ['fields' => ['name' => ['type' => 'text', 'default' => ['fn' => 'secondary_scope_default']]], 'access' => $settings['access'], 'wp' => ['postId' => 'sp_secondary_global', 'fieldKeyPrefix' => 'field_sp_secondary_global_']],
     ]]);
     $store = \\SpacePress\\Wp\\CompositeStore::create($schema, \\SpacePress\\Wp\\Plugin::instance()->connection());
-    $db = new \\SpacePress\\Db($store, $schema, $app->media(), 'wp');
-    $viewer = new \\SpacePress\\Viewer(['id' => 1, 'name' => 'Editor', 'role' => 'editor'], 'wp');
+    $db = new \\SpacePress\\Db($store, $schema, $app->media());
+    $viewer = new \\SpacePress\\Viewer(['id' => 1, 'name' => 'Editor', 'role' => 'editor']);
     $row = $db->findFirst('payroll', ['where' => ['id' => ${id}]], $viewer);
     try { $db->update('payroll', ['title' => 'overwritten'], ['id' => ${id}], true, $viewer); }
     catch (\\SpacePress\\HttpError $error) { $status = $error->status; }
@@ -126,15 +127,15 @@ test("hidden fields need an explicit update rule, including nested fields", asyn
     $global = $db->globalGet('secondary_global', $viewer);
     $settings = $db->globalUpdate('settings', ['postsPerPage' => 12], $viewer);
     echo wp_json_encode([array_key_exists('title', $row), $status ?? null, \\SpacePress\\db() === $app, $permissions, $captured['id'], count($revisions) > 0, $global['name'], $settings['postsPerPage']]);
-  `));
+  `);
   assert.deepEqual(scoped, [false, 403, true, [true, null], id, true, "secondary", 12]);
-  const coreScoped = JSON.parse(wp("eval", `
+  const coreScoped = wpJson(`
     wp_set_current_user(${harness.users.editor.id});
     $app = \\SpacePress\\Wp\\Plugin::instance()->db();
     $spec = $app->schema()->collection('payroll');
     unset($spec['columns']['salary']['access']);
     $schema = new \\SpacePress\\Schema(['collections' => ['payroll' => $spec]]);
-    $other = new \\SpacePress\\Db($app->store(), $schema, $app->media(), 'wp');
+    $other = new \\SpacePress\\Db($app->store(), $schema, $app->media());
     $result = [];
     try {
       $other->transaction(static function () use ($other, &$result) {
@@ -151,12 +152,12 @@ test("hidden fields need an explicit update rule, including nested fields", asyn
       });
     } catch (\\SpacePress\\HttpError) {}
     echo wp_json_encode($result);
-  `));
+  `);
   assert.deepEqual(coreScoped, [false, 403, true], "the plugin retains its own policy inside another Db's transaction");
   assert.equal((await ok("GET", `/payroll/${id}`, { as: "admin" })).salary, "secret");
-  const deferred = JSON.parse(wp("eval", `
+  const deferred = wpJson(`
     $app = \\SpacePress\\Wp\\Plugin::instance()->db();
-    $other = new \\SpacePress\\Db($app->store(), new \\SpacePress\\Schema(['collections' => []]), $app->media(), 'wp');
+    $other = new \\SpacePress\\Db($app->store(), new \\SpacePress\\Schema(['collections' => []]), $app->media());
     $committed = [];
     $other->transaction(function () use ($app, &$committed) {
       $app->transaction(function () use (&$committed) {
@@ -166,12 +167,12 @@ test("hidden fields need an explicit update rule, including nested fields", asyn
       });
     });
     echo wp_json_encode([$committed, \\SpacePress\\db() === $app]);
-  `));
+  `);
   assert.deepEqual(deferred, [[true], true], "deferred callbacks retain the registering Db across a shared transaction");
 
-  const referenceScope = JSON.parse(wp("eval", `
+  const referenceScope = wpJson(`
     $db = \\SpacePress\\Wp\\Plugin::instance()->db();
-    $viewer = new \\SpacePress\\Viewer(['id' => ${harness.users.editor.id}, 'name' => 'Editor', 'role' => 'editor'], 'wp');
+    $viewer = new \\SpacePress\\Viewer(['id' => ${harness.users.editor.id}, 'name' => 'Editor', 'role' => 'editor']);
     $target = $db->insert('oracle_rows', ['title' => 'Extension target', 'ownerId' => $viewer->user['id']], true)[0];
     \\SpacePress\\Extensions::beforeRead(static function (string $collection, array &$opts, ?\\SpacePress\\Viewer $viewer): void {
       if ($collection === 'oracle_rows' && ($viewer?->user['role'] ?? null) === 'editor') {
@@ -181,16 +182,16 @@ test("hidden fields need an explicit update rule, including nested fields", asyn
     try { $db->insert('oracle_refs', ['title' => 'Extension reference', 'rowId' => $target['id']], false, $viewer); }
     catch (\\SpacePress\\HttpError $error) { $status = $error->status; $code = $error->errorCode; }
     echo wp_json_encode([$status ?? null, $code ?? null, $db->findMany('oracle_refs', ['where' => ['title' => 'Extension reference']])]);
-  `));
+  `);
   assert.deepEqual(referenceScope, [409, "reference_violation", []], "reference checks retain the viewer for query extensions and persist no hidden link");
 
-  const constraintScope = JSON.parse(wp("eval", `
+  const constraintScope = wpJson(`
     $app = \\SpacePress\\Wp\\Plugin::instance()->db();
     $specs = array_intersect_key($app->schema()->collections(), array_flip(['oracle_rows']));
     foreach ($specs as &$spec) { $spec['access']['read'] = ['allow' => true]; }
     unset($spec);
-    $db = new \\SpacePress\\Db($app->store(), new \\SpacePress\\Schema(['collections' => $specs]), $app->media(), 'wp');
-    $viewer = new \\SpacePress\\Viewer(['id' => ${harness.users.editor.id}, 'name' => 'Editor', 'role' => 'editor'], 'wp');
+    $db = new \\SpacePress\\Db($app->store(), new \\SpacePress\\Schema(['collections' => $specs]), $app->media());
+    $viewer = new \\SpacePress\\Viewer(['id' => ${harness.users.editor.id}, 'name' => 'Editor', 'role' => 'editor']);
     $code = 'extension-' . bin2hex(random_bytes(8));
     $hidden = $db->insert('oracle_rows', ['title' => $code, 'code' => $code], true)[0];
     \\SpacePress\\Extensions::beforeRead(static function (string $collection, array &$opts, ?\\SpacePress\\Viewer $viewer): void {
@@ -207,16 +208,16 @@ test("hidden fields need an explicit update rule, including nested fields", asyn
     catch (\\SpacePress\\HttpError $error) { $result[] = [$error->status, $error->errorCode]; }
     $result[] = count($db->findMany('oracle_rows', ['where' => ['title' => $code . '-probe']]));
     echo wp_json_encode($result);
-  `));
+  `);
 
 
-  const transformScope = JSON.parse(wp("eval", `
+  const transformScope = wpJson(`
     $app = \\SpacePress\\Wp\\Plugin::instance()->db();
     $specs = array_intersect_key($app->schema()->collections(), array_flip(['oracle_rows', 'oracle_refs', 'oracle_sync']));
     foreach ($specs as &$spec) { $spec['access']['read'] = ['allow' => true]; }
     unset($spec);
-    $db = new \\SpacePress\\Db($app->store(), new \\SpacePress\\Schema(['collections' => $specs]), $app->media(), 'wp');
-    $viewer = new \\SpacePress\\Viewer(['id' => ${harness.users.editor.id}, 'name' => 'Editor', 'role' => 'editor'], 'wp');
+    $db = new \\SpacePress\\Db($app->store(), new \\SpacePress\\Schema(['collections' => $specs]), $app->media());
+    $viewer = new \\SpacePress\\Viewer(['id' => ${harness.users.editor.id}, 'name' => 'Editor', 'role' => 'editor']);
     $code = 'transform-' . bin2hex(random_bytes(8));
     $hidden = $db->insert('oracle_rows', ['title' => $code, 'code' => $code], true)[0];
     $visible = $db->insert('oracle_rows', ['title' => $code . '-visible', 'code' => $code . '-visible', 'publicBadge' => random_int(1000000, 9000000)], true)[0];
@@ -238,7 +239,7 @@ test("hidden fields need an explicit update rule, including nested fields", asyn
     $db->insert('oracle_refs', ['title' => $code . '-visible', 'rowId' => $visible['id']], false, $viewer);
     $result[] = count($db->findMany('oracle_refs', ['where' => ['title' => $code . '-visible']]));
     echo wp_json_encode($result);
-  `));
+  `);
   assert.deepEqual(transformScope, [[403, "forbidden"], [403, "forbidden"], [409, "reference_violation"], [409, "reference_violation"], [], 1],
     "read transforms cannot disclose hidden competitors or accept hidden reference targets; visible references still work");
   assert.deepEqual(constraintScope, [
@@ -252,20 +253,18 @@ test("hidden fields need an explicit update rule, including nested fields", asyn
 // before it commits, whichever path made it. `gated` (lanes/rest.ts): only an admin may set level
 // "locked"; `notes.sealed` is admin-only.
 
+/** One wp-admin sign-in per role, reused: no test here signs a session out. */
+const sessions = new Map<string, Promise<string>>();
+
 /** A wp-admin session for $role: cookies, as the browser holds them after signing in. */
 async function adminSession(role: "editor" | "author" | "admin") {
-  // post_type defaults to gated; callers may name another.
-  const res = await fetch(`${harness.url}/wp-login.php`, {
-    method: "POST", redirect: "manual",
-    headers: { "content-type": "application/x-www-form-urlencoded", cookie: "wordpress_test_cookie=WP%20Cookie%20check" },
-    body: new URLSearchParams({ log: role, pwd: `spacepress-test-${role}`, testcookie: "1" }),
-  });
-  const cookie = res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  if (!sessions.has(role)) sessions.set(role, wpLoginCookies(harness.url, role, `spacepress-test-${role}`));
+  const cookie = await sessions.get(role)!;
   const get = (path: string) => fetch(`${harness.url}/wp-admin/${path}`, { headers: { cookie }, redirect: "manual" });
   const post = (path: string, fields: Record<string, string>) => fetch(`${harness.url}/wp-admin/${path}`, {
     method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields), redirect: "manual",
   });
-  /** Submit post.php's classic edit form for $id with these fields, as the browser posts it. */
+  /** Submit post.php's classic edit form for $id with these fields, as the browser posts it (post_type sp_gated unless the fields name another). */
   const save = async (id: number, fields: Record<string, string>) => {
     const html = await (await get(`post.php?post=${id}&action=edit&classic-editor`)).text();
     const hidden = (name: string) => html.match(new RegExp(`name=["']${name.replace(/[[\]]/g, "\\$&")}["'][^>]*value=["']([^"']*)`))?.[1] ?? "";
@@ -460,7 +459,7 @@ test("wp-admin's list search doesn't read content hidden from the viewer", async
 test("wp-admin's revision diffs leave out fields hidden from the viewer", async () => {
   const id = first("insert", "payroll", JSON.stringify({ title: `Diff ${run}`, salary: "1k" }))[0].id;
   first("update", "payroll", JSON.stringify({ id }), JSON.stringify({ salary: "2k", title: `Diff ${run} v2` }));
-  const [older, newer] = JSON.parse(wp("eval", `echo wp_json_encode(array_keys(wp_get_post_revisions(${id}, ['order' => 'ASC'])));`));
+  const [older, newer] = wpJson(`echo wp_json_encode(array_keys(wp_get_post_revisions(${id}, ['order' => 'ASC'])));`);
   // The revisions screen loads its diffs through admin-ajax, the request SCF adds its field rows to.
   const diffs = async (role: "editor" | "admin") => {
     const session = await adminSession(role);
@@ -479,7 +478,7 @@ test("wp-admin's revision diffs leave out fields hidden from the viewer", async 
 test("restoring a hidden group is refused independently of whether its saved value matches", async () => {
   const id = first("insert", "gated", JSON.stringify({ title: `Restore ${run}`, notes: { open: "old", sealed: "secret" } }))[0].id;
   first("update", "gated", JSON.stringify({ id }), JSON.stringify({ title: `Restore ${run} v2`, notes: { open: "new", sealed: "secret" } }));
-  const [revision] = JSON.parse(wp("eval", `echo wp_json_encode(array_keys(wp_get_post_revisions(${id}, ['order' => 'ASC'])));`));
+  const [revision] = wpJson(`echo wp_json_encode(array_keys(wp_get_post_revisions(${id}, ['order' => 'ASC'])));`);
   const editor = await adminSession("editor");
   const html = await (await editor.get(`revision.php?revision=${revision}`)).text();
   const match = html.match(/"restoreUrl":("[^"]*")/);
@@ -501,7 +500,7 @@ test("autosaving one's own draft returns it without the fields hidden from the a
 
 test("a REST save inside an open transaction that fails after writing aborts the transaction", () => {
   const id = first("insert", "payroll", JSON.stringify({ title: `Nested ${run}` }))[0].id;
-  const out = JSON.parse(wp("eval", `
+  const out = wpJson(`
     add_action('rest_api_init', static fn () => register_rest_field('sp_payroll', 'zfail', ['update_callback' => static fn () => new WP_Error('nope', 'refused late', ['status' => 400]), 'schema' => ['type' => 'string']]));
     wp_set_current_user(get_user_by('login', 'editor')->ID);
     $request = new WP_REST_Request('POST', '/wp/v2/sp_payroll/${id}');
@@ -512,7 +511,7 @@ test("a REST save inside an open transaction that fails after writing aborts the
     } catch (Throwable $e) { $caught = $e->getMessage(); }
     clean_post_cache(${id});
     echo wp_json_encode([$caught, get_post(${id})->post_title]);
-  `));
+  `);
   assert.deepEqual(out, ["refused late", `Nested ${run}`]);
 });
 
@@ -529,7 +528,7 @@ test("a save interrupted before SpacePress's after hooks run commits nothing", (
 });
 
 test("protected visibility is batched and cached before core pagination", () => {
-  const result: unknown = JSON.parse(wp("eval", `
+  const result: unknown = wpJson(`
     $db = \\SpacePress\\Wp\\Plugin::instance()->db();
     wp_set_current_user(0);
     $anon = new \\SpacePress\\Viewer(null);
@@ -548,7 +547,7 @@ test("protected visibility is batched and cached before core pagination", () => 
       $queries = $wpdb->num_queries - $before;
       wp_cache_flush();
       \\SpacePress\\Wp\\CoreAccess::flush();
-      $editor = new \\SpacePress\\Viewer(['id' => ${harness.users.editor.id}, 'name' => 'Editor', 'role' => 'editor'], 'wp');
+      $editor = new \\SpacePress\\Viewer(['id' => ${harness.users.editor.id}, 'name' => 'Editor', 'role' => 'editor']);
       $failLookup = static fn ($sql) => preg_match('/^\\s*SELECT\\b/i', $sql) && str_contains($sql, $wpdb->posts)
         ? 'SELECT * FROM sp_missing_post_storage' : $sql;
       add_filter('query', $failLookup);
@@ -602,7 +601,7 @@ test("protected visibility is batched and cached before core pagination", () => 
     } finally {
       foreach ($ids as $id) { wp_delete_post($id, true); }
     }
-  `));
+  `);
   assert.deepEqual(result, [true, true, 200, true, 1, 404, 200, true, true, null, true,
     ['hidden', [503, 'storage_unavailable']], [null, true], [true, true, true]]);
 });
@@ -660,7 +659,7 @@ test("a many-ref writes and reads its join table over /sp/v1 and through a core 
   assert.equal(created.status, 201, JSON.stringify(created.json));
   const id = created.json.data.id;
   assert.deepEqual(created.json.data.mentors, [b, a], "ids in write order");
-  const loaded = await http("GET", `${api}/oracle_kids?where=${encodeURIComponent(JSON.stringify({ mentors: { has: a } }))}&with=mentors`, { as: "editor" });
+  const loaded = await http("GET", `${api}/oracle_kids` + qs({ where: { mentors: { has: a } }, with: "mentors" }), { as: "editor" });
   assert.deepEqual(loaded.json.data.map((k: any) => [k.id, k.mentors.map((m: any) => m.title)]), [[id, [`Mentor B ${run}`, `Mentor A ${run}`]]]);
   const missing = await http("PATCH", `${api}/oracle_kids/${id}`, { as: "editor", body: { mentors: [a, 999999999] } });
   assert.deepEqual([missing.status, missing.json.code, missing.json.pointer], [409, "reference_violation", "/mentors/1"]);
@@ -687,7 +686,7 @@ test("a many-ref writes and reads its join table over /sp/v1 and through a core 
 
 test("a core update of a SpacePress post sets its featured image and its terms, as core's update does", async () => {
   // A taxonomy and thumbnails on a SpacePress post type, as a theme or plugin adds them.
-  wp("eval", `wp_mkdir_p(WPMU_PLUGIN_DIR); file_put_contents(WPMU_PLUGIN_DIR . '/spacepress-test-jot-terms.php', base64_decode('${Buffer.from("<?php\nadd_action('init', function () { register_taxonomy('sp_test_mood', 'sp_jottings', ['show_in_rest' => true, 'rest_base' => 'moods']); add_post_type_support('sp_jottings', 'thumbnail'); }, 20);\n").toString("base64")}'));`);
+  muPlugin("spacepress-test-jot-terms", "<?php\nadd_action('init', function () { register_taxonomy('sp_test_mood', 'sp_jottings', ['show_in_rest' => true, 'rest_base' => 'moods']); add_post_type_support('sp_jottings', 'thumbnail'); }, 20);\n");
   try {
     const id = first("insert", "jottings", JSON.stringify({ title: `Termed ${run}`, status: "published" }))[0].id;
     const term = Number(wp("term", "create", "sp_test_mood", `Calm ${run}`, "--porcelain"));
@@ -699,7 +698,7 @@ test("a core update of a SpacePress post sets its featured image and its terms, 
     const cleared = await http("POST", `${core}/sp_jottings/${id}`, { as: "editor", body: { featured_media: 0, moods: [] } });
     assert.deepEqual([cleared.status, cleared.json.featured_media, cleared.json.moods], [200, 0, []]);
   } finally {
-    wp("eval", "@unlink(WPMU_PLUGIN_DIR . '/spacepress-test-jot-terms.php');");
+    removeMuPlugin("spacepress-test-jot-terms");
   }
 });
 
@@ -730,7 +729,7 @@ test("a taxonomy's terms over /sp/v1 and core's term route, assigned by an edito
   assert.equal(kid.status, 201, JSON.stringify(kid.json));
   const id = kid.json.data.id;
   assert.deepEqual(kid.json.data.oracleTopics, [c.id, p.id]);
-  const found = await http("GET", `${api}/oracle_kids?where=${encodeURIComponent(JSON.stringify({ oracleTopics: { has: p.id } }))}&with=oracleTopics`, { as: "editor" });
+  const found = await http("GET", `${api}/oracle_kids` + qs({ where: { oracleTopics: { has: p.id } }, with: "oracleTopics" }), { as: "editor" });
   assert.deepEqual(found.json.data.map((k: any) => [k.id, k.oracleTopics.map((t: any) => t.name)]), [[id, [`Child ${run}`, `Topic ${run}`]]]);
   const reverse = await http("GET", `${api}/oracle_topics/${p.id}?with=oracleKids`);
   assert.deepEqual(reverse.json.data.oracleKids.map((k: any) => k.id), [id]);

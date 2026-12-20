@@ -13,6 +13,7 @@ declare(strict_types=1);
  */
 
 require __DIR__ . '/../../runtime/SpacePress/bootstrap.php';
+require __DIR__ . '/harness.php';
 
 use SpacePress\Js;
 use SpacePress\JsError;
@@ -1943,10 +1944,12 @@ const out = [];
 const run = (f) => { try { out.push(T(f())); } catch (e) { out.push({ $err: e.name }); } };
 JS;
 $js      = $prelude . "\n" . implode( "\n", array_map( fn ( $c ) => "run(() => ({$c[0]}));", $cases ) ) . "\nprocess.stdout.write(JSON.stringify(out));\n";
-$file    = tempnam( sys_get_temp_dir(), 'spacepress-parity-' ) . '.js';
+$base    = tempnam( sys_get_temp_dir(), 'spacepress-parity-' );
+$file    = "$base.js";
 file_put_contents( $file, $js );
 $raw = shell_exec( 'TZ=UTC ' . escapeshellarg( $node ) . ' ' . escapeshellarg( $file ) . ' 2>&1' );
 unlink( $file );
+unlink( $base );
 $expected = json_decode( (string) $raw, true );
 if ( ! is_array( $expected ) || count( $expected ) !== count( $cases ) ) {
 	fwrite( STDERR, "node did not produce one result per case:\n$raw\n" );
@@ -2279,14 +2282,16 @@ $deviations = array_merge(
 	)
 );
 
-$passed = 0;
-$failed = 0;
-foreach ( $deviations as [$label, $php, $want] ) {
+/** What a PHP call gives: its value, or the JS error name it throws. */
+$outcome = static function ( callable $f ): mixed {
 	try {
-		$got = $php();
+		return $f();
 	} catch ( JsError $e ) {
-		$got = array( '$err' => $e->jsName );
+		return array( '$err' => $e->jsName );
 	}
+};
+foreach ( $deviations as [$label, $php, $want] ) {
+	$got = $outcome( $php );
 	if ( $got === $want ) {
 		++$passed;
 	} else {
@@ -2295,11 +2300,7 @@ foreach ( $deviations as [$label, $php, $want] ) {
 	}
 }
 foreach ( $cases as $i => [$jsExpr, $php] ) {
-	try {
-		$actual = $php();
-	} catch ( JsError $e ) {
-		$actual = array( '$err' => $e->jsName );
-	}
+	$actual = $outcome( $php );
 	$exp    = $expected[ $i ];
 	$reason = is_array( $exp ) && isset( $exp['$err'] )
 		? ( $actual === $exp ? null : "expected throw {$exp['$err']}, got " . json_encode( $actual, JSON_PARTIAL_OUTPUT_ON_ERROR ) )
@@ -2311,5 +2312,4 @@ foreach ( $cases as $i => [$jsExpr, $php] ) {
 		echo "FAIL  $jsExpr\n      $reason\n";
 	}
 }
-echo "js_parity: $passed passed, $failed failed\n";
-exit( 0 === $failed ? 0 : 1 );
+finish( 'js_parity' );

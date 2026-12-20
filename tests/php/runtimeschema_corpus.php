@@ -21,16 +21,17 @@ $corpus = json_decode( (string) file_get_contents( __DIR__ . '/../runtime-schema
 // `$kinds` is the build's schema.php: every change is checked against it and the state so far.
 $kinds = require __DIR__ . '/../runtime-schema/base.schema.php';
 $empty = Loader::EMPTY;
-$add   = static fn ( string $kind, string $field, mixed $definition ): array => array(
+$set   = static fn ( array ...$changes ): array => array(
 	'format'  => Loader::FORMAT,
-	'changes' => array(
-		array(
-			'op'         => 'addField',
-			'kind'       => $kind,
-			'field'      => $field,
-			'definition' => $definition,
-		),
-	),
+	'changes' => $changes,
+);
+$add   = static fn ( string $kind, string $field, mixed $definition ): array => $set(
+	array(
+		'op'         => 'addField',
+		'kind'       => $kind,
+		'field'      => $field,
+		'definition' => $definition,
+	)
 );
 
 eq( 'the corpus is in the format this runtime reads', $corpus['format'], Loader::FORMAT );
@@ -61,15 +62,12 @@ $accepted = $refused = 0;
 foreach ( $corpus['kinds'] as $case ) {
 	$name   = $case['name'];
 	$key    = 'addGlobal' === $case['op'] ? 'global' : 'kind';
-	$change = array(
-		'format'  => Loader::FORMAT,
-		'changes' => array(
-			array(
-				'op'         => $case['op'],
-				$key         => $case['name_'],
-				'definition' => $case['definition'],
-			),
-		),
+	$change = $set(
+		array(
+			'op'         => $case['op'],
+			$key         => $case['name_'],
+			'definition' => $case['definition'],
+		)
 	);
 	try {
 		$resolved = Changes::resolve( $kinds, $empty, $change );
@@ -78,15 +76,12 @@ foreach ( $corpus['kinds'] as $case ) {
 		$again = Changes::resolve(
 			$kinds,
 			$empty,
-			array(
-				'format'  => Loader::FORMAT,
-				'changes' => array(
-					array(
-						'op'         => $case['op'],
-						$key         => $case['name_'],
-						'definition' => $resolved['changes'][0]['definition'],
-					),
-				),
+			$set(
+				array(
+					'op'         => $case['op'],
+					$key         => $case['name_'],
+					'definition' => $resolved['changes'][0]['definition'],
+				)
 			)
 		);
 		eq( "$name: a stored kind is accepted unchanged", $again['changes'][0]['definition'], $resolved['changes'][0]['definition'] );
@@ -120,10 +115,7 @@ foreach ( $lock['added']['globals'] as $name => $definition ) {
 $added  = Changes::resolve(
 	$kinds,
 	$empty,
-	array(
-		'format'  => Loader::FORMAT,
-		'changes' => $changes,
-	)
+	$set( ...$changes )
 );
 $merged = Loader::apply(
 	$kinds,
@@ -154,13 +146,14 @@ eq(
 );
 
 // ---------------------------------------------------------------- the change set itself
-$verdict = static function ( mixed $changeSet, array $kinds, ?array $state = null ) use ( $empty ): string {
+/** 'accept', or the refusal as "status code pointer" (with $diagnostic, the code with its diagnostic). */
+$verdict = static function ( mixed $changeSet, array $kinds, ?array $state = null, ?array $references = null, array $declared = array(), bool $diagnostic = false ) use ( $empty ): string {
 	try {
-		Changes::resolve( $kinds, $state ?? $empty, $changeSet );
+		Changes::resolve( $kinds, $state ?? $empty, $changeSet, $references, $declared );
 
 		return 'accept';
 	} catch ( Refused $e ) {
-		return "$e->status $e->errorCode $e->pointer";
+		return "$e->status " . ( $diagnostic ? $e->verdict() : $e->errorCode ) . " $e->pointer";
 	}
 };
 $text    = array( 'type' => 'text' );
@@ -178,10 +171,7 @@ eq(
 eq(
 	'a change set with no changes is refused',
 	$verdict(
-		array(
-			'format'  => 1,
-			'changes' => array(),
-		),
+		$set(),
 		$kinds
 	),
 	'422 schema_format /changes'
@@ -208,17 +198,14 @@ eq(
 eq(
 	'a change with another key is refused',
 	$verdict(
-		array(
-			'format'  => 1,
-			'changes' => array(
-				array(
-					'op'         => 'addField',
-					'kind'       => 'articles',
-					'field'      => 'a',
-					'definition' => $text,
-					'was'        => 'b',
-				),
-			),
+		$set(
+			array(
+				'op'         => 'addField',
+				'kind'       => 'articles',
+				'field'      => 'a',
+				'definition' => $text,
+				'was'        => 'b',
+			)
 		),
 		$kinds
 	),
@@ -228,37 +215,31 @@ foreach ( array( 'renameField', 'changeField', 'retypeField', 'renameCollection'
 	eq(
 		"$op is build-only",
 		$verdict(
-			array(
-				'format'  => 1,
-				'changes' => array(
-					array(
-						'op'    => $op,
-						'kind'  => 'articles',
-						'field' => 'rating',
-					),
-				),
+			$set(
+				array(
+					'op'    => $op,
+					'kind'  => 'articles',
+					'field' => 'rating',
+				)
 			),
 			$kinds
 		),
 		'422 schema_build_only /changes/0/op'
 	);
 }
-$two = array(
-	'format'  => 1,
-	'changes' => array(
-		array(
-			'op'         => 'addField',
-			'kind'       => 'articles',
-			'field'      => 'subtitle',
-			'definition' => $text,
-		),
-		array(
-			'op'         => 'addField',
-			'kind'       => 'articles',
-			'field'      => 'subtitle',
-			'definition' => $text,
-		),
+$two = $set(
+	array(
+		'op'         => 'addField',
+		'kind'       => 'articles',
+		'field'      => 'subtitle',
+		'definition' => $text,
 	),
+	array(
+		'op'         => 'addField',
+		'kind'       => 'articles',
+		'field'      => 'subtitle',
+		'definition' => $text,
+	)
 );
 eq( 'one change set can\'t add a name twice', $verdict( $two, $kinds ), '422 schema_invalid /changes/1/field' );
 $stateWith = Changes::fold(
@@ -329,10 +310,6 @@ eq(
 );
 
 // ---------------------------------------------------------------- labels and presentation
-$set      = static fn ( array ...$changes ): array => array(
-	'format'  => Loader::FORMAT,
-	'changes' => $changes,
-);
 $labelled = Changes::resolve(
 	$kinds,
 	$empty,
@@ -572,31 +549,16 @@ $noCode      = array(
 );
 $promoHidden = Changes::resolve( $promoBuild, $promoState, $removeField( 'articles', 'promo' ), $noCode )['state'];
 check( 'a field the build declares and no code names is hidden', ! isset( Loader::apply( $promoBuild, $promoHidden, $noCode )['collections']['articles']['columns']['promo'] ) );
-try {
-	Changes::resolve( $promoBuild, $promoHidden, $add( 'articles', 'promo_name', array( 'type' => 'integer' ) ), $noCode );
-	$hiddenVerdict = 'accept';
-} catch ( Refused $e ) {
-	$hiddenVerdict = "$e->status $e->errorCode $e->pointer";
-}
-eq( 'and a new field can\'t store under its sub-fields\' keys, which the build will read again', $hiddenVerdict, '422 schema_invalid /changes/0/field' );
-$declaredGroup = static function ( array $changeSet ) use ( $kinds, $empty ): string {
-	try {
-		Changes::resolve(
-			$kinds,
-			$empty,
-			$changeSet,
-			null,
-			array(
-				'collections' => array( 'articles' => array( 'promo' => 'group' ) ),
-				'globals'     => array( 'site' => array( 'links' => 'repeater' ) ),
-			)
-		);
-
-		return 'accept';
-	} catch ( Refused $e ) {
-		return "$e->status {$e->verdict()} $e->pointer";
-	}
-};
+eq( 'and a new field can\'t store under its sub-fields\' keys, which the build will read again', $verdict( $add( 'articles', 'promo_name', array( 'type' => 'integer' ) ), $promoBuild, $promoHidden, $noCode ), '422 schema_invalid /changes/0/field' );
+$declaredGroup = static fn ( array $changeSet ): string => $verdict(
+	$changeSet,
+	$kinds,
+	declared: array(
+		'collections' => array( 'articles' => array( 'promo' => 'group' ) ),
+		'globals'     => array( 'site' => array( 'links' => 'repeater' ) ),
+	),
+	diagnostic: true
+);
 eq(
 	'nor under the keys of a group or repeater an earlier build on the site declared',
 	array(
@@ -750,15 +712,7 @@ $declared    = array(
 	'collections' => array( 'events' => array( 'starts' => 'text' ) ),
 	'globals'     => array( 'banner' => array( 'text' => 'integer' ) ),
 );
-$verdictWith = static function ( array $changeSet ) use ( $kinds, $empty, $declared ): string {
-	try {
-		Changes::resolve( $kinds, $empty, $changeSet, null, $declared );
-
-		return 'accept';
-	} catch ( Refused $e ) {
-		return "$e->status {$e->verdict()} $e->pointer";
-	}
-};
+$verdictWith = static fn ( array $changeSet ): string => $verdict( $changeSet, $kinds, declared: $declared, diagnostic: true );
 eq(
 	'a collection added at runtime keeps the stored types an earlier build gave its fields',
 	array(
@@ -831,19 +785,13 @@ eq( 'the reverse of a version undoes its changes, newest first', array_column( $
 $back = Changes::resolve(
 	$kinds,
 	$grown['state'],
-	array(
-		'format'  => Loader::FORMAT,
-		'changes' => $undoGrown,
-	)
+	$set( ...$undoGrown )
 );
 eq( 'applied, the schema is the one before that version', Loader::apply( $kinds, $back['state'] ), Loader::apply( $kinds, $site['state'] ) );
 $redo = Changes::resolve(
 	$kinds,
 	$back['state'],
-	array(
-		'format'  => Loader::FORMAT,
-		'changes' => Changes::reverse( $grown['state'], $back['changes'] ),
-	)
+	$set( ...Changes::reverse( $grown['state'], $back['changes'] ) )
 );
 eq( 'and the reverse of the rollback brings it back', Loader::apply( $kinds, $redo['state'] ), Loader::apply( $kinds, $grown['state'] ) );
 $dropped = Changes::resolve(
@@ -897,10 +845,7 @@ eq(
 $restored = Changes::resolve(
 	$kinds,
 	$dropped['state'],
-	array(
-		'format'  => Loader::FORMAT,
-		'changes' => Changes::reverse( $grown['state'], $dropped['changes'] ),
-	)
+	$set( ...Changes::reverse( $grown['state'], $dropped['changes'] ) )
 );
 eq( 'the reverse of a removal brings the kind back with the fields, label and presentation it had', Loader::apply( $kinds, $restored['state'] ), $schema );
 $uiGone = Changes::resolve(
@@ -923,10 +868,7 @@ $uiGone = Changes::resolve(
 $uiBack = Changes::resolve(
 	$kinds,
 	$uiGone['state'],
-	array(
-		'format'  => Loader::FORMAT,
-		'changes' => Changes::reverse( $grown['state'], $uiGone['changes'] ),
-	)
+	$set( ...Changes::reverse( $grown['state'], $uiGone['changes'] ) )
 );
 eq( 'undoing a version that presented a field and then removed it leaves the field as it was before', Loader::apply( $kinds, $uiBack['state'] ), $schema );
 eq(
@@ -936,10 +878,7 @@ eq(
 		Changes::resolve(
 			$kinds,
 			$grown['state'],
-			array(
-				'format'  => Loader::FORMAT,
-				'changes' => Changes::reverse( $empty, $site['changes'] ),
-			)
+			$set( ...Changes::reverse( $empty, $site['changes'] ) )
 		)['state']
 	)['collections'],
 	$kinds['collections']

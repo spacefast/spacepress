@@ -5,7 +5,7 @@
 // `writers` gives it a uid'd reference target, so tests/wp/sync.test.ts covers bodies, references,
 // drafts and trash against real WordPress.
 import { collection, table, f } from "spacepress";
-import { db, HttpError } from "spacepress/server";
+import { HttpError } from "spacepress/server";
 
 export const writers = collection({
   name: f.text().max(80),

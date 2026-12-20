@@ -206,15 +206,14 @@ foreach ( array( 'unreadable', 'short', 'empty-read' ) as $mode ) {
 }
 // The validator is the bytes served: another content of the same length, with the same modification
 // time, is a 200 with the new body for a client holding the old tag (review 1, B5).
-$aboutFile = \SpacePress\Render\Prebuilt::dir() . '/about.html';
 clearstatcache();
-$mtime   = filemtime( $aboutFile );
+$mtime   = filemtime( $aboutPath );
 $changed = substr_replace( $about['body'], 'ABOUT', (int) strpos( $about['body'], 'About' ), 5 );
-file_put_contents( $aboutFile, $changed );
-touch( $aboutFile, $mtime );
+file_put_contents( $aboutPath, $changed );
+touch( $aboutPath, $mtime );
 clearstatcache();
 $replaced                            = fetch( "$url/about/", array( 'If-None-Match: ' . $about['etag'] ) );
-$out['prebuilt same size and mtime'] = array( strlen( $changed ) === strlen( $about['body'] ), filemtime( $aboutFile ) === $mtime, $replaced['status'], $replaced['body'] === $changed, $replaced['etag'] !== $about['etag'] );
+$out['prebuilt same size and mtime'] = array( strlen( $changed ) === strlen( $about['body'] ), filemtime( $aboutPath ) === $mtime, $replaced['status'], $replaced['body'] === $changed, $replaced['etag'] !== $about['etag'] );
 
 // ---- the OpenAPI document --------------------------------------------------------------------------
 $doc                       = fetch( "$url/wp-json/spacepress/v1/openapi.json" );

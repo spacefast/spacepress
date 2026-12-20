@@ -151,7 +151,7 @@ if ( '/wp-comments-post.php' === $path ) {
 	$_SERVER['SCRIPT_NAME']     = $_SERVER['PHP_SELF'] = $base . $path;
 	$_SERVER['SCRIPT_FILENAME'] = "$core/wp-comments-post.php";
 	require __DIR__ . '/wp.php';
-	wpDefine( $dir, $site['url'] );
+	wpDefine( $dir, site: $site );
 	chdir( $core );
 	require "$core/wp-settings.php";
 	$script = (string) file_get_contents( "$core/wp-comments-post.php" );
@@ -164,7 +164,7 @@ $_SERVER['PHP_SELF']        = "$base/index.php";
 $_SERVER['SCRIPT_FILENAME'] = "$core/index.php";
 // What index.php → wp-blog-header.php does, with the site's constants in place of a wp-config.php.
 require __DIR__ . '/wp.php';
-wpDefine( $dir, $site['url'] );
+wpDefine( $dir, site: $site );
 chdir( $core );
 require "$core/wp-settings.php";
 wp();

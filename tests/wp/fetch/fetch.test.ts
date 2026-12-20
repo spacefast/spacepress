@@ -1,17 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { api } from "../env.ts";
+import { api, http } from "../env.ts";
 
 const port = process.env.SP_FETCH_PORT ?? "";
 const log = process.env.SP_FETCH_LOG ?? "";
 const origin = `https://fetch-origin.test:${port}`;
 
 async function call(name: string, input: object): Promise<{ status: number; body: { data?: Record<string, unknown>; code?: string } }> {
-  const response = await fetch(`${api}/actions/${name}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-  });
-  return { status: response.status, body: await response.json() };
+  const { status, json } = await http("POST", `${api}/actions/${name}`, { body: input });
+  return { status, body: json };
 }
 const seen = (): { method: string; path: string; headers: Record<string, string>; body: string }[] =>
   readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));

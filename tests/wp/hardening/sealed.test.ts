@@ -5,13 +5,33 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { auth, harness, wp, wpTry } from "../env.ts";
+import { api, auth, harness, wp, wpJson, wpTry } from "../env.ts";
 import { loginCookie } from "../login.ts";
 
 const site = harness.url;
 const active = () => JSON.parse(wp("plugin", "list", "--status=active", "--field=name", "--format=json")) as string[];
 const json = (headers: Record<string, string>, method: string, path: string, body?: unknown) =>
   fetch(`${site}${path}`, { method, headers: { ...headers, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+
+/** The sealed report the administrator's /wp-json/spacepress/v1 gives. */
+const sealedReport = async () => (await (await fetch(api, { headers: auth("admin") })).json()).data.runtime.wp.sealed;
+/** Adds $file to the active_plugins option around sealed mode (as a migration or another tool would) while $fn runs. */
+async function withActivePlugin(file: string, fn: () => Promise<void>) {
+  wp("eval", `$a = get_option('active_plugins'); $a[] = '${file}'; update_option('active_plugins', $a);`);
+  try {
+    await fn();
+  } finally {
+    wp("eval", `update_option('active_plugins', array_values(array_diff(get_option('active_plugins'), ['${file}'])));`);
+  }
+}
+/** `spacepress doctor --json` against the site, signed in with $password; doctor exits 1 when a check fails. */
+const doctor = (password: string) => {
+  try {
+    return execFileSync(process.env.SP_BIN!, ["doctor", process.env.SP_SEALED_APP!, "--site", site, "--json"], { encoding: "utf8", env: { ...process.env, SP_TOKEN: "", SP_APP_PASSWORD: password } });
+  } catch (e: any) {
+    return String(e.stdout);
+  }
+};
 
 const LISTED = ["action-scheduler", "hello-dolly", "mcp-adapter", "secure-custom-fields", "spacepress", "spacepress-admin", `spacepress-app-${harness.plugin.replace(/^spacepress-app-/, "")}`, "spacepress-identity", "spacepress-runtime", "two-factor"];
 
@@ -20,16 +40,16 @@ test("the build's manifest and the running app hold the same list, exactly; the 
   // No locales, so no Polylang. SpacePress's admin and the SpacePress plugin (`spacepress`, which takes deployments)
   // are listed though this build ships neither.
   assert.deepEqual(listed, LISTED);
-  assert.deepEqual(JSON.parse(wp("eval", "echo wp_json_encode(SpacePress\\Wp\\Runtime::plugin()->schema->sealed());")), LISTED, "schema.php carries the same list");
+  assert.deepEqual(wpJson("echo wp_json_encode(SpacePress\\Wp\\Runtime::plugin()->schema->sealed());"), LISTED, "schema.php carries the same list");
   // Which plugin files count as listed: a listed directory's main file, and nothing shaped otherwise.
-  const allows = (file: string) => wp("eval", `echo wp_json_encode(SpacePress\\Wp\\Sealed::allows('${file}'));`) === "true";
+  const files = ["hello-dolly/hello.php", "spacepress-runtime/spacepress-runtime.php", "hello-dolly.php", "hello.php", "two-factor.php", "hello-dolly/sub/evil.php", "hello-dolly/../akismet/akismet.php", "Hello-Dolly/hello.php", "polylang/polylang.php", "spacepress-admin/spacepress-admin.php", "akismet/akismet.php"];
   assert.deepEqual(
-    ["hello-dolly/hello.php", "spacepress-runtime/spacepress-runtime.php", "hello-dolly.php", "hello.php", "two-factor.php", "hello-dolly/sub/evil.php", "hello-dolly/../akismet/akismet.php", "Hello-Dolly/hello.php", "polylang/polylang.php", "spacepress-admin/spacepress-admin.php", "akismet/akismet.php"].map(allows),
+    wpJson(`echo wp_json_encode(array_map([SpacePress\\Wp\\Sealed::class, 'allows'], json_decode('${JSON.stringify(files)}')));`),
     [true, true, false, false, false, false, false, false, false, true, false],
   );
-  const anonymous = (await (await fetch(`${site}/wp-json/spacepress/v1`)).json()).data.runtime.wp.sealed;
+  const anonymous = (await (await fetch(api)).json()).data.runtime.wp.sealed;
   assert.deepEqual(anonymous, { enforced: "report" }, "a visitor learns only that the site is sealed");
-  const report = (await (await fetch(`${site}/wp-json/spacepress/v1`, { headers: auth("admin") })).json()).data.runtime.wp.sealed;
+  const report = await sealedReport();
   assert.deepEqual(report.plugins, [], "every active plugin is listed");
   assert.equal(report.enforced, "report");
   assert.deepEqual([report.dropins, report.networkPlugins], [[], []]);
@@ -86,32 +106,29 @@ test("a plugin a sealed site never runs is refused whatever the list says, and r
   assert.equal((await fetch(`${site}/wp-json/vip-block-data-api/v1/posts/1/blocks`)).status, 404, "its route doesn't exist");
   // Activated around sealed mode: it runs (a plain host can't stop a plugin WordPress loads), and
   // the report and `spacepress doctor` name it.
-  wp("eval", `$a = get_option('active_plugins'); $a[] = '${file}'; update_option('active_plugins', $a);`);
-  try {
+  await withActivePlugin(file, async () => {
     assert.equal((await fetch(`${site}/wp-json/vip-block-data-api/v1/posts/1/blocks`)).status, 200);
-    const report = (await (await fetch(`${site}/wp-json/spacepress/v1`, { headers: auth("admin") })).json()).data.runtime.wp.sealed;
-    assert.deepEqual(report.plugins, [file]);
+    assert.deepEqual((await sealedReport()).plugins, [file]);
     // A host that enforces the list never loads it.
     const hosted = wp("eval", `require_once WP_CONTENT_DIR . '/spacepress-loader.php'; echo wp_json_encode(SpacePress\\Loader\\Loader::allowedPlugins(['${file}', 'spacepress-runtime/spacepress-runtime.php'], ['vip-block-data-api', 'spacepress-runtime']));`);
     assert.deepEqual(JSON.parse(hosted), ["spacepress-runtime/spacepress-runtime.php"]);
-  } finally {
-    wp("eval", `update_option('active_plugins', array_values(array_diff(get_option('active_plugins'), ['${file}'])));`);
-  }
+  });
 });
 
 test("the plugins the app runs on can't be deactivated from wp-admin or REST, so the list can't be switched off there", async () => {
   const cookie = await loginCookie(site, "admin", `${site}/wp-admin/`);
   const screen = await (await fetch(`${site}/wp-admin/plugins.php`, { headers: { cookie } })).text();
-  for (const [slug, file] of [["spacepress-runtime", "spacepress-runtime"], [harness.plugin, harness.plugin], ["two-factor", "two-factor"], ["secure-custom-fields", "secure-custom-fields"]]) {
-    const res = await json(auth("admin"), "POST", `/wp-json/wp/v2/plugins/${slug}/${file}`, { status: "inactive" });
+  const required = ["spacepress-runtime", harness.plugin, "two-factor", "secure-custom-fields"];
+  const nonces: string[] = wpJson(`wp_set_current_user(1); echo wp_json_encode(array_map(fn ($slug) => wp_create_nonce("deactivate-plugin_{$slug}/{$slug}.php"), json_decode('${JSON.stringify(required)}')));`);
+  for (const [i, slug] of required.entries()) {
+    const res = await json(auth("admin"), "POST", `/wp-json/wp/v2/plugins/${slug}/${slug}`, { status: "inactive" });
     assert.equal(res.status, 403, `${slug}: ${await res.text()}`);
     assert.doesNotMatch(screen, new RegExp(`action=deactivate&amp;plugin=${slug}%2F`), `no Deactivate link for ${slug}`);
-    const nonce = wp("eval", `wp_set_current_user(1); echo wp_create_nonce('deactivate-plugin_${slug}/${file}.php');`);
-    await fetch(`${site}/wp-admin/plugins.php?action=deactivate&plugin=${slug}%2F${file}.php&_wpnonce=${nonce}`, { headers: { cookie }, redirect: "manual" });
+    await fetch(`${site}/wp-admin/plugins.php?action=deactivate&plugin=${slug}%2F${slug}.php&_wpnonce=${nonces[i]}`, { headers: { cookie }, redirect: "manual" });
   }
   assert.match(screen, /Sealed: required/);
   const now = active();
-  for (const slug of ["spacepress-runtime", harness.plugin, "two-factor", "secure-custom-fields"]) assert.ok(now.includes(slug), `${slug} is still active`);
+  for (const slug of required) assert.ok(now.includes(slug), `${slug} is still active`);
   // After those attempts the refusal still stands.
   assert.equal((await json(auth("admin"), "POST", "/wp-json/wp/v2/plugins/akismet/akismet", { status: "active" })).status, 403);
 });
@@ -123,8 +140,7 @@ test("SpacePress's admin is SpacePress's own: a sealed site activates it though 
   assert.equal(on.status, 200, await on.text());
   try {
     assert.ok(active().includes("spacepress-admin"));
-    const report = (await (await fetch(`${site}/wp-json/spacepress/v1`, { headers: auth("admin") })).json()).data.runtime.wp.sealed;
-    assert.deepEqual(report.plugins, [], "it isn't reported as unlisted");
+    assert.deepEqual((await sealedReport()).plugins, [], "it isn't reported as unlisted");
     // Its own routes answer, and a save it makes through core's routes isn't the schema lock's to
     // refuse: a row of a SpacePress kind created and edited as the admin's editor does.
     for (const route of ["/wp-json/wp/v2/view-config?kind=postType&name=sp_notes", "/wp-json/wp/v2/field-collections?kind=postType&name=sp_notes", "/wp-json/wp/v2/editor"]) {
@@ -158,10 +174,9 @@ test("SpacePress's admin is SpacePress's own: a sealed site activates it though 
 });
 
 test("code already loaded and not listed is reported, never deactivated or removed", async () => {
-  // Activate an unlisted plugin around sealed mode (the option, as a migration or another tool would).
-  wp("eval", "$a = get_option('active_plugins'); $a[] = 'akismet/akismet.php'; update_option('active_plugins', $a);");
-  try {
-    const report = (await (await fetch(`${site}/wp-json/spacepress/v1`, { headers: auth("admin") })).json()).data.runtime.wp.sealed;
+  // Activate an unlisted plugin around sealed mode.
+  await withActivePlugin("akismet/akismet.php", async () => {
+    const report = await sealedReport();
     assert.deepEqual(report.plugins, ["akismet/akismet.php"]);
     assert.ok(report.muPlugins.length > 0, "the test stack's own must-use plugins are listed");
     assert.ok(report.theme.some((t: string) => t.endsWith("/functions.php")), JSON.stringify(report.theme));
@@ -172,13 +187,6 @@ test("code already loaded and not listed is reported, never deactivated or remov
     assert.match(dashboard, /This site is sealed/);
     assert.match(dashboard, /akismet\/akismet\.php/);
     // spacepress doctor fails on it, naming it, signed in with the administrator's application password.
-    const doctor = (password: string) => {
-      try {
-        return execFileSync(process.env.SP_BIN!, ["doctor", process.env.SP_SEALED_APP!, "--site", site, "--json"], { encoding: "utf8", env: { ...process.env, SP_TOKEN: "", SP_APP_PASSWORD: password } });
-      } catch (e: any) {
-        return String(e.stdout); // doctor exits 1 when a check fails
-      }
-    };
     const checks = JSON.parse(doctor(`admin:${harness.users.admin.appPassword}`)).data.checks;
     const sealed = checks.find((c: any) => c.name === "sealed");
     assert.equal(sealed.ok, false, JSON.stringify(sealed));
@@ -186,19 +194,10 @@ test("code already loaded and not listed is reported, never deactivated or remov
     assert.doesNotMatch(sealed.detail, /functions\.php|spacepress-harness/, "must-use plugins and theme PHP don't fail the check");
     const anonymous = JSON.parse(doctor("")).data.checks.find((c: any) => c.name === "sealed");
     assert.deepEqual([anonymous.ok, /sign in as an administrator/.test(anonymous.detail)], [false, true]);
-  } finally {
-    wp("eval", "update_option('active_plugins', array_values(array_diff(get_option('active_plugins'), ['akismet/akismet.php'])));");
-  }
+  });
   // With every active plugin listed, doctor's sealed check passes, though the stack has must-use
   // plugins and a theme with PHP: those are listed for information.
-  const out = (() => {
-    try {
-      return execFileSync(process.env.SP_BIN!, ["doctor", process.env.SP_SEALED_APP!, "--site", site, "--json"], { encoding: "utf8", env: { ...process.env, SP_TOKEN: "", SP_APP_PASSWORD: `admin:${harness.users.admin.appPassword}` } });
-    } catch (e: any) {
-      return String(e.stdout);
-    }
-  })();
-  const checks = JSON.parse(out).data.checks;
+  const checks = JSON.parse(doctor(`admin:${harness.users.admin.appPassword}`)).data.checks;
   assert.equal(checks.find((c: any) => c.name === "sealed").ok, true, JSON.stringify(checks.find((c: any) => c.name === "sealed")));
   const other = checks.find((c: any) => c.name === "sealed: other code WordPress loads");
   assert.deepEqual([other.ok, /functions\.php/.test(other.detail), /spacepress-harness/.test(other.detail)], [true, true, true]);
@@ -212,7 +211,7 @@ test("a host enforces the list before any plugin loads", async () => {
   wp("eval", `copy('${process.env.SP_SEALED_HOST}', WPMU_PLUGIN_DIR . '/spacepress-sealed-host.php');`);
   wp("eval", "$a = get_option('active_plugins', [], false); $a[] = 'akismet/akismet.php'; remove_all_filters('option_active_plugins'); update_option('active_plugins', $a);");
   try {
-    const report = (await (await fetch(`${site}/wp-json/spacepress/v1`, { headers: auth("admin") })).json()).data.runtime.wp.sealed;
+    const report = await sealedReport();
     assert.equal(report.enforced, "host");
     assert.deepEqual(report.plugins, [], "the host's filter kept it out");
     const loaded = await (await fetch(`${site}/wp-json/`)).json();
@@ -230,12 +229,9 @@ test("a host enforces the list before any plugin loads", async () => {
     wp("eval", "update_option('active_plugins', array_values(array_diff(get_option('active_plugins'), ['akismet/akismet.php'])));");
   }
   // Without the host's filter Akismet would load: the control.
-  wp("eval", "$a = get_option('active_plugins'); $a[] = 'akismet/akismet.php'; update_option('active_plugins', $a);");
-  try {
+  await withActivePlugin("akismet/akismet.php", async () => {
     assert.ok((await (await fetch(`${site}/wp-json/`)).json()).namespaces.includes("akismet/v1"));
-  } finally {
-    wp("eval", "update_option('active_plugins', array_values(array_diff(get_option('active_plugins'), ['akismet/akismet.php'])));");
-  }
+  });
 });
 
 test("network activation of an unlisted plugin is refused through the same check", () => {

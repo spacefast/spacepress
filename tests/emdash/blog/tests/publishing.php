@@ -12,11 +12,16 @@ function run_process( array $args ): void {
 	}
 }
 
-function page( string $url, int $expected = 200 ): string {
+/** @return array{0: int, 1: string|false, 2: string} Status, body and the redirect target, without following it. */
+function http_get( string $url ): array {
 	$ch = curl_init( $url );
 	curl_setopt_array( $ch, array( CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20 ) );
 	$html = curl_exec( $ch );
-	$status = curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
+	return array( curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), $html, (string) curl_getinfo( $ch, CURLINFO_REDIRECT_URL ) );
+}
+
+function page( string $url, int $expected = 200 ): string {
+	[ $status, $html ] = http_get( $url );
 	if ( $expected !== $status || false === $html ) {
 		throw new RuntimeException( sprintf( 'GET %s expected %d, got %d', parse_url( $url, PHP_URL_PATH ), $expected, $status ) );
 	}
@@ -179,10 +184,8 @@ run_process( array( 'node', __DIR__ . '/layout.mjs', $url ) );
 // Follow the old slug after a native editor renames a published post.
 $rename = $save( 'wp/v2/sp_posts', array( 'title' => 'Changing route', 'slug' => 'before-rename', 'status' => 'publish' ), 'POST', 201 );
 $save( 'wp/v2/sp_posts/' . $rename['id'], array( 'slug' => 'after-rename' ) );
-$old = curl_init( "$url/posts/before-rename" );
-curl_setopt_array( $old, array( CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20 ) );
-curl_exec( $old );
-eq( 'renamed publication URL redirects permanently to its canonical route', array( curl_getinfo( $old, CURLINFO_RESPONSE_CODE ), rtrim( curl_getinfo( $old, CURLINFO_REDIRECT_URL ), '/' ) ), array( 301, "$url/posts/after-rename" ) );
+[ $status, , $redirect ] = http_get( "$url/posts/before-rename" );
+eq( 'renamed publication URL redirects permanently to its canonical route', array( $status, rtrim( $redirect, '/' ) ), array( 301, "$url/posts/after-rename" ) );
 $save( 'wp/v2/sp_posts/' . $rename['id'], array( 'status' => 'draft' ) );
 
 // Export the actual source, then let a separate PHP process install and import into another site.

@@ -23,6 +23,9 @@ export const markShipped = mutation({ access: "editor" }, (_ctx, { id }: { id: n
 export const purge = mutation({ destructive: true, idempotent: true }, (_ctx, { id }: { id: number }) => id);
 "#;
 
+/// The built schema of the `shop` app every case declares.
+const SCHEMA_PHP: &str = "sp/dist/wp-content/plugins/spacepress-app-shop/sp/app/schema.php";
+
 fn project(screens: &str) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -40,6 +43,20 @@ fn check(dir: &Path) -> Output {
 /// The screens text starts after ACTIONS and one blank line.
 fn line(offset: usize) -> usize {
     ACTIONS.lines().count() + 2 + offset
+}
+
+/// `check` refused with `message` at the screens line `offset`; returns stderr for further checks.
+fn assert_refused(out: &Output, message: &str, offset: usize) -> String {
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "should fail with {message:?}, got:\n{stderr}"
+    );
+    assert!(stderr.contains(message), "expected {message:?} in:\n{stderr}");
+    let at = format!("--> spacepress.config.ts:{}:", line(offset));
+    assert!(stderr.contains(&at), "expected location {at} in:\n{stderr}");
+    stderr
 }
 
 const VIEW: &str = r#"view: {
@@ -86,10 +103,7 @@ export const orderForm = adminScreen({{
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let schema = Command::new("php")
         .args(["-r", "echo json_encode(require $argv[1]);"])
-        .arg(
-            tmp.path()
-                .join("sp/dist/wp-content/plugins/spacepress-app-shop/sp/app/schema.php"),
-        )
+        .arg(tmp.path().join(SCHEMA_PHP))
         .output()
         .unwrap();
     assert!(schema.status.success(), "{}", String::from_utf8_lossy(&schema.stderr));
@@ -139,11 +153,7 @@ fn an_app_without_screens_has_no_screens_key() {
     let tmp = project("");
     let out = first().arg("build").arg(tmp.path()).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let php = std::fs::read_to_string(
-        tmp.path()
-            .join("sp/dist/wp-content/plugins/spacepress-app-shop/sp/app/schema.php"),
-    )
-    .unwrap();
+    let php = std::fs::read_to_string(tmp.path().join(SCHEMA_PHP)).unwrap();
     assert!(!php.contains("'screens'"), "{php}");
 }
 
@@ -248,15 +258,20 @@ fn screen_mistakes_are_refused_where_they_are_written_with_a_fix() {
             "export const s = adminScreen({ ... })",
         ),
     ];
-    for (source, message, offset, help) in cases {
-        let tmp = project(source);
-        let out = check(tmp.path());
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{source}\nshould fail, got:\n{stderr}");
-        assert!(stderr.contains(message), "expected {message:?} in:\n{stderr}");
-        assert!(stderr.contains(help), "expected the fix {help:?} in:\n{stderr}");
-        let at = format!("--> spacepress.config.ts:{}:", line(*offset));
-        assert!(stderr.contains(&at), "expected location {at} in:\n{stderr}");
+    // Each case is its own project, so the checks run at once.
+    let outs: Vec<Output> = std::thread::scope(|s| {
+        let runs: Vec<_> = cases
+            .iter()
+            .map(|(source, ..)| s.spawn(move || check(project(source).path())))
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    for ((source, message, offset, help), out) in cases.iter().zip(&outs) {
+        let stderr = assert_refused(out, message, *offset);
+        assert!(
+            stderr.contains(help),
+            "{source}\nexpected the fix {help:?} in:\n{stderr}"
+        );
     }
 }
 
@@ -270,14 +285,7 @@ fn define_config_takes_no_screens_option() {
         ),
     )
     .unwrap();
-    let out = check(tmp.path());
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("defineConfig() has no option `screens`"), "{stderr}");
-    assert!(
-        stderr.contains(&format!("--> spacepress.config.ts:{}:", line(1))),
-        "{stderr}"
-    );
+    assert_refused(&check(tmp.path()), "defineConfig() has no option `screens`", 1);
 }
 
 #[test]
@@ -285,12 +293,5 @@ fn an_agents_false_action_has_no_ability_for_a_screen() {
     let tmp = project(
         "export const hidden = query({ agents: false }, () => []);\nexport const s = adminScreen({ title: \"S\", view: { action: hidden, fields: { id: {} } } });",
     );
-    let out = check(tmp.path());
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("the action `hidden` is `agents: false`"), "{stderr}");
-    assert!(
-        stderr.contains(&format!("--> spacepress.config.ts:{}:", line(1))),
-        "{stderr}"
-    );
+    assert_refused(&check(tmp.path()), "the action `hidden` is `agents: false`", 1);
 }

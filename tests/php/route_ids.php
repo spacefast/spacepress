@@ -42,12 +42,15 @@ $pages = static function (): array {
 };
 $site->startServer();
 $url = $site->url();
-$get = static fn ( string $path ): int => (int) ( function () use ( $url, $path ) {
-$ch = curl_init( $url . $path );
-curl_setopt_array( $ch, array( CURLOPT_RETURNTRANSFER => true ) );
-curl_exec( $ch );
-return curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
-} )();
+/** [status, redirect URL] of one request to the current server. */
+$request = static function ( string $path ) use ( &$url ): array {
+	$ch = curl_init( $url . $path );
+	curl_setopt_array( $ch, array( CURLOPT_RETURNTRANSFER => true ) );
+	curl_exec( $ch );
+
+	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), (string) curl_getinfo( $ch, CURLINFO_REDIRECT_URL ) );
+};
+$get = static fn ( string $path ): int => $request( $path )[0];
 // A request stores the build's Pages: code Pages and page.md Pages alike.
 $out          = array( 'first served' => array( $get( '/about/' ), $get( '/colophon/' ) ) );
 $out['first'] = $pages();
@@ -61,10 +64,7 @@ $out['second served'] = array( $get( '/company/about/' ), $get( '/company/coloph
 // The links as the second build gives them: read by the server, which loaded that build.
 $out['second'] = $pages();
 foreach ( $out['second'] as $title => $page ) {
-	$ch = curl_init( $url . '/?page_id=' . $page['id'] );
-	curl_setopt_array( $ch, array( CURLOPT_RETURNTRANSFER => true ) );
-	curl_exec( $ch );
-	$out['second'][ $title ]['link'] = wp_make_link_relative( (string) curl_getinfo( $ch, CURLINFO_REDIRECT_URL ) );
+	$out['second'][ $title ]['link'] = wp_make_link_relative( $request( '/?page_id=' . $page['id'] )[1] );
 }
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

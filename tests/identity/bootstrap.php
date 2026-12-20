@@ -48,3 +48,54 @@ function finish_worker( array $worker ): array {
 	fclose( $pipes[2] );
 	return array( trim( $out ), $err, proc_close( $process ) );
 }
+
+/** Read a worker's connection id, then wait until that connection is blocked on a statement naming $table. */
+function await_lock_wait( array $worker, string $table, string $failure ): void {
+	$db       = \SpacePress\Identity\Plugin::$db;
+	$thread   = (int) trim( fgets( $worker[1][1] ) );
+	$deadline = microtime( true ) + 10;
+	while ( ! str_contains( (string) ( $db->row( "SELECT INFO FROM information_schema.PROCESSLIST WHERE ID=%d AND COMMAND='Query'", $thread )['INFO'] ?? '' ), $table ) ) {
+		if ( microtime( true ) > $deadline ) {
+			throw new RuntimeException( $failure );
+		}
+		usleep( 5000 );
+	}
+}
+
+/** POST an identity operation the way a same-origin browser does; $headers add to or replace the Origin. */
+function identity_request( string $operation, array $body = array(), array $headers = array() ): WP_REST_Response {
+	$request = new WP_REST_Request( 'POST' );
+	$request->set_url_params( array( 'operation' => $operation ) );
+	foreach ( array( 'Origin' => untrailingslashit( home_url() ), ...$headers ) as $name => $value ) {
+		$request->set_header( $name, $value );
+	}
+	$request->set_body_params( $body );
+	return \SpacePress\Identity\Plugin::$api->dispatch( $request );
+}
+
+/** identity_request(), returning the response data. */
+function identity_call( string $operation, array $body = array(), array $headers = array() ): array {
+	return identity_request( $operation, $body, $headers )->get_data();
+}
+
+/** A guest user (role sp_guest) with this login. */
+function make_guest( string $login, ?string $password = null ): int {
+	add_role( 'sp_guest', 'Guest', array( 'read' => true ) );
+	return wp_insert_user(
+		array(
+			'user_login' => $login,
+			'user_pass'  => $password ?? \SpacePress\Identity\Security::token(),
+			'role'       => 'sp_guest',
+		)
+	);
+}
+
+/** Enroll a verified TOTP factor for $uid. */
+function enroll_totp( int $uid, string $label ): \SpacePress\Identity\Mfa {
+	$mfa   = new \SpacePress\Identity\Mfa( \SpacePress\Identity\Plugin::$db, \SpacePress\Identity\Plugin::$security );
+	$setup = $mfa->setup( $uid, $label );
+	if ( ! $mfa->verify( $uid, \SpacePress\Identity\Vendor\OTPHP\TOTP::createFromSecret( $setup['secret'] )->now(), true ) ) {
+		throw new RuntimeException( 'MFA setup failed' );
+	}
+	return $mfa;
+}

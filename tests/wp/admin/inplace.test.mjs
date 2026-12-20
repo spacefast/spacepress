@@ -1,18 +1,11 @@
 // Run after cargo build and installing the admin's Playwright Chromium.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
-import { DEV_PLUGIN } from '../../../scripts/dev/studio.mjs';
-
-const root = fileURLToPath(new URL('../../../', import.meta.url));
-const { chromium, expect } = createRequire(join(root, 'runtime/admin/apps/package.json'))('@playwright/test');
+import { compiler, expect, root, serveApp, signIn } from './serve-app.mjs';
 
 test('edit the visible block, insert content, review revisions and return to the page', async (t) => {
   const app = await mkdtemp(join(tmpdir(), 'sp-inplace-'));
@@ -114,32 +107,14 @@ title: Grid example
 <!-- /wp:paragraph --></div>
 <!-- /wp:group -->
 `);
-  const compiler = join(process.env.CARGO_TARGET_DIR ?? join(root, 'target'), 'debug/spacepress');
-  execFileSync(compiler, ['build', app], { cwd: root, stdio: 'inherit' });
-  const content = join(app, 'sp/dist/wp-content');
-  await mkdir(join(content, 'mu-plugins'), { recursive: true });
-  await writeFile(join(content, 'mu-plugins/dev.php'), DEV_PLUGIN);
-  await writeFile(join(content, 'mu-plugins/offline.php'),
+  const { url, users, browser } = await serveApp(t, app,
     "<?php add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
-  const wp = spawn('php', ['tests/php/wp.php', 'serve', content, 'reader=subscriber'], {
-    cwd: root, env: { ...process.env, SP_WP_THEMES: '1' }, stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  const finished = once(wp, 'exit');
-  t.after(async () => { wp.kill(); await finished; });
-  const lines = createInterface({ input: wp.stdout });
-  const first = await lines[Symbol.asyncIterator]().next();
-  assert.ok(!first.done, 'WordPress started');
-  const { url, users } = JSON.parse(first.value);
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
 
   async function visit(name) {
     const page = await browser.newPage();
     page.setDefaultTimeout(60000);
     await page.goto(url + '/about/');
-    await page.getByText('Sign in to edit', { exact: true }).click();
-    await page.locator('#user_login').fill(name);
-    await page.locator('#user_pass').fill('spacepress-test-' + name);
+    await signIn(page, name);
     const lookup = page.waitForResponse((response) => response.url().includes('action=sp_dev_bar'));
     await page.locator('#wp-submit').click();
     await page.waitForURL(url + '/about/');

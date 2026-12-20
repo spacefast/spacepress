@@ -315,17 +315,13 @@ eq(
 );
 
 // ---- transactional queue: a rollback sends nothing
-$sent = array();
+$sent    = array();
+$capture = static function ( $short, array $atts ) use ( &$sent ) {
+	$sent[] = $atts;
+	return true;
+};
 remove_all_filters( 'pre_wp_mail' );
-add_filter(
-	'pre_wp_mail',
-	static function ( $short, array $atts ) use ( &$sent ) {
-		$sent[] = $atts;
-		return true;
-	},
-	10,
-	2
-);
+add_filter( 'pre_wp_mail', $capture, 10, 2 );
 [$status] = $wp->handle(
 	'POST',
 	'/actions/notify',
@@ -354,7 +350,7 @@ remove_all_filters( 'pre_wp_mail' );
 $bodies = array();
 add_action(
 	'phpmailer_init',
-	static function ( $mailer ) use ( &$bodies ): void {
+	static function ( $mailer ): void {
 		$mailer->isSendmail();
 		$mailer->Sendmail = '/usr/bin/true';
 	},
@@ -479,15 +475,7 @@ $drain();
 eq( 'plugin delivery keeps the alternative and attachment', array( $phpmailer->AltBody, end( $parts ) ), array( 'plain', array( array( "\0\xff\xfePDF", 'receipt.pdf', 'application/pdf', true ) ) ) );
 remove_all_filters( 'sp_mail_transport' );
 remove_all_actions( 'phpmailer_init' );
-add_filter(
-	'pre_wp_mail',
-	static function ( $short, array $atts ) use ( &$sent ) {
-		$sent[] = $atts;
-		return true;
-	},
-	10,
-	2
-);
+add_filter( 'pre_wp_mail', $capture, 10, 2 );
 
 // ---- a host transport at priority 0 is still the transport (has_filter() answers 0)
 $first = array();

@@ -103,11 +103,14 @@ function docs_tree( int $target ): array {
 			'items'   => $items,
 		);
 	};
-	$body = array();
-	while ( strlen( (string) json_encode( $body ) ) < $target ) {
+	$code12 = $code( 12 );
+	$code3  = $code( 3 );
+	$body   = array();
+	// The encoded body's length, kept as nodes are added: `[`, `]` and a comma between nodes.
+	$size = 2;
+	while ( $size < $target ) {
 		++$n;
-		array_push(
-			$body,
+		$nodes = array(
 			array(
 				'type'     => 'heading',
 				'depth'    => 2,
@@ -119,7 +122,7 @@ function docs_tree( int $target ): array {
 				'children' => $inl( $n ),
 			),
 			$list( 3, $n ),
-			$code( 12 ),
+			$code12,
 			array(
 				'type' => 'table',
 				'head' => array( array( $text( 'Name' ) ), array( $text( 'Value' ) ) ),
@@ -140,11 +143,11 @@ function docs_tree( int $target ): array {
 				'items' => array(
 					array(
 						'label'    => 'CLI',
-						'children' => array( $code( 3 ) ),
+						'children' => array( $code3 ),
 					),
 					array(
 						'label'    => 'API',
-						'children' => array( $code( 3 ) ),
+						'children' => array( $code3 ),
 					),
 				),
 			),
@@ -173,8 +176,12 @@ function docs_tree( int $target ): array {
 				'id'       => "end-$n",
 				'children' => array( $text( "End $n" ) ),
 			),
-			array( 'type' => 'rule' )
+			array( 'type' => 'rule' ),
 		);
+		foreach ( $nodes as $node ) {
+			$size  += strlen( (string) json_encode( $node ) ) + ( array() === $body ? 0 : 1 );
+			$body[] = $node;
+		}
 	}
 	return array(
 		'path'        => 'big',
@@ -313,15 +320,8 @@ $url = $site->url();
 
 $out = array( 'sizes' => $sizes );
 foreach ( array( 'big', 'big-gz', 'over', 'over-gz', 'deep' ) as $page ) {
-	$ch = curl_init( "$url/docs/$page/" );
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 60,
-		)
-	);
-	$body = (string) curl_exec( $ch );
+	$r    = wpHttp( "$url/docs/$page/", timeout: 60 );
+	$body = $r['body'];
 	$doc  = new DOMDocument();
 	$doc->loadHTML( $body, LIBXML_NOERROR | LIBXML_NOWARNING );
 	$x       = new DOMXPath( $doc );
@@ -330,7 +330,7 @@ foreach ( array( 'big', 'big-gz', 'over', 'over-gz', 'deep' ) as $page ) {
 	$first   = static fn ( string $q ): ?string => $article && $x->query( $q, $article )->length > 0 ? $doc->saveHTML( $x->query( $q, $article )->item( 0 ) ) : null;
 	preg_match( '#<title>(.*?)</title>#s', $body, $title );
 	$out['pages'][ $page ] = array(
-		'status'      => curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
+		'status'      => $r['status'],
 		'title'       => html_entity_decode( $title[1] ?? '', ENT_QUOTES ),
 		'description' => (bool) preg_match( '#<meta name="description" content="A large docs page.">#', $body ),
 		'h2'          => $count( './/h2' ),

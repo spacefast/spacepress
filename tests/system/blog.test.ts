@@ -4,25 +4,21 @@
 // The example is also built and checked for drift in tests/compiler.rs (the blog example test).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { repo, work, first } from "./project.ts";
+import { copySite, install, repo, spBin, work, first, wp } from "./project.ts";
 
 const receipt: { url: string; users: Record<"editor", { appPassword: string }> } = JSON.parse(readFileSync(join(repo, "tests/system/.harness-blog.json"), "utf8"));
-const harness = join(repo, "tests/wp/harness.sh");
 const wpContent = join(repo, "tests/system/.wp-content-blog");
 const project = join(work, "blog");
-const wp = (...args: string[]) => execFileSync(harness, ["wp", ...args], { encoding: "utf8" }).trim();
 const sync = (...flags: string[]) =>
-  spawnSync(join(process.env.CARGO_TARGET_DIR ?? join(repo, "target"), "debug/spacepress"), ["sync", project, "--site", receipt.url, "--no-commit", "--json", ...flags], { encoding: "utf8", env: { ...process.env, SP_APP_PASSWORD: `editor:${receipt.users.editor.appPassword}` } });
+  spawnSync(spBin, ["sync", project, "--site", receipt.url, "--no-commit", "--json", ...flags], { encoding: "utf8", env: { ...process.env, SP_APP_PASSWORD: `editor:${receipt.users.editor.appPassword}` } });
 
 test("the blog's committed posts sync into a fresh WordPress, once", async () => {
-  rmSync(project, { recursive: true, force: true });
-  cpSync(join(repo, "examples/blog"), project, { recursive: true, filter: (src) => !src.includes("/.sp") });
+  copySite(project, "examples/blog");
   first("build", project, "--quiet");
-  const built = join(project, "sp/dist/wp-content/plugins");
-  for (const name of readdirSync(built).filter((n) => !n.endsWith(".zip"))) cpSync(join(built, name), join(wpContent, "plugins", name), { recursive: true });
+  install(join(project, "sp/dist/wp-content"), wpContent);
   wp("plugin", "activate", "secure-custom-fields", "action-scheduler", "mcp-adapter", "two-factor", "spacepress-runtime", "spacepress-identity", "spacepress-app-blog");
 
   const check = sync("--check");

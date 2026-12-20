@@ -33,7 +33,7 @@ async function renderForm(container) {
       if (field.type === 'hidden') label.style.display = 'none';
       const fields = [];
       const inputType = field.type === 'checkbox-group' ? 'checkbox' : field.type;
-      if (['radio', 'checkbox-group'].includes(field.type)) {
+      if (grouped) {
         for (const option of field.options || []) {
           const choice = document.createElement('label');
           const input = document.createElement('input'); input.type = inputType; input.name = field.name; input.value = option.value;

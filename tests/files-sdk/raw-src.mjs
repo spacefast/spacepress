@@ -6,11 +6,11 @@
 //   FILES_SDK_SRC_TARBALL=path  use an already downloaded GitHub tarball
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { cp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { sha256 } from "./util.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const provenance = JSON.parse(await readFile(path.join(root, "provenance.json"), "utf8"));
@@ -26,7 +26,7 @@ export async function buildRawSrc({ work = path.join(root, ".work") } = {}) {
   }
   const bytes = await readFile(archive);
   assert.equal(
-    createHash("sha256").update(bytes).digest("hex"),
+    sha256(bytes),
     tarballSha256,
     `${archive} differs from provenance.json source.tarballSha256`,
   );

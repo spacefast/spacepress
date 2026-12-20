@@ -77,7 +77,7 @@ $hello = \SpacePress\db()->insert(
 	),
 	true
 )[0];
-$other = \SpacePress\db()->insert(
+\SpacePress\db()->insert(
 	'notes',
 	array(
 		'title'  => 'Other',
@@ -85,7 +85,7 @@ $other = \SpacePress\db()->insert(
 		'status' => 'published',
 	),
 	true
-)[0];
+);
 $third = \SpacePress\db()->insert(
 	'notes',
 	array(
@@ -108,26 +108,10 @@ $site->startServer();
 $url = $site->url();
 
 function fetch( string $url, array $headers = array() ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	curl_exec( $ch );
+	$r    = wpHttp( $url, headers: $headers );
+	$out  = $r['headers'];
 	$seen = array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
+		'status'  => $r['status'],
 		'cache'   => $out['cache-control'][0] ?? null,
 		'edge'    => $out['a8c-edge-cache'][0] ?? null,
 		'expires' => $out['expires'][0] ?? null,
@@ -142,10 +126,7 @@ function fetch( string $url, array $headers = array() ): array {
 function batcacheWindow( ?string $header ): ?int {
 	return preg_match( '/^Cache-Control:.*max-?age=(\d+)/i', "Cache-Control: $header", $m ) ? (int) $m[1] : null;
 }
-$cookie = static function ( string $user ) use ( $site ): string {
-	$id = $site->userId( $user );
-	return 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( $id, time() + 3600, 'logged_in' ) );
-};
+$cookie = static fn ( string $user ): string => wpCookieHeader( wpLoginCookie( $site->userId( $user ) ) );
 
 $appPassword = \WP_Application_Passwords::create_new_application_password( $site->userId( 'chief' ), array( 'name' => 'cache test' ) )[0];
 $out         = array(
@@ -169,7 +150,7 @@ $out         = array(
 	// nocache_headers() with an Expires: 1984 header; public responses must strip it.
 	'docs deep'        => fetch( "$url/docs/a/b/" ),
 	'docs bare'        => fetch( "$url/docs/a/b" ),
-	// Canonical trailing-slash 301s: shared on edge (with Batcache cancelled) when anonymous,
+	// Canonical trailing-slash 301s: only static pages share the edge cache when anonymous,
 	// unguarded, and query-free; strictly private when query-copying, signed in, or setting cookies.
 	'note bare'        => fetch( "$url/notes/hello" ),
 	'note bare utm'    => fetch( "$url/notes/hello?utm_source=x" ),

@@ -3,11 +3,10 @@
 // request form; signed-in users and credentials keep core's answers; `publicAuthors: true` opens them.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { api, auth, core, harness, wp, type Role } from "../env.ts";
+import { agent, api, auth, core, harness, page as get, wp, type Role } from "../env.ts";
 import { loginCookie } from "../login.ts";
 
 const site = harness.url;
-const get = (path: string, headers: Record<string, string> = {}) => fetch(`${site}${path}`, { redirect: "manual", headers });
 const admin = harness.users.admin.id;
 const login = "admin";
 const post = Number(wp("post", "create", "--post_type=post", "--post_title=Byline", "--post_status=publish", `--post_author=${admin}`, "--porcelain"));
@@ -145,11 +144,10 @@ test("signed in: core's own answers stay (the block editor lists authors)", asyn
 });
 
 test("a scoped agent credential without personal data sees no account details", async () => {
-  const out = JSON.parse(wp("spacepress", "identity", "agent", "add", "admin", `--name=authors-${Date.now()}`)).data;
-  const header = { Authorization: "Basic " + btoa(`admin:${out.password}`) };
+  const { header, id } = agent("admin");
   const user = await (await fetch(`${core}/users/${admin}?context=edit`, { headers: header })).json();
   assert.deepEqual([user.email, user.username], [undefined, undefined]);
-  wp("spacepress", "identity", "agent", "revoke", "admin", out.id);
+  wp("spacepress", "identity", "agent", "revoke", "admin", id);
 });
 
 test("publicAuthors: true keeps them as WordPress ships them", async () => {
@@ -157,7 +155,7 @@ test("publicAuthors: true keeps them as WordPress ships them", async () => {
   const original = wp("eval", `echo base64_encode(file_get_contents('${schema}'));`);
   wp("eval", `file_put_contents('${schema}', str_replace(["    'admin' => false,\\n", "    'admin' => true,\\n"], ["    'admin' => false,\\n    'publicAuthors' => true,\\n", "    'admin' => true,\\n    'publicAuthors' => true,\\n"], file_get_contents('${schema}')));`);
   try {
-    assert.equal((await fetch(`${harness.url}/wp-json/spacepress/v1`, { headers: auth("admin") }).then((r) => r.json())).data.runtime.wp.publicAuthors, true);
+    assert.equal((await fetch(api, { headers: auth("admin") }).then((r) => r.json())).data.runtime.wp.publicAuthors, true);
     assert.equal((await get("/wp-json/wp/v2/users")).status, 200);
     assert.equal((await get(`/author/${login}/`)).status, 200);
     assert.equal((await get(`/?author=${admin}`)).status, 301);

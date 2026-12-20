@@ -30,15 +30,21 @@ foreach ( $vectors as $i => $row ) {
 	[$as, $bs, $ss] = $row;
 	[$a, $b, $s]    = array( B::fromDecimal( $as ), B::fromDecimal( $bs ), B::fromDecimal( $ss ) );
 	$e              = B::fromInt( abs( (int) $ss ) % 7 );
-	$got            = array(
+	// Long division is the costliest operation: run it once for both its columns.
+	try {
+		$qr = $a->divRem( $b );
+	} catch ( \SpacePress\JsError $error ) {
+		$qr = $error;
+	}
+	$got = array(
 		$as,
 		$bs,
 		$ss,
 		$show( fn () => $a->add( $b ) ),
 		$show( fn () => $a->sub( $b ) ),
 		$show( fn () => $a->mul( $b ) ),
-		$show( fn () => $a->divRem( $b )[0] ),
-		$show( fn () => $a->divRem( $b )[1] ),
+		$show( fn () => $qr instanceof \Throwable ? throw $qr : $qr[0] ),
+		$show( fn () => $qr instanceof \Throwable ? throw $qr : $qr[1] ),
 		$show( fn () => $a->bitwise( '&', $b ) ),
 		$show( fn () => $a->bitwise( '|', $b ) ),
 		$show( fn () => $a->bitwise( '^', $b ) ),

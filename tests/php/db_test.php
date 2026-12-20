@@ -830,6 +830,60 @@ function names( array $rows ): array {
 	return array_column( $rows, 'name' );
 }
 
+/** An auto-increment integer primary key column, as the scratch schemas below declare theirs. */
+const PK = array(
+	'type'          => 'integer',
+	'primaryKey'    => true,
+	'autoIncrement' => true,
+	'notNull'       => true,
+);
+
+/** A drafts collection's system `status` column. */
+const DRAFT_STATUS = array(
+	'type'    => 'text',
+	'notNull' => true,
+	'enum'    => array( 'draft', 'published', 'scheduled' ),
+	'default' => array( 'value' => 'published' ),
+	'system'  => true,
+);
+
+/** A Db over a scratch schema's own tables, beside the site's app. */
+function scratchDb( \SpacePress\Schema $schema ): \SpacePress\Db {
+	return new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( $schema, $GLOBALS['wp']->connection() ), $schema, \SpacePress\db()->media() );
+}
+
+/** The signed-in subscriber #7 the scratch schemas below grant and refuse rows to. */
+function me(): \SpacePress\Viewer {
+	return new \SpacePress\Viewer(
+		array(
+			'id'   => 7,
+			'name' => 'me',
+			'role' => 'subscriber',
+		)
+	);
+}
+
+/** How many rows the app table sp_$table holds. */
+function rowCount( string $table ): int {
+	return (int) $GLOBALS['wp']->scalar( "SELECT COUNT(*) FROM {prefix}sp_$table" );
+}
+
+/** What a write answers: its problem when it throws, else a 200 marked `unexpected_success`. */
+function writeOutcome( callable $write ): array {
+	try {
+		$write();
+
+		return array(
+			'status'  => 200,
+			'code'    => 'unexpected_success',
+			'pointer' => null,
+			'detail'  => '',
+		);
+	} catch ( \Throwable $e ) {
+		return \SpacePress\App::problem( $e );
+	}
+}
+
 // ================================================================ boot + migrate
 
 eq(
@@ -1305,7 +1359,7 @@ eq(
 	);
 	$wp->exec( 'CREATE TABLE {prefix}first_listed (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `tags` LONGTEXT, `photos` LONGTEXT, PRIMARY KEY (`id`)) ENGINE=InnoDB' );
 	$wp->exec( 'INSERT INTO {prefix}first_listed (`id`, `tags`, `photos`) VALUES (1, \'["news","guide"]\', \'[12,7]\'), (2, \'["new"]\', \'[120]\'), (3, \'[]\', \'[]\'), (4, NULL, NULL)' );
-	$db  = new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() ), $schema, \SpacePress\db()->media() );
+	$db  = scratchDb( $schema );
 	$ids = static fn ( array $where ): array => array_column(
 		$db->findMany(
 			'listed',
@@ -1481,20 +1535,22 @@ eq( 'transaction rolled back the update and the hook insert', array( $db->findFi
 // Callback effects use another connection: they must see committed rows, never uncommitted state.
 $observer  = new PDO( 'sqlite:' . DB_PATH );
 $items     = $wp->connection()->prefix() . 'sp_items';
-$committed = array();
+/** The Hammer's quantity as another connection sees it: what is committed. */
+$committedQty = static fn (): int => (int) $observer->query( "SELECT qty FROM $items WHERE name = 'Hammer'" )->fetchColumn();
+$committed    = array();
 $db->transaction(
-	function () use ( $db, $observer, $items, &$committed ) {
+	function () use ( $db, $committedQty, &$committed ) {
 		\SpacePress\Extensions::afterCommit(
-			function () use ( $observer, $items, &$committed ) {
-				$committed[] = 'outer:' . (int) $observer->query( "SELECT qty FROM $items WHERE name = 'Hammer'" )->fetchColumn();
+			function () use ( $committedQty, &$committed ) {
+				$committed[] = 'outer:' . $committedQty();
 			}
 		);
 		$db->transaction(
-			function () use ( $db, $observer, $items, &$committed ) {
+			function () use ( $db, $committedQty, &$committed ) {
 				$db->update( 'items', array( 'qty' => 6 ), array( 'name' => 'Hammer' ) );
 				\SpacePress\Extensions::afterCommit(
-					function () use ( $observer, $items, &$committed ) {
-						$committed[] = 'inner:' . (int) $observer->query( "SELECT qty FROM $items WHERE name = 'Hammer'" )->fetchColumn();
+					function () use ( $committedQty, &$committed ) {
+						$committed[] = 'inner:' . $committedQty();
 					}
 				);
 			}
@@ -1592,7 +1648,7 @@ eq( 'post-commit failure never undoes committed filesystem effects', is_file( $w
 		$committed[] = 'immediate';
 	}
 );
-eq( 'rollback and post-commit failure leave no stale callbacks', array( (int) $observer->query( "SELECT qty FROM $items WHERE name = 'Hammer'" )->fetchColumn(), $committed ), array( 5, array( 'outer:6', 'inner:6', 'immediate' ) ) );
+eq( 'rollback and post-commit failure leave no stale callbacks', array( $committedQty(), $committed ), array( 5, array( 'outer:6', 'inner:6', 'immediate' ) ) );
 
 // A reading transaction tells the database nothing until something writes. `open` is whether the
 // database itself has a transaction; `sent` is what ended it.
@@ -1636,7 +1692,7 @@ $db->reading(
 		$during[] = $open();
 	}
 );
-eq( 'its first write starts the transaction, and the end commits it', array( $sent, $during, $open(), (int) $observer->query( "SELECT qty FROM $items WHERE name = 'Hammer'" )->fetchColumn() ), array( array( 'COMMIT' ), array( false, true ), false, 7 ) );
+eq( 'its first write starts the transaction, and the end commits it', array( $sent, $during, $open(), $committedQty() ), array( array( 'COMMIT' ), array( false, true ), false, 7 ) );
 check( '… both counted as statements, as an ordinary transaction\'s are', $queries() - $counted >= 2, $queries() - $counted );
 $sent = array();
 problem(
@@ -1650,7 +1706,7 @@ problem(
 	422,
 	'rejected'
 );
-eq( '… with one ROLLBACK', array( $sent, $open(), (int) $observer->query( "SELECT qty FROM $items WHERE name = 'Hammer'" )->fetchColumn() ), array( array( 'ROLLBACK' ), false, 7 ) );
+eq( '… with one ROLLBACK', array( $sent, $open(), $committedQty() ), array( array( 'ROLLBACK' ), false, 7 ) );
 $sent = array();
 $ran  = array();
 problem(
@@ -1780,6 +1836,15 @@ $migrate = static function ( string $id, string $sql ) use ( $wp, $writeMig ): ?
 
 	return $wp->wpCli( array( 'migrate' ) )[1]['data']['applied'] ?? null;
 };
+/** `wp sp migrate` with SP_DEBUG on, so a failure carries its detail: [exit code, output]. */
+$debugMigrate = static function () use ( $wp ): array {
+	putenv( 'SP_DEBUG=1' );
+	try {
+		return $wp->wpCli( array( 'migrate' ) );
+	} finally {
+		putenv( 'SP_DEBUG' );
+	}
+};
 // Statement text as the compiler or an operator writes it, read as the driver reads it. Each ALTER
 // is a plain Connection::run on a parent table with children (the migration path above proves the
 // same statement reaching it through a file); the children must survive the driver's table rebuild.
@@ -1789,10 +1854,10 @@ $wp->exec( 'INSERT INTO {prefix}sp_rf_parent VALUES (1)' );
 $wp->exec( 'INSERT INTO {prefix}sp_rf_child VALUES (1, 1)' );
 $column   = static fn ( string $name ): int => (int) $wp->scalar( 'SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?', array( $wp->connection()->prefix() . 'sp_rf_parent', $name ) );
 $children = static fn (): int => (int) $wp->scalar( 'SELECT COUNT(*) FROM {prefix}sp_rf_child' );
-$alter    = static function ( string $sql, string $column ) use ( $wp, $children ): array {
+$alter    = static function ( string $sql, string $name ) use ( $wp, $children, $column ): array {
 	$wp->exec( $sql );
 
-	return array( $children(), '' === $column ? null : (int) $wp->scalar( 'SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?', array( $wp->connection()->prefix() . 'sp_rf_parent', $column ) ) );
+	return array( $children(), '' === $name ? null : $column( $name ) );
 };
 eq( 'a leading block comment and a literal `?` default', $alter( "/* adds a prompt */ ALTER TABLE `{prefix}sp_rf_parent` ADD COLUMN `prompt` VARCHAR(191) DEFAULT 'Continue?'", 'prompt' ), array( 1, 1 ) );
 eq( 'a comment between the keywords', $alter( 'ALTER /* inline */ TABLE `{prefix}sp_rf_parent` ADD COLUMN `c2` LONGTEXT', 'c2' ), array( 1, 1 ) );
@@ -1838,9 +1903,7 @@ $wp->exec( 'INSERT INTO {prefix}sp_logs (`message`, `at`) VALUES (?, ?)', array(
 $wp->exec( 'ALTER TABLE {prefix}sp_logs ADD COLUMN `itemId` BIGINT UNSIGNED' );
 $wp->exec( 'UPDATE {prefix}sp_logs SET `itemId` = 424242 WHERE `message` = ?', array( 'orphan' ) );
 $writeMig( '20261121000003_000003_fk', 'ALTER TABLE `{prefix}sp_logs` ADD CONSTRAINT `sp_logs_itemId_fk` FOREIGN KEY (`itemId`) REFERENCES `{prefix}sp_items` (`id`) ON DELETE SET NULL;' );
-putenv( 'SP_DEBUG=1' );
-[$code, $out] = $wp->wpCli( array( 'migrate' ) );
-putenv( 'SP_DEBUG' );
+[$code, $out] = $debugMigrate();
 check(
 	'a constraint added over rows that break it fails the migration and changes nothing',
 	1 === $code && str_contains( $out['error']['detail'] ?? '', 'foreign key constraint fails' )
@@ -1871,9 +1934,7 @@ eq( 'the lock is per name', $wp->connection()->locked( 'first:other', 1, $other 
 
 // A statement that fails stops the file; what ran before it is recorded step by step, nothing after it runs.
 $writeMig( '20261121000004_000004_broken', "DELETE FROM `{prefix}sp_logs` WHERE `message` = 'hello';\n--> statement-breakpoint\nALTER TABLE `{prefix}sp_nope` ADD COLUMN `x` LONGTEXT;\n--> statement-breakpoint\nDELETE FROM `{prefix}sp_logs`;" );
-putenv( 'SP_DEBUG=1' );
-[$code, $out] = $wp->wpCli( array( 'migrate' ) );
-putenv( 'SP_DEBUG' );
+[$code, $out] = $debugMigrate();
 check( 'a failing statement fails the command and names its position', 1 === $code && str_contains( $out['error']['detail'] ?? '', '20261121000004_000004_broken failed at statement 2' ), $out );
 eq(
 	'the statements before it ran and are recorded; the ones after it did not run',
@@ -1895,9 +1956,7 @@ eq(
 // ================================================================ forward-only runtime guard & unified audit ledger
 
 $writeMig( '20261121000005_000005_drop', 'ALTER TABLE `{prefix}sp_locations` DROP COLUMN `note`;' );
-putenv( 'SP_DEBUG=1' );
-[$code, $out] = $wp->wpCli( array( 'migrate' ) );
-putenv( 'SP_DEBUG' );
+[$code, $out] = $debugMigrate();
 check(
 	'core Migrator refuses destructive DROP COLUMN in forward-only schema migrations',
 	1 === $code && str_contains( $out['error']['detail'] ?? '', 'Refusing destructive DDL' ),
@@ -2047,14 +2106,17 @@ $isProblem( 'GET non-integer id', http( 'GET', '/items/abc' ), 404, 'not_found' 
 $isProblem( 'unknown collection', http( 'GET', '/widgets' ), 404, 'not_found' );
 
 // A malformed JSON body is refused before anything runs: the API's own parser answers invalid_json.
-eq( 'invalid JSON body is refused', array( http( 'POST', '/items', raw: '{"name":' )['status'], http( 'POST', '/items', raw: '{"name":' )['json']['code'] ?? null ), array( 400, 'invalid_json' ) );
-eq( '… and by SpacePress itself', array( $wp->call( 'POST', '/items', '{"name":' )[0], $wp->call( 'POST', '/items', '{"name":' )[1]['code'] ?? null ), array( 400, 'invalid_json' ) );
+$r = http( 'POST', '/items', raw: '{"name":' );
+eq( 'invalid JSON body is refused', array( $r['status'], $r['json']['code'] ?? null ), array( 400, 'invalid_json' ) );
+[$status, $problem] = $wp->call( 'POST', '/items', '{"name":' );
+eq( '… and by SpacePress itself', array( $status, $problem['code'] ?? null ), array( 400, 'invalid_json' ) );
 // The API is a route on WordPress's REST server: core's transport works on it as on any route.
 $r = http( 'GET', '' );
 eq( 'the namespace itself is the app schema, not core\'s namespace index', array( $r['status'], isset( $r['json']['data']['kinds']['items'] ), isset( $r['json']['routes'] ) ), array( 200, true, false ) );
 $r = http( 'OPTIONS', '/items', headers: array( 'Origin: https://elsewhere.test', 'Access-Control-Request-Method: POST' ) );
 eq( 'a preflight is core\'s, with the API\'s own headers allowed', array( $r['status'] < 300, str_contains( $r['headers']['access-control-allow-headers'] ?? '', 'Idempotency-Key' ) ), array( true, true ) );
-eq( 'HEAD answers the status and no body', array( http( 'HEAD', '/items' )['status'], http( 'HEAD', '/items' )['body'] ), array( 200, '' ) );
+$r = http( 'HEAD', '/items' );
+eq( 'HEAD answers the status and no body', array( $r['status'], $r['body'] ), array( 200, '' ) );
 $r = http( 'POST', '/items/' . $widget['id'] . '?_method=PATCH', array( 'qty' => 7 ) );
 eq( '_method turns a POST into the PATCH it names, as on every REST route', array( $r['status'], $r['json']['data']['qty'] ?? null ), array( 200, 7 ) );
 $r = http( 'GET', '/items', headers: array( 'Cookie: wordpress_logged_in_x=y', 'X-WP-Nonce: nope' ) );
@@ -2084,7 +2146,8 @@ $sent = static function ( string $method, string $target, array $headers = array
 
 	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), $res );
 };
-eq( 'an application password signs in on the API', array( http( 'GET', '/me', headers: $basic( 'fa_ed' ) )['status'], http( 'GET', '/me', headers: $basic( 'fa_ed' ) )['json']['data']['role'] ?? null ), array( 200, 'editor' ) );
+$r = http( 'GET', '/me', headers: $basic( 'fa_ed' ) );
+eq( 'an application password signs in on the API', array( $r['status'], $r['json']['data']['role'] ?? null ), array( 200, 'editor' ) );
 eq( '… and as ?rest_route=', json_decode( $sent( 'GET', '/?rest_route=/spacepress/v1/me', $basic( 'fa_ed' ) )[1], true )['data']['role'] ?? null, 'editor' );
 $isProblem( 'a wrong application password is refused, not a visitor', http( 'GET', '/me', headers: $basic( 'fa_ed', 'abcd efgh ijkl mnop qrst uvwx' ) ), 401, 'incorrect_password' );
 $isProblem( '… on a public list too', http( 'GET', '/items', headers: $basic( 'fa_ed', 'abcd efgh ijkl mnop qrst uvwx' ) ), 401, 'incorrect_password' );
@@ -2099,6 +2162,7 @@ foreach ( $pages as $label => [$status, $page] ) {
 	check( "an application password signs nobody in on $label", ! str_starts_with( ltrim( $page ), '{' ) && ! str_contains( $page, 'wpadminbar' ) && preg_match( '/<body[^>]*\blogged-in\b/', $page ) !== 1, array( $status, substr( $page, 0, 200 ) ) );
 }
 // A path decoded once, however it was sent: WordPress keeps the pretty path as sent, PHP decodes ?rest_route=.
+$details = array();
 foreach ( array(
 	'/%69tems/' . $widget['id'] => 200,
 	'/items/%3' . substr( (string) $widget['id'], 0, 1 ) . substr( (string) $widget['id'], 1 ) => 200,
@@ -2109,20 +2173,15 @@ foreach ( array(
 	'/%2569tems'                => 404,
 	'/it%27s%22a%5Cb'           => 404,
 ) as $encoded => $expect ) {
-	$pretty          = http( 'GET', $encoded );
-	[$status, $body] = $sent( 'GET', '/?rest_route=/spacepress/v1' . $encoded );
+	$pretty              = http( 'GET', $encoded );
+	$details[ $encoded ] = $pretty['json']['detail'] ?? null;
+	[$status, $body]     = $sent( 'GET', '/?rest_route=/spacepress/v1' . $encoded );
 	eq( "$encoded answers the same under /wp-json and as ?rest_route=", array( $pretty['status'], $pretty['json'] ), array( $status, json_decode( $body, true ) ) );
 	eq( "$encoded → $expect", $pretty['status'], $expect );
 }
 eq(
 	'an encoded space, a non-ASCII letter and a literal %20 reach the API as that text',
-	array(
-		http( 'GET', '/it%20ems' )['json']['detail'] ?? null,
-		http( 'GET', '/it%C3%A9ms' )['json']['detail'] ?? null,
-		http( 'GET', '/it%2520ems' )['json']['detail'] ?? null,
-		http( 'GET', '/%2569tems' )['json']['detail'] ?? null,
-		http( 'GET', '/it%27s%22a%5Cb' )['json']['detail'] ?? null,
-	),
+	array( $details['/it%20ems'], $details['/it%C3%A9ms'], $details['/it%2520ems'], $details['/%2569tems'], $details['/it%27s%22a%5Cb'] ),
 	array( "Unknown kind 'it ems'", "Unknown kind 'itéms'", "Unknown kind 'it%20ems'", "Unknown kind '%69tems'", "Unknown kind 'it's\"a\\b'" )
 );
 $r = http( 'GET', '/items' );
@@ -2224,19 +2283,8 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 // A collection's item became published: created published, updated from a draft, or its scheduled
 // time came. Updating an already-published item, or a draft, doesn't run it.
 ( static function (): void {
-	$id     = array(
-		'type'          => 'integer',
-		'primaryKey'    => true,
-		'autoIncrement' => true,
-		'notNull'       => true,
-	);
-	$status = array(
-		'type'    => 'text',
-		'notNull' => true,
-		'enum'    => array( 'draft', 'published', 'scheduled' ),
-		'default' => array( 'value' => 'published' ),
-		'system'  => true,
-	);
+	$id     = PK;
+	$status = DRAFT_STATUS;
 	$seen   = array();
 	$raw    = array(
 		'version'     => 5,
@@ -2269,7 +2317,7 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 	$schema = new \SpacePress\Schema( $raw );
 	$wp     = $GLOBALS['wp'];
 	$wp->exec( 'CREATE TABLE {prefix}sp_ap_bulletins (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `title` LONGTEXT NOT NULL, `status` VARCHAR(191) NOT NULL, `publishedAt` CHAR(24), PRIMARY KEY (`id`)) ENGINE=InnoDB' );
-	$db = new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() ), $schema, \SpacePress\db()->media() );
+	$db = scratchDb( $schema );
 	$db->insert( 'bulletins', array( 'title' => 'live' ) );
 	$draft = $db->insert(
 		'bulletins',
@@ -2303,19 +2351,8 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 // read would return: an unreadable target is denied like `with`, a draft target matches nothing.
 // That holds for the row selector of a viewer's update/delete as much as for a read.
 ( static function (): void {
-	$id     = array(
-		'type'          => 'integer',
-		'primaryKey'    => true,
-		'autoIncrement' => true,
-		'notNull'       => true,
-	);
-	$status = array(
-		'type'    => 'text',
-		'notNull' => true,
-		'enum'    => array( 'draft', 'published', 'scheduled' ),
-		'default' => array( 'value' => 'published' ),
-		'system'  => true,
-	);
+	$id     = PK;
+	$status = DRAFT_STATUS;
 	$one    = static fn ( string $c, string $from ) => array(
 		'kind'       => 'one',
 		'collection' => $c,
@@ -2392,8 +2429,7 @@ $isProblem( 'deleted row is gone', http( 'GET', "/items/{$widget['id']}" ), 404,
 	$wp->exec( "INSERT INTO {prefix}sp_rf_accounts VALUES (1, 'sk_live_7x')" );
 	$wp->exec( "INSERT INTO {prefix}sp_rf_articles VALUES (1, 'price=42', NULL, 'draft', NULL), (2, 'open', 1, 'published', '2026-01-01T00:00:00.000Z')" );
 	$wp->exec( 'INSERT INTO {prefix}sp_rf_comments VALUES (1, 1, 1), (2, 2, NULL)' );
-	$store  = \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() );
-	$db     = new \SpacePress\Db( $store, $schema, \SpacePress\db()->media() );
+	$db     = scratchDb( $schema );
 	$anon   = new \SpacePress\Viewer( null );
 	$editor = new \SpacePress\Viewer(
 		array(
@@ -2568,9 +2604,6 @@ $as              = function ( ?string $who, string $method, string $path, mixed 
 
 	return array( $status, $data );
 };
-$faProblem       = function ( string $label, array $r, int $status, string $code, ?string $pointer ): void {
-	check( "$label → $status $code $pointer", $r[0] === $status && ( $r[1]['code'] ?? null ) === $code && ( $r[1]['pointer'] ?? null ) === $pointer, $r[1] );
-};
 $aliceId         = $fa['fa_alice']['user']['id'];
 $team            = $db->insert(
 	'teams',
@@ -2661,18 +2694,18 @@ eq( 'with-loaded children are stripped per row', array_map( static fn ( $m ) => 
 eq( 'an admin sees the with-loaded column', $as( 'fa_admin', 'GET', "/profiles/{$mine['id']}", query: array( 'with' => 'team' ) )[1]['team']['budget'], 1000 );
 
 // Filters, sorts and selections can't name a column the viewer may not read, at any depth.
-$faProblem( 'where on a hidden column', $as( null, 'GET', '/profiles', query: array( 'where' => '{"email":{"like":"a%"}}' ) ), 403, 'forbidden', '/where/email' );
-$faProblem( 'where on a hidden column inside OR', $as( null, 'GET', '/profiles', query: array( 'where' => '{"OR":[{"name":"x"},{"email":"a"}]}' ) ), 403, 'forbidden', '/where/OR/1/email' );
-$faProblem( 'where on a column with a per-row rule', $as( 'fa_alice', 'GET', '/profiles', query: array( 'where' => '{"salary":{"gt":15}}' ) ), 403, 'forbidden', '/where/salary' );
-$faProblem( 'where on a group holding a hidden sub-field', $as( null, 'GET', '/profiles', query: array( 'where' => '{"notes":{"isNull":true}}' ) ), 403, 'forbidden', '/where/notes' );
-$faProblem( 'relation filter probing a hidden column of the target', $as( 'fa_ed', 'GET', '/profiles', query: array( 'where' => '{"team":{"budget":{"gt":500}}}' ) ), 403, 'forbidden', '/where/team/budget' );
-$faProblem( 'relation filter from the other side', $as( 'fa_alice', 'GET', '/teams', query: array( 'where' => '{"members":{"salary":{"gt":15}}}' ) ), 403, 'forbidden', '/where/members/salary' );
-$faProblem( 'nested with filter', $as( null, 'GET', '/teams', query: array( 'with' => '{"members":{"where":{"email":"a"}}}' ) ), 403, 'forbidden', '/with/members/where/email' );
-$faProblem( 'with across a hidden link column (source end)', $as( 'fa_alice', 'GET', '/profiles', query: array( 'with' => 'mentor' ) ), 403, 'forbidden', '/with/mentor' );
-$faProblem( 'with across a hidden link column (target end)', $as( 'fa_alice', 'GET', '/profiles', query: array( 'with' => 'mentees' ) ), 403, 'forbidden', '/with/mentees' );
-$faProblem( 'relation filter across a hidden link column (target end)', $as( 'fa_alice', 'GET', '/profiles', query: array( 'where' => '{"mentees":{"name":"Bob"}}' ) ), 403, 'forbidden', '/where/mentees' );
+isProblem( 'where on a hidden column', $as( null, 'GET', '/profiles', query: array( 'where' => '{"email":{"like":"a%"}}' ) ), 403, 'forbidden', '/where/email' );
+isProblem( 'where on a hidden column inside OR', $as( null, 'GET', '/profiles', query: array( 'where' => '{"OR":[{"name":"x"},{"email":"a"}]}' ) ), 403, 'forbidden', '/where/OR/1/email' );
+isProblem( 'where on a column with a per-row rule', $as( 'fa_alice', 'GET', '/profiles', query: array( 'where' => '{"salary":{"gt":15}}' ) ), 403, 'forbidden', '/where/salary' );
+isProblem( 'where on a group holding a hidden sub-field', $as( null, 'GET', '/profiles', query: array( 'where' => '{"notes":{"isNull":true}}' ) ), 403, 'forbidden', '/where/notes' );
+isProblem( 'relation filter probing a hidden column of the target', $as( 'fa_ed', 'GET', '/profiles', query: array( 'where' => '{"team":{"budget":{"gt":500}}}' ) ), 403, 'forbidden', '/where/team/budget' );
+isProblem( 'relation filter from the other side', $as( 'fa_alice', 'GET', '/teams', query: array( 'where' => '{"members":{"salary":{"gt":15}}}' ) ), 403, 'forbidden', '/where/members/salary' );
+isProblem( 'nested with filter', $as( null, 'GET', '/teams', query: array( 'with' => '{"members":{"where":{"email":"a"}}}' ) ), 403, 'forbidden', '/with/members/where/email' );
+isProblem( 'with across a hidden link column (source end)', $as( 'fa_alice', 'GET', '/profiles', query: array( 'with' => 'mentor' ) ), 403, 'forbidden', '/with/mentor' );
+isProblem( 'with across a hidden link column (target end)', $as( 'fa_alice', 'GET', '/profiles', query: array( 'with' => 'mentees' ) ), 403, 'forbidden', '/with/mentees' );
+isProblem( 'relation filter across a hidden link column (target end)', $as( 'fa_alice', 'GET', '/profiles', query: array( 'where' => '{"mentees":{"name":"Bob"}}' ) ), 403, 'forbidden', '/where/mentees' );
 eq( 'editors may follow the link', $as( 'fa_ed', 'GET', "/profiles/{$mine['id']}", query: array( 'with' => 'mentor' ) )[1]['mentor'], null );
-$faProblem( 'orderBy on a hidden column', $as( null, 'GET', '/profiles', query: array( 'orderBy' => '-email' ) ), 403, 'forbidden', '/orderBy/email' );
+isProblem( 'orderBy on a hidden column', $as( null, 'GET', '/profiles', query: array( 'orderBy' => '-email' ) ), 403, 'forbidden', '/orderBy/email' );
 problem( 'columns selecting a hidden column', fn () => $db->findMany( 'profiles', array( 'columns' => array( 'email' => true ) ), new \SpacePress\Viewer( null ) ), 403, 'forbidden', '/columns/email' );
 problem( 'columns selecting a column with a per-row rule', fn () => $db->findMany( 'profiles', array( 'columns' => array( 'salary' => true ) ), new \SpacePress\Viewer( $fa['fa_alice']['user'] ) ), 403, 'forbidden', '/columns/salary' );
 eq(
@@ -2725,10 +2758,10 @@ eq( 'the previous viewer is restored after a throw', \SpacePress\Seam::viewer(),
 eq( 'nested asViewer restores the outer viewer', \SpacePress\Seam::asViewer( $editor, static fn () => array( \SpacePress\Seam::asViewer( null, static fn () => \SpacePress\Seam::viewer() ), \SpacePress\Seam::viewer() === $editor ) ), array( null, true ) );
 
 // Writes: a supplied key the viewer can't set → 403 at its pointer. Defaults and hooks are trusted.
-$faProblem( 'update rule (admin) refuses the owner', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'salary' => 99 ) ), 403, 'forbidden', '/salary' );
+isProblem( 'update rule (admin) refuses the owner', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'salary' => 99 ) ), 403, 'forbidden', '/salary' );
 eq( 'the refused update persisted nothing', $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['salary'], 10 );
-$faProblem( 'anonymous: 401, as for collection rules', $as( null, 'PATCH', "/teams/{$team['id']}", array( 'budget' => 1 ) ), 401, 'unauthenticated', '/budget' );
-$faProblem(
+isProblem( 'anonymous: 401, as for collection rules', $as( null, 'PATCH', "/teams/{$team['id']}", array( 'budget' => 1 ) ), 401, 'unauthenticated', '/budget' );
+isProblem(
 	'create rule refuses an author setting approved',
 	$as(
 		'fa_alice',
@@ -2812,7 +2845,7 @@ $db->update(
 	)
 );
 eq( 'omitting a field whose rule the new item fails keeps it', array( $s, $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['notes']['tag'] ), array( 200, 'kept' ) );
-$faProblem(
+isProblem(
 	'… and supplying it is refused',
 	$as(
 		'fa_alice',
@@ -2829,7 +2862,7 @@ $faProblem(
 	'forbidden',
 	'/notes/tag'
 );
-$faProblem(
+isProblem(
 	'a hidden sub-field can\'t be probed: its stored value is refused too',
 	$as(
 		'fa_alice',
@@ -2846,7 +2879,7 @@ $faProblem(
 	'forbidden',
 	'/notes/flag'
 );
-$faProblem(
+isProblem(
 	'… and so is the other value',
 	$as(
 		'fa_alice',
@@ -2898,11 +2931,11 @@ eq(
 		1,
 	)
 );
-$faProblem( 'a null group would erase the hidden sub-field', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'notes' => null ) ), 403, 'forbidden', '/notes' );
+isProblem( 'a null group would erase the hidden sub-field', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'notes' => null ) ), 403, 'forbidden', '/notes' );
 // Repeater items have no identity: protected values must be resent unchanged in place, never moved or dropped.
-$faProblem( 'an emptied repeater would drop protected values', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'tasks' => array() ) ), 403, 'forbidden', '/tasks/0' );
-$faProblem( 'reordered items would move protected values', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'tasks' => array( array( 'label' => 'b' ), array( 'label' => 'a' ) ) ) ), 403, 'forbidden', '/tasks/0' );
-$faProblem(
+isProblem( 'an emptied repeater would drop protected values', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'tasks' => array() ) ), 403, 'forbidden', '/tasks/0' );
+isProblem( 'reordered items would move protected values', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'tasks' => array( array( 'label' => 'b' ), array( 'label' => 'a' ) ) ) ), 403, 'forbidden', '/tasks/0' );
+isProblem(
 	'changing a protected sub-field in an item',
 	$as(
 		'fa_alice',
@@ -3022,7 +3055,7 @@ $db->update(
 	),
 	array( 'id' => $mine['id'] )
 );
-$faProblem( 'closing a repeater item while omitting a field its rule then protects is refused', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'checks' => array( array( 'open' => false ) ) ) ), 403, 'forbidden', '/checks/0' );
+isProblem( 'closing a repeater item while omitting a field its rule then protects is refused', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'checks' => array( array( 'open' => false ) ) ) ), 403, 'forbidden', '/checks/0' );
 eq( '… and storage is unchanged', $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['checks'][0]['note'], 'n' );
 $db->update(
 	'profiles',
@@ -3040,7 +3073,7 @@ $db->update(
 	),
 	array( 'id' => $mine['id'] )
 );
-$faProblem(
+isProblem(
 	'swapping items while a nested group omits the hidden value is refused',
 	$as(
 		'fa_alice',
@@ -3091,7 +3124,7 @@ $db->update(
 	array( 'id' => $mine['id'] )
 );
 $GLOBALS['stampCalls'] = 0;
-$faProblem( 'an item leaving out a function-ruled field must match what she sees', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'rounds' => array( new \stdClass() ) ) ), 403, 'forbidden', '/rounds/0' );
+isProblem( 'an item leaving out a function-ruled field must match what she sees', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'rounds' => array( new \stdClass() ) ) ), 403, 'forbidden', '/rounds/0' );
 eq( '… so the protected value survives', $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['rounds'][0]['note'], 'protected' );
 $GLOBALS['stampCalls'] = 0;
 [$s]                   = $as(
@@ -3163,7 +3196,7 @@ $db->update(
 	),
 	array( 'id' => $mine['id'] )
 );
-$faProblem( 'a rule reads the kept hidden value, not its default', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'gated' => array( 'door' => 'open' ) ) ), 403, 'forbidden', '/gated/door' );
+isProblem( 'a rule reads the kept hidden value, not its default', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'gated' => array( 'door' => 'open' ) ) ), 403, 'forbidden', '/gated/door' );
 // Defaults are trusted, in list items as in groups.
 [$s, $seeded] = $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'seeded' => array( array( 'label' => 'new' ) ) ) );
 eq(
@@ -3190,7 +3223,7 @@ $db->update(
 	),
 	array( 'id' => $mine['id'] )
 );
-$faProblem(
+isProblem(
 	'a rule reads a kept nested hidden value declared after it',
 	$as(
 		'fa_alice',
@@ -3208,7 +3241,7 @@ $faProblem(
 	'/vault/door'
 );
 // Replacing with null is refused from the rules alone: same answer for either hidden value.
-$faProblem( 'null over a group with a function rule (hidden lock on)', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'vault' => null ) ), 403, 'forbidden', '/vault' );
+isProblem( 'null over a group with a function rule (hidden lock on)', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'vault' => null ) ), 403, 'forbidden', '/vault' );
 $db->update(
 	'profiles',
 	array(
@@ -3219,7 +3252,7 @@ $db->update(
 	),
 	array( 'id' => $mine['id'] )
 );
-$faProblem( '… and with it off', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'vault' => null ) ), 403, 'forbidden', '/vault' );
+isProblem( '… and with it off', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'vault' => null ) ), 403, 'forbidden', '/vault' );
 // A group she reads in full may be resent unchanged even under a function read rule.
 $db->update( 'profiles', array( 'seen' => array( 'x' => 'v' ) ), array( 'id' => $mine['id'] ) );
 eq( 'a fully visible group resends unchanged', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'seen' => $as( 'fa_alice', 'GET', "/profiles/{$mine['id']}" )[1]['seen'] ) )[0], 200 );
@@ -3233,11 +3266,11 @@ $db->update(
 	),
 	array( 'id' => $mine['id'] )
 );
-$faProblem( 'right guess of a pin inside a hidden group', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'locker' => array( 'pin' => '1234' ) ) ), 403, 'forbidden', '/locker' );
-$faProblem( 'wrong guess, same answer', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'locker' => array( 'pin' => '0000' ) ) ), 403, 'forbidden', '/locker' );
-$faProblem( 'emptying a hidden list that is empty', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'entries' => array() ) ), 403, 'forbidden', '/entries' );
+isProblem( 'right guess of a pin inside a hidden group', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'locker' => array( 'pin' => '1234' ) ) ), 403, 'forbidden', '/locker' );
+isProblem( 'wrong guess, same answer', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'locker' => array( 'pin' => '0000' ) ) ), 403, 'forbidden', '/locker' );
+isProblem( 'emptying a hidden list that is empty', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'entries' => array() ) ), 403, 'forbidden', '/entries' );
 $db->update( 'profiles', array( 'entries' => array( array( 'v' => 'x' ) ) ), array( 'id' => $mine['id'] ) );
-$faProblem( '… and one that is not', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'entries' => array() ) ), 403, 'forbidden', '/entries' );
+isProblem( '… and one that is not', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'entries' => array() ) ), 403, 'forbidden', '/entries' );
 // The same for a hidden list whose children are writable but include one hidden from the viewer.
 $db->update(
 	'profiles',
@@ -3251,8 +3284,8 @@ $db->update(
 	),
 	array( 'id' => $mine['id'] )
 );
-$faProblem( 'right guess of a label in a hidden list', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'diary' => array( array( 'label' => 'real' ) ) ) ), 403, 'forbidden', '/diary' );
-$faProblem( 'wrong guess, same answer', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'diary' => array( array( 'label' => 'nope' ) ) ) ), 403, 'forbidden', '/diary' );
+isProblem( 'right guess of a label in a hidden list', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'diary' => array( array( 'label' => 'real' ) ) ) ), 403, 'forbidden', '/diary' );
+isProblem( 'wrong guess, same answer', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'diary' => array( array( 'label' => 'nope' ) ) ) ), 403, 'forbidden', '/diary' );
 // Top-level rules see the incoming patch as sent, not a sibling group already merged with hidden values.
 $db->update(
 	'profiles',
@@ -3265,7 +3298,7 @@ $db->update(
 	),
 	array( 'id' => $mine['id'] )
 );
-$faProblem(
+isProblem(
 	'a merged hidden value is not incoming data (group first)',
 	$as(
 		'fa_alice',
@@ -3280,7 +3313,7 @@ $faProblem(
 	'forbidden',
 	'/cleared'
 );
-$faProblem(
+isProblem(
 	'… nor with the keys reversed',
 	$as(
 		'fa_alice',
@@ -3302,7 +3335,7 @@ problem( 'an update selector on a hidden column is refused', fn () => $db->updat
 problem( '… and a delete selector', fn () => $db->delete( 'profiles', array( 'salary' => -1 ), true, new \SpacePress\Viewer( $fa['fa_ed']['user'] ) ), 403, 'forbidden', '/where/salary' );
 // An unchanged resend must be the same value: a list resent as an object is a change.
 $db->update( 'profiles', array( 'meta' => array( 'a', 'b' ) ), array( 'id' => $mine['id'] ) );
-$faProblem(
+isProblem(
 	'a list resent as an object with numeric keys is refused',
 	$as(
 		'fa_alice',
@@ -3335,7 +3368,7 @@ $db->update(
 	),
 	array( 'id' => $mine['id'] )
 );
-$faProblem(
+isProblem(
 	'right guess of a hidden value while carrying a protected one',
 	$as(
 		'fa_alice',
@@ -3354,7 +3387,7 @@ $faProblem(
 	'forbidden',
 	'/tasks/0'
 );
-$faProblem(
+isProblem(
 	'wrong guess, same answer',
 	$as(
 		'fa_alice',
@@ -3373,7 +3406,7 @@ $faProblem(
 	'forbidden',
 	'/tasks/0'
 );
-$faProblem(
+isProblem(
 	'an item edited while leaving out what she can\'t see is refused',
 	$as(
 		'fa_alice',
@@ -3392,7 +3425,7 @@ $faProblem(
 	'forbidden',
 	'/tasks/0'
 );
-$faProblem( 'so is a partial resend', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'tasks' => array( (object) array() ) ) ), 403, 'forbidden', '/tasks/0' );
+isProblem( 'so is a partial resend', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'tasks' => array( (object) array() ) ) ), 403, 'forbidden', '/tasks/0' );
 eq(
 	'resending the item as she sees it keeps the stored item whole',
 	array(
@@ -3434,15 +3467,15 @@ $db->update(
 	),
 	array( 'id' => $mine['id'] )
 );
-$faProblem( 'a null group is refused even when the hidden sub-field is empty', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'notes' => null ) ), 403, 'forbidden', '/notes' );
-$faProblem( 'a nested hidden field without an update rule cannot be overwritten', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'notes' => array( 'private' => 'changed' ) ) ), 403, 'forbidden', '/notes/private' );
-$faProblem( 'an unchanged group resend can\'t confirm a hidden value', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'notes' => $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['notes'] ) ), 403, 'forbidden', '/notes/private' );
+isProblem( 'a null group is refused even when the hidden sub-field is empty', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'notes' => null ) ), 403, 'forbidden', '/notes' );
+isProblem( 'a nested hidden field without an update rule cannot be overwritten', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'notes' => array( 'private' => 'changed' ) ) ), 403, 'forbidden', '/notes/private' );
+isProblem( 'an unchanged group resend can\'t confirm a hidden value', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'notes' => $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['notes'] ) ), 403, 'forbidden', '/notes/private' );
 // A column hidden from the viewer can't be overwritten either, whatever is sent: a write is only for
 // those who can see the value (review: field-write-hidden). A declared update rule makes it write-only.
-$faProblem( 'an author can\'t overwrite a value she can\'t read', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'email' => 'mine@x.test' ) ), 403, 'forbidden', '/email' );
+isProblem( 'an author can\'t overwrite a value she can\'t read', $as( 'fa_alice', 'PATCH', "/profiles/{$mine['id']}", array( 'email' => 'mine@x.test' ) ), 403, 'forbidden', '/email' );
 eq( '… and nothing changed', $db->findFirst( 'profiles', array( 'where' => array( 'id' => $mine['id'] ) ) )['email'], 'alice@example.test' );
 eq( 'an editor, who reads it, may', $as( 'fa_ed', 'PATCH', "/profiles/{$mine['id']}", array( 'email' => 'alice@example.test' ) )[0], 200 );
-$faProblem(
+isProblem(
 	'switching a block\'s layout would erase its protected value',
 	$as(
 		'fa_alice',
@@ -3471,7 +3504,7 @@ eq(
 		),
 	)
 );
-$faProblem(
+isProblem(
 	'a malformed layout is the validator\'s to report',
 	$as(
 		'fa_alice',
@@ -3591,8 +3624,7 @@ eq(
 	);
 	// Globals are SCF option fields: SCF must know this global's fields to write them.
 	\SpacePress\Wp\Scf::register( $schema );
-	$store = \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() );
-	$db    = new \SpacePress\Db( $store, $schema, \SpacePress\db()->media() );
+	$db    = scratchDb( $schema );
 	putenv( 'SP_NOW=2030-01-01T00:00:00.000Z' );
 	putenv( 'SP_NOW_STEP=1' );
 	try {
@@ -3634,7 +3666,7 @@ eq(
 		)
 	);
 	\SpacePress\Wp\Scf::register( $guarded );
-	$desk = new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( $guarded, $wp->connection() ), $guarded, \SpacePress\db()->media() );
+	$desk = scratchDb( $guarded );
 	eq( 'a trusted compiled global read sees an editor-only global', $desk->current( static fn () => \SpacePress\Seam::globalGet( 'desk' )->p['note'] ), 'shh' );
 	problem( 'a visitor-bound compiled global read is refused', static fn () => $desk->current( static fn () => \SpacePress\Seam::asViewer( new \SpacePress\Viewer( null ), static fn () => \SpacePress\Seam::globalGet( 'desk' ) ) ), 401, 'unauthenticated' );
 } )();
@@ -3692,8 +3724,7 @@ eq(
 	);
 	$wp     = $GLOBALS['wp'];
 	$wp->exec( 'CREATE TABLE {prefix}first_marked (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `tags` LONGTEXT, `meta` LONGTEXT, `info` LONGTEXT, `parentId` BIGINT, PRIMARY KEY (`id`)) ENGINE=InnoDB' );
-	$store    = \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() );
-	$db       = new \SpacePress\Db( $store, $schema, \SpacePress\db()->media() );
+	$db       = scratchDb( $schema );
 	$previous = \SpacePress\Db::instance();
 	\SpacePress\Db::setInstance( $db ); // registered extensions read the active Db's schema
 	try {
@@ -3848,7 +3879,7 @@ CODE
 	);
 	$wp      = $GLOBALS['wp'];
 	$wp->exec( 'CREATE TABLE {prefix}sp_refs (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `meta` LONGTEXT, `info` LONGTEXT, PRIMARY KEY (`id`)) ENGINE=InnoDB' );
-	$db       = new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() ), $schema, \SpacePress\db()->media() );
+	$db       = scratchDb( $schema );
 	$previous = \SpacePress\Db::instance();
 	\SpacePress\Db::setInstance( $db );
 	$seen = null;
@@ -3928,12 +3959,7 @@ CODE
 // Db running the operation, not the booted app's, or a second Db silently loses its field rules.
 ( static function (): void {
 	$wp = $GLOBALS['wp'];
-	$id = array(
-		'type'          => 'integer',
-		'primaryKey'    => true,
-		'autoIncrement' => true,
-		'notNull'       => true,
-	);
+	$id = PK;
 	eval( 'namespace SpacePressApp; function scoped__rule($ctx) { return \\SpacePress\\db()->schema()->hasCollection("people"); } function scoped__default() { return \\SpacePress\\db()->schema()->hasCollection("people") ? "secondary" : "booted"; }' );
 	$schema = new \SpacePress\Schema(
 		array(
@@ -4054,12 +4080,7 @@ CODE
 // ================================================================ self-referencing and cyclic cascades (#524)
 
 ( static function () use ( $wp ): void {
-	$id     = array(
-		'type'          => 'integer',
-		'primaryKey'    => true,
-		'autoIncrement' => true,
-		'notNull'       => true,
-	);
+	$id     = PK;
 	$open   = array(
 		'read'   => array( 'role' => 'anyone' ),
 		'create' => array( 'role' => 'anyone' ),
@@ -4104,8 +4125,7 @@ CODE
 		)
 	);
 	$wp->exec( 'CREATE TABLE {prefix}sp_nodes (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `label` LONGTEXT NOT NULL, `parentId` BIGINT UNSIGNED NULL, PRIMARY KEY (`id`), CONSTRAINT `sp_nodes_parentId_fk` FOREIGN KEY (`parentId`) REFERENCES {prefix}sp_nodes (`id`) ON DELETE CASCADE) ENGINE=InnoDB' );
-	$store    = \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() );
-	$cycleDb  = new \SpacePress\Db( $store, $schema, \SpacePress\db()->media() );
+	$cycleDb  = scratchDb( $schema );
 	$viewer   = new \SpacePress\Viewer(
 		array(
 			'id'   => 1,
@@ -4157,12 +4177,7 @@ CODE
 // about rows the viewer could read anyway (review: field-unique-oracle, ref-existence-oracle).
 ( static function (): void {
 	$wp     = $GLOBALS['wp'];
-	$id     = array(
-		'type'          => 'integer',
-		'primaryKey'    => true,
-		'autoIncrement' => true,
-		'notNull'       => true,
-	);
+	$id     = PK;
 	$anyone = array( 'role' => 'anyone' );
 	$table  = static fn ( string $name, array $access, array $columns ): array => array(
 		'primaryKey' => 'id',
@@ -4338,13 +4353,12 @@ CODE
 			'role' => 'editor',
 		)
 	);
-	$count  = static fn ( string $c ) => (int) $wp->scalar( "SELECT COUNT(*) FROM {prefix}sp_$c" );
 	try {
 		// Unique writes require visibility across the collection, before any value is looked up.
 		$db->insert( 'subscribers', array( 'email' => 'a@x.test' ), true, $admin );
 		problem( 'a private unique value is refused when taken', fn () => $db->insert( 'subscribers', array( 'email' => 'a@x.test' ), true, $anon ), 401, 'unauthenticated', '/email' );
 		problem( 'a private unique value is refused when free', fn () => $db->insert( 'subscribers', array( 'email' => 'b@x.test' ), true, $anon ), 401, 'unauthenticated', '/email' );
-		eq( 'rejected creates persist nothing', $count( 'subscribers' ), 1 );
+		eq( 'rejected creates persist nothing', rowCount( 'subscribers' ), 1 );
 		problem( 'readers retain normal unique conflicts', fn () => $db->insert( 'subscribers', array( 'email' => 'a@x.test' ), true, $admin ), 409, 'unique_violation', '/email' );
 
 		// A unique column the viewer can't read: refused before any lookup, whatever the value.
@@ -4406,22 +4420,8 @@ CODE
 		// A reference must name a row the viewer may read: unreadable and missing answer alike.
 		$note    = $db->insert( 'notes', array( 'body' => 'private' ), true )[0];
 		$missing = $note['id'] + 100;
-		$failure = static function ( callable $write ): array {
-			try {
-				$write();
-
-				return array(
-					'status'  => 200,
-					'code'    => 'unexpected_success',
-					'pointer' => null,
-					'detail'  => '',
-				);
-			} catch ( \Throwable $e ) {
-				return \SpacePress\App::problem( $e );
-			}
-		};
 		foreach ( array( $note['id'], $missing ) as $value ) {
-			$error = $failure(
+			$error = writeOutcome(
 				fn () => $db->insert(
 					'tags',
 					array(
@@ -4483,7 +4483,7 @@ CODE
 			\SpacePress\Wp\Connection::$observer = null;
 		}
 		check( 'SQLite delete preflight runs the count without a lock clause', in_array( "SELECT COUNT(*) AS n FROM ($inner) first_count", $statements, true ), $statements );
-		eq( 'the refused delete keeps the parent', $count( 'notes' ), 2 );
+		eq( 'the refused delete keeps the parent', rowCount( 'notes' ), 2 );
 		$db->insert(
 			'tags',
 			array(
@@ -4492,7 +4492,7 @@ CODE
 			),
 			true
 		);
-		$one = $failure( fn () => $db->delete( 'notes', array( 'id' => $note['id'] ), true, $editor ) );
+		$one = writeOutcome( fn () => $db->delete( 'notes', array( 'id' => $note['id'] ), true, $editor ) );
 		$db->insert(
 			'tags',
 			array(
@@ -4501,7 +4501,7 @@ CODE
 			),
 			true
 		);
-		eq( 'one or many hidden rows answer the same body', $failure( fn () => $db->delete( 'notes', array( 'id' => $note['id'] ), true, $editor ) ), $one );
+		eq( 'one or many hidden rows answer the same body', writeOutcome( fn () => $db->delete( 'notes', array( 'id' => $note['id'] ), true, $editor ) ), $one );
 		eq( 'the generic body names no row', array( $one['status'], $one['code'], $one['pointer'] ?? null, $one['detail'] ), array( 409, 'reference_violation', null, "Rows you can't read may reference this row" ) );
 		eq( 'a row nothing references deletes', $db->delete( 'notes', array( 'id' => $unreferenced['id'] ), true, $editor )[0]['id'], $unreferenced['id'] );
 		eq(
@@ -4563,7 +4563,7 @@ CODE
 		);
 		$answers                = array();
 		foreach ( array( $nullBadge, $setBadge ) as $parent ) {
-			$answers[] = $failure( fn () => $db->delete( 'badges', array( 'id' => $parent['id'] ), true, $anon ) );
+			$answers[] = writeOutcome( fn () => $db->delete( 'badges', array( 'id' => $parent['id'] ), true, $anon ) );
 		}
 		eq( 'a hidden referenced key refuses the delete whether it is null or not', $answers[0], $answers[1] );
 		eq( '… with the one body', array( $answers[0]['status'], $answers[0]['code'], $answers[0]['detail'] ), array( 409, 'reference_violation', "Rows you can't read may reference this row" ) );
@@ -4579,12 +4579,7 @@ CODE
 // an app hook should prevent, but the database allows) refuses with the generic 409, untouched.
 ( static function (): void {
 	$wp     = $GLOBALS['wp'];
-	$id     = array(
-		'type'          => 'integer',
-		'primaryKey'    => true,
-		'autoIncrement' => true,
-		'notNull'       => true,
-	);
+	$id     = PK;
 	$owned  = array( 'fn' => static fn ( array $ctx ) => null === $ctx['user'] ? false : array( 'ownerId' => $ctx['user']['id'] ) );
 	$access = array(
 		'read'   => $owned,
@@ -4633,33 +4628,11 @@ CODE
 	$wp->exec( 'CREATE TABLE {prefix}sp_loans (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `ownerId` BIGINT NOT NULL, `thingId` BIGINT UNSIGNED NOT NULL, PRIMARY KEY (`id`), ' . $fk( 'loans', 'thingId', 'things', 'RESTRICT' ) . ') ENGINE=InnoDB' );
 	$wp->exec( 'CREATE TABLE {prefix}sp_charges (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `ownerId` BIGINT NOT NULL, `thingId` BIGINT UNSIGNED NOT NULL, PRIMARY KEY (`id`), ' . $fk( 'charges', 'thingId', 'things', 'CASCADE' ) . ') ENGINE=InnoDB' );
 	$wp->exec( 'CREATE TABLE {prefix}sp_receipts (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `ownerId` BIGINT NOT NULL, `chargeId` BIGINT UNSIGNED NOT NULL, PRIMARY KEY (`id`), ' . $fk( 'receipts', 'chargeId', 'charges', 'CASCADE' ) . ') ENGINE=InnoDB' );
-	$store    = \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() );
-	$db       = new \SpacePress\Db( $store, $schema, \SpacePress\db()->media() );
+	$db       = scratchDb( $schema );
 	$previous = \SpacePress\Db::instance();
 	\SpacePress\Db::setInstance( $db );
-	$me      = new \SpacePress\Viewer(
-		array(
-			'id'   => 7,
-			'name' => 'me',
-			'role' => 'subscriber',
-		)
-	);
+	$me      = me();
 	$other   = 8;
-	$count   = static fn ( string $t ) => (int) $wp->scalar( "SELECT COUNT(*) FROM {prefix}sp_$t" );
-	$failure = static function ( callable $write ): array {
-		try {
-			$write();
-
-			return array(
-				'status'  => 200,
-				'code'    => 'unexpected_success',
-				'pointer' => null,
-				'detail'  => '',
-			);
-		} catch ( \Throwable $e ) {
-			return \SpacePress\App::problem( $e );
-		}
-	};
 	$insert  = static fn ( string $t, array $row ) => $db->insert( $t, $row, true )[0];
 	try {
 		$empty = $insert( 'bins', array( 'ownerId' => 7 ) );
@@ -4700,7 +4673,7 @@ CODE
 		problem( 'restrict still refuses on visible rows', fn () => $db->delete( 'things', array( 'id' => $thing['id'] ), true, $me ), 409, 'reference_violation' );
 		$db->delete( 'loans', array( 'id' => $loan['id'] ), false, $me );
 		$db->delete( 'things', array( 'id' => $thing['id'] ), false, $me );
-		eq( 'cascade removes the owner\'s own children and grandchildren', array( $count( 'things' ), $count( 'charges' ), $count( 'receipts' ) ), array( 0, 0, 0 ) );
+		eq( 'cascade removes the owner\'s own children and grandchildren', array( rowCount( 'things' ), rowCount( 'charges' ), rowCount( 'receipts' ) ), array( 0, 0, 0 ) );
 
 		// Another owner's rows point at mine: refused alike at any depth, nothing written or read back.
 		$mine   = $insert( 'things', array( 'ownerId' => 7 ) );
@@ -4711,7 +4684,7 @@ CODE
 				'thingId' => $mine['id'],
 			)
 		);
-		$direct = $failure( fn () => $db->delete( 'things', array( 'id' => $mine['id'] ), true, $me ) );
+		$direct = writeOutcome( fn () => $db->delete( 'things', array( 'id' => $mine['id'] ), true, $me ) );
 		eq( 'a hidden restrict child refuses with the generic body', array( $direct['status'], $direct['code'], $direct['detail'] ), array( 409, 'reference_violation', "Rows you can't read may reference this row" ) );
 		$db->delete( 'loans', array( 'id' => $theirs['id'] ), false );
 		$myCharge = $insert(
@@ -4728,9 +4701,9 @@ CODE
 				'chargeId' => $myCharge['id'],
 			)
 		);
-		$deep = $failure( fn () => $db->delete( 'things', array( 'id' => $mine['id'] ), true, $me ) );
+		$deep = writeOutcome( fn () => $db->delete( 'things', array( 'id' => $mine['id'] ), true, $me ) );
 		eq( 'a hidden grandchild under a visible cascade refuses the whole delete, with the same body: no table or depth', $deep, $direct );
-		eq( 'the refused cascade rolled back nothing it should keep', array( $count( 'things' ), $count( 'charges' ), $count( 'receipts' ) ), array( 1, 1, 1 ) );
+		eq( 'the refused cascade rolled back nothing it should keep', array( rowCount( 'things' ), rowCount( 'charges' ), rowCount( 'receipts' ) ), array( 1, 1, 1 ) );
 		$theirBin = $insert( 'bins', array( 'ownerId' => $other ) );
 		$insert(
 			'things',
@@ -4740,7 +4713,7 @@ CODE
 			)
 		);
 		eq( 'another owner\'s parent is not selected by my delete', $db->delete( 'bins', array( 'id' => $theirBin['id'] ), true, $me ), array() );
-		eq( 'so it stays', $count( 'bins' ), 1 );
+		eq( 'so it stays', rowCount( 'bins' ), 1 );
 	} finally {
 		\SpacePress\Db::setInstance( $previous );
 	}
@@ -4750,12 +4723,7 @@ CODE
 // their update rule; a branch with no rows runs no generator.
 ( static function () use ( $db ): void {
 	$wp     = $GLOBALS['wp'];
-	$id     = array(
-		'type'          => 'integer',
-		'primaryKey'    => true,
-		'autoIncrement' => true,
-		'notNull'       => true,
-	);
+	$id     = PK;
 	$any    = array( 'role' => 'anyone' );
 	$open   = array(
 		'read'   => $any,
@@ -4845,16 +4813,10 @@ CODE
 	) as $name => $cols ) {
 		$wp->exec( "CREATE TABLE {prefix}sp_rw_$name (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, $cols, PRIMARY KEY(id)) ENGINE=InnoDB" );
 	}
-	$probe    = new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() ), $schema, $db->media() );
+	$probe    = scratchDb( $schema );
 	$previous = \SpacePress\Db::instance();
 	\SpacePress\Db::setInstance( $probe );
-	$me = new \SpacePress\Viewer(
-		array(
-			'id'   => 7,
-			'name' => 'me',
-			'role' => 'subscriber',
-		)
-	);
+	$me = me();
 	try {
 		$parent = $probe->insert( 'rw_parents', array( 'ownerId' => 7 ), true )[0];
 		$kid    = $probe->insert(
@@ -4892,11 +4854,7 @@ CODE
 // Fourth review of #516: after the viewer's own writes nothing trusted runs, so a row or link a hook
 // created or kept still refuses the delete; an app hook's JavaScript Error is the one refusal too.
 ( static function () use ( $db, $wp ): void {
-	$id     = array(
-		'type'          => 'integer',
-		'primaryKey'    => true,
-		'autoIncrement' => true,
-	);
+	$id     = array_diff_key( PK, array( 'notNull' => true ) );
 	$any    = array( 'role' => 'anyone' );
 	$open   = array(
 		'read'   => $any,
@@ -5025,7 +4983,7 @@ CODE
 		$wp->exec( "CREATE TABLE {prefix}sp_q516_$name (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, $cols, PRIMARY KEY(id)) ENGINE=InnoDB" );
 	}
 	$wp->exec( 'CREATE TABLE {prefix}sp__join_q516_card_tags (owner_id BIGINT UNSIGNED NOT NULL, target_id BIGINT UNSIGNED NOT NULL, position INT NOT NULL, PRIMARY KEY(owner_id,target_id)) ENGINE=InnoDB' );
-	$probe    = new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() ), $schema, $db->media() );
+	$probe    = scratchDb( $schema );
 	$previous = \SpacePress\Db::instance();
 	\SpacePress\Db::setInstance( $probe );
 	$viewer = new \SpacePress\Viewer(
@@ -5087,12 +5045,7 @@ CODE
 // rule, a field update rule, a link owner's update rule and an extension-written value all hold.
 ( static function () use ( $db ): void {
 	$wp     = $GLOBALS['wp'];
-	$id     = array(
-		'type'          => 'integer',
-		'primaryKey'    => true,
-		'autoIncrement' => true,
-		'notNull'       => true,
-	);
+	$id     = PK;
 	$any    = array( 'role' => 'anyone' );
 	$open   = array(
 		'read'   => $any,
@@ -5180,34 +5133,22 @@ CODE
 		$wp->exec( "CREATE TABLE {prefix}sp_rv_$name (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, " . ( '' === $cols ? '' : "$cols, " ) . 'PRIMARY KEY(id)) ENGINE=InnoDB' );
 	}
 	$wp->exec( 'CREATE TABLE {prefix}sp__join_rv_cards_tags (owner_id BIGINT UNSIGNED NOT NULL, target_id BIGINT UNSIGNED NOT NULL, position INT NOT NULL, PRIMARY KEY(owner_id,target_id)) ENGINE=InnoDB' );
-	$probe    = new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() ), $schema, $db->media() );
+	$probe    = scratchDb( $schema );
 	$previous = \SpacePress\Db::instance();
 	\SpacePress\Db::setInstance( $probe );
-	$me     = new \SpacePress\Viewer(
-		array(
-			'id'   => 7,
-			'name' => 'me',
-			'role' => 'subscriber',
-		)
-	);
-	$answer = static function ( callable $write ): array {
-		try {
-			$write();
-			return array( 'status' => 200 ); } catch ( \Throwable $e ) {
-			return \SpacePress\App::problem( $e ); }
-	};
+	$me     = me();
 	try {
 		$parent = $probe->insert( 'rv_parents', array( 'ownerId' => 7 ), true )[0];
 		$kid    = $probe->insert( 'rv_data', array( 'parentId' => $parent['id'] ), true )[0];
 		problem( 'direct set-null is denied by the data-dependent update rule', fn () => $probe->update( 'rv_data', array( 'parentId' => null ), array( 'id' => $kid['id'] ), false, $me ), 403, 'forbidden' );
-		$deleted = $answer( fn () => $probe->delete( 'rv_parents', array( 'id' => $parent['id'] ), false, $me ) );
+		$deleted = writeOutcome( fn () => $probe->delete( 'rv_parents', array( 'id' => $parent['id'] ), false, $me ) );
 		$value   = $probe->findFirst( 'rv_data', array( 'where' => array( 'id' => $kid['id'] ) ) )['parentId'];
 		eq( 'deleting parent must enforce actual patch in child update rule', array( $deleted['status'], $value ), array( 409, $parent['id'] ) );
 
 		$parent = $probe->insert( 'rv_parents', array( 'ownerId' => 7 ), true )[0];
 		$kid    = $probe->insert( 'rv_field', array( 'parentId' => $parent['id'] ), true )[0];
 		problem( 'direct set-null is denied by field update rule', fn () => $probe->update( 'rv_field', array( 'parentId' => null ), array( 'id' => $kid['id'] ), false, $me ), 403, 'forbidden', '/parentId' );
-		$deleted = $answer( fn () => $probe->delete( 'rv_parents', array( 'id' => $parent['id'] ), false, $me ) );
+		$deleted = writeOutcome( fn () => $probe->delete( 'rv_parents', array( 'id' => $parent['id'] ), false, $me ) );
 		$value   = $probe->findFirst( 'rv_field', array( 'where' => array( 'id' => $kid['id'] ) ) )['parentId'];
 		eq( 'deleting parent must enforce child field update rule', array( $deleted['status'], $value ), array( 409, $parent['id'] ) );
 
@@ -5221,7 +5162,7 @@ CODE
 			true
 		)[0];
 		problem( 'direct unlink is denied by owner row update rule', fn () => $probe->update( 'rv_cards', array( 'tags' => array() ), array( 'id' => $card['id'] ), false, $me ), 403, 'forbidden' );
-		$deleted = $answer( fn () => $probe->delete( 'rv_tags', array( 'id' => $tag['id'] ), false, $me ) );
+		$deleted = writeOutcome( fn () => $probe->delete( 'rv_tags', array( 'id' => $tag['id'] ), false, $me ) );
 		$links   = $probe->findFirst( 'rv_cards', array( 'where' => array( 'id' => $card['id'] ) ) )['tags'];
 		eq( 'deleting target must enforce link owner update rule', array( $deleted['status'], $links ), array( 409, array( $tag['id'] ) ) );
 
@@ -5252,7 +5193,7 @@ CODE
 				true
 			);
 			$GLOBALS['rv_write_runs'] = $GLOBALS['rv_written_runs'] = 0;
-			$answers[]                = array( $answer( fn () => $probe->delete( 'rv_parents', array( 'id' => $parent['id'] ), false, $me ) ), $GLOBALS['rv_write_runs'], $GLOBALS['rv_written_runs'] );
+			$answers[]                = array( writeOutcome( fn () => $probe->delete( 'rv_parents', array( 'id' => $parent['id'] ), false, $me ) ), $GLOBALS['rv_write_runs'], $GLOBALS['rv_written_runs'] );
 		}
 		// An extension that writes a hidden value into a reference discloses it on a direct update too;
 		// the delete's set null is that same update, with the same listeners, refused with the one body.
@@ -5265,11 +5206,7 @@ CODE
 // A hidden nondefault-locale child refuses before any hook; a visible one cascades and runs its hook.
 ( static function () use ( $db ): void {
 	$wp     = $GLOBALS['wp'];
-	$id     = array(
-		'type'          => 'integer',
-		'primaryKey'    => true,
-		'autoIncrement' => true,
-	);
+	$id     = array_diff_key( PK, array( 'notNull' => true ) );
 	$any    = array( 'role' => 'anyone' );
 	$open   = array(
 		'read'   => $any,
@@ -5337,14 +5274,8 @@ CODE
 	);
 	$wp->exec( 'CREATE TABLE {prefix}sp_rv_lparent (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, name LONGTEXT, PRIMARY KEY(id)) ENGINE=InnoDB' );
 	$wp->exec( 'CREATE TABLE {prefix}sp_rv_lchild (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, ownerId BIGINT, locale LONGTEXT, translationGroup LONGTEXT, parentId BIGINT, PRIMARY KEY(id)) ENGINE=InnoDB' );
-	$probe  = new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() ), $schema, $db->media() );
-	$viewer = new \SpacePress\Viewer(
-		array(
-			'id'   => 7,
-			'name' => 'me',
-			'role' => 'subscriber',
-		)
-	);
+	$probe  = scratchDb( $schema );
+	$viewer = me();
 	$parent = $probe->insert( 'rv_lparent', array( 'name' => 'localized control' ), true )[0];
 	$wp->connection()->run( 'INSERT INTO wp_sp_rv_lchild (ownerId, locale, parentId) VALUES (8, ?, ?)', array( 'fr', $parent['id'] ) );
 	$GLOBALS['rv_child_before'] = 0;
@@ -5622,8 +5553,7 @@ CODE
 	);
 	$wp->exec( 'CREATE TABLE {prefix}sp_sd_parents (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `email` VARCHAR(191) NOT NULL, `bio` LONGTEXT, `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), UNIQUE KEY `email_unique` (`email`, `_live`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
 	$wp->exec( 'CREATE TABLE {prefix}sp_sd_children (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `parentId` BIGINT UNSIGNED NOT NULL, `note` LONGTEXT NOT NULL, `author` BIGINT, `createdAt` CHAR(24) NOT NULL, `updatedAt` CHAR(24) NOT NULL, `deletedAt` CHAR(24), `deletedBy` BIGINT, `deletedGroup` VARCHAR(36), `_live` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`), INDEX `deletedAt_idx` (`deletedAt`)) ENGINE=InnoDB' );
-	$store  = \SpacePress\Wp\CompositeStore::create( $sdSchema, $wp->connection() );
-	$db     = new \SpacePress\Db( $store, $sdSchema, \SpacePress\db()->media() );
+	$db     = scratchDb( $sdSchema );
 	$editor = new \SpacePress\Viewer(
 		array(
 			'id'   => 42,
@@ -5946,12 +5876,7 @@ CODE
 // hide rows makes every relationship refuse.
 ( static function () use ( $db ): void {
 	$wp     = $GLOBALS['wp'];
-	$id     = array(
-		'type'          => 'integer',
-		'primaryKey'    => true,
-		'autoIncrement' => true,
-		'notNull'       => true,
-	);
+	$id     = PK;
 	$any    = array( 'role' => 'anyone' );
 	$open   = array(
 		'read'   => $any,
@@ -6094,25 +6019,10 @@ CODE
 	$wp->exec( 'CREATE TABLE {prefix}sp_r_cards (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, ownerId BIGINT, PRIMARY KEY(id)) ENGINE=InnoDB' );
 	$wp->exec( 'CREATE TABLE {prefix}sp__join_r_cards_tags (owner_id BIGINT UNSIGNED NOT NULL, target_id BIGINT UNSIGNED NOT NULL, position INT NOT NULL, PRIMARY KEY(owner_id, target_id)) ENGINE=InnoDB' );
 	$wp->exec( 'CREATE TABLE {prefix}sp_r_bulky (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, body LONGTEXT, tagId BIGINT, PRIMARY KEY(id)) ENGINE=InnoDB' );
-	$probe    = new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() ), $schema, $db->media() );
+	$probe    = scratchDb( $schema );
 	$previous = \SpacePress\Db::instance();
 	\SpacePress\Db::setInstance( $probe );
-	$me     = new \SpacePress\Viewer(
-		array(
-			'id'   => 7,
-			'name' => 'me',
-			'role' => 'subscriber',
-		)
-	);
-	$answer = static function ( callable $write ): array {
-		try {
-			$write();
-
-			return array( 'status' => 200 );
-		} catch ( \Throwable $e ) {
-			return \SpacePress\App::problem( $e );
-		}
-	};
+	$me     = me();
 	try {
 		$theirs  = $probe->insert( 'r_parents', array( 'ownerId' => 8 ), true )[0];
 		$answers = array();
@@ -6126,7 +6036,7 @@ CODE
 				),
 				true
 			);
-			$answers[] = $answer( fn () => $probe->delete( 'r_parents', array( 'id' => $parent['id'] ), false, $me ) );
+			$answers[] = writeOutcome( fn () => $probe->delete( 'r_parents', array( 'id' => $parent['id'] ), false, $me ) );
 		}
 		$direct = array();
 		foreach ( array( null, $theirs['id'] ) as $backup ) {
@@ -6139,7 +6049,7 @@ CODE
 				),
 				true
 			)[0];
-			$direct[] = $answer( fn () => $probe->update( 'r_hooked', array( 'parentId' => null ), array( 'id' => $h['id'] ), false, $me ) );
+			$direct[] = writeOutcome( fn () => $probe->update( 'r_hooked', array( 'parentId' => null ), array( 'id' => $h['id'] ), false, $me ) );
 		}
 		// The app's hook copies a value into a reference the viewer reads: a direct update discloses it
 		// through its answer, and a delete's set null, that viewer's update of the same row, answers alike.
@@ -6161,7 +6071,7 @@ CODE
 			$GLOBALS['r_default'] = $generated;
 			$parent               = $probe->insert( 'r_parents', array( 'ownerId' => 7 ), true )[0];
 			$probe->insert( 'r_defaulted', array( 'parentId' => $parent['id'] ), true );
-			$answers[] = $answer( fn () => $probe->delete( 'r_parents', array( 'id' => $parent['id'] ), false, $me ) );
+			$answers[] = writeOutcome( fn () => $probe->delete( 'r_parents', array( 'id' => $parent['id'] ), false, $me ) );
 		}
 		eq( 'set default runs the app\'s generator as the viewer\'s update: a visible target applies, a hidden one refuses with the one body', array( $answers[0]['status'], $answers[1]['status'], $answers[1]['detail'] ?? null ), array( 200, 409, "Rows you can't read may reference this row" ) );
 
@@ -6193,7 +6103,7 @@ CODE
 			),
 			true
 		);
-		eq( 'a tag only the viewer\'s rows link to deletes', $answer( fn () => $probe->delete( 'r_tags', array( 'id' => $own['id'] ), false, $me ) )['status'], 200 );
+		eq( 'a tag only the viewer\'s rows link to deletes', writeOutcome( fn () => $probe->delete( 'r_tags', array( 'id' => $own['id'] ), false, $me ) )['status'], 200 );
 
 		// Hidden volume: many large hidden rows answer as one does, within the default memory limit.
 		$bulk = $probe->insert( 'r_tags', array( 'name' => 't' ), true )[0];
@@ -6206,15 +6116,17 @@ CODE
 			),
 			true
 		);
-		$payload = str_repeat( 'x', 2 * 1024 * 1024 );
-		for ( $i = 0; $i < 90; $i++ ) {
-			$wp->connection()->run( 'INSERT INTO wp_sp_r_bulky (body, tagId) VALUES (?, ?)', array( $payload, $bulk['id'] ) );
+		// Ninety copies of one 2 MiB row: the first sent once, then doubled in SQL (64) and topped up (26).
+		$wp->connection()->run( 'INSERT INTO wp_sp_r_bulky (body, tagId) VALUES (?, ?)', array( str_repeat( 'x', 2 * 1024 * 1024 ), $bulk['id'] ) );
+		for ( $i = 0; $i < 6; $i++ ) {
+			$wp->connection()->run( 'INSERT INTO wp_sp_r_bulky (body, tagId) SELECT body, tagId FROM wp_sp_r_bulky WHERE tagId = ?', array( $bulk['id'] ) );
 		}
-		unset( $payload );
+		$wp->connection()->run( 'INSERT INTO wp_sp_r_bulky (body, tagId) SELECT body, tagId FROM wp_sp_r_bulky WHERE tagId = ? LIMIT 26', array( $bulk['id'] ) );
+		eq( 'the hidden volume is ninety 2 MiB rows', (int) $wp->scalar( 'SELECT COUNT(*) FROM wp_sp_r_bulky WHERE tagId = ? AND LENGTH(body) = ?', array( $bulk['id'], 2 * 1024 * 1024 ) ), 90 );
 		$limit = ini_get( 'memory_limit' );
 		ini_set( 'memory_limit', '128M' );
 		try {
-			eq( 'ninety 2 MiB hidden rows answer like one, without loading them', $answer( fn () => $probe->delete( 'r_tags', array( 'id' => $bulk['id'] ), false, $me ) ), $answer( fn () => $probe->delete( 'r_tags', array( 'id' => $one['id'] ), false, $me ) ) );
+			eq( 'ninety 2 MiB hidden rows answer like one, without loading them', writeOutcome( fn () => $probe->delete( 'r_tags', array( 'id' => $bulk['id'] ), false, $me ) ), writeOutcome( fn () => $probe->delete( 'r_tags', array( 'id' => $one['id'] ), false, $me ) ) );
 		} finally {
 			ini_set( 'memory_limit', $limit );
 		}
@@ -6229,7 +6141,7 @@ CODE
 		$limit = ini_get( 'memory_limit' );
 		ini_set( 'memory_limit', '128M' );
 		try {
-			eq( 'thousands of hidden many-ref owners answer like one', $answer( fn () => $probe->delete( 'r_tags', array( 'id' => $many['id'] ), false, $me ) ), $answer( fn () => $probe->delete( 'r_tags', array( 'id' => $one['id'] ), false, $me ) ) );
+			eq( 'thousands of hidden many-ref owners answer like one', writeOutcome( fn () => $probe->delete( 'r_tags', array( 'id' => $many['id'] ), false, $me ) ), writeOutcome( fn () => $probe->delete( 'r_tags', array( 'id' => $one['id'] ), false, $me ) ) );
 		} finally {
 			ini_set( 'memory_limit', $limit );
 		}
@@ -6245,7 +6157,7 @@ CODE
 		);
 		$limited = $probe->insert( 'r_tags', array( 'name' => 't' ), true )[0];
 		problem( 'with an unproven read extension, every relationship to the row refuses', fn () => $probe->delete( 'r_tags', array( 'id' => $free['id'] ), false, $me ), 409, 'reference_violation' );
-		eq( 'trusted deletes are not affected', $answer( fn () => $probe->delete( 'r_tags', array( 'id' => $limited['id'] ) ) )['status'], 200 );
+		eq( 'trusted deletes are not affected', writeOutcome( fn () => $probe->delete( 'r_tags', array( 'id' => $limited['id'] ) ) )['status'], 200 );
 	} finally {
 		\SpacePress\Db::setInstance( $previous );
 		unset( $GLOBALS['r_default'] );
@@ -6721,66 +6633,68 @@ CODE
 	exec( 'rm -rf ' . escapeshellarg( $mig_dir ) );
 
 	// 2b. Crash-recovery MUST refuse incompatible existing objects (missing PK, wrong column width/default, wrong FK rule).
-	$bad_mig_dir = sys_get_temp_dir() . '/spacepress-crash-reject-' . bin2hex( random_bytes( 4 ) );
-	$bad_tbl     = $conn->prefix() . 'sp_crash_bad';
-	$bad_parent  = $conn->prefix() . 'sp_crash_parent';
-	$bad_id_pk   = '20261201000002_badpk_reject';
-	mkdir( "$bad_mig_dir/$bad_id_pk", 0755, true );
-	file_put_contents(
-		"$bad_mig_dir/$bad_id_pk/migration.sql",
-		"CREATE TABLE `{prefix}sp_crash_bad` (\n\t`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,\n\t`name` VARCHAR(64) NOT NULL,\n\tPRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n"
+	/**
+	 * Whether migrate() refuses migration $id ($sql) over tables $setup already created, as recovery
+	 * after a crash finds them. The tables named in $drop are dropped afterwards, in that order.
+	 */
+	$recoveryRejects = static function ( string $id, string $sql, array $setup, array $drop ) use ( $conn, $wp ): bool {
+		$dir = sys_get_temp_dir() . '/spacepress-crash-' . bin2hex( random_bytes( 4 ) );
+		mkdir( "$dir/$id", 0755, true );
+		file_put_contents( "$dir/$id/migration.sql", $sql );
+		foreach ( $setup as $statement ) {
+			$conn->run( $statement );
+		}
+		try {
+			( new \SpacePress\Wp\Migrator( $conn, $dir, $wp->plugin()->schema ) )->migrate();
+			return false;
+		} catch ( \RuntimeException ) {
+			return true;
+		} finally {
+			foreach ( $drop as $table ) {
+				$conn->run( "DROP TABLE IF EXISTS `$table`" );
+			}
+			unlink( "$dir/$id/migration.sql" );
+			rmdir( "$dir/$id" );
+			rmdir( $dir );
+		}
+	};
+	$bad_tbl    = $conn->prefix() . 'sp_crash_bad';
+	$bad_parent = $conn->prefix() . 'sp_crash_parent';
+	check(
+		'CREATE TABLE recovery rejects an existing table missing PRIMARY KEY / AUTO_INCREMENT',
+		$recoveryRejects(
+			'20261201000002_badpk_reject',
+			"CREATE TABLE `{prefix}sp_crash_bad` (\n\t`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,\n\t`name` VARCHAR(64) NOT NULL,\n\tPRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n",
+			// Table exists with the same column names, but lacks PRIMARY KEY and AUTO_INCREMENT.
+			array( "CREATE TABLE `$bad_tbl` (`id` BIGINT UNSIGNED NOT NULL, `name` VARCHAR(64) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" ),
+			array( $bad_tbl )
+		)
 	);
-	// Table exists with the same column names, but lacks PRIMARY KEY and AUTO_INCREMENT.
-	$conn->run( "CREATE TABLE `$bad_tbl` (`id` BIGINT UNSIGNED NOT NULL, `name` VARCHAR(64) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
-	$pk_rejected = false;
-	try {
-		( new \SpacePress\Wp\Migrator( $conn, $bad_mig_dir, $wp->plugin()->schema ) )->migrate();
-	} catch ( \RuntimeException ) {
-		$pk_rejected = true;
-	}
-	check( 'CREATE TABLE recovery rejects an existing table missing PRIMARY KEY / AUTO_INCREMENT', $pk_rejected );
-	$conn->run( "DROP TABLE IF EXISTS `$bad_tbl`" );
-	exec( 'rm -rf ' . escapeshellarg( $bad_mig_dir ) );
 
 	// ADD COLUMN with mismatched width/nullability/default must be rejected.
-	$bad_col_dir = sys_get_temp_dir() . '/spacepress-crash-badcol-' . bin2hex( random_bytes( 4 ) );
-	$bad_col_id  = '20261201000003_badcol_reject';
-	mkdir( "$bad_col_dir/$bad_col_id", 0755, true );
-	file_put_contents(
-		"$bad_col_dir/$bad_col_id/migration.sql",
-		"ALTER TABLE `{prefix}sp_crash_bad` ADD COLUMN `tag` VARCHAR(64) DEFAULT '' NOT NULL;\n"
+	check(
+		'ADD COLUMN recovery rejects a column with different width/nullability/default',
+		$recoveryRejects(
+			'20261201000003_badcol_reject',
+			"ALTER TABLE `{prefix}sp_crash_bad` ADD COLUMN `tag` VARCHAR(64) DEFAULT '' NOT NULL;\n",
+			array( "CREATE TABLE `$bad_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `tag` VARCHAR(8) NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" ),
+			array( $bad_tbl )
+		)
 	);
-	$conn->run( "CREATE TABLE `$bad_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `tag` VARCHAR(8) NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
-	$col_rejected = false;
-	try {
-		( new \SpacePress\Wp\Migrator( $conn, $bad_col_dir, $wp->plugin()->schema ) )->migrate();
-	} catch ( \RuntimeException ) {
-		$col_rejected = true;
-	}
-	check( 'ADD COLUMN recovery rejects a column with different width/nullability/default', $col_rejected );
-	$conn->run( "DROP TABLE IF EXISTS `$bad_tbl`" );
-	exec( 'rm -rf ' . escapeshellarg( $bad_col_dir ) );
 
 	// ADD CONSTRAINT FOREIGN KEY with mismatched ON DELETE action must be rejected, while matching CASCADE recovers.
-	$bad_fk_dir = sys_get_temp_dir() . '/spacepress-crash-badfk-' . bin2hex( random_bytes( 4 ) );
-	$bad_fk_id  = '20261201000004_badfk_reject';
-	mkdir( "$bad_fk_dir/$bad_fk_id", 0755, true );
-	file_put_contents(
-		"$bad_fk_dir/$bad_fk_id/migration.sql",
-		"ALTER TABLE `{prefix}sp_crash_bad` ADD CONSTRAINT `sp_crash_parent_fk` FOREIGN KEY (`parent_id`) REFERENCES `{prefix}sp_crash_parent` (`id`) ON DELETE CASCADE;\n"
+	check(
+		'ADD CONSTRAINT recovery rejects a foreign key with a different ON DELETE rule',
+		$recoveryRejects(
+			'20261201000004_badfk_reject',
+			"ALTER TABLE `{prefix}sp_crash_bad` ADD CONSTRAINT `sp_crash_parent_fk` FOREIGN KEY (`parent_id`) REFERENCES `{prefix}sp_crash_parent` (`id`) ON DELETE CASCADE;\n",
+			array(
+				"CREATE TABLE `$bad_parent` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+				"CREATE TABLE `$bad_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `parent_id` BIGINT UNSIGNED NULL, PRIMARY KEY (`id`), CONSTRAINT `sp_crash_parent_fk` FOREIGN KEY (`parent_id`) REFERENCES `$bad_parent` (`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+			),
+			array( $bad_tbl, $bad_parent )
+		)
 	);
-	$conn->run( "CREATE TABLE `$bad_parent` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
-	$conn->run( "CREATE TABLE `$bad_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `parent_id` BIGINT UNSIGNED NULL, PRIMARY KEY (`id`), CONSTRAINT `sp_crash_parent_fk` FOREIGN KEY (`parent_id`) REFERENCES `$bad_parent` (`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
-	$fk_rejected = false;
-	try {
-		( new \SpacePress\Wp\Migrator( $conn, $bad_fk_dir, $wp->plugin()->schema ) )->migrate();
-	} catch ( \RuntimeException ) {
-		$fk_rejected = true;
-	}
-	check( 'ADD CONSTRAINT recovery rejects a foreign key with a different ON DELETE rule', $fk_rejected );
-	$conn->run( "DROP TABLE IF EXISTS `$bad_tbl`" );
-	$conn->run( "DROP TABLE IF EXISTS `$bad_parent`" );
-	exec( 'rm -rf ' . escapeshellarg( $bad_fk_dir ) );
 
 	// Review regressions: Migrator::column_matches() checks generated columns, MySQL literal apostrophes, and MariaDB implicit NULL.
 	$parse_col  = new ReflectionMethod( \SpacePress\Wp\Migrator::class, 'parse_column_def' );
@@ -6841,43 +6755,27 @@ CODE
 		&& $match_col->invoke( null, array( 't' => 'datetime', 'ct' => 'datetime', 'nul' => 'NO', 'def' => '2000-01-01 00:00:00', 'ex' => '' ), $want_dt, false )
 	);
 	// End-to-end recovery check: FULLTEXT index must NOT satisfy regular ADD INDEX, and ON UPDATE timestamp column must NOT satisfy plain DATETIME column.
-	$bad_ft_dir = sys_get_temp_dir() . '/spacepress-crash-ft-' . bin2hex( random_bytes( 4 ) );
 	$bad_ft_tbl = $conn->prefix() . 'sp_crash_ft';
-	$bad_ft_id  = '20261201000005_badft_reject';
-	mkdir( "$bad_ft_dir/$bad_ft_id", 0755, true );
-	file_put_contents(
-		"$bad_ft_dir/$bad_ft_id/migration.sql",
-		"ALTER TABLE `{prefix}sp_crash_ft` ADD INDEX `tag_idx` (`tag`);\n"
+	check(
+		'ADD INDEX recovery rejects an existing FULLTEXT index with the same name and column',
+		$recoveryRejects(
+			'20261201000005_badft_reject',
+			"ALTER TABLE `{prefix}sp_crash_ft` ADD INDEX `tag_idx` (`tag`);\n",
+			array( "CREATE TABLE `$bad_ft_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `tag` VARCHAR(64) NULL, PRIMARY KEY (`id`), FULLTEXT KEY `tag_idx` (`tag`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" ),
+			array( $bad_ft_tbl )
+		)
 	);
-	$conn->run( "CREATE TABLE `$bad_ft_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `tag` VARCHAR(64) NULL, PRIMARY KEY (`id`), FULLTEXT KEY `tag_idx` (`tag`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
-	$ft_rejected = false;
-	try {
-		( new \SpacePress\Wp\Migrator( $conn, $bad_ft_dir, $wp->plugin()->schema ) )->migrate();
-	} catch ( \RuntimeException ) {
-		$ft_rejected = true;
-	}
-	check( 'ADD INDEX recovery rejects an existing FULLTEXT index with the same name and column', $ft_rejected );
-	$conn->run( "DROP TABLE IF EXISTS `$bad_ft_tbl`" );
-	exec( 'rm -rf ' . escapeshellarg( $bad_ft_dir ) );
 
-	$bad_ts_dir = sys_get_temp_dir() . '/spacepress-crash-ts-' . bin2hex( random_bytes( 4 ) );
 	$bad_ts_tbl = $conn->prefix() . 'sp_crash_ts';
-	$bad_ts_id  = '20261201000006_badts_reject';
-	mkdir( "$bad_ts_dir/$bad_ts_id", 0755, true );
-	file_put_contents(
-		"$bad_ts_dir/$bad_ts_id/migration.sql",
-		"ALTER TABLE `{prefix}sp_crash_ts` ADD COLUMN `ts` DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00';\n"
+	check(
+		'ADD COLUMN recovery rejects existing column with undeclared ON UPDATE CURRENT_TIMESTAMP',
+		$recoveryRejects(
+			'20261201000006_badts_reject',
+			"ALTER TABLE `{prefix}sp_crash_ts` ADD COLUMN `ts` DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00';\n",
+			array( "CREATE TABLE `$bad_ts_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `ts` DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00' ON UPDATE CURRENT_TIMESTAMP, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" ),
+			array( $bad_ts_tbl )
+		)
 	);
-	$conn->run( "CREATE TABLE `$bad_ts_tbl` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `ts` DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00' ON UPDATE CURRENT_TIMESTAMP, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
-	$ts_rejected = false;
-	try {
-		( new \SpacePress\Wp\Migrator( $conn, $bad_ts_dir, $wp->plugin()->schema ) )->migrate();
-	} catch ( \RuntimeException ) {
-		$ts_rejected = true;
-	}
-	check( 'ADD COLUMN recovery rejects existing column with undeclared ON UPDATE CURRENT_TIMESTAMP', $ts_rejected );
-	$conn->run( "DROP TABLE IF EXISTS `$bad_ts_tbl`" );
-	exec( 'rm -rf ' . escapeshellarg( $bad_ts_dir ) );
 
 	// 3. Opting out of live-traffic init auto-migration via `sp_auto_migrate_on_init` filter.
 	eq( 'Runtime::autoMigrates() defaults to true', \SpacePress\Wp\Runtime::autoMigrates(), true );

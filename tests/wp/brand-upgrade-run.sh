@@ -79,7 +79,7 @@ check 'no table keeps the earlier name' "$(q "SHOW TABLES LIKE 'wp\\_tp\\_%'")" 
 check 'the ledger keeps each file and its SHA-256' "$(q "SELECT app, id, kind, \`sql\` FROM wp_sp__migrations WHERE kind = 'schema' ORDER BY id")" "$ledger_before"
 check '… and records the move once' "$(q "SELECT id, actor FROM wp_sp__migrations WHERE kind = 'data'")" "$(printf 'brand-upgrade-v1\tspacepress')"
 check 'the revisions keep their chain' "$(q 'SELECT collection, pk, version, op FROM wp_sp__revisions ORDER BY id')" "$revisions_before"
-check 'every scheduled action is kept' "$(q 'SELECT a.action_id, a.status FROM wp_actionscheduler_actions a WHERE a.action_id IN (SELECT action_id FROM wp_actionscheduler_actions) ORDER BY a.action_id' | head -n "$(wc -l <<<"$actions_before")")" "$actions_before"
+check 'every scheduled action is kept' "$(q 'SELECT a.action_id, a.status FROM wp_actionscheduler_actions a ORDER BY a.action_id' | head -n "$(wc -l <<<"$actions_before")")" "$actions_before"
 check '… under the current hooks and groups' "$(q "SELECT COUNT(*) FROM wp_actionscheduler_actions a JOIN wp_actionscheduler_groups g USING (group_id) WHERE a.hook LIKE 'tp\\_%' OR a.hook LIKE 'typedpress.%' OR g.slug LIKE 'typedpress%'")" 0
 check 'foreign keys keep their targets under the current names' "$(q "SELECT CONSTRAINT_NAME, TABLE_NAME, REFERENCED_TABLE_NAME, DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() ORDER BY CONSTRAINT_NAME")" \
 	"$(printf 'sp_items_locationId_fk\twp_sp_items\twp_sp_locations\tSET NULL\nsp_shopping_list_itemId_fk\twp_sp_shopping_list\twp_sp_items\tCASCADE')"

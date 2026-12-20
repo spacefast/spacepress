@@ -62,7 +62,7 @@ $hasLegacy = static fn (array $rows): array => array_values(array_filter(array_m
     && !preg_match('/tp_(unrelated|prebuilt_other|global_other)|typedpress-home-owner|not the app/', $r)
     && (str_contains($r, $legacy) || preg_match('/(?<![a-z0-9])_?tp_/', $r) === 1)));
 
-check('the upgrade is recorded', BrandUpgrade_done());
+check('the upgrade is recorded', \SpacePress\Wp\BrandUpgrade::done());
 eq('no table keeps the earlier name', $tables("{$p}tp%"), []);
 // Every earlier table is here under the current name; tables this runtime adds since (file state, locks) come on top.
 $moved = array_map(static fn (string $t): string => preg_replace("/^{$p}tp_/", "{$p}sp_", $t), $before['tables']);
@@ -216,10 +216,5 @@ eq('a plan during an interrupted move finds what ran under the earlier app name'
 update_option(\SpacePress\Wp\BrandUpgrade::DONE, 1, true);
 eq('… and once the move is done, reads nothing', \SpacePress\Wp\Legacy::applied($wp->connection(), 'spacepress-site'), []);
 $wp->sql("DELETE FROM `{$p}sp__migrations` WHERE `app` = ?", ["$legacy-site"]);
-
-function BrandUpgrade_done(): bool
-{
-    return \SpacePress\Wp\BrandUpgrade::done();
-}
 
 finish('brand_upgrade');

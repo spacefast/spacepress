@@ -94,20 +94,30 @@ if ( class_exists( ActionScheduler_DataController::class ) ) {
 	ActionScheduler_DataController::mark_migration_complete();
 }
 $api    = static fn ( string $path ): string => (string) substr( \SpacePress\Wp\Facade::url( $path ), strlen( home_url() ) );
+// Each route's path, plus what its body must hold: `cards` product cards, or `rows` as an API list.
 $routes = match ( $app ) {
 	'drive-store' => array(
-		'catalog'  => '/',
-		'product'  => '/drives/wd-red-plus-4tb/',
-		'api-list' => $api( '/drives?limit=24' ),
+		'catalog'  => array( 'path' => '/' ),
+		'product'  => array( 'path' => '/drives/wd-red-plus-4tb/' ),
+		'api-list' => array(
+			'path' => $api( '/drives?limit=24' ),
+			'rows' => true,
+		),
 	),
 	'www' => array(
-		'doc'           => '/docs/getting-started/',
-		'route-handler' => '/api/examples.json',
-		'api-list'      => $api( '/docs?limit=24' ),
+		'doc'           => array( 'path' => '/docs/getting-started/' ),
+		'route-handler' => array( 'path' => '/api/examples.json' ),
+		'api-list'      => array(
+			'path' => $api( '/docs?limit=24' ),
+			'rows' => true,
+		),
 	),
 	'shop', 'shop-24' => array(
-		'catalog' => '/shop/',
-		'product' => '/products/ceramic-mug/',
+		'catalog' => array(
+			'path'  => '/shop/',
+			'cards' => 'shop-24' === $app ? 24 : 2,
+		),
+		'product' => array( 'path' => '/products/ceramic-mug/' ),
 	),
 };
 if ( 'shop-24' === $app ) {
@@ -137,24 +147,10 @@ $visitors = array(
 );
 $site->startServer();
 
-function fetch( string $url, array $headers ): array {
-	$ch = curl_init( $url );
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 120,
-			CURLOPT_HTTPHEADER     => $headers,
-		)
-	);
-	$body = (string) curl_exec( $ch );
-
-	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), $body );
-}
 
 /** @return array{sql: int, wpdb: int, direct: int, files: int, trips: ?array, user: int, body: string, bytes: int, rows: ?int, statements: ?list<string>} */
-$sample  = static function ( string $name, string $path, array $headers, bool $trace = false ) use ( $site, $app ): array {
-	[$status, $body] = fetch( $site->url() . $path, array( ...$headers, "X-SP-Read-Budget: $name", ...( $trace ? array( 'X-SP-Read-Budget-Trace: 1' ) : array() ) ) );
+$sample  = static function ( string $name, array $route, array $headers, bool $trace = false ) use ( $site ): array {
+	[ 'status' => $status, 'body' => $body ] = wpHttp( $site->url() . $route['path'], headers: array( ...$headers, "X-SP-Read-Budget: $name", ...( $trace ? array( 'X-SP-Read-Budget-Trace: 1' ) : array() ) ), timeout: 120 );
 	if ( 200 !== $status ) {
 		throw new RuntimeException( "$name answered $status:\n" . substr( $body, 0, 2000 ) );
 	}
@@ -162,14 +158,13 @@ $sample  = static function ( string $name, string $path, array $headers, bool $t
 	if ( $seen['sample'] !== $name ) {
 		throw new RuntimeException( "no counts for $name" );
 	}
-	if ( str_starts_with( $app, 'shop' ) && str_starts_with( $name, 'catalog/' ) ) {
-		$cards    = substr_count( $body, 'class="product-card"' );
-		$expected = 'shop-24' === $app ? 24 : 2;
-		if ( $cards !== $expected ) {
-			throw new RuntimeException( "$name rendered $cards of $expected products" );
+	if ( isset( $route['cards'] ) ) {
+		$cards = substr_count( $body, 'class="product-card"' );
+		if ( $cards !== $route['cards'] ) {
+			throw new RuntimeException( "$name rendered $cards of {$route['cards']} products" );
 		}
 	}
-	$list = str_contains( $name, 'api-list' ) ? json_decode( $body, true )['data'] ?? null : null;
+	$list = ( $route['rows'] ?? false ) ? json_decode( $body, true )['data'] ?? null : null;
 
 	return array(
 		'sql'   => $seen['wpdb'] + $seen['direct'],
@@ -185,16 +180,16 @@ $median  = static function ( array $values ): mixed {
 };
 $measure = static function ( bool $trace ) use ( $routes, $visitors, $sample, $median, $ann ): array {
 	$out = array();
-	foreach ( $routes as $route => $path ) {
+	foreach ( $routes as $key => $route ) {
 		foreach ( $visitors as $who => $headers ) {
-			$name     = "$route/$who";
+			$name     = "$key/$who";
 			$expected = 'anonymous' === $who ? 0 : $ann;
 			for ( $i = 0; $i < 2; $i++ ) {
-				$sample( "$name/warm-$i", $path, $headers );
+				$sample( "$name/warm-$i", $route, $headers );
 			}
 			$runs = array();
 			for ( $i = 0; $i < 5; $i++ ) {
-				$run = $sample( "$name/$i", $path, $headers, $trace );
+				$run = $sample( "$name/$i", $route, $headers, $trace );
 				if ( $run['user'] !== $expected ) {
 					throw new RuntimeException( "$name ran as user {$run['user']}" );
 				}

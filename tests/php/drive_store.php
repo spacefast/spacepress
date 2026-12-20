@@ -27,31 +27,7 @@ $site = wpSite(
 $url  = $site->url();
 
 function fetch( string $url, string $method = 'GET', array $headers = array(), ?string $body = null ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_CUSTOMREQUEST  => $method,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 60,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_POSTFIELDS     => $body,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$text = (string) curl_exec( $ch );
-	return array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'headers' => $out,
-		'body'    => $text,
-	);
+	return wpHttp( $url, $method, $headers, $body ?? '', 60 );
 }
 
 /** The form on $html that posts to a URL ending in $suffix: its action and its inputs. */
@@ -98,14 +74,6 @@ function submit( array $form, array $values, string $cookie = '' ): array {
 		'path'   => null === $location ? null : parse_url( $location, PHP_URL_PATH ),
 		'body'   => $back['body'],
 	);
-}
-
-/** A signed-in browser's cookie for $who. */
-function session( WpSite $site, string $who ): string {
-	$id      = $site->userId( $who );
-	$expires = time() + 3600;
-	$token   = WP_Session_Tokens::get_instance( $id )->create( $expires );
-	return LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( $id, $expires, 'logged_in', $token ) );
 }
 
 $db      = $site->app()->db;
@@ -181,7 +149,7 @@ check( 'search and media filter select the matching drive', str_contains( $filte
 $missing = fetch( "$url/drives/does-not-exist/" );
 eq( 'an unknown product slug returns 404', $missing['status'], 404 );
 eq( 'guest staff page redirects to sign-in', fetch( "$url/staff/" )['status'], 302 );
-eq( 'editors cannot use the Woo fulfilment page', fetch( "$url/staff/", headers: array( 'Cookie: ' . session( $site, 'editor' ) ) )['status'], 403 );
+eq( 'editors cannot use the Woo fulfilment page', fetch( "$url/staff/", headers: array( 'Cookie: ' . $site->loginCookie( 'editor' ) ) )['status'], 403 );
 check( 'catalog offers the WordPress product feed', str_contains( $catalogPage['body'], 'post_type=product' ) );
 $feed = fetch( "$url/?feed=rss2&post_type=product" );
 eq( 'the product feed the catalog links is served', array( $feed['status'], str_contains( $feed['body'], '<rss' ), str_contains( $feed['body'], 'Seagate Exos X16' ) ), array( 200, true, true ) );
@@ -192,7 +160,7 @@ foreach ( array( 'cart', 'checkout' ) as $page ) {
 }
 check( 'the app source page still renders', str_contains( fetch( "$url/source/" )['body'], 'Drive Store source' ) );
 
-$staffCookie = session( $site, 'admin' );
+$staffCookie = $site->loginCookie( 'admin' );
 $staff       = fetch( "$url/staff/", headers: array( "Cookie: $staffCookie" ) );
 eq( 'admin can open the staff page', $staff['status'], 200 );
 check( 'the staff page links to SpacePress Admin', str_contains( $staff['body'], '/wp-admin/new/screens/shipping' ) );
@@ -227,7 +195,7 @@ check( 'native product page shows the test date, category and tag', str_contains
 check( 'an available drive offers add to cart', str_contains( $detail['body'], 'Add to cart' ) );
 check( 'the storefront does not print the inventory serial', ! str_contains( $detail['body'], 'DEMO-SEAGATE-EXOS-X16' ) );
 
-$customerCookie = session( $site, 'ann' );
+$customerCookie = $site->loginCookie( 'ann' );
 $review         = fetch( "$url$path", headers: array( "Cookie: $customerCookie" ) );
 $reviewForm     = form( $review['body'], '/comments' );
 $posted         = submit( $reviewForm, array( 'content' => 'Arrived well packed.' ), $customerCookie );

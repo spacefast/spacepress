@@ -45,18 +45,9 @@ $site->startServer();
 $url = $site->url();
 
 $get        = static function ( string $path ) use ( $url ): array {
-	$ch = curl_init( $url . $path );
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-		)
-	);
-	$body = (string) curl_exec( $ch );
-	preg_match( '#<h1[^>]*>(.*?)</h1>#s', $body, $h );
-	$location = curl_getinfo( $ch, CURLINFO_REDIRECT_URL ) ?: null;
-	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), $location ?? html_entity_decode( trim( strip_tags( $h[1] ?? '' ) ), ENT_QUOTES ) );
+	$r = wpGet( $url . $path );
+	preg_match( '#<h1[^>]*>(.*?)</h1>#s', $r['body'], $h );
+	return array( $r['status'], $r['location'] ?? html_entity_decode( trim( strip_tags( $h[1] ?? '' ) ), ENT_QUOTES ) );
 };
 $renderLink = static function ( array $props ): DOMElement {
 	$html = new DOMDocument();
@@ -125,9 +116,7 @@ foreach ( array(
 $site->actAs( null );
 $trailing                                    = $GLOBALS['wp_rewrite']->use_trailing_slashes;
 $GLOBALS['wp_rewrite']->use_trailing_slashes = false;
-$html                                        = new DOMDocument();
-$html->loadHTML( \SpacePress\Render\Markup::link( array( 'href' => '/notes/dawn-on-the-ridge/?q=tea#body' ), 'Link' )->html(), LIBXML_NOERROR | LIBXML_NOWARNING );
-$links['without slash']                      = $html->getElementsByTagName( 'a' )->item( 0 )->getAttribute( 'href' );
+$links['without slash']                      = $renderLink( array( 'href' => '/notes/dawn-on-the-ridge/?q=tea#body' ) )->getAttribute( 'href' );
 $GLOBALS['wp_rewrite']->use_trailing_slashes = $trailing;
 echo json_encode(
 	array(
@@ -144,15 +133,7 @@ echo json_encode(
 		'dotted bare'      => $get( '/release.v1' ),
 		// `<Pagination>`'s links are this page's address below the subdirectory, and answer.
 		'paged'            => ( static function () use ( $url, $get ): array {
-			$ch = curl_init( "$url/paged/" );
-			curl_setopt_array(
-				$ch,
-				array(
-					CURLOPT_RETURNTRANSFER => true,
-					CURLOPT_TIMEOUT        => 30,
-				)
-			);
-			preg_match( '#<a[^>]*href="([^"]*)"[^>]*rel="next"|<a[^>]*rel="next"[^>]*href="([^"]*)"#', (string) curl_exec( $ch ), $m );
+			preg_match( '#<a[^>]*href="([^"]*)"[^>]*rel="next"|<a[^>]*rel="next"[^>]*href="([^"]*)"#', wpGet( "$url/paged/" )['body'], $m );
 			$next = html_entity_decode( ( $m[1] ?? '' ) . ( $m[2] ?? '' ) );
 			return array( $next, $get( str_replace( $url, '', $next ) )[0] );
 		} )(),

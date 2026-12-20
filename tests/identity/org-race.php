@@ -40,13 +40,7 @@ $worker   = worker(
 		'target' => $a,
 	)
 );
-$thread   = (int) trim( fgets( $worker[1][1] ) );
-$deadline = microtime( true ) + 10;
-while ( ! str_contains( (string) ( $db->row( "SELECT INFO FROM information_schema.PROCESSLIST WHERE ID=%d AND COMMAND='Query'", $thread )['INFO'] ?? '' ), $db->prefix . 'organizations' ) ) {
-	if ( microtime( true ) > $deadline ) {
-		throw new RuntimeException( 'FAIL the second demotion never waited on the organization lock' );
-	}
-}
+await_lock_wait( $worker, $db->prefix . 'organizations', 'FAIL the second demotion never waited on the organization lock' );
 // Meanwhile A demotes B and commits.
 $r = new WP_REST_Request( 'POST' );
 $r->set_body_params(
@@ -95,13 +89,7 @@ $worker   = worker(
 		'uid'        => $invitee,
 	)
 );
-$thread   = (int) trim( fgets( $worker[1][1] ) );
-$deadline = microtime( true ) + 10;
-while ( ! str_contains( (string) ( $db->row( "SELECT INFO FROM information_schema.PROCESSLIST WHERE ID=%d AND COMMAND='Query'", $thread )['INFO'] ?? '' ), $db->prefix . 'organizations' ) ) {
-	if ( microtime( true ) > $deadline ) {
-		throw new RuntimeException( 'FAIL the acceptance never waited on the organization lock' );
-	}
-}
+await_lock_wait( $worker, $db->prefix . 'organizations', 'FAIL the acceptance never waited on the organization lock' );
 $r = new WP_REST_Request( 'POST' );
 $r->set_body_params(
 	array(

@@ -8,20 +8,28 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { auth, harness, wp } from "./env.ts";
+import { auth, harness, http, wp } from "./env.ts";
+import { bootPayload, loginCookie as signInCookie, loginRequest } from "./login.ts";
 
 const site = harness.url;
+// No test here signs out or ends a session, so one sign-in per role and target serves the file.
+const cookies = new Map<string, Promise<string>>();
+const loginCookie = (at: string, role: "admin" | "editor" | "subscriber", target: string) => {
+  const key = `${role} ${target}`;
+  if (!cookies.has(key)) cookies.set(key, signInCookie(at, role, target));
+  return cookies.get(key)!;
+};
 const content = fileURLToPath(new URL("./.wp-content/", import.meta.url));
-
-import { loginCookie } from "./login.ts";
-
+const manifest = () => JSON.parse(readFileSync(`${content}spacepress-manifest.json`, "utf8"));
+// Normal web requests must never mutate .htaccess or flush rewrite rules.
+const assertHtaccessUntouched = () => assert.doesNotMatch(wp("eval", "echo file_get_contents(ABSPATH . '.htaccess');"), /wp-admin\/new/);
 
 test("the built artifact ships spacepress-admin and the harness activated it after the app", () => {
-  const manifest = JSON.parse(readFileSync(`${content}spacepress-manifest.json`, "utf8"));
-  assert.equal(manifest.plugins["spacepress-admin"], manifest.spacepress, "the admin plugin is versioned with the compiler");
+  const { plugins, spacepress } = manifest();
+  assert.equal(plugins["spacepress-admin"], spacepress, "the admin plugin is versioned with the compiler");
   const status = JSON.parse(wp("plugin", "list", "--format=json", "--fields=name,status,version"));
   const admin = status.find((p: any) => p.name === "spacepress-admin");
-  assert.deepEqual([admin?.status, admin?.version], ["active", manifest.spacepress]);
+  assert.deepEqual([admin?.status, admin?.version], ["active", spacepress]);
   // Plugins may enqueue an admin asset before REST has registered its handle.
   const assets = JSON.parse(wp("eval", `
     wp_set_current_user(${harness.users.admin.id});
@@ -51,9 +59,8 @@ test("the built artifact ships spacepress-admin and the harness activated it aft
 });
 
 test("/wp-admin/new/ asks anonymous visitors to sign in and serves the committed build to users", async () => {
-  // Normal web requests must never mutate .htaccess or flush rewrite rules.
   assert.equal((await fetch(`${site}/`)).status, 200);
-  assert.doesNotMatch(wp("eval", "echo file_get_contents(ABSPATH . '.htaccess');"), /wp-admin\/new/);
+  assertHtaccessUntouched();
   const anon = await fetch(`${site}/wp-admin/new/`, { redirect: "manual" });
   assert.equal(anon.status, 302);
   assert.ok(anon.headers.get("location")!.startsWith(`${site}/wp-login.php?`), anon.headers.get("location")!);
@@ -93,11 +100,7 @@ test("/wp-admin/new/ asks anonymous visitors to sign in and serves the committed
 });
 
 test("signing in lands on SpacePress Admin unless the visitor asked for another page", async () => {
-  const signIn = (redirect?: string) => fetch(`${site}/wp-login.php`, {
-    method: "POST", redirect: "manual",
-    headers: { "content-type": "application/x-www-form-urlencoded", cookie: "wordpress_test_cookie=WP%20Cookie%20check" },
-    body: new URLSearchParams({ log: "subscriber", pwd: "spacepress-test-subscriber", testcookie: "1", ...(redirect === undefined ? {} : { redirect_to: redirect }) }),
-  });
+  const signIn = (redirect?: string) => loginRequest(site, "subscriber", redirect === undefined ? {} : { redirect_to: redirect });
   // WordPress's login form posts its default, `/wp-admin/`, as redirect_to even when nothing was
   // asked for: both that and no redirect_to land on SpacePress Admin (for a subscriber too, whom core
   // would send to profile.php).
@@ -114,7 +117,7 @@ test("signing in lands on SpacePress Admin unless the visitor asked for another 
 });
 
 test("/wp-admin/new/ redirects signed-in users to the query form and preserves route queries without .htaccess", async () => {
-  assert.doesNotMatch(wp("eval", "echo file_get_contents(ABSPATH . '.htaccess');"), /wp-admin\/new/);
+  assertHtaccessUntouched();
   const cookie = await loginCookie(site, "editor", `${site}/wp-admin/`);
   const response = await fetch(`${site}/wp-admin/new/collections/posts?search=Draft&page=2`, { headers: { cookie }, redirect: "manual" });
   assert.equal(response.status, 302);
@@ -139,8 +142,8 @@ test("activating SpacePress Admin from the Plugins screen registers WordPress re
     const response = await fetch(new URL(activate[1].replaceAll("&amp;", "&"), `${site}/wp-admin/`), { headers: { cookie }, redirect: "manual" });
     assert.equal(response.status, 302);
     assert.equal(wp("plugin", "get", "spacepress-admin", "--field=status"), "active");
-    assert.equal(wp("option", "get", "sp_admin_rewrite"), JSON.parse(readFileSync(`${content}spacepress-manifest.json`, "utf8")).spacepress);
-    assert.doesNotMatch(wp("eval", "echo file_get_contents(ABSPATH . '.htaccess');"), /wp-admin\/new/);
+    assert.equal(wp("option", "get", "sp_admin_rewrite"), manifest().spacepress);
+    assertHtaccessUntouched();
     // A paginated deep link keeps SpacePress Admin's page argument out of its own `page`.
     const deep = await fetch(`${site}/wp-admin/new/collections/posts?page=2`, { headers: { cookie: await loginCookie(site, "editor", `${site}/wp-admin/new/`) } });
     assert.equal(deep.status, 200);
@@ -334,10 +337,7 @@ test("the app's own wp-admin menu entry opens its collections in SpacePress Admi
 
 /** The JSON the page hands `init()`: the sidebar's menu items. */
 async function sidebar(cookie: string): Promise<{ id: string; to: string; label: string; parent?: string }[]> {
-  const html = await (await fetch(`${site}/wp-admin/new/`, { headers: { cookie } })).text();
-  const m = html.match(/mod\.init\( (\[.*?\]), (\[.*?\]), (\[.*?\]), (\[.*?\]), (\{.*?\}) \)/s);
-  assert.ok(m, "the page boots the app with its payload");
-  return JSON.parse(m[2]);
+  return bootPayload(await (await fetch(`${site}/wp-admin/new/`, { headers: { cookie } })).text()).menuItems;
 }
 
 test("without developer mode, a classic page opened as a page is framed in SpacePress Admin; the frame, scripts and editing are served as before", async () => {
@@ -377,11 +377,11 @@ test("without developer mode, a classic page opened as a page is framed in Space
 });
 
 test("developer mode is a user setting on core's user route, and decides whether the sidebar has Classic admin", async () => {
-  const me = () => fetch(`${site}/wp-json/wp/v2/users/me?context=edit`, { headers: auth("editor") }).then((r) => r.json());
+  const me = async () => (await http("GET", `${site}/wp-json/wp/v2/users/me?context=edit`, { as: "editor" })).json;
   assert.equal((await me()).sp_admin_developer_mode, false, "off by default");
   const cookie = await loginCookie(site, "editor", `${site}/wp-admin/new/`);
   assert.equal((await sidebar(cookie)).some((i) => i.id === "classic"), false, "no Classic admin without developer mode");
-  const set = (on: boolean) => fetch(`${site}/wp-json/wp/v2/users/me`, { method: "POST", headers: { ...auth("editor"), "content-type": "application/json" }, body: JSON.stringify({ sp_admin_developer_mode: on }) });
+  const set = (on: boolean) => http("POST", `${site}/wp-json/wp/v2/users/me`, { as: "editor", body: { sp_admin_developer_mode: on } });
   try {
     assert.equal((await set(true)).status, 200);
     assert.equal((await me()).sp_admin_developer_mode, true);
@@ -392,7 +392,7 @@ test("developer mode is a user setting on core's user route, and decides whether
   }
   assert.equal((await me()).sp_admin_developer_mode, false);
   // Another user's setting is theirs: an editor may not turn it on for the administrator.
-  const other = await fetch(`${site}/wp-json/wp/v2/users/${harness.users.admin.id}`, { method: "POST", headers: { ...auth("editor"), "content-type": "application/json" }, body: JSON.stringify({ sp_admin_developer_mode: true }) });
+  const other = await http("POST", `${site}/wp-json/wp/v2/users/${harness.users.admin.id}`, { as: "editor", body: { sp_admin_developer_mode: true } });
   assert.notEqual(other.status, 200);
   assert.equal(wp("eval", `echo get_user_meta(${harness.users.admin.id}, 'sp_admin_developer_mode', true);`), "");
 });

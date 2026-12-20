@@ -2,8 +2,6 @@
 
 declare(strict_types=1);
 
-define( 'SP_TEST_HTTP_SAPI', true );
-
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
@@ -17,12 +15,10 @@ $site        = wpSite(
 );
 $site->app();
 
-use SpacePress\App;
 use SpacePress\Db;
 use SpacePress\JsJobs;
 use SpacePress\JsPromise;
 use SpacePress\Render\Cache;
-use SpacePress\Render\RoutePlan;
 use SpacePress\Schema;
 use SpacePress\Wp\AppRouter;
 use SpacePress\Wp\NginxStatic;
@@ -173,7 +169,6 @@ $mirror_filter = static fn (): string => $mirror_tmp;
 add_filter( 'sp_nginx_static_dir', $mirror_filter );
 
 $enable_mirror = static fn (): bool => true;
-$disable_mirror = static fn (): bool => false;
 
 // Privacy/coming-soon gates
 update_option( 'blog_public', 1 );
@@ -362,8 +357,6 @@ eq( 'not_found_policy authenticated stays private', Cache::not_found_policy( fal
 eq( 'not_found_policy guarded stays private', Cache::not_found_policy( true, true ), Cache::PRIVATE );
 
 // Identity cookie cancels Batcache early & vary_cache_on_function registers once
-$batcache_cancelled = 0;
-$batcache_vary_fns  = array();
 if ( ! function_exists( 'batcache_cancel' ) ) {
 	function batcache_cancel(): void {
 		$GLOBALS['__test_batcache_cancelled'] = ( $GLOBALS['__test_batcache_cancelled'] ?? 0 ) + 1;
@@ -539,17 +532,6 @@ Db::withReadMemo(
 \SpacePress\Wp\Connection::$observer = null;
 
 // Clean up temp dir
-$it = new RecursiveIteratorIterator(
-	new RecursiveDirectoryIterator( $mirror_tmp, FilesystemIterator::SKIP_DOTS ),
-	RecursiveIteratorIterator::CHILD_FIRST
-);
-foreach ( $it as $f ) {
-	if ( $f->isLink() || $f->isFile() ) {
-		@unlink( $f->getPathname() );
-	} elseif ( $f->isDir() ) {
-		@rmdir( $f->getPathname() );
-	}
-}
-@rmdir( $mirror_tmp );
+exec( 'rm -rf ' . escapeshellarg( $mirror_tmp ) );
 
 finish( 'ultra_perf' );

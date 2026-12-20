@@ -196,14 +196,7 @@ foreach ( array( 'ID=' . $kind . '&post_title=overwritten', 'post_type=customize
 eq( 'the SpacePress post is untouched', array( get_post_type( $kind ), get_the_title( $kind ) ), array( 'sp_posts', 'Kept' ) );
 
 // existingTable: this site's prefix (wp_ here), never WordPress's, SpacePress's or Action Scheduler's own.
-$refused = static function ( string $label, string $table, string $prefix ) {
-	try {
-		Guard::table( $table, $prefix );
-		check( $label, false, 'accepted' );
-	} catch ( \SpacePress\HttpError $e ) {
-		check( $label, 'existing_table_refused' === $e->errorCode, $e->getMessage() );
-	}
-};
+$refused = static fn ( string $label, string $table, string $prefix ) => problem( $label, static fn () => Guard::table( $table, $prefix ), 409, 'existing_table_refused' );
 $allowed = static function ( string $label, string $table, string $prefix ) {
 	try {
 		Guard::table( $table, $prefix );
@@ -255,21 +248,16 @@ $write_mig = static function ( string $root, string $id, string $sql ): void {
 	file_put_contents( "$root/$id/migration.sql", $sql );
 };
 $clear_dir = static function ( string $root ): void {
-	foreach ( glob( "$root/*" ) ?: array() as $entry ) {
-		if ( is_dir( $entry ) ) {
-			foreach ( glob( "$entry/*" ) ?: array() as $f ) {
-				@unlink( $f );
-			}
-			@rmdir( $entry );
-		} else {
-			@unlink( $entry );
-		}
+	foreach ( glob( "$root/*/migration.sql" ) as $file ) {
+		unlink( $file );
+		rmdir( dirname( $file ) );
 	}
 };
 $bad       = $schema;
 $bad['collections']['comments']['existingTable'] = 'wp_users';
-$dir = sys_get_temp_dir() . '/spacepress-guard-' . getmypid();
-@mkdir( $dir );
+$dir = "$wp->dir/guard-migrations";
+$app = "$wp->dir/guard-app";
+mkdir( $dir );
 $write_mig( $dir, '20261121180000_aaaaaa_adopt', "-- spacepress-adopt {\"table\":\"wp_users\",\"indexes\":[],\"foreignKeys\":[],\"integerColumns\":[]}\nSELECT `ID` FROM `wp_users` LIMIT 0;" );
 $migrator = new Migrator( $wp->connection(), $dir, new \SpacePress\Schema( $bad ) );
 problem( 'the migrator refuses an existingTable of WordPress users', static fn () => $migrator->migrate(), 409, 'existing_table_refused' );
@@ -283,7 +271,6 @@ eq( 'and the step is still pending', in_array( '20261121180000_aaaaaa_adopt', $h
 // The site's read-only inspection returns the refusal instead of throwing: a copy of the plugin
 // whose app directory holds the historical adoption of wp_users.
 $plugin = ( new \ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInstanceWithoutConstructor();
-$app    = sys_get_temp_dir() . '/spacepress-guard-app-' . getmypid();
 @mkdir( "$app/sp/app", 0777, true );
 @symlink( $dir, "$app/sp/app/migrations" );
 ( function () use ( $app, $schema ) {
@@ -296,10 +283,6 @@ try {
 } catch ( \Throwable $e ) {
 	check( 'inspect reports an existingTable refusal instead of throwing', false, get_class( $e ) . ': ' . $e->getMessage() );
 }
-unlink( "$app/sp/app/migrations" );
-rmdir( "$app/sp/app" );
-rmdir( "$app/sp" );
-rmdir( $app );
 $clear_dir( $dir );
 
 // A historical adoption is checked on its own: a later migration of the same deploy retired its
@@ -317,7 +300,7 @@ $under        = static function ( string $prefix, callable $fn ) use ( $wpdb ) {
 		$wpdb->prefix = $was;
 	}
 };
-$adopt_record = static fn ( string $table, ?string $name ) => '-- spacepress-adopt ' . json_encode(
+$adopt_record = static fn ( string $table, ?string $name, array $extraIndexes = array(), string $select = '`id`, `title`' ) => '-- spacepress-adopt ' . json_encode(
 	array_filter(
 		array(
 			'table' => $table,
@@ -332,6 +315,7 @@ $adopt_record = static fn ( string $table, ?string $name ) => '-- spacepress-ado
 				'unique'  => true,
 				'columns' => array( 'id' ),
 			),
+			...$extraIndexes,
 		),
 		'foreignKeys'    => array(),
 		'integerColumns' => array(
@@ -342,7 +326,7 @@ $adopt_record = static fn ( string $table, ?string $name ) => '-- spacepress-ado
 		),
 	)
 )
-	. "\nSELECT `id`, `title` FROM `$table` LIMIT 0;";
+	. "\nSELECT $select FROM `$table` LIMIT 0;";
 $history      = static function ( string $adopt, string $table ) use ( $dir, $clear_dir, $write_mig ): void {
 	$clear_dir( $dir );
 	$write_mig( $dir, '20261121180000_aaaaaa_adopt', $adopt );
@@ -414,63 +398,23 @@ $clear_dir( $dir );
 $write_mig(
 	$dir,
 	'20261121180000_aaaaaa_adopt',
-	'-- spacepress-adopt ' . json_encode(
+	$adopt_record(
+		'wp_legacy_notes',
+		'notes',
 		array(
-			'table'          => 'wp_legacy_notes',
-			'name'           => 'notes',
-			'indexes'        => array(
-				array(
-					'name'    => 'PRIMARY',
-					'unique'  => true,
-					'columns' => array( 'id' ),
-				),
-				array(
-					'name'    => 'by_title',
-					'unique'  => false,
-					'columns' => array( 'title' ),
-				),
-			),
-			'foreignKeys'    => array(),
-			'integerColumns' => array(
-				array(
-					'name'     => 'id',
-					'unsigned' => true,
-				),
+			array(
+				'name'    => 'by_title',
+				'unique'  => false,
+				'columns' => array( 'title' ),
 			),
 		)
-	) . "\nSELECT `id`, `title` FROM `wp_legacy_notes` LIMIT 0;"
+	)
 );
 $notes = $schema;
 $notes['collections']['comments']['existingTable'] = 'wp_legacy_notes';
 $planner = new Migrator( $wp->connection(), $dir, new \SpacePress\Schema( $notes ) );
 problem( 'plan() refuses an adoption whose declared index the table lacks', static fn () => $planner->plan(), 409, 'schema_refused' );
-$write_mig(
-	$dir,
-	'20261121180000_aaaaaa_adopt',
-	'-- spacepress-adopt ' . json_encode(
-		array(
-			'table'          => 'wp_legacy_notes',
-			'name'           => 'notes',
-			'indexes'        => array(
-				array(
-					'name'    => 'PRIMARY',
-					'unique'  => true,
-					'columns' => array( 'id' ),
-				),
-			),
-			'foreignKeys'    => array(),
-			'integerColumns' => array(
-				array(
-					'name'     => 'id',
-					'unsigned' => true,
-				),
-			),
-		)
-	)
-	. "\nSELECT `id`, `missing` FROM `wp_legacy_notes` LIMIT 0;"
-);
+$write_mig( $dir, '20261121180000_aaaaaa_adopt', $adopt_record( 'wp_legacy_notes', 'notes', select: '`id`, `missing`' ) );
 problem( 'and one whose declared column the table lacks', static fn () => $planner->plan(), 409, 'schema_refused' );
-$clear_dir( $dir );
-rmdir( $dir );
 
 finish( 'guard' );

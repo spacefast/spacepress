@@ -130,10 +130,15 @@ export const settings = global({
   social: f.repeater({ label: f.text().max(40), href: f.url() }).optional(),
 }, { label: "Site settings" });
 
-export const subscribeReader = job({ agents: false }, async ({ db }, { email, postId }: { email: string; postId?: number }) => {
+// The checks both sign-up paths make before they touch a subscription.
+function checkSignup(email: string, postId?: number) {
   if (postId !== undefined && !Number.isInteger(postId)) throw new HttpError(422, "invalid_input", "postId must be an integer", "/postId");
   if (email.length > 191) throw new HttpError(422, "invalid_input", "email must be at most 191 characters", "/email");
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(422, "invalid_input", "email must be an email address", "/email");
+}
+
+export const subscribeReader = job({ agents: false }, async ({ db }, { email, postId }: { email: string; postId?: number }) => {
+  checkSignup(email, postId);
   if (await db.subscribers.get({ email })) return;
   const post = postId == null ? null : await db.posts.get({ id: postId, status: "published" });
   await db.subscribers.create({ email, postId: post?.id ?? null });
@@ -147,9 +152,7 @@ export const notifyReaders = job({ retries: 3 }, async ({ db, attempt }, { postI
 });
 
 export const subscribeNewsletter = mutation({ access: "anyone" }, async (_ctx, { email, postId }: { email: string; postId?: number }) => {
-  if (postId !== undefined && !Number.isInteger(postId)) throw new HttpError(422, "invalid_input", "postId must be an integer", "/postId");
-  if (email.length > 191) throw new HttpError(422, "invalid_input", "email must be at most 191 characters", "/email");
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(422, "invalid_input", "email must be an email address", "/email");
+  checkSignup(email, postId);
   const normalized = email.toLowerCase();
   await subscribeReader.enqueue({ email: normalized, postId }, { key: normalized });
   return { accepted: true };

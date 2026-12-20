@@ -34,8 +34,7 @@ function save_settings( array $input ): array|\WP_Error {
 	}
 	update_option( 'sp_plugins_settings', $config, false );
 	record( 'settings.saved', array( 'enabled' => $config['enabled'] ) );
-	unset( $config['secretToken'] );
-	return $config;
+	return public_settings( $config );
 }
 function register_routes(): void {
 	route(
@@ -56,26 +55,22 @@ function register_routes(): void {
 		),
 		'__return_true'
 	);
-	route(
-		'/settings',
-		'GET',
-		static function () {
-			$config = settings();
-			unset( $config['secretToken'] );
-			return $config;
-		},
-		__NAMESPACE__ . '\\manager'
-	);
+	route( '/settings', 'GET', static fn () => public_settings( settings() ), __NAMESPACE__ . '\\manager' );
 	route( '/settings', 'POST', static fn ( $request ) => save_settings( $request->get_json_params() ?? array() ), __NAMESPACE__ . '\\manager' );
-	route( '/events', 'GET', static fn () => records( 'zpl_event' ), __NAMESPACE__ . '\\manager' );
-	route( '/deliveries', 'GET', static fn () => records( 'zpl_delivery' ), __NAMESPACE__ . '\\manager' );
-	route( '/forms', 'GET', static fn () => records( 'zpl_form' ), __NAMESPACE__ . '\\manager' );
+	foreach ( array(
+		'/events'      => 'zpl_event',
+		'/deliveries'  => 'zpl_delivery',
+		'/forms'       => 'zpl_form',
+		'/submissions' => 'zpl_submit',
+	) as $path => $type ) {
+		route( $path, 'GET', static fn () => records( $type ), __NAMESPACE__ . '\\manager' );
+	}
 	route(
 		'/forms',
 		'POST',
 		static function ( $request ) {
 			$form = valid_form( $request->get_json_params() ?? array() );
-			return is_wp_error( $form ) ? $form : array( 'id' => store( 'zpl_form', $form['name'], $form ) ) + $form;
+			return is_wp_error( $form ) ? $form : array( 'id' => save_form( 0, $form ) ) + $form;
 		},
 		__NAMESPACE__ . '\\manager'
 	);
@@ -89,19 +84,13 @@ function register_routes(): void {
 			$form = valid_form( array_replace( stored( $id ), $request->get_json_params() ?? array() ) );
 			if ( is_wp_error( $form ) ) {
 				return $form; }
-			wp_update_post(
-				array(
-					'ID'           => $id,
-					'post_content' => wp_slash( wp_json_encode( $form ) ),
-				)
-			);
+			save_form( $id, $form );
 			return array( 'id' => $id ) + $form;
 		},
 		__NAMESPACE__ . '\\manager'
 	);
 	route( '/forms/(?P<id>\d+)/definition', 'GET', static fn ( $request ) => public_definition( (int) $request['id'] ), '__return_true' );
 	route( '/forms/(?P<id>\d+)/submit', 'POST', __NAMESPACE__ . '\\submit', '__return_true' );
-	route( '/submissions', 'GET', static fn () => records( 'zpl_submit' ), __NAMESPACE__ . '\\manager' );
 	route(
 		'/submissions/(?P<id>\d+)',
 		'PATCH',
@@ -119,12 +108,7 @@ function register_routes(): void {
 				if ( isset( $input[ $key ] ) ) {
 						$row[ $key ] = $input[ $key ]; }
 			}
-			wp_update_post(
-				array(
-					'ID'           => $id,
-					'post_content' => wp_slash( wp_json_encode( $row ) ),
-				)
-			);
+			update_stored( $id, $row );
 			return array( 'id' => $id ) + $row;
 		},
 		__NAMESPACE__ . '\\manager'

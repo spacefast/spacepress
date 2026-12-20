@@ -7,9 +7,11 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { chromium, expect } from '@playwright/test';
 import { parseHTML, DOMParser } from 'linkedom';
-import { cleanup, makeProject, root, start, wp, command } from './local.mjs';
+import { cleanup, makeProject, root, start, wp } from './local.mjs';
+import { applicationAuthorization } from '../starter/local.mjs';
+import { submitSignIn } from '../sign-in.mjs';
 
-import { selectedTemplates } from './templates.mjs';
+import { sectionTemplates, selectedTemplates } from './templates.mjs';
 import { verifySections } from './sections-acceptance.mjs';
 
 const evidence = await mkdtemp(join(tmpdir(), 'spacepress-official-full-app-'));
@@ -35,8 +37,7 @@ test('pinned official Astro templates run against compiled native SpacePress bac
     const receipt = await start(project,mode);
     await save(`${mode}-receipt.json`,receipt);
     const { backend, frontend } = receipt;
-    const password = await wp(project,'user','application-password','create','admin','official-frontend-acceptance','--porcelain');
-    const authorization = `Basic ${Buffer.from(`admin:${password}`).toString('base64')}`;
+    const authorization = await applicationAuthorization((...args) => wp(project, ...args), 'admin', 'official-frontend-acceptance');
     async function rest(path, { method = 'GET', body, auth = true } = {}) {
       const response = await fetch(`${backend}/wp-json/${path}`, { method, headers: { ...(auth ? { authorization } : {}), ...(body === undefined ? {} : { 'content-type':'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30000) });
       const json = await response.json();
@@ -67,9 +68,7 @@ test('pinned official Astro templates run against compiled native SpacePress bac
       await page.screenshot({ path: join(evidence, 'blank-desktop.png'), fullPage: true });
       await page.getByRole('link', { name: 'admin panel' }).click();
       await expect(page.locator('#user_login')).toBeVisible();
-      await page.locator('#user_login').fill('admin');
-      await page.locator('#user_pass').fill('spacepress-test-admin');
-      await page.locator('#wp-submit').click();
+      await submitSignIn(page, 'admin', 'spacepress-test-admin');
       await page.waitForURL(/\/wp-admin\//);
       await expect(page.getByRole('link', { name: 'Settings', exact: true })).toBeVisible();
       await page.screenshot({ path: join(evidence, 'blank-native-admin.png'), fullPage: true });
@@ -83,7 +82,7 @@ test('pinned official Astro templates run against compiled native SpacePress bac
       return;
     }
     const seed = JSON.parse(await readFile(join(root,mode,'seed/seed.json'),'utf8'));
-    if (mode === 'marketing' || mode === 'portfolio') {
+    if (sectionTemplates.has(mode)) {
       const urls = await verifySections({ mode, seed, receipt, browser, rest, html, save, evidence });
       summary.push({ mode, urls, media: receipt.media.length, nativeEditing: true });
       await save('results.json', summary);
@@ -92,11 +91,11 @@ test('pinned official Astro templates run against compiled native SpacePress bac
     const first = receipt.entries.find(entry => entry.collection === 'posts');
     assert.ok(first);
     const pagePath = mode === 'starter' ? '/about' : '/pages/about';
-    for (const path of ['/', '/posts', `/posts/${first.slug}`, pagePath]) await html(path);
+    const home = await html('/');
+    for (const path of ['/posts', `/posts/${first.slug}`, pagePath]) await html(path);
     for (const tax of seed.taxonomies) for (const term of tax.terms) await html(`/${tax.name}/${term.slug}`);
     await html('/posts/not-a-real-official-post',404);
     await html('/category/not-a-real-category',404);
-    const home = await html('/');
     const { document } = parseHTML(home);
     assert.ok(document.title.includes(seed.settings.title));
     assert.ok(document.querySelector(`a[href="/posts/${first.slug}"]`));
@@ -115,9 +114,10 @@ test('pinned official Astro templates run against compiled native SpacePress bac
       acf: { sp_excerpt: 'Saved through native SCF.', sp_seoTitle: 'Official source SEO title', sp_seoDescription: 'Saved native metadata.' } } });
     const edited = await html(`/posts/${first.slug}`);
     assert.ok(edited.includes(bodyText));
-    assert.ok((await html('/posts')).includes('Saved through native SCF.'));
     assert.ok(edited.includes('Official source SEO title'));
-    assert.ok((await html('/posts')).includes(title));
+    const archive = await html('/posts');
+    assert.ok(archive.includes('Saved through native SCF.'));
+    assert.ok(archive.includes(title));
     // The blog has a search results page upstream; the starter has only the live search.
     if (mode === 'blog') assert.ok((await html(`/search?q=${encodeURIComponent(title)}`)).includes(title));
     const liveResponse = await fetch(`${frontend}/api/search?q=${encodeURIComponent(title)}`);
@@ -208,9 +208,7 @@ test('pinned official Astro templates run against compiled native SpacePress bac
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true,`${mode}: mobile overflow`);
     await page.screenshot({path:join(evidence,`${mode}-mobile.png`),fullPage:true});
     await page.goto(`${backend}/wp-login.php`);
-    await page.locator('#user_login').fill('admin');
-    await page.locator('#user_pass').fill('spacepress-test-admin');
-    await page.locator('#wp-submit').click();
+    await submitSignIn(page, 'admin', 'spacepress-test-admin');
     await page.waitForURL(/\/wp-admin\//);
     await page.goto(`${backend}/wp-admin/edit.php?post_type=sp_posts`);
     const row=page.locator(`#post-${first.id}`);

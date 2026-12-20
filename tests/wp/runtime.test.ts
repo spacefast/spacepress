@@ -2,7 +2,7 @@
 // proves what Polylang and MySQL add.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { api, auth, http, ok, qs, run, sql, wp, first } from "./env.ts";
+import { api, auth, http, ok, qs, run, sql, wp, wpJson, first } from "./env.ts";
 
 const tree = (rows: any[]) => rows.map((r) => [`${r.locale}:${r.title}`, r.legs.map((l: any) => `${l.locale}:${l.title}`)]);
 
@@ -93,9 +93,9 @@ test("first.prune-guests deletes stale guests with what they own, per onDelete, 
   const laterGuest = await guest();
   age(id(rollbackGuest), 40);
   age(id(laterGuest), 40);
-  const restored = JSON.parse(wp("eval", `
+  const restored = wpJson(`
     $original = \\SpacePress\\Wp\\Runtime::plugin()->app()->db;
-    \\SpacePress\\Db::setInstance(new \\SpacePress\\Db($original->store(), new \\SpacePress\\Schema([]), $original->media(), 'wp'));
+    \\SpacePress\\Db::setInstance(new \\SpacePress\\Db($original->store(), new \\SpacePress\\Schema([]), $original->media()));
     add_action('deleted_user', static function ($userId): void {
       if ($userId === ${id(rollbackGuest)}) {
         get_user_meta($userId);
@@ -105,7 +105,7 @@ test("first.prune-guests deletes stale guests with what they own, per onDelete, 
     $result = \\SpacePress\\Wp\\Guests::prune();
     $user = new WP_User(${id(rollbackGuest)});
     echo wp_json_encode([$result, $user->exists(), $user->roles, get_userdata(${id(laterGuest)}) === false]);
-  `));
+  `);
   assert.deepEqual(restored, [{ pruned: [id(laterGuest)], kept: [{ id: id(rollbackGuest), reason: "keep guest" }] }, true, ["sp_guest"], true]);
 });
 

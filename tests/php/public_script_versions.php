@@ -15,28 +15,11 @@ function metadataScripts( string $html ): array {
 	return $out;
 }
 
+/** [status, headers (one value each), body] of a module URL, as the managed build when $managed. */
 function moduleResponse( string $url, bool $managed = false, string $method = 'GET' ): array {
-	$headers = $managed ? array( 'X-SP-Test-Managed: 1' ) : array();
-	$out     = array();
-	$c       = curl_init( $url );
-	curl_setopt_array(
-		$c,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_NOBODY         => 'HEAD' === $method,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_TIMEOUT        => 30,
-			CURLOPT_HEADERFUNCTION => static function ( $c, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]             = explode( ':', $line, 2 );
-					$out[ strtolower( $name ) ] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$body = curl_exec( $c );
-	return array( curl_getinfo( $c, CURLINFO_RESPONSE_CODE ), $out, $body );
+	$r = wpHttp( $url, $method, $managed ? array( 'X-SP-Test-Managed: 1' ) : array() );
+
+	return array( $r['status'], array_map( static fn ( array $values ): string => end( $values ), $r['headers'] ), $r['body'] );
 }
 
 // Boot and initialize the loose copy normally. Requests with the fixture header mount the

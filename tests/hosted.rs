@@ -8,6 +8,42 @@ fn write(root: &Path, path: &str, content: &str) {
     fs::write(target, content).unwrap();
 }
 
+/// Edit a captured bundle's app file in `bundle`, written to `into`, and seal it there with its
+/// new `app_sha256`, so only the edit itself can refuse the compile.
+fn reseal_app(bundle: &Path, into: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+    let mut app: serde_json::Value =
+        serde_json::from_slice(&fs::read(bundle.join(spacepress::bundle::APP_FILE)).unwrap()).unwrap();
+    edit(&mut app);
+    let bytes = serde_json::to_vec(&app).unwrap();
+    fs::write(into.join(spacepress::bundle::APP_FILE), &bytes).unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(bundle.join(spacepress::bundle::MANIFEST_FILE)).unwrap()).unwrap();
+    manifest["app_sha256"] = spacepress::wp_plugins::digest(&bytes).into();
+    fs::write(
+        into.join(spacepress::bundle::MANIFEST_FILE),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Rename `from` to `to` in a captured app's file paths and canonical names, keys and values.
+fn move_captured(app: &mut serde_json::Value, from: &str, to: &str) {
+    for map in ["files", "canonical"] {
+        let entries = app[map].as_object_mut().unwrap();
+        let moved: Vec<(String, serde_json::Value)> = std::mem::take(entries)
+            .into_iter()
+            .map(|(k, v)| {
+                let v = match v {
+                    serde_json::Value::String(s) => s.replace(from, to).into(),
+                    v => v,
+                };
+                (k.replace(from, to), v)
+            })
+            .collect();
+        entries.extend(moved);
+    }
+}
+
 #[test]
 fn captured_installed_sources_compile_after_the_checkout_is_gone_and_keep_version_outputs() {
     let work = tempfile::tempdir().unwrap();
@@ -75,26 +111,13 @@ fn captured_installed_sources_compile_after_the_checkout_is_gone_and_keep_versio
         older.join("vendor.spacepress.json"),
     )
     .unwrap();
-    let mut app: serde_json::Value =
-        serde_json::from_slice(&fs::read(first.join("app.spacepress.json")).unwrap()).unwrap();
-    let files = app["files"].as_object_mut().unwrap();
-    for name in ["0001_adopt.sql", "snapshot.json"] {
-        let text = files.remove(&format!("sp/_generated/migrations/{name}")).unwrap();
-        files.insert(format!("sp/migrations/{name}"), text);
-    }
-    let app = serde_json::to_vec(&app).unwrap();
-    fs::write(older.join("app.spacepress.json"), &app).unwrap();
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(first.join("manifest.json")).unwrap()).unwrap();
-    manifest["app_sha256"] = {
-        use sha2::Digest;
-        sha2::Sha256::digest(&app)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-            .into()
-    };
-    fs::write(older.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    reseal_app(&first, &older, |app| {
+        let files = app["files"].as_object_mut().unwrap();
+        for name in ["0001_adopt.sql", "snapshot.json"] {
+            let text = files.remove(&format!("sp/_generated/migrations/{name}")).unwrap();
+            files.insert(format!("sp/migrations/{name}"), text);
+        }
+    });
     let compiled_older = work.path().join("compiled-older");
     let refusal = spacepress::bundle::compile(&older, &compiled_older, &older, None).unwrap_err();
     assert!(refusal.message.contains("sp/migrations/ moved"), "{refusal:?}");
@@ -221,32 +244,11 @@ fn hosted_bundles_enforce_the_import_fence() {
     let bundle = work.path().join("bundle");
     spacepress::bundle::sources(&project, &bundle).unwrap();
     // Rewrite the capture so the helper sits at the project root, outside sp/.
-    let app = bundle.join(spacepress::bundle::APP_FILE);
-    let mut captured: serde_json::Value = serde_json::from_slice(&fs::read(&app).unwrap()).unwrap();
-    let old = |s: &str| {
-        s.replace("sp/message.ts", "lib/message.ts")
-            .replace("./sp/message", "./lib/message")
-    };
-    for map in ["files", "canonical"] {
-        let entries = captured[map].as_object_mut().unwrap();
-        let moved: Vec<(String, serde_json::Value)> = std::mem::take(entries)
-            .into_iter()
-            .map(|(k, v)| (old(&k), v.as_str().map_or(v.clone(), |s| old(s).into())))
-            .collect();
-        entries.extend(moved);
-    }
-    assert!(captured["files"].get("lib/message.ts").is_some(), "{captured}");
-    let bytes = serde_json::to_vec(&captured).unwrap();
-    fs::write(&app, &bytes).unwrap();
-    let manifest_path = bundle.join(spacepress::bundle::MANIFEST_FILE);
-    let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    use sha2::Digest as _;
-    manifest["app_sha256"] = sha2::Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>()
-        .into();
-    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    reseal_app(&bundle, &bundle, |captured| {
+        move_captured(captured, "sp/message.ts", "lib/message.ts");
+        move_captured(captured, "./sp/message", "./lib/message");
+        assert!(captured["files"].get("lib/message.ts").is_some(), "{captured}");
+    });
     fs::remove_dir_all(&project).unwrap();
     let compiled = work.path().join("compiled");
     let refusal = spacepress::bundle::compile(&bundle, &compiled, &bundle, None).unwrap_err();
@@ -273,37 +275,10 @@ fn captured_ability_lock_types_hosted_calls() {
         panic!("{}", e.message);
     }
     // A captured lock must be at the current path.
-    let app = bundle.join(spacepress::bundle::APP_FILE);
-    let mut captured: serde_json::Value = serde_json::from_slice(&fs::read(&app).unwrap()).unwrap();
-    for map in ["files", "canonical"] {
-        let entries = captured[map].as_object_mut().unwrap();
-        let moved: Vec<(String, serde_json::Value)> = std::mem::take(entries)
-            .into_iter()
-            .map(|(k, v)| {
-                let k = k.replace("sp/_generated/abilities.json", "sp/abilities.json");
-                let v = match v {
-                    serde_json::Value::String(s) => {
-                        s.replace("sp/_generated/abilities.json", "sp/abilities.json").into()
-                    }
-                    v => v,
-                };
-                (k, v)
-            })
-            .collect();
-        entries.extend(moved);
-    }
-    assert!(captured["files"].get("sp/abilities.json").is_some(), "{captured}");
-    let bytes = serde_json::to_vec(&captured).unwrap();
-    fs::write(&app, &bytes).unwrap();
-    let manifest_path = bundle.join(spacepress::bundle::MANIFEST_FILE);
-    let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    use sha2::Digest as _;
-    manifest["app_sha256"] = sha2::Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>()
-        .into();
-    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    reseal_app(&bundle, &bundle, |captured| {
+        move_captured(captured, "sp/_generated/abilities.json", "sp/abilities.json");
+        assert!(captured["files"].get("sp/abilities.json").is_some(), "{captured}");
+    });
     let older = work.path().join("compiled-older");
     let refusal = spacepress::bundle::compile(&bundle, &older, &bundle, None).unwrap_err();
     assert!(refusal.message.contains("sp/abilities.json moved"), "{refusal:?}");

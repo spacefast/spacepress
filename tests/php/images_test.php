@@ -80,13 +80,15 @@ $gif = static function ( int $frames, bool $control ) use ( $dir ): string {
 
 	return $file;
 };
-check( 'the GIF fixtures decode', imagecreatefromgif( $gif( 2, false ) ) !== false && imagecreatefromgif( $gif( 2, true ) ) !== false );
+$anim    = $gif( 2, false );
+$animCtl = $gif( 2, true );
+check( 'the GIF fixtures decode', imagecreatefromgif( $anim ) !== false && imagecreatefromgif( $animCtl ) !== false );
 eq(
 	'still GIF resizes; animated GIFs (with or without control blocks) and SVG do not',
 	array(
 		Images::resizable( $gif( 1, false ), 'image/gif' ),
-		Images::resizable( $gif( 2, false ), 'image/gif' ),
-		Images::resizable( $gif( 2, true ), 'image/gif' ),
+		Images::resizable( $anim, 'image/gif' ),
+		Images::resizable( $animCtl, 'image/gif' ),
 		Images::resizable( "$dir/src.png", 'image/svg+xml' ),
 	),
 	array( true, false, false, false )

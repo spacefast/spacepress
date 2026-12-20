@@ -3,80 +3,16 @@
 
 use spacepress::{loader, pipeline};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
-struct MemFs {
-    files: BTreeMap<PathBuf, String>,
-}
-
-impl MemFs {
-    fn new(entries: &[(&str, &str)]) -> Self {
-        let mut files = BTreeMap::new();
-        for (rel, content) in entries {
-            files.insert(Self::norm(&PathBuf::from("/proj").join(rel)), (*content).to_string());
-        }
-        Self { files }
-    }
-
-    fn norm(path: &Path) -> PathBuf {
-        let mut out = PathBuf::new();
-        for c in path.components() {
-            match c {
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir => {
-                    out.pop();
-                }
-                other => out.push(other.as_os_str()),
-            }
-        }
-        out
-    }
-}
-
-impl loader::Fs for MemFs {
-    fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
-        let p = Self::norm(path);
-        self.files
-            .get(&p)
-            .cloned()
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, path.display().to_string()))
-    }
-
-    fn is_file(&self, path: &Path) -> bool {
-        self.files.contains_key(&Self::norm(path))
-    }
-
-    fn exists(&self, path: &Path) -> bool {
-        self.is_file(path) || self.is_dir(path)
-    }
-
-    fn is_dir(&self, path: &Path) -> bool {
-        let p = Self::norm(path);
-        self.files.keys().any(|k| k.starts_with(&p) && k != &p)
-    }
-
-    fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
-        Ok(Self::norm(path))
-    }
-
-    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<PathBuf>> {
-        let p = Self::norm(path);
-        let mut children = std::collections::BTreeSet::new();
-        for k in self.files.keys() {
-            if let Ok(rest) = k.strip_prefix(&p)
-                && let Some(first) = rest.components().next()
-            {
-                children.insert(p.join(first));
-            }
-        }
-        Ok(children.into_iter().collect())
-    }
-}
-
 fn build_php(entries: &[(&str, &str)]) -> String {
-    let fs: Rc<dyn loader::Fs> = Rc::new(MemFs::new(entries));
     let root = PathBuf::from("/proj");
+    let files: BTreeMap<PathBuf, String> = entries
+        .iter()
+        .map(|(rel, content)| (root.join(rel), (*content).to_string()))
+        .collect();
+    let fs: Rc<dyn loader::Fs> = Rc::new(spacepress::wasm::Memory::new(files));
     let program =
         loader::load_from(fs, &root.join("spacepress.config.ts")).unwrap_or_else(|e| panic!("load failed: {e:?}"));
     let built = pipeline::build(&root, &program, || Ok(pipeline::Previous::none()), |_| None)
@@ -85,7 +21,7 @@ fn build_php(entries: &[(&str, &str)]) -> String {
 }
 
 /// Extract every `\SpacePress\Seam::kind(List|Paginate|Get)(...)` call body from generated PHP
-/// with whitespace normalized to single spaces.
+/// with whitespace normalized to single spaces and a trailing comma before `)` dropped.
 fn seam_calls(php: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let needle = "\\SpacePress\\Seam::kind";
@@ -110,7 +46,11 @@ fn seam_calls(php: &str) -> Vec<(String, String)> {
             }
             i += 1;
         }
-        let body = rest[open + 1..i - 1].split_whitespace().collect::<Vec<_>>().join(" ");
+        let body = rest[open + 1..i - 1]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace(", )", " )");
         out.push((method, body));
         pos = start + i;
     }
@@ -180,10 +120,7 @@ export default async function Home() {
     assert!(
         calls[1]
             .1
-            .contains("'columns' => array( 'excerpt' => true, 'slug' => true )")
-            || calls[1]
-                .1
-                .contains("'columns' => array( 'excerpt' => true, 'slug' => true, )"),
+            .contains("'columns' => array( 'excerpt' => true, 'slug' => true )"),
         "{:?}",
         calls[1]
     );
@@ -713,10 +650,7 @@ export default async function Home() {
     assert!(
         calls[3]
             .1
-            .contains("'columns' => array( 'publicTag' => true, 'title' => true")
-            || calls[3]
-                .1
-                .contains("'columns' => array( 'publicTag' => true, 'title' => true, )"),
+            .contains("'columns' => array( 'publicTag' => true, 'title' => true"),
         "trusted system read should still project: {:?}",
         calls[3]
     );

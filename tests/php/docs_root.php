@@ -43,8 +43,8 @@ function get( string $url, string $method = 'GET' ): array {
 	);
 }
 
-$page = static fn ( string $path ): array => array_intersect_key(
-	get( "$url$path" ),
+$shown = static fn ( array $r ): array => array_intersect_key(
+	$r,
 	array(
 		'status'   => 1,
 		'h1'       => 1,
@@ -53,13 +53,15 @@ $page = static fn ( string $path ): array => array_intersect_key(
 );
 
 // The kind's items at their paths, and the app's own pages beside them.
+$seen = array();
 foreach ( array( '/', '/getting-started/', '/reference/', '/reference/config/', '/playground/', '/roadmap/', '/reference/nothing/', '/nothing/', '/config/' ) as $path ) {
-	$out['pages'][ $path ] = $page( $path );
+	$seen[ $path ]         = get( "$url$path" );
+	$out['pages'][ $path ] = $shown( $seen[ $path ] );
 }
 // Links WordPress builds follow the pattern, and the tree and pager use them.
 $config           = get_page_by_path( 'reference/config', OBJECT, \SpacePress\Wp\Runtime::plugin()->schema->collection( 'docs' )['wp']['postType'] );
 $out['permalink'] = parse_url( (string) get_permalink( $config ), PHP_URL_PATH );
-$doc              = get( "$url/getting-started/" )['body'];
+$doc              = $seen['/getting-started/']['body'];
 preg_match_all( '#<ul class="tree">(.*?)</ul>#s', $doc, $tree );
 preg_match_all( '#href="([^"]+)"#', $tree[1][0] ?? '', $links );
 $out['tree'] = array_map( static fn ( string $h ): ?string => parse_url( $h, PHP_URL_PATH ), $links[1] );
@@ -68,9 +70,10 @@ $out['next'] = isset( $next[1] ) ? parse_url( $next[1], PHP_URL_PATH ) : null;
 // WordPress's own addresses and SpacePress's are untouched by a kind at the root (the sign-in page
 // answers itself rather than redirecting since #411).
 foreach ( array( '/wp-login.php', '/feed/', '/llms.txt', '/robots.txt', '/getting-started.md', '/reference/config.md' ) as $path ) {
-	$out['wordpress'][ $path ] = get( "$url$path" )['status'];
+	$seen[ $path ]             = get( "$url$path" );
+	$out['wordpress'][ $path ] = $seen[ $path ]['status'];
 }
-$out['twin'] = str_contains( get( "$url/reference/config.md" )['body'], 'Every option.' );
+$out['twin'] = str_contains( $seen['/reference/config.md']['body'], 'Every option.' );
 // A WordPress Page and post keep their own addresses: the kind takes only paths it has an item at.
 wp_insert_post(
 	array(
@@ -123,8 +126,9 @@ $out['page wins'] = array( $r['status'], str_contains( $r['body'], 'The Page win
 $out['post to a page'] = get( "$url/about/", 'POST' )['status'];
 // Another case of a path redirects to the item's own.
 // The bare spelling of an item's path redirects to its one address (#462).
-$out['bare'] = $page( '/reference/config' );
-$out['case'] = array( get( "$url/Reference/Config" )['status'], get( "$url/Reference/Config" )['location'] );
+$out['bare'] = $shown( get( "$url/reference/config" ) );
+$case        = get( "$url/Reference/Config" );
+$out['case'] = array( $case['status'], $case['location'] );
 // <Link> names no template for a path under the root kind's catch-all: WordPress may answer it (a
 // Page), so the router loads it rather than swap a region that isn't there. The app's own pages say theirs.
 $router                = \SpacePress\Wp\AppRouter::instance();

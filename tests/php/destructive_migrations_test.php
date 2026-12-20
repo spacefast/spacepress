@@ -127,14 +127,20 @@ problem(
 	'cli_only'
 );
 
+/** The app's plugin as it would boot with $schema instead: same directory, constructor skipped. */
+$plugin_with = static function ( array $schema ) use ( $plugin ): \SpacePress\Wp\Plugin {
+	$copy = ( new ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInstanceWithoutConstructor();
+	( function () use ( $schema, $plugin ) {
+		$this->schema = new \SpacePress\Schema( $schema );
+		$this->dir    = $plugin->dir;
+	} )->call( $copy );
+	return $copy;
+};
+
 // 3. Opt-in guard: a plugin without migrationProviders refuses every danger command
-$disabled_plugin = ( new ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInstanceWithoutConstructor();
 $disabled_schema = $schema;
 unset( $disabled_schema['migrationProviders'] );
-( function () use ( $disabled_schema, $plugin ) {
-	$this->schema = new \SpacePress\Schema( $disabled_schema );
-	$this->dir    = $plugin->dir;
-} )->call( $disabled_plugin );
+$disabled_plugin = $plugin_with( $disabled_schema );
 problem(
 	'refused when spacepress/danger is not opted into',
 	static fn () => DestructiveMigrations::status( $disabled_plugin, null, cliContext: true ),
@@ -393,11 +399,7 @@ eq(
 // 14. When allowRawSql is true, raw-sql executes and writes a destructive audit row
 $raw_schema = $schema;
 $raw_schema['migrationProviders']['destructive-migrations']['allowRawSql'] = true;
-$raw_plugin = ( new ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInstanceWithoutConstructor();
-( function () use ( $raw_schema, $plugin ) {
-	$this->schema = new \SpacePress\Schema( $raw_schema );
-	$this->dir    = $plugin->dir;
-} )->call( $raw_plugin );
+$raw_plugin = $plugin_with( $raw_schema );
 $raw_res = DestructiveMigrations::rawSql(
 	$raw_plugin,
 	'DELETE FROM `{prefix}sp_items` WHERE 1 = 0',
@@ -419,12 +421,6 @@ eq( 'wpCli danger status returns exit 0 and lists all 4 audit rows', array( $cod
 @unlink( $col_archive );
 @unlink( $tbl_archive );
 @unlink( $purge_archive );
-foreach ( glob( "$mig_dir/*/*" ) ?: array() as $f ) {
-	@unlink( $f );
-}
-foreach ( glob( "$mig_dir/*" ) ?: array() as $d ) {
-	@rmdir( $d );
-}
-@rmdir( $mig_dir );
+exec( 'rm -rf ' . escapeshellarg( $mig_dir ) );
 
 finish( 'destructive_migrations' );

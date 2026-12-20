@@ -11,9 +11,19 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 PHP="${PHP:-php}"
+# Suites that need PHP alone (no WordPress, so no base snapshot); each runs <suite>_test.php unless run_suite says otherwise.
+pure_suites=(js env fetch crypto query schema field_validation sql images boundary bigint brand_upgrade_cron content_blocks three_tier_frontend)
+is_pure() {
+  [[ " ${pure_suites[*]} " == *" $1 "* ]]
+}
+
+# The CLI OPcache file cache in <dir>, shared by every worker.
+opcache_args() {
+  PHP_ARGS=(-d opcache.enable_cli=1 -d opcache.validate_timestamps=1 -d opcache.revalidate_freq=0 -d "opcache.file_cache=$1")
+}
 PHP_ARGS=()
 if [ -n "${SP_PHP_OPCACHE_DIR:-}" ] && [ -d "${SP_PHP_OPCACHE_DIR:-}" ]; then
-  PHP_ARGS+=(-d opcache.enable_cli=1 -d opcache.validate_timestamps=1 -d opcache.revalidate_freq=0 -d "opcache.file_cache=${SP_PHP_OPCACHE_DIR}")
+  opcache_args "$SP_PHP_OPCACHE_DIR"
 fi
 
 run_php() {
@@ -29,12 +39,10 @@ run_suite() {
     env) run_php -d zend.assertions=1 bootstrap_test.php || status=1
          run_php -d zend.assertions=1 env_test.php || status=1
          run_php -d zend.assertions=1 host_test.php || status=1 ;;
-    fetch|crypto|query|schema|field_validation|sql|images|boundary|bigint|brand_upgrade_cron|content_blocks|three_tier_frontend) run_php -d zend.assertions=1 "${s}_test.php" || status=1 ;;
     runtimeschema) run_php -d zend.assertions=1 runtimeschema_corpus.php || status=1
                    run_php -d zend.assertions=1 -d memory_limit=512M runtimeschema_test.php || status=1 ;;
     realtime) run_php -d zend.assertions=1 -d memory_limit=512M realtime_test.php || status=1
               run_php -d zend.assertions=1 -d memory_limit=512M realtime_comments_test.php || status=1 ;;
-    deployments|db|destructive_migrations|blog|auth|jobs|mail|abilities|search|searchable|webhooks|live|files|identity_callback|connectors|media|locales|sync|sync_notrash|markdown|spam|harness|staged|coediting|core_shape|guard|taxonomy|trash|git_dispatch|install_marker|brand_upgrade|brand_upgrade_identity|storage_engine|storage_hardening|postmeta_shadow|page_reads|image_cache|columns|mcp_boot|admin_boot|contributor_editor|admin_home|admin_home_fallback|admin_screens|users_admin|theme_styles|security_hardening|ultra_perf|document_blocks|wpvip_core_query|wpvip_surface_query|wpvip_identity_admin) run_php -d zend.assertions=1 -d memory_limit=512M "${s}_test.php" || status=1 ;;
     admin_hosted)
       run_php -d zend.assertions=1 -d memory_limit=512M admin_hosted_test.php || status=1
       run_php -d zend.assertions=1 -d memory_limit=512M admin_hosted_test.php embedded || status=1 ;;
@@ -43,7 +51,18 @@ run_suite() {
       run_php runtime_lint.php || status=1
       run_php -d zend.assertions=1 autoload_test.php || status=1
       ;;
-    *) echo "unknown suite: $s" >&2; return 2 ;;
+    *)
+      if [[ ! $s =~ ^[a-z0-9_]+$ ]] || [ ! -f "${s}_test.php" ]; then
+        echo "unknown suite: $s" >&2
+        return 2
+      fi
+      if is_pure "$s"; then
+        run_php -d zend.assertions=1 "${s}_test.php" || status=1
+      else
+        # The WordPress suites boot a real WordPress (tests/php/wp.php).
+        run_php -d zend.assertions=1 -d memory_limit=512M "${s}_test.php" || status=1
+      fi
+      ;;
   esac
   return "$status"
 }
@@ -98,16 +117,16 @@ owned_opcachedir=""
 if [ -z "${SP_PHP_OPCACHE_DIR:-}" ] && "$PHP" -m 2>/dev/null | grep -qi 'opcache'; then
   owned_opcachedir=$(mktemp -d)
   export SP_PHP_OPCACHE_DIR="$owned_opcachedir"
-  PHP_ARGS=(-d opcache.enable_cli=1 -d opcache.validate_timestamps=1 -d opcache.revalidate_freq=0 -d "opcache.file_cache=${owned_opcachedir}")
+  opcache_args "$owned_opcachedir"
 fi
 trap 'rm -rf "$logdir" ${basedir:+"$basedir"} ${owned_opcachedir:+"$owned_opcachedir"}' EXIT
 
 needs_wp=false
 for s in "${suites[@]}"; do
-  case "$s" in
-    js|env|fetch|crypto|query|schema|field_validation|sql|images|boundary|bigint|brand_upgrade_cron|content_blocks|three_tier_frontend) ;;
-    *) needs_wp=true; break ;;
-  esac
+  if ! is_pure "$s"; then
+    needs_wp=true
+    break
+  fi
 done
 
 if [ "$needs_wp" = true ]; then
@@ -141,16 +160,8 @@ for s in "${suites[@]}"; do
   pids[$!]="$s"
 done
 
-for pid in "${!pids[@]}"; do
-  name="${pids[$pid]}"
-  if wait "$pid"; then
-    cat "$logdir/$name.log"
-  else
-    rc=$?
-    cat "$logdir/$name.log"
-    echo "FAILED suite: $name (exit $rc)" >&2
-    status=1
-  fi
+while [ "${#pids[@]}" -gt 0 ]; do
+  reap_one
 done
 
 exit "$status"

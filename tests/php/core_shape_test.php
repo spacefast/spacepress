@@ -455,18 +455,27 @@ $render_bound = static function ( string $markup, int $post_id, array $context =
 	$parsed = parse_blocks( $markup )[0];
 	return ( new WP_Block( $parsed, $context + array( 'postId' => $post_id, 'postType' => 'sp_briefs' ) ) )->render();
 };
-$para_bound   = static function ( int $post_id, string $key, array $context = array(), array $extra_args = array() ) use ( $render_bound ): string {
-	$attrs = array(
-		'metadata' => array(
-			'bindings' => array(
-				'content' => array(
-					'source' => 'spacepress/field',
-					'args'   => array( 'key' => $key ) + $extra_args,
-				),
+/** A block's attributes binding each attribute to a SpacePress field: array( attribute => field key ). */
+$bindings     = static fn ( array $fields, array $extra_args = array() ): array => array(
+	'metadata' => array(
+		'bindings' => array_map(
+			static fn ( string $key ): array => array(
+				'source' => 'spacepress/field',
+				'args'   => array( 'key' => $key ) + $extra_args,
 			),
+			$fields
 		),
+	),
+);
+$para_bound   = static function ( int $post_id, string $key, array $context = array(), array $extra_args = array() ) use ( $render_bound, $bindings ): string {
+	return wp_strip_all_tags( $render_bound( '<!-- wp:paragraph ' . wp_json_encode( $bindings( array( 'content' => $key ), $extra_args ) ) . ' --><p>Fallback</p><!-- /wp:paragraph -->', $post_id, $context ) );
+};
+/** A core/button with these bindings over a fallback link to https://fallback.test, rendered for $brief_id. */
+$button       = static function ( array $fields, string $label ) use ( $render_bound, $bindings, $brief_id ): string {
+	return $render_bound(
+		'<!-- wp:button ' . wp_json_encode( $bindings( $fields ) ) . ' --><div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="https://fallback.test">' . $label . '</a></div><!-- /wp:button -->',
+		$brief_id
 	);
-	return wp_strip_all_tags( $render_bound( '<!-- wp:paragraph ' . wp_json_encode( $attrs ) . ' --><p>Fallback</p><!-- /wp:paragraph -->', $post_id, $context ) );
 };
 
 wp_set_current_user( 0 );
@@ -479,17 +488,12 @@ eq( 'binds real number as text content', $para_bound( $brief_id, 'rating' ), '4.
 eq( 'binds enum select as text content', $para_bound( $brief_id, 'level' ), 'advanced' );
 
 // core/button url + text bindings.
-$button_attrs = array(
-	'metadata' => array(
-		'bindings' => array(
-			'url'  => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'sourceUrl' ) ),
-			'text' => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'level' ) ),
-		),
+$button_html = $button(
+	array(
+		'url'  => 'sourceUrl',
+		'text' => 'level',
 	),
-);
-$button_html  = $render_bound(
-	'<!-- wp:button ' . wp_json_encode( $button_attrs ) . ' --><div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="https://fallback.test">Fallback</a></div><!-- /wp:button -->',
-	$brief_id
+	'Fallback'
 );
 check(
 	'core/button binds url and text cleanly',
@@ -499,58 +503,29 @@ check(
 );
 
 // Non-URL scalar fields (integer) must not coerce into http://12 on a button url attribute.
-$bad_url_attrs = array(
-	'metadata' => array(
-		'bindings' => array(
-			'url' => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'readMinutes' ) ),
-		),
-	),
-);
-$bad_url_html  = $render_bound(
-	'<!-- wp:button ' . wp_json_encode( $bad_url_attrs ) . ' --><div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="https://fallback.test">Go</a></div><!-- /wp:button -->',
-	$brief_id
-);
+$bad_url_html = $button( array( 'url' => 'readMinutes' ), 'Go' );
 check( 'numeric field bound to url attribute keeps fallback href', str_contains( $bad_url_html, 'href="https://fallback.test"' ), $bad_url_html );
 
 // Unsafe URL scheme (javascript:) or empty text bound to url returns null (keeps fallback href, never href="").
 update_post_meta( $brief_id, 'sp_editorLabel', 'javascript:alert(1)' );
-$unsafe_url_attrs = array(
-	'metadata' => array(
-		'bindings' => array(
-			'url' => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'editorLabel' ) ),
-		),
-	),
-);
-$unsafe_url_html  = $render_bound(
-	'<!-- wp:button ' . wp_json_encode( $unsafe_url_attrs ) . ' --><div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="https://fallback.test">Go</a></div><!-- /wp:button -->',
-	$brief_id
-);
+$unsafe_url_html = $button( array( 'url' => 'editorLabel' ), 'Go' );
 check( 'unsafe javascript: url bound to button keeps fallback href instead of empty href', str_contains( $unsafe_url_html, 'href="https://fallback.test"' ) && ! str_contains( $unsafe_url_html, 'href=""' ), $unsafe_url_html );
 update_post_meta( $brief_id, 'sp_editorLabel', 'Editorial' );
 
 // core/heading content binding.
-$heading_attrs = array(
-	'metadata' => array(
-		'bindings' => array(
-			'content' => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'editorLabel' ) ),
-		),
-	),
-);
-$heading_html  = $render_bound(
-	'<!-- wp:heading ' . wp_json_encode( $heading_attrs ) . ' --><h2 class="wp-block-heading">Fallback</h2><!-- /wp:heading -->',
+$heading_html = $render_bound(
+	'<!-- wp:heading ' . wp_json_encode( $bindings( array( 'content' => 'editorLabel' ) ) ) . ' --><h2 class="wp-block-heading">Fallback</h2><!-- /wp:heading -->',
 	$brief_id
 );
 check( 'core/heading binds scalar field content', str_contains( $heading_html, '>Editorial</h2>' ), $heading_html );
 
 // core/image url, alt, title bindings.
-$image_attrs = array(
-	'metadata' => array(
-		'bindings' => array(
-			'url'   => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'sourceUrl' ) ),
-			'alt'   => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'editorLabel' ) ),
-			'title' => array( 'source' => 'spacepress/field', 'args' => array( 'key' => 'level' ) ),
-		),
-	),
+$image_attrs = $bindings(
+	array(
+		'url'   => 'sourceUrl',
+		'alt'   => 'editorLabel',
+		'title' => 'level',
+	)
 );
 $image_html  = $render_bound(
 	'<!-- wp:image ' . wp_json_encode( $image_attrs ) . ' --><figure class="wp-block-image"><img src="https://fallback.test/a.png" alt="Fallback" title="Fallback"/></figure><!-- /wp:image -->',

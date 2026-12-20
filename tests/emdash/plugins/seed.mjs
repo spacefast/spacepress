@@ -1,8 +1,9 @@
+import { applicationAuthorization } from '../starter/local.mjs';
+
 export async function seed({ base, wp }) {
   const name = 'plugin-workshop-seed';
-  const password = await wp('user', 'application-password', 'create', 'admin', name, '--porcelain');
+  const authorization = await applicationAuthorization(wp, 'admin', name);
   try {
-    const authorization = `Basic ${Buffer.from(`admin:${password}`).toString('base64')}`;
     const post = async (path, body) => {
       const response = await fetch(`${base}${path}`, { method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
       const result = await response.json();

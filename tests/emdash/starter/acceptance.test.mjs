@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { access, cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cleanup, command, makeProject, repository, start, wp } from './local.mjs';
+import { applicationAuthorization, cleanup, command, makeProject, repository, start, wp } from './local.mjs';
 
 const evidence = await mkdtemp(join(tmpdir(), 'spacepress-emdash-publishing-evidence-'));
 const results = [];
@@ -28,8 +28,7 @@ test('official publishing counterparts run on native Studio with owned cleanup',
     await save(`${mode}-receipt.json`, receipt);
     await cp(join(project, '.sp/dev/owner.json'), join(evidence, `${mode}-owner.json`));
     const { base } = receipt;
-    const password = await wp(project, 'user', 'application-password', 'create', 'admin', 'publication-acceptance', '--porcelain');
-    const authorization = `Basic ${Buffer.from(`admin:${password}`).toString('base64')}`;
+    const authorization = await applicationAuthorization((...args) => wp(project, ...args), 'admin', 'publication-acceptance');
     async function json(path, { method = 'GET', body, auth = true, expected } = {}) {
       const response = await fetch(`${base}${path}`, {
         method,
@@ -101,8 +100,9 @@ test('official publishing counterparts run on native Studio with owned cleanup',
     assert.match(single, /Native REST blocks reach the public theme\./);
     assert.match(single, /A saved SEO title/);
     assert.match(single, /content="A saved description\."/);
-    assert.ok((await html('/posts')).includes(marker));
-    assert.match(await html('/posts'), /SCF changes appear on archive cards\./);
+    const archive = await html('/posts');
+    assert.ok(archive.includes(marker));
+    assert.match(archive, /SCF changes appear on archive cards\./);
     await save(`${mode}-native-save.html`, single);
     const draft = await json('/wp-json/wp/v2/sp_posts', { method: 'POST', body: {
       title: 'Private editorial draft', slug: `${mode}-private`, status: 'draft', content: 'Unpublished draft body.',

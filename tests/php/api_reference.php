@@ -16,19 +16,8 @@ $site->startServer();
 $url = $site->url();
 
 function page( string $url ): array {
-	$ch = curl_init( $url );
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 60,
-		)
-	);
-	$body   = (string) curl_exec( $ch );
-	$status = (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
-	$html   = new DOMDocument();
-	$html->loadHTML( '<?xml encoding="utf-8"?>' . $body, LIBXML_NOERROR | LIBXML_NOWARNING );
-	return array( $status, new DOMXPath( $html ) );
+	$r = wpGet( $url, 60 );
+	return array( $r['status'], htmlXPath( $r['body'] ) );
 }
 $texts = static fn ( DOMXPath $x, string $q ): array => array_map( static fn ( DOMNode $n ): string => trim( preg_replace( '/\s+/', ' ', $n->textContent ) ), iterator_to_array( $x->query( $q ) ) );
 

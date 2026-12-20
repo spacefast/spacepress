@@ -11,23 +11,31 @@ export type Role = "admin" | "editor" | "author" | "subscriber";
 interface Harness {
   url: string;
   wp: string;
-  scf: string;
   plugin: string;
+  identity: { clientId: string } | null;
   users: Record<Role, { id: number; appPassword: string }>;
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
+/** tests/wp/harness.sh, for suites that spawn it themselves. */
+export const harnessSh = join(here, "harness.sh");
+/** The binary run.sh built; honours CARGO_TARGET_DIR so parallel worktrees can share none. */
+export const spBinary = () => `${process.env.CARGO_TARGET_DIR ?? join(here, "../../target")}/debug/spacepress`;
 export const harness: Harness = JSON.parse(readFileSync(process.env.SP_WP_HARNESS ?? join(here, ".harness.json"), "utf8"));
 export const api = `${harness.url}/wp-json/spacepress/v1`;
 export const core = `${harness.url}/wp-json/wp/v2`;
 
 export function auth(role: Role): Record<string, string> {
-  return { Authorization: "Basic " + btoa(`${role}:${harness.users[role].appPassword}`) };
+  return basic(role, harness.users[role].appPassword);
 }
+const basic = (login: string, password: string) => ({ Authorization: "Basic " + btoa(`${login}:${password}`) });
+
+/** A page of the site, redirects not followed. */
+export const page = (path: string, headers: Record<string, string> = {}) => fetch(`${harness.url}${path}`, { redirect: "manual", headers });
 
 /** WP-CLI inside the stack; returns trimmed stdout. */
 export function wp(...args: string[]): string {
-  return execFileSync(join(here, "harness.sh"), ["wp", ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).trim();
+  return execFileSync(harnessSh, ["wp", ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).trim();
 }
 
 /** WP-CLI that may exit non-zero; returns stdout either way (`wp spacepress` prints {error} and exits 1). */
@@ -46,9 +54,49 @@ export function first(...args: string[]): any {
   return out.data;
 }
 
+/** `wp eval` whose PHP echoes JSON; returns it parsed. */
+export function wpJson(php: string, ...flags: string[]): any {
+  return JSON.parse(wp("eval", php, ...flags));
+}
+
+/** `wp eval` of a PHP file (its opening tag stripped); returns its output. */
+export function wpEvalFile(file: URL): string {
+  return wp("eval", readFileSync(file, "utf8").replace(/^<\?php\s*/, ""));
+}
+
+/** A scoped application password for $role (`spacepress identity agent add`), with its Basic header. */
+export function agent(role: Role, ...flags: string[]): { header: Record<string, string>; id: string; password: string } {
+  const out = first("identity", "agent", "add", role, `--name=agent-${run}-${Math.random().toString(36).slice(2)}`, ...flags);
+  return { header: basic(role, out.password), id: out.id, password: out.password };
+}
+
+/** Install a must-use plugin from PHP source (base64 keeps the source free of shell/PHP escaping). */
+export function muPlugin(name: string, php: string): void {
+  wp("eval", `wp_mkdir_p(WPMU_PLUGIN_DIR); file_put_contents(WPMU_PLUGIN_DIR . '/${name}.php', base64_decode('${Buffer.from(php).toString("base64")}'));`);
+}
+export function removeMuPlugin(name: string): void {
+  wp("eval", `@unlink(WPMU_PLUGIN_DIR . '/${name}.php');`);
+}
+
+/** The change notices tests/wp/mu-plugins/realtime-log.php wrote, oldest first. */
+export type Notice = { id: string; at: string; changes: { collection: string; ops: string[]; ids: (number | string)[] | null }[] };
+export function notices(): Notice[] {
+  const raw = wp("eval", "$f = WP_CONTENT_DIR . '/spacepress-test-realtime.jsonl'; echo is_file($f) ? file_get_contents($f) : '';");
+  return raw === "" ? [] : raw.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+}
+
+/** Waits until `ok()` holds or a deadline passes; each turn yields to the event loop (no sleeps). */
+export async function until(what: string, ok: () => boolean | Promise<boolean>, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await ok())) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
 /** Rows of a MariaDB query as objects (harness `sql` prints a TSV with a header line). */
 export function sql(query: string): Record<string, string>[] {
-  const out = execFileSync(join(here, "harness.sh"), ["sql", query], { encoding: "utf8" }).trimEnd();
+  const out = execFileSync(harnessSh, ["sql", query], { encoding: "utf8" }).trimEnd();
   if (out === "") return [];
   const [head, ...lines] = out.split("\n");
   const cols = head.split("\t");

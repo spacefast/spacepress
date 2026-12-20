@@ -6,23 +6,13 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { createServer } from 'node:net';
 import { chromium } from '@playwright/test';
 import { submitSignIn } from '../sign-in.mjs';
+import { freePort } from '../starter/local.mjs';
 
 const exec = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
 const binary = resolve(process.env.SP_BIN ?? join(here, '../../../target/debug/spacepress'));
-
-async function freePort() {
-  // SP_EXAMPLE_PORT pins the WordPress port (a shared machine's assigned lane); otherwise any free one.
-  if (process.env.SP_EXAMPLE_PORT) return Number(process.env.SP_EXAMPLE_PORT);
-  const server = createServer();
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  const { port } = server.address();
-  await new Promise((done) => server.close(done));
-  return port;
-}
 
 test('native WordPress agent workflow: authenticated MCP, core Abilities, REST and editor share real state', { timeout: 600000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'spacepress-emdash-agents-'));
@@ -262,7 +252,8 @@ test('native WordPress agent workflow: authenticated MCP, core Abilities, REST a
     await page.goto(base + '/wp-admin/');
     await Promise.all([page.waitForURL('**/wp-admin/**'), submitSignIn(page, 'admin', 'spacepress-test-admin')]);
     // Default admin mode: a classic page opened as a page is framed in SpacePress Admin at /classic/<page>.
-    for (const [file, heading] of [['plugins.php', 'Plugins'], ['options-general.php', 'General Settings']]) {
+    const classicScreens = [['plugins.php', 'Plugins'], ['options-general.php', 'General Settings']];
+    for (const [file, heading] of classicScreens) {
       await page.goto(base + '/wp-admin/' + file);
       // `/wp-admin/new/<route>` with pretty permalinks, `admin.php?page=spacepress-admin&p=<route>` without.
       await page.waitForURL((url) => (url.pathname.startsWith('/wp-admin/new/') ? url.pathname.slice('/wp-admin/new'.length) : url.searchParams.get('p')) === '/classic/' + file);
@@ -270,7 +261,7 @@ test('native WordPress agent workflow: authenticated MCP, core Abilities, REST a
     }
     // Developer mode (the user's own setting): classic wp-admin opens as itself.
     await wp('user', 'meta', 'update', 'admin', 'sp_admin_developer_mode', '1');
-    for (const [file, heading] of [['plugins.php', 'Plugins'], ['options-general.php', 'General Settings']]) {
+    for (const [file, heading] of classicScreens) {
       await page.goto(base + '/wp-admin/' + file);
       assert.equal(new URL(page.url()).pathname, '/wp-admin/' + file);
       await page.getByRole('heading', { name: heading, exact: true }).waitFor();

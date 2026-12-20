@@ -3,11 +3,9 @@
 // lists the hosted site's published notes, a note page's client component runs the hosted site's
 // public action (its Ability) across origins and shows the stored count, and the sign-in link goes to the hosted
 // site. Prints JSON.
-import { createRequire } from "node:module";
-import { chromiumPath } from "./chromium.mjs";
+import { launch } from "./chromium.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright-core");
-const browser = await chromium.launch({ executablePath: chromiumPath() });
+const browser = await launch();
 const out = { errors: [], actions: [] };
 try {
   const page = await browser.newPage();

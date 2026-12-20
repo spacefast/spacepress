@@ -2,7 +2,7 @@
 // exports registers under its export name, and a name another lane or the app uses fails the build.
 // Lane E (§6.2): members are WordPress users, plus a collection any signed-in viewer (guests
 // included) may write and one that subscribers and up may write, for the guest role ladder.
-import { collection, extend, table, f } from "spacepress";
+import { extend, table, f } from "spacepress";
 import { HttpError } from "spacepress/server";
 
 export const members = extend("users", { fields: {

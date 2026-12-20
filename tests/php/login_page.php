@@ -440,7 +440,7 @@ $query                       = http_build_query(
 		'state'                 => 'st-' . bin2hex( random_bytes( 12 ) ),
 		'nonce'                 => 'n-' . bin2hex( random_bytes( 12 ) ),
 		'code_challenge_method' => 'S256',
-		'code_challenge'        => rtrim( strtr( base64_encode( hash( 'sha256', $verifier, true ) ), '+/', '-_' ), '=' ),
+		'code_challenge'        => \SpacePress\Identity\Protocol\AuthCode::challenge( $verifier ),
 	)
 );
 $authorize                   = $anon->go( "/identity/authorize?$query" );
@@ -456,7 +456,7 @@ $back                        = $anon->go(
 		'log'         => 'ana',
 		'pwd'         => $password,
 		'testcookie'  => '1',
-		'redirect_to' => html_entity_decode( view( $loginPage )['inputs']['redirect_to'] ?? '' ),
+		'redirect_to' => html_entity_decode( $out['authorize login page']['inputs']['redirect_to'] ?? '' ),
 	)
 );
 $out['authorize sign in']    = array(
@@ -603,7 +603,7 @@ $out['reuse'] = array(
 	'linked' => ( $first[0]['wp_token'] ?? null ) === hash( 'sha256', $h2->token ),
 );
 // An application's tokens minted from that session.
-$grant            = ( static function () use ( $h2, $url, $app ): array {
+$grantFor         = static function ( Browser $b ) use ( $url, $app ): array {
 	$verifier = bin2hex( random_bytes( 32 ) );
 	$q        = array(
 		'response_type'         => 'code',
@@ -613,11 +613,11 @@ $grant            = ( static function () use ( $h2, $url, $app ): array {
 		'state'                 => 'st-' . bin2hex( random_bytes( 12 ) ),
 		'nonce'                 => 'n-' . bin2hex( random_bytes( 12 ) ),
 		'code_challenge_method' => 'S256',
-		'code_challenge'        => rtrim( strtr( base64_encode( hash( 'sha256', $verifier, true ) ), '+/', '-_' ), '=' ),
+		'code_challenge'        => \SpacePress\Identity\Protocol\AuthCode::challenge( $verifier ),
 	);
-	$page     = $h2->go( '/identity/authorize?' . http_build_query( $q ) );
+	$page     = $b->go( '/identity/authorize?' . http_build_query( $q ) );
 	preg_match( '#name="csrf" value="([0-9a-f]{64})"#', $page['body'], $c );
-	$ok = $h2->go(
+	$ok = $b->go(
 		'/identity/authorize',
 		array(
 			...$q,
@@ -637,7 +637,8 @@ $grant            = ( static function () use ( $h2, $url, $app ): array {
 		)
 	);
 	return json_decode( $t['body'], true ) ?? array();
-} )();
+};
+$grant            = $grantFor( $h2 );
 $refresh          = static fn ( string $r ) => ( new Browser( $url ) )->go(
 	'/identity/token',
 	array(
@@ -777,41 +778,7 @@ $out['named hint'] = array(
 $n2 = planted( $url, $wpUser );
 $n2->go( '/identity/account' );
 $n2Row   = array_values( array_filter( identitySessions( $wpUser ), static fn ( array $r ): bool => $r['wp_token'] === hash( 'sha256', $n2->token ) ) )[0];
-$n2Grant = ( static function () use ( $n2, $url, $app ): array {
-	$verifier = bin2hex( random_bytes( 32 ) );
-	$q        = array(
-		'response_type'         => 'code',
-		'client_id'             => $app['id'],
-		'redirect_uri'          => 'http://127.0.0.1:18999/callback',
-		'scope'                 => 'openid',
-		'state'                 => 'st-' . bin2hex( random_bytes( 12 ) ),
-		'nonce'                 => 'n-' . bin2hex( random_bytes( 12 ) ),
-		'code_challenge_method' => 'S256',
-		'code_challenge'        => rtrim( strtr( base64_encode( hash( 'sha256', $verifier, true ) ), '+/', '-_' ), '=' ),
-	);
-	$page     = $n2->go( '/identity/authorize?' . http_build_query( $q ) );
-	preg_match( '#name="csrf" value="([0-9a-f]{64})"#', $page['body'], $c );
-	$ok = $n2->go(
-		'/identity/authorize',
-		array(
-			...$q,
-			'csrf' => $c[1] ?? '',
-		),
-		array( "Origin: $url" )
-	);
-	parse_str( (string) parse_url( (string) $ok['location'], PHP_URL_QUERY ), $back );
-	$t = ( new Browser( $url ) )->go(
-		'/identity/token',
-		array(
-			'grant_type'    => 'authorization_code',
-			'client_id'     => $app['id'],
-			'redirect_uri'  => 'http://127.0.0.1:18999/callback',
-			'code'          => $back['code'] ?? '',
-			'code_verifier' => $verifier,
-		)
-	);
-	return json_decode( $t['body'], true ) ?? array();
-} )();
+$n2Grant = $grantFor( $n2 );
 $idb     = \SpacePress\Identity\Plugin::$db;
 $idb->run( "UPDATE {$idb->prefix}sessions SET expires_at=%d WHERE id=%s", time() - 60, $n2Row['id'] );
 $n2Cookie                 = $n2->cookies['zi_session'] ?? '';
@@ -936,7 +903,7 @@ $authorizeWait          = $early->go(
 			'state'                 => 'st-' . bin2hex( random_bytes( 12 ) ),
 			'nonce'                 => 'n-' . bin2hex( random_bytes( 12 ) ),
 			'code_challenge_method' => 'S256',
-			'code_challenge'        => rtrim( strtr( base64_encode( hash( 'sha256', 'v', true ) ), '+/', '-_' ), '=' ),
+			'code_challenge'        => \SpacePress\Identity\Protocol\AuthCode::challenge( 'v' ),
 		)
 	),
 	null,

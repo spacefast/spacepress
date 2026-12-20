@@ -12,7 +12,6 @@ declare(strict_types=1);
  */
 
 use SpacePress\Realtime\Module as Realtime;
-use SpacePress\Realtime\Publisher;
 
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
@@ -73,16 +72,7 @@ $db = $wp->app()->db;
 wp_set_current_user( 1 );
 
 $sent = array();
-Realtime::publish(
-	new class($sent) implements Publisher {
-		public function __construct( private array &$sent ) {
-		}
-
-		public function publish( array $notice ): void {
-			$this->sent[] = $notice;
-		}
-	}
-);
+Realtime::publish( wpRecordingPublisher( $sent ) );
 /** What one wp-admin action announced: realtime changes, purge calls and the hooks it ran. */
 $seen    = static function ( callable $event ) use ( &$sent ): array {
 	\SpacePress\Wp\Purges::flush();
@@ -480,15 +470,15 @@ try {
 } catch ( \RuntimeException $e ) {
 	$emptyError = $e->getMessage();
 }
-$GLOBALS['test_out']['empty'] = array(
+$empty = array(
 	'error' => $emptyError,
 	'a'     => array( get_post_status( $a ), $db->findFirst( 'comments', array( 'where' => array( 'id' => $aComment ) ) ) !== null ),
 	'b'     => get_post_status( $b ),
 	'c'     => array( get_post_status( $c ), $db->findFirst( 'comments', array( 'where' => array( 'id' => $cComment ) ) ) !== null ),
 );
-eq( 'Empty Trash: items before a refused one are deleted whole, with their cascade', $GLOBALS['test_out']['empty']['a'], array( false, false ) );
-eq( 'Empty Trash: the refused item stays in the trash', $GLOBALS['test_out']['empty']['b'], 'trash' );
-eq( 'Empty Trash: items after it are untouched, child attached', $GLOBALS['test_out']['empty']['c'], array( 'trash', true ) );
+eq( 'Empty Trash: items before a refused one are deleted whole, with their cascade', $empty['a'], array( false, false ) );
+eq( 'Empty Trash: the refused item stays in the trash', $empty['b'], 'trash' );
+eq( 'Empty Trash: items after it are untouched, child attached', $empty['c'], array( 'trash', true ) );
 
 Realtime::reset();
 finish( 'trash' );

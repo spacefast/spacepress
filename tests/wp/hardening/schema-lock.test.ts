@@ -4,7 +4,7 @@
 // message naming spacepress.config.ts; content and the site's own objects stay open.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { auth, core, harness, run, sql, wp, type Role } from "../env.ts";
+import { auth, core, harness, run, sql, wp, wpJson, type Role } from "../env.ts";
 import { loginCookie } from "../login.ts";
 
 const site = harness.url;
@@ -211,7 +211,7 @@ test("registered meta: a SpacePress field is written through SpacePress's valida
   assert.equal((await write({ meta: { mood: "calm" } })).status, 200);
   // The stored key itself, and a key the config doesn't declare, are no part of the route.
   await write({ meta: { sp_mood: "raw", sp_undeclared: "raw" } });
-  assert.deepEqual(JSON.parse(wp("eval", `echo wp_json_encode([get_post_meta(${note}, 'sp_mood', true), metadata_exists('post', ${note}, 'sp_undeclared')]);`)), ["calm", false]);
+  assert.deepEqual(wpJson(`echo wp_json_encode([get_post_meta(${note}, 'sp_mood', true), metadata_exists('post', ${note}, 'sp_undeclared')]);`), ["calm", false]);
   // wp-admin's Custom Fields box (its AJAX) can't add or change one of SpacePress's keys either.
   // The box's nonce, bound to this browser session as the box's own form would carry it.
   const cookie = await loginCookie(site, "admin", `${site}/wp-admin/`);
@@ -260,7 +260,7 @@ test("roles: a role SpacePress creates and the capabilities of a SpacePress kind
     const res = await fetch(`${site}/wp-json/spacepress-test/v1/role`, { method: "POST", headers: { "content-type": "application/json", ...auth("admin") }, body: JSON.stringify(body) });
     return { status: res.status, notice: res.headers.get("spacepress-schema-lock"), role: (await res.json()).role };
   };
-  const caps = (role: string) => JSON.parse(wp("eval", `echo wp_json_encode(get_role('${role}')?->capabilities);`));
+  const caps = (role: string) => wpJson(`echo wp_json_encode(get_role('${role}')?->capabilities);`);
   const guest = caps("sp_guest");
   assert.deepEqual(guest, { read: true });
   for (const body of [{ role: "sp_guest", cap: "edit_posts" }, { role: "sp_guest", remove: true }]) {

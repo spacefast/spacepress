@@ -5,13 +5,10 @@
 // the user turns developer mode on, then classic wp-admin's dashboard and a list screen render as wp-admin
 // (not the app, not a theme), `/wp-admin/` while signed out goes to the login screen, the REST nonce
 // wp-admin uses works, and signing out ends the session. Prints JSON.
-import { createRequire } from "node:module";
-import { chromiumPath } from "./chromium.mjs";
+import { launch, signIn } from "./chromium.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright-core");
-const executablePath = chromiumPath();
 const [url] = process.argv.slice(2);
-const browser = await chromium.launch({ executablePath });
+const browser = await launch();
 const out = {};
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -50,15 +47,7 @@ try {
 
   // Signing in as the harness's admin lands on SpacePress Admin, the default admin (at `/wp-admin/new/`;
   // `admin.php?page=spacepress-admin` where the server applies no rewrite rule).
-  // wp-login.php focuses and selects its username field 200 ms after it loads; a fill that lands on
-  // that moment types the password over the username. Fill until both fields hold their text.
-  for (let attempt = 0; ; attempt++) {
-    await page.fill("#user_login", "admin");
-    await page.fill("#user_pass", "spacepress-test-admin");
-    if ((await page.inputValue("#user_login")) === "admin" && (await page.inputValue("#user_pass")) === "spacepress-test-admin") break;
-    if (attempt === 20) throw new Error("the WordPress sign-in form would not keep its values");
-  }
-  await Promise.all([page.waitForNavigation(), page.click("#wp-submit")]);
+  await signIn(page);
   const landed = new URL(page.url());
   out.signedIn = landed.pathname === "/wp-admin/new/" || (landed.pathname === "/wp-admin/admin.php" && landed.searchParams.get("page") === "spacepress-admin") ? "first admin" : landed.pathname + landed.search;
   // Without developer mode (the default) classic wp-admin's pages open in SpacePress Admin: its dashboard

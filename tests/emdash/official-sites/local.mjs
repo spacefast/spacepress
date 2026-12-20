@@ -1,32 +1,31 @@
-import { spawn, execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
+import { closeSync, openSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cleanup as cleanupBackend, command, wp } from '../starter/local.mjs';
+import { applicationAuthorization, cleanup as cleanupBackend, command, freePort, wp } from '../starter/local.mjs';
 import { seed } from './seed.mjs';
-import { selectedTemplates } from './templates.mjs';
+import { sectionTemplates, selectedTemplates } from './templates.mjs';
 import { siteConfig } from './site-config.mjs';
-const execute = promisify(execFile);
 export const root = dirname(fileURLToPath(import.meta.url));
-export const repository = resolve(root, '../../..');
-export async function freePort() {
-  // SP_EXAMPLE_PORT pins the WordPress port (a shared machine's assigned lane); otherwise any free one.
-  if (process.env.SP_EXAMPLE_PORT) return Number(process.env.SP_EXAMPLE_PORT);
-  const server = createServer();
-  await new Promise((done, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', done); });
-  const address = server.address();
-  if (!address || typeof address === 'string') throw new Error('No TCP address allocated.');
-  await new Promise((done, fail) => server.close(error => error ? fail(error) : done()));
-  return address.port;
+// The ownership marker makeProject writes, checked before start() or cleanup() touches a project.
+async function readOwner(project) {
+  const owned = JSON.parse(await readFile(join(project, 'official-owner.json'), 'utf8'));
+  return owned.project === await realpath(project) && owned.kind === 'spacepress-official-source' ? owned : null;
 }
+const readProc = (pid, file) => readFile(`/proc/${pid}/${file}`, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
+// The process's start time (field 22 of /proc/<pid>/stat, after the parenthesized command name).
+const startTicks = async (pid) => {
+  const stat = await readProc(pid, 'stat');
+  return stat ? stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] : undefined;
+};
 export async function makeProject(mode) {
   selectedTemplates([mode]);
   const project = await mkdtemp(join(tmpdir(), `spacepress-official-${mode}-`));
   const config = join(project, 'spacepress.config.ts');
-  if (mode === 'marketing' || mode === 'portfolio') {
+  if (sectionTemplates.has(mode)) {
     const seed = JSON.parse(await readFile(join(root, mode, 'seed/seed.json'), 'utf8'));
     await writeFile(config, siteConfig(mode, seed));
   } else {
@@ -37,8 +36,7 @@ export async function makeProject(mode) {
   return project;
 }
 export async function start(project, mode, { onProcess = () => {} } = {}) {
-  const owned = JSON.parse(await readFile(join(project, 'official-owner.json'), 'utf8'));
-  if (owned.project !== await realpath(project) || owned.mode !== mode || owned.kind !== 'spacepress-official-source') throw new Error('Not an owned official-source project.');
+  if ((await readOwner(project))?.mode !== mode) throw new Error('Not an owned official-source project.');
   // The frontend's port is chosen first, so the app is built with it as its `frontend`: WordPress's
   // links and preview links point at the Astro site.
   // Held by a listener of ours until Astro starts, so nothing else takes it while WordPress seeds.
@@ -63,9 +61,9 @@ export async function start(project, mode, { onProcess = () => {} } = {}) {
       // The templates' menu location: the one piece of WordPress setup SpacePress can't declare yet.
       await mkdir(join(site, 'wp-content/mu-plugins'), { recursive: true });
       await cp(join(root, 'menus.php'), join(site, 'wp-content/mu-plugins/spacepress-official-menus.php'));
-      const password = await wp(project, 'user', 'application-password', 'create', 'admin', 'official-seed', '--porcelain');
-      const seeded = await seed({ backend, authorization: `Basic ${Buffer.from(`admin:${password}`).toString('base64')}`, mode,
-        seedFile: join(root, mode, 'seed/seed.json'), wp: (...args) => wp(project, ...args) });
+      const run = (...args) => wp(project, ...args);
+      const seeded = await seed({ backend, authorization: await applicationAuthorization(run, 'admin', 'official-seed'), mode,
+        seedFile: join(root, mode, 'seed/seed.json'), wp: run });
       entries = seeded.entries;
       media = seeded.media;
       await wp(project, 'user', 'application-password', 'delete', 'admin', '--all');
@@ -74,7 +72,6 @@ export async function start(project, mode, { onProcess = () => {} } = {}) {
     holder.close();
     throw error;
   }
-  const { openSync, closeSync } = await import('node:fs');
   const out = openSync(join(project, 'frontend.log'), 'a');
   await new Promise((done) => holder.close(done));
   const child = spawn(process.execPath, [join(root, mode, 'dist/server/entry.mjs')], { cwd: join(root, mode),
@@ -82,8 +79,7 @@ export async function start(project, mode, { onProcess = () => {} } = {}) {
   onProcess(child);
   await new Promise((done, fail) => { child.once('spawn', done); child.once('error', fail); });
   closeSync(out);
-  const procStat = await readFile(`/proc/${child.pid}/stat`, 'utf8');
-  const startedAtTicks = procStat.slice(procStat.lastIndexOf(')') + 2).split(' ')[19];
+  const startedAtTicks = await startTicks(child.pid);
   const receipt = { project, site, mode, backend, frontend, pid: child.pid, startedAtTicks, entries, media };
   await writeFile(join(project, 'official-site.json'), JSON.stringify(receipt, null, 2));
   // Ready when the home page renders. Its first render reads the backend many times and, for the
@@ -102,28 +98,23 @@ export async function start(project, mode, { onProcess = () => {} } = {}) {
   return receipt;
 }
 export async function cleanup(project) {
-  const owned = JSON.parse(await readFile(join(project, 'official-owner.json'), 'utf8'));
-  if (owned.project !== await realpath(project) || owned.kind !== 'spacepress-official-source') throw new Error('Refusing cleanup of another project.');
+  const owned = await readOwner(project);
+  if (!owned) throw new Error('Refusing cleanup of another project.');
   let receipt;
   try { receipt = JSON.parse(await readFile(join(project, 'official-site.json'), 'utf8')); }
   catch(error) { if (error.code !== 'ENOENT') throw error; }
   if (receipt?.pid) {
     // A PID is reused by the OS; confirm its actual command before sending a signal.
-    const cmdline = await readFile(`/proc/${receipt.pid}/cmdline`, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
-    const procStat = await readFile(`/proc/${receipt.pid}/stat`, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
-    const ticks = procStat ? procStat.slice(procStat.lastIndexOf(')') + 2).split(' ')[19] : undefined;
-    if (cmdline.includes(join(root, owned.mode, 'dist/server/entry.mjs')) && ticks === receipt.startedAtTicks) {
+    const cmdline = await readProc(receipt.pid, 'cmdline');
+    if (receipt.startedAtTicks && cmdline.includes(join(root, owned.mode, 'dist/server/entry.mjs')) && await startTicks(receipt.pid) === receipt.startedAtTicks) {
       process.kill(receipt.pid, 'SIGTERM');
     } else if (cmdline) throw new Error('Frontend PID now belongs to another process.');
   }
   try { await readFile(join(project, '.sp/dev/owner.json')); }
   catch(error) { if (error.code !== 'ENOENT') throw error; await rm(project, {recursive:true}); return { project, startupAbortedBeforeNativeOwnership: true }; }
   const native = await cleanupBackend(project);
-  if (receipt) {
-    try {
-      await fetch(receipt.frontend, { signal: AbortSignal.timeout(2000) });
-      throw new Error('Owned Astro frontend is still answering after cleanup.');
-    } catch(error) { if (error.message === 'Owned Astro frontend is still answering after cleanup.') throw error; }
+  if (receipt && await fetch(receipt.frontend, { signal: AbortSignal.timeout(2000) }).then(() => true, () => false)) {
+    throw new Error('Owned Astro frontend is still answering after cleanup.');
   }
   return { ...native, frontendStopped: true };
 }
@@ -138,4 +129,4 @@ export async function launch() {
     console.log(JSON.stringify({ ...receipt, admin: `${receipt.backend}/wp-admin/`, initialLogin: 'admin / spacepress-test-admin (disposable native site only)', cleanup: `node tests/emdash/official-sites/run.mjs ${mode} cleanup ${owned}` },null,2));
   } catch(error) { await cleanup(owned); throw error; }
 }
-export { command, wp };
+export { wp };

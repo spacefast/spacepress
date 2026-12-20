@@ -16,35 +16,12 @@ $site = wpSite( 'public-root', array( 'wpContent' => $argv[1] ) );
 $site->startServer();
 $url = $site->url();
 
+/** wpHttp() as sent (curl would otherwise remove `..` before the server sees it), one value per header. */
 function fetch( string $url, string $method = 'GET', array $headers = array() ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			// As sent: curl would otherwise remove `..` before the server sees it.
-			CURLOPT_PATH_AS_IS     => true,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 60,
-			CURLOPT_CUSTOMREQUEST  => $method,
-			CURLOPT_NOBODY         => 'HEAD' === $method,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                     = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$body = (string) curl_exec( $ch );
-	return array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'type'    => $out['content-type'] ?? null,
-		'body'    => $body,
-		'headers' => $out,
-	);
+	$r            = wpHttp( $url, $method, $headers, timeout: 60, curl: array( CURLOPT_PATH_AS_IS => true ) );
+	$r['headers'] = array_map( static fn ( array $values ): string => end( $values ), $r['headers'] );
+
+	return $r + array( 'type' => $r['headers']['content-type'] ?? null );
 }
 
 $out          = array();
@@ -92,7 +69,7 @@ foreach ( array( '/robots.txt', '/llms.txt', '/feed/x.txt', '/.well-known/openid
 }
 
 // A dynamic route at the root (`[slug]`) doesn't take a file's path.
-$out['beside a dynamic route'] = fetch( "$url/logo.svg" )['status'];
+$out['beside a dynamic route'] = $out['served']['/logo.svg'][0];
 
 // App page wins over public/about, and <Link> to a public/ file keeps its root URL.
 $about        = fetch( "$url/about/" );
@@ -113,22 +90,18 @@ $head             = fetch( "$url/files/blog.json", 'HEAD' );
 $out['head']      = array( $head['status'], $head['body'], $head['headers']['content-length'] ?? null );
 $wk               = fetch( "$url/.well-known/ai.json" );
 $etag             = $wk['headers']['etag'] ?? '';
+$conditional      = static fn ( string $ifNoneMatch ): array => fetch( "$url/.well-known/ai.json", 'GET', array( "If-None-Match: $ifNoneMatch" ) );
+$sameEtag         = $conditional( $etag );
 $out['wellKnown'] = array(
 	'cache'       => $wk['headers']['cache-control'] ?? null,
 	'notModified' => array(
-		fetch( "$url/.well-known/ai.json", 'GET', array( "If-None-Match: $etag" ) )['status'],
-		fetch( "$url/.well-known/ai.json", 'GET', array( "If-None-Match: W/$etag" ) )['status'],
-		fetch( "$url/.well-known/ai.json", 'GET', array( "If-None-Match: \"other\", $etag" ) )['status'],
-		fetch( "$url/.well-known/ai.json", 'GET', array( 'If-None-Match: *' ) )['status'],
-		fetch( "$url/.well-known/ai.json", 'GET', array( 'If-None-Match: "other"' ) )['status'],
-		fetch( "$url/.well-known/ai.json", 'GET', array( 'If-None-Match: "a,*,b"' ) )['status'],
-		fetch( "$url/.well-known/ai.json", 'GET', array( "If-None-Match: w/$etag" ) )['status'],
-		fetch( "$url/.well-known/ai.json", 'GET', array( "If-None-Match: *, $etag" ) )['status'],
+		$sameEtag['status'],
+		...array_map( static fn ( string $v ): int => $conditional( $v )['status'], array( "W/$etag", "\"other\", $etag", '*', '"other"', '"a,*,b"', "w/$etag", "*, $etag" ) ),
 	),
 	'cors'        => array(
 		fetch( "$url/.well-known/ai.json", 'GET', array( 'Origin: https://playground.wordpress.net' ) )['headers']['access-control-allow-origin'] ?? null,
-		fetch( "$url/.well-known/ai.json", 'GET', array( "If-None-Match: $etag" ) )['headers']['access-control-allow-origin'] ?? null,
-		fetch( "$url/about/" )['headers']['access-control-allow-origin'] ?? null,
+		$sameEtag['headers']['access-control-allow-origin'] ?? null,
+		$about['headers']['access-control-allow-origin'] ?? null,
 	),
 );
 $out['post']      = fetch( "$url/logo.svg", 'POST' )['status'];

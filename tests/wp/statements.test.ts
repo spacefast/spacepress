@@ -2,14 +2,14 @@
 // A SET through either Connection or WordPress's shared $wpdb must invalidate the old parse.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { wp } from "./env.ts";
+import { wpJson } from "./env.ts";
 
 function evaluate(php: string): any {
-  return JSON.parse(wp("eval", `
+  return wpJson(`
     $db = \\SpacePress\\Wp\\Plugin::instance()->connection();
     $wpdb = $GLOBALS['wpdb'];
     ${php}
-  `));
+  `);
 }
 
 // The SQL text is SELECT HEX('a\nb') with a backslash and an n inside the literal (chr(92) in PHP, so

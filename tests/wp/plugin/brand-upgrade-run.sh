@@ -14,7 +14,6 @@ work=$(mktemp -d)
 cleanup() {
 	[[ ${SP_WP_KEEP:-0} == 1 ]] && { echo "kept $work" >&2; return; }
 	(cd "$work/legacy" 2>/dev/null && TP_WP_PROJECT=$SP_WP_PROJECT TP_WP_PORT=$SP_WP_PORT tests/wp/harness.sh compose exec -T wordpress chown -R "$(id -u):$(id -g)" /var/www/html/wp-content >/dev/null 2>&1; TP_WP_PROJECT=$SP_WP_PROJECT TP_WP_PORT=$SP_WP_PORT tests/wp/harness.sh down >/dev/null 2>&1) || true
-	[[ ${SP_WP_KEEP:-0} == 1 ]] && { echo "kept $work" >&2; return; }
 	rm -rf -- "$work"
 }
 trap cleanup EXIT

@@ -1,14 +1,23 @@
 //! The declared commerce surface, scaffold and native Woo runtime on WordPress/SQLite.
 #![cfg(feature = "cli")]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn cli(command: &str, project: &Path) -> Output {
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// `spacepress <args> <project>`.
+fn cli_args(args: &[&str], project: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_spacepress"))
-        .arg(command)
+        .args(args)
         .arg(project)
         .output()
         .unwrap()
+}
+
+fn cli(command: &str, project: &Path) -> Output {
+    cli_args(&[command], project)
 }
 fn success(out: Output) -> Output {
     assert!(
@@ -361,13 +370,7 @@ export default defineConfig({name:'commerce'});
         .unwrap()
         .replace("catalogItems", "products");
     std::fs::write(&config, source).unwrap();
-    success(
-        Command::new(env!("CARGO_BIN_EXE_spacepress"))
-            .args(["add", "shop"])
-            .arg(project.path())
-            .output()
-            .unwrap(),
-    );
+    success(cli_args(&["add", "shop"], project.path()));
     assert!(!project.path().join("sp/shop.ts").exists());
     assert!(!project.path().join("sp/app/(shop)/shop/page.tsx").exists());
     for sync in ["true", "{dir:'content/topics'}"] {
@@ -398,13 +401,7 @@ fn added_shop_compiles_and_runs_on_native_woo_without_a_second_commerce_database
         "export default function Home() { return <main>Existing app</main>; }",
     )
     .unwrap();
-    let add = || {
-        Command::new(env!("CARGO_BIN_EXE_spacepress"))
-            .args(["add", "shop"])
-            .arg(project.path())
-            .output()
-            .unwrap()
-    };
+    let add = || cli_args(&["add", "shop"], project.path());
     success(add());
     let checkout = project.path().join("sp/app/(shop)/checkout/page.md");
     let checkout_body = std::fs::read_to_string(&checkout).unwrap();
@@ -460,7 +457,7 @@ fn added_shop_compiles_and_runs_on_native_woo_without_a_second_commerce_database
     .unwrap();
     assert_eq!(manifest["requires"]["woocommerce"], ">=11.3.0");
     std::fs::write(project.path().join("insert.ts"), "import type {RegisteredSchema} from 'spacepress'; const input:RegisteredSchema['products']['$inferInsert']={name:'New product'}; const name:string=input.name; void name;").unwrap();
-    std::fs::write(project.path().join("tsconfig.json"), serde_json::to_vec(&serde_json::json!({"compilerOptions":{"target":"ES2022","module":"ESNext","moduleResolution":"bundler","strict":true,"noEmit":true,"types":[],"paths":{"spacepress":[Path::new(env!("CARGO_MANIFEST_DIR")).join("types/spacepress/index.d.ts")],"spacepress/commerce":[Path::new(env!("CARGO_MANIFEST_DIR")).join("types/spacepress/commerce.d.ts")],"spacepress/server":[Path::new(env!("CARGO_MANIFEST_DIR")).join("types/spacepress/server.d.ts")],"spacepress/app":[Path::new(env!("CARGO_MANIFEST_DIR")).join("types/spacepress/app.d.ts")],"spacepress/server/wp":[Path::new(env!("CARGO_MANIFEST_DIR")).join("types/spacepress/server-wp.d.ts")]}},"include":["insert.ts","sp/_generated/db.d.ts"]})).unwrap()).unwrap();
+    std::fs::write(project.path().join("tsconfig.json"), serde_json::to_vec(&serde_json::json!({"compilerOptions":{"target":"ES2022","module":"ESNext","moduleResolution":"bundler","strict":true,"noEmit":true,"types":[],"paths":{"spacepress":[root().join("types/spacepress/index.d.ts")],"spacepress/commerce":[root().join("types/spacepress/commerce.d.ts")],"spacepress/server":[root().join("types/spacepress/server.d.ts")],"spacepress/app":[root().join("types/spacepress/app.d.ts")],"spacepress/server/wp":[root().join("types/spacepress/server-wp.d.ts")]}},"include":["insert.ts","sp/_generated/db.d.ts"]})).unwrap()).unwrap();
     success(
         Command::new(std::env::var("TSC").unwrap_or_else(|_| "tsc".into()))
             .arg("-p")
@@ -471,7 +468,7 @@ fn added_shop_compiles_and_runs_on_native_woo_without_a_second_commerce_database
     let out = Command::new("php")
         .args(["-d", "memory_limit=1G"])
         .env("SP_WP_THEMES", "1")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/php/commerce_test.php"))
+        .arg(root().join("tests/php/commerce_test.php"))
         .arg(project.path().join("sp/dist/wp-content"))
         .output()
         .unwrap();
@@ -486,7 +483,7 @@ fn added_shop_compiles_and_runs_on_native_woo_without_a_second_commerce_database
     let out = Command::new("php")
         .args(["-d", "memory_limit=1G"])
         .env("SP_WP_THEMES", "1")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/php/commerce_frontend_test.php"))
+        .arg(root().join("tests/php/commerce_frontend_test.php"))
         .arg(project.path().join("sp/dist/wp-content"))
         .arg("https://front.example.test")
         .output()

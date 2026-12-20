@@ -4,7 +4,7 @@
 // Concurrent stagers and promoters run against one item at once; MariaDB row locks decide.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { api, core, harness, http, ok, run, first, sql, wp, type Role } from "./env.ts";
+import { api, auth, core, harness, http, ok, run, first, sql, wp, type Role } from "./env.ts";
 
 const site = harness.url;
 let mine = 0;
@@ -24,7 +24,7 @@ const logOf = (id: number) => sql(`SELECT \`change\`, \`by\` FROM wp_sp_bulletin
 /** What a caller who may not update the item gets from every public surface of it. */
 async function surfaces(as?: Role) {
   const opts = as ? { as } : {};
-  const text = async (url: string) => (await fetch(url, as ? { headers: { Authorization: "Basic " + btoa(`${as}:${harness.users[as].appPassword}`) } } : {})).text();
+  const text = async (url: string) => (await fetch(url, as ? { headers: auth(as) } : {})).text();
   const item = (await http("GET", `${core}/sp_bulletins/${mine}`, opts)).json;
   return {
     api: (await http("GET", `${api}/bulletins/${mine}`, opts)).json,
@@ -53,13 +53,10 @@ test("a staged change is invisible to every reader until it is promoted", async 
 
 test("only a caller the update rule covers learns that a staged version exists", async () => {
   const shape = (r: { status: number; json: any }) => [r.status, r.json.code, String(r.json.detail).replace(/\d+/g, "N")];
-  for (const who of [undefined, "subscriber", "editor"] as (Role | undefined)[]) {
-    // The author who doesn't own `other` is an author too: use the item they don't own for that case.
-    const target = who === "editor" ? null : mine;
-    if (target === null) continue;
+  for (const who of [undefined, "subscriber"] as (Role | undefined)[]) {
     for (const [method, rest, body] of [["GET", "", undefined], ["GET", "/compare", undefined], ["PATCH", "", { title: "x" }], ["POST", "/promote", undefined], ["DELETE", "", undefined], ["POST", "/preview", undefined]] as const) {
       const opts = { ...(who ? { as: who } : {}), ...(body ? { body } : {}) };
-      const withStaged = await http(method, staged(target, rest), opts);
+      const withStaged = await http(method, staged(mine, rest), opts);
       assert.equal(withStaged.status, 404, `${who ?? "anonymous"} ${method} ${rest}`);
       assert.deepEqual(shape(withStaged), shape(await http(method, staged(999999999, rest), opts)), "the same as a missing item");
     }

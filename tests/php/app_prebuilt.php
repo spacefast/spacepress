@@ -58,32 +58,14 @@ $url = $site->url();
 $written = static fn () => \SpacePress\Wp\Purges::flush();
 
 function fetch( string $url, array $headers = array() ): array {
-	$ch  = curl_init( $url );
-	$out = array();
 	// The path as written: curl would otherwise resolve `/./` and `/../` before sending.
-	curl_setopt( $ch, CURLOPT_PATH_AS_IS, true );
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$body = (string) curl_exec( $ch );
+	$r = wpHttp( $url, headers: $headers, curl: array( CURLOPT_PATH_AS_IS => true ) );
 	return array(
-		'status'   => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'prebuilt' => isset( $out['x-spacepress-prebuilt'] ),
-		'cache'    => $out['cache-control'][0] ?? null,
-		'type'     => $out['content-type'][0] ?? null,
-		'body'     => $body,
+		'status'   => $r['status'],
+		'prebuilt' => isset( $r['headers']['x-spacepress-prebuilt'] ),
+		'cache'    => $r['headers']['cache-control'][0] ?? null,
+		'type'     => $r['headers']['content-type'][0] ?? null,
+		'body'     => $r['body'],
 	);
 }
 
@@ -94,10 +76,7 @@ $drain  = static function (): int {
 	}
 	return $ran;
 };
-$cookie = static function ( string $user ) use ( $site ): string {
-	$id = $site->userId( $user );
-	return 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( $id, time() + 3600, 'logged_in' ) );
-};
+$cookie = static fn ( string $user ): string => wpCookieHeader( wpLoginCookie( $site->userId( $user ) ) );
 $text   = static fn ( array $r, string $class ): ?string => preg_match( '#class="' . $class . '"[^>]*>(.*?)</#s', $r['body'], $m ) === 1 ? $m[1] : null;
 
 // What setting the site up changed (the hidden Pages of static routes) is announced before measuring.
@@ -302,9 +281,9 @@ $drain();
 $before = fetch( "$url/about/" )['prebuilt'];
 \SpacePress\Render\Prebuilt::stale( array( '/about' ) );
 $started     = microtime( true ) - 5; // as if the render began before the write
-$m           = new ReflectionMethod( \SpacePress\Render\Prebuilt::class, 'write' );
-$written     = $m->invoke( null, \SpacePress\Render\Prebuilt::dir() . '/about.html', 'old', '/about', $started );
-$out['race'] = array( $before, $written, is_file( \SpacePress\Render\Prebuilt::dir() . '/about.html' ) );
+$write       = new ReflectionMethod( \SpacePress\Render\Prebuilt::class, 'write' );
+$raced       = $write->invoke( null, \SpacePress\Render\Prebuilt::dir() . '/about.html', 'old', '/about', $started );
+$out['race'] = array( $before, $raced, is_file( \SpacePress\Render\Prebuilt::dir() . '/about.html' ) );
 
 // `Accept: text/markdown` on a prebuilt HTML URL is never answered with the HTML file: the file lane
 // steps aside and the request reaches WordPress. (A host's engine lane answers it with Markdown
@@ -325,8 +304,7 @@ do_action( 'init' );
 $drain();
 $started = microtime( true ) - 5;
 \SpacePress\Render\Prebuilt::forget();
-$m                  = new ReflectionMethod( \SpacePress\Render\Prebuilt::class, 'write' );
-$out['forget race'] = array( $m->invoke( null, \SpacePress\Render\Prebuilt::dir() . '/about.html', 'old', '/about', $started ), is_file( \SpacePress\Render\Prebuilt::dir() . '/about.html' ) );
+$out['forget race'] = array( $write->invoke( null, \SpacePress\Render\Prebuilt::dir() . '/about.html', 'old', '/about', $started ), is_file( \SpacePress\Render\Prebuilt::dir() . '/about.html' ) );
 
 // A prebuilt path longer than the read index holds (Cache::MAX_URL): the render can't be recorded,
 // so no write would mark a file stale. Neither the page nor its twin becomes a file.
@@ -370,14 +348,14 @@ $next    = substr( hash( 'sha256', $script ), 0, 12 );
 $mtime   = filemtime( $map );
 $mapSize = filesize( $map );
 // The previous build is fresh, but its schedule must not suppress a build for the new asset map.
-$pending = static fn () => as_has_scheduled_action( \SpacePress\Render\Prebuilt::ACTION, array( array() ), 'spacepress' );
-$before  = $pending();
+$buildPending = static fn () => as_has_scheduled_action( \SpacePress\Render\Prebuilt::ACTION, array( array() ), 'spacepress' );
+$before       = $buildPending();
 file_put_contents( $asset, $script );
 file_put_contents( $map, str_replace( $prior, $next, (string) file_get_contents( $map ) ) );
 touch( $map, $mtime );
 clearstatcache();
 $updated                      = fetch( "$url/about/" );
-$out['new build scheduled']   = array( $before, $pending() );
+$out['new build scheduled']   = array( $before, $buildPending() );
 $out['public script updated'] = array(
 	$cached['prebuilt'],
 	str_contains( $cached['body'], 'spv=' . $prior ),
@@ -390,12 +368,12 @@ $out['public script updated'] = array(
 // The HTTP server now runs the new build. Fail its scheduled loopback, then finish a
 // stale job in this process, which still runs the previous build against the same DB.
 $failed  = fetch( "$url/live/", array( 'X-Test-Failed-Prebuild: 1' ) );
-$drained = ! $pending();
+$drained = ! $buildPending();
 wp_cache_flush();
 add_filter( 'pre_http_request', static fn () => new WP_Error( 'offline', 'Loopback unavailable' ) );
 do_action( \SpacePress\Render\Prebuilt::ACTION, array( '/about' ) );
 $retry                     = fetch( "$url/live/" );
-$out['overlapping builds'] = array( $failed['status'], $drained, $retry['status'], $pending() );
+$out['overlapping builds'] = array( $failed['status'], $drained, $retry['status'], $buildPending() );
 // WordPress should load only the new build's schedule on subsequent requests.
 wp_cache_flush();
 $current = 'sp_prebuilt_' . substr( get_option( 'sp_prebuilt_id' )['id'], 0, 16 );
@@ -424,7 +402,7 @@ update_option( 'sp_prebuilt_stale', $marks, false );
 
 // The previous /older/1 marker was evicted. Even an old in-flight render
 // whose URL no longer has a history entry cannot restore that page.
-$out['evicted render'] = $m->invoke( null, \SpacePress\Render\Prebuilt::dir() . '/older/1.html', 'old', '/older/1', $marks['/about'] - 1 );
+$out['evicted render'] = $write->invoke( null, \SpacePress\Render\Prebuilt::dir() . '/older/1.html', 'old', '/older/1', $marks['/about'] - 1 );
 
 // A cold mirror needs the final Action Scheduler batch before it can serve the site.
 // Use the HTTP filter for the many pages here. The earlier cases exercise the loopback.
@@ -490,7 +468,7 @@ $out['late publication'] = array(
 );
 // The host may rotate the public generation without changing the app build.
 do_action( 'init' );
-$out['warm generation'] = $pending();
+$out['warm generation'] = $buildPending();
 $next_generation = $site->content . '/new-generation';
 add_filter( 'sp_nginx_static_dir', static fn () => $next_generation, 20 );
 do_action( 'init' );

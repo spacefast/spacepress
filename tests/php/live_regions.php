@@ -186,16 +186,7 @@ $out['cap'] = array( array_map( $shape, $five ), $shape( $again5[0] ) );
 
 // Signed in: an editor reads the guarded page's count, and a `_live` render records nothing in
 // the page cache's read index, while an anonymous GET of the page does.
-$id                          = $site->userId( 'chief' );
-$expires                     = time() + 3600;
-$token                       = WP_Session_Tokens::get_instance( $id )->create( $expires );
-$logged                      = wp_generate_auth_cookie( $id, $expires, 'logged_in', $token );
-$_COOKIE[ LOGGED_IN_COOKIE ] = $logged;
-wp_set_current_user( $id );
-$nonce = wp_create_nonce( 'wp_rest' );
-wp_set_current_user( 0 );
-unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
-$editor                        = array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $logged ), "X-WP-Nonce: $nonce" );
+$editor                        = $site->browserSession( 'chief' );
 $before                        = $reads();
 [$desk]                        = post( $url, array( $page( '/desk', 'count' ) ), $editor );
 [$home]                        = post( $url, array( $page( '/', 'notes' ) ), $editor );
@@ -211,8 +202,9 @@ $out['a GET records'] = $reads() - $before > 0;
 
 // `<Live>` around `<Comments>`: a new approved comment shows on the next poll, not after the
 // five-minute trust window, because the thread marks the page as reading something unseen.
-$slug     = (string) \SpacePress\db()->findFirst( 'notes', array( 'where' => array( 'title' => 'One' ) ) )['slug'];
-$noteId   = (int) \SpacePress\db()->findFirst( 'notes', array( 'where' => array( 'title' => 'One' ) ) )['id'];
+$one      = \SpacePress\db()->findFirst( 'notes', array( 'where' => array( 'title' => 'One' ) ) );
+$slug     = (string) $one['slug'];
+$noteId   = (int) $one['id'];
 [$thread] = post( $url, array( $page( "/notes/$slug", 'thread' ) ) );
 wp_insert_comment(
 	array(
@@ -238,17 +230,18 @@ $out['comments'] = array(
 // only for a visitor holding its cookie, and a token issued to one visitor is never "not modified"
 // for the other.
 wp_set_current_user( 1 );
-\SpacePress\db()->insert(
+$lockedId = (int) \SpacePress\db()->insert(
 	'notes',
 	array(
 		'title'  => 'Locked',
 		'slug'   => 'locked',
 		'status' => 'published',
-	)
-);
+	),
+	true
+)[0]['id'];
 wp_update_post(
 	array(
-		'ID'            => (int) \SpacePress\db()->findFirst( 'notes', array( 'where' => array( 'slug' => 'locked' ) ) )['id'],
+		'ID'            => $lockedId,
 		'post_password' => 'open sesame',
 	)
 );
@@ -266,7 +259,7 @@ $out['password'] = array(
 	'with token, without cookie' => array( $shape( $crossB ), in_array( 'Locked', $items( $crossB ), true ) ),
 );
 wp_set_current_user( 1 );
-wp_delete_post( (int) \SpacePress\db()->findFirst( 'notes', array( 'where' => array( 'slug' => 'locked' ) ) )['id'], true );
+wp_delete_post( $lockedId, true );
 $site->actAs( null );
 
 // A cached page's seed: its token is older than TRUST_SECONDS (a page cache served it later). The

@@ -123,6 +123,8 @@ $archive = wp_insert_post(
 );
 update_option( 'show_on_front', 'page' );
 update_option( 'page_for_posts', $archive );
+// Filler posts: the category counts are recounted once at the end, not after each insert.
+wp_defer_term_counting( true );
 for ( $i = 0; $i < \SpacePress\Wp\MarkdownTwins::LLMS_LIMIT; ++$i ) {
 	wp_insert_post(
 		array(
@@ -132,6 +134,7 @@ for ( $i = 0; $i < \SpacePress\Wp\MarkdownTwins::LLMS_LIMIT; ++$i ) {
 		)
 	);
 }
+wp_defer_term_counting( false );
 $guardedPosts = static fn ( string $url, WP_Post $post ): string =>
 	str_starts_with( $post->post_title, 'Hidden record' ) ? home_url( '/notes/' . $post->post_name . '/' ) : $url;
 add_filter( 'post_link', $guardedPosts, 10, 2 );
@@ -147,6 +150,7 @@ if ( ! str_contains( $plain, '?p=' . $public ) || ! str_contains( $llms, "[Publi
 	throw new RuntimeException( 'Plain-permalink posts must remain discoverable while the actual home stays guarded.' );
 }
 // Even when guards reject every candidate, discovery bounds the work per post type.
+wp_defer_term_counting( true );
 for ( $i = 100; $i < 301; ++$i ) {
 	wp_insert_post(
 		array(
@@ -156,6 +160,7 @@ for ( $i = 100; $i < 301; ++$i ) {
 		)
 	);
 }
+wp_defer_term_counting( false );
 $batches = array();
 add_action(
 	'pre_get_posts',

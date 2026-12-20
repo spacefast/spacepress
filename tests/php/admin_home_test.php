@@ -112,8 +112,7 @@ foreach ( array(
 	eq( "the server renders $path under the standalone mount", $links[ sp_admin_url( $path ) ] ?? null, $label );
 }
 check( 'the server includes home styles before the client script runs', str_contains( $html, 'build/home.css' ) );
-preg_match( '/window\.spAdmin = (\{[^\n]*\});/', $html, $matches );
-$boot = json_decode( $matches[1], true, 512, JSON_THROW_ON_ERROR );
+$boot = spAdminBoot( $html );
 eq( 'the homepage selected in Reading settings can preview styles', $boot['canPreviewHome'], true );
 eq( 'the client receives translated headings', $boot['homeLabels']['collections'], 'Arts & Crafts' );
 check( 'the server escapes translated headings and landmarks', str_contains( $html, 'aria-label="Arts &amp; Crafts"' ) && str_contains( $html, 'Arts &amp; Crafts</h2>' ) );

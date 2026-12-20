@@ -4,8 +4,7 @@ declare(strict_types=1);
 
 /*
  * The site brand_upgrade/legacy-site.php builds with LEGACY_COMMIT's runtime (exported from git),
- * and what it holds. Removed when the suite ends, unless SP_WP_KEEP=1. `$legacyOnly` (set by the
- * including suite) builds it with identity alone: no runtime, no app.
+ * and what it holds. Removed when the suite ends, unless SP_WP_KEEP=1.
  */
 
 $repo = dirname(__DIR__, 3);
@@ -17,7 +16,7 @@ $code === 0 || throw new RuntimeException('cannot export ' . LEGACY_COMMIT . ': 
 $errors = tempnam(sys_get_temp_dir(), 'spacepress-legacy-');
 $out = [];
 // The earlier harness reads its download cache from the variable of its own name; share this checkout's.
-exec('TP_WP_CACHE=' . escapeshellarg((string) realpath(wpCache())) . ' ' . escapeshellarg(PHP_BINARY) . ' -d memory_limit=512M ' . escapeshellarg(__DIR__ . '/legacy-site.php') . ' ' . escapeshellarg($checkout) . ' 2>' . escapeshellarg($errors), $out, $code);
+exec('TP_WP_CACHE=' . escapeshellarg((string) realpath(wpCache())) . ' ' . wpPhpCommand() . ' ' . escapeshellarg(__DIR__ . '/legacy-site.php') . ' ' . escapeshellarg($checkout) . ' 2>' . escapeshellarg($errors), $out, $code);
 $before = json_decode((string) end($out), true);
 ($code === 0 && is_array($before)) || throw new RuntimeException("the legacy site failed:\n" . implode("\n", $out) . file_get_contents($errors));
 unlink($errors);

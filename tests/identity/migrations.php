@@ -14,11 +14,9 @@ try {
 	$database = $db->row( 'SELECT DATABASE() AS name' );
 	$lock     = hash( 'sha256', ( $database['name'] ?? '' ) . ':' . $db->prefix );
 	$db->row( 'SELECT GET_LOCK(%s, 10) AS acquired', $lock );
-	$process = proc_open( array( 'php', __DIR__ . '/migration-worker.php' ), array( array( 'pipe', 'r' ), array( 'pipe', 'w' ), array( 'pipe', 'w' ) ), $pipes );
+	$worker = worker( 'migration-worker.php', array( 'prefix' => $connection->prefix ) );
 	try {
-		fwrite( $pipes[0], $connection->prefix . "\n" );
-		fclose( $pipes[0] );
-		$workerId = (int) fgets( $pipes[1] );
+		$workerId = (int) fgets( $worker[1][1] );
 		$deadline = microtime( true ) + 5;
 		while ( $connection->get_var( $connection->prepare( 'SELECT STATE FROM information_schema.PROCESSLIST WHERE ID=%d', $workerId ) ) !== 'User lock' ) {
 			if ( microtime( true ) >= $deadline ) {
@@ -29,11 +27,8 @@ try {
 	} finally {
 		$db->row( 'SELECT RELEASE_LOCK(%s) AS released', $lock );
 	}
-	$output = trim( stream_get_contents( $pipes[1] ) );
-	$errors = stream_get_contents( $pipes[2] );
-	fclose( $pipes[1] );
-	fclose( $pipes[2] );
-	check( proc_close( $process ) === 0 && 'MIGRATED' === $output && '' === $errors, 'the waiting migrator completes after the lock is released' );
+	[$output, $errors, $code] = finish_worker( $worker );
+	check( 0 === $code && 'MIGRATED' === $output && '' === $errors, 'the waiting migrator completes after the lock is released' );
 	$db->insert(
 		'accounts',
 		array(

@@ -5,10 +5,11 @@ declare(strict_types=1);
 require __DIR__ . '/harness.php';
 
 /** Direct process/engine calls, excluding methods with the same names (PDO::exec, etc.). */
-function processCalls( string $php ): array {
+/** @param string|list<mixed> $php PHP source, or its token_get_all() tokens */
+function processCalls( string|array $php ): array {
 	$tokens  = array_values(
 		array_filter(
-			token_get_all( $php ),
+			is_string( $php ) ? token_get_all( $php ) : $php,
 			static fn ( $t ) => ! is_array( $t )
 			|| ! in_array( $t[0], array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ), true )
 		)
@@ -100,10 +101,10 @@ foreach ( $files as $file ) {
 		continue;
 	}
 	$relative = substr( $file->getPathname(), strlen( $root ) + 1 );
-	$php      = file_get_contents( $file->getPathname() );
-	eq( $relative . ' process boundary', processCalls( $php ), in_array( $relative, $runners, true ) ? array( 'proc_open' ) : array() );
+	$tokens   = token_get_all( file_get_contents( $file->getPathname() ) );
+	eq( $relative . ' process boundary', processCalls( $tokens ), in_array( $relative, $runners, true ) ? array( 'proc_open' ) : array() );
 	$engines = array_filter(
-		token_get_all( $php ),
+		$tokens,
 		static fn ( $token ) => is_array( $token )
 		&& in_array( $token[0], array( T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED ), true )
 		&& preg_match( '/^\\\\?(?:FFI|V8Js|V8\\\\Isolate|Wasmer|Wasmtime)(?:\\\\|$)/i', $token[1] )

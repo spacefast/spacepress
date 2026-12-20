@@ -10,7 +10,6 @@ declare(strict_types=1);
  */
 
 use SpacePress\Realtime\Module as Realtime;
-use SpacePress\Realtime\Publisher;
 
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
@@ -37,14 +36,7 @@ $post = (int) $db->insert(
 )[0]['id'];
 
 $sent     = array();
-$recorder = new class($sent) implements Publisher {
-	public function __construct( private array &$sent ) {
-	}
-
-	public function publish( array $notice ): void {
-		$this->sent[] = $notice;
-	}
-};
+$recorder = wpRecordingPublisher( $sent );
 Realtime::publish( $recorder );
 /** What one comment event announced, as (collection, ids) per change, notices in order. */
 $announced = static function ( callable $event ) use ( &$sent ): array {

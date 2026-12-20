@@ -30,22 +30,25 @@ export async function buildApp({ app, first, files, log = () => {} }) {
   const plugin = join(app, "sp/dist/wp-content/plugins/spacepress-app-showcase");
   const generated = join(plugin, "sp/app");
   await mkdir(join(app, "public/client"), { recursive: true });
-  await copyFile(join(app, "sp/_generated/client/client.js"), join(app, "public/client/index.js"));
-  await copyFile(join(app, "sp/_generated/client/LICENSE"), join(app, "public/client/LICENSE"));
-  await copyFile(join(app, "spacepress.config.ts"), join(app, "public/source.ts.txt"));
-  await copyFile(join(app, "pantry.ts"), join(app, "public/pantry.ts.txt"));
-  await copyFile(join(generated, "functions.php"), join(app, "public/compiled.php.txt"));
+  await Promise.all([
+    copyFile(join(app, "sp/_generated/client/client.js"), join(app, "public/client/index.js")),
+    copyFile(join(app, "sp/_generated/client/LICENSE"), join(app, "public/client/LICENSE")),
+    copyFile(join(app, "spacepress.config.ts"), join(app, "public/source.ts.txt")),
+    copyFile(join(app, "pantry.ts"), join(app, "public/pantry.ts.txt")),
+    copyFile(join(generated, "functions.php"), join(app, "public/compiled.php.txt")),
+  ]);
   const migrationDir = join(app, "sp/_generated/migrations");
   const migrationFiles = (await readdir(migrationDir))
     .filter((name) => name.endsWith(".sql"))
     .sort();
-  const output = {};
-  for (const name of ["schema.php", "functions.php"])
-    output[name] = await readFile(join(generated, name), "utf8");
-  for (const name of ["types", "schema"])
-    output[`client/${name}.ts`] = await readFile(join(app, `sp/_generated/client/${name}.ts`), "utf8");
-  for (const name of migrationFiles)
-    output[`migrations/${name}`] = await readFile(join(migrationDir, name), "utf8");
+  const sources = [
+    ...["schema.php", "functions.php"].map((name) => [name, join(generated, name)]),
+    ...["types", "schema"].map((name) => [`client/${name}.ts`, join(app, `sp/_generated/client/${name}.ts`)]),
+    ...migrationFiles.map((name) => [`migrations/${name}`, join(migrationDir, name)]),
+  ];
+  const output = Object.fromEntries(
+    await Promise.all(sources.map(async ([key, file]) => [key, await readFile(file, "utf8")])),
+  );
   const manifest = {
     name: "showcase",
     files,
@@ -56,10 +59,13 @@ export async function buildApp({ app, first, files, log = () => {} }) {
   manifest.revision = sourceRevision({ files, previous: manifest.previous, migrationFiles });
   await writeFile(join(app, "public/sources.json"), JSON.stringify(manifest));
   await build();
-  for (const name of await readdir(generated))
-    if (name.endsWith(".php")) log(await command("php", ["-l", join(generated, name)]));
+  const phpFiles = (await readdir(generated)).filter((name) => name.endsWith(".php"));
+  for (const result of await Promise.all(phpFiles.map((name) => command("php", ["-l", join(generated, name)]))))
+    log(result);
   return { manifest, plugin };
 }
+
+const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 export function assertAdditive(before, after) {
   for (const [name, table] of Object.entries(before.tables)) {
@@ -70,10 +76,10 @@ export function assertAdditive(before, after) {
       );
     const { columns, ...settings } = table;
     const { columns: nextColumns, ...nextSettings } = next;
-    if (JSON.stringify(settings) !== JSON.stringify(nextSettings))
+    if (!equal(settings, nextSettings))
       throw new Error(`Apply cannot change storage/editor settings for ${name}.`);
     for (const [column, definition] of Object.entries(columns)) {
-      if (JSON.stringify(definition) !== JSON.stringify(nextColumns[column]))
+      if (!equal(definition, nextColumns[column]))
         throw new Error(
           `Apply cannot remove or change the existing field ${name}.${column}. Add a new field instead.`,
         );
@@ -130,7 +136,6 @@ export async function readAppSchema(plugin) {
   );
 }
 export function assertStructuredFields(before, after) {
-  const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   function fields(previous, next, path) {
     for (const [name, definition] of Object.entries(previous)) {
       const replacement = next?.[name];

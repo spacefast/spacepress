@@ -45,9 +45,14 @@ function projects( array $where = array(), int $limit = 12, int $offset = 0 ): a
 	);
 }
 
+/** The home page's projects: the featured ones, else the newest six. Read once a request. */
 function selected(): array {
-	$featured = projects( array( 'featured' => true ) );
-	return array() !== $featured ? $featured : projects( array(), 6 );
+	static $selected = null;
+	if ( null === $selected ) {
+		$featured = projects( array( 'featured' => true ) );
+		$selected = array() !== $featured ? $featured : projects( array(), 6 );
+	}
+	return $selected;
 }
 
 function href( string $path ): string {
@@ -56,6 +61,10 @@ function e( mixed $text ): string {
 	return esc_html( (string) ( $text ?? '' ) ); }
 function link( string $path ): string {
 	return esc_url( href( $path ) ); }
+function work_path( string $slug ): string {
+	return '/work/' . rawurlencode( $slug ); }
+function not_found(): void {
+	echo '<h1>Page not found</h1><a href="' . link( '/work' ) . '">Back to work</a>'; }
 function external( mixed $value ): string {
 	return is_string( $value ) && preg_match( '~^https?://~i', $value ) ? esc_url( $value, array( 'http', 'https' ) ) : '';
 }
@@ -94,6 +103,14 @@ function socials( array $social ): array {
 	return $links;
 }
 
+/** Load these attachments' posts and meta in one query each, before images render one by one. */
+function prime_images( array $ids ): void {
+	$ids = array_map( 'intval', array_filter( $ids, static fn ( $id ) => is_numeric( $id ) && (int) $id > 0 ) );
+	if ( $ids ) {
+		_prime_post_caches( array_values( $ids ), false, true );
+	}
+}
+
 function image( mixed $id, string $size = 'large', string $class = '' ): string {
 	return is_numeric( $id ) && (int) $id > 0 ? wp_get_attachment_image(
 		(int) $id,
@@ -108,8 +125,9 @@ function image( mixed $id, string $size = 'large', string $class = '' ): string 
 
 function cards( array $items ): void {
 	echo '<div class="project-grid" data-selected-work>';
+	prime_images( array_column( $items, 'cover' ) );
 	foreach ( $items as $p ) {
-		echo '<article class="card" data-project="' . esc_attr( $p['slug'] ) . '"><a href="' . link( '/work/' . rawurlencode( $p['slug'] ) ) . '"><div class="plate">' . image( $p['cover'] ) . '</div><div class="card-meta"><h3>' . e( $p['title'] ) . '</h3><span>' . e( $p['year'] ) . '</span></div></a><p class="muted">' . e( $p['client'] ) . '</p></article>';
+		echo '<article class="card" data-project="' . esc_attr( $p['slug'] ) . '"><a href="' . link( work_path( $p['slug'] ) ) . '"><div class="plate">' . image( $p['cover'] ) . '</div><div class="card-meta"><h3>' . e( $p['title'] ) . '</h3><span>' . e( $p['year'] ) . '</span></div></a><p class="muted">' . e( $p['client'] ) . '</p></article>';
 	}
 	echo '</div>';
 	if ( array() === $items ) {
@@ -183,12 +201,12 @@ function pageBody( ?array $page, array $settings, bool $home = false ): void {
 			);
 		}
 	}
+	// A leading statement or contact block carries the page's h1; otherwise the title does.
 	$blocks_first = isset( $blocks[0] ) && in_array( $blocks[0]['layout'], array( 'statement', 'contact' ), true );
-	if ( ! $blocks_first ) {
-		echo '<h1' . ( $home ? ' class="sr-only"' : '' ) . '>' . e( $home ? $settings['title'] : $page['title'] ) . '</h1>';
-	}
 	if ( $blocks_first ) {
 		layout( $blocks, $settings );
+	} else {
+		echo '<h1' . ( $home ? ' class="sr-only"' : '' ) . '>' . e( $home ? $settings['title'] : $page['title'] ) . '</h1>';
 	}
 	if ( ! empty( $page['body'] ) ) {
 		echo '<div class="prose">' . do_blocks( wp_kses_post( $page['body'] ) ) . '</div>';
@@ -223,8 +241,9 @@ function work(): int {
 		echo '<a href="' . link( '/work' . ( $slug ? '?tag=' . rawurlencode( $slug ) : '' ) ) . '"' . ( $tag === $slug ? ' aria-current="page"' : '' ) . '>' . e( $label ) . '</a>';
 	}
 	echo '</nav><ol class="work-list" start="' . ( $offset + 1 ) . '">';
+	prime_images( array_column( $items, 'cover' ) );
 	foreach ( $items as $p ) {
-		echo '<li data-project="' . esc_attr( $p['slug'] ) . '"><a class="work-row" href="' . link( '/work/' . rawurlencode( $p['slug'] ) ) . '"><span class="thumb">' . image( $p['cover'], 'medium' ) . '</span><h2>' . e( $p['title'] ) . '</h2><span>' . e( $p['client'] ) . '</span><span>' . e( implode( ', ', array_map( static fn ( $t ) => TAGS[ $t ] ?? $t, $p['tags'] ) ) ) . '</span><span>' . e( $p['year'] ) . '</span></a></li>';
+		echo '<li data-project="' . esc_attr( $p['slug'] ) . '"><a class="work-row" href="' . link( work_path( $p['slug'] ) ) . '"><span class="thumb">' . image( $p['cover'], 'medium' ) . '</span><h2>' . e( $p['title'] ) . '</h2><span>' . e( $p['client'] ) . '</span><span>' . e( implode( ', ', array_map( static fn ( $t ) => TAGS[ $t ] ?? $t, $p['tags'] ) ) ) . '</span><span>' . e( $p['year'] ) . '</span></a></li>';
 	}
 	echo '</ol>';
 	if ( array() === $items ) {
@@ -247,6 +266,7 @@ function caseStudy( array $p ): void {
 	}
 	echo '</dl></div><div class="cover">' . image( $p['cover'], 'full' ) . '</div><div class="prose">' . do_blocks( wp_kses_post( $p['body'] ?? '' ) ) . '</div><div class="gallery">';
 	$figures = array_values( array_filter( $p['gallery'] ?? array(), static fn ( $g ) => ! empty( $g['image'] ) ) );
+	prime_images( array_column( $figures, 'image' ) );
 	foreach ( $figures as $i => $g ) {
 		$half = 2 === $i % 3 || ( 1 === $i % 3 && $i < count( $figures ) - 1 );
 		echo '<figure class="' . ( $half ? 'half' : 'full' ) . '">' . image( $g['image'], 'full' ) . '<figcaption><span class="label">' . str_pad( (string) ( $i + 1 ), 2, '0', STR_PAD_LEFT ) . '</span> ' . e( $g['caption'] ) . '</figcaption></figure>';
@@ -254,7 +274,7 @@ function caseStudy( array $p ): void {
 	echo '</div>';
 	$older = empty( $p['publishedAt'] ) ? projects( array(), 1 ) : projects( array( 'OR' => array( array( 'publishedAt' => array( 'lt' => $p['publishedAt'] ) ), array( 'AND' => array( array( 'publishedAt' => $p['publishedAt'] ), array( 'id' => array( 'lt' => $p['id'] ) ) ) ) ) ), 1 );
 	if ( $older ) {
-		echo '<nav class="next-project"><span class="label">Next project</span><a rel="next" href="' . link( '/work/' . rawurlencode( $older[0]['slug'] ) ) . '">' . e( $older[0]['title'] ) . ' →</a></nav>';
+		echo '<nav class="next-project"><span class="label">Next project</span><a rel="next" href="' . link( work_path( $older[0]['slug'] ) ) . '">' . e( $older[0]['title'] ) . ' →</a></nav>';
 	}
 	echo '</article>';
 }
@@ -268,7 +288,7 @@ function rss( array $settings ): void {
 		if ( empty( $p['publishedAt'] ) ) {
 			continue;
 		}
-		$url = href( '/work/' . rawurlencode( $p['slug'] ) );
+		$url = href( work_path( $p['slug'] ) );
 		echo '<item><title>' . $x( $p['title'] ) . '</title><link>' . $x( $url ) . '</link><guid isPermaLink="true">' . $x( $url ) . '</guid><pubDate>' . gmdate( DATE_RSS, strtotime( $p['publishedAt'] ) ) . '</pubDate><description>' . $x( $p['summary'] ) . '</description></item>';
 	}
 	echo '</channel></rss>';
@@ -313,6 +333,7 @@ add_action(
 				exit; }
 			$p          = null;
 			$preview    = null;
+			$type       = null;
 			$preview_id = ( $_GET['preview'] ?? '' ) === 'true' && isset( $_GET['p'] ) ? absint( $_GET['p'] ) : 0;
 			if ( $preview_id > 0 && current_user_can( 'edit_post', $preview_id ) ) {
 				$type = get_post_type( $preview_id );
@@ -334,7 +355,7 @@ add_action(
 				)
 			)[0] ?? null ) : null;
 			if ( null !== $preview ) {
-				if ( get_post_type( $preview_id ) === 'sp_projects' ) {
+				if ( 'sp_projects' === $type ) {
 					$p = $preview;
 				} else {
 					$page = $preview;
@@ -350,11 +371,11 @@ add_action(
 				echo '<p class="preview-notice">Preview — only editors can see unpublished content.</p>';
 			}
 			if ( 404 === $status ) {
-				echo '<h1>Page not found</h1><a href="' . link( '/work' ) . '">Back to work</a>';
+				not_found();
 			} elseif ( '/work' === $path ) {
 				$status = work();
 				if ( 404 === $status ) {
-					echo '<h1>Page not found</h1><a href="' . link( '/work' ) . '">Back to work</a>';
+					not_found();
 				}
 			} elseif ( null !== $p ) {
 				caseStudy( $p );

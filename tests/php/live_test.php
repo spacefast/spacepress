@@ -302,15 +302,7 @@ eq(
 		),
 	)
 );
-try {
-	$db->transaction(
-		static function () use ( $db ): void {
-			$db->insert( 'todos', array( 'title' => 'doomed' ) );
-			throw new \RuntimeException( 'rollback' );
-		}
-	);
-} catch ( \RuntimeException ) {
-}
+rolledBack( $db->transaction( ... ), static fn () => $db->insert( 'todos', array( 'title' => 'doomed' ) ) );
 eq( 'a rolled-back write counts nothing', $counter( 'todos' ), 1 );
 $db->insert( 'todos', array( 'title' => 'three' ) );
 eq( 'the transaction after a rollback counts only itself', $counter( 'todos' ), 2 );
@@ -857,9 +849,7 @@ $many    = array_fill(
 );
 $bounded = Live::evaluate( $db, $as( null ), array( $top, ...$many ), 0 );
 eq( 'past the time budget the rest are pending; the first always runs', array_map( static fn ( $r ) => array_keys( $r ), $bounded ), array( array( 'changed', 'token', 'data', 'json' ), array( 'pending' ), array( 'pending' ), array( 'pending' ), array( 'pending' ) ) );
-for ( $i = count( $db->findMany( 'todos', array( 'limit' => 1000 ) ) ); $i < Live::MAX_LIST_LIMIT + 5; $i++ ) {
-	$db->insert( 'todos', array( 'title' => "filler $i" ) );
-}
+$db->insert( 'todos', array_map( static fn ( int $i ): array => array( 'title' => "filler $i" ), range( count( $db->findMany( 'todos', array( 'limit' => 1000 ) ) ), Live::MAX_LIST_LIMIT + 4 ) ) );
 $capped = $ask(
 	null,
 	array(
@@ -1016,15 +1006,22 @@ check(
 
 // ---------------------------------------------------------------- the route
 
-$route                    = static function ( ?string $who, mixed $body, string $method = 'POST' ) use ( $wp ): array {
+/** Run $fn as $who (a test user name, null anonymous), then sign out whatever happens. */
+$asViewer = static function ( ?string $who, callable $fn ) use ( $wp ): mixed {
 	$wp->actAs( $who );
 	try {
-		[$status, $headers, $out] = \SpacePress\Wp\Facade::route( $wp->plugin(), $method, '/_live', array(), is_string( $body ) ? $body : (string) json_encode( $body ) );
-
-		return array( $status, $headers, json_decode( (string) $out, true ) );
+		return $fn();
 	} finally {
 		$wp->actAs( null );
 	}
+};
+/** Facade::route on $path: [status, headers, raw output]; a non-string body is sent as JSON. */
+$facade = static fn ( string $method, string $path, array $query = array(), mixed $body = '' ): array => \SpacePress\Wp\Facade::route( $wp->plugin(), $method, $path, $query, is_string( $body ) ? $body : (string) json_encode( $body ) );
+
+$route                    = static function ( ?string $who, mixed $body, string $method = 'POST' ) use ( $asViewer, $facade ): array {
+	[$status, $headers, $out] = $asViewer( $who, static fn () => $facade( $method, '/_live', array(), $body ) );
+
+	return array( $status, $headers, json_decode( (string) $out, true ) );
 };
 [$status, $headers, $out] = $route( 'sub', array( 'queries' => array( $q, $secret ) ) );
 eq( 'the route answers 200 with one result per query', array( $status, count( $out['data']['results'] ) ), array( 200, 2 ) );
@@ -1062,27 +1059,16 @@ problem( 'invalid JSON', static fn () => $route( null, '{nope' ), 400, 'invalid_
 
 // ---------------------------------------------------------------- _sync & _events transports + object-cache revisions
 
-$sync_route = static function ( ?string $who, array $query = array(), string $method = 'GET', mixed $body = '' ) use ( $wp ): array {
-	$wp->actAs( $who );
-	try {
-		[$status, $headers, $out] = \SpacePress\Wp\Facade::route(
-			$wp->plugin(),
-			$method,
-			'/_sync',
-			$query,
-			is_string( $body ) ? $body : (string) json_encode( $body )
-		);
+$sync_route = static function ( ?string $who, array $query = array(), string $method = 'GET', mixed $body = '' ) use ( $asViewer, $facade ): array {
+	[$status, $headers, $out] = $asViewer( $who, static fn () => $facade( $method, '/_sync', $query, $body ) );
 
-		return array( $status, $headers, '' === $out ? null : json_decode( (string) $out, true ) );
-	} finally {
-		$wp->actAs( null );
-	}
+	return array( $status, $headers, '' === $out ? null : json_decode( (string) $out, true ) );
 };
 
-$events_route = static function ( ?string $who, array $query = array(), string $method = 'GET' ) use ( $wp ): array {
-	$wp->actAs( $who );
-	try {
-		[$status, $headers, $out] = \SpacePress\Wp\Facade::route( $wp->plugin(), $method, '/_events', $query, '' );
+$events_route = static fn ( ?string $who, array $query = array(), string $method = 'GET' ): array => $asViewer(
+	$who,
+	static function () use ( $facade, $method, $query ): array {
+		[$status, $headers, $out] = $facade( $method, '/_events', $query );
 		if ( $out instanceof \Closure ) {
 			$rendered = '';
 			ob_start(
@@ -1099,10 +1085,8 @@ $events_route = static function ( ?string $who, array $query = array(), string $
 		}
 
 		return array( $status, $headers, $rendered );
-	} finally {
-		$wp->actAs( null );
 	}
-};
+);
 
 // Initial _sync returns 200 with current revisions when caller starts at 0.
 [$st, $hdr, $body_sync] = $sync_route( null, array( 'topics' => 'todos:0,lists:0' ) );
@@ -1121,29 +1105,12 @@ eq( '_sync 304 keeps Cache-Control private', $hdr304['Cache-Control'], 'private,
 $cached_before = \SpacePress\Live\Versions::cached_version( 'todos', \SpacePress\Live\Versions::ALL );
 eq( 'object cache holds warmed todos revision', $cached_before, $todos_rev );
 
-try {
-	$db->transaction(
-		static function () use ( $db ): void {
-			$db->insert( 'todos', array( 'title' => 'rolled-back-sync' ) );
-			throw new RuntimeException( 'abort' );
-		}
-	);
-} catch ( RuntimeException ) {
-	// expected rollback
-}
+rolledBack( $db->transaction( ... ), static fn () => $db->insert( 'todos', array( 'title' => 'rolled-back-sync' ) ) );
 [$st_after_rb] = $sync_route( null, array( 'topics' => "todos:$todos_rev" ) );
 eq( 'rolled-back write does not bump _sync revision (stays 304)', $st_after_rb, 304 );
 
 // A committed mutation via Facade bumps revision AND piggybacks X-SpacePress-Revisions header.
-$wp->actAs( 'sub' );
-[$m_status, $m_headers] = \SpacePress\Wp\Facade::route(
-	$wp->plugin(),
-	'POST',
-	'/todos',
-	array(),
-	(string) json_encode( array( 'title' => 'piggyback-test' ) )
-);
-$wp->actAs( null );
+[$m_status, $m_headers] = $asViewer( 'sub', static fn () => $facade( 'POST', '/todos', array(), array( 'title' => 'piggyback-test' ) ) );
 eq( 'mutation succeeds with 201', $m_status, 201 );
 eq(
 	'mutation piggybacks incremented X-SpacePress-Revisions header',
@@ -1190,14 +1157,7 @@ problem( '_sync refuses subscriber on editor-only secrets with 403', static fn (
 // X-SpacePress-Revisions never leaks private collection bumps to unauthorized viewers.
 \SpacePress\Live\Versions::reset_request_bumps();
 $db->insert( 'secrets', array( 'title' => 'top-secret' ) );
-$bumps_for = static function ( ?string $who ) use ( $wp, $db ): ?string {
-	$wp->actAs( $who );
-	try {
-		return \SpacePress\Wp\SyncTransport::viewer_bumps_header( $db, \SpacePress\Wp\CoreAccess::viewer() );
-	} finally {
-		$wp->actAs( null );
-	}
-};
+$bumps_for = static fn ( ?string $who ): ?string => $asViewer( $who, static fn () => \SpacePress\Wp\SyncTransport::viewer_bumps_header( $db, \SpacePress\Wp\CoreAccess::viewer() ) );
 eq( 'viewer_bumps_header hides private secrets from anonymous viewer', $bumps_for( null ), null );
 eq( 'viewer_bumps_header hides private secrets from subscriber viewer', $bumps_for( 'sub' ), null );
 check( 'viewer_bumps_header exposes secrets to authorized editor', str_starts_with( (string) $bumps_for( 'ed' ), 'secrets:' ) );

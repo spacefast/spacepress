@@ -66,6 +66,20 @@ function get( string $url, array $headers = array(), ?string $body = null ): arr
 	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), json_decode( (string) @file_get_contents( $log ), true ) ?? array(), $resp_head, $resp_body );
 }
 
+/** One JSON-RPC request to the app's MCP route, with any extra headers: what get() answers. */
+$rpc = static fn ( int $id, string $method, mixed $params, array $extra = array() ): array => get(
+	"$url/wp-json/mcp/spacepress-blog",
+	array( $basic, 'Content-Type: application/json', 'Accept: application/json, text/event-stream', ...$extra ),
+	json_encode(
+		array(
+			'jsonrpc' => '2.0',
+			'id'      => $id,
+			'method'  => $method,
+			'params'  => $params,
+		)
+	)
+);
+
 $none = array(
 	'app server'     => false,
 	'app tools'      => 0,
@@ -90,23 +104,16 @@ eq(
 		),
 	)
 );
-[$status, $built, $init_headers] = get(
-	"$url/wp-json/mcp/spacepress-blog",
-	array( $basic, 'Content-Type: application/json', 'Accept: application/json, text/event-stream' ),
-	json_encode(
-		array(
-			'jsonrpc' => '2.0',
-			'id'      => 1,
-			'method'  => 'initialize',
-			'params'  => array(
-				'protocolVersion' => '2025-11-25',
-				'capabilities'    => new stdClass(),
-				'clientInfo'      => array(
-					'name'    => 'test',
-					'version' => '1',
-				),
-			),
-		)
+[$status, $built, $init_headers] = $rpc(
+	1,
+	'initialize',
+	array(
+		'protocolVersion' => '2025-11-25',
+		'capabilities'    => new stdClass(),
+		'clientInfo'      => array(
+			'name'    => 'test',
+			'version' => '1',
+		),
 	)
 );
 eq( 'the app\'s MCP route answers initialize with both servers and zero eagerly projected app tools', array( $status, $built['app server'] ?? null, $built['app tools'] ?? null, $built['default server'] ?? null ), array( 200, true, 0, true ) );
@@ -115,57 +122,34 @@ $session = $session_match[1] ?? '';
 check( 'initialize returns an MCP session header', '' !== $session );
 
 // server/discover (2026-07-28) must not hydrate queued tools.
-[$status, $built] = get(
-	"$url/wp-json/mcp/spacepress-blog",
-	array( $basic, 'Content-Type: application/json', 'Accept: application/json, text/event-stream', 'MCP-Protocol-Version: 2026-07-28', 'Mcp-Method: server/discover' ),
-	json_encode(
-		array(
-			'jsonrpc' => '2.0',
-			'id'      => 10,
-			'method'  => 'server/discover',
-			'params'  => array(
-				'_meta' => array(
-					'io.modelcontextprotocol/protocolVersion'    => '2026-07-28',
-					'io.modelcontextprotocol/clientCapabilities' => new stdClass(),
-				),
-			),
-		)
-	)
+[$status, $built] = $rpc(
+	10,
+	'server/discover',
+	array(
+		'_meta' => array(
+			'io.modelcontextprotocol/protocolVersion'    => '2026-07-28',
+			'io.modelcontextprotocol/clientCapabilities' => new stdClass(),
+		),
+	),
+	array( 'MCP-Protocol-Version: 2026-07-28', 'Mcp-Method: server/discover' )
 );
 eq( 'server/discover succeeds without hydrating app tools', array( $status, $built['app tools'] ?? null ), array( 200, 0 ) );
 
 // A direct tools/call hydrates only the single requested tool.
-[$status, $built, , $call_body] = get(
-	"$url/wp-json/mcp/spacepress-blog",
-	array( $basic, 'Content-Type: application/json', 'Accept: application/json, text/event-stream', "Mcp-Session-Id: $session", 'MCP-Protocol-Version: 2025-11-25' ),
-	json_encode(
-		array(
-			'jsonrpc' => '2.0',
-			'id'      => 2,
-			'method'  => 'tools/call',
-			'params'  => array(
-				'name'      => 'blog-posts-list',
-				'arguments' => new stdClass(),
-			),
-		)
-	)
+[$status, $built, , $call_body] = $rpc(
+	2,
+	'tools/call',
+	array(
+		'name'      => 'blog-posts-list',
+		'arguments' => new stdClass(),
+	),
+	array( "Mcp-Session-Id: $session", 'MCP-Protocol-Version: 2025-11-25' )
 );
 $call_json = json_decode( $call_body, true );
 eq( 'tools/call hydrates only the called tool and returns a result', array( $status, $built['app tools'] ?? null, $call_json['result']['isError'] ?? null ), array( 200, 1, false ) );
 
 // tools/list hydrates all agent-visible tools.
-[$status, $built, , $list_body] = get(
-	"$url/wp-json/mcp/spacepress-blog",
-	array( $basic, 'Content-Type: application/json', 'Accept: application/json, text/event-stream', "Mcp-Session-Id: $session", 'MCP-Protocol-Version: 2025-11-25' ),
-	json_encode(
-		array(
-			'jsonrpc' => '2.0',
-			'id'      => 3,
-			'method'  => 'tools/list',
-			'params'  => new stdClass(),
-		)
-	)
-);
+[$status, $built, , $list_body] = $rpc( 3, 'tools/list', new stdClass(), array( "Mcp-Session-Id: $session", 'MCP-Protocol-Version: 2025-11-25' ) );
 $list_json  = json_decode( $list_body, true );
 $tool_names = array_column( $list_json['result']['tools'] ?? array(), 'name' );
 check( 'tools/list hydrates and lists all agent-visible app tools', 200 === $status && ( $built['app tools'] ?? 0 ) > 1 && in_array( 'blog-posts-list', $tool_names, true ) );

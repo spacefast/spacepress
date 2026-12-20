@@ -52,6 +52,40 @@ function problem( string $label, callable $fn, int $status, string $code, ?strin
 	return null;
 }
 
+/** What rolledBack() throws to abort its transaction; nothing else is caught. */
+final class RolledBack extends \RuntimeException {}
+
+/** Run $write inside $transaction (a `transaction` callable) and abort it there: nothing it wrote commits. */
+function rolledBack( callable $transaction, callable $write ): void {
+	try {
+		$transaction(
+			static function () use ( $write ): void {
+				$write();
+				throw new RolledBack( 'rollback' );
+			}
+		);
+	} catch ( RolledBack ) {
+		return;
+	}
+}
+
+/** Run $fn for its outcome: `['status' => 200]`, or the problem App gives the throwable. */
+function outcome( callable $fn ): array {
+	try {
+		$fn();
+
+		return array( 'status' => 200 );
+	} catch ( \Throwable $e ) {
+		return App::problem( $e );
+	}
+}
+
+/** Expect a call()-style [status, problem] result to be the given problem. */
+function isProblem( string $label, array $r, int $status, string $code, ?string $pointer = null ): void {
+	[$s, $p] = $r;
+	check( "$label → $status $code" . ( null === $pointer ? '' : " $pointer" ), $s === $status && ( $p['code'] ?? null ) === $code && ( $p['pointer'] ?? null ) === $pointer, $p );
+}
+
 function finish( string $suite ): never {
 	global $passed, $failed;
 	echo "$suite: $passed passed, $failed failed\n";

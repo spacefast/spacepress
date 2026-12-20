@@ -3,31 +3,34 @@
 // one first request to the subscription endpoint, an unchanged answer that touches nothing, another
 // visitor's write showing on the next poll without a reload, and a client component's state and an
 // input's text surviving that update. Prints JSON.
-import { createRequire } from "node:module";
-import { chromiumPath } from "./chromium.mjs";
+import { launch, signIn } from "./chromium.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright-core");
-const executablePath = chromiumPath();
 const [url] = process.argv.slice(2);
-const browser = await chromium.launch({ executablePath });
+const browser = await launch();
 const out = { errors: [] };
+// A request to, or an answer from, the subscription endpoint.
+const isLive = (r) => r.url().endsWith("/wp-json/spacepress/v1/_live");
+// Another visitor's signature, written straight to the API.
+const sign = (name) => fetch(`${url}/wp-json/spacepress/v1/signatures`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) });
+// Waits until the page lists `name`'s signature.
+const signed = (page, name, timeout) => page.waitForFunction((n) => [...document.querySelectorAll(".signature")].some((li) => li.textContent === n), name, { timeout });
 try {
   const page = await browser.newPage();
   page.on("pageerror", (e) => out.errors.push(String(e)));
   page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") out.errors.push(m.text()); });
   const live = [];
   page.on("request", (r) => {
-    if (r.url().endsWith("/wp-json/spacepress/v1/_live")) live.push({ at: Date.now(), body: JSON.parse(r.postData() ?? "{}") });
+    if (isLive(r)) live.push({ at: Date.now(), body: JSON.parse(r.postData() ?? "{}") });
   });
   const answers = [];
   page.on("response", async (r) => {
-    if (r.url().endsWith("/wp-json/spacepress/v1/_live")) answers.push((await r.json().catch(() => ({}))).data?.results?.map((x) => (x.pending ? "pending" : x.changed ? "changed" : x.error ? "error" : "unchanged")));
+    if (isLive(r)) answers.push((await r.json().catch(() => ({}))).data?.results?.map((x) => (x.pending ? "pending" : x.changed ? "changed" : x.error ? "error" : "unchanged")));
   });
   // Count the page GET and its first subscription read together, before either request starts.
   const rendersBeforeGet = Number(await (await fetch(`${url}/__sp_test/renders`)).text());
   await page.goto(`${url}/board`, { waitUntil: "networkidle" });
   // The first request: one, carrying the region, answered unchanged. Waited for, not slept on.
-  if (answers.length === 0) await page.waitForResponse((r) => r.url().endsWith("/wp-json/spacepress/v1/_live"), { timeout: 15000 });
+  if (answers.length === 0) await page.waitForResponse(isLive, { timeout: 15000 });
   await page.waitForFunction(() => true); // the response handler above has run
   // The first request is the subscription's own first ask, not a poll: it goes out as the page's
   // modules run, well inside the shortest poll gap (2 s) after the document is ready.
@@ -45,9 +48,9 @@ try {
   await counterNode.evaluate((el) => { el.dataset.mark = "same node"; });
 
   // Another visitor signs: the region shows it with no reload, by the next poll.
-  const write = await fetch(`${url}/wp-json/spacepress/v1/signatures`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Grace" }) });
+  const write = await sign("Grace");
   out.write = write.status;
-  await page.waitForFunction(() => [...document.querySelectorAll(".signature")].some((li) => li.textContent === "Grace"), null, { timeout: 45000 })
+  await signed(page, "Grace", 45000)
     .catch((e) => { throw new Error(`${e.message}\n${JSON.stringify({ answers, errors: out.errors })}`); });
   out.after = {
     signatures: await page.$$eval(".signature", (li) => li.map((x) => x.textContent)),
@@ -62,16 +65,16 @@ try {
   // A cached copy taken before the data changed (as an edge would serve it): the first request brings
   // the region current, with no poll needed.
   const cached = await (await fetch(`${url}/board`)).text();
-  await fetch(`${url}/wp-json/spacepress/v1/signatures`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Ada" }) });
+  await sign("Ada");
   const stale = await browser.newPage();
   await stale.route(`${url}/board`, (route) => route.fulfill({ status: 200, contentType: "text/html", body: cached }));
   const staleRequests = [];
-  stale.on("request", (r) => { if (r.url().endsWith("/wp-json/spacepress/v1/_live")) staleRequests.push(Date.now()); });
+  stale.on("request", (r) => { if (isLive(r)) staleRequests.push(Date.now()); });
   const staleAt = Date.now();
   await stale.goto(`${url}/board`, { waitUntil: "domcontentloaded" });
-  out.stale = { cachedHasAda: cached.includes(">Ada<") };
-  await stale.waitForFunction(() => [...document.querySelectorAll(".signature")].some((li) => li.textContent === "Ada"), null, { timeout: 15000 });
-  out.stale = { ...out.stale, requests: staleRequests.length, ms: Date.now() - staleAt };
+  await signed(stale, "Ada", 15000);
+  out.stale = { cachedHasAda: cached.includes(">Ada<"), requests: staleRequests.length, ms: Date.now() - staleAt };
+  await stale.close();
 
   // A tab opened in the background: nothing until it is shown, then one request for every region,
   // and a region a write made stale since the render updates then.
@@ -86,13 +89,14 @@ try {
     };
   });
   const hiddenRequests = [];
-  background.on("request", (r) => { if (r.url().endsWith("/wp-json/spacepress/v1/_live")) hiddenRequests.push(JSON.parse(r.postData() ?? "{}").queries?.length ?? 0); });
+  background.on("request", (r) => { if (isLive(r)) hiddenRequests.push(JSON.parse(r.postData() ?? "{}").queries?.length ?? 0); });
   await background.goto(`${url}/board`, { waitUntil: "networkidle" });
   const whileHidden = hiddenRequests.length;
-  await fetch(`${url}/wp-json/spacepress/v1/signatures`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Back" }) });
+  await sign("Back");
   await background.evaluate(() => window.__show());
-  await background.waitForFunction(() => [...document.querySelectorAll(".signature")].some((li) => li.textContent === "Back"), null, { timeout: 15000 });
+  await signed(background, "Back", 15000);
   out.background = { whileHidden, afterShown: hiddenRequests.length - whileHidden, regions: hiddenRequests[whileHidden] ?? null };
+  await background.close();
 
   // A prerendered page (speculation rules, `document.prerendering`): nothing until it is activated,
   // then one request for its regions.
@@ -106,11 +110,11 @@ try {
     };
   });
   const preRequests = [];
-  prerendered.on("request", (r) => { if (r.url().endsWith("/wp-json/spacepress/v1/_live")) preRequests.push(JSON.parse(r.postData() ?? "{}").queries?.length ?? 0); });
+  prerendered.on("request", (r) => { if (isLive(r)) preRequests.push(JSON.parse(r.postData() ?? "{}").queries?.length ?? 0); });
   await prerendered.goto(`${url}/board`, { waitUntil: "networkidle" });
   const beforeActivation = preRequests.length;
   await prerendered.evaluate(() => window.__activate());
-  await prerendered.waitForResponse((r) => r.url().endsWith("/wp-json/spacepress/v1/_live"), { timeout: 15000 });
+  await prerendered.waitForResponse(isLive, { timeout: 15000 });
   out.prerendered = { beforeActivation, afterActivation: preRequests.length - beforeActivation, regions: preRequests[beforeActivation] ?? null };
   await prerendered.close();
 
@@ -118,13 +122,13 @@ try {
   // once on `pageshow` (`persisted`), and a region whose data changed meanwhile updates.
   const restored = await browser.newPage();
   const restoredRequests = [];
-  restored.on("request", (r) => { if (r.url().endsWith("/wp-json/spacepress/v1/_live")) restoredRequests.push(Date.now()); });
+  restored.on("request", (r) => { if (isLive(r)) restoredRequests.push(Date.now()); });
   await restored.goto(`${url}/board`, { waitUntil: "networkidle" });
-  if (restoredRequests.length === 0) await restored.waitForResponse((r) => r.url().endsWith("/wp-json/spacepress/v1/_live"), { timeout: 15000 });
+  if (restoredRequests.length === 0) await restored.waitForResponse(isLive, { timeout: 15000 });
   const beforeRestore = restoredRequests.length;
-  await fetch(`${url}/wp-json/spacepress/v1/signatures`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Restored" }) });
+  await sign("Restored");
   await restored.evaluate(() => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true })));
-  await restored.waitForFunction(() => [...document.querySelectorAll(".signature")].some((li) => li.textContent === "Restored"), null, { timeout: 15000 });
+  await signed(restored, "Restored", 15000);
   out.restored = { asked: restoredRequests.length - beforeRestore };
   await restored.close();
 
@@ -135,17 +139,15 @@ try {
   const visitor = await browser.newPage();
   const signedAnswers = [];
   visitor.on("response", async (r) => {
-    if (r.url().endsWith("/wp-json/spacepress/v1/_live")) signedAnswers.push((await r.json().catch(() => ({}))).data?.results?.map((x) => (x.changed ? "changed" : x.error ? "error" : "unchanged")));
+    if (isLive(r)) signedAnswers.push((await r.json().catch(() => ({}))).data?.results?.map((x) => (x.changed ? "changed" : x.error ? "error" : "unchanged")));
   });
   await visitor.goto(`${url}/`, { waitUntil: "networkidle" });
   const outView = await visitor.$$eval("[data-sp-live='notes'] li.note", (li) => li.map((x) => x.textContent));
   await visitor.goto(`${url}/wp-login.php?redirect_to=${encodeURIComponent(`${url}/`)}`);
-  await visitor.fill("#user_login", "admin");
-  await visitor.fill("#user_pass", "spacepress-test-admin");
-  await Promise.all([visitor.waitForNavigation(), visitor.click("#wp-submit")]);
+  await signIn(visitor);
   if (new URL(visitor.url()).pathname !== "/") await visitor.goto(`${url}/`);
   const answered = signedAnswers.length;
-  await visitor.waitForResponse((r) => r.url().endsWith("/wp-json/spacepress/v1/_live"), { timeout: 15000 }).catch(() => {});
+  await visitor.waitForResponse(isLive, { timeout: 15000 }).catch(() => {});
   out.signIn = {
     out: outView.includes("Secret draft"),
     in: (await visitor.$$eval("[data-sp-live='notes'] li.note", (li) => li.map((x) => x.textContent))).includes("Secret draft"),
@@ -170,10 +172,10 @@ try {
     };
   });
   const requests2 = [];
-  live2.on("request", (r) => { if (r.url().endsWith("/wp-json/spacepress/v1/_live")) requests2.push(Date.now()); });
+  live2.on("request", (r) => { if (isLive(r)) requests2.push(Date.now()); });
   out.note = (await fetch(`${url}/__sp_test/note`, { method: "POST" })).status;
   await live2.goto(`${url}/notes/one`, { waitUntil: "networkidle" });
-  if (requests2.length === 0) await live2.waitForResponse((r) => r.url().endsWith("/wp-json/spacepress/v1/_live"), { timeout: 15000 });
+  if (requests2.length === 0) await live2.waitForResponse(isLive, { timeout: 15000 });
   const before = await live2.$$eval(".spacepress-comment-body", (b) => b.map((x) => x.textContent.trim()));
   const approve = await fetch(`${url}/__sp_test/approve`, { method: "POST" });
   out.approve = approve.status;

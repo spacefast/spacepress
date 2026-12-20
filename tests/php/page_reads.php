@@ -69,16 +69,8 @@ function fetch( string $url, string $method = 'GET', array $headers = array(), ?
 }
 
 // A browser session for the editor: the logged-in cookie and the REST nonce for that session.
-$id                          = $site->userId( 'chief' );
-$expires                     = time() + 3600;
-$token                       = WP_Session_Tokens::get_instance( $id )->create( $expires );
-$logged                      = wp_generate_auth_cookie( $id, $expires, 'logged_in', $token );
-$_COOKIE[ LOGGED_IN_COOKIE ] = $logged;
-wp_set_current_user( $id );
-$nonce = wp_create_nonce( 'wp_rest' );
-wp_set_current_user( 0 );
-unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
-$editor = array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $logged ) );
+[$cookie, $nonce] = $site->browserSession( 'chief' );
+$editor           = array( $cookie );
 
 $titles = static fn ( string $body ): array => array_values( array_filter( array( 'Public one', 'Secret draft' ), static fn ( string $t ): bool => str_contains( $body, $t ) ) );
 $out    = array();
@@ -89,7 +81,7 @@ foreach ( array(
 	$home = fetch( "$url/", headers: $headers );
 	$desk = fetch( "$url/desk/", headers: $headers );
 	preg_match( '#layout (\d+)#', $home['body'], $count );
-	$call                = static fn ( string $name ): array => fetch( "$url/wp-json/spacepress/v1/actions/$name", 'POST', array( ...$headers, 'Content-Type: application/json', ...( 'editor' === $who ? array( "X-WP-Nonce: $nonce" ) : array() ) ), '{}' );
+	$call                = static fn ( string $name ): array => fetch( "$url/wp-json/spacepress/v1/actions/$name", 'POST', array( ...$headers, 'Content-Type: application/json', ...( 'editor' === $who ? array( $nonce ) : array() ) ), '{}' );
 	[$trusted, $visitor] = array( $call( 'trustedTitles' ), $call( 'visitorTitles' ) );
 	$out[ $who ]         = array(
 		'desk'            => array(

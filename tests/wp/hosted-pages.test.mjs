@@ -1,21 +1,19 @@
 // Run by tests/wp/hosted-pages-run.sh against a WordPress/MariaDB site that holds only the output of
 // `spacepress compile-sources` for examples/full-site: its first/app pages, client components, action and HTTP routes.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
-import { promisify } from 'node:util';
+
+import { auth, harness as site, until, wp } from './env.ts';
+import { wpLoginCookies } from './login.ts';
 
 const app = process.env.SP_HOSTED_APP;
-const harness = process.env.SP_HOSTED_HARNESS;
-const exec = promisify(execFile);
-const site = JSON.parse(readFileSync(join(app, 'harness.json'), 'utf8'));
 const base = site.url.replace(/\/$/, '');
-const editor = `Basic ${Buffer.from(`editor:${site.users.editor.appPassword}`).toString('base64')}`;
+const editor = auth('editor').Authorization;
 // playwright-core is pinned by tests/differential/client; nothing else in this lane needs npm.
 const { chromium } = createRequire(new URL('../differential/client/package.json', import.meta.url))('playwright-core');
 
@@ -35,7 +33,6 @@ const api = async (path, init = {}) => {
   const response = await http(path, { ...init, headers: { authorization: editor, 'content-type': 'application/json', ...init.headers } });
   return { status: response.status, body: JSON.parse(response.text) };
 };
-const wp = async (...args) => (await exec(harness, ['wp', ...args], { maxBuffer: 8 * 1024 * 1024 })).stdout.trim();
 
 test('the host-compiled full site serves its first/app pages, hydrates its client components, runs its action and answers its routes', { timeout: 300000 }, async () => {
   const compiled = JSON.parse(readFileSync(join(app, 'compiled/manifest.json'), 'utf8'));
@@ -233,10 +230,7 @@ test('a route sees the caller WordPress REST would: Bearer always, cookie on GET
   const login = await wp('user', 'get', String(id), '--field=user_login');
   const password = 'hosted-route-cookie-pass';
   await wp('user', 'update', String(id), `--user_pass=${password}`);
-  const form = await fetch(`${base}/wp-login.php`, { method: 'POST', redirect: 'manual',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: 'wordpress_test_cookie=WP%20Cookie%20check' },
-    body: new URLSearchParams({ log: login, pwd: password, testcookie: '1' }) });
-  const cookie = form.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+  const cookie = await wpLoginCookies(base, login, password);
   const nonce = await (await fetch(`${base}/wp-admin/admin-ajax.php?action=rest-nonce`, { headers: { cookie } })).text();
   assert.equal(await who('GET', { cookie }), `user ${id}`);
   assert.equal(await who('POST', { cookie }), 'anonymous', 'no nonce: a cross-site form runs anonymously');
@@ -275,6 +269,5 @@ test('while storage is behind, a claimed route path answers 503 instead of falli
     rmdirSync(migrationDir);
     writeFileSync(schemaFile, schema);
   }
-  const deadline = Date.now() + 30000;
-  while ((await http('/api/feed.json')).status !== 200) assert.ok(Date.now() < deadline, 'routes came back after the upgrade cleared');
+  await until('routes to come back after the upgrade cleared', async () => (await http('/api/feed.json')).status === 200);
 });

@@ -1,7 +1,7 @@
 use spacepress::{loader, pipeline};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 fn write(dir: &Path, rel: &str, content: &str) {
     let path = dir.join(rel);
@@ -12,24 +12,38 @@ fn write(dir: &Path, rel: &str, content: &str) {
 }
 
 fn compile_err(dir: &Path) -> String {
-    let entry = dir.join("spacepress.config.ts");
-    match loader::load_all(&entry) {
-        Err(diags) => diags
-            .iter()
-            .map(|d| format!("{} {}", d.message, d.help.as_deref().unwrap_or("")))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Ok(program) => {
-            let diags = pipeline::build(dir, &program, || Ok(pipeline::Previous::none()), |_| None)
-                .err()
-                .expect("expected compilation to fail");
-            diags
-                .iter()
-                .map(|d| format!("{} {}", d.message, d.help.as_deref().unwrap_or("")))
-                .collect::<Vec<_>>()
-                .join("\n")
-        }
-    }
+    let diags = match loader::load_all(&dir.join("spacepress.config.ts")) {
+        Err(diags) => diags,
+        Ok(program) => pipeline::build(dir, &program, || Ok(pipeline::Previous::none()), |_| None)
+            .err()
+            .expect("expected compilation to fail"),
+    };
+    diags
+        .iter()
+        .map(|d| format!("{} {}", d.message, d.help.as_deref().unwrap_or("")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `spacepress <args>`, run as the CLI binary.
+fn cli(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_spacepress"))
+        .args(args)
+        .output()
+        .expect("run spacepress")
+}
+
+/// `spacepress <args>`, which must succeed: its stdout.
+fn cli_ok(args: &[&str]) -> String {
+    let out = cli(args);
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "spacepress {} failed:\nstdout:\n{stdout}\nstderr:\n{}",
+        args.join(" "),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout
 }
 
 fn compile_ok(dir: &Path) -> pipeline::Built {
@@ -335,17 +349,7 @@ export default async function Home({ db }: PageProps) {
     );
 
     // Build via the real CLI binary to verify `_generated/`, `dist/`, migrations, and no `sp/` leakage.
-    let bin = env!("CARGO_BIN_EXE_spacepress");
-    let out = Command::new(bin)
-        .args(["build", root.to_str().unwrap()])
-        .output()
-        .expect("run spacepress build");
-    assert!(
-        out.status.success(),
-        "spacepress build failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    cli_ok(&["build", root.to_str().unwrap()]);
 
     // Everything lives under `cms/`, never `sp/`.
     assert!(
@@ -363,15 +367,7 @@ export default async function Home({ db }: PageProps) {
     assert!(root.join("cms/dist/wp-content/spacepress-manifest.json").is_file());
 
     // `spacepress init` writes AGENTS.md describing `cms/`, not `sp/`.
-    let init_out = Command::new(bin)
-        .args(["init", root.to_str().unwrap()])
-        .output()
-        .expect("run spacepress init");
-    assert!(
-        init_out.status.success(),
-        "spacepress init failed:\n{}",
-        String::from_utf8_lossy(&init_out.stderr)
-    );
+    cli_ok(&["init", root.to_str().unwrap()]);
     let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap();
     assert!(agents.contains("`cms/`"), "AGENTS.md should document custom dir cms/");
     assert!(agents.contains("`cms/app/`"), "AGENTS.md should document cms/app/");
@@ -381,15 +377,7 @@ export default async function Home({ db }: PageProps) {
     );
 
     // `spacepress check` succeeds cleanly on the custom dir project.
-    let check_out = Command::new(bin)
-        .args(["check", root.to_str().unwrap()])
-        .output()
-        .expect("run spacepress check");
-    assert!(
-        check_out.status.success(),
-        "spacepress check failed:\n{}",
-        String::from_utf8_lossy(&check_out.stderr)
-    );
+    cli_ok(&["check", root.to_str().unwrap()]);
 
     // Import fence enforces the custom `cms/` boundary (refuses `../src/outside`).
     write(
@@ -573,17 +561,7 @@ export default function Welcome({ name }: { name: string }) {
         "import { createClient } from \"./_generated/client/index.ts\";\nexport const client = createClient({ url: \"https://example.test\" });\n",
     );
 
-    let bin = env!("CARGO_BIN_EXE_spacepress");
-    let build_out = Command::new(bin)
-        .args(["build", root.to_str().unwrap()])
-        .output()
-        .expect("run spacepress build");
-    assert!(
-        build_out.status.success(),
-        "spacepress build failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&build_out.stdout),
-        String::from_utf8_lossy(&build_out.stderr)
-    );
+    cli_ok(&["build", root.to_str().unwrap()]);
 
     // Everything lives at project root (_generated/, dist/), never sp/.
     assert!(!root.join("sp").exists(), "should not create sp/ when dir is '.'");
@@ -615,16 +593,7 @@ export default function Welcome({ name }: { name: string }) {
 
     // `spacepress check --json` (with tsrs and no tsconfig.json) passes cleanly.
     assert!(!root.join("tsconfig.json").exists());
-    let check_out = Command::new(bin)
-        .args(["check", "--json", root.to_str().unwrap()])
-        .output()
-        .expect("run spacepress check --json");
-    let check_stdout = String::from_utf8_lossy(&check_out.stdout);
-    assert!(
-        check_out.status.success(),
-        "spacepress check --json failed:\nstdout:\n{check_stdout}\nstderr:\n{}",
-        String::from_utf8_lossy(&check_out.stderr)
-    );
+    let check_stdout = cli_ok(&["check", "--json", root.to_str().unwrap()]);
     let check_json: serde_json::Value = serde_json::from_str(&check_stdout).expect("valid JSON");
     assert_eq!(check_json["ok"], true, "{check_json}");
     assert!(check_json.get("typeDiagnostics").is_none(), "{check_json}");
@@ -645,10 +614,7 @@ export default async function Home({ db }: PageProps) {
 }
 "#,
     );
-    let type_err_out = Command::new(bin)
-        .args(["check", "--json", root.to_str().unwrap()])
-        .output()
-        .expect("run spacepress check --json with type error");
+    let type_err_out = cli(&["check", "--json", root.to_str().unwrap()]);
     assert!(!type_err_out.status.success(), "expected type error to fail check");
     let type_err_json: serde_json::Value = serde_json::from_slice(&type_err_out.stdout).expect("valid type error JSON");
     let diag_file = type_err_json["typeDiagnostics"][0]["file"].as_str().unwrap_or("");
@@ -659,15 +625,7 @@ export default async function Home({ db }: PageProps) {
     write(&root, "app/page.tsx", &original_page);
 
     // `spacepress init` writes AGENTS.md cleanly without `./app/` or `./_generated/`.
-    let init_out = Command::new(bin)
-        .args(["init", root.to_str().unwrap()])
-        .output()
-        .expect("run spacepress init");
-    assert!(
-        init_out.status.success(),
-        "spacepress init failed:\n{}",
-        String::from_utf8_lossy(&init_out.stderr)
-    );
+    cli_ok(&["init", root.to_str().unwrap()]);
     let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap();
     assert!(agents.contains("`app/`"), "AGENTS.md should document app/");
     assert!(
@@ -797,17 +755,7 @@ export const collections = { blog };
     );
     assert!(built.schema.collections.contains_key("blog"));
 
-    let bin = env!("CARGO_BIN_EXE_spacepress");
-    let check_out = Command::new(bin)
-        .args(["check", "--json", root.to_str().unwrap()])
-        .output()
-        .expect("run spacepress check --json");
-    let stdout = String::from_utf8_lossy(&check_out.stdout);
-    assert!(
-        check_out.status.success(),
-        "spacepress check --json failed:\nstdout:\n{stdout}\nstderr:\n{}",
-        String::from_utf8_lossy(&check_out.stderr)
-    );
+    let stdout = cli_ok(&["check", "--json", root.to_str().unwrap()]);
     let json: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
     assert_eq!(json["ok"], true, "{json}");
     assert!(json.get("typeDiagnostics").is_none(), "{json}");

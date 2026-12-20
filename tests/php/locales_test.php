@@ -1594,9 +1594,7 @@ $de        = $db->insert(
 	true,
 	$editor
 )[0];
-$hidePrice = false;
-$hidePrice = true;
-$guess     = static fn ( int $price ) => fn () => $db->insert(
+$guess = static fn ( int $price ) => fn () => $db->insert(
 	'pages',
 	array(
 		'title'         => 'Thé encore',

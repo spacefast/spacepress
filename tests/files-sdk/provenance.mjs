@@ -1,14 +1,13 @@
 // Refresh provenance.json from the registry and the installed bytes. The harness
 // itself stays offline after `npm ci` (raw-src.mjs downloads the pinned source
 // tarball once and checks it against the hash recorded here).
-import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sourceFiles } from "./sources.mjs";
+import { sha256 } from "./util.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const lock = JSON.parse(await readFile(path.join(root, "package-lock.json"), "utf8"));
 const commit = "fd304f1c38e71d184c13a6c317e19f270649fbae";
 const tarball = `https://codeload.github.com/haydenbleasel/files-sdk/tar.gz/${commit}`;

@@ -32,7 +32,5 @@ export const bulletins = collection({
 export const bulletinLog = table({ bulletinId: f.integer(), change: f.text(), by: f.text() }, { access: { read: "editor" } });
 /** A kind that turned staged versions off. */
 export const fixedNotes = collection({ title: f.text() }, { staged: false, access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
-/** Extra relations for this lane's collections: `(r) => ({ myCollection: { ... } })`. */
-export const relations = (r: unknown) => ({});
 /** Top-level options this lane owns (e.g. webhooks, media, locales). */
 export const config = {};

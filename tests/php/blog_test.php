@@ -155,11 +155,6 @@ function req( string $method, string $path, mixed $body = null, ?string $as = nu
 	return array( $status, $data );
 }
 
-function isProblem( string $label, array $r, int $status, string $code, ?string $pointer = null ): void {
-	[$s, $p] = $r;
-	check( "$label → $status $code" . ( null === $pointer ? '' : " $pointer" ), $s === $status && ( $p['code'] ?? null ) === $code && ( $p['pointer'] ?? null ) === $pointer, $p );
-}
-
 $titles = static fn ( array $rows ) => array_column( $rows, 'title' );
 
 // ================================================================ seed (trusted)

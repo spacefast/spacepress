@@ -233,13 +233,7 @@ eq(
 );
 
 $recipe_card = "Two eggs, crème fraîche.\n";
-$editor_id = $site->userId( 'host' );
-$cookie = wp_generate_auth_cookie( $editor_id, time() + HOUR_IN_SECONDS, 'logged_in' );
-$_COOKIE[ LOGGED_IN_COOKIE ] = $cookie;
-wp_set_current_user( $editor_id );
-$editor_headers = array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $cookie ), 'X-WP-Nonce: ' . wp_create_nonce( 'wp_rest' ) );
-unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
-$site->actAs( null );
+$editor_headers = $site->browserSession( 'host' );
 foreach ( array( 'gzip', 'deflate' ) as $format ) {
 	$path = '/api/recipe-archive?format=' . $format;
 	[$pack_status, $packed, $headers] = visit( $path, array_merge( $editor_headers, array( 'Content-Type: text/plain' ) ), $recipe_card );
@@ -380,7 +374,16 @@ eq(
 $png   = tempnam( $site->dir, 'kspng' );
 $image = imagecreatetruecolor( 900, 600 );
 imagepng( $image, $png );
-$picture = static function ( string $name ) use ( $site, $png ): array {
+/** One uploaded file, as PHP hands it to the request. */
+$file    = static fn ( string $path, string $name ): array => array(
+	'file' => array(
+		'name'     => $name,
+		'tmp_name' => $path,
+		'error'    => UPLOAD_ERR_OK,
+		'size'     => filesize( $path ),
+	),
+);
+$picture = static function ( string $name ) use ( $site, $png, $file ): array {
 	// An upload moves its file, so each one gets its own copy.
 	copy( $png, $copy = tempnam( $site->dir, 'ksup' ) );
 
@@ -388,14 +391,7 @@ $picture = static function ( string $name ) use ( $site, $png ): array {
 		'POST',
 		'/media',
 		as: 'host',
-		files: array(
-			'file' => array(
-				'name'     => $name,
-				'tmp_name' => $copy,
-				'error'    => UPLOAD_ERR_OK,
-				'size'     => filesize( $copy ),
-			),
-		),
+		files: $file( $copy, $name ),
 		form: array( 'alt' => 'A loaf' )
 	)[1];
 };
@@ -407,14 +403,7 @@ file_put_contents( $pdf, "%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Ro
 	'POST',
 	'/files/handouts',
 	as: 'host',
-	files: array(
-		'file' => array(
-			'name'     => 'bread-basics.pdf',
-			'tmp_name' => $pdf,
-			'error'    => UPLOAD_ERR_OK,
-			'size'     => filesize( $pdf ),
-		),
-	)
+	files: $file( $pdf, 'bread-basics.pdf' )
 );
 eq( 'an editor uploads a handout to the private bucket', array( $status, $handout['filename'] ?? null ), array( 201, 'bread-basics.pdf' ) );
 [$status] = $site->call(

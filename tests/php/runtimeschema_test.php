@@ -69,17 +69,21 @@ PHP,
 );
 $api                                      = $wp->url() . '/wp-json/spacepress/v1';
 
-/** @return array{int, mixed} status and decoded body, as $as (a test user name) or anonymous */
-function http( string $method, string $url, mixed $body = null, ?string $as = null ): array {
+/**
+ * @return array{int, mixed} status and decoded body, as $as (a test user name), with a raw Authorization
+ * header value, or anonymous
+ */
+function http( string $method, string $url, mixed $body = null, ?string $as = null, ?string $authorization = null ): array {
 	global $wp;
-	$ch = curl_init( $url );
+	$authorization ??= null === $as ? null : 'Basic ' . base64_encode( $wp->appPassword( $as ) );
+	$ch              = curl_init( $url );
 	curl_setopt_array(
 		$ch,
 		array(
 			CURLOPT_CUSTOMREQUEST  => $method,
 			CURLOPT_RETURNTRANSFER => true,
 			CURLOPT_TIMEOUT        => 60,
-			CURLOPT_HTTPHEADER     => array( 'Content-Type: application/json', ...( null === $as ? array() : array( 'Authorization: Basic ' . base64_encode( $wp->appPassword( $as ) ) ) ) ),
+			CURLOPT_HTTPHEADER     => array( 'Content-Type: application/json', ...( null === $authorization ? array() : array( "Authorization: $authorization" ) ) ),
 		)
 	);
 	if ( null !== $body ) {
@@ -99,16 +103,17 @@ $refusal   = static function ( callable $fn ): string {
 		return "$e->status {$e->verdict()} $e->pointer";
 	}
 };
-$add       = static fn ( string $field, array $definition, string $kind = 'articles' ): array => array(
+$set       = static fn ( array ...$changes ): array => array(
 	'format'  => 1,
-	'changes' => array(
-		array(
-			'op'         => 'addField',
-			'kind'       => $kind,
-			'field'      => $field,
-			'definition' => $definition,
-		),
-	),
+	'changes' => $changes,
+);
+$add       = static fn ( string $field, array $definition, string $kind = 'articles' ): array => $set(
+	array(
+		'op'         => 'addField',
+		'kind'       => $kind,
+		'field'      => $field,
+		'definition' => $definition,
+	)
 );
 $admin     = array(
 	'user'  => $wp->userId( 'admin' ),
@@ -226,15 +231,12 @@ eq(
 	'removing a field the build declares is build-only',
 	$refusal(
 		fn () => $versions->propose(
-			array(
-				'format'  => 1,
-				'changes' => array(
-					array(
-						'op'    => 'removeField',
-						'kind'  => 'articles',
-						'field' => 'rating',
-					),
-				),
+			$set(
+				array(
+					'op'    => 'removeField',
+					'kind'  => 'articles',
+					'field' => 'rating',
+				)
 			)
 		)
 	),
@@ -244,16 +246,13 @@ eq(
 	'renaming a field is build-only',
 	$refusal(
 		fn () => $versions->propose(
-			array(
-				'format'  => 1,
-				'changes' => array(
-					array(
-						'op'    => 'renameField',
-						'kind'  => 'articles',
-						'field' => 'rating',
-						'to'    => 'stars',
-					),
-				),
+			$set(
+				array(
+					'op'    => 'renameField',
+					'kind'  => 'articles',
+					'field' => 'rating',
+					'to'    => 'stars',
+				)
 			)
 		)
 	),
@@ -363,17 +362,19 @@ eq( 'proposed again on the new parent it is version 2, chained to version 1', ar
 eq( 'a default applies to new items', array( $status, $defaulted['data']['stars'] ?? null ), array( 201, 3 ) );
 
 // Two processes apply on the same parent at the same moment: one becomes the next version, the other gets the 409.
-$script = "$wp->dir/apply.php";
-file_put_contents(
-	$script,
-	'<?php
+// A child process's script starts by loading this site's WordPress.
+$childScript = '<?php
 require ' . var_export( __DIR__ . '/wp.php', true ) . ';
 $dir = ' . var_export( $wp->dir, true ) . ';
 $site = json_decode((string) file_get_contents("$dir/site.json"), true, 512, JSON_THROW_ON_ERROR);
 wpDefine($dir, $site["url"]);
 $_SERVER["REQUEST_METHOD"] = "GET";
 require_once ABSPATH . "wp-settings.php";
-$versions = \SpacePress\Wp\SchemaVersions::of(\SpacePress\Wp\Runtime::plugin());
+';
+$script      = "$wp->dir/apply.php";
+file_put_contents(
+	$script,
+	$childScript . '$versions = \SpacePress\Wp\SchemaVersions::of(\SpacePress\Wp\Runtime::plugin());
 fwrite(STDOUT, "ready\n");
 // Both processes are loaded and waiting here until the test lets go of the gate.
 flock(fopen("$dir/gate", "c"), LOCK_SH);
@@ -429,14 +430,7 @@ $winner = $outcomes[0]['field'];
 $hold = "$wp->dir/hold.php";
 file_put_contents(
 	$hold,
-	'<?php
-require ' . var_export( __DIR__ . '/wp.php', true ) . ';
-$dir = ' . var_export( $wp->dir, true ) . ';
-$site = json_decode((string) file_get_contents("$dir/site.json"), true, 512, JSON_THROW_ON_ERROR);
-wpDefine($dir, $site["url"]);
-$_SERVER["REQUEST_METHOD"] = "GET";
-require_once ABSPATH . "wp-settings.php";
-$plugin = \SpacePress\Wp\Runtime::plugin();
+	$childScript . '$plugin = \SpacePress\Wp\Runtime::plugin();
 $option = "sp_" . $plugin->schema->name() . "_schema";
 // The lock a deploy takes (Plugin::migrateLocked).
 \SpacePress\Wp\Migrator::locked($plugin->connection(), $option, static function () use ($option): void {
@@ -574,13 +568,9 @@ $wp->writeSchema( $base );
 eq( 'turning the flag back on brings the fields and values back', http( 'GET', "$api/articles/{$new['data']['id']}" )[1]['data']['subtitle'], 'Now it fits' );
 
 // ================================================================ new kinds, labels, removal and rollback
-$set          = static fn ( array ...$changes ): array => array(
-	'format'  => 1,
-	'changes' => $changes,
-);
-$count        = static fn (): int => count( $GLOBALS['versions']->list() );
-$next         = $count();
-$kindsVersion = $versions->apply(
+$count = static fn (): int => count( $GLOBALS['versions']->list() );
+$next  = $count();
+$versions->apply(
 	$next,
 	$set(
 		array(
@@ -926,16 +916,23 @@ $newest = static function (): int {
 
 	return array() === $rows ? 0 : end( $rows )['version'];
 };
+/** Applies a new label for articles, on the newest version unless $parent says otherwise. */
+$relabel = static fn ( string $label, ?string $as, ?int $parent = null ): array => $run(
+	'schema-apply',
+	array(
+		'parent'  => $parent ?? $newest(),
+		'changes' => array(
+			array(
+				'op'    => 'setLabel',
+				'kind'  => 'articles',
+				'label' => $label,
+			),
+		),
+	),
+	$as
+);
 // `wp spacepress schema …` as WP-CLI runs it (the runtime registers it for WP-CLI only).
-$schemaCli = static function ( array $args, array $flags = array() ): array {
-	if ( ! class_exists( 'WP_CLI' ) ) {
-		eval( 'final class WP_CLI { public static array $lines = []; public static function line(string $s): void { self::$lines[] = $s; } public static function halt(int $c): never { throw new WpCliHalt($c); } }' );
-	}
-	\WP_CLI::$lines = array();
-	$code           = \SpacePress\RuntimeSchema\Surfaces::wpCli( $args, $flags );
-
-	return array( $code, json_decode( implode( "\n", \WP_CLI::$lines ), true ) );
-};
+$schemaCli = static fn ( array $args, array $flags = array() ): array => wpCliCapture( static fn (): int => \SpacePress\RuntimeSchema\Surfaces::wpCli( $args, $flags ) );
 $count     = count( $versions->list() );
 
 // Reading: administrators only.
@@ -1013,20 +1010,7 @@ eq(
 	array( 200, $count + 1, 'admin', 'ability', true, $applied['actor']['credential']['name'] ?? 'missing' )
 );
 check( 'the recorded credential is the one that signed the request', in_array( $applied['actor']['credential']['uuid'] ?? '', array_column( WP_Application_Passwords::get_user_application_passwords( $wp->userId( 'admin' ) ), 'uuid' ), true ) );
-[$status, $conflict] = $run(
-	'schema-apply',
-	array(
-		'parent'  => $newest() - 1,
-		'changes' => array(
-			array(
-				'op'    => 'setLabel',
-				'kind'  => 'articles',
-				'label' => 'Late',
-			),
-		),
-	),
-	'admin'
-);
+[$status, $conflict] = $relabel( 'Late', 'admin', $newest() - 1 );
 eq( 'a change made against an older version is a 409 over the run route too', array( $status, $conflict['code'] ?? null ), array( 409, 'sp_schema_conflict' ) );
 update_option(
 	'sp_rtschema_schema_apply_denied',
@@ -1037,20 +1021,7 @@ update_option(
 		),
 	)
 );
-[$status] = $run(
-	'schema-apply',
-	array(
-		'parent'  => $newest(),
-		'changes' => array(
-			array(
-				'op'    => 'setLabel',
-				'kind'  => 'articles',
-				'label' => 'Denied',
-			),
-		),
-	),
-	'admin'
-);
+[$status] = $relabel( 'Denied', 'admin' );
 eq( 'an application password an administrator denied can\'t apply', $status, 403 );
 eq(
 	'it can still read and propose',
@@ -1077,39 +1048,25 @@ eq(
 [$status, $minted] = http( 'POST', $wp->url() . '/wp-json/wp/v2/users/me/application-passwords', array( 'name' => 'minted while denied' ), 'admin' );
 eq( 'a denied password can still create another one through core', $status, 201 );
 $mintedAuth = 'admin:' . $minted['password'];
+/** An application password's agent scope, as its owner sets it (the user's passwords are read again first). */
+$scope = static function ( int $user, string $uuid, bool $write, bool $personal ): void {
+	wp_cache_delete( $user, 'user_meta' );
+	\SpacePress\Wp\AgentScope::store(
+		$user,
+		$uuid,
+		array(
+			'write'     => $write,
+			'personal'  => $personal,
+			'abilities' => null,
+		)
+	);
+};
 // A password made over core's route starts read-only (SpacePress's default scope); its owner grants writes
 // on purpose. Even then the deny its maker carried must hold.
 // (This process read the user's passwords before the HTTP request made one: read them again.)
-wp_cache_delete( $wp->userId( 'admin' ), 'user_meta' );
-\SpacePress\Wp\AgentScope::store(
-	$wp->userId( 'admin' ),
-	$minted['uuid'],
-	array(
-		'write'     => true,
-		'personal'  => true,
-		'abilities' => null,
-	)
-);
-$runAs                   = static function ( string $ability, array $input, string $credential ) use ( $wp ): array {
-	$ch = curl_init( $wp->url() . "/wp-json/wp-abilities/v1/abilities/rtschema/$ability/run" );
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_CUSTOMREQUEST  => 'POST',
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 60,
-			CURLOPT_HTTPHEADER     => array(
-				'Content-Type: application/json',
-				'Authorization: Basic ' . base64_encode( $credential ),
-			),
-			CURLOPT_POSTFIELDS     => json_encode( array( 'input' => $input ) ),
-		)
-	);
-	$body = curl_exec( $ch );
-
-	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), is_string( $body ) ? json_decode( $body, true ) : null );
-};
-[$status, $mintedAnswer] = $runAs(
+$scope( $wp->userId( 'admin' ), $minted['uuid'], true, true );
+$runAs                   = static fn ( string $ability, array $input, string $credential ): array => http( 'POST', $wp->url() . "/wp-json/wp-abilities/v1/abilities/rtschema/$ability/run", array( 'input' => $input ), authorization: 'Basic ' . base64_encode( $credential ) );
+$relabelAs               = static fn ( string $label, string $credential ): array => $runAs(
 	'schema-apply',
 	array(
 		'parent'  => $newest(),
@@ -1117,12 +1074,13 @@ $runAs                   = static function ( string $ability, array $input, stri
 			array(
 				'op'    => 'setLabel',
 				'kind'  => 'articles',
-				'label' => 'Minted',
+				'label' => $label,
 			),
 		),
 	),
-	$mintedAuth
+	$credential
 );
+[$status, $mintedAnswer] = $relabelAs( 'Minted', $mintedAuth );
 eq( 'a password a denied one created can\'t apply either: the deny passed to it', array( $status, $mintedAnswer['code'] ?? null ), array( 403, 'sp_forbidden' ) );
 [$status] = $runAs( 'schema-read', array(), $mintedAuth );
 eq( 'it signs in fine otherwise', $status, 405 );
@@ -1131,52 +1089,17 @@ eq( 'it signs in fine otherwise', $status, 405 );
 $colleague               = $wp->addUser( 'colleague_admin', 'admin' );
 [$status, $forColleague] = http( 'POST', $wp->url() . "/wp-json/wp/v2/users/$colleague/application-passwords", array( 'name' => 'made by a denied password' ), 'admin' );
 eq( 'a denied password can create one for another administrator through core', $status, 201 );
-wp_cache_delete( $colleague, 'user_meta' );
-\SpacePress\Wp\AgentScope::store(
-	$colleague,
-	$forColleague['uuid'],
-	array(
-		'write'     => true,
-		'personal'  => true,
-		'abilities' => null,
-	)
-);
+$scope( $colleague, $forColleague['uuid'], true, true );
 eq(
 	'and that one can\'t apply either',
-	$runAs(
-		'schema-apply',
-		array(
-			'parent'  => $newest(),
-			'changes' => array(
-				array(
-					'op'    => 'setLabel',
-					'kind'  => 'articles',
-					'label' => 'Colleague',
-				),
-			),
-		),
-		"colleague_admin:{$forColleague['password']}"
-	)[0],
+	$relabelAs( 'Colleague', "colleague_admin:{$forColleague['password']}" )[0],
 	403
 );
 // A deny list written as the first release documented it, a list of password UUIDs, still denies.
 update_option( 'sp_rtschema_schema_apply_denied', array( $applied['actor']['credential']['uuid'] ) );
 eq(
 	'a password UUID listed on its own is denied',
-	$run(
-		'schema-apply',
-		array(
-			'parent'  => $newest(),
-			'changes' => array(
-				array(
-					'op'    => 'setLabel',
-					'kind'  => 'articles',
-					'label' => 'Old form',
-				),
-			),
-		),
-		'admin'
-	)[0],
+	$relabel( 'Old form', 'admin' )[0],
 	403
 );
 // A user denied for SpacePress Identity access tokens who uses a token to create an application password
@@ -1191,25 +1114,7 @@ eq(
 	)
 );
 $bearer     = \SpacePress\Identity\Plugin::$accounts->issueForUser( $wp->userId( 'admin' ), 'app_rtschema' )['access_token'];
-$withBearer = static function ( string $method, string $url, mixed $body ) use ( $bearer ): array {
-	$ch = curl_init( $url );
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_CUSTOMREQUEST  => $method,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 60,
-			CURLOPT_HTTPHEADER     => array(
-				'Content-Type: application/json',
-				"Authorization: Bearer $bearer",
-			),
-			CURLOPT_POSTFIELDS     => json_encode( $body ),
-		)
-	);
-	$res = curl_exec( $ch );
-
-	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), is_string( $res ) ? json_decode( $res, true ) : null );
-};
+$withBearer = static fn ( string $method, string $url, mixed $body ): array => http( $method, $url, $body, authorization: "Bearer $bearer" );
 $applyUrl   = $wp->url() . '/wp-json/wp-abilities/v1/abilities/rtschema/schema-apply/run';
 update_option(
 	'sp_rtschema_schema_apply_denied',
@@ -1242,32 +1147,10 @@ eq(
 );
 [$status, $fromBearer] = $withBearer( 'POST', $wp->url() . '/wp-json/wp/v2/users/me/application-passwords', array( 'name' => 'made with a denied token' ) );
 eq( 'the token can create an application password through core', $status, 201 );
-wp_cache_delete( $wp->userId( 'admin' ), 'user_meta' );
-\SpacePress\Wp\AgentScope::store(
-	$wp->userId( 'admin' ),
-	$fromBearer['uuid'],
-	array(
-		'write'     => true,
-		'personal'  => true,
-		'abilities' => null,
-	)
-);
+$scope( $wp->userId( 'admin' ), $fromBearer['uuid'], true, true );
 eq(
 	'and that password can\'t apply: the token\'s deny passed to it',
-	$runAs(
-		'schema-apply',
-		array(
-			'parent'  => $newest(),
-			'changes' => array(
-				array(
-					'op'    => 'setLabel',
-					'kind'  => 'articles',
-					'label' => 'From bearer',
-				),
-			),
-		),
-		"admin:{$fromBearer['password']}"
-	)[0],
+	$relabelAs( 'From bearer', "admin:{$fromBearer['password']}" )[0],
 	403
 );
 eq( 'it signs in fine otherwise', $runAs( 'schema-read', array(), "admin:{$fromBearer['password']}" )[0], 405 );
@@ -1283,39 +1166,13 @@ update_option(
 );
 eq(
 	'denying all of a user\'s application passwords covers the one they sign in with now',
-	$run(
-		'schema-apply',
-		array(
-			'parent'  => $newest(),
-			'changes' => array(
-				array(
-					'op'    => 'setLabel',
-					'kind'  => 'articles',
-					'label' => 'Kind',
-				),
-			),
-		),
-		'admin'
-	)[0],
+	$relabel( 'Kind', 'admin' )[0],
 	403
 );
 delete_option( 'sp_rtschema_schema_apply_denied' );
 eq(
 	'nothing denied: an administrator applies',
-	$run(
-		'schema-apply',
-		array(
-			'parent'  => $newest(),
-			'changes' => array(
-				array(
-					'op'    => 'setLabel',
-					'kind'  => 'articles',
-					'label' => 'Free',
-				),
-			),
-		),
-		'admin'
-	)[0],
+	$relabel( 'Free', 'admin' )[0],
 	200
 );
 
@@ -1325,58 +1182,19 @@ $role = get_role( 'administrator' );
 $role->remove_cap( \SpacePress\RuntimeSchema\Surfaces::APPLY );
 eq(
 	'after the capability is removed from the role, administrators can\'t apply',
-	$run(
-		'schema-apply',
-		array(
-			'parent'  => $newest(),
-			'changes' => array(
-				array(
-					'op'    => 'setLabel',
-					'kind'  => 'articles',
-					'label' => 'Removed',
-				),
-			),
-		),
-		'admin'
-	)[0],
+	$relabel( 'Removed', 'admin' )[0],
 	403
 );
 $role->add_cap( \SpacePress\RuntimeSchema\Surfaces::APPLY, false );
 eq(
 	'an explicit false on the role does the same',
-	$run(
-		'schema-apply',
-		array(
-			'parent'  => $newest(),
-			'changes' => array(
-				array(
-					'op'    => 'setLabel',
-					'kind'  => 'articles',
-					'label' => 'No',
-				),
-			),
-		),
-		'admin'
-	)[0],
+	$relabel( 'No', 'admin' )[0],
 	403
 );
 $role->add_cap( \SpacePress\RuntimeSchema\Surfaces::APPLY );
 eq(
 	'and they apply again once it is given back',
-	$run(
-		'schema-apply',
-		array(
-			'parent'  => $newest(),
-			'changes' => array(
-				array(
-					'op'    => 'setLabel',
-					'kind'  => 'articles',
-					'label' => 'Yes',
-				),
-			),
-		),
-		'admin'
-	)[0],
+	$relabel( 'Yes', 'admin' )[0],
 	200
 );
 // The grant happens once: an administrator account made later gets it from the role, and taking it
@@ -1398,26 +1216,8 @@ $tools = array_column( \SpacePress\Wp\Abilities\Register::operations(), 'agents'
 // A credential without personal data (SpacePress's default scope for agent passwords) reads the versions
 // without who made them: the actor's login and application password name are personal data.
 [$status, $private] = http( 'POST', $wp->url() . '/wp-json/wp/v2/users/me/application-passwords', array( 'name' => 'no personal data' ), 'admin' );
-wp_cache_delete( $wp->userId( 'admin' ), 'user_meta' );
-\SpacePress\Wp\AgentScope::store(
-	$wp->userId( 'admin' ),
-	$private['uuid'],
-	array(
-		'write'     => false,
-		'personal'  => false,
-		'abilities' => null,
-	)
-);
-$ch = curl_init( $wp->url() . '/wp-json/wp-abilities/v1/abilities/rtschema/schema-read/run' );
-curl_setopt_array(
-	$ch,
-	array(
-		CURLOPT_RETURNTRANSFER => true,
-		CURLOPT_TIMEOUT        => 60,
-		CURLOPT_HTTPHEADER     => array( 'Authorization: Basic ' . base64_encode( 'admin:' . $private['password'] ) ),
-	)
-);
-$privateRead = json_decode( (string) curl_exec( $ch ), true );
+$scope( $wp->userId( 'admin' ), $private['uuid'], false, false );
+$privateRead = http( 'GET', $wp->url() . '/wp-json/wp-abilities/v1/abilities/rtschema/schema-read/run', authorization: 'Basic ' . base64_encode( 'admin:' . $private['password'] ) )[1];
 $withActor   = array_values( array_filter( $privateRead['versions'] ?? array(), static fn ( array $v ): bool => isset( $v['actor']['credential'] ) || isset( $v['actor']['login'] ) ) );
 eq(
 	'a credential without personal data reads every version, but no login or password name',
@@ -1443,20 +1243,7 @@ eq( 'a credential with personal data still sees them', isset( $run( 'schema-read
 		'abilities' => null,
 	)
 );
-$privateApply = $runAs(
-	'schema-apply',
-	array(
-		'parent'  => $newest(),
-		'changes' => array(
-			array(
-				'op'    => 'setLabel',
-				'kind'  => 'articles',
-				'label' => 'Private',
-			),
-		),
-	),
-	'admin:' . $private['password']
-);
+$privateApply = $relabelAs( 'Private', 'admin:' . $private['password'] );
 eq(
 	'applying without personal data answers without the login or password name',
 	array( $privateApply[0], $privateApply[1]['actor'] ?? null ),
@@ -1570,7 +1357,8 @@ $planted['collections']['articles']['columns']['planted'] = array( 'type' => 'te
 unset( $planted['seal'] );
 update_option( Loader::option( 'rtschema' ), $planted, true );
 $refusal( fn () => $versions->list() );
-check( 'a broken chain never seals an option it didn\'t check', ! isset( $described()['kinds']['articles']['columns']['planted'] ), array_keys( $described()['kinds']['articles']['columns'] ) );
+$columns = $described()['kinds']['articles']['columns'];
+check( 'a broken chain never seals an option it didn\'t check', ! isset( $columns['planted'] ), array_keys( $columns ) );
 update_option( Loader::option( 'rtschema' ), $goodState, true );
 eq( 'it exports no lock from a broken chain', $refusal( fn () => $versions->lock() ) !== 'accepted', true );
 $d = $described();
@@ -1599,7 +1387,8 @@ eq(
 	array( false, false, 'the runtime schema option does not match its own hash; apply a change, or run `wp spacepress schema list`, to rebuild it from the stored versions' )
 );
 [$code, $listed] = $schemaCli( array( 'list' ) );
-eq( 'reading the versions rebuilds it from the table', array( $code, isset( $described()['kinds']['articles']['columns']['subtitle'] ), $described()['runtimeSchema']['problem'] ?? null ), array( 0, true, null ) );
+$d               = $described();
+eq( 'reading the versions rebuilds it from the table', array( $code, isset( $d['kinds']['articles']['columns']['subtitle'] ), $d['runtimeSchema']['problem'] ?? null ), array( 0, true, null ) );
 
 // An option at version 0 without a seal (apply never writes one) is not served either.
 $zero = array(

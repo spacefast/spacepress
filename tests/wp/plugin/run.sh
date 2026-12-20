@@ -10,10 +10,8 @@
 #   SP_WP_PROJECT=spacepress-wp-plugin SP_WP_PORT=8905 tests/wp/plugin/run.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-repo="$(cd "$here/../../.." && pwd)"
+source "$here/../lane.sh"
 harness="$here/../harness.sh"
-target="${CARGO_TARGET_DIR:-$repo/target}"
-[[ $target == /* ]] || target="$repo/$target"
 first="$target/debug/spacepress"
 export SP_WP_PROJECT="${SP_WP_PROJECT:-spacepress-wp-plugin}"
 export SP_WP_PORT="${SP_WP_PORT:-8905}"
@@ -27,14 +25,16 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
-fail() { echo "not ok: $*" >&2; exit 1; }
-ok() { echo "ok: $*"; }
-wp() { "$harness" wp "$@"; }
-json() { python3 -c 'import json,sys; v=json.load(sys.stdin)
-for k in sys.argv[1].split("."): v=v[int(k)] if isinstance(v,list) else v[k]
-print(v if not isinstance(v,(dict,list,bool)) and v is not None else json.dumps(v))' "$1"; }
 status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 browser() { python3 "$here/browser.py" "$work/cookies" "$url" "$@"; }
+setup_screen() { browser screen 'admin.php?page=spacepress-setup' '<div class="wrap"><h1>SpacePress'; }
+# `spacepress login` in the background, writing to $1; sets $approve to the approval link it prints.
+# The caller approves it, then `wait`s for the command to finish.
+start_login() {
+  (cd "$project" && "$first" login "$url" --no-browser > "$1" 2>&1; echo "exit $?" >> "$1") &
+  for _ in $(seq 1 100); do grep -q 'authorize-application' "$1" 2>/dev/null && break; sleep 0.1; done
+  approve=$(grep -o "$url/wp-admin/authorize-application.php[^ ]*" "$1") || fail "spacepress login prints the approval link: $(cat "$1")"
+}
 # The command line as a developer has it: its own config directory, no credential in the environment.
 export SP_CONFIG_DIR="$work/config"
 unset SP_APP_PASSWORD SP_TOKEN
@@ -69,7 +69,7 @@ ok "spacepress.zip uploads and activates through wp-admin's Upload Plugin"
 # Activating SpacePress installed and activated what it depends on, each pinned by checksum.
 active=$(wp plugin list --status=active --field=name | sort | tr '\n' ' ')
 [[ $active == "action-scheduler mcp-adapter secure-custom-fields spacepress two-factor " ]] || fail "activating SpacePress installs and activates the four pinned plugins: $active"
-screen=$(browser screen 'admin.php?page=spacepress-setup' '<div class="wrap"><h1>SpacePress')
+screen=$(setup_screen)
 [[ $screen == *"SpacePress installed and activated the plugins it needs: Secure Custom Fields 6.9.7, Action Scheduler 4.2.0, MCP Adapter 0.7.1, Two Factor 0.17.0."* ]] || fail "the SpacePress screen says what activation installed: $screen"
 [[ $screen == *"No SpacePress app is deployed to this site yet."* && $screen != *"Not installed"* && $screen == *"spacepress login $url"* ]] || fail "the SpacePress screen is ready and shows the commands: $screen"
 # What WordPress's installer wrote (Hello world, the sample page, the privacy draft) is not the
@@ -77,21 +77,21 @@ screen=$(browser screen 'admin.php?page=spacepress-setup' '<div class="wrap"><h1
 [[ $screen != *"already has content"* ]] || fail "a fresh install is not a site with content: $screen"
 wp post create --post_type=post --post_status=publish --post_title='Written by the owner' --porcelain > "$work/owner-post"
 wp post create --post_type=page --post_status=draft --post_title='A draft page' --porcelain > "$work/owner-page"
-screen=$(browser screen 'admin.php?page=spacepress-setup' '<div class="wrap"><h1>SpacePress')
+screen=$(setup_screen)
 [[ $screen == *"This site already has content (1 post, 1 page). Deploying an app keeps it, and changes how WordPress serves it"*"Try the app on a copy of this site first."* ]] || fail "the SpacePress screen warns about the site's own content: $screen"
 wp post delete "$(cat "$work/owner-post")" "$(cat "$work/owner-page")" --force >/dev/null
-[[ $(browser screen 'admin.php?page=spacepress-setup' '<div class="wrap"><h1>SpacePress') != *"already has content"* ]] || fail "without it the warning is gone"
+[[ $(setup_screen) != *"already has content"* ]] || fail "without it the warning is gone"
 # The sample page, rewritten by its owner, is the owner's content.
 sample=$(wp post list --post_type=page --name=sample-page --field=ID)
 "$harness" sql "UPDATE wp_posts SET post_title = 'About us', post_modified_gmt = post_date_gmt + INTERVAL 1 DAY WHERE ID = $sample" >/dev/null
-[[ $(browser screen 'admin.php?page=spacepress-setup' '<div class="wrap"><h1>SpacePress') == *"already has content (1 page)"* ]] || fail "an edited sample page counts as the site's content"
+[[ $(setup_screen) == *"already has content (1 page)"* ]] || fail "an edited sample page counts as the site's content"
 "$harness" sql "UPDATE wp_posts SET post_title = 'Sample Page', post_modified_gmt = post_date_gmt WHERE ID = $sample" >/dev/null
 [[ $(status "$url/") == 200 && $(status "$url/wp-json/spacepress/v1") == 404 ]] || fail "before a deployment WordPress serves and SpacePress's API doesn't"
 # A dependency that goes missing later is named on the screen and on other wp-admin screens, and the
 # screen's button brings it back.
 wp plugin deactivate two-factor >/dev/null
 [[ $(browser screen 'index.php' 'wpbody-content') == *"needs a few plugins before an app can be deployed here"* ]] || fail "wp-admin points an administrator at the SpacePress screen"
-[[ $(browser screen 'admin.php?page=spacepress-setup' '<div class="wrap"><h1>SpacePress') == *"Two Factor | 0.17.0 or newer | 0.17.0 (inactive) | Not installed"* ]] || fail "the SpacePress screen names the inactive plugin"
+[[ $(setup_screen) == *"Two Factor | 0.17.0 or newer | 0.17.0 (inactive) | Not installed"* ]] || fail "the SpacePress screen names the inactive plugin"
 pressed=$(browser press 'admin.php?page=spacepress-setup' 'name="install"' install=1)
 [[ $(json url <<< "$pressed") == *"page=spacepress-setup" && $(wp plugin is-active two-factor && echo active) == active ]] || fail "the screen's button activates it again: $pressed"
 ok "activating SpacePress installs the pinned plugins from wordpress.org; the screen shows the commands and repairs a missing plugin"
@@ -120,9 +120,7 @@ export const mark = wp.action("init", () => {
 });
 TS
 [[ $(push) == *"no site to deploy to"* ]] || fail "spacepress push before spacepress login says how to pick a site"
-(cd "$project" && "$first" login "$url" --no-browser > "$work/login.out" 2>&1; echo "exit $?" >> "$work/login.out") &
-for _ in $(seq 1 100); do grep -q 'authorize-application' "$work/login.out" 2>/dev/null && break; sleep 0.1; done
-approve=$(grep -o "$url/wp-admin/authorize-application.php[^ ]*" "$work/login.out") || fail "spacepress login prints the approval link: $(cat "$work/login.out")"
+start_login "$work/login.out"
 callback=$(browser approve "$approve")
 [[ $callback == http://127.0.0.1:*"/callback?"* ]] || fail "WordPress sends the browser back to the command line on 127.0.0.1"
 [[ $(curl -s "$callback") == *"Signed in."* ]] || fail "the command line's callback answers the browser"
@@ -199,7 +197,7 @@ $_SERVER['SERVER_SOFTWARE'] = 'nginx/1.27.0';
 PHP
 warned=$(curl -s -u "$admin" "$api/site" | json warnings.0)
 [[ $warned == *"inside the folder the web server serves"*"nginx/1.27.0"*"SP_STORE_DIR"* ]] || fail "a server that may not read .htaccess gets the warning: $warned"
-[[ $(browser screen 'admin.php?page=spacepress-setup' '<div class="wrap"><h1>SpacePress') == *"only the folder's random name keeps those files private"* ]] || fail "the SpacePress screen shows the warning"
+[[ $(setup_screen) == *"only the folder's random name keeps those files private"* ]] || fail "the SpacePress screen shows the warning"
 out=$(push) || fail "a push to a site with a warning: $out"
 [[ $out == *"warning: SpacePress keeps this site's builds"* && $out == *"already runs this code"* ]] || fail "spacepress push prints the site's warning and carries on: $out"
 "$harness" compose exec -T wordpress rm /var/www/html/wp-content/mu-plugins/lane-server.php
@@ -516,7 +514,7 @@ if ran; then fail "the live build is not the candidate"; fi
 ok "the receiver refuses other people, other trees, unsafe archives and tokens used elsewhere"
 
 # ---- an earlier build, made live again from the screen -------------------------------------------
-screen=$(browser screen 'admin.php?page=spacepress-setup' '<div class="wrap"><h1>SpacePress')
+screen=$(setup_screen)
 [[ $screen == *"${second_build:0:12} | admin | Deployed | Live"* && $screen == *"${sp_build:0:12} | admin | Deployed |"* ]] || fail "the SpacePress screen lists the live deployment and the first one: $screen"
 browser press 'admin.php?page=spacepress-setup' "value=\"$sp_build\"" "live=$sp_build" >/dev/null
 [[ $(wp option get sp_live_build) == "$sp_build" && $(status "$url/wp-json/spacepress/v1/tasks") == 404 ]] || fail "the earlier build's code is live again"
@@ -550,7 +548,7 @@ ok "an earlier build is made live again from the SpacePress screen and from Spac
 # ---- the site keeps serving when the app can't run -----------------------------------------------
 wp plugin deactivate action-scheduler >/dev/null
 [[ $(status "$url/") == 200 && $(status "$url/wp-json/spacepress/v1") == 404 ]] || fail "without a plugin the app needs, WordPress serves and the app does not"
-[[ $(browser screen 'admin.php?page=spacepress-setup' '<div class="wrap"><h1>SpacePress') == *"The app is not running."* ]] || fail "the SpacePress screen says the app is not running"
+[[ $(setup_screen) == *"The app is not running."* ]] || fail "the SpacePress screen says the app is not running"
 wp plugin activate action-scheduler >/dev/null
 [[ $(curl -s "$url/wp-json/spacepress/v1" | json data.name) == pluginlane ]] || fail "the app runs again once the plugin is back"
 ok "a build that can't mount leaves WordPress serving and is reported on the SpacePress screen"
@@ -570,7 +568,7 @@ wrong=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); d["pins"]["polyl
 [[ $(pins "$polylang") == 200 && $(wp plugin get polylang --field=status) == active ]] || fail "the receiver installs and activates a pinned plugin: $(cat "$work/answer.json")"
 [[ $(curl -s "$url/wp-json/spacepress/v1" | json data.name) == pluginlane ]] || fail "the app keeps running after the install"
 # Polylang would send the next wp-admin page to its setup wizard; the owner's next page is their own.
-[[ $(browser screen 'admin.php?page=spacepress-setup' '<div class="wrap"><h1>SpacePress') == *"Deployments"* ]] || fail "a plugin SpacePress installed doesn't send wp-admin to its own setup wizard"
+[[ $(setup_screen) == *"Deployments"* ]] || fail "a plugin SpacePress installed doesn't send wp-admin to its own setup wizard"
 ok "with an app live, the receiver installs a pinned plugin by checksum and nothing else"
 
 # ---- the site names code as live and can't run it -------------------------------------------------
@@ -612,9 +610,7 @@ ok "spacepress logout forgets the credential on this machine"
 # A running app scopes the application passwords approved in wp-admin for agents (read-only), and a
 # scoped one can't deploy. The command line's own approval is left unscoped, so signing in again
 # works; any other approval on the same screen is still scoped.
-(cd "$project" && "$first" login "$url" --no-browser > "$work/login2.out" 2>&1; echo "exit $?" >> "$work/login2.out") &
-for _ in $(seq 1 100); do grep -q 'authorize-application' "$work/login2.out" 2>/dev/null && break; sleep 0.1; done
-approve=$(grep -o "$url/wp-admin/authorize-application.php[^ ]*" "$work/login2.out") || fail "spacepress login prints the approval link: $(cat "$work/login2.out")"
+start_login "$work/login2.out"
 page=$(browser get "${approve#"$url/wp-admin/"}")
 [[ $page == *"This is the SpacePress command line"* && $page != *"spacepress-scope-write"* ]] || fail "the approval screen says what the command line gets and offers no agent scope"
 curl -s "$(browser approve "$approve")" >/dev/null

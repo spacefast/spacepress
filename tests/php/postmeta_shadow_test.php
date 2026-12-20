@@ -219,6 +219,51 @@ $legacy_columns = array(
 	),
 );
 
+/** One post-backed collection with a shadow meta table; the two differ in their fields and in keeping history. */
+$kind = static fn ( string $key, string $label, array $columns, array $metaColumns, bool $history ): array => array(
+	'key'               => $key,
+	'label'             => $label,
+	'editor'            => true,
+	'drafts'            => true,
+	'revisions'         => $history,
+	'softDelete'        => $history,
+	'comments'          => false,
+	'uid'               => false,
+	'sync'              => null,
+	'auth'              => false,
+	'agents'            => true,
+	'localized'         => false,
+	'title'             => 'title',
+	'content'           => null,
+	'slug'              => null,
+	'primaryKey'        => 'id',
+	'columns'           => $columns,
+	'relations'         => array(),
+	'hooks'             => array(),
+	'beforeCreateFills' => array(),
+	'access'            => array(
+		'read'   => array( 'role' => 'anyone' ),
+		'create' => array( 'role' => 'editor' ),
+		'update' => array( 'role' => 'editor' ),
+		'delete' => array( 'role' => 'editor' ),
+	),
+	'api'               => array(
+		'list'   => true,
+		'get'    => true,
+		'create' => true,
+		'update' => true,
+		'delete' => true,
+	),
+	'wp'                => array(
+		'postType'       => "sp_$key",
+		'groupKey'       => "group_sp_$key",
+		'metaPrefix'     => 'sp_',
+		'fieldKeyPrefix' => "field_sp_{$key}_",
+	),
+	'metaTable'         => "sp__meta_$key",
+	'metaColumns'       => $metaColumns,
+	'table'             => null,
+);
 $schema = array(
 	'version'     => 5,
 	'runtime'     => '0.3',
@@ -240,94 +285,8 @@ $schema = array(
 	'globals'     => array(),
 	'actions'     => array(),
 	'collections' => array(
-		'wide_items'      => array(
-			'key'        => 'wide_items',
-			'label'      => 'Wide Items',
-			'editor'     => true,
-			'drafts'     => true,
-			'revisions'  => true,
-			'softDelete' => true,
-			'comments'   => false,
-			'uid'        => false,
-			'sync'       => null,
-			'auth'       => false,
-			'agents'     => true,
-			'localized'  => false,
-			'title'      => 'title',
-			'content'    => null,
-			'slug'       => null,
-			'primaryKey' => 'id',
-			'columns'    => $wide_columns,
-			'relations'  => array(),
-			'hooks'      => array(),
-			'beforeCreateFills' => array(),
-			'access'     => array(
-				'read'   => array( 'role' => 'anyone' ),
-				'create' => array( 'role' => 'editor' ),
-				'update' => array( 'role' => 'editor' ),
-				'delete' => array( 'role' => 'editor' ),
-			),
-			'api'        => array(
-				'list'   => true,
-				'get'    => true,
-				'create' => true,
-				'update' => true,
-				'delete' => true,
-			),
-			'wp'         => array(
-				'postType'       => 'sp_wide_items',
-				'groupKey'       => 'group_sp_wide_items',
-				'metaPrefix'     => 'sp_',
-				'fieldKeyPrefix' => 'field_sp_wide_items_',
-			),
-			'metaTable'   => 'sp__meta_wide_items',
-			'metaColumns' => $wide_meta_cols,
-			'table'       => null,
-		),
-		'legacy_articles' => array(
-			'key'        => 'legacy_articles',
-			'label'      => 'Legacy Articles',
-			'editor'     => true,
-			'drafts'     => true,
-			'revisions'  => false,
-			'softDelete' => false,
-			'comments'   => false,
-			'uid'        => false,
-			'sync'       => null,
-			'auth'       => false,
-			'agents'     => true,
-			'localized'  => false,
-			'title'      => 'title',
-			'content'    => null,
-			'slug'       => null,
-			'primaryKey' => 'id',
-			'columns'    => $legacy_columns,
-			'relations'  => array(),
-			'hooks'      => array(),
-			'beforeCreateFills' => array(),
-			'access'     => array(
-				'read'   => array( 'role' => 'anyone' ),
-				'create' => array( 'role' => 'editor' ),
-				'update' => array( 'role' => 'editor' ),
-				'delete' => array( 'role' => 'editor' ),
-			),
-			'api'        => array(
-				'list'   => true,
-				'get'    => true,
-				'create' => true,
-				'update' => true,
-				'delete' => true,
-			),
-			'wp'         => array(
-				'postType'       => 'sp_legacy_articles',
-				'groupKey'       => 'group_sp_legacy_articles',
-				'metaPrefix'     => 'sp_',
-				'fieldKeyPrefix' => 'field_sp_legacy_articles_',
-			),
-			'metaTable'   => 'sp__meta_legacy_articles',
-			'metaColumns' => array( 'rank', 'badge' ),
-			'table'       => null,
-		),
+		'wide_items'      => $kind( 'wide_items', 'Wide Items', $wide_columns, $wide_meta_cols, true ),
+		'legacy_articles' => $kind( 'legacy_articles', 'Legacy Articles', $legacy_columns, array( 'rank', 'badge' ), false ),
 	),
 );
 
@@ -361,6 +320,11 @@ $store  = $db->store();
 assert( $store instanceof CompositeStore );
 $shadow = $plugin->post_meta_shadow();
 $editor = new Viewer( $wp->user( 'editor' ) );
+/** Rows of sp__meta_wide_items for one post: the named columns (or '1', to see whether a row exists). */
+$shadow_rows = static fn ( int|string $id, string ...$cols ): array => $conn->run(
+	'SELECT ' . ( array( '1' ) === $cols ? '1' : '`' . implode( '`, `', $cols ) . '`' ) . ' FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?',
+	array( $id )
+);
 
 // ================================================================
 // 1. Wide collection (67 meta fields): single LEFT JOIN, no CAST/LIKE
@@ -369,26 +333,15 @@ $editor = new Viewer( $wp->user( 'editor' ) );
 check( 'wide_items shadow table is ready after activation', $shadow->is_ready( 'wide_items' ) );
 check( 'legacy_articles shadow table is ready after activation', $shadow->is_ready( 'legacy_articles' ) );
 
-$att_1 = (int) wp_insert_attachment(
-	array(
-		'post_title'     => 'Photo 1',
-		'post_mime_type' => 'image/jpeg',
-		'post_status'    => 'inherit',
-	)
-);
-$att_2 = (int) wp_insert_attachment(
-	array(
-		'post_title'     => 'Photo 2',
-		'post_mime_type' => 'image/jpeg',
-		'post_status'    => 'inherit',
-	)
-);
-$att_3 = (int) wp_insert_attachment(
-	array(
-		'post_title'     => 'Photo 3',
-		'post_mime_type' => 'image/jpeg',
-		'post_status'    => 'inherit',
-	)
+[$att_1, $att_2, $att_3] = array_map(
+	static fn ( int $n ): int => (int) wp_insert_attachment(
+		array(
+			'post_title'     => "Photo $n",
+			'post_mime_type' => 'image/jpeg',
+			'post_status'    => 'inherit',
+		)
+	),
+	array( 1, 2, 3 )
 );
 
 $row_a_input = array(
@@ -451,44 +404,26 @@ for ( $i = 1; $i <= 60; $i++ ) {
 $id_a = $db->insert( 'wide_items', $row_a_input, true, $editor )[0]['id'];
 $id_b = $db->insert( 'wide_items', $row_b_input, true, $editor )[0]['id'];
 
-// Verify SQL compiled for all 67 custom meta fields has exactly ONE LEFT JOIN.
-$compiled = Sql::select(
-	$plugin->schema,
-	$store,
-	'wide_items',
-	array(
-		'where'   => array(
-			'f60'    => array( 'gte' => 500 ),
-			'f01'    => array( 'gt' => 1.4 ),
-			'f02'    => true,
-			'f03'    => '2026-06-15',
-			'tags'   => array( 'has' => 'featured' ),
-			'photos' => array( 'has' => $att_1 ),
-		),
-		'orderBy' => array( 'f60' => 'desc' ),
-	)
+// Verify SQL compiled for all 67 custom meta fields has exactly ONE LEFT JOIN; findMany() runs the same query.
+$wide_query = array(
+	'where'   => array(
+		'f60'    => array( 'gte' => 500 ),
+		'f01'    => array( 'gt' => 1.4 ),
+		'f02'    => true,
+		'f03'    => '2026-06-15',
+		'tags'   => array( 'has' => 'featured' ),
+		'photos' => array( 'has' => $att_1 ),
+	),
+	'orderBy' => array( 'f60' => 'desc' ),
 );
+$compiled   = Sql::select( $plugin->schema, $store, 'wide_items', $wide_query );
 eq( '67 typed meta fields compile to exactly 1 LEFT JOIN', substr_count( $compiled['sql'], 'LEFT JOIN' ), 1 );
 check( 'query joins sp__meta_wide_items once', str_contains( $compiled['sql'], 'LEFT JOIN `' . $wpdb->prefix . 'sp__meta_wide_items` t0_m_meta ON t0_m_meta.post_id = t0.ID' ), $compiled['sql'] );
 check( 'query has zero wp_postmeta joins', ! str_contains( $compiled['sql'], $wpdb->postmeta ), $compiled['sql'] );
 check( 'query avoids CAST() wrappers', ! str_contains( $compiled['sql'], 'CAST(' ), $compiled['sql'] );
 check( 'query uses JSON_CONTAINS instead of LIKE for list has()', str_contains( $compiled['sql'], 'JSON_CONTAINS(' ) && ! str_contains( $compiled['sql'], 'LIKE ?' ), $compiled['sql'] );
 
-$found = $db->findMany(
-	'wide_items',
-	array(
-		'where'   => array(
-			'f60'    => array( 'gte' => 500 ),
-			'f01'    => array( 'gt' => 1.4 ),
-			'f02'    => true,
-			'f03'    => '2026-06-15',
-			'tags'   => array( 'has' => 'featured' ),
-			'photos' => array( 'has' => $att_1 ),
-		),
-		'orderBy' => array( 'f60' => 'desc' ),
-	),
-	$editor
-);
+$found = $db->findMany( 'wide_items', $wide_query, $editor );
 eq( '67-field filtered query returns exact match', count( $found ), 1 );
 eq( 'wide row id matches', $found[0]['id'], $id_a );
 eq( 'wide row f60 (int) round-trips', $found[0]['f60'], 600 );
@@ -567,27 +502,23 @@ eq( 'total collection count() stays exact (2)', $db->count( 'wide_items', null, 
 // ================================================================
 
 // Spy on SQL queries during insert/update to verify zero `wp_postmeta ... FOR UPDATE` scans!
-$logged_queries = array();
-$query_spy      = static function ( string $sql ) use ( &$logged_queries ): string {
-	$logged_queries[] = $sql;
-	return $sql;
-};
-add_filter( 'query', $query_spy );
-try {
-	$id_c = $db->insert(
-		'wide_items',
-		array(
-			'title' => 'Unique Gamma',
-			'sku'   => 'SKU-003',
-			'code'  => 'CODE-C',
-		),
-		true,
-		$editor
-	)[0]['id'];
-	$db->update( 'wide_items', array( 'code' => 'CODE-C2' ), array( 'id' => $id_c ), false, $editor );
-} finally {
-	remove_filter( 'query', $query_spy );
-}
+[$id_c, $logged_queries] = wpCaptureSql(
+	static function () use ( $db, $editor ): mixed {
+		$id = $db->insert(
+			'wide_items',
+			array(
+				'title' => 'Unique Gamma',
+				'sku'   => 'SKU-003',
+				'code'  => 'CODE-C',
+			),
+			true,
+			$editor
+		)[0]['id'];
+		$db->update( 'wide_items', array( 'code' => 'CODE-C2' ), array( 'id' => $id ), false, $editor );
+
+		return $id;
+	}
+);
 
 $postmeta_for_update = array_values(
 	array_filter(
@@ -646,10 +577,7 @@ eq( 'raw SQL duplicate on sp__meta_wide_items hits real UNIQUE constraint (1062)
 
 // Soft-delete releases _live so another active post can take SKU-003; restoring while held fails with 409.
 $db->delete( 'wide_items', array( 'id' => $id_c ), false, $editor );
-$live_after_trash = $conn->run(
-	'SELECT `_live` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?',
-	array( $id_c )
-)[0]['_live'];
+$live_after_trash = $shadow_rows( $id_c, '_live' )[0]['_live'];
 eq( 'soft-delete sets _live = NULL in shadow table', $live_after_trash, null );
 
 $id_d = $db->insert(
@@ -674,7 +602,7 @@ eq( 'failed restore leaves post trashed', get_post_status( $id_c ), 'trash' );
 
 $db->update( 'wide_items', array( 'sku' => 'SKU-004' ), array( 'id' => $id_d ), false, $editor );
 $db->restore( 'wide_items', array( 'id' => $id_c ), false, $editor );
-eq( 'restore succeeds once conflict is cleared and sets _live = 1', (int) $conn->run( 'SELECT `_live` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $id_c ) )[0]['_live'], 1 );
+eq( 'restore succeeds once conflict is cleared and sets _live = 1', (int) $shadow_rows( $id_c, '_live' )[0]['_live'], 1 );
 
 // ================================================================
 // 4. Direct wp_insert_post() & update_post_meta() write-through sync
@@ -695,10 +623,7 @@ $wp_post_id = wp_insert_post(
 );
 check( 'wp_insert_post succeeded', is_int( $wp_post_id ) && $wp_post_id > 0 );
 
-$shadow_row = $conn->run(
-	'SELECT `post_id`, `_live`, `sku`, `f06`, `f02` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?',
-	array( $wp_post_id )
-);
+$shadow_row = $shadow_rows( $wp_post_id, 'post_id', '_live', 'sku', 'f06', 'f02' );
 eq( 'wp_insert_post populated shadow table immediately', count( $shadow_row ), 1 );
 eq( 'wp_insert_post synced sku', $shadow_row[0]['sku'], 'SKU-WP-1' );
 eq( 'wp_insert_post synced f06', (int) $shadow_row[0]['f06'], 420 );
@@ -728,7 +653,7 @@ eq( 'direct update_post_meta normalized list -> JSON array', $found_wp['tags'] ?
 delete_post_meta( $wp_post_id, 'sp_f06' );
 eq(
 	'direct delete_post_meta sets shadow column to NULL',
-	$conn->run( 'SELECT `f06` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $wp_post_id ) )[0]['f06'],
+	$shadow_rows( $wp_post_id, 'f06' )[0]['f06'],
 	null
 );
 
@@ -736,46 +661,49 @@ eq(
 wp_trash_post( $wp_post_id );
 eq(
 	'wp_trash_post sets _live = NULL in shadow table',
-	$conn->run( 'SELECT `_live` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $wp_post_id ) )[0]['_live'],
+	$shadow_rows( $wp_post_id, '_live' )[0]['_live'],
 	null
 );
 wp_untrash_post( $wp_post_id );
 eq(
 	'wp_untrash_post restores _live = 1 in shadow table',
-	(int) $conn->run( 'SELECT `_live` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $wp_post_id ) )[0]['_live'],
+	(int) $shadow_rows( $wp_post_id, '_live' )[0]['_live'],
 	1
 );
 wp_delete_post( $wp_post_id, true );
 eq(
 	'wp_delete_post deletes shadow row via delete_post hook',
-	$conn->run( 'SELECT 1 FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $wp_post_id ) ),
+	$shadow_rows( $wp_post_id, '1' ),
 	array()
 );
 
 // Core REST POST /wp/v2/sp_wide_items (EditorSave::rest) syncs shadow table and rejects unique conflict.
 $wp->actAs( 'editor' );
-$create_req = new \WP_REST_Request( 'POST', '/wp/v2/sp_wide_items' );
-$create_req->set_header( 'Content-Type', 'application/json' );
-$create_req->set_body(
-	wp_json_encode(
-		array(
-			'title'  => 'REST Created',
-			'status' => 'publish',
-			'meta'   => array(
-				'sku' => 'SKU-REST-1',
-				'f06' => 910,
-			),
-		)
+/** Core REST POST /wp/v2/sp_wide_items with a JSON body. */
+$rest_create   = static function ( array $body ): \WP_REST_Response {
+	$request = new \WP_REST_Request( 'POST', '/wp/v2/sp_wide_items' );
+	$request->set_header( 'Content-Type', 'application/json' );
+	$request->set_body( wp_json_encode( $body ) );
+
+	return rest_do_request( $request );
+};
+$create_res    = $rest_create(
+	array(
+		'title'  => 'REST Created',
+		'status' => 'publish',
+		'meta'   => array(
+			'sku' => 'SKU-REST-1',
+			'f06' => 910,
+		),
 	)
 );
-$create_res    = rest_do_request( $create_req );
 $create_status = $create_res->get_status();
 $created_rest  = $create_res->get_data();
 eq( 'core REST POST creates item', $create_status, 201 );
 $rest_id = (int) $created_rest['id'];
 eq(
 	'core REST POST synced shadow table',
-	$conn->run( 'SELECT `sku`, `f06` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $rest_id ) ),
+	$shadow_rows( $rest_id, 'sku', 'f06' ),
 	array(
 		array(
 			'sku' => 'SKU-REST-1',
@@ -783,18 +711,13 @@ eq(
 		),
 	)
 );
-$dup_req = new \WP_REST_Request( 'POST', '/wp/v2/sp_wide_items' );
-$dup_req->set_header( 'Content-Type', 'application/json' );
-$dup_req->set_body(
-	wp_json_encode(
-		array(
-			'title'  => 'REST Dup',
-			'status' => 'publish',
-			'meta'   => array( 'sku' => 'SKU-REST-1' ),
-		)
+$dup_rest_status = $rest_create(
+	array(
+		'title'  => 'REST Dup',
+		'status' => 'publish',
+		'meta'   => array( 'sku' => 'SKU-REST-1' ),
 	)
-);
-$dup_rest_status = rest_do_request( $dup_req )->get_status();
+)->get_status();
 eq( 'core REST POST with duplicate unique meta returns 409', $dup_rest_status, 409 );
 
 // ================================================================
@@ -912,13 +835,13 @@ $empty_id = (int) $db->insert(
 )[0]['id'];
 eq(
 	'write-through stores empty text as NULL in shadow table (matching wp_postmeta NULLIF)',
-	$conn->run( 'SELECT `f05` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $empty_id ) )[0]['f05'],
+	$shadow_rows( $empty_id, 'f05' )[0]['f05'],
 	null
 );
 $shadow->sync_post( 'wide_items', $empty_id );
 eq(
 	'sync_post preserves identical NULL representation for empty text',
-	$conn->run( 'SELECT `f05` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $empty_id ) )[0]['f05'],
+	$shadow_rows( $empty_id, 'f05' )[0]['f05'],
 	null
 );
 
@@ -960,7 +883,7 @@ eq( 'direct update_post_meta duplicate SKU throws unique_violation', $direct_dup
 eq( 'direct update_post_meta rollback leaves wp_postmeta (and cache) unchanged', get_post_meta( $direct_id, 'sp_sku', true ), 'SKU-DIRECT-ORIG' );
 eq(
 	'direct update_post_meta rollback leaves shadow table unchanged',
-	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $direct_id ) )[0]['sku'],
+	$shadow_rows( $direct_id, 'sku' )[0]['sku'],
 	'SKU-DIRECT-ORIG'
 );
 
@@ -978,19 +901,19 @@ $bulk_id = (int) $db->insert(
 delete_post_meta_by_key( 'sp_code' );
 eq(
 	'delete_post_meta_by_key clears code in shadow row 1',
-	$conn->run( 'SELECT `code` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $direct_id ) )[0]['code'],
+	$shadow_rows( $direct_id, 'code' )[0]['code'],
 	null
 );
 eq(
 	'delete_post_meta_by_key clears code in shadow row 2',
-	$conn->run( 'SELECT `code` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $bulk_id ) )[0]['code'],
+	$shadow_rows( $bulk_id, 'code' )[0]['code'],
 	null
 );
 // Reusing CODE-BULK-1 now succeeds because the bulk delete released it in the shadow table.
 update_post_meta( $bulk_id, 'sp_code', 'CODE-BULK-1' );
 eq(
 	'code released by delete_post_meta_by_key can be reused',
-	$conn->run( 'SELECT `code` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $bulk_id ) )[0]['code'],
+	$shadow_rows( $bulk_id, 'code' )[0]['code'],
 	'CODE-BULK-1'
 );
 
@@ -1012,7 +935,7 @@ wp_update_post(
 );
 eq(
 	'changing post_type to unmanaged removes old shadow row',
-	$conn->run( 'SELECT 1 FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $retype_id ) ),
+	$shadow_rows( $retype_id, '1' ),
 	array()
 );
 $retype_reuse_id = (int) $db->insert(
@@ -1049,7 +972,7 @@ try {
 check( 'refused wp_delete_post throws and aborts delete transaction', null !== $refuse_err && str_contains( $refuse_err, 'refused deletion' ), (string) $refuse_err );
 eq(
 	'refused delete preserves shadow row intact',
-	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $refuse_id ) )[0]['sku'],
+	$shadow_rows( $refuse_id, 'sku' )[0]['sku'],
 	'SKU-REFUSE-DEL'
 );
 
@@ -1066,28 +989,17 @@ $pending_state['wide_items'] = array(
 update_option( 'sp_shadowapp_meta_shadow', $pending_state, false );
 PostMetaShadow::forget_cache();
 eq( 'wide_items reports is_ready() = false while pending', $shadow->is_ready( 'wide_items' ), false );
-$pending_wide_sql = Sql::select(
-	$plugin->schema,
-	$store,
-	'wide_items',
-	array(
-		'where'   => array( 'sku' => 'SKU-OVERLAP-1' ),
-		'orderBy' => array( 'f06' => 'desc' ),
-	)
+$pending_query    = array(
+	'where'   => array( 'sku' => 'SKU-OVERLAP-1' ),
+	'orderBy' => array( 'f06' => 'desc' ),
 );
+$pending_wide_sql = Sql::select( $plugin->schema, $store, 'wide_items', $pending_query );
 check(
 	'pending wide_items read uses bounded wp_postmeta joins (<= 3, well below MySQL 61-join ceiling)',
 	substr_count( $pending_wide_sql['sql'], 'LEFT JOIN' ) <= 3,
 	'joins=' . substr_count( $pending_wide_sql['sql'], 'LEFT JOIN' ) . ' sql=' . $pending_wide_sql['sql']
 );
-$pending_wide_rows = $db->findMany(
-	'wide_items',
-	array(
-		'where'   => array( 'sku' => 'SKU-OVERLAP-1' ),
-		'orderBy' => array( 'f06' => 'desc' ),
-	),
-	$editor
-);
+$pending_wide_rows = $db->findMany( 'wide_items', $pending_query, $editor );
 eq( 'pending wide_items read returns matching row', count( $pending_wide_rows ), 1 );
 eq( 'pending wide_items read hydrates projected fields from meta cache', $pending_wide_rows[0]['seo_meta']['title'] ?? null, 'Updated Meta Title' );
 update_option( 'sp_shadowapp_meta_shadow', $saved_shadow_state, false );
@@ -1163,31 +1075,6 @@ eq( 'collection without metaTable returns empty shadow_columns()', \SpacePress\S
 
 // 6j. EditorSave + PostMetaShadow rollback-only interaction (nested save_post, REST swallowed conflict, restore conflict).
 $wp->actAs( 'editor' );
-$die_catcher = static function ( callable $fn ): ?array {
-	$caught  = null;
-	$handler = static function () use ( &$caught ) {
-		return static function ( mixed $message, mixed $title = '', mixed $args = array() ) use ( &$caught ): never {
-			$caught = array(
-				'message' => (string) $message,
-				'status'  => is_array( $args ) ? (int) ( $args['response'] ?? 500 ) : 500,
-				'code'    => is_array( $args ) ? (string) ( $args['code'] ?? '' ) : '',
-			);
-			throw new \RuntimeException( 'wp_die_intercepted' );
-		};
-	};
-	add_filter( 'wp_die_handler', $handler, PHP_INT_MAX );
-	try {
-		$fn();
-	} catch ( \RuntimeException $e ) {
-		if ( 'wp_die_intercepted' !== $e->getMessage() ) {
-			throw $e;
-		}
-	} finally {
-		remove_filter( 'wp_die_handler', $handler, PHP_INT_MAX );
-	}
-
-	return $caught;
-};
 
 // 6j-1. Swallowed shadow UNIQUE violation in a nested save_post marks outer transaction rollback-only and rolls back both saves.
 $wide_count_before   = count( $db->findMany( 'wide_items', array(), $editor ) );
@@ -1215,7 +1102,7 @@ $nested_dup_hook     = static function ( int $post_id, \WP_Post $post ) use ( &$
 	}
 };
 add_action( 'save_post', $nested_dup_hook, 10, 2 );
-$nested_die = $die_catcher(
+$nested_die = wpCatchDie(
 	static function (): void {
 		wp_insert_post(
 			array(
@@ -1235,7 +1122,7 @@ check(
 	'nested save_post shadow UNIQUE failure was caught by enclosing hook',
 	$nested_swallowed instanceof \SpacePress\HttpError && 409 === $nested_swallowed->status && 'unique_violation' === $nested_swallowed->errorCode
 );
-eq( 'outer wp_insert_post refuses with 409 after swallowed nested shadow UNIQUE conflict', $nested_die['status'] ?? null, 409 );
+eq( 'outer wp_insert_post refuses with 409 after swallowed nested shadow UNIQUE conflict', $nested_die?->status, 409 );
 eq( 'connection closed cleanly after nested shadow rollback', $conn->inTransaction(), false );
 eq( 'EditorSave::is_open() is false after nested shadow rollback', EditorSave::is_open(), false );
 eq( 'neither outer nor inner post persisted after nested shadow rollback', count( $db->findMany( 'wide_items', array(), $editor ) ), $wide_count_before );
@@ -1259,18 +1146,13 @@ $rest_dup_hook  = static function ( int $post_id, \WP_Post $post ) use ( &$rest_
 	}
 };
 add_action( 'wp_after_insert_post', $rest_dup_hook, 6, 2 );
-$rest_swallow_req = new \WP_REST_Request( 'POST', '/wp/v2/sp_wide_items' );
-$rest_swallow_req->set_header( 'Content-Type', 'application/json' );
-$rest_swallow_req->set_body(
-	wp_json_encode(
-		array(
-			'title'  => 'REST Swallowed Shadow Conflict',
-			'status' => 'publish',
-			'meta'   => array( 'sku' => 'SKU-REST-SWALLOW' ),
-		)
+$rest_swallow_res = $rest_create(
+	array(
+		'title'  => 'REST Swallowed Shadow Conflict',
+		'status' => 'publish',
+		'meta'   => array( 'sku' => 'SKU-REST-SWALLOW' ),
 	)
 );
-$rest_swallow_res = rest_do_request( $rest_swallow_req );
 remove_action( 'wp_after_insert_post', $rest_dup_hook, 6 );
 check(
 	'REST hook caught shadow UNIQUE violation',
@@ -1301,14 +1183,14 @@ EditorSave::beginRestore( 'restore-post_' . $restore_rev_id, true );
 eq( 'EditorSave::is_open() is true while restore scope is active', EditorSave::is_open(), true );
 // Simulate revision meta copy writing a conflicting SKU into wp_postmeta while busy (as revision restore does).
 $conn->core( static fn () => update_post_meta( $direct_id, 'sp_sku', 'SKU-OVERLAP-1' ) );
-$restore_die = $die_catcher( static fn () => EditorSave::endRestore( $direct_id ) );
-eq( 'EditorSave::endRestore() refuses with 409 on shadow UNIQUE conflict', $restore_die['status'] ?? null, 409 );
+$restore_die = wpCatchDie( static fn () => EditorSave::endRestore( $direct_id ) );
+eq( 'EditorSave::endRestore() refuses with 409 on shadow UNIQUE conflict', $restore_die?->status, 409 );
 eq( 'connection closed cleanly after failed restore rollback', $conn->inTransaction(), false );
 eq( 'EditorSave::is_open() is false after failed restore rollback', EditorSave::is_open(), false );
 eq( 'failed restore rolled back wp_postmeta to original SKU', get_post_meta( $direct_id, 'sp_sku', true ), 'SKU-DIRECT-ORIG' );
 eq(
 	'failed restore left shadow table with original SKU',
-	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $direct_id ) )[0]['sku'],
+	$shadow_rows( $direct_id, 'sku' )[0]['sku'],
 	'SKU-DIRECT-ORIG'
 );
 
@@ -1344,7 +1226,7 @@ eq( 'update_metadata_by_mid distinct value succeeds', update_metadata_by_mid( 'p
 eq( 'update_metadata_by_mid updated wp_postmeta', get_post_meta( $mid_post_a, 'sp_sku', true ), 'SKU-MID-A2' );
 eq(
 	'update_metadata_by_mid synced shadow table',
-	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_a ) )[0]['sku'],
+	$shadow_rows( $mid_post_a, 'sku' )[0]['sku'],
 	'SKU-MID-A2'
 );
 $mid_dup_code = null;
@@ -1357,28 +1239,28 @@ eq( 'update_metadata_by_mid duplicate SKU throws unique_violation', $mid_dup_cod
 eq( 'update_metadata_by_mid rollback leaves wp_postmeta and cache unchanged', get_post_meta( $mid_post_a, 'sp_sku', true ), 'SKU-MID-A2' );
 eq(
 	'update_metadata_by_mid rollback leaves shadow table unchanged',
-	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_a ) )[0]['sku'],
+	$shadow_rows( $mid_post_a, 'sku' )[0]['sku'],
 	'SKU-MID-A2'
 );
 
 // 6j-5. update_metadata_by_mid() key renames resync both original and new keys (clearing stale values & unique reservations).
 delete_post_meta( $mid_post_a, 'sp_code' );
 eq( 'renaming sp_sku -> sp_code via update_metadata_by_mid succeeds', update_metadata_by_mid( 'post', $mid_sku_a, 'CODE-MID-RENAMED', 'sp_code' ), true );
-$mid_row_after_rename = $conn->run( 'SELECT `sku`, `code` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_a ) )[0];
+$mid_row_after_rename = $shadow_rows( $mid_post_a, 'sku', 'code' )[0];
 eq( 'renaming sp_sku -> sp_code clears old sku shadow column', $mid_row_after_rename['sku'], null );
 eq( 'renaming sp_sku -> sp_code populates new code shadow column', $mid_row_after_rename['code'], 'CODE-MID-RENAMED' );
 // Released SKU-MID-A2 can now be claimed by another post.
 eq( 'SKU released by update_metadata_by_mid rename can be reused', update_post_meta( $mid_post_b, 'sp_sku', 'SKU-MID-A2' ), true );
 eq(
 	'shadow table reflects reused SKU on post B',
-	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_b ) )[0]['sku'],
+	$shadow_rows( $mid_post_b, 'sku' )[0]['sku'],
 	'SKU-MID-A2'
 );
 // Renaming a shadowed key to an unmanaged key clears the old shadow column and releases uniqueness.
 eq( 'renaming sp_code -> unmanaged_backup_key succeeds', update_metadata_by_mid( 'post', $mid_sku_a, 'BACKUP-VAL', 'unmanaged_backup_key' ), true );
 eq(
 	'renaming shadowed key to unmanaged key nulls old shadow column',
-	$conn->run( 'SELECT `code` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_a ) )[0]['code'],
+	$shadow_rows( $mid_post_a, 'code' )[0]['code'],
 	null
 );
 eq( 'code released by rename to unmanaged key can be reused', (bool) update_post_meta( $mid_post_b, 'sp_code', 'CODE-MID-RENAMED' ), true );
@@ -1403,13 +1285,13 @@ $conn->transaction(
 );
 eq(
 	'renaming first duplicate sp_sku row inside transaction syncs shadow column to remaining row',
-	$conn->run( 'SELECT `sku` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_a ) )[0]['sku'],
+	$shadow_rows( $mid_post_a, 'sku' )[0]['sku'],
 	'SKU-MID-REMAINING'
 );
 
 // 6j-6. While Plugin::unavailable() is set, direct shadowed postmeta writes/deletes are refused so ready shadow rows never go stale.
 $unavail_prop = new \ReflectionProperty( Plugin::class, 'unavailable' );
-$unavail_prop->setValue( $plugin, 'Simulated storage upgrade in progress' );
+$plugin->refuse( 'Simulated storage upgrade in progress' );
 $mid_sku_b = (int) $wpdb->get_var(
 	$wpdb->prepare(
 		"SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id ASC LIMIT 1",
@@ -1432,7 +1314,7 @@ eq( 'wp_postmeta sp_sku remained untouched across unavailable() refusals', get_p
 eq( 'wp_postmeta sp_f06 was not added during unavailable()', metadata_exists( 'post', $mid_post_b, 'sp_f06' ), false );
 eq(
 	'shadow table sp_sku still matches wp_postmeta after unavailable() clears',
-	$conn->run( 'SELECT `sku`, `f06` FROM `' . $wpdb->prefix . 'sp__meta_wide_items` WHERE `post_id` = ?', array( $mid_post_b ) ),
+	$shadow_rows( $mid_post_b, 'sku', 'f06' ),
 	array(
 		array(
 			'sku' => 'SKU-MID-A2',
@@ -1603,16 +1485,8 @@ check(
 	var_export( $autoload_row, true )
 );
 PostMetaShadow::forget_cache();
-$ready_queries                   = array();
-$prev_observer                   = \SpacePress\Wp\Connection::$observer;
-\SpacePress\Wp\Connection::$observer = static function ( string $sql ) use ( &$ready_queries ): void {
-	$ready_queries[] = $sql;
-};
-try {
-	eq( 'is_ready() returns true after cache reset', $shadow->is_ready( 'wide_items' ), true );
-} finally {
-	\SpacePress\Wp\Connection::$observer = $prev_observer;
-}
+[$ready, , $ready_queries] = wpCaptureSql( static fn () => $shadow->is_ready( 'wide_items' ) );
+eq( 'is_ready() returns true after cache reset', $ready, true );
 eq( 'is_ready() runs zero Connection SQL queries (no information_schema probe)', $ready_queries, array() );
 
 finish( 'postmeta_shadow_test' );

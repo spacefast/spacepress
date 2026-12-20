@@ -26,7 +26,8 @@ export function installedFonts() {
       const result = await npm.resolveFont(options);
       if (!result) return result;
       const slug = options.familyName.toLowerCase().replaceAll(' ', '-');
-      const subsetOf = (path) => basename(path).match(new RegExp(`^${slug}-(.+)-\\d+-(?:normal|italic)\\.`))?.[1];
+      const pattern = new RegExp(`^${slug}-(.+)-\\d+-(?:normal|italic)\\.`);
+      const subsetOf = (path) => basename(path).match(pattern)?.[1];
       const fonts = [];
       for (const font of result.fonts) {
         const src = font.src.map((source) => 'url' in source && source.url.startsWith('file:') ? { ...source, url: fileURLToPath(source.url) } : source);

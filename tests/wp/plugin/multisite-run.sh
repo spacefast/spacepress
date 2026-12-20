@@ -8,10 +8,8 @@
 #   SP_WP_PROJECT=spacepress-wp-plugin-ms SP_WP_PORT=8907 tests/wp/plugin/multisite-run.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-repo="$(cd "$here/../../.." && pwd)"
+source "$here/../lane.sh"
 harness="$here/../harness.sh"
-target="${CARGO_TARGET_DIR:-$repo/target}"
-[[ $target == /* ]] || target="$repo/$target"
 first="$target/debug/spacepress"
 export SP_WP_PROJECT="${SP_WP_PROJECT:-spacepress-wp-plugin-ms}"
 export SP_WP_PORT="${SP_WP_PORT:-8907}"
@@ -24,12 +22,6 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
-fail() { echo "not ok: $*" >&2; exit 1; }
-ok() { echo "ok: $*"; }
-wp() { "$harness" wp "$@"; }
-json() { python3 -c 'import json,sys; v=json.load(sys.stdin)
-for k in sys.argv[1].split("."): v=v[int(k)] if isinstance(v,list) else v[k]
-print(v if not isinstance(v,(dict,list,bool)) and v is not None else json.dumps(v))' "$1"; }
 status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 export SP_CONFIG_DIR="$work/config"
 unset SP_TOKEN

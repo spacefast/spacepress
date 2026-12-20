@@ -1,6 +1,25 @@
 <?php
 declare(strict_types=1);
 require __DIR__ . '/harness.php';
+// Every file under $root that $keep lets through (directories included), by path relative to $root.
+$tree = static function ( string $root, callable $keep ): iterable {
+	$files = new RecursiveIteratorIterator(
+		new RecursiveCallbackFilterIterator(
+			new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS ),
+			static fn ( SplFileInfo $f ): bool => $keep( $f ),
+		)
+	);
+	foreach ( $files as $file ) {
+		yield substr( $file->getPathname(), strlen( $root ) + 1 ) => $file;
+	}
+};
+// The sources digest build.mjs writes: `<sha256>  <path>` lines, sorted by path.
+$digest = static function ( array $lines ): string {
+	ksort( $lines, SORT_STRING );
+
+	return hash( 'sha256', implode( '', array_map( static fn ( $path, $hash ) => "$hash  $path\n", array_keys( $lines ), $lines ) ) );
+};
+$notice = '/^(LICEN[CS]E|COPYING|NOTICE)(\\b|[.\\-_])/i';
 foreach ( array( 'SpacePress', 'identity' ) as $name ) {
 	$root = __DIR__ . '/../../runtime/' . $name;
 	if ( ! is_file( $root . '/composer.json' ) ) {
@@ -14,23 +33,15 @@ foreach ( array( 'SpacePress', 'identity' ) as $name ) {
 $apps = __DIR__ . '/../../runtime/identity/apps';
 if ( is_dir( $apps ) ) {
 	$lines = array();
-	$files = new RecursiveIteratorIterator(
-		new RecursiveCallbackFilterIterator(
-			new RecursiveDirectoryIterator( $apps, FilesystemIterator::SKIP_DOTS ),
-			static fn ( SplFileInfo $f ) => $f->getFilename() !== 'node_modules',
-		)
-	);
-	foreach ( $files as $file ) {
-		$lines[ substr( $file->getPathname(), strlen( $apps ) + 1 ) ] = hash_file( 'sha256', $file->getPathname() );
+	foreach ( $tree( $apps, static fn ( SplFileInfo $f ) => $f->getFilename() !== 'node_modules' ) as $rel => $file ) {
+		$lines[ $rel ] = hash_file( 'sha256', $file->getPathname() );
 	}
 	foreach ( array( 'components/buttonProps.ts', 'styles/admin-ui.css' ) as $source ) {
 		$path           = '../../../packages/admin-ui/src/' . $source;
 		$lines[ $path ] = hash_file( 'sha256', "$apps/$path" );
 	}
-	ksort( $lines, SORT_STRING );
-	$digest = hash( 'sha256', implode( '', array_map( static fn ( $path, $hash ) => "$hash  $path\n", array_keys( $lines ), $lines ) ) );
-	$built  = json_decode( file_get_contents( __DIR__ . '/../../runtime/identity/build/.manifest.json' ), true, 512, JSON_THROW_ON_ERROR );
-	eq( 'identity screens are built from the committed sources (cd runtime/identity/apps && node build.mjs)', $built['sources'], $digest );
+	$built = json_decode( file_get_contents( __DIR__ . '/../../runtime/identity/build/.manifest.json' ), true, 512, JSON_THROW_ON_ERROR );
+	eq( 'identity screens are built from the committed sources (cd runtime/identity/apps && node build.mjs)', $built['sources'], $digest( $lines ) );
 }
 // The admin screens' committed bundle must come from the committed sources (apps/build.mjs), and
 // its licence bundle must name every notice that lives in the workspace itself.
@@ -39,42 +50,26 @@ if ( is_dir( $adminApps ) ) {
 	$lines = array();
 	// Skips what the workspace's .gitignore skips (generated trees and files), as build.mjs does.
 	$generated = static fn ( string $name ) => in_array( $name, array( 'node_modules', '.tsout', 'build', '.build-meta.json' ), true ) || str_ends_with( $name, '.tsbuildinfo' );
-	$files     = new RecursiveIteratorIterator(
-		new RecursiveCallbackFilterIterator(
-			new RecursiveDirectoryIterator( $adminApps, FilesystemIterator::SKIP_DOTS ),
-			static fn ( SplFileInfo $f ) => ! $generated( $f->getFilename() ) && ! $f->isLink() && ( $f->isDir() || $f->isFile() ),
-		)
-	);
 	$notices   = array();
-	foreach ( $files as $file ) {
-		$rel           = substr( $file->getPathname(), strlen( $adminApps ) + 1 );
+	foreach ( $tree( $adminApps, static fn ( SplFileInfo $f ) => ! $generated( $f->getFilename() ) && ! $f->isLink() && ( $f->isDir() || $f->isFile() ) ) as $rel => $file ) {
 		$lines[ $rel ] = hash_file( 'sha256', $file->getPathname() );
 		$top           = strtok( $rel, '/' );
-		if ( in_array( $top, array( 'packages', 'routes', 'fields' ), true ) && preg_match( '/^(LICEN[CS]E|COPYING|NOTICE)(\\b|[.\\-_])/i', $file->getFilename() ) ) {
+		if ( in_array( $top, array( 'packages', 'routes', 'fields' ), true ) && preg_match( $notice, $file->getFilename() ) ) {
 			$notices[] = $rel;
 		}
 	}
 	$adminUi = __DIR__ . '/../../packages/admin-ui';
 	if ( is_dir( $adminUi ) ) {
 		$adminUiGenerated = static fn ( string $name ) => in_array( $name, array( 'node_modules', 'dist' ), true ) || str_ends_with( $name, '.tsbuildinfo' );
-		$adminUiFiles     = new RecursiveIteratorIterator(
-			new RecursiveCallbackFilterIterator(
-				new RecursiveDirectoryIterator( $adminUi, FilesystemIterator::SKIP_DOTS ),
-				static fn ( SplFileInfo $f ) => ! $adminUiGenerated( $f->getFilename() ) && ! $f->isLink() && ( $f->isDir() || $f->isFile() ),
-			)
-		);
-		foreach ( $adminUiFiles as $file ) {
-			$rel                                      = substr( $file->getPathname(), strlen( $adminUi ) + 1 );
+		foreach ( $tree( $adminUi, static fn ( SplFileInfo $f ) => ! $adminUiGenerated( $f->getFilename() ) && ! $f->isLink() && ( $f->isDir() || $f->isFile() ) ) as $rel => $file ) {
 			$lines[ '../../../packages/admin-ui/' . $rel ] = hash_file( 'sha256', $file->getPathname() );
-			if ( preg_match( '/^(LICEN[CS]E|COPYING|NOTICE)(\\b|[.\\-_])/i', $file->getFilename() ) ) {
+			if ( preg_match( $notice, $file->getFilename() ) ) {
 				$notices[] = 'packages/admin-ui/' . $rel;
 			}
 		}
 	}
-	ksort( $lines, SORT_STRING );
-	$digest = hash( 'sha256', implode( '', array_map( static fn ( $path, $hash ) => "$hash  $path\n", array_keys( $lines ), $lines ) ) );
-	$built  = json_decode( file_get_contents( __DIR__ . '/../../runtime/admin/build/.manifest.json' ), true, 512, JSON_THROW_ON_ERROR );
-	eq( 'admin screens are built from the committed sources (cd runtime/admin/apps && pnpm build)', $built['sources'], $digest );
+	$built = json_decode( file_get_contents( __DIR__ . '/../../runtime/admin/build/.manifest.json' ), true, 512, JSON_THROW_ON_ERROR );
+	eq( 'admin screens are built from the committed sources (cd runtime/admin/apps && pnpm build)', $built['sources'], $digest( $lines ) );
 	$bundle = file_get_contents( __DIR__ . '/../../runtime/admin/build/THIRD-PARTY-LICENSES.txt' );
 	sort( $notices );
 	eq( 'admin licence bundle names every workspace notice', array_values( array_filter( $notices, static fn ( $n ) => ! str_contains( $bundle, "\n$n\n" ) && ! str_starts_with( $bundle, "$n\n" ) ) ), array() );

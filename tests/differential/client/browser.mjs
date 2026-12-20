@@ -6,14 +6,11 @@
 // classes style the element, and that
 // reactive lists and conditionals re-render from their templates. Prints JSON.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import { checkDeferredIslands } from "./deferred-islands.mjs";
-import { chromiumPath } from "./chromium.mjs";
+import { launch, signIn } from "./chromium.mjs";
 
-const { chromium } = createRequire(import.meta.url)("playwright-core");
-const executablePath = chromiumPath();
 const [url] = process.argv.slice(2);
-const browser = await chromium.launch({ executablePath });
+const browser = await launch();
 try {
   const page = await browser.newPage();
   const warnings = [];
@@ -22,6 +19,8 @@ try {
   let expectRefusal = false;
   page.on("console", (m) => { if ((m.type() === "warning" || m.type() === "error") && !(expectRefusal && m.text().includes("422"))) warnings.push(m.text()); });
   page.on("pageerror", (e) => warnings.push(String(e)));
+  // A failed wait, with what the page logged so far.
+  const withWarnings = (e) => { throw new Error(`${e.message}\nwarnings: ${JSON.stringify(warnings)}`); };
   page.on("response", (r) => { if (r.status() >= 400 && !(r.status() === 422 && refusal(decodeURIComponent(r.url())))) warnings.push(`${r.status()} ${r.url()}`); });
   await page.addInitScript(() => {
     window.__mutations = [];
@@ -71,14 +70,17 @@ try {
   // The component's action runs as its WordPress Ability, at core's run route (pretty `/wp-json/…`
   // or `?rest_route=…`, as the site's REST root is).
   const ran = (u) => decodeURIComponent(u).includes("/wp-abilities/v1/abilities/");
+  // A run as its method, its route from `/wp-abilities/` on, and whether it carries the REST nonce.
+  const describeRun = (r) => `${r.method()} ${decodeURIComponent(r.url()).replace(/^.*?(\/wp-abilities\/)/, "$1").replace(/[?&].*$/, "")} ${r.headers()["x-wp-nonce"] ? "nonce" : "no nonce"}`;
   const abilityRuns = [];
   page.on("request", (r) => {
-    if (!ran(r.url())) return;
-    abilityRuns.push(`${r.method()} ${decodeURIComponent(r.url()).replace(/^.*?(\/wp-abilities\/)/, "$1").replace(/[?&].*$/, "")} ${r.headers()["x-wp-nonce"] ? "nonce" : "no nonce"}`);
+    if (ran(r.url())) abilityRuns.push(describeRun(r));
   });
   page.on("response", async (r) => { if (ran(r.url()) && r.request().method() === "POST") responses.push([r.status(), await r.text().catch(() => "")]); });
-  // One guest before the page renders, so the server's answer has a row in it: as a visitor, at the run route.
-  const seeded = await fetch(new URL("wp-json/wp-abilities/v1/abilities/clients/guestbook-create/run", url), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ input: { name: "Ada" } }) });
+  // A guestbook entry written as a visitor (straight to the API, no cookies), at the run route.
+  const addGuest = (name) => fetch(new URL("wp-json/wp-abilities/v1/abilities/clients/guestbook-create/run", url), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ input: { name } }) });
+  // One guest before the page renders, so the server's answer has a row in it.
+  const seeded = await addGuest("Ada");
   if (seeded.status !== 200) throw new Error(`seed: ${seeded.status} ${await seeded.text()}`);
   await page.goto(url, { waitUntil: "networkidle" });
   // The stores are loaded and hydrated once a click changes the DOM.
@@ -117,7 +119,7 @@ try {
   const relayText = (name) => page.textContent(`[data-wp-interactive='clients/Relay'] .relay-${name}`);
   await page.click("button.relay-run");
   await page.waitForFunction(() => document.querySelector(".relay-steps").textContent.endsWith("done"), null, { timeout: 15000 })
-    .catch((e) => { throw new Error(`${e.message}\nwarnings: ${JSON.stringify(warnings)}`); });
+    .catch(withWarnings);
   await page.click("button.relay-show");
   await page.waitForFunction(() => document.querySelector(".relay-shown").textContent !== "unseen", null, { timeout: 15000 });
   const relay = { total: await relayText("total"), steps: await relayText("steps"), shown: await relayText("shown") };
@@ -126,7 +128,7 @@ try {
   // `getContext()` runs with no scope; handlers call each other, sync and async.
   await page.click("button.later");
   await page.waitForFunction(() => document.querySelector("button.later").textContent.trim() !== "-", null, { timeout: 15000 })
-    .catch((e) => { throw new Error(`${e.message}\nwarnings: ${JSON.stringify(warnings)}`); });
+    .catch(withWarnings);
   const later = (await page.textContent("button.later")).trim();
   // A CSS module's renamed class, switched by state, styles the element from the linked stylesheet.
   const toggle = "[data-wp-interactive='clients/Toggle']";
@@ -181,9 +183,9 @@ try {
   const guests = () => page.$$eval("[data-wp-interactive='clients/Guestbook'] li.guest", (li) => li.map((x) => x.textContent));
   const liveBefore = await guests();
   const loadingAttr = await page.getAttribute("[data-wp-interactive='clients/Guestbook']", "data-loading");
-  const write = await fetch(new URL("wp-json/wp-abilities/v1/abilities/clients/guestbook-create/run", url), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ input: { name: "Grace" } }) });
+  const write = await addGuest("Grace");
   await page.waitForFunction(() => [...document.querySelectorAll("[data-wp-interactive='clients/Guestbook'] li.guest")].some((li) => li.textContent === "Grace"), null, { timeout: 45000 })
-    .catch((e) => { throw new Error(`${e.message}\nwarnings: ${JSON.stringify(warnings)}`); });
+    .catch(withWarnings);
   const liveAfter = await guests();
   // Signed in, the same page runs the action at its run route with the REST nonce the page prints (core lists abilities
   // to a signed-in user): its run route carries the REST nonce the page printed for the client.
@@ -191,15 +193,10 @@ try {
   const signedRuns = [];
   signedIn.on("pageerror", (e) => warnings.push(String(e)));
   signedIn.on("request", (r) => {
-    const u = decodeURIComponent(r.url());
-    if (u.includes("/wp-abilities/v1/abilities")) signedRuns.push(`${r.method()} ${u.replace(/^.*?(\/wp-abilities\/)/, "$1").replace(/[?&].*$/, "")} ${r.headers()["x-wp-nonce"] ? "nonce" : "no nonce"}`);
+    if (decodeURIComponent(r.url()).includes("/wp-abilities/v1/abilities")) signedRuns.push(describeRun(r));
   });
   await signedIn.goto(`${url}wp-login.php?redirect_to=${encodeURIComponent(url)}`);
-  // wp-login.php focuses and selects its username field 200 ms after it loads; fill after that.
-  await signedIn.waitForTimeout(300);
-  await signedIn.fill("#user_login", "admin");
-  await signedIn.fill("#user_pass", "spacepress-test-admin");
-  await Promise.all([signedIn.waitForNavigation(), signedIn.click("#wp-submit")]);
+  await signIn(signedIn);
   if (new URL(signedIn.url()).pathname !== new URL(url).pathname) await signedIn.goto(url, { waitUntil: "networkidle" });
   const signedBefore = await signedIn.textContent("[data-wp-interactive='clients/LikeButton']");
   await signedIn.click("[data-wp-interactive='clients/LikeButton']");

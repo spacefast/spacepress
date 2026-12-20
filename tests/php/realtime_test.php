@@ -29,14 +29,7 @@ $db = $wp->app()->db;
 $post = $db->insert( 'posts', array( 'title' => 'Before any publisher' ), true )[0];
 
 $sent     = array();
-$recorder = new class($sent) implements Publisher {
-	public function __construct( private array &$sent ) {
-	}
-
-	public function publish( array $notice ): void {
-		$this->sent[] = $notice;
-	}
-};
+$recorder = wpRecordingPublisher( $sent );
 check( 'no publisher: nothing is collected or delivered', ! Realtime::enabled() );
 Realtime::publish( $recorder );
 check( 'a registered publisher enables notices', Realtime::enabled() );
@@ -292,16 +285,7 @@ Realtime::publish(
 		}
 	}
 );
-Realtime::publish(
-	new class($after) implements Publisher {
-		public function __construct( private array &$after ) {
-		}
-
-		public function publish( array $notice ): void {
-			$this->after[] = $notice;
-		}
-	}
-);
+Realtime::publish( wpRecordingPublisher( $after ) );
 $row = $db->insert(
 	'comments',
 	array(

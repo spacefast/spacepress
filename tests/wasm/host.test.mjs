@@ -12,16 +12,36 @@ let exports;
 const module = await WebAssembly.instantiate(fs.readFileSync(path.join(target, 'wasm32-unknown-unknown/wasm/spacepress.wasm')), { host: hostFs(() => exports) });
 exports = module.instance.exports;
 
+/** Runs `fn` with a fresh temporary directory, removed afterwards. */
+function withTemp(prefix, fn) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  try { return fn(temp); } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+}
+
+/** The wasm `capture` matches the native capture written to `dir`, file by file. */
+function assertCaptureMatchesNative(capture, dir) {
+  for (const [key, file] of [['app', 'app.spacepress.json'], ['vendor', 'vendor.spacepress.json'], ['manifest', 'manifest.json']]) {
+    assert.equal(capture[key], fs.readFileSync(path.join(dir, file), 'utf8'), file);
+  }
+}
+
+/** sp_check passes on a config made of `lines`, and wasm32 memory stays under its ceiling. */
+function assertChecksUnderCeiling(lines) {
+  const result = call(exports, 'sp_check', {
+    project: '/project',
+    files: { 'spacepress.config.ts': lines.join('\n') + '\n' },
+  });
+  assert.deepEqual(result.check.diagnostics, []);
+  const mib = exports.memory.buffer.byteLength / (1024 * 1024);
+  assert.ok(mib < 256, `expected wasm32 memory < 256 MiB, got ${mib.toFixed(1)} MiB`);
+}
+
 test('host imports capture pantry byte for byte like native sources', () => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spacepress-wasm-sources-'));
-  try {
+  withTemp('spacepress-wasm-sources-', (temp) => {
     execFileSync(first, ['sources', 'examples/pantry', '--out', path.join(temp, 'native')]);
-    const capture = call(exports, 'sp_sources', { project: path.resolve('examples/pantry') });
-    for (const [key, file] of [['app', 'app.spacepress.json'], ['vendor', 'vendor.spacepress.json'], ['manifest', 'manifest.json']]) {
-      assert.equal(capture[key], fs.readFileSync(path.join(temp, 'native', file), 'utf8'));
-    }
+    assertCaptureMatchesNative(call(exports, 'sp_sources', { project: path.resolve('examples/pantry') }), path.join(temp, 'native'));
     assert.deepEqual(call(exports, 'sp_check', { project: path.resolve('examples/pantry') }).check.diagnostics, []);
-  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+  });
 });
 
 test('host capture gives npm imports an actionable stable diagnostic', () => {
@@ -44,8 +64,7 @@ test('wasm capture and check refuse a ledger still at sp/migrations/', () => {
 });
 
 test('wasm and native capture include the same synced Markdown files', () => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spacepress-wasm-sync-'));
-  try {
+  withTemp('spacepress-wasm-sync-', (temp) => {
     const project = path.join(temp, 'project');
     const files = {
       'spacepress.config.ts': "import { defineConfig, collection, f } from 'spacepress'; export const posts = collection({ title: f.text(), body: f.richText().optional() }, { title: 'title', content: 'body', sync: 'content/posts/*.md' }); export default defineConfig({});",
@@ -64,19 +83,16 @@ test('wasm and native capture include the same synced Markdown files', () => {
     assert.equal(memory.app, native);
     assert.equal(JSON.parse(disk.app).files['content/posts/hello.md'], files['content/posts/hello.md']);
     assert.equal(JSON.parse(disk.app).files['content/posts/ignored.txt'], undefined);
-  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+  });
 });
 
 test('wasm captures the full-site pages bundle byte for byte like native sources', () => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spacepress-wasm-pages-'));
-  try {
+  withTemp('spacepress-wasm-pages-', (temp) => {
     const project = path.join(temp, 'site');
     fs.cpSync(path.resolve('examples/full-site'), project, { recursive: true, filter: (source) => !source.split(path.sep).includes('.sp') });
     execFileSync(first, ['sources', project, '--out', path.join(temp, 'native')]);
     const capture = call(exports, 'sp_sources', { project });
-    for (const [key, file] of [['app', 'app.spacepress.json'], ['vendor', 'vendor.spacepress.json'], ['manifest', 'manifest.json']]) {
-      assert.equal(capture[key], fs.readFileSync(path.join(temp, 'native', file), 'utf8'), file);
-    }
+    assertCaptureMatchesNative(capture, path.join(temp, 'native'));
     const files = JSON.parse(capture.app).files;
     for (const name of ['sp/app/notes/[slug]/page.tsx', 'sp/app/notes/[slug]/note.module.css', 'sp/app/about/compass.svg', 'sp/components/CheerButton.tsx']) {
       assert.equal(typeof files[name], 'string', name);
@@ -90,7 +106,7 @@ test('wasm captures the full-site pages bundle byte for byte like native sources
       memory[name] = fs.readFileSync(file, 'utf8');
     }
     assert.equal(call(exports, 'sp_sources', { project: '/site', files: memory }).app, capture.app, 'an in-memory project captures the same bytes');
-  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+  });
 });
 
 test('wasm and native resolve build-time namespace members and refuse the same whole values', () => {
@@ -103,8 +119,7 @@ export default defineConfig({ name: 'ns' });
 `;
   const helper = 'export const shout = (value) => value.toUpperCase();\nexport const constants = { SEP: "/" };\n';
   for (const handler of ["[ns.shout('a'), ns.constants.SEP, tagged('x'), tagged.prefix]", 'Object.keys(ns)', '[tagged]']) {
-    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spacepress-wasm-namespace-'));
-    try {
+    withTemp('spacepress-wasm-namespace-', (temp) => {
       fs.writeFileSync(path.join(temp, 'spacepress.config.ts'), source(handler));
       fs.mkdirSync(path.join(temp, 'sp'));
       fs.writeFileSync(path.join(temp, 'sp/ns.mjs'), helper);
@@ -115,7 +130,7 @@ export default defineConfig({ name: 'ns' });
       const shape = (report) => report.diagnostics.map(({ code, message, help, location }) => ({ code, message, help, line: location?.line, column: location?.column }));
       assert.deepEqual(shape(wasm), shape(native), handler);
       assert.equal(native.diagnostics.length === 0, handler.startsWith('[ns.'), handler);
-    } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+    });
   }
 });
 
@@ -136,13 +151,7 @@ test('wasm check compiles 800 functions with 8 chained bare-identifier calls wel
     lines.push(`  total += fn${i}(n + ${i});`);
   }
   lines.push(`  return { total }; }); export default defineConfig({ name: 'wasm-chained' });`);
-  const result = call(exports, 'sp_check', {
-    project: '/project',
-    files: { 'spacepress.config.ts': lines.join('\n') + '\n' },
-  });
-  assert.deepEqual(result.check.diagnostics, []);
-  const mib = exports.memory.buffer.byteLength / (1024 * 1024);
-  assert.ok(mib < 256, `expected wasm32 memory < 256 MiB, got ${mib.toFixed(1)} MiB`);
+  assertChecksUnderCeiling(lines);
 });
 
 test('wasm check compiles 300 handlers sharing object helpers and classes well below the wasm32 memory ceiling', () => {
@@ -170,11 +179,5 @@ test('wasm check compiles 300 handlers sharing object helpers and classes well b
     );
   }
   lines.push(`export default defineConfig({ name: 'wasm-realistic' });`);
-  const result = call(exports, 'sp_check', {
-    project: '/project',
-    files: { 'spacepress.config.ts': lines.join('\n') + '\n' },
-  });
-  assert.deepEqual(result.check.diagnostics, []);
-  const mib = exports.memory.buffer.byteLength / (1024 * 1024);
-  assert.ok(mib < 256, `expected wasm32 memory < 256 MiB, got ${mib.toFixed(1)} MiB`);
+  assertChecksUnderCeiling(lines);
 });

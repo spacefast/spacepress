@@ -28,67 +28,72 @@ $site->startServer();
 $url = $site->url();
 
 function fetch( string $url, string $method = 'GET', array $headers = array(), ?string $body = null ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_CUSTOMREQUEST  => $method,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_POSTFIELDS     => $body,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$text = (string) curl_exec( $ch );
+	return wpHttp( $url, $method, $headers, $body ?? '' );
+}
+
+/** $html parsed once: every helper below reads the same page through one DOMXPath. */
+function xpath( string $html ): DOMXPath {
+	static $parsed = array();
+	if ( ! isset( $parsed[ $html ] ) ) {
+		$doc = new DOMDocument();
+		$doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING );
+		$parsed[ $html ] = new DOMXPath( $doc );
+	}
+	return $parsed[ $html ];
+}
+
+/** A form's action, method and fields (hidden ones with values). */
+function fields( DOMXPath $x, DOMElement $form, ?string $method = null ): array {
+	$fields = array();
+	foreach ( $x->query( './/input', $form ) as $input ) {
+		$fields[] = array( $input->getAttribute( 'name' ), $input->getAttribute( 'type' ), $input->getAttribute( 'value' ) );
+	}
 	return array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'headers' => $out,
-		'body'    => $text,
+		'action' => $form->getAttribute( 'action' ),
+		'method' => $method ?? $form->getAttribute( 'method' ),
+		'fields' => $fields,
 	);
 }
 
 /** The form with class $class on $html: its action, method and fields (hidden ones with values). */
 function form( string $html, string $class ): array {
-	$doc = new DOMDocument();
-	$doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING );
-	foreach ( $doc->getElementsByTagName( 'form' ) as $form ) {
-		if ( $form->getAttribute( 'class' ) !== $class ) {
-			continue;
+	$x = xpath( $html );
+	foreach ( $x->query( '//form' ) as $form ) {
+		if ( $form->getAttribute( 'class' ) === $class ) {
+			return fields( $x, $form );
 		}
-		$fields = array();
-		foreach ( $form->getElementsByTagName( 'input' ) as $input ) {
-			$fields[] = array( $input->getAttribute( 'name' ), $input->getAttribute( 'type' ), $input->getAttribute( 'value' ) );
-		}
-		return array(
-			'action' => $form->getAttribute( 'action' ),
-			'method' => $form->getAttribute( 'method' ),
-			'fields' => $fields,
-		);
 	}
 	throw new RuntimeException( "no form .$class" );
 }
 
+/** The value of the first field named $name on $form, or null. */
+function value( array $form, string $name ): ?string {
+	foreach ( $form['fields'] as [$n, , $v] ) {
+		if ( $n === $name ) {
+			return $v;
+		}
+	}
+	return null;
+}
+
 /** The text of the first element with class $class, or null. */
 function text( string $html, string $class ): ?string {
-	$doc = new DOMDocument();
-	$doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING );
-	foreach ( ( new DOMXPath( $doc ) )->query( "//*[@class='$class']" ) as $node ) {
+	foreach ( xpath( $html )->query( "//*[@class='$class']" ) as $node ) {
 		return trim( $node->textContent );
 	}
 	return null;
 }
 
+/** Where a 303 went, path and query, with its flash id written as `ID`. */
+function flashed( ?string $location ): string {
+	return (string) preg_replace( '/_flash=[0-9a-f]{12}/', '_flash=ID', (string) parse_url( (string) $location, PHP_URL_PATH ) . '?' . parse_url( (string) $location, PHP_URL_QUERY ) );
+}
+
 /**
  * Submits $form as a browser does: its hidden fields, then $values, form-encoded, to its action.
- * Follows the 303 with the cookie it set, as the browser does, and returns both responses.
+ * $values is a map of names to values, or a list of [name, value] pairs when a name repeats. Follows
+ * the 303 with the cookie it set, added to the caller's own Cookie header as the browser does, and
+ * returns both responses.
  */
 function submit( array $form, array $values, array $headers = array() ): array {
 	$pairs = array();
@@ -97,13 +102,16 @@ function submit( array $form, array $values, array $headers = array() ): array {
 			$pairs[] = rawurlencode( $name ) . '=' . rawurlencode( $value );
 		}
 	}
-	foreach ( $values as $name => $value ) {
-		$pairs[] = rawurlencode( $name ) . '=' . rawurlencode( (string) $value );
+	foreach ( array_is_list( $values ) ? $values : array_map( null, array_keys( $values ), $values ) as [$name, $value] ) {
+		$pairs[] = rawurlencode( (string) $name ) . '=' . rawurlencode( (string) $value );
 	}
 	$post     = fetch( $form['action'], 'POST', array( ...$headers, 'Content-Type: application/x-www-form-urlencoded' ), implode( '&', $pairs ) );
 	$location = $post['headers']['location'][0] ?? null;
 	$cookie   = explode( ';', $post['headers']['set-cookie'][0] ?? '' )[0];
-	$back     = null === $location ? null : fetch( $location, headers: array( ...$headers, ...( '' === $cookie ? array() : array( "Cookie: $cookie" ) ) ) );
+	$cookies  = array_filter( array_map( static fn ( string $h ): ?string => stripos( $h, 'Cookie:' ) === 0 ? trim( substr( $h, 7 ) ) : null, $headers ) );
+	$others   = array_filter( $headers, static fn ( string $h ): bool => stripos( $h, 'Cookie:' ) !== 0 );
+	$sent     = implode( '; ', array_filter( array( ...$cookies, $cookie ) ) );
+	$back     = null === $location ? null : fetch( $location, headers: array( ...$others, ...( '' === $sent ? array() : array( "Cookie: $sent" ) ) ) );
 
 	return array(
 		'post'     => $post,
@@ -128,8 +136,8 @@ if ( '' !== $base ) {
 		)
 	);
 	$sub  = array(
-		'return'   => array_values( array_filter( $join['fields'], static fn ( $f ) => '_sp_return' === $f[0] ) )[0][2] ?? null,
-		'location' => preg_replace( '/_flash=[0-9a-f]{12}/', '_flash=ID', (string) parse_url( (string) $ok['location'], PHP_URL_PATH ) . '?' . parse_url( (string) $ok['location'], PHP_URL_QUERY ) ),
+		'return'   => value( $join, '_sp_return' ),
+		'location' => flashed( $ok['location'] ),
 		'back'     => array( $ok['back']['status'] ?? null, text( $ok['back']['body'] ?? '', 'done' ) ),
 	);
 	echo json_encode( $sub, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
@@ -157,7 +165,7 @@ $ok             = submit(
 );
 $out['success'] = array(
 	'status'         => $ok['post']['status'],
-	'location'       => preg_replace( '/_flash=[0-9a-f]{12}/', '_flash=ID', (string) parse_url( (string) $ok['location'], PHP_URL_PATH ) . '?' . parse_url( (string) $ok['location'], PHP_URL_QUERY ) ),
+	'location'       => flashed( $ok['location'] ),
 	'cookie flags'   => array_slice( array_map( 'trim', explode( ';', $ok['post']['headers']['set-cookie'][0] ?? '' ) ), 1 ),
 	'done'           => text( $ok['back']['body'], 'done' ),
 	'back cache'     => $ok['back']['headers']['cache-control'][0] ?? null,
@@ -187,20 +195,19 @@ $bad            = submit(
 		'seats' => '2',
 	)
 );
+$refilled       = form( $bad['back']['body'], 'subscribe' );
 $out['invalid'] = array(
 	'status'         => $bad['post']['status'],
 	'error'          => text( $bad['back']['body'], 'error' ),
 	'field'          => text( $bad['back']['body'], 'field-error' ),
-	'refilled'       => form( $bad['back']['body'], 'subscribe' )['fields'][0][2] ?? null,
-	'seats refilled' => array_values( array_filter( form( $bad['back']['body'], 'subscribe' )['fields'], static fn ( $f ) => 'seats' === $f[0] ) )[0][2] ?? null,
+	'refilled'       => $refilled['fields'][0][2] ?? null,
+	'seats refilled' => value( $refilled, 'seats' ),
 );
 // Each named field of the form gets the last submit's state by itself: the error marks the field it
 // names, a field the page doesn't fill is refilled, a checked box stays checked, and the form says
 // how its last submit went. After a success the form starts over.
 $state              = static function ( array $back ): array {
-	$doc = new DOMDocument();
-	$doc->loadHTML( $back['body'], LIBXML_NOERROR | LIBXML_NOWARNING );
-	$xpath = new DOMXPath( $doc );
+	$xpath = xpath( $back['body'] );
 	$form  = $xpath->query( "//form[@class='subscribe']" )->item( 0 );
 	$attr  = static fn ( string $name, string $attribute ): ?string => ( $n = $xpath->query( ".//*[@name='$name']", $form )->item( 0 ) ) !== null && $n->hasAttribute( $attribute ) ? $n->getAttribute( $attribute ) : null;
 
@@ -249,10 +256,11 @@ $secret          = submit(
 		'password' => 'hunter2',
 	)
 );
+$secretForm      = form( $secret['back']['body'], 'subscribe' );
 $out['password'] = array(
 	text( $secret['back']['body'], 'error' ),
-	array_values( array_filter( form( $secret['back']['body'], 'subscribe' )['fields'], static fn ( $f ) => 'password' === $f[0] ) )[0][2] ?? null,
-	form( $secret['back']['body'], 'subscribe' )['fields'][0][2] ?? null,
+	value( $secretForm, 'password' ),
+	$secretForm['fields'][0][2] ?? null,
 );
 // The handler's own HttpError, and a number that isn't one.
 $out['handler error'] = text(
@@ -326,27 +334,21 @@ $denied            = submit( $members, array( 'name' => 'Ann' ) );
 $out['signed out'] = array( text( $denied['back']['body'], 'member-error' ), text( $denied['back']['body'], 'member' ) );
 
 // Signed in: the page carries the REST nonce (and isn't shared), the action runs as the user.
-$id      = $site->userId( 'reader' );
-$expires = time() + 3600;
-$token   = WP_Session_Tokens::get_instance( $id )->create( $expires );
-$logged  = wp_generate_auth_cookie( $id, $expires, 'logged_in', $token );
-$session = array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $logged ) );
+$session = array( 'Cookie: ' . $site->loginCookie( 'reader' ) );
 $mine    = fetch( "$url/", headers: $session );
 $members = form( $mine['body'], 'members' );
-$signed  = submit( $members, array( 'name' => 'Ann' ), $session );
 // The browser sends both cookies on the way back.
-$back             = fetch( (string) $signed['location'], headers: array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $logged ) . '; ' . $signed['cookie'] ) );
+$signed           = submit( $members, array( 'name' => 'Ann' ), $session );
 $out['signed in'] = array(
 	'nonce'      => in_array( '_wpnonce', array_column( $members['fields'], 0 ), true ),
 	'page cache' => $mine['headers']['cache-control'][0] ?? null,
-	'member'     => text( $back['body'], 'member' ),
-	'user'       => $id,
+	'member'     => text( $signed['back']['body'], 'member' ),
+	'user'       => $site->userId( 'reader' ),
 );
 // Without the nonce a signed-in cookie isn't the user: the action runs signed out and is refused.
 $members['fields'] = array_values( array_filter( $members['fields'], static fn ( $f ) => '_wpnonce' !== $f[0] ) );
 $nn                = submit( $members, array( 'name' => 'Ann' ), $session );
-$nnBack            = fetch( (string) $nn['location'], headers: array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $logged ) . '; ' . $nn['cookie'] ) );
-$out['no nonce']   = array( $nn['post']['status'], text( $nnBack['body'], 'member-error' ), text( $nnBack['body'], 'member' ) );
+$out['no nonce']   = array( $nn['post']['status'], text( $nn['back']['body'], 'member-error' ), text( $nn['back']['body'], 'member' ) );
 
 // One form per row for one action (/rows): a refused submit's state comes back on the row that
 // posted only, its checked boxes and radio choice included; the other rows show what is stored.
@@ -356,9 +358,7 @@ foreach ( array( 'Ann', 'Bo', 'Cy' ) as $n ) {
 }
 $rows     = fetch( "$url/rows/" );
 $rowState = static function ( string $html ): array {
-	$doc = new DOMDocument();
-	$doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING );
-	$xpath = new DOMXPath( $doc );
+	$xpath = xpath( $html );
 	$out   = array();
 	foreach ( $xpath->query( "//form[starts-with(@class, 'row ')]" ) as $form ) {
 		$one   = static fn ( string $q ): ?DOMElement => $xpath->query( $q, $form )->item( 0 );
@@ -374,22 +374,8 @@ $rowState = static function ( string $html ): array {
 
 	return $out;
 };
-$second   = ( static function ( string $html ): array {
-	$doc = new DOMDocument();
-	$doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING );
-	$xpath  = new DOMXPath( $doc );
-	$form   = $xpath->query( "//form[starts-with(@class, 'row ')]" )->item( 1 );
-	$fields = array();
-	foreach ( $xpath->query( './/input', $form ) as $input ) {
-		$fields[] = array( $input->getAttribute( 'name' ), $input->getAttribute( 'type' ), $input->getAttribute( 'value' ) );
-	}
-
-	return array(
-		'action' => $form->getAttribute( 'action' ),
-		'method' => 'post',
-		'fields' => $fields,
-	);
-} )( $rows['body'] );
+$rowsDom  = xpath( $rows['body'] );
+$second   = fields( $rowsDom, $rowsDom->query( "//form[starts-with(@class, 'row ')]" )->item( 1 ), 'post' );
 // Two boxes of one name: the body sends both, as a browser does.
 $second['fields'] = array_values( array_filter( $second['fields'], static fn ( $f ) => 'hidden' === $f[1] ) );
 $refused          = submit(
@@ -400,12 +386,7 @@ $refused          = submit(
 		'size' => 's',
 	)
 );
-$pairs            = array();
-foreach ( $second['fields'] as [$n, , $v] ) {
-	$pairs[] = rawurlencode( $n ) . '=' . rawurlencode( $v );
-}
-$both        = fetch( $second['action'], 'POST', array( 'Content-Type: application/x-www-form-urlencoded' ), implode( '&', array( ...$pairs, 'name=x', 'tags=red', 'tags=blue', 'size=s' ) ) );
-$bothBack    = fetch( (string) ( $both['headers']['location'][0] ?? '' ), headers: array( 'Cookie: ' . explode( ';', $both['headers']['set-cookie'][0] ?? '' )[0] ) );
+$both        = submit( $second, array( array( 'name', 'x' ), array( 'tags', 'red' ), array( 'tags', 'blue' ), array( 'size', 's' ) ) );
 $renamed     = submit(
 	$second,
 	array(
@@ -416,7 +397,7 @@ $renamed     = submit(
 $out['rows'] = array(
 	'initial'   => $rowState( $rows['body'] ),
 	'refused'   => $rowState( $refused['back']['body'] ),
-	'two boxes' => $rowState( $bothBack['body'] )[1]['tags'] ?? null,
+	'two boxes' => $rowState( $both['back']['body'] ?? '' )[1]['tags'] ?? null,
 	'messages'  => array( text( $refused['back']['body'], 'rename-error' ), text( $renamed['back']['body'], 'rename-error' ) ),
 	'renamed'   => array( text( $renamed['back']['body'], 'renamed' ), $rowState( $renamed['back']['body'] ) ),
 );

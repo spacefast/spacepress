@@ -9,6 +9,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod common;
+
 fn spacepress() -> Command {
     Command::new(env!("CARGO_BIN_EXE_spacepress"))
 }
@@ -18,24 +20,19 @@ fn root() -> PathBuf {
 }
 
 fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        // Another build's output and downloads: never part of the source.
-        if matches!(
-            name.to_str(),
-            Some(".sp" | ".build" | ".showcase" | ".wp-plugins.build.lock" | "node_modules" | "dist")
-        ) {
-            continue;
-        }
-        let target = to.join(&name);
-        if entry.file_type().unwrap().is_dir() {
-            copy(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
+    // Another build's output and downloads are never part of the source.
+    common::copy_tree(
+        from,
+        to,
+        &[
+            ".sp",
+            ".build",
+            ".showcase",
+            ".wp-plugins.build.lock",
+            "node_modules",
+            "dist",
+        ],
+    );
 }
 
 fn run(command: &mut Command) -> Vec<u8> {
@@ -49,49 +46,52 @@ fn run(command: &mut Command) -> Vec<u8> {
     out.stdout
 }
 
-/// A copy of `source` (or the added shop, for "shop") built in `work`, and its seed records compiled when `seeded`.
-fn build(work: &Path, source: &str, seeded: bool) -> (PathBuf, Option<PathBuf>) {
-    let project = work.join("project");
-    if source == "shop" {
-        // The shop is what `spacepress add shop` writes into an empty project.
-        std::fs::create_dir_all(&project).unwrap();
-        std::fs::write(
-            project.join("spacepress.config.ts"),
-            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"shop\" });\n",
+/// The shop is what `spacepress add shop` writes into an empty project.
+fn add_shop(_work: &Path, project: &Path) {
+    std::fs::create_dir_all(project).unwrap();
+    std::fs::write(
+        project.join("spacepress.config.ts"),
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"shop\" });\n",
+    )
+    .unwrap();
+    run(spacepress().arg("add").arg("shop").arg(project));
+}
+
+/// www/, with what its build reads from outside it.
+fn prepare_www(work: &Path, project: &Path) {
+    copy(&root().join("www"), project);
+    // www depends on `file:../packages/docs`, which the copy leaves behind with node_modules.
+    copy(
+        &root().join("packages/docs"),
+        &project.join("node_modules/@spacepress/docs"),
+    );
+    // The guide's pages import the text of www/examples/ from a generated module, and the docs
+    // route the Markdown of each doc from another (sp/data/doc-sources.ts), both written by the build.
+    // The AI-assets script reads the release version through scripts/release/version.mjs, which
+    // checks Cargo.toml against the two npm packages: the copy keeps them where it looks.
+    copy(&root().join("scripts/release"), &work.join("scripts/release"));
+    std::fs::copy(root().join("Cargo.toml"), work.join("Cargo.toml")).unwrap();
+    for package in ["packages/cli", "packages/create-spacepress"] {
+        std::fs::create_dir_all(work.join(package)).unwrap();
+        std::fs::copy(
+            root().join(package).join("package.json"),
+            work.join(package).join("package.json"),
         )
         .unwrap();
-        run(spacepress().arg("add").arg("shop").arg(&project));
-    } else {
-        copy(&root().join(source), &project);
     }
-    if source == "www" {
-        // www depends on `file:../packages/docs`, which the copy leaves behind with node_modules.
-        copy(
-            &root().join("packages/docs"),
-            &project.join("node_modules/@spacepress/docs"),
-        );
-        // The guide's pages import the text of www/examples/ from a generated module, and the docs
-        // route the Markdown of each doc from another (sp/data/doc-sources.ts), both written by the build.
-        // The AI-assets script reads the release version through scripts/release/version.mjs, which
-        // checks Cargo.toml against the two npm packages: the copy keeps them where it looks.
-        copy(&root().join("scripts/release"), &work.join("scripts/release"));
-        std::fs::copy(root().join("Cargo.toml"), work.join("Cargo.toml")).unwrap();
-        for package in ["packages/cli", "packages/create-spacepress"] {
-            std::fs::create_dir_all(work.join(package)).unwrap();
-            std::fs::copy(
-                root().join(package).join("package.json"),
-                work.join(package).join("package.json"),
-            )
-            .unwrap();
-        }
-        let starter = "packages/create-spacepress/template/sp";
-        copy(&root().join(starter), &work.join(starter));
-        run(Command::new("node").arg(project.join("scripts/sources.mjs")));
-        run(Command::new("node")
-            .args(["--input-type=module", "-e"])
-            .arg("import { generateAiAssets } from './scripts/generate-ai-assets.mjs'; generateAiAssets();")
-            .current_dir(&project));
-    }
+    let starter = "packages/create-spacepress/template/sp";
+    copy(&root().join(starter), &work.join(starter));
+    run(Command::new("node").arg(project.join("scripts/sources.mjs")));
+    run(Command::new("node")
+        .args(["--input-type=module", "-e"])
+        .arg("import { generateAiAssets } from './scripts/generate-ai-assets.mjs'; generateAiAssets();")
+        .current_dir(project));
+}
+
+/// The project `prepare` writes into `work/project`, built in `work`, and its seed records compiled when `seeded`.
+fn build(work: &Path, seeded: bool, prepare: impl FnOnce(&Path, &Path)) -> (PathBuf, Option<PathBuf>) {
+    let project = work.join("project");
+    prepare(work, &project);
     run(spacepress().arg("build").arg(&project).arg("--quiet"));
     let seed = seeded.then(|| {
         let (sources, compiled) = (work.join("sources"), work.join("compiled"));
@@ -160,7 +160,9 @@ fn same_for_everyone(app: &str, report: &serde_json::Value, route: &str) {
 fn drive_store_reads_stay_within_budget() {
     let work = tempfile::tempdir().unwrap();
     // The drive store seeds its Markdown drives into WooCommerce on install, so no seed is passed.
-    let (content, _) = build(work.path(), "examples/drive-store", false);
+    let (content, _) = build(work.path(), false, |_, project| {
+        copy(&root().join("examples/drive-store"), project)
+    });
     let report = measure("drive-store", &content, None);
     // The drives are native Woo products, so like the shop each request also runs WooCommerce's
     // own statements. Measured anonymously: the catalog is 4 through $wpdb and 1 of SpacePress's
@@ -187,7 +189,7 @@ fn drive_store_reads_stay_within_budget() {
 #[test]
 fn website_reads_stay_within_budget() {
     let work = tempfile::tempdir().unwrap();
-    let (content, seed) = build(work.path(), "www", true);
+    let (content, seed) = build(work.path(), true, prepare_www);
     let report = measure("www", &content, seed.as_deref());
     // A doc page is two statements: the doc, and the navigation tree's rows (one read for the
     // sidebar and the pager). It was 4 (5 signed in), and its sidebar asked the object cache for
@@ -214,7 +216,7 @@ fn website_reads_stay_within_budget() {
 #[test]
 fn shop_reads_stay_within_budget() {
     let work = tempfile::tempdir().unwrap();
-    let (content, _) = build(work.path(), "shop", false);
+    let (content, _) = build(work.path(), false, add_shop);
     // Of the catalog's 9 statements, 4 are the page's own (the count, the products, their
     // categories and their tags) and 5 are WooCommerce's on every request: three Action Scheduler
     // lookups for its variation-gallery migration, `ID IN (-1)` from its cache helper, and its
@@ -223,7 +225,12 @@ fn shop_reads_stay_within_budget() {
     // With no persistent cache, Woo's cart, checkout and my-account page ids are read with the other
     // three of its page ids in one statement (Module::shopperPageIds, before Woo's own priming in
     // WC_Cache_Helper::prevent_caching): 3 fewer than when each was read on its own.
-    let report = measure("shop", &content, None);
+    // Each measurement boots its own site, so the two run side by side.
+    let (report, report24) = std::thread::scope(|s| {
+        let shop = s.spawn(|| measure("shop", &content, None));
+        let shop24 = s.spawn(|| measure("shop-24", &content, None));
+        (shop.join().unwrap(), shop24.join().unwrap())
+    });
     hold(
         "shop",
         &report,
@@ -237,10 +244,9 @@ fn shop_reads_stay_within_budget() {
     // A full page of 24 products: with no persistent cache, the posts, terms and meta of the page
     // are read together (100 statements; one product at a time it was 125), and with one, each
     // group is asked for once (171 round trips; it was 236).
-    let report = measure("shop-24", &content, None);
     hold(
         "shop (24 products)",
-        &report,
+        &report24,
         &[
             ("catalog/anonymous", 9, 100, 171),
             ("catalog/signed-in", 11, 105, 176),

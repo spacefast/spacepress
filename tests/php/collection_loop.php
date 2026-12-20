@@ -276,70 +276,26 @@ $site->startServer();
 $url = $site->url();
 
 function fetch( string $url, array $headers = array(), string $method = 'GET' ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-			CURLOPT_NOBODY         => 'HEAD' === $method,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$body = (string) curl_exec( $ch );
-	return array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'headers' => $out,
-		'body'    => $body,
-	);
+	return wpHttp( $url, $method, $headers );
 }
 
 /** A Live region's refresh, as the browser asks for it: the `<h2>`/`<h4>` texts of the region at `$target`. */
 function live( string $url, string $target, string $region ): mixed {
-	$ch = curl_init( "$url/wp-json/spacepress/v1/_live" );
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-			CURLOPT_HTTPHEADER     => array( 'Content-Type: application/json' ),
-			CURLOPT_POSTFIELDS     => json_encode(
-				array(
-					'queries' => array(
-						array(
-							'op'   => 'page',
-							'args' => array(
-								'url'    => $target,
-								'region' => $region,
-							),
-						),
-					),
-				)
-			),
-		)
+	$query     = array(
+		'op'   => 'page',
+		'args' => array(
+			'url'    => $target,
+			'region' => $region,
+		),
 	);
-	$refreshed = json_decode( (string) curl_exec( $ch ), true )['data']['results'][0] ?? array();
+	$refreshed = json_decode( wpHttp( "$url/wp-json/spacepress/v1/_live", 'POST', array( 'Content-Type: application/json' ), json_encode( array( 'queries' => array( $query ) ) ) )['body'], true )['data']['results'][0] ?? array();
 
 	return isset( $refreshed['data']['html'] ) && preg_match_all( '#<h[24]>([^<]*)</h[24]>#', $refreshed['data']['html'], $m ) ? $m[1] : $refreshed;
 }
 
-function x( string $html ): DOMXPath {
-	$doc = new DOMDocument();
-	$doc->loadHTML( '<?xml encoding="utf-8"?>' . $html, LIBXML_NOERROR | LIBXML_NOWARNING );
-	return new DOMXPath( $doc );
-}
-
 /** What a page with loops shows: each loop's items, WordPress's own loop markup around them, pagination, feed links. */
 function seen( array $r, string $base ): array {
-	$x     = x( $r['body'] );
+	$x     = htmlXPath( $r['body'] );
 	$path  = static fn ( string $href ): string => str_replace( $base, '', $href );
 	$texts = static fn ( string $q ): array => array_map( static fn ( $n ) => trim( $n->textContent ), iterator_to_array( $x->query( $q ) ) );
 	$loop  = "//div[contains(@class,'spacepress-collection-loop')]";
@@ -431,7 +387,7 @@ $out['empty tag']   = seen( fetch( "$url/whats-new/tags/unused/" ), $url );
 $out['missing tag'] = fetch( "$url/whats-new/tags/nope/" )['status'];
 // A plugin that adds the embargoed post to the loop's query: the loop still shows the kind's read.
 $widened        = fetch( "$url/whats-new/", array( "X-Test-Widen: $echo" ) );
-$out['widened'] = array( seen( $widened, $url )['titles'], count( iterator_to_array( x( $widened['body'] )->query( "//li[contains(@class,'wp-block-post')]" ) ) ), str_contains( $widened['body'], "post-$echo" ) );
+$out['widened'] = array( seen( $widened, $url )['titles'], count( iterator_to_array( htmlXPath( $widened['body'] )->query( "//li[contains(@class,'wp-block-post')]" ) ) ), str_contains( $widened['body'], "post-$echo" ) );
 // A plugin that changes the loop's limit and offset: the loop still shows the page the kind's read selected.
 // The first leaves the loop's query as it was (it finds both posts); the second cuts what the query
 // finds to one, and the other is read by its id.
@@ -446,12 +402,12 @@ $out['dropped'] = array(
 // them up for the main query's post once after each of the page's three loops, and nothing else does.
 $out['top level'] = seen( fetch( "$url/whats-new/tags/cli/" ), $url )['main'];
 // A theme that asks for the wrapper's classes of a post the loop doesn't hold gets that post's terms.
-$other                = x( fetch( "$url/whats-new/", array( "X-Test-Other: $alpha" ) )['body'] )->evaluate( 'string((//i[@class="theme-classes"])[1]/@data-other)' );
+$other                = htmlXPath( fetch( "$url/whats-new/", array( "X-Test-Other: $alpha" ) )['body'] )->evaluate( 'string((//i[@class="theme-classes"])[1]/@data-other)' );
 $out['other classes'] = array_values( array_intersect( explode( ' ', $other ), array( 'wp-block-post', "post-$alpha", 'sp_tags-cli' ) ) );
 $out['other classes'] = str_replace( (string) $alpha, 'N', $out['other classes'] );
 // A loop inside another loop's item: WordPress still wraps each outer item as its own post, and the
 // template tags are on that post again once the inner loop has ended.
-$nested        = x( fetch( "$url/nested/" )['body'] );
+$nested        = htmlXPath( fetch( "$url/nested/" )['body'] );
 $out['nested'] = array_map(
 	static fn ( $li ) => array(
 		trim( $nested->query( './/h2', $li )->item( 0 )->textContent ?? '' ),
@@ -466,7 +422,8 @@ $out['nested'] = array_map(
 $out['hidden term'] = fetch( "$url/whats-new/teams/core/" )['status'];
 // An item that stops the render: the app's 404, which links no feed and leaves no block context.
 $broken        = fetch( "$url/broken/" );
-$out['broken'] = array( $broken['status'], seen( $broken, $url )['feeds'], seen( $broken, $url )['context'] );
+$brokenSeen    = seen( $broken, $url );
+$out['broken'] = array( $broken['status'], $brokenSeen['feeds'], $brokenSeen['context'] );
 // An explicit `where`, as `db.changes.list()` takes it.
 $out['where'] = seen( fetch( "$url/cli/" ), $url );
 // An item's page links its kind's feed; a page with no loop and no kind links only WordPress's posts feed.
@@ -476,17 +433,9 @@ $out['item'] = array( $item['status'], $item['body'], $item['feeds'] );
 $out['home'] = seen( fetch( "$url/" ), $url );
 
 // A signed-in editor: the embargoed item, the draft and the editors' field, never shared.
-$id            = $site->userId( 'chief' );
-$expires       = time() + 3600;
-$token         = WP_Session_Tokens::get_instance( $id )->create( $expires );
-$signed_in     = wp_generate_auth_cookie( $id, $expires, 'logged_in', $token );
-$editor        = array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $signed_in ) );
-// The REST nonce of that session, as a browser holds it after signing in.
-$_COOKIE[ LOGGED_IN_COOKIE ] = $signed_in;
-wp_set_current_user( $id );
-$nonce = 'X-WP-Nonce: ' . wp_create_nonce( 'wp_rest' );
-wp_set_current_user( 0 );
-unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
+$id               = $site->userId( 'chief' );
+[$cookie, $nonce] = $site->browserSession( 'chief' );
+$editor           = array( $cookie );
 $out['editor']          = seen( fetch( "$url/whats-new/", $editor ), $url );
 $out['editor page two'] = seen( fetch( "$url/whats-new/?page=2", $editor ), $url );
 $out['editor teams']    = seen( fetch( "$url/cli/", $editor ), $url )['teams'];
@@ -630,7 +579,7 @@ foreach ( array( 'collect', 'front', 'shortcut' ) as $mode ) {
 	if ( 'front' === $mode ) {
 		$headers[] = 'X-Test-Front: 1';
 	}
-	$page = x( fetch( "$url/whats-new/areas/runtime/feed/", $headers )['body'] );
+	$page = htmlXPath( fetch( "$url/whats-new/areas/runtime/feed/", $headers )['body'] );
 	foreach ( array( 'parent', 'child' ) as $which ) {
 		$href = $page->evaluate( "string(//a[@id='$which-feed']/@href)" );
 		$doc  = str_starts_with( $href, "$url/" ) ? feed( fetch( $href ), $url ) : array();
@@ -1201,16 +1150,19 @@ foreach ( array( 'sp_areas' => $leaf_id, 'sp_tags' => $tag_id ) as $taxonomy => 
 // before the loop can recover missing posts by id, as well as the final order.
 wp_set_current_user( 1 );
 $archive = $tag( 'Archive' );
-foreach ( range( 127, 1 ) as $position ) {
-	$change(
-		array(
+$db->insert(
+	'changes',
+	array_map(
+		static fn ( int $position ): array => array(
 			'title'    => "Entry $position",
 			'date'     => '2026-12-06',
 			'position' => $position,
 			'tags'     => array( $archive ),
-		)
-	);
-}
+			'status'   => 'published',
+		),
+		range( 127, 1 )
+	)
+);
 wp_set_current_user( 0 );
 $large                = seen( fetch( "$url/whats-new/tags/archive/" ), $url );
 $out['large archive'] = array( (int) explode( ',', $large['found'] )[0], $large['titles'] );

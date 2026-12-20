@@ -17,17 +17,8 @@ $site->startServer();
 $url = $site->url();
 
 function answer( string $url, string $method = 'GET' ): array {
-	$ch = curl_init( $url );
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_CUSTOMREQUEST  => $method,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-		)
-	);
-	$body = (string) curl_exec( $ch );
-	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), 'app' === $body ? 'app' : 'not the app' );
+	$r = wpHttp( $url, $method );
+	return array( $r['status'], 'app' === $r['body'] ? 'app' : 'not the app' );
 }
 
 echo json_encode(

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, writeFile, rm, mkdtemp, symlink } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { chmod, copyFile, mkdir, readFile, writeFile, rm, mkdtemp, symlink } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
 import { parseArgs } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
-import { probes, combined, popularCombined, applicationCombined } from "./cases.mjs";
+import { probes, combined, popularCombined, applicationCombined, hash } from "./cases.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const { values: options } = parseArgs({ options: {
@@ -27,36 +29,14 @@ const run = (command, args) => {
   if (result.error) throw result.error;
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 };
-const hash = (source) => createHash("sha256").update(source).digest("hex");
 function adaptModule(probe, source) {
   if (probe.format === "esm") return source;
-  if (probe.format === "cjs-named-function") {
-    const exportLine = `module.exports = ${probe.binding};`;
-    assert.equal(
-      source.split(exportLine).length,
-      2,
-      "CJS adapter requires exactly one known export",
-    );
-    return source.replace(exportLine, `export default ${probe.binding};`);
-  }
-  const exportStart = "module.exports = function";
-  assert.equal(
-    source.split(exportStart).length,
-    2,
-    "CJS adapter requires exactly one known export",
-  );
-  return source.replace(exportStart, `export default function ${probe.binding}`);
-}
-function typedSource(probe, source) {
-  if (probe.typedAdapter === "number-pair")
-    return source.replace("(a, b)", "(a: number, b: number)");
-  if (probe.typedAdapter === "string-callbacks")
-    return source
-      .replaceAll("= (x)", "= (x: string)")
-      .replaceAll("= (x, delim =", "= (x: string, delim =");
-  if (probe.typedAdapter === "unknown-number")
-    return source.replace("function isNumber(num)", "function isNumber(num: unknown)");
-  return source;
+  const [from, to] =
+    probe.format === "cjs-named-function"
+      ? [`module.exports = ${probe.binding};`, `export default ${probe.binding};`]
+      : ["module.exports = function", `export default function ${probe.binding}`];
+  assert.equal(source.split(from).length, 2, "CJS adapter requires exactly one known export");
+  return source.replace(from, to);
 }
 const importLine = (entry, specifier) =>
   `import ${entry.named ? "{" + entry.binding + "}" : entry.binding} from ${JSON.stringify(specifier)};`;
@@ -69,25 +49,32 @@ export default defineConfig({name: "npm-compat", admin: false});
 if (!options.isolated) await rm(work, { recursive: true, force: true });
 await mkdir(work, { recursive: true });
 await symlink(modules, path.join(work, "node_modules"), "dir");
-const binary = await readFile(compiler);
-await writeFile(first, binary, { mode: 0o700 });
+// A snapshot of the compiler, so a rebuild during the run can't change what it measures.
+await copyFile(compiler, first);
+await chmod(first, 0o700);
+const binaryHash = createHash("sha256");
+await pipeline(createReadStream(first), binaryHash);
 const provenance = JSON.parse(await readFile(path.join(root, "provenance.json"), "utf8"));
-const report = { compiler, snapshot: first, binarySha256: hash(binary), packages: [], probes: [] };
+const report = { compiler, snapshot: first, binarySha256: binaryHash.digest("hex"), packages: [], probes: [] };
+/** Each probe's published source, read once. */
+const sources = new Map();
 for (const probe of probes) {
   const packageRoot = path.join(modules, probe.name);
   const metadata = JSON.parse(await readFile(path.join(packageRoot, "package.json"), "utf8"));
   assert.equal(metadata.version, probe.version, "probe source version must remain pinned");
   const source = await readFile(path.join(packageRoot, probe.entry), "utf8");
+  sources.set(probe.name, source);
+  const sourceSha256 = hash(source);
   const pinned = provenance.packages.find(entry => entry.name === probe.name);
   assert.equal(pinned?.version, probe.version, "provenance version must remain pinned");
-  assert.equal(hash(source), pinned.selectedSourceSha256, "published source hash differs from provenance");
+  assert.equal(sourceSha256, pinned.selectedSourceSha256, "published source hash differs from provenance");
   report.packages.push({
     name: probe.name,
     version: probe.version,
     entry: probe.entry,
     license: metadata.license,
     sourceBytes: Buffer.byteLength(source),
-    sourceSha256: hash(source),
+    sourceSha256,
     adaptation:
       probe.bareOnly
         ? "imported installed package unchanged"
@@ -105,9 +92,8 @@ for (const probe of selected) {
   const result = { name: probe.name, fixtureSha256: probe.fixture ? hash(probe.fixture) : null, bodySha256: hash(probe.body), oracle: null, routes: [] };
   const oracleDirectory = path.join(work, probe.name);
   await mkdir(oracleDirectory, { recursive: true });
-  const bareImports = libraries
-    .map((entry) => importLine(entry, entry.specifier ?? entry.name))
-    .join("\n");
+  const bareLines = libraries.map((entry) => importLine(entry, entry.specifier ?? entry.name));
+  const bareImports = bareLines.join("\n");
   const fixtureImport = probe.fixture ? `import {fixture} from "./fixture.mjs";\n` : "";
   if (probe.fixture) await writeFile(path.join(oracleDirectory, "fixture.mjs"), probe.fixture);
   const functionSource = (typeAnnotation = "") => fixtureImport + (probe.inputType
@@ -121,7 +107,7 @@ for (const probe of selected) {
   for (const mode of probe.bareOnly ? ["bare"] : [
     "bare",
     "source",
-    ...(libraries.some((entry) => entry.typedAdapter) ? ["typed-source", "typed-installed"] : []),
+    ...(libraries.some((entry) => entry.typed) ? ["typed-source", "typed-installed"] : []),
   ]) {
     const directory = path.join(oracleDirectory, mode);
     // App code the config imports lives under sp/ (#229); copied library sources sit beside it.
@@ -137,27 +123,18 @@ for (const probe of selected) {
     const javascript = !typed && probe.javascript?.includes(mode);
     const specifier = javascript ? "./sp/run.mjs" : undefined;
     await writeFile(path.join(directory, "spacepress.config.ts"), config(handler, probe.action, specifier));
-    const imports = [];
-    for (const entry of libraries) {
-      if (mode === "bare") {
-        imports.push(importLine(entry, entry.specifier ?? entry.name));
-        continue;
-      }
-      const source = await readFile(
-        path.join(modules, entry.name, entry.entry),
-        "utf8",
-      );
+    const imports = mode === "bare" ? [...bareLines] : [];
+    for (const entry of mode === "bare" ? [] : libraries) {
       const extension = typed ? ".ts" : path.extname(entry.entry);
-      const filename = `${entry.name.replaceAll("/", "-").replaceAll("@", "")}${extension}`;
-      const adapted = adaptModule(entry, source);
-      await writeFile(
-        path.join(app, filename),
-        typed ? typedSource(entry, adapted) : adapted,
-      );
+      const slug = entry.name.replaceAll("/", "-").replaceAll("@", "");
+      const filename = `${slug}${extension}`;
+      const adapted = adaptModule(entry, sources.get(entry.name));
+      // A typed mode runs the source with the probe's annotations added (cases.mjs `typed`).
+      const written = typed ? (entry.typed?.(adapted) ?? adapted) : adapted;
+      await writeFile(path.join(app, filename), written);
       let specifier = "./" + filename;
       if (mode === "typed-installed") {
-        const packageName =
-          "@spacepress-npm-compat/" + entry.name.replaceAll("/", "-").replaceAll("@", "");
+        const packageName = "@spacepress-npm-compat/" + slug;
         const packageDirectory = path.join(directory, "node_modules", packageName);
         await mkdir(packageDirectory, { recursive: true });
         await writeFile(
@@ -169,7 +146,7 @@ for (const probe of selected) {
             exports: { ".": { import: "./index.ts" } },
           }),
         );
-        await writeFile(path.join(packageDirectory, "index.ts"), typedSource(entry, adapted));
+        await writeFile(path.join(packageDirectory, "index.ts"), written);
         specifier = packageName;
       }
       imports.push(importLine(entry, specifier));

@@ -14,31 +14,23 @@ require_once $root . '/sp/app/functions.php';
 $args  = json_decode( $argsJson, true, 512, JSON_THROW_ON_ERROR );
 $parts = explode( ':', $case );
 try {
+	$columns = $schema['collections'][ $parts[1] ]['columns'];
+	// An access rule gets the ctx with its `op`, exposed to the compiled function as the runtime does.
+	$call = function ( array $ctx, string $op, array $rule ) use ( $columns ) {
+		$ctx['op'] = $op;
+		return ( '\\SpacePressApp\\' . $rule['fn'] )( \SpacePress\Seam::ctx( $ctx, $columns ) );
+	};
 	$data = match ( $parts[0] ) {
-		'access' => ( function () use ( $schema, $parts, $args ) {
-			$ctx       = $args['ctx'] + array( 'data' => null );
-			$ctx['op'] = $parts[2];
-			$fn        = '\\SpacePressApp\\' . $schema['collections'][ $parts[1] ]['access'][ $parts[2] ]['fn'];
-
-			return $fn( \SpacePress\Seam::ctx( $ctx, $schema['collections'][ $parts[1] ]['columns'] ) );
-		} )(),
-		'field' => ( function () use ( $schema, $parts, $args ) {
-			$ctx       = $args['ctx'];
-			$ctx['op'] = $parts[3];
-			$fn        = '\\SpacePressApp\\' . $schema['collections'][ $parts[1] ]['columns'][ $parts[2] ]['access'][ $parts[3] ]['fn'];
-
-			return $fn( \SpacePress\Seam::ctx( $ctx, $schema['collections'][ $parts[1] ]['columns'] ) );
-		} )(),
-		'validate' => ( function () use ( $schema, $parts, $args ) {
-			$columns = $schema['collections'][ $parts[1] ]['columns'];
+		'access' => $call( $args['ctx'] + array( 'data' => null ), $parts[2], $schema['collections'][ $parts[1] ]['access'][ $parts[2] ] ),
+		'field' => $call( $args['ctx'], $parts[3], $columns[ $parts[2] ]['access'][ $parts[3] ] ),
+		'validate' => ( function () use ( $columns, $parts, $args ) {
 			$keys    = explode( '.', $parts[2] );
 			$path    = array( array_shift( $keys ) );
 			$col     = $columns[ $path[0] ];
 			while ( array() !== $keys ) {
-				if ( 'repeater' === $col['type'] ) {
+				if ( in_array( $col['type'], array( 'repeater', 'blocks' ), true ) ) {
 					$path[] = 0; }
 				if ( 'blocks' === $col['type'] ) {
-					$path[] = 0;
 					$fields = $col['layouts'][ array_shift( $keys ) ];
 				} else {
 					$fields = $col['fields']; }

@@ -2,6 +2,10 @@
 declare(strict_types=1);
 namespace SpacePressOfficialPlugins;
 
+/** A form field's validation pattern as a PCRE expression. */
+function pattern_regex( string $pattern ): string {
+	return '~' . str_replace( '~', '\\~', $pattern ) . '~u';
+}
 const FIELD_TYPES = array( 'text', 'email', 'textarea', 'number', 'tel', 'url', 'date', 'select', 'radio', 'checkbox', 'checkbox-group', 'file', 'hidden' );
 function valid_form( array $input ): array|\WP_Error {
 	if ( ! is_string( $input['name'] ?? null ) || ! trim( $input['name'] ) || ! is_array( $input['pages'] ?? null ) || ! $input['pages'] ) {
@@ -20,7 +24,7 @@ function valid_form( array $input ): array|\WP_Error {
 			if ( 'website' === $field['name'] || 'data' === $field['name'] ) {
 				return problem( 'invalid_form', 'Reserved field name' ); }
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An invalid validation pattern is detected from the false return value.
-			if ( isset( $field['validation']['pattern'] ) && @preg_match( '~' . str_replace( '~', '\\~', $field['validation']['pattern'] ) . '~u', '' ) === false ) {
+			if ( isset( $field['validation']['pattern'] ) && @preg_match( pattern_regex( $field['validation']['pattern'] ), '' ) === false ) {
 				return problem( 'invalid_form', 'Invalid field pattern' );
 			}
 			$names[ $field['name'] ] = true;
@@ -38,6 +42,15 @@ function valid_form( array $input ): array|\WP_Error {
 		),
 	);
 }
+/** Save a validated form: a new one when $id is 0, else form $id. Returns its id. */
+function save_form( int $id, array $form ): int|\WP_Error {
+	if ( 0 === $id ) {
+		return store( 'zpl_form', $form['name'], $form ); }
+	if ( ! require_post( $id, 'zpl_form' ) ) {
+		return problem( 'not_found', 'Form not found', 404 ); }
+	update_stored( $id, $form );
+	return $id;
+}
 function visible( array $field, array $values ): bool {
 	if ( ! isset( $field['condition'] ) ) {
 		return true; }
@@ -49,12 +62,20 @@ function visible( array $field, array $values ): bool {
 		default => false,
 	};
 }
-function public_definition( int $id ): array|\WP_Error {
-	if ( ! require_post( $id, 'zpl_form' ) ) {
+/** The stored form when it exists and accepts submissions. */
+function active_form( int $id ): array|\WP_Error {
+	$post = require_post( $id, 'zpl_form' );
+	if ( ! $post ) {
 		return problem( 'not_found', 'Form not found', 404 ); }
-	$form = stored( $id );
+	$form = json_decode( $post->post_content, true ) ?? array();
 	if ( 'active' !== $form['status'] ) {
 		return problem( 'paused', 'This form is paused', 409 ); }
+	return $form;
+}
+function public_definition( int $id ): array|\WP_Error {
+	$form = active_form( $id );
+	if ( is_wp_error( $form ) ) {
+		return $form; }
 	// Notification recipients, webhook credentials and retention policy stay in the admin API.
 	return array(
 		'id'       => $id,
@@ -64,11 +85,10 @@ function public_definition( int $id ): array|\WP_Error {
 	);
 }
 function submit( \WP_REST_Request $request ): array|\WP_Error {
-	$id         = (int) $request['id'];
-	$definition = public_definition( $id );
-	if ( is_wp_error( $definition ) ) {
-		return $definition; }
-	$form = stored( $id );
+	$id   = (int) $request['id'];
+	$form = active_form( $id );
+	if ( is_wp_error( $form ) ) {
+		return $form; }
 	if ( 'turnstile' === $form['settings']['spamProtection'] ) {
 		return problem( 'provider_required', 'Configure the real Turnstile verification provider before accepting this form', 424 ); }
 	if ( $request->get_param( 'website' ) ) {
@@ -117,11 +137,12 @@ function submit( \WP_REST_Request $request ): array|\WP_Error {
 			}
 			if ( null === $value || '' === $value || array() === $value ) {
 				continue; }
+			$choices = array_column( $field['options'] ?? array(), 'value' );
 			if ( 'checkbox-group' === $type ) {
 				if ( ! is_array( $value ) ) {
 					return problem( 'invalid_field', "$name must be a list" ); }
 				foreach ( $value as $selected ) {
-					if ( ! in_array( $selected, array_column( $field['options'] ?? array(), 'value' ), true ) ) {
+					if ( ! in_array( $selected, $choices, true ) ) {
 						return problem( 'invalid_field', "$name has an invalid selection" ); }
 				}
 				$values[ $name ] = $value;
@@ -138,7 +159,7 @@ function submit( \WP_REST_Request $request ): array|\WP_Error {
 				if ( ! $date || $date->format( 'Y-m-d' ) !== $value ) {
 					return problem( 'invalid_date', "$name needs a valid date" ); }
 			}
-			if ( in_array( $type, array( 'select', 'radio' ), true ) && ! in_array( $value, array_column( $field['options'] ?? array(), 'value' ), true ) ) {
+			if ( in_array( $type, array( 'select', 'radio' ), true ) && ! in_array( $value, $choices, true ) ) {
 				return problem( 'invalid_choice', "$name has an invalid choice" ); }
 			$validation = $field['validation'] ?? array();
 			if ( 'number' === $type ) {
@@ -149,7 +170,7 @@ function submit( \WP_REST_Request $request ): array|\WP_Error {
 				$value = sanitize_textarea_field( (string) $value );
 				if ( strlen( $value ) < ( $validation['minLength'] ?? 0 ) || strlen( $value ) > ( $validation['maxLength'] ?? 10000 ) ) {
 					return problem( 'invalid_length', "$name has an invalid length" ); }
-				if ( isset( $validation['pattern'] ) && preg_match( '~' . str_replace( '~', '\\~', $validation['pattern'] ) . '~u', $value ) !== 1 ) {
+				if ( isset( $validation['pattern'] ) && preg_match( pattern_regex( $validation['pattern'] ), $value ) !== 1 ) {
 					return problem( 'invalid_pattern', "$name has an invalid format" ); }
 			}
 			$values[ $name ] = $value;

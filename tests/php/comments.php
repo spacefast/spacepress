@@ -86,42 +86,12 @@ $site->startServer();
 $url = $site->url();
 
 function fetch( string $url, string $method = 'GET', array $headers = array(), ?string $body = null ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_CUSTOMREQUEST  => $method,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_POSTFIELDS     => $body,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$text = (string) curl_exec( $ch );
-	return array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'headers' => $out,
-		'body'    => $text,
-	);
-}
-
-function xpath( string $html ): DOMXPath {
-	$doc = new DOMDocument();
-	$doc->loadHTML( '<?xml encoding="utf-8"?>' . $html, LIBXML_NOERROR | LIBXML_NOWARNING );
-	return new DOMXPath( $doc );
+	return wpHttp( $url, $method, $headers, $body ?? '' );
 }
 
 /** What the thread shows: each comment's text with its depth and whether it is marked held. */
 function thread( string $html ): array {
-	$x   = xpath( $html );
+	$x   = htmlXPath( $html );
 	$out = array();
 	foreach ( $x->query( "//li[contains(@class,'spacepress-comment')]" ) as $li ) {
 		$depth = $x->query( 'ancestor::ol', $li )->length;
@@ -133,7 +103,7 @@ function thread( string $html ): array {
 
 /** The forms on the page: [parent, hidden fields]. */
 function forms( string $html ): array {
-	$x   = xpath( $html );
+	$x   = htmlXPath( $html );
 	$out = array();
 	foreach ( $x->query( "//form[contains(@class,'spacepress-comments')]" ) as $form ) {
 		$fields = array();
@@ -149,7 +119,7 @@ function forms( string $html ): array {
 }
 
 function text( string $html, string $class ): ?string {
-	foreach ( xpath( $html )->query( "//*[contains(@class,'$class')]" ) as $node ) {
+	foreach ( htmlXPath( $html )->query( "//*[contains(@class,'$class')]" ) as $node ) {
 		return trim( $node->textContent );
 	}
 	return null;
@@ -169,23 +139,12 @@ function post( array $form, string $content, array $session ): array {
 	);
 }
 
-$session  = static function ( string $who ) use ( $site ): array {
-	$id      = $site->userId( $who );
-	$expires = time() + 3600;
-	$token   = WP_Session_Tokens::get_instance( $id )->create( $expires );
-	return array( 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( $id, $expires, 'logged_in', $token ) ) );
-};
-$nonceFor = static function ( string $who ) use ( $site ): string {
-	$id                          = $site->userId( $who );
-	$expires                     = time() + 3600;
-	$token                       = WP_Session_Tokens::get_instance( $id )->create( $expires );
-	$_COOKIE[ LOGGED_IN_COOKIE ] = wp_generate_auth_cookie( $id, $expires, 'logged_in', $token );
-	wp_set_current_user( $id );
-	$nonce  = wp_create_nonce( 'wp_rest' );
-	$cookie = 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $_COOKIE[ LOGGED_IN_COOKIE ] );
-	wp_set_current_user( 0 );
-	unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
-	return $nonce . "\n" . $cookie;
+$session  = static fn ( string $who ): array => array( wpCookieHeader( wpLoginCookie( $site->userId( $who ) ) ) );
+/** A REST nonce for $who and the cookie of the session it belongs to. @return array{string, string} */
+$nonceFor = static function ( string $who ) use ( $site ): array {
+	$id     = $site->userId( $who );
+	$cookie = wpLoginCookie( $id );
+	return array( wpNonce( $id, $cookie ), wpCookieHeader( $cookie ) );
 };
 $status   = static fn ( int $id ): string => (string) wp_get_comment_status( $id );
 $count    = static fn (): int => (int) get_comments(
@@ -254,7 +213,8 @@ $out['signed out posts'] = array(
 // Ann, signed in, first comment: held, shown to her only.
 $ann                  = $session( 'ann' );
 $page                 = fetch( "$url/notes/open-note/", headers: $ann );
-$top                  = forms( $page['body'] )[ count( forms( $page['body'] ) ) - 1 ];
+$forms                = forms( $page['body'] );
+$top                  = $forms[ array_key_last( $forms ) ];
 $first                = post( $top, 'Hello from Ann', $ann );
 $annFirst             = (int) get_comments(
 	array(
@@ -277,7 +237,7 @@ $out['first comment'] = array(
 
 // Once a moderator approves it, her next comment is approved at once; through the facade too.
 wp_set_comment_status( $annFirst, 'approve' );
-[$nonce, $cookie]      = explode( "\n", $nonceFor( 'ann' ) );
+[$nonce, $cookie]      = $nonceFor( 'ann' );
 $second                = fetch(
 	"$url/wp-json/spacepress/v1/comments",
 	'POST',

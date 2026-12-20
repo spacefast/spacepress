@@ -51,12 +51,24 @@ function req( string $method, string $path, mixed $body = null, ?string $as = nu
 	return array( $status, $data );
 }
 
-function isProblem( string $label, array $r, int $status, string $code, ?string $pointer = null ): void {
-	[$s, $p] = $r;
-	check( "$label → $status $code" . ( null === $pointer ? '' : " $pointer" ), $s === $status && ( $p['code'] ?? null ) === $code && ( $p['pointer'] ?? null ) === $pointer, $p );
-}
-
 $names = static fn ( array $rows ): array => array_column( $rows, 'name' );
+// Two viewers the access probes below act as: an editor and a signed-in subscriber.
+$editorViewer  = new \SpacePress\Viewer(
+	array(
+		'id'   => 7,
+		'name' => 'ed',
+		'role' => 'editor',
+	)
+);
+$visitorViewer = new \SpacePress\Viewer(
+	array(
+		'id'   => 7777,
+		'name' => 'visitor',
+		'role' => 'subscriber',
+	)
+);
+// wp_posts' columns but ID: what copying a post row in SQL inserts.
+$postColumns = 'post_author, post_date, post_date_gmt, post_content, post_title, post_excerpt, post_status, comment_status, ping_status, post_password, post_name, to_ping, pinged, post_modified, post_modified_gmt, post_content_filtered, post_parent, guid, menu_order, post_type, post_mime_type, comment_count';
 
 // Authored uid keeps ordinary term metadata, including SCF's underscore-prefixed field reference.
 $merchant = wp_insert_term( 'Existing merchant tag', 'sp_merchant_tags' )['term_id'];
@@ -500,22 +512,19 @@ eq( 'core terms controller: prepare_item_for_response($item, $request), get_coll
 eq( 'core term meta fields: constructed with ($taxonomy); get_value($object_id, $request)', array( $member( WP_REST_Term_Meta_Fields::class, '__construct' ), $member( WP_REST_Meta_Fields::class, 'get_value' ) ), array( array( 'public', 1, 1 ), array( 'public', 2, 2 ) ) );
 
 // `columns` on a term-backed kind: only what was asked (and the key) is selected, the result as before.
-$statements                          = array();
-\SpacePress\Wp\Connection::$observer = static function ( string $sql ) use ( &$statements ): void {
-	$statements[] = $sql;
-};
-$narrow                              = $db->findMany(
-	'topics',
-	array(
-		'columns' => array(
-			'name'   => true,
-			'shades' => true,
-		),
-		'orderBy' => array( 'id' => 'asc' ),
+[$narrow, , $statements] = wpCaptureSql(
+	static fn () => $db->findMany(
+		'topics',
+		array(
+			'columns' => array(
+				'name'   => true,
+				'shades' => true,
+			),
+			'orderBy' => array( 'id' => 'asc' ),
+		)
 	)
 );
-\SpacePress\Wp\Connection::$observer = null;
-$wide                                = array_map( static fn ( array $r ): array => array_intersect_key( $r, array_flip( array( 'name', 'shades' ) ) ), $db->findMany( 'topics', array( 'orderBy' => array( 'id' => 'asc' ) ) ) );
+$wide                    = array_map( static fn ( array $r ): array => array_intersect_key( $r, array_flip( array( 'name', 'shades' ) ) ), $db->findMany( 'topics', array( 'orderBy' => array( 'id' => 'asc' ) ) ) );
 eq( 'a term read with columns returns what reading every column gave', $narrow, $wide );
 $termSql = array_values( array_filter( $statements, static fn ( string $s ): bool => str_contains( $s, 'AS `name`' ) ) )[0] ?? '';
 check( 'and selects no other term field or meta join', ! str_contains( $termSql, 'AS `color`' ) && ! str_contains( $termSql, 'AS `description`' ) && ! str_contains( $termSql, "meta_key = 'sp_color'" ), $termSql );
@@ -536,7 +545,7 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 
 // A viewer's term delete refuses while an item they can't read carries the term, and keeps its link
 // (docs/decisions/2026-11-16-per-row-delete-visibility.md); core's own delete would remove it.
-( static function () use ( $db, $fixture ): void {
+( static function () use ( $db, $fixture, $editorViewer ): void {
 	$term = $db->insert( 'tags', array( 'name' => 'Hidden link' ), true )[0];
 	$post = $db->insert(
 		'posts',
@@ -550,13 +559,7 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 	$raw  = require "$fixture/schema.php";
 	$raw['collections']['posts']['access']['read'] = array( 'role' => 'admin' );
 	$probe  = new \SpacePress\Db( $db->store(), new \SpacePress\Schema( $raw ), $db->media() );
-	$editor = new \SpacePress\Viewer(
-		array(
-			'id'   => 7,
-			'name' => 'ed',
-			'role' => 'editor',
-		)
-	);
+	$editor = $editorViewer;
 	problem( 'a term on an item the viewer can\'t read refuses the delete', fn () => $probe->delete( 'tags', array( 'id' => $term['id'] ), false, $editor ), 409, 'reference_violation' );
 	eq( '… and the item keeps the term', wp_get_object_terms( $post['id'], 'sp_tags', array( 'fields' => 'ids' ) ), array( $term['id'] ) );
 	// An item in WordPress's trash still carries its terms, and core's term delete removes them.
@@ -579,7 +582,7 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 
 // A term delete removes the term from items as the viewer's own update of each: an item they can read
 // but not update keeps the term, and the delete refuses.
-( static function () use ( $db, $fixture ): void {
+( static function () use ( $db, $fixture, $editorViewer ): void {
 	$term = $db->insert( 'tags', array( 'name' => 'Read-only post link' ), true )[0];
 	$post = $db->insert(
 		'posts',
@@ -594,27 +597,17 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 	$raw['collections']['posts']['access']['read']   = array( 'role' => 'anyone' );
 	$raw['collections']['posts']['access']['update'] = array( 'role' => 'admin' );
 	$probe  = new \SpacePress\Db( $db->store(), new \SpacePress\Schema( $raw ), $db->media() );
-	$editor = new \SpacePress\Viewer(
-		array(
-			'id'   => 7,
-			'name' => 'ed',
-			'role' => 'editor',
-		)
-	);
+	$editor = $editorViewer;
 	problem( 'editor cannot directly remove protected post term', fn () => $probe->update( 'posts', array( 'labels' => array() ), array( 'id' => $post['id'] ), false, $editor ), 403, 'forbidden' );
-	$result = null;
-	try {
-		$probe->delete( 'tags', array( 'id' => $term['id'] ), false, $editor );
-		$result = array( 'status' => 200 ); } catch ( \Throwable $e ) {
-		$result = \SpacePress\App::problem( $e ); }
-		$links = wp_get_object_terms( $post['id'], 'sp_tags', array( 'fields' => 'ids' ) );
-		eq( 'deleting term must enforce linked post update rule', array( $result['status'], $links ), array( 409, array( $term['id'] ) ) );
+	$result = outcome( fn () => $probe->delete( 'tags', array( 'id' => $term['id'] ), false, $editor ) );
+	$links  = wp_get_object_terms( $post['id'], 'sp_tags', array( 'fields' => 'ids' ) );
+	eq( 'deleting term must enforce linked post update rule', array( $result['status'], $links ), array( 409, array( $term['id'] ) ) );
 } )();
 
 
 // The delete check reads only the posts that carry the term: unrelated password-protected posts are
 // never loaded, however many or large, at 128M.
-( static function () use ( $db, $fixture, $wp ): void {
+( static function () use ( $db, $fixture, $wp, $visitorViewer, $postColumns ): void {
 	$term = $db->insert( 'tags', array( 'name' => 'Only a public post carries this' ), true )[0];
 	$db->insert(
 		'posts',
@@ -641,41 +634,29 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 	$raw = require "$fixture/schema.php";
 	$raw['taxonomies']['tags']['access']['delete'] = array( 'role' => 'anyone' );
 	$probe       = new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( new \SpacePress\Schema( $raw ), $db->store()->db ), new \SpacePress\Schema( $raw ), $db->media() );
-	$visitor     = new \SpacePress\Viewer(
-		array(
-			'id'   => 7777,
-			'name' => 'visitor',
-			'role' => 'subscriber',
-		)
-	);
-	{
-		$payload = str_repeat( 'x', 2 * 1024 * 1024 );
-		$wp->connection()->run( 'UPDATE wp_posts SET post_content = ? WHERE ID = ?', array( $payload, $hiddenId ) );
-		unset( $payload );
-		$cols = 'post_author, post_date, post_date_gmt, post_content, post_title, post_excerpt, post_status, comment_status, ping_status, post_password, post_name, to_ping, pinged, post_modified, post_modified_gmt, post_content_filtered, post_parent, guid, menu_order, post_type, post_mime_type, comment_count';
+	$visitor     = $visitorViewer;
+	$payload     = str_repeat( 'x', 2 * 1024 * 1024 );
+	$wp->connection()->run( 'UPDATE wp_posts SET post_content = ? WHERE ID = ?', array( $payload, $hiddenId ) );
+	unset( $payload );
 	for ( $i = 0; $i < 6; $i++ ) {
-		$wp->connection()->run( "INSERT INTO wp_posts ($cols) SELECT $cols FROM wp_posts WHERE post_type = ? AND post_password = ?", array( 'sp_posts', 'not-a-credential-fixture' ) );
+		$wp->connection()->run( "INSERT INTO wp_posts ($postColumns) SELECT $postColumns FROM wp_posts WHERE post_type = ? AND post_password = ?", array( 'sp_posts', 'not-a-credential-fixture' ) );
 	}
-		echo "hidden-volume setup: 1 * 2^6 unrelated protected posts * 2 MiB content; lowering request memory to 128M\n";
-	}
+	echo "hidden-volume setup: 1 * 2^6 unrelated protected posts * 2 MiB content; lowering request memory to 128M\n";
 	$limit = ini_get( 'memory_limit' );
 	ini_set( 'memory_limit', '128M' );
 	wp_cache_flush();
 	\SpacePress\Wp\CoreAccess::flush();
 	eq( 'hidden post is not cached before viewer delete', wp_cache_get( $hiddenId, 'posts' ), false );
-	try {
-		$probe->delete( 'tags', array( 'id' => $term['id'] ), false, $visitor );
-		$result = array( 'status' => 200 ); } catch ( \Throwable $e ) {
-		$result = \SpacePress\App::problem( $e ); }
-		ini_set( 'memory_limit', $limit );
-		$cached = wp_cache_get( $hiddenId, 'posts' );
-		eq( 'the viewer\'s check loads no unrelated protected post', false !== $cached, false );
-		eq( '… and the delete answers as it would without them (a subscriber can\'t update the public post)', $result['status'], 409 );
+	$result = outcome( fn () => $probe->delete( 'tags', array( 'id' => $term['id'] ), false, $visitor ) );
+	ini_set( 'memory_limit', $limit );
+	$cached = wp_cache_get( $hiddenId, 'posts' );
+	eq( 'the viewer\'s check loads no unrelated protected post', false !== $cached, false );
+	eq( '… and the delete answers as it would without them (a subscriber can\'t update the public post)', $result['status'], 409 );
 } )();
 
 
 // A draft hidden by status alone refuses the term delete for a subscriber.
-( static function () use ( $db, $fixture ): void {
+( static function () use ( $db, $fixture, $visitorViewer ): void {
 	$term = $db->insert( 'tags', array( 'name' => 'Draft-only link' ), true )[0];
 	$post = $db->insert(
 		'posts',
@@ -689,13 +670,7 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 	$raw  = require "$fixture/schema.php";
 	$raw['taxonomies']['tags']['access']['delete'] = array( 'role' => 'anyone' );
 	$probe   = new \SpacePress\Db( $db->store(), new \SpacePress\Schema( $raw ), $db->media() );
-	$visitor = new \SpacePress\Viewer(
-		array(
-			'id'   => 7777,
-			'name' => 'visitor',
-			'role' => 'subscriber',
-		)
-	);
+	$visitor = $visitorViewer;
 	problem( 'draft-only term owner refuses deletion for subscriber', fn () => $probe->delete( 'tags', array( 'id' => $term['id'] ), false, $visitor ), 409, 'reference_violation' );
 	eq( 'refused draft-only term owner retains link', wp_get_object_terms( $post['id'], 'sp_tags', array( 'fields' => 'ids' ) ), array( $term['id'] ) );
 } )();
@@ -703,18 +678,12 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 // Password-protected posts that carry the deleted term are decided in SQL, never loaded: one or 64
 // such posts of 2 MiB each answer the same refusal at 128M. An editor, who could open them, is refused
 // too (the check fails closed).
-( static function () use ( $db, $fixture, $wp ): void {
+( static function () use ( $db, $fixture, $wp, $visitorViewer, $editorViewer, $postColumns ): void {
 	$raw = require "$fixture/schema.php";
 	$raw['taxonomies']['tags']['access']['delete'] = array( 'role' => 'anyone' );
 	$schema                                        = new \SpacePress\Schema( $raw );
 	$probe  = new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() ), $schema, $db->media() );
-	$viewer = new \SpacePress\Viewer(
-		array(
-			'id'   => 7777,
-			'name' => 'visitor',
-			'role' => 'subscriber',
-		)
-	);
+	$viewer = $visitorViewer;
 	$single = $db->insert( 'tags', array( 'name' => 'single protected referring post' ), true )[0];
 	$bulk   = $db->insert( 'tags', array( 'name' => 'many protected referring posts' ), true )[0];
 	$one    = \SpacePress\Wp\Plugin::instance()->connection()->core(
@@ -743,9 +712,8 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 	$payload = str_repeat( 'x', 2 * 1024 * 1024 );
 	$wp->connection()->run( 'UPDATE wp_posts SET post_content = ? WHERE ID = ?', array( $payload, $seed ) );
 	unset( $payload );
-	$cols = 'post_author, post_date, post_date_gmt, post_content, post_title, post_excerpt, post_status, comment_status, ping_status, post_password, post_name, to_ping, pinged, post_modified, post_modified_gmt, post_content_filtered, post_parent, guid, menu_order, post_type, post_mime_type, comment_count';
 	for ( $i = 0; $i < 6; $i++ ) {
-		$wp->connection()->run( "INSERT INTO wp_posts ($cols) SELECT $cols FROM wp_posts WHERE post_title = ?", array( 'Q516 protected bulk' ) );
+		$wp->connection()->run( "INSERT INTO wp_posts ($postColumns) SELECT $postColumns FROM wp_posts WHERE post_title = ?", array( 'Q516 protected bulk' ) );
 	}
 	$tt = get_term( $bulk['id'], 'sp_tags' )->term_taxonomy_id;
 	$wp->connection()->run( 'INSERT INTO wp_term_relationships (object_id, term_taxonomy_id, term_order) SELECT ID, ?, 0 FROM wp_posts WHERE post_title = ?', array( $tt, 'Q516 protected bulk' ) );
@@ -756,31 +724,18 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 	problem( 'a protected post carrying the term refuses its delete', fn () => $probe->delete( 'tags', array( 'id' => $single['id'] ), false, $viewer ), 409, 'reference_violation' );
 	problem( '… and 64 large ones answer alike, loading none', fn () => $probe->delete( 'tags', array( 'id' => $bulk['id'] ), false, $viewer ), 409, 'reference_violation' );
 	ini_set( 'memory_limit', $limit );
-	$editor = new \SpacePress\Viewer(
-		array(
-			'id'   => 7,
-			'name' => 'ed',
-			'role' => 'editor',
-		)
-	);
-	problem( 'an editor is refused too: password visibility here is decided in SQL and fails closed', fn () => $probe->delete( 'tags', array( 'id' => $single['id'] ), false, $editor ), 409, 'reference_violation' );
+	problem( 'an editor is refused too: password visibility here is decided in SQL and fails closed', fn () => $probe->delete( 'tags', array( 'id' => $single['id'] ), false, $editorViewer ), 409, 'reference_violation' );
 } )();
 
 // A post-password cookie is checked against the passwords of the posts that carry the term only:
 // unrelated protected posts' passwords are never read, and the cookie still opens the post it fits.
-( static function () use ( $db, $fixture, $wp ): void {
+( static function () use ( $db, $fixture, $wp, $visitorViewer ): void {
 	$raw = require "$fixture/schema.php";
 	$raw['taxonomies']['tags']['access']['delete']   = array( 'role' => 'anyone' );
 	$raw['collections']['posts']['access']['update'] = array( 'role' => 'anyone' );
 	$schema = new \SpacePress\Schema( $raw );
 	$probe  = new \SpacePress\Db( \SpacePress\Wp\CompositeStore::create( $schema, $wp->connection() ), $schema, $db->media() );
-	$viewer = new \SpacePress\Viewer(
-		array(
-			'id'   => 7777,
-			'name' => 'visitor',
-			'role' => 'subscriber',
-		)
-	);
+	$viewer = $visitorViewer;
 	$core   = \SpacePress\Wp\Plugin::instance()->connection();
 	foreach ( array( 'unrelated-one', 'unrelated-two', 'unrelated-three' ) as $password ) {
 		$core->core(
@@ -815,23 +770,17 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 	require_once ABSPATH . WPINC . '/class-phpass.php';
 	$_COOKIE[ 'wp-postpass_' . COOKIEHASH ] = ( new \PasswordHash( 8, true ) )->HashPassword( 'scoped-fixture' );
 	[$term, $post]                          = $carried( 'cookie-opened link' );
-	$statements                             = array();
-	\SpacePress\Wp\Connection::$observer    = static function ( string $sql ) use ( &$statements ): void {
-		$statements[] = $sql;
-	};
-	try {
-		$probe->delete( 'tags', array( 'id' => $term['id'] ), false, $viewer );
-		$result = array( 'status' => 200 ); } catch ( \Throwable $e ) {
-		$result = \SpacePress\App::problem( $e ); }
-		\SpacePress\Wp\Connection::$observer = null;
-		$passwordReads                       = array_values( array_filter( $statements, static fn ( string $s ): bool => str_contains( $s, 'DISTINCT HEX(post_password)' ) ) );
-		check( 'the delete check read some post passwords', array() !== $passwordReads );
-		check( '… only those of the posts that carry the term', array_filter( $passwordReads, static fn ( string $s ): bool => ! str_contains( $s, ' AND ID IN (' ) ) === array(), implode( "\n", $passwordReads ) );
-		eq( 'a cookie that opens the carrying post lets the delete through, removing the link', array( $result['status'], wp_get_object_terms( $post, 'sp_tags', array( 'fields' => 'ids' ) ) ), array( 200, array() ) );
-		$_COOKIE[ 'wp-postpass_' . COOKIEHASH ] = ( new \PasswordHash( 8, true ) )->HashPassword( 'unrelated-one' );
-		[$other]                                = $carried( 'cookie for another post' );
-		problem( 'a cookie for an unrelated protected post opens nothing here', fn () => $probe->delete( 'tags', array( 'id' => $other['id'] ), false, $viewer ), 409, 'reference_violation' );
-		unset( $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] );
+	[$result, , $passwordReads]             = wpCaptureSql(
+		fn () => outcome( fn () => $probe->delete( 'tags', array( 'id' => $term['id'] ), false, $viewer ) ),
+		static fn ( string $s ): bool => str_contains( $s, 'DISTINCT HEX(post_password)' )
+	);
+	check( 'the delete check read some post passwords', array() !== $passwordReads );
+	check( '… only those of the posts that carry the term', array_filter( $passwordReads, static fn ( string $s ): bool => ! str_contains( $s, ' AND ID IN (' ) ) === array(), implode( "\n", $passwordReads ) );
+	eq( 'a cookie that opens the carrying post lets the delete through, removing the link', array( $result['status'], wp_get_object_terms( $post, 'sp_tags', array( 'fields' => 'ids' ) ) ), array( 200, array() ) );
+	$_COOKIE[ 'wp-postpass_' . COOKIEHASH ] = ( new \PasswordHash( 8, true ) )->HashPassword( 'unrelated-one' );
+	[$other]                                = $carried( 'cookie for another post' );
+	problem( 'a cookie for an unrelated protected post opens nothing here', fn () => $probe->delete( 'tags', array( 'id' => $other['id'] ), false, $viewer ), 409, 'reference_violation' );
+	unset( $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] );
 } )();
 
 finish( 'taxonomy' );

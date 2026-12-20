@@ -15,6 +15,9 @@
 #                                    install and activate only the manifest's platform dependencies; SpacePress
 #                                    itself arrives another way (the build store's must-use loader)
 #   harness.sh wp <args...>          WP-CLI inside the stack
+#   harness.sh fetch-plugin <slug> <version> <sha256>
+#                                    download a pinned wordpress.org plugin ZIP into ./cache (the
+#                                    stack's /spacepress-cache), checked against its SHA-256
 #   harness.sh sql "<query>"         run SQL in MariaDB; tab-separated rows with a header line
 #   harness.sh down                  remove containers and volumes
 #
@@ -70,6 +73,21 @@ s3_setup() {
   compose exec -T garage /garage bucket allow --read --write --owner spacepress-uploads --key GK111111111111111111111111 >/dev/null
 }
 
+# A pinned plugin ZIP in the shared cache. A fresh download is verified under a private name, then
+# published by rename, so a concurrent caller sharing this cache never sees a partial ZIP; one already
+# cached is checked again.
+fetch_plugin() {
+  local slug="$1" version="$2" sha="$3" zip="cache/$1.$2.zip"
+  mkdir -p cache
+  if [[ -f $zip ]]; then
+    printf '%s  %s\n' "$sha" "$zip" | sha256sum -c --quiet
+    return
+  fi
+  curl -sSfL -o "$zip.$$" "https://downloads.wordpress.org/plugin/$slug.$version.zip"
+  printf '%s  %s\n' "$sha" "$zip.$$" | sha256sum -c --quiet || { rm -f "$zip.$$"; exit 1; }
+  mv -f "$zip.$$" "$zip"
+}
+
 up() {
   local content="${SP_WP_CONTENT}" env=0 bare=0 platform=0 subdir=""
   while [[ $# -gt 0 ]]; do
@@ -87,8 +105,7 @@ up() {
   export SP_WP_CONTENT
   [[ $bare == 1 || -f $SP_WP_CONTENT/spacepress-manifest.json ]] || { echo 'build a wp-content artifact first' >&2; exit 1; }
   printf 'export SP_WP_CONTENT=%q\n' "$SP_WP_CONTENT" > "$STATE"
-  mkdir -p cache
-  local slug version sha zip
+  local slug version sha
   local -a pins=()
   [[ $bare == 1 ]] || mapfile -t pins < <(python3 - "$SP_WP_CONTENT/spacepress-manifest.json" ../fixtures/platform.json <<'PINS'
 import json,sys
@@ -100,18 +117,11 @@ PINS
   local pin
   for pin in "${pins[@]}"; do
     read -r slug version sha <<< "$pin"
-    zip="cache/$slug.$version.zip"
-    if [[ ! -f $zip ]]; then
-      # Verified under a private name, then published by rename: a concurrent `up` sharing this cache
-      # never sees a partial ZIP.
-      curl -sSfL -o "$zip.$$" "https://downloads.wordpress.org/plugin/$slug.$version.zip"
-      printf '%s  %s\n' "$sha" "$zip.$$" | sha256sum -c --quiet || { rm -f "$zip.$$"; exit 1; }
-      mv -f "$zip.$$" "$zip"
-    fi
-    printf '%s  %s\n' "$sha" "$zip" | sha256sum -c --quiet
+    fetch_plugin "$slug" "$version" "$sha"
   done
 
-  local url="http://127.0.0.1:${SP_WP_PORT}"
+  local origin="http://127.0.0.1:${SP_WP_PORT}"
+  local url="$origin"
   compose up -d --wait >/dev/null 2>&1 || compose up -d --wait
   if [[ ${SP_WP_S3:-0} == 1 ]]; then
     s3_setup
@@ -175,7 +185,6 @@ ACTIVATE
   local identity=null
   if wp plugin is-active spacepress-identity >/dev/null 2>&1; then
     local application client_id
-    origin="${url%%/[^/]*}"; [[ $url == */* ]] && origin="$(printf %s "$url" | sed -E 's#^(https?://[^/]+).*#\1#')"
     application=$(wp spacepress identity app add --name='SpacePress development' --redirect="$url/auth/callback" --origin="$origin" --id=app_zero_dev)
     client_id=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["id"])' <<< "$application")
     identity=$(python3 -c 'import json,sys; print(json.dumps({"clientId":sys.argv[1]}))' "$client_id")
@@ -208,6 +217,7 @@ shift || true
 case "$cmd" in
   up) up "$@" ;;
   wp) wp "$@" ;;
+  fetch-plugin) fetch_plugin "$@" ;;
   sql) sql "$1" ;;
   compose) compose "$@" ;;
   s3-setup) s3_setup ;;
@@ -219,5 +229,5 @@ case "$cmd" in
     fi
     rm -f "$STATE"
     ;;
-  *) sed -n '2,15p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,18p' "$0" >&2; exit 2 ;;
 esac

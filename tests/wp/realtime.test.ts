@@ -5,15 +5,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createClient } from "./app/sp/_generated/client/index.ts";
-import { api, auth, core, ok, problem, run, wp } from "./env.ts";
+import { api, auth, core, notices, ok, problem, run, type Notice } from "./env.ts";
 
-type Notice = { id: string; at: string; changes: { collection: string; ops: string[]; ids: (number | string)[] | null }[] };
-const LOG = "spacepress-test-realtime.jsonl";
-const notices = (): Notice[] => {
-  const raw = wp("eval", `$f = WP_CONTENT_DIR . '/${LOG}'; echo is_file($f) ? file_get_contents($f) : '';`);
-  return raw === "" ? [] : raw.split("\n").filter(Boolean).map((l) => JSON.parse(l));
-};
 const since = (n: number) => notices().slice(n);
+/** Polls `pred` every 50 ms for up to 5 s; on failure reports `state()`, what the subscription has seen. */
+async function settle(pred: () => boolean, state: () => unknown) {
+  for (let i = 0; i < 100 && !pred(); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(pred(), JSON.stringify(state()));
+}
 
 test("a committed REST write fires one notice naming the collection and id, never the row", async () => {
   const before = notices().length;
@@ -72,10 +71,7 @@ test("a subscription refreshes through the access-checked endpoint when the serv
     first.events.list({ where, orderBy: { id: "asc" } }).subscribe((rows) => snapshots.push(rows.map((r) => r.title))),
     first.events.count({ where }).subscribe((n) => counts.push(n)),
   ];
-  const until = async (pred: () => boolean) => {
-    for (let i = 0; i < 100 && !pred(); i++) await new Promise((r) => setTimeout(r, 50));
-    assert.ok(pred(), JSON.stringify({ snapshots, counts }));
-  };
+  const until = (pred: () => boolean) => settle(pred, () => ({ snapshots, counts }));
   try {
     await until(() => snapshots.length >= 1 && counts.length >= 1);
     assert.deepEqual([snapshots.at(-1), counts.at(-1)], [[], 0]);
@@ -101,10 +97,7 @@ test("with no transport a subscription still hears another visitor's write, by p
   const titles: string[][] = [];
   const where = { title: { like: `Polled ${run}%` } };
   const stop = first.events.watch({ where }, (rows) => titles.push(rows.map((r) => r.title)));
-  const until = async (pred: () => boolean) => {
-    for (let i = 0; i < 100 && !pred(); i++) await new Promise((r) => setTimeout(r, 50));
-    assert.ok(pred(), JSON.stringify(titles));
-  };
+  const until = (pred: () => boolean) => settle(pred, () => titles);
   try {
     await until(() => titles.length === 1);
     await ok("POST", "/events", { as: "editor", body: { title: `Polled ${run}` } });
@@ -121,10 +114,7 @@ test("a write through the client refreshes its own subscriptions, and an optimis
   const read = first.guestNotes.list({ where, orderBy: { id: "asc" } });
   const frames: string[][] = [];
   const stop = read.subscribe((rows) => frames.push(rows.map((r) => r.body)));
-  const until = async (pred: () => boolean) => {
-    for (let i = 0; i < 100 && !pred(); i++) await new Promise((r) => setTimeout(r, 50));
-    assert.ok(pred(), JSON.stringify(frames));
-  };
+  const until = (pred: () => boolean) => settle(pred, () => frames);
   try {
     await until(() => frames.length === 1);
     const pending = read.optimistic((rows) => [...rows, { id: -1, body: `Mine ${run} (saving)`, memberId: null }]);

@@ -5,9 +5,7 @@
 // What each one is for, and what to do when one fails: docs/wordpress-internals.md.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { wp } from "./env.ts";
-
-const shape = (php: string) => JSON.parse(wp("eval", php));
+import { wpJson as shape } from "./env.ts";
 
 test("Polylang's model and REST detection, as Wp/Polylang.php uses them", () => {
   // SpacePress calls PLL()->model->get_language, add_language and update_default_lang. Since Polylang 3.7

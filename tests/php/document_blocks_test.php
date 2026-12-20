@@ -77,7 +77,6 @@ $content = <<<'HTML'
 <div role="region" class="wp-block-accordion-panel">
 <!-- wp:paragraph -->
 <p>Run <code>spacepress build</code>.</p>
-<!-- /wp:accordion-panel -->
 <!-- /wp:paragraph -->
 </div>
 <!-- /wp:accordion-panel -->
@@ -138,13 +137,6 @@ const y = "&lt;script&gt;bad()&lt;/script&gt;";</code></pre>
 
 <!-- wp:footnotes /-->
 HTML;
-
-// Fix minor comment nesting in the first accordion panel so parse_blocks parses cleanly.
-$content = str_replace(
-	"<!-- wp:paragraph -->\n<p>Run <code>spacepress build</code>.</p>\n<!-- /wp:accordion-panel -->\n<!-- /wp:paragraph -->",
-	"<!-- wp:paragraph -->\n<p>Run <code>spacepress build</code>.</p>\n<!-- /wp:paragraph -->",
-	$content
-);
 
 $post_id = wp_insert_post(
 	array(

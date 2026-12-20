@@ -114,7 +114,7 @@ function prerequisites(mode) {
       ? [
           ["cargo", ["--version"]],
           ["npm", ["--version"]],
-          ["bash", ["-c", "(( BASH_VERSINFO[0] >= 4 ))"]],
+          ["bash", ["-c", "(( BASH_VERSINFO[0] >= 4 ))"], "Bash 4+ is required"],
           ["python3", ["--version"]],
           ["curl", ["--version"]],
           ["sha256sum", ["--version"]],
@@ -122,24 +122,20 @@ function prerequisites(mode) {
         ]
       : [];
   if (mode !== "down")
-    probes.push(["php", ["-r", 'exit(extension_loaded("gd") ? 0 : 1);']]);
+    probes.push(["php", ["-r", 'exit(extension_loaded("gd") ? 0 : 1);'], "PHP with GD is required"]);
   if (mode !== "check")
     probes.push(
       ["docker", ["compose", "version"]],
       ["docker", ["info", "--format", "{{.ServerVersion}}"]],
     );
-  for (const [file, args] of probes) {
+  for (const [file, args, hint] of probes) {
     try {
       run(file, args, { stdio: "pipe", timeout: 15000 });
     } catch (error) {
       const detail =
         error.code === "ENOENT"
           ? "not found on PATH"
-          : file === "php"
-            ? "PHP with GD is required"
-            : file === "bash"
-              ? "Bash 4+ is required"
-              : error.stderr?.toString().trim() || error.message;
+          : hint ?? (error.stderr?.toString().trim() || error.message);
       problems.push(`${file} ${args.slice(0, 2).join(" ")}: ${detail}`);
     }
   }
@@ -184,11 +180,10 @@ function verifyOwnership() {
         .split("\n")
         .filter(Boolean),
     );
-    // Also catch same-named resources with missing or different project labels.
-    for (const name of names) {
-      const match = capture([...list, "--filter", `name=^/?${name}$`]);
-      for (const id of match.split("\n").filter(Boolean)) ids.add(id);
-    }
+    // Also catch same-named resources with missing or different project labels (docker ORs
+    // repeated filters of one key).
+    const match = capture([...list, ...names.flatMap((name) => ["--filter", `name=^/?${name}$`])]);
+    for (const id of match.split("\n").filter(Boolean)) ids.add(id);
     if (!ids.size) continue;
     const resources = JSON.parse(capture([kind, "inspect", ...ids]));
     for (const resource of resources) {
@@ -296,22 +291,26 @@ async function clients(saved) {
   };
 }
 
+let coverBytes;
 function coverPng() {
   // Original, generated artwork; no external image fetch or additional package.
-  return run("php", [join(example, "cover.php")], {
+  return (coverBytes ??= run("php", [join(example, "cover.php")], {
     stdio: ["ignore", "pipe", "inherit"],
-  });
+  }));
 }
 
-async function seedClassic(saved) {
-  const { editor } = await clients(saved);
-  if (
-    wp(
-      "eval",
-      "echo get_option('sp_showcase_seeded', false) ? 'yes' : 'no';",
-    ) === "yes"
-  )
-    return;
+// Runs `fn` once per showcase database: `option` records that it ran.
+async function seedOnce(option, fn) {
+  if (wp("eval", `echo get_option('${option}', false) ? 'yes' : 'no';`) === "yes") return;
+  await fn();
+  wp("option", "update", option, "1");
+}
+
+// The failures assert.rejects expects of a denied and of an invalid request.
+const denied = (error) => error.status === 401 || error.status === 403;
+const invalid = (error) => error.status === 400 || error.status === 422;
+
+async function seedClassic(editor) {
   const png = coverPng();
   const cover = await editor.media.upload(
     new Blob([png], { type: "image/png" }),
@@ -372,18 +371,9 @@ async function seedClassic(saved) {
       done,
       editorNote: "Only signed-in editors can read this note.",
     });
-  wp("option", "update", "sp_showcase_seeded", "1");
 }
 
-async function seedPantry(saved) {
-  if (
-    wp(
-      "eval",
-      "echo get_option('sp_showcase_pantry_seeded', false) ? 'yes' : 'no';",
-    ) === "yes"
-  )
-    return;
-  const { editor } = await clients(saved);
+async function seedPantry(editor) {
   const fridge = await editor.locations.create({
     name: "Fridge",
     kind: "fridge",
@@ -453,24 +443,16 @@ async function seedPantry(saved) {
     locationId: cupboard.id,
   });
   await editor.actions.restock({ itemId: coffee.id, amount: 3 });
-  wp("option", "update", "sp_showcase_pantry_seeded", "1");
 }
 
 async function seed(saved) {
-  await seedClassic(saved);
-  await seedPantry(saved);
-  await seedPantryDetails(saved);
+  const { editor } = await clients(saved);
+  await seedOnce("sp_showcase_seeded", () => seedClassic(editor));
+  await seedOnce("sp_showcase_pantry_seeded", () => seedPantry(editor));
+  await seedOnce("sp_showcase_details_seeded", () => seedPantryDetails(editor, saved));
 }
 
-async function seedPantryDetails(saved) {
-  if (
-    wp(
-      "eval",
-      "echo get_option('sp_showcase_details_seeded', false) ? 'yes' : 'no';",
-    ) === "yes"
-  )
-    return;
-  const { editor } = await clients(saved);
+async function seedPantryDetails(editor, saved) {
   const [location] = await editor.locations.list({
     where: { kind: "pantry" },
     orderBy: { id: "asc" },
@@ -532,7 +514,6 @@ async function seedPantryDetails(saved) {
       locationId: location?.id ?? null,
       storyId: story.id,
     });
-  wp("option", "update", "sp_showcase_details_seeded", "1");
 }
 
 async function checkPantry(publicClient, editor, story) {
@@ -544,7 +525,7 @@ async function checkPantry(publicClient, editor, story) {
           name: "Must be denied",
         });
       },
-      (error) => error.status === 401 || error.status === 403,
+      denied,
     );
     location = await editor.locations.create({
       name: "Temporary check shelf",
@@ -616,16 +597,16 @@ async function checkPantry(publicClient, editor, story) {
     for (const action of ["consume", "restock"]) {
       await assert.rejects(
         () => publicClient.actions[action]({ itemId: item.id, amount: 1 }),
-        (error) => error.status === 401 || error.status === 403,
+        denied,
       );
       await assert.rejects(
         () => editor.actions[action]({ itemId: item.id, amount: 0 }),
-        (error) => error.status === 400 || error.status === 422,
+        invalid,
       );
     }
     await assert.rejects(
       () => editor.items.update(item.id, { quantity: -1 }),
-      (error) => error.status === 400 || error.status === 422,
+      invalid,
     );
     let result = await editor.actions.restock({ itemId: item.id, amount: 3 });
     assert.equal(result.item.quantity, 4);
@@ -750,7 +731,7 @@ async function check(saved) {
           title: "Must be denied",
         });
       },
-      (error) => error.status === 401 || error.status === 403,
+      denied,
     );
     const png = coverPng();
     cover = await editor.media.upload(new Blob([png], { type: "image/png" }), {

@@ -18,7 +18,7 @@ declare(strict_types=1);
 
 use SpacePress\Identity\{Bearer, Keys, Mfa, OAuth, Plugin as IdentityPlugin, Security};
 use SpacePress\Schema;
-use SpacePress\Wp\{CoreAccess, EditorSave, Hardening, WpAuth, WpUserStore};
+use SpacePress\Wp\{EditorSave, Hardening, WpAuth, WpUserStore};
 
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
@@ -113,7 +113,6 @@ $wp = wpSite(
 		),
 	)
 );
-$app       = $wp->app();
 $db        = \SpacePress\db();
 $adminId   = $wp->userId( 'admin' );
 $editorId  = $wp->userId( 'ed' );
@@ -375,33 +374,29 @@ try {
 }
 
 // ---------------------------------------------------------------- 4. EditorSave validation bypasses & nested stack
-final class TestWpDie extends \RuntimeException {
-	public function __construct( string $message, public readonly int $status = 500 ) {
-		parent::__construct( $message );
-	}
-}
-$dieHandler = static function (): callable {
-	return static function ( mixed $message, mixed $title = '', mixed $args = array() ): never {
-		$status = is_array( $args ) ? (int) ( $args['response'] ?? 500 ) : 500;
-		throw new TestWpDie( is_string( $message ) ? $message : 'wp_die', $status );
-	};
-};
-add_filter( 'wp_die_handler', $dieHandler, PHP_INT_MAX );
 
 $expectDie = static function ( string $label, callable $fn, int $expectedStatus ): void {
 	try {
-		$fn();
-		check( "$label (expected refusal $expectedStatus, succeeded)", false );
-	} catch ( TestWpDie $e ) {
-		eq( $label, $e->status, $expectedStatus );
+		$die = wpCatchDie( $fn );
 	} catch ( \SpacePress\HttpError $e ) {
 		eq( $label, $e->status, $expectedStatus );
+
+		return;
+	}
+	if ( null === $die ) {
+		check( "$label (expected refusal $expectedStatus, succeeded)", false );
+	} else {
+		eq( $label, $die->status, $expectedStatus );
 	}
 };
 
+$docs   = static fn (): int => count( $db->findMany( 'authorDocs', array() ) );
+$audits = static fn (): int => count( $db->findMany( 'adminAudit', array() ) );
+$conn   = \SpacePress\Wp\Plugin::instance()->connection();
+
 // 4a. With get_current_user_id() === 0 (WP-CLI, WP-Cron, Action Scheduler, webhooks):
 wp_set_current_user( 0 );
-$beforeCount = count( $db->findMany( 'authorDocs', array() ) );
+$beforeCount = $docs();
 
 // Invalid core column (title > 40 chars) is refused and rolled back even when user_id === 0.
 $expectDie(
@@ -415,7 +410,7 @@ $expectDie(
 	),
 	422
 );
-eq( 'rolled back invalid-title insert when user_id === 0', count( $db->findMany( 'authorDocs', array() ) ), $beforeCount );
+eq( 'rolled back invalid-title insert when user_id === 0', $docs(), $beforeCount );
 
 // Invalid meta field (score < 0 or bad email) is refused when user_id === 0.
 $expectDie(
@@ -456,7 +451,7 @@ $expectDie(
 	),
 	409
 );
-eq( 'all invalid user_id === 0 inserts rolled back cleanly', count( $db->findMany( 'authorDocs', array() ) ), $beforeCount );
+eq( 'all invalid user_id === 0 inserts rolled back cleanly', $docs(), $beforeCount );
 
 // Valid write with user_id === 0 succeeds (CLI/cron/webhook with valid data).
 $validCliId = wp_insert_post(
@@ -518,21 +513,32 @@ $sysId = EditorSave::asSystem(
 );
 check( 'EditorSave::asSystem() explicitly allows internal SpacePress system writes', is_int( $sysId ) && $sysId > 0, $sysId );
 
-$docsBeforeSysChild = count( $db->findMany( 'authorDocs', array() ) );
-$pageChildHook      = static function ( int $postId, \WP_Post $post ) use ( &$pageChildHook ): void {
-	if ( 'page' !== $post->post_type ) {
-		return;
-	}
-	remove_action( 'save_post', $pageChildHook, 10 );
-	wp_insert_post(
-		array(
-			'post_type'   => 'sp_author_docs',
-			'post_status' => 'publish',
-			'post_title'  => str_repeat( 'P', 60 ),
-		)
-	);
+/** A save_post hook (added now) that runs $body once, on the first save of a $postType post. */
+$onceOnSave = static function ( string $postType, callable $body ): callable {
+	$hook = static function ( int $postId, \WP_Post $post ) use ( &$hook, $postType, $body ): void {
+		if ( $postType !== $post->post_type ) {
+			return;
+		}
+		remove_action( 'save_post', $hook, 10 );
+		$body();
+	};
+	add_action( 'save_post', $hook, 10, 2 );
+
+	return $hook;
 };
-add_action( 'save_post', $pageChildHook, 10, 2 );
+$docsBeforeSysChild = $docs();
+$pageChildHook      = $onceOnSave(
+	'page',
+	static function (): void {
+		wp_insert_post(
+			array(
+				'post_type'   => 'sp_author_docs',
+				'post_status' => 'publish',
+				'post_title'  => str_repeat( 'P', 60 ),
+			)
+		);
+	}
+);
 $expectDie(
 	'child collection write from Page save_post inside EditorSave::asSystem() is still validated and refused',
 	static fn () => EditorSave::asSystem(
@@ -549,7 +555,7 @@ $expectDie(
 	422
 );
 remove_action( 'save_post', $pageChildHook, 10 );
-eq( 'invalid child write inside Page asSystem() did not persist', count( $db->findMany( 'authorDocs', array() ) ), $docsBeforeSysChild );
+eq( 'invalid child write inside Page asSystem() did not persist', $docs(), $docsBeforeSysChild );
 
 // Unrelated clean_post_cache() inside a metadata hook must NOT steal a create scope's post ID.
 $cleanOtherHook = static function ( int $metaId, int $objectId, string $metaKey ) use ( &$cleanOtherHook, $validCliId ): void {
@@ -569,7 +575,7 @@ $metaCleanId = wp_insert_post(
 	)
 );
 remove_action( 'added_post_meta', $cleanOtherHook, 10 );
-eq( 'create scope committed cleanly despite metadata hook cleaning another post cache', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
+eq( 'create scope committed cleanly despite metadata hook cleaning another post cache', $conn->inTransaction(), false );
 EditorSave::shutdown();
 check( 'newly inserted post persists after shutdown when metadata hook cleaned existing post cache', is_int( $metaCleanId ) && $metaCleanId > 0 && get_post( $metaCleanId ) instanceof \WP_Post );
 
@@ -616,23 +622,21 @@ wp_update_post( array( 'ID' => $validCliId, 'post_title' => 'Valid Cron Doc' ) )
 // 4b. Nested save_post stack:
 // Nested invalid save inside save_post hook MUST be caught and roll back BOTH outer and inner writes!
 wp_set_current_user( $adminId );
-$docsBefore  = count( $db->findMany( 'authorDocs', array() ) );
-$auditBefore = count( $db->findMany( 'adminAudit', array() ) );
-$nestedInvalidHook = static function ( int $postId, \WP_Post $post ) use ( &$nestedInvalidHook ): void {
-	if ( 'sp_author_docs' !== $post->post_type ) {
-		return;
+$docsBefore  = $docs();
+$auditBefore = $audits();
+$nestedInvalidHook = $onceOnSave(
+	'sp_author_docs',
+	static function (): void {
+		// Trigger a nested save on adminAudit with an oversized title (> 20 chars).
+		wp_insert_post(
+			array(
+				'post_type'   => 'sp_admin_audit',
+				'post_status' => 'publish',
+				'post_title'  => str_repeat( 'X', 35 ),
+			)
+		);
 	}
-	remove_action( 'save_post', $nestedInvalidHook, 10 );
-	// Trigger a nested save on adminAudit with an oversized title (> 20 chars).
-	wp_insert_post(
-		array(
-			'post_type'   => 'sp_admin_audit',
-			'post_status' => 'publish',
-			'post_title'  => str_repeat( 'X', 35 ),
-		)
-	);
-};
-add_action( 'save_post', $nestedInvalidHook, 10, 2 );
+);
 $expectDie(
 	'nested save_post write violating validation is refused',
 	static fn () => wp_insert_post(
@@ -646,29 +650,27 @@ $expectDie(
 );
 remove_action( 'save_post', $nestedInvalidHook, 10 );
 // Uncaught refusal keeps transaction rollback-only until shutdown (cannot commit), then shutdown rolls back both rows.
-eq( 'connection is marked rollback-only after uncaught nested validation refusal', \SpacePress\Wp\Plugin::instance()->connection()->isRollbackOnly(), true );
+eq( 'connection is marked rollback-only after uncaught nested validation refusal', $conn->isRollbackOnly(), true );
 EditorSave::shutdown();
-eq( 'connection is no longer in a transaction after shutdown rollback', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
-eq( 'outer post rolled back when nested save_post failed validation', count( $db->findMany( 'authorDocs', array() ) ), $docsBefore );
-eq( 'inner post rolled back when nested save_post failed validation', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
+eq( 'connection is no longer in a transaction after shutdown rollback', $conn->inTransaction(), false );
+eq( 'outer post rolled back when nested save_post failed validation', $docs(), $docsBefore );
+eq( 'inner post rolled back when nested save_post failed validation', $audits(), $auditBefore );
 
 // Nested unauthorized save inside save_post hook: author saves authorDocs (allowed), hook attempts
 // to insert into admin-only adminAudit (FORBIDDEN) -> MUST be refused and roll back both!
 wp_set_current_user( $authorId );
-$nestedUnauthHook = static function ( int $postId, \WP_Post $post ) use ( &$nestedUnauthHook ): void {
-	if ( 'sp_author_docs' !== $post->post_type ) {
-		return;
+$nestedUnauthHook = $onceOnSave(
+	'sp_author_docs',
+	static function (): void {
+		wp_insert_post(
+			array(
+				'post_type'   => 'sp_admin_audit',
+				'post_status' => 'publish',
+				'post_title'  => 'Sneaky Audit',
+			)
+		);
 	}
-	remove_action( 'save_post', $nestedUnauthHook, 10 );
-	wp_insert_post(
-		array(
-			'post_type'   => 'sp_admin_audit',
-			'post_status' => 'publish',
-			'post_title'  => 'Sneaky Audit',
-		)
-	);
-};
-add_action( 'save_post', $nestedUnauthHook, 10, 2 );
+);
 $expectDie(
 	'nested save_post write violating access rule is refused (403)',
 	static fn () => wp_insert_post(
@@ -681,11 +683,11 @@ $expectDie(
 	403
 );
 remove_action( 'save_post', $nestedUnauthHook, 10 );
-eq( 'connection is marked rollback-only after uncaught nested auth refusal', \SpacePress\Wp\Plugin::instance()->connection()->isRollbackOnly(), true );
+eq( 'connection is marked rollback-only after uncaught nested auth refusal', $conn->isRollbackOnly(), true );
 EditorSave::shutdown();
-eq( 'connection is no longer in a transaction after nested auth shutdown rollback', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
-eq( 'outer post rolled back when nested save_post failed authorization', count( $db->findMany( 'authorDocs', array() ) ), $docsBefore );
-eq( 'inner admin-only post not created by author via nested save_post', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
+eq( 'connection is no longer in a transaction after nested auth shutdown rollback', $conn->inTransaction(), false );
+eq( 'outer post rolled back when nested save_post failed authorization', $docs(), $docsBefore );
+eq( 'inner admin-only post not created by author via nested save_post', $audits(), $auditBefore );
 
 // If a pre_post_update callback catches a refused nested save BEFORE WordPress runs $wpdb->update(),
 // the outer transaction MUST stay open in rollback-only mode so the outer update rolls back too!
@@ -721,33 +723,31 @@ $expectDie(
 );
 remove_action( 'pre_post_update', $preUpdateHook, 10 );
 check( 'pre_post_update hook caught nested refusal', $preUpdateSwallowed instanceof \SpacePress\HttpError && 422 === $preUpdateSwallowed->status );
-eq( 'connection is not in a transaction immediately after pre_post_update swallowed refusal', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
+eq( 'connection is not in a transaction immediately after pre_post_update swallowed refusal', $conn->inTransaction(), false );
 clean_post_cache( $validCliId );
 eq( 'outer update did NOT persist outside transaction after pre_post_update swallowed nested refusal', get_post( $validCliId )->post_title, 'Valid Cron Doc' );
-eq( 'inner row did NOT persist after pre_post_update swallowed nested refusal', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
+eq( 'inner row did NOT persist after pre_post_update swallowed nested refusal', $audits(), $auditBefore );
 
 // Even if the enclosing save_post hook catches and swallows the nested refusal exception, the outer
 // save MUST NOT commit the refused inner row (or the outer row).
 wp_set_current_user( $adminId );
-$swallowedError  = null;
-$swallowingHook  = static function ( int $postId, \WP_Post $post ) use ( &$swallowingHook, &$swallowedError ): void {
-	if ( 'sp_author_docs' !== $post->post_type ) {
-		return;
+$swallowedError = null;
+$swallowingHook = $onceOnSave(
+	'sp_author_docs',
+	static function () use ( &$swallowedError ): void {
+		try {
+			wp_insert_post(
+				array(
+					'post_type'   => 'sp_admin_audit',
+					'post_status' => 'publish',
+					'post_title'  => str_repeat( 'Y', 35 ),
+				)
+			);
+		} catch ( \Throwable $e ) {
+			$swallowedError = $e;
+		}
 	}
-	remove_action( 'save_post', $swallowingHook, 10 );
-	try {
-		wp_insert_post(
-			array(
-				'post_type'   => 'sp_admin_audit',
-				'post_status' => 'publish',
-				'post_title'  => str_repeat( 'Y', 35 ),
-			)
-		);
-	} catch ( \Throwable $e ) {
-		$swallowedError = $e;
-	}
-};
-add_action( 'save_post', $swallowingHook, 10, 2 );
+);
 $expectDie(
 	'outer save refuses cleanly when enclosing save_post hook swallowed nested refusal',
 	static fn () => wp_insert_post(
@@ -761,9 +761,9 @@ $expectDie(
 );
 remove_action( 'save_post', $swallowingHook, 10 );
 check( 'enclosing hook caught nested refusal exception', $swallowedError instanceof \SpacePress\HttpError && 422 === $swallowedError->status );
-eq( 'connection is not in a transaction after swallowed nested refusal', \SpacePress\Wp\Plugin::instance()->connection()->inTransaction(), false );
-eq( 'outer save did not persist after swallowed nested refusal', count( $db->findMany( 'authorDocs', array() ) ), $docsBefore );
-eq( 'refused inner row did not persist even when enclosing hook caught exception', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
+eq( 'connection is not in a transaction after swallowed nested refusal', $conn->inTransaction(), false );
+eq( 'outer save did not persist after swallowed nested refusal', $docs(), $docsBefore );
+eq( 'refused inner row did not persist even when enclosing hook caught exception', $audits(), $auditBefore );
 
 // Inside an external Db::transaction(), swallowing a refused nested wp_insert_post marks the
 // transaction rollback-only so commit() refuses and rolls back everything.
@@ -788,25 +788,23 @@ try {
 	$txFailed = str_contains( $e->getMessage(), 'Cannot commit' );
 }
 check( 'Db::transaction() refuses to commit after swallowed nested EditorSave refusal', $txFailed );
-eq( 'refused nested write inside Db::transaction() did not persist', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore );
+eq( 'refused nested write inside Db::transaction() did not persist', $audits(), $auditBefore );
 
 // Valid nested save inside save_post hook as admin succeeds and commits BOTH posts!
 wp_set_current_user( $adminId );
 $innerCreatedId  = 0;
-$nestedValidHook = static function ( int $postId, \WP_Post $post ) use ( &$nestedValidHook, &$innerCreatedId ): void {
-	if ( 'sp_author_docs' !== $post->post_type ) {
-		return;
+$nestedValidHook = $onceOnSave(
+	'sp_author_docs',
+	static function () use ( &$innerCreatedId ): void {
+		$innerCreatedId = (int) wp_insert_post(
+			array(
+				'post_type'   => 'sp_admin_audit',
+				'post_status' => 'publish',
+				'post_title'  => 'Valid Nested',
+			)
+		);
 	}
-	remove_action( 'save_post', $nestedValidHook, 10 );
-	$innerCreatedId = (int) wp_insert_post(
-		array(
-			'post_type'   => 'sp_admin_audit',
-			'post_status' => 'publish',
-			'post_title'  => 'Valid Nested',
-		)
-	);
-};
-add_action( 'save_post', $nestedValidHook, 10, 2 );
+);
 $outerCreatedId = wp_insert_post(
 	array(
 		'post_type'   => 'sp_author_docs',
@@ -816,10 +814,9 @@ $outerCreatedId = wp_insert_post(
 );
 remove_action( 'save_post', $nestedValidHook, 10 );
 check( 'valid nested save_post succeeds for both outer and inner posts', is_int( $outerCreatedId ) && $outerCreatedId > 0 && $innerCreatedId > 0 );
-eq( 'outer post persisted after valid nested save', count( $db->findMany( 'authorDocs', array() ) ), $docsBefore + 1 );
-eq( 'inner post persisted after valid nested save', count( $db->findMany( 'adminAudit', array() ) ), $auditBefore + 1 );
+eq( 'outer post persisted after valid nested save', $docs(), $docsBefore + 1 );
+eq( 'inner post persisted after valid nested save', $audits(), $auditBefore + 1 );
 
-remove_filter( 'wp_die_handler', $dieHandler, PHP_INT_MAX );
 
 // ---------------------------------------------------------------- 5a. OIDC signing key wrapping, fallback, lazy re-seal & salt rotation
 delete_option( 'sp_identity_signing_keys' );

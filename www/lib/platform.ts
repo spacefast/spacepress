@@ -5,6 +5,6 @@ import path from "node:path";
 
 import { repo } from "./examples.ts";
 
-export function platformVersions(): { wordpress: string; php: string; sqlite: string } {
+export function platformVersions(): { wordpress: string; php: string; sqlite: string; plugins: Record<string, unknown> } {
 	return JSON.parse(readFileSync(path.join(repo, "tests/fixtures/platform.json"), "utf8"));
 }

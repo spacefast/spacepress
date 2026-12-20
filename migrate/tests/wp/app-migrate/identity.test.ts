@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { api, harness, wp } from "../env.ts";
+import { api, harness, postAction, wp } from "../env.ts";
 
 async function signIn(): Promise<string> {
   const site = harness.url;
@@ -44,14 +44,11 @@ async function signIn(): Promise<string> {
 }
 
 test("migrated requireSignIn uses native identity and keeps auth flags", async () => {
-  const invoke = (headers: Record<string, string> = {}) => fetch(`${api}/actions/profile`, {
-    method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: "{}",
-  });
+  const invoke = (headers: Record<string, string> = {}) => postAction("profile", {}, headers);
   assert.equal((await invoke()).status, 401);
   const signedIn = await invoke({ Authorization: `Bearer ${await signIn()}` });
   assert.equal(signedIn.status, 200);
-  const result: unknown = await signedIn.json();
-  assert.deepEqual(result, { data: { signedIn: true, guest: false, name: "Subscriber" } });
+  assert.deepEqual(signedIn.body, { data: { signedIn: true, guest: false, name: "Subscriber" } });
   const guest = await fetch(`${api}/auth/guest`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
   });

@@ -4,8 +4,10 @@
 # content through that kernel (seed.php). Prints seed.php's JSON. Needs SP_WP_PROJECT like harness.sh.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/../../../.." && pwd)"
+wp="$repo/tests/wp"
+source "$repo/migrate/tests/wp/helpers.sh"
 : "${ZERO_ORIGINAL:?set ZERO_ORIGINAL to the original monorepo checkout}"
-compose() { "$wp/harness.sh" compose "$@"; }
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 git -C "$ZERO_ORIGINAL" archive --format=tar HEAD runtime/engine/wordpress runtime/engine/shared | tar -x -C "$work"

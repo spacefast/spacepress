@@ -6,12 +6,8 @@ import { api } from "../_generated/api";
 
 export function LiveWorkspacePulse({ initialOpen }: { initialOpen: number }) {
   const [connected, setConnected] = useState(false);
-  const live = useLive(api.tasks.list({
-    where: { completedAt: { isNull: true } },
-    columns: { id: true },
-    limit: 200,
-  }));
-  const count = live.data ? live.data.length : initialOpen;
+  const live = useLive(api.tasks.count({ where: { completedAt: { isNull: true } } }));
+  const count = live.data ?? initialOpen;
   useMount(() => {
     setConnected(true);
   });

@@ -1,6 +1,9 @@
 import { collection, defineConfig, env, extend, f, files, global, job, mutation, query, table } from "spacepress";
 import { HttpError } from "spacepress/server";
 
+// Roles that see drafts and unapproved comments, and whose comments need no approval.
+const STAFF = ["author", "editor", "admin"];
+
 export const authors = collection({
   name: f.text().max(80),
   // Public profiles, private inboxes: only editors see an author's address (§4.7).
@@ -42,7 +45,7 @@ export const posts = collection({
   // Write posts as Markdown in content/posts/; `spacepress sync` keeps files and site in step (§5).
   sync: "content/posts/*.md",
   access: {
-    read: (ctx) => ["author", "editor", "admin"].includes(ctx.user?.role ?? "") ? true : { status: "published" },
+    read: (ctx) => STAFF.includes(ctx.user?.role ?? "") ? true : { status: "published" },
     create: "author",
     update: (ctx) => ctx.user?.role === "admin" || ctx.user?.role === "editor" ? true : { authorId: { userId: ctx.user?.id ?? -1 } },
     delete: "editor",
@@ -64,14 +67,14 @@ export const comments = table({
   notifiedAt: f.timestamp().optional(),                 // set by the notifyEditors job
   createdAt: f.timestamp().defaultNow(),
 }, {
-  access: { read: (ctx) => ["author", "editor", "admin"].includes(ctx.user?.role ?? "") ? true : { approved: true }, create: "anyone", update: "editor", delete: "editor" },
+  access: { read: (ctx) => STAFF.includes(ctx.user?.role ?? "") ? true : { approved: true }, create: "anyone", update: "editor", delete: "editor" },
 }).on({
   // Readers can't approve their own comments, whatever they send.
   async beforeCreate({ data, user }) {
-    if (!["author", "editor", "admin"].includes(user?.role ?? "")) data.approved = false;
+    if (!STAFF.includes(user?.role ?? "")) data.approved = false;
   },
   async afterCreate({ row, user, db }) {
-    if (["author", "editor", "admin"].includes(user?.role ?? "")) {
+    if (STAFF.includes(user?.role ?? "")) {
       await db.system.comments.update(row.id, { approved: true });
     } else {
       await notifyEditors.enqueue({ commentId: row.id }, { key: `comment-${row.id}` });
@@ -112,8 +115,7 @@ export const approveComment = mutation({ access: "editor", input: { id: comments
 });
 
 export const publishedCount = query({ access: "anyone" }, async ({ db }) => {
-  const rows = await db.posts.list({ where: { status: "published" }, columns: { id: true } });
-  return { count: rows.length };
+  return { count: await db.posts.count({ where: { status: "published" } }) };
 });
 
 export default defineConfig({

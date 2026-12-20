@@ -12,8 +12,9 @@ use SpacePress\Wp\Plugin;
 /** Explicit content and account imports run outside the app CLI's transaction. */
 final class Module {
 
-	private const USAGE       = 'Usage: wordpress content <content-model.php | -> [--apply] [--space=<id>]';
-	private const USERS_USAGE = 'Usage: wordpress users --space=<id> [--apply]';
+	private const USAGE           = 'Usage: wordpress content <content-model.php | -> [--apply] [--space=<id>]';
+	private const USERS_USAGE     = 'Usage: wordpress users --space=<id> [--apply]';
+	private const SPACEFAST_USAGE = 'Usage: wordpress spacefast --space=<id> --source-prefix=<prefix> --target-prefix=<prefix> [--dry-run | --verify]';
 
 	/** Runs the command and prints `{data}` / `{error}`; returns the exit code. */
 	public static function wpCli( Plugin $plugin, string $operation, array $args, array $flags ): int {
@@ -43,10 +44,9 @@ final class Module {
 	}
 
 	private static function spacefast( Plugin $plugin, array $args, array $flags ): array {
-		$unknown = array_diff( array_keys( $flags ), array( 'space', 'source-prefix', 'target-prefix', 'dry-run', 'apply', 'verify' ) );
-		if ( array() !== $args || array() !== $unknown
+		if ( array() !== $args || self::unknown( $flags, array( 'space', 'source-prefix', 'target-prefix', 'dry-run', 'apply', 'verify' ) ) !== array()
 			|| ( isset( $flags['verify'] ) && isset( $flags['dry-run'] ) ) ) {
-			throw new HttpError( 400, 'invalid_command', 'Usage: wordpress spacefast --space=<id> --source-prefix=<prefix> --target-prefix=<prefix> [--dry-run | --verify]' );
+			throw new HttpError( 400, 'invalid_command', self::SPACEFAST_USAGE );
 		}
 		foreach ( array( 'space', 'source-prefix', 'target-prefix' ) as $key ) {
 			if ( ! is_string( $flags[ $key ] ?? null ) || '' === $flags[ $key ] ) {
@@ -58,10 +58,10 @@ final class Module {
 
 	private static function run( Plugin $plugin, array $args, array $flags ): array {
 		// A typo (`--dryrun`) must not fall through to a real migration.
-		$unknown = array_diff( array_keys( $flags ), array( 'dry-run', 'apply', 'space' ) );
+		$unknown = self::unknown( $flags, array( 'dry-run', 'apply', 'space' ) );
 		if ( count( $args ) !== 1 || array() !== $unknown
 			|| ( isset( $flags['space'] ) && ( ! is_string( $flags['space'] ) || '' === $flags['space'] ) ) ) {
-			throw new HttpError( 400, 'invalid_command', self::USAGE . ( array() === $unknown ? '' : ' (unknown: --' . implode( ', --', $unknown ) . ')' ) );
+			throw self::usage( self::USAGE, $unknown );
 		}
 		$file    = $args[0];
 		$release = self::release( $file );
@@ -70,29 +70,15 @@ final class Module {
 		// Boot the app (loads compiled validators and default functions) without the CLI's prologue.
 		$plugin->app();
 		$migrate = new Migrate( $plugin->connection(), $plugin->schema );
-		if ( ! $dryRun ) {
-			return $plugin->connection()->transaction( static fn () => $migrate->run( $release, false, $space ) );
-		}
-		// Plan and validate with real reads, then roll back: a dry run commits nothing.
-		$report = null;
-		try {
-			$plugin->connection()->transaction(
-				static function () use ( $migrate, $release, $space, &$report ): void {
-					$report = $migrate->run( $release, true, $space );
-					throw new DryRun();
-				}
-			);
-		} catch ( DryRun ) {
-		}
 
-		return $report;
+		return self::inTransaction( $plugin, $dryRun, static fn ( bool $dry ) => $migrate->run( $release, $dry, $space ) );
 	}
 
 	private static function users( Plugin $plugin, array $args, array $flags ): array {
-		$unknown = array_diff( array_keys( $flags ), array( 'dry-run', 'apply', 'space' ) );
+		$unknown = self::unknown( $flags, array( 'dry-run', 'apply', 'space' ) );
 		if ( array() !== $args || array() !== $unknown
 			|| ! is_string( $flags['space'] ?? null ) || '' === $flags['space'] ) {
-			throw new HttpError( 400, 'invalid_command', self::USERS_USAGE . ( array() === $unknown ? '' : ' (unknown: --' . implode( ', --', $unknown ) . ')' ) );
+			throw self::usage( self::USERS_USAGE, $unknown );
 		}
 		$plugin->app();
 		$users = new Users( $plugin->connection(), $plugin->schema );
@@ -100,23 +86,26 @@ final class Module {
 		return self::inTransaction( $plugin, ! isset( $flags['apply'] ), static fn ( bool $dry ) => $users->run( $flags['space'], $dry ) );
 	}
 
+	/** @return list<string> the flags an operation doesn't take */
+	private static function unknown( array $flags, array $allowed ): array {
+		return array_values( array_diff( array_keys( $flags ), $allowed ) );
+	}
+
+	private static function usage( string $usage, array $unknown ): HttpError {
+		return new HttpError( 400, 'invalid_command', $usage . ( array() === $unknown ? '' : ' (unknown: --' . implode( ', --', $unknown ) . ')' ) );
+	}
+
 	/** Run $fn in its own transaction; a dry run plans with real reads, then rolls back. */
 	private static function inTransaction( Plugin $plugin, bool $dryRun, callable $fn ): array {
 		if ( ! $dryRun ) {
 			return $plugin->connection()->transaction( static fn () => $fn( false ) );
 		}
-		$report = null;
 		try {
-			$plugin->connection()->transaction(
-				static function () use ( $fn, &$report ): void {
-					$report = $fn( true );
-					throw new DryRun();
-				}
-			);
-		} catch ( DryRun ) {
+			$plugin->connection()->transaction( static fn () => throw new DryRun( $fn( true ) ) );
+		} catch ( DryRun $rollback ) {
+			return $rollback->report;
 		}
-
-		return $report;
+		throw new \LogicException( 'a dry run must roll back' );
 	}
 
 	/** The original release: a path, or `-` for stdin (use stdin to pass a local file). */

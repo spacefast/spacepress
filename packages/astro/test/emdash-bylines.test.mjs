@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import { entryBylines } from "../src/emdash/bylines.js";
+import { serveSite } from "./wp-site.mjs";
 
 const repo = resolve(import.meta.dirname, "../../..");
 const official = join(repo, "tests/emdash/official-sites");
@@ -31,15 +31,10 @@ test("published WordPress credits render through the pinned Astro byline compone
   cpSync(join(official, "sp"), join(project, "sp"), { recursive: true });
   cpSync(join(official, "spacepress.config.ts"), join(project, "spacepress.config.ts"));
   execFileSync(process.env.SP_BIN ?? join(repo, "target/debug/spacepress"), ["build", project, "--quiet"]);
-  const server = spawn("php", [join(repo, "tests/php/wp.php"), "serve", join(project, "sp/dist/wp-content"), "private-account=author"], {
-    stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, SP_WP_THEMES: "1", SP_WP_CLI: "1" },
+  const { site, server } = await serveSite(join(project, "sp/dist/wp-content"), {
+    args: ["private-account=author"], env: { SP_WP_THEMES: "1" }, php: [],
   });
   t.after(() => server.kill("SIGTERM"));
-  const site = JSON.parse(await new Promise((ok, fail) => {
-    createInterface({ input: server.stdout }).once("line", ok);
-    server.once("error", fail);
-    server.once("exit", (code) => fail(new Error(`WordPress exited with ${code}`)));
-  }));
   const previous = process.env.SP_URL;
   process.env.SP_URL = site.url;
   t.after(() => { if (previous === undefined) delete process.env.SP_URL; else process.env.SP_URL = previous; });

@@ -5,8 +5,6 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../../.." && pwd)"
 wp="$repo/tests/wp"
 source "$repo/migrate/tests/wp/helpers.sh"
-target="${CARGO_TARGET_DIR:-$repo/target}"
-[[ $target == /* ]] || target="$repo/$target"
 export SP_WP_PROJECT="${SP_WP_PROJECT:-spacepress-wp-spacefast}"
 export SP_WP_PORT="${SP_WP_PORT:-8892}"
 app="$(mktemp -d)"
@@ -30,8 +28,8 @@ export default capsule({
   },
 });
 TS
-"$target/debug/spacepress-migrate" --from zero app "$app/source" --out "$app/converted" --users >/dev/null
-"$target/debug/spacepress" build "$app/converted" --quiet >/dev/null
+"$migrator" --from zero app "$app/source" --out "$app/converted" --users >/dev/null
+"$first" build "$app/converted" --quiet >/dev/null
 mkdir -p "$wp/.wp-content-spacefast"
 rsync -a --delete "$app/converted/sp/dist/wp-content/" "$wp/.wp-content-spacefast/"
 "$wp/harness.sh" down

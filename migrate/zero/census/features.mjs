@@ -14,6 +14,8 @@
 // Space's client bundle was not stored). Labels are fixed strings; nothing from a Space leaks
 // into them.
 
+import { CONNECTORS, SIGN_IN } from "./extract.mjs";
+
 const any = (xs, fn) => (xs ?? []).some(fn);
 const has = (set, ...names) => names.some((n) => set.has(n));
 // Client rows: null when the Space has a client and its bundle bytes were not stored.
@@ -59,7 +61,7 @@ export const FEATURES = [
   ["auth-profile", "Identity", "`ctx.auth.email`, `picture`, `provider`, `subject`, `identityAliases`", "server", (f) => has(f.server.auth, "email", "emailVerified", "picture", "provider", "subject", "identityAliases")],
   ["auth-users-data", "Identity", "Users, passwords, sessions, Google bindings, Space Users subjects", "none", () => null],
   ["verify-user", "Identity", "`verifyUser()` (server SDK)", "server", (f) => has(f.server.imports, "verifyUser")],
-  ["client-auth-signin", "Identity", "Client sign-in and identity (`signInWith*`, `signOut`, `getCurrentUser`, `getIdentity`)", "client", client((c) => has(c.zero, "signInWithGoogle", "signInWithGravatar", "signInWithSpacefast", "SignInWithGoogle", "SignInWithGravatar", "SignInWithSpacefast", "signOut", "getCurrentUser", "getIdentity", "retryAuth", "canAccessApp")), true],
+  ["client-auth-signin", "Identity", "Client sign-in and identity (`signInWith*`, `signOut`, `getCurrentUser`, `getIdentity`)", "client", client((c) => has(c.zero, ...SIGN_IN, "signOut")), true],
   // Context services
   ["ctx-env", "Context services", "`ctx.env.NAME`", "server", (f) => f.server.ctx.has("env")],
   ["ctx-log", "Context services", "`ctx.log.info/warn/error/debug`", "server", (f) => f.server.ctx.has("log")],
@@ -110,7 +112,7 @@ export const FEATURES = [
   // they do not count; `Router` counts only in a client app without pages, which mounts itself.
   ["router", "Pages and client", "`Link`, `navigate`, `Router`", "client", (f) => client((c) => has(c.zero, "Link", "navigate", "Routes", "Route", "useNavigate", "useLocation", "useParams", "usePageParams") || (f.pages.length === 0 && has(c.zero, "Router")))(f)],
   ["client-storage", "Pages and client", "Client `storage` uploads", "client", client((c) => has(c.zero, "storage")), true],
-  ["client-connector-state", "Pages and client", "`useConnectorState`, `useConnectorRoleState`", "client", client((c) => has(c.zero, "useConnectorState", "useConnectorRoleState", "retryConnectorQueries")), true],
+  ["client-connector-state", "Pages and client", "`useConnectorState`, `useConnectorRoleState`", "client", client((c) => has(c.zero, ...CONNECTORS)), true],
   ["client-content-query", "Pages and client", "`contentQueryOptions` content reads from the client", "client", client((c) => has(c.zero, "contentQueryOptions")), true],
   ["client-authenticated-fetch", "Pages and client", "`authenticatedFetch`", "client", client((c) => has(c.zero, "authenticatedFetch")), true],
   ["lucide", "Pages and client", "`lucide-react` icons", "client", client((c) => c.modules.has("lucide-react") || c.modules.has("lucide-preact")), true],

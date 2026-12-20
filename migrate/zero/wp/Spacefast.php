@@ -15,7 +15,12 @@ final class Spacefast {
 	public const SUBJECT_COLUMN = 'spacefastSubject';
 	private const SUBJECT_META  = \SpacePress\Wp\WpUserStore::META . self::SUBJECT_COLUMN;
 	/** Source usermeta the copier leaves behind. */
-	private const UNCOPIED_META = array( '_spacefast_app_user', Users::MIGRATED_META, self::SUBJECT_META );
+	private const UNCOPIED_META = array( Model::APP_USER_META, Users::MIGRATED_META, self::SUBJECT_META );
+	/** The identity plugin's tables (`sfi_<name>` in the source, `sp_identity_<name>` in the target). */
+	private const IDENTITY_TABLES = array( 'accounts', 'emails', 'providers' );
+
+	/** @var array<string, array{fields: array<string, true>, keys: list<string>}> target table → its columns, per run */
+	private array $columns = array();
 
 	public function __construct( private readonly Connection $db, private readonly Schema $schema ) {}
 
@@ -59,7 +64,7 @@ final class Spacefast {
 				$this->transactional( $source . $table );
 				$this->transactional( $target . $table ); }
 		}
-		foreach ( array( 'accounts', 'emails', 'providers' ) as $table ) {
+		foreach ( self::IDENTITY_TABLES as $table ) {
 			if ( array() !== $users && $this->exists( $source . 'sfi_' . $table ) ) {
 				$this->transactional( $source . 'sfi_' . $table );
 				$this->transactional( $target . 'sp_identity_' . $table );
@@ -84,7 +89,7 @@ final class Spacefast {
 						$missing = 'users' === $group && array() !== $stored ? $this->uncopiedSubjects( $space, $source, $target, $users ) : array();
 						if ( $verify ) {
 							$fingerprint = $stored[0]['fingerprint'] ?? null;
-							$current     = $this->fingerprint( $group, $space, $source, $posts, $users );
+							$current     = $this->fingerprint( $this->sourceRows( $group, $space, $source, $posts, $users ) );
 							$status      = match ( true ) {
 								null === $fingerprint => 'missing',
 								array() !== $missing => 'incomplete',
@@ -106,13 +111,15 @@ final class Spacefast {
 								'status' => 'already-migrated',
 							);
 						}
-						$current = $this->fingerprint( $group, $space, $source, $posts, $users );
+						// One read of the source rows: the receipt's fingerprint and the copy share it.
+						$rows    = $this->sourceRows( $group, $space, $source, $posts, $users );
+						$current = $this->fingerprint( $rows );
 						$count   = match ( $group ) {
-							'posts' => $this->posts( $source, $target, $posts, $ids ),
-							'users' => $this->users( $space, $source, $target, $users ),
+							'posts' => $this->posts( $target, $posts, $ids, $rows ),
+							'users' => $this->users( $source, $target, $users, $rows ),
 						};
 						if ( $dry ) {
-							throw new SpacefastDryRun(
+							throw new DryRun(
 								array(
 									'copied' => $count,
 									'status' => 'dry-run',
@@ -125,7 +132,7 @@ final class Spacefast {
 						);
 					}
 				);
-			} catch ( SpacefastDryRun $rollback ) {
+			} catch ( DryRun $rollback ) {
 				$report['groups'][ $group ] = $rollback->report; }
 		}
 		if ( $verify && array_filter( $report['groups'], static fn ( $g ) => 'verified' !== $g['status'] ) !== array() ) {
@@ -135,23 +142,27 @@ final class Spacefast {
 	}
 
 	private function scope( string $space, string $source ): array {
-		$seed  = array_map( 'intval', array_column( $this->db->run( "SELECT DISTINCT post_id FROM `{$source}postmeta` WHERE meta_key=? AND meta_value=?", array( '_spacefast_space_id', $space ) ), 'post_id' ) );
+		$seed  = array_map( 'intval', array_column( $this->db->run( "SELECT DISTINCT post_id FROM `{$source}postmeta` WHERE meta_key=? AND meta_value=?", array( Model::SPACE_META, $space ) ), 'post_id' ) );
 		$posts = array() === $seed ? array() : $this->db->run( "SELECT * FROM `{$source}posts` WHERE ID IN ({$this->marks($seed)}) OR (post_parent IN ({$this->marks($seed)}) AND post_type IN ('revision','attachment')) ORDER BY ID", array( ...$seed, ...$seed ) );
 		$ids   = array_column( $posts, 'ID' );
-		$users = array_map( 'intval', array_column( $this->db->run( "SELECT DISTINCT user_id FROM `{$source}usermeta` WHERE meta_key=? AND meta_value=?", array( '_spacefast_app_user', $space ) ), 'user_id' ) );
+		$users = array_map( 'intval', array_column( $this->db->run( "SELECT DISTINCT user_id FROM `{$source}usermeta` WHERE meta_key=? AND meta_value=?", array( Model::APP_USER_META, $space ) ), 'user_id' ) );
 		$users = array_values( array_unique( array( ...$users, ...array_filter( array_map( 'intval', array_column( $posts, 'post_author' ) ) ) ) ) );
 		return array( $posts, $ids, $users );
+	}
+
+	/** Every source row a group copies (or reads), keyed by table. */
+	private function sourceRows( string $group, string $space, string $source, array $posts, array $users ): array {
+		return match ( $group ) {
+			'posts' => $this->postRows( $source, $posts ),
+			'users' => $this->userRows( $source, $users ) + $this->subjectRows( $source, $space, $users ),
+		};
 	}
 
 	/**
 	 * Digest of every source row a group copies, so --verify sees any change to copied data.
 	 * Rows are hashed as an order-independent multiset per table, with values as stored bytes.
 	 */
-	private function fingerprint( string $group, string $space, string $source, array $posts, array $users ): string {
-		$tables = match ( $group ) {
-			'posts' => $this->postRows( $source, $posts ),
-			'users' => $this->userRows( $source, $users ) + $this->subjectRows( $source, $space, $users ),
-		};
+	private function fingerprint( array $tables ): string {
 		$digest = hash_init( 'sha256' );
 		foreach ( $tables as $table => $rows ) {
 			// serialize() keeps binary columns (account IDs and hashes) byte-exact; drivers differ on int/string.
@@ -189,7 +200,7 @@ final class Spacefast {
 			'users'    => $this->rows( $source . 'users', 'ID', $ids ),
 			'usermeta' => array_values( array_filter( $this->rows( $source . 'usermeta', 'user_id', $ids ), static fn ( $row ) => ! in_array( $row['meta_key'], self::UNCOPIED_META, true ) ) ),
 		);
-		foreach ( array( 'accounts', 'emails', 'providers' ) as $table ) {
+		foreach ( self::IDENTITY_TABLES as $table ) {
 			$tables[ 'sfi_' . $table ] = $this->identityRows( $source, $table, $ids ); }
 		return $tables;
 	}
@@ -212,30 +223,37 @@ final class Spacefast {
 		return $this->exists( $source . 'sfi_' . $table ) ? $this->rows( $source . 'sfi_' . $table, 'wp_user_id', $ids ) : array();
 	}
 
-	private function posts( string $source, string $target, array $posts, array $ids ): int {
+	private function posts( string $target, array $posts, array $ids, array $rows ): int {
 		if ( array() === $ids ) {
 			return 0; }
-		['postmeta' => $postmeta, 'term_relationships' => $relationships, 'term_taxonomy' => $taxonomies, 'terms' => $terms, 'termmeta' => $termmeta] = $this->postRows( $source, $posts );
+		['postmeta' => $postmeta, 'term_relationships' => $relationships, 'term_taxonomy' => $taxonomies, 'terms' => $terms, 'termmeta' => $termmeta] = $rows;
+		// Each post's collection: its zero_collection term's resource meta. Indexed by id (as strings:
+		// database ids arrive as integers or decimal strings), visited in the same order as a nested
+		// scan, so the last matching row still wins.
+		$terms_of = array();
+		foreach ( $taxonomies as $taxonomy ) {
+			if ( Model::TAXONOMY === $taxonomy['taxonomy'] ) {
+				$terms_of[ (string) $taxonomy['term_taxonomy_id'] ][] = (string) $taxonomy['term_id']; }
+		}
+		$resources_of = array();
+		foreach ( $termmeta as $meta ) {
+			if ( Model::RESOURCE_META === $meta['meta_key'] ) {
+				$resources_of[ (string) $meta['term_id'] ][] = $meta['meta_value']; }
+		}
 		$resources = array();
 		foreach ( $relationships as $relationship ) {
-			foreach ( $taxonomies as $taxonomy ) {
-				// phpcs:ignore Universal.Operators.StrictComparisons.LooseNotEqual -- Database row IDs can arrive as integers or decimal strings.
-				if ( $taxonomy['term_taxonomy_id'] != $relationship['term_taxonomy_id'] || $taxonomy['taxonomy'] !== Model::TAXONOMY ) {
-					continue; }
-				foreach ( $termmeta as $meta ) {
-					// phpcs:ignore Universal.Operators.StrictComparisons.LooseEqual -- Database row IDs can arrive as integers or decimal strings.
-					if ( $meta['term_id'] == $taxonomy['term_id'] && $meta['meta_key'] === Model::RESOURCE_META ) {
-						$resources[ $relationship['object_id'] ] = $meta['meta_value']; }
-				}
+			foreach ( $terms_of[ (string) $relationship['term_taxonomy_id'] ] ?? array() as $term ) {
+				foreach ( $resources_of[ $term ] ?? array() as $resource ) {
+					$resources[ $relationship['object_id'] ] = $resource; }
 			}
 		}
-		$specs       = array();
-		$collections = array();
-		foreach ( $this->schema->collections() as $storage => $spec ) {
-			$key                 = $spec['key'] ?? $storage;
-			$specs[ $key ]       = $spec;
-			$collections[ $key ] = (string) $storage;
+		$targets = Model::targets( $this->schema );
+		// Each post's meta rows, by index into $postmeta, so the loop below rewrites them in place.
+		$meta_of = array();
+		foreach ( $postmeta as $i => $field ) {
+			$meta_of[ (string) $field['post_id'] ][] = $i;
 		}
+		$id_set         = array_flip( array_map( 'strval', $ids ) );
 		$shadow_entries = array();
 		foreach ( $posts as &$post ) {
 			if ( 'attachment' === $post['post_type'] ) {
@@ -246,18 +264,14 @@ final class Spacefast {
 			$is_live_post = 'post' === $post['post_type'];
 			$original     = 'revision' === $post['post_type'] ? $post['post_parent'] : $post['ID'];
 			$resource     = $resources[ $original ] ?? 'posts';
-			$spec         = $specs[ $resource ] ?? null;
+			$spec         = isset( $targets[ $resource ] ) ? $this->schema->collection( $targets[ $resource ] ) : null;
 			if ( ! isset( $spec['wp']['postType'] ) ) {
 				throw Model::refuse( '/records/' . $post['ID'], "post collection $resource has no candidate mapping" ); }
 			if ( $is_live_post ) {
 				$post['post_type'] = $spec['wp']['postType']; }
 			$values      = array( 'id' => (int) $post['ID'] );
 			$stored_meta = array();
-			foreach ( array(
-				'title'   => 'post_title',
-				'content' => 'post_content',
-				'slug'    => 'post_name',
-			) as $designation => $native ) {
+			foreach ( Model::NATIVE_COLUMNS as $designation => $native ) {
 				$column = $spec[ $designation ] ?? null;
 				if ( null === $column ) {
 					continue; }
@@ -265,10 +279,10 @@ final class Spacefast {
 				$value             = Schema::normalize( $definition, $post[ $native ], $column, '/records/' . $post['ID'] . '/' . $column );
 				$values[ $column ] = $value;
 			}
-			foreach ( $postmeta as &$field ) {
-				$prefix = '_zero_' . $resource . '_';
-				// phpcs:ignore Universal.Operators.StrictComparisons.LooseNotEqual -- Database row IDs can arrive as integers or decimal strings.
-				if ( $field['post_id'] != $post['ID'] || ! str_starts_with( $field['meta_key'], $prefix ) ) {
+			$prefix = '_zero_' . $resource . '_';
+			foreach ( $meta_of[ (string) $post['ID'] ] ?? array() as $i ) {
+				$field = &$postmeta[ $i ];
+				if ( ! str_starts_with( $field['meta_key'], $prefix ) ) {
 					continue; }
 				$column = substr( $field['meta_key'], strlen( $prefix ) );
 				if ( ! isset( $spec['columns'][ $column ] ) && isset( $spec['columns'][ $column . 'Id' ]['references'] ) ) {
@@ -288,7 +302,7 @@ final class Spacefast {
 					$value = 'integer' === $def['type'] ? (int) $value : (float) $value; }
 				$value                  = Schema::normalize( $def, $value, $column, '/records/' . $post['ID'] . '/' . $column );
 				$values[ $column ]      = $value;
-				if ( null !== $value && isset( $def['references'] ) && ! in_array( (string) $value, array_map( 'strval', $ids ), true ) ) {
+				if ( null !== $value && isset( $def['references'] ) && ! isset( $id_set[ (string) $value ] ) ) {
 					throw Model::refuse( '/records/' . $post['ID'] . '/' . $column, 'reference leaves the migrated Space' );
 				}
 				$stored                 = Schema::store( $def, $value );
@@ -311,8 +325,8 @@ final class Spacefast {
 					$spec['columns']
 				);
 			}
-			if ( $is_live_post && isset( $collections[ $resource ] ) ) {
-				$shadow_entries[] = array( $collections[ $resource ], (int) $post['ID'], $stored_meta, (string) $post['post_status'] );
+			if ( $is_live_post ) {
+				$shadow_entries[] = array( $targets[ $resource ], (int) $post['ID'], $stored_meta, (string) $post['post_status'] );
 			}
 		}
 		unset( $post );
@@ -338,18 +352,24 @@ final class Spacefast {
 		return $count;
 	}
 
-	private function users( string $space, string $source, string $target, array $ids ): int {
+	private function users( string $source, string $target, array $ids, array $rows ): int {
 		$count = 0;
-		foreach ( $this->rows( $source . 'users', 'ID', $ids ) as $row ) {
-			if ( $this->exists( $source . 'sfi_accounts' ) ) {
-				$email = $this->db->run( "SELECT e.normalized,e.verified_at FROM `{$source}sfi_accounts` a JOIN `{$source}sfi_emails` e ON e.id=a.primary_email_id AND e.wp_user_id=a.wp_user_id WHERE a.wp_user_id=?", array( $row['ID'] ) );
-				if ( array() !== $email && (int) $email[0]['verified_at'] > 0 ) {
-					$row['user_email'] = $email[0]['normalized']; }
+		// Each user's primary email when it is verified, which becomes user_email.
+		$verified = array();
+		if ( array() !== $ids && $this->exists( $source . 'sfi_accounts' ) ) {
+			foreach ( $this->db->run( "SELECT a.wp_user_id,e.normalized,e.verified_at FROM `{$source}sfi_accounts` a JOIN `{$source}sfi_emails` e ON e.id=a.primary_email_id AND e.wp_user_id=a.wp_user_id WHERE a.wp_user_id IN ({$this->marks($ids)})", $ids ) as $email ) {
+				$verified[ (string) $email['wp_user_id'] ] ??= (int) $email['verified_at'] > 0 ? $email['normalized'] : false;
 			}
+		}
+		// Identity versions with fixed-cost verification must know imported hash profiles
+		// before the first sign-in, including a sign-in for a missing account.
+		$remember = is_callable( array( \SpacePress\Identity\Accounts::class, 'rememberPasswordHash' ) );
+		foreach ( $rows['users'] as $row ) {
+			$email = $verified[ (string) $row['ID'] ] ?? false;
+			if ( false !== $email ) {
+				$row['user_email'] = $email; }
 			$count += $this->insert( $target . 'users', $row );
-			// Identity versions with fixed-cost verification must know imported hash profiles
-			// before the first sign-in, including a sign-in for a missing account.
-			if ( is_callable( array( \SpacePress\Identity\Accounts::class, 'rememberPasswordHash' ) ) ) {
+			if ( $remember ) {
 				$this->db->touchOption( 'sp_identity_password_profiles' );
 				\SpacePress\Identity\Accounts::rememberPasswordHash( $row['user_pass'] );
 			}
@@ -364,7 +384,7 @@ final class Spacefast {
 		// 0.8 handlers saw a Space User as its random `usr_` subject. A migrated app reads it back from
 		// the member's hidden `spacefastSubject` column, so rows owned by that subject keep their owner.
 		if ( $this->carriesSubjects() ) {
-			foreach ( $this->subjects( $source, $space, $ids ) as $id => $subject ) {
+			foreach ( array_column( $rows['subjects'] ?? array(), 'subject', 'user_id' ) as $id => $subject ) {
 				$existing = $this->db->run( "SELECT meta_value FROM `{$target}usermeta` WHERE user_id=? AND meta_key=? FOR UPDATE", array( $id, self::SUBJECT_META ) );
 				$stored   = array() === $existing ? null : (string) $existing[0]['meta_value'];
 				if ( null !== $stored && $stored !== $subject ) {
@@ -375,18 +395,25 @@ final class Spacefast {
 				}
 			}
 		}
-		foreach ( array( 'accounts', 'emails', 'providers' ) as $table ) {
-			foreach ( $this->identityRows( $source, $table, $ids ) as $row ) {
+		foreach ( self::IDENTITY_TABLES as $table ) {
+			foreach ( $rows[ 'sfi_' . $table ] as $row ) {
 				$count += $this->insert( $target . 'sp_identity_' . $table, $row ); }
 		}
 		return $count;
 	}
 
 	private function insert( string $table, array $row ): int {
-		$columns = $this->db->run( "SHOW COLUMNS FROM `$table`" );
-		$keys    = array_column( array_filter( $columns, static fn ( $c ) => 'PRI' === $c['Key'] ), 'Field' );
-		$names   = array_keys( $row );
-		if ( array_diff( $names, array_column( $columns, 'Field' ) ) !== array() || array() === $keys ) {
+		// The target tables don't change during a run: read each one's columns once.
+		if ( ! isset( $this->columns[ $table ] ) ) {
+			$columns                 = $this->db->run( "SHOW COLUMNS FROM `$table`" );
+			$this->columns[ $table ] = array(
+				'fields' => array_fill_keys( array_column( $columns, 'Field' ), true ),
+				'keys'   => array_column( array_filter( $columns, static fn ( $c ) => 'PRI' === $c['Key'] ), 'Field' ),
+			);
+		}
+		['fields' => $fields, 'keys' => $keys] = $this->columns[ $table ];
+		$names                                 = array_keys( $row );
+		if ( array_diff_key( $row, $fields ) !== array() || array() === $keys ) {
 			throw Model::refuse( '/tables/' . $table, 'source and target columns do not match' ); }
 		$where    = implode( ' AND ', array_map( static fn ( $key ) => "`$key` <=> ?", $keys ) );
 		$existing = $this->db->run( "SELECT * FROM `$table` WHERE $where FOR UPDATE", array_map( static fn ( $key ) => $row[ $key ], $keys ) );
@@ -421,10 +448,16 @@ final class Spacefast {
 	private function uncopiedSubjects( string $space, string $source, string $target, array $ids ): array {
 		if ( ! $this->carriesSubjects() ) {
 			return array(); }
+		$subjects = $this->subjects( $source, $space, $ids );
+		$stored   = array();
+		if ( array() !== $subjects ) {
+			$users = array_keys( $subjects );
+			foreach ( $this->db->run( "SELECT user_id, meta_value FROM `{$target}usermeta` WHERE meta_key=? AND user_id IN ({$this->marks($users)}) ORDER BY umeta_id", array( self::SUBJECT_META, ...$users ) ) as $row ) {
+				$stored[ (int) $row['user_id'] ] ??= (string) $row['meta_value']; }
+		}
 		$missing = array();
-		foreach ( $this->subjects( $source, $space, $ids ) as $id => $subject ) {
-			$stored = $this->db->run( "SELECT meta_value FROM `{$target}usermeta` WHERE user_id=? AND meta_key=?", array( $id, self::SUBJECT_META ) );
-			if ( array() === $stored || (string) $stored[0]['meta_value'] !== $subject ) {
+		foreach ( $subjects as $id => $subject ) {
+			if ( ( $stored[ $id ] ?? null ) !== $subject ) {
 				$missing[] = $id; }
 		}
 		return $missing;
@@ -441,18 +474,12 @@ final class Spacefast {
 	private function rows( string $table, string $key, array $ids ): array {
 		return array() === $ids ? array() : $this->db->run( "SELECT * FROM `$table` WHERE `$key` IN ({$this->marks($ids)})", $ids ); }
 	private function exists( string $table ): bool {
-		return $this->db->run( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?', array( $table ) ) !== array(); }
+		return $this->db->hasTable( $table, true ); }
 	private function transactional( string $table ): void {
 		$row = $this->db->run( 'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?', array( $table ) );
 		if ( ( $row[0]['ENGINE'] ?? '' ) !== 'InnoDB' ) {
 			throw Model::refuse( '/tables/' . $table, 'migration requires existing InnoDB source and target tables' ); }
 	}
-}
-
-final class SpacefastDryRun extends \RuntimeException {
-
-	public function __construct( public readonly array $report ) {
-		parent::__construct( 'rollback dry run' ); }
 }
 
 final class SpacefastDrift extends HttpError {

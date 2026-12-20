@@ -1,15 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { api } from "../env.ts";
+import { postAction as call } from "../env.ts";
 
 type Page = { page: { id: string; channel: string; score: number }[]; isDone: boolean; continueCursor: string | null };
 
-async function call(name: string, input: object): Promise<{ status: number; body: unknown }> {
-  const response = await fetch(`${api}/actions/${name}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-  });
-  return { status: response.status, body: await response.json() };
-}
 async function page(name: string, input: object): Promise<Page> {
   const { status, body } = await call(name, input);
   assert.equal(status, 200, JSON.stringify(body));

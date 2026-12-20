@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { studioPassword } from "../../scripts/dev/studio.mjs";
+import { STUDIO_VERSION, studioPassword } from "../../scripts/dev/studio.mjs";
 
 const site = fileURLToPath(new URL("../", import.meta.url));
 const repo = resolve(site, "..");
@@ -70,7 +70,7 @@ add_filter('action_scheduler_allow_async_request_runner', '__return_false');
 } finally {
   if (existsSync(join(studioSite, "wp-config.php"))) {
     run(binary, ["dev", "stop"], { timeout: 120_000 });
-    run("npx", ["--yes", "--package", "wp-studio@2.7.0", "--", "studio", "delete", "--path", studioSite, "--no-files"], { timeout: 120_000 });
+    run("npx", ["--yes", "--package", `wp-studio@${STUDIO_VERSION}`, "--", "studio", "delete", "--path", studioSite, "--no-files"], { timeout: 120_000 });
   }
   rmSync(work, { recursive: true, force: true });
 }

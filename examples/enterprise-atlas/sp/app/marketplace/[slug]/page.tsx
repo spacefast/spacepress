@@ -1,4 +1,5 @@
-import { Link, notFound, type PageProps } from "spacepress/app";
+import { notFound, type PageProps } from "spacepress/app";
+import { DetailCard } from "../../../components/Cards";
 
 export async function metadata({ db, params }: PageProps<"/marketplace/[slug]">) {
   const row = await db.products.get({ slug: String(params.slug) });
@@ -8,12 +9,5 @@ export async function metadata({ db, params }: PageProps<"/marketplace/[slug]">)
 export default async function ItemPage({ db, params }: PageProps<"/marketplace/[slug]">) {
   const row = await db.products.get({ slug: String(params.slug) });
   if (!row) notFound();
-  return (
-    <article className="atlas-card">
-      <p className="atlas-meta"><Link href="/marketplace">← Back to marketplace</Link></p>
-      <h1>{row.name}</h1>
-      {row.tagline ? <p className="atlas-meta">{row.tagline}</p> : null}
-      {row.body ? <div className="atlas-body">{row.body}</div> : null}
-    </article>
-  );
+  return <DetailCard back="/marketplace" backLabel="marketplace" title={row.name} meta={row.tagline} body={row.body} />;
 }

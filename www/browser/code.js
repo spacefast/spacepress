@@ -2,6 +2,7 @@
 // Adds one-click copy buttons to rendered code blocks.
 import { fileView, diffView } from "./highlight.js";
 import { filePicker, loadTrees } from "./compiler-shared.js";
+import { copyWithFeedback, trimBlankLines } from "./widgets-shared.js";
 
 const options = { themeType: "dark", overflow: "scroll" };
 const known = new Set(["ts", "tsx", "js", "jsx", "mjs", "json", "css", "sql", "php", "html", "xml", "md", "yaml", "yml", "sh"]);
@@ -32,7 +33,7 @@ function markDrawn(node) {
 }
 function sourceOf(node) {
   if (node.dataset.spSource !== undefined) return node.dataset.spSource;
-  const text = node.textContent.replace(/^\n+/, "").replace(/\n+$/, "");
+  const text = trimBlankLines(node.textContent);
   node.dataset.spSource = text;
   return text;
 }
@@ -69,18 +70,7 @@ function addCopyButton(node, file) {
     textContent: "Copy",
   });
   copy.setAttribute("aria-label", `Copy ${file.name}`);
-  copy.onclick = () => {
-    navigator.clipboard?.writeText(file.contents).then(() => {
-      copy.dataset.origLabel ??= copy.textContent;
-      clearTimeout(copy._copyTimer);
-      copy.textContent = "Copied";
-      copy.classList.add("is-copied");
-      copy._copyTimer = setTimeout(() => {
-        copy.textContent = copy.dataset.origLabel;
-        copy.classList.remove("is-copied");
-      }, 1400);
-    }, () => {});
-  };
+  copy.onclick = () => copyWithFeedback(copy, file.contents);
   node.append(copy);
 }
 
@@ -142,15 +132,15 @@ function tree(host, paths, notes, selected, onSelect, fixedHeight = false) {
 }
 
 function drawTree(node) {
-  if (node.hasAttribute("data-sp-ascii")) {
-    const { paths, notes } = parseAsciiTree(sourceOf(node));
-    node.replaceChildren();
-    tree(node, paths, notes);
-    markDrawn(node);
-    return;
-  }
+  const { paths, notes } = node.hasAttribute("data-sp-ascii") ? parseAsciiTree(sourceOf(node)) : parseIndentedTree(sourceOf(node));
+  node.replaceChildren();
+  tree(node, paths, notes);
+  markDrawn(node);
+}
+
+function parseIndentedTree(text) {
   const paths = [], notes = {}, stack = [];
-  for (const line of sourceOf(node).split("\n")) {
+  for (const line of text.split("\n")) {
     const m = line.match(/^(\s*)(\S+)(?:\s{2,}(.*))?$/);
     if (!m) continue;
     stack.length = m[1].length / 2;
@@ -159,9 +149,7 @@ function drawTree(node) {
     paths.push(path);
     if (m[3]) notes[path] = m[3].trim();
   }
-  node.replaceChildren();
-  tree(node, paths, notes);
-  markDrawn(node);
+  return { paths, notes };
 }
 
 export function drawExample(node) {
@@ -220,7 +208,7 @@ function parseAsciiTree(text) {
 function enhanceProsePre(pre) {
   if (isDrawn(pre)) return;
   const codeEl = pre.querySelector("code");
-  const rawText = (codeEl ?? pre).textContent.replace(/^\n+/, "").replace(/\n+$/, "");
+  const rawText = trimBlankLines((codeEl ?? pre).textContent);
   const classes = `${pre.className} ${codeEl?.className ?? ""}`;
   const langMatch = classes.match(/\blanguage-([a-z0-9_-]+)\b/i);
   const lang = langMatch ? langMatch[1].toLowerCase() : null;

@@ -3,26 +3,19 @@
 //
 //   node --test migrate/zero/census/usage.test.mjs
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { clientBundleFacts, extract, serverFacts } from "./extract.mjs";
 import { FEATURES, SECTIONS } from "./features.mjs";
+import { loadTypeScript } from "./reconstruct.mjs";
 import { catalog, INTERNAL, SUPPORT_THRESHOLD } from "./usage.mjs";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
 const fixture = JSON.parse(fs.readFileSync(path.join(root, "migrate/tests/app-migrate/manifest/finalize.json"), "utf8"));
-const ts = (() => {
-  const require = createRequire(import.meta.url);
-  try {
-    return require("typescript");
-  } catch {
-    return require(path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "typescript"));
-  }
-})();
+const ts = loadTypeScript();
 
 const IMPORTS = 'import{capsule,endpoint,mutation,query,string,table,text,json,redirect,ImageResponse,verifyUser}from"@spacefast/zero/server";';
 const server = (body) => serverFacts(ts, `${IMPORTS}${body}export{app_default as default};`);

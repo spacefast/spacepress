@@ -11,10 +11,11 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
-import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 import { spLiveLoader, spLoader, spWebhook, verifySignature } from "../src/index.js";
+import { context } from "./context.mjs";
+import { serveSite, siteApi } from "./wp-site.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../..");
@@ -28,14 +29,7 @@ const deliveries = []; // { headers, body } POSTed to the receiver
 let receiver;
 let hooks; // the receiver's server
 
-async function api(method, path, body, as = "admin") {
-  const headers = { accept: "application/json", authorization: `Basic ${btoa(site.users[as].appPassword)}` };
-  if (body !== undefined) headers["content-type"] = "application/json";
-  const response = await fetch(`${site.url}/wp-json/spacepress/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  const json = await response.json();
-  assert.ok(response.ok, `${method} ${path}: ${JSON.stringify(json)}`);
-  return json.data;
-}
+const api = (method, path, body) => siteApi(site)(method, path, body);
 
 /** Runs a command without blocking this process (the webhook receiver answers from it meanwhile). */
 function run(command, args, env = process.env) {
@@ -82,16 +76,10 @@ before(async () => {
   await new Promise((r) => hooks.listen(0, "127.0.0.1", r));
   receiver = `http://127.0.0.1:${hooks.address().port}/api/sp`;
 
-  server = spawn("php", ["-d", "memory_limit=512M", join(repo, "tests/php/wp.php"), "serve", join(project, "sp/dist/wp-content"), "ed=editor"], {
-    env: { ...process.env, SP_WP_CLI: "1", ASTRO_HOOK_URL: receiver, ASTRO_HOOK_SECRET: SECRET },
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  const line = await new Promise((resolveLine, reject) => {
-    const rl = createInterface({ input: server.stdout });
-    rl.once("line", resolveLine);
-    server.once("exit", (code) => reject(new Error(`wp.php serve exited ${code}`)));
-  });
-  site = JSON.parse(line);
+  ({ site, server } = await serveSite(join(project, "sp/dist/wp-content"), {
+    args: ["ed=editor"],
+    env: { ASTRO_HOOK_URL: receiver, ASTRO_HOOK_SECRET: SECRET },
+  }));
 
   // Seven published notes, one draft, a memo only editors read, a cover image.
   // A 1x1 PNG.
@@ -124,41 +112,6 @@ after(() => {
 });
 
 /** Astro's LoaderContext, in memory, recording what the loader writes. */
-function context(kind, state = { entries: new Map(), meta: new Map() }) {
-  const writes = [];
-  const logs = [];
-  return {
-    state,
-    writes,
-    logs,
-    collection: kind,
-    store: {
-      get: (id) => state.entries.get(id),
-      set: (entry) => {
-        writes.push(entry.id);
-        state.entries.set(entry.id, entry);
-        return true;
-      },
-      has: (id) => state.entries.has(id),
-      keys: () => [...state.entries.keys()],
-      values: () => [...state.entries.values()],
-      entries: () => [...state.entries.entries()],
-      delete: (id) => state.entries.delete(id),
-      clear: () => state.entries.clear(),
-      addModuleImport() {},
-    },
-    meta: {
-      get: (k) => state.meta.get(k),
-      set: (k, v) => state.meta.set(k, v),
-      has: (k) => state.meta.has(k),
-      delete: (k) => state.meta.delete(k),
-    },
-    logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m), error: (m) => logs.push(m), debug() {} },
-    parseData: async ({ data }) => data,
-    generateDigest: (data) => JSON.stringify(data),
-  };
-}
-
 /** A fetch that records each request: method, path and the `_live` answers' `changed` flags. */
 function recording() {
   const calls = [];

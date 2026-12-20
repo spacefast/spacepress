@@ -1,4 +1,5 @@
-import { Link, notFound, type PageProps } from "spacepress/app";
+import { notFound, type PageProps } from "spacepress/app";
+import { DetailCard } from "../../../components/Cards";
 
 export async function metadata({ db, params }: PageProps<"/authors/[slug]">) {
   const row = await db.authors.get({ slug: String(params.slug) });
@@ -8,12 +9,5 @@ export async function metadata({ db, params }: PageProps<"/authors/[slug]">) {
 export default async function ItemPage({ db, params }: PageProps<"/authors/[slug]">) {
   const row = await db.authors.get({ slug: String(params.slug) });
   if (!row) notFound();
-  return (
-    <article className="atlas-card">
-      <p className="atlas-meta"><Link href="/authors">← Back to authors</Link></p>
-      <h1>{row.name}</h1>
-      {row.role ? <p className="atlas-meta">{row.role}</p> : null}
-      {row.bio ? <div className="atlas-body">{row.bio}</div> : null}
-    </article>
-  );
+  return <DetailCard back="/authors" backLabel="authors" title={row.name} meta={row.role} body={row.bio} />;
 }

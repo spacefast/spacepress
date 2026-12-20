@@ -30,6 +30,33 @@ async function widgetRequests(page) {
     .filter((name) => /^(?:(?:interactive|trees|compiler-worker|highlight-worker).*\.js|compiler\.wasm|play-data.*\.(?:js|json))$/.test(name));
 }
 
+const fitsViewport = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+
+const loadedCatalogs = (page) => page.evaluate(() => performance.getEntriesByType("resource")
+  .map((entry) => new URL(entry.name).pathname.split("/").pop())
+  .filter((name) => name.startsWith("play-data")));
+
+// Holds the next request matching `glob`: `await held()` gives its route, for the test to continue or fulfill.
+async function holdRoute(target, glob) {
+  const held = Promise.withResolvers();
+  await target.route(glob, (route) => held.resolve(route), { times: 1 });
+  return () => held.promise;
+}
+
+// Answers Playground with an empty page, so "Run in WordPress" opens no real WordPress.
+const stubPlayground = (page) =>
+  page.route("https://playground.wordpress.net/**", (route) => route.fulfill({ contentType: "text/html", body: "" }));
+
+// The blueprint a Playground URL carries in its hash (the encoding of playgroundUrl in lib/blueprint.ts).
+const blueprintOf = (url) => JSON.parse(decodeURIComponent(new URL(url).hash.slice(1)));
+
+// Clicks "Run in WordPress" and returns the blueprint of the Playground page it opens.
+async function runInWordPress(page, button = page.getByRole("button", { name: "Run in WordPress", exact: true })) {
+  const opened = page.waitForEvent("framenavigated", (frame) => frame.url().startsWith("https://playground.wordpress.net/#"));
+  await button.click();
+  return blueprintOf((await opened).url());
+}
+
 const sandbox = "sp-sandbox[default-tab='migration.sql']";
 
 test("handbook shows its contents and highlights the inline examples", async (t) => {
@@ -102,7 +129,7 @@ test("the quick start and handbook examples compile as displayed", async (t) => 
 
 test("search, navigation and Markdown cover the same published reference pages", async (t) => {
   const page = await open(t, "/docs/", { viewport: { width: 390, height: 800 } });
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.ok(await fitsViewport(page));
   const links = await page.locator(".sp-doc-directory a").evaluateAll((nodes) =>
     nodes.map((node) => node.pathname.replace(/\/$/, "")).sort());
   const index = await (await fetch(base + "/search-index.json")).json();
@@ -113,13 +140,16 @@ test("search, navigation and Markdown cover the same published reference pages",
   const full = await (await fetch(base + "/llms-full.txt")).text();
   const anchors = new Map();
   const references = [];
-  for (const { href, title } of docs) {
+  // The pages don't depend on each other: fetch every Markdown and HTML pair at once.
+  const pages = await Promise.all(docs.map(async ({ href, title }) => {
     const md = "/md" + href.slice(0, -1) + ".md";
+    const [markdown, response] = await Promise.all([fetch(base + md), fetch(base + href)]);
+    return { href, title, md, markdown, response, markdownText: await markdown.text(), html: await response.text() };
+  }));
+  for (const { href, title, md, markdown, response, markdownText, html } of pages) {
     assert.ok(llms.includes(md), md);
-    const markdown = await fetch(base + md);
     assert.equal(markdown.status, 200, md);
-    assert.ok(full.includes((await markdown.text()).trim()), md);
-    const response = await fetch(base + href);
+    assert.ok(full.includes(markdownText.trim()), md);
     assert.equal(response.status, 200, href);
     const result = await page.evaluate((html) => {
       const doc = new DOMParser().parseFromString(html, "text/html");
@@ -128,7 +158,7 @@ test("search, navigation and Markdown cover the same published reference pages",
         ids: [...doc.querySelectorAll("[id]")].map((node) => node.id),
         targets: [...doc.querySelectorAll(".sd-prose a[href]")].map((link) => link.getAttribute("href")),
       };
-    }, await response.text());
+    }, html);
     assert.deepEqual(result.titles, [title], href);
     anchors.set(href, new Set(result.ids));
     for (const target of result.targets) {
@@ -156,7 +186,7 @@ test("Quick Start shows the matching starter command and form handler", async ()
 
 test("the changelog matches its Markdown export and links to published documentation", async (t) => {
   const page = await open(t, "/changelog/", { javaScriptEnabled: false, viewport: { width: 360, height: 800 } });
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.ok(await fitsViewport(page));
   const markdown = await (await fetch(base + "/md/changelog.md")).text();
   const full = await (await fetch(base + "/llms-full.txt")).text();
   assert.ok(full.includes(markdown.trim()));
@@ -169,14 +199,14 @@ test("the changelog matches its Markdown export and links to published documenta
   const docs = await releases.locator("dt a").evaluateAll((links) =>
     links.filter((link) => link.pathname.startsWith("/docs/")).map((link) => link.href));
   assert.ok(docs.length > 0);
-  const pages = new Map();
+  const pathnames = [...new Set(docs.map((href) => new URL(href).pathname))];
+  const pages = new Map(await Promise.all(pathnames.map(async (pathname) => {
+    const response = await fetch(base + pathname);
+    assert.equal(response.status, 200, pathname);
+    return [pathname, await response.text()];
+  })));
   for (const href of new Set(docs)) {
     const { pathname, hash } = new URL(href);
-    if (!pages.has(pathname)) {
-      const response = await fetch(base + pathname);
-      assert.equal(response.status, 200, href);
-      pages.set(pathname, await response.text());
-    }
     if (hash) assert.ok(pages.get(pathname).includes(`id="${hash.slice(1)}"`), href);
   }
 });
@@ -191,7 +221,7 @@ test("home and synced reference fit a narrow viewport", async (t) => {
   for (const path of ["/", "/docs/core/pages-and-islands/"]) {
     const page = await open(t, path, { viewport: { width: 390, height: 800 } });
     assert.ok(await page.locator("h1").isVisible());
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), path);
+    assert.ok(await fitsViewport(page), path);
     if (path.startsWith("/docs/")) {
       const themeToggle = page.getByRole("button", { name: "Switch between light and dark" });
       assert.ok(await themeToggle.isVisible());
@@ -342,8 +372,7 @@ test("Wapuu moves independently of the brand link and respects reduced motion", 
 
 test("the homepage reserves the mobile landscape before the images arrive", async (t) => {
   const page = await open(t, "/", { viewport: { width: 390, height: 844 } });
-  let release;
-  const images = new Promise((resolve) => { release = resolve; });
+  const { promise: images, resolve: release } = Promise.withResolvers();
   await page.route("**/*-small-*.png", async (route) => {
     await images;
     await route.continue();
@@ -395,7 +424,7 @@ test("the homepage fits across navigation breakpoints and respects reduced motio
   const page = await open(t, "/", { reducedMotion: "no-preference" });
   for (const width of [961, 1151, 1280]) {
     await page.setViewportSize({ width, height: 800 });
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), String(width));
+    assert.ok(await fitsViewport(page), String(width));
   }
 
   const sky = page.locator(".sky-saturn");
@@ -462,10 +491,10 @@ test("the homepage shows highlights, all six code examples, interactive demos an
   // Every feature doc/example link resolves cleanly
   const hrefs = await features.locator(".home-docs a").evaluateAll((links) => links.map((l) => l.getAttribute("href")));
   assert.ok(hrefs.length >= 16);
-  for (const href of new Set(hrefs)) {
+  await Promise.all([...new Set(hrefs)].map(async (href) => {
     const response = await fetch(new URL(href, base));
     assert.equal(response.status, 200, href);
-  }
+  }));
 
   // Homepage stays free of editor/compiler downloads until navigating to Playground
   assert.deepEqual(await widgetRequests(page), []);
@@ -663,11 +692,10 @@ test("Playground keeps the active app after an example fails and can retry the c
   const run = play.getByRole("button", { name: "Run in WordPress" });
   const share = play.getByRole("button", { name: "Share", exact: true });
   const summary = await play.locator(".sp-summary").textContent();
-  const catalog = Promise.withResolvers();
   await page.route("**/play-data-todo-*.js", route => route.fulfill({ status: 404 }));
-  await page.route("**/play-data-v2.json", route => catalog.resolve(route), { times: 1 });
+  const catalog = await holdRoute(page, "**/play-data-v2.json");
   await picker.selectOption("todo");
-  const pending = await catalog.promise;
+  const pending = await catalog();
   assert.equal(await run.isDisabled(), true);
   assert.equal(await share.isDisabled(), true);
   await pending.fulfill({ status: 503 });
@@ -686,10 +714,9 @@ test("Playground keeps the active app after an example fails and can retry the c
 test("closing Playground ignores an example that finishes loading later", { timeout: 60000 }, async (t) => {
   const page = await open(t, "/play/?example=tasks");
   const play = page.locator("sp-play[data-ready]");
-  const download = Promise.withResolvers();
-  await page.route("**/play-data-todo-*.js", route => download.resolve(route), { times: 1 });
+  const download = await holdRoute(page, "**/play-data-todo-*.js");
   const selection = play.evaluate(element => element.loadExample("todo"));
-  const pending = await download.promise;
+  const pending = await download();
   await play.evaluate(element => element.removeAttribute("data-open"));
   const closed = page.getByRole("button", { name: /Boot Live WordPress/ });
   await closed.waitFor();
@@ -763,10 +790,9 @@ test("Playground still edits and compiles when the highlighting worker is unavai
 
 test("Playground can reset source edits before the compiler downloads", { timeout: 60000 }, async (t) => {
   const page = await open(t, "/docs/");
-  const download = Promise.withResolvers();
-  await page.context().route("**/compiler.wasm", route => download.resolve(route), { times: 1 });
+  const download = await holdRoute(page.context(), "**/compiler.wasm");
   await page.goto(base + "/play/?example=tasks");
-  const pending = await download.promise;
+  const pending = await download();
   const play = page.locator("sp-play");
   await focusTaskSchema(play);
   const reset = play.getByRole("button", { name: "Reset", exact: true });
@@ -781,11 +807,10 @@ test("Playground can reset source edits before the compiler downloads", { timeou
 
 test("Playground retries a failed compiler download and runs the edited app", { timeout: 60000 }, async (t) => {
   const page = await open(t, "/docs/");
-  const download = Promise.withResolvers();
-  await page.context().route("**/compiler.wasm", route => download.resolve(route), { times: 1 });
-  await page.route("https://playground.wordpress.net/**", route => route.fulfill({ contentType: "text/html", body: "" }));
+  const download = await holdRoute(page.context(), "**/compiler.wasm");
+  await stubPlayground(page);
   await page.goto(base + "/play/?example=tasks");
-  const pending = await download.promise;
+  const pending = await download();
   const play = page.locator("sp-play");
   await focusTaskSchema(play);
   await page.keyboard.insertText("\n  priority: f.integer().default(0),");
@@ -794,9 +819,7 @@ test("Playground retries a failed compiler download and runs the edited app", { 
   await play.locator('.sp-status[data-state="ok"]').waitFor();
   const schema = await play.evaluate(element => element.outputs["sp/app/schema.php"]);
   assert.match(schema, /priority/);
-  const opened = page.waitForEvent("framenavigated", frame => frame.url().startsWith("https://playground.wordpress.net/#"));
-  await play.getByRole("button", { name: "Run in WordPress" }).click();
-  const { steps } = JSON.parse(decodeURIComponent(new URL((await opened).url()).hash.slice(1)));
+  const { steps } = await runInWordPress(page, play.getByRole("button", { name: "Run in WordPress" }));
   const app = steps.find(step => step.pluginData?.resource === "literal:directory");
   assert.equal(app.pluginData.files.sp.app["schema.php"], schema);
 });
@@ -854,10 +877,9 @@ test("Playground ignores stale share responses after edits and example changes",
   const play = page.locator("sp-play");
   await page.keyboard.insertText("\n  priority: f.integer().default(0),");
   const shareThen = async (change) => {
-    const share = Promise.withResolvers();
-    await page.route("**/wp-json/spacepress/v1/actions/share", route => share.resolve(route), { times: 1 });
+    const share = await holdRoute(page, "**/wp-json/spacepress/v1/actions/share");
     const result = play.evaluate(element => element.shareEdit());
-    const pending = await share.promise;
+    const pending = await share();
     await change();
     await pending.fulfill({ json: { data: { key: "0123456789" } } });
     await result;
@@ -947,8 +969,7 @@ test("seeded examples match the JSON API and open in the playground", async (t) 
   assert.equal(await cards.first().getByRole("link", { name: /Source/ }).getAttribute("href"), examples[0].githubUrl);
   await cards.first().getByRole("link", { name: /Open in Playground/ }).click();
   await page.locator("sp-play[data-ready]").waitFor();
-  const catalogs = await page.evaluate(() => performance.getEntriesByType("resource")
-    .map(entry => new URL(entry.name).pathname.split("/").pop()).filter(name => name.startsWith("play-data")));
+  const catalogs = await loadedCatalogs(page);
   assert.equal(catalogs.length, 1);
   assert.match(catalogs[0], /^play-data-website-[a-f0-9]{16}\.js$/);
   const picker = page.getByLabel("Example", { exact: true });
@@ -1008,20 +1029,16 @@ test("routes ship only their own stylesheets, lazy homepage art, lean handbook m
 
   const playPage = await open(t, "/play/");
   await playPage.locator("sp-play[data-ready]").waitFor();
-  const initialCatalogs = await playPage.evaluate(() => performance.getEntriesByType("resource")
-    .map((entry) => new URL(entry.name).pathname.split("/").pop())
-    .filter((name) => name.startsWith("play-data")));
+  const initialCatalogs = await loadedCatalogs(playPage);
   assert.equal(initialCatalogs.length, 1, initialCatalogs.join(","));
   assert.match(initialCatalogs[0], /^play-data-tasks-[a-f0-9]{16}\.js$/);
 });
 
 test("the website opens in Playground with the original astronaut artwork", async (t) => {
   const page = await open(t, "/play/?example=website");
-  await page.route("https://playground.wordpress.net/**", (route) => route.fulfill({ contentType: "text/html", body: "" }));
-  const opened = page.waitForEvent("framenavigated", (frame) => frame.url().startsWith("https://playground.wordpress.net/#"));
-  await page.getByRole("button", { name: "Run in WordPress", exact: true }).click();
+  await stubPlayground(page);
   // Chromium blocks oversized URLs even when the iframe's src looks correct.
-  const { steps } = JSON.parse(decodeURIComponent(new URL((await opened).url()).hash.slice(1)));
+  const { steps } = await runInWordPress(page);
   const asset = steps.find(({ step, path }) => step === "writeFile" && /\/spacepress-wapuu-\w+\.webp$/.test(path));
   assert.ok(asset);
   const image = await fetch(asset.data.url);
@@ -1033,7 +1050,7 @@ test("the text-only Playground catalog still launches the site across a release 
   await page.route("**/trees-*.js", route => route.fulfill({ status: 404 }));
   await page.route("**/play-data-*.js", route => route.fulfill({ status: 404 }));
   await page.route("**/play-data-v2.json", route => route.fulfill({ status: 404 }));
-  await page.route("https://playground.wordpress.net/**", route => route.fulfill({ contentType: "text/html", body: "" }));
+  await stubPlayground(page);
   const legacy = page.waitForResponse("**/play-data.json");
   await page.goto(base + "/play/?example=website");
   const { examples } = await (await legacy).json();
@@ -1044,20 +1061,18 @@ test("the text-only Playground catalog still launches the site across a release 
   await source.selectOption(other);
   assert.equal(new URL(page.url()).searchParams.get("file"), other);
   assert.equal(await play.getByLabel("Output file", { exact: true }).inputValue(), "sp/app/schema.php");
-  const opened = page.waitForEvent("framenavigated", frame => frame.url().startsWith("https://playground.wordpress.net/#"));
-  await page.getByRole("button", { name: "Run in WordPress", exact: true }).click();
-  const blueprint = JSON.parse(decodeURIComponent(new URL((await opened).url()).hash.slice(1)));
+  const blueprint = await runInWordPress(page);
   assert.equal(blueprint.landingPage, "/examples");
 });
 
 test("Run in WordPress points to ZIPs reachable across origins", async (t) => {
   const page = await open(t, "/play/?example=tasks");
-  await page.route("https://playground.wordpress.net/**", (route) => route.fulfill({ contentType: "text/html", body: "" }));
+  await stubPlayground(page);
   await page.getByRole("button", { name: "Run in WordPress", exact: true }).click();
   const frame = page.getByTitle("WordPress running your SpacePress app");
   const url = new URL(await frame.getAttribute("src"));
   assert.equal(url.origin, "https://playground.wordpress.net");
-  const { steps } = JSON.parse(decodeURIComponent(url.hash.slice(1)));
+  const { steps } = blueprintOf(url);
   const zips = steps.filter(({ pluginData }) => pluginData?.url?.includes("/playground-plugins/")).map(({ pluginData }) => pluginData.url);
   assert.deepEqual(zips.sort(), ["admin", "identity", "runtime"].map((slug) => `${base}/playground-plugins/spacepress-${slug}.zip`));
   const index = await fetch(`${base}/playground-plugins/`);

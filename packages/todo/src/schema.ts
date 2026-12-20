@@ -1,7 +1,7 @@
 // Reusable SpacePress schema factories for @spacepress/todo.
 // Host apps call createTodoBuckets() / createTasksCollection() in sp/schema.ts,
 // or pass their own shared hierarchical taxonomy into createTasksCollection({ buckets }).
-import { type AnyCollection, collection, f, global, taxonomy } from "spacepress";
+import { type AccessCtx, type AnyCollection, collection, f, global, taxonomy } from "spacepress";
 import { HttpError } from "spacepress/server";
 import {
   TODO_BOARD_GROUPS,
@@ -42,6 +42,20 @@ export function createTodoBuckets(options: TodoBucketsOptions = {}) {
 }
 
 export type TodoBucketsKind = ReturnType<typeof createTodoBuckets>;
+
+// Signed-in members see and edit their own, assigned and team tasks; admins see everything.
+function memberScope(ctx: AccessCtx) {
+  if (!ctx.user) return { ownerId: -1 };
+  if (ctx.user.role === "admin") return true;
+  return { OR: [{ ownerId: ctx.user.id }, { assigneeId: ctx.user.id }, { visibility: "team" as const }] };
+}
+
+// memberScope, plus read-only access to team tasks for signed-out visitors.
+function publicTeamScope(ctx: AccessCtx) {
+  if (!ctx.user) return { visibility: "team" as const };
+  if (ctx.user.role === "admin") return true;
+  return { OR: [{ ownerId: ctx.user.id }, { assigneeId: ctx.user.id }, { visibility: "team" as const }] };
+}
 
 export interface TodoTasksOptions<TBuckets = TodoBucketsKind> {
   /** Hierarchical taxonomy for workflow statuses (`inbox`/`now`/`later`/`follow-up`) and PARA (`project`/`area`/`resource`). */
@@ -99,29 +113,9 @@ export function createTasksCollection<TBuckets extends TodoBucketsKind = TodoBuc
       softDelete: true,
       sync: options.sync,
       access: {
-        read: options.anonymousRead
-          ? (ctx) => {
-              if (!ctx.user) return { visibility: "team" };
-              if (ctx.user.role === "admin") return true;
-              return {
-                OR: [{ ownerId: ctx.user.id }, { assigneeId: ctx.user.id }, { visibility: "team" }],
-              };
-            }
-          : (ctx) => {
-              if (!ctx.user) return { ownerId: -1 };
-              if (ctx.user.role === "admin") return true;
-              return {
-                OR: [{ ownerId: ctx.user.id }, { assigneeId: ctx.user.id }, { visibility: "team" }],
-              };
-            },
+        read: options.anonymousRead ? publicTeamScope : memberScope,
         create: "authenticated",
-        update: (ctx) => {
-          if (!ctx.user) return { ownerId: -1 };
-          if (ctx.user.role === "admin") return true;
-          return {
-            OR: [{ ownerId: ctx.user.id }, { assigneeId: ctx.user.id }, { visibility: "team" }],
-          };
-        },
+        update: memberScope,
         delete: (ctx) => {
           if (!ctx.user) return { ownerId: -1 };
           return ctx.user.role === "admin" ? true : { ownerId: ctx.user.id };

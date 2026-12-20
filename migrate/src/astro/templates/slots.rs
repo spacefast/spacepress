@@ -8,7 +8,7 @@ use oxc_span::{SourceType, Span};
 use std::collections::BTreeMap;
 
 pub(super) fn key(name: &str) -> String {
-    format!("__spAstroSlot_{}", crate::hex(name))
+    format!("__spAstroSlot_{}", spacepress::hex(name))
 }
 
 pub(super) fn name<'a>(attr: &'a JSXAttribute<'_>) -> Result<&'a str, String> {

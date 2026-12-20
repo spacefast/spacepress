@@ -15,12 +15,12 @@
 // The site fetches a blob when someone opens its file, so a page carries only the tree.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { repo } from "../lib/examples.ts";
-import { filesRoot, showcaseRoot, type Manifest } from "../lib/showcase.ts";
+import { filesRoot, lockPlugins, pluginOrigin, showcaseRoot, walk, type Manifest } from "../lib/showcase.ts";
 import { blueprint, sharedPlugins } from "../lib/blueprint.ts";
 import { platformVersions } from "../lib/platform.ts";
 import { siteExamples, siteFiles } from "../lib/site-examples.ts";
@@ -31,23 +31,12 @@ const run = (command: string, args: string[], cwd: string) => {
 	if (result.status !== 0) process.exit(result.status ?? 1);
 };
 
-/** Files under `root`, sorted. */
-function walk(root: string, rel = ""): string[] {
-	const found: string[] = [];
-	for (const name of readdirSync(path.join(root, rel)).sort()) {
-		const sub = rel ? `${rel}/${name}` : name;
-		const stat = lstatSync(path.join(root, sub));
-		if (stat.isDirectory()) found.push(...walk(root, sub));
-		else if (stat.isFile()) found.push(sub);
-	}
-	return found;
-}
-
-const platformPlugins = Object.keys((JSON.parse(readFileSync(path.join(repo, "tests/fixtures/platform.json"), "utf8")) as { plugins: Record<string, unknown> }).plugins);
+const platform = platformVersions();
+const platformPlugins = Object.keys(platform.plugins);
 const thirdParty = (lock: string[]) => new Set([...platformPlugins, ...lock]);
 const binary = process.env.SP_BIN ?? path.resolve(repo, process.env.CARGO_TARGET_DIR ?? "target", "debug/spacepress");
 if (!process.env.SP_BIN) run("cargo", ["build", "--locked", "--bin", "spacepress"], repo);
-const pluginOrigin = new URL(process.env.PLUGINS_URL ?? "https://spacepress.dev").origin;
+const text = new TextDecoder("utf-8", { fatal: true });
 
 /**
  * The records the runtime seeds a synced collection from, as the host compile writes them
@@ -101,21 +90,20 @@ for (const { name, landing, seed } of siteExamples) {
 	// A synced collection (`sync: "content/posts/*.md"`) starts with its content files' rows.
 	const syncSeed = syncRecords(to);
 
-	const lock = JSON.parse(readFileSync(path.join(to, "sp/_generated/wp-plugins.lock.json"), "utf8")) as { plugins: { slug: string; version: string }[] };
-	const published = thirdParty(lock.plugins.map((p) => p.slug));
+	const wordpressPlugins = lockPlugins(to);
+	const published = thirdParty(wordpressPlugins.map((p) => p.slug));
 	// `plugins` lists SpacePress's own plugins in the order `spacepress build` writes them: the runtime, then
 	// the plugins that require it. WordPress refuses to activate a plugin before the ones it requires.
 	const built = JSON.parse(readFileSync(path.join(to, "sp/dist/wp-content/spacepress-manifest.json"), "utf8")) as { app: string; plugins: Record<string, string> };
 	const manifest: Manifest = {
 		app: built.app,
 		files: [],
-		wordpressPlugins: lock.plugins.map(({ slug, version }) => ({ slug, version })),
+		wordpressPlugins,
 		syncSeed,
 		appPages,
 	};
-	for (const file of walk(to).filter((file) => !file.startsWith("node_modules/") && !file.startsWith(".sp/"))) {
+	for (const file of walk(to, { filesOnly: true }).filter((file) => !file.startsWith("node_modules/") && !file.startsWith(".sp/"))) {
 		const bytes = readFileSync(path.join(to, file));
-		const text = new TextDecoder("utf-8", { fatal: true });
 		let contents: string | null = null;
 		try {
 			contents = file.endsWith(".zip") ? null : text.decode(bytes);
@@ -151,7 +139,7 @@ for (const { name, landing, seed } of siteExamples) {
 	}
 	const zipBase = `${pluginOrigin}/playground-plugins/${name}/`;
 	const spPlugins = generated.map((slug) => ({ slug, url: `${zipBase}${slug}.zip` }));
-	const print = blueprint({ platform: platformVersions(), spPlugins, wordpressPlugins: lock.plugins, landingPage: landing, seed, syncSeed, prettyPermalinks: appPages });
+	const print = blueprint({ platform, spPlugins, wordpressPlugins, landingPage: landing, seed, syncSeed, prettyPermalinks: appPages });
 	writeFileSync(path.join(filesRoot, `${name}.blueprint.json`), `${JSON.stringify(print, null, "\t")}\n`);
 	console.log(`${name}: ${manifest.files.length} files`);
 }

@@ -4,30 +4,29 @@ import { EventEmitter, once } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromiumPath } from '../../../tests/differential/client/chromium.mjs';
 import { buildFrontend } from '../src/index.mjs';
 import { forward } from '../../../scripts/dev/studio.mjs';
+import { compiler, playwright, writeFiles } from './helpers.mjs';
 
-const require = createRequire(new URL('../../../tests/differential/client/package.json', import.meta.url));
-const { chromium } = require('playwright-core');
-const compiler = process.env.SP_BIN ?? fileURLToPath(new URL('../../../target/debug/spacepress', import.meta.url));
+const { chromium } = playwright();
 const exec = promisify(execFile);
 
 test('React Fast Refresh preserves state on a real Studio WordPress page', { timeout: 300000 }, async (t) => {
   const root = await mkdtemp(fileURLToPath(new URL('./.frontend-refresh-', import.meta.url)));
   let session, browser;
+  const stop = async () => {
+    const exited = once(session, 'exit');
+    await exec(compiler, ['dev', 'stop', root], { timeout: 60000 });
+    await exited;
+  };
   t.after(async () => {
     await browser?.close();
-    if (session && session.exitCode === null && session.signalCode === null) {
-      const exited = once(session, 'exit');
-      await exec(compiler, ['dev', 'stop', root], { timeout: 60000 });
-      await exited;
-    }
+    if (session && session.exitCode === null && session.signalCode === null) await stop();
     const site = join(root, '.sp/dev/wordpress');
     const studio = (...args) => exec('npx', ['--yes', '--package', 'wp-studio@2.7.0', '--', 'studio', ...args, '--avoid-telemetry'], { timeout: 60000 });
     const { stdout } = await studio('list', '--format=json');
@@ -65,19 +64,17 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     'browser/site.css': 'button { color: rgb(1, 2, 3); }\nmain { outline: 3px solid rgb(4, 5, 6); --sp-removed-rule: 1; }\n',
     'browser/Counter.tsx': component('Count'),
   };
-  for (const [name, contents] of Object.entries(files)) {
-    const file = join(root, name);
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, contents);
-  }
+  await writeFiles(root, files);
   await mkdir(join(root, 'node_modules/@spacepress'), { recursive: true });
   await symlink(fileURLToPath(new URL('..', import.meta.url)), join(root, 'node_modules/@spacepress/frontend'), 'junction');
   await buildFrontend({ root });
   await writeFile(join(root, '.sp/refresh-private.txt'), 'Local state');
   const publicAssets = join(root, 'public/spacepress-assets');
-  for (const file of await readdir(publicAssets, { recursive: true })) {
-    if (file.endsWith('.js')) assert.doesNotMatch(await readFile(join(publicAssets, file), 'utf8'), /@vite\/client|@react-refresh|__sp_vite/);
-  }
+  const bundle = async () => {
+    const files = (await readdir(publicAssets, { recursive: true })).filter((file) => /\.(?:js|css)$/.test(file));
+    return (await Promise.all(files.map((file) => readFile(join(publicAssets, file), 'utf8')))).join('');
+  };
+  assert.doesNotMatch(await bundle(), /@vite\/client|@react-refresh|__sp_vite/);
 
   const port = process.env.SP_DEV_TEST_PORT ?? '8813';
   const local = `http://localhost:${port}`;
@@ -98,19 +95,8 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     session.on('exit', () => changed.emit('output'));
     await waitForOutput('Watching config');
   };
-  const online = async () => JSON.parse((await exec(compiler, ['dev', 'status', root], { timeout: 60000 })).stdout).isOnline;
-  const stop = async () => {
-    const exited = once(session, 'exit');
-    await exec(compiler, ['dev', 'stop', root], { timeout: 60000 });
-    await exited;
-  };
-  const bundle = async () => {
-    let text = '';
-    for (const file of await readdir(publicAssets, { recursive: true })) {
-      if (/\.(?:js|css)$/.test(file)) text += await readFile(join(publicAssets, file), 'utf8');
-    }
-    return text;
-  };
+  const status = async (...flags) => JSON.parse((await exec(compiler, ['dev', 'status', root, ...flags], { timeout: 60000 })).stdout);
+  const online = async () => (await status()).isOnline;
 
   await start();
   assert.ok(output.includes(`Website:   ${local}/`), 'Studio selected a different port');
@@ -156,7 +142,7 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     assert.match(stale, /--sp-removed-rule/);
     // A stop signal to the watcher (the pid `spacepress dev status --json` reports) runs dev's own
     // cleanup: Vite takes no signal handler of its own, so WordPress stops and the command exits 0.
-    const { pid } = JSON.parse((await exec(compiler, ['dev', 'status', root, '--json'], { timeout: 60000 })).stdout);
+    const { pid } = await status('--json');
     assert.ok(Number.isSafeInteger(pid) && pid !== session.pid, 'the watcher is on record');
     const killed = once(session, 'exit');
     process.kill(pid, 'SIGTERM');
@@ -244,7 +230,7 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     await page.close();
     // A `kill` of the command a person started, which is not the watcher's process: the watcher
     // notices that the command is gone and stops WordPress.
-    const watcher = JSON.parse((await exec(compiler, ['dev', 'status', root, '--json'], { timeout: 60000 })).stdout).pid;
+    const watcher = (await status('--json')).pid;
     const ended = once(session, 'exit');
     session.kill('SIGTERM');
     await ended;

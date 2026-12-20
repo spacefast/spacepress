@@ -18,6 +18,7 @@
 import { readFileSync, writeFileSync, statSync, mkdirSync, copyFileSync, existsSync, readdirSync, rmSync, renameSync } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sharedPlugins } from "../lib/blueprint.ts";
 import { writeHashedModule, writeSplitCatalog } from "./catalog.mjs";
 import { generateAiAssets } from "./generate-ai-assets.mjs";
 
@@ -60,7 +61,7 @@ const mono = join(site, "node_modules", "@fontsource-variable", "jetbrains-mono"
 const monoFile = "jetbrains-mono-latin-wght-normal.woff2";
 mkdirSync(join(out, "fonts"), { recursive: true });
 copyFileSync(join(mono, "files", monoFile), join(out, "fonts", monoFile));
-for (const slug of ["spacepress-runtime", "spacepress-identity", "spacepress-admin"]) copyFileSync(join(zips, `${slug}.zip`), join(out, "playground-plugins", `${slug}.zip`));
+for (const slug of sharedPlugins) copyFileSync(join(zips, `${slug}.zip`), join(out, "playground-plugins", `${slug}.zip`));
 
 // One file for all interactive widgets. The highlighter ships 240 grammars and 70 themes, each behind its own
 // `import()`; under `spacepress dev` every file costs a WordPress request, and 28 of them delayed the

@@ -1,6 +1,6 @@
-import { f } from "spacepress";
+import { f, type KindRow } from "spacepress";
 import type { PageProps } from "./$types";
-import { get_current_user_id, get_post, get_userdata, home_url, is_user_logged_in, wp_login_url } from "spacepress/server/wp";
+import { get_current_user_id, get_userdata, home_url, is_user_logged_in, wp_login_url } from "spacepress/server/wp";
 import { Comments, Link, Live, useFormState } from "spacepress/app";
 import { ChecklistEditor } from "../components/ChecklistEditor";
 import { KanbanDragTarget } from "../components/KanbanDragController";
@@ -8,28 +8,29 @@ import { LiveWorkspacePulse } from "../components/LiveWorkspacePulse";
 import { ParaBucketPicker } from "../components/ParaBucketPicker";
 import { TaskCheckButton } from "../components/TaskCheckButton";
 import { TodoShortcuts } from "../components/TodoShortcuts";
+import { ReadOnlyCheck, ReadOnlyChecklist } from "../components/ReadOnly";
 import {
   asBoardGroup,
-  asBucketKind,
   asLayout,
   asOptionalFlagFilter,
   asOptionalPriority,
-  asOptionalStatusSlug,
   asTodoView,
+  BUCKET_KIND_COLORS,
   buildKanbanColumns,
-  checklistProgress,
+  commentCountFor,
   computeTodoViewCounts,
+  checklistProgress,
   decodeWpText,
   filterTasksForView,
   formatScheduleLabel,
   isScheduleOverdue,
-  taskHasBucketSlug,
   taskParaBuckets,
   taskStatusSlug,
+  toTodoTask,
   userInitials,
   viewMeta,
   type TodoBoardGroup,
-  type TodoBucket,
+  type TodoBucketKind,
   type TodoFlagFilter,
   type TodoLayout,
   type TodoPriority,
@@ -41,6 +42,7 @@ import {
   createBucket,
   createTask,
   deleteTask,
+  loadBuckets,
   moveTaskBucket,
   moveTaskColumn,
   snoozeTask,
@@ -85,13 +87,6 @@ function resolveUserLabel(userId: number | null): { name: string; initials: stri
   return { name: data.display_name, initials: userInitials(data.display_name) };
 }
 
-function commentCountFor(taskId: number): number {
-  const post = get_post(taskId);
-  if (!post) return 0;
-  const n = Number.parseInt(post.comment_count, 10);
-  return Number.isInteger(n) && n > 0 ? n : 0;
-}
-
 export default async function TodoWorkspacePage({
   search: filters,
   db,
@@ -120,53 +115,29 @@ export default async function TodoWorkspacePage({
   const snoozeState = useFormState(snoozeTask);
   const deleteState = useFormState(deleteTask);
 
-  const rawBuckets = await db.system.buckets.list({ orderBy: { sortOrder: "asc" }, limit: 200 });
-  const allBuckets: TodoBucket[] = rawBuckets.map((row) => ({
-    id: row.id,
-    name: decodeWpText(row.name),
-    slug: row.slug,
-    parent: row.parent ?? 0,
-    kind: asBucketKind(row.kind) ?? "project",
-    color: row.color ?? null,
-    sortOrder: row.sortOrder,
-  }));
+  const allBuckets = await loadBuckets();
 
   const PAGE_SIZE = 250;
-  const firstBatch = await db.tasks.list({ orderBy: { updatedAt: "desc" }, limit: PAGE_SIZE, offset: 0 });
-  const rawTasks = [...firstBatch];
-  let offset = PAGE_SIZE;
-  let lastCount = firstBatch.length;
-  while (lastCount === PAGE_SIZE) {
+  const rawTasks: KindRow<"tasks">[] = [];
+  for (let offset = 0; ; offset += PAGE_SIZE) {
     const batch = await db.tasks.list({ orderBy: { updatedAt: "desc" }, limit: PAGE_SIZE, offset });
     for (const row of batch) rawTasks.push(row);
-    lastCount = batch.length;
-    offset += PAGE_SIZE;
+    if (batch.length < PAGE_SIZE) break;
   }
-  const allTasks: TodoTask[] = rawTasks.map((row) => ({
-    id: row.id,
-    title: decodeWpText(row.title),
-    slug: row.slug ?? "",
-    notes: row.notes ?? null,
-    details: row.details ?? null,
-    url: row.url ?? null,
-    priority: row.priority,
-    visibility: row.visibility,
-    assigneeId: row.assigneeId ?? null,
-    checklist: row.checklist ?? [],
-    bucketIds: row.bucketIds,
-    ownerId: row.ownerId,
-    completedAt: row.completedAt ?? null,
-    scheduledAt: row.scheduledAt ?? null,
-    pendingBucket: asOptionalStatusSlug(row.pendingBucket),
-    blockedBy: row.blockedBy ?? null,
-    recurringDays: row.recurringDays,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  }));
+  const allTasks: TodoTask[] = rawTasks.map(toTodoTask);
 
   const counts = computeTodoViewCounts(allTasks, allBuckets);
   const todayYmd = new Date().toISOString().slice(0, 10);
   const openTasks = allTasks.filter((t) => t.completedAt === null);
+  // Open tasks by id, how many open tasks each one blocks, and how many open tasks each bucket holds.
+  const openById = new Map<number, TodoTask>();
+  const blockingCounts = new Map<number, number>();
+  const openPerBucket = new Map<number, number>();
+  for (const t of openTasks) {
+    openById.set(t.id, t);
+    if (t.blockedBy !== null) blockingCounts.set(t.blockedBy, (blockingCounts.get(t.blockedBy) ?? 0) + 1);
+    for (const bucketId of new Set(t.bucketIds)) openPerBucket.set(bucketId, (openPerBucket.get(bucketId) ?? 0) + 1);
+  }
 
   // In Board mode, show tasks across the whole scope (or active bucket / team view) so columns
   // always display cards side-by-side instead of filtering to a single status bucket.
@@ -194,17 +165,7 @@ export default async function TodoWorkspacePage({
     activeLayout === "board" && effectiveShowDone && activeView !== "done"
       ? [
           ...visibleTasks,
-          ...filterTasksForView(
-            allTasks,
-            allBuckets,
-            "done",
-            null,
-            queryText,
-            priorityFilter,
-            flagFilter,
-          ).filter((t) =>
-            activeBucketSlug === null ? true : taskHasBucketSlug(t, allBuckets, activeBucketSlug),
-          ),
+          ...filterTasksForView(allTasks, allBuckets, "done", activeBucketSlug, queryText, priorityFilter, flagFilter),
         ]
       : visibleTasks;
 
@@ -213,9 +174,11 @@ export default async function TodoWorkspacePage({
 
   const statusBuckets = allBuckets.filter((b) => b.kind === "status" && b.parent > 0);
   const paraBuckets = allBuckets.filter((b) => b.kind !== "status" && b.parent > 0);
-  const projectBuckets = paraBuckets.filter((b) => b.kind === "project");
-  const areaBuckets = paraBuckets.filter((b) => b.kind === "area");
-  const resourceBuckets = paraBuckets.filter((b) => b.kind === "resource");
+  const paraSections: { kind: TodoBucketKind; heading: string }[] = [
+    { kind: "project", heading: "Projects" },
+    { kind: "area", heading: "Areas" },
+    { kind: "resource", heading: "Resources" },
+  ];
 
   const activeBucket = activeBucketSlug
     ? allBuckets.find((b) => b.slug === activeBucketSlug) ?? null
@@ -242,35 +205,10 @@ export default async function TodoWorkspacePage({
   if (selectedTaskId !== null && selectedRawTask === null) {
     selectedRawTask = await db.tasks.get(selectedTaskId);
   }
-  const selectedTask: TodoTask | null = selectedRawTask
-    ? {
-        id: selectedRawTask.id,
-        title: decodeWpText(selectedRawTask.title),
-        slug: selectedRawTask.slug ?? "",
-        notes: selectedRawTask.notes ?? null,
-        details: selectedRawTask.details ?? null,
-        url: selectedRawTask.url ?? null,
-        priority: selectedRawTask.priority,
-        visibility: selectedRawTask.visibility,
-        assigneeId: selectedRawTask.assigneeId ?? null,
-        checklist: selectedRawTask.checklist ?? [],
-        bucketIds: selectedRawTask.bucketIds,
-        ownerId: selectedRawTask.ownerId,
-        completedAt: selectedRawTask.completedAt ?? null,
-        scheduledAt: selectedRawTask.scheduledAt ?? null,
-        pendingBucket: asOptionalStatusSlug(selectedRawTask.pendingBucket),
-        blockedBy: selectedRawTask.blockedBy ?? null,
-        recurringDays: selectedRawTask.recurringDays,
-        createdAt: selectedRawTask.createdAt,
-        updatedAt: selectedRawTask.updatedAt,
-      }
-    : null;
+  const selectedTask: TodoTask | null = selectedRawTask ? toTodoTask(selectedRawTask) : null;
+  const selectedBlockerId = selectedTask?.blockedBy ?? 0;
   const currentBlockerOutsideCandidates =
-    selectedTask !== null &&
-    selectedTask.blockedBy !== null &&
-    !openTasks.some((t) => t.id === selectedTask.blockedBy)
-      ? await db.tasks.get(selectedTask.blockedBy)
-      : null;
+    selectedBlockerId > 0 && !openById.has(selectedBlockerId) ? await db.tasks.get(selectedBlockerId) : null;
 
   const baseState: QueryState = {
     view: activeView,
@@ -380,74 +318,31 @@ export default async function TodoWorkspacePage({
           })}
         </nav>
 
-        {projectBuckets.length > 0 && (
-          <div className="todo-nav__section">
-            <span className="todo-nav__heading">Projects</span>
-            {projectBuckets.map((bucket) => {
-              const count = openTasks.filter((t) => taskHasBucketSlug(t, allBuckets, bucket.slug)).length;
-              const isCurrent = activeBucketSlug === bucket.slug;
-              return (
-                <Link
-                  key={bucket.id}
-                  href={`/?${buildQuery({ bucket: bucket.slug, layout: activeLayout, groupBy: boardGroup })}`}
-                  className={isCurrent ? "todo-nav__item todo-nav__item--active" : "todo-nav__item"}
-                >
-                  <span className="todo-nav__left">
-                    <span className="todo-nav__dot" style={{ backgroundColor: bucket.color ?? "#3b82f6" }} aria-hidden="true" />
-                    <span>{bucket.name}</span>
-                  </span>
-                  <span className="todo-nav__count">{count}</span>
-                </Link>
-              );
-            })}
-          </div>
-        )}
-
-        {areaBuckets.length > 0 && (
-          <div className="todo-nav__section">
-            <span className="todo-nav__heading">Areas</span>
-            {areaBuckets.map((bucket) => {
-              const count = openTasks.filter((t) => taskHasBucketSlug(t, allBuckets, bucket.slug)).length;
-              const isCurrent = activeBucketSlug === bucket.slug;
-              return (
-                <Link
-                  key={bucket.id}
-                  href={`/?${buildQuery({ bucket: bucket.slug, layout: activeLayout, groupBy: boardGroup })}`}
-                  className={isCurrent ? "todo-nav__item todo-nav__item--active" : "todo-nav__item"}
-                >
-                  <span className="todo-nav__left">
-                    <span className="todo-nav__dot" style={{ backgroundColor: bucket.color ?? "#10b981" }} aria-hidden="true" />
-                    <span>{bucket.name}</span>
-                  </span>
-                  <span className="todo-nav__count">{count}</span>
-                </Link>
-              );
-            })}
-          </div>
-        )}
-
-        {resourceBuckets.length > 0 && (
-          <div className="todo-nav__section">
-            <span className="todo-nav__heading">Resources</span>
-            {resourceBuckets.map((bucket) => {
-              const count = openTasks.filter((t) => taskHasBucketSlug(t, allBuckets, bucket.slug)).length;
-              const isCurrent = activeBucketSlug === bucket.slug;
-              return (
-                <Link
-                  key={bucket.id}
-                  href={`/?${buildQuery({ bucket: bucket.slug, layout: activeLayout, groupBy: boardGroup })}`}
-                  className={isCurrent ? "todo-nav__item todo-nav__item--active" : "todo-nav__item"}
-                >
-                  <span className="todo-nav__left">
-                    <span className="todo-nav__dot" style={{ backgroundColor: bucket.color ?? "#8b5cf6" }} aria-hidden="true" />
-                    <span>{bucket.name}</span>
-                  </span>
-                  <span className="todo-nav__count">{count}</span>
-                </Link>
-              );
-            })}
-          </div>
-        )}
+        {paraSections.map(({ kind, heading }) => {
+          const buckets = paraBuckets.filter((b) => b.kind === kind);
+          return buckets.length > 0 && (
+            <div key={kind} className="todo-nav__section">
+              <span className="todo-nav__heading">{heading}</span>
+              {buckets.map((bucket) => {
+                const count = openPerBucket.get(bucket.id) ?? 0;
+                const isCurrent = activeBucketSlug === bucket.slug;
+                return (
+                  <Link
+                    key={bucket.id}
+                    href={`/?${buildQuery({ bucket: bucket.slug, layout: activeLayout, groupBy: boardGroup })}`}
+                    className={isCurrent ? "todo-nav__item todo-nav__item--active" : "todo-nav__item"}
+                  >
+                    <span className="todo-nav__left">
+                      <span className="todo-nav__dot" style={{ backgroundColor: bucket.color ?? BUCKET_KIND_COLORS[kind] }} aria-hidden="true" />
+                      <span>{bucket.name}</span>
+                    </span>
+                    <span className="todo-nav__count">{count}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          );
+        })}
 
         {signedIn && (
           <details className="todo-new-bucket">
@@ -756,9 +651,7 @@ export default async function TodoWorkspacePage({
                             const comments = commentCountFor(task.id);
                             const scheduleLabel = formatScheduleLabel(task.scheduledAt, todayYmd);
                             const overdue = !isDone && isScheduleOverdue(task.scheduledAt, todayYmd);
-                            const blocker = task.blockedBy
-                              ? openTasks.find((candidate) => candidate.id === task.blockedBy) ?? null
-                              : null;
+                            const blocker = task.blockedBy ? openById.get(task.blockedBy) ?? null : null;
                             const inspectQuery = buildQuery({ ...baseState, task: task.id });
                             const isSelected = selectedTask !== null && selectedTask.id === task.id;
 
@@ -784,12 +677,7 @@ export default async function TodoWorkspacePage({
                                         label={isDone ? `Reopen ${task.title}` : `Complete ${task.title}`}
                                       />
                                     ) : (
-                                      <span
-                                        className={isDone ? "todo-check todo-check--done todo-check--readonly" : "todo-check todo-check--readonly"}
-                                        aria-hidden="true"
-                                      >
-                                        {isDone ? <span className="todo-check__mark">✓</span> : null}
-                                      </span>
+                                      <ReadOnlyCheck done={isDone} />
                                     )}
                                     <Link href={`/?${inspectQuery}`} className="kanban-card__title task-row__title">
                                       {task.title}
@@ -896,10 +784,8 @@ export default async function TodoWorkspacePage({
                 const progress = checklistProgress(task.checklist);
                 const assignee = resolveUserLabel(task.assigneeId);
                 const comments = commentCountFor(task.id);
-                const blocker = task.blockedBy
-                  ? openTasks.find((candidate) => candidate.id === task.blockedBy) ?? null
-                  : null;
-                const blockingCount = openTasks.filter((candidate) => candidate.blockedBy === task.id).length;
+                const blocker = task.blockedBy ? openById.get(task.blockedBy) ?? null : null;
+                const blockingCount = blockingCounts.get(task.id) ?? 0;
                 const scheduleLabel = formatScheduleLabel(task.scheduledAt, todayYmd);
                 const overdue = !isDone && isScheduleOverdue(task.scheduledAt, todayYmd);
                 const inspectQuery = buildQuery({ ...baseState, task: task.id });
@@ -921,12 +807,7 @@ export default async function TodoWorkspacePage({
                         label={isDone ? `Reopen ${task.title}` : `Complete ${task.title}`}
                       />
                     ) : (
-                      <span
-                        className={isDone ? "todo-check todo-check--done todo-check--readonly" : "todo-check todo-check--readonly"}
-                        aria-hidden="true"
-                      >
-                        {isDone ? <span className="todo-check__mark">✓</span> : null}
-                      </span>
+                      <ReadOnlyCheck done={isDone} />
                     )}
                     <div className="task-row__body">
                       <div className="task-row__top">
@@ -1309,27 +1190,7 @@ export default async function TodoWorkspacePage({
               </div>
 
               {selectedChecklistItems.length > 0 && (
-                <section className="inspector__card checklist-card" aria-label="Subtask checklist">
-                  <div className="checklist-card__head">
-                    <span className="inspector__label">Checklist</span>
-                    <span className="checklist-card__count">
-                      {checklistProgress(selectedTask.checklist).done}/{selectedChecklistItems.length}
-                    </span>
-                  </div>
-                  <ul className="checklist-list">
-                    {selectedChecklistItems.map((entry) => (
-                      <li key={entry.index} className={entry.done ? "checklist-item checklist-item--done" : "checklist-item"}>
-                        <span
-                          className={entry.done ? "todo-check todo-check--sm todo-check--done todo-check--readonly" : "todo-check todo-check--sm todo-check--readonly"}
-                          aria-hidden="true"
-                        >
-                          <span className="todo-check__mark">{entry.done ? "✓" : ""}</span>
-                        </span>
-                        <span className="checklist-item__label">{entry.label}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
+                <ReadOnlyChecklist items={selectedChecklistItems} done={checklistProgress(selectedTask.checklist).done} />
               )}
             </>
           )}

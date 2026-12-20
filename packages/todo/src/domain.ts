@@ -96,36 +96,23 @@ export interface TodoKanbanColumn {
 }
 
 export function isTodoStatusSlug(value: string): value is TodoStatusSlug {
-  return value === "inbox" || value === "now" || value === "later" || value === "follow-up";
+  return (TODO_STATUS_SLUGS as readonly string[]).includes(value);
 }
 
 export function isTodoPriority(value: string): value is TodoPriority {
-  return value === "none" || value === "low" || value === "medium" || value === "high";
+  return (TODO_PRIORITIES as readonly string[]).includes(value);
 }
 
 export function isTodoBucketKind(value: string): value is TodoBucketKind {
-  return value === "status" || value === "project" || value === "area" || value === "resource";
+  return (TODO_BUCKET_KINDS as readonly string[]).includes(value);
 }
 
 export function isTodoVisibility(value: string): value is TodoVisibility {
-  return value === "private" || value === "team";
+  return (TODO_VISIBILITIES as readonly string[]).includes(value);
 }
 
 export function normalizeTodoView(raw: string | null | undefined): TodoView {
-  if (
-    raw === "now" ||
-    raw === "inbox" ||
-    raw === "follow-up" ||
-    raw === "later" ||
-    raw === "scheduled" ||
-    raw === "blocked" ||
-    raw === "team" ||
-    raw === "all" ||
-    raw === "done"
-  ) {
-    return raw;
-  }
-  return "now";
+  return typeof raw === "string" && (TODO_VIEWS as readonly string[]).includes(raw) ? (raw as TodoView) : "now";
 }
 
 export function normalizeTaskTitle(raw: string): string {
@@ -222,13 +209,7 @@ export function appendBucketUnique(currentIds: readonly number[], bucketId: numb
 }
 
 export function removeBucketId(currentIds: readonly number[], bucketId: number): number[] {
-  const next: number[] = [];
-  for (const id of currentIds) {
-    if (id !== bucketId && !next.includes(id)) {
-      next.push(id);
-    }
-  }
-  return next;
+  return replaceKindBucket(currentIds, [bucketId], null);
 }
 
 export function isAssignableBucket(bucket: TodoBucketItem): boolean {
@@ -245,7 +226,7 @@ export function findBucketBySlug(buckets: readonly TodoBucketItem[], slug: strin
 export function bucketIdsForKind(buckets: readonly TodoBucketItem[], kind: TodoBucketKind): number[] {
   const ids: number[] = [];
   for (const bucket of buckets) {
-    if (bucket.kind === kind && bucket.parent > 0) {
+    if (bucket.kind === kind && isAssignableBucket(bucket)) {
       ids.push(bucket.id);
     }
   }
@@ -292,7 +273,7 @@ export function taskParaBuckets(
   const out: TodoBucketItem[] = [];
   for (const bucketId of task.bucketIds) {
     for (const bucket of buckets) {
-      if (bucket.id === bucketId && bucket.kind !== "status" && bucket.parent > 0) {
+      if (bucket.id === bucketId && bucket.kind !== "status" && isAssignableBucket(bucket)) {
         out.push(bucket);
       }
     }
@@ -332,20 +313,29 @@ export function userInitials(displayName: string): string {
 }
 
 export function priorityRank(priority: TodoPriority): number {
-  if (priority === "high") return 3;
-  if (priority === "medium") return 2;
-  if (priority === "low") return 1;
-  return 0;
+  return Math.max(0, TODO_PRIORITIES.indexOf(priority));
+}
+
+function openTaskIds(tasks: readonly TodoTaskItem[]): number[] {
+  const ids: number[] = [];
+  for (const task of tasks) {
+    if (task.completedAt === null) ids.push(task.id);
+  }
+  return ids;
+}
+
+function matchesFlag(task: TodoTaskItem, flag: TodoFlagFilter, openIds: readonly number[]): boolean {
+  if (flag === "blocked") return isTaskBlocked(task, openIds);
+  if (flag === "recurring") return task.recurringDays > 0;
+  if (flag === "team") return task.visibility === "team";
+  return task.scheduledAt !== null;
 }
 
 export function computeTodoViewCounts(
   tasks: readonly TodoTaskItem[],
   buckets: readonly TodoBucketItem[],
 ): TodoViewCounts {
-  const openIds: number[] = [];
-  for (const task of tasks) {
-    if (task.completedAt === null) openIds.push(task.id);
-  }
+  const openIds = openTaskIds(tasks);
   let now = 0;
   let inbox = 0;
   let followUp = 0;
@@ -390,36 +380,26 @@ export function filterTasksForView(
   priorityFilter: TodoPriority | null = null,
   flagFilter: TodoFlagFilter | null = null,
 ): TodoTaskItem[] {
-  const openIds: number[] = [];
-  for (const task of tasks) {
-    if (task.completedAt === null) openIds.push(task.id);
+  const openIds = view === "blocked" || flagFilter === "blocked" ? openTaskIds(tasks) : [];
+  // A bucket filter replaces the view's own rule; a status view lists the tasks in that status bucket.
+  const slug = bucketSlug ? bucketSlug : isTodoStatusSlug(view) ? view : null;
+  const slugIds: number[] = [];
+  for (const bucket of buckets) {
+    if (bucket.slug === slug) slugIds.push(bucket.id);
   }
   const needle = query ? query.trim().toLowerCase() : "";
   const out: TodoTaskItem[] = [];
 
   for (const task of tasks) {
     const isDone = task.completedAt !== null;
-    if (bucketSlug && bucketSlug !== "") {
-      if (view === "done" ? !isDone : isDone) continue;
-      if (!taskHasBucketSlug(task, buckets, bucketSlug)) continue;
-    } else if (view === "done") {
-      if (!isDone) continue;
-    } else {
-      if (isDone) continue;
-      if (view === "now" && !taskHasBucketSlug(task, buckets, "now")) continue;
-      if (view === "inbox" && !taskHasBucketSlug(task, buckets, "inbox")) continue;
-      if (view === "follow-up" && !taskHasBucketSlug(task, buckets, "follow-up")) continue;
-      if (view === "later" && !taskHasBucketSlug(task, buckets, "later")) continue;
-      if (view === "scheduled" && task.scheduledAt === null) continue;
-      if (view === "blocked" && !isTaskBlocked(task, openIds)) continue;
-      if (view === "team" && task.visibility !== "team") continue;
+    if (view === "done" ? !isDone : isDone) continue;
+    if (slug !== null && !task.bucketIds.some((id) => slugIds.includes(id))) continue;
+    if (!bucketSlug && (view === "scheduled" || view === "blocked" || view === "team") && !matchesFlag(task, view, openIds)) {
+      continue;
     }
 
     if (priorityFilter !== null && task.priority !== priorityFilter) continue;
-    if (flagFilter === "blocked" && !isTaskBlocked(task, openIds)) continue;
-    if (flagFilter === "recurring" && task.recurringDays <= 0) continue;
-    if (flagFilter === "team" && task.visibility !== "team") continue;
-    if (flagFilter === "scheduled" && task.scheduledAt === null) continue;
+    if (flagFilter !== null && !matchesFlag(task, flagFilter, openIds)) continue;
 
     if (needle !== "") {
       const hay = `${task.title} ${task.notes ?? ""}`.toLowerCase();
@@ -444,72 +424,58 @@ export function filterTasksForView(
   return out;
 }
 
+function kanbanColumn(
+  key: string,
+  label: string,
+  color: string,
+  tasks: TodoTaskItem[],
+  extra: Partial<TodoKanbanColumn> = {},
+): TodoKanbanColumn {
+  return { key, label, color, bucketId: null, priority: null, isCompleted: false, tasks, ...extra };
+}
+
+const PRIORITY_COLUMNS: { key: TodoPriority; label: string; color: string }[] = [
+  { key: "high", label: "High priority", color: "#dc2626" },
+  { key: "medium", label: "Medium", color: "#d97706" },
+  { key: "low", label: "Low", color: "#2563eb" },
+  { key: "none", label: "No priority", color: "#64748b" },
+];
+
 export function buildKanbanColumns(
   tasks: readonly TodoTaskItem[],
   buckets: readonly TodoBucketItem[],
   groupBy: TodoBoardGroup,
   showDone: boolean,
 ): TodoKanbanColumn[] {
-  const openTasks = tasks.filter((t) => t.completedAt === null);
-  const doneTasks = tasks.filter((t) => t.completedAt !== null);
+  const openTasks: TodoTaskItem[] = [];
+  const doneTasks: TodoTaskItem[] = [];
+  for (const task of tasks) {
+    if (task.completedAt === null) openTasks.push(task);
+    else if (showDone) doneTasks.push(task);
+  }
   const columns: TodoKanbanColumn[] = [];
 
   if (groupBy === "priority") {
-    const levels: { key: TodoPriority; label: string; color: string }[] = [
-      { key: "high", label: "High priority", color: "#dc2626" },
-      { key: "medium", label: "Medium", color: "#d97706" },
-      { key: "low", label: "Low", color: "#2563eb" },
-      { key: "none", label: "No priority", color: "#64748b" },
-    ];
-    for (const level of levels) {
-      columns.push({
-        key: `priority:${level.key}`,
-        label: level.label,
-        color: level.color,
-        bucketId: null,
-        priority: level.key,
-        isCompleted: false,
-        tasks: openTasks.filter((t) => t.priority === level.key),
-      });
+    for (const level of PRIORITY_COLUMNS) {
+      const levelTasks = openTasks.filter((t) => t.priority === level.key);
+      columns.push(kanbanColumn(`priority:${level.key}`, level.label, level.color, levelTasks, { priority: level.key }));
     }
   } else {
-    const groupBuckets = buckets.filter((b) => b.kind === groupBy && b.parent > 0);
+    const groupBuckets = buckets.filter((b) => b.kind === groupBy && isAssignableBucket(b));
     const groupIds = groupBuckets.map((b) => b.id);
     for (const bucket of groupBuckets) {
-      columns.push({
-        key: `bucket:${bucket.id}`,
-        label: bucket.name,
-        color: bucket.color ?? "#64748b",
-        bucketId: bucket.id,
-        priority: null,
-        isCompleted: false,
-        tasks: openTasks.filter((t) => t.bucketIds.includes(bucket.id)),
-      });
+      const bucketTasks = openTasks.filter((t) => t.bucketIds.includes(bucket.id));
+      columns.push(kanbanColumn(`bucket:${bucket.id}`, bucket.name, bucket.color ?? "#64748b", bucketTasks, { bucketId: bucket.id }));
     }
     const unassigned = openTasks.filter((t) => !t.bucketIds.some((id) => groupIds.includes(id)));
     if (groupBy !== "status" || unassigned.length > 0) {
-      columns.push({
-        key: `bucket:none`,
-        label: groupBy === "status" ? "Unsorted" : `No ${groupBy}`,
-        color: "#94a3b8",
-        bucketId: null,
-        priority: null,
-        isCompleted: false,
-        tasks: unassigned,
-      });
+      const label = groupBy === "status" ? "Unsorted" : `No ${groupBy}`;
+      columns.push(kanbanColumn("bucket:none", label, "#94a3b8", unassigned));
     }
   }
 
   if (showDone) {
-    columns.push({
-      key: "completed",
-      label: "Completed",
-      color: "#059669",
-      bucketId: null,
-      priority: null,
-      isCompleted: true,
-      tasks: doneTasks,
-    });
+    columns.push(kanbanColumn("completed", "Completed", "#059669", doneTasks, { isCompleted: true }));
   }
 
   return columns;
@@ -536,66 +502,60 @@ export function isScheduleOverdue(scheduledAt: string | null, todayYmd: string):
   return scheduledAt.slice(0, 10) < todayYmd;
 }
 
-export function viewMeta(view: TodoView): { title: string; subtitle: string; defaultStatus: TodoStatusSlug } {
-  if (view === "inbox") {
-    return {
-      title: "Inbox",
-      subtitle: "Capture quickly, then triage into Now, Follow-up, or Later.",
-      defaultStatus: "inbox",
-    };
-  }
-  if (view === "follow-up") {
-    return {
-      title: "Follow-up",
-      subtitle: "Tasks waiting on someone else or an external reply.",
-      defaultStatus: "follow-up",
-    };
-  }
-  if (view === "later") {
-    return {
-      title: "Later",
-      subtitle: "Good ideas and next steps parked out of today's focus.",
-      defaultStatus: "later",
-    };
-  }
-  if (view === "scheduled") {
-    return {
-      title: "Scheduled",
-      subtitle: "Upcoming and recurring tasks promoted automatically when due.",
-      defaultStatus: "later",
-    };
-  }
-  if (view === "blocked") {
-    return {
-      title: "Blocked",
-      subtitle: "Tasks waiting on another task — released automatically when their blocker finishes.",
-      defaultStatus: "later",
-    };
-  }
-  if (view === "team") {
-    return {
-      title: "Shared with Team",
-      subtitle: "Collaborative tasks visible to teammates (and read-only in public previews).",
-      defaultStatus: "now",
-    };
-  }
-  if (view === "all") {
-    return {
-      title: "All Open",
-      subtitle: "Every active task across your workflow and PARA buckets.",
-      defaultStatus: "inbox",
-    };
-  }
-  if (view === "done") {
-    return {
-      title: "Completed",
-      subtitle: "Finished tasks with their original buckets and comment notes intact.",
-      defaultStatus: "now",
-    };
-  }
-  return {
+interface TodoViewMeta {
+  title: string;
+  subtitle: string;
+  defaultStatus: TodoStatusSlug;
+}
+
+const VIEW_META: Record<TodoView, TodoViewMeta> = {
+  now: {
     title: "Now",
     subtitle: "Your active focus list for today.",
     defaultStatus: "now",
-  };
+  },
+  inbox: {
+    title: "Inbox",
+    subtitle: "Capture quickly, then triage into Now, Follow-up, or Later.",
+    defaultStatus: "inbox",
+  },
+  "follow-up": {
+    title: "Follow-up",
+    subtitle: "Tasks waiting on someone else or an external reply.",
+    defaultStatus: "follow-up",
+  },
+  later: {
+    title: "Later",
+    subtitle: "Good ideas and next steps parked out of today's focus.",
+    defaultStatus: "later",
+  },
+  scheduled: {
+    title: "Scheduled",
+    subtitle: "Upcoming and recurring tasks promoted automatically when due.",
+    defaultStatus: "later",
+  },
+  blocked: {
+    title: "Blocked",
+    subtitle: "Tasks waiting on another task — released automatically when their blocker finishes.",
+    defaultStatus: "later",
+  },
+  team: {
+    title: "Shared with Team",
+    subtitle: "Collaborative tasks visible to teammates (and read-only in public previews).",
+    defaultStatus: "now",
+  },
+  all: {
+    title: "All Open",
+    subtitle: "Every active task across your workflow and PARA buckets.",
+    defaultStatus: "inbox",
+  },
+  done: {
+    title: "Completed",
+    subtitle: "Finished tasks with their original buckets and comment notes intact.",
+    defaultStatus: "now",
+  },
+};
+
+export function viewMeta(view: TodoView): TodoViewMeta {
+  return { ...(VIEW_META[view] ?? VIEW_META.now) };
 }

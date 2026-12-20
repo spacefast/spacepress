@@ -59,20 +59,13 @@
   --accent-hover: #6bff8f;
   --accent-ink: #141414;
   --accent-soft: rgba(30, 254, 87, 0.1);
-  --accent-border: rgba(30, 254, 87, 0.3);
   --ring: #0075ff;
-  /* Kept for the inline styles that name them; both now sit inside the same quiet palette. */
-  --indigo: #69b1ff;
-  --indigo-soft: rgba(0, 117, 255, 0.12);
-  --emerald: var(--accent);
-  --emerald-soft: var(--accent-soft);
   --rose: #ff6762;
   --rose-soft: rgba(255, 103, 98, 0.1);
+  --warn: #f5c542;
 
-  --radius-sm: 8px;
   --radius-md: 14px;
   --radius-lg: 20px;
-  --radius-panel: 24px;
   --font-sans: "Strichpunkt Sans", "Strichpunkt Sans Fallback", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "SpacePress JetBrains Mono", "JetBrains Mono Fallback", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 
@@ -84,10 +77,10 @@
 }
 
 @media (min-width: 640px) {
-  :root { --gutter: 16px; --pad: 40px; --radius-lg: 24px; --radius-panel: 32px; }
+  :root { --gutter: 16px; --pad: 40px; --radius-lg: 24px; }
 }
 @media (min-width: 1024px) {
-  :root { --gutter: 24px; --pad: 72px; --radius-lg: 28px; --radius-panel: 40px; --header-h: 100px; }
+  :root { --gutter: 24px; --pad: 72px; --radius-lg: 28px; --header-h: 100px; }
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -124,18 +117,6 @@ body.spacepress-app {
 /* The WordPress theme outlines every focused element; keep the ring for keyboard focus only. */
 :focus:not(:focus-visible) { outline: none; }
 :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-
-.sp-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
 
 .sp-skip-link {
   position: fixed;
@@ -195,15 +176,13 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
 
 .sp-container,
 .sp-container-narrow,
-.sp-container-wide,
-.sp-container-steps {
+.sp-container-wide {
   width: 100%;
   max-width: var(--container);
   margin: 0 auto;
   padding: 0 calc(var(--gutter) + var(--pad));
 }
 .sp-container-narrow { max-width: calc(820px + 2 * (var(--gutter) + var(--pad))); }
-.sp-container-steps { max-width: calc(1160px + 2 * (var(--gutter) + var(--pad))); }
 .sp-container-wide {
   max-width: 1680px;
   padding: 0 clamp(16px, 2.5vw, 44px);
@@ -373,9 +352,6 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
 .sp-btn-ghost:hover { background: var(--fill); }
 
 .sp-btn-sm { min-height: 38px; padding: 0 16px; font-size: 14px; }
-.sp-btn-lg { min-height: 52px; padding: 0 24px; font-size: 16px; }
-
-/* In the bar the one filled button is white, as on spacefast.com. */
 
 .sp-hero-ctas {
   display: flex;
@@ -605,8 +581,8 @@ sp-sandbox:not(.sp-sb-ready) { min-height: 0; }
   background: currentColor;
 }
 .sp-sb-status[data-state="ok"]::before { background: var(--accent); }
-.sp-sb-status[data-state="warn"] { color: #f5c542; }
-.sp-sb-status[data-state="warn"]::before { background: #f5c542; }
+.sp-sb-status[data-state="warn"] { color: var(--warn); }
+.sp-sb-status[data-state="warn"]::before { background: var(--warn); }
 .sp-sb-status[data-state="error"] { color: var(--rose); }
 .sp-sb-status.is-clickable { cursor: pointer; }
 .sp-sb-status.is-clickable:hover { text-decoration: underline; text-underline-offset: 0.2em; }
@@ -623,11 +599,12 @@ sp-sandbox:not(.sp-sb-ready) { min-height: 0; }
   cursor: pointer;
   transition: background 0.15s, color 0.15s, opacity 0.15s;
 }
-.sp-sb-btn:hover, .sp-sb-copy:hover { background: var(--fill-strong); }
-.sp-sb-copy.is-copied { color: var(--accent); }
-.sp-sb-btn:disabled { opacity: 0.42; cursor: default; }
-.sp-sb-btn:disabled:hover { background: var(--fill); }
-.sp-sb-btn[aria-pressed="true"] { background: var(--ink); color: var(--accent-ink); }
+/* Pill-button states, shared with the Playground bar (sp-play button). */
+.sp-sb-btn:hover, .sp-sb-copy:hover, sp-play button:hover { background: var(--fill-strong); }
+.sp-sb-copy.is-copied, sp-play button.is-copied { color: var(--accent); }
+.sp-sb-btn:disabled, sp-play button:disabled { opacity: 0.42; cursor: default; }
+.sp-sb-btn:disabled:hover, sp-play button:disabled:hover { background: var(--fill); }
+.sp-sb-btn[aria-pressed="true"], sp-play button[aria-pressed="true"] { background: var(--ink); color: var(--accent-ink); }
 
 .sp-sb-link {
   font-size: 13px;
@@ -682,10 +659,6 @@ sp-play .sp-warnings {
   display: grid;
   gap: 8px;
 }
-.sp-sb-warnings[hidden],
-sp-play .sp-warnings[hidden] {
-  display: none;
-}
 .sp-sb-warnings li,
 sp-play .sp-warnings li {
   display: flex;
@@ -697,7 +670,7 @@ sp-play .sp-warnings li {
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 500;
-  color: #f5c542;
+  color: var(--warn);
 }
 .sp-sb-warnings code,
 sp-play .sp-warn-loc {
@@ -733,10 +706,6 @@ sp-play button.sp-sb-autofix:hover {
   background: rgba(245, 197, 66, 0.24);
   border-color: rgba(245, 197, 66, 0.65);
 }
-.sp-sb-warn-all {
-  justify-content: flex-end;
-}
-
 .sp-sb-grid {
   display: grid;
   grid-template-columns: minmax(0, var(--split-left, 50%)) 6px minmax(0, 1fr);
@@ -874,7 +843,7 @@ sp-play button.sp-sb-autofix:hover {
 }
 .sp-inline-diag.is-warning {
   background: rgba(245, 197, 66, 0.09);
-  border-left: 2px solid #f5c542;
+  border-left: 2px solid var(--warn);
   color: #f5d06c;
 }
 .sp-inline-diag-tag {
@@ -884,7 +853,7 @@ sp-play button.sp-sb-autofix:hover {
   opacity: 0.9;
 }
 .sp-inline-diag.is-error .sp-inline-diag-tag { color: var(--rose); }
-.sp-inline-diag.is-warning .sp-inline-diag-tag { color: #f5c542; }
+.sp-inline-diag.is-warning .sp-inline-diag-tag { color: var(--warn); }
 .sp-inline-diag-msg {
   color: var(--ink);
   margin-right: auto;
@@ -1093,11 +1062,6 @@ sp-play button {
   cursor: pointer;
   transition: background 0.15s, color 0.15s, opacity 0.15s;
 }
-sp-play button:hover { background: var(--fill-strong); }
-sp-play button.is-copied { color: var(--accent); }
-sp-play button:disabled { opacity: 0.42; cursor: default; }
-sp-play button:disabled:hover { background: var(--fill); }
-sp-play button[aria-pressed="true"] { background: var(--ink); color: var(--accent-ink); }
 sp-play button.sp-go { background: var(--accent); color: var(--accent-ink); }
 sp-play button.sp-go:hover { background: var(--accent-hover); }
 sp-play .sp-closed button.sp-go { min-height: 44px; padding: 0 20px; font-size: 15px; }
@@ -1112,7 +1076,7 @@ sp-play .sp-status {
 }
 sp-play .sp-status:empty { display: none; }
 sp-play .sp-status[data-state="ok"] { color: var(--accent); }
-sp-play .sp-status[data-state="warn"] { color: #f5c542; }
+sp-play .sp-status[data-state="warn"] { color: var(--warn); }
 sp-play .sp-status[data-state="problems"], sp-play .sp-status[data-state="failed"] { color: var(--rose); }
 sp-play .sp-shared {
   margin: 0;
@@ -1317,7 +1281,7 @@ sp-play .sp-file {
   transition: background 0.15s, color 0.15s;
 }
 .sp-toc a:hover { color: var(--ink); text-decoration: none; }
-.sp-toc a.is-active { color: var(--ink); background: var(--fill); }
+.sp-toc a[aria-current="location"] { color: var(--ink); background: var(--fill); }
 
 .sp-guide-article {
   min-width: 0;
@@ -1385,33 +1349,6 @@ sp-play .sp-file {
 .sp-prose th, .sp-prose td { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
 .sp-prose th { font-weight: 500; color: var(--ink-muted); }
 .sp-prose td { color: var(--ink-secondary); }
-
-/* Tables */
-.sp-table-wrap {
-  overflow-x: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  margin: 20px 0;
-}
-.sp-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 14.5px;
-}
-.sp-table th, .sp-table td {
-  text-align: left;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
-  vertical-align: top;
-}
-.sp-table td { color: var(--ink-secondary); }
-.sp-table th {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--ink-muted);
-}
-.sp-table tr:last-child td { border-bottom: none; }
 
 /* Callout */
 .sp-callout {
@@ -1788,7 +1725,6 @@ html:has(.sp-search-modal[open]) { overflow: hidden; }
     right: auto;
   }
 }
-.sp-pa-menu[hidden] { display: none; }
 .sp-pa-menu a,
 .sp-pa-menu button {
   display: flex;

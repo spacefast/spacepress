@@ -80,10 +80,17 @@ const runners = [
   ...files(join(root, "www/sp"), (name) => /\.(tsx?|m?js)$/.test(name)).map((file) => relative(root, file)).filter((file) => !file.startsWith("www/sp/data/")),
   ...files(join(root, "www/browser"), (name) => /\.(m?js|ts)$/.test(name)).map((file) => relative(root, file)),
 ];
+// Each runner is read once, however many proposals there are.
+const runnerTexts = new Map();
+const runnerText = (file) => {
+  if (!runnerTexts.has(file)) runnerTexts.set(file, existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : null);
+  return runnerTexts.get(file);
+};
 for (const name of proposals) {
   const path = new RegExp(`(www/|\\.\\./)examples/${name}\\b`);
   for (const file of runners) {
-    if (existsSync(join(root, file)) && path.test(readFileSync(join(root, file), "utf8"))) {
+    const text = runnerText(file);
+    if (text !== null && path.test(text)) {
       failures.push(`${file} reads the proposal www/examples/${name}; proposals are shown as text, never built or run`);
     }
   }

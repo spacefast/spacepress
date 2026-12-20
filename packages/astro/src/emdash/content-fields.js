@@ -1,3 +1,5 @@
+import { chunks } from "../shared.js";
+
 // Read the column descriptions rather than guessing from names in JSON fields. Media in a nested
 // block/repeater can't be expanded by a top-level "with"; batch those attachment IDs across rows.
 export async function shapeContentRows(rows, columns, fetchMedia, mediaValue) {
@@ -49,8 +51,7 @@ export async function shapeContentRows(rows, columns, fetchMedia, mediaValue) {
 
   const result = rows.map(row => object(row, columns, String(row.id)));
   const ids = [...missing.keys()];
-  for (let i = 0; i < ids.length; i += 100) {
-    const chunk = ids.slice(i, i + 100);
+  for (const chunk of chunks(ids)) {
     const found = new Map((await fetchMedia(chunk)).map(attachment => [attachment.id, mediaValue(attachment)]));
     for (const id of chunk) for (const assign of missing.get(id)) assign(found.get(id) ?? null);
   }

@@ -6,13 +6,14 @@
 //   node --test packages/astro/test/emdash.test.mjs
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { serveSite, siteApi } from "./wp-site.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../..");
@@ -20,17 +21,9 @@ const bin = process.env.SP_BIN ?? join(repo, "target/debug/spacepress");
 const work = mkdtempSync(join(tmpdir(), "spacepress-emdash-"));
 let site;
 let server;
+let api;
 let emdash; // the `emdash` module
 let ids = {};
-
-async function api(method, path, body) {
-  const headers = { accept: "application/json", authorization: `Basic ${btoa(site.users.admin.appPassword)}` };
-  if (body !== undefined) headers["content-type"] = "application/json";
-  const response = await fetch(path.startsWith("/wp-json") ? `${site.url}${path}` : `${site.url}/wp-json/spacepress/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  const json = await response.json();
-  assert.ok(response.ok, `${method} ${path}: ${JSON.stringify(json)}`);
-  return json.data ?? json;
-}
 
 before(async () => {
   assert.ok(existsSync(bin), `build the compiler first (cargo build --bin spacepress), or set SP_BIN; ${bin} is missing`);
@@ -38,21 +31,13 @@ before(async () => {
   cpSync(join(here, "emdash-fixture"), project, { recursive: true });
   const built = spawnSync(bin, ["build", project, "--quiet"], { encoding: "utf8" });
   assert.equal(built.status, 0, built.stdout + built.stderr);
-  server = spawn("php", ["-d", "memory_limit=512M", join(repo, "tests/php/wp.php"), "serve", join(project, "sp/dist/wp-content")], {
-    env: { ...process.env, SP_WP_CLI: "1" },
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  site = JSON.parse(await new Promise((ok, fail) => {
-    createInterface({ input: server.stdout }).once("line", ok);
-    server.once("exit", (code) => fail(new Error(`wp.php serve exited ${code}`)));
-  }));
+  ({ site, server } = await serveSite(join(project, "sp/dist/wp-content")));
+  api = siteApi(site);
   const wp = (...args) => {
     const out = spawnSync("php", ["-d", "memory_limit=512M", site.wpCli.phar, `--path=${site.wpCli.path}`, `--url=${site.url}`, ...args], { encoding: "utf8" });
     assert.equal(out.status, 0, out.stdout + out.stderr);
     return out.stdout.trim();
   };
-  wp("option", "update", "blogname", "The Journal");
-  wp("option", "update", "blogdescription", "Notes from the field");
   // A primary menu location (the templates' `getMenuWithCacheHint("primary")`), as a theme registers it.
   mkdirSync(join(site.dir, "content/mu-plugins"), { recursive: true });
   // Every comment here comes from 127.0.0.1, as every comment forwarded from an Astro server comes
@@ -65,7 +50,8 @@ add_filter('sp_public_page_fragments', static function ($slots, $ctx) {
     $slots['bodyEnd'] = '<footer id="native-footer">WordPress footer</footer>';
     return $slots;
 }, 10, 2);`);
-  wp("eval", "$m = wp_create_nav_menu('Main'); $home = wp_update_nav_menu_item($m, 0, ['menu-item-title' => 'Home', 'menu-item-url' => home_url('/'), 'menu-item-type' => 'custom', 'menu-item-status' => 'publish']); wp_update_nav_menu_item($m, 0, ['menu-item-title' => 'Garden', 'menu-item-parent-id' => $home, 'menu-item-url' => home_url('/garden'), 'menu-item-target' => '_blank', 'menu-item-type' => 'custom', 'menu-item-status' => 'publish']); set_theme_mod('nav_menu_locations', ['primary' => $m]);");
+  // One WP-CLI boot: the site's name and tagline, then the menu.
+  wp("eval", "update_option('blogname', 'The Journal'); update_option('blogdescription', 'Notes from the field'); $m = wp_create_nav_menu('Main'); $home = wp_update_nav_menu_item($m, 0, ['menu-item-title' => 'Home', 'menu-item-url' => home_url('/'), 'menu-item-type' => 'custom', 'menu-item-status' => 'publish']); wp_update_nav_menu_item($m, 0, ['menu-item-title' => 'Garden', 'menu-item-parent-id' => $home, 'menu-item-url' => home_url('/garden'), 'menu-item-target' => '_blank', 'menu-item-type' => 'custom', 'menu-item-status' => 'publish']); set_theme_mod('nav_menu_locations', ['primary' => $m]);");
 
   const image = spawnSync("php", ["-r", "imagepng(imagecreatetruecolor(160, 90));"]);
   assert.equal(image.status, 0, image.stderr.toString());

@@ -4,6 +4,7 @@ import { CopyButton } from "../components/CopyButton";
 import { HomeExamples, HomeHighlights } from "../components/HomeExamples";
 import { HomeFeatures } from "../components/HomeFeatures";
 import { scaffoldCommand } from "../data/scaffold";
+import { description, intro, tagline } from "../data/site";
 import peaks from "../art/peaks.png";
 import smallPeaks from "../art/peaks-small.png";
 import valley from "../art/valley.png";
@@ -17,8 +18,8 @@ import "./home.css";
 export const prerender = true;
 
 export const metadata = {
-  title: "Full-stack TypeScript & React toolkit that compiles to WordPress",
-  description: "Full-stack TypeScript & React toolkit that compiles to WordPress. Runs everywhere PHP runs with no server-side JavaScript.",
+  title: tagline,
+  description,
 };
 
 const commands = scaffoldCommand + "\ncd my-app\nnpx spacepress check\nnpm run dev";
@@ -28,8 +29,8 @@ export default function HomePage() {
     <div className="home">
       <section id="prompt" className="launchpad" aria-labelledby="launch-title">
         <div className="home-wrap">
-          <h1 id="launch-title">Full-stack TypeScript &amp; React toolkit that compiles to WordPress.</h1>
-          <p className="launch-intro">Runs everywhere PHP runs with no server-side JavaScript.</p>
+          <h1 id="launch-title">{`${tagline}.`}</h1>
+          <p className="launch-intro">{intro}</p>
           <HomeHighlights />
           <AgentPrompt />
         </div>

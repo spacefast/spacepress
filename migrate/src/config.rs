@@ -76,6 +76,11 @@ impl Failure {
     }
 }
 
+/// An I/O error as an unlocated refusal.
+pub(crate) fn io(e: std::io::Error) -> Failure {
+    fail("", e.to_string())
+}
+
 pub(super) fn pointer(parent: &str, key: &str) -> String {
     format!("{parent}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
@@ -95,13 +100,37 @@ pub(super) fn entry(at: &str, outcome: &'static str, reason: impl Into<String>) 
     }
 }
 
+/// The report `config` and `astro app` print.
 #[derive(Serialize)]
-struct Report<'a> {
+pub(crate) struct Report<'a> {
     version: u32,
     source: &'a str,
-    status: &'static str,
-    entries: Vec<Entry>,
-    errors: Vec<Failure>,
+    pub(crate) status: &'static str,
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) errors: Vec<Failure>,
+}
+
+impl<'a> Report<'a> {
+    pub(crate) fn new(source: &'a str) -> Report<'a> {
+        Report {
+            version: 1,
+            source,
+            status: "refused",
+            entries: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+
+    /// Prints the report and exits 1 when it has errors.
+    pub(crate) fn emit(&self) -> ExitCode {
+        emit(self, self.errors.is_empty())
+    }
+}
+
+/// Prints `report` as pretty JSON on stdout; the exit code is 1 unless `ok`.
+pub(crate) fn emit(report: &impl Serialize, ok: bool) -> ExitCode {
+    println!("{}", serde_json::to_string_pretty(report).expect("serializable report"));
+    if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
 const USAGE: &str = "usage: spacepress-migrate --from emdash|payload|sanity|zero config <input.ts|input.json> --out <new/spacepress.config.ts> [--dry-run]";
@@ -146,31 +175,16 @@ pub fn cli(source: &str, raw: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let mut report = Report {
-        version: 1,
-        source: &args.name,
-        status: "refused",
-        entries: Vec::new(),
-        errors: Vec::new(),
-    };
-    let result = run(&args, &mut report.entries);
-    match result {
+    let mut report = Report::new(&args.name);
+    match run(&args, &mut report.entries) {
         Ok(()) => report.status = if args.dry_run { "dry-run" } else { "written" },
         Err(e) => report.errors.push(e),
     }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&report).expect("serializable report")
-    );
-    if report.errors.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
+    report.emit()
 }
 
 fn run(args: &Args, entries: &mut Vec<Entry>) -> Result<(), Failure> {
-    if args.out.try_exists().map_err(|e| fail("", e.to_string()))? || std::fs::symlink_metadata(&args.out).is_ok() {
+    if args.out.try_exists().map_err(io)? || std::fs::symlink_metadata(&args.out).is_ok() {
         return Err(fail(
             "",
             "output already exists; choose a new path (original files are never overwritten)",
@@ -186,11 +200,9 @@ fn run(args: &Args, entries: &mut Vec<Entry>) -> Result<(), Failure> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|e| fail("", e.to_string()))?;
-    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| fail("", e.to_string()))?;
-    staged
-        .write_all(config.as_bytes())
-        .map_err(|e| fail("", e.to_string()))?;
+    std::fs::create_dir_all(parent).map_err(io)?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(io)?;
+    staged.write_all(config.as_bytes()).map_err(io)?;
     staged
         .persist_noclobber(&args.out)
         .map_err(|e| fail("", format!("cannot publish config without overwriting: {e}")))?;

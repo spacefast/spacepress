@@ -3,7 +3,7 @@
 mod slots;
 
 use crate::{
-    config::{Entry, Failure, entry, fail},
+    config::{Entry, Failure, entry, fail, translate::q},
     project,
 };
 use oxc_allocator::Allocator;
@@ -196,7 +196,7 @@ fn template(
                 imports.push_str(&format!(
                     "import {{ AstroTemplate as {} }} from {};\n",
                     binding.local.name,
-                    serde_json::to_string(&specifier).unwrap()
+                    q(&specifier)
                 ));
             }
             Statement::TSInterfaceDeclaration(decl) => {
@@ -232,7 +232,7 @@ fn template(
         return Err("a dynamic path needs getStaticPaths output or an explicit export const prerender = false".into());
     }
     let signature = if let Some(route) = route {
-        let route_id = serde_json::to_string(&route.to_string_lossy()).unwrap();
+        let route_id = q(&route.to_string_lossy());
         if on_demand {
             imports.push_str("export const prerender = false;\n");
         }
@@ -249,10 +249,10 @@ fn template(
         "{imports}{types}\n{signature} {{\n{statements}return (<>{}</>);\n}}\n",
         body.trim()
     );
-    let mut module = rewrite(&slots::calls(&module)?, route.is_some(), on_demand, !props)?;
-    if module.contains("__spAstroChild(") {
+    let (mut module, wraps_children) = rewrite(&slots::calls(&module)?, route.is_some(), on_demand, !props)?;
+    if wraps_children {
         let helper = PathBuf::from("sp/components/astro-child.ts");
-        let spec = serde_json::to_string(&relative_import(destination, &helper)).unwrap();
+        let spec = q(&relative_import(destination, &helper));
         module.insert_str(0, &format!("import {{ astroChild as __spAstroChild }} from {spec};\n"));
         converted
             .modules
@@ -282,7 +282,8 @@ fn relative_import(from: &Path, target: &Path) -> String {
     }
 }
 
-fn rewrite(module: &str, page: bool, on_demand: bool, infer_props: bool) -> Result<String, String> {
+/// The template module rewritten for v2, and whether it wraps children in `__spAstroChild`.
+fn rewrite(module: &str, page: bool, on_demand: bool, infer_props: bool) -> Result<(String, bool), String> {
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, module, SourceType::tsx()).parse();
     if let Some(error) = parsed.diagnostics.first() {
@@ -308,6 +309,8 @@ fn rewrite(module: &str, page: bool, on_demand: bool, infer_props: bool) -> Resu
     let nodes = semantic.semantic.nodes();
     let mut edits = Vec::new();
     let mut prop_fields = BTreeSet::new();
+    let mut wraps_children = false;
+    let mut opening_spans = Vec::new();
     for node in nodes.iter() {
         match node.kind() {
             AstKind::BindingIdentifier(id) if id.name == "Astro" => return Err("this template shadows Astro".into()),
@@ -402,10 +405,12 @@ fn rewrite(module: &str, page: bool, on_demand: bool, infer_props: bool) -> Resu
                 // React JSX would silently drop it. Keep the expression's single evaluation.
                 let span = container.expression.span();
                 edits.push((oxc_span::Span::new(span.start, span.start), "__spAstroChild(".into()));
+                wraps_children = true;
                 edits.push((oxc_span::Span::new(span.end, span.end), ")".into()));
             }
             AstKind::JSXElement(element) => {
                 let opening = &element.opening_element;
+                opening_spans.push(opening.span);
                 let JSXElementName::Identifier(tag) = &opening.name else {
                     if matches!(&opening.name, JSXElementName::IdentifierReference(_)) {
                         // An explicitly supplied slot exists even if its expression is null.
@@ -485,11 +490,12 @@ fn rewrite(module: &str, page: bool, on_demand: bool, infer_props: bool) -> Resu
             _ => {}
         }
     }
-    if parsed.program.comments.iter().any(|c| {
-        nodes
-            .iter()
-            .any(|node| matches!(node.kind(), AstKind::JSXOpeningElement(el) if el.span.contains_inclusive(c.span)))
-    }) {
+    if parsed
+        .program
+        .comments
+        .iter()
+        .any(|c| opening_spans.iter().any(|span| span.contains_inclusive(c.span)))
+    {
         return Err("review the comment inside an Astro opening tag".into());
     }
     if !prop_fields.is_empty() {
@@ -506,5 +512,5 @@ fn rewrite(module: &str, page: bool, on_demand: bool, infer_props: bool) -> Resu
     for (span, replacement) in edits.into_iter().rev() {
         output.replace_range(span.start as usize..span.end as usize, &replacement);
     }
-    Ok(output)
+    Ok((output, wraps_children))
 }

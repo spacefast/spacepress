@@ -63,6 +63,15 @@ function accessLabel(person: Person, labels: PeopleViewLabels) {
   return person.source === "team" ? labels.team : labels.direct;
 }
 
+const statusLabelKeys = {
+  active: "active",
+  pending: "pending",
+  suspended: "suspended",
+  deletion_requested: "deletionRequested",
+  deleted: "deleted",
+  unknown: "unknown",
+} as const;
+
 const statusIntents = {
   active: "stable",
   pending: "informational",
@@ -168,7 +177,7 @@ export function PeopleView({
                   </td>
                   <td>
                     <Badge className="sp-ui-badge" intent={statusIntents[person.status]}>
-                      {person.status === "deletion_requested" ? labels.deletionRequested : labels[person.status]}
+                      {labels[statusLabelKeys[person.status]]}
                     </Badge>
                   </td>
                   {renderActions && <td>{renderActions(person)}</td>}

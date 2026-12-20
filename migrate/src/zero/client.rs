@@ -116,11 +116,6 @@ fn unbridged(name: &str) -> &'static str {
     }
 }
 
-/// Converted client files (paths under the candidate root) and the client's entries.
-pub(super) struct Converted {
-    pub files: BTreeMap<String, String>,
-}
-
 /// `(line, column)`, both 1-based, of byte `offset` in `text`; columns count UTF-16 units.
 fn position(text: &str, offset: u32) -> (usize, usize) {
     let before = &text[..(offset as usize).min(text.len())];
@@ -141,7 +136,7 @@ impl Walk<'_> {
     /// A coded client refusal: `reason` starts with the tag its `Z08_CLIENT_*` rule in `codes.rs`
     /// matches, and the refusal is located at `offset` in `file`.
     fn refuse(&mut self, file: &Path, text: &str, offset: u32, tag: &str, detail: String) {
-        let name = file.to_string_lossy().replace('\\', "/");
+        let name = super::slash(file);
         let (line, column) = position(text, offset);
         let at = super::pages::at(Path::new(&name));
         self.errors
@@ -177,11 +172,8 @@ impl Walk<'_> {
         let text = match self.fs.read_to_string(&self.root.join(relative)) {
             Ok(t) => t,
             Err(e) => {
-                self.errors.push(fail(&at, format!("{TAG_UNREADABLE}: {e}")).located(
-                    relative.to_string_lossy().replace('\\', "/"),
-                    1,
-                    1,
-                ));
+                self.errors
+                    .push(fail(&at, format!("{TAG_UNREADABLE}: {e}")).located(super::slash(relative), 1, 1));
                 return target;
             }
         };
@@ -414,7 +406,7 @@ fn export_name(name: &ModuleExportName) -> String {
 
 /// `client/App.tsx` → `client/App.js`.
 fn js_name(path: &Path) -> String {
-    path.with_extension("js").to_string_lossy().replace('\\', "/")
+    super::slash(&path.with_extension("js"))
 }
 
 /// The URL from module `from` to module `to`, both relative to `public/`.
@@ -432,7 +424,7 @@ fn relative_url(from: &str, to: &str) -> String {
 }
 
 /// Resolves `a/../b` without touching the filesystem; `None` when it climbs out of the capsule.
-fn normalize(path: &Path) -> Option<PathBuf> {
+pub(super) fn normalize(path: &Path) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
@@ -467,13 +459,11 @@ fn handlers(handlers: &[super::transform::ClientHandler]) -> String {
     let map: serde_json::Map<String, serde_json::Value> = handlers
         .iter()
         .map(|h| {
-            (
-                h.name.clone(),
-                match &h.action {
-                    None => serde_json::json!({ "inputs": h.inputs, "rest": h.rest, "pagination": h.pagination }),
-                    Some(action) => serde_json::json!({ "inputs": h.inputs, "rest": h.rest, "pagination": h.pagination, "action": action }),
-                },
-            )
+            let mut o = serde_json::json!({ "inputs": h.inputs, "rest": h.rest, "pagination": h.pagination });
+            if let Some(action) = &h.action {
+                o["action"] = action.as_str().into();
+            }
+            (h.name.clone(), o)
         })
         .collect();
     format!(
@@ -492,7 +482,8 @@ pub(super) struct App<'a> {
     pub handlers: &'a [super::transform::ClientHandler],
 }
 
-/// Converts the client app at `entry` (capsule-relative). Errors are coded refusals.
+/// Converts the client app at `entry` (capsule-relative) into files under the candidate root.
+/// Errors are coded refusals.
 pub(super) fn convert(
     fs: &dyn Fs,
     root: &Path,
@@ -500,7 +491,7 @@ pub(super) fn convert(
     app: App,
     entries: &mut Vec<Entry>,
     errors: &mut Vec<Failure>,
-) -> Converted {
+) -> BTreeMap<String, String> {
     let App {
         title,
         zero_css,
@@ -528,7 +519,7 @@ pub(super) fn convert(
                 &super::pages::at(entry_file),
                 format!("{TAG_STYLES}: 0.8 styled the app with a generated zero.css (Tailwind utilities on the platform theme) that the source does not hold"),
             )
-            .located(entry_file.to_string_lossy().replace('\\', "/"), 1, 1),
+            .located(super::slash(entry_file), 1, 1),
         ),
     }
     let styles: Vec<String> = std::iter::once(ZERO_CSS.to_string())
@@ -564,5 +555,5 @@ pub(super) fn convert(
         ));
     }
     errors.extend(walk.errors);
-    Converted { files }
+    files
 }

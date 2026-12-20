@@ -128,6 +128,28 @@ function resolveAction(ref) {
   throw new TypeError("useMutation() expects an action reference from #sp/api (api.<name>) or a function.");
 }
 
+/** A query's state from a cached snapshot, or `loading` when nothing is cached yet. */
+function cachedQueryState(cached, loading) {
+  if (!cached) return { data: undefined, error: undefined, loading };
+  return "error" in cached
+    ? { data: undefined, error: cached.error, loading: false }
+    : { data: cached.data, error: undefined, loading: false };
+}
+
+/** Run an action with its optimistic updates: settled on success, rolled back newest first on failure. */
+async function runOptimistic(optimistic, run, args) {
+  const updates = [];
+  try {
+    optimistic?.(makeOptimisticStore(updates), ...args);
+    const result = await run(...args);
+    for (const update of updates) update.settle();
+    return result;
+  } catch (e) {
+    for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();
+    throw e;
+  }
+}
+
 /**
  * Create React `useQuery`, `useLive`, and `useMutation` hooks bound to the caller's React
  * (React 18+ or Preact via `preact/compat`), with no hard runtime dependency on React.
@@ -152,11 +174,7 @@ export function createHooks(React) {
       const cached = seed === undefined && active !== null ? readCachedState(active, boundClient) : undefined;
       const initial = seed && active !== null
         ? { data: seed.data, error: undefined, loading: false }
-        : cached && active !== null
-          ? "error" in cached
-            ? { data: undefined, error: cached.error, loading: false }
-            : { data: cached.data, error: undefined, loading: false }
-          : { data: undefined, error: undefined, loading: active !== null };
+        : cachedQueryState(cached, active !== null);
       const held = { state: initial };
       return {
         subscribe(changed) {
@@ -189,17 +207,12 @@ export function createHooks(React) {
       latest.current = { run, options };
     });
     const mutate = React.useCallback(async (...args) => {
-      const updates = [];
-      const optimisticStore = makeOptimisticStore(updates);
       setState((s) => ({ pending: s.pending + 1, error: undefined }));
       try {
-        latest.current.options.optimistic?.(optimisticStore, ...args);
-        const result = await latest.current.run(...args);
-        for (const update of updates) update.settle();
+        const result = await runOptimistic(latest.current.options.optimistic, latest.current.run, args);
         setState((s) => ({ ...s, pending: s.pending - 1 }));
         return result;
       } catch (e) {
-        for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();
         const error = e && typeof e === "object" && "code" in e && "message" in e
           ? e
           : { code: "error", message: e instanceof Error ? e.message : String(e) };
@@ -267,14 +280,7 @@ export function useQuery(queryOrFn, argsOrOptions, maybeOptions) {
   if (!resolved) {
     return { data: undefined, error: undefined, loading: false };
   }
-  const cached = readCachedState(resolved, boundClient);
-  if (cached) {
-    if ("error" in cached) {
-      return { data: undefined, error: cached.error, loading: false };
-    }
-    return { data: cached.data, error: undefined, loading: false };
-  }
-  return { data: undefined, error: undefined, loading: true };
+  return cachedQueryState(readCachedState(resolved, boundClient), true);
 }
 
 /**
@@ -297,19 +303,7 @@ export function useLive(queryOrFn, argsOrOptions, maybeOptions) {
 export function useMutation(action, options = {}) {
   const run = resolveAction(action);
   return {
-    async mutate(...args) {
-      const updates = [];
-      const store = makeOptimisticStore(updates);
-      try {
-        options?.optimistic?.(store, ...args);
-        const result = await run(...args);
-        for (const update of updates) update.settle();
-        return result;
-      } catch (e) {
-        for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();
-        throw e;
-      }
-    },
+    mutate: (...args) => runOptimistic(options?.optimistic, run, args),
     pending: false,
     error: undefined,
     reset() {},

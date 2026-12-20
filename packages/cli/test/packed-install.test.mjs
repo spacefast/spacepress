@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { assetName, metadata, platformPackages, releasePage, releaseTarget, releaseTargets, targets } from '../lib/release.mjs';
 import { platformPackageTarballs } from '../../../scripts/release/platform-packages.mjs';
 
@@ -24,7 +24,7 @@ try { releaseTarget(); } catch { supported = false; }
 /** A release directory with one stand-in archive and checksum per target. */
 async function release(directory) {
   await mkdir(directory);
-  for (const target of releaseTargets) {
+  await Promise.all(releaseTargets.map(async (target) => {
     const stage = await mkdtemp(join(tmpdir(), 'spacepress-fixture-'));
     await writeFile(join(stage, 'spacepress'), `#!/bin/sh\necho "fixture compiler ${target}: $*"\n`);
     await chmod(join(stage, 'spacepress'), 0o755);
@@ -36,16 +36,27 @@ async function release(directory) {
     await rm(stage, { recursive: true, force: true });
     const hash = createHash('sha256').update(await readFile(join(directory, name))).digest('hex');
     await writeFile(join(directory, `${name}.sha256`), `${hash}  ${name}\n`);
-  }
+  }));
+}
+
+// The release fixture and the packed tarball are the same for every test, so they are made once.
+let shared;
+after(async () => { if (shared) await rm((await shared).fixtures, { recursive: true, force: true }); });
+function fixtures() {
+  shared ??= (async () => {
+    const fixtures = await mkdtemp(join(tmpdir(), 'spacepress-packed-fixtures-'));
+    const assets = join(fixtures, 'release');
+    await release(assets);
+    const { stdout } = await exec('npm', ['pack', join(repo, 'packages/cli'), '--json', '--pack-destination', fixtures], { cwd: fixtures, maxBuffer: 16 * 1024 * 1024 });
+    return { fixtures, assets, tarball: join(fixtures, JSON.parse(stdout.slice(stdout.indexOf('[')))[0].filename) };
+  })();
+  return shared;
 }
 
 async function setup(t) {
+  const { assets, tarball } = await fixtures();
   const root = await mkdtemp(join(tmpdir(), 'spacepress-packed-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const assets = join(root, 'release');
-  await release(assets);
-  const { stdout } = await exec('npm', ['pack', join(repo, 'packages/cli'), '--json', '--pack-destination', root], { cwd: root, maxBuffer: 16 * 1024 * 1024 });
-  const tarball = join(root, JSON.parse(stdout.slice(stdout.indexOf('[')))[0].filename);
   const project = join(root, 'project');
   await mkdir(project);
   await writeFile(join(project, 'package.json'), '{"name":"packed-install-test","private":true}\n');
@@ -70,8 +81,13 @@ test('npm installs the compiler from its platform package, with no download or i
 });
 
 test('without the platform package the launcher downloads, verifies and caches the release', { skip: !supported && 'no prebuilt target for this platform' }, async (t) => {
-  const { root, assets, tarball, env, install, launcher } = await setup(t);
+  const { root, assets, tarball, env, install, launcher, project } = await setup(t);
   await install(tarball, '--omit=optional');
+  // Prepack supplies the client exports from the same sources used by the compiler.
+  for (const file of ['index.mjs', 'index.d.ts', 'react.mjs', 'react.d.ts']) {
+    const installed = await readFile(join(project, 'node_modules/spacepress/client', file));
+    assert.deepEqual(installed, await readFile(join(repo, 'packages/client/src', file)), file);
+  }
   const target = releaseTarget();
 
   // Not published (what an anonymous download from a private repository gets): installing works,

@@ -2,6 +2,7 @@ import { f, mutation, query } from "spacepress";
 import { adminScreen, item } from "spacepress/admin";
 import { db } from "spacepress/server";
 import { abilities, wp } from "spacepress/server/wp";
+import { orderLines } from "./app/_lib/format";
 
 export const restock = mutation({
   access: "admin",
@@ -35,7 +36,7 @@ export const pendingOrders = query({
   access: "admin",
 }, async () => {
   const orders = await processingOrders();
-  return { rows: orders.map((order) => ({ id: order.id, total: `${order.total} ${order.currency}`, drives: order.lines.map((line) => `${line.quantity} × ${line.name}`).join(", ") })) };
+  return { rows: orders.map((order) => ({ id: order.id, total: `${order.total} ${order.currency}`, drives: orderLines(order.lines) })) };
 });
 
 export const logStock = wp.action("spacepress_woo_order_stock", async ({ db }, drive, order, change, reason) => {

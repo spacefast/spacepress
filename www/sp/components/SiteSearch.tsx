@@ -3,7 +3,11 @@
 import { useRef, useState } from "react";
 import { useEvent, useMount } from "spacepress/react";
 
-type SearchItem = { href: string; title: string; description: string; keywords: string; group: string };
+// `match` holds the lowercased title, group and searchable text, computed once when the index loads.
+type SearchItem = {
+  href: string; title: string; description: string; group: string;
+  match: { title: string; group: string; text: string };
+};
 const initialItems: SearchItem[] = [];
 
 export function SiteSearch() {
@@ -17,9 +21,7 @@ export function SiteSearch() {
   const terms = normalized.split(/\s+/);
   const results = normalized === "" ? items.slice(0, 10) : items
     .map((item) => {
-      const title = item.title.toLowerCase();
-      const group = item.group.toLowerCase();
-      const text = `${title} ${group} ${item.description.toLowerCase()} ${item.href.toLowerCase()} ${item.keywords.toLowerCase()}`;
+      const { title, group, text } = item.match;
       const score = terms.every((term) => typeof term === "string" && text.includes(term))
         ? terms.reduce((sum, term) => {
             if (typeof term !== "string") return sum;
@@ -55,7 +57,11 @@ export function SiteSearch() {
       for (const entry of data) {
         if (typeof entry?.href === "string" && entry.href.startsWith("/") && !entry.href.startsWith("//") &&
             typeof entry.title === "string" && typeof entry.description === "string" && typeof entry.group === "string") {
-          pages.push({ href: entry.href, title: entry.title, description: entry.description, group: entry.group, keywords: typeof entry.keywords === "string" ? entry.keywords : "" });
+          const keywords = typeof entry.keywords === "string" ? entry.keywords : "";
+          const title = entry.title.toLowerCase();
+          const group = entry.group.toLowerCase();
+          const text = `${title} ${group} ${entry.description.toLowerCase()} ${entry.href.toLowerCase()} ${keywords.toLowerCase()}`;
+          pages.push({ href: entry.href, title: entry.title, description: entry.description, group: entry.group, match: { title, group, text } });
         }
       }
       setItems(pages);

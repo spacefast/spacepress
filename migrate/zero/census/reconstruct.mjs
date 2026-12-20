@@ -15,13 +15,33 @@
 //   document page becomes an empty file of that name (the converter refuses those by extension).
 //   Every TSX page becomes a stub that imports `census:source-not-recoverable`, which the
 //   converter refuses as a page it cannot render; the census counts that as missing source.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 
 export const ERASED = "__Census08Erased";
 export const PAGE_MARKER = "census:source-not-recoverable";
 
 const HANDLER_KINDS = { queries: "query", mutations: "mutation", actions: "action" };
+
+/** A stored finalize payload's file name in a census data directory. */
+export const PAYLOAD = /^ver_[A-Za-z0-9_-]+\.json$/;
+
+/** The TypeScript compiler API: installed next to the census, else the global npm install. */
+export function loadTypeScript() {
+  const require = createRequire(import.meta.url);
+  try {
+    return require("typescript");
+  } catch {
+    return require(path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "typescript"));
+  }
+}
+
+/** The server bundle as a source file, with parent pointers (serverSource reads node positions). */
+function parse(ts, text) {
+  return ts.createSourceFile("index.js", text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+}
 
 /** The finalize payload's artifact and stored server bundle text, or a reason it has none. */
 export function readPayload(finalize) {
@@ -46,9 +66,8 @@ export function serverImports(ts, sf) {
   return names;
 }
 
-/** `server/index.ts` source rebuilt from the bundle text. */
-export function serverSource(ts, text) {
-  const sf = ts.createSourceFile("index.js", text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+/** `server/index.ts` source rebuilt from the bundle text (`sf`, when the caller already parsed it). */
+export function serverSource(ts, text, sf = parse(ts, text)) {
   const imports = serverImports(ts, sf);
   const capsule = imports.get("capsule");
   const edits = [];
@@ -143,17 +162,18 @@ export function pageStub(page, index) {
   };
 }
 
-/** Writes the rebuilt capsule under `dir`; returns what the rebuild found. */
+/**
+ * Writes the rebuilt capsule under `dir`; returns what the rebuild found. With `dir` null nothing is
+ * written: the caller needs only the findings (its Space's verified source is the converter input).
+ */
 export function writeCapsule(ts, finalize, dir) {
   const { artifact, bundle, error } = readPayload(finalize);
   if (error) return { error };
+  const sf = bundle ? parse(ts, bundle) : null;
+  const info = { bundle: Boolean(bundle), imageResponse: Boolean(sf) && serverImports(ts, sf).has("ImageResponse") };
+  if (dir === null) return info;
   fs.mkdirSync(path.join(dir, "server"), { recursive: true });
-  const info = { bundle: Boolean(bundle), imageResponse: false };
-  if (bundle) {
-    const sf = ts.createSourceFile("index.js", bundle, ts.ScriptTarget.ES2022, false, ts.ScriptKind.JS);
-    info.imageResponse = serverImports(ts, sf).has("ImageResponse");
-    fs.writeFileSync(path.join(dir, "server/index.ts"), serverSource(ts, bundle));
-  }
+  if (sf) fs.writeFileSync(path.join(dir, "server/index.ts"), serverSource(ts, bundle, sf));
   for (const [index, page] of (artifact.pages ?? []).entries()) {
     const stub = pageStub(page, index);
     if (!stub) continue;

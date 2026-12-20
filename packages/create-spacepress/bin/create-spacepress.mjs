@@ -78,42 +78,32 @@ async function main() {
       await cp(new URL(entry, template), join(destination, entry), { recursive: true, force: false, errorOnExist: true });
     }
     await rename(join(destination, 'gitignore'), join(destination, '.gitignore'));
+    // Each starter file is read once and written once, with every rewrite it needs in order.
+    const edits = new Map();
+    const edit = (file, change) => edits.set(file, [...(edits.get(file) ?? []), change]);
     if (appDir !== 'sp') {
       const targetDir = join(destination, appDir);
       await mkdir(resolve(targetDir, '..'), { recursive: true });
       await rename(join(destination, 'sp'), targetDir);
-      for (const file of ['.gitignore', 'tsconfig.json', 'README.md']) {
-        const p = join(destination, file);
-        const text = await readFile(p, 'utf8');
-        await writeFile(
-          p,
-          text
-            .replaceAll('sp/dist', `${appDir}/dist`)
-            .replaceAll('sp/_generated', `${appDir}/_generated`)
-            .replaceAll('./sp/_generated', `./${appDir}/_generated`)
-            .replaceAll('sp/app', `${appDir}/app`)
-            .replaceAll('"sp"', JSON.stringify(appDir))
-            .replaceAll('`sp/`', `\`${appDir}/\``)
-            .replaceAll('`sp/server.ts`', `\`${appDir}/server.ts\``),
-        );
-      }
-      const home = join(destination, appDir, 'app/page.tsx');
-      await writeFile(home, (await readFile(home, 'utf8')).replaceAll('<code>sp/app/page.tsx</code>', `<code>${appDir}/app/page.tsx</code>`));
-      const cfgPath = join(destination, 'spacepress.config.ts');
-      const cfg = await readFile(cfgPath, 'utf8');
-      await writeFile(
-        cfgPath,
-        cfg.replace('name: "__SP_APP_NAME__",', `name: "__SP_APP_NAME__",\n  dir: ${JSON.stringify(appDir)},`),
-      );
+      const retarget = (text) => text
+        .replaceAll('sp/dist', `${appDir}/dist`)
+        .replaceAll('sp/_generated', `${appDir}/_generated`)
+        .replaceAll('sp/app', `${appDir}/app`)
+        .replaceAll('"sp"', JSON.stringify(appDir))
+        .replaceAll('`sp/`', `\`${appDir}/\``)
+        .replaceAll('`sp/server.ts`', `\`${appDir}/server.ts\``);
+      for (const file of ['.gitignore', 'tsconfig.json', 'README.md']) edit(file, retarget);
+      edit(`${appDir}/app/page.tsx`, (text) => text.replaceAll('<code>sp/app/page.tsx</code>', `<code>${appDir}/app/page.tsx</code>`));
+      edit('spacepress.config.ts', (text) => text.replace('name: "__SP_APP_NAME__",', `name: "__SP_APP_NAME__",\n  dir: ${JSON.stringify(appDir)},`));
     }
-    for (const file of ['spacepress.config.ts', 'README.md']) {
+    for (const file of ['spacepress.config.ts', 'README.md']) edit(file, (text) => text.replaceAll('__SP_APP_NAME__', name));
+    if (pm !== 'npm') {
+      edit('README.md', (text) => text.replaceAll('npm run wp -- ', 'npm run wp ').replaceAll('npm run ', `${pm} run `)
+        .replaceAll('npx spacepress', `${exec} spacepress`));
+    }
+    for (const [file, changes] of edits) {
       const path = join(destination, file);
-      let text = (await readFile(path, 'utf8')).replaceAll('__SP_APP_NAME__', name);
-      if (file === 'README.md' && pm !== 'npm') {
-        text = text.replaceAll('npm run wp -- ', 'npm run wp ').replaceAll('npm run ', `${pm} run `)
-          .replaceAll('npx spacepress', `${exec} spacepress`);
-      }
-      await writeFile(path, text);
+      await writeFile(path, changes.reduce((text, change) => change(text), await readFile(path, 'utf8')));
     }
     // init preserves an existing server entry, including when it runs later after --no-install.
     if (pm !== 'npm') {

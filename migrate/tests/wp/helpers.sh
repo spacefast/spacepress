@@ -1,4 +1,13 @@
 # Shared by the migration Docker lanes. The scripts run against this worktree's harness.
+# The sourcing script sets $repo and $wp (tests/wp).
+
+# The workspace binaries the lanes run (CARGO_TARGET_DIR, relative to the repository, else target/).
+target="${CARGO_TARGET_DIR:-target}"
+[[ $target == /* ]] || target="$repo/$target"
+first="$target/debug/spacepress"
+migrator="$target/debug/spacepress-migrate"
+
+compose() { "$wp/harness.sh" compose "$@"; }
 stage_import() {
     "$wp/harness.sh" compose exec -T cli mkdir -p /tmp/spacepress-import
     "$wp/harness.sh" compose cp "$repo/migrate/zero/wp/." cli:/tmp/spacepress-import/

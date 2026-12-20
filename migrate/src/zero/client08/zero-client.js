@@ -121,10 +121,15 @@ async function authed(method, path, body, { guest }) {
   return send(method, path, body);
 }
 
-/** The v2 input for a 0.8 call: positional arguments become the handler's named inputs. */
-export function input(name, args) {
+function handlerOf(name) {
   const handler = HANDLERS[name];
   if (!handler) throw new Error(`Zero has no query, mutation or action named ${name}.`);
+  return handler;
+}
+
+/** The v2 input for a 0.8 call: positional arguments become the handler's named inputs. */
+export function input(name, args) {
+  const handler = handlerOf(name);
   const out = {};
   handler.inputs.forEach((key, i) => {
     const value = handler.rest && i === handler.inputs.length - 1 ? args.slice(i) : args[i];
@@ -138,8 +143,7 @@ export function input(name, args) {
  * parameter gets `{ numItems, cursor }`, and every other parameter the `args` entry of its name.
  */
 export function paginatedArgs(name, args, pagination) {
-  const handler = HANDLERS[name];
-  if (!handler) throw new Error(`Zero has no query, mutation or action named ${name}.`);
+  const handler = handlerOf(name);
   if (!handler.pagination) throw new Error(`${name} takes no PaginationOptions, so usePaginatedQuery cannot call it.`);
   return handler.inputs.map((key) => (key === handler.pagination ? pagination : args?.[key]));
 }
@@ -219,7 +223,7 @@ export function useMutation(name) {
 }
 
 export function useAction(name) {
-  return useMemo(() => writer(name), [name]);
+  return useMutation(name);
 }
 
 export function usePaginatedQuery(name, args, { initialNumItems = 20 } = {}) {
@@ -344,17 +348,18 @@ function base() {
   return dir.replace(/\/+$/, "");
 }
 
-function current() {
+function current(b = base()) {
   const loc = globalThis.location ?? { pathname: "/", search: "", hash: "" };
-  let pathname = loc.pathname.startsWith(base()) ? loc.pathname.slice(base().length) || "/" : loc.pathname;
+  let pathname = loc.pathname.startsWith(b) ? loc.pathname.slice(b.length) || "/" : loc.pathname;
   if (pathname.endsWith("/index.html")) pathname = pathname.slice(0, -"index.html".length) || "/";
   return { pathname, search: loc.search, hash: loc.hash, href: `${pathname}${loc.search}${loc.hash}` };
 }
 
 function href(to) {
   if (/^[a-z][a-z0-9+.-]*:/i.test(to) || to.startsWith("//")) return to;
-  const resolved = new URL(to, `http://app.local${current().href}`);
-  return `${base()}${resolved.pathname}${resolved.search}${resolved.hash}`;
+  const b = base();
+  const resolved = new URL(to, `http://app.local${current(b).href}`);
+  return `${b}${resolved.pathname}${resolved.search}${resolved.hash}`;
 }
 
 export function navigate(to, { replace = false } = {}) {

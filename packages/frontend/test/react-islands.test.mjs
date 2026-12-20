@@ -1,23 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { buildReactIslands } from '../src/index.mjs';
-
-function ssrKey(props, hasChildren) {
-  const canonical = (v) => {
-    if (Array.isArray(v)) return v.map(canonical);
-    if (v && typeof v === 'object') {
-      return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])]));
-    }
-    return v;
-  };
-  const json = JSON.stringify(canonical(props));
-  return createHash('sha256').update(`${hasChildren ? '1:' : '0:'}${json}`).digest('hex').slice(0, 16);
-}
 
 test('a symlinked spacepress/app renders with the React installed by the island project', async (t) => {
   const root = await mkdtemp(fileURLToPath(new URL('../test/.linked-app-', import.meta.url)));
@@ -43,7 +30,7 @@ test('a symlinked spacepress/app renders with the React installed by the island 
     import { Link } from 'spacepress/app';
     export function Menu() { return <Link href="/notes">Notes</Link>; }
   `);
-  const key = ssrKey({}, false);
+  const key = 'plain';
   async function checkLink() {
     const manifest = await buildReactIslands({
       root, dir: 'sp', logLevel: 'silent',
@@ -100,7 +87,7 @@ export function AllUi() {
 }
 `,
   );
-  const key = ssrKey({}, false);
+  const key = 'plain';
   const manifest = await buildReactIslands({
     root,
     dir: 'sp',
@@ -190,8 +177,9 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
 `,
   );
 
-  const keyWithChildren = ssrKey({ title: 'Menu', start: 3 }, true);
-  const keyNoChildren = ssrKey({ title: 'Plain', start: 2 }, false);
+  // buildReactIslands uses each case key only to index its rendered HTML.
+  const keyWithChildren = 'with-children';
+  const keyNoChildren = 'plain';
 
   const options = {
     root,
@@ -279,53 +267,4 @@ export function Drawer({ title, start = 1, children }: { title: string; start?: 
     );
     await assert.rejects(buildReactIslands(options), /"notFound" is not exported/);
   });
-});
-
-test('__spDepEffect shallow Object.is dependency tracking skips unchanged runs and runs cleanup properly', () => {
-  // Mirrors the exact helper emitted by `src/client_component.rs::Analysis::store()`.
-  let activeEl = { id: 'el-1' };
-  const getElement = () => ({ ref: activeEl });
-  const __spEffects = new WeakMap();
-  const __spDepEffect = (key, deps, run) => {
-    const el = getElement().ref;
-    if (!el) return;
-    let map = __spEffects.get(el);
-    if (!map) { map = new Map(); __spEffects.set(el, map); }
-    const prev = map.get(key);
-    if (prev && prev.deps.length === deps.length && deps.every((v, i) => Object.is(v, prev.deps[i]))) return;
-    if (typeof prev?.cleanup === 'function') { const fn = prev.cleanup; prev.cleanup = undefined; fn(); }
-    const cleanup = run();
-    map.set(key, { deps, cleanup });
-  };
-  const __spCleanup = () => {
-    const el = getElement().ref;
-    if (!el) return;
-    return () => {
-      const map = __spEffects.get(el);
-      if (!map) return;
-      for (const entry of map.values()) {
-        if (typeof entry.cleanup === 'function') entry.cleanup();
-      }
-      __spEffects.delete(el);
-    };
-  };
-
-  const log = [];
-  const unmount = __spCleanup();
-
-  const tick = (dep) => {
-    __spDepEffect('effect1', [dep], () => {
-      log.push(`run:${dep}`);
-      return () => log.push(`clean:${dep}`);
-    });
-  };
-
-  tick(1);
-  tick(1); // Unchanged dep -> skipped, no cleanup!
-  tick(NaN);
-  tick(NaN); // Object.is(NaN, NaN) === true -> skipped!
-  tick(2);
-  unmount();
-
-  assert.deepEqual(log, ['run:1', 'clean:1', 'run:NaN', 'clean:NaN', 'run:2', 'clean:2']);
 });

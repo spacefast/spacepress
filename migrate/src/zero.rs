@@ -8,7 +8,7 @@ mod pages;
 mod spacefast;
 mod transform;
 
-use crate::config::{Entry, Failure, fail};
+use crate::config::{Entry, Failure, fail, io};
 use serde::Serialize;
 use spacepress::loader::Fs;
 use spacepress::{diag, loader};
@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 /// What a capsule's 0.8 tables become.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,10 +111,9 @@ fn args(raw: &[String]) -> Result<Args, String> {
         return Err("--target-prefix requires --space".into());
     }
     let prefix = prefix.unwrap_or_else(|| "wp_".into());
-    if !regex::Regex::new(r"\A[A-Za-z][A-Za-z0-9_]{0,35}\z")
-        .expect("prefix regex")
-        .is_match(&prefix)
-    {
+    static PREFIX: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\A[A-Za-z][A-Za-z0-9_]{0,35}\z").expect("prefix regex"));
+    if !PREFIX.is_match(&prefix) {
         return Err(
             "--target-prefix must start with a letter and contain at most 36 letters, digits or underscores".into(),
         );
@@ -150,21 +150,16 @@ pub(crate) fn cli(raw: &[String]) -> ExitCode {
         users: args.users,
         zero_css,
     };
+    let tables = Tables::from(args.space.as_deref(), args.fresh, &args.prefix);
     let mut candidate = match &args.manifest {
         None => migrate(
             Rc::new(loader::Disk),
             args.input.as_deref().expect("input"),
-            Tables::from(args.space.as_deref(), args.fresh, &args.prefix),
+            tables,
             inputs,
         ),
         Some(path) => match std::fs::read_to_string(path) {
-            Ok(text) => migrate_manifest(
-                Rc::new(loader::Disk),
-                &text,
-                args.input.as_deref(),
-                Tables::from(args.space.as_deref(), args.fresh, &args.prefix),
-                inputs,
-            ),
+            Ok(text) => migrate_manifest(Rc::new(loader::Disk), &text, args.input.as_deref(), tables, inputs),
             Err(e) => Candidate::refused(fail("", format!("cannot read finalize manifest: {e}"))),
         },
     };
@@ -184,15 +179,7 @@ pub(crate) fn cli(raw: &[String]) -> ExitCode {
         candidate.report.status = "refused";
     }
     candidate.finish();
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&candidate.report).expect("report JSON")
-    );
-    if candidate.report.errors.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
+    crate::config::emit(&candidate.report, candidate.report.errors.is_empty())
 }
 
 /// What the caller knows about the published 0.8 app beyond its source tree.
@@ -275,12 +262,12 @@ pub fn migrate_manifest(
         report.errors.rotate_left(1);
         return candidate;
     };
-    let verified = match fs
+    let (root, verified) = match fs
         .canonicalize(root)
         .map_err(io)
-        .and_then(|root| manifest.verify(fs.as_ref(), &root))
+        .and_then(|root| manifest.verify(fs.as_ref(), &root).map(|files| (root, files)))
     {
-        Ok(files) => files,
+        Ok(verified) => verified,
         Err(e) => {
             let mut candidate = Candidate::refused(e);
             manifest.check(&mut candidate.report.entries, &mut candidate.report.errors);
@@ -289,16 +276,19 @@ pub fn migrate_manifest(
     };
     // Convert from the verified files alone: a page, config or import the publish did not record
     // is simply absent, so nothing added after the publish can reach the candidate.
+    // The manifest records the capsule's source, not the static files served beside it.
+    let recorded = verified.keys().cloned().collect();
     let published = PathBuf::from("/published");
     let memory: Rc<dyn Fs> = Rc::new(spacepress::wasm::Memory::new(
         verified
-            .iter()
-            .map(|(path, text)| (published.join(path), text.clone()))
+            .into_iter()
+            .map(|(path, text)| (published.join(path), text))
             .collect(),
     ));
     // The source must also declare the entry the publish compiled.
     if let Some(expected) = manifest.server_entry()
-        && let Ok(entry) = server_entry(memory.as_ref(), &published, &mut Report::new())
+        && let Ok(entry) =
+            space_config(memory.as_ref(), &published).and_then(|config| server_entry(config.as_ref(), &mut Vec::new()))
         && entry != Path::new(expected.trim_start_matches("./"))
     {
         return Candidate::refused(fail(
@@ -314,12 +304,8 @@ pub fn migrate_manifest(
         inputs.zero_css = manifest.zero_css();
     }
     let mut candidate = migrate(memory, &published, tables, inputs);
-    // The manifest records the capsule's source, not the static files served beside it.
-    let recorded = verified.keys().cloned().collect();
     let mut unverified = vec![];
-    if let Ok(root) = fs.canonicalize(root) {
-        omitted::unverified(fs.as_ref(), &root, &recorded, &mut unverified);
-    }
+    omitted::unverified(fs.as_ref(), &root, &recorded, &mut unverified);
     if !unverified.is_empty() {
         candidate.report.errors.extend(unverified);
         candidate.report.status = "refused";
@@ -330,18 +316,12 @@ pub fn migrate_manifest(
 
 pub fn migrate(fs: Rc<dyn Fs>, input: &Path, tables: Tables, inputs: Inputs) -> Candidate {
     let mut report = Report {
-        version: 1,
-        source: "zero-0.8",
-        status: "refused",
-        entries: vec![],
-        errors: vec![],
         tables: match tables {
             Tables::Adopt { .. } => "adopt",
             Tables::Fresh => "fresh",
             Tables::Unset => "unset",
         },
-        adoption_sql: None,
-        connector_roles: serde_json::json!({}),
+        ..Report::new()
     };
     let mut files = BTreeMap::new();
     if let Err(e) = convert(fs, input, tables, inputs, &mut report, &mut files) {
@@ -355,8 +335,9 @@ pub fn migrate(fs: Rc<dyn Fs>, input: &Path, tables: Tables, inputs: Inputs) -> 
     Candidate { report, files }
 }
 
-fn io(e: std::io::Error) -> Failure {
-    fail("", e.to_string())
+/// A capsule path as the `/`-separated name the candidate and its refusals use.
+pub(super) fn slash(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
 }
 
 fn convert(
@@ -368,7 +349,8 @@ fn convert(
     files: &mut BTreeMap<String, String>,
 ) -> Result<(), Failure> {
     let root = fs.canonicalize(input).map_err(io)?;
-    let entry = server_entry(fs.as_ref(), &root, report)?;
+    let config = space_config(fs.as_ref(), &root)?;
+    let entry = server_entry(config.as_ref(), &mut report.entries)?;
     let mut sources = BTreeMap::new();
     collect_sources(&*fs, &root, &entry, &mut sources, &mut BTreeSet::new())?;
     for dir in ["islands", "layouts", "_pages"] {
@@ -377,9 +359,11 @@ fn convert(
         }
     }
     let converted = convert_pages(&*fs, &root, report, &mut sources)?;
+    // The 0.8 client entry wherever `runtime.client` puts it, pages or not.
+    let resolved_client = client_entry(&*fs, &root, config.as_ref());
     // 0.8 served `client/` as a single-page app when the capsule had no pages.
     let client_app = if converted.is_empty() && !has_pages(&*fs, &root) {
-        client_entry(&*fs, &root)?
+        resolved_client.clone()
     } else {
         None
     };
@@ -420,7 +404,6 @@ fn convert(
                 &mut report.entries,
                 &mut report.errors,
             )
-            .files
         }
         None => BTreeMap::new(),
     };
@@ -479,23 +462,10 @@ fn convert(
     // Fail closed: whatever 0.8 served that the candidate does not reproduce is an error, so a
     // candidate without errors can replace the published version. Static files v2 serves
     // unchanged travel in public/.
-    let config = CONFIG_FILES
-        .iter()
-        .find(|f| fs.is_file(&root.join(f)))
-        .and_then(|name| {
-            let text = fs.read_to_string(&root.join(name)).ok()?;
-            let value = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)).ok()?;
-            Some((*name, value, text))
-        });
     // A page or client file already refused with its own reason isn't reported twice.
     let reported: BTreeSet<String> = report.errors.iter().map(|e| e.pointer_file()).collect();
-    let mut handled: Vec<String> = page_origins
-        .values()
-        .map(|path| path.to_string_lossy().replace('\\', "/"))
-        .collect();
-    handled.extend(reported.iter().cloned());
-    // The 0.8 client entry wherever `runtime.client` puts it, pages or not.
-    let resolved_client = client_entry(&*fs, &root)?;
+    let mut handled: BTreeSet<String> = page_origins.values().map(|path| slash(path)).collect();
+    handled.extend(reported);
     let mut static_files = omitted::sweep(
         &*fs,
         &root,
@@ -593,7 +563,7 @@ fn convert(
         .join("\n");
     report.adoption_sql = Some(sql.clone());
     for (path, text) in sources {
-        files.insert(path.to_string_lossy().replace('\\', "/"), text);
+        files.insert(slash(&path), text);
     }
     for (path, text) in client_files {
         files.insert(path, text);
@@ -731,7 +701,8 @@ fn collect_sources(
         return Err(fail("", "source import escapes the capsule directory"));
     }
     let relative = absolute.strip_prefix(root).expect("inside root").to_path_buf();
-    if !seen.insert(relative.clone()) {
+    // A module reaches `out` only once its whole import tree has been collected.
+    if out.contains_key(&relative) || !seen.insert(relative.clone()) {
         return Ok(());
     }
     let source = fs.read_to_string(&absolute).map_err(io)?;
@@ -767,9 +738,11 @@ const CONFIG_FILES: &[&str] = &[
     ".sf/config.json",
 ];
 
-/// The capsule's server module: `runtime.server` of the selected 0.8 config, else
-/// `server/index.ts`. It is renamed to `server/index.ts` in the candidate.
-fn server_entry(fs: &dyn Fs, root: &Path, report: &mut Report) -> Result<PathBuf, Failure> {
+/// The selected 0.8 config: its file name, parsed value and text.
+type SpaceConfig = (&'static str, serde_json::Value, String);
+
+/// The first of `CONFIG_FILES` the capsule has, parsed. An executable Spacefast config is refused.
+fn space_config(fs: &dyn Fs, root: &Path) -> Result<Option<SpaceConfig>, Failure> {
     if fs.is_file(&root.join("spacefast.config.ts")) {
         return Err(fail(
             "/spacefast.config.ts",
@@ -777,17 +750,25 @@ fn server_entry(fs: &dyn Fs, root: &Path, report: &mut Report) -> Result<PathBuf
         ));
     }
     let Some(name) = CONFIG_FILES.iter().find(|f| fs.is_file(&root.join(f))) else {
-        return Ok(PathBuf::from("server/index.ts"));
+        return Ok(None);
     };
     let text = fs.read_to_string(&root.join(name)).map_err(io)?;
-    let config: serde_json::Value = serde_json::from_str(&strip_jsonc(&text))
+    let value = serde_json::from_str(&strip_jsonc(&text))
         .map_err(|e| fail(&format!("/{name}"), format!("cannot read {name}: {e}")))?;
-    let Some(server) = config.pointer("/runtime/server").and_then(serde_json::Value::as_str) else {
+    Ok(Some((name, value, text)))
+}
+
+/// The capsule's server module: `runtime.server` of the selected 0.8 config, else
+/// `server/index.ts`. It is renamed to `server/index.ts` in the candidate.
+fn server_entry(config: Option<&SpaceConfig>, entries: &mut Vec<Entry>) -> Result<PathBuf, Failure> {
+    let Some((name, server)) =
+        config.and_then(|(name, value, _)| Some((name, value.pointer("/runtime/server")?.as_str()?)))
+    else {
         return Ok(PathBuf::from("server/index.ts"));
     };
     let server = server.trim_start_matches("./");
     if server != "server/index.ts" {
-        report.entries.push(crate::config::entry(
+        entries.push(crate::config::entry(
             &format!("/{name}/runtime/server"),
             "mapped",
             format!("server entry {server} becomes server/index.ts"),
@@ -805,19 +786,13 @@ fn server_entry(fs: &dyn Fs, root: &Path, report: &mut Report) -> Result<PathBuf
 }
 
 /// The 0.8 config's `runtime.client`, else `client/index.tsx`, when that file exists.
-fn client_entry(fs: &dyn Fs, root: &Path) -> Result<Option<PathBuf>, Failure> {
-    let mut client = "client/index.tsx".to_string();
-    if let Some(name) = CONFIG_FILES.iter().find(|f| fs.is_file(&root.join(f))) {
-        let text = fs.read_to_string(&root.join(name)).map_err(io)?;
-        let config: serde_json::Value = serde_json::from_str(&strip_jsonc(&text))
-            .map_err(|e| fail(&format!("/{name}"), format!("cannot read {name}: {e}")))?;
-        if let Some(c) = config.pointer("/runtime/client").and_then(serde_json::Value::as_str) {
-            client = c.trim_start_matches("./").to_string();
-        }
-    }
-    let path = PathBuf::from(&client);
+fn client_entry(fs: &dyn Fs, root: &Path, config: Option<&SpaceConfig>) -> Option<PathBuf> {
+    let client = config
+        .and_then(|(_, value, _)| value.pointer("/runtime/client")?.as_str())
+        .map_or("client/index.tsx", |c| c.trim_start_matches("./"));
+    let path = PathBuf::from(client);
     let inside = path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
-    Ok((inside && fs.is_file(&root.join(&path)) && !fs.is_symlink(&root.join(&path))).then_some(path))
+    (inside && fs.is_file(&root.join(&path)) && !fs.is_symlink(&root.join(&path))).then_some(path)
 }
 
 /// Whether `pages/` holds anything 0.8 routed as a page.
@@ -827,7 +802,7 @@ fn has_pages(fs: &dyn Fs, root: &Path) -> bool {
         for path in fs.read_dir(&dir).unwrap_or_default() {
             if fs.is_dir(&path) {
                 stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "tsx" || e == "md" || e == "html") {
+            } else if pages::routed(&path) {
                 return true;
             }
         }
@@ -877,8 +852,8 @@ fn strip_jsonc(text: &str) -> String {
         }
     }
     // Trailing commas: a comma followed only by whitespace before } or ].
-    let re = regex::Regex::new(r",(\s*[}\]])").expect("regex");
-    re.replace_all(&out, "$1").into_owned()
+    static TRAILING_COMMA: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r",(\s*[}\]])").expect("regex"));
+    TRAILING_COMMA.replace_all(&out, "$1").into_owned()
 }
 
 struct ConvertedPage {
@@ -926,11 +901,8 @@ fn convert_pages(
             report.errors.push(fail(&at, "symlinked pages need a manual port"));
             continue;
         }
-        // 0.8 routed only .tsx, .md and .html under pages/; other files are modules pages import.
-        if !relative
-            .extension()
-            .is_some_and(|e| e == "tsx" || e == "md" || e == "html")
-        {
+        // Other files under pages/ are modules pages import.
+        if !pages::routed(&relative) {
             continue;
         }
         let text = fs.read_to_string(&path).map_err(io)?;

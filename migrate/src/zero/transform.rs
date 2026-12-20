@@ -1,4 +1,5 @@
-use crate::config::{Entry, Failure, Source, entry, fail, input, pointer, translate};
+use crate::config::translate::{self, q};
+use crate::config::{Entry, Failure, Source, entry, fail, input, pointer};
 use indexmap::IndexMap;
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
@@ -12,6 +13,7 @@ use spacepress::ir::{
 use spacepress::lower::Lowerer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 pub(super) fn parse(path: &Path, text: &str) -> Result<Vec<Stmt>, Failure> {
     let arena = Allocator::default();
@@ -37,22 +39,9 @@ pub(super) fn parse(path: &Path, text: &str) -> Result<Vec<Stmt>, Failure> {
         return Err(fail("", format!("invalid TypeScript: {}", d.message)));
     }
     let file = diag::register_file(path, text);
-    Lowerer {
-        file,
-        module: 0,
-        class_context: std::cell::Cell::new(false),
-        function_this: std::cell::Cell::new(false),
-        reads_this: std::cell::Cell::new(false),
-        this_reads: std::cell::RefCell::new(Vec::new()),
-        uses_arguments: std::cell::Cell::new(false),
-        before_super: std::cell::Cell::new(false),
-        commonjs_this: false,
-        super_call: std::cell::Cell::new(false),
-        erase_types: false,
-        erased_types: Default::default(),
-    }
-    .program(&parsed.program)
-    .map_err(|d| fail("", diag::render(&d, Path::new("."))).spanned(d.span, Path::new("")))
+    Lowerer::new(file, 0)
+        .program(&parsed.program)
+        .map_err(|d| fail("", diag::render(&d, Path::new("."))).spanned(d.span, Path::new("")))
 }
 
 pub(super) fn imports(body: &[Stmt]) -> Vec<&str> {
@@ -67,9 +56,6 @@ pub(super) fn imports(body: &[Stmt]) -> Vec<&str> {
         .collect()
 }
 
-fn q(s: &str) -> String {
-    serde_json::to_string(s).expect("string JSON")
-}
 fn raw(text: &str, span: Span) -> &str {
     &text[span.start as usize..span.end as usize]
 }
@@ -302,14 +288,14 @@ fn table(e: &Expr, name: &str, tables: super::Tables, aliases: &BTreeMap<String,
 }
 
 fn physical(space: &str, name: &str) -> String {
+    static SEPARATORS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new("[^a-z0-9]+").expect("regex"));
     fn part(s: &str) -> String {
-        let re = regex::Regex::new("[^a-z0-9]+").expect("regex");
         let lower = s.to_ascii_lowercase();
-        let s = re.replace_all(&lower, "_");
+        let s = SEPARATORS.replace_all(&lower, "_");
         let s: String = s.trim_matches('_').chars().take(48).collect();
         if s.is_empty() { "zero".into() } else { s }
     }
-    let digest = crate::hex(Sha256::digest(format!("{space}\0{name}")));
+    let digest = spacepress::hex(Sha256::digest(format!("{space}\0{name}")));
     let base = format!("sf_{}_{}", part(space), part(name));
     format!("{}_{:.10}", &base[..base.len().min(53)], digest)
 }
@@ -358,6 +344,8 @@ const PROFILE: &[&str] = &[
 /// The 401 a writing handler answers without a caller when it (or a helper) reads the subject.
 const SUBJECT_GATE: &str =
     "if (__z08ctx.user === null) throw new __z08HttpError(401, \"unauthorized\", \"Sign in to continue.\");\n";
+/// The 401 a `signedIn` capsule's handlers answer to a guest or a missing caller.
+const SIGNED_IN_GATE: &str = "if (__z08ctx.user === null || String(__z08ctx.user.role) === \"guest\") throw new __z08HttpError(401, \"unauthorized\", \"Sign in to continue.\");\n";
 /// Where a writing handler's gate goes until its helpers are converted (`/*__z08gate<id>*/`).
 const GATE_MARK: &str = "/*__z08gate";
 
@@ -373,7 +361,7 @@ function __z08RangeBoolean(value: boolean | null | undefined): boolean { if (val
 "#;
 
 fn imported_table(prefix: &str, space: &str, name: &str) -> String {
-    let digest = crate::hex(Sha256::digest(format!("{space}\0{name}")));
+    let digest = spacepress::hex(Sha256::digest(format!("{space}\0{name}")));
     format!("{prefix}import_{digest:.20}")
 }
 
@@ -460,7 +448,9 @@ pub(super) fn app(
             s => s,
         })
         .collect();
-    if let Some(name) = ambient_globals(source).first() {
+    // Ambient globals and type aliases have no IR statement; read them with oxc instead.
+    let (ambient, type_aliases) = module_scan(source);
+    if let Some(name) = ambient.first() {
         return Err(fail(
             "",
             format!(
@@ -471,16 +461,13 @@ pub(super) fn app(
     for &stmt in &body {
         match stmt {
             Stmt::Import {
-                source: package,
-                specs,
-                span,
-                ..
+                source: package, specs, ..
             } if package == "@spacefast/zero/server" => {
                 for s in specs {
                     let ImportName::Named(name) = &s.imported else {
                         return Err(fail("", "legacy helpers must use named imports"));
                     };
-                    if s.local.starts_with("__z08") || s.local == "InferSelectModel" {
+                    if reserved_name(&s.local) {
                         return Err(fail("", "reserved generated import binding"));
                     }
                     // Structural 0.8 types the migrated handlers still name.
@@ -499,13 +486,9 @@ pub(super) fn app(
                     }
                     aliases.insert(s.local.clone(), name.clone());
                 }
-                let _ = span;
             }
             Stmt::Import { specs, span, .. } => {
-                if specs
-                    .iter()
-                    .any(|s| s.local.starts_with("__z08") || s.local == "InferSelectModel")
-                {
+                if specs.iter().any(|s| reserved_name(&s.local)) {
                     return Err(fail("", "reserved generated import binding"));
                 }
                 prelude.push_str(raw(source, *span));
@@ -542,7 +525,7 @@ pub(super) fn app(
                 prelude.push_str(";\n");
             }
             Stmt::TypeAlias { name, .. } => {
-                if name.starts_with("__z08") || name == "InferSelectModel" {
+                if reserved_name(name) {
                     return Err(fail("", "reserved generated type name"));
                 }
             }
@@ -554,8 +537,7 @@ pub(super) fn app(
             }
         }
     }
-    // Type aliases have no statement span in IR; parse their source bounds with oxc instead.
-    prelude.push_str(&type_aliases(source));
+    prelude.push_str(&type_aliases);
     let root = root.ok_or_else(|| fail("", "expected default export capsule({...})"))?;
     let (callee, a) = args(root)?;
     if !matches!(&callee.kind, E::Ident(id) if aliases.get(id).map(String::as_str)==Some("capsule")) || a.len() != 1 {
@@ -802,7 +784,6 @@ pub(super) fn app(
                             signed_in,
                             subjects: users,
                             sends: section != "queries",
-                            route: None,
                             functions: &functions,
                         },
                     )?;
@@ -892,18 +873,18 @@ pub(super) fn app(
                 let E::Func(f) = &a[1].kind else {
                     return Err(fail(&at, "handler must be an inline function"));
                 };
-                handler(
+                endpoint(
                     source,
                     f,
                     &tables,
                     &at,
                     &name,
+                    &route,
                     Mode {
                         writes: route.writes,
                         signed_in,
                         subjects: users,
                         sends: route.writes,
-                        route: Some(&route),
                         functions: &functions,
                     },
                 )
@@ -1029,24 +1010,23 @@ pub(super) fn app(
     }
     // A writing handler that reaches a subject read through a helper answers 401 without a
     // caller, as it does when it reads the subject itself; otherwise its marker goes.
-    let settle = |code: &str| -> String {
-        let mut code = code.to_string();
-        for (gate, called) in &gate_calls {
-            let text = if called.iter().any(|c| reads_subject.contains(c)) {
-                SUBJECT_GATE
-            } else {
-                ""
-            };
-            code = code.replace(&format!("{GATE_MARK}{gate}*/"), text);
+    let settle = |code: &mut String| {
+        if !code.contains(GATE_MARK) {
+            return;
         }
-        code
+        for (gate, called) in &gate_calls {
+            let marker = format!("{GATE_MARK}{gate}*/");
+            if code.contains(&marker) {
+                let text = if called.iter().any(|c| reads_subject.contains(c)) {
+                    SUBJECT_GATE
+                } else {
+                    ""
+                };
+                *code = code.replace(&marker, text);
+            }
+        }
     };
-    for h in &mut handlers {
-        *h = settle(h);
-    }
-    for code in &mut endpoints {
-        *code = settle(code);
-    }
+    handlers.iter_mut().chain(endpoints.iter_mut()).for_each(settle);
     // Once the 401 gates are settled, a writing GET reads the visitor exactly when its code names
     // the user or subject (a helper's read brings the subject gate along).
     for (index, at, span) in writing_gets {
@@ -1391,13 +1371,25 @@ fn route_shape(path: &str) -> String {
         .join("/")
 }
 
-/// Names declared with `declare const|let|var` at module level.
-fn ambient_globals(source: &str) -> Vec<String> {
+/// The names declared with `declare const|let|var` at module level, and the source of every
+/// module-level type alias and interface, one per line.
+fn module_scan(source: &str) -> (Vec<String>, String) {
     use oxc_ast::ast::{BindingPattern, Declaration, Statement};
+    use oxc_span::GetSpan;
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, source, SourceType::ts()).parse();
-    let mut out = vec![];
+    let mut ambient = vec![];
+    let mut aliases = String::new();
     for s in &parsed.program.body {
+        if matches!(
+            s,
+            Statement::TSTypeAliasDeclaration(_) | Statement::TSInterfaceDeclaration(_)
+        ) {
+            let span = s.span();
+            aliases.push_str(&source[span.start as usize..span.end as usize]);
+            aliases.push('\n');
+            continue;
+        }
         let declaration = match s {
             Statement::VariableDeclaration(v) => Some(&**v),
             Statement::ExportDeclaration(e) => match &e.declaration {
@@ -1409,34 +1401,17 @@ fn ambient_globals(source: &str) -> Vec<String> {
         if let Some(v) = declaration.filter(|v| v.declare) {
             for d in &v.declarations {
                 if let BindingPattern::BindingIdentifier(id) = &d.id {
-                    out.push(id.name.to_string());
+                    ambient.push(id.name.to_string());
                 }
             }
         }
     }
-    out
+    (ambient, aliases)
 }
 
-fn type_aliases(source: &str) -> String {
-    use oxc_ast::ast::Statement;
-    use oxc_span::GetSpan;
-    let arena = Allocator::default();
-    let parsed = Parser::new(&arena, source, SourceType::ts()).parse();
-    parsed
-        .program
-        .body
-        .iter()
-        .filter(|s| {
-            matches!(
-                s,
-                Statement::TSTypeAliasDeclaration(_) | Statement::TSInterfaceDeclaration(_)
-            )
-        })
-        .map(|s| {
-            let sp = s.span();
-            format!("{}\n", &source[sp.start as usize..sp.end as usize])
-        })
-        .collect()
+/// Names the generated module declares itself, which the source may not bind.
+fn reserved_name(name: &str) -> bool {
+    name.starts_with("__z08") || name == "InferSelectModel"
 }
 
 fn table_code(t: &Table) -> String {
@@ -1511,12 +1486,7 @@ fn table_code(t: &Table) -> String {
     let known = t.fields.iter().map(|f| q(&f.name)).collect::<Vec<_>>().join(", ");
     out.push_str(&format!("const allowed: string[] = [{known}]; for (const key of Object.keys(patch)) {{ if (!allowed.includes(key)) throw new Error(\"Unknown table field.\"); }}\n"));
     for f in &t.fields {
-        let fallback = match &f.default {
-            Some(v) if f.optional => format!("patch.{} ?? {v}", f.name),
-            Some(v) => format!("patch.{} === undefined ? {v} : patch.{}", f.name, f.name),
-            None if f.optional => format!("patch.{} ?? null", f.name),
-            None => format!("patch.{}", f.name),
-        };
+        let fallback = defaulted(f, "patch");
         out.push_str(&format!("if (Object.keys(patch).includes({})) {{\n", q(&f.name)));
         if !f.optional && f.default.is_none() {
             out.push_str(&format!(
@@ -1546,21 +1516,22 @@ fn table_code(t: &Table) -> String {
         "async function __z08_{n}_insert(input: {{ {insert} }}) {{ const allowed: string[] = [{known}]; for (const key of Object.keys(input)) {{ if (!allowed.includes(key)) throw new Error(\"Unknown table field.\"); }} const timestamp = new Date().toISOString(); const row = await __z08Db.system.{n}.create({{ createdAt: timestamp, updatedAt: timestamp,"
     ));
     for f in &t.fields {
-        let value = if let Some(d) = &f.default {
-            if f.optional {
-                format!("input.{} ?? {d}", f.name)
-            } else {
-                format!("input.{} === undefined ? {d} : input.{}", f.name, f.name)
-            }
-        } else if f.optional {
-            format!("input.{} ?? null", f.name)
-        } else {
-            format!("input.{}", f.name)
-        };
-        out.push_str(&format!("{}: {value},", q(&f.name)));
+        out.push_str(&format!("{}: {},", q(&f.name), defaulted(f, "input")));
     }
     out.push_str(&format!("}}); return __z08_{n}_row(row); }}\n"));
     out
+}
+
+/// `{obj}.<field>` with 0.8's default rule: the default replaces a missing value, and an optional
+/// field without one stores null.
+fn defaulted(f: &Field, obj: &str) -> String {
+    let n = &f.name;
+    match &f.default {
+        Some(d) if f.optional => format!("{obj}.{n} ?? {d}"),
+        Some(d) => format!("{obj}.{n} === undefined ? {d} : {obj}.{n}"),
+        None if f.optional => format!("{obj}.{n} ?? null"),
+        None => format!("{obj}.{n}"),
+    }
 }
 
 /// 0.8 SDK types with a structural v2 meaning.
@@ -1652,8 +1623,6 @@ struct Mode<'a> {
     /// 0.8 gave every handler but a read (`query`, readOnly endpoint) `ctx.email`; reads could be
     /// replayed, so their send rejected.
     sends: bool,
-    /// Set for a 0.8 endpoint, which becomes a v2 route at the same method and path.
-    route: Option<&'a super::endpoints::Route>,
     /// Functions declared at the top of the module, and whether each is async; passing the
     /// context to one is followed.
     functions: &'a BTreeMap<String, bool>,
@@ -1670,20 +1639,11 @@ fn handler(
     let Mode {
         writes,
         signed_in,
-        subjects,
         sends,
-        route,
-        functions: _,
+        ..
     } = mode;
-    if route.is_some() {
-        return endpoint(source, f, tables, at, name, mode);
-    }
     // A handler that ignores its context may omit it; no input then follows.
-    let ctx = match f.params.first().map(|p| &p.pat) {
-        None => "__z08unused",
-        Some(Pat::Id(ctx, _)) => ctx.as_str(),
-        Some(_) => return Err(fail(at, "context destructuring requires a manual port")),
-    };
+    let ctx = context_param(f, at)?;
     let mut input = vec![];
     let mut bindings = String::new();
     for (position, p) in f.params.iter().skip(1).enumerate() {
@@ -1814,32 +1774,7 @@ fn handler(
             )),
         }
     }
-    let mut r = Rewrite {
-        source,
-        ctx,
-        tables,
-        at,
-        writes,
-        subjects,
-        uses_subject: false,
-        action: name,
-        request: None,
-        returns: vec![],
-        params: vec![],
-        logs: false,
-        helpers: vec![],
-        sends,
-        // Every return of the handler itself, through its control flow but not nested functions.
-        returned: super::endpoints::returns(f),
-        edits: vec![],
-        functions: mode.functions,
-        aliases: vec![],
-        services: BTreeMap::new(),
-        calls: vec![],
-        inline_subject: None,
-        reads_subject: false,
-        protected_try: 0,
-    };
+    let mut r = Rewrite::new(source, ctx, tables, at, name, f, mode);
     let body = match &f.body {
         FnBody::Expr(e) => {
             r.expr(e)?;
@@ -1858,42 +1793,10 @@ fn handler(
             for s in stmts {
                 r.stmt(s)?;
             }
-            // Locate the body through the parser, including functions with object-shaped types.
-            let arena = Allocator::default();
-            let expression = Parser::new(&arena, raw(source, f.span), SourceType::ts())
-                .parse_expression()
-                .map_err(|_| fail(at, "cannot locate handler body"))?;
-            use oxc_ast::ast::Expression;
-            let body = match &expression {
-                Expression::ArrowFunctionExpression(f) => f.get_function_body(),
-                Expression::FunctionExpression(f) => f.body.as_deref(),
-                _ => None,
-            }
-            .ok_or_else(|| fail(at, "expected handler body"))?;
-            r.apply(Span {
-                start: f.span.start + body.span.start + 1,
-                end: f.span.start + body.span.end - 1,
-                ..f.span
-            })
+            r.apply(block_body_span(source, f, at)?)
         }
     };
-    let gate = if signed_in {
-        "if (__z08ctx.user === null || String(__z08ctx.user.role) === \"guest\") throw new __z08HttpError(401, \"unauthorized\", \"Sign in to continue.\");\n".to_string()
-    } else if r.uses_subject && writes {
-        // 0.8 gave every visitor a guest identity; a v2 client starts a guest session on this 401.
-        SUBJECT_GATE.to_string()
-    } else if writes && !r.calls.is_empty() {
-        // A helper may read the subject; `transform::app` settles this once helpers are converted.
-        r.gate_marker(f.span.start)
-    } else {
-        String::new()
-    };
-    // Writes run behind the 401 gate below, so their subject is never null.
-    let subject = match (r.uses_subject, writes || signed_in) {
-        (false, _) => "",
-        (true, false) => "const __z08subject = await __z08Subject(__z08ctx.user);\n",
-        (true, true) => "const __z08subject: string = await __z08Subject(__z08ctx.user) ?? \"\";\n",
-    };
+    let (gate, subject) = r.preamble(writes, signed_in, f.span.start);
     if r.logs {
         r.helpers.push(LOG.into());
     }
@@ -1965,30 +1868,19 @@ fn ctx_helper(
             Some(name.as_str())
         }
     };
-    let mut r = Rewrite {
-        source,
-        ctx,
-        tables,
-        at,
+    let mode = Mode {
         writes,
+        signed_in: false,
         subjects,
-        uses_subject: false,
-        action: f.name.as_deref().unwrap_or("helper"),
-        request,
-        returns: vec![],
-        params: vec![],
-        logs: false,
-        helpers: vec![],
         sends,
-        returned: super::endpoints::returns(f),
-        edits,
         functions,
-        aliases: vec![],
-        services: BTreeMap::new(),
-        calls: vec![],
+    };
+    let action = f.name.as_deref().unwrap_or("helper");
+    let mut r = Rewrite {
+        request,
+        edits,
         inline_subject: Some(f.is_async),
-        reads_subject: false,
-        protected_try: 0,
+        ..Rewrite::new(source, ctx, tables, at, action, f, mode)
     };
     match &f.body {
         FnBody::Expr(e) => r.expr(e)?,
@@ -2006,6 +1898,36 @@ fn ctx_helper(
     Ok(((text, r.helpers, r.calls), r.reads_subject))
 }
 
+/// The handler's context parameter name; `__z08unused` when it takes none.
+fn context_param<'f>(f: &'f Func, at: &str) -> Result<&'f str, Failure> {
+    match f.params.first().map(|p| &p.pat) {
+        None => Ok("__z08unused"),
+        Some(Pat::Id(ctx, _)) => Ok(ctx.as_str()),
+        Some(_) => Err(fail(at, "context destructuring requires a manual port")),
+    }
+}
+
+/// The source span inside a block-bodied handler's braces, located through the parser so
+/// functions with object-shaped types are found too.
+fn block_body_span(source: &str, f: &Func, at: &str) -> Result<Span, Failure> {
+    use oxc_ast::ast::Expression;
+    let arena = Allocator::default();
+    let expression = Parser::new(&arena, raw(source, f.span), SourceType::ts())
+        .parse_expression()
+        .map_err(|_| fail(at, "cannot locate handler body"))?;
+    let body = match &expression {
+        Expression::ArrowFunctionExpression(f) => f.get_function_body(),
+        Expression::FunctionExpression(f) => f.body.as_deref(),
+        _ => None,
+    }
+    .ok_or_else(|| fail(at, "expected handler body"))?;
+    Ok(Span {
+        start: f.span.start + body.span.start + 1,
+        end: f.span.start + body.span.end - 1,
+        ..f.span
+    })
+}
+
 /// A 0.8 endpoint as a v2 route: `(ctx, req)` becomes `(req, __z08ctx)` and every return goes
 /// through 0.8's result rules.
 fn endpoint(
@@ -2014,50 +1936,24 @@ fn endpoint(
     tables: &BTreeMap<String, Table>,
     at: &str,
     name: &str,
+    route: &super::endpoints::Route,
     mode: Mode,
 ) -> Result<Converted, Failure> {
-    let route = mode.route.expect("route");
-    let ctx = match f.params.first().map(|p| &p.pat) {
-        None => "__z08unused",
-        Some(Pat::Id(ctx, _)) => ctx.as_str(),
-        Some(_) => return Err(fail(at, "context destructuring requires a manual port")),
-    };
+    let ctx = context_param(f, at)?;
     let request = super::endpoints::request_name(f, at)?;
     if f.params.len() > 2 {
         return Err(fail(at, "endpoint handlers take (ctx, request)"));
     }
     let mut r = Rewrite {
-        source,
-        ctx,
-        tables,
-        at,
-        writes: route.writes,
-        subjects: mode.subjects,
-        uses_subject: false,
-        action: name,
         request,
-        returns: vec![],
         params: route
             .path
             .split('/')
             .filter_map(|s| s.strip_prefix(':').or_else(|| s.strip_prefix('*')).map(str::to_owned))
             .collect(),
-        logs: false,
-        helpers: vec![],
-        sends: mode.sends,
-        returned: super::endpoints::returns(f),
-        edits: vec![],
-        functions: mode.functions,
-        aliases: vec![],
-        services: BTreeMap::new(),
-        calls: vec![],
-        inline_subject: None,
-        reads_subject: false,
-        protected_try: 0,
+        ..Rewrite::new(source, ctx, tables, at, name, f, mode)
     };
-    for span in super::endpoints::returns(f) {
-        r.returns.push(span);
-    }
+    r.returns = r.returned.clone();
     let body = match &f.body {
         FnBody::Expr(e) => {
             r.expr(e)?;
@@ -2069,26 +1965,12 @@ fn endpoint(
             for s in stmts {
                 r.stmt(s)?;
             }
-            let arena = Allocator::default();
-            let expression = Parser::new(&arena, raw(source, f.span), SourceType::ts())
-                .parse_expression()
-                .map_err(|_| fail(at, "cannot locate handler body"))?;
-            use oxc_ast::ast::Expression;
-            let body = match &expression {
-                Expression::ArrowFunctionExpression(f) => f.get_function_body(),
-                Expression::FunctionExpression(f) => f.body.as_deref(),
-                _ => None,
-            }
-            .ok_or_else(|| fail(at, "expected handler body"))?;
+            let body = block_body_span(source, f, at)?;
             // A block that falls off the end returned undefined: 0.8 answered 204.
             let falls_off = !matches!(stmts.last(), Some(Stmt::Return(..) | Stmt::Throw(_)));
             format!(
                 "{}{}",
-                r.apply(Span {
-                    start: f.span.start + body.span.start + 1,
-                    end: f.span.start + body.span.end - 1,
-                    ..f.span
-                }),
+                r.apply(body),
                 if falls_off {
                     "\nreturn __z08EndpointValue(null);"
                 } else {
@@ -2097,22 +1979,7 @@ fn endpoint(
             )
         }
     };
-    let gate = if mode.signed_in {
-        "if (__z08ctx.user === null || String(__z08ctx.user.role) === \"guest\") throw new __z08HttpError(401, \"unauthorized\", \"Sign in to continue.\");\n".to_string()
-    } else if r.uses_subject && route.writes {
-        // As for actions: 0.8 gave every visitor a guest identity; a v2 client starts one on this 401.
-        SUBJECT_GATE.to_string()
-    } else if route.writes && !r.calls.is_empty() {
-        r.gate_marker(f.span.start)
-    } else {
-        String::new()
-    };
-    // A writing route runs behind the gate above, so its subject is never null, as for actions.
-    let subject = match (r.uses_subject, route.writes || mode.signed_in) {
-        (false, _) => "",
-        (true, false) => "const __z08subject = await __z08Subject(__z08ctx.user);\n",
-        (true, true) => "const __z08subject: string = await __z08Subject(__z08ctx.user) ?? \"\";\n",
-    };
+    let (gate, subject) = r.preamble(route.writes, mode.signed_in, f.span.start);
     let req = request.unwrap_or("__z08req");
     if r.logs {
         r.helpers.push(LOG.into());
@@ -2172,7 +2039,7 @@ fn body_read<'e>(e: &'e Expr, req: &str) -> Option<&'e str> {
 }
 
 /// The refusal for a request use with no faithful v2 route form (`Z08_ENDPOINT_REQUEST_API`).
-const REQUEST_API: &str = "this request API has no v2 route equivalent; port it explicitly";
+pub(super) const REQUEST_API: &str = "this request API has no v2 route equivalent; port it explicitly";
 
 /// The exported server-module function that serves the 0.8 endpoint `name`.
 fn endpoint_function(name: &str) -> String {
@@ -2311,8 +2178,78 @@ fn returned_values(e: &Expr, spans: &mut Vec<Span>) {
     }
 }
 
-impl Rewrite<'_> {
+impl<'a> Rewrite<'a> {
     /// A placeholder for a writing handler's 401 gate, tied to the helpers it passes ctx to.
+    /// A rewrite of `f`'s body in `mode`. Every return of `f` itself, through its control flow but
+    /// not nested functions, is a returned value.
+    fn new(
+        source: &'a str,
+        ctx: &'a str,
+        tables: &'a BTreeMap<String, Table>,
+        at: &'a str,
+        action: &'a str,
+        f: &Func,
+        mode: Mode<'a>,
+    ) -> Rewrite<'a> {
+        Rewrite {
+            source,
+            ctx,
+            tables,
+            at,
+            writes: mode.writes,
+            subjects: mode.subjects,
+            uses_subject: false,
+            action,
+            request: None,
+            returns: vec![],
+            params: vec![],
+            logs: false,
+            helpers: vec![],
+            sends: mode.sends,
+            returned: super::endpoints::returns(f),
+            edits: vec![],
+            functions: mode.functions,
+            aliases: vec![],
+            services: BTreeMap::new(),
+            calls: vec![],
+            inline_subject: None,
+            reads_subject: false,
+            protected_try: 0,
+        }
+    }
+
+    /// The 401 gate and the subject binding that open a handler or endpoint body.
+    fn preamble(&mut self, writes: bool, signed_in: bool, start: u32) -> (String, &'static str) {
+        let gate = if signed_in {
+            SIGNED_IN_GATE.to_string()
+        } else if self.uses_subject && writes {
+            // 0.8 gave every visitor a guest identity; a v2 client starts a guest session on this 401.
+            SUBJECT_GATE.to_string()
+        } else if writes && !self.calls.is_empty() {
+            // A helper may read the subject; `transform::app` settles this once helpers are converted.
+            self.gate_marker(start)
+        } else {
+            String::new()
+        };
+        // Writes run behind the 401 gate, so their subject is never null.
+        let subject = match (self.uses_subject, writes || signed_in) {
+            (false, _) => "",
+            (true, false) => "const __z08subject = await __z08Subject(__z08ctx.user);\n",
+            (true, true) => "const __z08subject: string = await __z08Subject(__z08ctx.user) ?? \"\";\n",
+        };
+        (gate, subject)
+    }
+
+    /// Each call argument rendered; a spread `what` argument is refused at `at`.
+    fn render_args(&mut self, args: &[ArrEl], at: &str, what: &str) -> Result<Vec<String>, Failure> {
+        args.iter()
+            .map(|a| match a {
+                ArrEl::Item(e) => self.render(e),
+                ArrEl::Spread(_) => Err(fail(at, format!("spread {what} arguments need a manual port"))),
+            })
+            .collect()
+    }
+
     fn gate_marker(&mut self, id: u32) -> String {
         for call in &mut self.calls {
             call.gate = Some(id);
@@ -2532,13 +2469,7 @@ impl Rewrite<'_> {
                     format!("ctx.crypto.{prop} has no v2 counterpart"),
                 ));
             }
-            let rendered = args
-                .iter()
-                .map(|a| match a {
-                    ArrEl::Item(e) => self.render(e),
-                    ArrEl::Spread(_) => Err(fail(self.at, "spread crypto arguments need a manual port")),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            let rendered = self.render_args(args, self.at, "crypto")?;
             let text = match prop.as_str() {
                 "hmacSha256" => self.hmac(args)?,
                 "sha256" => format!("__z08Sha256({})", rendered.join(", ")),
@@ -2568,13 +2499,7 @@ impl Rewrite<'_> {
                 "profile" => "__z08GravatarProfile",
                 _ => return Err(fail(&at, format!("ctx.gravatar.{prop} has no v2 counterpart"))),
             };
-            let rendered = args
-                .iter()
-                .map(|a| match a {
-                    ArrEl::Item(e) => self.render(e),
-                    ArrEl::Spread(_) => Err(fail(&at, "spread gravatar arguments need a manual port")),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            let rendered = self.render_args(args, &at, "gravatar")?;
             self.helpers.push(GRAVATAR.into());
             let text = format!("{helper}({})", rendered.join(", "));
             // avatarUrl is synchronous in both. profile fetches: a returned promise was awaited by
@@ -3397,13 +3322,7 @@ impl Rewrite<'_> {
                     return Ok(None);
                 };
                 if is(obj, "log") && ["info", "warn", "error", "debug"].contains(&prop.as_str()) {
-                    let rendered = args
-                        .iter()
-                        .map(|a| match a {
-                            ArrEl::Item(e) => self.render(e),
-                            ArrEl::Spread(_) => Err(fail(self.at, "spread log arguments need a manual port")),
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
+                    let rendered = self.render_args(args, self.at, "log")?;
                     self.logs = true;
                     return Ok(Some(format!("console.{prop}({})", rendered.join(", "))));
                 }

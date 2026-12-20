@@ -22,11 +22,9 @@ export const loginWelcome = wp.filter("login_message", (_ctx, message) => {
 // Closes registration each morning for workshops whose date has passed.
 export const closePastWorkshops = cron("0 6 * * *", async ({ db }) => {
   const today = new Date().toISOString().slice(0, 10);
-  const open = await db.events.list({ where: { registrationOpen: true } });
-  for (const event of open) {
-    if (event.startsOn < today) {
-      await db.events.update(event.id, { registrationOpen: false });
-    }
+  const past = await db.events.list({ where: { registrationOpen: true, startsOn: { lt: today } }, columns: { id: true } });
+  for (const event of past) {
+    await db.events.update(event.id, { registrationOpen: false });
   }
 });
 

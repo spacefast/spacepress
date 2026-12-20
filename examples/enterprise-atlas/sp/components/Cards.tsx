@@ -81,3 +81,43 @@ export function ChangelogCard({ entry }: { entry: { slug: string; version: strin
     </article>
   );
 }
+
+const PILLARS = Array.from({ length: 14 }, (_, i) => i + 1);
+
+/** A static overview page: its heading card, then fourteen capability pillars. */
+export function PillarPage({ slug, title, description }: { slug: string; title: string; description: string }) {
+  return (
+    <section>
+      <div className="atlas-card">
+        <h1>{title}</h1>
+        <p className="atlas-meta">{description}</p>
+      </div>
+      <div className="atlas-grid">
+        {PILLARS.map((n) => (
+          <div className="atlas-card" data-section={`${slug}-${n}`}>
+            <h3>{title} — Capability Pillar {n}</h3>
+            <p className="atlas-meta">{description} Section {n} details deterministic compile-time guarantees, memory budgets, and zero-PHP edge routing.</p>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** One item's page: a link back to its list, its name, a line about it, and its text. */
+export function DetailCard({ back, backLabel, title, meta, body }: {
+  back: "/articles" | "/authors" | "/changelog" | "/customers" | "/docs" | "/events" | "/guides" | "/marketplace" | "/topics" | "/vendors";
+  backLabel: string;
+  title: string;
+  meta: string | null;
+  body: string | null;
+}) {
+  return (
+    <article className="atlas-card">
+      <p className="atlas-meta"><Link href={back}>← Back to {backLabel}</Link></p>
+      <h1>{title}</h1>
+      {meta ? <p className="atlas-meta">{meta}</p> : null}
+      {body ? <div className="atlas-body">{body}</div> : null}
+    </article>
+  );
+}

@@ -23,12 +23,11 @@
 //   decision(f)       "Support" when external(f) >= SUPPORT_THRESHOLD, else "Rewrite on v2";
 //                     "Not measured" when no Space could be measured
 // The summary has counts and fixed labels only. Team names are read to classify and discarded.
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { extract } from "./extract.mjs";
 import { FEATURES, SECTIONS } from "./features.mjs";
+import { loadTypeScript, PAYLOAD } from "./reconstruct.mjs";
 
 /** Distinct non-internal teams a feature needs for v2 to support it. */
 export const SUPPORT_THRESHOLD = 3;
@@ -43,15 +42,6 @@ export const INTERNAL = [
   ["test or QA team", (t) => /(^|[-_ ])(test|testing|qa|e2e|staging|demo|sandbox)([-_ ]|$)/i.test(`${t.slug} ${t.name}`)],
   ["Checkly monitoring", (t, space) => /checkly/i.test(`${t.slug} ${t.name} ${space?.slug ?? ""}`)],
 ];
-
-function loadTypeScript() {
-  const require = createRequire(import.meta.url);
-  try {
-    return require("typescript");
-  } catch {
-    return require(path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "typescript"));
-  }
-}
 
 function tsv(file, columns) {
   if (!fs.existsSync(file)) return [];
@@ -85,7 +75,7 @@ export function traffic(dir) {
 }
 
 function payloadFiles(dir) {
-  const list = (d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((f) => /^ver_[A-Za-z0-9_-]+\.json$/.test(f)).map((f) => path.join(d, f)) : []);
+  const list = (d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((f) => PAYLOAD.test(f)).map((f) => path.join(d, f)) : []);
   const byName = new Map();
   for (const f of [...list(path.join(dir, "out")), ...list(dir)]) byName.set(path.basename(f), f);
   return [...byName.values()].sort();
@@ -172,8 +162,6 @@ async function main(argv) {
       team: t?.team ?? null,
       internal: t?.internal ?? null,
       traffic: trafficOf && t ? (trafficOf.get(t.space) ?? 0) : null,
-      clientMeasured: facts?.client.measured ?? false,
-      clientPresent: facts?.client.present ?? false,
     };
   });
   const rows = catalog(spaces, opts.threshold);
@@ -188,8 +176,8 @@ async function main(argv) {
     internalByRule: internalRules,
     teamsRead: teamOf.size > 0,
     trafficRead: Boolean(trafficOf),
-    clientPresent: spaces.filter((s) => s.clientPresent).length,
-    clientMeasured: spaces.filter((s) => s.clientMeasured).length,
+    clientPresent: spaces.filter((s) => s.facts?.client.present).length,
+    clientMeasured: spaces.filter((s) => s.facts?.client.measured).length,
     threshold: opts.threshold,
     features: rows,
   };

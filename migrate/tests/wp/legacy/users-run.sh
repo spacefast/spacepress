@@ -10,10 +10,6 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../../.." && pwd)"
 wp="$repo/tests/wp"
 source "$repo/migrate/tests/wp/helpers.sh"
-target="${CARGO_TARGET_DIR:-target}"
-[[ $target == /* ]] || target="$repo/$target"
-first="$target/debug/spacepress"
-compose() { "$wp/harness.sh" compose "$@"; }
 
 "$first" build "$here/members" --quiet >/dev/null
 mkdir -p "$wp/.wp-content-members"

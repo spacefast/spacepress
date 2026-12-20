@@ -5,14 +5,9 @@ import { fileView, diffView, mountEditor } from "./highlight.js";
 import { Editor } from "@pierre/diffs/edit";
 import { migrationInputs } from "../lib/blueprint.ts";
 import { loadCompiler } from "./compiler-shared.js";
+import { applyFixes, copyWithFeedback, el, inlineAnnotation, inlineMarks, openapiOf, showAnnotations, trimBlankLines, wireSplitDivider } from "./widgets-shared.js";
 
 const fileOptions = { themeType: "dark", overflow: "scroll" };
-
-const el = (tag, props = {}, ...children) => {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children);
-  return node;
-};
 
 const TAB_LABELS = {
   "sp/app/schema.php": "schema.php",
@@ -26,10 +21,6 @@ function labelForOutput(path) {
   if (TAB_LABELS[path]) return TAB_LABELS[path];
   if (path.includes("/migrations/")) return path.split("/").slice(-2).join("/");
   return path.split("/").pop();
-}
-
-function normalizeText(text) {
-  return text.replace(/^\n+/, "").replace(/\n+$/, "");
 }
 
 class Sandbox extends HTMLElement {
@@ -73,12 +64,12 @@ class Sandbox extends HTMLElement {
 
     const defs = this.querySelector(":scope > .sp-sb-defs") ?? this;
     const baseNode = defs.querySelector(":scope > sp-base");
-    this.baseSource = baseNode ? normalizeText(baseNode.textContent) : null;
+    this.baseSource = baseNode ? trimBlankLines(baseNode.textContent) : null;
     this.baseFile = baseNode?.getAttribute("file") ?? "spacepress.config.ts";
 
     const presetNodes = [...defs.querySelectorAll("sp-preset")];
     if (presetNodes.length === 0) {
-      const text = normalizeText(defs.textContent);
+      const text = trimBlankLines(defs.textContent);
       this.presets = [{
         label: this.getAttribute("label") ?? "spacepress.config.ts",
         file: this.getAttribute("file") ?? "spacepress.config.ts",
@@ -92,7 +83,7 @@ class Sandbox extends HTMLElement {
         file: n.getAttribute("file") ?? "spacepress.config.ts",
         description: n.getAttribute("description") ?? "",
         defaultOutput: n.getAttribute("output") ?? "",
-        code: normalizeText(n.textContent),
+        code: trimBlankLines(n.textContent),
       }));
     }
 
@@ -208,17 +199,7 @@ class Sandbox extends HTMLElement {
     this.copyOutBtn = el("button", { type: "button", className: "sp-sb-copy", textContent: "Copy" });
     this.copyOutBtn.onclick = () => {
       const content = this.outputs[this.selectedOutput];
-      if (!content) return;
-      navigator.clipboard?.writeText(content).then(() => {
-        this.copyOutBtn.dataset.origLabel ??= this.copyOutBtn.textContent;
-        clearTimeout(this.copyOutBtn._copyTimer);
-        this.copyOutBtn.textContent = "Copied";
-        this.copyOutBtn.classList.add("is-copied");
-        this.copyOutBtn._copyTimer = setTimeout(() => {
-          this.copyOutBtn.textContent = this.copyOutBtn.dataset.origLabel;
-          this.copyOutBtn.classList.remove("is-copied");
-        }, 1400);
-      }, () => {});
+      if (content) copyWithFeedback(this.copyOutBtn, content);
     };
     outHead.append(this.outTabs, this.copyOutBtn);
     this.outBox = el("div", { className: "sp-sb-code" });
@@ -233,47 +214,9 @@ class Sandbox extends HTMLElement {
     divider.setAttribute("aria-orientation", "vertical");
 
     const body = el("div", { className: "sp-sb-grid" }, sourcePane, divider, outPane);
-    this.wireSplitDivider(body, divider);
+    wireSplitDivider(body, divider, 920);
     this.uiRoot.append(header, this.descBar, this.problems, this.warningsEl, body);
     this.classList.add("sp-sb-ready");
-  }
-
-  wireSplitDivider(grid, handle) {
-    handle.ondblclick = () => grid.style.removeProperty("--split-left");
-    handle.onkeydown = (e) => {
-      if (window.innerWidth <= 920) return;
-      const cur = parseFloat(grid.style.getPropertyValue("--split-left")) || 50;
-      if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        grid.style.setProperty("--split-left", `${Math.max(25, cur - 5)}%`);
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        grid.style.setProperty("--split-left", `${Math.min(75, cur + 5)}%`);
-      } else if (e.key === "Home" || e.key === "End") {
-        e.preventDefault();
-        grid.style.removeProperty("--split-left");
-      }
-    };
-    handle.onpointerdown = (e) => {
-      if (e.button !== 0 || window.innerWidth <= 920) return;
-      e.preventDefault();
-      handle.setPointerCapture?.(e.pointerId);
-      handle.classList.add("is-dragging");
-      const rect = grid.getBoundingClientRect();
-      const onMove = (ev) => {
-        const pct = Math.max(25, Math.min(75, ((ev.clientX - rect.left) / rect.width) * 100));
-        grid.style.setProperty("--split-left", `${pct.toFixed(2)}%`);
-      };
-      const onUp = () => {
-        handle.classList.remove("is-dragging");
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
-      };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
-    };
   }
 
   updateDescription() {
@@ -303,93 +246,22 @@ class Sandbox extends HTMLElement {
     this.compileCurrent(true);
   }
 
-  renderInlineAnnotation(annotation) {
-    const item = annotation.metadata;
-    if (!item) return undefined;
-    const isWarn = item.severity === "warning";
-    const row = el("div", { className: `sp-inline-diag ${isWarn ? "is-warning" : "is-error"}` });
-    row.append(
-      el("span", { className: "sp-inline-diag-tag", textContent: isWarn ? item.rule : (item.code ?? "error") }),
-      el("span", { className: "sp-inline-diag-msg", textContent: item.message }),
-    );
-    if (item.help) {
-      row.append(el("span", { className: "sp-inline-diag-help", textContent: `— ${item.help}` }));
-    }
-    if (isWarn && item.warning) {
-      const fixBtn = el("button", { type: "button", className: "sp-sb-autofix", textContent: "Auto-fix" });
-      fixBtn.onclick = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.applyLintFixes([item.warning]);
-      };
-      row.append(fixBtn);
-    }
-    return row;
-  }
-
   applyInlineDiagnostics(diagnostics, lintWarnings) {
     const preset = this.presets[this.activePreset];
-    const lineCount = this.currentCode.split("\n").length;
-    const clampLine = (n) => Math.max(1, Math.min(lineCount, n));
-
-    const markers = [];
-    const annotations = [];
-    const unlocated = [];
-
-    for (const d of diagnostics) {
-      if (d.location && (!d.location.file || d.location.file === preset.file)) {
-        const startLine = clampLine(d.location.line);
-        const endLine = clampLine(d.location.endLine ?? d.location.line);
-        const startChar = Math.max(0, (d.location.column ?? 1) - 1);
-        const endChar = Math.max(startChar + 1, (d.location.endColumn ?? (d.location.column ?? 1) + 1) - 1);
-        markers.push({
-          severity: "error",
-          start: { line: startLine - 1, character: startChar },
-          end: { line: endLine - 1, character: endChar },
-          source: d.code,
-          message: d.help ? `${d.message}\n${d.help}` : d.message,
-        });
-        annotations.push({
-          lineNumber: startLine,
-          metadata: { severity: "error", code: d.code, message: d.message, help: d.help },
-        });
-      } else {
-        unlocated.push(d);
-      }
-    }
-
-    for (const w of lintWarnings) {
-      if (w.file === preset.file) {
-        const line = clampLine(w.line);
-        const startChar = Math.max(0, (w.column ?? 1) - 1);
-        const endChar = startChar + (w.found?.length ?? 1);
-        markers.push({
-          severity: "warning",
-          start: { line: line - 1, character: startChar },
-          end: { line: line - 1, character: endChar },
-          source: w.rule,
-          message: w.message,
-        });
-        annotations.push({
-          lineNumber: line,
-          metadata: { severity: "warning", rule: w.rule, message: w.message, warning: w },
-        });
-      }
-    }
-
+    const { markers, annotations, otherDiagnostics } = inlineMarks({
+      diagnostics,
+      lintWarnings,
+      text: this.currentCode,
+      diagnosticHere: (d) => d.location && (!d.location.file || d.location.file === preset.file),
+      warningHere: (w) => w.file === preset.file,
+    });
     if (this.editor) {
       try { this.editor.setMarkers(markers); } catch {}
     } else this.pendingMarkers = markers;
     if (this.sourceView) {
-      const had = (this.activeAnnotationCount ?? 0) > 0;
-      const has = annotations.length > 0;
-      this.activeAnnotationCount = annotations.length;
-      if (has || had) {
-        this.sourceView.setLineAnnotations(annotations);
-        this.sourceView.rerender();
-      }
+      this.activeAnnotationCount = showAnnotations(this.sourceView, annotations, this.activeAnnotationCount ?? 0);
     }
-    return unlocated;
+    return otherDiagnostics;
   }
 
   renderSourceEditor(focus = false) {
@@ -405,7 +277,7 @@ class Sandbox extends HTMLElement {
       ...fileOptions,
       overflow: "wrap",
       disableFileHeader: true,
-      renderAnnotation: (annotation) => this.renderInlineAnnotation(annotation),
+      renderAnnotation: (annotation) => inlineAnnotation(annotation, (w) => this.applyLintFixes([w])),
     });
     this.pendingMarkers = null;
     const active = document.activeElement;
@@ -480,7 +352,7 @@ class Sandbox extends HTMLElement {
     if (out.schemaPhp) map["sp/app/schema.php"] = out.schemaPhp;
     if (out.functionsPhp && out.functionsPhp.trim().length > 0) map["sp/app/functions.php"] = out.functionsPhp;
     if (out.genTs) map["sp/_generated/db.d.ts"] = out.genTs;
-    const openapi = Object.entries(out.appPlugin ?? {}).find(([f]) => f.endsWith("/sp/app/openapi.json"))?.[1];
+    const openapi = openapiOf(out);
     if (openapi) map["sp/app/openapi.json"] = openapi;
     if (out.client?.["types.ts"]) map["sp/_generated/client/types.ts"] = out.client["types.ts"];
     return map;
@@ -548,13 +420,8 @@ class Sandbox extends HTMLElement {
     const nextOutputs = this.extractOutputs(result.output);
     const isReset = this.resetOnBuild;
     this.resetOnBuild = false;
-    if (isReset) {
-      this.previousOutputs = this.baseSource ? { ...this.baselineOutputs } : { ...nextOutputs };
-      this.outputs = nextOutputs;
-    } else {
-      this.previousOutputs = this.outputs;
-      this.outputs = nextOutputs;
-    }
+    this.previousOutputs = isReset ? { ...(this.baseSource ? this.baselineOutputs : nextOutputs) } : this.outputs;
+    this.outputs = nextOutputs;
 
     const keys = Object.keys(this.outputs);
     const preferred = preset.defaultOutput || this.getAttribute("default-tab") || "";
@@ -563,7 +430,7 @@ class Sandbox extends HTMLElement {
         ? keys.find((k) => k === preferred || labelForOutput(k) === preferred || k.includes(preferred))
         : null;
       this.selectedOutput = match ?? keys[0] ?? "";
-    } else if (!isReset) {
+    } else {
       const newMig = keys.find((k) => k.endsWith("/migration.sql") && !(k in this.previousOutputs));
       if (newMig) this.selectedOutput = newMig;
     }
@@ -581,18 +448,7 @@ class Sandbox extends HTMLElement {
 
   applyLintFixes(warnings) {
     const preset = this.presets[this.activePreset];
-    const applicable = warnings
-      .filter((w) => w.file === preset.file)
-      .sort((a, b) => b.utf16Start - a.utf16Start);
-    if (applicable.length === 0) return;
-    let next = this.currentCode;
-    let lastStart = Infinity;
-    for (const w of applicable) {
-      if (w.utf16End > lastStart) continue;
-      if (next.slice(w.utf16Start, w.utf16End) !== w.found) continue;
-      next = next.slice(0, w.utf16Start) + w.replacement + next.slice(w.utf16End);
-      lastStart = w.utf16Start;
-    }
+    const next = applyFixes(this.currentCode, warnings.filter((w) => w.file === preset.file));
     if (next !== this.currentCode) {
       this.currentCode = next;
       this.updateResetState();

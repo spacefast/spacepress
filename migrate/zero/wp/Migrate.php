@@ -33,8 +33,8 @@ final class Migrate {
 
 	/** Post statuses that are records. Trash, auto-drafts and inherit rows are left alone. */
 	private const STATUSES = array( 'publish', 'future', 'draft', 'pending', 'private' );
-	/** Original Zero stamped each Space's posts and collection terms with this meta. */
-	private const SPACE_META = '_spacefast_space_id';
+	/** The store's own live-row predicate (WpPostStore): trash, auto-drafts and revisions aren't rows. */
+	private const LIVE = "post_status NOT IN ('trash', 'auto-draft', 'inherit')";
 
 	private readonly PostMetaShadow $shadow;
 
@@ -57,30 +57,36 @@ final class Migrate {
 		$review  = array();
 		foreach ( $model->collections as $resource => $map ) {
 			$plan[ $resource ] = array();
+			$posts             = array();
 			foreach ( $this->postsOf( $resource, $space ) as $post ) {
-				$id = (int) $post['ID'];
-				if ( ! in_array( $post['post_status'], self::STATUSES, true ) ) {
+				if ( in_array( $post['post_status'], self::STATUSES, true ) ) {
+					$posts[] = $post;
+				} else {
 					$skipped[] = array(
-						'id'     => $id,
+						'id'     => (int) $post['ID'],
 						'status' => (string) $post['post_status'],
 					);
-					continue;
 				}
+			}
+			$revisions = $this->revisionsOf( array_map( 'intval', array_column( $posts, 'ID' ) ) );
+			$meta      = $this->legacyMeta( array_merge( array_map( 'intval', array_column( $posts, 'ID' ) ), ...array_values( $revisions ) ) );
+			foreach ( $posts as $post ) {
+				$id = (int) $post['ID'];
 				if ( in_array( $post['post_status'], array( 'pending', 'private' ), true ) ) {
 					$review[] = array(
 						'pointer' => "/records/$id",
 						'reason'  => "WordPress status {$post['post_status']} is kept; Zero reads it as draft (not public)",
 					);
 				}
-				$values                   = $this->values( $map, $id, $post, $this->legacyMeta( $id ), "/records/$id" );
+				$values                   = $this->values( $map, $id, $post, $meta[ $id ] ?? array(), "/records/$id" );
 				$plan[ $resource ][ $id ] = array(
 					'title'     => (string) $post['post_title'],
 					'status'    => (string) $post['post_status'],
 					'values'    => $values,
 					'revisions' => array(),
 				);
-				foreach ( $this->revisionIds( $id ) as $rid ) {
-					$plan[ $resource ][ $id ]['revisions'][ $rid ] = $this->revisionValues( $map, $rid, $this->legacyMeta( $rid ), "/records/$id/revisions/$rid", $values );
+				foreach ( $revisions[ $id ] ?? array() as $rid ) {
+					$plan[ $resource ][ $id ]['revisions'][ $rid ] = $this->revisionValues( $map, $rid, $meta[ $rid ] ?? array(), "/records/$id/revisions/$rid", $values );
 				}
 			}
 		}
@@ -110,15 +116,12 @@ final class Migrate {
 			[$spec, $ids, $statuses] = $native;
 			foreach ( $ids as $id ) {
 				if ( ! $dryRun ) {
-					$this->db->run( "UPDATE `{$this->db->wpdb()->posts}` SET post_type = ? WHERE ID = ?", array( $spec['wp']['postType'], $id ) );
-					$this->db->touchPost( $id );
-					$this->shadow->delete_row( 'posts', $id );
-					$this->shadow->insert_row( 'posts', $id, array(), $statuses[ $id ] ?? 'publish' );
+					$this->retype( 'posts', $spec['wp']['postType'], $id, array(), $statuses[ $id ] ?? 'publish' );
 				}
 			}
 			$report['collections']['posts'] = array(
 				'records'   => $ids,
-				'revisions' => array_sum( array_map( fn ( int $id ) => count( $this->revisionIds( $id ) ), $ids ) ),
+				'revisions' => array_sum( array_map( 'count', $this->revisionsOf( $ids ) ) ),
 			);
 		}
 		if ( ! $dryRun ) {
@@ -142,13 +145,10 @@ final class Migrate {
 			"SELECT p.* FROM `{$w->posts}` p WHERE p.post_type = 'post'"
 			. " AND EXISTS (SELECT 1 FROM `{$w->postmeta}` m WHERE m.post_id=p.ID AND m.meta_key=? AND m.meta_value=?)"
 			. " AND NOT EXISTS (SELECT 1 FROM `{$w->term_relationships}` tr JOIN `{$w->term_taxonomy}` tt ON tt.term_taxonomy_id=tr.term_taxonomy_id JOIN `{$w->termmeta}` tm ON tm.term_id=tt.term_id WHERE tr.object_id=p.ID AND tt.taxonomy=? AND tm.meta_key=? AND tm.meta_value <> 'posts') ORDER BY p.ID",
-			array( self::SPACE_META, $space, Model::TAXONOMY, Model::RESOURCE_META )
+			array( Model::SPACE_META, $space, Model::TAXONOMY, Model::RESOURCE_META )
 		);
 		foreach ( $posts as $post ) {
-			foreach ( array(
-				'title'   => 'post_title',
-				'content' => 'post_content',
-			) as $column => $native ) {
+			foreach ( array_intersect_key( Model::NATIVE_COLUMNS, array_flip( array( 'title', 'content' ) ) ) as $column => $native ) {
 				$def   = $spec['columns'][ $column ];
 				$ptr   = '/records/' . $post['ID'] . '/' . $column;
 				$value = Schema::normalize( $def, $post[ $native ], $column, $ptr );
@@ -165,10 +165,7 @@ final class Migrate {
 				);
 			}
 		}
-		$statuses = array();
-		foreach ( $posts as $post ) {
-			$statuses[ (int) $post['ID'] ] = (string) $post['post_status'];
-		}
+		$statuses = array_map( 'strval', array_column( $posts, 'post_status', 'ID' ) );
 
 		return array( $spec, array_map( 'intval', array_column( $posts, 'ID' ) ), $statuses );
 	}
@@ -187,7 +184,7 @@ final class Migrate {
 		if ( array() === $resources ) {
 			return null;
 		}
-		$marks  = implode( ', ', array_fill( 0, count( $resources ), '?' ) );
+		$marks  = Model::marks( $resources );
 		$spaces = array_values(
 			array_unique(
 				array_map(
@@ -197,7 +194,7 @@ final class Migrate {
 						. " JOIN `{$w->termmeta}` tm ON tm.term_id = tt.term_id AND tm.meta_key = ? AND tm.meta_value IN ($marks)"
 						. " LEFT JOIN `{$w->termmeta}` sm ON sm.term_id = tt.term_id AND sm.meta_key = ?"
 						. ' WHERE tt.taxonomy = ?',
-						array( Model::RESOURCE_META, ...$resources, self::SPACE_META, Model::TAXONOMY ),
+						array( Model::RESOURCE_META, ...$resources, Model::SPACE_META, Model::TAXONOMY ),
 					)
 				)
 			)
@@ -212,24 +209,34 @@ final class Migrate {
 	/**
 	 * How WordPress counts a taxonomy's terms (wp_update_term_count_now): its update_count_callback,
 	 * else post counting when every registered object type is a post type, else generic counting.
-	 * Returns 'post', 'generic', or null for a callback this command can't reproduce.
+	 * Post counting (_update_post_term_count) counts the taxonomy's registered post types,
+	 * attachments separately; zero_collection, unregistered once the original runtime is gone,
+	 * counts native posts. Returns null for a callback this command can't reproduce.
+	 *
+	 * @return null|array{0: 'generic'}|array{0: 'post', 1: list<string>, 2: bool} [mode, post types, count attachments]
 	 */
-	private static function countMode( string $taxonomy ): ?string {
+	private static function countPlan( string $taxonomy ): ?array {
 		$object = get_taxonomy( $taxonomy );
 		if ( false === $object ) {
-			return 'post'; // zero_collection once the original runtime is gone: its terms were on posts.
+			return array( 'post', array( 'post' ), false );
 		}
 		$callback = $object->update_count_callback ?? '';
 		if ( '' !== $callback ) {
-			return match ( $callback ) {
+			$mode = match ( $callback ) {
 				'_update_post_term_count' => 'post',
 				'_update_generic_term_count' => 'generic',
 				default => null,
 			};
+		} else {
+			$types = array_map( static fn ( string $t ) => str_starts_with( $t, 'attachment:' ) ? 'attachment' : $t, (array) $object->object_type );
+			$mode  = array_filter( $types, 'post_type_exists' ) === $types ? 'post' : 'generic';
 		}
-		$types = array_map( static fn ( string $t ) => str_starts_with( $t, 'attachment:' ) ? 'attachment' : $t, (array) $object->object_type );
+		if ( 'post' !== $mode ) {
+			return null === $mode ? null : array( 'generic' );
+		}
+		$types = array_values( array_filter( array_unique( array_map( static fn ( string $t ) => explode( ':', $t )[0], (array) $object->object_type ) ), 'post_type_exists' ) );
 
-		return array_filter( $types, 'post_type_exists' ) === $types ? 'post' : 'generic';
+		return array( 'post', array_values( array_diff( $types, array( 'attachment' ) ) ), in_array( 'attachment', $types, true ) );
 	}
 
 	/**
@@ -242,10 +249,9 @@ final class Migrate {
 		if ( array() === $terms ) {
 			return;
 		}
-		$w     = $this->db->wpdb();
-		$marks = implode( ', ', array_fill( 0, count( $terms ), '?' ) );
-		foreach ( array_column( $this->db->run( "SELECT DISTINCT taxonomy FROM `{$w->term_taxonomy}` WHERE term_taxonomy_id IN ($marks)", $terms ), 'taxonomy' ) as $taxonomy ) {
-			if ( self::countMode( (string) $taxonomy ) === null ) {
+		$w = $this->db->wpdb();
+		foreach ( array_column( $this->db->run( "SELECT DISTINCT taxonomy FROM `{$w->term_taxonomy}` WHERE term_taxonomy_id IN (" . Model::marks( $terms ) . ')', $terms ), 'taxonomy' ) as $taxonomy ) {
+			if ( self::countPlan( (string) $taxonomy ) === null ) {
 				throw Model::refuse( '', "taxonomy $taxonomy counts its terms with its own callback; the migration can't recount it in its transaction" );
 			}
 		}
@@ -258,10 +264,9 @@ final class Migrate {
 	private function requireTransactionalTables(): void {
 		$w      = $this->db->wpdb();
 		$tables = array( $w->posts, $w->postmeta, $w->term_relationships, $w->term_taxonomy );
-		$marks  = implode( ', ', array_fill( 0, count( $tables ), '?' ) );
 		$bad    = array_column(
 			$this->db->run(
-				"SELECT TABLE_NAME AS t FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ($marks) AND ENGINE <> 'InnoDB'",
+				'SELECT TABLE_NAME AS t FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (' . Model::marks( $tables ) . ") AND ENGINE <> 'InnoDB'",
 				$tables,
 			),
 			't'
@@ -282,7 +287,7 @@ final class Migrate {
 			. " JOIN `{$w->termmeta}` tm ON tm.term_id = tt.term_id AND tm.meta_key = ? AND tm.meta_value = ?"
 			. ( null === $space ? '' : " JOIN `{$w->termmeta}` sm ON sm.term_id = tt.term_id AND sm.meta_key = ? AND sm.meta_value = ?" )
 			. " WHERE p.post_type = 'post' ORDER BY p.ID",
-			array( Model::TAXONOMY, Model::RESOURCE_META, $resource, ...( null === $space ? array() : array( self::SPACE_META, $space ) ) ),
+			array( Model::TAXONOMY, Model::RESOURCE_META, $resource, ...( null === $space ? array() : array( Model::SPACE_META, $space ) ) ),
 		);
 	}
 
@@ -316,7 +321,7 @@ final class Migrate {
 			if ( ( $col['system'] ?? false ) || $column === $spec['primaryKey'] ) {
 				continue;
 			}
-			$at = $base . HttpError::seg( $this->sourceName( $map, $column ) );
+			$at = $base . HttpError::seg( self::sourceName( $map, $column ) );
 			if ( ! array_key_exists( $column, $row ) ) {
 				// A column the original app never had takes its declared default, normalized and
 				// checked like any written value (Model::map refused defaults it can't write).
@@ -350,7 +355,7 @@ final class Migrate {
 					$col,
 					$row[ $column ],
 					$column,
-					$base . HttpError::seg( $this->sourceName( $map, $column ) ),
+					$base . HttpError::seg( self::sourceName( $map, $column ) ),
 					array(
 						'data' => $full,
 						'user' => null,
@@ -387,22 +392,22 @@ final class Migrate {
 		return $out;
 	}
 
-	private function sourceName( array $map, string $column ): string {
-		foreach ( $map['fields'] as $name => $f ) {
-			if ( $f['column'] === $column ) {
-				return (string) $name;
-			}
-		}
-
-		return $column;
+	/** The release field a column came from, for pointers; the column itself when none did. */
+	private static function sourceName( array $map, string $column ): string {
+		return $map['names'][ $column ] ?? $column;
 	}
 
-	/** @return array<string, string> legacy meta key → raw value (only `_zero_` keys) */
-	private function legacyMeta( int $id ): array {
+	/**
+	 * @param list<int> $ids
+	 * @return array<int, array<string, string>> post id → legacy meta key → raw value (only `_zero_` keys; the last row wins)
+	 */
+	private function legacyMeta( array $ids ): array {
 		$w   = $this->db->wpdb();
 		$out = array();
-		foreach ( $this->db->run( "SELECT meta_key, meta_value FROM `{$w->postmeta}` WHERE post_id = ? AND meta_key LIKE '\\_zero\\_%' ORDER BY meta_id", array( $id ) ) as $r ) {
-			$out[ (string) $r['meta_key'] ] = (string) $r['meta_value'];
+		foreach ( array_chunk( $ids, 1000 ) as $chunk ) {
+			foreach ( $this->db->run( "SELECT post_id, meta_key, meta_value FROM `{$w->postmeta}` WHERE post_id IN (" . Model::marks( $chunk ) . ") AND meta_key LIKE '\\_zero\\_%' ORDER BY meta_id", $chunk ) as $r ) {
+				$out[ (int) $r['post_id'] ][ (string) $r['meta_key'] ] = (string) $r['meta_value'];
+			}
 		}
 
 		return $out;
@@ -453,6 +458,7 @@ final class Migrate {
 	private function checkReferences( Model $model, array $plan ): void {
 		$w         = $this->db->wpdb();
 		$resources = array_flip( array_map( static fn ( array $map ): string => $map['collection'], $model->collections ) );
+		$uploads   = null;
 		foreach ( $plan as $resource => $records ) {
 			$map  = $model->collections[ $resource ];
 			$spec = $this->schema->collection( $map['collection'] );
@@ -463,27 +469,29 @@ final class Migrate {
 				if ( null === $target && ! $media ) {
 					continue;
 				}
-				foreach ( $records as $id => $record ) {
-					$v = $record['values'][ $column ] ?? null;
-					if ( null === $v ) {
-						continue;
-					}
-					$at = "/records/$id" . HttpError::seg( $this->sourceName( $map, $column ) );
-					if ( null !== $target ) {
-						if ( ! isset( $plan[ $resources[ $target ] ][ (int) $v ] ) && ! $this->isRowOf( $target, (int) $v ) ) {
-							throw new HttpError( 409, 'reference_violation', "record $id references $v, which is not a $target record", $at );
+				$values = array_filter( array_map( static fn ( array $record ) => $record['values'][ $column ] ?? null, $records ), static fn ( $v ) => null !== $v );
+				if ( null !== $target ) {
+					// One lookup per column for the values that aren't themselves being migrated.
+					$planned  = $plan[ $resources[ $target ] ] ?? array();
+					$existing = array_flip( $this->rowsOf( $target, array_values( array_unique( array_filter( array_map( 'intval', $values ), static fn ( int $v ) => ! isset( $planned[ $v ] ) ) ) ) ) );
+					foreach ( $values as $id => $v ) {
+						if ( ! isset( $planned[ (int) $v ] ) && ! isset( $existing[ (int) $v ] ) ) {
+							throw new HttpError( 409, 'reference_violation', "record $id references $v, which is not a $target record", "/records/$id" . HttpError::seg( self::sourceName( $map, $column ) ) );
 						}
-						continue;
 					}
-					$ids = 'media' === $col['type'] ? array( (int) $v ) : json_decode( (string) $v, true );
+					continue;
+				}
+				$lists = array_map( static fn ( $v ) => 'media' === $col['type'] ? array( (int) $v ) : json_decode( (string) $v, true ), $values );
+				$mimes = $this->attachmentMimes( array_merge( array(), ...array_values( $lists ) ) );
+				foreach ( $lists as $id => $ids ) {
+					$at = "/records/$id" . HttpError::seg( self::sourceName( $map, $column ) );
 					foreach ( $ids as $i => $mid ) {
-						$ptr   = 'media' === $col['type'] ? $at : "$at/$i";
-						$found = $this->db->run( "SELECT post_mime_type AS mime FROM `{$w->posts}` WHERE ID = ? AND post_type = 'attachment'", array( $mid ) );
-						if ( array() === $found ) {
+						$ptr = 'media' === $col['type'] ? $at : "$at/$i";
+						if ( ! isset( $mimes[ $mid ] ) ) {
 							throw HttpError::invalidInput( "record $id names media $mid, which is not an attachment", $ptr );
 						}
 						// The same rule a Zero write applies (Db::checkValues).
-						if ( ( $col['accept'] ?? 'any' ) === 'image' && ! str_starts_with( (string) $found[0]['mime'], 'image/' ) ) {
+						if ( ( $col['accept'] ?? 'any' ) === 'image' && ! str_starts_with( $mimes[ $mid ], 'image/' ) ) {
 							throw HttpError::invalidInput( "record $id names media $mid, which is not an image", $ptr );
 						}
 						// A Space-scoped original site kept upload bytes in its private storage root,
@@ -491,9 +499,9 @@ final class Migrate {
 						// serve them. The file must be where WordPress now looks.
 						// Inside the uploads directory, not merely somewhere on disk: an absolute
 						// _wp_attached_file into the private root would exist but get no public URL.
-						$file    = get_attached_file( (int) $mid, true );
-						$uploads = realpath( wp_upload_dir()['basedir'] );
-						$real    = is_string( $file ) ? realpath( $file ) : false;
+						$file      = get_attached_file( (int) $mid, true );
+						$uploads ??= realpath( wp_upload_dir()['basedir'] );
+						$real      = is_string( $file ) ? realpath( $file ) : false;
 						if ( false === $real || false === $uploads || ! str_starts_with( $real, $uploads . DIRECTORY_SEPARATOR ) || ! is_file( $real ) ) {
 							throw HttpError::invalidInput( "media $mid's file isn't in this site's uploads (" . (string) get_post_meta( (int) $mid, '_wp_attached_file', true ) . '); copy the original Space\'s content-media files into wp-content/uploads first', $ptr );
 						}
@@ -513,7 +521,7 @@ final class Migrate {
 		foreach ( $plan as $resource => $records ) {
 			$map  = $model->collections[ $resource ];
 			$spec = $this->schema->collection( $map['collection'] );
-			$live = "p.post_type = ? AND p.post_status NOT IN ('trash', 'auto-draft', 'inherit')";
+			$live = 'p.post_type = ? AND p.' . self::LIVE;
 			foreach ( $spec['columns'] as $column => $col ) {
 				$column = (string) $column;
 				if ( ! ( $col['unique'] ?? false ) || $column === $spec['primaryKey'] || array() === $records ) {
@@ -542,7 +550,7 @@ final class Migrate {
 				$existing_params = $title ? array( $spec['wp']['postType'] ) : array( $spec['wp']['metaPrefix'] . $column, $spec['wp']['postType'] );
 				// Planned records clash with an earlier planned one, or with any existing live row
 				// that isn't itself being migrated (whatever its id).
-				$planned = implode( ', ', array_fill( 0, count( $values ), '?' ) );
+				$planned = Model::marks( $values );
 				$clash   = $this->db->run(
 					"SELECT a.id AS id, b.id AS other FROM ($union) a JOIN ("
 					. "SELECT x.id, x.v, 1 AS planned FROM ($union) x UNION ALL SELECT e.id, e.v, 0 FROM ($existing) e WHERE e.id NOT IN ($planned)"
@@ -551,37 +559,74 @@ final class Migrate {
 				);
 				if ( array() !== $clash ) {
 					$id = (int) $clash[0]['id'];
-					throw new HttpError( 409, 'unique_violation', "records {$clash[0]['other']} and $id share the unique $column value", "/records/$id" . HttpError::seg( $title ? $column : $this->sourceName( $map, $column ) ) );
+					throw new HttpError( 409, 'unique_violation', "records {$clash[0]['other']} and $id share the unique $column value", "/records/$id" . HttpError::seg( $title ? $column : self::sourceName( $map, $column ) ) );
 				}
 			}
 		}
 	}
 
-	private function isRowOf( string $collection, int $id ): bool {
-		$w = $this->db->wpdb();
+	/**
+	 * @param list<int> $ids
+	 * @return list<int> those of $ids that are live rows of $collection
+	 */
+	private function rowsOf( string $collection, array $ids ): array {
+		$w     = $this->db->wpdb();
+		$type  = $this->schema->collection( $collection )['wp']['postType'];
+		$found = array();
+		foreach ( array_chunk( $ids, 1000 ) as $chunk ) {
+			$rows  = $this->db->run( "SELECT ID FROM `{$w->posts}` WHERE ID IN (" . Model::marks( $chunk ) . ') AND post_type = ? AND ' . self::LIVE, array( ...$chunk, $type ) );
+			$found = array( ...$found, ...array_map( 'intval', array_column( $rows, 'ID' ) ) );
+		}
 
-		// The store's own live-row predicate: trash, auto-drafts and revisions aren't rows.
-		return $this->db->run(
-			"SELECT ID FROM `{$w->posts}` WHERE ID = ? AND post_type = ? AND post_status NOT IN ('trash', 'auto-draft', 'inherit')",
-			array( $id, $this->schema->collection( $collection )['wp']['postType'] ),
-		) !== array();
+		return $found;
 	}
 
-	/** @return list<int> */
-	private function revisionIds( int $id ): array {
-		$w = $this->db->wpdb();
+	/**
+	 * @param list<int> $ids
+	 * @return array<int, string> attachment id → mime type, for those of $ids that are attachments
+	 */
+	private function attachmentMimes( array $ids ): array {
+		$w   = $this->db->wpdb();
+		$out = array();
+		foreach ( array_chunk( array_values( array_unique( $ids ) ), 1000 ) as $chunk ) {
+			foreach ( $this->db->run( "SELECT ID, post_mime_type AS mime FROM `{$w->posts}` WHERE ID IN (" . Model::marks( $chunk ) . ") AND post_type = 'attachment'", $chunk ) as $r ) {
+				$out[ (int) $r['ID'] ] = (string) $r['mime'];
+			}
+		}
 
-		return array_map( 'intval', array_column( $this->db->run( "SELECT ID FROM `{$w->posts}` WHERE post_parent = ? AND post_type = 'revision' ORDER BY ID", array( $id ) ), 'ID' ) );
+		return $out;
+	}
+
+	/**
+	 * @param list<int> $ids
+	 * @return array<int, list<int>> post id → its revision ids, in id order (posts without revisions are absent)
+	 */
+	private function revisionsOf( array $ids ): array {
+		$w   = $this->db->wpdb();
+		$out = array();
+		foreach ( array_chunk( $ids, 1000 ) as $chunk ) {
+			foreach ( $this->db->run( "SELECT ID, post_parent FROM `{$w->posts}` WHERE post_parent IN (" . Model::marks( $chunk ) . ") AND post_type = 'revision' ORDER BY ID", $chunk ) as $r ) {
+				$out[ (int) $r['post_parent'] ][] = (int) $r['ID'];
+			}
+		}
+
+		return $out;
+	}
+
+	/** Give post $id its new post type and replace its row in the collection's shadow index. */
+	private function retype( string $collection, string $postType, int $id, array $values, string $status ): void {
+		$this->db->run( "UPDATE `{$this->db->wpdb()->posts}` SET post_type = ? WHERE ID = ?", array( $postType, $id ) );
+		$this->db->touchPost( $id );
+		$this->shadow->delete_row( $collection, $id );
+		$this->shadow->insert_row( $collection, $id, $values, $status );
 	}
 
 	/** Move one record: post type, the meta rewrite on it and its revisions, and the term. */
 	private function write( array $map, int $id, array $record ): void {
 		$spec = $this->schema->collection( $map['collection'] );
 		$w    = $this->db->wpdb();
-		$this->db->run( "UPDATE `{$w->posts}` SET post_type = ? WHERE ID = ?", array( $spec['wp']['postType'], $id ) );
+		$this->retype( $map['collection'], $spec['wp']['postType'], $id, $record['values'], (string) ( $record['status'] ?? 'publish' ) );
 		$this->replaceMeta( $spec, $map, $id, $record['values'] );
-		$this->shadow->delete_row( $map['collection'], $id );
-		$this->shadow->insert_row( $map['collection'], $id, $record['values'], (string) ( $record['status'] ?? 'publish' ) );
 		foreach ( $record['revisions'] as $rid => $values ) {
 			$this->replaceMeta( $spec, $map, $rid, $values );
 		}
@@ -597,26 +642,25 @@ final class Migrate {
 	private function replaceMeta( array $spec, array $map, int $post, array $values ): void {
 		$w = $this->db->wpdb();
 		$this->db->touchPost( $post );
-		$legacy = array();
+		$keys = array();
 		foreach ( $map['fields'] as $f ) {
-			array_push( $legacy, $f['key'], '_' . $f['key'] );
+			array_push( $keys, $f['key'], '_' . $f['key'] );
 		}
-		if ( array() !== $legacy ) {
-			$marks = implode( ', ', array_fill( 0, count( $legacy ), '?' ) );
-			$this->db->run( "DELETE FROM `{$w->postmeta}` WHERE post_id = ? AND meta_key IN ($marks)", array( $post, ...$legacy ) );
-		}
+		// The new keys, each with its value and SCF's field-key reference, in column order.
+		$rows = array();
 		foreach ( $values as $column => $stored ) {
 			if ( null === $stored ) {
 				continue;
 			}
 			$name = $spec['wp']['metaPrefix'] . $column;
-			foreach ( array(
-				$name       => self::metaValue( $spec['columns'][ $column ], $stored ),
-				'_' . $name => $spec['wp']['fieldKeyPrefix'] . $column,
-			) as $k => $v ) {
-				$this->db->run( "DELETE FROM `{$w->postmeta}` WHERE post_id = ? AND meta_key = ?", array( $post, $k ) );
-				$this->db->run( "INSERT INTO `{$w->postmeta}` (post_id, meta_key, meta_value) VALUES (?, ?, ?)", array( $post, $k, $v ) );
-			}
+			array_push( $rows, array( $post, $name, self::metaValue( $spec['columns'][ $column ], $stored ) ), array( $post, '_' . $name, $spec['wp']['fieldKeyPrefix'] . $column ) );
+			array_push( $keys, $name, '_' . $name );
+		}
+		if ( array() !== $keys ) {
+			$this->db->run( "DELETE FROM `{$w->postmeta}` WHERE post_id = ? AND meta_key IN (" . Model::marks( $keys ) . ')', array( $post, ...$keys ) );
+		}
+		if ( array() !== $rows ) {
+			$this->db->run( "INSERT INTO `{$w->postmeta}` (post_id, meta_key, meta_value) VALUES " . implode( ', ', array_fill( 0, count( $rows ), '(?, ?, ?)' ) ), array_merge( ...$rows ) );
 		}
 		$this->db->afterCommit( static fn () => clean_post_cache( $post ) );
 	}
@@ -640,14 +684,13 @@ final class Migrate {
 		if ( array() === $posts ) {
 			return array();
 		}
-		$w     = $this->db->wpdb();
-		$marks = implode( ', ', array_fill( 0, count( $posts ), '?' ) );
+		$w = $this->db->wpdb();
 
 		return array_map(
 			'intval',
 			array_column(
 				$this->db->run(
-					"SELECT DISTINCT tr.term_taxonomy_id AS tt FROM `{$w->term_relationships}` tr WHERE tr.object_id IN ($marks)",
+					"SELECT DISTINCT tr.term_taxonomy_id AS tt FROM `{$w->term_relationships}` tr WHERE tr.object_id IN (" . Model::marks( $posts ) . ')',
 					$posts,
 				),
 				'tt'
@@ -671,47 +714,52 @@ final class Migrate {
 			return;
 		}
 		$w           = $this->db->wpdb();
-		$marks       = implode( ', ', array_fill( 0, count( $terms ), '?' ) );
 		$by_taxonomy = array();
-		foreach ( $this->db->run( "SELECT term_taxonomy_id AS tt, term_id AS term, taxonomy FROM `{$w->term_taxonomy}` WHERE term_taxonomy_id IN ($marks)", $terms ) as $r ) {
+		foreach ( $this->db->run( "SELECT term_taxonomy_id AS tt, term_id AS term, taxonomy FROM `{$w->term_taxonomy}` WHERE term_taxonomy_id IN (" . Model::marks( $terms ) . ')', $terms ) as $r ) {
 			$by_taxonomy[ (string) $r['taxonomy'] ][ (int) $r['tt'] ] = (int) $r['term'];
 		}
 		foreach ( $by_taxonomy as $taxonomy => $ids ) {
-			$object = get_taxonomy( $taxonomy );
-			if ( self::countMode( $taxonomy ) === 'generic' ) {
-				// Generic counting: every relationship counts, and the migration keeps them all.
-				foreach ( array_keys( $ids ) as $tt ) {
-					$count = (int) $this->db->run( "SELECT COUNT(*) AS n FROM `{$w->term_relationships}` WHERE term_taxonomy_id = ?", array( $tt ) )[0]['n'];
-					$this->db->run( "UPDATE `{$w->term_taxonomy}` SET count = ? WHERE term_taxonomy_id = ?", array( $count, $tt ) );
+			$tts    = array_keys( $ids );
+			$in     = 'tr.term_taxonomy_id IN (' . Model::marks( $tts ) . ')';
+			$counts = array_fill_keys( $tts, 0 );
+			$add    = static function ( array $rows ) use ( &$counts ): void {
+				foreach ( $rows as $r ) {
+					$counts[ (int) $r['tt'] ] += (int) $r['n'];
 				}
-				continue;
-			}
-			$types       = false === $object
-				? array( 'post' )
-				: array_values( array_filter( array_unique( array_map( static fn ( string $t ) => explode( ':', $t )[0], (array) $object->object_type ) ), 'post_type_exists' ) );
-			$statuses    = false === $object ? array( 'publish' ) : (array) apply_filters( 'update_post_term_count_statuses', array( 'publish' ), $object );
-			$attachments = in_array( 'attachment', $types, true );
-			$types       = array_values( array_diff( $types, array( 'attachment' ) ) );
-			$marks       = static fn ( array $list ) => implode( ', ', array_fill( 0, count( $list ), '?' ) );
-			foreach ( array_keys( $ids ) as $tt ) {
-				$count = 0;
+			};
+			$plan   = self::countPlan( $taxonomy ) ?? throw new \LogicException( "requireKnownTermCounts refuses taxonomy $taxonomy" );
+			if ( 'generic' === $plan[0] ) {
+				// Generic counting: every relationship counts, and the migration keeps them all.
+				$add( $this->db->run( "SELECT tr.term_taxonomy_id AS tt, COUNT(*) AS n FROM `{$w->term_relationships}` tr WHERE $in GROUP BY tr.term_taxonomy_id", $tts ) );
+			} else {
+				[, $types, $attachments] = $plan;
+				$object                  = get_taxonomy( $taxonomy );
+				$statuses                = false === $object ? array( 'publish' ) : (array) apply_filters( 'update_post_term_count_statuses', array( 'publish' ), $object );
 				if ( $attachments && array() !== $statuses ) {
 					// Attachments count while they or their parent have a counted status.
-					$count += (int) $this->db->run(
-						"SELECT COUNT(*) AS n FROM `{$w->term_relationships}` tr JOIN `{$w->posts}` p1 ON p1.ID = tr.object_id"
-						. " WHERE tr.term_taxonomy_id = ? AND p1.post_type = 'attachment' AND (p1.post_status IN ({$marks($statuses)})"
-						. " OR (p1.post_status = 'inherit' AND p1.post_parent > 0 AND (SELECT p2.post_status FROM `{$w->posts}` p2 WHERE p2.ID = p1.post_parent) IN ({$marks($statuses)})))",
-						array( $tt, ...$statuses, ...$statuses ),
-					)[0]['n'];
+					$add(
+						$this->db->run(
+							"SELECT tr.term_taxonomy_id AS tt, COUNT(*) AS n FROM `{$w->term_relationships}` tr JOIN `{$w->posts}` p1 ON p1.ID = tr.object_id"
+							. " WHERE $in AND p1.post_type = 'attachment' AND (p1.post_status IN (" . Model::marks( $statuses ) . ')'
+							. " OR (p1.post_status = 'inherit' AND p1.post_parent > 0 AND (SELECT p2.post_status FROM `{$w->posts}` p2 WHERE p2.ID = p1.post_parent) IN (" . Model::marks( $statuses ) . ')))'
+							. ' GROUP BY tr.term_taxonomy_id',
+							array( ...$tts, ...$statuses, ...$statuses ),
+						)
+					);
 				}
 				if ( array() !== $types && array() !== $statuses ) {
-					$count += (int) $this->db->run(
-						"SELECT COUNT(*) AS n FROM `{$w->term_relationships}` tr JOIN `{$w->posts}` p ON p.ID = tr.object_id WHERE tr.term_taxonomy_id = ?"
-						. ' AND p.post_status IN (' . implode( ', ', array_fill( 0, count( $statuses ), '?' ) ) . ')'
-						. ' AND p.post_type IN (' . implode( ', ', array_fill( 0, count( $types ), '?' ) ) . ')',
-						array( $tt, ...$statuses, ...$types ),
-					)[0]['n'];
+					$add(
+						$this->db->run(
+							"SELECT tr.term_taxonomy_id AS tt, COUNT(*) AS n FROM `{$w->term_relationships}` tr JOIN `{$w->posts}` p ON p.ID = tr.object_id WHERE $in"
+							. ' AND p.post_status IN (' . Model::marks( $statuses ) . ')'
+							. ' AND p.post_type IN (' . Model::marks( $types ) . ')'
+							. ' GROUP BY tr.term_taxonomy_id',
+							array( ...$tts, ...$statuses, ...$types ),
+						)
+					);
 				}
+			}
+			foreach ( $counts as $tt => $count ) {
 				$this->db->run( "UPDATE `{$w->term_taxonomy}` SET count = ? WHERE term_taxonomy_id = ?", array( $count, $tt ) );
 			}
 		}

@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { bind, createClient, SpacePressError } from '../src/index.mjs';
 import { createHooks, getClient, setClient, sharedState, uploadFile, useLive, useMutation, useQuery } from '../src/react.mjs';
 
+const json = (body, status = 200, headers = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+
 const SCHEMA = {
   name: 'demo',
   app: 'demo',
@@ -40,27 +43,15 @@ test('@spacepress/client bind(SCHEMA) calls WordPress Abilities run routes for k
   const mockFetch = async (url, init = {}) => {
     calls.push({ url: String(url), method: init.method ?? 'GET', body: init.body });
     if (String(url).includes('/abilities/demo/posts-list/run')) {
-      return new Response(JSON.stringify({ rows: [{ id: 1, title: 'Hello' }] }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
+      return json({ rows: [{ id: 1, title: 'Hello' }] });
     }
     if (String(url).includes('/abilities/demo/ping/run')) {
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
+      return json({ ok: true });
     }
     if (String(url).includes('/abilities/demo/global-settings-get/run')) {
-      return new Response(JSON.stringify({ siteName: 'Demo' }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
+      return json({ siteName: 'Demo' });
     }
-    return new Response(JSON.stringify({ code: 'not_found', message: 'Not found', data: { status: 404 } }), {
-      status: 404,
-      headers: { 'content-type': 'application/json' },
-    });
+    return json({ code: 'not_found', message: 'Not found', data: { status: 404 } }, 404);
   };
 
   const makeClient = bind(SCHEMA);
@@ -83,10 +74,7 @@ test('@spacepress/client createClient refuses missing SCHEMA and maps WordPress 
   const client = createClient(SCHEMA, {
     url: 'https://demo.test',
     fetch: async () =>
-      new Response(JSON.stringify({ code: 'rest_ability_not_found', message: 'Missing', data: { status: 404 } }), {
-        status: 404,
-        headers: { 'content-type': 'application/json' },
-      }),
+      json({ code: 'rest_ability_not_found', message: 'Missing', data: { status: 404 } }, 404),
   });
   await assert.rejects(() => client.posts.list(), (err) => {
     assert.ok(err instanceof SpacePressError);
@@ -230,13 +218,7 @@ test('optimistic useMutation updates cache synchronously, rolls back on error, a
         );
       }
       serverRows = [...serverRows, { id: 2, title: 'Saved' }];
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: {
-          'content-type': 'application/json',
-          'x-spacepress-revisions': 'posts:2',
-        },
-      });
+      return json({ ok: true }, 200, { 'x-spacepress-revisions': 'posts:2' });
     }
     return new Response('{}', { status: 404 });
   };
@@ -674,7 +656,7 @@ test('timer _sync probe chunks above 32 topics, retries pending _live directly, 
         revisions[q.kind] = rev;
         return { changed: true, token: `t-${q.kind}-${rev}`, data: [{ kind: q.kind, rev }] };
       });
-      return new Response(JSON.stringify({ data: { results, revisions } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return json({ data: { results, revisions } });
     }
     return new Response('{}', { status: 404 });
   };
@@ -707,7 +689,7 @@ test('timer _sync probe chunks above 32 topics, retries pending _live directly, 
       if (u.includes('/_sync')) {
         syncCount++;
         if (syncCount === 1) {
-          return new Response(JSON.stringify({ data: { revisions: { posts: 8 }, changed: ['posts'] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+          return json({ data: { revisions: { posts: 8 }, changed: ['posts'] } });
         }
         return new Response(null, { status: 304, headers: { 'x-spacepress-revisions': 'posts:8' } });
       }
@@ -715,7 +697,7 @@ test('timer _sync probe chunks above 32 topics, retries pending _live directly, 
         liveCount++;
         if (returnPendingOnce) {
           returnPendingOnce = false;
-          return new Response(JSON.stringify({ data: { results: [{ pending: true }], revisions: { posts: 8 } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+          return json({ data: { results: [{ pending: true }], revisions: { posts: 8 } } });
         }
         return new Response(
           JSON.stringify({ data: { results: [{ changed: true, token: `tok-${liveCount}`, data: [{ id: liveCount }] }], revisions: { posts: liveCount === 1 ? 7 : 8 } } }),
@@ -756,10 +738,7 @@ test('timer _sync probe chunks above 32 topics, retries pending _live directly, 
       }
       if (u.includes('/abilities/demo/posts-create/run')) {
         serverVersion = 6;
-        return new Response(JSON.stringify({ id: 6 }), {
-          status: 200,
-          headers: { 'content-type': 'application/json', 'x-spacepress-revisions': 'posts:6' },
-        });
+        return json({ id: 6 }, 200, { 'x-spacepress-revisions': 'posts:6' });
       }
       if (u.includes('/_live')) {
         raceLiveCalls++;
@@ -855,7 +834,7 @@ test('cached get(id) miss stays in 404 not-found state while count 0 and empty l
         if (q.op === 'count') return { changed: true, token: 't-zero', data: 0 };
         return { changed: true, token: 't-empty', data: [] };
       });
-      return new Response(JSON.stringify({ data: { results, revisions: { posts: 1 } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return json({ data: { results, revisions: { posts: 1 } } });
     },
     realtime: { transport: false, pollMs: false },
   });
@@ -1048,10 +1027,7 @@ test('batch /_live HTTP 401/403 evicts cached entries while batch 500 preserves 
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
       }
-      return new Response(JSON.stringify({ code: 'internal_error', detail: 'Server busy', status: 500 }), {
-        status: 500,
-        headers: { 'content-type': 'application/json' },
-      });
+      return json({ code: 'internal_error', detail: 'Server busy', status: 500 }, 500);
     },
     realtime: { transport: false, pollMs: 15, sync: false },
   });
@@ -1077,7 +1053,7 @@ test('pending /_live result does not advance write confirmation before retry com
     fetch: async (url) => {
       const u = String(url);
       if (u.includes('/abilities/demo/posts-create/run')) {
-        return new Response(JSON.stringify({ id: 2, title: 'saved' }), { status: 200, headers: { 'content-type': 'application/json' } });
+        return json({ id: 2, title: 'saved' });
       }
       liveCall++;
       if (liveCall === 1) {
@@ -1087,10 +1063,7 @@ test('pending /_live result does not advance write confirmation before retry com
         );
       }
       if (liveCall === 2) {
-        return new Response(JSON.stringify({ data: { results: [{ pending: true }] } }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
+        return json({ data: { results: [{ pending: true }] } });
       }
       await new Promise((r) => { releaseRetry = r; });
       return new Response(
@@ -1170,7 +1143,7 @@ test('SSE eligibility is re-evaluated after sign-out from a held Bearer session'
         );
       }
       if (u.includes('auth.demo.test') || u.includes('/revoke') || u.includes('/auth/sign-out')) {
-        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+        return json({ ok: true });
       }
       liveCalls++;
       return new Response(
@@ -1217,10 +1190,7 @@ test('cache.updateKind rolls back earlier updates in reverse order if a later up
           ? { changed: true, token: 'tc', data: 1 }
           : { changed: true, token: 'tl', data: [{ id: 1, title: 'original' }] },
       );
-      return new Response(JSON.stringify({ data: { results, revisions: { posts: 1 } } }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
+      return json({ data: { results, revisions: { posts: 1 } } });
     },
     realtime: { transport: false, pollMs: false },
   });

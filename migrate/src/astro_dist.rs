@@ -1,4 +1,4 @@
-use crate::config::{Entry, Failure, entry, fail};
+use crate::config::{Entry, Failure, entry, fail, io};
 use crate::project;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,7 +8,6 @@ use std::process::ExitCode;
 
 const USAGE: &str =
     "usage: spacepress-migrate --from astro dist <published-static-dist-dir> --out <new-dir> [--dry-run]";
-const CONFIG: &str = "import { defineConfig } from \"spacepress\";\nexport default defineConfig({});\n";
 
 pub fn cli(args: &[String]) -> ExitCode {
     let (input, output, dry_run) = match args {
@@ -31,17 +30,11 @@ pub fn cli(args: &[String]) -> ExitCode {
         "version": 1, "source": "astro", "operation": "dist", "status": status, "entries": entries,
         "errors": result.err().into_iter().collect::<Vec<_>>(),
     });
-    println!("{report:#}");
-    if status == "refused" {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
+    crate::config::emit(&report, status != "refused")
 }
 
 fn migrate(root: &Path, out: &Path, dry_run: bool, entries: &mut Vec<Entry>) -> Result<(), Failure> {
     project::unused_output(out)?;
-    let io = |e: std::io::Error| fail("", e.to_string());
     if !root.symlink_metadata().map_err(io)?.is_dir() {
         return Err(fail(
             "",
@@ -72,7 +65,7 @@ fn migrate(root: &Path, out: &Path, dry_run: bool, entries: &mut Vec<Entry>) -> 
     }
     candidate
         .sources
-        .insert(PathBuf::from("spacepress.config.ts"), CONFIG.to_owned());
+        .insert(PathBuf::from("spacepress.config.ts"), project::EMPTY_CONFIG.to_owned());
     for asset in candidate.assets.keys() {
         let url = asset.strip_prefix("public/").expect("asset path");
         if candidate.routes.contains(&url.to_ascii_lowercase()) {

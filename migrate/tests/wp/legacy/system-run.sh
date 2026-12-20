@@ -20,5 +20,5 @@ stage_import
 "$wp/harness.sh" compose cp "$here/site.json" cli:/tmp/spacepress-legacy-site.json
 "$wp/harness.sh" compose cp "$here/replay.php" cli:/tmp/spacepress-legacy-replay.php
 "$wp/harness.sh" wp eval-file /tmp/spacepress-legacy-replay.php /tmp/spacepress-legacy-site.json >/dev/null
-export SP_MIGRATE_BIN="${CARGO_TARGET_DIR:-$repo/target}/debug/spacepress-migrate"
+export SP_MIGRATE_BIN="$migrator"
 node --test "$here/system.test.ts"

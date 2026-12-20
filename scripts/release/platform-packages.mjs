@@ -8,10 +8,9 @@ import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { assetName, platformPackages } from '../../packages/cli/lib/release.mjs';
-import { releaseVersion } from './version.mjs';
+import { isEntry, releaseVersion } from './version.mjs';
 
 const exec = promisify(execFile);
 const CONTENTS = ['spacepress', 'LICENSE', 'LICENSING.md', 'SOURCE.json', 'Cargo.lock', 'licenses'];
@@ -49,7 +48,7 @@ export async function platformPackageTarballs(release, output = release) {
   return written;
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (isEntry(import.meta.url)) {
   const [release, output] = process.argv.slice(2);
   if (!release) throw new Error('Usage: node scripts/release/platform-packages.mjs <release dir> [<output dir>]');
   for (const file of await platformPackageTarballs(resolve(release), output && resolve(output))) process.stdout.write(`${file}\n`);

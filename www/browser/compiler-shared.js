@@ -79,10 +79,6 @@ export function filePicker(host, label, paths, selected, onSelect) {
   host.replaceChildren(picker);
 }
 
-export function getPlayIndex() {
-  return SP_PLAY_INDEX;
-}
-
 async function fetchLegacyCatalog() {
   let response = await fetch(new URL("play-data-v2.json", base));
   // A tab can outlive a rollback to a release with only the text catalog.

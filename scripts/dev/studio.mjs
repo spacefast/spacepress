@@ -11,7 +11,7 @@ import { lookup } from 'node:dns/promises';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const STUDIO_VERSION = '2.7.0';
+export const STUDIO_VERSION = '2.7.0';
 const NO_SITE = 'No dev site is running for this project.';
 // The supported floor (src/platform.rs WORDPRESS). Studio's version picker only offers current releases,
 // so the floor resolves to the stable update WordPress offers from it; setup.php also runs Platform::problems().
@@ -182,8 +182,9 @@ function executeStudio(studio, site, args, options) {
 }
 
 async function plainDirectory(path) {
-  if ((await lstat(path)).isSymbolicLink()) throw new Error(`Refusing a symbolic link at ${path}`);
-  if (!(await lstat(path)).isDirectory()) throw new Error(`Expected a directory at ${path}`);
+  const stat = await lstat(path);
+  if (stat.isSymbolicLink()) throw new Error(`Refusing a symbolic link at ${path}`);
+  if (!stat.isDirectory()) throw new Error(`Expected a directory at ${path}`);
 }
 
 // Studio 2.7.0 keeps an installed SQLite driver newer than the one it ships. Replace only
@@ -262,6 +263,9 @@ function processAlive(pid) {
   catch (error) { if (error.code !== 'ESRCH') throw error; return false; }
 }
 
+// Whether session.json names a running process. Unlike processAlive, an incomplete lock answers false.
+const sessionAlive = (session) => Number.isSafeInteger(session?.pid) && session.pid > 0 && processAlive(session.pid);
+
 export async function lock(state) {
   const path = join(state, 'session.json');
   const gate = join(state, 'session-claim');
@@ -298,17 +302,21 @@ function isValidAppDir(value) {
   return segments[0] !== 'public' && segments[0] !== 'emails';
 }
 
-async function projectAppDir(project) {
+// spacepress.config.ts without comments, or null when there is none.
+async function configSource(project) {
   try {
-    const src = await readFile(join(project, 'spacepress.config.ts'), 'utf8');
-    const stripped = src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
-    const match = stripped.match(/(?:^|[{,\s])(?:["']dir["']|dir)\s*:\s*(['"`])([^'"`]+)\1/);
-    if (match?.[2] && isValidAppDir(match[2])) return match[2];
+    return (await readFile(join(project, 'spacepress.config.ts'), 'utf8')).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
   } catch {
-    // Default to "sp".
+    return null;
   }
-  return 'sp';
 }
+
+async function projectAppDir(project) {
+  const match = (await configSource(project))?.match(/(?:^|[{,\s])(?:["']dir["']|dir)\s*:\s*(['"`])([^'"`]+)\1/);
+  return match?.[2] && isValidAppDir(match[2]) ? match[2] : 'sp';
+}
+
+const fileHash = async (path) => createHash('sha256').update(await readFile(path)).digest('hex');
 
 export async function migrationHistory(project) {
   const appDir = await projectAppDir(project);
@@ -321,7 +329,7 @@ export async function migrationHistory(project) {
     for (const file of ['ops.json', 'migration.sql']) {
       const path = join(directory, entry.name, file);
       if (await exists(path)) {
-        history[`${entry.name}/${file}`] = createHash('sha256').update(await readFile(path)).digest('hex');
+        history[`${entry.name}/${file}`] = await fileHash(path);
       }
     }
   }
@@ -334,8 +342,6 @@ async function appRevision(content) {
   const plugin = await readFile(join(content, 'plugins', `spacepress-app-${app}.zip`));
   return createHash('sha256').update(manifest).update(plugin).digest('hex');
 }
-
-const fileHash = async (path) => createHash('sha256').update(await readFile(path)).digest('hex');
 
 // What identifies each plugin's files in a build: the hash of the ZIP the build wrote beside the
 // folder (SpacePress's own plugins), else the tree hash the manifest pins (a dependency), else the
@@ -685,7 +691,11 @@ const generatedFor = (appDir) => new Set([
   'public/spacepress-islands',
   ...(appDir === '.' ? ['target'] : []),
 ]);
-const ignoredPathFor = (generated) => (name) => IGNORED_NAMES.has(name.split('/').at(-1)) || generated.has(name);
+// A generated directory, anything inside one, or an ignored name.
+const ignoredPathFor = (generated) => {
+  const inside = [...generated].map((dir) => `${dir}/`);
+  return (name) => IGNORED_NAMES.has(name.split('/').at(-1)) || generated.has(name) || inside.some((prefix) => name.startsWith(prefix));
+};
 const isSourceFor = (appDir) => {
   const appPrefix = appDir === '.' ? 'app/' : `${appDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/app/`;
   const pageMd = new RegExp(`^${appPrefix}(?:.*/)?page\\.md$`);
@@ -770,14 +780,8 @@ async function frontendEnabled(project) {
   } catch {
     // The compiler reports a malformed package.json when it builds.
   }
-  try {
-    const src = await readFile(join(project, 'spacepress.config.ts'), 'utf8');
-    const stripped = src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
-    if (/(?:^|[{,\s])(?:["']browser["']|browser)\s*:\s*(?:true\b|\{)/.test(stripped)) return true;
-  } catch {
-    // No config file.
-  }
-  return false;
+  const stripped = await configSource(project);
+  return stripped !== null && /(?:^|[{,\s])(?:["']browser["']|browser)\s*:\s*(?:true\b|\{)/.test(stripped);
 }
 
 export async function sourceDigest(project, frontend) {
@@ -843,7 +847,7 @@ export async function watchSources(project, onChange, onError) {
               const watcher = watch(directory, (event, filename) => {
                 if (closed || !filename) return;
                 const name = relative(project, join(directory, String(filename))).split(sep).join('/');
-                if (ignoredPath(name) || [...generated].some((dir) => name.startsWith(`${dir}/`))) return;
+                if (ignoredPath(name)) return;
                 if (event === 'rename') {
                   // Discover new directories before notifying: files may have been created
                   // before their directory acquired its own watch handle.
@@ -988,7 +992,7 @@ async function main() {
   }
   if (mode === 'status' && !managed.owner.created) {
     const session = await json(join(managed.state, 'session.json')).catch(() => null);
-    if (Number.isSafeInteger(session?.pid) && session.pid > 0 && processAlive(session.pid)) {
+    if (sessionAlive(session)) {
       if (first === '--json') return noStatus();
       return console.log('The dev site is starting.');
     }
@@ -1041,7 +1045,7 @@ async function main() {
     // A start in progress holds the session and has not yet recorded the site as ready.
     const session = await json(join(managed.state, 'session.json')).catch(() => null);
     const ready = await json(join(managed.state, 'state.json')).catch(() => null);
-    if (Number.isSafeInteger(session?.pid) && session.pid > 0 && processAlive(session.pid) && ready?.session !== session.pid) {
+    if (sessionAlive(session) && ready?.session !== session.pid) {
       return console.log('The dev site is starting.');
     }
     if (!await runRegistered(['status', '--format', 'json'])) noStatus();
@@ -1462,12 +1466,7 @@ export function detachedReport({ summary, failed }, pid, log) {
 async function detached(managed) {
   // A running session keeps its log: refuse before the file is opened for writing.
   const session = await json(join(managed.state, 'session.json')).catch(() => null);
-  let active = Number.isSafeInteger(session?.pid) && session.pid > 0;
-  if (active) {
-    try { process.kill(session.pid, 0); }
-    catch (error) { if (error.code !== 'ESRCH') throw error; active = false; }
-  }
-  if (active) throw new Error('Another spacepress dev command owns this project. Use spacepress dev stop first.');
+  if (sessionAlive(session)) throw new Error('Another spacepress dev command owns this project. Use spacepress dev stop first.');
   const log = join(managed.state, 'dev.log');
   const out = await open(log, 'w', 0o600);
   try {

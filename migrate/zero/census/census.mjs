@@ -20,13 +20,11 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
 import { classify, SOURCE_NOT_RECOVERABLE } from "./classify.mjs";
-import { clientFacts } from "./extract.mjs";
-import { writeCapsule } from "./reconstruct.mjs";
+import { clientFacts, CONNECTORS, SIGN_IN } from "./extract.mjs";
+import { loadTypeScript, PAYLOAD, writeCapsule } from "./reconstruct.mjs";
 
 /** Census rules on the payload itself, applied before the converter runs. */
 export const RULES = {
@@ -35,16 +33,6 @@ export const RULES = {
   // drops unused imports, so an imported `ImageResponse` is used.
   imageResponse: "ImageResponse (JSX on the server)",
 };
-
-function loadTypeScript() {
-  const require = createRequire(import.meta.url);
-  try {
-    return require("typescript");
-  } catch {
-    const root = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
-    return require(path.join(root, "typescript"));
-  }
-}
 
 function args(argv) {
   const out = { zero: [], users: false, jobs: Math.max(1, Math.min(16, os.cpus().length)), data: null };
@@ -96,11 +84,12 @@ export function verifySource(artifact, dir) {
  * platform modules it imports and the SDK names it uses. Each label matches a Z08_CLIENT_* code.
  */
 // The 0.8 client names the bridge provides (BRIDGED in app/client.rs).
-const BRIDGED = new Set(["useQuery", "useMutation", "useAction", "usePaginatedQuery", "queryOptions", "createClient", "useAuth", "signOut", "Router", "Routes", "Route", "Link", "navigate", "useLocation", "useNavigate", "useParams"]);
-const SIGN_IN = ["SignInWithGoogle", "SignInWithGravatar", "SignInWithSpacefast", "signInWithGoogle", "signInWithGravatar", "signInWithSpacefast", "getIdentity", "getCurrentUser", "retryAuth", "canAccessApp"];
-const CONNECTORS = ["useConnectorState", "useConnectorRoleState", "retryConnectorQueries"];
-// What the 0.8 import map answered (`platform()` in app/client.rs); anything else bare is a package.
-const PLATFORM = /^(?:@spacefast\/zero\/(?:client|kit|charts)|(?:@spacefast\/compat-lakebed|lakebed)\/client|preact(?:\/.*)?|react(?:\/.*)?|react-dom(?:\/.*)?|react-is|lucide-react|recharts)$/;
+const BRIDGED = ["useQuery", "useMutation", "useAction", "usePaginatedQuery", "queryOptions", "createClient", "useAuth", "signOut", "Router", "Routes", "Route", "Link", "navigate", "useLocation", "useNavigate", "useParams"];
+// Every name a client rule below answers for; any other is "other 0.8 client API".
+const CLAIMED = new Set([...BRIDGED, ...SIGN_IN, ...CONNECTORS, "storage", "authenticatedFetch", "contentQueryOptions"]);
+// What the 0.8 import map answered (`platform()` in app/client.rs), less lucide-react, which
+// counts as a package; anything else bare is a package too.
+const PLATFORM = /^(?:@spacefast\/zero\/(?:client|kit|charts)|(?:@spacefast\/compat-lakebed|lakebed)\/client|preact(?:\/.*)?|react(?:\/.*)?|react-dom(?:\/.*)?|react-is|recharts)$/;
 
 // The labels match classify.mjs's client rules, so a census refusal and a converter refusal of the
 // same thing count as one reason.
@@ -113,10 +102,10 @@ export const CLIENT_RULES = [
   ["client: content reads", (c) => c.zero.has("contentQueryOptions")],
   ["client: 0.8 sign-in", (c) => SIGN_IN.some((n) => c.zero.has(n))],
   // Any other name the 0.8 SDK module gives that the bridge lacks.
-  ["client: other 0.8 client API", (c) => [...c.zero].some((n) => !BRIDGED.has(n) && n !== "storage" && n !== "authenticatedFetch" && n !== "contentQueryOptions" && !SIGN_IN.includes(n) && !CONNECTORS.includes(n))],
+  ["client: other 0.8 client API", (c) => [...c.zero].some((n) => !CLAIMED.has(n))],
   // client.js leaves only platform modules external, so a bare import that isn't one is a package
   // 0.8's import map answered (lucide-react) or the client bundled; both need a prebuilt bundle.
-  ["client: npm package", (c) => [...c.modules].some((m) => !m.startsWith(".") && !m.startsWith("/") && (!PLATFORM.test(m) || m === "lucide-react"))],
+  ["client: npm package", (c) => [...c.modules].some((m) => !m.startsWith(".") && !m.startsWith("/") && !PLATFORM.test(m))],
   ["client: import outside the capsule", (c) => [...c.modules].some((m) => m.startsWith("/") || m.startsWith("../"))],
   ["client: dynamic import", (c) => c.dynamicImport],
   ["client: non-script import", (c) => [...c.modules].some((m) => /\.(svg|png|jpe?g|gif|webp|woff2?|json|wasm)$/i.test(m))],
@@ -248,7 +237,7 @@ async function main() {
   const ts = loadTypeScript();
   const files = fs
     .readdirSync(opts.data)
-    .filter((f) => /^ver_[A-Za-z0-9_-]+\.json$/.test(f))
+    .filter((f) => PAYLOAD.test(f))
     .sort();
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "census-08-"));
   try {
@@ -260,7 +249,8 @@ async function main() {
       const source = path.join(opts.data, "sources", version);
       const verified = verifySource(artifact, source);
       const dir = path.join(scratch, `app-${i}`);
-      const rebuilt = writeCapsule(ts, finalize, dir);
+      // A verified source is the converter's input; the rebuild then only reads the bundle's imports.
+      const rebuilt = writeCapsule(ts, finalize, verified ? null : dir);
       const { refusals: census, missing } = payloadCensus(ts, finalize);
       if (rebuilt.imageResponse) census.push(RULES.imageResponse);
       return { version, verified, input: verified ? source : dir, census, missing };

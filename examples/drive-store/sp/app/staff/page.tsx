@@ -1,5 +1,6 @@
 import { useFormState, type PageProps } from "spacepress/app";
 import { markShipped, processingOrders, restock } from "../../server";
+import { orderLines } from "../_lib/format";
 
 export const metadata = { title: "Staff", robots: { index: false, follow: false } };
 
@@ -26,7 +27,7 @@ export default async function Staff({ db }: PageProps) {
       <ul className="list">
         {orders.map((order) => (
           <li>
-            <span>Order {order.id} · {order.lines.map((line) => `${line.quantity} × ${line.name}`).join(", ")} · {order.total} {order.currency}</span>
+            <span>Order {order.id} · {orderLines(order.lines)} · {order.total} {order.currency}</span>
             <form action={markShipped} className="inline">
               <input type="hidden" name="order" value={order.id} />
               <button>Mark shipped</button>

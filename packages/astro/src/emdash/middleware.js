@@ -29,7 +29,8 @@ export async function onRequest(context, next) {
   return requestContext.run({ preview, month, reads: new Map() }, async () => {
     const response = await next();
     if (!preview) return response;
-    const out = new Response(await response.arrayBuffer(), { status: response.status, statusText: response.statusText, headers: response.headers });
+    // Streamed through; only the headers change.
+    const out = new Response(response.body, { status: response.status, statusText: response.statusText, headers: new Headers(response.headers) });
     out.headers.set("Cache-Control", "private, no-store");
     out.headers.set("X-Robots-Tag", "noindex");
     // The token is in the URL: don't send it on to other sites.

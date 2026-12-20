@@ -21,3 +21,8 @@ export function stockLabel(quantity: number | null, availability: string): strin
   if (availability !== "instock") return "Sold out";
   return quantity === null ? "In stock" : `${quantity} in stock`;
 }
+
+/** An order's lines as one phrase: "2 × WD Red Plus 4TB, 1 × Seagate Exos X16". */
+export function orderLines(lines: { quantity: number; name: string }[]): string {
+  return lines.map((line) => `${line.quantity} × ${line.name}`).join(", ");
+}

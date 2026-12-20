@@ -4,7 +4,8 @@
 import { fileView, diffView, mountEditor } from "./highlight.js";
 import { Editor } from "@pierre/diffs/edit";
 import { editedBlueprint, migrationInputs, playgroundUrl, runRequest } from "../lib/blueprint.ts";
-import { filePicker, getPlayIndex, loadCompiler, loadPlayExample, loadTrees } from "./compiler-shared.js";
+import { filePicker, loadCompiler, loadPlayExample, loadTrees } from "./compiler-shared.js";
+import { applyFixes, copyWithFeedback, el, inlineAnnotation, inlineMarks, openapiOf, showAnnotations, wireSplitDivider } from "./widgets-shared.js";
 
 const fileOptions = { themeType: "dark", overflow: "scroll" };
 
@@ -16,12 +17,6 @@ const describe = (file, existed) => {
   if (file.endsWith("openapi.json")) return "OpenAPI 3.1 specification of the app's REST API.";
   if (file.includes("/client/")) return "Generated typed TypeScript client for browsers and external frontends.";
   return "Generated from your TypeScript source. Rebuilds automatically as you edit.";
-};
-
-const el = (tag, props = {}, ...children) => {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children);
-  return node;
 };
 
 class Play extends HTMLElement {
@@ -76,7 +71,7 @@ class Play extends HTMLElement {
   }
 
   signature() {
-    return ["data-open", "data-picker", "data-share", "open", "picker", "share", "example", "file", "shared", "hint"]
+    return Play.observedAttributes
       .map((a) => `${a}=${this.hasAttribute(a) ? this.getAttribute(a) : "∅"}`)
       .join("&");
   }
@@ -109,7 +104,7 @@ class Play extends HTMLElement {
     this.say("loading", "Loading SpacePress Playground…");
     this.append(this.status);
 
-    this.index = getPlayIndex();
+    this.index = SP_PLAY_INDEX;
     const exampleNames = Object.keys(this.index.examples);
     const asked = this.hasFlag("picker") ? new URLSearchParams(location.search) : new URLSearchParams();
     const wanted = asked.get("example") ?? this.getAttribute("example");
@@ -239,7 +234,7 @@ class Play extends HTMLElement {
     divider.setAttribute("aria-orientation", "vertical");
     const panes = el("div", { className: "sp-panes" }, left.section, divider, right.section);
     this.panes = panes;
-    this.wireSplitDivider(panes, divider);
+    wireSplitDivider(panes, divider, 980);
     this.append(bar, this.status, this.sharedNote, this.problems, this.warningsEl, this.hintsEl, this.wordpress, panes);
   }
 
@@ -260,50 +255,12 @@ class Play extends HTMLElement {
     }
   }
 
-  wireSplitDivider(grid, handle) {
-    handle.ondblclick = () => grid.style.removeProperty("--split-left");
-    handle.onkeydown = (e) => {
-      if (window.innerWidth <= 980) return;
-      const cur = parseFloat(grid.style.getPropertyValue("--split-left")) || 50;
-      if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        grid.style.setProperty("--split-left", `${Math.max(25, cur - 5)}%`);
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        grid.style.setProperty("--split-left", `${Math.min(75, cur + 5)}%`);
-      } else if (e.key === "Home" || e.key === "End") {
-        e.preventDefault();
-        grid.style.removeProperty("--split-left");
-      }
-    };
-    handle.onpointerdown = (e) => {
-      if (e.button !== 0 || window.innerWidth <= 980) return;
-      e.preventDefault();
-      handle.setPointerCapture?.(e.pointerId);
-      handle.classList.add("is-dragging");
-      const rect = grid.getBoundingClientRect();
-      const onMove = (ev) => {
-        const pct = Math.max(25, Math.min(75, ((ev.clientX - rect.left) / rect.width) * 100));
-        grid.style.setProperty("--split-left", `${pct.toFixed(2)}%`);
-      };
-      const onUp = () => {
-        handle.classList.remove("is-dragging");
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
-      };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
-    };
-  }
-
   async compile(sources) {
     const { ledger } = this.currentExample.run;
     const { check, output: out } = await this.compiler.compile(runRequest(this.name, sources, ledger));
     if (!check.ok || !out) return { check, out: null, files: {} };
     const committed = migrationInputs(Object.entries(ledger.files));
-    const openapi = Object.entries(out.appPlugin).find(([file]) => file.endsWith("/sp/app/openapi.json"))?.[1];
+    const openapi = openapiOf(out);
     return { check, out, files: {
       "sp/app/schema.php": out.schemaPhp,
       "sp/app/functions.php": out.functionsPhp,
@@ -428,97 +385,23 @@ class Play extends HTMLElement {
     this.tree(this.sourceTree, this.currentExample.shown, this.source, edited.map((path) => ({ path, status: "modified" })), (path) => { this.source = path; this.showSource(); this.remember(); });
   }
 
-  renderInlineAnnotation(annotation) {
-    const item = annotation.metadata;
-    if (!item) return undefined;
-    const isWarn = item.severity === "warning";
-    const row = el("div", { className: `sp-inline-diag ${isWarn ? "is-warning" : "is-error"}` });
-    row.append(
-      el("span", { className: "sp-inline-diag-tag", textContent: isWarn ? item.rule : (item.code ?? "error") }),
-      el("span", { className: "sp-inline-diag-msg", textContent: item.message }),
-    );
-    if (item.help) {
-      row.append(el("span", { className: "sp-inline-diag-help", textContent: `— ${item.help}` }));
-    }
-    if (isWarn && item.warning) {
-      const fixBtn = el("button", { type: "button", className: "sp-sb-autofix", textContent: "Auto-fix" });
-      fixBtn.onclick = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.applyLintFixes([item.warning]);
-      };
-      row.append(fixBtn);
-    }
-    return row;
-  }
-
   applyInlineDiagnostics(diagnostics, lintWarnings) {
     const active = this.source;
-    const contents = this.files?.[active] ?? "";
-    const lineCount = contents.split("\n").length;
-    const clampLine = (n) => Math.max(1, Math.min(lineCount, n));
-
-    const markers = [];
-    const annotations = [];
-    const externalDiags = [];
-    const externalWarnings = [];
-
-    for (const d of diagnostics) {
-      if (!this.showSourceDiff && d.location && d.location.file === active) {
-        const startLine = clampLine(d.location.line);
-        const endLine = clampLine(d.location.endLine ?? d.location.line);
-        const startChar = Math.max(0, (d.location.column ?? 1) - 1);
-        const endChar = Math.max(startChar + 1, (d.location.endColumn ?? (d.location.column ?? 1) + 1) - 1);
-        markers.push({
-          severity: "error",
-          start: { line: startLine - 1, character: startChar },
-          end: { line: endLine - 1, character: endChar },
-          source: d.code,
-          message: d.help ? `${d.message}\n${d.help}` : d.message,
-        });
-        annotations.push({
-          lineNumber: startLine,
-          metadata: { severity: "error", code: d.code, message: d.message, help: d.help },
-        });
-      } else {
-        externalDiags.push(d);
-      }
-    }
-
-    for (const w of lintWarnings) {
-      if (!this.showSourceDiff && w.file === active) {
-        const line = clampLine(w.line);
-        const startChar = Math.max(0, (w.column ?? 1) - 1);
-        const endChar = startChar + (w.found?.length ?? 1);
-        markers.push({
-          severity: "warning",
-          start: { line: line - 1, character: startChar },
-          end: { line: line - 1, character: endChar },
-          source: w.rule,
-          message: w.message,
-        });
-        annotations.push({
-          lineNumber: line,
-          metadata: { severity: "warning", rule: w.rule, message: w.message, warning: w },
-        });
-      } else {
-        externalWarnings.push(w);
-      }
-    }
-
+    const here = (file) => !this.showSourceDiff && file === active;
+    const { markers, annotations, otherDiagnostics, otherWarnings } = inlineMarks({
+      diagnostics,
+      lintWarnings,
+      text: this.files?.[active] ?? "",
+      diagnosticHere: (d) => d.location && here(d.location.file),
+      warningHere: (w) => here(w.file),
+    });
     if (this.editor && !this.showSourceDiff) {
       try { this.editor.setMarkers(markers); } catch {}
     }
     if (this.sourceView && !this.showSourceDiff) {
-      const had = (this.activeAnnotationCount ?? 0) > 0;
-      const has = annotations.length > 0;
-      this.activeAnnotationCount = annotations.length;
-      if (has || had) {
-        this.sourceView.setLineAnnotations(annotations);
-        this.sourceView.rerender();
-      }
+      this.activeAnnotationCount = showAnnotations(this.sourceView, annotations, this.activeAnnotationCount ?? 0);
     }
-    return { externalDiags, externalWarnings };
+    return { externalDiags: otherDiagnostics, externalWarnings: otherWarnings };
   }
 
   showSource() {
@@ -537,7 +420,7 @@ class Play extends HTMLElement {
     this.sourceView = fileView({
       ...fileOptions,
       overflow: "wrap",
-      renderAnnotation: (annotation) => this.renderInlineAnnotation(annotation),
+      renderAnnotation: (annotation) => inlineAnnotation(annotation, (w) => this.applyLintFixes([w])),
     });
     const editor = new Editor("file", { onChange: ({ file }) => {
       if (this.editor !== editor || file.name !== this.source || this.files[file.name] === file.contents) return;
@@ -683,15 +566,7 @@ class Play extends HTMLElement {
     }
     let changed = false;
     for (const [file, list] of byFile.entries()) {
-      list.sort((a, b) => b.utf16Start - a.utf16Start);
-      let next = this.files[file];
-      let lastStart = Infinity;
-      for (const w of list) {
-        if (w.utf16End > lastStart) continue;
-        if (next.slice(w.utf16Start, w.utf16End) !== w.found) continue;
-        next = next.slice(0, w.utf16Start) + w.replacement + next.slice(w.utf16End);
-        lastStart = w.utf16Start;
-      }
+      const next = applyFixes(this.files[file], list);
       if (next !== this.files[file]) {
         this.files[file] = next;
         changed = true;
@@ -707,16 +582,7 @@ class Play extends HTMLElement {
   copyOutput() {
     const content = this.outputs[this.output];
     if (!content || !this.copyOutBtn) return;
-    navigator.clipboard?.writeText(content).then(() => {
-      this.copyOutBtn.dataset.origLabel ??= this.copyOutBtn.textContent;
-      clearTimeout(this.copyOutBtn._copyTimer);
-      this.copyOutBtn.textContent = "Copied";
-      this.copyOutBtn.classList.add("is-copied");
-      this.copyOutBtn._copyTimer = setTimeout(() => {
-        this.copyOutBtn.textContent = this.copyOutBtn.dataset.origLabel;
-        this.copyOutBtn.classList.remove("is-copied");
-      }, 1400);
-    }, () => {});
+    copyWithFeedback(this.copyOutBtn, content);
   }
 
   download() {

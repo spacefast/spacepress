@@ -5,6 +5,18 @@ import { withBlockApi } from "../../src/compiler/serialize.ts";
 import type { Diagnostic } from "../../src/diagnostics.ts";
 import type { BlockNode, ContentNode } from "../../src/nodes.ts";
 
+/** One turn of the event loop: enough for anything not blocked to have started. */
+export const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** A promise and the function that settles it. */
+export function gate(): { open: () => void; closed: Promise<void> } {
+  let open!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { open, closed };
+}
+
 export const here = path.dirname(fileURLToPath(import.meta.url));
 export const fixture = (name: string): string => path.join(here, "fixtures", name);
 

@@ -16,17 +16,23 @@ cleanup() {
 }
 trap cleanup EXIT
 cargo build --locked --workspace -q
-first="${CARGO_TARGET_DIR:-target}/debug/spacepress"
-migrator="${CARGO_TARGET_DIR:-target}/debug/spacepress-migrate"
-"$migrator" --from zero app migrate/tests/app-migrate/board --out "$work/app" --space spc_migrate_test > "$work/report.json"
-"$first" build "$work/app" --quiet >/dev/null
-"$wp/harness.sh" down >/dev/null
-"$wp/harness.sh" up --wp-content "$work/app/sp/dist/wp-content" --bare > "$work/bare.json"
-"$wp/harness.sh" compose cp "$here/seed.php" cli:/tmp/spacepress-app-migrate-seed.php >/dev/null 2>&1
-"$wp/harness.sh" wp eval-file /tmp/spacepress-app-migrate-seed.php > "$work/before.json"
-import_tables "$work/app" >/dev/null
-"$wp/harness.sh" up --wp-content "$work/app/sp/dist/wp-content" > "$work/harness.json"
-SP_WP_HARNESS="$work/harness.json" SP_APP_ADOPTION_BEFORE="$work/before.json" \
+# Convert a fixture into $work/<fixture> (extra migrator flags after the seed), build it, seed a bare
+# WordPress the way 0.8 left it (<seed>'s output in $work/<fixture>-seed.json), adopt the tables,
+# and boot the app; the harness receipt is $work/<fixture>-harness.json.
+seeded_lane() {
+  local name="$1" seed="$2"
+  shift 2
+  "$migrator" --from zero app "migrate/tests/app-migrate/$name" --out "$work/$name" --space spc_migrate_test "$@" > "$work/$name-report.json"
+  "$first" build "$work/$name" --quiet >/dev/null
+  "$wp/harness.sh" down >/dev/null
+  "$wp/harness.sh" up --wp-content "$work/$name/sp/dist/wp-content" --bare > "$work/$name-bare.json"
+  compose cp "$here/$seed" "cli:/tmp/spacepress-app-migrate-$seed" >/dev/null 2>&1
+  "$wp/harness.sh" wp eval-file "/tmp/spacepress-app-migrate-$seed" > "$work/$name-seed.json"
+  import_tables "$work/$name" >/dev/null
+  "$wp/harness.sh" up --wp-content "$work/$name/sp/dist/wp-content" > "$work/$name-harness.json"
+}
+seeded_lane board seed.php
+SP_WP_HARNESS="$work/board-harness.json" SP_APP_ADOPTION_BEFORE="$work/board-seed.json" \
   node --test "$here/adoption.test.ts"
 "$wp/harness.sh" compose cp "$here/storage.php" cli:/tmp/spacepress-app-migrate-storage.php >/dev/null 2>&1
 "$wp/harness.sh" wp eval-file /tmp/spacepress-app-migrate-storage.php
@@ -49,24 +55,10 @@ sed 's/\.unique()//' "$here/indexes.config.ts" > "$work/indexes/spacepress.confi
 "$wp/harness.sh" up --wp-content "$work/content/sp/dist/wp-content" > "$work/content-harness.json"
 SP_WP_HARNESS="$work/content-harness.json" node --test "$here/identity.test.ts"
 # Paginated reads over retained rows, walked page by page through the migrated actions.
-"$migrator" --from zero app migrate/tests/app-migrate/feed --out "$work/feed" --space spc_migrate_test > "$work/feed-report.json"
-"$first" build "$work/feed" --quiet >/dev/null
-"$wp/harness.sh" down >/dev/null
-"$wp/harness.sh" up --wp-content "$work/feed/sp/dist/wp-content" --bare > "$work/feed-bare.json"
-"$wp/harness.sh" compose cp "$here/feed-seed.php" cli:/tmp/spacepress-app-migrate-feed-seed.php >/dev/null 2>&1
-"$wp/harness.sh" wp eval-file /tmp/spacepress-app-migrate-feed-seed.php >/dev/null
-import_tables "$work/feed" >/dev/null
-"$wp/harness.sh" up --wp-content "$work/feed/sp/dist/wp-content" > "$work/feed-harness.json"
+seeded_lane feed feed-seed.php
 SP_WP_HARNESS="$work/feed-harness.json" node --test "$here/feed.test.ts"
 # 0.8 endpoints served as v2 routes at their original paths, over retained rows.
-"$migrator" --from zero app migrate/tests/app-migrate/endpoints --out "$work/endpoints" --space spc_migrate_test --users > "$work/endpoints-report.json"
-"$first" build "$work/endpoints" --quiet >/dev/null
-"$wp/harness.sh" down >/dev/null
-"$wp/harness.sh" up --wp-content "$work/endpoints/sp/dist/wp-content" --bare > "$work/endpoints-bare.json"
-"$wp/harness.sh" compose cp "$here/endpoints-seed.php" cli:/tmp/spacepress-app-migrate-endpoints-seed.php >/dev/null 2>&1
-"$wp/harness.sh" wp eval-file /tmp/spacepress-app-migrate-endpoints-seed.php >/dev/null
-import_tables "$work/endpoints" >/dev/null
-"$wp/harness.sh" up --wp-content "$work/endpoints/sp/dist/wp-content" > "$work/endpoints-harness.json"
+seeded_lane endpoints endpoints-seed.php --users
 "$wp/harness.sh" wp config set LEGACY_BANNER "from wp-config" >/dev/null
 SP_WP_HARNESS="$work/endpoints-harness.json" node --test "$here/endpoints.test.ts"
 # Converted static pages, published through the hosted path: capture with `spacepress sources`, delete
@@ -94,13 +86,6 @@ SP_WP_HARNESS="$work/site-harness.json" node --test "$here/site.test.ts"
 "$wp/harness.sh" wp config set WEBHOOK_SECRET "  lane-secret  " --type=constant >/dev/null
 SP_WP_HARNESS="$work/crypto-harness.json" node --test "$here/crypto.test.ts"
 # ctx.email.send through the migrated app: queued with the write, sent after commit.
-"$migrator" --from zero app migrate/tests/app-migrate/email --out "$work/email" --space spc_migrate_test > "$work/email-report.json"
-"$first" build "$work/email" --quiet >/dev/null
-"$wp/harness.sh" down >/dev/null
-"$wp/harness.sh" up --wp-content "$work/email/sp/dist/wp-content" --bare > "$work/email-bare.json"
-"$wp/harness.sh" compose cp "$here/email-seed.php" cli:/tmp/spacepress-app-migrate-email-seed.php >/dev/null 2>&1
-"$wp/harness.sh" wp eval-file /tmp/spacepress-app-migrate-email-seed.php >/dev/null
-import_tables "$work/email" >/dev/null
-"$wp/harness.sh" up --wp-content "$work/email/sp/dist/wp-content" > "$work/email-harness.json"
+seeded_lane email email-seed.php
 SP_WP_HARNESS="$work/email-harness.json" SP_SIGNUPS_HASH="$(python3 -c 'import hashlib; print(hashlib.sha256(b"spc_migrate_test\0signups").hexdigest()[:20])')" \
   node --test "$here/email.test.ts"

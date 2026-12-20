@@ -1,9 +1,10 @@
-import { get_post, get_userdata, home_url, is_user_logged_in, wp_login_url } from "spacepress/server/wp";
+import { get_userdata, home_url, is_user_logged_in, wp_login_url } from "spacepress/server/wp";
 import type { PageProps } from "./$types";
 import { Comments, Content, Link, notFound } from "spacepress/app";
 import { ChecklistEditor } from "../../../components/ChecklistEditor";
+import { ReadOnlyCheck, ReadOnlyChecklist } from "../../../components/ReadOnly";
 import { TaskCheckButton } from "../../../components/TaskCheckButton";
-import { checklistProgress, decodeWpText, userInitials } from "../../../lib/todo";
+import { checklistProgress, commentCountFor, decodeWpText, userInitials } from "../../../lib/todo";
 import { completeAndStopRecurring, snoozeTask } from "../../../server";
 
 export const metadata = async ({ params, db }: PageProps) => {
@@ -19,16 +20,16 @@ export default async function TaskDetailPage({ params, db }: PageProps) {
 
   const signedIn = is_user_logged_in();
   const loginHref = wp_login_url(home_url(`/tasks/${item.slug}`));
-  const allBuckets = await db.system.buckets.list({ orderBy: { sortOrder: "asc" }, limit: 200 });
-  const assignedBuckets = allBuckets.filter((b) => item.bucketIds.includes(b.id));
+  const assignedBuckets = item.bucketIds.length > 0
+    ? await db.system.buckets.list({ where: { id: { in: item.bucketIds } }, orderBy: { sortOrder: "asc" }, limit: 200 })
+    : [];
   const blocker = item.blockedBy ? await db.tasks.get(item.blockedBy) : null;
   const blocking = await db.tasks.list({
     where: { blockedBy: item.id, completedAt: { isNull: true } },
     limit: 50,
   });
   const assignee = item.assigneeId ? get_userdata(item.assigneeId) : false;
-  const wpPost = get_post(item.id);
-  const commentCount = wpPost ? Number.parseInt(wpPost.comment_count, 10) || 0 : 0;
+  const commentCount = commentCountFor(item.id);
   const checklistItems = (item.checklist ?? []).map((entry, index) => ({
     index,
     label: entry.label,
@@ -60,12 +61,7 @@ export default async function TaskDetailPage({ params, db }: PageProps) {
               label={item.completedAt ? `Reopen ${item.title}` : `Complete ${item.title}`}
             />
           ) : (
-            <span
-              className={item.completedAt !== null ? "todo-check todo-check--done todo-check--readonly" : "todo-check todo-check--readonly"}
-              aria-hidden="true"
-            >
-              {item.completedAt !== null ? <span className="todo-check__mark">✓</span> : null}
-            </span>
+            <ReadOnlyCheck done={item.completedAt !== null} />
           )}
           <h1 className="todo-header__title">{decodeWpText(item.title)}</h1>
         </div>
@@ -157,27 +153,7 @@ export default async function TaskDetailPage({ params, db }: PageProps) {
       {signedIn ? (
         <ChecklistEditor taskId={item.id} initialItems={checklistItems} />
       ) : checklistItems.length > 0 ? (
-        <section className="inspector__card checklist-card" aria-label="Subtask checklist">
-          <div className="checklist-card__head">
-            <span className="inspector__label">Checklist</span>
-            <span className="checklist-card__count">
-              {progress.done}/{progress.total}
-            </span>
-          </div>
-          <ul className="checklist-list">
-            {checklistItems.map((entry) => (
-              <li key={entry.index} className={entry.done ? "checklist-item checklist-item--done" : "checklist-item"}>
-                <span
-                  className={entry.done ? "todo-check todo-check--sm todo-check--done todo-check--readonly" : "todo-check todo-check--sm todo-check--readonly"}
-                  aria-hidden="true"
-                >
-                  <span className="todo-check__mark">{entry.done ? "✓" : ""}</span>
-                </span>
-                <span className="checklist-item__label">{entry.label}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
+        <ReadOnlyChecklist items={checklistItems} done={progress.done} />
       ) : null}
 
       <section className="inspector__comments" aria-label="Task notes and history">

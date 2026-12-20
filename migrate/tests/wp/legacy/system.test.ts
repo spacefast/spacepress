@@ -6,20 +6,16 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { importArgs } from "../env.ts";
+import { api, copyOriginalUploads, harness, harnessPath, importArgs, wp } from "../env.ts";
 import { repo, first } from "../../../../tests/system/project.ts";
 
 const legacy = dirname(fileURLToPath(import.meta.url));
 const site = JSON.parse(readFileSync(join(legacy, "site.json"), "utf8"));
 const ids: { media: number[]; apollo: number; gemini: number; scheduled: number; parent: number; child: number; trashed: number } = site.ids;
-const receipt: { url: string; users: Record<"admin" | "editor", { appPassword: string }> } = JSON.parse(readFileSync(process.env.SP_WP_HARNESS!, "utf8"));
 const wpContent = process.env.SP_WP_CONTENT!;
-const harness = join(repo, "tests/wp/harness.sh");
 const project = join(dirname(wpContent), "legacy-app");
-const api = `${receipt.url}/wp-json/spacepress/v1`;
-const wp = (...args: string[]) => execFileSync(harness, ["wp", ...args], { encoding: "utf8" }).trim();
 const migrate = (...flags: string[]) => {
-  const r = spawnSync(harness, ["wp", ...importArgs("content", ["-"], flags.length === 0 ? ["--apply"] : flags)], { input: readFileSync(join(legacy, "content-model.php")), encoding: "utf8" });
+  const r = spawnSync(harnessPath, ["wp", ...importArgs("content", ["-"], flags.length === 0 ? ["--apply"] : flags)], { input: readFileSync(join(legacy, "content-model.php")), encoding: "utf8" });
   return { code: r.status, out: JSON.parse(r.stdout) };
 };
 
@@ -42,7 +38,7 @@ before(async () => {
   for (const name of readdirSync(built).filter((n) => !n.endsWith(".zip"))) cpSync(join(built, name), join(wpContent, "plugins", name), { recursive: true });
   wp("plugin", "activate", "secure-custom-fields", "action-scheduler", "mcp-adapter", "two-factor", "spacepress-runtime", "spacepress-identity", "spacepress-app-legacy");
   const mod = await import(pathToFileURL(join(project, "sp/_generated/client/index.ts")).href);
-  const basic = (role: "editor") => ({ Authorization: "Basic " + btoa(`${role}:${receipt.users[role].appPassword}`) });
+  const basic = (role: "editor") => ({ Authorization: "Basic " + btoa(`${role}:${harness.users[role].appPassword}`) });
   client = (role) => mod.createClient({ url: api, headers: role === "anonymous" ? {} : basic(role) });
 });
 
@@ -55,10 +51,7 @@ test("an original Zero site moves onto the new app in place, the documented way"
   // Step 3½: the original Space kept its uploads in private storage; until they're copied, the run refuses.
   const early = migrate("--dry-run");
   assert.deepEqual([early.code, early.out.error.code, early.out.error.pointer], [1, "invalid_input", `/records/${ids.apollo}/cover`]);
-  wp("eval", `$src = ${JSON.stringify(site.storage)}; $dst = wp_upload_dir()['basedir'];
-    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($src, FilesystemIterator::SKIP_DOTS)) as $f) {
-      $to = $dst . substr($f->getPathname(), strlen($src)); wp_mkdir_p(dirname($to)); copy($f->getPathname(), $to);
-    }`);
+  copyOriginalUploads(site.storage);
 
   // Step 4: the dry run reports every record and writes nothing.
   const dry = migrate("--dry-run");
@@ -77,7 +70,7 @@ test("an original Zero site moves onto the new app in place, the documented way"
   ]);
   const apollo = await anon.projects.get(ids.apollo, { with: { cover: true } });
   assert.deepEqual([apollo.budget, apollo.active, apollo.stage, apollo.tags, apollo.gallery], [25, true, "live", ["red", "blue"], ids.media]);
-  const served = await fetch(new URL(apollo.cover.url, receipt.url));
+  const served = await fetch(new URL(apollo.cover.url, harness.url));
   assert.deepEqual(Buffer.from(await served.arrayBuffer()), Buffer.from(site.files[String(ids.media[0])], "base64"), "WordPress serves the original upload");
   assert.deepEqual((await anon.projects.list()).map((p) => p.id), [ids.apollo], "readers see what the original app published, and only that");
   const tasks = await editor.tasks.list({ orderBy: { id: "asc" }, with: { projectId: true, parentId: true } });

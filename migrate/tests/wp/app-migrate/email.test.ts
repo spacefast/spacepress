@@ -1,13 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { api, wp } from "../env.ts";
-
-async function call(name: string, input: object): Promise<{ status: number; body: { data?: unknown } }> {
-  const response = await fetch(`${api}/actions/${name}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-  });
-  return { status: response.status, body: await response.json() };
-}
+import { postAction as call, wp } from "../env.ts";
 const captured = (to: string): string | null => {
   const out = wp("eval", `$f = WP_CONTENT_DIR . '/spacepress-test-mail/' . sanitize_file_name(${JSON.stringify(to)}) . '.txt'; echo is_file($f) ? file_get_contents($f) : '__none__';`);
   return out === "__none__" ? null : out;

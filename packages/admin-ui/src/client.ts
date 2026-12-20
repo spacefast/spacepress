@@ -1,7 +1,9 @@
 import {
   allowed,
   decodeHtmlEntities,
+  hasSystemAuthor,
   isAuthorId,
+  isRoleRule,
   isRow,
   map,
   object,
@@ -93,6 +95,20 @@ function headerValue(headers: Record<string, string>, name: string): string | un
     if (key.toLowerCase() === lower) return value;
   }
   return undefined;
+}
+
+/** SpacePress status names that WordPress core spells differently. */
+const WP_STATUS = new Map([["published", "publish"], ["scheduled", "future"]]);
+const SP_STATUS = new Map([...WP_STATUS].map(([sp, wp]) => [wp, sp]));
+
+/** A SpacePress status as WordPress core names it (`published` → `publish`). */
+function toWpStatus(status: string): string {
+  return WP_STATUS.get(status) ?? status;
+}
+
+/** A WordPress core status as SpacePress names it (`publish` → `published`). */
+function fromWpStatus(status: string): string {
+  return SP_STATUS.get(status) ?? status;
 }
 
 export type ListOptions = {
@@ -189,6 +205,11 @@ export class SpacepressAdminClient {
     return isAuthorId(id) ? id : undefined;
   }
 
+  /** Whether a native list may ask core for every status, not just the published ones. */
+  canListAllStatuses(c: Collection): boolean {
+    return allowed(c.access.update, this.role) && allowed("author", this.role);
+  }
+
   canCreate(c: Collection): boolean {
     return allowed(c.access.create, this.role) ||
       (c.access.create === "contributor" && this.contributorId(c) !== undefined);
@@ -230,9 +251,8 @@ export class SpacepressAdminClient {
   /** Resolve the viewer's live SpacePress role via `GET <apiPrefix>/me` if needed. */
   async resolveRole(): Promise<string> {
     if (this.rolePromise) return this.rolePromise;
-    this.rolePromise = this.requestJson({ path: `${this.apiPrefix}/me` })
-      .then((payload) => {
-        const me = object(unwrapEnvelope(payload));
+    this.rolePromise = this.requestRow({ path: `${this.apiPrefix}/me` })
+      .then((me) => {
         const resolved = text(me.role);
         if (resolved) this.currentRole = resolved;
         this.contributions = isRow(me.contributions) ? me.contributions : {};
@@ -253,6 +273,11 @@ export class SpacepressAdminClient {
   async requestJson(request: AdminRequest): Promise<unknown> {
     const res = await this.requestRaw(request);
     return res.body;
+  }
+
+  /** A request whose answer is one object, with or without a `{ data }` envelope. */
+  private async requestRow(request: AdminRequest): Promise<Row> {
+    return object(unwrapEnvelope(await this.requestJson(request)));
   }
 
   schema(options?: { force?: boolean }): Promise<Schema> {
@@ -281,13 +306,14 @@ export class SpacepressAdminClient {
   fromNative(c: Collection, value: unknown): Row {
     const terms = this.nativeConfig(c.name)?.terms ?? {};
     const r = object(value);
+    const coreFields = new Set([c.title, c.content, c.slug, c.excerpt, "status", "publishedAt"]);
     const result: Row = Object.fromEntries(
       Object.entries(map(r.meta ?? {})).filter(
         ([key]) =>
           key in c.columns &&
           !(key in terms) &&
           key !== c.primaryKey &&
-          ![c.title, c.content, c.slug, c.excerpt, "status", "publishedAt"].includes(key),
+          !coreFields.has(key),
       ),
     );
     for (const [column, key] of Object.entries(terms)) {
@@ -316,7 +342,7 @@ export class SpacepressAdminClient {
     core("excerpt", c.excerpt, true);
     core("status", "status");
     core("date_gmt", "publishedAt");
-    if (c.columns.author?.system && c.columns.author.generated) {
+    if (hasSystemAuthor(c)) {
       result.author = r.author ?? null;
     }
     if (typeof r.modified_gmt === "string" && r.modified_gmt) {
@@ -325,8 +351,7 @@ export class SpacepressAdminClient {
     if (!("_link" in c.columns) && typeof r.link === "string" && r.link) {
       result._link = r.link;
     }
-    if (result.status === "publish") result.status = "published";
-    if (result.status === "future") result.status = "scheduled";
+    if (typeof result.status === "string") result.status = fromWpStatus(result.status);
     return result;
   }
 
@@ -381,9 +406,8 @@ export class SpacepressAdminClient {
       else if (key === c.content) result.content = v;
       else if (key === c.slug) result.slug = v;
       else if (key === c.excerpt) result.excerpt = v;
-      else if (key === "status") {
-        result.status = v === "published" ? "publish" : v === "scheduled" ? "future" : v;
-      } else if (key === "publishedAt") result.date_gmt = v;
+      else if (key === "status") result.status = typeof v === "string" ? toWpStatus(v) : v;
+      else if (key === "publishedAt") result.date_gmt = v;
       else meta[key] = v;
     }
     if (Object.keys(meta).length) result.meta = meta;
@@ -406,8 +430,7 @@ export class SpacepressAdminClient {
         rule === true ||
         rule === "anyone" ||
         (rule === "authenticated" && role !== "guest") ||
-        (typeof rule === "string" &&
-          ["guest", "subscriber", "author", "editor", "admin", "contributor"].includes(rule))) &&
+        isRoleRule(rule)) &&
       allowed(rule, role);
     const isPostCollection =
       Boolean(this.nativeConfig(c.name)) ||
@@ -446,18 +469,12 @@ export class SpacepressAdminClient {
     if (isNative) {
       q.set("context", "view");
       if (author !== undefined) q.set("author", String(author));
-      const wpStatus = (s: string) =>
-        s === "published" ? "publish" : s === "scheduled" ? "future" : s;
       if (filter) {
-        q.set("status", wpStatus(filter));
+        q.set("status", toWpStatus(filter));
       } else if (author !== undefined) {
         q.set("status", statuses.join(","));
-      } else if (
-        statuses.length &&
-        allowed(c.access.update, this.currentRole) &&
-        ["author", "editor", "admin"].includes(this.currentRole)
-      ) {
-        q.set("status", statuses.map(wpStatus).join(","));
+      } else if (statuses.length && this.canListAllStatuses(c)) {
+        q.set("status", statuses.map(toWpStatus).join(","));
       }
       q.set("per_page", String(opts.perPage));
       q.set("page", String(opts.page));
@@ -516,15 +533,9 @@ export class SpacepressAdminClient {
       ? headerValue(result.headers, "X-SpacePress-Proposals")?.split(",").map(Number)
       : envelope?.proposalIds;
     const totalHeader = headerValue(result.headers, "X-WP-Total");
-    const envelopeTotal =
-      envelope && typeof envelope.total === "number" && Number.isFinite(envelope.total)
-        ? envelope.total
-        : undefined;
     const total = isNative
-      ? totalHeader !== undefined
-        ? Number(totalHeader)
-        : undefined
-      : envelopeTotal;
+      ? (totalHeader === undefined ? undefined : Number(totalHeader))
+      : envelope?.total;
     return {
       hasMore: Boolean(cursor) || rows.length > opts.perPage,
       ...(Array.isArray(review) ? { proposalIds: review.filter(isAuthorId) } : {}),
@@ -564,20 +575,24 @@ export class SpacepressAdminClient {
     return record(this.fromNative(c, value));
   }
 
+  /** `<apiPrefix>/<name>`: a collection's or a global's facade route. */
+  private namedPath(name: string): string {
+    return `${this.apiPrefix}/${encodeURIComponent(name)}`;
+  }
+
   private facadePath(c: Collection, id?: string): string {
-    const base = `${this.apiPrefix}/${encodeURIComponent(c.name)}`;
+    const base = this.namedPath(c.name);
     return id ? `${base}/${encodeURIComponent(id)}` : base;
   }
 
-  private proposalRow(payload: unknown): Row {
-    const staged = object(unwrapEnvelope(payload));
+  private proposalRow(staged: Row): Row {
     if (!isRow(staged.row) || !text(staged._rev)) throw new Error("Missing proposal revision.");
     return { ...staged.row, _rev: staged._rev };
   }
 
   async proposal(c: Collection, id: string, signal?: AbortSignal): Promise<Row | null> {
     try {
-      return this.proposalRow(await this.requestJson({ path: this.facadePath(c, id) + "/staged", signal }));
+      return this.proposalRow(await this.requestRow({ path: this.facadePath(c, id) + "/staged", signal }));
     } catch (error) {
       if (error instanceof AdminApiError && error.status === 404) return null;
       throw error;
@@ -586,7 +601,7 @@ export class SpacepressAdminClient {
 
   async propose(c: Collection, id: string, changes: Row): Promise<Row> {
     if (!text(changes._rev)) throw new Error("Reload this record before proposing changes.");
-    return this.proposalRow(await this.requestJson({
+    return this.proposalRow(await this.requestRow({
       path: this.facadePath(c, id) + "/staged",
       method: "PATCH",
       body: changes,
@@ -594,9 +609,9 @@ export class SpacepressAdminClient {
   }
 
   async compareProposal(c: Collection, id: string, signal?: AbortSignal) {
-    const data = object(unwrapEnvelope(await this.requestJson({
+    const data = await this.requestRow({
       path: this.facadePath(c, id) + "/staged/compare", signal,
-    })));
+    });
     if (data.proposal !== true || !Array.isArray(data.changes) || typeof data._rev !== "string" || !data._rev) {
       throw new Error("This suggestion is no longer waiting for review.");
     }
@@ -638,20 +653,12 @@ export class SpacepressAdminClient {
     });
   }
 
-  async readGlobal(name: string): Promise<Row> {
-    const payload = await this.requestJson({
-      path: `${this.apiPrefix}/${encodeURIComponent(name)}`,
-    });
-    return object(unwrapEnvelope(payload));
+  readGlobal(name: string): Promise<Row> {
+    return this.requestRow({ path: this.namedPath(name) });
   }
 
-  async saveGlobal(name: string, changes: Row): Promise<Row> {
-    const payload = await this.requestJson({
-      path: `${this.apiPrefix}/${encodeURIComponent(name)}`,
-      method: "PATCH",
-      body: changes,
-    });
-    return object(unwrapEnvelope(payload));
+  saveGlobal(name: string, changes: Row): Promise<Row> {
+    return this.requestRow({ path: this.namedPath(name), method: "PATCH", body: changes });
   }
 
   async searchMedia(search: string, signal?: AbortSignal): Promise<Array<{ value: string; label: string }>> {
@@ -671,22 +678,20 @@ export class SpacepressAdminClient {
     });
   }
 
-  async getFile(bucket: string, id: string | number): Promise<Row> {
-    const payload = await this.requestJson({
+  getFile(bucket: string, id: string | number): Promise<Row> {
+    return this.requestRow({
       path: `${this.apiPrefix}/files/${encodeURIComponent(bucket)}/${encodeURIComponent(String(id))}`,
     });
-    return object(unwrapEnvelope(payload));
   }
 
-  async uploadFile(bucket: string, file: File): Promise<Row> {
+  uploadFile(bucket: string, file: File): Promise<Row> {
     const formData = new FormData();
     formData.append("file", file);
-    const payload = await this.requestJson({
+    return this.requestRow({
       path: `${this.apiPrefix}/files/${encodeURIComponent(bucket)}`,
       method: "POST",
       formData,
     });
-    return object(unwrapEnvelope(payload));
   }
 }
 
@@ -734,6 +739,15 @@ export type ApiFetchLike = (options: {
  * Routes under `apiPrefix` (default `/spacepress/v1`) are sent to `apiBaseUrl` via `url`
  * so `api-fetch` preserves nonce/cookie middleware for custom namespaces.
  */
+/** A Response's headers as a plain record (anything with `forEach`, so test doubles work too). */
+function headerRecord(headers: { forEach(cb: (value: string, key: string) => void): void }) {
+  const record: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    record[key] = value;
+  });
+  return record;
+}
+
 export function createApiFetchTransport(
   apiFetchFn: ApiFetchLike,
   options: { apiBaseUrl: string; apiPrefix?: string },
@@ -759,22 +773,14 @@ export function createApiFetchTransport(
       try {
         const raw = await apiFetchFn(fetchOptions);
         if (typeof Response !== "undefined" && raw instanceof Response) {
-          const headers: Record<string, string> = {};
-          raw.headers.forEach((value, key) => {
-            headers[key] = value;
-          });
           const body = raw.status === 204 ? null : await raw.json().catch(() => null);
-          return { status: raw.status, headers, body };
+          return { status: raw.status, headers: headerRecord(raw.headers), body };
         }
         return { status: 200, headers: {}, body: raw };
       } catch (error: unknown) {
         if (typeof Response !== "undefined" && error instanceof Response) {
-          const headers: Record<string, string> = {};
-          error.headers.forEach((value, key) => {
-            headers[key] = value;
-          });
           const body = await error.json().catch(() => ({ message: error.statusText || "Request failed." }));
-          return { status: error.status, headers, body };
+          return { status: error.status, headers: headerRecord(error.headers), body };
         }
         if (isRow(error)) {
           const data = isRow(error.data) ? error.data : {};

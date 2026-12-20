@@ -35,12 +35,13 @@ use SpacePress\Wp\WpUserStore;
  */
 final class Users {
 
-	private const APP_USER_META = '_spacefast_app_user';
 	/** Stamped on a moved user so a second run skips it. */
 	public const MIGRATED_META = '_zero_legacy_member';
-	/** spacepress-identity statuses an original account may carry over (Accounts, Privacy), least to most restrictive. */
-	private const STATUSES = array( 'active', 'suspended', 'deletion_requested' );
-	/** Restriction order, so a carried-over status never weakens one spacepress-identity already holds. */
+	/**
+	 * spacepress-identity statuses (Accounts, Privacy) in restriction order, so a carried-over status
+	 * never weakens one spacepress-identity already holds. An original account may carry over any but
+	 * `deleted` (skipped: nothing to restore).
+	 */
 	private const RESTRICTION = array(
 		'active'             => 0,
 		'suspended'          => 1,
@@ -69,7 +70,7 @@ final class Users {
 			throw Model::refuse( '', 'spacepress-identity is not active; activate it first, so carried-over account status is enforced' );
 		}
 		foreach ( array( $original . 'accounts', $identity . 'accounts' ) as $table ) {
-			if ( $this->db->run( 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', array( $table ) ) === array() ) {
+			if ( ! $this->db->hasTable( $table, true ) ) {
 				throw Model::refuse(
 					'',
 					$table === $original . 'accounts'
@@ -86,10 +87,11 @@ final class Users {
 			. " LEFT JOIN `{$original}emails` e ON e.id = a.primary_email_id AND e.wp_user_id = u.ID"
 			. " WHERE NOT EXISTS (SELECT 1 FROM `{$w->usermeta}` d WHERE d.user_id = u.ID AND d.meta_key = ?)"
 			. ' ORDER BY u.ID',
-			array( self::APP_USER_META, $space, self::MIGRATED_META ),
+			array( Model::APP_USER_META, $space, self::MIGRATED_META ),
 		);
 		$users   = array();
 		$skipped = array();
+		$roles   = $this->roles( array_map( 'intval', array_column( $rows, 'ID' ) ) );
 		foreach ( $rows as $row ) {
 			$id = (int) $row['ID'];
 			$at = "/users/$id";
@@ -102,7 +104,7 @@ final class Users {
 				continue;
 			}
 			$status = $row['status'] ?? 'active';
-			if ( ! in_array( $status, self::STATUSES, true ) ) {
+			if ( ! isset( self::RESTRICTION[ $status ] ) ) {
 				throw HttpError::invalidInput( "app user $id has account status '$status'", "$at/status" );
 			}
 			$email = (string) ( $row['email'] ?? '' );
@@ -114,13 +116,14 @@ final class Users {
 				'created'  => (int) ( $row['created_at'] ?? 0 ),
 				'email'    => $email,
 				'verified' => (int) $row['verified_at'],
-				'values'   => self::member( $spec, $id, $email, (string) $row['display_name'], $this->role( $id ), $at ),
+				'values'   => self::member( $spec, $id, $email, (string) $row['display_name'], $roles[ $id ] ?? 'subscriber', $at ),
 			);
 		}
 		// Each user is checked against the site as it stands, earlier moves included, then written.
 		// A dry run writes too: Module rolls its transaction back, so it refuses what a real run would.
+		$unique = array( 'email' => true ) + array_filter( array_map( static fn ( $d ) => $d['unique'] ?? false, $spec['columns'] ) );
 		foreach ( $users as $id => $user ) {
-			$this->checkUnique( $spec, $id, $user );
+			$this->checkUnique( $spec, $unique, $id, $user );
 			$this->write( $spec, $id, $user, $identity );
 		}
 
@@ -195,12 +198,22 @@ final class Users {
 		return $out;
 	}
 
-	/** The ladder role WpUserStore reads for this user (`sp_role`, kept by lane E; subscriber until set). */
-	private function role( int $id ): string {
-		$w = $this->db->wpdb();
-		$r = $this->db->run( "SELECT meta_value FROM `{$w->usermeta}` WHERE user_id = ? AND meta_key = ?", array( $id, WpUserStore::ROLE_META ) );
+	/**
+	 * The ladder role WpUserStore reads for each user (`sp_role`, kept by lane E; subscriber until set).
+	 *
+	 * @param list<int> $ids
+	 * @return array<int, string> user id → role, for users that have one (their first row)
+	 */
+	private function roles( array $ids ): array {
+		$w   = $this->db->wpdb();
+		$out = array();
+		foreach ( array_chunk( $ids, 1000 ) as $chunk ) {
+			foreach ( $this->db->run( "SELECT user_id, meta_value FROM `{$w->usermeta}` WHERE meta_key = ? AND user_id IN (" . Model::marks( $chunk ) . ') ORDER BY umeta_id', array( WpUserStore::ROLE_META, ...$chunk ) ) as $r ) {
+				$out[ (int) $r['user_id'] ] ??= (string) $r['meta_value'];
+			}
+		}
 
-		return (string) ( $r[0]['meta_value'] ?? 'subscriber' );
+		return $out;
 	}
 
 	/**
@@ -209,15 +222,15 @@ final class Users {
 	 * column's collation, so `InviteA` meets `invitea`), with locking reads like WpUserStore's
 	 * own checks: until this transaction commits, no other writer can take the value.
 	 */
-	private function checkUnique( array $spec, int $id, array $user ): void {
+	private function checkUnique( array $spec, array $unique, int $id, array $user ): void {
 		$w = $this->db->wpdb();
-		foreach ( array( 'email' => true ) + array_filter( array_map( static fn ( $d ) => $d['unique'] ?? false, $spec['columns'] ) ) as $col => $_ ) {
+		foreach ( $unique as $col => $_ ) {
 			$col    = (string) $col;
 			$stored = $user['values'][ $col ] ?? null;
 			if ( $col === $spec['primaryKey'] || null === $stored ) {
 				continue;
 			}
-			$key = in_array( $col, array( 'email', 'name' ), true ) ? (string) $stored : (string) maybe_serialize( WpUserStore::metaForm( $spec['columns'][ $col ], $stored ) );
+			$key = in_array( $col, array( 'email', 'name' ), true ) ? (string) $stored : self::metaValue( $spec['columns'][ $col ], $stored );
 			$ptr = "/users/$id" . HttpError::seg( $col );
 			$hit = match ( $col ) {
 				'email' => $this->db->run( "SELECT ID FROM `{$w->users}` WHERE user_email = ? AND ID <> ? LIMIT 1 FOR UPDATE", array( $key, $id ) ),
@@ -247,28 +260,34 @@ final class Users {
 			throw new HttpError( 409, 'conflict', "app user $id was erased by spacepress-identity during the migration; run it again", "/users/$id" );
 		}
 		$status = null !== $current && ( self::RESTRICTION[ $current ] ?? 0 ) > self::RESTRICTION[ $user['status'] ] ? $current : $user['status'];
-		// WordPress keeps users and their meta in the object cache; a rollback must drop them.
-		$this->db->onRollback(
-			static function () use ( $id ): void {
-				clean_user_cache( $id );
-				wp_cache_delete( $id, 'user_meta' );
-			}
-		);
+		// WordPress keeps users and their meta in the object cache; a rollback or commit must drop them.
+		$forget = static function () use ( $id ): void {
+			clean_user_cache( $id );
+			wp_cache_delete( $id, 'user_meta' );
+		};
+		$this->db->onRollback( $forget );
 		$this->db->run( "UPDATE `{$w->users}` SET user_email = ? WHERE ID = ?", array( $user['email'], $id ) );
 		clean_user_cache( $id ); // later reads in this transaction see the new row
 		if ( isset( $user['values']['name'] ) ) {
 			$this->db->run( "UPDATE `{$w->users}` SET display_name = ? WHERE ID = ?", array( (string) $user['values']['name'], $id ) );
 		}
+		// The member's own columns replace whatever usermeta they had: one delete, one insert.
+		$keys = array();
+		$rows = array();
 		foreach ( $user['values'] as $col => $stored ) {
 			if ( in_array( $col, array( 'email', 'name' ), true ) ) {
 				continue;
 			}
-			$this->db->run( "DELETE FROM `{$w->usermeta}` WHERE user_id = ? AND meta_key = ?", array( $id, WpUserStore::META . $col ) );
-			if ( null === $stored ) {
-				continue;
+			$keys[] = WpUserStore::META . $col;
+			if ( null !== $stored ) {
+				array_push( $rows, $id, WpUserStore::META . $col, self::metaValue( $spec['columns'][ $col ], $stored ) );
 			}
-			$value = maybe_serialize( WpUserStore::metaForm( $spec['columns'][ $col ], $stored ) );
-			$this->db->run( "INSERT INTO `{$w->usermeta}` (user_id, meta_key, meta_value) VALUES (?, ?, ?)", array( $id, WpUserStore::META . $col, $value ) );
+		}
+		if ( array() !== $keys ) {
+			$this->db->run( "DELETE FROM `{$w->usermeta}` WHERE user_id = ? AND meta_key IN (" . Model::marks( $keys ) . ')', array( $id, ...$keys ) );
+		}
+		if ( array() !== $rows ) {
+			$this->db->run( "INSERT INTO `{$w->usermeta}` (user_id, meta_key, meta_value) VALUES " . implode( ', ', array_fill( 0, count( $rows ) / 3, '(?, ?, ?)' ) ), $rows );
 		}
 		// spacepress-identity's account and verified email.
 		$this->db->run(
@@ -287,11 +306,11 @@ final class Users {
 			array( $user['email'], $id ),
 		);
 		$this->db->run( "INSERT INTO `{$w->usermeta}` (user_id, meta_key, meta_value) VALUES (?, ?, '1')", array( $id, self::MIGRATED_META ) );
-		$this->db->afterCommit(
-			static function () use ( $id ): void {
-				clean_user_cache( $id );
-				wp_cache_delete( $id, 'user_meta' );
-			}
-		);
+		$this->db->afterCommit( $forget );
+	}
+
+	/** A member column's usermeta value, as WpUserStore stores it. */
+	private static function metaValue( array $def, int|float|string $stored ): string {
+		return (string) maybe_serialize( WpUserStore::metaForm( $def, $stored ) );
 	}
 }

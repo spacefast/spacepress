@@ -1,21 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { api, harness, sql, wp, wpTry } from "../env.ts";
+import { action, api, harness, postAction, sql, wp, wpTry } from "../env.ts";
 
 type Row = {
   id: string; title: string; done: boolean; score: number; owner: string;
   createdAt: string; updatedAt: string; category: string; note?: string; parent?: string;
 };
-async function action(name: string, input: object = {}): Promise<unknown> {
-  const response = await fetch(`${api}/actions/${name}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-  });
-  const result: unknown = await response.json();
-  assert.equal(response.status, 200, JSON.stringify(result));
-  assert.ok(typeof result === "object" && result !== null && "data" in result);
-  return result.data;
-}
 function row(value: unknown): Row {
   assert.ok(typeof value === "object" && value !== null);
   assert.ok("id" in value && typeof value.id === "string");
@@ -92,8 +83,7 @@ test("adopts original rows and keeps legacy action results and mutation atomicit
   assert.equal(await action("update", { id: "999", note: "missing" }), null);
   assert.equal(await action("remove", { id: "9007199254740901" }), true);
   assert.equal(await action("remove", { id: "9007199254740901" }), false);
-  const rollback = await fetch(`${api}/actions/rollback`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-  assert.equal(rollback.status, 422);
+  assert.equal((await postAction("rollback")).status, 422);
   assert.equal(await action("count"), 3);
   // Every read, update, and delete above still targeted the original table.
   assert.deepEqual(sql(`SELECT id FROM ${table} ORDER BY id`), [{ id: "41" }, { id: "42" }, { id: "9007199254740900" }]);
@@ -115,10 +105,8 @@ test("adopts original rows and keeps legacy action results and mutation atomicit
   // Legacy prefix indexes exceed MyISAM's key limit; restore them after the engine probe.
   sql(`ALTER TABLE ${table} DROP INDEX by_owner, DROP INDEX by_done, ENGINE=MyISAM`);
   try {
-    const write = await fetch(`${api}/actions/setDone`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: "41", done: true }),
-    });
-    const writeProblem: unknown = await write.json();
+    const write = await postAction("setDone", { id: "41", done: true });
+    const writeProblem: unknown = write.body;
     assert.equal(write.status, 503, JSON.stringify(writeProblem));
     assert.ok(typeof writeProblem === "object" && writeProblem !== null && "code" in writeProblem);
     assert.equal(writeProblem.code, "unavailable");
@@ -139,8 +127,8 @@ test("adopts original rows and keeps legacy action results and mutation atomicit
   try {
     wp("option", "update", schemaOption, "pending-storage-upgrade");
     assert.deepEqual(installMarker(), []);
-    const refused = await fetch(`${api}/actions/list`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-    const problem: unknown = await refused.json();
+    const refused = await postAction("list");
+    const problem: unknown = refused.body;
     assert.equal(refused.status, 503);
     assert.ok(typeof problem === "object" && problem !== null && "code" in problem);
     assert.equal(problem.code, "unavailable");

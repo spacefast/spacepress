@@ -6,9 +6,14 @@ import { createElement as h, useEffect, useId, useRef, useState } from "react";
 
 const join = (base, extra) => (extra ? `${base} ${extra}` : base);
 
+// useId runs on every render, whether or not an id was given, so hook order never changes.
+function useBaseId(id, prefix) {
+  const generated = useId();
+  return id || `${prefix}-${generated}`;
+}
+
 export function Tabs({ items = [], defaultTab, label, id, className }) {
-  const generatedId = useId();
-  const baseId = id || `sp-tabs-${generatedId}`;
+  const baseId = useBaseId(id, "sp-tabs");
   const firstId = items[0]?.id ?? "";
   const initial = defaultTab && items.some((item) => item.id === defaultTab) ? defaultTab : firstId;
   const [active, setActive] = useState(initial);
@@ -45,7 +50,7 @@ export function Tabs({ items = [], defaultTab, label, id, className }) {
             role: "tab",
             id: `${baseId}-tab-${item.id}`,
             "aria-controls": `${baseId}-panel-${item.id}`,
-            "aria-selected": selected ? "true" : "false",
+            "aria-selected": selected,
             tabIndex: selected ? 0 : -1,
             "data-sp-tab-id": item.id,
             onClick: () => setActive(item.id),
@@ -75,8 +80,7 @@ export function Tabs({ items = [], defaultTab, label, id, className }) {
 }
 
 export function Disclosure({ summary, defaultOpen = false, id, className, children }) {
-  const generatedId = useId();
-  const baseId = id || `sp-disclosure-${generatedId}`;
+  const baseId = useBaseId(id, "sp-disclosure");
   const panelId = `${baseId}-panel`;
   const [open, setOpen] = useState(Boolean(defaultOpen));
 
@@ -88,7 +92,7 @@ export function Disclosure({ summary, defaultOpen = false, id, className, childr
       {
         type: "button",
         className: "sp-disclosure-trigger",
-        "aria-expanded": open ? "true" : "false",
+        "aria-expanded": open,
         "aria-controls": panelId,
         onClick: () => setOpen((prev) => !prev),
       },
@@ -117,8 +121,7 @@ function getFocusable(container) {
 }
 
 export function Modal({ trigger, title, defaultOpen = false, closeLabel = "Close", id, className, children }) {
-  const generatedId = useId();
-  const baseId = id || `sp-modal-${generatedId}`;
+  const baseId = useBaseId(id, "sp-modal");
   const titleId = `${baseId}-title`;
   const [open, setOpen] = useState(Boolean(defaultOpen));
   const triggerRef = useRef(null);
@@ -177,7 +180,7 @@ export function Modal({ trigger, title, defaultOpen = false, closeLabel = "Close
         type: "button",
         className: "sp-modal-trigger",
         "aria-haspopup": "dialog",
-        "aria-expanded": open ? "true" : "false",
+        "aria-expanded": open,
         onClick: () => setOpen(true),
       },
       trigger,
@@ -187,7 +190,7 @@ export function Modal({ trigger, title, defaultOpen = false, closeLabel = "Close
       {
         className: "sp-modal-backdrop",
         role: "dialog",
-        "aria-modal": "true",
+        "aria-modal": true,
         "aria-labelledby": title ? titleId : undefined,
         "aria-label": title ? undefined : "Dialog",
         hidden: !open,
@@ -220,8 +223,7 @@ export function Modal({ trigger, title, defaultOpen = false, closeLabel = "Close
 }
 
 export function CopyButton({ text, label = "Copy", copiedLabel = "Copied", timeout = 2000, id, className, children }) {
-  const generatedId = useId();
-  const baseId = id || `sp-copy-${generatedId}`;
+  const baseId = useBaseId(id, "sp-copy");
   const [copied, setCopied] = useState(false);
   const timerRef = useRef(null);
 
@@ -276,8 +278,7 @@ export function ThemeToggle({
   id,
   className,
 }) {
-  const generatedId = useId();
-  const baseId = id || `sp-theme-${generatedId}`;
+  const baseId = useBaseId(id, "sp-theme");
   const initial = defaultTheme === "dark" ? "dark" : "light";
   const [theme, setTheme] = useState(initial);
 
@@ -322,7 +323,7 @@ export function ThemeToggle({
       type: "button",
       className: join("sp-theme-toggle", className),
       "aria-label": label,
-      "aria-pressed": isDark ? "true" : "false",
+      "aria-pressed": isDark,
       "data-theme": theme,
       onClick: toggle,
     },

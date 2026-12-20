@@ -13,8 +13,6 @@
 // customer identifiers. The first matching rule wins.
 export const SOURCE_NOT_RECOVERABLE = "source not recoverable";
 
-const first = (r) => r.split("\n")[0];
-
 const LANGUAGE = [
   ["bitwise operators", "bitwise operators"],
   ["bitwise assignment", "bitwise operators"],
@@ -50,12 +48,12 @@ const CLIENT = [
   ["client app without its 0.8 zero.css", "client: no zero.css supplied"],
 ];
 
-// [label, kind, test(pointer, reason)]
+// [label, kind, test(pointer, reason, head)]; head is the reason's first line
 const RULES = [
   ...CLIENT.map(([tag, label]) => [label, "refusal", (p, r) => r.startsWith(`${tag}: `)]),
   // What the rebuild cannot know.
   // Only the first line is the message; the rest quotes source, which contains the placeholder.
-  ["erased parameter types", "source", (p, r) => /refused by v2 compiler: error: .*(\bunknown\b|__Census08Erased)/.test(first(r))],
+  ["erased parameter types", "source", (p, r, head) => /refused by v2 compiler: error: .*(\bunknown\b|__Census08Erased)/.test(head)],
   ["erased parameter types", "source", (p, r) => /handler parameters (need supported concrete|require explicit) TypeScript types|missing parameter type/.test(r)],
   ["page body", "source", (p, r) => /^\/pages\/.+\.tsx$/.test(p) && !/needs an explicit port/.test(r)],
   // Pages the converter cannot take at all, or whose kind has no v2 counterpart.
@@ -77,11 +75,10 @@ const RULES = [
   ["ctx.auth: principal id or profile", "refusal", (p, r) => /\/ctx\/auth\//.test(p) && /legacy principal IDs/.test(r)],
   ["ctx.auth.userId without Space Users", "refusal", (p, r) => /ctx\.auth\.userId maps only for Space Users/.test(r)],
   ["ctx.auth: whole object passed on", "refusal", (p, r) => /\/ctx\/auth$/.test(p) && /unsupported context service/.test(r)],
-  ...["fetch", "crypto", "email", "spam", "gravatar", "jwt", "storage", "connectors", "invalidate", "env", "log", "content", "realtime"].map((s) => [
-    `ctx.${s}`,
-    "refusal",
-    (p, r) => new RegExp(`/ctx/${s}(/|$)`).test(p) && /unsupported context service/.test(r),
-  ]),
+  ...["fetch", "crypto", "email", "spam", "gravatar", "jwt", "storage", "connectors", "invalidate", "env", "log", "content", "realtime"].map((s) => {
+    const service = new RegExp(`/ctx/${s}(/|$)`);
+    return [`ctx.${s}`, "refusal", (p, r) => service.test(p) && /unsupported context service/.test(r)];
+  }),
   ["ctx.db: database handle use", "refusal", (p, r) => /\/ctx\/db(\/|$)/.test(p) && /unsupported context service/.test(r)],
   ["ctx passed on or read dynamically", "refusal", (p, r) => /unsupported context service, alias or dynamic use/.test(r)],
   ["ctx: other service", "refusal", (p, r) => /\/ctx\//.test(p) && /unsupported context service/.test(r)],
@@ -104,7 +101,7 @@ const RULES = [
   ...LANGUAGE.map(([needle, label]) => [
     `language: ${label}`,
     "refusal",
-    (p, r) => !p && r.startsWith("error: SpacePress code doesn't support") && first(r).includes(needle),
+    (p, r, head) => !p && r.startsWith("error: SpacePress code doesn't support") && head.includes(needle),
   ]),
   ["language: other construct", "refusal", (p, r) => !p && r.startsWith("error: SpacePress code doesn't support")],
   // A global the handler calls that v2 does not provide; `fetch` is mapped from #131 on.
@@ -118,8 +115,8 @@ const RULES = [
 export function classify(error) {
   const pointer = String(error?.pointer ?? "");
   const reason = String(error?.reason ?? "");
-  for (const [label, kind, test] of RULES) {
-    if (test(pointer, reason)) return { label, kind };
-  }
-  return { label: "bundle shape", kind: "source" };
+  const head = reason.split("\n")[0];
+  // The last rule matches everything, so every error gets a reason.
+  const [label, kind] = RULES.find(([, , test]) => test(pointer, reason, head));
+  return { label, kind };
 }

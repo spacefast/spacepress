@@ -1,4 +1,4 @@
-import { cron, f, job, mutation, query } from "spacepress";
+import { cron, f, job, mutation, query, type KindRow } from "spacepress";
 import { adminDashboard, adminScreen, adminWidget, item } from "spacepress/admin";
 import { db, HttpError } from "spacepress/server";
 import {
@@ -10,38 +10,34 @@ import {
   asPriority,
   asStatusSlug,
   asVisibility,
+  BUCKET_KIND_COLORS,
   bucketIdsForKind,
   computeNextOccurrenceIso,
   computeScheduleDelaySeconds,
   computeSnoozeIso,
   computeTodoViewCounts,
-  decodeWpText,
   findBucketBySlug,
   normalizeOptionalText,
   normalizeOptionalUrl,
   normalizeTaskTitle,
   parseDateInputToIso,
+  parseIdCsv,
   removeBucketId,
   replaceKindBucket,
   replaceStatusBucket,
   statusBucketIds,
+  toTodoBucket,
+  toTodoTask,
   type TodoBucket,
   type TodoChecklistItem,
   type TodoStatusSlug,
-  type TodoTask,
 } from "./lib/todo";
 
-async function loadBuckets(): Promise<TodoBucket[]> {
+type Task = KindRow<"tasks">;
+
+export async function loadBuckets(): Promise<TodoBucket[]> {
   const rows = await db.system.buckets.list({ orderBy: { sortOrder: "asc" }, limit: 200 });
-  return rows.map((row) => ({
-    id: row.id,
-    name: decodeWpText(row.name),
-    slug: row.slug,
-    parent: row.parent ?? 0,
-    kind: asBucketKind(row.kind) ?? "project",
-    color: row.color ?? null,
-    sortOrder: row.sortOrder,
-  }));
+  return rows.map(toTodoBucket);
 }
 
 function parseOptionalInt(value: number | string | null | undefined): number | null {
@@ -51,18 +47,32 @@ function parseOptionalInt(value: number | string | null | undefined): number | n
   return num;
 }
 
-function parseBucketCsv(raw: string | null | undefined): number[] {
-  if (!raw) return [];
-  const out: number[] = [];
-  for (const part of raw.split(",")) {
-    const trimmed = part.trim();
-    if (trimmed === "") continue;
-    const id = Number.parseInt(trimmed, 10);
-    if (Number.isInteger(id) && id > 0 && !out.includes(id)) {
-      out.push(id);
-    }
+function requireTaskId(raw: number | string): number {
+  const taskId = parseOptionalInt(raw);
+  if (taskId === null) throw new HttpError(422, "invalid_input", "Valid task id required.", "/id");
+  return taskId;
+}
+
+async function requireTask(raw: number | string) {
+  const task = await db.tasks.get(requireTaskId(raw));
+  if (!task) throw new HttpError(404, "not_found", "Task not found.");
+  return task;
+}
+
+/** `bucketIds` moved to the status bucket named `slug`, or unchanged when that bucket is missing. */
+function withStatus(bucketIds: number[], buckets: TodoBucket[], slug: TodoStatusSlug): number[] {
+  const bucket = findBucketBySlug(buckets, slug);
+  return bucket ? replaceStatusBucket(bucketIds, statusBucketIds(buckets), bucket.id) : bucketIds;
+}
+
+/** A form's Action URL: null when blank, a 422 when it is not http(s). */
+function cleanActionUrl(raw: string | null | undefined): string | null {
+  const text = normalizeOptionalText(raw);
+  const url = normalizeOptionalUrl(text);
+  if (text !== null && url === null) {
+    throw new HttpError(422, "invalid_input", "Action URL must start with http:// or https://.", "/url");
   }
-  return out;
+  return url;
 }
 
 // Runs via Action Scheduler when a task's scheduledAt arrives (delayed enqueue).
@@ -73,14 +83,8 @@ export const promoteScheduledTask = job({ retries: 3 }, async (_ctx, { taskId }:
   if (new Date(task.scheduledAt).getTime() > Date.now() + 60_000) return;
 
   const allBuckets = await loadBuckets();
-  const targetSlug: TodoStatusSlug = asStatusSlug(task.pendingBucket, "now");
-  const targetBucket = findBucketBySlug(allBuckets, targetSlug);
-  const nextBucketIds = targetBucket
-    ? replaceStatusBucket(task.bucketIds, statusBucketIds(allBuckets), targetBucket.id)
-    : task.bucketIds;
-
   await db.system.tasks.update(task.id, {
-    bucketIds: nextBucketIds,
+    bucketIds: withStatus(task.bucketIds, allBuckets, asStatusSlug(task.pendingBucket, "now")),
     scheduledAt: null,
   });
 });
@@ -109,12 +113,9 @@ async function enqueueScheduleIfNeeded(taskId: number, scheduledAt: string | nul
 }
 
 async function runCompletionSideEffects(
-  completedId: number,
+  task: Task,
   allowRecurrence: boolean,
 ): Promise<{ nextTaskId: number | null; unblockedIds: number[] }> {
-  const task = await db.tasks.get(completedId);
-  if (!task) throw new HttpError(404, "not_found", "Task not found.");
-
   const nowIso = new Date().toISOString();
   const allBuckets = await loadBuckets();
   const statusIds = statusBucketIds(allBuckets);
@@ -166,14 +167,9 @@ async function runCompletionSideEffects(
   });
   const unblockedIds: number[] = [];
   for (const dep of waiting) {
-    const destSlug = asStatusSlug(dep.pendingBucket, "now");
-    const destBucket = findBucketBySlug(allBuckets, destSlug);
-    const nextBucketIds = destBucket
-      ? replaceStatusBucket(dep.bucketIds, statusIds, destBucket.id)
-      : dep.bucketIds;
     await db.tasks.update(dep.id, {
       blockedBy: null,
-      bucketIds: nextBucketIds,
+      bucketIds: withStatus(dep.bucketIds, allBuckets, asStatusSlug(dep.pendingBucket, "now")),
     });
     unblockedIds.push(dep.id);
   }
@@ -209,12 +205,7 @@ export const createTask = mutation(
       throw new HttpError(422, "invalid_input", "Title must be at most 240 characters.", "/title");
     }
 
-    const rawUrl = normalizeOptionalText(input.url);
-    const cleanUrl = normalizeOptionalUrl(rawUrl);
-    if (rawUrl !== null && cleanUrl === null) {
-      throw new HttpError(422, "invalid_input", "Action URL must start with http:// or https://.", "/url");
-    }
-
+    const cleanUrl = cleanActionUrl(input.url);
     const priority = asPriority(input.priority, "none");
     const visibility = asVisibility(input.visibility, "private");
     const assigneeId = parseOptionalInt(input.assigneeId) ?? (visibility === "team" && ctx.user ? ctx.user.id : null);
@@ -255,13 +246,9 @@ export const createTask = mutation(
 export const toggleTask = mutation(
   { access: "authenticated", input: taskIdInput },
   async (_ctx, { id }) => {
-    const taskId = parseOptionalInt(id);
-    if (taskId === null) throw new HttpError(422, "invalid_input", "Valid task id required.", "/id");
-    const task = await db.tasks.get(taskId);
-    if (!task) throw new HttpError(404, "not_found", "Task not found.");
-
+    const task = await requireTask(id);
     if (task.completedAt === null) {
-      const effects = await runCompletionSideEffects(task.id, true);
+      const effects = await runCompletionSideEffects(task, true);
       return {
         id: task.id,
         completed: true,
@@ -278,24 +265,21 @@ export const toggleTask = mutation(
 export const completeAndStopRecurring = mutation(
   { access: "authenticated", input: taskIdInput },
   async (_ctx, { id }) => {
-    const taskId = parseOptionalInt(id);
-    if (taskId === null) throw new HttpError(422, "invalid_input", "Valid task id required.", "/id");
-    const effects = await runCompletionSideEffects(taskId, false);
-    return { id: taskId, completed: true, unblockedCount: effects.unblockedIds.length };
+    const task = await requireTask(id);
+    const effects = await runCompletionSideEffects(task, false);
+    return { id: task.id, completed: true, unblockedCount: effects.unblockedIds.length };
   },
 );
 
 export const moveTaskBucket = mutation(
   { access: "authenticated", input: { ...taskIdInput, statusBucket: f.text() } },
   async (_ctx, { id, statusBucket }) => {
-    const taskId = parseOptionalInt(id);
-    if (taskId === null) throw new HttpError(422, "invalid_input", "Valid task id required.", "/id");
+    const taskId = requireTaskId(id);
     const validStatus = asOptionalStatusSlug(statusBucket);
     if (validStatus === null) {
       throw new HttpError(422, "invalid_input", "Unknown status bucket.", "/statusBucket");
     }
-    const task = await db.tasks.get(taskId);
-    if (!task) throw new HttpError(404, "not_found", "Task not found.");
+    const task = await requireTask(taskId);
 
     const allBuckets = await loadBuckets();
     const target = findBucketBySlug(allBuckets, validStatus);
@@ -321,14 +305,10 @@ export const moveTaskColumn = mutation(
     },
   },
   async (_ctx, input) => {
-    const taskId = parseOptionalInt(input.id);
-    if (taskId === null) throw new HttpError(422, "invalid_input", "Valid task id required.", "/id");
-    const task = await db.tasks.get(taskId);
-    if (!task) throw new HttpError(404, "not_found", "Task not found.");
-
+    const task = await requireTask(input.id);
     if (input.complete === true) {
       if (task.completedAt === null) {
-        await runCompletionSideEffects(task.id, true);
+        await runCompletionSideEffects(task, true);
       }
       return { id: task.id, completed: true };
     }
@@ -366,28 +346,39 @@ const checklistTarget = {
   expectedVersion: f.text().optional(),
 };
 
+// ChecklistEditor builds the same string from what it shows: a "use client" file can't import it.
 function checklistVersion(list: TodoChecklistItem[]): string {
   return list.map((entry) => `${entry.done ? "1" : "0"}:${entry.label.length}:${entry.label}`).join("|");
+}
+
+const plainChecklist = (list: TodoChecklistItem[]): TodoChecklistItem[] =>
+  list.map((entry) => ({ label: entry.label, done: entry.done }));
+
+/**
+ * The task and the index of the checklist item a toggle or remove names. `stale` when the item is
+ * gone or the checklist changed since the client last read it.
+ */
+async function checklistItem(
+  id: number | string,
+  index: number | string,
+  expectedLabel: string | undefined,
+  expectedVersion: string | undefined,
+) {
+  const task = await requireTask(id);
+  const list = task.checklist ?? [];
+  const itemIndex = typeof index === "number" ? index : Number.parseInt(index, 10);
+  const stale =
+    !Number.isInteger(itemIndex) || itemIndex < 0 || itemIndex >= list.length ||
+    (expectedVersion !== undefined && checklistVersion(list) !== expectedVersion) ||
+    (expectedLabel !== undefined && list[itemIndex]!.label !== expectedLabel);
+  return { task, list, itemIndex, stale };
 }
 
 export const toggleChecklistItem = mutation(
   { access: "authenticated", input: checklistTarget },
   async (_ctx, { id, index, expectedLabel, expectedVersion }) => {
-    const taskId = parseOptionalInt(id);
-    const itemIndex = typeof index === "number" ? index : Number.parseInt(index, 10);
-    if (taskId === null) throw new HttpError(422, "invalid_input", "Valid task id required.", "/id");
-    const task = await db.tasks.get(taskId);
-    if (!task) throw new HttpError(404, "not_found", "Task not found.");
-    const list = task.checklist ?? [];
-    if (!Number.isInteger(itemIndex) || itemIndex < 0 || itemIndex >= list.length) {
-      return { id: task.id, checklist: list.map((entry) => ({ label: entry.label, done: entry.done })), stale: true };
-    }
-    if (expectedVersion !== undefined && checklistVersion(list) !== expectedVersion) {
-      return { id: task.id, checklist: list.map((entry) => ({ label: entry.label, done: entry.done })), stale: true };
-    }
-    if (expectedLabel !== undefined && list[itemIndex]!.label !== expectedLabel) {
-      return { id: task.id, checklist: list.map((entry) => ({ label: entry.label, done: entry.done })), stale: true };
-    }
+    const { task, list, itemIndex, stale } = await checklistItem(id, index, expectedLabel, expectedVersion);
+    if (stale) return { id: task.id, checklist: plainChecklist(list), stale: true };
     const next: TodoChecklistItem[] = list.map((entry, idx) =>
       idx === itemIndex ? { label: entry.label, done: !entry.done } : { label: entry.label, done: entry.done },
     );
@@ -399,18 +390,12 @@ export const toggleChecklistItem = mutation(
 export const addChecklistItem = mutation(
   { access: "authenticated", input: { ...taskIdInput, label: f.text() } },
   async (_ctx, { id, label }) => {
-    const taskId = parseOptionalInt(id);
-    if (taskId === null) throw new HttpError(422, "invalid_input", "Valid task id required.", "/id");
+    const taskId = requireTaskId(id);
     const clean = normalizeTaskTitle(label ?? "");
     if (clean === "") throw new HttpError(422, "invalid_input", "Enter a subtask label.", "/label");
     if (clean.length > 200) throw new HttpError(422, "invalid_input", "Subtask is too long.", "/label");
-    const task = await db.tasks.get(taskId);
-    if (!task) throw new HttpError(404, "not_found", "Task not found.");
-    const list = task.checklist ?? [];
-    const next: TodoChecklistItem[] = [
-      ...list.map((entry) => ({ label: entry.label, done: entry.done })),
-      { label: clean, done: false },
-    ];
+    const task = await requireTask(taskId);
+    const next: TodoChecklistItem[] = [...plainChecklist(task.checklist ?? []), { label: clean, done: false }];
     await db.tasks.update(task.id, { checklist: next });
     return { id: task.id, checklist: next };
   },
@@ -419,28 +404,9 @@ export const addChecklistItem = mutation(
 export const removeChecklistItem = mutation(
   { access: "authenticated", input: checklistTarget },
   async (_ctx, { id, index, expectedLabel, expectedVersion }) => {
-    const taskId = parseOptionalInt(id);
-    const itemIndex = typeof index === "number" ? index : Number.parseInt(index, 10);
-    if (taskId === null) throw new HttpError(422, "invalid_input", "Valid task id required.", "/id");
-    const task = await db.tasks.get(taskId);
-    if (!task) throw new HttpError(404, "not_found", "Task not found.");
-    const list = task.checklist ?? [];
-    if (!Number.isInteger(itemIndex) || itemIndex < 0 || itemIndex >= list.length) {
-      return { id: task.id, checklist: list.map((entry) => ({ label: entry.label, done: entry.done })), stale: true };
-    }
-    if (expectedVersion !== undefined && checklistVersion(list) !== expectedVersion) {
-      return { id: task.id, checklist: list.map((entry) => ({ label: entry.label, done: entry.done })), stale: true };
-    }
-    if (expectedLabel !== undefined && list[itemIndex]!.label !== expectedLabel) {
-      return { id: task.id, checklist: list.map((entry) => ({ label: entry.label, done: entry.done })), stale: true };
-    }
-    const next: TodoChecklistItem[] = [];
-    for (let i = 0; i < list.length; i += 1) {
-      if (i !== itemIndex) {
-        const entry = list[i]!;
-        next.push({ label: entry.label, done: entry.done });
-      }
-    }
+    const { task, list, itemIndex, stale } = await checklistItem(id, index, expectedLabel, expectedVersion);
+    if (stale) return { id: task.id, checklist: plainChecklist(list), stale: true };
+    const next = plainChecklist(list.filter((_entry, idx) => idx !== itemIndex));
     await db.tasks.update(task.id, { checklist: next });
     return { id: task.id, checklist: next, stale: false };
   },
@@ -449,21 +415,13 @@ export const removeChecklistItem = mutation(
 export const snoozeTask = mutation(
   { access: "authenticated", input: { ...taskIdInput, days: f.json<number | string>() } },
   async (_ctx, { id, days }) => {
-    const taskId = parseOptionalInt(id);
+    const task = await requireTask(id);
     const delta = parseOptionalInt(days) ?? 1;
-    if (taskId === null) throw new HttpError(422, "invalid_input", "Valid task id required.", "/id");
-    const task = await db.tasks.get(taskId);
-    if (!task) throw new HttpError(404, "not_found", "Task not found.");
-
     const allBuckets = await loadBuckets();
-    const laterBucket = findBucketBySlug(allBuckets, "later");
-    const nextBucketIds = laterBucket
-      ? replaceStatusBucket(task.bucketIds, statusBucketIds(allBuckets), laterBucket.id)
-      : task.bucketIds;
     const scheduledAt = computeSnoozeIso(delta, Date.now());
 
     await db.tasks.update(task.id, {
-      bucketIds: nextBucketIds,
+      bucketIds: withStatus(task.bucketIds, allBuckets, "later"),
       scheduledAt,
       pendingBucket: "now",
     });
@@ -485,22 +443,13 @@ export const updateTask = mutation(
     },
   },
   async (_ctx, input) => {
-    const taskId = parseOptionalInt(input.id);
-    if (taskId === null) throw new HttpError(422, "invalid_input", "Valid task id required.", "/id");
-    const existing = await db.tasks.get(taskId);
-    if (!existing) throw new HttpError(404, "not_found", "Task not found.");
-
+    const existing = await requireTask(input.id);
     const title = normalizeTaskTitle(input.title ?? "");
     if (title === "") {
       throw new HttpError(422, "invalid_input", "Task title cannot be empty.", "/title");
     }
 
-    const rawUrl = normalizeOptionalText(input.url);
-    const cleanUrl = normalizeOptionalUrl(rawUrl);
-    if (rawUrl !== null && cleanUrl === null) {
-      throw new HttpError(422, "invalid_input", "Action URL must start with http:// or https://.", "/url");
-    }
-
+    const cleanUrl = cleanActionUrl(input.url);
     const priority = asPriority(input.priority, existing.priority);
     const visibility = asVisibility(input.visibility, existing.visibility);
     const assigneeId =
@@ -512,7 +461,7 @@ export const updateTask = mutation(
 
     let nextBucketIds: number[] = [];
     if (input.paraBucketIds !== undefined) {
-      const chosenPara = parseBucketCsv(input.paraBucketIds);
+      const chosenPara = parseIdCsv(input.paraBucketIds);
       for (const id of chosenPara) {
         if (!statusIds.includes(id)) nextBucketIds.push(id);
       }
@@ -556,9 +505,7 @@ export const updateTask = mutation(
 export const deleteTask = mutation(
   { access: "authenticated", destructive: true, input: taskIdInput },
   async (_ctx, { id }) => {
-    const taskId = parseOptionalInt(id);
-    if (taskId === null) throw new HttpError(422, "invalid_input", "Valid task id required.", "/id");
-    const gone = await db.tasks.delete(taskId);
+    const gone = await db.tasks.delete(requireTaskId(id));
     return { id: gone.id };
   },
 );
@@ -576,16 +523,7 @@ export const createBucket = mutation(
     }
     const allBuckets = await loadBuckets();
     const parent = findBucketBySlug(allBuckets, validKind);
-    const cleanColor =
-      color && /^#[0-9a-fA-F]{6}$/.test(color.trim())
-        ? color.trim()
-        : validKind === "status"
-          ? "#f59e0b"
-          : validKind === "project"
-            ? "#3b82f6"
-            : validKind === "area"
-              ? "#10b981"
-              : "#8b5cf6";
+    const cleanColor = color && /^#[0-9a-fA-F]{6}$/.test(color.trim()) ? color.trim() : BUCKET_KIND_COLORS[validKind];
 
     const created = await db.buckets.create({
       name: cleanName,
@@ -610,29 +548,7 @@ export const openTasksForAdmin = query({ access: "authenticated" }, async () => 
 
 export const todoMetrics = query({ access: "authenticated" }, async () => {
   const rows = await db.tasks.list({ limit: 250 });
-  const allTasks: TodoTask[] = rows.map((row) => ({
-    id: row.id,
-    title: row.title,
-    slug: row.slug ?? "",
-    notes: row.notes ?? null,
-    details: row.details ?? null,
-    url: row.url ?? null,
-    priority: row.priority,
-    visibility: row.visibility,
-    assigneeId: row.assigneeId ?? null,
-    checklist: row.checklist ?? [],
-    bucketIds: row.bucketIds,
-    ownerId: row.ownerId,
-    completedAt: row.completedAt ?? null,
-    scheduledAt: row.scheduledAt ?? null,
-    pendingBucket: asOptionalStatusSlug(row.pendingBucket),
-    blockedBy: row.blockedBy ?? null,
-    recurringDays: row.recurringDays,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  }));
-  const allBuckets = await loadBuckets();
-  return computeTodoViewCounts(allTasks, allBuckets);
+  return computeTodoViewCounts(rows.map(toTodoTask), await loadBuckets());
 });
 
 export const todoAdminScreen = adminScreen({

@@ -360,7 +360,7 @@ pub fn data_uri(ext: &str, bytes: &[u8]) -> String {
 }
 
 /// Decodes standard padded base64 into raw bytes, returning `None` on invalid input.
-pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let val = |b: u8| -> Option<u8> {
         match b {
             b'A'..=b'Z' => Some(b - b'A'),

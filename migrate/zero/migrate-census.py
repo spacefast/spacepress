@@ -24,6 +24,7 @@ Each app is counted once per category, so category counts can sum to more than t
 number of refused apps. An app may carry `census.json` with `{"flags": [...]}`, the
 converter flags its Space needs (for example `--users` when Space Users is on).
 """
+import concurrent.futures
 import json
 import os
 import re
@@ -130,15 +131,17 @@ def main(argv):
             paths.append(os.path.abspath(arg))
     apps = []
     with tempfile.TemporaryDirectory() as scratch:
-        for project in projects(paths or DEFAULT):
-            report = run(first, project, scratch, extra)
-            errors = report.get("errors", [])
-            cats = sorted({category(e) for e in errors})
+        found = list(projects(paths or DEFAULT))
+        # Each dry run is its own process; map keeps the apps in input order.
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            reports = list(pool.map(lambda p: run(first, p, scratch, extra), found))
+        for project, report in zip(found, reports):
+            errors = [{"pointer": e.get("pointer", ""), "category": category(e)} for e in report.get("errors", [])]
             apps.append({
                 "app": os.path.relpath(project, ROOT),
                 "accepted": report.get("status") == "dry-run",
-                "categories": cats,
-                "errors": [{"pointer": e.get("pointer", ""), "category": category(e)} for e in errors],
+                "categories": sorted({e["category"] for e in errors}),
+                "errors": errors,
             })
     refused = [a for a in apps if not a["accepted"]]
     counts = {}

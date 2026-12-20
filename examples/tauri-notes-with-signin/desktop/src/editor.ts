@@ -104,26 +104,24 @@ export interface Editor {
 
 /** Put an editor in `host`. `onType` is called when the person changes the text. */
 export function createEditor(host: HTMLElement, onType: () => void): Editor {
-  const state = (doc: string) =>
-    EditorState.create({
-      doc,
-      extensions: [
-        history(),
-        keymap.of([...defaultKeymap, ...historyKeymap]),
-        // GitHub's flavor: strikethrough, task lists and tables on top of CommonMark.
-        markdown({ base: markdownLanguage }),
-        syntaxHighlighting(look),
-        lines,
-        theme,
-        EditorView.lineWrapping,
-        placeholder("Write something"),
-        EditorView.contentAttributes.of({ "aria-label": "Note", spellcheck: "true" }),
-        EditorView.updateListener.of((update) => {
-          if (!update.docChanged || update.transactions.some((change) => change.annotation(fromBackend))) return;
-          onType();
-        }),
-      ],
-    });
+  // Built once: each note gets a fresh state, and with it a fresh undo history, from the same extensions.
+  const extensions = [
+    history(),
+    keymap.of([...defaultKeymap, ...historyKeymap]),
+    // GitHub's flavor: strikethrough, task lists and tables on top of CommonMark.
+    markdown({ base: markdownLanguage }),
+    syntaxHighlighting(look),
+    lines,
+    theme,
+    EditorView.lineWrapping,
+    placeholder("Write something"),
+    EditorView.contentAttributes.of({ "aria-label": "Note", spellcheck: "true" }),
+    EditorView.updateListener.of((update) => {
+      if (!update.docChanged || update.transactions.some((change) => change.annotation(fromBackend))) return;
+      onType();
+    }),
+  ];
+  const state = (doc: string) => EditorState.create({ doc, extensions });
   const view = new EditorView({ parent: host, state: state("") });
   return {
     text: () => view.state.doc.toString(),

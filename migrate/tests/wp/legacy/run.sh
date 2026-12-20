@@ -10,10 +10,6 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../../.." && pwd)"
 wp="$repo/tests/wp"
 source "$repo/migrate/tests/wp/helpers.sh"
-target="${CARGO_TARGET_DIR:-target}"
-[[ $target == /* ]] || target="$repo/$target"
-first="$target/debug/spacepress"
-migrator="$target/debug/spacepress-migrate"
 
 app="$(mktemp -d)"
 trap 'rm -rf "$app"' EXIT

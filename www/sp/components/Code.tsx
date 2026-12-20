@@ -1,10 +1,10 @@
 import { CopyButton } from "./CopyButton";
 import { sources } from "../data/sources";
 
-export function Code({ code, file, lang, note }: { code: string; file?: string; lang?: string; note?: string }) {
+export function Code({ code, file, lang }: { code: string; file?: string; lang?: string }) {
   return (
     <div className="sp-code-copy">
-      <sp-code file={file} lang={lang} note={note} data-sp-native-copy="">
+      <sp-code file={file} lang={lang} data-sp-native-copy="">
         {code}
       </sp-code>
       <CopyButton label="Copy"
@@ -22,10 +22,6 @@ export function Cmd({ command }: { command: string }) {
       <CopyButton label="Copy" description="Copy command" variant="code" />
     </div>
   );
-}
-
-export function Tree({ text }: { text: string }) {
-  return <sp-tree>{text}</sp-tree>;
 }
 
 export function ProjectExplorer({ project, open }: { project: string; open: string }) {
@@ -52,7 +48,6 @@ export function ProjectExplorer({ project, open }: { project: string; open: stri
 export interface SandboxPreset {
   label: string;
   file?: string;
-  description?: string;
   output?: string;
   code: string;
 }
@@ -61,30 +56,25 @@ export function Sandbox({
   title,
   presets,
   base,
-  baseFile,
   diff,
-  playExample,
   defaultTab,
 }: {
   title?: string;
   presets: SandboxPreset[];
   base?: string;
-  baseFile?: string;
   diff?: boolean;
-  playExample?: string;
   defaultTab?: string;
 }) {
-  const key = `${title ?? ""}|${presets.map((p) => p.label).join(",")}|${base ? "b" : ""}|${playExample ?? ""}`;
+  const key = `${title ?? ""}|${presets.map((p) => p.label).join(",")}|${base ? "b" : ""}|`;
   return (
     <sp-sandbox
       data-key={key}
       title={title}
       diff={diff ? "" : undefined}
-      play-example={playExample}
       default-tab={defaultTab}
     >
       <div className="sp-sb-defs">
-        {base && <sp-base hidden file={baseFile ?? "spacepress.config.ts"}>{base}</sp-base>}
+        {base && <sp-base hidden file="spacepress.config.ts">{base}</sp-base>}
         <div className="sp-sb-head">
           <div className="sp-sb-presets">
             {presets.length > 1 ? presets.map((p, index) => (
@@ -102,7 +92,6 @@ export function Sandbox({
               key={p.label}
               label={p.label}
               file={p.file ?? "spacepress.config.ts"}
-              description={p.description}
               output={p.output}
             >
               {p.code}

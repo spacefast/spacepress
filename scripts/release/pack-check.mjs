@@ -12,9 +12,11 @@ import { rmSync } from 'node:fs';
 import { mkdtemp, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { platformPackages } from '../../packages/cli/lib/release.mjs';
+import { tarballPrefix } from './publish-npm.mjs';
+import { isEntry } from './version.mjs';
 
 const exec = promisify(execFile);
 const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -44,9 +46,12 @@ export const PACKAGES = {
   }])),
 };
 
-/** Paths no published package may contain. */
+/**
+ * Paths no published package may contain. A rule marked `notices` still allows third-party
+ * notices, which keep their upstream paths and may sit under tests/ (html5gum's do).
+ */
 const FORBIDDEN = [
-  [/(^|\/)(test|tests|__tests__|fixtures?|e2e)\//, 'tests or fixtures'],
+  [/(^|\/)(test|tests|__tests__|fixtures?|e2e)\//, 'tests or fixtures', { notices: true }],
   [/\.test\.[cm]?[jt]sx?$/, 'a test file'],
   [/(^|\/)\.env(\.|$)/, 'an environment file'],
   [/(^|\/)(\.npmrc|\.git|\.github|\.sp|\.spacefast|\.claude|node_modules)(\/|$)/, 'local or repository state'],
@@ -80,9 +85,8 @@ export async function check(name, pack, read) {
     if (!files.some((file) => path.endsWith('/') ? file.startsWith(path) : file === path)) problems.push(`missing ${path}`);
   }
   for (const file of files) {
-    // Third-party notices keep their upstream paths, which may sit under tests/ (html5gum's do).
     const notice = /^licenses\/(.*\/)?(LICEN[CS]E|COPYING|NOTICE)[^/]*$/i.test(file);
-    for (const [pattern, what] of FORBIDDEN) if (pattern.test(file) && !(notice && what === 'tests or fixtures')) problems.push(`${file} is ${what}`);
+    for (const [pattern, what, allow] of FORBIDDEN) if (pattern.test(file) && !(notice && allow?.notices)) problems.push(`${file} is ${what}`);
   }
   const manifest = JSON.parse(await read('package.json'));
   if (manifest.license !== spec.license) problems.push(`license is ${manifest.license}, expected ${spec.license}`);
@@ -105,7 +109,7 @@ async function dryRun(name) {
 }
 
 export async function tarball(directory, name) {
-  const prefix = name.replace(/^@/, '').replace('/', '-');
+  const prefix = tarballPrefix(name);
   const files = (await readdir(directory)).filter((file) => new RegExp(`^${prefix}-\\d+\\.\\d+\\.\\d+.*\\.tgz$`).test(file));
   if (files.length !== 1) throw new Error(`Expected one ${prefix}-<version>.tgz in ${directory}, found ${files.length}.`);
   // Unpack once: reading each file with its own `tar -xO` re-inflates the whole compiler every time.
@@ -122,7 +126,7 @@ export async function tarball(directory, name) {
   return { pack: { name: manifest.name, files: paths.map((path) => ({ path })) }, read };
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (isEntry(import.meta.url)) {
   const [source = '--dry-run', scope] = process.argv.slice(2);
   // --platform-packages checks the compiler packages too, once platform-packages.mjs has packed them.
   const names = Object.keys(PACKAGES).filter((name) => !PACKAGES[name].platform || (source !== '--dry-run' && scope === '--platform-packages'));

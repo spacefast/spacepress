@@ -37,12 +37,11 @@ export function PageActions({ mdPath, title }: { mdPath: string; title: string }
         setMarkdown(text);
       }
       await navigator.clipboard.writeText(text);
-      setOpen(false);
       setFeedback("Copied Markdown");
     } catch {
-      setOpen(false);
       setFeedback("Copy failed");
     }
+    setOpen(false);
     setTimeout(() => setFeedback(""), 1600);
   };
 

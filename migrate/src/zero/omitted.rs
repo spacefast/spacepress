@@ -79,18 +79,20 @@ const PUBLISHABLE_BUILD_ARTIFACT_PREFIXES: &[&str] =
 /// Whether 0.8's publish kept `relative` out as a runtime control path or execution-control file.
 fn runtime_owned(relative: &str) -> bool {
     let lower = relative.to_ascii_lowercase();
-    let segments: Vec<&str> = relative.split('/').collect();
-    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    let segments: Vec<&str> = lower.split('/').collect();
+    let name = segments.last().copied().unwrap_or(&lower);
     STATIC_EXECUTION_CONTROL_FILES.contains(&name)
-        || STATIC_RUNTIME_ROOT_SEGMENTS.contains(&segments[0].to_ascii_lowercase().as_str())
-        || segments[0] == "identity"
-        || (segments.iter().any(|s| {
-            let s = s.to_ascii_lowercase();
-            STATIC_RUNTIME_CONTROL_SEGMENT_PREFIXES.iter().any(|p| s.starts_with(p))
-        }) && !PUBLISHABLE_BUILD_ARTIFACT_PREFIXES.iter().any(|p| lower.starts_with(p)))
-        || STATIC_RUNTIME_CONTROL_PREFIXES
+        || STATIC_RUNTIME_ROOT_SEGMENTS.contains(&segments[0])
+        || relative.split('/').next() == Some("identity")
+        || (segments
             .iter()
-            .any(|p| lower == *p || lower.starts_with(&format!("{p}/")))
+            .any(|s| STATIC_RUNTIME_CONTROL_SEGMENT_PREFIXES.iter().any(|p| s.starts_with(p)))
+            && !PUBLISHABLE_BUILD_ARTIFACT_PREFIXES.iter().any(|p| lower.starts_with(p)))
+        || STATIC_RUNTIME_CONTROL_PREFIXES.iter().any(|p| {
+            lower
+                .strip_prefix(p)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
         || STATIC_RUNTIME_CONTROL_PATHS.contains(&lower.as_str())
         || IGNORED_PATH.is_match(&lower)
 }
@@ -232,7 +234,7 @@ fn redirect_reaches_app(rule: &serde_json::Value, served: &BTreeSet<String>) -> 
 }
 /// The WordPress-style theme file 0.8 read for the pages' theme tokens (`THEME_JSON_FILE`).
 const THEME_JSON: &str = "theme.json";
-/// The serving keys with their own error; any other key raises `CONFIG`.
+/// The serving keys with their own error (`SERVE`); any other key raises `CONFIG`.
 /// - `rewrites`, `listing`: the engine checks a rewrite's path, and compiles a listing, against
 ///   0.8's pages; v2's render in WordPress, so the rule would take over the v2 app's URLs.
 /// - `headers`: header rules apply to response-table entries only, so on v2 they'd skip the app's
@@ -240,14 +242,7 @@ const THEME_JSON: &str = "theme.json";
 /// - `fallback`: not shown to leave v2's WordPress-rendered pages alone.
 /// - `inject`: not shown to reach WordPress-rendered HTML.
 /// - `serve`: 0.8's own serving block.
-const SERVING_KEYS: &[(&str, &str)] = &[
-    ("rewrites", SERVE),
-    ("headers", SERVE),
-    ("listing", SERVE),
-    ("fallback", SERVE),
-    ("serve", SERVE),
-    ("inject", SERVE),
-];
+const SERVING_KEYS: &[&str] = &["rewrites", "headers", "listing", "fallback", "serve", "inject"];
 
 /// Files this sweep carries over (`public/<path>` → contents) and the errors for the rest.
 pub(super) struct Omitted {
@@ -308,7 +303,7 @@ fn served(relative: &str) -> bool {
         // isZeroProjectOnlyPath: TypeScript anywhere and tsconfig files. Plain JavaScript outside
         // the source roots is the author's content, and 0.8 served it.
         || TSCONFIG.is_match(relative)
-        || TYPESCRIPT.iter().any(|t| relative.ends_with(&format!(".{t}")))
+        || relative.rsplit_once('.').is_some_and(|(_, e)| TYPESCRIPT.contains(&e))
         || policy(relative) != Policy::Keep
         || runtime_owned(relative))
 }
@@ -405,12 +400,35 @@ struct Tree {
     denied: Vec<PathBuf>,
 }
 
+/// The JSON pointer of a capsule file named `name` (`/`-separated).
+fn file_pointer(name: &str) -> String {
+    format!("/{}", name.replace('~', "~0"))
+}
+
+/// The refusal for a file on the source deny list.
+fn denied(name: String) -> Failure {
+    fail(
+        &file_pointer(&name),
+        format!("{DENIED}: {name} is on the source deny list, so the candidate leaves it out"),
+    )
+    .located(name, 1, 1)
+}
+
+/// The refusal for a symbolic link the candidate would otherwise serve.
+fn symlink(name: String) -> Failure {
+    fail(
+        &file_pointer(&name),
+        format!("{SYMLINK}: {name} is a symbolic link, and the candidate copies only regular files inside the project"),
+    )
+    .located(name, 1, 1)
+}
+
 fn walk(fs: &dyn Fs, root: &Path, dir: &Path, tree: &mut Tree, denied: bool) {
     let mut entries = fs.read_dir(dir).unwrap_or_default();
     entries.sort();
     for path in entries {
         let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-        let inside = match policy(&relative.to_string_lossy().replace('\\', "/")) {
+        let inside = match policy(&super::slash(&relative)) {
             Policy::Skip if !denied => continue,
             Policy::Denied => true,
             _ => denied,
@@ -439,28 +457,15 @@ pub(super) fn unverified(
 ) {
     let mut tree = Tree::default();
     walk(fs, root, root, &mut tree, false);
-    let name = |p: &PathBuf| p.to_string_lossy().replace('\\', "/");
-    let at = |n: &str| format!("/{}", n.replace('~', "~0"));
+    let name = |p: &PathBuf| super::slash(p);
     for path in tree.denied.iter().map(name).filter(|n| !verified.contains(n)) {
-        errors.push(
-            fail(
-                &at(&path),
-                format!("{DENIED}: {path} is on the source deny list, so the candidate leaves it out"),
-            )
-            .located(path.clone(), 1, 1),
-        );
+        errors.push(denied(path));
     }
     for link in tree.links.iter().map(name) {
         if SOURCE_ROOTS.contains(&link.split('/').next().unwrap_or("")) {
             continue;
         }
-        errors.push(
-            fail(
-                &at(&link),
-                format!("{SYMLINK}: {link} is a symbolic link, and the candidate copies only regular files inside the project"),
-            )
-            .located(link.clone(), 1, 1),
-        );
+        errors.push(symlink(link));
     }
     // 0.8 applied its config and theme.json to the Space, and a manifest never records them, so
     // the candidate can't tell whether they are the published ones.
@@ -470,7 +475,7 @@ pub(super) fn unverified(
         if fs.is_file(&path) && !fs.is_symlink(&path) {
             errors.push(
                 fail(
-                    &at(file),
+                    &file_pointer(file),
                     format!("{UNVERIFIED_CONFIG}: {file} is not in the finalize manifest, so the candidate can't check it is the published config"),
                 )
                 .located(file.to_string(), 1, 1),
@@ -486,7 +491,7 @@ pub(super) fn unverified(
         }
         errors.push(
             fail(
-                &at(&file),
+                &file_pointer(&file),
                 format!("{UNVERIFIED}: {file} is not in the finalize manifest, so the candidate can't check it is the published file"),
             )
             .located(file.clone(), 1, 1),
@@ -502,7 +507,7 @@ pub(super) fn sweep(
     fs: &dyn Fs,
     root: &Path,
     config: Option<(&str, &serde_json::Value, &str)>,
-    converted_pages: &[String],
+    converted_pages: &BTreeSet<String>,
     client_entry: Option<&Path>,
     client_carried: bool,
     client_app_converted: bool,
@@ -521,39 +526,23 @@ pub(super) fn sweep(
     walk(fs, root, root, &mut tree, false);
     let Tree { files, links, denied } = tree;
     for path in &denied {
-        let name = path.to_string_lossy().replace('\\', "/");
-        errors.push(
-            fail(
-                &format!("/{}", name.replace('~', "~0")),
-                format!("{DENIED}: {name} is on the source deny list, so the candidate leaves it out"),
-            )
-            .located(name.clone(), 1, 1),
-        );
+        errors.push(self::denied(super::slash(path)));
     }
     // A link inside a source root is the converters' to refuse; anywhere else it would be served.
     for link in &links {
-        let name = link.to_string_lossy().replace('\\', "/");
+        let name = super::slash(link);
         let first = name.split('/').next().unwrap_or("");
         if SOURCE_ROOTS.contains(&first) && first != "pages" {
             continue;
         }
-        errors.push(
-            fail(
-                &format!("/{}", name.replace('~', "~0")),
-                format!("{SYMLINK}: {name} is a symbolic link, and the candidate copies only regular files inside the project"),
-            )
-            .located(name.clone(), 1, 1),
-        );
+        errors.push(symlink(name));
     }
     let mut client_reported = false;
     let mut posts_reported = false;
     // 0.8 built a client with no pages as the whole site and generated its index.html, shadowing
     // the author's (zero-compile's `standaloneClient`). The client is `runtime.client` wherever it
     // lives, as the client conversion resolves it.
-    let client_app = client_entry.is_some()
-        && !files
-            .iter()
-            .any(|f| f.starts_with("pages") && f.extension().is_some_and(|e| e == "tsx" || e == "md" || e == "html"));
+    let client_app = client_entry.is_some() && !files.iter().any(|f| f.starts_with("pages") && super::pages::routed(f));
     let client_root = client_entry
         .and_then(|e| e.iter().next())
         .map(|c| c.to_string_lossy().into_owned())
@@ -561,8 +550,8 @@ pub(super) fn sweep(
             !SOURCE_ROOTS.contains(&c.as_str()) && client_entry.is_some_and(|e| e.parent() != Some(Path::new("")))
         });
     for relative in files {
-        let name = relative.to_string_lossy().replace('\\', "/");
-        let at = format!("/{}", name.replace('~', "~0"));
+        let name = super::slash(&relative);
+        let at = file_pointer(&name);
         let first = name.split('/').next().unwrap_or("");
         let file = |e: Failure| e.located(name.clone(), 1, 1);
         // The client app's own directory (runtime.client outside client/), and its entry file.
@@ -592,9 +581,8 @@ pub(super) fn sweep(
             continue;
         }
         if first == "pages" {
-            let extension = relative.extension().and_then(|e| e.to_str()).unwrap_or("");
-            // 0.8 routed .tsx, .md and .html; converted pages travel as v2 pages.
-            if ["tsx", "md", "html"].contains(&extension) && !converted_pages.contains(&name) {
+            // Converted pages travel as v2 pages.
+            if super::pages::routed(&relative) && !converted_pages.contains(&name) {
                 errors.push(file(fail(
                     &at,
                     format!("{PAGES}: 0.8 served {name} as a page and the candidate has no counterpart"),
@@ -658,23 +646,24 @@ pub(super) fn sweep(
         // The key's line in the config file, where the fix goes.
         let keys = top_level_keys(text);
         let line_of = |key: &str| -> (usize, usize) { keys.get(key).copied().unwrap_or((1, 1)) };
+        let targets = Targets {
+            get_paths,
+            files: out.carried.iter().map(|name| format!("/{name}")).collect(),
+        };
         // Fail closed: every key 0.8 applied is refused unless it is known to change nothing.
         for (key, value) in config.as_object().into_iter().flatten() {
             if NO_OP_KEYS.contains(&key.as_str()) {
                 continue;
             }
-            let targets = Targets {
-                get_paths,
-                files: out.carried.iter().map(|name| format!("/{name}")).collect(),
-            };
             if carries(key, value, &served, &targets) {
                 out.kept.insert(key.clone(), value.clone());
                 continue;
             }
-            let reason = SERVING_KEYS
-                .iter()
-                .find(|(k, _)| k == key)
-                .map_or(CONFIG, |(_, reason)| reason);
+            let reason = if SERVING_KEYS.contains(&key.as_str()) {
+                SERVE
+            } else {
+                CONFIG
+            };
             let (line, column) = line_of(key);
             // Name the redirect that blocks the key, so the author knows which rule to move.
             let blocking = (key == "redirects")

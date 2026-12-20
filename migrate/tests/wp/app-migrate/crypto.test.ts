@@ -1,16 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { test } from "node:test";
-import { api } from "../env.ts";
-
-async function action(name: string, input: object): Promise<unknown> {
-  const response = await fetch(`${api}/actions/${name}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-  });
-  const body = await response.json();
-  assert.equal(response.status, 200, JSON.stringify(body));
-  return (body as { data: unknown }).data;
-}
+import { action } from "../env.ts";
 
 test("migrated ctx.crypto calls give 0.8's digests and MACs, checked against Node", async () => {
   // Multi-byte UTF-8, so the digest is proven over bytes, not code units.

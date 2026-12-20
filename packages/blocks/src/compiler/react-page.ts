@@ -3,7 +3,7 @@ import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { build, type Plugin } from "esbuild";
 import ts from "typescript";
-import { tag, type Page } from "./import-page.ts";
+import { tag, uniqueKey, type Page } from "./import-page.ts";
 
 // The entry directory is the import boundary, including through CSS and
 // symlinks. Never let esbuild's JSON/text loaders publish arbitrary files.
@@ -153,8 +153,7 @@ export async function reactPage(file: string, source: string, files: Map<string,
     edits.push({ start: node.getStart(tree), end: node.end, value });
   }
   function lift(label: string, value: unknown, type = "string") {
-    let key = label;
-    for (let i = 2; values.has(key); i++) key = "item" + i + label[0]!.toUpperCase() + label.slice(1);
+    const key = uniqueKey(values, label);
     values.set(key, value);
     types.set(key, type);
     return props + "." + key;
@@ -236,8 +235,15 @@ export async function reactPage(file: string, source: string, files: Map<string,
   const header = alias + "export function " + name + "(" + parameter + ") ";
   edits.push({ start: declared.getStart(tree), end: body.getStart(tree), value: header + (ts.isBlock(body) ? "" : "{ return (") });
   edits.push({ start: body.end, end: declared.end, value: ts.isBlock(body) ? "" : "); }" });
-  for (const edit of edits.sort((a, b) => b.start - a.start))
-    source = source.slice(0, edit.start) + edit.value + source.slice(edit.end);
+  // The edits never overlap, so one pass in source order writes them all. Edits that start at one
+  // place go in the reverse of the order they were made, as applying them back to front did.
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const edit of edits.sort((a, b) => b.start - a.start).reverse()) {
+    parts.push(source.slice(cursor, edit.start), edit.value);
+    cursor = edit.end;
+  }
+  source = parts.join("") + source.slice(cursor);
   const imports = new Set<string>();
   for (const output of Object.values(bundle.metafile.outputs)) for (const item of output.imports) {
     if (item.external && !/^react(?:-dom)?(\/|$)/.test(item.path)) imports.add(item.path);

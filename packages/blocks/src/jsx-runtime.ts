@@ -1,5 +1,5 @@
 import { ContentError } from "./diagnostics.ts";
-import { isContentNode, type ContentNode, type ElementNode, type ElementProps, type SourceLocation } from "./nodes.ts";
+import { isContentNode, sameLocation, type ContentNode, type ElementNode, type ElementProps, type SourceLocation } from "./nodes.ts";
 
 /**
  * The automatic-runtime entry point (`jsxImportSource: "@spacepress/blocks"`).
@@ -103,10 +103,6 @@ function locate(node: ContentNode, loc: SourceLocation | undefined): ContentNode
   return node.kind === "element"
     ? { ...node, loc: at, children: node.children.map((child) => locate(child, loc)) }
     : { ...node, loc: at, inner: node.inner.map((child) => locate(child, loc)) };
-}
-
-function sameLocation(a: SourceLocation, b: SourceLocation): boolean {
-  return a.file === b.file && a.line === b.line && a.column === b.column;
 }
 
 /**

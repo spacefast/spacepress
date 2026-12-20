@@ -194,19 +194,14 @@ function __z08EndpointValue(value: unknown): __z08RouteResult {
 
 /// The 0.8 response helper each server import names, as a v2 prelude function.
 pub(super) fn helper(local: &str, imported: &str) -> Option<String> {
-    Some(match imported {
-        "json" => format!(
-            "function {local}(value: unknown, options?: __z08ResponseOptions): __z08EndpointResponse {{ return __z08JsonResponse(value, options); }}\n"
-        ),
-        "text" => format!(
-            "function {local}(value: unknown, options?: __z08ResponseOptions): __z08EndpointResponse {{ return __z08TextResponse(value, options); }}\n"
-        ),
-        "empty" => format!(
-            "function {local}(options?: __z08ResponseOptions): __z08EndpointResponse {{ return __z08EmptyResponse(options); }}\n"
-        ),
-        "redirect" => format!(
-            "function {local}(url: string, options?: __z08ResponseOptions): __z08EndpointResponse {{ return __z08RedirectResponse(url, options); }}\n"
-        ),
+    let (params, args, target) = match imported {
+        "json" => ("value: unknown, ", "value, ", "__z08JsonResponse"),
+        "text" => ("value: unknown, ", "value, ", "__z08TextResponse"),
+        "empty" => ("", "", "__z08EmptyResponse"),
+        "redirect" => ("url: string, ", "url, ", "__z08RedirectResponse"),
         _ => return None,
-    })
+    };
+    Some(format!(
+        "function {local}({params}options?: __z08ResponseOptions): __z08EndpointResponse {{ return {target}({args}options); }}\n"
+    ))
 }

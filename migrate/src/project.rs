@@ -1,7 +1,11 @@
-use crate::config::{Failure, fail};
+use crate::config::{Failure, fail, io};
 use spacepress::{diag, loader, pipeline, wasm};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+
+/// The `spacepress.config.ts` of a candidate whose app lives under `sp/` alone.
+pub const EMPTY_CONFIG: &str = "import { defineConfig } from \"spacepress\";\nexport default defineConfig({});\n";
+
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -24,26 +28,25 @@ pub fn unused_output(out: &Path) -> Result<(), Failure> {
     match std::fs::symlink_metadata(out) {
         Ok(_) => Err(fail("", "output already exists; choose a new directory")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(fail("", error.to_string())),
+        Err(error) => Err(io(error)),
     }
 }
 
 pub fn write(out: &Path, files: &BTreeMap<String, impl AsRef<[u8]>>) -> Result<(), Failure> {
-    let report = |error: io::Error| fail("", error.to_string());
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(report)?;
+        std::fs::create_dir_all(parent).map_err(io)?;
     }
-    std::fs::create_dir(out).map_err(report)?;
+    std::fs::create_dir(out).map_err(io)?;
     let result = (|| {
         for (path, bytes) in files {
             let target = out.join(path);
-            std::fs::create_dir_all(target.parent().expect("file parent")).map_err(report)?;
+            std::fs::create_dir_all(target.parent().expect("file parent")).map_err(io)?;
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(target)
-                .map_err(report)?;
-            file.write_all(bytes.as_ref()).map_err(report)?;
+                .map_err(io)?;
+            file.write_all(bytes.as_ref()).map_err(io)?;
         }
         Ok(())
     })();

@@ -9,12 +9,12 @@ import { fileURLToPath } from "node:url";
 import { releases } from "../sp/data/changelog.ts";
 import { handbookSections } from "../sp/data/handbook-sections.ts";
 import { quickStart } from "../sp/data/quick-start.ts";
+import { SITE_URL } from "../sp/data/site.ts";
 import { releaseVersion } from "../../scripts/release/version.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const site = join(here, "..");
 const out = join(site, "public");
-const SITE_URL = "https://spacepress.dev";
 
 function walkMd(dir, acc = []) {
   for (const name of readdirSync(dir)) {

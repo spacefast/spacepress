@@ -9,7 +9,7 @@ import { build, type Plugin } from "esbuild";
 import { ContentError, type Diagnostic } from "../diagnostics.ts";
 import { exclusive } from "./exclusive.ts";
 import { toContentNodes } from "../jsx-runtime.ts";
-import type { ContentNode, SourceLocation } from "../nodes.ts";
+import { sameLocation, type ContentNode, type SourceLocation } from "../nodes.ts";
 
 /**
  * Run an authored `.tsx` at build time and return what its default export
@@ -30,21 +30,32 @@ const requireFromHere = createRequire(import.meta.url);
 
 const RUNTIME_SPECIFIER = /^@spacepress\/blocks(?:\/(?:jsx-runtime|jsx-dev-runtime))?$/;
 
+/** Where each runtime entry resolved, for the life of the process: every authored file imports one. */
+const runtimePaths = new Map<string, string | null>();
+
+function runtimePath(sub: string): string | null {
+  if (runtimePaths.has(sub)) return runtimePaths.get(sub)!;
+  let resolved: string | null = null;
+  // During development the sources are .ts beside this file; a built package has .js.
+  for (const ext of [".ts", ".js"]) {
+    try {
+      resolved = requireFromHere.resolve(`../${sub}${ext}`);
+      break;
+    } catch {
+      /* try the next */
+    }
+  }
+  runtimePaths.set(sub, resolved);
+  return resolved;
+}
+
 function runtimePlugin(): Plugin {
   return {
     name: "spacepress-blocks-runtime",
     setup(b) {
       b.onResolve({ filter: RUNTIME_SPECIFIER }, (args) => {
-        const sub = args.path === "@spacepress/blocks" ? "index" : args.path.slice("@spacepress/blocks/".length);
-        // During development the sources are .ts beside this file; a built package has .js.
-        for (const ext of [".ts", ".js"]) {
-          try {
-            return { path: requireFromHere.resolve(`../${sub}${ext}`) };
-          } catch {
-            /* try the next */
-          }
-        }
-        return null;
+        const resolved = runtimePath(args.path === "@spacepress/blocks" ? "index" : args.path.slice("@spacepress/blocks/".length));
+        return resolved === null ? null : { path: resolved };
       });
     },
   };
@@ -101,9 +112,17 @@ function thrownLocation(error: unknown, bundlePath: string, map: SourceMap, scra
 /** Bundle, execute, and return whatever the module's default export rendered. */
 export async function renderModule(file: string): Promise<ModuleResult> {
   const entry = path.resolve(file);
-  const root = path.dirname(entry);
   // Node canonicalizes imported file URLs, including macOS's /var -> /private/var alias.
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), "spacepress-blocks-")));
+  try {
+    return await renderIn(entry, scratch);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+async function renderIn(entry: string, scratch: string): Promise<ModuleResult> {
+  const root = path.dirname(entry);
   const bundlePath = path.join(scratch, "module.mjs");
   let code: string;
   let map: SourceMap;
@@ -138,7 +157,6 @@ export async function renderModule(file: string): Promise<ModuleResult> {
     code = Buffer.from(js.contents).toString("utf8");
     map = new SourceMap(JSON.parse(Buffer.from(mapFile.contents).toString("utf8")) as ConstructorParameters<typeof SourceMap>[0]);
   } catch (error) {
-    await rm(scratch, { recursive: true, force: true });
     const messages = (error as { errors?: EsbuildMessage[] }).errors ?? [];
     const diagnostics: Diagnostic[] = messages.length > 0
       ? messages.map((m) => {
@@ -152,9 +170,7 @@ export async function renderModule(file: string): Promise<ModuleResult> {
   }
 
   // Module work (see exclusive.ts): never while any caller has the serializer's DOM globals installed.
-  // A refused admission never runs the callback, so the scratch directory is removed out here.
   return exclusive("module", async (): Promise<ModuleResult> => {
-  try {
     await writeFile(bundlePath, code);
     let namespace: { default?: unknown };
     try {
@@ -175,12 +191,6 @@ export async function renderModule(file: string): Promise<ModuleResult> {
     } catch (error) {
       return { nodes: [], diagnostics: [failure(error, entry, bundlePath, map, scratch, sourceRoot)] };
     }
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
-  }).catch(async (error: unknown) => {
-    await rm(scratch, { recursive: true, force: true });
-    throw error;
   });
 }
 
@@ -197,7 +207,7 @@ function failure(error: unknown, entry: string, bundlePath: string, map: SourceM
   // An error with no position of its own kept its component call site aside; now that the stack
   // has given it the authored position, the two are joined as they are for any located error.
   const calledFrom = content?.calledFrom;
-  if (calledFrom !== undefined && loc.usedAt === undefined && !(loc.file === calledFrom.file && loc.line === calledFrom.line && loc.column === calledFrom.column)) {
+  if (calledFrom !== undefined && loc.usedAt === undefined && !sameLocation(loc, calledFrom)) {
     loc = { ...loc, usedAt: calledFrom };
   }
   return {

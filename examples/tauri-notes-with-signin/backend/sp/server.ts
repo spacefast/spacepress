@@ -29,13 +29,9 @@ async function sessionOf(db: ReadOnlyDb, session: string | undefined): Promise<{
   return { owner: row.owner, name: row.name };
 }
 
-/** The Spacefast account behind a session: the owner of the notes. */
-async function ownerOf(db: ReadOnlyDb, session: string | undefined): Promise<string> {
-  return (await sessionOf(db, session)).owner;
-}
-
-/** The id of one of the person's own notes, or a 404: another person's note doesn't exist for them. */
-async function own(db: ReadOnlyDb, owner: string, id: number): Promise<number> {
+/** The id of one of the session's own notes, or a 404: another person's note doesn't exist for them. */
+async function ownNote(db: ReadOnlyDb, session: string | undefined, id: number): Promise<number> {
+  const { owner } = await sessionOf(db, session);
   const note = await db.system.notes.get({ id, owner });
   if (!note) throw new HttpError(404, "not_found", "Note not found.");
   return note.id;
@@ -120,7 +116,7 @@ export const listNotes = mutation({
   access: "anyone", agents: false,
   input: { ...sessionInput, search: f.text().optional() },
 }, async ({ db }, { session, search }) => {
-  const owner = await ownerOf(db, session);
+  const { owner } = await sessionOf(db, session);
   return await db.system.notes.list({
     // No search is `%%`, which every note matches.
     where: { owner, body: { ilike: `%${search ?? ""}%` } },
@@ -133,7 +129,7 @@ export const createNote = mutation({
   access: "anyone", agents: false,
   input: { ...sessionInput, body: notes.body },
 }, async ({ db }, { session, body }) => {
-  const owner = await ownerOf(db, session);
+  const { owner } = await sessionOf(db, session);
   return await db.system.notes.create({ owner, body, title: titleOf(body) });
 });
 
@@ -141,7 +137,7 @@ export const saveNote = mutation({
   access: "anyone", agents: false,
   input: { ...noteInput, body: f.text() },
 }, async ({ db }, { session, id, body }) => {
-  const note = await own(db, await ownerOf(db, session), id);
+  const note = await ownNote(db, session, id);
   return await db.system.notes.update(note, { body, title: titleOf(body) });
 });
 
@@ -149,12 +145,12 @@ export const pinNote = mutation({
   access: "anyone", agents: false,
   input: { ...noteInput, pinned: f.boolean() },
 }, async ({ db }, { session, id, pinned }) => {
-  const note = await own(db, await ownerOf(db, session), id);
+  const note = await ownNote(db, session, id);
   return await db.system.notes.update(note, { pinned });
 });
 
 export const deleteNote = mutation({ access: "anyone", agents: false, input: noteInput }, async ({ db }, { session, id }) => {
-  const note = await own(db, await ownerOf(db, session), id);
+  const note = await ownNote(db, session, id);
   await db.system.notes.delete(note);
   return { ok: true };
 });

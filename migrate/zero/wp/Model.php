@@ -24,11 +24,21 @@ final class Model {
 
 	public const TAXONOMY      = 'zero_collection';
 	public const RESOURCE_META = '_zero_resource_id';
-	private const FORMAT       = 'spacefast.wordpress-content-model.php';
+	/** Original Zero stamped each Space's posts and collection terms with this meta. */
+	public const SPACE_META = '_spacefast_space_id';
+	/** Original Zero tagged each Space's app users with this usermeta (value: the Space id). */
+	public const APP_USER_META = '_spacefast_app_user';
+	/** Collection designations WordPress keeps in wp_posts' own columns. */
+	public const NATIVE_COLUMNS = array(
+		'title'   => 'post_title',
+		'content' => 'post_content',
+		'slug'    => 'post_name',
+	);
+	private const FORMAT = 'spacefast.wordpress-content-model.php';
 
 	/**
-	 * @param array<string, array{collection: string, pointer: string, fields: array<string, array{key: string, column: string, kind: string, multiple: bool, pointer: string}>}> $collections
-	 *        resource id → mapping; `fields` excludes the native title
+	 * @param array<string, array{collection: string, pointer: string, fields: array<string, array{key: string, column: string, kind: string, multiple: bool, pointer: string}>, names: array<string, string>}> $collections
+	 *        resource id → mapping; `fields` excludes the native title, `names` maps a column to its field
 	 */
 	private function __construct( public readonly array $collections ) {
 	}
@@ -38,12 +48,8 @@ final class Model {
 		if ( ( $release['format'] ?? null ) !== self::FORMAT || ( $release['version'] ?? null ) !== 1 || ! is_array( $release['postTypes'] ?? null ) ) {
 			throw self::refuse( '', 'not an original Zero content-model.php release (format ' . self::FORMAT . ' v1)' );
 		}
-		// Releases name authored collection keys; the schema is indexed by physical storage.
-		$targets = array();
-		foreach ( $schema->collections() as $storage => $spec ) {
-			$targets[ $spec['key'] ?? $storage ] = $storage;
-		}
-		$out = array();
+		$targets = self::targets( $schema );
+		$out     = array();
 		foreach ( $release['postTypes'] as $i => $resource ) {
 			$at = "/postTypes/$i";
 			if ( ! is_array( $resource ) || ! is_string( $resource['id'] ?? null ) ) {
@@ -101,10 +107,15 @@ final class Model {
 				$fields[ $name ] = self::field( $spec, $id, $name, $key, $field['definition'], $fat, $targets );
 			}
 			self::refuseUnwritableDefaults( $spec, $id, $fields, $at );
+			$names = array();
+			foreach ( $fields as $name => $f ) {
+				$names[ $f['column'] ] ??= (string) $name;
+			}
 			$out[ $id ] = array(
 				'collection' => $collection,
 				'pointer'    => $at,
 				'fields'     => $fields,
+				'names'      => $names,
 			);
 		}
 		$mapped = array_column( $out, 'collection' );
@@ -119,6 +130,25 @@ final class Model {
 		return new self( $out );
 	}
 
+	/**
+	 * Releases name authored collection keys; the schema is indexed by physical storage.
+	 *
+	 * @return array<string, string> authored key → storage name
+	 */
+	public static function targets( Schema $schema ): array {
+		$targets = array();
+		foreach ( $schema->collections() as $storage => $spec ) {
+			$targets[ $spec['key'] ?? $storage ] = (string) $storage;
+		}
+
+		return $targets;
+	}
+
+	/** `?, ?, ?`: one SQL placeholder per value. */
+	public static function marks( array $values ): string {
+		return implode( ', ', array_fill( 0, count( $values ), '?' ) );
+	}
+
 	/** @return array{key: string, column: string, kind: string, multiple: bool, pointer: string} */
 	private static function field( array $spec, string $collection, string $name, string $key, array $def, string $at, array $targets ): array {
 		$type     = $def['type'];
@@ -131,11 +161,7 @@ final class Model {
 			throw self::refuse( "$at/name", "field $name has no column $column in the new $collection collection" );
 		}
 		// Original fields lived in postmeta; the new app reads these columns from wp_posts instead.
-		foreach ( array(
-			'title'   => 'post_title',
-			'content' => 'post_content',
-			'slug'    => 'post_name',
-		) as $native => $post_column ) {
+		foreach ( self::NATIVE_COLUMNS as $native => $post_column ) {
 			if ( ( $spec[ $native ] ?? null ) === $column ) {
 				throw self::refuse( "$at/name", "field $name maps to $collection.$column, which the new app stores in $post_column; rename the column" );
 			}

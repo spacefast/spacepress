@@ -306,18 +306,15 @@ pub static RULES: &[Rule] = &[
         feature: "schema tables without a table mode",
         v2: "new v2 tables (--fresh) or the Space's adopted 0.8 tables (--space)",
         fix: "Pass --fresh for a Space with no 0.8 tables, or --space <id> to adopt existing ones.",
-        test: |_, r| r.starts_with("the schema needs a table mode"),
-        example: (
-            "/schema/tasks",
-            "the schema needs a table mode: pass --fresh for a Space with no 0.8 tables",
-        ),
+        test: |_, r| r.starts_with(super::SPACE_REQUIRED),
+        example: ("/schema/tasks", super::SPACE_REQUIRED),
     },
     Rule {
         code: "Z08_SOURCE_NOT_RECOVERABLE",
         feature: "a published 0.8 version without its authored source",
         v2: "the authored TypeScript at the published commit",
         fix: "Supply the source the version was published from; its file hashes must match the manifest.",
-        test: |_, r| r.starts_with("source not recoverable"),
+        test: |_, r| r.starts_with(super::manifest::NOT_RECOVERABLE),
         example: (
             "/source",
             "source not recoverable: the finalize manifest keeps bundled JavaScript",
@@ -395,11 +392,8 @@ pub static RULES: &[Rule] = &[
         feature: "writing GET endpoint that reads the visitor",
         v2: "a POST route",
         fix: "Make the endpoint POST (or another unsafe method) and update its callers, or stop reading ctx.auth in it.",
-        test: |_, r| r.contains("writing GET"),
-        example: (
-            "/endpoints/hit",
-            "a writing GET endpoint that reads the visitor needs a manual port",
-        ),
+        test: |_, r| r.contains(super::endpoints::WRITING_GET),
+        example: ("/endpoints/hit", super::endpoints::WRITING_GET),
     },
     Rule {
         code: "Z08_ENDPOINT_RESERVED_PATH",
@@ -430,11 +424,8 @@ pub static RULES: &[Rule] = &[
         feature: "endpoint request API (bytes, entries, path, the request as a value)",
         v2: "RouteRequest: method, url, path, params, query, headers and body",
         fix: "Read the request through req.url, req.query, req.headers and req.body, or pass it to a function in the same module.",
-        test: |_, r| r.contains("request API has no v2 route equivalent"),
-        example: (
-            "/endpoints/up/request",
-            "this request API has no v2 route equivalent; port it explicitly",
-        ),
+        test: |_, r| r.contains(super::transform::REQUEST_API),
+        example: ("/endpoints/up/request", super::transform::REQUEST_API),
     },
     Rule {
         code: "Z08_ENDPOINT_NAME",
@@ -882,7 +873,7 @@ pub fn finish(errors: &mut [Failure], file: &str, fresh: bool) {
         let named = ["/pages/", "/layouts/", "/islands/", "/_pages/", "/client/"]
             .iter()
             .any(|dir| error.pointer.starts_with(dir))
-            .then(|| error.pointer[1..].replace("~1", "/").replace("~0", "~"));
+            .then(|| error.pointer_file());
         let (file, line, column) = error
             .location
             .as_deref()

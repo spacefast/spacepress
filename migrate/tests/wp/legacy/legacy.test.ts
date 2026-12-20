@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { api, harnessPath, http, importArgs, importEval, ok, sql, wp, wpTry } from "../env.ts";
+import { api, copyOriginalUploads, harnessPath, http, importArgs, importEval, ok, qs, sql, wp, wpTry } from "../env.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const site = JSON.parse(readFileSync(process.env.ZERO_LEGACY_SITE!, "utf8"));
@@ -25,7 +25,9 @@ const snapshot = () => ({
   terms: sql("SELECT object_id, term_taxonomy_id FROM wp_term_relationships ORDER BY object_id, term_taxonomy_id"),
   counts: sql("SELECT term_taxonomy_id, taxonomy, count FROM wp_term_taxonomy ORDER BY term_taxonomy_id"),
 });
-const q = (o: object) => "?" + new URLSearchParams(Object.entries(o).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)]));
+// The term_taxonomy id of a collection's zero_collection term.
+const collectionTerm = (resource: string) =>
+  sql(`SELECT tt.term_taxonomy_id FROM wp_term_taxonomy tt JOIN wp_termmeta m ON m.term_id = tt.term_id AND m.meta_key = '_zero_resource_id' AND m.meta_value = '${resource}'`)[0].term_taxonomy_id;
 
 let before_: ReturnType<typeof snapshot>;
 before(() => {
@@ -37,10 +39,7 @@ before(() => {
 test("media whose files are still in the original Space's storage refuse the run", () => {
   const r = migrate("--dry-run");
   assert.deepEqual([r.code, r.out.error.code, r.out.error.pointer], [1, "invalid_input", `/records/${ids.apollo}/cover`]);
-  wp("eval", `$src = ${JSON.stringify(site.storage)}; $dst = wp_upload_dir()['basedir'];
-    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($src, FilesystemIterator::SKIP_DOTS)) as $f) {
-      $to = $dst . substr($f->getPathname(), strlen($src)); wp_mkdir_p(dirname($to)); copy($f->getPathname(), $to);
-    }`);
+  copyOriginalUploads(site.storage);
   before_ = snapshot();
 });
 
@@ -169,7 +168,7 @@ test("the migration keeps every record, field, status, date and author, read thr
   // Drafts can have an unset GMT date. The test site stores its local dates in UTC.
   const iso = (gmt: string, local: string) => (gmt === "0000-00-00 00:00:00" ? local : gmt).replace(" ", "T") + ".000Z";
   // `_rev` is each row's revision token (staged versions), not a migrated field.
-  const projects = (await ok("GET", "/projects" + q({ orderBy: "id" }), { as: "admin" })).map(({ _rev, ...row }: any) => row);
+  const projects = (await ok("GET", "/projects" + qs({ orderBy: "id" }), { as: "admin" })).map(({ _rev, ...row }: any) => row);
   const expected = [
     { id: ids.apollo, title: "Apollo 11", budget: 25, active: true, kickoff: "2026-03-01T10:00:00.000Z", reviewedAt: "2026-03-01T10:00:00.000Z", stage: "live", tags: ["red", "blue"], cover: ids.media[0], gallery: ids.media, status: "published" },
     // Saved through the SCF form (wp-admin's path), as a draft.
@@ -210,12 +209,12 @@ test("the migration keeps every record, field, status, date and author, read thr
 });
 
 test("references resolve with `with`, media resolve to attachments", async () => {
-  const tasks = await ok("GET", "/tasks" + q({ orderBy: "id", with: { projectId: true, parentId: true } }), { as: "admin" });
+  const tasks = await ok("GET", "/tasks" + qs({ orderBy: "id", with: { projectId: true, parentId: true } }), { as: "admin" });
   assert.deepEqual(tasks.map((t: any) => [t.id, t.title, t.notes, t.projectId.title, t.parentId?.title ?? null, t.status]), [
     [ids.parent, "Plan launch", "Line one\nLine two", "Apollo 11", null, "published"],
     [ids.child, "Book the launch pad", null, "Apollo 11", "Plan launch", "draft"],
   ]);
-  const apollo = await ok("GET", `/projects/${ids.apollo}` + q({ with: { cover: true } }), { as: "admin" });
+  const apollo = await ok("GET", `/projects/${ids.apollo}` + qs({ with: { cover: true } }), { as: "admin" });
   assert.equal(apollo.cover.id, ids.media[0]);
   assert.equal(apollo.cover.filename, "cover.png");
   // WordPress serves the original upload's bytes at the cover's URL.
@@ -296,7 +295,7 @@ test("a second run changes nothing", () => {
 });
 
 test("a taxonomy with its own count callback refuses only when this run's posts carry it", () => {
-  const term = sql("SELECT tt.term_taxonomy_id FROM wp_term_taxonomy tt JOIN wp_termmeta m ON m.term_id = tt.term_id AND m.meta_key = '_zero_resource_id' AND m.meta_value = 'projects'")[0].term_taxonomy_id;
+  const term = collectionTerm("projects");
   const run = (attachToPending: boolean) => JSON.parse(importEval(`
     register_taxonomy('sp_legacy_custom', ['post'], ['update_count_callback' => static fn () => null]);
     $custom = wp_insert_term('Custom ' . wp_generate_password(6, false), 'sp_legacy_custom')['term_taxonomy_id'];
@@ -320,7 +319,7 @@ test("a taxonomy with its own count callback refuses only when this run's posts 
 test("a title repeating an existing project's refuses the run, whatever the ids' order", () => {
   // The app made project titles unique. A project created in the new app after the migration has a
   // higher id than the legacy post that now repeats its title.
-  const term = sql("SELECT tt.term_taxonomy_id FROM wp_term_taxonomy tt JOIN wp_termmeta m ON m.term_id = tt.term_id AND m.meta_key = '_zero_resource_id' AND m.meta_value = 'projects'")[0].term_taxonomy_id;
+  const term = collectionTerm("projects");
   const legacy = Number(wp("post", "create", "--post_type=post", "--post_status=publish", "--post_title=Mercury", "--porcelain"));
   sql(`INSERT INTO wp_term_relationships (object_id, term_taxonomy_id) VALUES (${legacy}, ${term})`);
   const existing = Number(wp("post", "create", "--post_type=sp_projects", "--post_status=publish", "--post_title=Mercury", "--porcelain"));
@@ -333,7 +332,7 @@ test("a title repeating an existing project's refuses the run, whatever the ids'
 test("an attachment whose file sits outside the uploads directory refuses the run", () => {
   // An absolute _wp_attached_file into the original Space's private root: the file exists, but
   // WordPress would hand out a URL nothing serves.
-  const term = sql("SELECT tt.term_taxonomy_id FROM wp_term_taxonomy tt JOIN wp_termmeta m ON m.term_id = tt.term_id AND m.meta_key = '_zero_resource_id' AND m.meta_value = 'projects'")[0].term_taxonomy_id;
+  const term = collectionTerm("projects");
   const privatePath = `${site.storage}/2026/10/cover.png`;
   const image = Number(wp("post", "create", "--post_type=attachment", "--post_status=inherit", "--post_mime_type=image/png", "--post_title=private", "--porcelain"));
   wp("post", "meta", "add", String(image), "_wp_attached_file", privatePath);
@@ -346,7 +345,7 @@ test("an attachment whose file sits outside the uploads directory refuses the ru
 });
 
 test("a cover that isn't an image refuses the run, as a Zero write would", () => {
-  const term = sql("SELECT tt.term_taxonomy_id FROM wp_term_taxonomy tt JOIN wp_termmeta m ON m.term_id = tt.term_id AND m.meta_key = '_zero_resource_id' AND m.meta_value = 'projects'")[0].term_taxonomy_id;
+  const term = collectionTerm("projects");
   const pdf = Number(wp("post", "create", "--post_type=attachment", "--post_status=inherit", "--post_mime_type=application/pdf", "--post_title=brief", "--porcelain"));
   const legacy = Number(wp("post", "create", "--post_type=post", "--post_status=publish", "--post_title=Soyuz", "--porcelain"));
   sql(`INSERT INTO wp_term_relationships (object_id, term_taxonomy_id) VALUES (${legacy}, ${term})`);
@@ -359,7 +358,7 @@ test("a cover that isn't an image refuses the run, as a Zero write would", () =>
 test("a reference to a trashed row of the new collection refuses the run", () => {
   // Trashed posts aren't rows of the new app (WpPostStore skips them), so they can't be targets.
   const trashedTask = Number(wp("post", "create", "--post_type=sp_tasks", "--post_status=trash", "--post_title=Gone", "--porcelain"));
-  const term = sql("SELECT tt.term_taxonomy_id FROM wp_term_taxonomy tt JOIN wp_termmeta m ON m.term_id = tt.term_id AND m.meta_key = '_zero_resource_id' AND m.meta_value = 'tasks'")[0].term_taxonomy_id;
+  const term = collectionTerm("tasks");
   const legacy = Number(wp("post", "create", "--post_type=post", "--post_status=publish", "--post_title=Points at trash", "--porcelain"));
   sql(`INSERT INTO wp_term_relationships (object_id, term_taxonomy_id) VALUES (${legacy}, ${term})`);
   wp("post", "meta", "add", String(legacy), "_zero_tasks_project", String(ids.apollo));
@@ -370,7 +369,7 @@ test("a reference to a trashed row of the new collection refuses the run", () =>
 });
 
 test("the new app's compiled validators run on migrated values, seeing the whole row", () => {
-  const term = sql("SELECT tt.term_taxonomy_id FROM wp_term_taxonomy tt JOIN wp_termmeta m ON m.term_id = tt.term_id AND m.meta_key = '_zero_resource_id' AND m.meta_value = 'tasks'")[0].term_taxonomy_id;
+  const term = collectionTerm("tasks");
   const legacy = (status: string) => {
     const id = Number(wp("post", "create", "--post_type=post", `--post_status=${status}`, "--post_title=Loud", "--porcelain"));
     sql(`INSERT INTO wp_term_relationships (object_id, term_taxonomy_id) VALUES (${id}, ${term})`);
@@ -389,7 +388,7 @@ test("the new app's compiled validators run on migrated values, seeing the whole
 
 test("a value the new app can't hold refuses the whole run, naming the record and field", () => {
   // A legacy post whose reference points at a post that isn't a project.
-  const term = sql("SELECT tt.term_taxonomy_id FROM wp_term_taxonomy tt JOIN wp_termmeta m ON m.term_id = tt.term_id AND m.meta_key = '_zero_resource_id' AND m.meta_value = 'tasks'")[0].term_taxonomy_id;
+  const term = collectionTerm("tasks");
   const bad = Number(wp("post", "create", "--post_type=post", "--post_status=publish", "--post_title=Orphan", "--porcelain"));
   const good = Number(wp("post", "create", "--post_type=post", "--post_status=publish", "--post_title=Fine", "--porcelain"));
   sql(`INSERT INTO wp_term_relationships (object_id, term_taxonomy_id) VALUES (${bad}, ${term}), (${good}, ${term})`);

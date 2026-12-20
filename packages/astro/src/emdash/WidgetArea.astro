@@ -1,5 +1,5 @@
 ---
-import { getWidgetAreas, getTaxonomyTermsWithCacheHint, getEmDashCollection } from './client.js';
+import { getWidgetAreas, getTaxonomyTermsWithCacheHint, getEntryHeadlines } from './client.js';
 import PortableText from './PortableText.astro';
 interface Props { name: string }
 const widgets = (await getWidgetAreas()).find(area => area.name === Astro.props.name)?.widgets.filter(widget => widget.enabled !== false) ?? [];
@@ -9,9 +9,10 @@ const limit = Math.max(1, ...recent.map(widget => typeof widget.props?.count ===
 const [categories, tags, entries] = await Promise.all([
   used.has('core:categories') ? getTaxonomyTermsWithCacheHint('category', { includeCounts: false }).then(r => r.data) : [],
   used.has('core:tags') ? getTaxonomyTermsWithCacheHint('tag', { includeCounts: false }).then(r => r.data) : [],
-  recent.length || used.has('core:archives') ? getEmDashCollection('posts', {
-    rendered: false, limit: used.has('core:archives') ? undefined : limit, orderBy: { published_at: 'desc' },
-  }).then(r => r.entries) : [],
+  // Only titles and dates are shown, so no expansions or media are read.
+  recent.length || used.has('core:archives') ? getEntryHeadlines('posts', {
+    limit: used.has('core:archives') ? undefined : limit, orderBy: { published_at: 'desc' },
+  }) : [],
 ]);
 const archives = [...new Set(entries.flatMap(p => p.data.publishedAt ? [p.data.publishedAt.toISOString().slice(0,7)] : []))];
 ---

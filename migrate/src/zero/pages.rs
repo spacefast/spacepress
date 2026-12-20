@@ -20,7 +20,7 @@ pub(super) struct Page {
 
 /// Maps `pages/<path>.tsx` to `sp/app/<path>/page.tsx`, or explains the refusal.
 pub(super) fn page(relative: &Path, text: &str, at: &str) -> Result<Page, Failure> {
-    let name = relative.to_string_lossy().replace('\\', "/");
+    let name = super::slash(relative);
     let Some(stem) = name.strip_prefix("pages/").and_then(|n| n.strip_suffix(".tsx")) else {
         return Err(fail(at, reason(text, "a 0.8 page file")));
     };
@@ -111,20 +111,10 @@ pub(super) fn layout(text: &str, at: &str) -> Result<Option<String>, Failure> {
     Ok(Some(relocate(&body, 0)))
 }
 
-/// Resolves `a/../b` without touching the filesystem; `None` when it climbs out of the capsule.
+/// The data module a page import names, root-relative with `.ts` appended; `None` when it climbs
+/// out of the capsule.
 fn normalize(path: &Path) -> Option<String> {
-    let mut out: Vec<String> = vec![];
-    for c in path.components() {
-        match c {
-            std::path::Component::ParentDir => {
-                out.pop()?;
-            }
-            std::path::Component::Normal(p) => out.push(p.to_string_lossy().into_owned()),
-            std::path::Component::CurDir => {}
-            _ => return None,
-        }
-    }
-    let joined = out.join("/");
+    let joined = super::slash(&super::client::normalize(path)?);
     Some(if joined.ends_with(".ts") {
         joined
     } else {
@@ -323,6 +313,11 @@ pub(super) fn reason(text: &str, kind: &str) -> String {
             uses.join(", ")
         )
     }
+}
+
+/// Whether 0.8 routed `path` as a page: only .tsx, .md and .html under `pages/`.
+pub(super) fn routed(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "tsx" || e == "md" || e == "html")
 }
 
 /// The pointer for a page file.

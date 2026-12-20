@@ -94,6 +94,9 @@ async function instantiateResponse(response: Response, imports: WebAssembly.Impo
   return WebAssembly.instantiate(await response.arrayBuffer(), imports);
 }
 
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
 export class Compiler {
   readonly #exports: Exports;
 
@@ -129,7 +132,7 @@ export class Compiler {
   /** The response as the compiler serialized it, for byte-for-byte comparison with `spacepress check --json`. */
   compileToJson(request: Request): string {
     const { memory, sp_alloc, sp_compile, sp_free } = this.#exports;
-    const bytes = new TextEncoder().encode(JSON.stringify(request));
+    const bytes = encoder.encode(JSON.stringify(request));
     let output: number;
     try {
       // Pointers cross the boundary as i32; addresses past 2 GiB come back negative.
@@ -151,7 +154,7 @@ export class Compiler {
       throw error;
     }
     const length = new DataView(memory.buffer, output, 4).getUint32(0, true);
-    const text = new TextDecoder().decode(new Uint8Array(memory.buffer, output + 4, length));
+    const text = decoder.decode(new Uint8Array(memory.buffer, output + 4, length));
     sp_free(output, 4 + length);
     return text;
   }

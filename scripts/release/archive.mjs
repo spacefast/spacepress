@@ -1,28 +1,22 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
 import { copyFile, cp, lstat, mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { assetName } from '../../packages/cli/lib/release.mjs';
-import { releaseVersion, root } from './version.mjs';
+import { assetName, digest } from '../../packages/cli/lib/release.mjs';
+import { NOTICE_FILE } from './runtime-archive.mjs';
+import { assertReleaseSources, isEntry, releaseVersion, root } from './version.mjs';
 
 const exec = promisify(execFile);
 
 export async function archive({ binary, target, output, revision, workingTree = false }) {
   const version = await releaseVersion();
-  if (!/^[0-9a-f]{40}$/.test(revision)) throw new Error('Supply the exact 40-character Git source revision.');
-  const observed = (await exec('git', ['rev-parse', 'HEAD'], { cwd: fileURLToPath(root) })).stdout.trim();
-  if (observed !== revision) throw new Error('Source revision differs from the observed checkout HEAD.');
-  const sourceInputs = ['types', 'src', 'runtime', 'scripts', 'packages/frontend', 'build.rs', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'LICENSE', 'LICENSING.md', 'licenses'];
-  const untracked = (await exec('git', ['ls-files', '--others', '--exclude-standard', '--', ...sourceInputs], { cwd: fileURLToPath(root) })).stdout.trim();
-  if (untracked && !workingTree) throw new Error('Uncommitted compiler/runtime source files exist; commit the release sources or use --working-tree only for a local test archive.');
-  try { await exec('git', ['diff', '--quiet', 'HEAD', '--', ...sourceInputs], { cwd: fileURLToPath(root) }); }
-  catch (error) {
-    if (error.code !== 1 || !workingTree) throw new Error('Compiler/runtime sources differ from HEAD. Commit the release sources first; --working-tree is only for explicitly labelled local test artifacts.');
-  }
+  await assertReleaseSources({
+    revision, workingTree, label: 'Compiler/runtime',
+    inputs: ['types', 'src', 'runtime', 'scripts', 'packages/frontend', 'build.rs', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'LICENSE', 'LICENSING.md', 'licenses'],
+  });
   if (!(await lstat(binary)).isFile()) throw new Error('Release binary must be a regular file.');
   const name = assetName({ version, target });
   await mkdir(output, { recursive: true });
@@ -52,34 +46,31 @@ export async function archive({ binary, target, output, revision, workingTree = 
     for (const dependency of metadata.packages.filter((dependency) => dependency.source !== null)) {
       const directory = dirname(dependency.manifest_path);
       const retained = new Set();
+      const retain = async (relative, write) => {
+        const destination = join(stage, 'licenses/rust', `${dependency.name}-${dependency.version}`, relative);
+        await mkdir(dirname(destination), { recursive: true });
+        await write(destination);
+        retained.add(relative);
+      };
       async function crateNotices(path, prefix = '') {
         for (const entry of await readdir(path, { withFileTypes: true })) {
           const relative = join(prefix, entry.name);
           if (entry.isDirectory() && !['target', '.git'].includes(entry.name)) await crateNotices(join(path, entry.name), relative);
-          if (!entry.isFile() || !/^(?:LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|AUTHORS)(?:[.-].*)?$/i.test(entry.name)) continue;
-          const destination = join(stage, 'licenses/rust', `${dependency.name}-${dependency.version}`, relative);
-          await mkdir(dirname(destination), { recursive: true });
-          await copyFile(join(directory, relative), destination);
-          retained.add(relative);
+          if (!entry.isFile() || !NOTICE_FILE.test(entry.name)) continue;
+          await retain(relative, (destination) => copyFile(join(directory, relative), destination));
         }
       }
       await crateNotices(directory);
       if (dependency.license_file) {
         const relative = dependency.license_file;
         if (relative.startsWith('/') || relative.split(/[\\/]/).includes('..')) throw new Error(`License file escapes dependency ${dependency.name}.`);
-        const destination = join(stage, 'licenses/rust', `${dependency.name}-${dependency.version}`, relative);
-        await mkdir(dirname(destination), { recursive: true });
-        await copyFile(join(directory, relative), destination);
-        retained.add(relative);
+        await retain(relative, (destination) => copyFile(join(directory, relative), destination));
       }
       let upstreamNotice;
       if (!retained.size && canonical[dependency.license]) {
         // Some crates (servo's selectors) ship no license file in the tarball or the repository;
         // their files carry the notice header, and the license itself is the standard text.
-        const destination = join(stage, 'licenses/rust', `${dependency.name}-${dependency.version}`, 'LICENSE');
-        await mkdir(dirname(destination), { recursive: true });
-        await copyFile(new URL(canonical[dependency.license], root), destination);
-        retained.add('LICENSE');
+        await retain('LICENSE', (destination) => copyFile(new URL(canonical[dependency.license], root), destination));
       }
       if (!retained.size) {
         // Some Oxc crates omit the workspace license from their registry tarball.
@@ -106,11 +97,7 @@ export async function archive({ binary, target, output, revision, workingTree = 
           break;
         }
         if (!bytes) throw new Error(`Cannot retrieve original license for ${dependency.name} from its recorded source revision (HTTP ${status}).`);
-        const notice = url.slice(base.length);
-        const destination = join(stage, 'licenses/rust', `${dependency.name}-${dependency.version}`, notice);
-        await mkdir(dirname(destination), { recursive: true });
-        await writeFile(destination, bytes);
-        retained.add(notice);
+        await retain(url.slice(base.length), (destination) => writeFile(destination, bytes));
         upstreamNotice = { url, sha256: createHash('sha256').update(bytes).digest('hex') };
       }
       dependencies.push({ name: dependency.name, version: dependency.version, source: dependency.source, repository: dependency.repository, license: dependency.license, notices: [...retained].sort(), ...(upstreamNotice ? { upstreamNotice } : {}) });
@@ -122,16 +109,14 @@ export async function archive({ binary, target, output, revision, workingTree = 
     }, null, 2) + '\n');
     // GNU tar treats a drive letter in the archive argument as a remote host.
     await exec('tar', ['-czf', name, '-C', stage, 'spacepress', 'LICENSE', 'LICENSING.md', 'Cargo.lock', 'SOURCE.json', 'licenses', 'types'], { cwd: output });
-    const hash = createHash('sha256');
-    for await (const chunk of createReadStream(destination)) hash.update(chunk);
-    const sha256 = hash.digest('hex');
+    const sha256 = await digest(destination);
     await writeFile(`${destination}.sha256`, `${sha256}  ${name}\n`, { flag: 'wx' });
     return { name, sha256, target, version, revision };
   } catch (error) { await rm(destination, { force: true }); throw error; }
   finally { if (stage !== undefined) await rm(stage, { recursive: true, force: true }); }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (isEntry(import.meta.url)) {
   const [binary, target, output, revision, mode] = process.argv.slice(2);
   if (!binary || !target || !output || !revision) throw new Error('Usage: node scripts/release/archive.mjs <binary> <rust-target> <output-directory> <source-revision>');
   if (mode && mode !== '--working-tree') throw new Error('Unknown archive option.');

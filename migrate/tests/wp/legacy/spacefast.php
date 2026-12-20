@@ -2,7 +2,7 @@
 declare(strict_types=1);
 use SpacePress\Identity\{Plugin, Providers};
 global $wpdb;
-foreach ( array( 'Model', 'Users', 'Spacefast' ) as $helper ) {
+foreach ( array( 'DryRun', 'Model', 'Users', 'Spacefast' ) as $helper ) {
 	require_once "/tmp/spacepress-import/$helper.php"; }
 $target = 'sfz_' . substr( hash( 'sha256', 'imported-space' ), 0, 24 ) . '_';
 function proof( bool $ok, string $message ): void {
@@ -12,18 +12,22 @@ function proof( bool $ok, string $message ): void {
 }
 $phase = $args[0];
 if ( 'seed' === $phase ) {
-	$uid = wp_insert_user(
-		array(
-			'user_login'   => 'imported-member',
-			'user_email'   => 'old@example.test',
-			'display_name' => 'Imported Member',
-			'user_pass'    => 'disposable-member-password',
-			'role'         => 'subscriber',
-		)
-	);
-	if ( is_wp_error( $uid ) ) {
-		throw new RuntimeException( $uid->get_error_message() ); }
-	add_user_meta( $uid, '_spacefast_app_user', 'imported-space' );
+	// An app user of $space, the way the original platform tagged one.
+	$member = static function ( string $login, string $email, string $space, array $extra = array() ): int {
+		$id = wp_insert_user(
+			$extra + array(
+				'user_login' => $login,
+				'user_email' => $email,
+				'user_pass'  => 'disposable-member-password',
+				'role'       => 'subscriber',
+			)
+		);
+		if ( is_wp_error( $id ) ) {
+			throw new RuntimeException( $id->get_error_message() ); }
+		add_user_meta( $id, '_spacefast_app_user', $space );
+		return $id;
+	};
+	$uid = $member( 'imported-member', 'old@example.test', 'imported-space', array( 'display_name' => 'Imported Member' ) );
 	// Space Users mint one random subject per user and Space; 0.8 handlers saw it as ctx.auth.userId.
 	$subject = 'usr_' . str_repeat( 'ab', 32 );
 	add_option( 'spacefast_app_subject_' . $uid . '_imported-space', $subject, '', false );
@@ -48,48 +52,20 @@ if ( 'seed' === $phase ) {
 		'WordPress $wp$2y$10$' => $bcrypt,
 	) as $encoding => $hash ) {
 		$login = 'imported-password-' . count( $passwordUsers );
-		$id    = wp_insert_user(
-			array(
-				'user_login' => $login,
-				'user_email' => $login . '@example.test',
-				'user_pass'  => 'disposable-member-password',
-				'role'       => 'subscriber',
-			)
-		);
-		if ( is_wp_error( $id ) ) {
-			throw new RuntimeException( $id->get_error_message() ); }
-		add_user_meta( $id, '_spacefast_app_user', 'imported-space' );
+		$id    = $member( $login, $login . '@example.test', 'imported-space' );
 		proof( $wpdb->update( 'wp_users', array( 'user_pass' => $hash ), array( 'ID' => $id ) ) !== false, "$encoding source hash stored" );
 		clean_user_cache( $id );
 		$profile                    = strlen( $hash ) === 32 ? 'md5' : ( str_starts_with( $hash, '$P$' ) ? substr( $hash, 0, 4 ) : json_encode( array( true, 'bcrypt', password_get_info( substr( $hash, 3 ) )['options'] ) ) );
 		$passwordUsers[ $encoding ] = compact( 'id', 'login', 'hash', 'profile' );
 	}
 	$login = 'imported-over-ceiling';
-	$id    = wp_insert_user(
-		array(
-			'user_login' => $login,
-			'user_email' => $login . '@example.test',
-			'user_pass'  => 'disposable-member-password',
-			'role'       => 'subscriber',
-		)
-	);
-	if ( is_wp_error( $id ) ) {
-		throw new RuntimeException( $id->get_error_message() ); }
-	add_user_meta( $id, '_spacefast_app_user', 'imported-space' );
+	$id    = $member( $login, $login . '@example.test', 'imported-space' );
 	$hash = password_hash( 'disposable-member-password', PASSWORD_BCRYPT, array( 'cost' => 16 ) );
 	proof( str_starts_with( $hash, '$2y$16$' ) && $wpdb->update( 'wp_users', array( 'user_pass' => $hash ), array( 'ID' => $id ) ) !== false, 'canonical over-ceiling bcrypt $2y$16$ source hash stored' );
 	clean_user_cache( $id );
 	$profile         = json_encode( array( false, 'bcrypt', array( 'cost' => 16 ) ) );
 	$overCeilingUser = compact( 'id', 'login', 'hash', 'profile' );
-	$foreign         = wp_insert_user(
-		array(
-			'user_login' => 'foreign-member',
-			'user_email' => 'foreign@example.test',
-			'user_pass'  => 'disposable-foreign-password',
-			'role'       => 'subscriber',
-		)
-	);
-	add_user_meta( $foreign, '_spacefast_app_user', 'foreign-space' );
+	$foreign         = $member( 'foreign-member', 'foreign@example.test', 'foreign-space', array( 'user_pass' => 'disposable-foreign-password' ) );
 	$post = wp_insert_post(
 		array(
 			'post_title'   => 'Imported post',
@@ -460,8 +436,6 @@ if ( 'nested' === $phase ) {
 	proof( 4 === (int) $wpdb->get_var( 'SELECT COUNT(*) FROM wp_sfi_sessions WHERE revoked_at IS NULL' ), 'source sessions are untouched' );
 } elseif ( 'drop-subject' === $phase ) {
 	proof( delete_user_meta( $uid, 'sp_spacefastSubject' ), 'copied subject removed after the users receipt' );
-} elseif ( 'restore-subject' === $phase ) {
-	proof( add_user_meta( $uid, 'sp_spacefastSubject', $subject, true ) !== false, 'copied subject restored' );
 } elseif ( 'snapshot-users' === $phase ) {
 	// The operator's backup before the users copy: the target's users and usermeta as they were.
 	foreach ( array( 'users', 'usermeta' ) as $table ) {

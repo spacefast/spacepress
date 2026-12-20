@@ -44,7 +44,7 @@ fn keys(o: &Object, allowed: &[&str], at: &str) -> Result<(), Failure> {
     }
     Ok(())
 }
-fn q(s: &str) -> String {
+pub(crate) fn q(s: &str) -> String {
     serde_json::to_string(s).expect("JSON string")
 }
 fn ident(s: &str, at: &str) -> Result<(), Failure> {
@@ -72,7 +72,7 @@ pub(crate) fn config(input: Value, source: Source, report: &mut Vec<Entry>) -> R
             }
             let defs = root.get("collections").ok_or_else(|| fail("/collections", "expected original Zero capsule collections; schema tables and executable capsule features require a runtime port"))?;
             for (slug, def) in object(defs, "/collections")? {
-                collections.push((slug.to_string(), def.clone(), pointer("/collections", slug)));
+                collections.push((slug.to_string(), def, pointer("/collections", slug)));
             }
         }
         Source::Emdash => {
@@ -81,32 +81,26 @@ pub(crate) fn config(input: Value, source: Source, report: &mut Vec<Entry>) -> R
                 return Err(fail("/version", "expected EmDash seed version \"1\""));
             }
             metadata(root, &["$schema", "version", "meta"], "", report);
-            for (i, def) in array(
-                root.get("collections")
-                    .ok_or_else(|| fail("/collections", "expected EmDash seed collections"))?,
+            listed(
+                root,
+                "collections",
                 "/collections",
-            )?
-            .iter()
-            .enumerate()
-            {
-                let at = pointer("/collections", &i.to_string());
-                collections.push((string(object(def, &at)?, "slug", &at)?.into(), def.clone(), at));
-            }
+                "slug",
+                "expected EmDash seed collections",
+                &mut collections,
+            )?;
         }
         Source::Payload => {
             keys(root, &["collections", "serverURL", "telemetry"], "")?;
             metadata(root, &["serverURL", "telemetry"], "", report);
-            for (i, def) in array(
-                root.get("collections")
-                    .ok_or_else(|| fail("/collections", "expected Payload collections"))?,
+            listed(
+                root,
+                "collections",
                 "/collections",
-            )?
-            .iter()
-            .enumerate()
-            {
-                let at = pointer("/collections", &i.to_string());
-                collections.push((string(object(def, &at)?, "slug", &at)?.into(), def.clone(), at));
-            }
+                "slug",
+                "expected Payload collections",
+                &mut collections,
+            )?;
         }
         Source::Sanity => {
             keys(root, &["name", "title", "projectId", "dataset", "schema"], "")?;
@@ -117,18 +111,14 @@ pub(crate) fn config(input: Value, source: Source, report: &mut Vec<Entry>) -> R
                 "/schema",
             )?;
             keys(schema, &["types"], "/schema")?;
-            for (i, def) in array(
-                schema
-                    .get("types")
-                    .ok_or_else(|| fail("/schema/types", "expected Sanity schema types"))?,
+            listed(
+                schema,
+                "types",
                 "/schema/types",
-            )?
-            .iter()
-            .enumerate()
-            {
-                let at = pointer("/schema/types", &i.to_string());
-                collections.push((string(object(def, &at)?, "name", &at)?.into(), def.clone(), at));
-            }
+                "name",
+                "expected Sanity schema types",
+                &mut collections,
+            )?;
         }
     }
     let mut names = HashSet::new();
@@ -153,7 +143,7 @@ pub(crate) fn config(input: Value, source: Source, report: &mut Vec<Entry>) -> R
                 "native WordPress posts/pages/media adoption needs an explicit storage migration; a new custom post type would change ownership",
             ));
         }
-        let (fields, mut options) = collection(def, source, at, report, slug, &targets)?;
+        let (fields, mut options) = collection(def, source, at, report, &targets)?;
         let editor = options
             .as_object_mut()
             .unwrap()
@@ -184,6 +174,23 @@ pub(crate) fn config(input: Value, source: Source, report: &mut Vec<Entry>) -> R
     Ok(code)
 }
 
+/// Each definition in the array at `o[key]` (pointer `at`), named by its `name_key` string.
+fn listed<'a>(
+    o: &'a Object,
+    key: &str,
+    at: &str,
+    name_key: &str,
+    missing: &str,
+    out: &mut Vec<(String, &'a Value, String)>,
+) -> Result<(), Failure> {
+    let defs = array(o.get(key).ok_or_else(|| fail(at, missing))?, at)?;
+    for (i, def) in defs.iter().enumerate() {
+        let at = pointer(at, &i.to_string());
+        out.push((string(object(def, &at)?, name_key, &at)?.into(), def, at));
+    }
+    Ok(())
+}
+
 fn metadata(o: &Object, keys: &[&str], at: &str, report: &mut Vec<Entry>) {
     for key in keys {
         if o.contains_key(*key) {
@@ -201,7 +208,6 @@ fn collection(
     source: Source,
     at: &str,
     report: &mut Vec<Entry>,
-    slug: &str,
     targets: &HashMap<&str, usize>,
 ) -> Result<(String, Value), Failure> {
     let o = object(v, at)?;
@@ -264,7 +270,7 @@ fn collection(
             ));
         }
         if matches!(source, Source::Zero) && def.get("kind").and_then(Value::as_str) == Some("reference") {
-            let (column, builder) = reference(def, path, name, slug, targets, report)?;
+            let (column, builder) = reference(def, path, name, targets, report)?;
             fields.push_str(&format!("  {}: {builder},\n", q(&column)));
             continue;
         }
@@ -354,7 +360,6 @@ fn reference(
     v: &Value,
     at: &str,
     name: &str,
-    slug: &str,
     targets: &HashMap<&str, usize>,
     report: &mut Vec<Entry>,
 ) -> Result<(String, String), Failure> {
@@ -407,7 +412,6 @@ fn reference(
             "Original Zero left a deleted target's id dangling; this reference is now cleared when its target is deleted."
         },
     ));
-    let _ = (slug, to);
     Ok((column, builder))
 }
 
@@ -510,14 +514,7 @@ fn field(
             )?;
             select(values, boolean(o, "hasMany", at)?.unwrap_or(false), at)?
         }
-        _ => {
-            return Err(fail(
-                &pointer(at, kind_key),
-                format!(
-                    "unsupported field type {kind:?}; rich text, media, references, nested/custom schemas require a format/data/runtime port"
-                ),
-            ));
-        }
+        _ => unreachable!("checked by `supported`"),
     };
     keys(o, &allowed, at)?;
     let validation = o

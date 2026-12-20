@@ -1,17 +1,38 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildFrontend, buildReactIslands } from '../src/index.mjs';
+import { compiler, playwright, serveWordPress, writeFiles } from './helpers.mjs';
 
-const require = createRequire(new URL('../../../tests/differential/client/package.json', import.meta.url));
-const { chromium } = require('playwright-core');
-const compiler = process.env.SP_BIN ?? fileURLToPath(new URL('../../../target/debug/spacepress', import.meta.url));
+const { chromium } = playwright();
+// One browser for the file; each test opens its own page.
+let browser;
+after(() => browser?.close());
+
+async function openPage(t) {
+  browser ??= await chromium.launch();
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  return { page, errors };
+}
+
+/** Opens `html` at origin, serving /spacepress-islands/ from root's public directory. */
+async function openIslands(t, root, origin, html) {
+  const { page, errors } = await openPage(t);
+  await page.route(`${origin}/**`, (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
+    if (!pathname.startsWith('/spacepress-islands/')) return route.abort();
+    return route.fulfill({ path: path.join(root, 'public', pathname), contentType: 'text/javascript' });
+  });
+  await page.goto(`${origin}/`);
+  return { page, errors };
+}
 
 test('one WordPress route loads interactive React, Preact and Vue components', async (t) => {
   const root = await mkdtemp(fileURLToPath(new URL('./.frontend-frameworks-', import.meta.url)));
@@ -64,33 +85,13 @@ test('one WordPress route loads interactive React, Preact and Vue components', a
       <style scoped>button { color: rgb(31, 71, 131); }</style>
     `,
   };
-  for (const [name, contents] of Object.entries(files)) {
-    const file = path.join(root, name);
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, contents);
-  }
+  await writeFiles(root, files);
   const frameworks = { preact: ['browser/preact.tsx'], vue: true };
   await buildFrontend({ root, frameworks });
   execFileSync(compiler, ['build', root]);
 
-  const runner = fileURLToPath(new URL('../../../tests/php/wp.php', import.meta.url));
-  const server = spawn('php', [runner, 'serve', path.join(root, 'sp/dist/wp-content')], {
-    env: { ...process.env, SP_WP_THEMES: '1' },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  t.after(() => server.kill('SIGTERM'));
-  const reader = createInterface({ input: server.stdout });
-  const [line] = await Promise.race([
-    once(reader, 'line'),
-    once(server, 'exit').then(([code]) => { throw new Error(`WordPress fixture exited with ${code}`); }),
-  ]);
-  reader.close();
-  const { url } = JSON.parse(line);
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  const errors = [];
-  page.on('pageerror', (error) => errors.push(error.message));
+  const url = await serveWordPress(t, root);
+  const { page, errors } = await openPage(t);
   await page.goto(url);
   for (const framework of ['React', 'Preact', 'Vue']) {
     const button = page.getByRole('button', { name: `${framework} 0`, exact: true });
@@ -139,22 +140,10 @@ test('React islands reuse their root across router updates and release it on rem
   for (const asset of await readdir(path.join(output, 'assets'))) {
     assert.ok(files.includes(`assets/${asset}`), `Unpublished asset: ${asset}`);
   }
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  const errors = [];
-  page.on('pageerror', (error) => errors.push(error.message));
-  const html = `<!doctype html>
+  const { page, errors } = await openIslands(t, root, 'http://islands.test', `<!doctype html>
     <main><div data-sp-react-island="test/Panel" data-sp-props='{"title":"Map"}' data-sp-has-children="1"><sp-slot><strong>Notes</strong></sp-slot></div></main>
     <script type="module" src="${manifest['test/Panel'].scripts[0]}"></script>
-    <script type="module" src="${manifest['test/Saved'].scripts[0]}"></script>`;
-  await page.route('http://islands.test/**', (route) => {
-    const { pathname } = new URL(route.request().url());
-    if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
-    if (!pathname.startsWith('/spacepress-islands/')) return route.abort();
-    return route.fulfill({ path: path.join(root, 'public', pathname), contentType: 'text/javascript' });
-  });
-  await page.goto('http://islands.test/');
+    <script type="module" src="${manifest['test/Saved'].scripts[0]}"></script>`);
   const button = (name) => page.getByRole('button', { name, exact: true });
   await button('Map 0').click();
   await button('Map 1').waitFor();
@@ -277,24 +266,12 @@ test('React blocks map direct fields in the editor without changing saved or hyd
     root, dir: 'sp', logLevel: 'silent',
     islands: [{ id: 'price', namespace: 'test/Pricing', source, exportName: 'default', isDefault: true, isBlock: true, blockName: 'test/pricing' }],
   });
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  const errors = [];
-  page.on('pageerror', (error) => errors.push(error.message));
   const price = manifest['test/Pricing'];
-  const html = `<!doctype html>
+  const { page, errors } = await openIslands(t, root, 'http://fields.test', `<!doctype html>
     <main data-sp-react-island="test/Pricing" data-sp-props='{"title":"Public","banner":{},"plans":[]}'></main>
     <div id="canvas"></div>
     <script type="module" src="${price.scripts[0]}"></script>
-    <script type="module" src="${price.blockScripts[0]}"></script>`;
-  await page.route('http://fields.test/**', (route) => {
-    const { pathname } = new URL(route.request().url());
-    if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
-    if (!pathname.startsWith('/spacepress-islands/')) return route.abort();
-    return route.fulfill({ path: path.join(root, 'public', pathname), contentType: 'text/javascript' });
-  });
-  await page.goto('http://fields.test/');
+    <script type="module" src="${price.blockScripts[0]}"></script>`);
   await page.getByRole('heading', { name: 'Public' }).waitFor();
   assert.equal(await page.locator('main [data-sp-edit]').count(), 0);
   const saved = await page.evaluate(() => {

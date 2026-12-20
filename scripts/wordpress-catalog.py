@@ -11,6 +11,7 @@ map soundly fails generation, so a drift in the pinned sources is a reviewed cha
   python3 scripts/wordpress-catalog.py --check   fail if the committed catalog differs
 """
 import argparse
+import functools
 import hashlib
 import io
 import json
@@ -233,19 +234,22 @@ def classes():
     return out
 
 
+@functools.cache
 def stubs_text():
     archive = zipfile.ZipFile(io.BytesIO(fetch("stubs")))
     return archive.read("wordpress-stubs-7.2.0/wordpress-stubs.php").decode()
 
 
 def functions():
-    stubs = stubs_text()
+    # Each documented function once, by name: (docblock, parameter list).
+    documented = {}
+    for m in re.finditer(r"\n    /\*\*((?:(?!\n    /\*\*).)*?)\*/\n    function (\w+)\(([^)]*)\)", stubs_text(), re.S):
+        documented.setdefault(m.group(2), (m.group(1), m.group(3)))
     out = {}
     for name, spec in SELECT_FUNCTIONS.items():
-        m = re.search(r"\n    /\*\*((?:(?!\n    /\*\*).)*?)\*/\n    function " + name + r"\(([^)]*)\)", stubs, re.S)
-        if not m:
+        if name not in documented:
             raise SystemExit(f"function {name} is not in the pinned stubs")
-        doc, signature = m.group(1), m.group(2)
+        doc, signature = documented[name]
         php_params = [p.strip() for p in signature.split(",") if p.strip()]
         if any("&" in p for p in php_params):
             raise SystemExit(f"{name}: a by-reference parameter has no sound TypeScript call")

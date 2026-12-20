@@ -101,6 +101,9 @@ export function renderRichTextHtml(nodes: readonly ContentNode[]): string {
 /** The props every mapped block-level tag accepts: the two that become block attributes, and `style`, refused separately. */
 const COMMON_PROPS = ["class", "className", "id", "style"] as const;
 
+/** Mapped tags whose block takes no prop beyond the common ones. */
+const COMMON_ONLY_TAGS = new Set(["p", "div", "li", "blockquote", "pre", "figure", "table", "hr"]);
+
 /** HTML's `<ol type>` vocabulary, as the CSS `list-style-type` core/list stores. */
 const LIST_TYPES: Record<string, string> = { "1": "decimal", a: "lower-alpha", A: "upper-alpha", i: "lower-roman", I: "upper-roman" };
 
@@ -240,14 +243,10 @@ class Mapper {
     this.diagnostics.push({ code: "unmappable_element", severity: "error", message: `<${node.tag}> has both "${html}" and "${jsx}"; they are one attribute.`, hint: "Keep one of them.", loc: node.loc });
   }
 
-  private classSpelledTwice(node: ElementNode): void {
-    this.spelledTwice(node, "class", "className");
-  }
-
   /** The block attributes every mapped tag carries when the author asked for them. */
   private common(node: ElementNode): BlockAttributes {
     const attrs: BlockAttributes = {};
-    this.classSpelledTwice(node);
+    this.spelledTwice(node, "class", "className");
     const className = this.text(node, "class") ?? this.text(node, "className");
     if (className !== null) attrs.className = className;
     // `id` is Gutenberg's `anchor`: the same thing an author links a heading by.
@@ -278,44 +277,37 @@ class Mapper {
   private element(node: ElementNode): BlockNode[] {
     if (node.props.style !== undefined && node.tag !== "img") this.styleProp(node);
     const attrs = this.common(node);
-
     const heading = HEADING_TAG.exec(node.tag);
+    // ul, ol, img and details have props of their own, which their helpers check.
+    if (heading !== null || COMMON_ONLY_TAGS.has(node.tag) || GROUP_TAGS.has(node.tag)) this.props(node, COMMON_PROPS);
+
     if (heading !== null) {
-      this.props(node, COMMON_PROPS);
       return [block("core/heading", { level: Number(heading[1]), ...attrs }, this.rich(node), node.loc)];
     }
 
     switch (node.tag) {
       case "p":
-        this.props(node, COMMON_PROPS);
         return [block("core/paragraph", attrs, this.rich(node), node.loc)];
       case "div":
-        this.props(node, COMMON_PROPS);
         // A bare div dissolves; a classed one is the group the author meant. Never wrap for free.
         return Object.keys(attrs).length === 0 ? this.blocks(node.children) : [block("core/group", attrs, this.blocks(node.children), node.loc)];
       case "ul":
       case "ol":
         return [block("core/list", { ...this.list(node), ...attrs }, this.blocks(node.children), node.loc)];
       case "li":
-        this.props(node, COMMON_PROPS);
         return [block("core/list-item", attrs, this.listItem(node), node.loc)];
       case "blockquote":
-        this.props(node, COMMON_PROPS);
         return [block("core/quote", attrs, this.blocks(node.children), node.loc)];
       case "pre":
-        this.props(node, COMMON_PROPS);
         return [block("core/code", attrs, this.code(node), node.loc)];
       case "img":
         this.onlyChildren(node, [], "an image has no content", "Remove the children, or use a <figure> with a <figcaption>.");
         return [block("core/image", { ...this.image(node), ...attrs }, [], node.loc)];
       case "figure":
-        this.props(node, COMMON_PROPS);
         return this.figure(node, attrs);
       case "table":
-        this.props(node, COMMON_PROPS);
         return [block("core/table", { ...this.table(node), ...attrs }, [], node.loc)];
       case "hr":
-        this.props(node, COMMON_PROPS);
         this.onlyChildren(node, [], "a separator has no content", "Remove the children.");
         return [block("core/separator", attrs, [], node.loc)];
       case "details":
@@ -325,7 +317,6 @@ class Mapper {
     }
 
     if (GROUP_TAGS.has(node.tag)) {
-      this.props(node, COMMON_PROPS);
       return [block("core/group", { tagName: node.tag, ...attrs }, this.blocks(node.children), node.loc)];
     }
 
@@ -369,7 +360,7 @@ class Mapper {
       if (child.props.style !== undefined) this.styleProp(child);
       // Phrasing tags are written as HTML text, so a value that is not text (a handler, an
       // object) would be stringified into the markup. Refused here, where every phrasing element passes.
-      this.classSpelledTwice(child);
+      this.spelledTwice(child, "class", "className");
       for (const [name, value] of Object.entries(child.props)) {
         if (name === "style" || value === null || value === undefined) continue;
         if (typeof value === "string" || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))) continue;
@@ -457,8 +448,9 @@ class Mapper {
 
   /** Refuse every child that is not one of the accepted ones, so nothing is dropped silently. */
   private onlyChildren(parent: ElementNode, accepted: readonly ContentNode[], what: string, hint: string): void {
+    const allowed = new Set(accepted);
     for (const child of parent.children) {
-      if (accepted.includes(child)) continue;
+      if (allowed.has(child)) continue;
       if (child.kind === "text" && child.text.trim() === "") continue;
       const message = child.kind === "element" ? `<${child.tag}> inside a <${parent.tag}> has nowhere to go: ${what}.` : child.kind === "block" ? `${child.blockName} inside a <${parent.tag}> has nowhere to go: ${what}.` : `Text inside a <${parent.tag}> has nowhere to go: ${what}.`;
       this.diagnostics.push({ code: "unmappable_element", severity: "error", message, hint, loc: child.kind === "text" ? parent.loc : child.loc });

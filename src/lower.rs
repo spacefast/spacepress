@@ -40,6 +40,24 @@ pub struct Lowerer {
 pub const COMMONJS_THIS: &str = "%commonjs-this";
 
 impl Lowerer {
+    /// A lowerer for an ES module (`commonjs_this` and `erase_types` off) with fresh state.
+    pub fn new(file: u32, module: usize) -> Lowerer {
+        Lowerer {
+            file,
+            module,
+            class_context: std::cell::Cell::new(false),
+            function_this: std::cell::Cell::new(false),
+            reads_this: std::cell::Cell::new(false),
+            this_reads: std::cell::RefCell::new(Vec::new()),
+            uses_arguments: std::cell::Cell::new(false),
+            before_super: std::cell::Cell::new(false),
+            commonjs_this: false,
+            super_call: std::cell::Cell::new(false),
+            erase_types: false,
+            erased_types: Default::default(),
+        }
+    }
+
     fn sp(&self, s: oxc_span::Span) -> Span {
         Span {
             file: self.file,

@@ -292,16 +292,21 @@ export function clientFacts(ts, finalize, pages, clientEntry) {
   return { present, measured: true, ...clientBundleFacts(ts, Buffer.from(file.contentBase64, "base64").toString("utf8")) };
 }
 
+// 0.8 client SDK sign-in and identity names (the bridge has `signOut` only).
+export const SIGN_IN = ["SignInWithGoogle", "SignInWithGravatar", "SignInWithSpacefast", "signInWithGoogle", "signInWithGravatar", "signInWithSpacefast", "getIdentity", "getCurrentUser", "retryAuth", "canAccessApp"];
+// 0.8 client SDK connector-state names.
+export const CONNECTORS = ["useConnectorState", "useConnectorRoleState", "retryConnectorQueries"];
+
 // SDK names whose bundled definition survives in client.js when imported from
 // `@spacefast/zero/react` (bundled) instead of `@spacefast/zero/client` (external).
 const CLIENT_NAMES = [
   "useQuery", "useMutation", "useAction", "useAuth", "usePaginatedQuery", "Link", "navigate", "Router",
-  "Routes", "Route", "useNavigate", "useLocation", "useParams", "usePageParams", "storage",
-  "signInWithGoogle", "signInWithGravatar", "signInWithSpacefast", "signOut", "getCurrentUser",
-  "getIdentity", "retryAuth", "canAccessApp", "authenticatedFetch", "contentQueryOptions",
-  "useConnectorState", "useConnectorRoleState", "retryConnectorQueries",
-  "SignInWithGoogle", "SignInWithGravatar", "SignInWithSpacefast",
+  "Routes", "Route", "useNavigate", "useLocation", "useParams", "usePageParams", "storage", "signOut",
+  "authenticatedFetch", "contentQueryOptions", ...SIGN_IN, ...CONNECTORS,
 ];
+// One pass over the bundle for every name. Each name is followed only by digits and `(`, so a
+// longer name never matches as a shorter one.
+const CLIENT_FUNCTION = new RegExp(`function (${CLIENT_NAMES.join("|")})\\d*\\(`, "g");
 const HOOK_NAMES = new Set(["useState", "useEffect", "useReducer", "useRef", "useMemo", "useCallback", "useLayoutEffect", "useContext"]);
 const ZERO_CLIENT_MODULES = new Set(["@spacefast/zero/client", "lakebed/client", "@spacefast/compat-lakebed/client"]);
 
@@ -323,10 +328,6 @@ export function clientBundleFacts(ts, text) {
     if (ZERO_CLIENT_MODULES.has(spec)) names.forEach((n) => zero.add(n));
     if (/^(preact\/hooks|preact\/compat|react|react-dom)$/.test(spec) && names.some((n) => HOOK_NAMES.has(n))) preactHooks = true;
   }
-  for (const n of CLIENT_NAMES) {
-    if (new RegExp(`function ${n}\\d*\\(`).test(text)) zero.add(n);
-  }
+  for (const m of text.matchAll(CLIENT_FUNCTION)) zero.add(m[1]);
   return { zero, modules, preactHooks, dynamicImport };
 }
-
-export const _test = { reserved };

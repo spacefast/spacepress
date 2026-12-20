@@ -19,9 +19,21 @@ export function ChecklistEditor({
 
   const busy = addItem.pending || removeItem.pending || toggleItem.pending;
   const doneCount = items.filter((entry) => entry.done).length;
+  // The same string as checklistVersion in sp/server.ts, which rejects an edit made from an older list.
   const currentVersion = items
     .map((entry) => `${entry.done ? "1" : "0"}:${entry.label.length}:${entry.label}`)
     .join("|");
+
+  const show = (checklist: { label: string; done: boolean }[]) => {
+    setItems(checklist.map((c, idx) => ({ index: idx, label: c.label, done: c.done })));
+  };
+  const add = async () => {
+    const clean = draft.trim();
+    if (clean === "" || busy) return;
+    const res = await addItem.mutate({ id: taskId, label: clean });
+    show(res.checklist);
+    setDraft("");
+  };
 
   return (
     <section className="inspector__card checklist-card" aria-label="Subtask checklist">
@@ -50,7 +62,7 @@ export function ChecklistEditor({
                     expectedLabel: entry.label,
                     expectedVersion: currentVersion,
                   });
-                  setItems(res.checklist.map((c, idx) => ({ index: idx, label: c.label, done: c.done })));
+                  show(res.checklist);
                 }}
               >
                 <span className="todo-check__mark" aria-hidden="true">{entry.done ? "✓" : ""}</span>
@@ -69,7 +81,7 @@ export function ChecklistEditor({
                     expectedLabel: entry.label,
                     expectedVersion: currentVersion,
                   });
-                  setItems(res.checklist.map((c, idx) => ({ index: idx, label: c.label, done: c.done })));
+                  show(res.checklist);
                 }}
               >
                 ×
@@ -92,24 +104,14 @@ export function ChecklistEditor({
           onKeyDown={async (event: KeyboardEvent) => {
             if (event.key !== "Enter" || busy) return;
             event.preventDefault();
-            const clean = draft.trim();
-            if (clean === "") return;
-            const res = await addItem.mutate({ id: taskId, label: clean });
-            setItems(res.checklist.map((c, idx) => ({ index: idx, label: c.label, done: c.done })));
-            setDraft("");
+            await add();
           }}
         />
         <button
           type="button"
           className="btn btn--subtle btn--xs"
           disabled={busy}
-          onClick={async () => {
-            const clean = draft.trim();
-            if (clean === "" || busy) return;
-            const res = await addItem.mutate({ id: taskId, label: clean });
-            setItems(res.checklist.map((c, idx) => ({ index: idx, label: c.label, done: c.done })));
-            setDraft("");
-          }}
+          onClick={add}
         >
           Add
         </button>

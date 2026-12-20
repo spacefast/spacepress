@@ -10,15 +10,12 @@ unset SPACEPRESS_LOCALES
 first=${1:-target/debug/spacepress}
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+source scripts/lib/examples.sh
 
 failed=()
 while IFS= read -r config; do
 	dir=$(dirname "$config")
-	for lockdir in "$dir" "$(dirname "$dir")"; do
-		if [[ -f "$lockdir/package-lock.json" && ! -d "$lockdir/node_modules" && "$lockdir" != examples ]]; then
-			npm ci --prefix "$lockdir" --ignore-scripts --no-audit --no-fund --silent
-		fi
-	done
+	install_locked "$dir"
 	if out=$("$first" check "$dir" 2>&1); then
 		echo "ok    $dir"
 	else

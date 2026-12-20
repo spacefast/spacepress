@@ -1,10 +1,11 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parse, type DefaultTreeAdapterTypes as Html } from "parse5";
-import type { Diagnostic } from "../diagnostics.ts";
+import { hasErrors, type Diagnostic } from "../diagnostics.ts";
 import { isInlineTag } from "../mapping.ts";
 import type { ContentNode, SourceLocation } from "../nodes.ts";
 import { compileNodes, type ContentResult } from "./content.ts";
+import { safeUrl } from "./import-page.ts";
 
 // The TSX mapper validates block attributes. Inline attributes are printed
 // as HTML, so the importer only accepts known editorial ones.
@@ -12,11 +13,6 @@ function inlineAttribute(tag: string, name: string): boolean {
   return ["class", "id", "title", "lang", "dir", "aria-label"].includes(name)
     || (tag === "a" && ["href", "rel", "target"].includes(name))
     || (tag === "time" && name === "datetime");
-}
-
-function safeUrl(value: string, link: boolean): boolean {
-  const url = URL.parse(value, "https://example.invalid/");
-  return url !== null && (["https:", "http:"].includes(url.protocol) || (link && ["mailto:", "tel:"].includes(url.protocol)));
 }
 
 interface PageHead {
@@ -65,8 +61,9 @@ function takeTitle(nodes: ContentNode[], documentTitle?: string): string | undef
 export async function importPage(file: string, title?: string): Promise<ContentResult> {
   const diagnostics: Diagnostic[] = [];
   const failed = { markup: "", blocks: [], diagnostics };
+  const resolved = path.resolve(file);
   const location = (at?: { startLine: number; startCol: number } | null): SourceLocation =>
-    ({ file: path.resolve(file), line: at?.startLine ?? 1, column: at?.startCol ?? 1 });
+    ({ file: resolved, line: at?.startLine ?? 1, column: at?.startCol ?? 1 });
   let input: string;
   try {
     input = new TextDecoder("utf-8", { fatal: true }).decode(await readFile(file));
@@ -143,7 +140,7 @@ export async function importPage(file: string, title?: string): Promise<ContentR
   });
   const result = await compileNodes(nodes, diagnostics);
   if (!result.markup) {
-    if (result.diagnostics.some((d) => d.severity === "error")) return result;
+    if (hasErrors(result.diagnostics)) return result;
     diagnostics.push({ code: "not_content", severity: "error", message: "The page has no body content.", loc: location() });
     return failed;
   }

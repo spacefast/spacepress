@@ -10,7 +10,6 @@ require __DIR__ . '/../../tests/php/harness.php';
 require __DIR__ . '/../zero/wp/Model.php';
 require __DIR__ . '/../zero/wp/Users.php';
 
-use SpacePress\HttpError;
 use SpacePress\Schema;
 use SpacePress\Wp\Legacy\Model;
 use SpacePress\Wp\Legacy\Users;
@@ -140,14 +139,7 @@ eq(
 	)
 );
 
-$refuses = static function ( string $label, callable $fn, string $pointer ) {
-	try {
-		$fn();
-		check( $label, false, 'no refusal' );
-	} catch ( HttpError $e ) {
-		check( $label, 'legacy_unmappable' === $e->errorCode && $e->pointer === $pointer, array( $e->errorCode, $e->pointer, $e->getMessage() ) );
-	}
-};
+$refuses = static fn ( string $label, callable $fn, string $pointer ) => problem( $label, $fn, 422, 'legacy_unmappable', $pointer );
 $at      = static function ( string $resource, ?string $field = null ) use ( $release ): string {
 	foreach ( $release['postTypes'] as $i => $r ) {
 		if ( $r['id'] === $resource ) {

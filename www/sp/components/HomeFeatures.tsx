@@ -1,5 +1,6 @@
 import { Link } from "spacepress/app";
 import { CopyButton } from "./CopyButton";
+import { SITE_URL, intro, tagline } from "../data/site";
 
 type FeatureHref = `/docs/${string}` | `/play?${string}` | "/handbook" | "/examples";
 
@@ -139,13 +140,13 @@ const sections: FeatureSection[] = [
 ];
 
 const plainFeatureList = [
-  "SpacePress — Full-stack TypeScript & React toolkit that compiles to WordPress.",
-  "Runs everywhere PHP runs with no server-side JavaScript.",
+  `SpacePress — ${tagline}.`,
+  intro,
   ...sections.map((section) =>
     [
       section.title,
       ...section.bullets.map((item) => "• " + item),
-      ...section.links.map((link) => `${link.label} — https://spacepress.dev${link.href}`),
+      ...section.links.map((link) => `${link.label} — ${SITE_URL}${link.href}`),
     ].join("\n"),
   ),
 ].join("\n\n");

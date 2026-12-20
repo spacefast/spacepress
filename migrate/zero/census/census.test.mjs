@@ -5,30 +5,21 @@
 //
 //   SP_BIN=target/debug/spacepress-migrate node --test migrate/zero/census/census.test.mjs
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { classify } from "./classify.mjs";
 import { converterReport, outcome, payloadCensus, summarize, verifySource } from "./census.mjs";
-import { ERASED, pageStub, PAGE_MARKER, serverSource, writeCapsule } from "./reconstruct.mjs";
+import { ERASED, loadTypeScript, pageStub, PAGE_MARKER, serverSource, writeCapsule } from "./reconstruct.mjs";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
 const zero = path.resolve(process.env.SP_MIGRATE_BIN ?? path.join(root, "target/debug/spacepress-migrate"));
 const fixture = JSON.parse(fs.readFileSync(path.join(root, "migrate/tests/app-migrate/manifest/finalize.json"), "utf8"));
 
-function typescript() {
-  const require = createRequire(import.meta.url);
-  try {
-    return require("typescript");
-  } catch {
-    return require(path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "typescript"));
-  }
-}
-const ts = typescript();
+const ts = loadTypeScript();
 
 const bundle = (body) =>
   `import{capsule,mutation,query,string,table,endpoint,text}from"@spacefast/zero/server";${body}export{app_default as default};`;

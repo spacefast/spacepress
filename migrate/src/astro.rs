@@ -1,6 +1,6 @@
 mod templates;
 
-use crate::config::{Entry, Failure, entry, fail};
+use crate::config::{Entry, Failure, Report, entry, fail, io};
 use crate::project;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -9,7 +9,6 @@ use oxc_ast::ast::{
 };
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
-use serde::Serialize;
 use serde_json::Value;
 use spacepress::{astro_content, diag, loader::Disk, sync::front_matter};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,16 +18,6 @@ use std::process::ExitCode;
 
 const USAGE: &str =
     "usage: spacepress-migrate --from astro app <project> --out <new-dir> [--dry-run] [--reviewed-integrations]";
-const CONFIG: &str = "import { defineConfig } from \"spacepress\";\nexport default defineConfig({});\n";
-
-#[derive(Serialize)]
-struct Report {
-    version: u32,
-    source: &'static str,
-    status: &'static str,
-    entries: Vec<Entry>,
-    errors: Vec<Failure>,
-}
 
 pub fn cli(args: &[String]) -> ExitCode {
     let [input, flag, output, options @ ..] = args else {
@@ -47,27 +36,13 @@ pub fn cli(args: &[String]) -> ExitCode {
     let reviewed_integrations = options.iter().any(|s| s == "--reviewed-integrations");
     let root = Path::new(input);
     let out = Path::new(output);
-    let mut report = Report {
-        version: 1,
-        source: "astro",
-        status: "refused",
-        entries: Vec::new(),
-        errors: Vec::new(),
-    };
+    let mut report = Report::new("astro");
     let result = project::unused_output(out).and_then(|()| candidate(root, reviewed_integrations, &mut report.entries));
     match result.and_then(|files| if dry_run { Ok(()) } else { project::write(out, &files) }) {
         Ok(()) => report.status = if dry_run { "dry-run" } else { "written" },
         Err(error) => report.errors.push(error),
     }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&report).expect("serializable report")
-    );
-    if report.errors.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
+    report.emit()
 }
 
 fn candidate(
@@ -75,11 +50,11 @@ fn candidate(
     reviewed_integrations: bool,
     entries: &mut Vec<Entry>,
 ) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
-    let root = root.canonicalize().map_err(|e| fail("", e.to_string()))?;
+    let root = root.canonicalize().map_err(io)?;
     if !root.is_dir() {
         return Err(fail("", "input must be an Astro project directory"));
     }
-    let mut source = BTreeMap::from([(PathBuf::from("spacepress.config.ts"), CONFIG.to_owned())]);
+    let mut source = BTreeMap::from([(PathBuf::from("spacepress.config.ts"), project::EMPTY_CONFIG.to_owned())]);
     let mut assets = BTreeMap::new();
     let mut page_directories = BTreeSet::new();
     if let Some((_, schema)) = astro_content::module(&Disk, &root, &spacepress::layout::Layout::default())

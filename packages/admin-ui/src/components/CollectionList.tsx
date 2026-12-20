@@ -8,7 +8,6 @@ import {
   Icon,
   Link,
   Menu,
-  Notice,
   Popover,
   SearchInput,
   Tabs,
@@ -30,6 +29,7 @@ import {
   authorDisplayName,
   canQueryColumn,
   collectionListColumns,
+  DATE_COLUMN_TYPES,
   hasPostAuthor,
   isAuthorId,
   isRow,
@@ -43,6 +43,7 @@ import {
   type Row,
 } from "../model.js";
 import { LoadingState, useAdminClient, useAsyncLoad, type LoadState } from "./context.js";
+import { AlertNotice, PageHeader, isPlainClick, useLatest } from "./ui.js";
 
 export type CollectionListQuery = {
   page?: number;
@@ -171,19 +172,27 @@ function isSortableColumn(c: Collection, colId: string, isNative: boolean, role:
   return true;
 }
 
-function formatCellText(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "—";
+/** A value as table text, or undefined when there is nothing to show. */
+function cellText(value: unknown): string | undefined {
+  if (value === null || value === undefined || value === "") return undefined;
   if (typeof value === "boolean") return value ? "Yes" : "No";
   if (typeof value === "number") return String(value);
   if (typeof value === "string") {
     const cleaned = value.includes("<") ? stripHtml(value) : value;
-    return cleaned || "—";
+    return cleaned || undefined;
   }
   if (Array.isArray(value)) {
-    return value.length === 0 ? "—" : value.length === 1 ? "1 item" : `${value.length} items`;
+    return value.length === 0 ? undefined : value.length === 1 ? "1 item" : `${value.length} items`;
   }
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
+}
+
+const EMPTY_CELL = "—";
+
+/** A value as plain table text, with the empty-cell dash. */
+function formatCellText(value: unknown): string {
+  return cellText(value) ?? EMPTY_CELL;
 }
 
 function renderCellValue(id: string, col: Column | undefined, value: unknown): ReactNode {
@@ -213,26 +222,59 @@ function renderCellValue(id: string, col: Column | undefined, value: unknown): R
       </Badge>
     );
   }
-  if (col.type === "date" || col.type === "timestamp" || col.type === "datetime") {
+  if (DATE_COLUMN_TYPES.has(col.type)) {
     return <span className="sp-ui-cell-muted">{formatDate(value)}</span>;
   }
-  if (col.type === "slug" || col.type === "url" || col.type === "email") {
-    const textVal = formatCellText(value);
-    return textVal === "—" ? (
-      <span className="sp-ui-cell-muted">—</span>
-    ) : (
-      <code className="sp-ui-cell-code">{textVal}</code>
-    );
-  }
-  const formatted = formatCellText(value);
-  return formatted === "—" ? (
-    <span className="sp-ui-cell-muted">—</span>
+  const formatted = cellText(value);
+  if (formatted === undefined) return <span className="sp-ui-cell-muted">{EMPTY_CELL}</span>;
+  return col.type === "slug" || col.type === "url" || col.type === "email" ? (
+    <code className="sp-ui-cell-code">{formatted}</code>
   ) : (
     <span className="sp-ui-cell-truncate">{formatted}</span>
   );
 }
 
 const MAX_PAGE_SIZE = 100;
+
+/** A column's table heading: the native list's modified date reads "Updated". */
+function columnHeading(c: Collection, colId: string): string {
+  return colId === "_modified" ? "Updated" : (c.columns[colId]?.label ?? humanLabel(colId));
+}
+
+/** A table heading that sorts by its column when the column can be ordered. */
+function SortableHeader({
+  heading,
+  sortable,
+  active,
+  direction,
+  onSort,
+  className,
+}: {
+  heading: string;
+  sortable: boolean;
+  active: boolean;
+  direction: string;
+  onSort: () => void;
+  className?: string;
+}) {
+  return (
+    <th
+      className={className}
+      aria-sort={
+        sortable && active ? (direction === "asc" ? "ascending" : "descending") : undefined
+      }
+    >
+      {sortable ? (
+        <Button variant="unstyled" type="button" className="sp-ui-sort-btn" onClick={onSort}>
+          {heading}
+          {active ? <span aria-hidden="true">{direction === "asc" ? " ↑" : " ↓"}</span> : null}
+        </Button>
+      ) : (
+        heading
+      )}
+    </th>
+  );
+}
 
 function usePostAuthorName(client: SpacepressAdminClient, rows: Row[] | undefined) {
   // WordPress treats an empty include as a request for all users.
@@ -283,9 +325,7 @@ export function collectionListOptions(
     c.columns.status?.options?.length &&
     canQueryColumn(c.columns.status, client.role) &&
     statuses.length > 2 &&
-    (!isNative || client.contributorId(c) !== undefined ||
-      (allowed(c.access.update, client.role) &&
-        ["author", "editor", "admin"].includes(client.role))),
+    (!isNative || client.contributorId(c) !== undefined || client.canListAllStatuses(c)),
   );
 
   return {
@@ -366,8 +406,7 @@ function ListSearch({
 }) {
   const [draft, setDraft] = useState(search);
   const pending = useRef<string[]>([]);
-  const commit = useRef(onSearch);
-  commit.current = onSearch;
+  const commit = useLatest(onSearch);
   useEffect(() => {
     // The same search can be pending twice. Acknowledge through the first match
     // so only an external navigation replaces the user's latest draft.
@@ -553,8 +592,7 @@ export function CollectionListView({
     onVisibleColumnsChange(next);
   };
 
-  const changeQueryRef = useRef(changeQuery);
-  changeQueryRef.current = changeQuery;
+  const changeQueryRef = useLatest(changeQuery);
   const steppedBackValueRef = useRef<object | null>(null);
 
   useEffect(() => {
@@ -695,9 +733,7 @@ export function CollectionListView({
                   <div className="sp-ui-view-config-title">Columns</div>
                   <div className="sp-ui-view-config-list">
                     {availableSecondaryColumns.map((colId) => {
-                      const col = c.columns[colId];
-                      const heading =
-                        colId === "_modified" ? "Updated" : (col?.label ?? humanLabel(colId));
+                      const heading = columnHeading(c, colId);
                       const active = secondaryColumns.includes(colId);
                       return (
                         <Button
@@ -738,12 +774,7 @@ export function CollectionListView({
 
       {actionError ? (
         <div className="sp-ui-body" style={{ paddingBottom: 0 }}>
-          <Notice.Root
-            intent="error"
-            icon={null}
-            role="alert"
-            className="sp-ui-notice sp-ui-notice-error"
-          >
+          <AlertNotice intent="error">
             <span>{actionError}</span>
             <Button
               type="button"
@@ -752,7 +783,7 @@ export function CollectionListView({
             >
               Dismiss
             </Button>
-          </Notice.Root>
+          </AlertNotice>
         </div>
       ) : null}
     </>
@@ -807,72 +838,24 @@ export function CollectionListView({
                       />
                     </th>
                   ) : null}
-                  {(() => {
-                    const titleSortable = isSortableColumn(c, titleField, isNative, client.role);
-                    const titleHeading = c.columns[titleField]?.label ?? humanLabel(titleField);
-                    return (
-                      <th
-                        aria-sort={
-                          titleSortable && orderBy === titleField
-                            ? direction === "asc"
-                              ? "ascending"
-                              : "descending"
-                            : undefined
-                        }
-                      >
-                        {titleSortable ? (
-                          <Button
-                            variant="unstyled"
-                            type="button"
-                            className="sp-ui-sort-btn"
-                            onClick={() => toggleSort(titleField)}
-                          >
-                            {titleHeading}
-                            {orderBy === titleField ? (
-                              <span aria-hidden="true">{direction === "asc" ? " ↑" : " ↓"}</span>
-                            ) : null}
-                          </Button>
-                        ) : (
-                          titleHeading
-                        )}
-                      </th>
-                    );
-                  })()}
-                  {secondaryColumns.map((colId) => {
-                    const col = c.columns[colId];
-                    const sortable = isSortableColumn(c, colId, isNative, client.role);
-                    const heading =
-                      colId === "_modified" ? "Updated" : (col?.label ?? humanLabel(colId));
-                    return (
-                      <th
-                        key={colId}
-                        className="sp-ui-secondary"
-                        aria-sort={
-                          sortable && orderBy === colId
-                            ? direction === "asc"
-                              ? "ascending"
-                              : "descending"
-                            : undefined
-                        }
-                      >
-                        {sortable ? (
-                          <Button
-                            variant="unstyled"
-                            type="button"
-                            className="sp-ui-sort-btn"
-                            onClick={() => toggleSort(colId)}
-                          >
-                            {heading}
-                            {orderBy === colId ? (
-                              <span aria-hidden="true">{direction === "asc" ? " ↑" : " ↓"}</span>
-                            ) : null}
-                          </Button>
-                        ) : (
-                          heading
-                        )}
-                      </th>
-                    );
-                  })}
+                  <SortableHeader
+                    heading={c.columns[titleField]?.label ?? humanLabel(titleField)}
+                    sortable={isSortableColumn(c, titleField, isNative, client.role)}
+                    active={orderBy === titleField}
+                    direction={direction}
+                    onSort={() => toggleSort(titleField)}
+                  />
+                  {secondaryColumns.map((colId) => (
+                    <SortableHeader
+                      key={colId}
+                      className="sp-ui-secondary"
+                      heading={columnHeading(c, colId)}
+                      sortable={isSortableColumn(c, colId, isNative, client.role)}
+                      active={orderBy === colId}
+                      direction={direction}
+                      onSort={() => toggleSort(colId)}
+                    />
+                  ))}
                   <th className="sp-ui-actions-column">
                     <span className="sp-ui-sr-only">Actions</span>
                   </th>
@@ -897,7 +880,8 @@ export function CollectionListView({
                 {rows.map((row) => {
                   const id = rowId(row);
                   const checked = selected.has(id);
-                  const titleText = formatCellText(row[titleField]);
+                  const title = cellText(row[titleField]);
+                  const titleText = title ?? EMPTY_CELL;
                   const href = safeHref(getRowHref?.(row));
                   const link = client.viewLink(c, row);
                   const review = state.kind === "ready" && state.value.proposalIds?.includes(Number(id))
@@ -928,13 +912,7 @@ export function CollectionListView({
                             href={href}
                             className="sp-ui-row-title"
                             onClick={(e) => {
-                              if (
-                                !e.metaKey &&
-                                !e.ctrlKey &&
-                                !e.shiftKey &&
-                                !e.altKey &&
-                                e.button === 0
-                              ) {
+                              if (isPlainClick(e)) {
                                 e.preventDefault();
                                 onEdit(row);
                               }
@@ -954,7 +932,7 @@ export function CollectionListView({
                         )}
                         {review && (
                           <Link href={review} className="sp-ui-review-link" onClick={(event) => {
-                            if (onReview && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
+                            if (onReview && isPlainClick(event)) {
                               event.preventDefault();
                               onReview(row);
                             }
@@ -978,7 +956,7 @@ export function CollectionListView({
                       })}
                       <td>
                         <RowActions
-                          title={titleText === "—" ? `${singular} #${id}` : titleText}
+                          title={title ?? `${singular} #${id}`}
                           view={link ? <CollectionViewMenuItem href={link} /> : renderRowView?.(row)}
                           onEdit={() => onEdit(row)}
                           onDelete={canDelete ? (trigger) => openConfirmDelete([row], trigger) : undefined}
@@ -1032,11 +1010,7 @@ export function CollectionListView({
 
   return (
     <div className="sp-ui-root sp-ui-page">
-      <header className="sp-ui-header">
-        <div className="sp-ui-header-text">
-          <h1 className="sp-ui-title">{c.label}</h1>
-          {c.ui?.description ? <p className="sp-ui-subtitle">{c.ui.description}</p> : null}
-        </div>
+      <PageHeader title={c.label} description={c.ui?.description}>
         <div className="sp-ui-header-actions">
           {headerActions}
           {state.kind === "loading" && loaded !== c ? (
@@ -1053,7 +1027,7 @@ export function CollectionListView({
             </Button>
           ) : null}
         </div>
-      </header>
+      </PageHeader>
 
       {canFilterStatus ? (
         <Tabs.Root

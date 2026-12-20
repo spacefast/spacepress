@@ -1,4 +1,5 @@
 import { buttonProps } from "./components/buttonProps.js";
+import { isPlainClick } from "./components/ui.js";
 import { brush, chevronRight, grid, pencil, plus, postList, settings } from "@wordpress/icons";
 import { Button, Icon, Link, ButtonLink, Popover, Stack } from "@wordpress/ui";
 import type { MouseEvent, ReactNode } from "react";
@@ -40,8 +41,7 @@ function linkProps(path: string, { href, onNavigate }: Navigation) {
   return {
     href: href(path),
     onClick(event: MouseEvent<HTMLAnchorElement>) {
-      if (!onNavigate || event.defaultPrevented || event.button !== 0 ||
-          event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (!onNavigate || event.defaultPrevented || !isPlainClick(event)) return;
       event.preventDefault();
       onNavigate(path);
     },

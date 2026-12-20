@@ -5,9 +5,6 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn first() -> Command {
-    compiler()
-}
 fn repo() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
 }
@@ -59,7 +56,7 @@ fn migrate_fixture(from: &str, file: &str) -> (tempfile::TempDir, Value) {
 
 fn build_fixture(dir: &Path) -> PathBuf {
     let out = dir.join("wp-content");
-    let build = first().args(["build", "--out"]).arg(&out).arg(dir).output().unwrap();
+    let build = compiler().args(["build", "--out"]).arg(&out).arg(dir).output().unwrap();
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
     out
 }
@@ -450,7 +447,7 @@ fn migrated_app(from: &str, file: &str, source: &str) -> (tempfile::TempDir, Pat
     let out = migrate(from, &input, &dir.path().join("app/spacepress.config.ts"));
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
     let app = dir.path().join("wp-content");
-    let build = first()
+    let build = compiler()
         .args(["build", "--out"])
         .arg(&app)
         .arg(dir.path().join("app"))

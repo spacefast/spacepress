@@ -20,20 +20,22 @@ fn fixture(name: &str) -> PathBuf {
         .join("tests/app-migrate")
         .join(name)
 }
-/// `spacepress migrate app` with `flags`; without `--space` or `--unset`, the tables are `--fresh`.
+/// `spacepress migrate app` with `flags`; without `--space`, the tables are `--fresh`.
 fn migrate(input: &Path, out: &Path, flags: &[&str]) -> (bool, Value) {
-    let mode: &[&str] = if ["--space", "--unset", "--fresh"].iter().any(|f| flags.contains(f)) {
-        &[]
+    if ["--space", "--fresh"].iter().any(|f| flags.contains(f)) {
+        run_migrate(input, out, flags)
     } else {
-        &["--fresh"]
-    };
-    let flags: Vec<&str> = flags.iter().copied().filter(|f| *f != "--unset").collect();
+        run_migrate(input, out, &[flags, &["--fresh"]].concat())
+    }
+}
+
+/// `spacepress migrate app` with exactly `flags`.
+fn run_migrate(input: &Path, out: &Path, flags: &[&str]) -> (bool, Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_spacepress-migrate"))
         .args(["--from", "zero", "app"])
         .arg(input)
         .arg("--out")
         .arg(out)
-        .args(mode)
         .args(flags)
         .output()
         .unwrap();
@@ -86,9 +88,9 @@ fn migration_snapshot(project: &Path) -> Value {
     spacepress::migrate::fold(&entries).unwrap().to_snapshot()
 }
 
-fn compiled_schema(project: &Path) -> Value {
-    let plugins = project.join("sp/dist/wp-content/plugins");
-    let path = std::fs::read_dir(&plugins)
+/// The built application plugin's directory (`spacepress-app-*`).
+fn app_plugin(project: &Path) -> PathBuf {
+    std::fs::read_dir(project.join("sp/dist/wp-content/plugins"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| {
@@ -100,7 +102,36 @@ fn compiled_schema(project: &Path) -> Value {
                     .starts_with("spacepress-app-")
         })
         .expect("built application plugin")
-        .join("sp/app/schema.php");
+}
+
+/// Runs `code` on a fresh WordPress-on-SQLite site built from the project (tests/php/wp.php `eval`,
+/// with `$arg` the JSON argument and `users` as `name=role`); returns its last line of output and,
+/// for failure messages, all of its output.
+fn wp_eval_line(project: &Path, code: &str, arg: &str, users: &[&str]) -> (String, String) {
+    let run = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(repo().join("tests/php/wp.php"))
+        .arg("eval")
+        .arg(project.join("sp/dist/wp-content"))
+        .arg(code)
+        .arg(arg)
+        .args(users)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let line = stdout.lines().next_back().unwrap_or("").to_owned();
+    (line, format!("{stdout}{}", String::from_utf8_lossy(&run.stderr)))
+}
+
+/// [`wp_eval_line`], with that line parsed as JSON.
+fn wp_eval(project: &Path, code: &str, arg: &str, users: &[&str]) -> Value {
+    let (line, output) = wp_eval_line(project, code, arg, users);
+    serde_json::from_str(&line).unwrap_or_else(|_| panic!("{output}"))
+}
+
+fn compiled_schema(project: &Path) -> Value {
+    let plugins = project.join("sp/dist/wp-content/plugins");
+    let path = app_plugin(project).join("sp/app/schema.php");
     let output = Command::new("php")
         .args([
             "-r",
@@ -195,7 +226,7 @@ fn fresh_tables_for_a_new_space() {
     let temp = tempfile::tempdir().unwrap();
     let out = temp.path().join("fresh");
     // Neither --fresh nor --space: one located refusal for the schema, with the choice in its fix.
-    let (ok, unset) = migrate(&fixture("board"), &temp.path().join("unset"), &["--unset", "--dry-run"]);
+    let (ok, unset) = run_migrate(&fixture("board"), &temp.path().join("unset"), &["--dry-run"]);
     assert!(!ok);
     assert_eq!(unset["tables"], "unset");
     let errors = unset["errors"].as_array().unwrap();
@@ -229,13 +260,9 @@ fn fresh_tables_for_a_new_space() {
     build(&out);
     // The committed init migration is what build expects: no second migration.
     assert_eq!(migration_folders(&out).len(), 1);
-    let run = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(repo().join("tests/php/wp.php"))
-        .arg("eval")
-        .arg(out.join("sp/dist/wp-content"))
-        .arg(
-            r#"$r = fn ($n, $in) => $wp->call("POST", "/actions/$n", (object) $in, "admin")[1];
+    let got = wp_eval(
+        &out,
+        r#"$r = fn ($n, $in) => $wp->call("POST", "/actions/$n", (object) $in, "admin")[1];
                $added = $r("add", ["input" => ["title" => "  Hello  "]]);
                $count = $r("count", []);
                // A 0.8 delete removed the row outright: true, then false, no row left and no Trash,
@@ -247,13 +274,9 @@ fn fresh_tables_for_a_new_space() {
                $rows = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->prefix}sp_tasks WHERE id = %d", $gone));
                $revisions = $wpdb->get_col($wpdb->prepare("SELECT op FROM {$wpdb->prefix}sp__revisions WHERE collection = 'tasks' AND pk = %s ORDER BY id", (string) $gone));
                echo json_encode(["added" => [$added["title"], $added["done"], $added["score"], $added["category"]], "count" => $count, "archived" => $archived, "removed" => $removed, "rows" => $rows, "revisions" => $revisions]), "\n";"#,
-        )
-        .arg("null")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    let got: Value = serde_json::from_str(stdout.lines().next_back().unwrap_or(""))
-        .unwrap_or_else(|_| panic!("{stdout}{}", String::from_utf8_lossy(&run.stderr)));
+        "null",
+        &[],
+    );
     assert_eq!(
         got,
         serde_json::json!({ "added": ["Hello", false, 2, "inbox"], "count": 1, "archived": "ops", "removed": [true, false], "rows": 0, "revisions": [] })
@@ -881,13 +904,9 @@ fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
     std::fs::remove_dir_all(out.join("sp/_generated/migrations")).unwrap();
     let built = compiler().arg("build").arg(&out).arg("--quiet").output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let run = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(repo().join("tests/php/wp.php"))
-        .arg("eval")
-        .arg(out.join("sp/dist/wp-content"))
-        .arg(
-            r#"putenv("NOTE_PREFIX=hi ");
+    let got = wp_eval(
+        &out,
+        r#"putenv("NOTE_PREFIX=hi ");
                putenv("NOTE_KEY=k1");
                $r = fn ($n, $in, $as) => $wp->call("POST", "/actions/$n", (object) $in, $as)[1];
                // The endpoint hands its request to helpers: a header check through two of them, then
@@ -908,14 +927,9 @@ fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
                  "me" => $r("me", [], "ada"),
                  "id" => $wp->userId("ada"),
                ]), "\n";"#,
-        )
-        .arg("null")
-        .arg("ada=subscriber")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    let got: Value = serde_json::from_str(stdout.lines().next_back().unwrap_or(""))
-        .unwrap_or_else(|_| panic!("{stdout}{}", String::from_utf8_lossy(&run.stderr)));
+        "null",
+        &["ada=subscriber"],
+    );
     assert_eq!(
         got,
         serde_json::json!({
@@ -952,13 +966,9 @@ fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
     .unwrap();
     std::fs::remove_dir_all(shared.join("sp/_generated/migrations")).unwrap();
     build(&shared);
-    let run = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(repo().join("tests/php/wp.php"))
-        .arg("eval")
-        .arg(shared.join("sp/dist/wp-content"))
-        .arg(
-            r#"$r = fn ($n, $in, $as) => $wp->call("POST", "/actions/$n", (object) $in, $as);
+    let got = wp_eval(
+        &shared,
+        r#"$r = fn ($n, $in, $as) => $wp->call("POST", "/actions/$n", (object) $in, $as);
                echo json_encode([
                  "guestAdd" => $r("add", ["body" => "x"], null)[0],
                  "guestWhoami" => $r("whoami", [], null)[1],
@@ -966,14 +976,9 @@ fn ctx_passed_to_helpers_aliased_or_destructured_converts() {
                  "rows" => $wp->scalar("SELECT COUNT(*) FROM {prefix}sp_notes"),
                  "id" => $wp->userId("ada"),
                ]), "\n";"#,
-        )
-        .arg("null")
-        .arg("ada=subscriber")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    let got: Value = serde_json::from_str(stdout.lines().next_back().unwrap_or(""))
-        .unwrap_or_else(|_| panic!("{stdout}{}", String::from_utf8_lossy(&run.stderr)));
+        "null",
+        &["ada=subscriber"],
+    );
     assert_eq!(
         got,
         serde_json::json!({
@@ -1374,19 +1379,12 @@ fn profile_fields_convert_for_space_users_and_name_the_decision_otherwise() {
     std::fs::write(out.join("sp/server/index.ts"), fresh.as_ref()).unwrap();
     std::fs::remove_dir_all(out.join("sp/_generated/migrations")).unwrap();
     build(&out);
-    let run = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(repo().join("tests/php/wp.php"))
-        .arg("eval")
-        .arg(out.join("sp/dist/wp-content"))
-        .arg(r#"echo json_encode(["member" => $wp->call("POST", "/actions/me", (object) [], "ada")[1], "anonymous" => $wp->call("POST", "/actions/me", (object) [], null)[1]]), "\n";"#)
-        .arg("null")
-        .arg("ada=subscriber")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    let got: Value = serde_json::from_str(stdout.lines().next_back().unwrap_or(""))
-        .unwrap_or_else(|_| panic!("{stdout}{}", String::from_utf8_lossy(&run.stderr)));
+    let got = wp_eval(
+        &out,
+        r#"echo json_encode(["member" => $wp->call("POST", "/actions/me", (object) [], "ada")[1], "anonymous" => $wp->call("POST", "/actions/me", (object) [], null)[1]]), "\n";"#,
+        "null",
+        &["ada=subscriber"],
+    );
     assert_eq!(
         got,
         serde_json::json!({
@@ -1891,26 +1889,15 @@ fn a_handler_named_like_a_table_is_exported_under_a_suffixed_name() {
         "{report:#}"
     );
     build(&out);
-    let run = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(repo().join("tests/php/wp.php"))
-        .arg("eval")
-        .arg(out.join("sp/dist/wp-content"))
-        .arg(
-            r#"$r = fn ($n, $in) => $wp->call("POST", "/actions/$n", (object) $in, "admin")[1];
+    let (line, output) = wp_eval_line(
+        &out,
+        r#"$r = fn ($n, $in) => $wp->call("POST", "/actions/$n", (object) $in, "admin")[1];
                $r("add", ["body" => "one"]);
                echo json_encode(array_map(fn ($row) => $row["body"], $r("notesQuery", []))), "\n";"#,
-        )
-        .arg("null")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    assert_eq!(
-        stdout.lines().next_back().unwrap_or(""),
-        r#"["one"]"#,
-        "{stdout}{}",
-        String::from_utf8_lossy(&run.stderr)
+        "null",
+        &[],
     );
+    assert_eq!(line, r#"["one"]"#, "{output}");
     // The table keeps its name: its storage and its ledger follow it.
     let snapshot = migration_snapshot(&out);
     assert!(snapshot["tables"]["notes"].is_object(), "{snapshot}");
@@ -1952,13 +1939,7 @@ fn a_handler_named_like_a_table_is_exported_under_a_suffixed_name() {
 /// Runs each named action of a built app in PHP with `inputs`, under `env`, and returns the results.
 fn run_actions(project: &Path, env: &[(&str, &str)], calls: &Value) -> Value {
     let content = project.join("sp/dist/wp-content/plugins");
-    let app = std::fs::read_dir(&content)
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .find(|p| p.is_dir() && p.file_name().unwrap().to_string_lossy().starts_with("spacepress-app-"))
-        .unwrap()
-        .join("sp/app");
+    let app = app_plugin(project).join("sp/app");
     let script = r#"
 require $argv[1];
 $schema = require $argv[2] . '/schema.php';
@@ -2227,8 +2208,13 @@ export default capsule({mutations:{m:mutation(async (ctx, to: string) => notify(
     assert_eq!(refused["errors"][0]["pointer"], "/mutations/m/ctx/email");
 }
 
-/// A run from a stored 0.8 finalize payload (`--manifest`), as a production census drives it.
+/// A dry run from a stored 0.8 finalize payload (`--manifest`), as a production census drives it.
 fn migrate_manifest(manifest: &Path, source: Option<&Path>, out: &Path) -> (bool, Value) {
+    run_manifest(manifest, source, out, &["--dry-run"])
+}
+
+/// `--manifest` with the census's Space and users, plus `flags`.
+fn run_manifest(manifest: &Path, source: Option<&Path>, out: &Path, flags: &[&str]) -> (bool, Value) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress-migrate"));
     command.args(["--from", "zero", "app", "--manifest"]).arg(manifest);
     if let Some(source) = source {
@@ -2237,7 +2223,8 @@ fn migrate_manifest(manifest: &Path, source: Option<&Path>, out: &Path) -> (bool
     let output = command
         .arg("--out")
         .arg(out)
-        .args(["--dry-run", "--space", "spc_migrate_test", "--users"])
+        .args(["--space", "spc_migrate_test", "--users"])
+        .args(flags)
         .output()
         .unwrap();
     let report = serde_json::from_slice(&output.stdout)
@@ -2320,17 +2307,8 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
     let server_only_path = temp.path().join("server-only.json");
     std::fs::write(&server_only_path, server_only.to_string()).unwrap();
     let out = temp.path().join("b2");
-    let output = Command::new(env!("CARGO_BIN_EXE_spacepress-migrate"))
-        .args(["--from", "zero", "app", "--manifest"])
-        .arg(&server_only_path)
-        .arg(&source)
-        .arg("--out")
-        .arg(&out)
-        .args(["--space", "spc_migrate_test", "--users"])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let written: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let (ok, written) = run_manifest(&server_only_path, Some(&source), &out, &[]);
+    assert!(!ok);
     let refused: Vec<(&str, &str)> = written["errors"]
         .as_array()
         .unwrap()
@@ -2349,16 +2327,8 @@ fn a_finalize_manifest_converts_with_its_published_source_and_refuses_without_it
     std::fs::remove_file(source.join("sf.jsonc")).unwrap();
     std::fs::remove_file(source.join("theme.json")).unwrap();
     // Without them the server converts, and the later page still isn't part of it.
-    let output = Command::new(env!("CARGO_BIN_EXE_spacepress-migrate"))
-        .args(["--from", "zero", "app", "--manifest"])
-        .arg(&server_only_path)
-        .arg(&source)
-        .arg("--out")
-        .arg(&out)
-        .args(["--space", "spc_migrate_test", "--users"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let (ok, report) = run_manifest(&server_only_path, Some(&source), &out, &[]);
+    assert!(ok, "{report:#}");
     assert!(out.join("sp/server/index.ts").is_file());
     assert!(
         !out.join("sp/app/added/page.tsx").exists(),
@@ -2517,18 +2487,12 @@ fn default_rest_and_destructured_handler_parameters_become_inputs() {
         ["find", {"arg1": {"status": "x", "limit": 2}}], ["pair", {"arg1": ["a", 1]}], ["opts", {}],
         ["opts", {"arg1": {"sort": "desc"}}]
     ]);
-    let run = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(repo().join("tests/php/wp.php"))
-        .arg("eval")
-        .arg(out.join("sp/dist/wp-content"))
-        .arg(r#"$r = []; foreach ($arg as [$n, $in]) { $r[] = json_decode($app->cli(['action', $n, json_encode((object) $in)])[1], true); } echo json_encode($r), "\n";"#)
-        .arg(calls.to_string())
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    let got: Value =
-        serde_json::from_str(stdout.lines().next_back().unwrap_or("")).unwrap_or_else(|_| panic!("{stdout}"));
+    let got = wp_eval(
+        &out,
+        r#"$r = []; foreach ($arg as [$n, $in]) { $r[] = json_decode($app->cli(['action', $n, json_encode((object) $in)])[1], true); } echo json_encode($r), "\n";"#,
+        &calls.to_string(),
+        &[],
+    );
     let want = serde_json::json!([
         {"data": [10, "all"]}, {"data": [3, "all"]}, {"data": 6}, {"data": 1}, {"data": "a,b"}, {"data": ""},
         {"data": "open:5"}, {"data": "x:2"}, {"data": "a1e"}, {"data": "asc"}, {"data": "desc"}
@@ -2803,7 +2767,7 @@ console.log(JSON.stringify({ sent, result }));
 fn a_client_import_without_a_bridge_refuses_with_a_located_code() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("source");
-    copy_dir(&fixture("client-app"), &root);
+    copy_tree(&fixture("client-app"), &root);
     let shelf = root.join("client/Shelf.tsx");
     let text = std::fs::read_to_string(&shelf).unwrap();
     std::fs::write(
@@ -2903,14 +2867,6 @@ fn a_client_import_without_a_bridge_refuses_with_a_located_code() {
         "{e}"
     );
     assert!(e["reason"].as_str().unwrap().contains("url(./logo.png)"), "{e}");
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    for path in walk(from) {
-        let target = to.join(path.strip_prefix(from).unwrap());
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::copy(&path, target).unwrap();
-    }
 }
 
 /// Runs `script` as an ES module in Node with the converted bridge's path as `process.argv[1]`.
@@ -3114,25 +3070,17 @@ fn a_writing_get_that_never_reads_the_visitor_becomes_a_writing_get_route() {
         "{report:#}"
     );
     build(&out);
-    let run = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(repo().join("tests/php/wp.php"))
-        .arg("eval")
-        .arg(out.join("sp/dist/wp-content"))
-        .arg(
-            r#"$get = fn ($tag) => $app->serveRoute($wp->route("GET", "/api/seen/$tag"), "GET", "/api/seen/$tag", "", "", [], null, "https://hits.example/api/seen/$tag");
+    let got = wp_eval(
+        &out,
+        r#"$get = fn ($tag) => $app->serveRoute($wp->route("GET", "/api/seen/$tag"), "GET", "/api/seen/$tag", "", "", [], null, "https://hits.example/api/seen/$tag");
                $first = $get("a"); $get("a"); $get("b");
                global $wpdb;
                $table = $wpdb->get_var("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%hits%'");
                $rows = $wpdb->get_col("SELECT tag FROM `$table` ORDER BY id");
                echo json_encode(["status" => $first[0], "body" => $first[2], "rows" => $rows]), "\n";"#,
-        )
-        .arg("null")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    let got: Value = serde_json::from_str(stdout.lines().next_back().unwrap_or(""))
-        .unwrap_or_else(|_| panic!("{stdout}{}", String::from_utf8_lossy(&run.stderr)));
+        "null",
+        &[],
+    );
     assert_eq!(
         (got["status"].as_i64(), got["body"].as_str()),
         (Some(200), Some("seen")),
@@ -3149,7 +3097,7 @@ fn a_writing_get_that_never_reads_the_visitor_becomes_a_writing_get_route() {
 fn crons_calling_converted_get_endpoints_are_carried() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("hits");
-    copy_dir(&fixture("hits"), &root);
+    copy_tree(&fixture("hits"), &root);
     let source = std::fs::read_to_string(root.join("server/index.ts")).unwrap().replace(
         "  endpoints: {\n",
         "  endpoints: {\n    sweep: endpoint({ method: \"GET\", path: \"/api/sweep\", readOnly: false }, async (ctx) => { await ctx.db.hits.insert({ tag: \"sweep\" }); return text(\"swept\"); }),\n    post: endpoint({ method: \"POST\", path: \"/api/post\" }, () => text(\"posted\")),\n",
@@ -3165,23 +3113,15 @@ fn crons_calling_converted_get_endpoints_are_carried() {
     assert_eq!(carried["crons"], crons);
     build(&out);
     // The host calls the cron's path with GET; the converted route answers it and writes.
-    let run = Command::new("php")
-        .args(["-d", "memory_limit=512M"])
-        .arg(repo().join("tests/php/wp.php"))
-        .arg("eval")
-        .arg(out.join("sp/dist/wp-content"))
-        .arg(
-            r#"$r = $app->serveRoute($wp->route("GET", "/api/sweep"), "GET", "/api/sweep", "", "", ["x-spacefast-cron" => "sweep.1.x"], null, "https://hits.example/api/sweep");
+    let got = wp_eval(
+        &out,
+        r#"$r = $app->serveRoute($wp->route("GET", "/api/sweep"), "GET", "/api/sweep", "", "", ["x-spacefast-cron" => "sweep.1.x"], null, "https://hits.example/api/sweep");
                global $wpdb;
                $table = $wpdb->get_var("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%hits%'");
                echo json_encode(["status" => $r[0], "body" => $r[2], "rows" => $wpdb->get_col("SELECT tag FROM `$table`")]), "\n";"#,
-        )
-        .arg("null")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    let got: Value = serde_json::from_str(stdout.lines().next_back().unwrap_or(""))
-        .unwrap_or_else(|_| panic!("{stdout}{}", String::from_utf8_lossy(&run.stderr)));
+        "null",
+        &[],
+    );
     assert_eq!(
         got,
         serde_json::json!({ "status": 200, "body": "swept", "rows": ["sweep"] })
@@ -3304,19 +3244,10 @@ fn a_finalize_manifest_supplies_the_published_zero_css() {
     std::fs::write(&manifest, payload.to_string()).unwrap();
     // The fixture's sf.jsonc is not recorded, as a real manifest never records it.
     let published = temp.path().join("source");
-    copy_dir(&source, &published);
+    copy_tree(&source, &published);
     std::fs::remove_file(published.join("sf.jsonc")).unwrap();
     let out = temp.path().join("out");
-    let output = Command::new(env!("CARGO_BIN_EXE_spacepress-migrate"))
-        .args(["--from", "zero", "app", "--manifest"])
-        .arg(&manifest)
-        .arg(&published)
-        .arg("--out")
-        .arg(&out)
-        .args(["--space", "spc_migrate_test", "--users"])
-        .output()
-        .unwrap();
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(output.status.success(), "{report:#}");
+    let (ok, report) = run_manifest(&manifest, Some(&published), &out, &[]);
+    assert!(ok, "{report:#}");
     assert_eq!(std::fs::read(out.join("public/zero.css")).unwrap(), css);
 }

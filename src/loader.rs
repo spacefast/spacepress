@@ -2957,14 +2957,6 @@ fn parse(
     }
     let react_island = use_client && !use_interactive && is_react_island_program(&ret.program, path, root, layout);
     let lowerer = Lowerer {
-        file,
-        module,
-        class_context: std::cell::Cell::new(false),
-        function_this: std::cell::Cell::new(false),
-        reads_this: std::cell::Cell::new(false),
-        this_reads: std::cell::RefCell::new(Vec::new()),
-        uses_arguments: std::cell::Cell::new(false),
-        before_super: std::cell::Cell::new(false),
         // Only a source the module-syntax scan sees as a script can be CommonJS; the CommonJS
         // check after lowering decides, and an ESM module never reaches the evaluator binding.
         commonjs_this: if react_island {
@@ -2972,9 +2964,8 @@ fn parse(
         } else {
             commonjs_candidate(fs, path, ret.module_record.has_module_syntax)?
         },
-        super_call: std::cell::Cell::new(false),
         erase_types: source_type.is_typescript() && crate::ir::dynamic_source(path),
-        erased_types: Default::default(),
+        ..Lowerer::new(file, module)
     };
     let (body, errors) = if react_island {
         lowerer.react_island_diagnostics(&ret.program)

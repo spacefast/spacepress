@@ -6,6 +6,7 @@ namespace SpacePress;
 final class JsDataView {
 
 	private const BIG_METHODS = array(
+		'setBigUint64',
 		'setBigInt64',
 		'getBigUint64',
 		'getBigInt64',
@@ -69,6 +70,7 @@ final class JsDataView {
 		$number = 0;
 		if ( $write ) {
 			$value  = array_key_exists( 1, $a ) ? $a[1] : JsUndefined::Value;
+			// Signed and unsigned setters store the same low 64 bits.
 			$number = null === $kind ? (int) (string) JsBigInt::asIntN( 64, $value, true ) : Js::toNumber( $value );
 		}
 		$little = Js::truthy( $a[ $write ? 2 : 1 ] ?? JsUndefined::Value );

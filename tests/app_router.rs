@@ -9954,9 +9954,20 @@ fn native_wordpress_pages_render_inside_react_layouts() {
                 );
             }
         }
-        let protected = app["protected"]["body"].as_str().unwrap();
-        assert!(protected.contains("password protected"), "{kind}");
-        assert!(!protected.contains("Unpublished"), "{kind}");
+        for route in ["protected", "wrong_password", "unlocked"] {
+            let body = app[route]["body"].as_str().unwrap();
+            let cache = app[route]["cache"].as_str().unwrap();
+            assert_eq!(app[route]["status"], 200, "{kind} {route}");
+            assert!(cache.contains("private") && cache.contains("no-store"), "{cache}");
+            assert!(
+                body.contains(marker) && !body.contains("Unpublished excerpt"),
+                "{kind} {route}"
+            );
+            let locked = route != "unlocked";
+            assert_eq!(body.contains("wp-login.php?action=postpass"), locked, "{kind} {route}");
+            assert_eq!(body.contains("name=\"post_password\""), locked, "{kind} {route}");
+            assert_eq!(body.contains("Unpublished body"), !locked, "{kind} {route}");
+        }
         assert_eq!(app["missing"]["status"], 404, "{kind} missing: {app}");
         assert_eq!(app["missing"]["hasThemeParts"], false, "{kind} missing: {app}");
         let missing_body = app["missing"]["body"].as_str().unwrap();

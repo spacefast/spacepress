@@ -537,17 +537,22 @@ final class ContentPages {
 	/** The compiled component of a `page.md` route: the Page's title and content as WordPress renders them. */
 	public static function html( string $route ): Html {
 		$post = self::$instance?->visible( $route ) ?? Halt::notFound();
-		return self::page_html( $post );
+		$body = '' !== $post->post_password && ! self::editor( $post )
+			? '<p>' . esc_html__( 'This content is password protected.' ) . '</p>'
+			: self::content( $post );
+
+		return self::page_html( $post, $body );
 	}
 
-	/** The same document markup for a native Page using a compiled layout. */
-	public static function page_html( \WP_Post $post ): Html {
-		$title = '<h1 class="wp-block-post-title">' . Html::escape( $post->post_title ) . '</h1>';
-		if ( '' !== $post->post_password && ! self::editor( $post ) ) {
-			return Html::raw( $title . '<div class="entry-content wp-block-post-content"><p>' . esc_html__( 'This content is password protected.' ) . '</p></div>' );
-		}
+	/** Native routes are request-private, so WordPress can honor the visitor's password cookie. */
+	public static function native_html( \WP_Post $post ): Html {
+		return self::page_html( $post, post_password_required( $post ) ? get_the_password_form( $post ) : self::content( $post ) );
+	}
 
-		return Html::raw( $title . '<div class="entry-content wp-block-post-content">' . self::content( $post ) . '</div>' );
+	private static function page_html( \WP_Post $post, string $body ): Html {
+		$title = '<h1 class="wp-block-post-title">' . Html::escape( $post->post_title ) . '</h1>';
+
+		return Html::raw( $title . '<div class="entry-content wp-block-post-content">' . $body . '</div>' );
 	}
 
 	/** `the_content` for the Page, with the post set up as on its own WordPress template. */

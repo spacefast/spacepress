@@ -4446,8 +4446,8 @@ export default function Guide() {
 }
 "#;
 
-/// Open the backing post as an editor, then submit Gutenberg's serialized block via core REST.
-fn save_tsx(site: &Site, heading: &str) {
+/// Return the heading Gutenberg opened before submitting the new block via core REST.
+fn save_tsx(site: &Site, heading: &str) -> String {
     let output = Command::new("php")
         .args(["-d", "memory_limit=512M", "-r"])
         .arg(
@@ -4459,8 +4459,10 @@ fn save_tsx(site: &Site, heading: &str) {
             $route = array_key_first($pages);
             $id = \SpacePress\Wp\EditableTsx::ensure_post($route);
             $block = parse_blocks(get_post($id)->post_content)[0];
-            $block["attrs"][array_key_first($pages[$route]["fields"])] = $argv[3];
-            echo wp_json_encode(["id" => $id, "content" => serialize_block($block)]);
+            $key = array_key_first($pages[$route]["fields"]);
+            $previous = $block["attrs"][$key];
+            $block["attrs"][$key] = $argv[3];
+            echo wp_json_encode(["id" => $id, "previous" => $previous, "content" => serialize_block($block)]);
         "#,
         )
         .arg(root().join("tests/php/wp.php"))
@@ -4478,13 +4480,14 @@ fn save_tsx(site: &Site, heading: &str) {
         serde_json::json!({ "content": edit["content"] }),
     );
     assert_eq!(status, 200, "{response}");
+    edit["previous"].as_str().unwrap().to_owned()
 }
 
 #[test]
 fn editor_changes_to_tsx_pages_round_trip_without_overwriting_local_code() {
     let (project, site) = setup_page(
         r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "tsxsync" });"#,
-        &[],
+        &[("SP_WP_THEMES", "1")],
         Some((TSX_FILE, TSX_SOURCE)),
     );
     let client = spacepress::sync::client::Client::new(
@@ -4549,9 +4552,8 @@ fn editor_changes_to_tsx_pages_round_trip_without_overwriting_local_code() {
         "Another edit"
     );
 
-    // Publish the editor value, then change it again in code without reopening Gutenberg.
-    // The second build must not bring back the earlier pending edit.
-    for heading in ["Another edit", "Revised in code"] {
+    // Returning to the original source hash must not revive the published edit.
+    for heading in ["Another edit", "Revised in code", "Original heading"] {
         std::fs::write(project.join(TSX_FILE), TSX_SOURCE.replace("Original heading", heading)).unwrap();
         let out = first().arg("build").arg(&project).output().unwrap();
         assert!(out.status.success(), "build: {}", String::from_utf8_lossy(&out.stderr));
@@ -4563,8 +4565,15 @@ fn editor_changes_to_tsx_pages_round_trip_without_overwriting_local_code() {
         let (status, response) = site.call("GET", "/sync/pages/export", None);
         assert_eq!(status, 200, "{response}");
         assert_eq!(response["data"]["records"], serde_json::json!([]));
+        let body = ureq::get(format!("{}/guide/", site.url()))
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap();
+        assert!(body.contains(&format!(">{heading}</h1>")), "expected {heading}");
     }
-    save_tsx(&site, "Fresh edit");
+    assert_eq!(save_tsx(&site, "Fresh edit"), "Original heading");
     let out = sync(&project, &site, &["--no-commit"]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(

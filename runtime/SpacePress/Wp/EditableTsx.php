@@ -174,7 +174,7 @@ final class EditableTsx {
 		}
 		if ( ! isset( $self->values[ $route ] ) ) {
 			$entry                  = $self->entry( $route );
-			$self->values[ $route ] = ( $entry['sourceHash'] ?? null ) === $self->pages[ $route ]['sourceHash'] ? $entry['overrides'] : array();
+			$self->values[ $route ] = self::current( $self->pages[ $route ], $entry ) ? $entry['overrides'] : array();
 		}
 
 		return $self->values[ $route ][ $key ] ?? null;
@@ -213,7 +213,7 @@ final class EditableTsx {
 		$entry = $self->entry( $route );
 		$id    = $entry['post'] ?? null;
 
-		return null !== $id && $entry['sourceHash'] === $self->pages[ $route ]['sourceHash']
+		return null !== $id && self::current( $self->pages[ $route ], $entry )
 			&& self::can_access( $route, $id ) ? $id : null;
 	}
 
@@ -245,7 +245,7 @@ final class EditableTsx {
 			if ( ! self::can_access( $route, $id ) ) {
 				return null;
 			}
-			if ( $entry['sourceHash'] === $page['sourceHash'] ) {
+			if ( self::current( $page, $entry ) ) {
 				return $id;
 			}
 			// A redeploy may have incorporated all the edits. Never overwrite an unsynced conflict.
@@ -457,6 +457,12 @@ final class EditableTsx {
 		}
 
 		return true;
+	}
+
+	/** Reverting source can restore the same hash after a build already published this save. */
+	private static function current( array $page, array $entry ): bool {
+		return ( $entry['sourceHash'] ?? null ) === $page['sourceHash']
+			&& ( empty( $entry['overrides'] ) || self::pending( $page, $entry ) );
 	}
 
 	private static function pending( array $page, array $entry ): bool {

@@ -1802,7 +1802,7 @@ final class AppRouter {
 				}
 			}
 			if ( isset( $page['native'] ) ) {
-				$html = ContentPages::page_html( $page['native'] );
+				$html = ContentPages::native_html( $page['native'] );
 			} else {
 				\SpacePress\App::ensureFunction( (string) $page['component'] );
 				$fn   = '\\SpacePressApp\\' . $page['component'];

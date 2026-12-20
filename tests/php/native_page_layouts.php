@@ -13,8 +13,9 @@ declare(strict_types=1);
 
 require __DIR__ . '/wp.php';
 
-function fetch_page( string $url ): array {
-	$ch = curl_init( $url );
+function fetch_page( string $url, string $cookie = '' ): array {
+	$ch    = curl_init( $url );
+	$cache = '';
 	curl_setopt_array(
 		$ch,
 		array(
@@ -22,12 +23,20 @@ function fetch_page( string $url ): array {
 			CURLOPT_FOLLOWLOCATION => true,
 			CURLOPT_MAXREDIRS      => 1,
 			CURLOPT_TIMEOUT        => 30,
+			CURLOPT_COOKIE         => $cookie,
+			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$cache ): int {
+				if ( str_starts_with( strtolower( $line ), 'cache-control:' ) ) {
+					$cache = trim( explode( ':', $line, 2 )[1] );
+				}
+				return strlen( $line );
+			},
 		)
 	);
 	$body = (string) curl_exec( $ch );
 	return array(
 		'status' => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
 		'body'   => $body,
+		'cache'  => $cache,
 	);
 }
 
@@ -88,11 +97,11 @@ wp_insert_post(
 $site->actAs( null );
 $site->startServer();
 $url = $site->url();
+require_once ABSPATH . WPINC . '/class-phpass.php';
+$cookie = static fn ( string $password ): string => 'wp-postpass_' . COOKIEHASH . '=' . rawurlencode( ( new PasswordHash( 8, true ) )->HashPassword( $password ) );
 
 $summary = static function ( array $res ): array {
-	return array(
-		'status'        => $res['status'],
-		'body'          => $res['body'],
+	return $res + array(
 		'hasThemeParts' => str_contains( $res['body'], 'wp-block-template-part' ) || str_contains( $res['body'], 'wp-block-page-list' ),
 		'template'      => preg_match( '/data-sp-template="([^"]*)"/', $res['body'], $m ) === 1 ? $m[1] : null,
 	);
@@ -109,6 +118,8 @@ echo json_encode(
 		'native_slug'           => $summary( fetch_page( "$url/legal-notice/" ) ),
 		'native_id'             => $summary( fetch_page( "$url/?page_id=$custom_id" ) ),
 		'protected'             => $summary( fetch_page( "$url/private-preview/" ) ),
+		'wrong_password'        => $summary( fetch_page( "$url/private-preview/", $cookie( 'wrong' ) ) ),
+		'unlocked'              => $summary( fetch_page( "$url/private-preview/", $cookie( 'locked' ) ) ),
 		'missing'               => $summary( fetch_page( "$url/does-not-exist/" ) ),
 	),
 	JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT

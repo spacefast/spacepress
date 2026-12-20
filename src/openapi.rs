@@ -1945,7 +1945,11 @@ pub fn document(schema: &Schema) -> Value {
         b.tag("Sync", "Keep site edits and content files in step.");
         b.paths.add("/sync/pages/export", "get", Op::new("Sync", "sync.pages.export", "Read page edits", "Markdown sources and TSX field edits this editor can read and edit. Pass next as after, including for empty slices.")
             .rule(&Access::editor())
-            .params([query("after", "Page offset from the previous result.", json!({ "type": "integer", "minimum": 0 }))])
+            .params([
+                query("after", "Page offset from the previous result.", json!({ "type": "integer", "minimum": 0 })),
+                query("tsx", "When pageSyncTsx is advertised, pass 1 on every request to accept TSX edits. Otherwise pending TSX edits return 409 tsx_sync_required.", json!({ "type": "integer", "const": 1 })),
+            ])
+            .errors(&[409])
             .ok(200, envelope("Edited source files.", json!({
                 "type": "object", "required": ["records", "next"],
                 "properties": { "records": { "type": "array", "items": {
@@ -1966,6 +1970,8 @@ pub fn document(schema: &Schema) -> Value {
             "runtime": { "type": "object", "description": "The SpacePress runtime series and the WordPress, PHP, database and plugin versions under it." },
             "site": { "type": "object", "description": "The site's id, for `spacepress sync`." },
             "liveMarkdown": { "type": "boolean", "description": "Whether the site supports live Markdown sync." },
+            "pageSync": { "type": "boolean", "description": "Whether this caller can check for page edits." },
+            "pageSyncTsx": { "type": "boolean", "description": "Whether this caller can request TSX field edits with tsx=1." },
             "locales": { "type": ["object", "null"] }, "media": { "type": "object" }, "files": { "type": "object" }, "auth": { "type": "object" },
             "kinds": { "type": "object", "description": "Each kind by name: the WordPress route behind it, its fields, relations and access rules." },
             "globals": { "type": "object" }, "actions": { "type": "object" },

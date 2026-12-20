@@ -261,17 +261,17 @@ fn setup_with(env: &[(&str, &str)]) -> (PathBuf, Site) {
 
 /// `setup_with()`, for a project whose config is `config`.
 fn setup_config(config: &str, env: &[(&str, &str)]) -> (PathBuf, Site) {
-    setup_page(config, env, None)
+    setup_pages(config, env, &[])
 }
 
-fn setup_page(config: &str, env: &[(&str, &str)], page: Option<(&str, &str)>) -> (PathBuf, Site) {
+fn setup_pages(config: &str, env: &[(&str, &str)], pages: &[(&str, &str)]) -> (PathBuf, Site) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let project = std::env::temp_dir().join(format!("spacepress-sync-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&project);
     std::fs::create_dir_all(project.join("content/notes")).unwrap();
     std::fs::write(project.join("spacepress.config.ts"), config).unwrap();
-    if let Some((file, source)) = page {
+    for (file, source) in pages {
         let path = project.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, source).unwrap();
@@ -3316,7 +3316,7 @@ fn copy_dir(from: &Path, to: &Path) {
 #[test]
 fn an_edit_in_wp_admin_reaches_a_pull_request_and_a_merged_file_reaches_the_site() {
     let (api, github) = fake_github("acme/docs");
-    let (project, site) = setup_page(
+    let (project, site) = setup_pages(
         CONFIG,
         &[
             ("SP_GITHUB_REPOSITORY", "acme/docs"),
@@ -3324,7 +3324,7 @@ fn an_edit_in_wp_admin_reaches_a_pull_request_and_a_merged_file_reaches_the_site
             ("SP_GITHUB_API_URL", api.as_str()),
             ("SP_GITHUB_DISPATCH_WINDOW", "0"),
         ],
-        Some((TSX_FILE, TSX_SOURCE)),
+        &[(TSX_FILE, TSX_SOURCE)],
     );
     // Let only the fake GitHub server receive the background job's dispatch.
     std::fs::copy(
@@ -4343,10 +4343,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[test]
 fn editor_changes_to_app_pages_are_checked_before_push_and_pulled_without_overwriting_local_changes() {
     let source = "---\ntitle: First\nid: about\ncanonical: /help\nrobots: { index: false }\n---\n\nBefore.\n";
-    let (project, site) = setup_page(
+    let (project, site) = setup_pages(
         r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "pageedits" });"#,
         &[],
-        Some(("sp/app/guide/page.md", source)),
+        &[("sp/app/guide/page.md", source)],
     );
     let path = "sp/app/guide/page.md";
     let client = spacepress::sync::client::Client::new(
@@ -4357,6 +4357,7 @@ fn editor_changes_to_app_pages_are_checked_before_push_and_pulled_without_overwr
     let check = || spacepress::sync::apply::before_push(&project, &site.url(), &client);
     let schema = site.call("GET", "", None).1;
     assert_eq!(schema["data"]["pageSync"], true);
+    assert!(schema["data"].get("pageSyncTsx").is_none());
     let site_id = schema["data"]["site"]["id"].as_str().unwrap();
     let key = sha256_hex(format!("{site_id}\napp/guide/page.md").as_bytes());
     let marker = project.join(".sp/page-bases").join(format!("{key}.sha256"));
@@ -4484,11 +4485,66 @@ fn save_tsx(site: &Site, heading: &str) -> String {
 }
 
 #[test]
+fn editor_changes_to_mixed_pages_require_opt_in_for_tsx() {
+    let (project, site) = setup_pages(
+        r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "mixedsync" });"#,
+        &[],
+        &[
+            ("sp/app/about/page.md", "---\ntitle: About\n---\n\nBefore.\n"),
+            (TSX_FILE, TSX_SOURCE),
+        ],
+    );
+    let id = site
+        .rows("pages")
+        .into_iter()
+        .find(|row| row["slug"] == "about")
+        .unwrap()["id"]
+        .clone();
+    let (status, response) = core_call(
+        &site,
+        "POST",
+        &format!("/wp/v2/pages/{id}"),
+        serde_json::json!({"title": "Changed in WordPress"}),
+    );
+    assert_eq!(status, 200, "{response}");
+    let (status, markdown) = site.call("GET", "/sync/pages/export?after=0", None);
+    assert_eq!(status, 200, "{markdown}");
+    assert!(markdown["data"]["next"].is_null());
+    save_tsx(&site, "Edited in Gutenberg");
+
+    // Older CLIs use the same request for sync and the pre-push check. They can pull
+    // Markdown, but must never mistake pending TSX edits for a clean site.
+    let (status, response) = site.call("GET", "/sync/pages/export?after=0", None);
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(response["data"]["records"], markdown["data"]["records"]);
+    let records = response["data"]["records"].as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["file"], "app/about/page.md");
+    assert!(records[0]["source"].as_str().unwrap().contains("Changed in WordPress"));
+    let next = response["data"]["next"].as_u64().unwrap();
+    let (status, problem) = site.call("GET", &format!("/sync/pages/export?after={next}"), None);
+    assert_eq!(status, 409, "{problem}");
+    assert_eq!(problem["code"], "tsx_sync_required");
+    for (query, count) in [("", 1), ("?tsx=1", 2)] {
+        let (status, response) = site.call("GET", &format!("/sync/pages/history{query}"), None);
+        assert_eq!(status, 200, "{response}");
+        assert_eq!(response["data"]["records"].as_array().unwrap().len(), count);
+        assert!(response["data"]["next"].is_null());
+    }
+    let out = sync(&project, &site, &["--no-commit"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(data(&out)["applied"], 2);
+    assert!(read(&project, "sp/app/about/page.md").contains("Changed in WordPress"));
+    assert!(read(&project, TSX_FILE).contains("Edited in Gutenberg"));
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+#[test]
 fn editor_changes_to_tsx_pages_round_trip_without_overwriting_local_code() {
-    let (project, site) = setup_page(
+    let (project, site) = setup_pages(
         r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "tsxsync" });"#,
         &[("SP_WP_THEMES", "1")],
-        Some((TSX_FILE, TSX_SOURCE)),
+        &[(TSX_FILE, TSX_SOURCE)],
     );
     let client = spacepress::sync::client::Client::new(
         &site.url(),
@@ -4496,11 +4552,24 @@ fn editor_changes_to_tsx_pages_round_trip_without_overwriting_local_code() {
     )
     .unwrap();
     let check = || spacepress::sync::apply::before_push(&project, &site.url(), &client);
-    assert_eq!(site.call("GET", "", None).1["data"]["pageSync"], true);
+    let schema = site.call("GET", "", None).1;
+    assert_eq!(schema["data"]["pageSync"], true);
+    assert_eq!(schema["data"]["pageSyncTsx"], true);
+    assert_eq!(site.call("GET", "/sync/pages/export?after=0", None).0, 200);
     check().unwrap();
     save_tsx(&site, "Edited in Gutenberg");
     assert_eq!(
         site.as_user(&site.author).call("GET", "/sync/pages/export", None).0,
+        403
+    );
+    let (status, problem) = site.call("GET", "/sync/pages/export?after=0", None);
+    assert_eq!(status, 409, "{problem}");
+    assert_eq!(problem["code"], "tsx_sync_required");
+    assert!(problem["detail"].as_str().unwrap().contains("spacepress sync"));
+    assert_eq!(
+        site.as_user(&site.author)
+            .call("GET", "/sync/pages/export?tsx=1", None)
+            .0,
         403
     );
     assert!(check().unwrap_err().contains(TSX_FILE));

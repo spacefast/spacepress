@@ -1040,10 +1040,11 @@ fn sync_pages(project: &Path, client: &Client, schema: &Value, check: bool, repo
     let root = crate::layout::Layout::from_project(project)
         .map_err(|e| e.message)?
         .root_path(project);
+    let tsx = if schema["pageSyncTsx"] == true { "&tsx=1" } else { "" };
     let mut after = 0;
     loop {
         let page = client
-            .get(&format!("/sync/pages/export?after={after}"))
+            .get(&format!("/sync/pages/export?after={after}{tsx}"))
             .map_err(|p| report.problem("reading editor changes", &p))?;
         let records = page["records"].as_array().ok_or("invalid content page export")?;
         for record in records {

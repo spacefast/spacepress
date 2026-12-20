@@ -265,14 +265,26 @@ final class Facade {
 			if ( false === $after ) {
 				throw HttpError::invalidInput( 'Expected a non-negative offset', '/after' );
 			}
-			$tsx = EditableTsx::can_export();
-
-			$data = $tsx && $after >= $offset ? null : ContentPages::changes( $query, $history );
-			if ( $tsx && ! isset( $data['next'] ) ) {
+			$tsx         = EditableTsx::can_export();
+			$include_tsx = '1' === ( $query['tsx'] ?? '' );
+			$data        = $tsx && $after >= $offset ? array(
+				'records' => array(),
+				'next'    => null,
+			) : ContentPages::changes( $query, $history );
+			if ( $tsx && ! isset( $data['next'] ) && ( $include_tsx || ! $history ) ) {
 				$remaining = 50 - max( 0, $offset - $after );
 				$more      = EditableTsx::changes( max( 0, $after - $offset ), $history, $remaining );
-				$data      = array(
-					'records' => array_merge( $data['records'] ?? array(), $more['records'] ),
+				if ( ! $include_tsx && $more['records'] ) {
+					// Legacy sync and push use the same export. Let sync pull Markdown,
+					// then stop the push check at the first page of pending TSX edits.
+					if ( $data['records'] ) {
+						$data['next'] = $offset;
+						return self::json( 200, array( 'data' => $data ) );
+					}
+					throw new HttpError( 409, 'tsx_sync_required', 'This site has pending TSX page edits. Update the SpacePress CLI and run spacepress sync before pushing.' );
+				}
+				$data = array(
+					'records' => array_merge( $data['records'], $more['records'] ),
 					'next'    => null === $more['next'] ? null : $offset + $more['next'],
 				);
 			}

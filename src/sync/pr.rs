@@ -20,11 +20,12 @@
 //! didn't make (not a merge, and its subject doesn't start with `spacepress sync`) is never rebuilt: the
 //! run stops and says so.
 
-use super::Report;
+use super::git::git_in;
 use super::github::{GitHub, Pull, repo_from_remote};
-use std::collections::BTreeMap;
+use super::{BASE_FILE, CONFLICTS, Report};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::Stdio;
 
 /// Where the pull request goes; each is optional and found from the environment otherwise.
 pub struct Settings {
@@ -45,17 +46,12 @@ pub struct Outcome {
     pub changes: Vec<String>,
 }
 
-const BASE_FILE: &str = ".sp/sync-base.json";
-const CONFLICTS: &str = ".sp/conflicts";
-
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     git_env(dir, args, &[])
 }
 
 fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
+    let out = git_in(dir)
         .args(args)
         .envs(env.iter().copied())
         .output()
@@ -68,6 +64,46 @@ fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, St
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
+}
+
+/// Which of `paths` (relative to `dir`) git ignores, asked in one `git check-ignore`. A git that
+/// can't answer ignores none of them.
+fn ignored_paths(dir: &Path, paths: &[String]) -> HashSet<String> {
+    if paths.is_empty() {
+        return HashSet::new();
+    }
+    let child = git_in(dir)
+        .args(["check-ignore", "--no-index", "--stdin", "-z"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        return HashSet::new();
+    };
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.as_bytes());
+        input.push(0);
+    }
+    // Written from another thread: git may answer before it has read everything.
+    let stdin = child.stdin.take().expect("piped stdin");
+    let writer = std::thread::spawn(move || {
+        let mut stdin = stdin;
+        std::io::Write::write_all(&mut stdin, &input)
+    });
+    let out = child.wait_with_output();
+    let _ = writer.join();
+    // 0: some are ignored; 1: none are; anything else is an error.
+    match out {
+        Ok(out) if out.status.success() => out
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect(),
+        _ => HashSet::new(),
+    }
 }
 
 /// A path in the repository: the project's relative directory joined with `path`.
@@ -129,9 +165,7 @@ struct Worktree {
 
 impl Drop for Worktree {
     fn drop(&mut self) {
-        let _ = Command::new("git")
-            .arg("-C")
-            .arg(&self.repo)
+        let _ = git_in(&self.repo)
             .args(["worktree", "remove", "--force"])
             .arg(&self.path)
             .output();
@@ -317,14 +351,15 @@ fn publish(
     git(wt, &["add", "-A", "--", &scope])?;
     // A file the sync wrote that .gitignore (or a global excludes file) hides would be left out of
     // the commit while the base says both sides have it: the next run would read that as a deletion.
-    let ignored: Vec<String> = report
+    let written: Vec<String> = report
         .written
         .iter()
         .filter(|p| p.exists())
         .filter_map(|p| p.strip_prefix(wt).ok().map(|r| r.to_string_lossy().replace('\\', "/")))
         .filter(|p| !p.contains("/.sp/") && !p.starts_with(".sp/"))
-        .filter(|p| git(wt, &["check-ignore", "-q", "--no-index", "--", p]).is_ok())
         .collect();
+    let hidden = ignored_paths(wt, &written);
+    let ignored: Vec<String> = written.into_iter().filter(|p| hidden.contains(p)).collect();
     if !ignored.is_empty() {
         return Err(format!(
             "{} ignored by git, so the pull request can't carry it; stop ignoring the synced folders",

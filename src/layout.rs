@@ -12,7 +12,8 @@
 use crate::diag::{self, Code, Diag, Result, Span};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    BindingPattern, ExportDefaultDeclarationKind, Expression, ObjectPropertyKind, PropertyKey, Statement,
+    BindingPattern, ExportDefaultDeclarationKind, Expression, ObjectExpression, ObjectPropertyKind, PropertyKey,
+    Statement,
 };
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{GetSpan, SourceType};
@@ -79,39 +80,19 @@ impl Layout {
     /// Reads `defineConfig({ dir })` from a `spacepress.config.ts` source string through the given
     /// [`crate::loader::Fs`].
     pub fn from_fs(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<Self> {
-        match fs.read_to_string(entry) {
-            Ok(source) => Self::from_config_source(entry, &source),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(Diag::new(Span::NONE, format!("can't read {}: {e}", entry.display())).code(Code::Import)),
+        match read_config(fs, entry)? {
+            Some(source) => Self::from_config_source(entry, &source),
+            None => Ok(Self::default()),
         }
     }
 
     /// Extracts a static `dir` option from `spacepress.config.ts` before module discovery runs.
     pub fn from_config_source(path: &Path, source: &str) -> Result<Self> {
-        let allocator = Allocator::default();
-        let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
-        let parsed = Parser::new(&allocator, source, source_type)
-            .with_options(ParseOptions {
-                parse_regular_expression: true,
-                ..ParseOptions::default()
-            })
-            .parse();
-        if !parsed.diagnostics.is_empty() {
-            // Let the main loader report syntax errors with full diagnostics.
-            return Ok(Self::default());
-        }
-        let file = diag::register_file(path, source);
-        let span_of = |s: oxc_span::Span| Span {
-            file,
-            start: s.start,
-            end: s.end,
-        };
-        let Some(config_expr) = find_default_config_object(&parsed.program.body) else {
-            return Ok(Self::default());
-        };
-        let Expression::ObjectExpression(obj) = config_expr else {
-            return Ok(Self::default());
-        };
+        with_config_object(path, source, |obj, span_of| Self::from_config_object(obj, span_of))
+            .map(Option::unwrap_or_default)
+    }
+
+    fn from_config_object(obj: &ObjectExpression<'_>, span_of: &dyn Fn(oxc_span::Span) -> Span) -> Result<Self> {
         let shape = |span| {
             Diag::new(
                 span_of(span),
@@ -120,31 +101,29 @@ impl Layout {
             .help("set `dir` directly to a relative path string so SpacePress knows which folder to scan")
             .code(Code::Schema)
         };
-        for prop in &obj.properties {
-            if !has_config_key(prop, "dir") {
-                continue;
+        let Some(prop) = obj.properties.iter().find(|prop| has_config_key(prop, "dir")) else {
+            return Ok(Self::default());
+        };
+        let property = prop.as_property().ok_or_else(|| shape(prop.span()))?;
+        let (raw, span) = match unwrap_expr(&property.value) {
+            Expression::Identifier(id) if id.name == "undefined" => return Ok(Self::default()),
+            Expression::StringLiteral(lit) => (lit.value.as_str().unwrap_or(""), lit.span()),
+            Expression::TemplateLiteral(tpl) if tpl.expressions.is_empty() => {
+                let raw = tpl
+                    .quasis
+                    .first()
+                    .and_then(|q| q.value.cooked.as_ref().and_then(|s| s.as_str()))
+                    .unwrap_or("");
+                (raw, tpl.span())
             }
-            let property = prop.as_property().ok_or_else(|| shape(prop.span()))?;
-            let val = unwrap_expr(&property.value);
-            if matches!(val, Expression::Identifier(id) if id.name == "undefined") {
-                return Ok(Self::default());
-            }
-            match val {
-                Expression::StringLiteral(lit) => {
-                    return Self::from_dir(lit.value.as_str().unwrap_or(""), span_of(lit.span()));
-                }
-                Expression::TemplateLiteral(tpl) if tpl.expressions.is_empty() => {
-                    let raw = tpl
-                        .quasis
-                        .first()
-                        .and_then(|q| q.value.cooked.as_ref().and_then(|s| s.as_str()))
-                        .unwrap_or("");
-                    return Self::from_dir(raw, span_of(tpl.span()));
-                }
-                other => return Err(shape(other.span())),
-            }
-        }
-        Ok(Self::default())
+            other => return Err(shape(other.span())),
+        };
+        validate_dir(raw, Span::NONE)
+            .map(|root| Self { root })
+            .map_err(|d| Diag {
+                span: span_of(span),
+                ..d
+            })
     }
 
     pub fn root(&self) -> &str {
@@ -356,34 +335,18 @@ impl Browser {
     }
 
     pub fn from_fs(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<Self> {
-        match fs.read_to_string(entry) {
-            Ok(source) => Self::from_config_source(entry, &source),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::Off),
-            Err(e) => Err(Diag::new(Span::NONE, format!("can't read {}: {e}", entry.display())).code(Code::Import)),
+        match read_config(fs, entry)? {
+            Some(source) => Self::from_config_source(entry, &source),
+            None => Ok(Self::Off),
         }
     }
 
     pub fn from_config_source(path: &Path, source: &str) -> Result<Self> {
-        let allocator = Allocator::default();
-        let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
-        let parsed = Parser::new(&allocator, source, source_type)
-            .with_options(ParseOptions {
-                parse_regular_expression: true,
-                ..ParseOptions::default()
-            })
-            .parse();
-        if !parsed.diagnostics.is_empty() {
-            return Ok(Self::Off);
-        }
-        let file = diag::register_file(path, source);
-        let span_of = |s: oxc_span::Span| Span {
-            file,
-            start: s.start,
-            end: s.end,
-        };
-        let Some(Expression::ObjectExpression(obj)) = find_default_config_object(&parsed.program.body) else {
-            return Ok(Self::Off);
-        };
+        with_config_object(path, source, |obj, span_of| Self::from_config_object(obj, span_of))
+            .map(Option::unwrap_or_default)
+    }
+
+    fn from_config_object(obj: &ObjectExpression<'_>, span_of: &dyn Fn(oxc_span::Span) -> Span) -> Result<Self> {
         let shape = |span: oxc_span::Span| {
             Diag::new(
                 span_of(span),
@@ -457,6 +420,63 @@ impl Browser {
         }
         Ok(Self::Off)
     }
+}
+
+/// `defineConfig({ dir })` and `defineConfig({ browser })` from one parse of the config at `entry`,
+/// for a caller that needs both. Each is what [`Layout::from_fs`] and [`Browser::from_fs`] answer,
+/// with a `dir` error reported first.
+pub fn config_options(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<(Layout, Browser)> {
+    let Some(source) = read_config(fs, entry)? else {
+        return Ok(Default::default());
+    };
+    with_config_object(entry, &source, |obj, span_of| {
+        Ok((
+            Layout::from_config_object(obj, span_of)?,
+            Browser::from_config_object(obj, span_of)?,
+        ))
+    })
+    .map(Option::unwrap_or_default)
+}
+
+/// The config's source, or `None` when there is no config.
+fn read_config(fs: &dyn crate::loader::Fs, entry: &Path) -> Result<Option<String>> {
+    match fs.read_to_string(entry) {
+        Ok(source) => Ok(Some(source)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Diag::new(Span::NONE, format!("can't read {}: {e}", entry.display())).code(Code::Import)),
+    }
+}
+
+/// Parses `source` and hands its `defineConfig({ ... })` object to `read`, with a mapping from oxc
+/// spans to diagnostic spans. The source is registered for diagnostics only when a span is asked
+/// for. `None` when the config doesn't parse (the main loader reports syntax errors with full
+/// diagnostics) or exports no literal config object.
+fn with_config_object<T>(
+    path: &Path,
+    source: &str,
+    read: impl FnOnce(&ObjectExpression<'_>, &dyn Fn(oxc_span::Span) -> Span) -> Result<T>,
+) -> Result<Option<T>> {
+    let allocator = Allocator::default();
+    let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
+    let parsed = Parser::new(&allocator, source, source_type)
+        .with_options(ParseOptions {
+            parse_regular_expression: true,
+            ..ParseOptions::default()
+        })
+        .parse();
+    if !parsed.diagnostics.is_empty() {
+        return Ok(None);
+    }
+    let Some(Expression::ObjectExpression(obj)) = find_default_config_object(&parsed.program.body) else {
+        return Ok(None);
+    };
+    let file = std::cell::OnceCell::new();
+    let span_of = |s: oxc_span::Span| Span {
+        file: *file.get_or_init(|| diag::register_file(path, source)),
+        start: s.start,
+        end: s.end,
+    };
+    read(obj, &span_of).map(Some)
 }
 
 /// Validates `defineConfig({ dir })`: `"."` (project root) or a clean relative path with forward

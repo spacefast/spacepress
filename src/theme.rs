@@ -277,18 +277,19 @@ pub fn tokens(project: &Value, theme: Option<&Resolved>) -> String {
         "",
     ]
     .join("\n");
+    // Every token name printed so far: each is printed once, the first time.
+    let mut emitted = std::collections::HashSet::new();
     for (name, property) in RUNTIME_TOKENS {
+        emitted.insert(name.to_string());
         out.push_str(&format!("  --{name}: var(--sp--{property});\n"));
     }
     for preset in PRESETS {
-        let mut seen = std::collections::BTreeSet::new();
         for item in presets(Some(project), &default, preset) {
             let Some(slug) = item["slug"].as_str().map(kebab).filter(|s| !s.is_empty()) else {
                 continue;
             };
             // Two slugs with one variable name: WordPress prints the later; one token is enough.
-            let name = format!("{}-{slug}", preset.tailwind);
-            if seen.insert(slug.clone()) && !RUNTIME_TOKENS.iter().any(|(token, _)| *token == name) {
+            if emitted.insert(format!("{}-{slug}", preset.tailwind)) {
                 out.push_str(&format!(
                     "  --{}-{slug}: var(--wp--preset--{}--{slug});\n",
                     preset.tailwind, preset.wp
@@ -299,26 +300,27 @@ pub fn tokens(project: &Value, theme: Option<&Resolved>) -> String {
     if let Some(theme) = theme {
         let mut names: Vec<&str> = COLOR_TOKENS.to_vec();
         names.extend(
-            base_colors(theme)
+            theme
+                .colors()
                 .keys()
                 .map(String::as_str)
                 .filter(|k| !COLOR_TOKENS.contains(k)),
         );
         for name in names {
             // A palette color of the same slug is already `--color-<slug>`: the semantic one names it too.
-            if !out.contains(&format!("  --color-{name}:")) {
+            if emitted.insert(format!("color-{name}")) {
                 out.push_str(&format!("  --color-{name}: var(--{name});\n"));
             }
         }
         for (slug, _) in radius_sizes(&theme.radius) {
-            if !out.contains(&format!("  --radius-{slug}:")) {
+            if emitted.insert(format!("radius-{slug}")) {
                 out.push_str(&format!(
                     "  --radius-{slug}: var(--wp--preset--border-radius--{slug});\n"
                 ));
             }
         }
         for name in ["sans", "heading", "mono"] {
-            if !out.contains(&format!("  --font-{name}:")) {
+            if emitted.insert(format!("font-{name}")) {
                 out.push_str(&format!("  --font-{name}: var(--font-{name});\n"));
             }
         }
@@ -369,19 +371,11 @@ fn radius_sizes(radius: &str) -> [(&'static str, String); 4] {
     ]
 }
 
-/// The colors the palette holds: the dark ones for a dark-only site.
-fn base_colors(style: &Resolved) -> &Colors {
-    if style.appearance == Appearance::Dark {
-        &style.dark
-    } else {
-        &style.light
-    }
-}
-
 /// The theme.json document (settings and styles) WordPress merges into its theme layer, so the site
 /// and the block editor canvas render with these presets. Never written by hand.
 pub fn theme_json(style: &Resolved) -> Value {
-    let palette: Vec<Value> = base_colors(style)
+    let palette: Vec<Value> = style
+        .colors()
         .iter()
         .map(|(slug, color)| serde_json::json!({ "slug": slug, "name": title(slug), "color": color }))
         .collect();
@@ -437,7 +431,8 @@ pub fn palette(layered: &Value) -> Colors {
 /// stylesheets. `sp/theme.json` isn't checked as `style` is, and these values go into the sheets a
 /// host loads: a project color that isn't a single CSS value is left out, and the generated one stays.
 pub fn site_palette(style: &Resolved, project: Option<&Value>) -> Colors {
-    let mut out = palette(&theme_json(style));
+    // The palette `theme_json(style)` holds.
+    let mut out = style.colors().clone();
     if let Some(project) = project {
         for (slug, value) in palette(project) {
             if let Ok(value) = crate::style::css_value(&value, "a palette color") {
@@ -451,7 +446,8 @@ pub fn site_palette(style: &Resolved, project: Option<&Value>) -> Colors {
 /// `--background: var(--wp--preset--color--background)` and the rest: the semantic names, read where
 /// they are used, so an owner's palette edit in the Styles screen reaches them.
 fn aliases(style: &Resolved) -> String {
-    base_colors(style)
+    style
+        .colors()
         .keys()
         .map(|slug| format!("--{slug}:var(--wp--preset--color--{slug});"))
         .collect()

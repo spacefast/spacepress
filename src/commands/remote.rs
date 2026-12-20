@@ -1,10 +1,9 @@
 //! A WordPress site running the SpacePress plugin, over HTTP: finding its REST API, the credential
 //! every remote command signs in with ([`sign_in`]), and its deploy receiver
 //! (`/wp-json/spacepress-deploy/v1`, served by runtime/spacepress-plugin/src/Receiver.php).
-use crate::sync::client::Credential;
+use crate::sync::client::{Credential, agent};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// The deploy protocol this command speaks (`Site::PROTOCOL` in the plugin).
 pub(crate) const PROTOCOL: u64 = 1;
@@ -34,15 +33,6 @@ pub(crate) fn normalize(site: &str) -> Result<String, String> {
         ));
     }
     Ok(url.as_str().trim_end_matches('/').to_string())
-}
-
-fn agent(seconds: u64) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(seconds)))
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .build()
-        .into()
 }
 
 /// What WordPress's REST index says about a site, signed out.
@@ -137,19 +127,7 @@ fn write_sites(sites: serde_json::Map<String, Value>) -> Result<(), String> {
     let path = sites_file()?;
     let dir = path.parent().expect("sites.json has a directory");
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        file.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-    }
-    let text = serde_json::to_string_pretty(&json!({ "sites": sites })).expect("JSON") + "\n";
-    std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| e.to_string())?;
-    file.persist(&path)
-        .map_err(|e| format!("{}: {}", path.display(), e.error))?;
-    Ok(())
+    crate::sync::write_private(&path, super::pretty_json(&json!({ "sites": sites })).as_bytes())
 }
 
 /// Keep `user:application-password` for `site`, with the REST root that answered.
@@ -180,27 +158,17 @@ pub(crate) enum RevokeStatus {
 
 /// Read the stored credential for `site` without modifying `sites.json`.
 pub(crate) fn stored(site: &str) -> Result<Option<StoredSite>, String> {
-    let sites = read_sites()?;
-    let Some(entry) = sites.get(site) else {
-        return Ok(None);
-    };
-    let (Some(rest), Some(user), Some(password)) = (
-        entry["rest"].as_str(),
-        entry["user"].as_str(),
-        entry["password"].as_str(),
-    ) else {
-        return Ok(None);
-    };
-    Ok(Some(StoredSite {
-        rest: rest.to_string(),
-        user: user.to_string(),
-        password: password.to_string(),
-    }))
+    Ok(read_sites()?.get(site).and_then(entry))
 }
 
-/// Build a WordPress core REST URL (`<rest><path>`) on either `/wp-json` or `/?rest_route=`.
-fn wp_rest_url(rest: &str, path: &str) -> String {
-    format!("{rest}{path}")
+/// One `sites.json` entry, when it has all three fields.
+fn entry(value: &Value) -> Option<StoredSite> {
+    let field = |name: &str| value[name].as_str().map(str::to_string);
+    Some(StoredSite {
+        rest: field("rest")?,
+        user: field("user")?,
+        password: field("password")?,
+    })
 }
 
 /// Only send reusable application-password credentials over HTTPS or to loopback addresses
@@ -236,7 +204,7 @@ pub(crate) fn revoke_app_password(site: &str, stored: &StoredSite) -> RevokeStat
     }
     let agent = agent(15);
     let auth = Credential::AppPassword(format!("{}:{}", stored.user, stored.password)).header();
-    let introspect_url = wp_rest_url(&stored.rest, "/wp/v2/users/me/application-passwords/introspect");
+    let introspect_url = format!("{}/wp/v2/users/me/application-passwords/introspect", stored.rest);
     let mut introspect = match agent
         .get(&introspect_url)
         .header("Authorization", &auth)
@@ -263,7 +231,7 @@ pub(crate) fn revoke_app_password(site: &str, stored: &StoredSite) -> RevokeStat
     if uuid.is_empty() || !uuid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return RevokeStatus::Failed("introspect returned an invalid uuid".into());
     }
-    let delete_url = wp_rest_url(&stored.rest, &format!("/wp/v2/users/me/application-passwords/{uuid}"));
+    let delete_url = format!("{}/wp/v2/users/me/application-passwords/{uuid}", stored.rest);
     let mut deleted = match agent
         .delete(&delete_url)
         .header("Authorization", &auth)
@@ -346,21 +314,17 @@ pub(crate) fn sign_in(site: &str) -> Result<Option<SignIn>, String> {
     }
     // Stored under the address `spacepress login` was given, normalized the same way.
     let sites = read_sites()?;
-    let Some(entry) = sites.get(&key) else {
+    let Some(value) = sites.get(&key) else {
         return Ok(None);
     };
-    let (Some(rest), Some(user), Some(password)) = (
-        entry["rest"].as_str(),
-        entry["user"].as_str(),
-        entry["password"].as_str(),
-    ) else {
+    let Some(stored) = entry(value) else {
         return Err(format!(
             "the stored credential for {key} is incomplete. Run: spacepress login {key}"
         ));
     };
     Ok(Some(SignIn {
-        credential: Credential::AppPassword(format!("{user}:{password}")),
-        rest: Some(rest.to_string()),
+        credential: Credential::AppPassword(format!("{}:{}", stored.user, stored.password)),
+        rest: Some(stored.rest),
     }))
 }
 
@@ -372,8 +336,7 @@ pub(crate) fn require(site: &str) -> Result<SignIn, String> {
 
 /// The site a project deploys to (`.sp/site.json`, written by `spacepress login` inside a project).
 pub(crate) fn linked(project: &Path) -> Option<String> {
-    let bytes = std::fs::read(project.join(".sp/site.json")).ok()?;
-    serde_json::from_slice::<Value>(&bytes).ok()?["site"]
+    super::read_json(&project.join(".sp/site.json"))?["site"]
         .as_str()
         .map(str::to_owned)
 }
@@ -381,7 +344,7 @@ pub(crate) fn linked(project: &Path) -> Option<String> {
 pub(crate) fn link(project: &Path, site: &str) -> Result<(), String> {
     crate::sync::write_atomic(
         &project.join(".sp/site.json"),
-        (serde_json::to_string_pretty(&json!({ "site": site })).expect("JSON") + "\n").as_bytes(),
+        super::pretty_json(&json!({ "site": site })).as_bytes(),
     )
 }
 
@@ -491,25 +454,21 @@ impl Api {
         path: &str,
         response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<Value, Refused> {
-        let refused = |_status: u16, code: &str, message: String| Refused {
+        let refused = |code: &str, message: String| Refused {
             code: code.to_string(),
             message,
             data: Value::Null,
         };
         let mut response =
-            response.map_err(|e| refused(0, "unreachable", format!("{} can't be reached: {e}", self.site)))?;
+            response.map_err(|e| refused("unreachable", format!("{} can't be reached: {e}", self.site)))?;
         let status = response.status().as_u16();
-        let text = response.body_mut().read_to_string().map_err(|e| {
-            refused(
-                status,
-                "invalid_response",
-                format!("{method} {path} answered {status}: {e}"),
-            )
-        })?;
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| refused("invalid_response", format!("{method} {path} answered {status}: {e}")))?;
         let parsed: Value = serde_json::from_str(&text).map_err(|_| {
             let shown: String = text.chars().take(300).collect();
             refused(
-                status,
                 "invalid_response",
                 format!(
                     "{method} {path} on {} answered {status} without JSON: {}",

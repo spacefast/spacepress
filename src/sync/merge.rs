@@ -3,6 +3,7 @@
 //! scalar value (for unique scalar lists), falling back to atomic conflict for ambiguous lists;
 //! scalars are atomic. Bodies are merged by line on the server; this takes its answer as `body` input.
 
+use crate::escape_pointer;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -23,10 +24,6 @@ pub fn fields(base: &Map<String, Value>, ours: &Map<String, Value>, theirs: &Map
     } else {
         Outcome::Conflict(conflicts)
     }
-}
-
-fn escape_pointer(segment: &str) -> String {
-    segment.replace('~', "~0").replace('/', "~1")
 }
 
 fn map(
@@ -244,7 +241,7 @@ fn merge_key_order(
                 out.push(k.clone());
             }
         };
-        if shared_order_compatible && !shared_added.is_empty() {
+        if shared_order_compatible {
             let mut oi = 0;
             let mut ti = 0;
             while oi < o_items.len() && ti < t_items.len() {

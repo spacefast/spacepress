@@ -36,16 +36,11 @@ fn mcp_server() -> Value {
 
 /// A skill's `name` and `description` from its front matter.
 fn front_matter(text: &str) -> (Option<&str>, Option<&str>) {
-    let Some(end) = text.strip_prefix("---\n").and_then(|rest| rest.find("\n---\n")) else {
+    use super::mcp::docs::{front_matter, front_value};
+    let Some((front, _)) = front_matter(text) else {
         return (None, None);
     };
-    let value = |key: &str| {
-        text[4..4 + end]
-            .lines()
-            .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
-            .map(|v| v.trim().trim_matches('"'))
-    };
-    (value("name"), value("description"))
+    (front_value(front, "name"), front_value(front, "description"))
 }
 
 fn rule(value: &Value) -> String {
@@ -310,7 +305,7 @@ fn with_section(current: Option<&str>, section: &str) -> Result<String, String> 
 fn with_server(current: Option<&str>) -> Result<Option<String>, String> {
     let Some(text) = current else {
         let config = json!({ "mcpServers": { "spacepress": mcp_server() } });
-        return Ok(Some(serde_json::to_string_pretty(&config).expect("json") + "\n"));
+        return Ok(Some(super::pretty_json(&config)));
     };
     let config: Value = serde_json::from_str(text)
         .map_err(|e| format!(".mcp.json is not valid JSON ({e}); fix it, then run spacepress init again"))?;
@@ -519,14 +514,17 @@ fn installed(project: &Path) -> bool {
 
 /// The one line `spacepress check` and `spacepress build` print when a project's agent files no longer match
 /// its config or this compiler. Nothing for a project that never ran `spacepress init`.
-pub(super) fn stale_hint(project: &Path, schema: &crate::schema::Schema) -> Option<String> {
-    if !installed(project) && !super::init_github::written(project) {
+pub(super) fn stale_hint(
+    project: &Path,
+    schema: &crate::schema::Schema,
+    layout: &crate::layout::Layout,
+) -> Option<String> {
+    let agents = installed(project);
+    if !agents && !super::init_github::written(project) {
         return None;
     }
-    let layout = crate::layout::Layout::from_project(project).unwrap_or_default();
-    let pending = pending(project, &describe::project_with_layout(schema, &layout), false).ok()?;
+    let pending = pending(project, &describe::project_with_layout(schema, layout), false).ok()?;
     let workflow = |(path, _): &(PathBuf, String)| path.ends_with(".github/workflows/spacepress-sync.yml");
-    let agents = installed(project);
     let mut stale = Vec::new();
     if agents && pending.iter().any(|p| !workflow(p)) {
         stale.push("AGENTS.md and the agent skills no longer match this project or this compiler");
@@ -596,21 +594,18 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // The files `init` keeps, for a project whose files all match.
+    let files = || {
+        let workflow = super::init_github::written(&project);
+        format!(
+            "AGENTS.md, .mcp.json{} the agent skills{}",
+            if workflow { "," } else { " and" },
+            if workflow { " and the sync workflow" } else { "" }
+        )
+    };
     if check {
         if pending.is_empty() {
-            println!(
-                "ok: AGENTS.md, .mcp.json{} the agent skills{} match this project",
-                if super::init_github::written(&project) {
-                    ","
-                } else {
-                    " and"
-                },
-                if super::init_github::written(&project) {
-                    " and the sync workflow"
-                } else {
-                    ""
-                }
-            );
+            println!("ok: {} match this project", files());
             return ExitCode::SUCCESS;
         }
         for (path, _) in &pending {
@@ -632,12 +627,7 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
         println!("wrote {}", path.display());
     }
     if pending.is_empty() {
-        let workflow = super::init_github::written(&project);
-        println!(
-            "AGENTS.md, .mcp.json{} the agent skills{} are up to date",
-            if workflow { "," } else { " and" },
-            if workflow { " and the sync workflow" } else { "" }
-        );
+        println!("{} are up to date", files());
     }
     // Claude Code reads AGENTS.md only when the project has no CLAUDE.md of its own.
     if std::fs::read_to_string(project.join("CLAUDE.md")).is_ok_and(|text| !text.contains("AGENTS.md")) {

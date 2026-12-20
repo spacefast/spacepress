@@ -14,226 +14,193 @@ impl Compiler<'_, '_> {
     }
 
     /// Compiles a built-in UI primitive JSX element (`<Tabs>`, `<Disclosure>`, `<Modal>`,
-    /// `<CopyButton>`, `<ThemeToggle>`) to its `\SpacePress\Render\Ui::*` PHP call.
+    /// `<CopyButton>`, `<ThemeToggle>`) to its `\\SpacePress\\Render\\Ui::*` PHP call.
     pub(super) fn ui_component(&mut self, name: &str, props: &Expr, span: Span) -> Result<Out> {
-        let ExprKind::Object(fields) = &props.kind else {
-            unreachable!("lowering builds a props object literal")
-        };
-        let mut named: Vec<(&str, &Expr)> = Vec::new();
-        for p in fields {
-            match p {
-                Prop::KV(PropKey::Static(k), v) => named.push((k.as_str(), v)),
-                Prop::Spread(x) => {
-                    return err_help(
-                        x.span,
-                        format!("`<{name}>` takes no spread props"),
-                        "write each prop out explicitly",
-                    );
-                }
-                _ => return err(span, format!("`<{name}>` takes named props")),
-            }
-        }
-        let allowed: &[&str] = match name {
-            "Tabs" => &["items", "defaultTab", "label", "id", "className"],
-            "Disclosure" => &["summary", "defaultOpen", "id", "className", "children"],
-            "Modal" => &[
-                "trigger",
-                "title",
-                "defaultOpen",
-                "closeLabel",
-                "id",
-                "className",
-                "children",
-            ],
-            "CopyButton" => &["text", "label", "copiedLabel", "timeout", "id", "className", "children"],
-            "ThemeToggle" => &[
-                "defaultTheme",
-                "storageKey",
-                "lightLabel",
-                "darkLabel",
-                "label",
-                "id",
-                "className",
-            ],
-            _ => unreachable!("unknown UI builtin `{name}`"),
-        };
+        let named = super::app::named_props(name, props, span, "write each prop out explicitly")?;
+        let spec = UI_SPECS
+            .iter()
+            .find(|spec| spec.name == name)
+            .unwrap_or_else(|| unreachable!("unknown UI builtin `{name}`"));
         for &(k, v) in &named {
-            if !allowed.contains(&k) {
+            if !spec.allowed.contains(&k) {
                 let mut d = Diag::new(v.span, format!("`<{name}>` has no `{k}` prop"));
-                if let Some(s) = suggest(k, allowed.iter().copied()) {
+                if let Some(s) = suggest(k, spec.allowed.iter().copied()) {
                     d = d.help(format!("did you mean `{s}`?"));
                 } else {
-                    d = d.help(format!("supported props: {}", allowed.join(", ")));
+                    d = d.help(format!("supported props: {}", spec.allowed.join(", ")));
                 }
                 return Err(d);
             }
         }
 
         let get = |k: &str| named.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
-        let opt_str = Ty::union([Ty::Str, Ty::Null, Ty::Undefined]);
-        let opt_bool = Ty::union([Ty::Bool, Ty::Null, Ty::Undefined]);
-        let opt_num = Ty::union([Ty::Num, Ty::Null, Ty::Undefined]);
-
-        let compile_opt = |this: &mut Self, k: &str, want: Option<&Ty>| -> Result<String> {
-            match get(k) {
-                None => Ok("null".into()),
-                Some(v) => {
-                    let out = this.expr(v)?;
-                    let out = this.finish_value(out, v.span)?;
-                    if let Some(w) = want
-                        && !assignable(&out.ty, w)
-                    {
-                        return err(
-                            v.span,
-                            format!("`<{name} {k}>` takes {}, not {}", w.describe(), out.ty.describe()),
-                        );
-                    }
-                    Ok(out.php)
-                }
+        let compile = |this: &mut Self, k: &str, v: &Expr, want: Want| -> Result<String> {
+            let out = this.value(v)?;
+            if let Some(w) = want.ty()
+                && !assignable(&out.ty, &w)
+            {
+                return err(
+                    v.span,
+                    format!("`<{name} {k}>` takes {}, not {}", w.describe(), out.ty.describe()),
+                );
             }
+            Ok(out.php)
         };
 
         let mut php_entries = Vec::new();
-        match name {
-            "Tabs" => {
-                let Some(items_expr) = get("items") else {
-                    return err_help(
-                        span,
-                        "`<Tabs>` needs `items`",
-                        "write `<Tabs items={[{ id: \"a\", label: \"Tab A\", content: <p>...</p> }]} />`",
-                    );
-                };
-                let items = self.expr(items_expr)?;
-                let items = self.finish_value(items, items_expr.span)?;
-                php_entries.push(format!("'items' => {}", items.php));
-                for k in ["defaultTab", "label", "id", "className"] {
-                    let val = compile_opt(self, k, Some(&opt_str))?;
-                    if val != "null" {
-                        php_entries.push(format!("{} => {val}", php_str(k)));
-                    }
+        if let Some((k, want, help)) = spec.required {
+            let Some(v) = get(k) else {
+                return err_help(span, format!("`<{name}>` needs `{k}`"), help);
+            };
+            php_entries.push(format!("{} => {}", php_str(k), compile(self, k, v, want)?));
+        }
+        for &(k, want) in spec.optional {
+            if let Some(v) = get(k) {
+                let php = compile(self, k, v, want)?;
+                // An explicit `null` is the same as leaving the prop out.
+                if php != "null" {
+                    php_entries.push(format!("{} => {php}", php_str(k)));
                 }
-                Ok(Out::atom(
-                    format!("\\SpacePress\\Render\\Ui::tabs([{}])", php_entries.join(", ")),
-                    Ty::Html,
-                ))
             }
-            "Disclosure" => {
-                let Some(summary_expr) = get("summary") else {
-                    return err_help(
-                        span,
-                        "`<Disclosure>` needs `summary`",
-                        "write `<Disclosure summary=\"More info\"><p>Details</p></Disclosure>`",
-                    );
-                };
-                let summary = self.expr(summary_expr)?;
-                let summary = self.finish_value(summary, summary_expr.span)?;
-                php_entries.push(format!("'summary' => {}", summary.php));
-                let default_open = compile_opt(self, "defaultOpen", Some(&opt_bool))?;
-                if default_open != "null" {
-                    php_entries.push(format!("'defaultOpen' => {default_open}"));
-                }
-                for k in ["id", "className"] {
-                    let val = compile_opt(self, k, Some(&opt_str))?;
-                    if val != "null" {
-                        php_entries.push(format!("{} => {val}", php_str(k)));
-                    }
-                }
-                let children = compile_opt(self, "children", None)?;
-                if children != "null" {
-                    php_entries.push(format!("'children' => {children}"));
-                }
-                Ok(Out::atom(
-                    format!("\\SpacePress\\Render\\Ui::disclosure([{}])", php_entries.join(", ")),
-                    Ty::Html,
-                ))
-            }
-            "Modal" => {
-                let Some(trigger_expr) = get("trigger") else {
-                    return err_help(
-                        span,
-                        "`<Modal>` needs `trigger`",
-                        "write `<Modal trigger=\"Open\" title=\"Details\"><p>Body</p></Modal>`",
-                    );
-                };
-                let trigger = self.expr(trigger_expr)?;
-                let trigger = self.finish_value(trigger, trigger_expr.span)?;
-                php_entries.push(format!("'trigger' => {}", trigger.php));
-                let default_open = compile_opt(self, "defaultOpen", Some(&opt_bool))?;
-                if default_open != "null" {
-                    php_entries.push(format!("'defaultOpen' => {default_open}"));
-                }
-                for k in ["title", "closeLabel", "id", "className"] {
-                    let val = compile_opt(self, k, Some(&opt_str))?;
-                    if val != "null" {
-                        php_entries.push(format!("{} => {val}", php_str(k)));
-                    }
-                }
-                let children = compile_opt(self, "children", None)?;
-                if children != "null" {
-                    php_entries.push(format!("'children' => {children}"));
-                }
-                Ok(Out::atom(
-                    format!("\\SpacePress\\Render\\Ui::modal([{}])", php_entries.join(", ")),
-                    Ty::Html,
-                ))
-            }
-            "CopyButton" => {
-                let Some(text_expr) = get("text") else {
-                    return err_help(
-                        span,
-                        "`<CopyButton>` needs `text`",
-                        "write `<CopyButton text=\"npm install spacepress\" />`",
-                    );
-                };
-                let text = self.expr(text_expr)?;
-                let text = self.finish_value(text, text_expr.span)?;
-                if !assignable(&text.ty, &Ty::Str) {
-                    return err(
-                        text_expr.span,
-                        format!("`<CopyButton text>` takes string, not {}", text.ty.describe()),
-                    );
-                }
-                php_entries.push(format!("'text' => {}", text.php));
-                for k in ["label", "copiedLabel", "id", "className"] {
-                    let val = compile_opt(self, k, Some(&opt_str))?;
-                    if val != "null" {
-                        php_entries.push(format!("{} => {val}", php_str(k)));
-                    }
-                }
-                let timeout = compile_opt(self, "timeout", Some(&opt_num))?;
-                if timeout != "null" {
-                    php_entries.push(format!("'timeout' => {timeout}"));
-                }
-                let children = compile_opt(self, "children", None)?;
-                if children != "null" {
-                    php_entries.push(format!("'children' => {children}"));
-                }
-                Ok(Out::atom(
-                    format!("\\SpacePress\\Render\\Ui::copyButton([{}])", php_entries.join(", ")),
-                    Ty::Html,
-                ))
-            }
-            "ThemeToggle" => {
-                for k in [
-                    "defaultTheme",
-                    "storageKey",
-                    "lightLabel",
-                    "darkLabel",
-                    "label",
-                    "id",
-                    "className",
-                ] {
-                    let val = compile_opt(self, k, Some(&opt_str))?;
-                    if val != "null" {
-                        php_entries.push(format!("{} => {val}", php_str(k)));
-                    }
-                }
-                Ok(Out::atom(
-                    format!("\\SpacePress\\Render\\Ui::themeToggle([{}])", php_entries.join(", ")),
-                    Ty::Html,
-                ))
-            }
-            _ => unreachable!("unknown UI builtin `{name}`"),
+        }
+        Ok(Out::atom(
+            format!("\\SpacePress\\Render\\Ui::{}([{}])", spec.php, php_entries.join(", ")),
+            Ty::Html,
+        ))
+    }
+}
+
+/// The type a UI primitive's prop must have.
+#[derive(Clone, Copy)]
+enum Want {
+    Any,
+    Str,
+    OptStr,
+    OptBool,
+    OptNum,
+}
+
+impl Want {
+    fn ty(self) -> Option<Ty> {
+        let optional = |t| Ty::union([t, Ty::Null, Ty::Undefined]);
+        match self {
+            Want::Any => None,
+            Want::Str => Some(Ty::Str),
+            Want::OptStr => Some(optional(Ty::Str)),
+            Want::OptBool => Some(optional(Ty::Bool)),
+            Want::OptNum => Some(optional(Ty::Num)),
         }
     }
 }
+
+/// One `"spacepress/ui"` component: its `\\SpacePress\\Render\\Ui` method, the props it takes (in
+/// the order the help lists them), the prop it needs, and its other props in emission order.
+struct UiSpec {
+    name: &'static str,
+    php: &'static str,
+    allowed: &'static [&'static str],
+    required: Option<(&'static str, Want, &'static str)>,
+    optional: &'static [(&'static str, Want)],
+}
+
+const UI_SPECS: &[UiSpec] = &[
+    UiSpec {
+        name: "Tabs",
+        php: "tabs",
+        allowed: &["items", "defaultTab", "label", "id", "className"],
+        required: Some((
+            "items",
+            Want::Any,
+            "write `<Tabs items={[{ id: \"a\", label: \"Tab A\", content: <p>...</p> }]} />`",
+        )),
+        optional: &[
+            ("defaultTab", Want::OptStr),
+            ("label", Want::OptStr),
+            ("id", Want::OptStr),
+            ("className", Want::OptStr),
+        ],
+    },
+    UiSpec {
+        name: "Disclosure",
+        php: "disclosure",
+        allowed: &["summary", "defaultOpen", "id", "className", "children"],
+        required: Some((
+            "summary",
+            Want::Any,
+            "write `<Disclosure summary=\"More info\"><p>Details</p></Disclosure>`",
+        )),
+        optional: &[
+            ("defaultOpen", Want::OptBool),
+            ("id", Want::OptStr),
+            ("className", Want::OptStr),
+            ("children", Want::Any),
+        ],
+    },
+    UiSpec {
+        name: "Modal",
+        php: "modal",
+        allowed: &[
+            "trigger",
+            "title",
+            "defaultOpen",
+            "closeLabel",
+            "id",
+            "className",
+            "children",
+        ],
+        required: Some((
+            "trigger",
+            Want::Any,
+            "write `<Modal trigger=\"Open\" title=\"Details\"><p>Body</p></Modal>`",
+        )),
+        optional: &[
+            ("defaultOpen", Want::OptBool),
+            ("title", Want::OptStr),
+            ("closeLabel", Want::OptStr),
+            ("id", Want::OptStr),
+            ("className", Want::OptStr),
+            ("children", Want::Any),
+        ],
+    },
+    UiSpec {
+        name: "CopyButton",
+        php: "copyButton",
+        allowed: &["text", "label", "copiedLabel", "timeout", "id", "className", "children"],
+        required: Some((
+            "text",
+            Want::Str,
+            "write `<CopyButton text=\"npm install spacepress\" />`",
+        )),
+        optional: &[
+            ("label", Want::OptStr),
+            ("copiedLabel", Want::OptStr),
+            ("id", Want::OptStr),
+            ("className", Want::OptStr),
+            ("timeout", Want::OptNum),
+            ("children", Want::Any),
+        ],
+    },
+    UiSpec {
+        name: "ThemeToggle",
+        php: "themeToggle",
+        allowed: &[
+            "defaultTheme",
+            "storageKey",
+            "lightLabel",
+            "darkLabel",
+            "label",
+            "id",
+            "className",
+        ],
+        required: None,
+        optional: &[
+            ("defaultTheme", Want::OptStr),
+            ("storageKey", Want::OptStr),
+            ("lightLabel", Want::OptStr),
+            ("darkLabel", Want::OptStr),
+            ("label", Want::OptStr),
+            ("id", Want::OptStr),
+            ("className", Want::OptStr),
+        ],
+    },
+];

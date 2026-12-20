@@ -33,9 +33,48 @@ pub const OG_IMAGES: &[&str] = &["opengraph-image.png", "public/opengraph-image.
 
 /// Card sources must be captured even by WebAssembly builds that cannot render them.
 pub fn card_sources(dir: &str) -> [String; 2] {
-    let dir = if dir == "." { String::new() } else { format!("{dir}/") };
-    ["opengraph-image.tsx".into(), format!("{dir}app/opengraph-image.tsx")]
+    ["opengraph-image.tsx".into(), under(dir, "app/opengraph-image.tsx")]
 }
+
+/// `sub` inside the SpacePress directory `dir`, which is `.` when it is the project root.
+fn under(dir: &str, sub: &str) -> String {
+    if dir == "." {
+        sub.to_string()
+    } else {
+        format!("{dir}/{sub}")
+    }
+}
+
+/// How one image option (`logo`, `favicon`, `ogImage`) is named and served.
+struct Role {
+    /// The `meta` key, for messages.
+    key: &'static str,
+    /// The asset file name part (`meta-<asset>-<hash>.<ext>`).
+    asset: &'static str,
+    /// A file name a message suggests.
+    example: &'static str,
+    /// Whether a site-relative URL names a handler that generates the image.
+    routes: bool,
+}
+
+const LOGO: Role = Role {
+    key: "logo",
+    asset: "logo",
+    example: "favicon.svg",
+    routes: false,
+};
+const FAVICON: Role = Role {
+    key: "favicon",
+    asset: "favicon",
+    example: "favicon.svg",
+    routes: false,
+};
+const OG: Role = Role {
+    key: "ogImage",
+    asset: "og",
+    example: "og.png",
+    routes: true,
+};
 
 /// `defineConfig({ meta })` as written.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -163,11 +202,8 @@ impl Config {
             candidates
                 .iter()
                 .map(|c| {
-                    if dir == "." {
-                        c.replace("{dir}/", "").replace("{dir}", ".")
-                    } else {
-                        c.replace("{dir}", dir)
-                    }
+                    c.strip_prefix("{dir}/")
+                        .map_or_else(|| c.to_string(), |rest| under(dir, rest))
                 })
                 .find(|c| read(c).is_some())
         };
@@ -176,9 +212,9 @@ impl Config {
         Ok(Resolved {
             title: self.title.clone(),
             description: self.description.clone(),
-            logo: self.logo.as_deref().map(|s| image(s, "logo", &read)).transpose()?,
-            favicon: favicon.as_deref().map(|s| image(s, "favicon", &read)).transpose()?,
-            og_image: og_image.as_deref().map(|s| image(s, "og", &read)).transpose()?,
+            logo: self.logo.as_deref().map(|s| image(s, &LOGO, &read)).transpose()?,
+            favicon: favicon.as_deref().map(|s| image(s, &FAVICON, &read)).transpose()?,
+            og_image: og_image.as_deref().map(|s| image(s, &OG, &read)).transpose()?,
         })
     }
 }
@@ -203,18 +239,15 @@ fn project_path(spec: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-fn image(spec: &str, role: &str, read: &impl Fn(&str) -> Option<Vec<u8>>) -> Result<Image, String> {
-    let key = match role {
-        "og" => "ogImage",
-        other => other,
-    };
-    if role == "og" && spec.starts_with('/') {
+fn image(spec: &str, role: &Role, read: &impl Fn(&str) -> Option<Vec<u8>>) -> Result<Image, String> {
+    let key = role.key;
+    if role.routes && spec.starts_with('/') {
         if spec.starts_with("//")
             || spec
                 .chars()
                 .any(|c| c.is_whitespace() || matches!(c, '\\' | '"' | '<' | '>'))
         {
-            return Err("meta.ogImage needs a site-relative URL beginning with one slash".into());
+            return Err(format!("meta.{key} needs a site-relative URL beginning with one slash"));
         }
         return Ok(Image::Route(spec.to_string()));
     }
@@ -240,7 +273,7 @@ fn image(spec: &str, role: &str, read: &impl Fn(&str) -> Option<Vec<u8>>) -> Res
     let Some(rel) = project_path(spec) else {
         return Err(format!(
             "meta.{key} `{spec}` leaves the project; give a path inside it, such as ./public/{}",
-            if role == "og" { "og.png" } else { "favicon.svg" }
+            role.example
         ));
     };
     let ext = rel
@@ -261,10 +294,9 @@ fn image(spec: &str, role: &str, read: &impl Fn(&str) -> Option<Vec<u8>>) -> Res
     {
         return Ok(Image::Public(format!("/{public}")));
     }
-    use sha2::Digest;
-    let hash = crate::hex(&sha2::Sha256::digest(&bytes)[..6]);
+    let hash = crate::short_hash(&bytes);
     Ok(Image::Asset {
-        file: format!("meta-{role}-{hash}.{ext}"),
+        file: format!("meta-{}-{hash}.{ext}", role.asset),
         bytes,
     })
 }

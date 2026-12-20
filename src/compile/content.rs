@@ -17,14 +17,20 @@ use super::*;
 /// deep as this, and `nav()` stops there.
 pub const NAV_DEPTH: usize = 4;
 
+fn no_spreads(args: &[ArrEl]) -> Result<()> {
+    match args.iter().find_map(|a| match a {
+        ArrEl::Spread(x) => Some(x),
+        ArrEl::Item(_) => None,
+    }) {
+        Some(x) => err(x.span, "spread arguments aren't supported here"),
+        None => Ok(()),
+    }
+}
+
 impl Compiler<'_, '_> {
     /// `db.<kind>.nav(current?)`: hierarchical kind navigation tree.
     pub(super) fn kind_nav(&mut self, table: &str, args: &[ArrEl], span: Span) -> Result<Out> {
-        for a in args {
-            if let ArrEl::Spread(x) = a {
-                return err(x.span, "spread arguments aren't supported here");
-            }
-        }
+        no_spreads(args)?;
         if args.len() > 1 {
             return err_help(
                 span,
@@ -32,22 +38,7 @@ impl Compiler<'_, '_> {
                 "call `await db.<kind>.nav(item)` or `await db.<kind>.nav()`",
             );
         }
-        let c = &self.schema.collections[table];
-        if !c.hierarchical || c.url.is_none() {
-            return err_help(
-                span,
-                format!(
-                    "`db.{}.nav()` needs a hierarchical kind with a canonical route; `{}` isn't one",
-                    c.key, c.key
-                ),
-                "declare it with `hierarchical: true` and serve it from a route like `sp/app/docs/[...path]/page.tsx`",
-            );
-        }
-        let key = c.key.clone();
-        self.uses("read", key, span);
-        self.route_dep(RouteDependency::List {
-            collection: table.to_string(),
-        });
+        self.hierarchical_read(table, "nav", span)?;
         let current = match args.first() {
             Some(ArrEl::Item(e)) => self.content_current(e, table, "nav")?,
             _ => "null".into(),
@@ -64,11 +55,7 @@ impl Compiler<'_, '_> {
 
     /// `db.<kind>.pager(current)`: previous/next links in a hierarchical kind's tree.
     pub(super) fn kind_pager(&mut self, table: &str, args: &[ArrEl], span: Span) -> Result<Out> {
-        for a in args {
-            if let ArrEl::Spread(x) = a {
-                return err(x.span, "spread arguments aren't supported here");
-            }
-        }
+        no_spreads(args)?;
         if args.len() != 1 {
             return err_help(
                 span,
@@ -76,22 +63,7 @@ impl Compiler<'_, '_> {
                 "call `await db.<kind>.pager(item)`",
             );
         }
-        let c = &self.schema.collections[table];
-        if !c.hierarchical || c.url.is_none() {
-            return err_help(
-                span,
-                format!(
-                    "`db.{}.pager()` needs a hierarchical kind with a canonical route; `{}` isn't one",
-                    c.key, c.key
-                ),
-                "declare it with `hierarchical: true` and serve it from a route like `sp/app/docs/[...path]/page.tsx`",
-            );
-        }
-        let key = c.key.clone();
-        self.uses("read", key, span);
-        self.route_dep(RouteDependency::List {
-            collection: table.to_string(),
-        });
+        self.hierarchical_read(table, "pager", span)?;
         let ArrEl::Item(e) = &args[0] else {
             unreachable!("spreads refused above")
         };
@@ -104,6 +76,35 @@ impl Compiler<'_, '_> {
             Ty::Obj(out),
             span,
         ))
+    }
+
+    /// The checks and bookkeeping `nav()` and `pager()` share: the kind is hierarchical with a
+    /// canonical route, and the call reads its whole list.
+    fn hierarchical_read(&mut self, table: &str, method: &str, span: Span) -> Result<()> {
+        let c = &self.schema.collections[table];
+        if !c.hierarchical || c.url.is_none() {
+            return err_help(
+                span,
+                format!(
+                    "`db.{}.{method}()` needs a hierarchical kind with a canonical route; `{}` isn't one",
+                    c.key, c.key
+                ),
+                "declare it with `hierarchical: true` and serve it from a route like `sp/app/docs/[...path]/page.tsx`",
+            );
+        }
+        let key = c.key.clone();
+        self.uses("read", key, span);
+        self.route_dep(RouteDependency::List {
+            collection: table.to_string(),
+        });
+        Ok(())
+    }
+
+    /// Whether a value of type `ty` is a row, or a nullable row, of `table`, with or without
+    /// populated relations.
+    pub(super) fn accepts_row(&self, ty: &Ty, table: &str) -> bool {
+        let row = self.row_accepting_with_relations(table);
+        assignable(ty, &row) || assignable(ty, &row.nullable())
     }
 
     /// Row shape matching a collection whether or not `with:` populated relation/media/file/attestation fields.
@@ -160,14 +161,12 @@ impl Compiler<'_, '_> {
 
     /// The current item's id, from a number or a row (`item`, `item.id`).
     fn content_current(&mut self, e: &Expr, table: &str, name: &str) -> Result<String> {
-        let v = self.expr(e)?;
-        let v = self.finish_value(v, e.span)?;
-        let row = self.row_accepting_with_relations(table);
+        let v = self.value(e)?;
         let nullable = Ty::union([Ty::Num, Ty::Null, Ty::Undefined]);
         if assignable(&v.ty, &nullable) {
             return Ok(v.php);
         }
-        if assignable(&v.ty, &row) || assignable(&v.ty, &row.clone().nullable()) {
+        if self.accepts_row(&v.ty, table) {
             return Ok(format!("\\SpacePress\\Content\\Nav::id({})", v.php));
         }
         err_help(
@@ -179,22 +178,15 @@ impl Compiler<'_, '_> {
 
     /// Validates an item with a `richText` content field and returns `(item_out, content_column, primary_key, is_post_backed, collection_key)`.
     fn content_item_column(&mut self, e: &Expr, caller: &str) -> Result<(Out, String, String, bool, String)> {
-        let v = self.expr(e)?;
-        let v = self.finish_value(v, e.span)?;
+        let v = self.value(e)?;
         let found = self
             .schema
             .collections
             .values()
             .filter(|c| c.content.is_some())
             .find_map(|c| {
-                let row = self.row_accepting_with_relations(&c.table);
-                (assignable(&v.ty, &row) || assignable(&v.ty, &row.nullable())).then(|| {
-                    let pk = c
-                        .columns
-                        .iter()
-                        .find(|(_, col)| col.primary_key)
-                        .map(|(name, _)| name.clone())
-                        .unwrap_or_else(|| "id".to_string());
+                self.accepts_row(&v.ty, &c.table).then(|| {
+                    let pk = c.primary_key().map_or_else(|| "id".to_string(), |col| col.name.clone());
                     (c.content.clone().unwrap_or_default(), pk, c.editor, c.key.clone())
                 })
             });
@@ -212,11 +204,7 @@ impl Compiler<'_, '_> {
     }
 
     pub(super) fn content_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {
-        for a in args {
-            if let ArrEl::Spread(x) = a {
-                return err(x.span, "spread arguments aren't supported here");
-            }
-        }
+        no_spreads(args)?;
         match name {
             "headings" => {
                 if args.len() != 1 {
@@ -242,7 +230,7 @@ impl Compiler<'_, '_> {
                 let (item, column, _, _, _) = self.content_item_column(item_expr, "blocks")?;
                 match &target_expr.kind {
                     ExprKind::Str(block_name) => {
-                        if !is_valid_block_name(block_name) {
+                        if !crate::content_blocks::is_valid_block_name(block_name) {
                             return err_help(
                                 target_expr.span,
                                 format!("`{block_name}` isn't a valid block name"),
@@ -380,22 +368,6 @@ fn opt_field(fields: &mut IndexMap<String, (Ty, bool)>, name: &str, ty: Ty) {
     fields.insert(name.to_string(), (ty, true));
 }
 
-/// Whether `name` is a valid WordPress `namespace/name` block name (`[a-z][a-z0-9-]*/[a-z][a-z0-9-]*`).
-pub(super) fn is_valid_block_name(name: &str) -> bool {
-    let Some((ns, slug)) = name.split_once('/') else {
-        return false;
-    };
-    if slug.contains('/') {
-        return false;
-    }
-    let valid_part = |part: &str| {
-        let mut chars = part.chars();
-        chars.next().is_some_and(|c| c.is_ascii_lowercase())
-            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-    };
-    valid_part(ns) && valid_part(slug)
-}
-
 /// Resolves a `<Content components={{ [key]: Component }} />` key to `(canonical_block_name, props_ty)`.
 pub(super) fn content_component_spec(key: &str) -> Option<(String, Ty)> {
     match key {
@@ -404,7 +376,9 @@ pub(super) fn content_component_spec(key: &str) -> Option<(String, Ty)> {
         "accordion" | "core/accordion" => Some(("core/accordion".to_string(), accordion_component_props())),
         "quote" | "core/quote" => Some(("core/quote".to_string(), quote_component_props())),
         "table" | "core/table" => Some(("core/table".to_string(), table_component_props())),
-        other if is_valid_block_name(other) => Some((other.to_string(), block_component_props())),
+        other if crate::content_blocks::is_valid_block_name(other) => {
+            Some((other.to_string(), block_component_props()))
+        }
         _ => None,
     }
 }
@@ -524,16 +498,18 @@ fn parsed_block() -> Ty {
     Ty::Obj(fields)
 }
 
-/// `{ code, language, title?, highlight?, group?, html }`.
-fn code_component_props() -> Ty {
-    let mut fields = IndexMap::new();
-    field(&mut fields, "code", Ty::Str);
-    field(&mut fields, "language", Ty::Str);
-    opt_field(&mut fields, "title", Ty::Str);
-    opt_field(&mut fields, "highlight", Ty::Str);
-    opt_field(&mut fields, "group", Ty::Str);
+/// `t` with a rendered `html: string` field appended: what a block's component receives.
+fn with_html(t: Ty) -> Ty {
+    let Ty::Obj(mut fields) = t else {
+        unreachable!("block types are objects")
+    };
     field(&mut fields, "html", Ty::Str);
     Ty::Obj(fields)
+}
+
+/// `{ code, language, title?, highlight?, group?, html }`.
+fn code_component_props() -> Ty {
+    with_html(code_block())
 }
 
 /// `{ items: Footnote[], html }`.
@@ -546,10 +522,7 @@ fn footnotes_component_props() -> Ty {
 
 /// `{ items: AccordionItem[], html }`.
 fn accordion_component_props() -> Ty {
-    let mut fields = IndexMap::new();
-    field(&mut fields, "items", Ty::Array(Box::new(accordion_item())));
-    field(&mut fields, "html", Ty::Str);
-    Ty::Obj(fields)
+    with_html(accordion_block())
 }
 
 /// `{ html, citation? }`.
@@ -570,12 +543,7 @@ fn table_component_props() -> Ty {
 
 /// `{ name, attrs, innerHtml, html }`.
 fn block_component_props() -> Ty {
-    let mut fields = IndexMap::new();
-    field(&mut fields, "name", Ty::Str);
-    field(&mut fields, "attrs", Ty::Map(Box::new(Ty::Unknown)));
-    field(&mut fields, "innerHtml", Ty::Str);
-    field(&mut fields, "html", Ty::Str);
-    Ty::Obj(fields)
+    with_html(parsed_block())
 }
 
 /// `{ name, depth, type, required, description, constraints, in }`: one parameter or property.

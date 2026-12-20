@@ -12,47 +12,50 @@ use flate2::{Compression, write::ZlibEncoder};
 use std::io::Write as _;
 use std::path::Path;
 
-fn collect_skills(dir: &Path, root: &Path, out: &mut Vec<String>) {
+/// The files below `dir` that `keep` accepts, sorted by name, as paths relative to `root`. With
+/// `recurse`, the folders `keep` accepts are walked too.
+fn walk(dir: &Path, root: &Path, recurse: bool, keep: &dyn Fn(&Path) -> bool, out: &mut Vec<String>) {
     println!("cargo:rerun-if-changed={}", dir.display());
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let path = e.path();
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with('.') {
+        if !keep(&path) {
             continue;
         }
         if path.is_dir() {
-            collect_skills(&path, root, out);
+            if recurse {
+                walk(&path, root, recurse, keep, out);
+            }
         } else {
-            let rel = path.strip_prefix(root).expect("under skills/");
+            let rel = path.strip_prefix(root).expect("under the walked root");
             out.push(rel.to_string_lossy().replace('\\', "/"));
         }
     }
 }
 
-/// The pages under `dir` with one of `extensions`, as paths relative to the repository root.
-fn docs(dir: &Path, repo: &Path, recurse: bool, extensions: &[&str], out: &mut Vec<String>) {
-    println!("cargo:rerun-if-changed={}", dir.display());
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(|e| e.file_name());
-    for e in entries {
-        let path = e.path();
-        if path.is_dir() {
-            if recurse {
-                docs(&path, repo, recurse, extensions, out);
-            }
-        } else if path
-            .extension()
-            .is_some_and(|x| extensions.iter().any(|want| x == *want))
-        {
-            let rel = path.strip_prefix(repo).expect("under the repository");
-            out.push(rel.to_string_lossy().replace('\\', "/"));
-        }
+/// A folder, or a file with one of `extensions`.
+fn with_extension<'e>(extensions: &'e [&str]) -> impl Fn(&Path) -> bool + 'e {
+    |path| {
+        path.is_dir()
+            || path
+                .extension()
+                .is_some_and(|x| extensions.iter().any(|want| x == *want))
     }
+}
+
+/// Each of `files` (relative to `base`) as `(<prefix><file>, its text)`.
+fn read_entries(base: &Path, files: &[String], prefix: &str) -> Vec<(String, String)> {
+    files
+        .iter()
+        .map(|f| {
+            let abs = base.join(f);
+            println!("cargo:rerun-if-changed={}", abs.display());
+            let text = std::fs::read_to_string(&abs).unwrap_or_else(|e| panic!("read {}: {e}", abs.display()));
+            (format!("{prefix}{f}"), text)
+        })
+        .collect()
 }
 
 /// Encodes `(path, text)` entries into a single zlib-compressed binary blob:
@@ -86,33 +89,26 @@ fn write_compressed_table(
 
 fn embed_docs(manifest: &Path, out_dir: &Path) {
     let mut files = Vec::new();
-    docs(
+    walk(
         &manifest.join("www/content/docs"),
         manifest,
         true,
-        &["md", "mdx"],
+        &with_extension(&["md", "mdx"]),
         &mut files,
     );
-    let mut entries = Vec::with_capacity(files.len());
-    for f in &files {
-        let abs = manifest.join(f);
-        println!("cargo:rerun-if-changed={}", abs.display());
-        let text = std::fs::read_to_string(&abs).expect("read doc file");
-        entries.push((f.clone(), text));
-    }
+    let entries = read_entries(manifest, &files, "");
     write_compressed_table(out_dir, "docs_files.zlib", "docs_files.rs", "pub static DOCS", &entries);
 
     // `skills/<name>/…`: every file of every skill, as paths relative to `skills/`.
     let root = manifest.join("skills");
     let mut files = Vec::new();
-    collect_skills(&root, &root, &mut files);
-    let mut entries = Vec::with_capacity(files.len());
-    for f in &files {
-        let abs = root.join(f);
-        println!("cargo:rerun-if-changed={}", abs.display());
-        let text = std::fs::read_to_string(&abs).expect("read skill file");
-        entries.push((f.clone(), text));
-    }
+    let not_hidden = |path: &Path| {
+        !path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+    };
+    walk(&root, &root, true, &not_hidden, &mut files);
+    let entries = read_entries(&root, &files, "");
     write_compressed_table(
         out_dir,
         "skills_files.zlib",
@@ -136,16 +132,9 @@ fn embed_editor_types(manifest: &Path, out_dir: &Path) {
     ] {
         let dir = manifest.join(source);
         let mut files = Vec::new();
-        docs(&dir, &dir, recurse, &["ts", "json"], &mut files);
-        for name in files
-            .iter()
-            .filter(|name| name.ends_with(".d.ts") || (recurse && name.as_str() == "package.json"))
-        {
-            let path = dir.join(name);
-            println!("cargo:rerun-if-changed={}", path.display());
-            let text = std::fs::read_to_string(&path).expect("read editor type file");
-            entries.push((format!("{target}/{name}"), text));
-        }
+        walk(&dir, &dir, recurse, &with_extension(&["ts", "json"]), &mut files);
+        files.retain(|name| name.ends_with(".d.ts") || (recurse && name.as_str() == "package.json"));
+        entries.extend(read_entries(&dir, &files, &format!("{target}/")));
     }
     write_compressed_table(
         out_dir,
@@ -207,6 +196,8 @@ fn embed_client_js(manifest: &Path, out_dir: &Path) {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    // The TypeScript bodies too, which `client::browser_source` puts after the app's types.
+    std::fs::write(out_dir.join("client_runtime_body.ts"), &client_body).expect("write client_runtime_body.ts");
     let client_js = strip_ts_to_js(&client_body, "client.ts");
     std::fs::write(out_dir.join("client_runtime.js"), client_js).expect("write client_runtime.js");
 
@@ -218,6 +209,7 @@ fn embed_client_js(manifest: &Path, out_dir: &Path) {
         commerce_source.push_str(line);
         commerce_source.push('\n');
     }
+    std::fs::write(out_dir.join("commerce_runtime_body.ts"), &commerce_source).expect("write commerce_runtime_body.ts");
     let commerce_js = strip_ts_to_js(&commerce_source, "commerce.ts");
     std::fs::write(out_dir.join("commerce_runtime.js"), commerce_js).expect("write commerce_runtime.js");
 }

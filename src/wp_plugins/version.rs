@@ -3,58 +3,59 @@ use std::cmp::Ordering;
 
 fn components(version: &str) -> Vec<String> {
     let mut canonical = String::new();
-    let mut previous = None;
     for ch in version.chars() {
         if !ch.is_ascii_alphanumeric() {
             if !canonical.ends_with('.') {
                 canonical.push('.');
             }
         } else {
-            if previous.is_some_and(|p: char| p.is_ascii_alphanumeric() && p.is_ascii_digit() != ch.is_ascii_digit())
-                && !canonical.ends_with('.')
-            {
+            // `canonical` holds only alphanumerics and '.', so its last char is the previous part's.
+            if canonical.ends_with(|p: char| p != '.' && p.is_ascii_digit() != ch.is_ascii_digit()) {
                 canonical.push('.');
             }
             canonical.push(ch);
         }
-        previous = Some(ch);
     }
     canonical.trim_end_matches('.').split('.').map(str::to_string).collect()
 }
 
+/// PHP orders special forms dev < alpha = a < beta = b < RC = rc < # < pl = p, matching by prefix
+/// with case-sensitive RC/rc aliases. Parts are alphanumeric only, so the one-letter prefixes
+/// already cover alpha, beta and pl, and `#` is the rank of a missing part (see `trailing`).
 fn special(part: &str) -> i8 {
-    // PHP special forms use prefix matching and case-sensitive RC/rc aliases.
-    [
-        ("dev", 0),
-        ("alpha", 1),
-        ("a", 1),
-        ("beta", 2),
-        ("b", 2),
-        ("RC", 3),
-        ("rc", 3),
-        ("#", 4),
-        ("pl", 5),
-        ("p", 5),
-    ]
-    .into_iter()
-    .find_map(|(prefix, rank)| part.starts_with(prefix).then_some(rank))
-    .unwrap_or(-1)
+    [("dev", 0), ("a", 1), ("b", 2), ("RC", 3), ("rc", 3), ("p", 5)]
+        .into_iter()
+        .find_map(|(prefix, rank)| part.starts_with(prefix).then_some(rank))
+        .unwrap_or(-1)
 }
+
+/// The rank PHP gives `#`, which sits between the special forms and also stands in for a missing part.
+const MISSING: i8 = 4;
 
 fn numeric(part: &str) -> bool {
     part.as_bytes().first().is_some_and(u8::is_ascii_digit)
 }
 
+fn rank(part: &str) -> i8 {
+    if numeric(part) { MISSING } else { special(part) }
+}
+
 fn part_cmp(a: &str, b: &str) -> Ordering {
-    match (numeric(a), numeric(b)) {
-        (true, true) => {
-            let a = a.trim_start_matches('0');
-            let b = b.trim_start_matches('0');
-            a.len().cmp(&b.len()).then_with(|| a.cmp(b))
-        }
-        (true, false) => 4.cmp(&special(b)),
-        (false, true) => special(a).cmp(&4),
-        (false, false) => special(a).cmp(&special(b)),
+    if numeric(a) && numeric(b) {
+        let a = a.trim_start_matches('0');
+        let b = b.trim_start_matches('0');
+        a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+    } else {
+        rank(a).cmp(&rank(b))
+    }
+}
+
+/// A part compared with the missing part on the other side: numbers win, special forms rank against `#`.
+fn trailing(part: &str) -> Ordering {
+    if numeric(part) {
+        Ordering::Greater
+    } else {
+        special(part).cmp(&MISSING)
     }
 }
 
@@ -67,37 +68,19 @@ pub fn at_least(actual: &str, minimum: &str) -> bool {
 pub fn compare(a: &str, b: &str) -> Ordering {
     let a = components(a);
     let b = components(b);
-    for i in 0..a.len().max(b.len()) {
-        let order = match (a.get(i), b.get(i)) {
+    (0..a.len().max(b.len()))
+        .map(|i| match (a.get(i), b.get(i)) {
             (Some(a), Some(b)) => part_cmp(a, b),
-            (Some(a), None) => {
-                if numeric(a) {
-                    Ordering::Greater
-                } else {
-                    part_cmp(a, "#")
-                }
-            }
-            (None, Some(b)) => {
-                if numeric(b) {
-                    Ordering::Less
-                } else {
-                    part_cmp("#", b)
-                }
-            }
-            (None, None) => Ordering::Equal,
-        };
-        if order != Ordering::Equal {
-            return order;
-        }
-    }
-    Ordering::Equal
+            (Some(a), None) => trailing(a),
+            (None, Some(b)) => trailing(b).reverse(),
+            (None, None) => unreachable!("index is below the longer length"),
+        })
+        .find(|order| order.is_ne())
+        .unwrap_or(Ordering::Equal)
 }
 
 pub(super) fn valid(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && s.as_bytes()[0].is_ascii_digit()
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+    numeric(s) && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
 
 #[cfg(feature = "cli")]

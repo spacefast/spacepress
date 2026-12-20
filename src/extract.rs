@@ -245,11 +245,11 @@ const REGISTRIES: &[&str] = &[
     "dashboards",
 ];
 /// Collection names that would shadow a built-in route (§4.8).
-const RESERVED_COLLECTIONS: &[&str] = &[
+pub(crate) const RESERVED_COLLECTIONS: &[&str] = &[
     "media", "files", "globals", "actions", "me", "_schema", "auth", "services", "search", "cache",
 ];
 /// WordPress limits post types to 20 characters; SpacePress prefixes `sp_`.
-const MAX_POST_TYPE_TABLE: usize = 20 - "sp_".len();
+pub(crate) const MAX_POST_TYPE_TABLE: usize = 20 - "sp_".len();
 /// WordPress limits taxonomy names to 32 characters; SpacePress prefixes `sp_`.
 const MAX_TAXONOMY_TABLE: usize = 32 - "sp_".len();
 /// `taxonomy()` options (docs/decisions/2026-11-11-authoring-surface.md, rulings 25-34).
@@ -348,8 +348,8 @@ fn validate_unique_indexes(coll: &Collection, indexes: &[(Vec<String>, bool, Spa
             return Err(Diag::new(*span, "unique `.index()` on `users` isn't supported")
                 .help("remove `{ unique: true }` or store the unique key in a `table()`"));
         }
-        let shadow_backed =
-            coll.editor && !coll.runtime_added && coll.taxonomy.is_none() && coll.commerce.is_none() && !coll.auth;
+        // Taxonomies, commerce kinds and `users` returned above.
+        let shadow_backed = coll.editor && !coll.runtime_added;
         for field in fields {
             let Some(col) = coll.columns.get(field) else {
                 continue;
@@ -462,7 +462,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
 
     out.schema.name = match cfg_map.get("name") {
         None | Some(Value::Undef) => default_name.to_string(),
-        Some(Value::Str(s)) if is_slug(s) => s.to_string(),
+        Some(Value::Str(s)) if crate::is_kebab_slug(s) => s.to_string(),
         Some(other) => {
             return Err(Diag::new(
                 span_of(ev, config, "name", config_span),
@@ -793,19 +793,12 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                     indexes: Vec::new(),
                     ui: None,
                     runtime_added: false,
-                    api: Api {
-                        list: true,
-                        get: true,
-                        create: true,
-                        update: true,
-                        delete: true,
-                    },
+                    api: Api::all(true),
                 },
             );
         }
     }
     crate::commerce::store(&cfg_map, &mut out.schema, config_span)?;
-    let mut url_shapes: Vec<(String, Vec<crate::kind_url::Segment>, Span)> = Vec::new();
     let attached = taxonomy_on(ev, &out)?;
     for c in out.collections.clone() {
         if c.kind.commerce() {
@@ -850,35 +843,12 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                         .insert(name.clone(), col);
                 }
             }
-            let kind = &out.schema.collections[c.table()];
-            if let Some(pattern) = &kind.url {
-                let shape = crate::kind_url::check(
-                    pattern,
-                    &crate::kind_url::UrlKind {
-                        columns: &kind.columns,
-                        dated: false,
-                        hierarchical: kind.hierarchical,
-                        public_slug: &|_| false,
-                    },
-                )
-                .map_err(|e| Diag::new(c.span, e.message))?;
-                let root = |s: &[crate::kind_url::Segment]| matches!(s, [crate::kind_url::Segment::Path]);
-                if let Some((other, ..)) = url_shapes
-                    .iter()
-                    .find(|(_, s, _)| crate::kind_url::overlaps(s, &shape) && root(s) == root(&shape))
-                {
-                    return Err(Diag::new(
-                        c.span,
-                        format!("\"{pattern}\" can match the same URLs as {other}'s url"),
-                    ));
-                }
-                url_shapes.push((format!("`{}`", kind.key), shape, c.span));
-            }
-            validate_unique_indexes(kind, &c.indexes.borrow())?;
+            // `url` on a commerce kind is refused (`commerce::kind`): routes own URLs.
+            validate_unique_indexes(&out.schema.collections[c.table()], &c.indexes.borrow())?;
             continue;
         }
         if c.kind == StorageKind::Taxonomy {
-            taxonomy_kind(&c, ev, &mut out, &mut url_shapes)?;
+            taxonomy_kind(&c, ev, &mut out)?;
             let coll = &out.schema.collections[c.table()];
             validate_unique_indexes(coll, &c.indexes.borrow())?;
             continue;
@@ -986,7 +956,6 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         let coll = out.schema.collections.get_mut(c.table()).expect("collection");
         coll.columns = columns;
         coll.existing_table = opts.existing_table;
-        coll.was = opts.was;
         coll.label = opts.label;
         coll.ui = opts.ui;
         coll.editor = opts.editor;
@@ -1017,27 +986,10 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         coll.indexes = c.indexes.borrow().iter().map(|(f, u, _)| (f.clone(), *u)).collect();
         coll.auth = opts.auth;
         coll.agents = opts.agents;
-        let key = coll.key.clone();
-        if let Some((pattern, shape, span)) = opts.url {
-            // A kind at the site root (`/:path`) takes only the URLs no other pattern matches, so it
-            // overlaps no other kind; two of them would.
-            let root = |s: &[crate::kind_url::Segment]| matches!(s, [crate::kind_url::Segment::Path]);
-            if let Some((other, ..)) = url_shapes
-                .iter()
-                .find(|(_, s, _)| crate::kind_url::overlaps(s, &shape) && root(s) == root(&shape))
-            {
-                return Err(
-                    Diag::new(span, format!("\"{pattern}\" can match the same URLs as {other}'s url"))
-                        .help("give one of them a different literal segment, e.g. \"/blog/:slug\" and \"/docs/:slug\""),
-                );
-            }
-            url_shapes.push((format!("`{key}`"), shape, span));
-            coll.url = Some(pattern);
-        }
-        coll.localized = coll.columns.values().any(has_localized);
+        coll.localized = coll.columns.values().any(Column::translated);
         if coll.hierarchical {
             // A row's parent is another row of the same kind (or none); its order sorts siblings.
-            let mut parent = Column::new("parent", ColType::Integer);
+            let mut parent = system_column("parent", ColType::Integer);
             parent.references = Some(crate::schema::Reference {
                 collection: coll.table.clone(),
                 column: "id".into(),
@@ -1045,11 +997,9 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                 on_update: None,
                 join: None,
             });
-            parent.system = true;
-            let mut order = Column::new("order", ColType::Integer);
+            let mut order = system_column("order", ColType::Integer);
             order.not_null = true;
             order.default = Some(DefaultKind::Value(Json::from(0)));
-            order.system = true;
             coll.columns.insert("parent".into(), parent);
             coll.columns.insert("order".into(), order);
             coll.relations.insert(
@@ -1078,7 +1028,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
             );
         }
         if coll.drafts {
-            let mut status = Column::new("status", ColType::Text);
+            let mut status = system_column("status", ColType::Text);
             status.not_null = true;
             let mut statuses = vec!["draft".into(), "published".into(), "scheduled".into()];
             if matches!(coll.access.get("create"), Some(Access::Contributor(_))) {
@@ -1086,57 +1036,48 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
             }
             status.enum_values = Some(statuses);
             status.default = Some(DefaultKind::Value(Json::String("published".into())));
-            status.system = true;
-            let mut published_at = Column::new("publishedAt", ColType::Timestamp);
-            published_at.system = true;
+            let published_at = system_column("publishedAt", ColType::Timestamp);
             coll.columns.insert("status".into(), status);
             coll.columns.insert("publishedAt".into(), published_at);
         }
         // Automatic system fields on every collection() and table() (except adopted existingTable bindings).
         if !coll.auth && coll.existing_table.is_none() {
             if !coll.columns.contains_key("author") {
-                let mut author = Column::new("author", ColType::Integer);
-                author.system = true;
+                let mut author = system_column("author", ColType::Integer);
                 author.read_only = true;
                 coll.columns.insert("author".into(), author);
             }
             if !coll.columns.contains_key("createdAt") {
-                let mut created_at = Column::new("createdAt", ColType::Timestamp);
+                let mut created_at = system_column("createdAt", ColType::Timestamp);
                 created_at.not_null = true;
                 created_at.default = Some(DefaultKind::Now);
-                created_at.system = true;
                 created_at.read_only = true;
                 coll.columns.insert("createdAt".into(), created_at);
             }
             if !coll.columns.contains_key("updatedAt") {
-                let mut updated_at = Column::new("updatedAt", ColType::Timestamp);
+                let mut updated_at = system_column("updatedAt", ColType::Timestamp);
                 updated_at.not_null = true;
                 updated_at.default = Some(DefaultKind::Now);
                 updated_at.on_update = Some(DefaultKind::Now);
-                updated_at.system = true;
                 updated_at.read_only = true;
                 coll.columns.insert("updatedAt".into(), updated_at);
             }
         }
         if coll.soft_delete {
-            let mut deleted_at = Column::new("deletedAt", ColType::Timestamp);
-            deleted_at.system = true;
+            let mut deleted_at = system_column("deletedAt", ColType::Timestamp);
             deleted_at.read_only = true;
-            let mut deleted_by = Column::new("deletedBy", ColType::Integer);
-            deleted_by.system = true;
+            let mut deleted_by = system_column("deletedBy", ColType::Integer);
             deleted_by.read_only = true;
-            let mut deleted_group = Column::new("deletedGroup", ColType::Text);
+            let mut deleted_group = system_column("deletedGroup", ColType::Text);
             deleted_group.rules.max = Some(36.0);
-            deleted_group.system = true;
             deleted_group.read_only = true;
             deleted_group.hidden = true;
             coll.columns.insert("deletedAt".into(), deleted_at);
             coll.columns.insert("deletedBy".into(), deleted_by);
             coll.columns.insert("deletedGroup".into(), deleted_group);
             if !coll.editor {
-                let mut live = Column::new("_live", ColType::Boolean);
+                let mut live = system_column("_live", ColType::Boolean);
                 live.default = Some(DefaultKind::Value(Json::Bool(true)));
-                live.system = true;
                 live.read_only = true;
                 live.hidden = true;
                 coll.columns.insert("_live".into(), live);
@@ -1197,7 +1138,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         }
         let storage = coll.table.as_str();
         let lower_storage = storage.to_ascii_lowercase();
-        if lower_storage == "sp__revisions" || lower_storage == "sp__migrations" || lower_storage.starts_with("sp__") {
+        if lower_storage.starts_with("sp__") {
             return Err(Diag::new(
                 Span::NONE,
                 format!("`{}` uses reserved system table name `{storage}`", coll.key),
@@ -1334,7 +1275,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                         .help("run the logic from a hook of the kind its terms attach to, or from an action"),
                 );
             }
-            kind_hooks(c.table(), &handlers, span, ev, &mut out, None)?;
+            kind_hooks(c.table(), &handlers, span, ev, &mut out)?;
         }
     }
     if let Some(actions_val) = cfg_map.get("actions") {
@@ -1346,7 +1287,9 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
             None,
         )?;
     }
-    phase2_jobs(&cfg_map, ev, config_span, &mut out)?;
+    if let Some(jobs_val) = cfg_map.get("jobs").filter(|v| !matches!(v, Value::Undef)) {
+        jobs(jobs_val, ev, config_span, &mut out, None)?;
+    }
     if let Some(wp_hooks_val) = cfg_map.get("wpHooks") {
         extract_wp_hooks(wp_hooks_val, span_of(ev, config, "wpHooks", config_span), ev, &mut out)?;
     }
@@ -1387,14 +1330,8 @@ pub fn screens(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, out: &
     Ok(())
 }
 
-/// `hooks.<collectionKey>.<hook>`, from the app or from a plugin (`plugin`: index and name).
-fn hooks(
-    hooks_val: &Value,
-    hspan: Span,
-    ev: &mut Evaluator<'_>,
-    out: &mut Extracted,
-    plugin: Option<(usize, &str)>,
-) -> Result<()> {
+/// `hooks.<collectionKey>.<hook>`, from the app or from a plugin (`uses` marks a plugin's roots as its own).
+fn hooks(hooks_val: &Value, hspan: Span, ev: &mut Evaluator<'_>, out: &mut Extracted) -> Result<()> {
     let Value::Object(hooks) = hooks_val else {
         return Err(Diag::new(hspan, "`hooks` must be an object keyed by collection"));
     };
@@ -1424,77 +1361,67 @@ fn hooks(
                 format!("`hooks.{key}` must be an object of hook functions"),
             ));
         };
-        kind_hooks(&table, per, kspan, ev, out, plugin)?;
+        kind_hooks(&table, per, kspan, ev, out)?;
     }
     Ok(())
 }
 
 /// One kind's hooks, from `hooks.<kind>` or a `.on({ ... })` call: each handler becomes a hook root,
 /// and several for one event run in registration order (plugins first, then the app).
-fn kind_hooks(
-    table: &str,
-    per: &Value,
-    kspan: Span,
-    ev: &mut Evaluator<'_>,
-    out: &mut Extracted,
-    plugin: Option<(usize, &str)>,
-) -> Result<()> {
-    let table = table.to_string();
+fn kind_hooks(table: &str, per: &Value, kspan: Span, ev: &mut Evaluator<'_>, out: &mut Extracted) -> Result<()> {
     let Value::Object(per_map) = per else { unreachable!() };
-    {
-        for (hname, f) in per_map.borrow().iter() {
-            let fspan = ev.key_span(per, hname).unwrap_or(kspan);
-            let Some(kind) = HookKind::parse(hname) else {
-                let mut d = if hname == "afterPublish" {
-                    Diag::new(fspan, "`afterPublish` is now `onPublish`")
-                        .help("rename the hook to `onPublish: ({ row, previous, db }) => { ... }`")
-                } else {
-                    Diag::new(fspan, format!("there's no hook called `{hname}`"))
-                };
-                if hname != "afterPublish"
-                    && let Some(s) = suggest(hname, HookKind::ALL.iter().map(|h| h.name()))
-                {
-                    d = d.help(format!("did you mean `{s}`?"));
-                }
-                return Err(d);
+    for (hname, f) in per_map.borrow().iter() {
+        let fspan = ev.key_span(per, hname).unwrap_or(kspan);
+        let Some(kind) = HookKind::parse(hname) else {
+            let mut d = if hname == "afterPublish" {
+                Diag::new(fspan, "`afterPublish` is now `onPublish`")
+                    .help("rename the hook to `onPublish: ({ row, previous, db }) => { ... }`")
+            } else {
+                Diag::new(fspan, format!("there's no hook called `{hname}`"))
             };
-            let Value::Closure(f) = f else {
-                return Err(Diag::new(
-                    fspan,
-                    format!("`{hname}` must be a function, not {}", f.describe()),
-                ));
-            };
-            if kind == HookKind::AfterPublish && !out.schema.collections[&table].drafts {
-                return Err(Diag::new(
-                    fspan,
-                    "`onPublish` is for collections: a table() row is never published",
-                )
-                .help("use afterCreate or afterUpdate on a table()"));
+            if hname != "afterPublish"
+                && let Some(s) = suggest(hname, HookKind::ALL.iter().map(|h| h.name()))
+            {
+                d = d.help(format!("did you mean `{s}`?"));
             }
-            if kind == HookKind::BeforeCreate {
-                let coll = out.schema.collections.get_mut(&table).expect("collection");
-                // Plugin hooks run before the app's; any of them may fill a required column.
-                for k in assigned_keys(f) {
-                    if !coll.before_create_fills.contains(&k)
-                        && coll
-                            .columns
-                            .get(&k)
-                            .is_some_and(|c| c.not_null && c.default.is_none() && !c.auto_increment)
-                    {
-                        coll.before_create_fills.push(k);
-                    }
-                }
-            }
-            out.roots.push(Root {
-                closure: f.clone(),
-                slot: Slot::Hook {
-                    table: table.clone(),
-                    kind,
-                },
-                name: format!("{table}__{hname}"),
-                plugin: plugin.map(|(i, _)| i),
-            });
+            return Err(d);
+        };
+        let Value::Closure(f) = f else {
+            return Err(Diag::new(
+                fspan,
+                format!("`{hname}` must be a function, not {}", f.describe()),
+            ));
+        };
+        if kind == HookKind::AfterPublish && !out.schema.collections[table].drafts {
+            return Err(Diag::new(
+                fspan,
+                "`onPublish` is for collections: a table() row is never published",
+            )
+            .help("use afterCreate or afterUpdate on a table()"));
         }
+        if kind == HookKind::BeforeCreate {
+            let coll = out.schema.collections.get_mut(table).expect("collection");
+            // Plugin hooks run before the app's; any of them may fill a required column.
+            for k in assigned_keys(f) {
+                if !coll.before_create_fills.contains(&k)
+                    && coll
+                        .columns
+                        .get(&k)
+                        .is_some_and(|c| c.not_null && c.default.is_none() && !c.auto_increment)
+                {
+                    coll.before_create_fills.push(k);
+                }
+            }
+        }
+        out.roots.push(Root {
+            closure: f.clone(),
+            slot: Slot::Hook {
+                table: table.to_string(),
+                kind,
+            },
+            name: format!("{table}__{hname}"),
+            plugin: None,
+        });
     }
     Ok(())
 }
@@ -1505,7 +1432,7 @@ fn actions(
     aspan: Span,
     ev: &mut Evaluator<'_>,
     out: &mut Extracted,
-    plugin: Option<(usize, &str)>,
+    plugin: Option<&str>,
 ) -> Result<()> {
     let Value::Object(actions) = actions_val else {
         return Err(Diag::new(
@@ -1530,7 +1457,7 @@ fn actions(
             ));
         };
         if a.form != FnForm::Object {
-            typed_action(name, a, ev, out, plugin)?;
+            typed_action(name, a, ev, out)?;
             continue;
         }
         let Value::Object(cfg) = &a.config else { unreachable!() };
@@ -1569,16 +1496,7 @@ fn actions(
             )
             .help("a readonly action only reads; drop one of the two"));
         }
-        let signature = match cfg.get("signature") {
-            None | Some(Value::Undef) => None,
-            Some(v) => {
-                if cfg.contains_key("access") {
-                    return Err(Diag::new(a.span, "signature cannot be combined with access")
-                        .help("remove access; signature authenticates the caller"));
-                }
-                Some(signature_config(v, a.span)?)
-            }
-        };
+        let signature = action_signature(&cfg, a.span)?;
         let access = match cfg.get("access") {
             None | Some(Value::Undef) => Access::editor(),
             Some(v) => {
@@ -1591,7 +1509,7 @@ fn actions(
             closure: handler.clone(),
             slot: Slot::ActionHandler { action: name.clone() },
             name: format!("action__{name}"),
-            plugin: plugin.map(|(i, _)| i),
+            plugin: None,
         });
         out.schema.actions.insert(
             name.clone(),
@@ -1637,13 +1555,17 @@ pub(crate) fn action_fields(
 }
 
 /// Without explicit fields the compiler infers input from the second parameter.
-fn typed_action(
-    name: &str,
-    a: &Rc<ActionVal>,
-    ev: &mut Evaluator<'_>,
-    out: &mut Extracted,
-    plugin: Option<(usize, &str)>,
-) -> Result<()> {
+/// An action's `signature`, which authenticates the caller in place of `access`.
+fn action_signature(cfg: &IndexMap<String, Value>, span: Span) -> Result<Option<Json>> {
+    match cfg.get("signature") {
+        None | Some(Value::Undef) => Ok(None),
+        Some(_) if cfg.contains_key("access") => Err(Diag::new(span, "signature cannot be combined with access")
+            .help("remove access; signature authenticates the caller")),
+        Some(v) => signature_config(v, span).map(Some),
+    }
+}
+
+fn typed_action(name: &str, a: &Rc<ActionVal>, ev: &mut Evaluator<'_>, out: &mut Extracted) -> Result<()> {
     let query = a.form == FnForm::Query;
     let what = if query { "query()" } else { "mutation()" };
     let Value::Object(cfg) = &a.config else {
@@ -1691,16 +1613,7 @@ fn typed_action(
     let agents = bool_option(&cfg, "agents", true, at("agents"))?;
     let idempotent = bool_option(&cfg, "idempotent", false, at("idempotent"))?;
     let destructive = bool_option(&cfg, "destructive", false, at("destructive"))?;
-    let signature = match cfg.get("signature") {
-        None | Some(Value::Undef) => None,
-        Some(v) => {
-            if cfg.contains_key("access") {
-                return Err(Diag::new(at("signature"), "signature cannot be combined with access")
-                    .help("remove access; signature authenticates the caller"));
-            }
-            Some(signature_config(v, at("signature"))?)
-        }
-    };
+    let signature = action_signature(&cfg, at("signature"))?;
     let anyone = matches!(cfg.get("access"), Some(Value::Str(s)) if s.as_ref() == "anyone");
     let access = match cfg.get("access") {
         None | Some(Value::Undef) => Access::editor(),
@@ -1739,7 +1652,7 @@ fn typed_action(
             action: name.to_string(),
         },
         name: format!("action__{name}"),
-        plugin: plugin.map(|(i, _)| i),
+        plugin: None,
     });
     out.schema.actions.insert(
         name.to_string(),
@@ -1872,8 +1785,8 @@ fn cron_schedule(spec: &str, span: Span) -> Result<String> {
 }
 
 /// The registered name of a plugin's action, job or route.
-fn registered(plugin: Option<(usize, &str)>, name: &str) -> String {
-    plugin.map_or_else(|| name.to_string(), |(_, p)| format!("{p}_{name}"))
+fn registered(plugin: Option<&str>, name: &str) -> String {
+    plugin.map_or_else(|| name.to_string(), |p| format!("{p}_{name}"))
 }
 
 /// `defineConfig({ use: [plugin(), ...] })`: each `definePlugin` value, its package, and everything
@@ -1921,13 +1834,19 @@ fn uses(v: &Value, span: Span, ev: &mut Evaluator<'_>, out: &mut Extracted) -> R
             Some((index, name.as_str()))
         };
         if let Some(h) = o.get("hooks").filter(|v| !matches!(v, Value::Undef)) {
-            hooks(h, ev.key_span(&p.config, "hooks").unwrap_or(p.span), ev, out, owner)?;
+            hooks(h, ev.key_span(&p.config, "hooks").unwrap_or(p.span), ev, out)?;
         }
         if let Some(a) = o.get("actions").filter(|v| !matches!(v, Value::Undef)) {
-            actions(a, ev.key_span(&p.config, "actions").unwrap_or(p.span), ev, out, owner)?;
+            actions(
+                a,
+                ev.key_span(&p.config, "actions").unwrap_or(p.span),
+                ev,
+                out,
+                owner.map(|(_, name)| name),
+            )?;
         }
         if let Some(j) = o.get("jobs").filter(|v| !matches!(v, Value::Undef)) {
-            jobs(j, ev, p.span, out, owner)?;
+            jobs(j, ev, p.span, out, owner.map(|(_, name)| name))?;
         }
         if let Some(mp) = o.get("migrationProvider").filter(|v| !matches!(v, Value::Undef)) {
             let mp_span = ev.key_span(&p.config, "migrationProvider").unwrap_or(p.span);
@@ -1939,42 +1858,17 @@ fn uses(v: &Value, span: Span, ev: &mut Evaluator<'_>, out: &mut Extracted) -> R
                 "migrationProvider",
             )?;
             let id = string(mpo.get("id"), mp_span, "migrationProvider.id")?;
-            let cli_only = match mpo.get("cliOnly") {
-                Some(Value::Bool(b)) => *b,
-                None | Some(Value::Undef) => true,
-                Some(other) => {
-                    return Err(Diag::new(
-                        mp_span,
-                        format!("migrationProvider.cliOnly must be boolean, not {}", other.describe()),
-                    ));
-                }
+            let flag = |key: &str, default: bool| match mpo.get(key) {
+                Some(Value::Bool(b)) => Ok(*b),
+                None | Some(Value::Undef) => Ok(default),
+                Some(other) => Err(Diag::new(
+                    mp_span,
+                    format!("migrationProvider.{key} must be boolean, not {}", other.describe()),
+                )),
             };
-            let require_archive = match mpo.get("requireArchive") {
-                Some(Value::Bool(b)) => *b,
-                None | Some(Value::Undef) => false,
-                Some(other) => {
-                    return Err(Diag::new(
-                        mp_span,
-                        format!(
-                            "migrationProvider.requireArchive must be boolean, not {}",
-                            other.describe()
-                        ),
-                    ));
-                }
-            };
-            let allow_raw_sql = match mpo.get("allowRawSql") {
-                Some(Value::Bool(b)) => *b,
-                None | Some(Value::Undef) => false,
-                Some(other) => {
-                    return Err(Diag::new(
-                        mp_span,
-                        format!(
-                            "migrationProvider.allowRawSql must be boolean, not {}",
-                            other.describe()
-                        ),
-                    ));
-                }
-            };
+            let cli_only = flag("cliOnly", true)?;
+            let require_archive = flag("requireArchive", false)?;
+            let allow_raw_sql = flag("allowRawSql", false)?;
             if out.schema.migration_providers.iter().any(|existing| existing.id == id) {
                 return Err(Diag::new(
                     mp_span,
@@ -2035,18 +1929,11 @@ fn plugin_declarations(
     Ok(())
 }
 
-fn valid_ident(s: &str) -> bool {
+pub(crate) fn valid_ident(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn is_slug(s: &str) -> bool {
-    !s.is_empty()
-        && s.split('-')
-            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
-}
-
-/// A project directory name as a plugin slug: "My Blog_2" → "my-blog-2".
 /// One input field (an action's `input`, a page's typed `search`), checked as action inputs are.
 pub fn input_column(name: &str, b: &ColBuilder, ev: &mut Evaluator<'_>, out: &mut Extracted) -> Result<Column> {
     column(name, b, &Owner::Action(String::new()), &[], Place::Input, ev, out)
@@ -2068,7 +1955,14 @@ pub fn lock_column(
     column(name, b, &Owner::Collection(kind.to_string()), &[], Place::Top, ev, out)
 }
 
+/// A project directory name as a plugin slug: "My Blog_2" → "my-blog-2".
 pub fn slugify_name(s: &str) -> String {
+    let out = slug_words(s);
+    if out.is_empty() { "app".into() } else { out }
+}
+
+/// Lowercase ASCII alphanumeric runs of `s` joined by single dashes; empty when there are none.
+pub(crate) fn slug_words(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
         if c.is_ascii_alphanumeric() {
@@ -2077,13 +1971,12 @@ pub fn slugify_name(s: &str) -> String {
             out.push('-');
         }
     }
-    let out = out.trim_end_matches('-').to_string();
-    if out.is_empty() { "app".into() } else { out }
+    out.truncate(out.trim_end_matches('-').len());
+    out
 }
 
 struct CollOpts {
     existing_table: Option<String>,
-    was: Option<String>,
     label: String,
     ui: Option<Json>,
     editor: bool,
@@ -2107,8 +2000,6 @@ struct CollOpts {
     template_span: Option<Span>,
     auth: bool,
     agents: bool,
-    /// The pattern, its segments (`kind_url::check`) and where it was written.
-    url: Option<(String, Vec<crate::kind_url::Segment>, Span)>,
     hierarchical: bool,
 }
 
@@ -2192,14 +2083,8 @@ fn terms_column(field: &str, taxonomy: &str) -> Column {
 
 /// A `taxonomy()` kind (rulings 25-34): its options, the term row's own fields and the authored
 /// term meta fields.
-fn taxonomy_kind(
-    c: &Rc<CollectionVal>,
-    ev: &mut Evaluator<'_>,
-    out: &mut Extracted,
-    url_shapes: &mut Vec<(String, Vec<crate::kind_url::Segment>, Span)>,
-) -> Result<()> {
+fn taxonomy_kind(c: &Rc<CollectionVal>, ev: &mut Evaluator<'_>, out: &mut Extracted) -> Result<()> {
     let table = c.table().to_string();
-    let key = out.schema.collections[&table].key.clone();
     let empty = Value::object(IndexMap::new());
     let opts_val = c.options.clone().unwrap_or(empty);
     let Value::Object(o) = &opts_val else { unreachable!() };
@@ -2247,16 +2132,7 @@ fn taxonomy_kind(
         };
         return Err(Diag::new(span(k), message).help(help));
     }
-    let flag = |k: &str| -> Result<Option<bool>> {
-        match o.get(k) {
-            None | Some(Value::Undef) => Ok(None),
-            Some(Value::Bool(b)) => Ok(Some(*b)),
-            Some(other) => Err(Diag::new(
-                span(k),
-                format!("`{k}` must be true or false, not {}", other.describe()),
-            )),
-        }
-    };
+    let flag = |k: &str| opt_flag(&o, k, span(k));
     let hierarchical = flag("hierarchical")?.unwrap_or(false);
     match flag("translations")? {
         Some(true) => {
@@ -2274,16 +2150,7 @@ fn taxonomy_kind(
         }
         _ => {}
     }
-    let label = match o.get("label") {
-        None | Some(Value::Undef) => title_case(&table),
-        Some(Value::Str(s)) => s.to_string(),
-        Some(other) => {
-            return Err(Diag::new(
-                span("label"),
-                format!("`label` must be a string, not {}", other.describe()),
-            ));
-        }
-    };
+    let label = opt_label(&o, &table, span("label"))?;
 
     // The term row's own fields (ruling 27).
     let owner = Owner::Collection(table.clone());
@@ -2370,57 +2237,6 @@ fn taxonomy_kind(
         columns.insert(field.clone(), col);
     }
 
-    // url (ruling 30): `:slug`, `:id` and, hierarchical, `:path`; one rewrite rule per pattern.
-    let url = match o.get("url") {
-        None | Some(Value::Undef) => None,
-        Some(Value::Str(pattern)) => {
-            if let Some(bad) = pattern
-                .split('/')
-                .filter_map(|s| s.strip_prefix(':'))
-                .find(|p| !matches!(*p, "slug" | "id" | "path"))
-            {
-                return Err(Diag::new(
-                    span("url"),
-                    format!("`:{bad}` in \"{pattern}\" isn't a term placeholder"),
-                )
-                .help("a term URL takes `:slug`, `:id` and, on a hierarchical taxonomy, `:path`"));
-            }
-            let never = |_: &str| false;
-            let kind = crate::kind_url::UrlKind {
-                columns: &columns,
-                dated: false,
-                hierarchical,
-                public_slug: &never,
-            };
-            let shape =
-                crate::kind_url::check(pattern, &kind).map_err(|e| Diag::new(span("url"), e.message).help(e.help))?;
-            // A kind at the site root (`/:path`) takes only the URLs no other pattern matches, so a
-            // taxonomy's URL never overlaps it.
-            let root = |s: &[crate::kind_url::Segment]| matches!(s, [crate::kind_url::Segment::Path]);
-            if let Some((other, ..)) = url_shapes
-                .iter()
-                .find(|(_, s, _)| !root(s) && crate::kind_url::overlaps(s, &shape))
-            {
-                return Err(Diag::new(
-                    span("url"),
-                    format!("\"{pattern}\" can match the same URLs as {other}'s url"),
-                )
-                .help("give one of them a different literal segment, e.g. \"/topics/:slug\" and \"/blog/:slug\""));
-            }
-            url_shapes.push((format!("`{key}`"), shape, span("url")));
-            Some(pattern.to_string())
-        }
-        Some(other) => {
-            return Err(Diag::new(
-                span("url"),
-                format!(
-                    "`url` must be a pattern like \"/topics/:slug\", not {}",
-                    other.describe()
-                ),
-            ));
-        }
-    };
-
     // access (ruling 29): the spec's defaults, the same keys as every kind.
     const TAXONOMY_ACCESS_OPS: [&str; 4] = ["read", "create", "update", "delete"];
     let mut access: IndexMap<String, Access> = TAXONOMY_ACCESS_OPS
@@ -2479,7 +2295,6 @@ fn taxonomy_kind(
     }
     coll.access = access;
     coll.hierarchical = hierarchical;
-    coll.url = url;
     Ok(())
 }
 
@@ -2489,28 +2304,13 @@ fn collection_options(
     ev: &Evaluator<'_>,
     out: &mut Extracted,
 ) -> Result<CollOpts> {
-    let mut api = Api {
-        list: true,
-        get: true,
-        create: true,
-        update: true,
-        delete: true,
-    };
+    let mut api = Api::all(true);
     let empty = Value::object(IndexMap::new());
     let opts_val = c.options.clone().unwrap_or(empty);
     let Value::Object(o) = &opts_val else { unreachable!() };
     let o = o.borrow().clone();
     let span = |k: &str| ev.key_span(&opts_val, k).unwrap_or(c.span);
-    let flag = |k: &str| -> Result<Option<bool>> {
-        match o.get(k) {
-            None | Some(Value::Undef) => Ok(None),
-            Some(Value::Bool(b)) => Ok(Some(*b)),
-            Some(other) => Err(Diag::new(
-                span(k),
-                format!("`{k}` must be true or false, not {}", other.describe()),
-            )),
-        }
-    };
+    let flag = |k: &str| opt_flag(&o, k, span(k));
     let name_opt = |k: &str| -> Result<Option<String>> {
         match o.get(k) {
             None | Some(Value::Undef) => Ok(None),
@@ -2581,17 +2381,8 @@ fn collection_options(
             return Err(d);
         }
     }
-    let label = match o.get("label") {
-        None | Some(Value::Undef) => title_case(c.table()),
-        Some(Value::Str(s)) => s.to_string(),
-        Some(other) => {
-            return Err(Diag::new(
-                span("label"),
-                format!("`label` must be a string, not {}", other.describe()),
-            ));
-        }
-    };
-    let ui = extract_kind_ui(o.get("ui"), span("ui"), columns, ev)?;
+    let label = opt_label(&o, c.table(), span("label"))?;
+    let ui = extract_ui(o.get("ui"), span("ui"), Some(columns), ev)?;
     let existing_table = match o.get("existingTable") {
         None | Some(Value::Undef) => None,
         Some(Value::Str(name)) if c.kind == StorageKind::Table && valid_ident(name) && name.len() <= 64 => {
@@ -2611,7 +2402,6 @@ fn collection_options(
         )
         .help("keep the existing physical table under a new TypeScript export with `storageName: \"<old_name>\"`, or opt into `spacepress/danger` for an explicit physical rename"));
     }
-    let was = None;
     if let Some(name) = &existing_table
         && out
             .schema
@@ -2917,9 +2707,6 @@ fn collection_options(
         }
     }
 
-    // URLs are owned by sp/app/ routes or defineConfig({ permalinks }).
-    let url = None;
-
     // access. WordPress's own posts and pages default to what core already allows (authors write,
     // core's capabilities decide whose items): the rules narrow core's capabilities, never widen them.
     let owner = Owner::Collection(c.table().to_string());
@@ -2999,22 +2786,14 @@ fn collection_options(
             let Value::Bool(b) = fv else {
                 return Err(Diag::new(span("api"), format!("`api.{fk}` must be true or false")));
             };
-            match fk.as_str() {
-                "list" => api.list = *b,
-                "get" => api.get = *b,
-                "create" => api.create = *b,
-                "update" => api.update = *b,
-                "delete" => api.delete = *b,
-                other => {
-                    return Err(Diag::new(span("api"), format!("`api` has no flag `{other}`"))
-                        .help("use list, get, create, update, delete"));
-                }
+            if !api.set(fk, *b) {
+                return Err(Diag::new(span("api"), format!("`api` has no flag `{fk}`"))
+                    .help("use list, get, create, update, delete"));
             }
         }
     }
     Ok(CollOpts {
         existing_table,
-        was,
         label,
         ui,
         editor,
@@ -3038,7 +2817,6 @@ fn collection_options(
         template_span,
         auth,
         agents,
-        url,
         hierarchical,
     })
 }
@@ -3194,12 +2972,24 @@ fn describe_col(c: &Column) -> String {
 
 /// One rule (§1.6): boolean, "anyone", "authenticated", a role, or a function.
 fn access_rule(v: &Value, span: Span, owner: &Owner, op: &str, fn_name: String, out: &mut Extracted) -> Result<Access> {
+    access_rule_for(v, span, owner, op, fn_name, None, out)
+}
+
+/// [`access_rule`], for the field at `field` when one is given: a function rule's root is then that
+/// field's access check.
+fn access_rule_for(
+    v: &Value,
+    span: Span,
+    owner: &Owner,
+    op: &str,
+    fn_name: String,
+    field: Option<&ColPath>,
+    out: &mut Extracted,
+) -> Result<Access> {
     Ok(match v {
         Value::Bool(b) => Access::Allow(*b),
         Value::Str(s) if &**s == "system" => Access::Allow(false),
-        Value::Str(s) if &**s == "anyone" || &**s == "authenticated" || ROLES.contains(&&**s) => {
-            Access::Role(s.to_string())
-        }
+        Value::Str(s) if crate::schema::is_role(s) => Access::Role(s.to_string()),
         Value::Str(s) if &**s == "contributor" && op == "propose" => match owner {
             Owner::Collection(table) => Access::Contributor(format!("sp_contribute_{table}")),
             _ => {
@@ -3234,12 +3024,19 @@ fn access_rule(v: &Value, span: Span, owner: &Owner, op: &str, fn_name: String, 
             Access::Owner
         }
         Value::Closure(f) => {
-            out.roots.push(Root {
-                closure: f.clone(),
-                slot: Slot::Access {
+            let slot = match field {
+                Some(at) => Slot::FieldAccess {
+                    at: at.clone(),
+                    op: op.to_string(),
+                },
+                None => Slot::Access {
                     owner: owner.clone(),
                     op: op.to_string(),
                 },
+            };
+            out.roots.push(Root {
+                closure: f.clone(),
+                slot,
                 name: fn_name,
                 plugin: None,
             });
@@ -3305,7 +3102,7 @@ fn global(key: &str, g: &GlobalVal, span: Span, ev: &mut Evaluator<'_>, out: &mu
             match (k.as_str(), v) {
                 ("label", Value::Str(s)) => label = s.to_string(),
                 ("ui", Value::Undef) => {}
-                ("ui", _) => ui = extract_global_ui(Some(v), sp, ev)?,
+                ("ui", _) => ui = extract_ui(Some(v), sp, None, ev)?,
                 ("agents", Value::Bool(b)) => agents = *b,
                 ("agents", Value::Undef) => {}
                 ("access", Value::Object(am)) => {
@@ -3344,10 +3141,12 @@ fn global(key: &str, g: &GlobalVal, span: Span, ev: &mut Evaluator<'_>, out: &mu
     Ok(())
 }
 
-fn extract_kind_ui(
+/// A kind's `ui` (`columns` is Some, and `singularLabel` and `defaultColumns` are allowed) or a
+/// global's (`columns` is None).
+fn extract_ui(
     v: Option<&Value>,
     span: Span,
-    columns: &IndexMap<String, Column>,
+    columns: Option<&IndexMap<String, Column>>,
     ev: &Evaluator<'_>,
 ) -> Result<Option<Json>> {
     let Some(v) = v.filter(|v| !matches!(v, Value::Undef)) else {
@@ -3356,33 +3155,37 @@ fn extract_kind_ui(
     let Value::Object(o) = v else {
         return Err(Diag::new(span, format!("`ui` must be an object, not {}", v.describe())));
     };
-    const ALLOWED: &[&str] = &[
-        "icon",
-        "singularLabel",
-        "description",
-        "group",
-        "defaultColumns",
-        "hidden",
-    ];
+    let allowed: &[&str] = if columns.is_some() {
+        &[
+            "icon",
+            "singularLabel",
+            "description",
+            "group",
+            "defaultColumns",
+            "hidden",
+        ]
+    } else {
+        &["icon", "description", "group", "hidden"]
+    };
     let mut map = serde_json::Map::new();
     for (k, val) in o.borrow().iter() {
         if matches!(val, Value::Undef) {
             continue;
         }
         let kspan = ev.key_span(v, k).unwrap_or(span);
-        if !ALLOWED.contains(&k.as_str()) {
+        if !allowed.contains(&k.as_str()) {
             return Err(
-                Diag::new(kspan, format!("`ui` has no option `{k}`")).help(format!("use {}", ALLOWED.join(", ")))
+                Diag::new(kspan, format!("`ui` has no option `{k}`")).help(format!("use {}", allowed.join(", ")))
             );
         }
-        match (k.as_str(), val) {
-            ("icon" | "singularLabel" | "description" | "group", Value::Str(s)) => {
+        match (k.as_str(), val, columns) {
+            ("icon" | "singularLabel" | "description" | "group", Value::Str(s), _) => {
                 map.insert(k.clone(), serde_json::json!(s.as_ref()));
             }
-            ("hidden", Value::Bool(b)) => {
+            ("hidden", Value::Bool(b), _) => {
                 map.insert(k.clone(), serde_json::json!(*b));
             }
-            ("defaultColumns", Value::Array(items)) => {
+            ("defaultColumns", Value::Array(items), Some(columns)) => {
                 let mut cols = Vec::new();
                 for item in items.borrow().iter() {
                     let Value::Str(col) = item else {
@@ -3394,43 +3197,6 @@ fn extract_kind_ui(
                     cols.push(serde_json::json!(col.as_ref()));
                 }
                 map.insert(k.clone(), Json::Array(cols));
-            }
-            _ => {
-                return Err(Diag::new(
-                    kspan,
-                    format!("`ui.{k}` has invalid value {}", val.describe()),
-                ));
-            }
-        }
-    }
-    Ok((!map.is_empty()).then_some(Json::Object(map)))
-}
-
-fn extract_global_ui(v: Option<&Value>, span: Span, ev: &Evaluator<'_>) -> Result<Option<Json>> {
-    let Some(v) = v.filter(|v| !matches!(v, Value::Undef)) else {
-        return Ok(None);
-    };
-    let Value::Object(o) = v else {
-        return Err(Diag::new(span, format!("`ui` must be an object, not {}", v.describe())));
-    };
-    const ALLOWED: &[&str] = &["icon", "description", "group", "hidden"];
-    let mut map = serde_json::Map::new();
-    for (k, val) in o.borrow().iter() {
-        if matches!(val, Value::Undef) {
-            continue;
-        }
-        let kspan = ev.key_span(v, k).unwrap_or(span);
-        if !ALLOWED.contains(&k.as_str()) {
-            return Err(
-                Diag::new(kspan, format!("`ui` has no option `{k}`")).help(format!("use {}", ALLOWED.join(", ")))
-            );
-        }
-        match (k.as_str(), val) {
-            ("icon" | "description" | "group", Value::Str(s)) => {
-                map.insert(k.clone(), serde_json::json!(s.as_ref()));
-            }
-            ("hidden", Value::Bool(b)) => {
-                map.insert(k.clone(), serde_json::json!(*b));
             }
             _ => {
                 return Err(Diag::new(
@@ -3588,20 +3354,15 @@ fn column(
                 )
                 .help("set `propose` on the top-level field instead"));
             }
-            let parsed = access_rule(
+            let parsed = access_rule_for(
                 &rule,
                 b.span_of("access"),
                 owner,
                 &op,
                 format!("{}__{op}", fn_name(owner, "field", &path)),
+                Some(&at),
                 out,
             )?;
-            if matches!(parsed, Access::Fn(_)) {
-                out.roots.last_mut().unwrap().slot = Slot::FieldAccess {
-                    at: at.clone(),
-                    op: op.clone(),
-                };
-            }
             access.insert(op, parsed);
         }
     }
@@ -4004,9 +3765,6 @@ fn fn_name(owner: &Owner, what: &str, path: &[String]) -> String {
     format!("{base}__{what}__{}", path.join("__"))
 }
 
-/// Validates a constant default against its column and returns it as JSON.
-/// True when a JSON object nested in `v` can't survive PHP: `json_decode(.., true)` turns an object
-/// into an array, and one whose keys are exactly `"0".."n-1"` (in any order; the store sorts integer
 /// A timestamp/date sub-field inside a group/repeater/blocks default that the runtime codec would
 /// reject when the default is applied. Returns the sub-field's name.
 fn bad_date_leaf(b: &ColBuilder, v: &Json) -> Option<String> {
@@ -4045,6 +3803,7 @@ fn bad_date_leaf(b: &ColBuilder, v: &Json) -> Option<String> {
     }
 }
 
+/// Validates a constant default against its column and returns it as JSON.
 fn check_value(name: &str, b: &ColBuilder, v: &Value) -> Result<Json> {
     let span = b.span_of("default");
     let json = plain_json(v, span, "default")?;
@@ -4145,22 +3904,7 @@ fn check_value(name: &str, b: &ColBuilder, v: &Value) -> Result<Json> {
 
 /// `YYYY-MM-DD` naming a real calendar day (the runtime's date codec).
 fn is_date(s: &str) -> bool {
-    let b = s.as_bytes();
-    if !s.is_ascii() || b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
-        return false;
-    }
-    let (Some(y), Some(m), Some(d)) = (digits(&s[0..4]), digits(&s[5..7]), digits(&s[8..10])) else {
-        return false;
-    };
-    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    let days = match m {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        1..=12 => 31,
-        _ => 0,
-    };
-    (1..=days).contains(&d)
+    crate::bundle::parse_date(s).is_some()
 }
 
 /// The runtime's timestamp codec for strings: a date, or a date-time with `Z`/`±HH:MM`,
@@ -4470,11 +4214,10 @@ fn reads_key(e: &crate::ir::Expr, param: &str, key: &str) -> bool {
 
 // Phase-2 config is normalized once here. Feature modules consume this metadata;
 // they do not reinterpret builders or apply policy during schema loading.
-/// A kind's `comments` option (spec §2.3): `true` is the defaults, an object overrides them.
-/// `feed: false | { date?, description?, size? }` (docs/decisions/2026-12-11-collection-loop.md).
 /// The timestamps a collection() has without declaring them: `publishedAt` with its draft status.
 const SYSTEM_TIMESTAMPS: [&str; 3] = ["publishedAt", "createdAt", "updatedAt"];
 
+/// `feed: false | { date?, description?, size? }` (docs/decisions/2026-12-11-collection-loop.md).
 fn feed_options(
     v: Option<&Value>,
     ev: &Evaluator<'_>,
@@ -4568,6 +4311,7 @@ fn feed_options(
     Ok(feed)
 }
 
+/// A kind's `comments` option (spec §2.3): `true` is the defaults, an object overrides them.
 fn comment_policy(
     v: Option<&Value>,
     ev: &Evaluator<'_>,
@@ -4670,6 +4414,30 @@ fn object(v: &Value, span: Span, what: &str) -> Result<IndexMap<String, Value>> 
         _ => {
             Err(Diag::new(span, format!("{what} must be an object")).help("use an object with the documented options"))
         }
+    }
+}
+
+/// A kind's optional true-or-false option.
+fn opt_flag(o: &IndexMap<String, Value>, k: &str, span: Span) -> Result<Option<bool>> {
+    match o.get(k) {
+        None | Some(Value::Undef) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(other) => Err(Diag::new(
+            span,
+            format!("`{k}` must be true or false, not {}", other.describe()),
+        )),
+    }
+}
+
+/// A kind's `label`: the title-cased storage name when unset.
+fn opt_label(o: &IndexMap<String, Value>, table: &str, span: Span) -> Result<String> {
+    match o.get("label") {
+        None | Some(Value::Undef) => Ok(title_case(table)),
+        Some(Value::Str(s)) => Ok(s.to_string()),
+        Some(other) => Err(Diag::new(
+            span,
+            format!("`label` must be a string, not {}", other.describe()),
+        )),
     }
 }
 
@@ -5086,14 +4854,8 @@ fn extract_sync_or_seed(
 }
 
 fn validate_template_block_ref(name: &str, span: Span) -> Result<()> {
-    let valid_part = |s: &str| {
-        !s.is_empty()
-            && s.starts_with(|c: char| c.is_ascii_lowercase())
-            && s.chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-    };
-    if let Some((ns, block)) = name.split_once('/') {
-        if valid_part(ns) && valid_part(block) {
+    if name.contains('/') {
+        if crate::content_blocks::is_valid_block_name(name) {
             return Ok(());
         }
         return Err(Diag::new(span, format!("invalid block name `{name}` in `template`"))
@@ -5275,10 +5037,6 @@ pub(crate) fn sync_config(pattern: &str, span: Span) -> Result<Json> {
         out["nested"] = Json::Bool(true);
     }
     Ok(out)
-}
-
-fn has_localized(c: &Column) -> bool {
-    c.translated()
 }
 
 /// `nested`: a sub-field or global condition, which only SCF's browser-side evaluation can settle; SCF has no
@@ -5574,8 +5332,8 @@ fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
         field_conditions(&out.schema.collections[b.table()].columns, &b.columns, false)?;
     }
     for c in out.schema.collections.values().filter(|c| c.sync.is_some()) {
+        let builder = out.collections.iter().find(|b| b.table() == c.table).unwrap();
         for col in c.columns.values() {
-            let builder = out.collections.iter().find(|b| b.table() == c.table).unwrap();
             if let Some(join) = col.references.as_ref().and_then(|r| r.join.as_ref())
                 && is_term_join(join)
             {
@@ -5604,8 +5362,7 @@ fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
                 && !out.schema.collections[&r.collection].uid
             {
                 return Err(Diag::new(
-                    out.collections.iter().find(|b| b.table() == c.table).unwrap().columns[&col.name]
-                        .span_of("references"),
+                    builder.columns[&col.name].span_of("references"),
                     format!("sync references need uid: true on {}", r.collection),
                 )
                 .help(format!("add uid: true to {} so references sync by uid", r.collection)));
@@ -5613,13 +5370,6 @@ fn phase2_collections(ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn phase2_jobs(cfg: &IndexMap<String, Value>, ev: &mut Evaluator<'_>, span: Span, out: &mut Extracted) -> Result<()> {
-    match cfg.get("jobs").filter(|v| !matches!(v, Value::Undef)) {
-        Some(v) => jobs(v, ev, span, out, None),
-        None => Ok(()),
-    }
 }
 
 /// Exported `wp.action(...)` and `wp.filter(...)` hooks.
@@ -5711,13 +5461,7 @@ pub fn normalize_permalink(raw: &str) -> String {
 }
 
 /// Each registered job; a plugin's are registered as `<plugin>_<name>`.
-fn jobs(
-    v: &Value,
-    ev: &mut Evaluator<'_>,
-    span: Span,
-    out: &mut Extracted,
-    plugin: Option<(usize, &str)>,
-) -> Result<()> {
+fn jobs(v: &Value, ev: &mut Evaluator<'_>, span: Span, out: &mut Extracted, plugin: Option<&str>) -> Result<()> {
     for (name, value) in object(v, span, "jobs")? {
         let Value::Job(j) = value else {
             return Err(Diag::new(span, "jobs entries must use job()")
@@ -5733,18 +5477,12 @@ fn jobs(
         }
         out.job_values.insert(Rc::as_ptr(&j) as usize, name.clone());
         if j.form != FnForm::Object {
-            typed_job(name, &j, ev, out, plugin)?;
+            typed_job(name, &j, ev, out)?;
             continue;
         }
         let o = object(&j.config, j.span, "job")?;
         keys(&o, &["input", "handler", "retries", "agents"], j.span, "job")?;
-        let retries = match o.get("retries") {
-            None | Some(Value::Undef) => 3,
-            Some(Value::Num(n)) if *n >= 0.0 && *n <= 20.0 && n.fract() == 0.0 => *n as u32,
-            _ => {
-                return Err(Diag::new(j.span, "job retries must be a whole number from 0 to 20").help("use retries: 3"));
-            }
-        };
+        let retries = job_retries(&o, j.span)?;
         let agents = bool_option(&o, "agents", false, j.span)?;
         let Some(Value::Closure(handler)) = o.get("handler") else {
             return Err(
@@ -5763,7 +5501,7 @@ fn jobs(
             closure: handler.clone(),
             slot: Slot::JobHandler { job: name.clone() },
             name: format!("job__{name}"),
-            plugin: plugin.map(|(i, _)| i),
+            plugin: None,
         });
         out.schema.jobs.insert(
             name,
@@ -5783,13 +5521,16 @@ fn jobs(
 
 /// `job(options, handler)` and `cron(schedule, handler)`: the input is the handler's first
 /// parameter type, as for a query or mutation.
-fn typed_job(
-    name: String,
-    j: &Rc<ActionVal>,
-    ev: &mut Evaluator<'_>,
-    out: &mut Extracted,
-    plugin: Option<(usize, &str)>,
-) -> Result<()> {
+/// A job's `retries`: 3 when unset.
+fn job_retries(o: &IndexMap<String, Value>, span: Span) -> Result<u32> {
+    match o.get("retries") {
+        None | Some(Value::Undef) => Ok(3),
+        Some(Value::Num(n)) if *n >= 0.0 && *n <= 20.0 && n.fract() == 0.0 => Ok(*n as u32),
+        _ => Err(Diag::new(span, "job retries must be a whole number from 0 to 20").help("use retries: 3")),
+    }
+}
+
+fn typed_job(name: String, j: &Rc<ActionVal>, ev: &mut Evaluator<'_>, out: &mut Extracted) -> Result<()> {
     let Value::Closure(handler) = &j.handler else {
         unreachable!("checked by the evaluator")
     };
@@ -5812,15 +5553,7 @@ fn typed_job(
                 });
             }
         }
-        let retries = match o.get("retries") {
-            None | Some(Value::Undef) => 3,
-            Some(Value::Num(n)) if *n >= 0.0 && *n <= 20.0 && n.fract() == 0.0 => *n as u32,
-            _ => {
-                return Err(
-                    Diag::new(at("retries"), "job retries must be a whole number from 0 to 20").help("use retries: 3"),
-                );
-            }
-        };
+        let retries = job_retries(&o, at("retries"))?;
         let agents = bool_option(&o, "agents", false, at("agents"))?;
         let schedule = match o.get("every") {
             None | Some(Value::Undef) => None,
@@ -5839,7 +5572,7 @@ fn typed_job(
         closure: handler.clone(),
         slot: Slot::JobHandler { job: name.clone() },
         name: format!("job__{name}"),
-        plugin: plugin.map(|(i, _)| i),
+        plugin: None,
     });
     out.schema.jobs.insert(
         name,
@@ -5970,12 +5703,13 @@ fn validate_phase2(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span
     };
     // Taxonomies too: `Register::build` registers the same operations for every kind.
     for c in out.schema.collections.values() {
+        let k = kebab(&c.table);
         for op in ["list", "get", "create", "update", "delete", "revisions"] {
-            add(format!("{}-{op}", kebab(&c.table)))?;
+            add(format!("{k}-{op}"))?;
         }
         if c.editor && c.revisions && c.staged && c.api.update {
             if c.content.is_some() && matches!(c.access.get("update"), Some(Access::Contributor(_))) {
-                add(format!("{}-stage-block", kebab(&c.table)))?;
+                add(format!("{k}-stage-block"))?;
             }
             for op in [
                 "stage",
@@ -5985,12 +5719,12 @@ fn validate_phase2(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span
                 "staged-discard",
                 "staged-preview",
             ] {
-                add(format!("{}-{op}", kebab(&c.table)))?;
+                add(format!("{k}-{op}"))?;
             }
         }
         if c.sync.is_some() && !c.seed_only {
             for op in ["read", "apply", "trash"] {
-                add(format!("{}-sync-{op}", kebab(&c.table)))?;
+                add(format!("{k}-sync-{op}"))?;
             }
         }
     }

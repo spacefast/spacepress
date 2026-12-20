@@ -25,16 +25,7 @@ struct Taken {
 /// The registry an exported value belongs in, or `None` for an export SpacePress ignores.
 fn registry(value: &Value) -> Option<&'static str> {
     Some(match value {
-        Value::Collection(c) => match c.kind {
-            StorageKind::Product => "products",
-            StorageKind::ProductCategory => "productCategories",
-            StorageKind::ProductTag => "productTags",
-            StorageKind::Order => "orders",
-            StorageKind::Collection => "collections",
-            StorageKind::Table => "tables",
-            StorageKind::UserProjection => "users",
-            StorageKind::Taxonomy => "taxonomies",
-        },
+        Value::Collection(c) => c.kind.registry(),
         Value::Store(_) => "stores",
         Value::Global(_) => "globals",
         Value::FileBucket(_) => "files",
@@ -75,6 +66,24 @@ fn span_of(value: &Value) -> Span {
         Value::WpHook(h) => h.span,
         _ => Span::NONE,
     }
+}
+
+/// The alphabetically first binding in `scope` that holds `value`, if any does.
+fn bound_name(scope: &crate::value::Scope, value: &Value) -> Option<String> {
+    let vars = scope.vars.borrow();
+    vars.iter()
+        .filter(|(_, b)| same(&b.value, value))
+        .map(|(n, _)| n)
+        .min()
+        .cloned()
+}
+
+/// Where `key` is written in `defineConfig({ ... })`, or the config file's start.
+fn key_span(ev: &Evaluator<'_>, program: &Program, config: &Value, key: &str) -> Span {
+    ev.key_span(config, key).map_or_else(
+        || super::module_start(program, program.entry),
+        |value| crate::diag::key_of(value, key),
+    )
 }
 
 fn duplicate(root: &Path, name: &str, first: Span, second: Span) -> Diag {
@@ -118,14 +127,7 @@ const REMOVED: &[(&str, &str, &str)] = &[
 fn removed_key(ev: &Evaluator<'_>, program: &Program, config: &Value, key: &str) -> Option<Diag> {
     let &(_, what, builder) = REMOVED.iter().find(|(k, ..)| *k == key)?;
     let Value::Object(cfg) = config else { return None };
-    let span = ev.key_span(config, key).map_or(
-        Span {
-            file: program.modules[program.entry].file,
-            start: 0,
-            end: 0,
-        },
-        |value| crate::diag::key_of(value, key),
-    );
+    let span = key_span(ev, program, config, key);
     let entries: Vec<(String, Value)> = match cfg.borrow().get(key) {
         Some(Value::Object(o)) => o.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         _ => Vec::new(),
@@ -139,17 +141,7 @@ fn removed_key(ev: &Evaluator<'_>, program: &Program, config: &Value, key: &str)
     }
     // An entry listed under another name than its binding's: the fix keeps the entry's key.
     let scope = ev.module_scope(program.entry);
-    let bound = |value: &Value| -> Option<String> {
-        let scope = scope.as_ref()?;
-        let vars = scope.vars.borrow();
-        let mut names: Vec<&String> = vars
-            .iter()
-            .filter(|(_, b)| same(&b.value, value))
-            .map(|(n, _)| n)
-            .collect();
-        names.sort();
-        names.first().map(|n| n.to_string())
-    };
+    let bound = |value: &Value| bound_name(scope.as_ref()?, value);
     if let Some((listed, local)) = entries
         .iter()
         .find_map(|(k, v)| bound(v).filter(|local| local != k).map(|local| (k, local)))
@@ -263,14 +255,7 @@ pub(crate) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
         }
         // `screens`, `widgets` and `dashboards` are registries exports fill, never config options.
         if matches!(key.as_str(), "screens" | "widgets" | "dashboards") {
-            let span = ev.key_span(config, key).map_or(
-                Span {
-                    file: program.modules[program.entry].file,
-                    start: 0,
-                    end: 0,
-                },
-                |value| crate::diag::key_of(value, key),
-            );
+            let span = key_span(ev, program, config, key);
             let (noun, example) = match key.as_str() {
                 "widgets" => ("a widget", "export const salesWidget = adminWidget({ ... })"),
                 "dashboards" => ("a dashboard", "export const opsDashboard = adminDashboard({ ... })"),
@@ -291,15 +276,10 @@ pub(crate) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
     let mut taken: IndexMap<String, Taken> = IndexMap::new();
     let mut found: Vec<(&'static str, String, Value)> = Vec::new();
     for module in std::iter::once(program.entry).chain(program.app_modules.iter().copied()) {
-        let exports = match ev.run_module(module) {
-            Ok(exports) => exports,
-            Err(d) => {
-                diagnostics.extend(ev.take_diagnostics().into_iter().map(|e| e.phase(Code::Evaluation)));
-                diagnostics.push(d.phase(Code::Evaluation));
-                continue;
-            }
+        let Some(exports) = super::run_module(ev, module, diagnostics) else {
+            continue;
         };
-        diagnostics.extend(ev.take_diagnostics().into_iter().map(|e| e.phase(Code::Evaluation)));
+        super::drain_eval(ev, diagnostics);
         for (name, value) in exports {
             let Some(registry) = registry(&value) else { continue };
             let span = span_of(&value);
@@ -348,16 +328,7 @@ pub(crate) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
             .iter()
             .position(|m| m.file == span.file)
             .and_then(|module| ev.module_scope(module))
-            .and_then(|scope| {
-                let vars = scope.vars.borrow();
-                let mut names: Vec<String> = vars
-                    .iter()
-                    .filter(|(_, b)| same(&b.value, value))
-                    .map(|(n, _)| n.clone())
-                    .collect();
-                names.sort();
-                names.into_iter().next()
-            });
+            .and_then(|scope| bound_name(&scope, value));
         let (subject, name) = match &local {
             Some(local) => (format!("`{local}` is {}", noun(value)), local.as_str()),
             None => (format!("this is {}", noun(value)), "name"),

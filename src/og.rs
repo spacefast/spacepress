@@ -30,6 +30,11 @@ pub struct CustomFont<'a> {
     pub bytes: &'a [u8],
 }
 
+/// The container elements a card may use, besides `<img>`, at build time and at request time.
+const CARD_ELEMENTS: &[&str] = &[
+    "div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "section", "header", "footer", "main",
+];
+
 /// The card's size, the Open Graph image size most sites read.
 pub const WIDTH: u32 = 1200;
 pub const HEIGHT: u32 = 630;
@@ -80,6 +85,22 @@ pub(crate) fn fonts_with_custom(custom: &[CustomFont<'_>]) -> Result<Fonts> {
 fn css(css: &str) -> Result<takumi::prelude::Style> {
     css.parse()
         .map_err(|e| format!("the card's style `{css}` isn't one takumi reads: {e}"))
+}
+
+/// Refuses card sizes outside what the request-time renderers accept.
+fn check_dimensions(width: u32, height: u32) -> Result<()> {
+    if !(16..=2048).contains(&width) || !(16..=2048).contains(&height) {
+        return Err("image dimensions must be between 16 and 2048".into());
+    }
+    Ok(())
+}
+
+/// Reads at most `limit` bytes; `None` when the input is longer than that.
+fn read_capped(input: impl std::io::Read, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    input.take(limit + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= limit).then_some(bytes))
 }
 
 fn png(node: Node, width: u32, height: u32, images: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
@@ -160,11 +181,7 @@ pub fn render_default_og_card_with_fonts(
     style: &Style,
     custom_fonts: &[CustomFont<'_>],
 ) -> Result<Vec<u8>> {
-    let colors = if style.appearance == crate::style::Appearance::Dark {
-        &style.dark
-    } else {
-        &style.light
-    };
+    let colors = style.colors();
     let background = color(&colors["background"], "#ffffff");
     let foreground = color(&colors["foreground"], "#0a0a0a");
     let muted = color(&colors["muted-foreground"], "#525252");
@@ -217,8 +234,12 @@ pub fn render_og_node_tree(
     height: u32,
     images: Vec<(String, Vec<u8>)>,
 ) -> Result<Vec<u8>> {
-    let node: Node = serde_json::from_value(tree.clone()).map_err(|e| format!("this isn't a takumi node tree: {e}"))?;
-    png(node, width, height, images)
+    png(node(tree)?, width, height, images)
+}
+
+fn node(tree: &serde_json::Value) -> Result<Node> {
+    use serde::Deserialize;
+    Node::deserialize(tree).map_err(|e| format!("this isn't a takumi node tree: {e}"))
 }
 
 /// `opengraph-image.tsx`'s card as a takumi node tree. The file's default export returns JSX made of
@@ -257,11 +278,7 @@ pub fn opengraph_tree(source: &str, meta: &Meta, style: &Style) -> Result<serde_
             _ => String::new(),
         })
         .collect();
-    let colors = if style.appearance == crate::style::Appearance::Dark {
-        &style.dark
-    } else {
-        &style.light
-    };
+    let colors = style.colors();
     let scope = Scope {
         meta,
         style,
@@ -363,10 +380,7 @@ impl Scope<'_> {
             node.insert("src".into(), src.ok_or("opengraph-image.tsx: `<img>` needs a `src`")?);
             return Ok(serde_json::Value::Object(node));
         }
-        if !matches!(
-            tag,
-            "div" | "span" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "section" | "header" | "footer" | "main"
-        ) {
+        if !CARD_ELEMENTS.contains(&tag) {
             return Err(format!(
                 "opengraph-image.tsx can't draw `<{tag}>`; use div, span, p, h1–h6 or img"
             ));
@@ -559,6 +573,25 @@ fn site_card_source(dir: &str, read: impl Fn(&str) -> Option<String>) -> Option<
     (!crate::app::uses_image_props(&source)).then_some((app, source))
 }
 
+/// The project's `opengraph-image.tsx` card, if it has one, as a node tree with the image bytes
+/// it may draw (the logo, as `asset:<file>`).
+#[allow(clippy::type_complexity)]
+fn site_card(
+    meta: &Meta,
+    style: &Style,
+    dir: &str,
+    read: impl Fn(&str) -> Option<String>,
+) -> Result<Option<(serde_json::Value, Vec<(String, Vec<u8>)>)>> {
+    let Some((rel, source)) = site_card_source(dir, read) else {
+        return Ok(None);
+    };
+    let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
+    let images = drawable_logo(meta)
+        .map(|(file, bytes)| vec![(format!("asset:{file}"), bytes.to_vec())])
+        .unwrap_or_default();
+    Ok(Some((tree, images)))
+}
+
 /// Validates `opengraph-image.tsx` (and reads it through `read` so source capture records it)
 /// and any drawable logo bytes without decoding fonts or rasterizing a PNG.
 pub(crate) fn validate_card(
@@ -567,12 +600,10 @@ pub(crate) fn validate_card(
     dir: &str,
     read: impl Fn(&str) -> Option<String>,
 ) -> Result<()> {
-    if let Some((rel, source)) = site_card_source(dir, read) {
-        let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
-        let _: Node = serde_json::from_value(tree).map_err(|e| format!("this isn't a takumi node tree: {e}"))?;
-        if let Some((file, bytes)) = drawable_logo(meta) {
-            ImageSource::from_bytes(bytes)
-                .map_err(|e| format!("the card's image `asset:{file}` doesn't decode: {e}"))?;
+    if let Some((tree, images)) = site_card(meta, style, dir, read)? {
+        node(&tree)?;
+        for (src, bytes) in images {
+            ImageSource::from_bytes(&bytes).map_err(|e| format!("the card's image `{src}` doesn't decode: {e}"))?;
         }
         return Ok(());
     }
@@ -599,16 +630,11 @@ pub fn card_with_fonts(
     custom_fonts: &[CustomFont<'_>],
     read: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<Vec<u8>>> {
-    if let Some((rel, source)) = site_card_source(dir, read) {
-        let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
-        let images = drawable_logo(meta)
-            .map(|(file, bytes)| vec![(format!("asset:{file}"), bytes.to_vec())])
-            .unwrap_or_default();
+    if let Some((tree, images)) = site_card(meta, style, dir, read)? {
         let mut stacks = Vec::new();
         font_families(&tree, &mut stacks);
         let fonts = named(custom_fonts, &stacks);
-        let node: Node = serde_json::from_value(tree).map_err(|e| format!("this isn't a takumi node tree: {e}"))?;
-        return png_with_custom(node, WIDTH, HEIGHT, images, &fonts).map(Some);
+        return png_with_custom(node(&tree)?, WIDTH, HEIGHT, images, &fonts).map(Some);
     }
     if meta.og_image.is_some() || meta.title.is_none() {
         return Ok(None);

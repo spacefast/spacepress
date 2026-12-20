@@ -315,50 +315,31 @@ pub fn main() -> ExitCode {
         "sources" => crate::bundle::sources_cli(&rest),
         "compile-sources" => crate::bundle::compile_cli(&rest),
         "compile-to-store" => crate::bundle::compile_to_store_cli(&rest),
-        "deploy" if rest.first().is_some_and(|mode| mode == "wp") => {
-            eprintln!(
-                "{}",
-                usage_error("wp", "WP-CLI on a workspace is spacepress wp --site <workspace> <args>")
-            );
-            ExitCode::from(2)
-        }
+        "deploy" if rest.first().is_some_and(|mode| mode == "wp") => exit(Err(usage_error(
+            "wp",
+            "WP-CLI on a workspace is spacepress wp --site <workspace> <args>",
+        ))),
         "deploy" => crate::commands::deploy::adapter(&rest),
         "danger" => crate::commands::danger::cli(&rest),
         "add" => crate::commands::add::cli(&rest),
         "abilities" if rest.first().is_some_and(|sub| sub == "pull") => crate::commands::abilities::cli(&rest),
-        "abilities" if rest.first().is_some_and(|sub| !sub.starts_with('-')) => {
-            eprintln!(
-                "{}",
-                usage_error("abilities", format!("no command abilities {}", rest[0]))
-            );
-            ExitCode::from(2)
-        }
+        "abilities" if rest.first().is_some_and(|sub| !sub.starts_with('-')) => exit(Err(usage_error(
+            "abilities",
+            format!("no command abilities {}", rest[0]),
+        ))),
         "styles" if rest.first().is_some_and(|sub| sub == "pull") => crate::commands::styles::cli(&rest),
-        "styles" => {
-            eprintln!(
-                "{}",
-                usage_error(
-                    "styles",
-                    format!("no command styles {}", rest.first().map_or("", String::as_str))
-                )
-            );
-            ExitCode::from(2)
-        }
+        "styles" => exit(Err(usage_error(
+            "styles",
+            format!("no command styles {}", rest.first().map_or("", String::as_str)),
+        ))),
         // `migrate` applies the app's own database migrations and takes flags only. A word after it
         // is an import request, which the separate importer answers.
-        "migrate" if migrate_positional(&rest).is_some() => {
-            eprintln!(
-                "{}",
-                usage_error(
-                    "migrate",
-                    format!(
-                        "no command migrate {}: spacepress migrate applies this app's database migrations. To import a project, run spacepress-migrate --from <source> <operation>",
-                        migrate_positional(&rest).unwrap_or_default()
-                    )
-                )
-            );
-            ExitCode::from(2)
-        }
+        "migrate" if let Some(word) = migrate_positional(&rest) => exit(Err(usage_error(
+            "migrate",
+            format!(
+                "no command migrate {word}: spacepress migrate applies this app's database migrations. To import a project, run spacepress-migrate --from <source> <operation>"
+            ),
+        ))),
         "sync" => crate::commands::sync(&rest),
         "pull" => crate::commands::pull::cli(&rest),
         "plugin" => crate::commands::plugin::cli(&rest),
@@ -386,13 +367,7 @@ pub fn main() -> ExitCode {
                     crate::commands::site::forward(site.as_deref(), &args)
                 }))
             }
-            Some(_) => match parse_args(command, rest.into_iter()) {
-                Ok(args) => crate::commands::run(&args),
-                Err(error) => {
-                    eprintln!("{error}");
-                    ExitCode::from(2)
-                }
-            },
+            Some(_) => exit(parse_args(command, rest.into_iter()).map(|args| crate::commands::run(&args))),
             None => {
                 eprint!("no command {command}\n{}", help());
                 ExitCode::from(2)

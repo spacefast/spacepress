@@ -85,6 +85,20 @@ fn paging(name: &str) -> Value {
     json!({ "$ref": format!("#/components/parameters/{name}") })
 }
 
+/// The three paging parameters, in the order every paged operation lists them.
+fn paged() -> [Value; 3] {
+    [paging("limit"), paging("offset"), paging("cursor")]
+}
+
+/// Names as a comma-separated list of code spans: `` `a`, `b` ``.
+fn ticked<S: std::fmt::Display>(items: impl IntoIterator<Item = S>) -> String {
+    items
+        .into_iter()
+        .map(|n| format!("`{n}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn paging_parameters() -> Value {
     json!({
         "limit": query("limit", &format!("How many rows to return: {LIMIT} unless given, and never more than {MAX_LIMIT}."), json!({ "type": "integer", "minimum": 1, "default": LIMIT })),
@@ -147,11 +161,6 @@ fn access(rule: &Access) -> (Value, String) {
             "A rule in the app's code decides who may do this, and for which rows.".into(),
         ),
     }
-}
-
-/// A coded rule may allow a guest, but only these rules always do.
-fn anyone(rule: &Access) -> bool {
-    matches!(rule, Access::Allow(true)) || matches!(rule, Access::Role(role) if role == "anyone")
 }
 
 enum SignIn {
@@ -238,8 +247,8 @@ impl Op {
     /// The caller must sign in before the app evaluates its rule.
     fn signed_in_rule(mut self, rule: &Access) -> Op {
         self.sign_in = SignIn::Required;
-        self.rule = Some(if anyone(rule) {
-            Access::Role("authenticated".into())
+        self.rule = Some(if rule.is_anyone() {
+            Access::authenticated()
         } else {
             rule.clone()
         });
@@ -270,10 +279,10 @@ impl Op {
                 let (name, sentence) = access(rule);
                 description.push(format!("Access: {sentence}"));
                 out["x-spacepress-access"] = name;
-                if !anyone(rule) {
+                if !rule.is_anyone() {
                     statuses.extend([401, 403]);
                 }
-                if matches!(self.sign_in, SignIn::ByRule) && (anyone(rule) || matches!(rule, Access::Fn(_))) {
+                if matches!(self.sign_in, SignIn::ByRule) && (rule.is_anyone() || matches!(rule, Access::Fn(_))) {
                     out["security"] = security(true);
                 }
             }
@@ -319,16 +328,6 @@ impl Paths {
             .or_default()
             .insert(method.to_string(), op.render());
     }
-}
-
-/// A path segment as the client sends it (`encodeURIComponent`).
-fn segment(name: &str) -> String {
-    name.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-            other => format!("%{other:02X}"),
-        })
-        .collect()
 }
 
 /// A JSON Schema as core's validator reads it, in the 2020-12 dialect OpenAPI 3.1 uses: a tuple's
@@ -498,8 +497,7 @@ impl Builder<'_> {
                 property["x-spacepress-access"] = Value::Object(notes);
             }
             if let Some(rule) = col.access.get("read")
-                && !matches!(rule, Access::Allow(true))
-                && !matches!(rule, Access::Role(role) if role == "anyone")
+                && !rule.is_anyone()
             {
                 property["description"] = json!(format!(
                     "Absent for callers who may not read it. {}",
@@ -655,8 +653,7 @@ impl Builder<'_> {
         let mut patch_component = js::patch(c);
         // Post kinds with staged versions carry `_rev` and `takeover`; SQL tables with revisions carry `_rev`.
         let staged = c.editor && c.revisions && c.staged;
-        let has_table = !c.editor && !c.auth && c.taxonomy.is_none();
-        let has_rev = staged || (has_table && c.revisions);
+        let has_rev = c.carries_rev();
         if has_rev {
             row_component["properties"]["_rev"]["description"] = json!(
                 "A token of the row as read: send it back with a write to refuse the write if the row changed since."
@@ -695,7 +692,7 @@ impl Builder<'_> {
 
         let table = &c.table;
         let key = &c.key;
-        let base = format!("/{}", segment(table));
+        let base = format!("/{}", crate::uri::encode_path_segment(table));
         let item = format!("{base}/{{id}}");
         let pk = js::primary_key(c);
         let id = if c.editor && c.slug.is_some() {
@@ -727,7 +724,7 @@ impl Builder<'_> {
                 "with",
                 &format!(
                     "What to load with each row, comma-separated or as a JSON object: {}. A relation holds only rows the caller may read.",
-                    loadable.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
+                    ticked(&loadable)
                 ),
                 json!({ "type": "string" }),
             )
@@ -745,23 +742,16 @@ impl Builder<'_> {
         let row = reference(&name);
 
         if c.api.list {
-            let columns: Vec<String> = c
-                .columns
-                .values()
-                .filter(|col| !col.hidden)
-                .map(|col| format!("`{}`", col.name))
-                .collect();
+            let columns = ticked(c.columns.values().filter(|col| !col.hidden).map(|col| &col.name));
             let mut op = Op::new(&tag, format!("{key}.list"), format!("List {table}"), format!(
                 "The {table} rows the caller may read, one page at a time. `limit` is {LIMIT} unless given, and at most {MAX_LIMIT}; `cursor` is null on the last page."
             ))
             .rule(&read)
             .params([
                 json_query("where", "A filter, as JSON: a value or operators per field, with `AND`, `OR` and `NOT`. A filter on a field the caller may not read is refused.", reference(&filter_name)),
-                query("orderBy", &format!("Fields to sort by, comma-separated; `-` before a field sorts it descending (`-createdAt,title`). Fields: {}.", columns.join(", ")), json!({ "type": "string" })),
-                paging("limit"),
-                paging("offset"),
-                paging("cursor"),
+                query("orderBy", &format!("Fields to sort by, comma-separated; `-` before a field sorts it descending (`-createdAt,title`). Fields: {columns}."), json!({ "type": "string" })),
             ])
+            .params(paged())
             .ok(200, page(row.clone()))
             .errors(&[400]);
             if !js::searchable(c).is_empty() {
@@ -809,7 +799,7 @@ impl Builder<'_> {
             }
             // Only a table's create runs through SpacePress's receipts (`TableController`); a post kind's
             // or the users kind's create is core's insert, which takes no key.
-            if !c.editor && !c.auth && c.taxonomy.is_none() {
+            if c.has_table() {
                 op = op.params([idempotency_key(false)]);
             }
             self.paths.add(
@@ -878,18 +868,8 @@ impl Builder<'_> {
                 )
                 .rule(&delete)
                 .params([id.clone()])
-                .params(if staged {
-                    vec![
-                        query("_rev", "The `_rev` of your read: the delete is refused with `409 stale_revision` if the row changed since.", json!({ "type": "string" })),
-                        query("takeover", "`1` takes over another user's edit lock.", json!({ "type": "string", "enum": ["1"] })),
-                    ]
-                } else if has_rev {
-                    vec![
-                        query("_rev", "The `_rev` of your read: the delete is refused with `409 stale_revision` if the row changed since.", json!({ "type": "string" })),
-                    ]
-                } else {
-                    vec![]
-                })
+                .params(has_rev.then(|| query("_rev", "The `_rev` of your read: the delete is refused with `409 stale_revision` if the row changed since.", json!({ "type": "string" }))))
+                .params(staged.then(|| query("takeover", "`1` takes over another user's edit lock.", json!({ "type": "string", "enum": ["1"] }))))
                 .ok(200, envelope("The deleted row.", row.clone()))
                 .errors(&[404, 409]),
             );
@@ -948,7 +928,8 @@ impl Builder<'_> {
                 )
                 .rule(&update)
                 .note(needs)
-                .params([id.clone(), paging("limit"), paging("offset"), paging("cursor")])
+                .params([id.clone()])
+                .params(paged())
                 .ok(200, page(self.own_ref("RevisionSummary")))
                 .errors(&[400, 404]),
             );
@@ -1006,7 +987,7 @@ impl Builder<'_> {
                 .errors(&[404, 409, 422]),
             );
         }
-        if c.editor && c.revisions && c.staged && c.api.update {
+        if staged && c.api.update {
             self.staged(&tag, key, table, &item, &id, &row, &patch, &update);
         }
         if c.sync.is_some() && !c.seed_only {
@@ -1046,7 +1027,7 @@ impl Builder<'_> {
             "What `spacepress sync` calls to keep content files and rows in step, for kinds with `sync`.",
         );
         let table = &c.table;
-        let base = format!("/sync/{}", segment(table));
+        let base = format!("/sync/{}", crate::uri::encode_path_segment(table));
         let any = || json!({ "type": "object" });
         self.paths.add(&base, "get", Op::new("Sync", format!("sync.{table}.read"), format!("Read {table} for sync"), "Rows as sync records with their digests, in pages by id.")
             .rule(update)
@@ -1119,7 +1100,7 @@ impl Builder<'_> {
         let patch = format!("{name}Patch");
         self.components.insert(name.clone(), js::fields(&g.fields, true));
         self.components.insert(patch.clone(), js::global_patch(&g.fields));
-        let path = format!("/{}", segment(&g.name));
+        let path = format!("/{}", crate::uri::encode_path_segment(&g.name));
         let (anyone, editor) = (Access::anyone(), Access::editor());
         self.paths.add(
             &path,
@@ -1150,8 +1131,8 @@ impl Builder<'_> {
 
     fn action(&mut self, a: &Action) {
         self.tag("Actions", "The app's own server functions.");
-        let path = format!("/actions/{}", segment(&a.name));
-        let input = js::action_input(&a.input);
+        let path = format!("/actions/{}", crate::uri::encode_path_segment(&a.name));
+        let input = js::fields(&a.input, false);
         let output = a.output.as_ref().map(dialect).unwrap_or(json!({}));
         let result = envelope("The action's result.", output);
         if a.signature.is_some() {
@@ -1188,24 +1169,16 @@ impl Builder<'_> {
 
     fn bucket(&mut self, name: &str, bucket: &FileBucket) {
         self.tag("Files", "Private files, by bucket.");
-        let base = format!("/files/{}", segment(name));
+        let base = format!("/files/{}", crate::uri::encode_path_segment(name));
         let id = path_param("id", "The file's id.", json!({ "type": "integer" }));
         let file = self.own_ref("PrivateFile");
         let owner = Access::Owner;
-        let signed_in = Access::Role("authenticated".into());
+        let signed_in = Access::authenticated();
         let create = Self::rule(&bucket.access, "create", &signed_in);
         let accept = if bucket.accept.is_empty() {
             String::new()
         } else {
-            format!(
-                " Accepts {}.",
-                bucket
-                    .accept
-                    .iter()
-                    .map(|a| format!("`{a}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+            format!(" Accepts {}.", ticked(&bucket.accept))
         };
         self.paths.add(
             &base,
@@ -1327,7 +1300,6 @@ impl Builder<'_> {
         let has = |name: &str| self.schema.collections.contains_key(name);
         let global = |name: &str| self.schema.globals.contains_key(name);
         let description = "WordPress's own content, in SpacePress's field names. WordPress core decides access, as it does for every other client of these routes.";
-        let paged = || [paging("limit"), paging("offset"), paging("cursor")];
         let search = || {
             query(
                 "search",
@@ -1723,7 +1695,7 @@ impl Builder<'_> {
             .rule(&Access::anyone())
             .params([
                 json!({ "name": "q", "in": "query", "required": true, "description": "The words to find.", "schema": { "type": "string", "maxLength": 200 } }),
-                query("kinds", &format!("Only these kinds, comma-separated: {}.", names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")), json!({ "type": "string" })),
+                query("kinds", &format!("Only these kinds, comma-separated: {}.", ticked(&names)), json!({ "type": "string" })),
                 query("limit", "Rows per kind: 10 unless given, and never more than 50.", json!({ "type": "integer", "minimum": 1, "default": 10 })),
             ])
             .ok(200, envelope("The matching rows, by kind; a kind with none is absent.", json!({ "type": "object", "properties": {
@@ -1803,7 +1775,7 @@ impl Builder<'_> {
             }, "required": ["accessToken", "refreshToken", "expiresIn", "clientId", "user"] })))
             .errors(&[404]));
         self.paths.add("/auth/session", "delete", Op::new("Account", "auth.signOut", "Sign out", "Ends the SpacePress Identity session the request's access token belongs to. A cookie or application password signs out through WordPress instead, and is refused here.")
-            .rule(&Access::Role("authenticated".into()))
+            .rule(&Access::authenticated())
             .ok(200, envelope("True.", json!({ "type": "boolean" })))
             .errors(&[404]));
     }

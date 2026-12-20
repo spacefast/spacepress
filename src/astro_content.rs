@@ -23,6 +23,7 @@
 //! the kinds are then checked, compiled and synced by the code that handles every kind.
 
 use crate::diag::{self, Code, Diag, Result, Span};
+use crate::extract::{MAX_POST_TYPE_TABLE, RESERVED_COLLECTIONS, valid_ident};
 use oxc_allocator::Allocator;
 use oxc_ast::ast as a;
 use oxc_parser::Parser;
@@ -36,17 +37,12 @@ pub const CONFIG: &str = "src/content.config.ts";
 /// The module the collections are written into, as if it were under `sp/` (it never is on disk).
 pub const MODULE: &str = "sp/_astro_content.ts";
 
-/// One field of a collection, as the TypeScript expression of its SpacePress builder.
-struct Field {
-    name: String,
-    builder: String,
-}
-
 struct Collection {
     name: String,
     /// The sync pattern: `<base>/**/*.md`, a folder tree, so a file's path is its slug as in Astro.
     sync: String,
-    fields: Vec<Field>,
+    /// Each field, with the TypeScript expression of its SpacePress builder.
+    fields: Vec<Mapped>,
     /// The field the title option points at.
     title: String,
     /// `**/*.md`: a folder tree. `*.md`: the folder alone.
@@ -129,19 +125,6 @@ const RESERVED: &[(&str, &str)] = &[
     ("translationGroup", "SpacePress reserves it for translations"),
 ];
 
-/// Collection names SpacePress serves a route of its own under (extract.rs `RESERVED_COLLECTIONS`).
-const RESERVED_KINDS: &[&str] = &[
-    "media", "files", "globals", "actions", "me", "_schema", "auth", "services", "search", "cache",
-];
-/// WordPress post types are at most 20 characters, and SpacePress's are `sp_<name>`.
-const MAX_NAME: usize = 20 - "sp_".len();
-
-/// A name SpacePress can use as an identifier: a letter, then letters, digits and underscores.
-fn ident(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 struct Reader<'s> {
     source: &'s str,
     file: u32,
@@ -172,17 +155,8 @@ where
 fn read(source: &str, file: u32) -> Result<Vec<Collection>> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::ts()).parse();
-    if let Some(e) = parsed.diagnostics.errors().next() {
-        let at = e
-            .labels
-            .first()
-            .map(|l| Span {
-                file,
-                start: l.offset(),
-                end: l.offset() + l.len(),
-            })
-            .unwrap_or(Span { file, start: 0, end: 0 });
-        return Err(Diag::new(at, format!("syntax error: {}", e.message)).code(Code::Syntax));
+    if let Some(diag) = crate::loader::syntax_diags(file, &parsed).next() {
+        return Err(diag);
     }
     // Every top-level `const x = ...`, exported or not. Nothing else in the file is read: imports,
     // helpers and statements the collections don't use are Astro's.
@@ -251,12 +225,12 @@ fn read(source: &str, file: u32) -> Result<Vec<Collection>> {
         };
         let key = span(file, p.key.span());
         let physical = crate::schema::physical_name(&name);
-        if !ident(&name) || name.starts_with("__") {
+        if !valid_ident(&name) || name.starts_with("__") {
             return Err(Diag::new(key, format!("collection `{name}` can't be a SpacePress kind's name"))
                 .help("name it with letters, digits and underscores, starting with a letter: it is the kind's API name")
                 .code(Code::Schema));
         }
-        if RESERVED_KINDS.contains(&physical.as_str()) {
+        if RESERVED_COLLECTIONS.contains(&physical.as_str()) {
             return Err(
                 Diag::new(key, format!("collection `{name}` can't be a SpacePress kind's name"))
                     .help(format!(
@@ -265,9 +239,9 @@ fn read(source: &str, file: u32) -> Result<Vec<Collection>> {
                     .code(Code::Schema),
             );
         }
-        if physical.len() > MAX_NAME {
+        if physical.len() > MAX_POST_TYPE_TABLE {
             return Err(Diag::new(key, format!("collection `{name}` can't be a SpacePress kind's name"))
-                .help(format!("a kind is a WordPress post type `sp_{physical}`, at most 20 characters; use a name of at most {MAX_NAME}"))
+                .help(format!("a kind is a WordPress post type `sp_{physical}`, at most 20 characters; use a name of at most {MAX_POST_TYPE_TABLE}"))
                 .code(Code::Schema));
         }
         out.push(c);
@@ -318,16 +292,9 @@ impl<'s> Reader<'s> {
     /// The kind for one collection, or `None` for a collection whose files aren't SpacePress's (any
     /// loader other than `glob()`, such as `spLoader()` reading a SpacePress site, stays Astro's).
     fn define(&self, name: &str, value: &a::Expression<'_>) -> Result<Option<Collection>> {
-        let fail = |s: oxc_span::Span, what: &str, help: &str| {
-            Diag::new(
-                self.at(s),
-                format!("{what} in src/content.config.ts can't be read as a SpacePress kind"),
-            )
-            .help(help)
-            .code(Code::Schema)
-        };
         let Some((call, "defineCollection")) = called(value) else {
-            return Err(fail(
+            return Err(unsupported(
+                self.file,
                 value.span(),
                 "this collection",
                 "write it as `defineCollection({ loader: glob(...), schema: z.object({ ... }) })`",
@@ -339,7 +306,12 @@ impl<'s> Reader<'s> {
             .and_then(|e| e.as_expression())
             .map(|e| e.get_inner_expression())
         else {
-            return Err(fail(call.span, "this collection", "pass `defineCollection` one object"));
+            return Err(unsupported(
+                self.file,
+                call.span,
+                "this collection",
+                "pass `defineCollection` one object",
+            ));
         };
         let option = |name: &str| {
             options
@@ -348,7 +320,8 @@ impl<'s> Reader<'s> {
                 .rfind(|prop| prop.key().is_some_and(|key| key.is_specific_static_name(name)))
         };
         let Some(loader) = option("loader") else {
-            return Err(fail(
+            return Err(unsupported(
+                self.file,
                 call.span,
                 &format!("collection `{name}` without a loader"),
                 "add `loader: glob({ pattern: \"**/*.md\", base: \"./src/content/<name>\" })`",
@@ -359,7 +332,8 @@ impl<'s> Reader<'s> {
             return Ok(None);
         };
         if let a::Expression::Identifier(id) = loader.get_inner_expression() {
-            return Err(fail(
+            return Err(unsupported(
+                self.file,
                 id.span,
                 &format!("the loader `{}` of `{name}`", id.name),
                 "write the loader in place, `loader: glob({ pattern, base })`, so SpacePress can read which files it syncs",
@@ -370,14 +344,16 @@ impl<'s> Reader<'s> {
         }
         let (sync, nested) = self.glob(loader, name)?;
         let Some(schema) = option("schema") else {
-            return Err(fail(
+            return Err(unsupported(
+                self.file,
                 call.span,
                 &format!("collection `{name}` without a schema"),
                 "add `schema: z.object({ title: z.string() })`: SpacePress needs the fields to make a kind",
             ));
         };
         let schema = schema.as_property().ok_or_else(|| {
-            fail(
+            unsupported(
+                self.file,
                 schema.span(),
                 "a schema method",
                 "write the schema as `schema: z.object({ ... })`",
@@ -388,7 +364,8 @@ impl<'s> Reader<'s> {
             a::Expression::ArrowFunctionExpression(f) => match f.get_expression() {
                 Some(e) => e,
                 None => {
-                    return Err(fail(
+                    return Err(unsupported(
+                        self.file,
                         f.span,
                         "a schema function with a block body",
                         "return `z.object({ ... })` directly",
@@ -399,7 +376,7 @@ impl<'s> Reader<'s> {
         };
         let fields = self.object(schema)?;
         for f in &fields {
-            if !ident(&f.name) {
+            if !valid_ident(&f.name) {
                 return Err(Diag::new(
                     self.at(f.key),
                     format!("field `{}` of `{name}` can't be a SpacePress field", f.name),
@@ -421,7 +398,8 @@ impl<'s> Reader<'s> {
             .find(|t| fields.iter().any(|f| f.name == *t && f.text && f.required))
             .map(String::from)
             .ok_or_else(|| {
-                fail(
+                unsupported(
+                    self.file,
                     schema.span(),
                     &format!("collection `{name}` without a title"),
                     "add `title: z.string()` (or `name`): a SpacePress kind has a title, the post's title in WordPress",
@@ -430,13 +408,7 @@ impl<'s> Reader<'s> {
         Ok(Some(Collection {
             name: name.to_string(),
             sync,
-            fields: fields
-                .into_iter()
-                .map(|f| Field {
-                    name: f.name,
-                    builder: f.builder,
-                })
-                .collect(),
+            fields,
             title,
             nested,
         }))
@@ -663,6 +635,34 @@ impl<'s> Reader<'s> {
         }
     }
 
+    /// The string values `z.enum([...])` lists, refusing anything else with `refuse`.
+    fn enum_values(
+        &self,
+        args: &[a::Argument<'_>],
+        span: oxc_span::Span,
+        missing_help: &str,
+        refuse: &impl Fn(oxc_span::Span, String, &str) -> Diag,
+    ) -> Result<Vec<String>> {
+        let Some(a::Expression::ArrayExpression(arr)) = args
+            .first()
+            .and_then(|e| e.as_expression())
+            .map(|e| e.get_inner_expression())
+        else {
+            return Err(refuse(span, "`z.enum` without a list of values".into(), missing_help));
+        };
+        arr.elements
+            .iter()
+            .map(|el| match el.as_expression().map(|e| e.get_inner_expression()) {
+                Some(a::Expression::StringLiteral(s)) => Ok(utf8(self.file, s)?.to_string()),
+                _ => Err(refuse(
+                    el.span(),
+                    "an enum value that isn't a string".into(),
+                    "list the values as strings",
+                )),
+            })
+            .collect()
+    }
+
     fn field(&self, name: &str, value: &a::Expression<'_>) -> Result<Mapped> {
         let refuse = |s: oxc_span::Span, what: String, help: &str| {
             Diag::new(
@@ -689,31 +689,7 @@ impl<'s> Reader<'s> {
             // at the file, by the field's own check.
             "date" | "coerce.date" => ("__f.date()".to_string(), false),
             "enum" => {
-                let values = match args
-                    .first()
-                    .and_then(|e| e.as_expression())
-                    .map(|e| e.get_inner_expression())
-                {
-                    Some(a::Expression::ArrayExpression(arr)) => arr
-                        .elements
-                        .iter()
-                        .map(|el| match el.as_expression().map(|e| e.get_inner_expression()) {
-                            Some(a::Expression::StringLiteral(s)) => Ok(utf8(self.file, s)?.to_string()),
-                            _ => Err(refuse(
-                                el.span(),
-                                "an enum value that isn't a string".into(),
-                                "list the values as strings",
-                            )),
-                        })
-                        .collect::<Result<Vec<_>>>()?,
-                    _ => {
-                        return Err(refuse(
-                            base_span,
-                            "`z.enum` without a list of values".into(),
-                            "write `z.enum([\"a\", \"b\"])`",
-                        ));
-                    }
-                };
+                let values = self.enum_values(args, base_span, "write `z.enum([\"a\", \"b\"])`", &refuse)?;
                 if values.is_empty() {
                     return Err(refuse(base_span, "an empty `z.enum`".into(), "list at least one value"));
                 }
@@ -740,32 +716,11 @@ impl<'s> Reader<'s> {
                     "string" => ("__f.json<string[]>()".to_string(), false),
                     "number" => ("__f.json<number[]>()".to_string(), false),
                     "enum" => {
-                        let Some(a::Expression::ArrayExpression(arr)) = item_args
-                            .first()
-                            .and_then(|e| e.as_expression())
-                            .map(|e| e.get_inner_expression())
-                        else {
-                            return Err(refuse(
-                                item_span,
-                                "`z.enum` without a list of values".into(),
-                                "write `z.array(z.enum([\"a\", \"b\"]))`",
-                            ));
-                        };
-                        let mut values = Vec::new();
-                        for el in &arr.elements {
-                            match el.as_expression().map(|e| e.get_inner_expression()) {
-                                Some(a::Expression::StringLiteral(s)) => {
-                                    values.push(format!("{:?}", utf8(self.file, s)?))
-                                }
-                                _ => {
-                                    return Err(refuse(
-                                        el.span(),
-                                        "an enum value that isn't a string".into(),
-                                        "list the values as strings",
-                                    ));
-                                }
-                            }
-                        }
+                        let values: Vec<String> = self
+                            .enum_values(item_args, item_span, "write `z.array(z.enum([\"a\", \"b\"]))`", &refuse)?
+                            .iter()
+                            .map(|v| format!("{v:?}"))
+                            .collect();
                         (format!("__f.select([{}]).many()", values.join(", ")), false)
                     }
                     other => {
@@ -907,8 +862,8 @@ impl<'s> Reader<'s> {
             builder: out,
             text: text && !is_url && !is_email,
             required: !optional && default.is_none(),
-            span: oxc_span::Span::new(value.span().start, value.span().end),
-            key: oxc_span::Span::new(value.span().start, value.span().end),
+            span: value.span(),
+            key: value.span(),
         })
     }
 }

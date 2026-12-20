@@ -1,6 +1,37 @@
 //! Class dispatch uses the existing object handles; PHP's object model is not JavaScript's.
 use super::*;
 
+/// The class a member access goes through and whether it is static: an instance, or the class itself.
+fn class_receiver(ty: &Ty) -> Option<(usize, bool)> {
+    match ty.non_null() {
+        Ty::Instance(identity, _) => Some((identity.id, false)),
+        Ty::Class(id) => Some((id, true)),
+        _ => None,
+    }
+}
+
+/// The scope a class's members compile in: the class's own scope with `:class` naming it.
+pub(super) fn class_environment(class: &Rc<ClassValue>) -> Rc<Scope> {
+    marker_scope(&class.env, ":class", Value::Class(class.clone()))
+}
+
+/// A child of `parent` holding one constant: the `:class`, `:static` and `:constructing` markers
+/// the compiler reads back to learn which class body it is in.
+pub(super) fn marker_scope(parent: &Rc<Scope>, name: &str, value: Value) -> Rc<Scope> {
+    let scope = Scope::new(Some(parent.clone()), parent.module);
+    scope.vars.borrow_mut().insert(
+        name.into(),
+        Binding {
+            initialized: true,
+            value,
+            mutable: false,
+            module_level: false,
+            ann: None,
+        },
+    );
+    scope
+}
+
 #[derive(Clone)]
 pub(super) struct CompiledClass {
     _value: Rc<ClassValue>,
@@ -127,21 +158,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
         ))
     }
 
-    fn class_environment(&self, class: &Rc<ClassValue>) -> Rc<Scope> {
-        let env = Scope::new(Some(class.env.clone()), class.env.module);
-        env.vars.borrow_mut().insert(
-            ":class".into(),
-            Binding {
-                initialized: true,
-                value: Value::Class(class.clone()),
-                mutable: false,
-                module_level: false,
-                ann: None,
-            },
-        );
-        env
-    }
-
     pub(super) fn ensure_class(&mut self, class: &Rc<ClassValue>) -> Result<usize> {
         // Classes carry static state, so each plugin compiles its own copy: the id is interned
         // per (owner, class), never derived from the pointer's bits.
@@ -193,11 +209,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .partition(|(k, _)| k.starts_with('#'));
-        let static_data = if private_static_data.is_empty() {
-            Value::object(class.statics.clone())
-        } else {
-            Value::object(public_static_data)
-        };
+        let static_data = Value::object(public_static_data);
         let private_static_data = (!private_static_data.is_empty()).then(|| Value::object(private_static_data));
         let ancestors = match parent.map(|id| self.classes[&id].instance.clone()) {
             Some(Ty::Instance(identity, _)) => std::iter::once(identity.id).chain(identity.ancestors).collect(),
@@ -380,20 +392,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             );
         }
         self.classes.get_mut(&id).unwrap().accessors = accessors;
-        let env = self.class_environment(class);
+        let env = class_environment(class);
         // Helpers are shared across callers; class_access_guard rejects execution in access rules.
         let db_mode = super::DbMode::Full;
-        let constructing_env = Scope::new(Some(env.clone()), env.module);
-        constructing_env.vars.borrow_mut().insert(
-            ":constructing".into(),
-            Binding {
-                initialized: true,
-                value: Value::Bool(true),
-                mutable: false,
-                module_level: false,
-                ann: None,
-            },
-        );
+        let constructing_env = marker_scope(&env, ":constructing", Value::Bool(true));
         // Access rules may encounter a class compiled earlier by an action. Validate each use below too.
         let mut field_body = String::new();
         if c.fields
@@ -405,7 +407,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
         {
             field_body.push_str("\t$__sp_class->brand($__sp_this);\n");
         }
-        let receiver_ty = |instance: &Ty| if javascript { Ty::Dynamic } else { instance.clone() };
+        // What `this` is in a member's helper: checked dynamic in JavaScript, else the class or instance.
+        let receiver_ty = |is_static: bool| {
+            if javascript {
+                Ty::Dynamic
+            } else if is_static {
+                Ty::Class(id)
+            } else {
+                instance.clone()
+            }
+        };
         for field in c.fields.iter().filter(|f| !f.is_static) {
             let name = field.name();
             let value = match &field.init {
@@ -472,14 +483,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
             self.compile_function(
                 &closure,
                 &helper,
-                Some(std::iter::once(receiver_ty(&instance)).chain(params).collect()),
+                Some(std::iter::once(receiver_ty(false)).chain(params).collect()),
                 None,
                 db_mode,
             )?;
-            format!(
-                "\\Closure::fromCallable({})",
-                php_str(&format!("\\SpacePressApp\\{helper}"))
-            )
+            app_callable(&helper)
         } else {
             "null".into()
         };
@@ -493,13 +501,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 if accessor.setter { "set" } else { "get" },
                 accessor.name
             ));
-            let receiver = if javascript {
-                Ty::Dynamic
-            } else if accessor.is_static {
-                Ty::Class(id)
-            } else {
-                instance.clone()
-            };
+            let receiver = receiver_ty(accessor.is_static);
             let ty = self.classes[&id].accessors[&(accessor.is_static, accessor.name.clone())]
                 .ty
                 .clone();
@@ -530,10 +532,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     );
                 }
             }
-            let callable = format!(
-                "\\Closure::fromCallable({})",
-                php_str(&format!("\\SpacePressApp\\{helper}"))
-            );
+            let callable = app_callable(&helper);
             let slot = accessor_entries[accessor.is_static as usize]
                 .entry(accessor.name.clone())
                 .or_insert(("null".into(), "null".into()));
@@ -557,13 +556,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         for (member, is_static, f) in &c.methods {
             let (helper, signature) = self.classes[&id].methods[&(*is_static, member.clone())].clone();
             let Ty::Fn(params, _) = signature else { unreachable!() };
-            let receiver = if javascript {
-                Ty::Dynamic
-            } else if *is_static {
-                Ty::Class(id)
-            } else {
-                instance.clone()
-            };
+            let receiver = receiver_ty(*is_static);
             let closure = Rc::new(Closure::new(f.clone(), env.clone()));
             if f.is_async && !f.is_generator && !javascript {
                 self.async_lowering.needs_promise_wrapper.insert(helper.clone());
@@ -585,11 +578,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 .unwrap()
                 .methods
                 .insert((*is_static, member.clone()), (helper.clone(), Ty::Fn(params, ret)));
-            let entry = format!(
-                "{} => \\Closure::fromCallable({})",
-                php_str(member),
-                php_str(&format!("\\SpacePressApp\\{helper}"))
-            );
+            let entry = format!("{} => {}", php_str(member), app_callable(&helper));
             match (*is_static, member.starts_with('#')) {
                 (true, false) => static_methods.push(entry),
                 (false, false) => own_methods.push(entry),
@@ -630,11 +619,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 .collect::<Result<Vec<_>>>()?;
             self.compile_function(&closure, &helper, Some(params), None, db_mode)?;
             let key = self.symbol_php(key);
-            symbol_entries[method.is_static as usize].push(format!(
-                "[{}, \\Closure::fromCallable({})]",
-                key,
-                php_str(&format!("\\SpacePressApp\\{helper}"))
-            ));
+            symbol_entries[method.is_static as usize].push(format!("[{key}, {}]", app_callable(&helper)));
         }
         let mut prototype_symbols = Vec::new();
         for (key, value, enumerable, writable, configurable) in class.prototype_symbols.borrow().iter() {
@@ -662,26 +647,28 @@ impl<'a, 'p> Compiler<'a, 'p> {
             (None, None) => "null".into(),
         };
         let class_name = php_str(&c.name);
-        writeln!(self.output, "function {name}(): \\SpacePress\\JsClass {{\n\tstatic $class;\n\treturn $class ??= new \\SpacePress\\JsClass({parent_php}, {ctor}, \\Closure::fromCallable({}), [{}], [{}], {data}, [{}], [{}], {private_statics}, [{instance_accessors}], [{static_accessors}], symbolMethods: [{symbol_methods}], staticSymbolMethods: [{static_symbol_methods}], prototypeSymbols: [{prototype_symbols}], class_name: {class_name});\n}}\n", php_str(&format!("\\SpacePressApp\\{fields_name}")), own_methods.join(", "), static_methods.join(", "), private_methods.join(", "), static_private_methods.join(", ")).unwrap();
+        writeln!(self.output, "function {name}(): \\SpacePress\\JsClass {{\n\tstatic $class;\n\treturn $class ??= new \\SpacePress\\JsClass({parent_php}, {ctor}, {}, [{}], [{}], {data}, [{}], [{}], {private_statics}, [{instance_accessors}], [{static_accessors}], symbolMethods: [{symbol_methods}], staticSymbolMethods: [{static_symbol_methods}], prototypeSymbols: [{prototype_symbols}], class_name: {class_name});\n}}\n", app_callable(&fields_name), own_methods.join(", "), static_methods.join(", "), private_methods.join(", "), static_private_methods.join(", ")).unwrap();
         Ok(id)
     }
 
     pub(super) fn construct_class(&mut self, class: &Rc<ClassValue>, args: &[ArrEl], span: Span) -> Result<Out> {
         let id = self.ensure_class(class)?;
-        let info = self.classes[&id].clone();
+        let info = &self.classes[&id];
+        let name = info.name.clone();
         if info.javascript {
             self.class_access_guard(span)?;
             let argv = self.javascript_args(args)?;
             return Ok(Out::atom(
-                format!("\\SpacePressApp\\{}()->construct(...({argv})->a)", info.name),
+                format!("\\SpacePressApp\\{name}()->construct(...({argv})->a)"),
                 Ty::Dynamic,
             ));
         }
-        let arguments = self.checked_class_args(&info.constructor, args, span)?;
+        let (constructor, instance) = (info.constructor.clone(), info.instance.clone());
+        let arguments = self.checked_class_args(&constructor, args, span)?;
         self.class_access_guard(span)?;
         Ok(Out::atom(
-            format!("\\SpacePressApp\\{}()->construct({})", info.name, arguments.join(", ")),
-            info.instance,
+            format!("\\SpacePressApp\\{name}()->construct({})", arguments.join(", ")),
+            instance,
         ))
     }
 
@@ -730,12 +717,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if receiver.ty.is_nullable() {
             return err(span, "check the instance before reading its fields");
         }
-        let (id, is_static) = match receiver.ty.non_null() {
-            Ty::Instance(identity, _) => (identity.id, false),
-            Ty::Class(id) => (id, true),
-            _ => unreachable!(),
-        };
-        let info = self.classes[&id].clone();
+        let (id, is_static) = class_receiver(&receiver.ty).expect("class receiver");
+        let info = &self.classes[&id];
         if info.methods.contains_key(&(is_static, prop.into())) {
             return err_help(
                 span,
@@ -759,17 +742,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 accessor.ty.clone(),
             ));
         }
+        let statics = is_static.then(|| info.statics.clone());
         if !is_static && let Some(ty) = self.error_member(&receiver.ty, prop) {
             return Ok(Out::atom(
                 format!("\\SpacePress\\Js::dynamicGet({}, {})", receiver.php, php_str(prop)),
                 ty,
             ));
         }
-        let shape = if is_static {
-            info.statics
-        } else {
-            receiver.ty.non_null()
-        };
+        let shape = statics.unwrap_or_else(|| receiver.ty.non_null());
         let Some((ty, _)) = shape.field(prop) else {
             return Err(self.no_field(&shape, prop, span));
         };
@@ -791,20 +771,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "class method calls during construction are unsupported; call methods after new returns",
             );
         }
-        let (id, is_static) = match receiver.ty.non_null() {
-            Ty::Instance(identity, _) => (identity.id, false),
-            Ty::Class(id) => (id, true),
-            _ => unreachable!(),
-        };
+        let (id, is_static) = class_receiver(&receiver.ty).expect("class receiver");
         if receiver.ty.is_nullable() {
             return err(span, "check the instance before calling its method");
         }
-        let info = self.classes[&id].clone();
-        let Some((_, signature)) = info.methods.get(&(is_static, member.into())) else {
+        let Some((_, signature)) = self.classes[&id].methods.get(&(is_static, member.into())).cloned() else {
             let f = self.class_member(receiver, member, span)?;
             return self.call_value(f, args, span, span);
         };
-        let argv = self.checked_class_args(signature, args, span)?;
+        let argv = self.checked_class_args(&signature, args, span)?;
         self.class_access_guard(span)?;
         self.mark_suspends();
         let Ty::Fn(_, ret) = signature else { unreachable!() };
@@ -815,7 +790,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             argv.join(", "),
             if is_static { "true" } else { "false" }
         );
-        Ok(Out::atom(php, (**ret).clone()))
+        Ok(Out::atom(php, *ret))
     }
 
     pub(super) fn class_access_guard(&self, span: Span) -> Result<()> {
@@ -877,22 +852,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
             return err(span, "super requires a base class");
         };
         let base_id = self.ensure_class(base)?;
-        let info = self.classes[&base_id].clone();
+        let name = self.classes[&base_id].name.clone();
         if self.classes[&id].javascript {
             let argv = self.javascript_args(args)?;
             return Ok(Some(Out::atom(
-                format!(
-                    "\\SpacePressApp\\{}()->initialize({}, ({argv})->a)",
-                    info.name, receiver.php
-                ),
+                format!("\\SpacePressApp\\{name}()->initialize({}, ({argv})->a)", receiver.php),
                 Ty::Null,
             )));
         }
-        let argv = self.checked_class_args(&info.constructor, args, span)?;
+        let constructor = self.classes[&base_id].constructor.clone();
+        let argv = self.checked_class_args(&constructor, args, span)?;
         Ok(Some(Out::atom(
             format!(
-                "\\SpacePressApp\\{}()->initialize({}, [{}])",
-                info.name,
+                "\\SpacePressApp\\{name}()->initialize({}, [{}])",
                 receiver.php,
                 argv.join(", ")
             ),
@@ -958,41 +930,46 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     /// The innermost lexical class declaring `#name`, as its descriptor expression and value type.
     pub(super) fn private_member(&mut self, name: &str, span: Span) -> Result<(String, Ty)> {
-        self.private_owner(name, span).map(|(class, ty, _)| (class, ty))
+        self.private_owner(name, span).map(|(class, ty, _, _)| (class, ty))
     }
 
-    fn private_owner(&mut self, name: &str, span: Span) -> Result<(String, Ty, usize)> {
-        let mut scope = Some(self.fx().env.clone());
+    /// The innermost lexical class declaring `#name`, and whether it declares it as a method
+    /// (a field of the same name wins).
+    fn private_declarer(&self, name: &str) -> Option<(Rc<ClassValue>, bool)> {
+        let mut scope = self.fx.as_ref().map(|f| f.env.clone());
         while let Some(current) = scope {
             if let Some(Value::Class(class)) = current.vars.borrow().get(":class").map(|b| b.value.clone()) {
-                let declares = class
-                    .class
-                    .fields
-                    .iter()
-                    .any(|f| f.name().is_some_and(|field| field == name))
-                    || class.class.methods.iter().any(|(m, _, _)| m == name);
-                if declares {
-                    let id = self.ensure_class(&class)?;
-                    let info = &self.classes[&id];
-                    let ty = [false, true]
-                        .iter()
-                        .find_map(|s| info.privates.get(&(*s, name.to_string())).cloned())
-                        .unwrap_or(Ty::Dynamic);
-                    return Ok((format!("\\SpacePressApp\\{}()", info.name), ty, id));
+                let field = (class.class.fields.iter()).any(|f| f.name().is_some_and(|field| field == name));
+                let method = class.class.methods.iter().any(|(m, _, _)| m == name);
+                if field || method {
+                    return Some((class, !field));
                 }
             }
             scope = current.parent.clone();
         }
-        err(
-            span,
-            format!("private name `{name}` must be declared in an enclosing class"),
-        )
+        None
+    }
+
+    /// [`Self::private_member`], plus the class id and whether `#name` is a method.
+    fn private_owner(&mut self, name: &str, span: Span) -> Result<(String, Ty, usize, bool)> {
+        let Some((class, is_method)) = self.private_declarer(name) else {
+            return err(
+                span,
+                format!("private name `{name}` must be declared in an enclosing class"),
+            );
+        };
+        let id = self.ensure_class(&class)?;
+        let info = &self.classes[&id];
+        let ty = [false, true]
+            .iter()
+            .find_map(|s| info.privates.get(&(*s, name.to_string())).cloned())
+            .unwrap_or(Ty::Dynamic);
+        Ok((format!("\\SpacePressApp\\{}()", info.name), ty, id, is_method))
     }
 
     pub(super) fn private_read(&mut self, obj: &Expr, name: &str, optional: bool, span: Span) -> Result<Out> {
-        let (class, ty) = self.private_member(name, span)?;
+        let (class, ty, _, is_method) = self.private_owner(name, span)?;
         let receiver = self.private_receiver(obj)?;
-        let is_method = self.private_is_method(name);
         let read = |r: &str| {
             if is_method {
                 format!(
@@ -1004,13 +981,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
         };
         if optional {
-            let tmp = self.tmp_var();
             return Ok(Out::atom(
-                format!(
-                    "(\\SpacePress\\Js::isNullish({tmp} = {}) ? \\SpacePress\\JsUndefined::Value : {})",
-                    receiver.php,
-                    read(&tmp)
-                ),
+                self.nullish_guarded(&receiver.php, read),
                 Ty::union([ty, Ty::Undefined]),
             ));
         }
@@ -1026,27 +998,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
         self.finish_value(receiver, obj.span)
     }
 
-    fn private_is_method(&self, name: &str) -> bool {
-        let mut scope = self.fx.as_ref().map(|f| f.env.clone());
-        while let Some(current) = scope {
-            if let Some(Value::Class(class)) = current.vars.borrow().get(":class").map(|b| b.value.clone()) {
-                if class
-                    .class
-                    .fields
-                    .iter()
-                    .any(|f| f.name().is_some_and(|field| field == name))
-                {
-                    return false;
-                }
-                if class.class.methods.iter().any(|(m, _, _)| m == name) {
-                    return true;
-                }
-            }
-            scope = current.parent.clone();
-        }
-        false
-    }
-
     pub(super) fn private_call(
         &mut self,
         obj: &Expr,
@@ -1056,7 +1007,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         args: &[ArrEl],
         whole: Span,
     ) -> Result<Out> {
-        let (class, _, id) = self.private_owner(name, span)?;
+        let (class, _, id, _) = self.private_owner(name, span)?;
         self.mark_suspends();
         let javascript = self.classes[&id].javascript;
         if self.constructing_class() && !javascript {
@@ -1081,13 +1032,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         let call = |r: &str| format!("{class}->privateCall({r}, {}, {argv})", php_str(name));
         if optional {
-            let tmp = self.tmp_var();
             return Ok(Out::atom(
-                format!(
-                    "(\\SpacePress\\Js::isNullish({tmp} = {}) ? \\SpacePress\\JsUndefined::Value : {})",
-                    receiver.php,
-                    call(&tmp)
-                ),
+                self.nullish_guarded(&receiver.php, call),
                 Ty::union([ret, Ty::Undefined]),
             ));
         }
@@ -1114,7 +1060,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 .chain(class.class.accessors.iter().map(|a| (a.is_static, a.func.span)))
                 .chain(class.class.symbol_methods.iter().map(|m| (m.is_static, m.func.span)))
                 .any(|(s, f)| s && f == self.fx().function);
-        let info = self.classes[&id].clone();
+        let info = &self.classes[&id];
         let ty = match info.accessors.get(&(is_static, member.to_string())) {
             Some(accessor) if accessor.getter => accessor.ty.clone(),
             Some(_) => Ty::Undefined,
@@ -1174,10 +1120,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if let Some(ty) = self.error_member(receiver, prop) {
             return Ok(Some(ty));
         }
-        let (id, is_static) = match receiver.non_null() {
-            Ty::Instance(identity, _) => (identity.id, false),
-            Ty::Class(id) => (id, true),
-            _ => return Ok(None),
+        let Some((id, is_static)) = class_receiver(receiver) else {
+            return Ok(None);
         };
         let Some(accessor) = self.classes[&id].accessors.get(&(is_static, prop.to_string())) else {
             return Ok(None);

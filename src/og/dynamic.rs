@@ -16,13 +16,6 @@ struct FontInput {
     style: Option<String>,
 }
 
-struct LoadedFont {
-    family: Option<String>,
-    weight: Option<f32>,
-    style: Option<String>,
-    bytes: Vec<u8>,
-}
-
 #[derive(Deserialize)]
 struct Request {
     width: Option<u32>,
@@ -37,19 +30,12 @@ struct Request {
 
 /// Shared stdin/stdout protocol of the standalone and hosted binaries.
 pub fn render_image(input: impl Read, mut output: impl Write) -> Result<(), String> {
-    let mut bytes = Vec::new();
-    input
-        .take(MAX_INPUT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_INPUT {
-        return Err("image request exceeds 2 MiB".into());
-    }
+    let bytes = super::read_capped(input, MAX_INPUT)
+        .map_err(|e| e.to_string())?
+        .ok_or("image request exceeds 2 MiB")?;
     let req: Request = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let (width, height) = (req.width.unwrap_or(super::WIDTH), req.height.unwrap_or(super::HEIGHT));
-    if !(16..=2048).contains(&width) || !(16..=2048).contains(&height) {
-        return Err("image dimensions must be between 16 and 2048".into());
-    }
+    super::check_dimensions(width, height)?;
     let tree = match (req.node, req.html) {
         (Some(tree), None) => serde_json::from_value(tree).map_err(|e| e.to_string())?,
         (None, Some(html)) => markup(&html)?,
@@ -63,54 +49,41 @@ pub fn render_image(input: impl Read, mut output: impl Write) -> Result<(), Stri
             Ok((src, bytes))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let png = if req.fonts.is_empty() {
-        super::png(tree, width, height, images)?
-    } else {
-        if req.fonts.len() > crate::fonts::MAX_CARD_FACES {
-            return Err("too many font faces".into());
+    if req.fonts.len() > crate::fonts::MAX_CARD_FACES {
+        return Err("too many font faces".into());
+    }
+    let mut loaded: Vec<(FontInput, Vec<u8>)> = Vec::with_capacity(req.fonts.len());
+    let mut total = 0usize;
+    for font in req.fonts {
+        if let Some(weight) = font.weight
+            && (!weight.is_finite() || !(1.0..=1000.0).contains(&weight))
+        {
+            return Err("font weight must be between 1 and 1000".into());
         }
-        let mut loaded: Vec<LoadedFont> = Vec::with_capacity(req.fonts.len());
-        let mut total = 0usize;
-        for font in req.fonts {
-            if let Some(weight) = font.weight
-                && (!weight.is_finite() || !(1.0..=1000.0).contains(&weight))
-            {
-                return Err("font weight must be between 1 and 1000".into());
-            }
-            let file = std::fs::File::open(&font.path).map_err(|_| "font file unavailable".to_string())?;
-            let meta = file.metadata().map_err(|_| "font file unavailable".to_string())?;
-            if !meta.file_type().is_file() {
-                return Err("font path must be a regular file".into());
-            }
-            let remaining = crate::fonts::MAX_CARD_FONT_BYTES.saturating_sub(total);
-            let limit = remaining.min(crate::fonts::MAX_FONT_FILE_BYTES) as u64;
-            let mut buf = Vec::new();
-            file.take(limit + 1)
-                .read_to_end(&mut buf)
-                .map_err(|_| "font file unreadable".to_string())?;
-            if buf.is_empty() || buf.len() as u64 > limit {
-                return Err("font file exceeds size limit".into());
-            }
-            total += buf.len();
-            loaded.push(LoadedFont {
-                family: font.family,
-                weight: font.weight,
-                style: font.style,
-                bytes: buf,
-            });
+        let file = std::fs::File::open(&font.path).map_err(|_| "font file unavailable".to_string())?;
+        let meta = file.metadata().map_err(|_| "font file unavailable".to_string())?;
+        if !meta.file_type().is_file() {
+            return Err("font path must be a regular file".into());
         }
-        let custom: Vec<super::CustomFont<'_>> = loaded
-            .iter()
-            .map(|font| super::CustomFont {
-                family: font.family.as_deref(),
-                weight: font.weight,
-                style: font.style.as_deref(),
-                bytes: font.bytes.as_slice(),
-            })
-            .collect();
-        let fonts = super::fonts_with_custom(&custom)?;
-        super::png_with_fonts(tree, width, height, images, &fonts)?
-    };
+        let remaining = crate::fonts::MAX_CARD_FONT_BYTES.saturating_sub(total);
+        let limit = remaining.min(crate::fonts::MAX_FONT_FILE_BYTES) as u64;
+        let buf = super::read_capped(file, limit)
+            .map_err(|_| "font file unreadable".to_string())?
+            .filter(|buf| !buf.is_empty())
+            .ok_or("font file exceeds size limit")?;
+        total += buf.len();
+        loaded.push((font, buf));
+    }
+    let custom: Vec<super::CustomFont<'_>> = loaded
+        .iter()
+        .map(|(font, bytes)| super::CustomFont {
+            family: font.family.as_deref(),
+            weight: font.weight,
+            style: font.style.as_deref(),
+            bytes,
+        })
+        .collect();
+    let png = super::png_with_custom(tree, width, height, images, &custom)?;
     output.write_all(&png).map_err(|e| e.to_string())
 }
 
@@ -149,8 +122,7 @@ fn markup(html: &str) -> Result<Node, String> {
                         let src = attr(b"src").ok_or("missing image src")?;
                         parent.children.push(Node::image(src).with_style(super::css(&style)?));
                     }
-                    "div" | "section" | "main" | "header" | "footer" | "span" | "p" | "h1" | "h2" | "h3" | "h4"
-                    | "h5" | "h6" => {
+                    tag if super::CARD_ELEMENTS.contains(&tag) => {
                         stack.push(std::mem::replace(
                             &mut parent,
                             Element {

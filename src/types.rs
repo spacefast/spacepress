@@ -187,6 +187,17 @@ pub enum IntlKind {
 }
 
 impl IntlKind {
+    /// The kind `Intl.{name}` constructs.
+    pub fn from_name(name: &str) -> Option<IntlKind> {
+        Some(match name {
+            "DateTimeFormat" => IntlKind::DateTimeFormat,
+            "NumberFormat" => IntlKind::NumberFormat,
+            "Collator" => IntlKind::Collator,
+            "PluralRules" => IntlKind::PluralRules,
+            _ => return None,
+        })
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             IntlKind::DateTimeFormat => "DateTimeFormat",
@@ -276,6 +287,14 @@ impl Ty {
         match self {
             Ty::Union(items) => Ty::union(items.iter().filter(|t| t.bool_literal() != Some(value)).cloned()),
             t if t.bool_literal() == Some(value) => Ty::Never,
+            other => other.clone(),
+        }
+    }
+
+    /// The type without its `undefined` members: what an optional property holds once present.
+    pub fn without_undefined(&self) -> Ty {
+        match self {
+            Ty::Union(items) => Ty::union(items.iter().filter(|t| **t != Ty::Undefined).cloned()),
             other => other.clone(),
         }
     }
@@ -686,32 +705,29 @@ thread_local! {
     pub static JSON_TYPES: std::cell::RefCell<std::collections::HashMap<usize, JsonType>> = Default::default();
 }
 
-pub fn json_ty(c: &Column) -> Ty {
+/// A JSON column's resolved type: its inferred one, else `pick` of its resolved domain.
+fn json_lookup(c: &Column, pick: fn(&JsonType) -> &Ty) -> Ty {
     if let Some(t) = &c.inferred {
         return t.clone();
     }
     JSON_TYPES.with(|m| {
         m.borrow()
             .get(&(c as *const Column as usize))
-            .map(|t| t.runtime.clone())
+            .map(|t| pick(t).clone())
             .unwrap_or(Ty::Unknown)
     })
+}
+
+pub fn json_ty(c: &Column) -> Ty {
+    json_lookup(c, |t| &t.runtime)
 }
 
 pub fn json_authored_ty(c: &Column) -> Ty {
-    if let Some(t) = &c.inferred {
-        return t.clone();
-    }
-    JSON_TYPES.with(|m| {
-        m.borrow()
-            .get(&(c as *const Column as usize))
-            .map(|t| t.authored.clone())
-            .unwrap_or(Ty::Unknown)
-    })
+    json_lookup(c, |t| &t.authored)
 }
 
 /// The type of a collection's primary key: row ids in `translations` and `translationOf` (§7.3).
-fn pk_ty(c: &Collection) -> Ty {
+pub(crate) fn pk_ty(c: &Collection) -> Ty {
     c.primary_key().map(|p| col_base(p, &json_ty, false)).unwrap_or(Ty::Num)
 }
 
@@ -844,8 +860,8 @@ pub fn authored_model(c: &Collection, insert: bool) -> Ty {
     if !insert || !c.localized {
         return Ty::Obj(fresh);
     }
+    let mut translation = fresh.clone();
     fresh.insert("translationOf".into(), (Ty::Undefined, true));
-    let mut translation = fields();
     for col in c
         .columns
         .values()
@@ -942,11 +958,10 @@ pub fn query_page(row: Ty) -> Ty {
     obj(&[("rows", Ty::Array(Box::new(row))), ("cursor", Ty::Str.nullable())])
 }
 
-pub fn obj_pub(fields: &[(&str, Ty)]) -> Ty {
-    obj(fields)
-}
+pub use mutation_ctx as hook_ctx;
+pub use obj as obj_pub;
 
-fn obj(fields: &[(&str, Ty)]) -> Ty {
+pub fn obj(fields: &[(&str, Ty)]) -> Ty {
     Ty::Obj(
         fields
             .iter()
@@ -1054,14 +1069,9 @@ pub fn hook_after_ctx(row: Ty, previous: Option<Ty>) -> Ty {
 
 /// `HookCtx<T>` alias for helpers that accept a hook/action context.
 pub fn hook_ctx_with(data: Ty) -> Ty {
-    let Ty::Obj(mut f) = hook_ctx() else { unreachable!() };
+    let Ty::Obj(mut f) = mutation_ctx() else { unreachable!() };
     f.insert("data".into(), (data, true));
     Ty::Obj(f)
-}
-
-/// `ctx` base shape for helpers.
-pub fn hook_ctx() -> Ty {
-    mutation_ctx()
 }
 
 /// A route handler's first argument: the request as received, the body as raw text.

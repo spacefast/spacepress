@@ -40,24 +40,27 @@ pub fn round(x: f64) -> f64 {
     if x - floor < 0.5 { floor } else { floor + 1.0 }
 }
 
+/// A logarithm with ECMAScript's edge cases for negative, zero, one and infinite inputs.
+fn log_with(x: f64, f: fn(f64) -> f64) -> f64 {
+    if x < 0.0 {
+        f64::NAN
+    } else if x == 0.0 {
+        f64::NEG_INFINITY
+    } else if x == 1.0 {
+        0.0
+    } else if x == f64::INFINITY {
+        f64::INFINITY
+    } else {
+        f(x)
+    }
+}
+
 pub fn transcendental(method: &str, x: f64) -> Option<f64> {
     if x.is_nan() {
         return Some(f64::NAN);
     }
     Some(match method {
-        "log" => {
-            if x < 0.0 {
-                f64::NAN
-            } else if x == 0.0 {
-                f64::NEG_INFINITY
-            } else if x == 1.0 {
-                0.0
-            } else if x == f64::INFINITY {
-                f64::INFINITY
-            } else {
-                x.ln()
-            }
-        }
+        "log" => log_with(x, f64::ln),
         "exp" => {
             if x == 0.0 {
                 1.0
@@ -69,32 +72,8 @@ pub fn transcendental(method: &str, x: f64) -> Option<f64> {
                 x.exp()
             }
         }
-        "log2" => {
-            if x < 0.0 {
-                f64::NAN
-            } else if x == 0.0 {
-                f64::NEG_INFINITY
-            } else if x == 1.0 {
-                0.0
-            } else if x == f64::INFINITY {
-                f64::INFINITY
-            } else {
-                x.log2()
-            }
-        }
-        "log10" => {
-            if x < 0.0 {
-                f64::NAN
-            } else if x == 0.0 {
-                f64::NEG_INFINITY
-            } else if x == 1.0 {
-                0.0
-            } else if x == f64::INFINITY {
-                f64::INFINITY
-            } else {
-                x.log10()
-            }
-        }
+        "log2" => log_with(x, f64::log2),
+        "log10" => log_with(x, f64::log10),
         "log1p" => {
             if x < -1.0 {
                 f64::NAN
@@ -375,6 +354,12 @@ pub fn js_number_to_string(x: f64) -> String {
     ryu_js::Buffer::new().format(x).to_owned()
 }
 
+/// `x` as an integer when it is whole and below 2^53 in magnitude: the bound JSON Schema and
+/// `schema.php` print as integers.
+pub fn exact_int(x: f64) -> Option<i64> {
+    (x.fract() == 0.0 && x.abs() < 9.007_199_254_740_992e15).then_some(x as i64)
+}
+
 /// True when `x` is an integer PHP can hold exactly and JS prints without exponent.
 pub fn is_safe_int(x: f64) -> bool {
     x.fract() == 0.0 && x.abs() <= 9_007_199_254_740_991.0 && !(x == 0.0 && x.is_sign_negative())
@@ -435,14 +420,14 @@ pub fn parse_int(s: &str, mut radix: i32) -> Option<f64> {
     }
 }
 
-/// Arbitrary-precision signed integer for build-time JavaScript `BigInt` evaluation.
-/// Stored in sign-magnitude form with little-endian base-2^32 limbs (`zero` always has `neg = false`, `limbs = []`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BigIntDivError {
     DivisionByZero,
     WorkLimitExceeded,
 }
 
+/// Arbitrary-precision signed integer for build-time JavaScript `BigInt` evaluation.
+/// Stored in sign-magnitude form with little-endian base-2^32 limbs (`zero` always has `neg = false`, `limbs = []`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JsBigInt {
     neg: bool,
@@ -543,6 +528,13 @@ impl JsBigInt {
         self.neg && !self.limbs.is_empty()
     }
 
+    /// A value from its sign and limbs, with trailing zero limbs dropped.
+    fn from_parts(neg: bool, limbs: Vec<u32>) -> Self {
+        let mut out = Self { neg, limbs };
+        out.normalize();
+        out
+    }
+
     fn normalize(&mut self) {
         while self.limbs.last() == Some(&0) {
             self.limbs.pop();
@@ -573,9 +565,7 @@ impl JsBigInt {
             q[i] = (cur / div as u64) as u32;
             rem = cur % div as u64;
         }
-        let mut out = Self { neg: false, limbs: q };
-        out.normalize();
-        (out, rem as u32)
+        (Self::from_parts(false, q), rem as u32)
     }
 
     pub fn to_radix(&self, radix: u32) -> String {
@@ -680,31 +670,12 @@ impl JsBigInt {
 
     pub fn add(&self, other: &Self) -> Self {
         if self.neg == other.neg {
-            let mut out = Self {
-                neg: self.neg,
-                limbs: Self::add_mag(&self.limbs, &other.limbs),
-            };
-            out.normalize();
-            out
+            Self::from_parts(self.neg, Self::add_mag(&self.limbs, &other.limbs))
         } else {
             match Self::cmp_mag(&self.limbs, &other.limbs) {
                 std::cmp::Ordering::Equal => Self::zero(),
-                std::cmp::Ordering::Greater => {
-                    let mut out = Self {
-                        neg: self.neg,
-                        limbs: Self::sub_mag(&self.limbs, &other.limbs),
-                    };
-                    out.normalize();
-                    out
-                }
-                std::cmp::Ordering::Less => {
-                    let mut out = Self {
-                        neg: other.neg,
-                        limbs: Self::sub_mag(&other.limbs, &self.limbs),
-                    };
-                    out.normalize();
-                    out
-                }
+                std::cmp::Ordering::Greater => Self::from_parts(self.neg, Self::sub_mag(&self.limbs, &other.limbs)),
+                std::cmp::Ordering::Less => Self::from_parts(other.neg, Self::sub_mag(&other.limbs, &self.limbs)),
             }
         }
     }
@@ -727,12 +698,7 @@ impl JsBigInt {
             }
             out[i + other.limbs.len()] = carry as u32;
         }
-        let mut res = Self {
-            neg: self.neg != other.neg,
-            limbs: out,
-        };
-        res.normalize();
-        res
+        Self::from_parts(self.neg != other.neg, out)
     }
 
     fn bit_len_mag(limbs: &[u32]) -> usize {
@@ -761,12 +727,7 @@ impl JsBigInt {
         if carry > 0 {
             out[word_shift + self.limbs.len()] = carry;
         }
-        let mut res = Self {
-            neg: self.neg,
-            limbs: out,
-        };
-        res.normalize();
-        res
+        Self::from_parts(self.neg, out)
     }
 
     fn shr_mag(&self, bits: usize) -> Self {
@@ -786,12 +747,7 @@ impl JsBigInt {
             };
             *slot = (lo >> bit_shift) | hi;
         }
-        let mut res = Self {
-            neg: self.neg,
-            limbs: out,
-        };
-        res.normalize();
-        res
+        Self::from_parts(self.neg, out)
     }
 
     pub fn div_rem(&self, other: &Self) -> Result<(Self, Self), BigIntDivError> {
@@ -811,16 +767,9 @@ impl JsBigInt {
         let n = v.len();
 
         let (q_limbs, r_limbs) = if n == 1 {
-            let d = v[0] as u64;
-            let mut q = vec![0u32; u.len()];
-            let mut rem = 0u64;
-            for i in (0..u.len()).rev() {
-                let cur = (rem << 32) | (u[i] as u64);
-                q[i] = (cur / d) as u32;
-                rem = cur % d;
-            }
-            let r = if rem == 0 { Vec::new() } else { vec![rem as u32] };
-            (q, r)
+            // `div_rem_small` divides the magnitude only; the signs are applied below.
+            let (q, rem) = self.div_rem_small(v[0]);
+            (q.limbs, if rem == 0 { Vec::new() } else { vec![rem] })
         } else {
             let m = u.len() - n;
             if (m + 1).saturating_mul(n) > MAX_DIV_LIMB_OPS {
@@ -896,17 +845,10 @@ impl JsBigInt {
             (q, r)
         };
 
-        let mut q = Self {
-            neg: self.neg != other.neg,
-            limbs: q_limbs,
-        };
-        q.normalize();
-        let mut r = Self {
-            neg: self.neg,
-            limbs: r_limbs,
-        };
-        r.normalize();
-        Ok((q, r))
+        Ok((
+            Self::from_parts(self.neg != other.neg, q_limbs),
+            Self::from_parts(self.neg, r_limbs),
+        ))
     }
 
     pub fn pow(&self, exp: &Self) -> Option<Self> {
@@ -970,12 +912,7 @@ impl JsBigInt {
 
     fn from_twos_complement(mut words: Vec<u32>, neg: bool) -> Self {
         if !neg {
-            let mut out = Self {
-                neg: false,
-                limbs: words,
-            };
-            out.normalize();
-            return out;
+            return Self::from_parts(false, words);
         }
         let mut carry = 1u64;
         for w in &mut words {
@@ -983,36 +920,28 @@ impl JsBigInt {
             *w = (sum & 0xFFFF_FFFF) as u32;
             carry = sum >> 32;
         }
-        let mut out = Self {
-            neg: true,
-            limbs: words,
-        };
-        out.normalize();
-        out
+        Self::from_parts(true, words)
+    }
+
+    /// Applies `op` limb by limb to both operands in two's complement; `neg` is the result's sign.
+    fn bitwise(&self, other: &Self, op: fn(u32, u32) -> u32, neg: bool) -> Self {
+        let len = self.limbs.len().max(other.limbs.len()) + 1;
+        let a = self.to_twos_complement(len);
+        let b = other.to_twos_complement(len);
+        let res = a.iter().zip(&b).map(|(&x, &y)| op(x, y)).collect();
+        Self::from_twos_complement(res, neg)
     }
 
     pub fn bit_and(&self, other: &Self) -> Self {
-        let len = self.limbs.len().max(other.limbs.len()) + 1;
-        let a = self.to_twos_complement(len);
-        let b = other.to_twos_complement(len);
-        let res = a.iter().zip(&b).map(|(x, y)| x & y).collect();
-        Self::from_twos_complement(res, self.neg && other.neg)
+        self.bitwise(other, |x, y| x & y, self.neg && other.neg)
     }
 
     pub fn bit_or(&self, other: &Self) -> Self {
-        let len = self.limbs.len().max(other.limbs.len()) + 1;
-        let a = self.to_twos_complement(len);
-        let b = other.to_twos_complement(len);
-        let res = a.iter().zip(&b).map(|(x, y)| x | y).collect();
-        Self::from_twos_complement(res, self.neg || other.neg)
+        self.bitwise(other, |x, y| x | y, self.neg || other.neg)
     }
 
     pub fn bit_xor(&self, other: &Self) -> Self {
-        let len = self.limbs.len().max(other.limbs.len()) + 1;
-        let a = self.to_twos_complement(len);
-        let b = other.to_twos_complement(len);
-        let res = a.iter().zip(&b).map(|(x, y)| x ^ y).collect();
-        Self::from_twos_complement(res, self.neg ^ other.neg)
+        self.bitwise(other, |x, y| x ^ y, self.neg ^ other.neg)
     }
 
     pub fn shl(&self, rhs: &Self) -> Option<Self> {
@@ -1055,9 +984,7 @@ impl JsBigInt {
         if rem != 0 {
             tc[words - 1] &= (1u32 << rem) - 1;
         }
-        let mut out = Self { neg: false, limbs: tc };
-        out.normalize();
-        Some(out)
+        Some(Self::from_parts(false, tc))
     }
 
     pub fn as_int_n(bits: usize, val: &Self) -> Option<Self> {
@@ -1102,9 +1029,55 @@ impl std::fmt::Display for JsBigInt {
     }
 }
 
+/// Unix epoch seconds as UTC `(year, month, day, hour, minute, second)`, by Howard Hinnant's
+/// civil-from-days algorithm.
+pub(crate) fn civil_from_epoch(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = (rem / 3600) as u32;
+    let minute = ((rem % 3600) / 60) as u32;
+    let second = (rem % 60) as u32;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m as u32, d as u32, hour, minute, second)
+}
+
+/// Days since the Unix epoch of a proleptic Gregorian date (Howard Hinnant's days-from-civil).
+pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let m = month as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + (doe as i64) - 719_468
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seconds_become_calendar_dates() {
+        assert_eq!(civil_from_epoch(0), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(civil_from_epoch(951_782_399), (2000, 2, 28, 23, 59, 59));
+        assert_eq!(civil_from_epoch(951_782_400), (2000, 2, 29, 0, 0, 0));
+        assert_eq!(civil_from_epoch(1_709_251_199), (2024, 2, 29, 23, 59, 59));
+        assert_eq!(civil_from_epoch(1_709_251_200), (2024, 3, 1, 0, 0, 0));
+        assert_eq!(civil_from_epoch(4_102_444_800), (2100, 1, 1, 0, 0, 0));
+        for secs in [0, 951_782_400, 1_709_251_200, 4_102_444_800] {
+            let (y, m, d, ..) = civil_from_epoch(secs);
+            assert_eq!(days_from_civil(y, m, d) * 86_400, secs as i64);
+        }
+    }
 
     #[test]
     fn matches_javascript() {

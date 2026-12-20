@@ -29,7 +29,6 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitCode, Stdio};
 use std::sync::LazyLock;
-use std::time::Duration;
 
 /// The patterns the export runs over every page, compiled once.
 fn pattern(source: &str) -> regex::Regex {
@@ -87,7 +86,7 @@ fn parse(args: &[String]) -> Result<Flags, String> {
         match a.as_str() {
             "--out" => flags.out = Some(PathBuf::from(value("--out")?)),
             "--subset-fonts" => flags.subset_fonts = true,
-            "--site" => flags.site = Some(value("--site")?),
+            "--site" => flags.site = Some(value("--site")?.trim_end_matches('/').to_string()),
             "--base" => {
                 let base = value("--base")?;
                 let trimmed = base.trim_matches('/');
@@ -166,7 +165,7 @@ fn run(flags: Flags) -> Result<(), String> {
     // The build the pages render from. Local: this checkout's, written as `spacepress build` writes it.
     let (site, credential, _local) = match &flags.site {
         Some(site) => {
-            let site = site.trim_end_matches('/').to_string();
+            let site = site.clone();
             let credential = super::remote::require(&site)
                 .map_err(|e| format!("{e}\n{USAGE}\n{}", super::remote::SIGN_IN))?
                 .credential;
@@ -317,6 +316,8 @@ fn has_style_policy(headers: &BTreeMap<String, String>) -> bool {
 struct Page {
     path: String,
     html: String,
+    /// The page asks robots not to index it: it stays out of the sitemap and llms.txt.
+    noindex: bool,
     has_style_policy: bool,
     markdown: Option<String>,
 }
@@ -368,14 +369,8 @@ impl<'a> Export<'a> {
                 "{site} says its pages are at {home}, another origin; export from the site's own address"
             ));
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(120)))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .build()
-            .into();
         Ok(Export {
-            agent,
+            agent: crate::sync::client::agent(120),
             origin,
             home: home.path().trim_end_matches('/').to_string(),
             flags,
@@ -462,9 +457,11 @@ impl<'a> Export<'a> {
                 }
                 None => None,
             };
+            let html = String::from_utf8_lossy(&body).into_owned();
             pages.push(Page {
                 path,
-                html: String::from_utf8_lossy(&body).into_owned(),
+                noindex: robots_noindex(&html),
+                html,
                 has_style_policy: has_style_policy(&headers),
                 markdown,
             });
@@ -724,7 +721,7 @@ impl<'a> Export<'a> {
             let whole = m.get(0).expect("match");
             let name = m[1].to_ascii_lowercase();
             let value = m.get(3).or(m.get(4)).expect("value").as_str();
-            let decoded = value.replace("&#038;", "&").replace("&amp;", "&");
+            let decoded = unescape_amp(value);
             out.push_str(&html[last..whole.start()]);
             last = whole.end();
             let quote = if m.get(3).is_some() { '"' } else { '\'' };
@@ -745,8 +742,7 @@ impl<'a> Export<'a> {
                     out.push_str(whole.as_str());
                     continue;
                 }
-                record_asset(assets, path, suffix);
-                format!("{}{path}{}", self.flags.base, version_suffix(suffix))
+                self.asset_url(assets, path, suffix)
             } else {
                 let target = path.trim_end_matches('/');
                 let target = if target.is_empty() { "/" } else { target };
@@ -767,12 +763,7 @@ impl<'a> Export<'a> {
                             .iter()
                             .any(|h| target == *h || target.starts_with(&format!("{h}/")))
                     {
-                        out.push_str(&format!(
-                            "{}={quote}{}{}{suffix}{quote}",
-                            &m[1],
-                            site.trim_end_matches('/'),
-                            target
-                        ));
+                        out.push_str(&format!("{}={quote}{site}{target}{suffix}{quote}", &m[1]));
                         continue;
                     }
                     refusals.push(format!(
@@ -800,14 +791,13 @@ impl<'a> Export<'a> {
                     .map(|candidate| {
                         let candidate = candidate.trim();
                         let (url, descriptor) = candidate.split_once(char::is_whitespace).unwrap_or((candidate, ""));
-                        match self.local_path(&url.replace("&#038;", "&").replace("&amp;", "&")) {
+                        match self.local_path(&unescape_amp(url)) {
                             Some(local) => {
                                 let (path, suffix) = split_suffix(&local);
                                 let url = if managed_image(path) {
                                     self.image_url(assets, path, suffix)
                                 } else {
-                                    record_asset(assets, path, suffix);
-                                    format!("{}{path}{}", self.flags.base, version_suffix(suffix))
+                                    self.asset_url(assets, path, suffix)
                                 };
                                 format!("{} {descriptor}", url.replace('&', "&amp;"))
                                     .trim_end()
@@ -820,6 +810,13 @@ impl<'a> Export<'a> {
                 format!("{}={quote}{}{quote}", &c[1], candidates.join(", "))
             })
             .into_owned()
+    }
+
+    /// A plain file of the export, recorded for fetching: its URL under `--base`, with the kept
+    /// version suffix.
+    fn asset_url(&self, assets: &mut Assets, path: &str, suffix: &str) -> String {
+        record_asset(assets, path, suffix);
+        format!("{}{path}{}", self.flags.base, version_suffix(suffix))
     }
 
     /// Fetch the live URL including its query. Only the exported URL gets the file extension and fragment.
@@ -848,13 +845,7 @@ impl<'a> Export<'a> {
             let Some(m) = content.captures(tag) else {
                 return tag.to_string();
             };
-            let value = m
-                .get(2)
-                .or(m.get(3))
-                .expect("value")
-                .as_str()
-                .replace("&#038;", "&")
-                .replace("&amp;", "&");
+            let value = unescape_amp(m.get(2).or(m.get(3)).expect("value").as_str());
             match (self.local_path(&value), &self.flags.site_url) {
                 (Some(local), Some(site)) => {
                     let target = if c[1].to_ascii_lowercase().contains(":image") {
@@ -896,8 +887,7 @@ impl<'a> Export<'a> {
                     for value in imports.values_mut() {
                         if let Some(local) = value.as_str().and_then(|u| self.local_path(u)) {
                             let (path, suffix) = split_suffix(&local);
-                            record_asset(assets, path, suffix);
-                            *value = Value::String(format!("{}{path}{}", self.flags.base, version_suffix(suffix)));
+                            *value = Value::String(self.asset_url(assets, path, suffix));
                         }
                     }
                 }
@@ -935,7 +925,7 @@ impl<'a> Export<'a> {
                 && let (Some(site), Some(root)) = (&self.flags.site, data.get("root").and_then(Value::as_str))
                 && let Some(local) = self.local_path(root)
             {
-                data["root"] = Value::String(format!("{}{local}", site.trim_end_matches('/')));
+                data["root"] = Value::String(format!("{site}{local}"));
                 changed = true;
             }
             if let Some(namespaces) = data.get_mut("config").and_then(Value::as_object_mut) {
@@ -952,7 +942,7 @@ impl<'a> Export<'a> {
                             Some(site) => {
                                 // Absolute on the hosted site, which answers it cross-origin (the API's CORS).
                                 if let Some(local) = url.as_str().and_then(|u| self.local_path(u)) {
-                                    *url = Value::String(format!("{}{}", site.trim_end_matches('/'), local));
+                                    *url = Value::String(format!("{site}{local}"));
                                     changed = true;
                                 }
                             }
@@ -1116,7 +1106,7 @@ impl<'a> Export<'a> {
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
         );
         for page in pages {
-            if robots_noindex(&page.html) {
+            if page.noindex {
                 continue;
             }
             out.push_str(&format!(
@@ -1133,10 +1123,7 @@ impl<'a> Export<'a> {
             "# {}\n\nEvery page has a Markdown version at its URL plus `.md`.\n\n## Pages\n\n",
             self.name
         );
-        for page in pages
-            .iter()
-            .filter(|p| p.markdown.is_some() && !robots_noindex(&p.html))
-        {
+        for page in pages.iter().filter(|p| p.markdown.is_some() && !p.noindex) {
             let title = page
                 .markdown
                 .as_deref()
@@ -1163,6 +1150,11 @@ fn robots_noindex(html: &str) -> bool {
 
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// An attribute value's `&amp;` and `&#038;` as `&`: how WordPress escapes a URL's query.
+fn unescape_amp(value: &str) -> String {
+    value.replace("&#038;", "&").replace("&amp;", "&")
 }
 
 /// `/a/b?x#y` → (`/a/b`, `?x#y`).
@@ -1318,7 +1310,7 @@ fn output_dir(project: &Path, layout: &crate::layout::Layout, out: Option<&Path>
                 .filter(|n| *n != "." && *n != "..")
                 .ok_or("--out names a folder, like dist/static")?
                 .to_owned();
-            let parent = normalize_path(absolute.parent().ok_or("--out needs a parent folder")?);
+            let parent = crate::loader::normalize_path(absolute.parent().ok_or("--out needs a parent folder")?);
             let parent = parent.canonicalize().unwrap_or(parent);
             parent.join(name)
         }
@@ -1354,21 +1346,6 @@ fn output_dir(project: &Path, layout: &crate::layout::Layout, out: Option<&Path>
     Ok(out)
 }
 
-/// `a/./b/../c` without touching the disk (the folder may not exist yet).
-fn normalize_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 /// JSON safe inside a `<script>` element, as WordPress writes it (`JSON_HEX_TAG | JSON_HEX_AMP`):
 /// editor text in state can never close the element.
 fn script_json(value: &Value) -> String {
@@ -1382,6 +1359,7 @@ fn script_json(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn page_paths_map_to_the_files_static_hosts_serve() {

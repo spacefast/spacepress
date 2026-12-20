@@ -17,9 +17,9 @@
 //! fetched. Text in comments, `<script>`, `<style>`, `<template>`, `<noscript>`, `<textarea>`,
 //! `<pre>` and `<code>` isn't markup a visitor follows and is left alone.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::LazyLock;
-use std::time::Duration;
 use url::Url;
 
 /// Pages read per run, and distinct URLs judged: a larger site is reported as truncated.
@@ -68,14 +68,7 @@ pub struct Http(ureq::Agent);
 
 impl Http {
     pub fn new() -> Self {
-        Http(
-            ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(30)))
-                .max_redirects(0)
-                .http_status_as_error(false)
-                .build()
-                .into(),
-        )
+        Http(crate::sync::client::agent(30))
     }
 
     fn request(&self, url: &Url, head: bool) -> Result<Answer, String> {
@@ -141,15 +134,16 @@ static ATTR: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r#"(?is)([^\s"'=<>/`]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?"#)
         .expect("attribute pattern")
 });
+static COMMENT: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?s)<!--.*?-->").expect("comment pattern"));
 static QUIET: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
-    let mut out = vec![regex::Regex::new(r"(?s)<!--.*?-->").expect("comment pattern")];
     // Each element's name must end where the name does (`<code>`, not `<code-tabs>`).
-    for element in ["script", "style", "template", "noscript", "textarea", "code", "pre"] {
-        out.push(
-            regex::Regex::new(&format!(r"(?is)<{element}(?:[\s/][^>]*)?>.*?</{element}\s*>")).expect("quiet pattern"),
-        );
-    }
-    out
+    ["script", "style", "template", "noscript", "textarea", "code", "pre"]
+        .iter()
+        .map(|element| {
+            regex::Regex::new(&format!(r"(?is)<{element}(?:[\s/][^>]*)?>.*?</{element}\s*>")).expect("quiet pattern")
+        })
+        .collect()
 });
 static LOC: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"<loc>\s*([^<\s]+)\s*</loc>").expect("loc pattern"));
@@ -172,19 +166,17 @@ impl Tag {
 /// `keep` keeps the start tags of those elements (a `<script src>` is a link; a `<pre id>` an
 /// anchor) while dropping what they hold.
 fn tags(html: &str) -> Vec<Tag> {
-    let mut text = html.to_string();
-    for (i, quiet) in QUIET.iter().enumerate() {
-        text = quiet
-            .replace_all(&text, |c: &regex::Captures| {
-                if i == 0 {
-                    return String::new();
-                }
-                // Keep the element's own start tag: its `src` or `id` counts.
-                let whole = &c[0];
-                let end = whole.find('>').map_or(whole.len(), |e| e + 1);
-                whole[..end].to_string()
-            })
-            .into_owned();
+    // A pattern that matches nothing borrows the text, so it is copied only when it changes.
+    let mut text = COMMENT.replace_all(html, "");
+    for quiet in QUIET.iter() {
+        if let Cow::Owned(changed) = quiet.replace_all(&text, |c: &regex::Captures| {
+            // Keep the element's own start tag: its `src` or `id` counts.
+            let whole = &c[0];
+            let end = whole.find('>').map_or(whole.len(), |e| e + 1);
+            whole[..end].to_string()
+        }) {
+            text = Cow::Owned(changed);
+        }
     }
     TAG.captures_iter(&text)
         .map(|t| Tag {
@@ -273,6 +265,9 @@ fn anchors(tags: &[Tag]) -> BTreeSet<String> {
 
 /// The character references attribute values carry in practice.
 fn decode(value: &str) -> String {
+    if !value.contains('&') {
+        return value.to_string();
+    }
     value
         .replace("&amp;", "&")
         .replace("&#038;", "&")
@@ -289,7 +284,13 @@ fn same_site(site: &Url, url: &Url) -> bool {
     url.scheme() == site.scheme()
         && url.host_str() == site.host_str()
         && url.port_or_known_default() == site.port_or_known_default()
-        && (base.is_empty() || url.path() == base || url.path().starts_with(&format!("{base}/")))
+        && (base.is_empty() || under(url.path(), base))
+}
+
+/// `path` is `prefix` or a path below it.
+fn under(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// What WordPress serves for itself, not the site's pages: never followed.
@@ -307,7 +308,7 @@ fn wordpress_own(site: &Url, url: &Url) -> bool {
         "/__spacefast",
     ]
     .iter()
-    .any(|p| path == *p || path.starts_with(&format!("{p}/")))
+    .any(|p| under(path, p))
         || url
             .query()
             .is_some_and(|q| q.contains("replytocom=") || q.contains("rest_route="))
@@ -337,35 +338,39 @@ impl Crawl<'_> {
             .iter()
             .filter(|(u, _)| !self.answers.contains_key(u.as_str()))
             .collect();
-        if todo.is_empty() {
-            return;
-        }
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let done = std::sync::Mutex::new(Vec::new());
-        std::thread::scope(|s| {
-            for _ in 0..WORKERS.min(todo.len()) {
-                s.spawn(|| {
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((url, body)) = todo.get(i) else { break };
-                        let answer = self.fetch.get(url, *body).unwrap_or_default();
-                        done.lock().expect("results").push((url.to_string(), answer));
-                    }
-                });
-            }
+        let answers = crate::parallel_map(&todo, WORKERS, |(url, body)| {
+            self.fetch.get(url, *body).unwrap_or_default()
         });
-        for (key, answer) in done.into_inner().expect("results") {
+        for ((url, _), answer) in todo.into_iter().zip(answers) {
+            let key = url.to_string();
             self.answers.entry(key).or_insert(answer);
         }
     }
 
+    /// The answer for `url`, fetched once; without its body, which stays in `answers` (see
+    /// [`Crawl::body`] and [`Crawl::take_body`]), so following a link never copies a page.
     fn answer(&mut self, url: &Url, body: bool) -> Answer {
-        if let Some(answer) = self.answers.get(url.as_str()) {
-            return answer.clone();
+        let fetch = self.fetch;
+        let answer = self
+            .answers
+            .entry(url.to_string())
+            .or_insert_with(|| fetch.get(url, body).unwrap_or_default());
+        Answer {
+            status: answer.status,
+            location: answer.location.clone(),
+            body: None,
+            html: answer.html,
         }
-        let answer = self.fetch.get(url, body).unwrap_or_default();
-        self.answers.insert(url.to_string(), answer.clone());
-        answer
+    }
+
+    /// The body of an answered URL.
+    fn body(&self, url: &Url) -> Option<&str> {
+        self.answers.get(url.as_str())?.body.as_deref()
+    }
+
+    /// The body of an answered URL, no longer kept: a page is read once.
+    fn take_body(&mut self, url: &Url) -> Option<String> {
+        self.answers.get_mut(url.as_str())?.body.take()
     }
 
     /// Follows `url`'s same-site redirects (reading a page's body when `body`).
@@ -426,11 +431,11 @@ pub fn check(site: &Url, fetch: &dyn Fetch) -> Report {
             if !seen.insert(url.to_string()) || seen.len() > 200 {
                 continue;
             }
-            let End::Here(url, answer) = crawl.end(&url, true) else {
+            let End::Here(url, _) = crawl.end(&url, true) else {
                 continue;
             };
             let on = local(site, &url);
-            for m in pattern.captures_iter(answer.body.as_deref().unwrap_or_default()) {
+            for m in pattern.captures_iter(crawl.body(&url).unwrap_or_default()) {
                 let href = decode(&m[1]);
                 let Ok(mut target) = Url::parse(&href) else {
                     broken.insert(Broken {
@@ -487,12 +492,14 @@ pub fn check(site: &Url, fetch: &dyn Fetch) -> Report {
             if !answer.html || !read.insert(url.to_string()) {
                 continue;
             }
+            // Its body goes once its anchors and links are kept.
+            let body = crawl.take_body(&url);
             if pages >= LIMIT {
                 truncated = true;
                 continue;
             }
             pages += 1;
-            let tags = tags(answer.body.as_deref().unwrap_or_default());
+            let tags = tags(body.as_deref().unwrap_or_default());
             page_anchors.insert(url.to_string(), anchors(&tags));
             // A `<base href>` is what the page's relative links resolve against.
             let base = tags
@@ -533,12 +540,6 @@ pub fn check(site: &Url, fetch: &dyn Fetch) -> Report {
                 found.push((on.clone(), href, target, fragment, is_page));
             }
         }
-        // The answers this batch's pages read are dropped once their anchors are kept.
-        for key in &read {
-            if let Some(answer) = crawl.answers.get_mut(key) {
-                answer.body = None;
-            }
-        }
     }
 
     // Judge every link once per page: assets by status, pages by status and anchor.
@@ -564,22 +565,19 @@ pub fn check(site: &Url, fetch: &dyn Fetch) -> Report {
                 if fragment == "top" || fragment.starts_with(":~:") || fragment.contains('=') {
                     continue;
                 }
-                let ids = match page_anchors.get(url.as_str()) {
-                    Some(ids) => ids.clone(),
-                    None if answer.html => {
-                        let body = crawl
-                            .fetch
-                            .get(&url, true)
-                            .ok()
-                            .and_then(|a| a.body)
-                            .unwrap_or_default();
-                        let ids = anchors(&tags(&body));
-                        page_anchors.insert(url.to_string(), ids.clone());
-                        ids
+                if !page_anchors.contains_key(url.as_str()) {
+                    if !answer.html {
+                        continue;
                     }
-                    None => continue,
-                };
-                if !ids.contains(&fragment) {
+                    let body = crawl
+                        .fetch
+                        .get(&url, true)
+                        .ok()
+                        .and_then(|a| a.body)
+                        .unwrap_or_default();
+                    page_anchors.insert(url.to_string(), anchors(&tags(&body)));
+                }
+                if !page_anchors[url.as_str()].contains(&fragment) {
                     broken.insert(Broken {
                         on,
                         href,

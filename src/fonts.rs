@@ -342,23 +342,9 @@ fn merge_weight_range(a: &str, b: &str) -> String {
 
 /// Content-hashed filename inside `sp/app/assets/` for one font face.
 pub fn asset_filename(family: &str, bytes: &[u8], ext: &str) -> (String, String) {
-    use sha2::{Digest, Sha256};
-    let hash = crate::hex(&Sha256::digest(bytes)[..6]);
-    let slug: String = family
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .split('-')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    let stem = if slug.is_empty() { "font".to_string() } else { slug };
+    let hash = crate::short_hash(bytes);
+    let slug = crate::extract::slug_words(family);
+    let stem = if slug.is_empty() { "font" } else { &slug };
     (format!("font-{stem}-{hash}.{ext}"), hash)
 }
 
@@ -479,19 +465,8 @@ fn fetch_cached(
     if ext == "woff2" && !bytes.starts_with(b"wOF2") {
         return Err(format!("font download from {url} is not a valid WOFF2 file"));
     }
-    if std::fs::create_dir_all(cache_dir).is_ok() {
-        use std::io::Write as _;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = cache_dir.join(format!("{key}.{ext}.tmp.{}.{seq}", std::process::id()));
-        if let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
-            if file.write_all(&bytes).is_ok() {
-                let _ = std::fs::rename(&tmp, &cached);
-            }
-            let _ = std::fs::remove_file(&tmp);
-        }
-    }
+    // Best effort: a failed cache write only costs a refetch next time.
+    let _ = crate::sync::write_atomic(&cached, &bytes);
     Ok(bytes)
 }
 

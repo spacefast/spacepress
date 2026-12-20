@@ -31,11 +31,7 @@ fn generator(d: &DefaultKind) -> String {
 }
 
 fn num(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 9.007_199_254_740_992e15 {
-        format!("{}", n as i64)
-    } else {
-        php_number(n)
-    }
+    crate::num::exact_int(n).map_or_else(|| php_number(n), |i| i.to_string())
 }
 
 fn column(c: &Column, ctx: Ctx, indent: usize) -> String {
@@ -50,12 +46,7 @@ fn column(c: &Column, ctx: Ctx, indent: usize) -> String {
     if c.auto_increment && top {
         parts.push("'autoIncrement' => true".into());
     }
-    let enum_php = c.enum_values.as_ref().map(|e| {
-        format!(
-            "'enum' => [{}]",
-            e.iter().map(|v| php_str(v)).collect::<Vec<_>>().join(", ")
-        )
-    });
+    let enum_php = c.enum_values.as_ref().map(|e| format!("'enum' => [{}]", php_strs(e)));
     // Kind options come right after the type (the order §2's example uses).
     let multiple = c.ty == crate::schema::ColType::Select;
     if multiple {
@@ -148,7 +139,7 @@ fn column(c: &Column, ctx: Ctx, indent: usize) -> String {
         && top
     {
         let by = att.by.as_deref().map(php_str).unwrap_or_else(|| "null".into());
-        let tracks = att.tracks.iter().map(|t| php_str(t)).collect::<Vec<_>>().join(", ");
+        let tracks = php_strs(&att.tracks);
         parts.push(format!("'attestation' => ['by' => {by}, 'tracks' => [{tracks}]]"));
     }
     if c.localized {
@@ -175,10 +166,7 @@ fn column(c: &Column, ctx: Ctx, indent: usize) -> String {
         parts.push(format!("'column' => {}", php_str(col)));
     }
     if !c.aliases.is_empty() {
-        parts.push(format!(
-            "'aliases' => [{}]",
-            c.aliases.iter().map(|a| php_str(a)).collect::<Vec<_>>().join(", ")
-        ));
+        parts.push(format!("'aliases' => [{}]", php_strs(&c.aliases)));
     }
     if let Some(on) = c.searchable
         && top
@@ -236,6 +224,15 @@ fn access_map(rules: &IndexMap<String, Access>) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     )
+}
+
+/// Each item as a PHP string literal, comma-separated (the inside of a PHP list).
+pub(crate) fn php_strs<S: AsRef<str>>(items: impl IntoIterator<Item = S>) -> String {
+    items
+        .into_iter()
+        .map(|s| php_str(s.as_ref()))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn opt(s: &Option<String>) -> String {
@@ -424,11 +421,7 @@ fn collection(out: &mut String, c: &Collection) {
             let _ = writeln!(
                 out,
                 "            'reserved' => [{}],",
-                crate::kind_url::RESERVED_SP_SEGMENTS
-                    .iter()
-                    .map(|r| php_str(r))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                php_strs(crate::kind_url::RESERVED_SP_SEGMENTS)
             );
         }
     }
@@ -439,7 +432,7 @@ fn collection(out: &mut String, c: &Collection) {
             } else {
                 "product_tag"
             };
-            let on = tax.on.iter().map(|k| php_str(k)).collect::<Vec<_>>().join(", ");
+            let on = php_strs(&tax.on);
             let _ = writeln!(
                 out,
                 "            'wp' => ['taxonomy' => '{taxonomy}', 'metaPrefix' => 'sp_', 'on' => [{on}]],\n            'table' => null,"
@@ -455,11 +448,10 @@ fn collection(out: &mut String, c: &Collection) {
     } else if let Some(tax) = &c.taxonomy {
         // A taxonomy's terms are core's (ruling 25): `wp_terms`, `wp_term_taxonomy`, term meta.
         let t = &c.table;
-        let on: Vec<String> = tax.on.iter().map(|k| php_str(k)).collect();
         let _ = writeln!(
             out,
             "            'wp' => ['taxonomy' => 'sp_{t}', 'groupKey' => 'group_sp_{t}', 'metaPrefix' => 'sp_', 'fieldKeyPrefix' => 'field_sp_{t}_', 'on' => [{}]],",
-            on.join(", ")
+            php_strs(&tax.on)
         );
         let _ = writeln!(out, "            'table' => null,");
     } else if c.editor {
@@ -491,11 +483,7 @@ fn collection(out: &mut String, c: &Collection) {
             let _ = writeln!(
                 out,
                 "            'metaColumns' => [{}],",
-                shadow_cols
-                    .iter()
-                    .map(|col| php_str(&col.name))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                php_strs(shadow_cols.iter().map(|col| &col.name))
             );
         }
         let _ = writeln!(out, "            'table' => null,");
@@ -544,17 +532,12 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     let _ = writeln!(
         out,
         "    'reserved' => [{}],",
-        crate::kind_url::RESERVED_SP_SEGMENTS
-            .iter()
-            .map(|r| php_str(r))
-            .collect::<Vec<_>>()
-            .join(", ")
+        php_strs(crate::kind_url::RESERVED_SP_SEGMENTS)
     );
     // The complete allow-list (docs/sealed.md), the same one the build's manifests carry: the runtime
     // reads it here and decides nothing itself.
     if let Some(slugs) = crate::bundle::sealed_plugins(schema, crate::app_plugin::sp_plugins(schema)) {
-        let slugs: Vec<String> = slugs.iter().map(|slug| php_str(slug)).collect();
-        let _ = writeln!(out, "    'sealed' => ['plugins' => [{}]],", slugs.join(", "));
+        let _ = writeln!(out, "    'sealed' => ['plugins' => [{}]],", php_strs(&slugs));
     }
     if schema.public_authors {
         out.push_str("    'publicAuthors' => true,\n");
@@ -639,7 +622,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             out,
             "        {} => ['accept' => [{}], 'maxBytes' => {}, 'access' => {}],",
             php_str(name),
-            bucket.accept.iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", "),
+            php_strs(&bucket.accept),
             bucket.max_bytes,
             access_map(&bucket.access)
         );
@@ -693,7 +676,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 "        {} => ['file' => {}{entry}, 'actions' => [{}]{assets}{}{}],",
                 php_str(namespace),
                 php_str(&island.file),
-                island.actions.iter().map(|a| php_str(a)).collect::<Vec<_>>().join(", "),
+                php_strs(&island.actions),
                 if island.live { ", 'live' => true" } else { "" },
                 if island.actions.is_empty() && island.uploads.is_empty() {
                     ""
@@ -715,16 +698,11 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                     .collect::<Vec<_>>()
                     .join(", ")
             };
-            let scripts = island.scripts.iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", ");
+            let scripts = php_strs(&island.scripts);
             let links = fmt_links(&island.links);
             let mut extra = String::new();
             if !island.block_scripts.is_empty() {
-                let bs = island
-                    .block_scripts
-                    .iter()
-                    .map(|s| php_str(s))
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let bs = php_strs(&island.block_scripts);
                 extra.push_str(&format!(", 'blockScripts' => [{bs}]"));
             }
             if !island.block_links.is_empty() {
@@ -806,7 +784,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 let _ = writeln!(out, "        'imageFonts' => {},", php_json(&serde_json::json!(fonts)));
             }
         }
-        let opt = |v: &Option<String>| v.as_deref().map(php_str).unwrap_or_else(|| "null".into());
         // The stored key can be an explicit front-matter ID, independent of both URL and route ID.
         let content_keys: std::collections::HashMap<_, _> =
             app.content.iter().map(|(key, page)| (&page.file, key)).collect();
@@ -840,8 +817,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                     guard_files.push(php_str(path));
                     if requires_login.is_none() {
                         requires_login = match guard {
-                            Access::Role(role) if role == "anyone" => None,
-                            Access::Allow(true) => None,
+                            _ if guard.is_anyone() => None,
                             Access::Role(_) => Some(true),
                             _ => Some(false),
                         };
@@ -901,9 +877,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 php_str(&r.pattern),
                 opt(&r.page),
                 opt(&r.handler),
-                r.layouts.iter().map(|l| php_str(l)).collect::<Vec<_>>().join(", "),
+                php_strs(&r.layouts),
                 opt(&r.error),
-                r.styles.iter().map(|l| php_str(l)).collect::<Vec<_>>().join(", "),
+                php_strs(&r.styles),
                 php_str(r.editing_owner()),
                 if r.prerender { ", 'prerender' => true" } else { "" }
             )
@@ -936,7 +912,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         let mut dynamic_wildcard: Vec<usize> = Vec::new();
         let mut literal_patterns: Vec<String> = Vec::new();
         for (position, route) in app.routes.iter().enumerate() {
-            if route.pattern.split('/').any(|segment| segment.starts_with([':', '*'])) {
+            if !route.is_literal() {
                 dynamic.push(position.to_string());
                 let segs: Vec<&str> = if route.pattern == "/" {
                     Vec::new()
@@ -950,7 +926,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 } else {
                     segs.len()
                 };
-                let seg_php = segs.iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", ");
+                let seg_php = php_strs(&segs);
                 dynamic_specs.push(format!(
                     "{position} => ['segments' => [{seg_php}], 'catchAll' => {}, 'minSegs' => {min_segs}]",
                     if catch_all { "true" } else { "false" }
@@ -1027,7 +1003,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             if matches!(plan.class, crate::schema::CacheClass::RequestPrivate) {
                 continue;
             }
-            let is_literal = route.pattern.split('/').all(|part| !part.starts_with([':', '*']));
+            let is_literal = route.is_literal();
             for dep in &plan.dependencies {
                 if let crate::schema::RouteDependency::Option { name } = dep {
                     option_names.insert(name);
@@ -1060,11 +1036,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         let _ = writeln!(
             out,
             "        'reserved' => [{}],",
-            crate::kind_url::app_reserved_segments(schema.has_native_posts())
-                .iter()
-                .map(|r| php_str(r))
-                .collect::<Vec<_>>()
-                .join(", ")
+            php_strs(crate::kind_url::app_reserved_segments(schema.has_native_posts()))
         );
         if !app.content.is_empty() {
             out.push_str(&crate::content_page::schema_php(app));
@@ -1116,12 +1088,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         out.push_str("    ],\n    'wpViews' => [\n");
         for class in ["WP_Post", "WP_User"] {
             let fields = crate::wordpress::class_fields(class);
-            let _ = writeln!(
-                out,
-                "        {} => [{}],",
-                php_str(class),
-                fields.iter().map(|f| php_str(f)).collect::<Vec<_>>().join(", ")
-            );
+            let _ = writeln!(out, "        {} => [{}],", php_str(class), php_strs(fields));
         }
     }
     if !schema.wp_hooks.is_empty() {
@@ -1182,12 +1149,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         }
         let _ = writeln!(out, "            'agents' => {},", g.agents);
         let _ = writeln!(out, "            'fields' => {},", fields_block(&g.fields, 3));
-        let rules: Vec<String> = g
-            .access
-            .iter()
-            .map(|(op, r)| format!("{} => {}", php_str(op), access(r)))
-            .collect();
-        let _ = writeln!(out, "            'access' => [{}],", rules.join(", "));
+        let _ = writeln!(out, "            'access' => {},", access_map(&g.access));
         let _ = writeln!(
             out,
             "            'wp' => ['postId' => 'sp_global_{n}', 'menuSlug' => 'spacepress-global-{n}', 'groupKey' => 'group_sp_global_{n}', 'fieldKeyPrefix' => 'field_sp_global_{n}_', 'optionPrefix' => 'sp_global_{n}_'],"
@@ -1229,26 +1191,18 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     out.push_str("    ],\n");
     // `adminScreen()` declarations, as sp_admin_register_screen() takes them (SpacePress\Wp\Plugin
     // registers them on `sp_admin_screens` when SpacePress Admin is active).
-    if !schema.screens.is_empty() {
-        out.push_str("    'screens' => [\n");
-        for (id, screen) in &schema.screens {
-            let _ = writeln!(out, "        {} => {},", php_str(id), php_json(screen));
+    for (key, map) in [
+        ("screens", &schema.screens),
+        ("widgets", &schema.widgets),
+        ("dashboards", &schema.dashboards),
+    ] {
+        if !map.is_empty() {
+            let _ = writeln!(out, "    '{key}' => [");
+            for (id, value) in map {
+                let _ = writeln!(out, "        {} => {},", php_str(id), php_json(value));
+            }
+            out.push_str("    ],\n");
         }
-        out.push_str("    ],\n");
-    }
-    if !schema.widgets.is_empty() {
-        out.push_str("    'widgets' => [\n");
-        for (id, widget) in &schema.widgets {
-            let _ = writeln!(out, "        {} => {},", php_str(id), php_json(widget));
-        }
-        out.push_str("    ],\n");
-    }
-    if !schema.dashboards.is_empty() {
-        out.push_str("    'dashboards' => [\n");
-        for (id, dashboard) in &schema.dashboards {
-            let _ = writeln!(out, "        {} => {},", php_str(id), php_json(dashboard));
-        }
-        out.push_str("    ],\n");
     }
     out.push_str("];\n");
     out
@@ -1261,6 +1215,10 @@ pub fn gen_ts(schema: &Schema) -> String {
     let mut out = String::from(
         "// Generated by `spacepress build`. Do not edit.\nimport type { Collection, ColumnBuilder, Relations, One, Many, Global, FileBucket, Job, Id } from \"spacepress\";\n",
     );
+    // The kind an attestation's `by` names, and its id type (`number` when it names none).
+    let attested = |att: &crate::schema::Attestation| att.by.as_deref().and_then(|t| schema.collections.get(t));
+    let attested_id =
+        |target: Option<&Collection>| target.map_or_else(|| "number".into(), |t| format!("Id<{}>", php_str(&t.key)));
     // One field as its builder type: kind, value, required, defaulted, translated, key.
     let builder = |col: &Column, value: String| {
         let kind = if col.auto_increment {
@@ -1278,19 +1236,10 @@ pub fn gen_ts(schema: &Schema) -> String {
                 format!(", {input}")
             }
         } else if let Some(att) = &col.attestation {
-            let by_id = att
-                .by
-                .as_deref()
-                .and_then(|t| schema.collections.get(t))
-                .map(|target| format!("Id<{}>", php_str(&target.key)))
-                .unwrap_or_else(|| "number".into());
+            let target = attested(att);
+            let by_id = attested_id(target);
             let input = format!("{{ by?: {by_id} | null; at?: string | Date }}");
-            let target = att
-                .by
-                .as_deref()
-                .and_then(|t| schema.collections.get(t))
-                .map(|target| php_str(&target.key))
-                .unwrap_or_else(|| "null".into());
+            let target = target.map_or_else(|| "null".into(), |t| php_str(&t.key));
             format!(", {input}, {target}")
         } else {
             String::new()
@@ -1339,12 +1288,7 @@ pub fn gen_ts(schema: &Schema) -> String {
             {
                 format!("Id<{}>[]", php_str(&target.key))
             } else if let Some(att) = &col.attestation {
-                let by_id = att
-                    .by
-                    .as_deref()
-                    .and_then(|t| schema.collections.get(t))
-                    .map(|target| format!("Id<{}>", php_str(&target.key)))
-                    .unwrap_or_else(|| "number".into());
+                let by_id = attested_id(attested(att));
                 format!("{{ by: {by_id} | null; at: string; revision: number | null; current: boolean }}")
             } else {
                 crate::client::registry_value(col, false)

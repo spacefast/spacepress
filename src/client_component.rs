@@ -279,21 +279,18 @@ pub fn imports(module: &Module, program: &crate::loader::Program) -> ClientImpor
                 if spec.type_only {
                     continue;
                 }
-                if source == crate::loader::REACT_MODULE {
-                    if let ImportName::Named(n) = &spec.imported
-                        && let Some(h) = REACT_HOOKS.iter().find(|h| **h == n.as_str())
-                    {
-                        hooks.insert(spec.local.clone(), *h);
-                    }
+                let table = if source == crate::loader::REACT_MODULE {
+                    Some(REACT_HOOKS)
                 } else if crate::loader::is_interactive_module(source) {
-                    if let ImportName::Named(n) = &spec.imported
-                        && let Some(h) = INTERACTIVE_HOOKS.iter().find(|h| **h == n.as_str())
-                    {
-                        hooks.insert(spec.local.clone(), *h);
-                    }
+                    Some(INTERACTIVE_HOOKS)
                 } else if crate::loader::is_client_react_module(source) {
+                    Some(CLIENT_HOOKS)
+                } else {
+                    None
+                };
+                if let Some(table) = table {
                     if let ImportName::Named(n) = &spec.imported
-                        && let Some(h) = CLIENT_HOOKS.iter().find(|h| **h == n.as_str())
+                        && let Some(h) = table.iter().find(|h| **h == n.as_str())
                     {
                         hooks.insert(spec.local.clone(), *h);
                     }
@@ -442,29 +439,20 @@ pub fn analyse(
         [] => {}
         [p] => match &p.pat {
             Pat::Obj { props, rest: None, .. } => {
-                for (key, pat) in props {
-                    let local = match pat {
-                        Pat::Id(n, _) => n.clone(),
-                        Pat::Default(inner, _) => match &**inner {
-                            Pat::Id(n, _) => n.clone(),
-                            _ => {
-                                return Err(refuse(
-                                    p.span,
-                                    "nested props patterns aren't supported in client components",
-                                    "destructure the top-level props only",
-                                ));
-                            }
-                        },
-                        _ => {
-                            return Err(refuse(
-                                p.span,
-                                "nested props patterns aren't supported in client components",
-                                "destructure the top-level props only",
-                            ));
-                        }
+                for (_, pat) in props {
+                    let inner = match pat {
+                        Pat::Default(inner, _) => &**inner,
+                        pat => pat,
+                    };
+                    let Pat::Id(local, _) = inner else {
+                        return Err(refuse(
+                            p.span,
+                            "nested props patterns aren't supported in client components",
+                            "destructure the top-level props only",
+                        ));
                     };
                     // The context field is the local name the component's code reads.
-                    let _ = key;
+                    let local = local.clone();
                     a.props.push(local.clone());
                     a.bindings.insert(local, Binding::Prop);
                 }
@@ -666,9 +654,7 @@ pub fn analyse(
                                                 prop: kind,
                                                 optional: false,
                                                 ..
-                                            } if matches!(&root.kind, ExprKind::Ident(api_name) if a.bindings.get(api_name) == Some(&Binding::GeneratedApi)) => {
-                                                (kind.clone(), prop.clone())
-                                            }
+                                            } if a.is_api(root) => (kind.clone(), prop.clone()),
                                             _ => {
                                                 return Err(refuse(
                                                     first_arg.span,
@@ -735,9 +721,7 @@ pub fn analyse(
                                             prop: kind,
                                             optional: false,
                                             ..
-                                        } if matches!(&root.kind, ExprKind::Ident(api_name) if a.bindings.get(api_name) == Some(&Binding::GeneratedApi)) => {
-                                            kind.clone()
-                                        }
+                                        } if a.is_api(root) => kind.clone(),
                                         _ => {
                                             return Err(refuse(
                                                 first_arg.span,
@@ -857,19 +841,13 @@ pub fn analyse(
                                     optional: false,
                                     ..
                                 } => match &obj.kind {
-                                    ExprKind::Ident(api_name)
-                                        if a.bindings.get(api_name) == Some(&Binding::GeneratedApi) =>
-                                    {
-                                        action_name.clone()
-                                    }
+                                    _ if a.is_api(obj) => action_name.clone(),
                                     ExprKind::Member {
                                         obj: root,
                                         prop: actions_prop,
                                         optional: false,
                                         ..
-                                    } if actions_prop == "actions"
-                                        && matches!(&root.kind, ExprKind::Ident(api_name) if a.bindings.get(api_name) == Some(&Binding::GeneratedApi)) =>
-                                    {
+                                    } if actions_prop == "actions" && a.is_api(root) => {
                                         return Err(refuse(
                                             arg.span,
                                             format!("`api.actions.{action_name}` is now `api.{action_name}`"),
@@ -1135,7 +1113,7 @@ pub fn analyse(
                             }
                         };
                         n += 1;
-                        let name = format!("on{}{n}", capitalize(&event));
+                        let name = format!("on{}{n}", crate::schema::upper_first(&event));
                         a.actions.push(Action {
                             name: name.clone(),
                             func: callback(1)?,
@@ -1204,25 +1182,8 @@ pub fn analyse(
                     called.insert(name.clone());
                 }
                 Some(Binding::UploadFile) if upload_err.is_none() => {
-                    let bucket_arg = match args.as_slice() {
-                        [ArrEl::Item(first), ArrEl::Item(_)] | [ArrEl::Item(first), ArrEl::Item(_), ArrEl::Item(_)] => {
-                            match &first.kind {
-                                ExprKind::Str(b) => Some((b.as_str(), first.span)),
-                                ExprKind::Member {
-                                    obj,
-                                    prop,
-                                    optional: false,
-                                    ..
-                                } if matches!(&obj.kind, ExprKind::Ident(api_name) if a.bindings.get(api_name) == Some(&Binding::GeneratedApi)) => {
-                                    Some((prop.as_str(), first.span))
-                                }
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    };
-                    match bucket_arg {
-                        Some((bucket, span)) => {
+                    match a.upload_args(args) {
+                        Some((bucket, span, _, _)) => {
                             if file_buckets.contains(bucket) {
                                 uploads.insert(bucket.to_string());
                             } else {
@@ -1266,14 +1227,41 @@ pub fn analyse(
     Ok(a)
 }
 
-fn capitalize(s: &str) -> String {
-    let mut c = s.chars();
-    c.next()
-        .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
-        .unwrap_or_default()
-}
-
 impl Analysis {
+    /// `e` is the identifier the generated `api` import binds.
+    fn is_api(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Ident(name) if self.bindings.get(name) == Some(&Binding::GeneratedApi))
+    }
+
+    /// `uploadFile`'s arguments: its bucket (`api.<bucket>` or a bucket name literal) and that
+    /// argument's span, the file, and the options.
+    fn upload_args<'e>(&self, args: &'e [ArrEl]) -> Option<(&'e str, Span, &'e Expr, Option<&'e Expr>)> {
+        let (first, file, opts) = match args {
+            [ArrEl::Item(first), ArrEl::Item(file)] => (first, file, None),
+            [ArrEl::Item(first), ArrEl::Item(file), ArrEl::Item(opts)] => (first, file, Some(opts)),
+            _ => return None,
+        };
+        let bucket = match &first.kind {
+            ExprKind::Str(bucket) => bucket.as_str(),
+            ExprKind::Member {
+                obj,
+                prop,
+                optional: false,
+                ..
+            } if self.is_api(obj) => prop.as_str(),
+            _ => return None,
+        };
+        Some((bucket, first.span, file, opts))
+    }
+
+    /// The component-level fields the browser can change, in context order: state, then live
+    /// queries, then mutations.
+    pub fn reactive_fields(&self) -> impl Iterator<Item = &String> {
+        (self.state.iter().map(|(name, _)| name))
+            .chain(self.live.iter().map(|q| &q.field))
+            .chain(self.mutations.iter().map(|m| &m.field))
+    }
+
     /// A `useRef()` no element's `ref` names: its `current` could only ever be null.
     pub fn unattached_ref(&self) -> Option<&str> {
         self.bindings
@@ -2151,7 +2139,7 @@ impl Analysis {
                 };
                 format!("({o}{})", js(x)?)
             }
-            ExprKind::Binary(op, l, r) => format!("({} {} {})", js(l)?, binop(*op), js(r)?),
+            ExprKind::Binary(op, l, r) => format!("({} {} {})", js(l)?, op.js_symbol(), js(r)?),
             ExprKind::IsNullish(x, negated) => format!("({} {} null)", js(x)?, if *negated { "!=" } else { "==" }),
             ExprKind::Logical(op, l, r) => {
                 let o = match op {
@@ -2186,7 +2174,7 @@ impl Analysis {
             ExprKind::Assign { op, target, value } => {
                 let o = match op {
                     None => "=".to_string(),
-                    Some(AssignOp::Bin(b)) => format!("{}=", binop(*b)),
+                    Some(AssignOp::Bin(b)) => format!("{}=", b.js_symbol()),
                     Some(AssignOp::Log(LogOp::And)) => "&&=".into(),
                     Some(AssignOp::Log(LogOp::Or)) => "||=".into(),
                     Some(AssignOp::Log(LogOp::Nullish)) => "??=".into(),
@@ -2274,56 +2262,12 @@ impl Analysis {
                             };
                             format!("call({}, {input})", js_str(action))
                         }
-                        Some(Binding::UploadFile) => match args.as_slice() {
-                            [
-                                ArrEl::Item(Expr {
-                                    kind: ExprKind::Str(bucket),
-                                    ..
-                                }),
-                                ArrEl::Item(file),
-                            ] => format!("__spUpload({}, {})", js_str(bucket), js(file)?),
-                            [
-                                ArrEl::Item(Expr {
-                                    kind: ExprKind::Str(bucket),
-                                    ..
-                                }),
-                                ArrEl::Item(file),
-                                ArrEl::Item(opts),
-                            ] => format!("__spUpload({}, {}, {})", js_str(bucket), js(file)?, js(opts)?),
-                            [
-                                ArrEl::Item(Expr {
-                                    kind:
-                                        ExprKind::Member {
-                                            obj,
-                                            prop: bucket,
-                                            optional: false,
-                                            ..
-                                        },
-                                    ..
-                                }),
-                                ArrEl::Item(file),
-                            ] if matches!(&obj.kind, ExprKind::Ident(api_name) if self.bindings.get(api_name) == Some(&Binding::GeneratedApi)) =>
-                            {
-                                format!("__spUpload({}, {})", js_str(bucket), js(file)?)
-                            }
-                            [
-                                ArrEl::Item(Expr {
-                                    kind:
-                                        ExprKind::Member {
-                                            obj,
-                                            prop: bucket,
-                                            optional: false,
-                                            ..
-                                        },
-                                    ..
-                                }),
-                                ArrEl::Item(file),
-                                ArrEl::Item(opts),
-                            ] if matches!(&obj.kind, ExprKind::Ident(api_name) if self.bindings.get(api_name) == Some(&Binding::GeneratedApi)) =>
-                            {
-                                format!("__spUpload({}, {}, {})", js_str(bucket), js(file)?, js(opts)?)
-                            }
-                            _ => {
+                        Some(Binding::UploadFile) => match self.upload_args(args) {
+                            Some((bucket, _, file, opts)) => match opts {
+                                None => format!("__spUpload({}, {})", js_str(bucket), js(file)?),
+                                Some(opts) => format!("__spUpload({}, {}, {})", js_str(bucket), js(file)?, js(opts)?),
+                            },
+                            None => {
                                 return Err(refuse(
                                     e.span,
                                     "`uploadFile` takes `api.<bucket>` (or a bucket name literal), a File/Blob, and optional `{ filename }`",
@@ -2967,31 +2911,6 @@ const BROWSER_GLOBALS: &[&str] = &[
     "KeyboardEvent",
     "MouseEvent",
 ];
-
-fn binop(op: BinOp) -> &'static str {
-    match op {
-        BinOp::Add => "+",
-        BinOp::Sub => "-",
-        BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::Rem => "%",
-        BinOp::Exp => "**",
-        BinOp::Lt => "<",
-        BinOp::Le => "<=",
-        BinOp::Gt => ">",
-        BinOp::Ge => ">=",
-        BinOp::Eq => "===",
-        BinOp::Ne => "!==",
-        BinOp::LooseEq => "==",
-        BinOp::LooseNe => "!=",
-        BinOp::BitAnd => "&",
-        BinOp::BitOr => "|",
-        BinOp::BitXor => "^",
-        BinOp::Shl => "<<",
-        BinOp::Shr => ">>",
-        BinOp::UShr => ">>>",
-    }
-}
 
 pub fn js_str(s: &str) -> String {
     serde_json::to_string(s).expect("JSON string").replace('<', "\\u003c")

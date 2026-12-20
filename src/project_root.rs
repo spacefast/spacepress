@@ -85,27 +85,29 @@ impl ProjectRoot {
     /// Symlinks inside the project are followed. A directory cannot recur along the same branch.
     pub fn files(&self, fs: &dyn Fs, dir: &Path) -> io::Result<Vec<(String, PathBuf)>> {
         let mut out = Vec::new();
-        self.walk(fs, dir, dir, &mut HashSet::new(), &mut out)?;
+        let real = self.contain(fs, dir)?;
+        self.walk(fs, dir, dir, real, &mut HashSet::new(), &mut out)?;
         out.sort();
         Ok(out)
     }
 
+    /// `real` is `dir` as [`Self::contain`] resolved it.
     fn walk(
         &self,
         fs: &dyn Fs,
         base: &Path,
         dir: &Path,
+        real: PathBuf,
         ancestors: &mut HashSet<PathBuf>,
         out: &mut Vec<(String, PathBuf)>,
     ) -> io::Result<()> {
-        let real = self.contain(fs, dir)?;
         if !ancestors.insert(real.clone()) {
             return Ok(());
         }
         for path in Self::list(fs, dir, &real)? {
             let target = self.contain(fs, &path)?;
             if fs.is_dir(&target) {
-                self.walk(fs, base, &path, ancestors, out)?;
+                self.walk(fs, base, &path, target, ancestors, out)?;
             } else {
                 let rel = path
                     .strip_prefix(base)

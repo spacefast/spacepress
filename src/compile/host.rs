@@ -80,7 +80,7 @@ impl Compiler<'_, '_> {
             ExprKind::NonNull(x) | ExprKind::As(x, _) => self.env_name(x),
             ExprKind::Member { obj, prop, .. } if self.is_process_env(obj) => Some(prop.clone()),
             ExprKind::Index { obj, index, .. } if self.is_process_env(obj) => match &index.kind {
-                ExprKind::Str(s) if is_env_name(s) => Some(s.clone()),
+                ExprKind::Str(s) if is_ascii_identifier(s) => Some(s.clone()),
                 _ => None,
             },
             _ => None,
@@ -166,7 +166,7 @@ impl Compiler<'_, '_> {
         if self.is_global(obj, "navigator") {
             return match prop {
                 "platform" => self.platform_read("navigator", prop_span).map(Some),
-                "userAgent" if self.javascript_module(self.fx.as_ref().expect("fn").module) => {
+                "userAgent" if self.in_javascript() => {
                     Ok(Some(Out::atom(php_str(crate::eval::NAVIGATOR_USER_AGENT), Ty::Str)))
                 }
                 _ => Err(crate::eval::navigator_member_refusal(prop, prop_span)),
@@ -229,7 +229,7 @@ impl Compiler<'_, '_> {
     pub(super) fn host_index(&mut self, obj: &Expr, index: &Expr) -> Result<Option<Out>> {
         if self.is_process_env(obj) {
             return match &index.kind {
-                ExprKind::Str(s) if is_env_name(s) => self.env_read(s, index.span).map(Some),
+                ExprKind::Str(s) if is_ascii_identifier(s) => self.env_read(s, index.span).map(Some),
                 _ => err_help(
                     index.span,
                     "`process.env` needs a literal variable name",
@@ -414,9 +414,9 @@ impl Compiler<'_, '_> {
             return Ok(None);
         }
         self.host_use(HostUse::Crypto("createHash"), obj.span)?;
-        let algorithm = self.node_arg(algorithm)?;
-        let data = self.node_arg(data)?;
-        let encoding = self.node_arg(encoding)?;
+        let algorithm = self.javascript_arg(algorithm)?;
+        let data = self.javascript_arg(data)?;
+        let encoding = self.javascript_arg(encoding)?;
         // A failing createHash must throw before the update argument evaluates.
         Ok(Some(Out::atom(
             format!(
@@ -424,15 +424,6 @@ impl Compiler<'_, '_> {
             ),
             Ty::Str,
         )))
-    }
-
-    fn node_arg(&mut self, arg: &Expr) -> Result<String> {
-        let value = if matches!(arg.kind, ExprKind::Undefined) {
-            Out::atom("\\SpacePress\\JsUndefined::Value", Ty::Dynamic)
-        } else {
-            self.expr(arg)?
-        };
-        Ok(self.finish_value(value, arg.span)?.php)
     }
 
     /// A call of a Node built-in export, dispatched by the runtime module. A `createHmac` key
@@ -462,11 +453,8 @@ impl Compiler<'_, '_> {
                         parts.push(self.finish_value(v, e.span)?.php);
                     }
                 }
-                ArrEl::Item(e) => parts.push(self.node_arg(e)?),
-                ArrEl::Spread(e) => {
-                    let v = self.expr(e)?;
-                    parts.push(format!("...(\\SpacePress\\Js::dynamicIterable({}))->a", v.php));
-                }
+                ArrEl::Item(e) => parts.push(self.javascript_arg(e)?),
+                ArrEl::Spread(e) => parts.push(self.javascript_spread_arg(e)?),
             }
         }
         let native = match (module, f) {
@@ -540,7 +528,7 @@ impl Compiler<'_, '_> {
                 if args.is_empty() || matches!(args, [ArrEl::Item(e)] if matches!(e.kind, ExprKind::Undefined)) {
                     return Ok(Some(Out::atom("(new \\SpacePress\\JsFormData())", Ty::Dynamic)));
                 }
-                if !self.javascript_module(self.fx.as_ref().expect("fn").module) {
+                if !self.in_javascript() {
                     return err(span, "`new FormData()` takes no arguments");
                 }
                 let argv = self.javascript_args(args)?;
@@ -977,10 +965,13 @@ fn host_methods(h: &HostTy) -> &'static [&'static str] {
     }
 }
 
+/// The `RequestInit` keys SpacePress lowers.
+const INIT_KEYS: [&str; 5] = ["method", "headers", "body", "redirect", "signal"];
+
 /// A `RequestInit` key SpacePress lowers, or a located refusal with a fix.
 fn init_key(key: &str, span: Span) -> Result<()> {
     match key {
-        "method" | "headers" | "body" | "redirect" | "signal" => Ok(()),
+        key if INIT_KEYS.contains(&key) => Ok(()),
         "credentials" | "mode" | "cache" | "referrer" | "referrerPolicy" | "integrity" | "keepalive" | "priority"
         | "window" | "duplex" | "dispatcher" => err_help(
             span,
@@ -989,7 +980,7 @@ fn init_key(key: &str, span: Span) -> Result<()> {
         ),
         _ => {
             let mut d = Diag::new(span, format!("fetch() init has no option `{key}` in SpacePress code"));
-            if let Some(s) = suggest(key, ["method", "headers", "body", "redirect", "signal"]) {
+            if let Some(s) = suggest(key, INIT_KEYS) {
                 d = d.help(format!("did you mean `{s}`?"));
             } else {
                 d = d.help("fetch() takes method, headers, body, redirect and signal");

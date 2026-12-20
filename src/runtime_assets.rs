@@ -91,7 +91,7 @@ fn validate_rel_path(rel: &str) -> io::Result<&Path> {
 
 #[cfg(feature = "cli")]
 fn is_valid_sha256(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 64 && crate::is_lower_hex(s)
 }
 
 const REQUIRED_RUNTIME_MARKERS: &[&str] = &[
@@ -105,6 +105,15 @@ const REQUIRED_RUNTIME_MARKERS: &[&str] = &[
 /// Walks every component of `rel` below `root` without following symlinks, and verifies canonical
 /// containment under `root`.
 fn resolve_below_no_symlink(root: &Path, rel: &Path) -> io::Result<Option<(PathBuf, std::fs::Metadata)>> {
+    resolve_below(root, None, rel)
+}
+
+/// [`resolve_below_no_symlink`] with `root` already canonicalized, when the caller has it.
+fn resolve_below(
+    root: &Path,
+    canonical_root: Option<&Path>,
+    rel: &Path,
+) -> io::Result<Option<(PathBuf, std::fs::Metadata)>> {
     let mut cur = root.to_path_buf();
     let mut last_meta = None;
     let mut comps = rel.components().peekable();
@@ -137,7 +146,10 @@ fn resolve_below_no_symlink(root: &Path, rel: &Path) -> io::Result<Option<(PathB
     let Some(meta) = last_meta else {
         return Ok(None);
     };
-    let canonical_root = std::fs::canonicalize(root)?;
+    let canonical_root = match canonical_root {
+        Some(canonical) => canonical.to_path_buf(),
+        None => std::fs::canonicalize(root)?,
+    };
     let canonical_target = std::fs::canonicalize(&cur)?;
     if !canonical_target.starts_with(&canonical_root) {
         return Err(io::Error::new(
@@ -149,9 +161,13 @@ fn resolve_below_no_symlink(root: &Path, rel: &Path) -> io::Result<Option<(PathB
 }
 
 fn is_runtime_root(dir: &Path) -> bool {
+    // Canonicalized once for every marker; a root that doesn't resolve has none of them.
+    let Ok(canonical) = std::fs::canonicalize(dir) else {
+        return false;
+    };
     REQUIRED_RUNTIME_MARKERS.iter().all(|rel| {
         matches!(
-            resolve_below_no_symlink(dir, Path::new(rel)),
+            resolve_below(dir, Some(&canonical), Path::new(rel)),
             Ok(Some((_, meta))) if meta.is_file()
         )
     })
@@ -448,7 +464,7 @@ mod download {
     use std::io::{self, Read, Write};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{SystemTime, UNIX_EPOCH};
     use url::Url;
 
     const MAX_RECEIPT_BYTES: u64 = 4096;
@@ -584,7 +600,7 @@ mod download {
     }
 
     fn is_loopback(url: &Url) -> bool {
-        matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+        crate::is_loopback(url)
     }
 
     fn validate_release_url(url: &Url, allow_file: bool) -> io::Result<()> {
@@ -1035,12 +1051,7 @@ mod download {
             return copy_hashed(&mut file, dest, max_bytes);
         }
 
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(120)))
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .build()
-            .new_agent();
+        let agent = crate::sync::client::agent(120);
 
         let mut current = url.clone();
         for hop in 0..=MAX_REDIRECTS {

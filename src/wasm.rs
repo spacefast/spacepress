@@ -102,6 +102,15 @@ fn not_found() -> std::io::Error {
 }
 
 impl Memory {
+    /// Why a resolved path that holds no file can't be read: it is a directory, or nothing.
+    fn missing(&self, key: &Path) -> std::io::Error {
+        if self.dir_at(key) {
+            std::io::Error::new(std::io::ErrorKind::IsADirectory, "Is a directory (os error 21)")
+        } else {
+            not_found()
+        }
+    }
+
     fn build_dirs<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> BTreeMap<PathBuf, BTreeSet<PathBuf>> {
         let mut dirs: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
         for path in paths {
@@ -209,13 +218,7 @@ impl Fs for Memory {
             return String::from_utf8(bytes.clone())
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e));
         }
-        if self.dir_at(&key) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::IsADirectory,
-                "Is a directory (os error 21)",
-            ));
-        }
-        Err(not_found())
+        Err(self.missing(&key))
     }
 
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
@@ -226,13 +229,7 @@ impl Fs for Memory {
         if let Some(source) = self.files.get(&key) {
             return Ok(source.as_bytes().to_vec());
         }
-        if self.dir_at(&key) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::IsADirectory,
-                "Is a directory (os error 21)",
-            ));
-        }
-        Err(not_found())
+        Err(self.missing(&key))
     }
     fn is_file(&self, path: &Path) -> bool {
         self.resolve(path).is_some_and(|key| self.file_at(&key))
@@ -721,9 +718,8 @@ mod tests {
         let map = plugin["spacepress-app-packaged/sp/app/public-files.json"]
             .as_str()
             .unwrap();
-        use sha2::Digest;
-        let version = crate::hex(&sha2::Sha256::digest(source)[..6]);
-        let svg_version = crate::hex(&sha2::Sha256::digest("<svg/>")[..6]);
+        let version = crate::short_hash(source);
+        let svg_version = crate::short_hash("<svg/>");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(map).unwrap(),
             serde_json::json!({

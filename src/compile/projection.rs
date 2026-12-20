@@ -39,6 +39,19 @@ pub(super) struct QueryProjection {
     pub fields: Option<BTreeSet<String>>,
 }
 
+/// The `(kind, collection)` a `metadata()` and `Page()` query pair is aligned on.
+type CoordKey = (QueryKind, String);
+
+impl QueryProjection {
+    /// The alignment key, for a query without explicit `columns`/`with` on a known receiver.
+    fn coord_key(&self) -> Option<CoordKey> {
+        if self.has_explicit_opts {
+            return None;
+        }
+        Some((self.kind, self.receiver_key.clone()?))
+    }
+}
+
 /// Analyze every eligible root together, aligning `AppMetadata` + `AppPage` pairs on the same
 /// route file so `Seam::$get_cache` and `Db::$read_memo` never miss due to mismatched `columns`.
 pub(super) fn analyze_roots(roots: &[Root], program: &Program) -> HashMap<Span, BTreeSet<String>> {
@@ -73,49 +86,29 @@ pub(super) fn analyze_roots(roots: &[Root], program: &Program) -> HashMap<Span, 
         // explicit `columns`/`with`, coordinate their projected field sets:
         // - If either side bailed out, skip projection on both so `Seam::$get_cache` / `Db::$read_memo` hits.
         // - Otherwise union their read fields so both emit identical `'columns' => [...]`.
-        type CoordKey = (QueryKind, String);
-        let mut meta_keys: HashSet<CoordKey> = HashSet::new();
-        let mut page_keys: HashSet<CoordKey> = HashSet::new();
-        for q in &meta_qs {
-            if !q.has_explicit_opts
-                && let Some(ref key) = q.receiver_key
-            {
-                meta_keys.insert((q.kind, key.clone()));
-            }
-        }
-        for q in &page_qs {
-            if !q.has_explicit_opts
-                && let Some(ref key) = q.receiver_key
-            {
-                page_keys.insert((q.kind, key.clone()));
-            }
-        }
-        let shared: HashSet<CoordKey> = meta_keys.intersection(&page_keys).cloned().collect();
+        let keys = |qs: &[QueryProjection]| qs.iter().filter_map(QueryProjection::coord_key).collect::<HashSet<_>>();
+        let shared = keys(&meta_qs)
+            .intersection(&keys(&page_qs))
+            .cloned()
+            .collect::<HashSet<_>>();
         let mut coordinated: HashMap<CoordKey, Option<BTreeSet<String>>> = HashMap::new();
-        for key in &shared {
+        for key in shared {
             let mut merged: Option<BTreeSet<String>> = Some(BTreeSet::new());
             for q in meta_qs.iter().chain(page_qs.iter()) {
-                if q.has_explicit_opts {
-                    continue;
-                }
-                if q.kind == key.0 && q.receiver_key.as_deref() == Some(key.1.as_str()) {
+                if !q.has_explicit_opts && q.kind == key.0 && q.receiver_key.as_ref() == Some(&key.1) {
                     match (&mut merged, &q.fields) {
                         (Some(acc), Some(f)) => acc.extend(f.iter().cloned()),
                         _ => merged = None,
                     }
                 }
             }
-            coordinated.insert(key.clone(), merged);
+            coordinated.insert(key, merged);
         }
 
         for q in meta_qs.into_iter().chain(page_qs) {
-            let fields = if !q.has_explicit_opts
-                && let Some(ref rk) = q.receiver_key
-                && let Some(coord) = coordinated.get(&(q.kind, rk.clone()))
-            {
-                coord.clone()
-            } else {
-                q.fields
+            let fields = match q.coord_key().and_then(|key| coordinated.get(&key)) {
+                Some(coord) => coord.clone(),
+                None => q.fields,
             };
             if let Some(fields) = fields {
                 out.insert(q.span, fields);
@@ -172,52 +165,12 @@ impl Val {
         }
     }
 
+    /// `Other` for a value that tracks no query; a promise's result is simplified too.
     fn simplify(self) -> Self {
         match self {
-            Val::Other => Val::Other,
-            Val::Promise(inner) => {
-                let inner = inner.simplify();
-                if inner.has_tracked() {
-                    Val::Promise(Box::new(inner))
-                } else {
-                    Val::Other
-                }
-            }
-            Val::List(qs) => {
-                if qs.is_empty() {
-                    Val::Other
-                } else {
-                    Val::List(qs)
-                }
-            }
-            Val::Item(qs) => {
-                if qs.is_empty() {
-                    Val::Other
-                } else {
-                    Val::Item(qs)
-                }
-            }
-            Val::Page(qs) => {
-                if qs.is_empty() {
-                    Val::Other
-                } else {
-                    Val::Page(qs)
-                }
-            }
-            Val::Obj(map) => {
-                if map.values().any(Val::has_tracked) {
-                    Val::Obj(map)
-                } else {
-                    Val::Other
-                }
-            }
-            Val::Tuple(elems) => {
-                if elems.iter().any(Val::has_tracked) {
-                    Val::Tuple(elems)
-                } else {
-                    Val::Other
-                }
-            }
+            Val::Promise(inner) if inner.has_tracked() => Val::Promise(Box::new((*inner).simplify())),
+            v if !matches!(v, Val::Promise(_)) && v.has_tracked() => v,
+            _ => Val::Other,
         }
     }
 }
@@ -250,7 +203,7 @@ struct Frame {
     scopes: Vec<LexScope>,
     /// Stack of function-scope base indices in `scopes` for hoisting `var` declarations.
     fn_scope_base: Vec<usize>,
-    mutated_vars: HashSet<String>,
+    mutated_vars: Rc<HashSet<String>>,
     deferred_mutated_refs: HashSet<String>,
     /// Accumulated return value for non-root inter-procedural callees.
     return_val: Val,
@@ -259,13 +212,13 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(is_root: bool, closure_env: Rc<Scope>, func: &Func) -> Self {
+    fn new(is_root: bool, closure_env: Rc<Scope>, mutated_vars: Rc<HashSet<String>>) -> Self {
         Self {
             is_root,
             closure_env,
             scopes: vec![LexScope::new()],
             fn_scope_base: vec![0],
-            mutated_vars: scan_mutated_in_body(&func.body),
+            mutated_vars,
             deferred_mutated_refs: HashSet::new(),
             return_val: Val::Other,
             callback_returns: Vec::new(),
@@ -303,12 +256,7 @@ impl Frame {
     }
 
     fn lookup_var(&self, name: &str) -> Option<&Val> {
-        for scope in self.scopes.iter().rev() {
-            if let Some(v) = scope.vars.get(name) {
-                return Some(v);
-            }
-        }
-        None
+        self.lookup_var_up_to(name, self.current_scope_idx())
     }
 
     fn lookup_var_up_to(&self, name: &str, max_scope: usize) -> Option<&Val> {
@@ -348,6 +296,10 @@ impl Frame {
     fn snapshot_vars(&self) -> Vec<HashMap<String, Val>> {
         self.scopes.iter().map(|s| s.vars.clone()).collect()
     }
+
+    fn vars_equal(&self, snapshot: &[HashMap<String, Val>]) -> bool {
+        self.scopes.len() == snapshot.len() && self.scopes.iter().zip(snapshot).all(|(s, vars)| s.vars == *vars)
+    }
 }
 
 struct Analyzer<'p> {
@@ -359,6 +311,10 @@ struct Analyzer<'p> {
     /// Tracks every `Val` ever stored into a variable name in the current frame, used if a
     /// deferred closure references a mutated variable.
     mutated_var_vals: Vec<HashMap<String, Val>>,
+    /// Per function (by address; the AST outlives the analysis): the identifiers it reads from
+    /// outside itself, and the variables its body assigns.
+    free_idents: HashMap<usize, Rc<HashSet<String>>>,
+    mutated: HashMap<usize, Rc<HashSet<String>>>,
 }
 
 impl<'p> Analyzer<'p> {
@@ -370,7 +326,29 @@ impl<'p> Analyzer<'p> {
             frames: Vec::new(),
             active_calls: HashSet::new(),
             mutated_var_vals: Vec::new(),
+            free_idents: HashMap::new(),
+            mutated: HashMap::new(),
         }
+    }
+
+    fn free_idents(&mut self, f: &Func) -> Rc<HashSet<String>> {
+        let key = f as *const Func as usize;
+        Rc::clone(self.free_idents.entry(key).or_insert_with(|| {
+            let mut free = HashSet::new();
+            collect_free_idents_in_func(f, &mut free);
+            Rc::new(free)
+        }))
+    }
+
+    fn frame_for(&mut self, is_root: bool, closure: &Closure) -> Frame {
+        let f = &*closure.func;
+        let key = f as *const Func as usize;
+        let mutated = Rc::clone(
+            self.mutated
+                .entry(key)
+                .or_insert_with(|| Rc::new(scan_mutated_in_body(&f.body))),
+        );
+        Frame::new(is_root, closure.env.clone(), mutated)
     }
 
     fn frame(&self) -> &Frame {
@@ -385,7 +363,8 @@ impl<'p> Analyzer<'p> {
         let f = &closure.func;
         let ptr = Rc::as_ptr(f) as usize;
         self.active_calls.insert(ptr);
-        self.frames.push(Frame::new(true, closure.env.clone(), f));
+        let frame = self.frame_for(true, closure);
+        self.frames.push(frame);
         self.mutated_var_vals.push(HashMap::new());
         for param in &f.params {
             if let Some(def) = &param.default {
@@ -393,7 +372,7 @@ impl<'p> Analyzer<'p> {
             }
             self.bind_pat(&param.pat, Val::Other);
         }
-        self.eval_body(&f.body, true);
+        self.eval_body(&f.body);
         self.finalize_deferred_mutated_refs();
         self.frames.pop();
         self.mutated_var_vals.pop();
@@ -494,18 +473,9 @@ impl<'p> Analyzer<'p> {
     fn join(&mut self, a: Val, b: Val) -> Val {
         match (a, b) {
             (Val::Other, x) | (x, Val::Other) => x,
-            (Val::Item(mut a), Val::Item(b)) => {
-                a.extend(b);
-                Val::Item(a)
-            }
-            (Val::List(mut a), Val::List(b)) => {
-                a.extend(b);
-                Val::List(a)
-            }
-            (Val::Page(mut a), Val::Page(b)) => {
-                a.extend(b);
-                Val::Page(a)
-            }
+            (Val::Item(a), Val::Item(b)) => Val::Item(union(a, b)),
+            (Val::List(a), Val::List(b)) => Val::List(union(a, b)),
+            (Val::Page(a), Val::Page(b)) => Val::Page(union(a, b)),
             (Val::Promise(a), Val::Promise(b)) => Val::Promise(Box::new(self.join(*a, *b))),
             (Val::Obj(mut a), Val::Obj(b)) => {
                 for (k, v) in b {
@@ -555,7 +525,11 @@ impl<'p> Analyzer<'p> {
     fn bind_var(&mut self, name: String, val: Val, kind: DeclKind) {
         if kind == DeclKind::Var {
             let base = self.frame().current_fn_scope_idx();
-            let old = self.frame().scopes[base].vars.get(&name).cloned().unwrap_or(Val::Other);
+            let old = self.frame_mut().scopes[base]
+                .vars
+                .get_mut(&name)
+                .map(std::mem::take)
+                .unwrap_or_default();
             let joined = self.join(old, val);
             self.record_var_binding(&name, &joined);
             self.frame_mut().scopes[base].vars.insert(name.clone(), joined);
@@ -573,7 +547,11 @@ impl<'p> Analyzer<'p> {
             self.taint_val(&new_val);
             return Val::Other;
         };
-        let old = self.frame().scopes[idx].vars.get(name).cloned().unwrap_or(Val::Other);
+        let old = self.frame_mut().scopes[idx]
+            .vars
+            .get_mut(name)
+            .map(std::mem::take)
+            .unwrap_or_default();
         let joined = self.join(old, new_val);
         self.record_var_binding(name, &joined);
         self.frame_mut().scopes[idx]
@@ -593,11 +571,11 @@ impl<'p> Analyzer<'p> {
         }
     }
 
-    fn eval_body(&mut self, body: &FnBody, is_fn_root: bool) {
+    fn eval_body(&mut self, body: &FnBody) {
         match body {
             FnBody::Expr(expr) => {
                 let v = self.eval_expr(expr);
-                self.handle_return(v, is_fn_root);
+                self.handle_return(v);
             }
             FnBody::Block(stmts) => {
                 self.hoist_funcs(stmts);
@@ -608,19 +586,13 @@ impl<'p> Analyzer<'p> {
         }
     }
 
-    fn handle_return(&mut self, v: Val, is_fn_root: bool) {
+    fn handle_return(&mut self, v: Val) {
         if !self.frame().callback_returns.is_empty() {
             let cur = self.frame_mut().callback_returns.pop().unwrap_or(Val::Other);
             let joined = self.join(cur, v);
             self.frame_mut().callback_returns.push(joined);
-        } else if is_fn_root || self.frame().is_root {
-            if self.frame().is_root {
-                self.taint_val(&v);
-            } else {
-                let cur = std::mem::take(&mut self.frame_mut().return_val);
-                let joined = self.join(cur, v);
-                self.frame_mut().return_val = joined;
-            }
+        } else if self.frame().is_root {
+            self.taint_val(&v);
         } else {
             let cur = std::mem::take(&mut self.frame_mut().return_val);
             let joined = self.join(cur, v);
@@ -664,8 +636,7 @@ impl<'p> Analyzer<'p> {
             }
             Stmt::Return(expr, _) => {
                 let v = expr.as_ref().map(|e| self.eval_expr(e)).unwrap_or(Val::Other);
-                let is_root = self.frame().is_root && self.frame().callback_returns.is_empty();
-                self.handle_return(v, is_root);
+                self.handle_return(v);
             }
             Stmt::If(test, yes, no) => {
                 let _ = self.eval_expr(test);
@@ -832,7 +803,7 @@ impl<'p> Analyzer<'p> {
             let before_vars = self.frame().snapshot_vars();
             let before_q = self.query_fingerprint();
             step(self);
-            if self.frame().snapshot_vars() == before_vars && self.query_fingerprint() == before_q {
+            if self.frame().vars_equal(&before_vars) && self.query_fingerprint() == before_q {
                 return;
             }
             if iter + 1 == MAX_LOOP_ITERS {
@@ -877,71 +848,14 @@ impl<'p> Analyzer<'p> {
                     self.bind_var(rest_name.clone(), Val::Other, kind);
                     return;
                 }
-                match val {
-                    Val::Other => {
-                        for (_, p) in props {
-                            self.bind_pat_with_kind(p, Val::Other, kind);
-                        }
-                    }
-                    Val::Item(qs) => {
-                        for (key, p) in props {
-                            if is_object_proto_prop(key) {
-                                self.taint_ids(&qs);
-                            } else {
-                                self.record_field(&qs, key);
-                            }
-                            self.bind_pat_with_kind(p, Val::Other, kind);
-                        }
-                    }
-                    Val::Page(qs) => {
-                        for (key, p) in props {
-                            match key.as_str() {
-                                "rows" => self.bind_pat_with_kind(p, Val::List(qs.clone()), kind),
-                                "cursor" => self.bind_pat_with_kind(p, Val::Other, kind),
-                                _ => {
-                                    self.taint_ids(&qs);
-                                    self.bind_pat_with_kind(p, Val::Other, kind);
-                                }
-                            }
-                        }
-                    }
-                    Val::Obj(map) => {
-                        for (key, p) in props {
-                            if is_object_proto_prop(key) {
-                                for v in map.values() {
-                                    self.taint_val(v);
-                                }
-                                self.bind_pat_with_kind(p, Val::Other, kind);
-                            } else {
-                                let pv = map.get(key).cloned().unwrap_or(Val::Other);
-                                self.bind_pat_with_kind(p, pv, kind);
-                            }
-                        }
-                    }
-                    Val::List(qs) => {
-                        for (key, p) in props {
-                            if key != "length" {
-                                self.taint_ids(&qs);
-                            }
-                            self.bind_pat_with_kind(p, Val::Other, kind);
-                        }
-                    }
-                    Val::Tuple(elems) => {
-                        for (key, p) in props {
-                            if key != "length" {
-                                for e in &elems {
-                                    self.taint_val(e);
-                                }
-                            }
-                            self.bind_pat_with_kind(p, Val::Other, kind);
-                        }
-                    }
-                    Val::Promise(inner) => {
-                        self.taint_val(&inner);
-                        for (_, p) in props {
-                            self.bind_pat_with_kind(p, Val::Other, kind);
-                        }
-                    }
+                // Each named property is a member read (`{ a } = v` reads `v.a`). A promise is
+                // tainted even when the pattern names nothing.
+                if let Val::Promise(inner) = &val {
+                    self.taint_val(inner);
+                }
+                for (key, p) in props {
+                    let pv = self.eval_member(val.clone(), key);
+                    self.bind_pat_with_kind(p, pv, kind);
                 }
             }
             Pat::Arr { elems, rest, .. } => match val {
@@ -1203,10 +1117,7 @@ impl<'p> Analyzer<'p> {
                 let vc = self.eval_expr(callee);
                 self.taint_val(&vc);
                 for arg in args {
-                    let e = match arg {
-                        ArrEl::Item(e) | ArrEl::Spread(e) => e,
-                    };
-                    let v = self.eval_expr(e);
+                    let v = self.eval_expr(arg.expr());
                     self.taint_val(&v);
                 }
                 Val::Other
@@ -1302,67 +1213,19 @@ impl<'p> Analyzer<'p> {
     }
 
     fn eval_index(&mut self, v: Val, index: &Expr) -> Val {
-        match v {
-            Val::Other => Val::Other,
-            Val::List(qs) => match &index.kind {
-                ExprKind::Str(s) if s == "length" => Val::Other,
-                ExprKind::Str(s) if s.parse::<usize>().is_ok() => Val::Item(qs),
-                ExprKind::Str(_) => {
-                    self.taint_ids(&qs);
-                    Val::Other
-                }
-                _ => Val::Item(qs),
-            },
-            Val::Tuple(mut elems) => {
-                if let ExprKind::Num(n) = index.kind
-                    && n >= 0.0
-                    && n.fract() == 0.0
-                    && (n as usize) < elems.len()
-                {
-                    return elems.swap_remove(n as usize);
-                }
-                if let ExprKind::Str(s) = &index.kind
-                    && s == "length"
-                {
-                    return Val::Other;
-                }
-                for e in &elems {
-                    self.taint_val(e);
-                }
-                Val::Other
+        match (&index.kind, v) {
+            // `rows["0"]` is an element; any other string key is the member read `v.key`.
+            (ExprKind::Str(s), Val::List(qs)) if s.parse::<usize>().is_ok() => Val::Item(qs),
+            (ExprKind::Str(s), v) => self.eval_member(v, s),
+            (_, Val::List(qs)) => Val::Item(qs),
+            (ExprKind::Num(n), Val::Tuple(mut elems))
+                if *n >= 0.0 && n.fract() == 0.0 && (*n as usize) < elems.len() =>
+            {
+                elems.swap_remove(*n as usize)
             }
-            Val::Item(qs) => {
-                if let ExprKind::Str(s) = &index.kind
-                    && !is_object_proto_prop(s)
-                {
-                    self.record_field(&qs, s);
-                } else {
-                    self.taint_ids(&qs);
-                }
-                Val::Other
-            }
-            Val::Obj(mut map) => {
-                if let ExprKind::Str(s) = &index.kind
-                    && !is_object_proto_prop(s)
-                {
-                    map.remove(s).unwrap_or(Val::Other)
-                } else {
-                    for val in map.values() {
-                        self.taint_val(val);
-                    }
-                    Val::Other
-                }
-            }
-            Val::Page(qs) => match &index.kind {
-                ExprKind::Str(s) if s == "rows" => Val::List(qs),
-                ExprKind::Str(s) if s == "cursor" => Val::Other,
-                _ => {
-                    self.taint_ids(&qs);
-                    Val::Other
-                }
-            },
-            Val::Promise(inner) => {
-                self.taint_val(&inner);
+            (_, Val::Other) => Val::Other,
+            (_, other) => {
+                self.taint_val(&other);
                 Val::Other
             }
         }
@@ -1453,10 +1316,7 @@ impl<'p> Analyzer<'p> {
         match &jsx.kind {
             JsxKind::Intrinsic(_) | JsxKind::Fragment => {
                 for attr in &jsx.attrs {
-                    let e = match attr {
-                        JsxAttr::Named { value, .. } | JsxAttr::Spread(value) => value,
-                    };
-                    let v = self.eval_expr(e);
+                    let v = self.eval_expr(attr.value());
                     self.taint_val(&v);
                 }
                 for child in &jsx.children {
@@ -1493,10 +1353,7 @@ impl<'p> Analyzer<'p> {
                     }
                 }
                 for attr in &jsx.attrs {
-                    let e = match attr {
-                        JsxAttr::Named { value, .. } | JsxAttr::Spread(value) => value,
-                    };
-                    let v = self.eval_expr(e);
+                    let v = self.eval_expr(attr.value());
                     self.taint_val(&v);
                 }
                 let v = self.eval_expr(call);
@@ -1516,7 +1373,7 @@ impl<'p> Analyzer<'p> {
                 ..
             } = &callee.kind
             && prop == "all"
-            && self.is_global_promise(obj)
+            && self.is_global(obj, "Promise")
             && let [
                 ArrEl::Item(Expr {
                     kind: ExprKind::Array(items),
@@ -1553,10 +1410,10 @@ impl<'p> Analyzer<'p> {
             // 2a. Methods on a tracked `Val::List` or `Val::Tuple`.
             match recv {
                 Val::List(qs) => {
-                    return self.eval_list_method(qs, prop, args, optional || *member_opt);
+                    return self.eval_list_method(qs, prop, args);
                 }
                 Val::Tuple(elems) => {
-                    return self.eval_tuple_method(elems, prop, args, optional || *member_opt);
+                    return self.eval_tuple_method(elems, prop, args);
                 }
                 Val::Item(qs) => {
                     // Calling a method directly on a row object (`post.toString()`, `post.hasOwnProperty(...)`, etc.).
@@ -1679,15 +1536,12 @@ impl<'p> Analyzer<'p> {
 
     fn eval_and_taint_args(&mut self, args: &[ArrEl]) {
         for arg in args {
-            let e = match arg {
-                ArrEl::Item(e) | ArrEl::Spread(e) => e,
-            };
-            let v = self.eval_expr(e);
+            let v = self.eval_expr(arg.expr());
             self.taint_val(&v);
         }
     }
 
-    fn eval_tuple_method(&mut self, elems: Vec<Val>, prop: &str, args: &[ArrEl], optional: bool) -> Val {
+    fn eval_tuple_method(&mut self, elems: Vec<Val>, prop: &str, args: &[ArrEl]) -> Val {
         // Check if every tracked element in the tuple is a `Val::Item`; if so, treat as a list.
         let mut qs = BTreeSet::new();
         let mut all_items = true;
@@ -1702,7 +1556,7 @@ impl<'p> Analyzer<'p> {
             }
         }
         if all_items && !qs.is_empty() {
-            return self.eval_list_method(qs, prop, args, optional);
+            return self.eval_list_method(qs, prop, args);
         }
         for e in &elems {
             self.taint_val(e);
@@ -1711,7 +1565,20 @@ impl<'p> Analyzer<'p> {
         Val::Other
     }
 
-    fn eval_list_method(&mut self, qs: BTreeSet<QueryId>, prop: &str, args: &[ArrEl], _optional: bool) -> Val {
+    /// The one callback argument of an array method, or `None` (with the list and arguments
+    /// tainted) when the call passes anything else.
+    fn single_callback<'a>(&mut self, qs: &BTreeSet<QueryId>, args: &'a [ArrEl]) -> Option<&'a Expr> {
+        if let [ArrEl::Item(cb)] = args {
+            return Some(cb);
+        }
+        self.taint_ids(qs);
+        self.eval_and_taint_args(args);
+        None
+    }
+
+    fn eval_list_method(&mut self, qs: BTreeSet<QueryId>, prop: &str, args: &[ArrEl]) -> Val {
+        // What an `(item, index, array)` callback receives.
+        let item_args = |qs: &BTreeSet<QueryId>| vec![Val::Item(qs.clone()), Val::Other, Val::List(qs.clone())];
         match prop {
             "at" => {
                 self.eval_and_taint_args(args);
@@ -1750,12 +1617,10 @@ impl<'p> Analyzer<'p> {
                 }
             }
             "map" => {
-                let [ArrEl::Item(cb)] = args else {
-                    self.taint_ids(&qs);
-                    self.eval_and_taint_args(args);
+                let Some(cb) = self.single_callback(&qs, args) else {
                     return Val::Other;
                 };
-                let cb_args = vec![Val::Item(qs.clone()), Val::Other, Val::List(qs.clone())];
+                let cb_args = item_args(&qs);
                 match self.invoke_callback(cb, cb_args) {
                     Some(Val::Other) => Val::Other,
                     Some(Val::Item(rqs)) => Val::List(rqs),
@@ -1770,15 +1635,13 @@ impl<'p> Analyzer<'p> {
                 }
             }
             "filter" => {
-                let [ArrEl::Item(cb)] = args else {
-                    self.taint_ids(&qs);
-                    self.eval_and_taint_args(args);
+                let Some(cb) = self.single_callback(&qs, args) else {
                     return Val::Other;
                 };
-                if self.is_global_boolean(cb) {
+                if self.is_global(cb, "Boolean") {
                     return Val::List(qs);
                 }
-                let cb_args = vec![Val::Item(qs.clone()), Val::Other, Val::List(qs.clone())];
+                let cb_args = item_args(&qs);
                 if self.invoke_callback(cb, cb_args).is_some() {
                     Val::List(qs)
                 } else {
@@ -1787,15 +1650,13 @@ impl<'p> Analyzer<'p> {
                 }
             }
             "find" | "findLast" => {
-                let [ArrEl::Item(cb)] = args else {
-                    self.taint_ids(&qs);
-                    self.eval_and_taint_args(args);
+                let Some(cb) = self.single_callback(&qs, args) else {
                     return Val::Other;
                 };
-                if self.is_global_boolean(cb) {
+                if self.is_global(cb, "Boolean") {
                     return Val::Item(qs);
                 }
-                let cb_args = vec![Val::Item(qs.clone()), Val::Other, Val::List(qs.clone())];
+                let cb_args = item_args(&qs);
                 if self.invoke_callback(cb, cb_args).is_some() {
                     Val::Item(qs)
                 } else {
@@ -1804,27 +1665,23 @@ impl<'p> Analyzer<'p> {
                 }
             }
             "some" | "every" | "findIndex" | "findLastIndex" | "forEach" => {
-                let [ArrEl::Item(cb)] = args else {
-                    self.taint_ids(&qs);
-                    self.eval_and_taint_args(args);
+                let Some(cb) = self.single_callback(&qs, args) else {
                     return Val::Other;
                 };
-                if prop != "forEach" && self.is_global_boolean(cb) {
+                if prop != "forEach" && self.is_global(cb, "Boolean") {
                     return Val::Other;
                 }
-                let cb_args = vec![Val::Item(qs.clone()), Val::Other, Val::List(qs.clone())];
+                let cb_args = item_args(&qs);
                 if self.invoke_callback(cb, cb_args).is_none() {
                     self.taint_ids(&qs);
                 }
                 Val::Other
             }
             "flatMap" => {
-                let [ArrEl::Item(cb)] = args else {
-                    self.taint_ids(&qs);
-                    self.eval_and_taint_args(args);
+                let Some(cb) = self.single_callback(&qs, args) else {
                     return Val::Other;
                 };
-                let cb_args = vec![Val::Item(qs.clone()), Val::Other, Val::List(qs.clone())];
+                let cb_args = item_args(&qs);
                 match self.invoke_callback(cb, cb_args) {
                     Some(Val::Other) => Val::Other,
                     Some(Val::List(rqs) | Val::Item(rqs)) => Val::List(rqs),
@@ -1860,9 +1717,7 @@ impl<'p> Analyzer<'p> {
             }
             "sort" | "toSorted" => {
                 // Only safe with an explicit comparator `(a, b) => ...`; 0-arg `sort()` stringifies elements.
-                let [ArrEl::Item(cb)] = args else {
-                    self.taint_ids(&qs);
-                    self.eval_and_taint_args(args);
+                let Some(cb) = self.single_callback(&qs, args) else {
                     return Val::Other;
                 };
                 let cb_args = vec![Val::Item(qs.clone()), Val::Item(qs.clone())];
@@ -1910,30 +1765,19 @@ impl<'p> Analyzer<'p> {
         }
     }
 
-    fn is_global_boolean(&self, expr: &Expr) -> bool {
+    /// `expr` names the global `global` (`Boolean`, `Promise`), not a binding that shadows it.
+    fn is_global(&self, expr: &Expr, global: &str) -> bool {
         let ExprKind::Ident(name) = &expr.kind else {
             return false;
         };
-        if name != "Boolean" || self.frame().has_local_binding(name) {
+        if name != global || self.frame().has_local_binding(name) {
             return false;
         }
-        matches!(
-            self.frame().closure_env.lookup(name).map(|b| b.value),
-            None | Some(Value::Builtin(Builtin::Global("Boolean")))
-        )
-    }
-
-    fn is_global_promise(&self, expr: &Expr) -> bool {
-        let ExprKind::Ident(name) = &expr.kind else {
-            return false;
-        };
-        if name != "Promise" || self.frame().has_local_binding(name) {
-            return false;
+        match self.frame().closure_env.lookup(name).map(|b| b.value) {
+            None => true,
+            Some(Value::Builtin(Builtin::Global(g))) => g == global,
+            Some(_) => false,
         }
-        matches!(
-            self.frame().closure_env.lookup(name).map(|b| b.value),
-            None | Some(Value::Builtin(Builtin::Global("Promise")))
-        )
     }
 
     /// Invoke an array-method callback (`(item, index, array) => ...`) that is either an inline
@@ -1943,7 +1787,7 @@ impl<'p> Analyzer<'p> {
         match &cb.kind {
             ExprKind::Func(f) => {
                 let decl_scope = self.frame().current_scope_idx();
-                if f.uses_arguments || f.is_generator || f.receives_this {
+                if opaque(f) {
                     self.taint_captured_vars(f, decl_scope);
                     return None;
                 }
@@ -1951,7 +1795,7 @@ impl<'p> Analyzer<'p> {
             }
             ExprKind::Ident(name) => {
                 if let Some(lf) = self.frame().lookup_local_fn(name) {
-                    if lf.func.uses_arguments || lf.func.is_generator || lf.func.receives_this {
+                    if opaque(&lf.func) {
                         self.taint_captured_vars(&lf.func, lf.decl_scope);
                         return None;
                     }
@@ -1984,7 +1828,7 @@ impl<'p> Analyzer<'p> {
         if module.dynamic || module.is_browser_component() {
             return None;
         }
-        if closure.func.uses_arguments || closure.func.is_generator || closure.func.receives_this {
+        if opaque(&closure.func) {
             return None;
         }
         Some(closure)
@@ -2032,17 +1876,13 @@ impl<'p> Analyzer<'p> {
         if !visited.insert(ptr) {
             return;
         }
-        let mut free = HashSet::new();
-        collect_free_idents_in_func(f, &mut free);
+        let free = self.note_mutated_captures(f);
         let mut vals_to_taint = Vec::new();
         let mut nested_fns = Vec::new();
-        for name in free {
-            if self.frame().mutated_vars.contains(&name) {
-                self.frame_mut().deferred_mutated_refs.insert(name.clone());
-            }
-            if let Some(lf) = self.frame().lookup_local_fn_up_to(&name, decl_scope) {
+        for name in free.iter() {
+            if let Some(lf) = self.frame().lookup_local_fn_up_to(name, decl_scope) {
                 nested_fns.push(lf);
-            } else if let Some(val) = self.frame().lookup_var_up_to(&name, decl_scope) {
+            } else if let Some(val) = self.frame().lookup_var_up_to(name, decl_scope) {
                 vals_to_taint.push(val.clone());
             }
         }
@@ -2054,11 +1894,43 @@ impl<'p> Analyzer<'p> {
         }
     }
 
+    /// Records the mutated variables of this frame that `f` reads, for deferred tainting, and
+    /// returns every identifier `f` reads from outside itself.
+    fn note_mutated_captures(&mut self, f: &Func) -> Rc<HashSet<String>> {
+        let free = self.free_idents(f);
+        let frame = self.frame_mut();
+        for name in free.iter() {
+            if frame.mutated_vars.contains(name) {
+                frame.deferred_mutated_refs.insert(name.clone());
+            }
+        }
+        free
+    }
+
+    /// Runs `body` as a callee declared at `decl_scope`: only the scopes up to the declaration are
+    /// visible (so bindings at the call site can't shadow what it captures), in a fresh function
+    /// scope. Returns what the callee returned.
+    fn in_callee_scope(&mut self, decl_scope: usize, body: impl FnOnce(&mut Self)) -> Val {
+        let saved_tail = if decl_scope + 1 < self.frame().scopes.len() {
+            self.frame_mut().scopes.split_off(decl_scope + 1)
+        } else {
+            Vec::new()
+        };
+        let new_fn_base = self.frame().scopes.len();
+        self.frame_mut().push_scope();
+        self.frame_mut().fn_scope_base.push(new_fn_base);
+        self.frame_mut().callback_returns.push(Val::Other);
+        body(self);
+        let ret = self.frame_mut().callback_returns.pop().unwrap_or(Val::Other);
+        self.frame_mut().fn_scope_base.pop();
+        self.frame_mut().pop_scope();
+        self.frame_mut().scopes.extend(saved_tail);
+        ret
+    }
+
     fn call_local_fn(&mut self, f: &Rc<Func>, decl_scope: usize, arg_vals: Vec<Val>) -> Val {
         let ptr = Rc::as_ptr(f) as usize;
-        if f.uses_arguments
-            || f.is_generator
-            || f.receives_this
+        if opaque(f)
             || self.frames.len() + self.frame().callback_returns.len() >= MAX_INTERPROC_DEPTH
             || !self.active_calls.insert(ptr)
         {
@@ -2070,31 +1942,11 @@ impl<'p> Analyzer<'p> {
         }
 
         // Check if `f` captures any mutated outer variable in this frame.
-        let mut free = HashSet::new();
-        collect_free_idents_in_func(f, &mut free);
-        for name in free {
-            if self.frame().mutated_vars.contains(&name) {
-                self.frame_mut().deferred_mutated_refs.insert(name);
-            }
-        }
-
-        // Restrict visible scopes to the declaring lexical scope (`scopes[..=decl_scope]`) so
-        // inner bindings at the call site cannot shadow captured variables.
-        let saved_tail = if decl_scope + 1 < self.frame().scopes.len() {
-            self.frame_mut().scopes.split_off(decl_scope + 1)
-        } else {
-            Vec::new()
-        };
-        let new_fn_base = self.frame().scopes.len();
-        self.frame_mut().push_scope();
-        self.frame_mut().fn_scope_base.push(new_fn_base);
-        self.frame_mut().callback_returns.push(Val::Other);
-        self.bind_call_params(&f.params, arg_vals);
-        self.eval_body(&f.body, false);
-        let ret = self.frame_mut().callback_returns.pop().unwrap_or(Val::Other);
-        self.frame_mut().fn_scope_base.pop();
-        self.frame_mut().pop_scope();
-        self.frame_mut().scopes.extend(saved_tail);
+        self.note_mutated_captures(f);
+        let ret = self.in_callee_scope(decl_scope, |this| {
+            this.bind_call_params(&f.params, arg_vals);
+            this.eval_body(&f.body);
+        });
         self.active_calls.remove(&ptr);
         if f.is_async {
             Val::Promise(Box::new(ret)).simplify()
@@ -2112,10 +1964,11 @@ impl<'p> Analyzer<'p> {
             }
             return Val::Other;
         }
-        self.frames.push(Frame::new(false, closure.env.clone(), f));
+        let frame = self.frame_for(false, closure);
+        self.frames.push(frame);
         self.mutated_var_vals.push(HashMap::new());
         self.bind_call_params(&f.params, arg_vals);
-        self.eval_body(&f.body, false);
+        self.eval_body(&f.body);
         self.finalize_deferred_mutated_refs();
         let frame = self.frames.pop().expect("callee frame");
         self.mutated_var_vals.pop();
@@ -2159,37 +2012,30 @@ impl<'p> Analyzer<'p> {
             self.taint_captured_vars(f, decl_scope);
             return;
         }
-        let mut free = HashSet::new();
-        collect_free_idents_in_func(f, &mut free);
-        for name in free {
-            if self.frame().mutated_vars.contains(&name) {
-                self.frame_mut().deferred_mutated_refs.insert(name);
+        self.note_mutated_captures(f);
+        let ret = self.in_callee_scope(decl_scope, |this| {
+            for param in &f.params {
+                if let Some(def) = &param.default {
+                    let dv = this.eval_expr(def);
+                    this.taint_val(&dv);
+                }
+                this.bind_pat(&param.pat, Val::Other);
             }
-        }
-        let saved_tail = if decl_scope + 1 < self.frame().scopes.len() {
-            self.frame_mut().scopes.split_off(decl_scope + 1)
-        } else {
-            Vec::new()
-        };
-        let new_fn_base = self.frame().scopes.len();
-        self.frame_mut().push_scope();
-        self.frame_mut().fn_scope_base.push(new_fn_base);
-        self.frame_mut().callback_returns.push(Val::Other);
-        for param in &f.params {
-            if let Some(def) = &param.default {
-                let dv = self.eval_expr(def);
-                self.taint_val(&dv);
-            }
-            self.bind_pat(&param.pat, Val::Other);
-        }
-        self.eval_body(&f.body, false);
-        let ret = self.frame_mut().callback_returns.pop().unwrap_or(Val::Other);
+            this.eval_body(&f.body);
+        });
         self.taint_val(&ret);
-        self.frame_mut().fn_scope_base.pop();
-        self.frame_mut().pop_scope();
-        self.frame_mut().scopes.extend(saved_tail);
         self.active_calls.remove(&ptr);
     }
+}
+
+fn union(mut a: BTreeSet<QueryId>, b: BTreeSet<QueryId>) -> BTreeSet<QueryId> {
+    a.extend(b);
+    a
+}
+
+/// A function the analysis can't follow: it reads `arguments` or `this`, or is a generator.
+fn opaque(f: &Func) -> bool {
+    f.uses_arguments || f.is_generator || f.receives_this
 }
 
 fn extract_receiver_key(obj: &Expr) -> Option<String> {
@@ -2211,21 +2057,7 @@ fn extract_receiver_key(obj: &Expr) -> Option<String> {
 }
 
 fn is_object_proto_prop(name: &str) -> bool {
-    matches!(
-        name,
-        "constructor"
-            | "hasOwnProperty"
-            | "isPrototypeOf"
-            | "propertyIsEnumerable"
-            | "toLocaleString"
-            | "toString"
-            | "valueOf"
-            | "__proto__"
-            | "__defineGetter__"
-            | "__defineSetter__"
-            | "__lookupGetter__"
-            | "__lookupSetter__"
-    )
+    crate::eval::OBJECT_PROTOTYPE.contains(&name)
 }
 
 fn has_object_prop(expr: &Expr, name: &str) -> bool {
@@ -2239,15 +2071,28 @@ fn has_object_prop(expr: &Expr, name: &str) -> bool {
 
 fn scan_mutated_in_body(body: &FnBody) -> HashSet<String> {
     let mut out = HashSet::new();
+    scan_mutated_body_into(body, &mut out);
+    out
+}
+
+fn scan_mutated_body_into(body: &FnBody, out: &mut HashSet<String>) {
     match body {
-        FnBody::Expr(e) => scan_mutated_expr(e, &mut out),
+        FnBody::Expr(e) => scan_mutated_expr(e, out),
         FnBody::Block(stmts) => {
             for s in stmts {
-                scan_mutated_stmt(s, &mut out);
+                scan_mutated_stmt(s, out);
             }
         }
     }
-    out
+}
+
+/// A `var` declaration's names: function-scoped, so the analysis treats them as reassigned.
+fn insert_var_bindings(kind: DeclKind, pat: &Pat, out: &mut HashSet<String>) {
+    if kind == DeclKind::Var {
+        let mut names = Vec::new();
+        pat.bindings(&mut names);
+        out.extend(names.into_iter().map(|(n, _)| n.to_string()));
+    }
 }
 
 fn scan_mutated_pat(pat: &Pat, out: &mut HashSet<String>) {
@@ -2273,23 +2118,13 @@ fn scan_mutated_pat(pat: &Pat, out: &mut HashSet<String>) {
 fn scan_mutated_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
     match stmt {
         Stmt::Decl { kind, pat, init, .. } => {
-            if *kind == DeclKind::Var {
-                let mut names = Vec::new();
-                pat.bindings(&mut names);
-                for (n, _) in names {
-                    out.insert(n.to_string());
-                }
-            }
+            insert_var_bindings(*kind, pat, out);
             scan_mutated_pat(pat, out);
             if let Some(e) = init {
                 scan_mutated_expr(e, out);
             }
         }
-        Stmt::Func(f) => {
-            for name in scan_mutated_in_body(&f.body) {
-                out.insert(name);
-            }
-        }
+        Stmt::Func(f) => scan_mutated_body_into(&f.body, out),
         Stmt::Expr(e) | Stmt::Throw(e) => scan_mutated_expr(e, out),
         Stmt::Return(Some(e), _) => scan_mutated_expr(e, out),
         Stmt::If(test, yes, no) => {
@@ -2331,13 +2166,7 @@ fn scan_mutated_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
         Stmt::ForOf {
             kind, pat, iter, body, ..
         } => {
-            if *kind == DeclKind::Var {
-                let mut names = Vec::new();
-                pat.bindings(&mut names);
-                for (n, _) in names {
-                    out.insert(n.to_string());
-                }
-            }
+            insert_var_bindings(*kind, pat, out);
             scan_mutated_pat(pat, out);
             scan_mutated_expr(iter, out);
             for s in body {
@@ -2429,72 +2258,8 @@ fn scan_mutated_expr(expr: &Expr, out: &mut HashSet<String>) {
             }
             scan_mutated_expr(target, out);
         }
-        ExprKind::Member { obj, .. }
-        | ExprKind::Unary(_, obj)
-        | ExprKind::IsNullish(obj, _)
-        | ExprKind::Await(obj)
-        | ExprKind::Chain(obj)
-        | ExprKind::NonNull(obj)
-        | ExprKind::As(obj, _)
-        | ExprKind::Delete(obj) => scan_mutated_expr(obj, out),
-        ExprKind::Index { obj, index, .. }
-        | ExprKind::Binary(_, obj, index)
-        | ExprKind::Logical(_, obj, index)
-        | ExprKind::In(obj, index)
-        | ExprKind::Instanceof(obj, index) => {
-            scan_mutated_expr(obj, out);
-            scan_mutated_expr(index, out);
-        }
-        ExprKind::Cond(a, b, c) => {
-            scan_mutated_expr(a, out);
-            scan_mutated_expr(b, out);
-            scan_mutated_expr(c, out);
-        }
-        ExprKind::Array(els) => {
-            for el in els {
-                let e = match el {
-                    ArrEl::Item(e) | ArrEl::Spread(e) => e,
-                };
-                scan_mutated_expr(e, out);
-            }
-        }
-        ExprKind::Object(props) => {
-            for prop in props {
-                match prop {
-                    Prop::KV(PropKey::Static(_), e) | Prop::Spread(e) => scan_mutated_expr(e, out),
-                    Prop::KV(PropKey::Computed(k), e) => {
-                        scan_mutated_expr(k, out);
-                        scan_mutated_expr(e, out);
-                    }
-                    Prop::NullPrototype => {}
-                }
-            }
-        }
-        ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => {
-            scan_mutated_expr(callee, out);
-            for arg in args {
-                let e = match arg {
-                    ArrEl::Item(e) | ArrEl::Spread(e) => e,
-                };
-                scan_mutated_expr(e, out);
-            }
-        }
-        ExprKind::Template(_, exprs) | ExprKind::Sequence(exprs) => {
-            for e in exprs {
-                scan_mutated_expr(e, out);
-            }
-        }
-        ExprKind::Jsx(jsx) => {
-            for e in jsx.exprs() {
-                scan_mutated_expr(e, out);
-            }
-        }
         ExprKind::Yield { arg: Some(e), .. } => scan_mutated_expr(e, out),
-        ExprKind::Func(f) => {
-            for name in scan_mutated_in_body(&f.body) {
-                out.insert(name);
-            }
-        }
+        ExprKind::Func(f) => scan_mutated_body_into(&f.body, out),
         ExprKind::Class(c) => {
             for field in &c.fields {
                 if let Some(init) = &field.init {
@@ -2502,28 +2267,24 @@ fn scan_mutated_expr(expr: &Expr, out: &mut HashSet<String>) {
                 }
             }
             if let Some(ctor) = &c.constructor {
-                for name in scan_mutated_in_body(&ctor.body) {
-                    out.insert(name);
-                }
+                scan_mutated_body_into(&ctor.body, out);
             }
             for (_, _, m) in &c.methods {
-                for name in scan_mutated_in_body(&m.body) {
-                    out.insert(name);
-                }
+                scan_mutated_body_into(&m.body, out);
             }
             for acc in &c.accessors {
-                for name in scan_mutated_in_body(&acc.func.body) {
-                    out.insert(name);
-                }
+                scan_mutated_body_into(&acc.func.body, out);
             }
             for sm in &c.symbol_methods {
                 scan_mutated_expr(&sm.key, out);
-                for name in scan_mutated_in_body(&sm.func.body) {
-                    out.insert(name);
-                }
+                scan_mutated_body_into(&sm.func.body, out);
             }
         }
-        _ => {}
+        _ => {
+            for e in expr.children() {
+                scan_mutated_expr(e, out);
+            }
+        }
     }
 }
 
@@ -2591,15 +2352,7 @@ fn collect_free_stmt(stmt: &Stmt, bound: &mut HashSet<String>, out: &mut HashSet
             }
             collect_free_pat(pat, bound, out);
         }
-        Stmt::Func(f) => {
-            let mut inner_out = HashSet::new();
-            collect_free_idents_in_func(f, &mut inner_out);
-            for n in inner_out {
-                if !bound.contains(&n) {
-                    out.insert(n);
-                }
-            }
-        }
+        Stmt::Func(f) => collect_free_nested_func(f, bound, out),
         Stmt::Expr(e) | Stmt::Throw(e) => collect_free_expr(e, bound, out),
         Stmt::Return(Some(e), _) => collect_free_expr(e, bound, out),
         Stmt::If(test, yes, no) => {
@@ -2699,77 +2452,16 @@ fn collect_free_expr(expr: &Expr, bound: &HashSet<String>, out: &mut HashSet<Str
                 out.insert(n.clone());
             }
         }
-        ExprKind::Member { obj, .. }
-        | ExprKind::Unary(_, obj)
-        | ExprKind::IsNullish(obj, _)
-        | ExprKind::Await(obj)
-        | ExprKind::Chain(obj)
-        | ExprKind::NonNull(obj)
-        | ExprKind::As(obj, _)
-        | ExprKind::Delete(obj)
-        | ExprKind::Update { target: obj, .. } => collect_free_expr(obj, bound, out),
-        ExprKind::Index { obj, index, .. }
-        | ExprKind::Binary(_, obj, index)
-        | ExprKind::Logical(_, obj, index)
-        | ExprKind::In(obj, index)
-        | ExprKind::Instanceof(obj, index)
-        | ExprKind::Assign {
-            target: obj,
-            value: index,
-            ..
-        } => {
-            collect_free_expr(obj, bound, out);
-            collect_free_expr(index, bound, out);
+        ExprKind::Update { target, .. } => collect_free_expr(target, bound, out),
+        ExprKind::Assign { target, value, .. } => {
+            collect_free_expr(target, bound, out);
+            collect_free_expr(value, bound, out);
         }
         ExprKind::AssignPattern(pat, val) => {
             for e in pat.exprs() {
                 collect_free_expr(e, bound, out);
             }
             collect_free_expr(val, bound, out);
-        }
-        ExprKind::Cond(a, b, c) => {
-            collect_free_expr(a, bound, out);
-            collect_free_expr(b, bound, out);
-            collect_free_expr(c, bound, out);
-        }
-        ExprKind::Array(els) => {
-            for el in els {
-                let e = match el {
-                    ArrEl::Item(e) | ArrEl::Spread(e) => e,
-                };
-                collect_free_expr(e, bound, out);
-            }
-        }
-        ExprKind::Object(props) => {
-            for p in props {
-                match p {
-                    Prop::KV(PropKey::Static(_), e) | Prop::Spread(e) => collect_free_expr(e, bound, out),
-                    Prop::KV(PropKey::Computed(k), e) => {
-                        collect_free_expr(k, bound, out);
-                        collect_free_expr(e, bound, out);
-                    }
-                    Prop::NullPrototype => {}
-                }
-            }
-        }
-        ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => {
-            collect_free_expr(callee, bound, out);
-            for arg in args {
-                let e = match arg {
-                    ArrEl::Item(e) | ArrEl::Spread(e) => e,
-                };
-                collect_free_expr(e, bound, out);
-            }
-        }
-        ExprKind::Template(_, exprs) | ExprKind::Sequence(exprs) => {
-            for e in exprs {
-                collect_free_expr(e, bound, out);
-            }
-        }
-        ExprKind::Jsx(jsx) => {
-            for e in jsx.exprs() {
-                collect_free_expr(e, bound, out);
-            }
         }
         ExprKind::Yield { arg: Some(e), .. } => collect_free_expr(e, bound, out),
         ExprKind::Func(f) => collect_free_nested_func(f, bound, out),
@@ -2793,16 +2485,16 @@ fn collect_free_expr(expr: &Expr, bound: &HashSet<String>, out: &mut HashSet<Str
                 collect_free_nested_func(&sm.func, bound, out);
             }
         }
-        _ => {}
+        _ => {
+            for e in expr.children() {
+                collect_free_expr(e, bound, out);
+            }
+        }
     }
 }
 
 fn collect_free_nested_func(f: &Func, bound: &HashSet<String>, out: &mut HashSet<String>) {
     let mut inner_out = HashSet::new();
     collect_free_idents_in_func(f, &mut inner_out);
-    for n in inner_out {
-        if !bound.contains(&n) {
-            out.insert(n);
-        }
-    }
+    out.extend(inner_out.into_iter().filter(|n| !bound.contains(n)));
 }

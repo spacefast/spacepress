@@ -4,7 +4,6 @@
 //! GitHub Enterprise), otherwise `https://api.github.com`.
 
 use serde_json::{Value, json};
-use std::time::Duration;
 
 pub struct GitHub {
     agent: ureq::Agent,
@@ -28,8 +27,9 @@ impl GitHub {
     pub fn new(api: &str, repo: &str, token: &str) -> Result<GitHub, String> {
         let parsed = url::Url::parse(api).map_err(|e| format!("GITHUB_API_URL: {e}"))?;
         // The token goes in a header: plain http only to this machine (a test or a local proxy).
-        let local = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-        if !(parsed.scheme() == "https" || parsed.scheme() == "http" && local) || !parsed.username().is_empty() {
+        if !(parsed.scheme() == "https" || parsed.scheme() == "http" && crate::is_loopback(&parsed))
+            || !parsed.username().is_empty()
+        {
             return Err("GITHUB_API_URL must be an https URL without credentials".into());
         }
         let mut parts = repo.split('/');
@@ -44,14 +44,8 @@ impl GitHub {
         if !valid(parts.next()) || !valid(parts.next()) || parts.next().is_some() {
             return Err(format!("{repo:?} is not a GitHub repository; expected owner/name"));
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(60)))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .build()
-            .into();
         Ok(GitHub {
-            agent,
+            agent: super::client::agent(60),
             api: api.trim_end_matches('/').to_string(),
             repo: repo.to_string(),
             auth: format!("Bearer {token}"),
@@ -66,27 +60,22 @@ impl GitHub {
             ("X-GitHub-Api-Version", "2022-11-28"),
             ("User-Agent", "spacepress-sync"),
         ];
+        fn with_headers<B>(r: ureq::RequestBuilder<B>, headers: &[(&str, &str)]) -> ureq::RequestBuilder<B> {
+            headers.iter().fold(r, |r, (k, v)| r.header(*k, *v))
+        }
         let response = match (method, body) {
-            ("GET", _) => headers
-                .iter()
-                .fold(self.agent.get(&url), |r, (k, v)| r.header(*k, *v))
-                .call(),
-            ("DELETE", _) => headers
-                .iter()
-                .fold(self.agent.delete(&url), |r, (k, v)| r.header(*k, *v))
-                .call(),
-            (_, Some(b)) => headers
-                .iter()
-                .fold(
-                    if method == "PATCH" {
-                        self.agent.patch(&url)
-                    } else {
-                        self.agent.post(&url)
-                    },
-                    |r, (k, v)| r.header(*k, *v),
-                )
-                .header("Content-Type", "application/json")
-                .send(b.to_string()),
+            ("GET", _) => with_headers(self.agent.get(&url), &headers).call(),
+            ("DELETE", _) => with_headers(self.agent.delete(&url), &headers).call(),
+            (_, Some(b)) => with_headers(
+                if method == "PATCH" {
+                    self.agent.patch(&url)
+                } else {
+                    self.agent.post(&url)
+                },
+                &headers,
+            )
+            .header("Content-Type", "application/json")
+            .send(b.to_string()),
             _ => unreachable!("a GitHub call is a GET or DELETE, or a POST or PATCH with a body"),
         };
         let mut response = response.map_err(|e| format!("GitHub {method} {path}: {e}"))?;

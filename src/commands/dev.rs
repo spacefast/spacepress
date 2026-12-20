@@ -29,7 +29,7 @@ fn runner() -> Result<PathBuf, String> {
         hash.update(name.as_bytes());
         hash.update(source.as_bytes());
     }
-    let digest: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    let digest = crate::hex(hash.finalize());
     let dir = cache.join("sp/dev").join(&digest[..16]);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     for (name, source) in TOOLS {
@@ -37,9 +37,7 @@ fn runner() -> Result<PathBuf, String> {
         if std::fs::read(&path).is_ok_and(|bytes| bytes == source.as_bytes()) {
             continue;
         }
-        let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
-        std::io::Write::write_all(&mut tmp, source.as_bytes()).map_err(|e| e.to_string())?;
-        tmp.persist(path).map_err(|e| e.to_string())?;
+        crate::sync::write_atomic(&path, source.as_bytes())?;
     }
     Ok(dir.join("studio.mjs"))
 }
@@ -89,8 +87,7 @@ pub(super) fn wp_command(project: &Path) -> Result<Command, String> {
 /// Credentials go out as Basic auth: to a dev site, plain http only on this machine.
 pub(crate) fn secure(url: &str) -> Result<(), String> {
     let parsed = url::Url::parse(url).map_err(|e| format!("dev site URL {url}: {e}"))?;
-    let local = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-    if parsed.scheme() == "https" || parsed.scheme() == "http" && local {
+    if parsed.scheme() == "https" || parsed.scheme() == "http" && crate::is_loopback(&parsed) {
         return Ok(());
     }
     Err(format!(
@@ -105,9 +102,7 @@ pub(crate) fn credential(project: &Path, url: &str, fresh: bool) -> Result<Strin
     secure(url)?;
     let path = project.join(".sp/dev/credential.json");
     if !fresh
-        && let Some(kept) = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        && let Some(kept) = super::read_json(&path)
             .filter(|kept| kept["url"] == url)
             .and_then(|kept| {
                 kept["credential"]
@@ -143,12 +138,7 @@ pub(crate) fn credential(project: &Path, url: &str, fresh: bool) -> Result<Strin
         })?
         .to_string();
     let text = serde_json::json!({ "url": url, "credential": credential }).to_string() + "\n";
-    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or("no .sp/dev")?).map_err(|e| e.to_string())?;
-    std::io::Write::write_all(&mut tmp, text.as_bytes()).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    std::fs::set_permissions(tmp.path(), std::os::unix::fs::PermissionsExt::from_mode(0o600))
-        .map_err(|e| e.to_string())?;
-    tmp.persist(&path).map_err(|e| e.to_string())?;
+    crate::sync::write_private(&path, text.as_bytes())?;
     Ok(credential)
 }
 
@@ -159,9 +149,7 @@ pub(crate) fn created(project: &Path) -> bool {
 }
 
 fn owner(project: &Path) -> Option<serde_json::Value> {
-    std::fs::read(project.join(".sp/dev/owner.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    super::read_json(&project.join(".sp/dev/owner.json"))
 }
 
 fn untouched(project: &Path) -> bool {
@@ -243,11 +231,7 @@ pub(super) fn status_with(
 ) -> Result<serde_json::Value, String> {
     use serde_json::{Value, json};
     let dir = project.join(".sp/dev");
-    let read = |name: &str| {
-        std::fs::read(dir.join(name))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-    };
+    let read = |name: &str| super::read_json(&dir.join(name));
     let owner = owner(project).unwrap_or_default();
     let mut no_site = json!({ "state": "none", "start": "spacepress dev" });
     if owner["created"] != true {

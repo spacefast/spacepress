@@ -18,11 +18,7 @@ pub fn required(c: &Column) -> bool {
 }
 
 fn number(n: f64) -> Value {
-    if n.fract() == 0.0 && n.abs() < 9.007_199_254_740_992e15 {
-        json!(n as i64)
-    } else {
-        json!(n)
-    }
+    crate::num::exact_int(n).map_or_else(|| json!(n), |i| json!(i))
 }
 
 /// A value of one column. `output` widens media references, which `with` may populate, and adds
@@ -160,10 +156,7 @@ pub fn row(c: &Collection) -> Value {
         })
         .collect();
     let mut row = json!({ "type": "object", "properties": props });
-    // A kind with `_rev` optimistic concurrency (post kinds with staged versions, or SQL tables with
-    // revisions): every row the API and abilities give out carries its `_rev`, matching `Wp\Abilities\Register`.
-    let has_table = !c.editor && !c.auth && c.taxonomy.is_none();
-    if (c.editor && c.revisions && c.staged) || (has_table && c.revisions) {
+    if c.carries_rev() {
         row["properties"]["_rev"] = json!({ "type": "string" });
     }
     row
@@ -226,9 +219,8 @@ pub fn fields(fields: &IndexMap<String, Column>, output: bool) -> Value {
     object(Some(fields), output, !output)
 }
 
-/// An action's input: every field, required as `required` says.
-pub fn action_input(fields: &IndexMap<String, Column>) -> Value {
-    object(Some(fields), false, true)
+pub fn action_input(columns: &IndexMap<String, Column>) -> Value {
+    fields(columns, false)
 }
 
 /// A global's patch: every field, all optional.
@@ -274,17 +266,19 @@ fn blocks(layouts: Option<&IndexMap<String, IndexMap<String, Column>>>, output: 
         .into_iter()
         .flatten()
         .map(|(layout, fields)| {
-            let v = object(Some(fields), output, !output);
+            let Value::Object(mut v) = object(Some(fields), output, !output) else {
+                unreachable!("object returns a schema object")
+            };
             let mut props = Map::new();
             props.insert("layout".into(), json!({ "type": "string", "enum": [layout] }));
-            for (name, schema) in v.get("properties").and_then(Value::as_object).into_iter().flatten() {
-                props.entry(name.clone()).or_insert_with(|| schema.clone());
+            if let Some(Value::Object(fields)) = v.remove("properties") {
+                for (name, schema) in fields {
+                    props.entry(name).or_insert(schema);
+                }
             }
             let mut required_names = vec![json!("layout")];
-            for name in v.get("required").and_then(Value::as_array).into_iter().flatten() {
-                if name != "layout" {
-                    required_names.push(name.clone());
-                }
+            if let Some(Value::Array(names)) = v.remove("required") {
+                required_names.extend(names.into_iter().filter(|name| name != "layout"));
             }
             json!({ "type": "object", "properties": props, "required": required_names })
         })

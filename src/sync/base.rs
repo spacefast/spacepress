@@ -11,7 +11,7 @@ pub struct Bases {
 
 impl Bases {
     pub fn load(project: &Path) -> Result<Bases, String> {
-        let path = project.join(".sp/sync-base.json");
+        let path = project.join(super::BASE_FILE);
         let doc = match std::fs::read(&path) {
             Ok(bytes) => {
                 let doc: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;

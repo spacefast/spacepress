@@ -289,6 +289,15 @@ impl Column {
         }
     }
 
+    /// The implicit integer primary key, `id`.
+    pub fn primary_id() -> Column {
+        let mut id = Column::new("id", ColType::Integer);
+        id.primary_key = true;
+        id.auto_increment = true;
+        id.not_null = true;
+        id
+    }
+
     /// Physical SQL column name (from `.column(...)`, defaulting to the logical field name).
     pub fn physical_name(&self) -> &str {
         self.storage_name.as_deref().unwrap_or(&self.name)
@@ -305,6 +314,12 @@ impl Column {
                 .layouts
                 .as_ref()
                 .is_some_and(|ls| ls.values().any(|fs| fs.values().any(Column::translated)))
+    }
+
+    /// Generated per row (default now/fn, onUpdate) like createdAt/updatedAt, so a translation never
+    /// copies it. Mirrors the `$generated` test in runtime/SpacePress/Locale/Module.php::synced().
+    pub fn generated_per_row(&self) -> bool {
+        self.on_update.is_some() || matches!(self.default, Some(DefaultKind::Now | DefaultKind::Fn(_)))
     }
 
     /// The declaration model describes generated values, not nullable backing storage.
@@ -417,7 +432,38 @@ pub struct Api {
     pub delete: bool,
 }
 
+impl Api {
+    /// Every operation on, or every one off.
+    pub const fn all(on: bool) -> Self {
+        Self {
+            list: on,
+            get: on,
+            create: on,
+            update: on,
+            delete: on,
+        }
+    }
+
+    /// Turns operation `op` on or off; false when there is no such operation.
+    pub fn set(&mut self, op: &str, on: bool) -> bool {
+        match op {
+            "list" => self.list = on,
+            "get" => self.get = on,
+            "create" => self.create = on,
+            "update" => self.update = on,
+            "delete" => self.delete = on,
+            _ => return false,
+        }
+        true
+    }
+}
+
 pub const ROLES: [&str; 5] = ["guest", "subscriber", "author", "editor", "admin"];
+
+/// Whether a string rule names a role: `"anyone"`, `"authenticated"` or one of [`ROLES`].
+pub fn is_role(name: &str) -> bool {
+    matches!(name, "anyone" | "authenticated") || ROLES.contains(&name)
+}
 
 /// One access rule (§1.6), as schema.php stores it.
 #[derive(Debug, Clone, PartialEq)]
@@ -439,6 +485,13 @@ impl Access {
     }
     pub fn anyone() -> Access {
         Access::Role("anyone".into())
+    }
+    pub fn authenticated() -> Access {
+        Access::Role("authenticated".into())
+    }
+    /// Whether this rule always allows a guest (a coded rule may, but only these always do).
+    pub fn is_anyone(&self) -> bool {
+        matches!(self, Access::Allow(true)) || matches!(self, Access::Role(role) if role == "anyone")
     }
 }
 
@@ -609,6 +662,17 @@ pub fn taxonomy_name(table: &str) -> String {
 }
 
 impl Collection {
+    /// An SQL table whose writes go through the table controller.
+    pub fn has_table(&self) -> bool {
+        !self.editor && !self.auth && self.taxonomy.is_none()
+    }
+
+    /// Whether every row the API and abilities give out carries a `_rev` for optimistic concurrency
+    /// (`Wp\Abilities\Register`): post kinds with staged versions, and SQL tables with revisions.
+    pub fn carries_rev(&self) -> bool {
+        self.revisions && (self.editor && self.staged || self.has_table())
+    }
+
     /// WordPress's Query Loop needs a post type and an address for each item.
     pub fn loopable(&self) -> bool {
         self.editor && self.taxonomy.is_none() && self.commerce.is_none() && self.url.is_some()
@@ -965,6 +1029,57 @@ impl Schema {
     /// `self.collections`. No-op if the app already defined or extended a kind with that key.
     /// Returns true if the kind is a built-in and now present in `self.collections`.
     pub fn ensure_builtin(&mut self, name: &str) -> bool {
+        // What the built-in kinds share: every API route on, nothing else of a kind's options.
+        fn builtin(
+            name: &str,
+            label: &str,
+            columns: IndexMap<String, Column>,
+            relations: IndexMap<String, Relation>,
+            access: IndexMap<String, Access>,
+        ) -> Collection {
+            Collection {
+                key: name.into(),
+                table: name.into(),
+                existing_table: None,
+                was: None,
+                label: label.into(),
+                editor: false,
+                drafts: false,
+                revisions: false,
+                soft_delete: false,
+                retention: None,
+                staged: false,
+                comments: false,
+                comment_policy: None,
+                title: None,
+                content: None,
+                slug: None,
+                excerpt: None,
+                feed: Feed::default(),
+                native: false,
+                columns,
+                relations,
+                hooks: IndexMap::new(),
+                before_create_fills: Vec::new(),
+                access,
+                api: Api::all(true),
+                uid: false,
+                sync: None,
+                seed_only: false,
+                template: None,
+                template_lock: None,
+                auth: false,
+                agents: true,
+                localized: false,
+                url: None,
+                hierarchical: false,
+                taxonomy: None,
+                commerce: None,
+                indexes: Vec::new(),
+                ui: None,
+                runtime_added: false,
+            }
+        }
         if !matches!(name, "posts" | "pages" | "users") {
             return false;
         }
@@ -972,11 +1087,7 @@ impl Schema {
             return true;
         }
         let mut columns = IndexMap::new();
-        let mut id = Column::new("id", ColType::Integer);
-        id.primary_key = true;
-        id.auto_increment = true;
-        id.not_null = true;
-        columns.insert("id".into(), id);
+        columns.insert("id".into(), Column::primary_id());
 
         if name == "users" {
             let mut email = Column::new("email", ColType::Email);
@@ -1009,52 +1120,8 @@ impl Schema {
             self.collections.insert(
                 "users".into(),
                 Collection {
-                    key: "users".into(),
-                    table: "users".into(),
-                    existing_table: None,
-                    was: None,
-                    label: "Users".into(),
-                    editor: false,
-                    drafts: false,
-                    revisions: false,
-                    soft_delete: false,
-                    retention: None,
-                    staged: false,
-                    comments: false,
-                    comment_policy: None,
-                    title: None,
-                    content: None,
-                    slug: None,
-                    excerpt: None,
-                    feed: Feed::default(),
-                    native: false,
-                    columns,
-                    relations: IndexMap::new(),
-                    hooks: IndexMap::new(),
-                    before_create_fills: Vec::new(),
-                    access,
-                    api: Api {
-                        list: true,
-                        get: true,
-                        create: true,
-                        update: true,
-                        delete: true,
-                    },
-                    uid: false,
-                    sync: None,
-                    seed_only: false,
-                    template: None,
-                    template_lock: None,
                     auth: true,
-                    agents: true,
-                    localized: false,
-                    url: None,
-                    hierarchical: false,
-                    taxonomy: None,
-                    commerce: None,
-                    indexes: Vec::new(),
-                    ui: None,
-                    runtime_added: false,
+                    ..builtin("users", "Users", columns, IndexMap::new(), access)
                 },
             );
             return true;
@@ -1169,16 +1236,10 @@ impl Schema {
         self.collections.insert(
             name.into(),
             Collection {
-                key: name.into(),
-                table: name.into(),
-                existing_table: None,
-                was: None,
-                label: if is_pages { "Pages".into() } else { "Posts".into() },
                 editor: true,
                 drafts: true,
                 revisions: true,
                 soft_delete: true,
-                retention: None,
                 staged: true,
                 comments: !is_pages,
                 comment_policy: (!is_pages).then(CommentPolicy::default),
@@ -1186,35 +1247,15 @@ impl Schema {
                 content: Some("content".into()),
                 slug: Some("slug".into()),
                 excerpt: Some("excerpt".into()),
-                feed: Feed::default(),
                 native: true,
-                columns,
-                relations,
-                hooks: IndexMap::new(),
-                before_create_fills: Vec::new(),
-                access,
-                api: Api {
-                    list: true,
-                    get: true,
-                    create: true,
-                    update: true,
-                    delete: true,
-                },
-                uid: false,
-                sync: None,
-                seed_only: false,
-                template: None,
-                template_lock: None,
-                auth: false,
-                agents: true,
-                localized: false,
-                url: None,
                 hierarchical: is_pages,
-                taxonomy: None,
-                commerce: None,
-                indexes: Vec::new(),
-                ui: None,
-                runtime_added: false,
+                ..builtin(
+                    name,
+                    if is_pages { "Pages" } else { "Posts" },
+                    columns,
+                    relations,
+                    access,
+                )
             },
         );
         true
@@ -1279,15 +1320,18 @@ impl Schema {
 pub fn title_case(name: &str) -> String {
     name.split(['_', '-'])
         .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut c = w.chars();
-            match c.next() {
-                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                None => String::new(),
-            }
-        })
+        .map(upper_first)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// `s` with its first character in upper case (Unicode-aware).
+pub(crate) fn upper_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
 }
 
 /// A registry key has one deterministic storage/route identity. Split camel case,
@@ -1338,7 +1382,7 @@ pub struct AppRoute {
     pub handler: Option<String>,
     pub layouts: Vec<String>,
     pub error: Option<String>,
-    /// The stylesheets the page and its layouts import, in link order (`assets::stylesheets`).
+    /// The stylesheets the page and its layouts import, in link order (`assets::styles_and_preloads`).
     pub styles: Vec<String>,
     /// `@font-face` fonts referenced by this route's stylesheets, emitted as `<link rel="preload">`.
     pub preloads: Vec<crate::assets::FontPreload>,
@@ -1351,6 +1395,11 @@ pub struct AppRoute {
 }
 
 impl AppRoute {
+    /// The pattern has no `:param` or `*rest` segment: the route serves one URL.
+    pub fn is_literal(&self) -> bool {
+        !self.pattern.split('/').any(|segment| segment.starts_with([':', '*']))
+    }
+
     /// Only a stored Markdown page or a canonical item owns a route. Layouts and
     /// arbitrary data dependencies never transfer ownership to the editor.
     pub fn editing_owner(&self) -> &'static str {

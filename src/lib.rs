@@ -93,6 +93,36 @@ mod docs_files {
     include!(concat!(env!("OUT_DIR"), "/skills_files.rs"));
 }
 
+/// Run independent jobs on a bounded number of threads. Workers claim the next job as
+/// soon as they finish, and each writes its own output slot to preserve input order.
+#[cfg(any(feature = "cli", all(feature = "responsive-images", not(target_arch = "wasm32"))))]
+fn parallel_map<T: Sync, R: Send>(items: &[T], workers: usize, run: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if workers <= 1 || items.len() <= 1 {
+        return items.iter().map(run).collect();
+    }
+    let mut results: Vec<_> = items.iter().map(|_| None).collect();
+    let jobs = std::sync::Mutex::new(items.iter().zip(&mut results));
+    std::thread::scope(|scope| {
+        for _ in 0..workers.min(items.len()) {
+            scope.spawn(|| {
+                loop {
+                    let Some((item, slot)) = jobs.lock().expect("job iterator").next() else {
+                        break;
+                    };
+                    *slot = Some(run(item));
+                }
+            });
+        }
+    });
+    results.into_iter().map(|slot| slot.expect("worker finished")).collect()
+}
+
+/// The first six bytes of `bytes`' SHA-256, as hex: the content hash in built file names and versions.
+pub(crate) fn short_hash(bytes: impl AsRef<[u8]>) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(bytes.as_ref())[..6])
+}
+
 /// Lowercase hexadecimal of `bytes`.
 pub fn hex(bytes: impl AsRef<[u8]>) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -103,6 +133,39 @@ pub fn hex(bytes: impl AsRef<[u8]>) -> String {
         out.push(DIGITS[usize::from(b & 15)] as char);
     }
     out
+}
+
+/// Lowercase hexadecimal SHA-256 of `bytes`.
+pub(crate) fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
+    use sha2::{Digest, Sha256};
+    hex(Sha256::digest(bytes.as_ref()))
+}
+
+/// Whether `url` names this machine: the only place plain http may carry a credential.
+pub(crate) fn is_loopback(url: &url::Url) -> bool {
+    matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+}
+
+/// Whether `s` is a kebab-case slug: lowercase ASCII letters and digits joined by single hyphens.
+pub(crate) fn is_kebab_slug(s: &str) -> bool {
+    s.split('-')
+        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
+}
+
+/// One JSON Pointer segment for `segment` (RFC 6901).
+pub(crate) fn escape_pointer(segment: &str) -> String {
+    segment.replace('~', "~0").replace('/', "~1")
+}
+
+/// The reference token a JSON Pointer segment names (RFC 6901).
+#[cfg(feature = "cli")]
+pub(crate) fn unescape_pointer(segment: &str) -> String {
+    segment.replace("~1", "/").replace("~0", "~")
+}
+
+/// Whether `s` is made only of digits and lowercase `a`-`f`.
+pub(crate) fn is_lower_hex(s: &str) -> bool {
+    s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[cfg(test)]

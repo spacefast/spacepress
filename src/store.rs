@@ -85,13 +85,16 @@ fn io(context: &str) -> impl Fn(std::io::Error) -> Diag + '_ {
     move |error| failure(format!("build store: {context}: {error}"))
 }
 
-fn hex(digest: impl AsRef<[u8]>) -> String {
-    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// Build IDs, revisions and app hashes are lowercase SHA-256 hex.
 pub fn valid_id(id: &str) -> bool {
-    id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    id.len() == 64 && crate::is_lower_hex(id)
+}
+
+/// The ID a store entry's file name carries: the name without a `.json` or `.php` suffix.
+fn id_of(name: &str) -> &str {
+    name.strip_suffix(".json")
+        .or_else(|| name.strip_suffix(".php"))
+        .unwrap_or(name)
 }
 
 /// Paths and bytes, in path order: the same digest for the same tree wherever it is written.
@@ -105,7 +108,11 @@ fn digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> String {
         hash.update((bytes.len() as u64).to_be_bytes());
         hash.update(bytes);
     }
-    hex(hash.finalize())
+    crate::hex(hash.finalize())
+}
+
+fn tree_digest(files: &[(String, Vec<u8>)]) -> String {
+    digest(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())))
 }
 
 pub(crate) fn tree_files(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
@@ -137,10 +144,10 @@ pub(crate) fn tree_files(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>>
 /// The revision of the resolved PHP runtime tree.
 pub(crate) fn try_runtime_revision() -> std::io::Result<String> {
     let tree = crate::emit::runtime_tree()?;
-    Ok(digest(tree.iter().map(|(p, b)| (p.as_str(), b.as_slice()))))
+    Ok(tree_digest(&tree))
 }
 
-/// The revision of the resolved PHP runtime tree.
+/// The revision of the resolved PHP runtime tree; panics when the runtime assets are missing.
 pub fn runtime_revision() -> String {
     try_runtime_revision().expect("runtime assets available")
 }
@@ -199,7 +206,7 @@ impl Store {
         }
         let bytes = fs::read(self.root.join("build").join(format!("{id}.json")))
             .map_err(|e| failure(format!("build store: unknown build {id}: {e}")))?;
-        if hex(Sha256::digest(&bytes)) != id {
+        if crate::sha256_hex(&bytes) != id {
             return Err(failure(format!("build store: build {id} does not match its id")));
         }
         serde_json::from_slice(&bytes).map_err(|e| failure(format!("build store: build {id}: {e}")))
@@ -209,11 +216,7 @@ impl Store {
         let mut ids = Vec::new();
         for entry in fs::read_dir(self.root.join(dir)).map_err(io("list"))? {
             let name = entry.map_err(io("list"))?.file_name().to_string_lossy().into_owned();
-            let id = name
-                .strip_suffix(".json")
-                .or_else(|| name.strip_suffix(".php"))
-                .unwrap_or(&name);
-            if valid_id(id) {
+            if valid_id(id_of(&name)) {
                 ids.push(name);
             }
         }
@@ -231,7 +234,7 @@ fn remove(path: &Path) -> std::io::Result<()> {
 }
 
 fn write_runtime(store: &Store, tree: &[(String, Vec<u8>)]) -> Result<String, Diag> {
-    let revision = digest(tree.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
+    let revision = tree_digest(tree);
     let target = store.root.join("runtime").join(&revision);
     if target.is_dir() {
         return Ok(revision);
@@ -309,7 +312,7 @@ fn compile_in(
     let inventory = serde_json::to_vec(&browser).expect("browser inventory serializes");
     fs::write(staged.join(BrowserAssets::FILE), &inventory).map_err(io("write browser inventory"))?;
     files.push((BrowserAssets::FILE.into(), inventory));
-    let app_hash = digest(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
+    let app_hash = tree_digest(&files);
     let client = staged.join("client").is_dir().then(|| format!("app/{app_hash}/client"));
     store.publish(&staged, &root.join("app").join(&app_hash))?;
     let manifest = BuildManifest {
@@ -329,7 +332,7 @@ fn compile_in(
         wordpress: Some(crate::platform::WORDPRESS.into()),
     };
     let bytes = serde_json::to_vec_pretty(&manifest).expect("manifest serializes");
-    let build_id = hex(Sha256::digest(&bytes));
+    let build_id = crate::sha256_hex(&bytes);
     let target = root.join("build").join(format!("{build_id}.json"));
     if !target.exists() {
         let staged = store.staging("build");
@@ -354,7 +357,7 @@ fn compile_in(
         fs::write(&staged_php, php.as_bytes()).map_err(io("write build php"))?;
         store.publish(&staged_php, &target_php)?;
     }
-    write_baseline(&store, &build_id, &root.join("app").join(&app_hash))?;
+    write_baseline(&store, &build_id, &files)?;
     Ok(StoredBuild {
         build_id,
         runtime_revision,
@@ -365,30 +368,34 @@ fn compile_in(
 
 /// `baseline/<build>/`: the app tree's snapshot, migrations and storage description, and
 /// `hashes.json` mapping each of those paths to its SHA-256. Written once, like everything else.
-fn write_baseline(store: &Store, build_id: &str, app: &Path) -> Result<(), Diag> {
+/// `app` is the app tree's files, as stored.
+fn write_baseline(store: &Store, build_id: &str, app: &[(String, Vec<u8>)]) -> Result<(), Diag> {
     let target = store.root.join("baseline").join(build_id);
     if target.is_dir() {
         return Ok(());
     }
     let staged = store.staging("baseline");
     let mut hashes = serde_json::Map::new();
-    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     for name in ["snapshot.json", crate::storage::FILE] {
-        files.push((name.into(), fs::read(app.join(name)).map_err(io("read baseline"))?));
+        if !app.iter().any(|(rel, _)| rel == name) {
+            return Err(failure(format!(
+                "build store: read baseline: the app tree has no {name}"
+            )));
+        }
     }
-    let migration_files = tree_files(&app.join("migrations")).map_err(io("read baseline"))?;
-    for (rel, bytes) in migration_files {
-        files.push((format!("migrations/{rel}"), bytes));
-    }
+    let mut files: Vec<&(String, Vec<u8>)> = app
+        .iter()
+        .filter(|(rel, _)| rel == "snapshot.json" || rel == crate::storage::FILE || rel.starts_with("migrations/"))
+        .collect();
     files.sort_by(|a, b| a.0.cmp(&b.0));
     fs::create_dir_all(staged.join("migrations")).map_err(io("write baseline"))?;
-    for (rel, bytes) in &files {
+    for (rel, bytes) in files {
         let path = staged.join(rel);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(io("write baseline"))?;
         }
         fs::write(&path, bytes).map_err(io("write baseline"))?;
-        hashes.insert(rel.clone(), hex(Sha256::digest(bytes)).into());
+        hashes.insert(rel.clone(), crate::sha256_hex(bytes).into());
     }
     let mut manifest = serde_json::to_vec_pretty(&serde_json::Value::Object(hashes)).expect("hashes serialize");
     manifest.push(b'\n');
@@ -422,11 +429,7 @@ pub fn store_gc(root: &Path, keep: &[&str], dry_run: bool) -> Result<Vec<PathBuf
         ("app", &apps),
     ] {
         for name in store.ids(dir)? {
-            let id = name
-                .strip_suffix(".json")
-                .or_else(|| name.strip_suffix(".php"))
-                .unwrap_or(&name);
-            if !live.contains(id) {
+            if !live.contains(id_of(&name)) {
                 doomed.push(root.join(dir).join(name));
             }
         }

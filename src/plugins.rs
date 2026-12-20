@@ -78,8 +78,13 @@ fn verb(kind: &str) -> &'static str {
     KINDS.iter().find(|(k, _)| *k == kind).map_or("uses", |(_, v)| v)
 }
 
+/// A grant with every capability kind and no values.
+fn empty_grant() -> Grant {
+    KINDS.iter().map(|(k, _)| (*k, BTreeSet::new())).collect()
+}
+
 pub fn grant_of(uses: &[Use], plugin: usize) -> Grant {
-    let mut grant: Grant = KINDS.iter().map(|(k, _)| (*k, BTreeSet::new())).collect();
+    let mut grant = empty_grant();
     for u in uses.iter().filter(|u| u.plugin == plugin) {
         grant.entry(u.kind).or_default().insert(u.value.clone());
     }
@@ -108,14 +113,27 @@ fn covers(locked: &Grant, kind: &str, value: &str) -> bool {
                 .is_some_and(|(c, _)| set.contains(&format!("{c}.*"))))
 }
 
+/// The package.json in `dir`, parsed, if there is a readable, valid one.
+fn manifest(program: &Program, dir: &Path) -> Option<Json> {
+    let text = program.fs.read_to_string(&dir.join("package.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// One named entry of an integrity digest: its name and its bytes, each followed by a NUL.
+fn hash_entry(hash: &mut Sha256, name: &[u8], bytes: &[u8]) {
+    hash.update(name);
+    hash.update([0]);
+    hash.update(bytes);
+    hash.update([0]);
+}
+
 /// The nearest enclosing package: a directory with a named package.json, or any package directly
 /// under `node_modules`. Symlinked local packages canonicalize outside `node_modules`, so the name
 /// test matters as much as the directory test.
 pub fn package_root(program: &Program, file: &Path) -> Option<PathBuf> {
     let mut dir = file.parent();
     while let Some(d) = dir {
-        let manifest = d.join("package.json");
-        if program.fs.is_file(&manifest) {
+        if program.fs.is_file(&d.join("package.json")) {
             let in_node_modules = d.parent().is_some_and(|p| {
                 p.file_name().is_some_and(|n| n == "node_modules")
                     || (p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('@'))
@@ -123,12 +141,8 @@ pub fn package_root(program: &Program, file: &Path) -> Option<PathBuf> {
                             .and_then(Path::file_name)
                             .is_some_and(|n| n == "node_modules"))
             });
-            let named = program
-                .fs
-                .read_to_string(&manifest)
-                .ok()
-                .and_then(|s| serde_json::from_str::<Json>(&s).ok())
-                .is_some_and(|m| m.get("name").and_then(Json::as_str).is_some());
+            // Read even under node_modules: a captured bundle holds only the files the build read.
+            let named = manifest(program, d).is_some_and(|m| m.get("name").and_then(Json::as_str).is_some());
             if in_node_modules || named {
                 return Some(d.to_path_buf());
             }
@@ -175,12 +189,7 @@ pub fn identify(program: &Program, name: &str, span: Span) -> Result<Plugin> {
                 "publish the plugin as a package and `npm install` it, or declare the app's own hooks with `.on({ ... })` on the kind",
             )
         })?;
-    let manifest: Json = program
-        .fs
-        .read_to_string(&root.join("package.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(Json::Null);
+    let manifest = manifest(program, &root).unwrap_or(Json::Null);
     let field = |key: &str| manifest.get(key).and_then(Json::as_str).unwrap_or("").to_string();
     Ok(Plugin {
         name: name.to_string(),
@@ -266,28 +275,21 @@ pub fn isolate(program: &Program, plugins: &mut [Plugin]) -> Result<()> {
             .iter()
             .filter(|(_, m)| program.modules[*m].is_browser_component())
             .map(|(name, m)| {
-                let module = &program.modules[*m];
-                let span = Span {
-                    file: module.file,
-                    start: 0,
-                    end: 0,
-                };
-                let path = package_path(program, &module.path).unwrap_or_else(|| name.clone());
-                (format!("{path}@{}", browser_digest(program, *m)), span)
+                // `name` is already the module's package path where it has one.
+                let span = crate::pipeline::module_start(program, *m);
+                (format!("{name}@{}", browser_digest(program, *m)), span)
             })
             .collect();
         let hash_files = |files: Vec<(String, usize)>, legacy: bool| {
             let mut hash = Sha256::new();
             for (name, m) in files {
-                hash.update(name.as_bytes());
-                hash.update([0]);
                 let path = &program.modules[m].path;
-                if legacy {
-                    hash.update(program.fs.read_to_string(path).unwrap_or_default().as_bytes());
+                let bytes = if legacy {
+                    program.fs.read_to_string(path).unwrap_or_default().into_bytes()
                 } else {
-                    hash.update(program.fs.read(path).unwrap_or_default());
-                }
-                hash.update([0]);
+                    program.fs.read(path).unwrap_or_default()
+                };
+                hash_entry(&mut hash, name.as_bytes(), &bytes);
             }
             hash
         };
@@ -313,14 +315,7 @@ pub fn isolate(program: &Program, plugins: &mut [Plugin]) -> Result<()> {
 /// `<package>/<path in package>` for a file in an installed package, named by its own manifest.
 pub(crate) fn package_path(program: &Program, path: &Path) -> Option<String> {
     let root = package_root(program, path)?;
-    let name = program
-        .fs
-        .read_to_string(&root.join("package.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Json>(&s).ok())?
-        .get("name")?
-        .as_str()?
-        .to_string();
+    let name = manifest(program, &root)?.get("name")?.as_str()?.to_string();
     let rest = path.strip_prefix(&root).ok()?;
     Some(format!("{name}/{}", rest.to_string_lossy().replace('\\', "/")))
 }
@@ -352,16 +347,17 @@ fn browser_digest(program: &Program, island: usize) -> String {
     files.sort();
     let mut hash = Sha256::new();
     for (name, m) in files {
-        hash.update(name.as_bytes());
-        hash.update([0]);
         match program.assets.get(&m) {
+            // An asset hashes as its bytes followed by its bundled text, as one entry.
             Some(asset) => {
-                hash.update(&asset.bytes);
-                hash.update(asset.text.as_deref().unwrap_or_default().as_bytes());
+                let text = asset.text.as_deref().unwrap_or_default().as_bytes();
+                hash_entry(&mut hash, name.as_bytes(), &[asset.bytes.as_slice(), text].concat());
             }
-            None => hash.update(program.fs.read(&program.modules[m].path).unwrap_or_default()),
+            None => {
+                let bytes = program.fs.read(&program.modules[m].path).unwrap_or_default();
+                hash_entry(&mut hash, name.as_bytes(), &bytes);
+            }
         }
-        hash.update([0]);
     }
     if program.modules[island].react_island {
         hash_react_island_dependencies(program, island, &mut hash);
@@ -491,7 +487,6 @@ fn hash_react_island_dependencies(program: &Program, island: usize, hash: &mut S
             // Fallback when directory listing is unavailable (e.g. minimal virtual FS): hash package.json + main.
             let manifest_path = pkg_root.join("package.json");
             if let Ok(bytes) = fs.read(&manifest_path) {
-                out.insert(format!("npm:{pkg_name}/package.json"), bytes.clone());
                 if let Ok(pkg) = serde_json::from_slice::<Json>(&bytes)
                     && let Some(main) = pkg.get("module").or_else(|| pkg.get("main")).and_then(|v| v.as_str())
                 {
@@ -500,6 +495,7 @@ fn hash_react_island_dependencies(program: &Program, island: usize, hash: &mut S
                         out.insert(format!("npm:{pkg_name}/{}", main.trim_start_matches("./")), entry_bytes);
                     }
                 }
+                out.insert(format!("npm:{pkg_name}/package.json"), bytes);
             }
             return;
         };
@@ -598,10 +594,7 @@ fn hash_react_island_dependencies(program: &Program, island: usize, hash: &mut S
     }
 
     for (key, bytes) in hashed_inputs {
-        hash.update(key.as_bytes());
-        hash.update([0]);
-        hash.update(&bytes);
-        hash.update([0]);
+        hash_entry(hash, key.as_bytes(), &bytes);
     }
 }
 
@@ -624,7 +617,7 @@ fn parse_lock(lock: &Json) -> Result<BTreeMap<String, (String, Grant)>> {
     }
     let mut out = BTreeMap::new();
     for (name, entry) in lock.get("plugins").and_then(Json::as_object).into_iter().flatten() {
-        let mut grant: Grant = KINDS.iter().map(|(k, _)| (*k, BTreeSet::new())).collect();
+        let mut grant = empty_grant();
         for (k, values) in entry.get("grant").and_then(Json::as_object).into_iter().flatten() {
             let k = kind(k).ok_or_else(|| bad(format!("plugins.{name}.grant has no capability kind `{k}`")))?;
             let values = values
@@ -729,7 +722,7 @@ pub fn settle(
                     "plugin \"{}\" ({}@{}) is new in {LOCK_PATH}:",
                     p.name, p.package, p.version
                 ));
-                changes.extend(diff(&grant_of(&[], 0), &inferred).into_iter().map(|l| format!("  {l}")));
+                changes.extend(diff(&empty_grant(), &inferred).into_iter().map(|l| format!("  {l}")));
                 ("added", inferred.clone())
             }
             Some((integrity, granted)) => {
@@ -826,7 +819,7 @@ mod tests {
     use super::*;
 
     fn grant(pairs: &[(&'static str, &str)]) -> Grant {
-        let mut g: Grant = KINDS.iter().map(|(k, _)| (*k, BTreeSet::new())).collect();
+        let mut g = empty_grant();
         for (k, v) in pairs {
             g.get_mut(k).unwrap().insert(v.to_string());
         }

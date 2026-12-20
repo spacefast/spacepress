@@ -5,13 +5,13 @@
 //! through readonly `action()` Abilities and compile to declarations stored in `schema.php`
 //! (`widgets` and `dashboards`), registered on `sp_admin_dashboards` when SpacePress Admin loads.
 
+use crate::admin_screen::{AccessWording, capability, options, text};
 use crate::diag::{Diag, Result, Span, suggest};
 use crate::eval::{Evaluator, to_json};
 use crate::extract::Extracted;
 use crate::schema::Action;
 use crate::value::{ActionVal, Value};
 use crate::wordpress::abilities::kebab;
-use indexmap::IndexMap;
 use serde_json::{Map, Value as Json, json};
 use std::rc::Rc;
 
@@ -56,14 +56,6 @@ pub const BUILTIN_WIDGETS: &[&str] = &[
     "sp/drafts-queue",
     "sp/app-status",
     "sp/store-pulse",
-];
-
-const ROLES: &[(&str, &str)] = &[
-    ("admin", "manage_options"),
-    ("editor", "edit_others_posts"),
-    ("author", "publish_posts"),
-    ("subscriber", "read"),
-    ("authenticated", "read"),
 ];
 
 pub fn widgets(v: &Value, span: Span, ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
@@ -134,36 +126,6 @@ pub fn dashboards(v: &Value, span: Span, ev: &Evaluator<'_>, out: &mut Extracted
     Ok(())
 }
 
-fn options(v: &Value, span: Span, what: &str, allowed: &[&str], ev: &Evaluator<'_>) -> Result<IndexMap<String, Value>> {
-    let Value::Object(o) = v else {
-        return Err(Diag::new(span, format!("{what} must be an object")));
-    };
-    let o = o.borrow().clone();
-    for k in o.keys() {
-        if !allowed.contains(&k.as_str()) {
-            let mut d = Diag::new(ev.key_span(v, k).unwrap_or(span), format!("{what} has no option `{k}`"));
-            d = match suggest(k, allowed.iter().copied()) {
-                Some(s) => d.help(format!("did you mean `{s}`?")),
-                None => d.help(format!("use {}", allowed.join(", "))),
-            };
-            return Err(d);
-        }
-    }
-    Ok(o.into_iter().filter(|(_, v)| !matches!(v, Value::Undef)).collect())
-}
-
-fn text(o: &IndexMap<String, Value>, key: &str, span: Span, what: &str) -> Result<Option<String>> {
-    match o.get(key) {
-        None => Ok(None),
-        Some(Value::Str(s)) if !s.is_empty() => Ok(Some(s.to_string())),
-        Some(other) => Err(Diag::new(
-            span,
-            format!("{what} `{key}` must be a nonempty string, not {}", other.describe()),
-        )
-        .help(format!("write `{key}: \"...\"`"))),
-    }
-}
-
 fn span_int(v: &Value, span: Span, key: &str) -> Result<u64> {
     match v {
         Value::Num(n) if n.is_finite() && n.fract() == 0.0 && *n >= 1.0 && *n <= 4.0 => Ok(*n as u64),
@@ -175,39 +137,20 @@ fn span_int(v: &Value, span: Span, key: &str) -> Result<u64> {
     }
 }
 
-fn capability(ev: &Evaluator<'_>, cfg: &Value, o: &IndexMap<String, Value>, span: Span, what: &str) -> Result<String> {
-    let at = |key: &str| ev.key_span(cfg, key).unwrap_or(span);
-    match (o.get("access"), o.get("capability")) {
-        (Some(_), Some(_)) => Err(Diag::new(
-            at("capability"),
-            format!("{what} has `access` or `capability`, not both"),
-        )
-        .help("keep `access: \"editor\"` (a SpacePress role) or `capability: \"edit_others_posts\"`")),
-        (Some(Value::Str(role)), None) => ROLES
-            .iter()
-            .find(|(r, _)| *r == role.as_ref())
-            .map(|(_, cap)| cap.to_string())
-            .ok_or_else(|| {
-                let mut d = Diag::new(at("access"), format!("`access: \"{role}\"` isn't a role {what} takes"));
-                d = match suggest(role, ROLES.iter().map(|(r, _)| *r)) {
-                    Some(s) => d.help(format!("did you mean `\"{s}\"`?")),
-                    None => d.help("use \"admin\", \"editor\", \"author\", \"subscriber\" or \"authenticated\""),
-                };
-                d
-            }),
-        (None, Some(Value::Str(cap))) if !cap.is_empty() => Ok(cap.to_string()),
-        (Some(other), None) | (None, Some(other)) => Err(Diag::new(
-            at(if o.contains_key("access") {
-                "access"
-            } else {
-                "capability"
-            }),
-            format!("{what}'s access is a string, not {}", other.describe()),
-        )
-        .help("write `access: \"editor\"` or `capability: \"edit_others_posts\"`")),
-        (None, None) => Ok("manage_options".into()),
-    }
-}
+const WIDGET_ACCESS: AccessWording = AccessWording {
+    what: "a widget",
+    taker: "a widget",
+    capability_note: "",
+    role_note: "",
+    type_note: "",
+};
+const DASHBOARD_ACCESS: AccessWording = AccessWording {
+    what: "a dashboard",
+    taker: "a dashboard",
+    capability_note: "",
+    role_note: "",
+    type_note: "",
+};
 
 struct WidgetExtractor<'a, 'b, 'c> {
     ev: &'a Evaluator<'b>,
@@ -276,7 +219,7 @@ impl WidgetExtractor<'_, '_, '_> {
         }
         decl.insert(
             "capability".into(),
-            json!(capability(self.ev, cfg, &o, span, "a widget")?),
+            json!(capability(self.ev, cfg, &o, span, &WIDGET_ACCESS)?),
         );
 
         let (action, ability) = self.action_ref(o.get("action"), self.at(cfg, "action", span))?;
@@ -510,7 +453,7 @@ impl DashboardExtractor<'_, '_> {
         }
         decl.insert(
             "capability".into(),
-            json!(capability(self.ev, cfg, &o, span, "a dashboard")?),
+            json!(capability(self.ev, cfg, &o, span, &DASHBOARD_ACCESS)?),
         );
 
         if let Some(home) = o.get("home") {
@@ -558,49 +501,50 @@ impl DashboardExtractor<'_, '_> {
         let mut placements = Vec::new();
         for (idx, item) in items.borrow().iter().enumerate() {
             let mut placement = Map::new();
-            match item {
-                Value::Object(_) => {
-                    let po = options(
-                        item,
-                        wspan,
-                        "a dashboard widget placement",
-                        DASHBOARD_WIDGET_ITEM_KEYS,
-                        self.ev,
-                    )?;
+            let po = match item {
+                Value::Object(_) => Some(options(
+                    item,
+                    wspan,
+                    "a dashboard widget placement",
+                    DASHBOARD_WIDGET_ITEM_KEYS,
+                    self.ev,
+                )?),
+                _ => None,
+            };
+            let wtype = match &po {
+                Some(po) => {
                     let Some(wval) = po.get("widget") else {
                         return Err(Diag::new(wspan, "a widget placement object needs `widget`"));
                     };
-                    let wtype = self.resolve_widget_type(wval, self.at(item, "widget", wspan))?;
-                    placement.insert("uid".into(), json!(format!("w-{idx}-{wtype}")));
-                    placement.insert("type".into(), json!(wtype));
-                    if let Some(w) = po.get("width") {
-                        placement.insert(
-                            "width".into(),
-                            json!(span_int(w, self.at(item, "width", wspan), "width")?),
-                        );
-                    }
-                    if let Some(h) = po.get("height") {
-                        placement.insert(
-                            "height".into(),
-                            json!(span_int(h, self.at(item, "height", wspan), "height")?),
-                        );
-                    }
-                    if let Some(fw) = po.get("fullWidth") {
-                        let Value::Bool(b) = fw else {
-                            return Err(Diag::new(
-                                self.at(item, "fullWidth", wspan),
-                                "`fullWidth` must be true or false",
-                            ));
-                        };
-                        if *b {
-                            placement.insert("fullWidth".into(), json!(true));
-                        }
-                    }
+                    self.resolve_widget_type(wval, self.at(item, "widget", wspan))?
                 }
-                other => {
-                    let wtype = self.resolve_widget_type(other, wspan)?;
-                    placement.insert("uid".into(), json!(format!("w-{idx}-{wtype}")));
-                    placement.insert("type".into(), json!(wtype));
+                None => self.resolve_widget_type(item, wspan)?,
+            };
+            placement.insert("uid".into(), json!(format!("w-{idx}-{wtype}")));
+            placement.insert("type".into(), json!(wtype));
+            if let Some(po) = po {
+                if let Some(w) = po.get("width") {
+                    placement.insert(
+                        "width".into(),
+                        json!(span_int(w, self.at(item, "width", wspan), "width")?),
+                    );
+                }
+                if let Some(h) = po.get("height") {
+                    placement.insert(
+                        "height".into(),
+                        json!(span_int(h, self.at(item, "height", wspan), "height")?),
+                    );
+                }
+                if let Some(fw) = po.get("fullWidth") {
+                    let Value::Bool(b) = fw else {
+                        return Err(Diag::new(
+                            self.at(item, "fullWidth", wspan),
+                            "`fullWidth` must be true or false",
+                        ));
+                    };
+                    if *b {
+                        placement.insert("fullWidth".into(), json!(true));
+                    }
                 }
             }
             placement.insert("order".into(), json!(idx));

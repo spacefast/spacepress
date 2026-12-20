@@ -19,12 +19,11 @@ use crate::schema::{Access, AppFile, AppRoute, AppSearch, Output, Schema};
 use crate::value::Value;
 use crate::{eval, loader};
 
-fn at(program: &loader::Program, module: usize) -> Span {
-    Span {
-        file: program.modules[module].file,
-        start: 0,
-        end: 0,
-    }
+use super::module_start as at;
+
+/// The module of the route file `file` (`app/blog/page.tsx`).
+fn app_module(program: &loader::Program, file: &str) -> Option<usize> {
+    program.app_files.iter().find(|(p, _)| p == file).map(|(_, m)| *m)
 }
 
 /// Where a module exports `name` (`export const name = …`), for a diagnostic at the export.
@@ -46,13 +45,9 @@ fn export_at(program: &loader::Program, module: usize, name: &str) -> Span {
 /// A page whose `search` declares `page` as something other than a whole number, with a paged
 /// `<CollectionLoop>` that reads the same parameter as its page number.
 pub(super) fn paged_search_clash(program: &loader::Program, file: &str) -> Diag {
-    let span = program
-        .app_files
-        .iter()
-        .find(|(path, _)| path == file)
-        .map_or(Span::NONE, |(_, module)| {
-            search_page_at(program, *module).unwrap_or_else(|| export_at(program, *module, "search"))
-        });
+    let span = app_module(program, file).map_or(Span::NONE, |module| {
+        search_page_at(program, module).unwrap_or_else(|| export_at(program, module, "search"))
+    });
     Diag::new(
         span,
         "`search.page` is not a whole number, and this page's <CollectionLoop> reads `?page=N` as its page number",
@@ -171,10 +166,10 @@ fn draws_chrome(func: &crate::ir::Func) -> bool {
             _ => false,
         }
     }
-    fn returns(stmts: &[Stmt], out: &mut Vec<Expr>) {
+    fn returns<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Expr>) {
         for s in stmts {
             match s {
-                Stmt::Return(Some(e), _) => out.push(e.clone()),
+                Stmt::Return(Some(e), _) => out.push(e),
                 Stmt::If(_, t, e) => {
                     returns(t, out);
                     if let Some(e) = e {
@@ -188,7 +183,7 @@ fn draws_chrome(func: &crate::ir::Func) -> bool {
     }
     let mut out = Vec::new();
     match &func.body {
-        FnBody::Expr(e) => out.push(e.clone()),
+        FnBody::Expr(e) => out.push(e),
         FnBody::Block(b) => returns(b, &mut out),
     }
     out.iter()
@@ -207,7 +202,7 @@ fn places_template_parts(program: &loader::Program, module: usize) -> bool {
 }
 
 /// The compiled-function name stem for a route file: `app/blog/[slug]/page.tsx` → `app__blog__slug__page`.
-fn stem(file: &str) -> String {
+pub(crate) fn stem(file: &str) -> String {
     let mut out = String::new();
     for c in file.trim_end_matches(".tsx").trim_end_matches(".ts").chars() {
         if c.is_ascii_alphanumeric() {
@@ -219,10 +214,6 @@ fn stem(file: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
-fn access_role(role: &str) -> bool {
-    matches!(role, "anyone" | "authenticated") || crate::schema::ROLES.contains(&role)
-}
-
 fn guard_rule(
     rule: &Value,
     span: Span,
@@ -232,7 +223,7 @@ fn guard_rule(
     roots: &mut Vec<Root>,
 ) -> Result<Access, Diag> {
     Ok(match rule {
-        Value::Str(s) if access_role(s) => Access::Role(s.to_string()),
+        Value::Str(s) if crate::schema::is_role(s) => Access::Role(s.to_string()),
         Value::Bool(b) => Access::Allow(*b),
         Value::Closure(c) => {
             let file = path.to_string();
@@ -872,7 +863,6 @@ fn bind_canonical_routes(
         explicit: bool,
         span: Span,
     }
-    let module_of = |file: &str| program.app_files.iter().find(|(p, _)| p == file).map(|(_, m)| *m);
     let mut per_kind: indexmap::IndexMap<String, Vec<Candidate>> = indexmap::IndexMap::new();
 
     for route in &program.app.routes {
@@ -880,7 +870,7 @@ fn bind_canonical_routes(
             continue;
         }
         let Some(file) = files.get(&route.file) else { continue };
-        let Some(module_idx) = module_of(&route.file) else {
+        let Some(module_idx) = app_module(program, &route.file) else {
             continue;
         };
         let span = at(program, module_idx);
@@ -1045,24 +1035,11 @@ pub(super) fn register(
     let mut ids: indexmap::IndexMap<String, (String, Span)> = indexmap::IndexMap::new();
     for (path, module) in &program.app_files {
         let span = at(program, *module);
-        let exports = match ev.run_module(*module) {
-            Ok(exports) => exports,
-            Err(d) => {
-                diagnostics.extend(
-                    ev.take_diagnostics()
-                        .into_iter()
-                        .map(|e| e.phase(crate::diag::Code::Evaluation)),
-                );
-                diagnostics.push(d.phase(crate::diag::Code::Evaluation));
-                files.insert(path.clone(), AppFile::default());
-                continue;
-            }
+        let Some(exports) = super::run_module(ev, *module, diagnostics) else {
+            files.insert(path.clone(), AppFile::default());
+            continue;
         };
-        diagnostics.extend(
-            ev.take_diagnostics()
-                .into_iter()
-                .map(|e| e.phase(crate::diag::Code::Evaluation)),
-        );
+        super::drain_eval(ev, diagnostics);
         let allowed = app::allowed_exports(path);
         for name in exports.keys() {
             if !allowed.contains(&name.as_str()) {
@@ -1330,14 +1307,13 @@ pub(super) fn register(
             false
         }
     };
-    let module_of = |file: &str| program.app_files.iter().find(|(p, _)| p == file).map(|(_, m)| *m);
     if ext.schema.has_native_posts() {
         for route in &program.app.routes {
             if let Some(app::Segment::Literal(first)) = route.segments.first()
                 && crate::kind_url::is_app_reserved(first, true)
                 && !crate::kind_url::is_app_reserved(first, false)
             {
-                let span = module_of(&route.file).map_or(Span::NONE, |m| at(program, m));
+                let span = app_module(program, &route.file).map_or(Span::NONE, |m| at(program, m));
                 diagnostics.push(
                     Diag::new(
                         span,
@@ -1388,17 +1364,18 @@ pub(super) fn register(
             .layouts
             .iter()
             .chain((r.kind == RouteKind::Page).then_some(&r.file))
-            .filter_map(|f| module_of(f))
+            .filter_map(|f| app_module(program, f))
             .chain(page_blocks)
             .collect();
+        let (styles, preloads) = crate::assets::styles_and_preloads(program, &roots);
         AppRoute {
             plan: None,
             prerender: r.kind == RouteKind::Page
                 && files.get(&r.file).map_or(output == Output::Static, |f| {
                     f.prerender.unwrap_or(output == Output::Static)
                 }),
-            styles: crate::assets::stylesheets(program, &roots),
-            preloads: crate::assets::preloads(program, &roots),
+            styles,
+            preloads,
             id: ids.get(&r.file).map(|(id, _)| id.clone()).unwrap_or_else(|| r.id()),
             explicit_id: ids.get(&r.file).map(|(_, span)| *span),
             pattern: r.pattern(),
@@ -1444,24 +1421,22 @@ pub fn viewer_calls(
     app: &crate::schema::App,
     uses: &[crate::compile::WordPressUse],
 ) -> Result<(), Diag> {
-    let module_of = |file: &str| program.app_files.iter().find(|(p, _)| p == file).map(|(_, m)| *m);
+    // Each module's imports, built once for every prebuilt route's walk.
+    let mut imports: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    for ((from, _), to) in &program.resolved {
+        imports.entry(*from).or_default().push(*to);
+    }
     for route in app.routes.iter().filter(|r| r.prerender) {
         let mut seen = std::collections::BTreeSet::new();
         let mut stack: Vec<usize> = route
             .layouts
             .iter()
             .chain(route.page.as_ref())
-            .filter_map(|f| module_of(f))
+            .filter_map(|f| app_module(program, f))
             .collect();
         while let Some(m) = stack.pop() {
             if seen.insert(m) {
-                stack.extend(
-                    program
-                        .resolved
-                        .iter()
-                        .filter(|((from, _), _)| *from == m)
-                        .map(|(_, to)| *to),
-                );
+                stack.extend(imports.get(&m).into_iter().flatten().copied());
             }
         }
         let files: std::collections::BTreeSet<u32> = seen.iter().map(|m| program.modules[*m].file).collect();
@@ -1489,13 +1464,7 @@ fn prebuilt(
     kinds: Option<&[(String, String)]>,
     output: Output,
 ) -> Result<(), Diag> {
-    let span = |file: &str| {
-        program
-            .app_files
-            .iter()
-            .find(|(p, _)| p == file)
-            .map_or(Span::NONE, |(_, m)| at(program, *m))
-    };
+    let span = |file: &str| app_module(program, file).map_or(Span::NONE, |m| at(program, m));
     for route in &program.app.routes {
         if route.kind != RouteKind::Page {
             continue;
@@ -1692,7 +1661,13 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
     let mut out = serde_json::Map::new();
     for (k, v) in o.borrow().iter() {
         let bad = |what: &str| Diag::new(span, format!("`metadata.{k}` must be {what}")).help(HELP);
-        let strings = |o: &crate::value::Obj, keys: &[&str], required: &[&str], asset_keys: &[&str], what: &str| {
+        // `numbers`: the keys that may also hold a positive whole number.
+        let strings = |o: &crate::value::Obj,
+                       keys: &[&str],
+                       numbers: &[&str],
+                       required: &[&str],
+                       asset_keys: &[&str],
+                       what: &str| {
             let mut out = serde_json::Map::new();
             for (ok, ov) in o.borrow().iter() {
                 match ov {
@@ -1701,8 +1676,7 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                         out.insert(ok.clone(), serde_json::Value::String(s.to_string()));
                     }
                     Value::Num(n)
-                        if OPEN_GRAPH_NUMBERS.contains(&ok.as_str())
-                            && keys == OPEN_GRAPH
+                        if numbers.contains(&ok.as_str())
                             && n.fract() == 0.0
                             && *n > 0.0
                             && crate::num::is_safe_int(*n) =>
@@ -1756,14 +1730,21 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                 }
                 serde_json::Value::Object(robots)
             }
-            ("openGraph", Value::Object(g)) => strings(g, OPEN_GRAPH, &[], &["image", "video"], OPEN_GRAPH_SHAPE)?,
-            ("twitter", Value::Object(t)) => strings(t, TWITTER, &[], &["image"], TWITTER_SHAPE)?,
+            ("openGraph", Value::Object(g)) => strings(
+                g,
+                OPEN_GRAPH,
+                OPEN_GRAPH_NUMBERS,
+                &[],
+                &["image", "video"],
+                OPEN_GRAPH_SHAPE,
+            )?,
+            ("twitter", Value::Object(t)) => strings(t, TWITTER, &[], &[], &["image"], TWITTER_SHAPE)?,
             ("links", Value::Array(items)) => serde_json::Value::Array(
                 items
                     .borrow()
                     .iter()
                     .map(|item| match item {
-                        Value::Object(l) => strings(l, LINK_KEYS, &["rel", "href"], &["href"], LINK_SHAPE),
+                        Value::Object(l) => strings(l, LINK_KEYS, &[], &["rel", "href"], &["href"], LINK_SHAPE),
                         _ => Err(bad(LINK_SHAPE)),
                     })
                     .collect::<Result<_, _>>()?,
@@ -1851,28 +1832,23 @@ fn search_fields(v: &Value, span: Span, ev: &mut eval::Evaluator) -> Result<AppS
 }
 
 /// Fills the compiled function names into the route table once the roots are compiled.
-pub fn fill(schema: &mut Schema, slot: &Slot, name: &str) -> bool {
-    let Some(app) = schema.app.as_mut() else { return false };
+pub fn fill(schema: &mut Schema, slot: &Slot, name: &str) {
+    let Some(app) = schema.app.as_mut() else { return };
     match slot {
         Slot::AppPage { file } => {
             app.files.get_mut(file).expect("app file").component = Some(name.to_string());
-            true
         }
         Slot::AppMetadata { file } => {
             app.files.get_mut(file).expect("app file").metadata = Some(serde_json::json!({ "fn": name }));
-            true
         }
         Slot::AppAccess { file } => {
             app.files.get_mut(file).expect("app file").handler_guard = Some(Access::Fn(name.to_string()));
-            true
         }
         Slot::AppGuard { file } => {
             app.files.get_mut(file).expect("app file").guard = Some(Access::Fn(name.to_string()));
-            true
         }
         Slot::AppStaticParams { file } => {
             app.files.get_mut(file).expect("app file").static_params = Some(name.to_string());
-            true
         }
         Slot::AppHandler { file, method } => {
             app.files
@@ -1880,8 +1856,7 @@ pub fn fill(schema: &mut Schema, slot: &Slot, name: &str) -> bool {
                 .expect("app file")
                 .methods
                 .insert(method.clone(), name.to_string());
-            true
         }
-        _ => false,
+        _ => {}
     }
 }

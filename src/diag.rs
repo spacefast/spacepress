@@ -149,21 +149,25 @@ pub fn register_file(path: &Path, source: &str) -> u32 {
     })
 }
 
-pub(crate) fn source_text(span: Span) -> Option<String> {
+/// Runs `f` on a registered file's path and text; `None` when `file` isn't registered.
+fn with_file<T>(file: u32, f: impl FnOnce(&Path, &str) -> T) -> Option<T> {
     FILES.with(|files| {
         let files = files.borrow();
-        let (_, source) = files.get(span.file as usize)?;
+        let (path, src) = files.get(file as usize)?;
+        Some(f(path, src))
+    })
+}
+
+pub(crate) fn source_text(span: Span) -> Option<String> {
+    with_file(span.file, |_, source| {
         source.get(span.start as usize..span.end as usize).map(str::to_owned)
     })
+    .flatten()
 }
 
 /// `file:line:column` of a span's start, relative to the file name only, for runtime messages.
 pub fn site(span: Span) -> String {
-    FILES.with(|files| {
-        let files = files.borrow();
-        let Some((path, src)) = files.get(span.file as usize) else {
-            return String::new();
-        };
+    with_file(span.file, |path, src| {
         let (line, col) = line_col(src, span.start as usize);
         let name = path
             .file_name()
@@ -171,36 +175,42 @@ pub fn site(span: Span) -> String {
             .unwrap_or_default();
         format!("{name}:{line}:{col}")
     })
+    .unwrap_or_default()
 }
 
 /// The property name `key` written just before `value` (`key: value`), so an error about a key
 /// points at the key. A shorthand property (`{ tables }`) is its own key; anything else keeps `value`.
 pub fn key_of(value: Span, key: &str) -> Span {
-    FILES.with(|files| {
-        let files = files.borrow();
-        let Some((_, src)) = files.get(value.file as usize) else {
-            return value;
-        };
+    with_file(value.file, |_, src| {
         let start = boundary(src, value.start as usize);
         let before = src[..start].trim_end();
-        let Some(before) = before.strip_suffix(':') else {
-            return value;
-        };
-        let before = before.trim_end();
+        let before = before.strip_suffix(':')?.trim_end();
         let quoted = [format!("\"{key}\""), format!("'{key}'"), key.to_string()];
-        for name in quoted {
-            if let Some(head) = before.strip_suffix(name.as_str())
-                && !head.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
-            {
-                return Span {
-                    file: value.file,
-                    start: head.len() as u32,
-                    end: before.len() as u32,
-                };
-            }
-        }
-        value
+        quoted.iter().find_map(|name| {
+            let head = before.strip_suffix(name.as_str())?;
+            (!head.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')).then_some(Span {
+                file: value.file,
+                start: head.len() as u32,
+                end: before.len() as u32,
+            })
+        })
     })
+    .flatten()
+    .unwrap_or(value)
+}
+
+/// An empty span at the start of 1-based `line` of a file registered as `file` with `text`.
+pub(crate) fn line_span(file: u32, text: &str, line: usize) -> Span {
+    let start = text
+        .split_inclusive('\n')
+        .take(line.saturating_sub(1))
+        .map(str::len)
+        .sum::<usize>() as u32;
+    Span {
+        file,
+        start,
+        end: start,
+    }
 }
 
 fn line_col(src: &str, offset: usize) -> (usize, usize) {
@@ -228,22 +238,19 @@ pub fn render_with_code(diag: &Diag, root: &Path) -> String {
 fn render_headed(diag: &Diag, root: &Path, heading: &str) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "{heading}: {}", diag.message);
-    FILES.with(|files| {
-        let files = files.borrow();
-        if let Some((path, src)) = files.get(diag.span.file as usize) {
-            let start = boundary(src, diag.span.start as usize);
-            let (line, col) = line_col(src, start);
-            let shown = path.strip_prefix(root).unwrap_or(path);
-            let _ = writeln!(out, "  --> {}:{}:{}", shown.display(), line, col);
-            let line_text = src.lines().nth(line - 1).unwrap_or("");
-            let gutter = line.to_string().len();
-            let end = boundary(src, diag.span.end as usize).max(start);
-            let line_end = start + src[start..].find('\n').unwrap_or(src.len() - start);
-            let width = src[start..end.min(line_end).max(start)].chars().count().max(1);
-            let _ = writeln!(out, "{:gutter$} |", "");
-            let _ = writeln!(out, "{line} | {line_text}");
-            let _ = writeln!(out, "{:gutter$} | {}{}", "", " ".repeat(col - 1), "^".repeat(width));
-        }
+    with_file(diag.span.file, |path, src| {
+        let start = boundary(src, diag.span.start as usize);
+        let (line, col) = line_col(src, start);
+        let shown = path.strip_prefix(root).unwrap_or(path);
+        let _ = writeln!(out, "  --> {}:{}:{}", shown.display(), line, col);
+        let line_text = src.lines().nth(line - 1).unwrap_or("");
+        let gutter = line.to_string().len();
+        let end = boundary(src, diag.span.end as usize).max(start);
+        let line_end = start + src[start..].find('\n').unwrap_or(src.len() - start);
+        let width = src[start..end.min(line_end).max(start)].chars().count().max(1);
+        let _ = writeln!(out, "{:gutter$} |", "");
+        let _ = writeln!(out, "{line} | {line_text}");
+        let _ = writeln!(out, "{:gutter$} | {}{}", "", " ".repeat(col - 1), "^".repeat(width));
     });
     if let Some(help) = &diag.help {
         let _ = writeln!(out, "  = help: {help}");
@@ -271,35 +278,52 @@ pub struct Location {
     end_column: usize,
 }
 
+/// 1-based line and UTF-16 column of byte `offset` in `src`, as editors count them.
+pub(crate) fn line_col_utf16(src: &str, offset: usize) -> (usize, usize) {
+    let before = &src[..offset.min(src.len())];
+    let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
+    let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+    (line, before[line_start..].encode_utf16().count() + 1)
+}
+
+fn relative(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned()
+}
+
 fn location(span: Span, root: &Path) -> Option<Location> {
-    FILES.with(|files| {
-        let files = files.borrow();
-        let (path, src) = files.get(span.file as usize)?;
+    with_file(span.file, |path, src| {
         let start = boundary(src, span.start as usize);
         let end = boundary(src, span.end as usize).max(start);
-        let position = |offset: usize| {
-            let before = &src[..offset];
-            let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
-            let line_start = before.rfind('\n').map_or(0, |at| at + 1);
-            (line, src[line_start..offset].encode_utf16().count() + 1)
-        };
-        let (line, column) = position(start);
-        let (end_line, end_column) = position(end);
-        Some(Location {
-            file: path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned(),
+        let (line, column) = line_col_utf16(src, start);
+        let (end_line, end_column) = line_col_utf16(src, end);
+        Location {
+            file: relative(path, root),
             start,
             end,
             line,
             column,
             end_line,
             end_column,
-        })
+        }
     })
 }
 
 /// A span's file (relative to `root`), 1-based line and UTF-16 column, as `spacepress check --json` reports them.
 pub fn position(span: Span, root: &Path) -> Option<(String, usize, usize)> {
-    location(span, root).map(|l| (l.file, l.line, l.column))
+    with_file(span.file, |path, src| {
+        let (line, column) = line_col_utf16(src, boundary(src, span.start as usize));
+        (relative(path, root), line, column)
+    })
+}
+
+/// A registered file's path relative to `root`, and the byte offset each of its lines starts at.
+pub(crate) fn line_index(file: u32, root: &Path) -> Option<(String, Vec<usize>)> {
+    with_file(file, |path, src| {
+        let starts = std::iter::once(0)
+            .chain(src.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i + 1))
+            .collect();
+        (relative(path, root), starts)
+    })
 }
 
 #[derive(Serialize)]
@@ -352,16 +376,13 @@ impl Envelope<'_> {
 pub fn envelope<'a>(diagnostics: &'a [Diag], root: &Path) -> Envelope<'a> {
     let mut groups = indexmap::IndexMap::<String, DiagnosticGroup<'a>>::new();
     let mut sites = Vec::new();
+    let root_str = root.to_string_lossy();
     for diag in diagnostics {
         let mut hash = Sha256::new();
         hash.update(serde_json::to_vec(&diag.code).expect("code serializes"));
         hash.update([0]);
-        hash.update(
-            diag.message
-                .replace(root.to_string_lossy().as_ref(), "<project>")
-                .as_bytes(),
-        );
-        let id: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+        hash.update(diag.message.replace(root_str.as_ref(), "<project>").as_bytes());
+        let id = crate::hex(hash.finalize());
         let loc = location(diag.span, root);
         let group = groups.entry(id.clone()).or_insert_with(|| DiagnosticGroup {
             id: id.clone(),
@@ -399,8 +420,9 @@ pub fn envelope<'a>(diagnostics: &'a [Diag], root: &Path) -> Envelope<'a> {
 /// Closest candidate by edit distance, for "did you mean" hints.
 pub fn suggest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let mut best: Option<(usize, &str)> = None;
+    let name_lower = name.to_lowercase();
     for candidate in candidates {
-        let distance = edit_distance(&name.to_lowercase(), &candidate.to_lowercase());
+        let distance = edit_distance(&name_lower, &candidate.to_lowercase());
         let limit = (name.len().max(candidate.len()) / 3).max(1);
         if distance <= limit && best.is_none_or(|(d, _)| distance < d) {
             best = Some((distance, candidate));
@@ -429,11 +451,9 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// The text of every source file registered in this run whose path satisfies `keep`.
 pub fn sources(keep: impl Fn(&Path) -> bool) -> Vec<String> {
-    FILES.with(|files| {
+    with_registered_files(|files| {
         files
-            .borrow()
             .iter()
             .filter(|(path, _)| keep(path))
             .map(|(_, source)| source.clone())
@@ -441,7 +461,11 @@ pub fn sources(keep: impl Fn(&Path) -> bool) -> Vec<String> {
     })
 }
 
-/// Every `(path, source)` registered in this run, in load order.
 pub fn registered_files() -> Vec<(PathBuf, String)> {
-    FILES.with(|files| files.borrow().clone())
+    with_registered_files(<[_]>::to_vec)
+}
+
+/// Runs `f` over every registered source in load order, without copying. It must not register files.
+pub(crate) fn with_registered_files<R>(f: impl FnOnce(&[(PathBuf, String)]) -> R) -> R {
+    FILES.with(|files| f(&files.borrow()))
 }

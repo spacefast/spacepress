@@ -757,6 +757,20 @@ impl Value {
         Value::Array(Rc::new(RefCell::new(items)))
     }
 
+    /// A JSON document as the evaluator's values: objects and arrays are fresh allocations.
+    pub fn from_json(json: &serde_json::Value) -> Value {
+        use serde_json::Value as J;
+        match json {
+            J::Null => Value::Null,
+            J::Bool(b) => Value::Bool(*b),
+            // Without serde_json's `arbitrary_precision`, every JSON number is an f64.
+            J::Number(n) => Value::Num(n.as_f64().unwrap_or(f64::NAN)),
+            J::String(s) => Value::str(s),
+            J::Array(items) => Value::array(items.iter().map(Value::from_json).collect()),
+            J::Object(map) => Value::object(map.iter().map(|(k, v)| (k.clone(), Value::from_json(v))).collect()),
+        }
+    }
+
     pub fn truthy(&self) -> bool {
         match self {
             Value::Undef | Value::Null => false,

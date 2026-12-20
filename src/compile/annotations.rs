@@ -33,7 +33,8 @@ impl Compiler<'_, '_> {
         if self.annotation_depth == 0 {
             self.annotation_steps = 0;
         }
-        type_step(&mut self.annotation_steps, annotation_span(a))?;
+        // The span is only needed for the error, and finding it walks nested annotations.
+        type_step_at(&mut self.annotation_steps, || annotation_span(a))?;
         if self.annotation_depth >= 96 {
             return err(annotation_span(a), "type expansion exceeds SpacePress's 96-level limit");
         }
@@ -143,9 +144,10 @@ impl Compiler<'_, '_> {
                     }
                     return Ok(self.classes[&id].instance.clone());
                 }
+                let sp_import = self.sp_type_import(module, name);
                 // The context and request types `"first"` exports, so a helper can take what a
                 // handler received: `HookCtx<T>`, `AccessCtx<T>` and `ValidateCtx` take the data.
-                if let Some(imported) = self.sp_type_import(module, name).as_deref().filter(|imported| {
+                if let Some(imported) = sp_import.as_deref().filter(|imported| {
                     matches!(
                         *imported,
                         "User"
@@ -175,7 +177,7 @@ impl Compiler<'_, '_> {
                         "ValidateCtx" if data.is_none() => Some(types::data_ctx(any_data())),
                         "MoneyFormat" if data.is_none() => Some(types::money_format()),
                         "MailAttachment" if data.is_none() => {
-                            Some(types::obj_pub(&types::MAIL_ATTACHMENT_FIELDS.map(|key| (key, Ty::Str))))
+                            Some(types::obj(&types::MAIL_ATTACHMENT_FIELDS.map(|key| (key, Ty::Str))))
                         }
                         "RouteRequest" if data.is_none() => Some(types::route_request()),
                         "RouteResponse" if data.is_none() => Some(types::route_response()),
@@ -211,7 +213,7 @@ impl Compiler<'_, '_> {
                         types::action_input(&fields, &types::json_ty)
                     });
                 }
-                if self.sp_type_import(module, name).as_deref() == Some("KindRow") {
+                if sp_import.as_deref() == Some("KindRow") {
                     let [TyAnn::StrLit(key), rest @ ..] = args.as_slice() else {
                         return err(*span, "`KindRow` needs a literal kind name");
                     };
@@ -227,7 +229,7 @@ impl Compiler<'_, '_> {
                 }
                 // `StaticParams` (from `./$types`) or `StaticParams<"blog/[slug]">`: the list a
                 // prebuilt page's `staticParams` returns, one entry of that route's params per page.
-                if self.sp_type_import(module, name).as_deref() == Some("StaticParams") {
+                if sp_import.as_deref() == Some("StaticParams") {
                     let file = match args.as_slice() {
                         [TyAnn::StrLit(id)] => self
                             .schema
@@ -272,57 +274,48 @@ impl Compiler<'_, '_> {
                 }
                 if args.is_empty() {
                     for stmt in &self.ev_program().modules[module].body {
-                        if let Stmt::Import { source, specs, .. } = stmt
-                            && source == crate::loader::WORDPRESS_MODULE
-                        {
-                            for spec in specs {
-                                if spec.local == *name
-                                    && let ImportName::Named(imported) = &spec.imported
-                                    && matches!(imported.as_str(), "WP_Post" | "WP_User" | "WP_Query")
-                                {
-                                    return Ok(crate::wordpress::class(imported));
-                                }
+                        let Stmt::Import { source, specs, .. } = stmt else {
+                            continue;
+                        };
+                        let source = source.as_str();
+                        for spec in specs {
+                            let ImportName::Named(imported) = &spec.imported else {
+                                continue;
+                            };
+                            if spec.local != *name {
+                                continue;
                             }
-                        }
-                        // `"spacepress/app"`'s content types (`NavItem`, `PagerLink`, `Heading`, `ApiReference`, ...).
-                        if let Stmt::Import { source, specs, .. } = stmt
-                            && source == crate::loader::APP_MODULE
-                        {
-                            for spec in specs {
-                                if spec.local == *name
-                                    && let ImportName::Named(imported) = &spec.imported
-                                    && let Some(ty) = super::content::content_type(imported)
-                                {
-                                    return Ok(ty);
-                                }
+                            if source == crate::loader::WORDPRESS_MODULE
+                                && matches!(imported.as_str(), "WP_Post" | "WP_User" | "WP_Query")
+                            {
+                                return Ok(crate::wordpress::class(imported));
                             }
-                        }
-                        if let Stmt::Import { source, specs, .. } = stmt
-                            && (source == crate::loader::SP_MODULE
+                            // `"spacepress/app"`'s content types (`NavItem`, `PagerLink`, `Heading`, `ApiReference`, ...).
+                            if source == crate::loader::APP_MODULE
+                                && let Some(ty) = super::content::content_type(imported)
+                            {
+                                return Ok(ty);
+                            }
+                            if source == crate::loader::SP_MODULE
                                 || source == crate::loader::SERVER_MODULE
-                                || source == crate::loader::WORDPRESS_MODULE)
-                        {
-                            for spec in specs {
-                                if spec.local == *name
-                                    && let ImportName::Named(imported) = &spec.imported
-                                {
-                                    match imported.as_str() {
-                                        "FieldAccessCtx" => return Ok(types::field_access_ctx()),
-                                        "JobCtx" => return Ok(types::job_ctx()),
-                                        "QueryCtx" => return Ok(types::query_ctx()),
-                                        "MutationCtx" => return Ok(types::mutation_ctx()),
-                                        "RouteCtx" => return Ok(types::route_ctx()),
-                                        "WpCtx" => return Ok(types::wp_ctx()),
-                                        "Db" => return Ok(Ty::Db(types::DbCap::Full)),
-                                        "ReadOnlyDb" => return Ok(Ty::Db(types::DbCap::ReadOnly)),
-                                        "SystemDb" => return Ok(Ty::Db(types::DbCap::System)),
-                                        "SystemReadOnlyDb" => return Ok(Ty::Db(types::DbCap::SystemReadOnly)),
-                                        "Mail" => return Ok(Ty::Mail),
-                                        "Connectors" => return Ok(Ty::Connectors),
-                                        "Once" => return Ok(Ty::Once),
-                                        "Files" => return Ok(Ty::Files),
-                                        _ => {}
-                                    }
+                                || source == crate::loader::WORDPRESS_MODULE
+                            {
+                                match imported.as_str() {
+                                    "FieldAccessCtx" => return Ok(types::field_access_ctx()),
+                                    "JobCtx" => return Ok(types::job_ctx()),
+                                    "QueryCtx" => return Ok(types::query_ctx()),
+                                    "MutationCtx" => return Ok(types::mutation_ctx()),
+                                    "RouteCtx" => return Ok(types::route_ctx()),
+                                    "WpCtx" => return Ok(types::wp_ctx()),
+                                    "Db" => return Ok(Ty::Db(types::DbCap::Full)),
+                                    "ReadOnlyDb" => return Ok(Ty::Db(types::DbCap::ReadOnly)),
+                                    "SystemDb" => return Ok(Ty::Db(types::DbCap::System)),
+                                    "SystemReadOnlyDb" => return Ok(Ty::Db(types::DbCap::SystemReadOnly)),
+                                    "Mail" => return Ok(Ty::Mail),
+                                    "Connectors" => return Ok(Ty::Connectors),
+                                    "Once" => return Ok(Ty::Once),
+                                    "Files" => return Ok(Ty::Files),
+                                    _ => {}
                                 }
                             }
                         }
@@ -434,10 +427,7 @@ impl Compiler<'_, '_> {
                     }
                     ("NonNullable", [t]) => {
                         let t = self.resolve_ann(t, module, generics)?;
-                        if union_parts(t.clone())
-                            .iter()
-                            .any(|t| matches!(t, Ty::Unknown | Ty::Void))
-                        {
+                        if any_union_part(&t, &|t| matches!(t, Ty::Unknown | Ty::Void)) {
                             return err(*span, "NonNullable needs a concrete type without unknown or void");
                         }
                         t.non_null()
@@ -583,15 +573,16 @@ impl Compiler<'_, '_> {
                     );
                 };
                 let mut fields = IndexMap::new();
+                // Each key rebinds only the key parameter.
+                let mut g = generics.clone();
                 for name in names {
-                    let mut g = generics.clone();
                     g.insert(key.clone(), BoundType::plain(Ty::StrLit(name.clone())));
                     // Homomorphic identity maps preserve the declared property type separately
                     // from its presence, including explicit null in a Required mapping.
                     let identity = match (keys.as_ref(), value.as_ref()) {
                         (_, TyAnn::Indexed(obj, index, _)) if source.is_some() => {
                             matches!(index.as_ref(), TyAnn::Ref(n, args, _) if n == key && args.is_empty())
-                                && Some(self.resolve_ann(obj, module, &g)?) == source.clone().map(Ty::Obj)
+                                && matches!(self.resolve_ann(obj, module, &g)?, Ty::Obj(ref f) if Some(f) == source.as_ref())
                         }
                         _ => false,
                     };
@@ -660,16 +651,21 @@ impl Compiler<'_, '_> {
                     vec![checked]
                 };
                 let mut results = Vec::new();
+                // Each distributed part rebinds only the checked parameter.
+                let mut rebound = parameter.map(|_| generics.clone());
                 for part in parts {
-                    let mut g = generics.clone();
-                    if let Some(name) = parameter {
-                        let mut bound = generics[name].clone();
-                        bound.ty = part.clone();
-                        g.insert(name.clone(), bound);
-                    }
-                    let target = self.resolve_ann(extends, module, &g)?;
+                    let g = match (&mut rebound, parameter) {
+                        (Some(g), Some(name)) => {
+                            let mut bound = generics[name].clone();
+                            bound.ty = part.clone();
+                            g.insert(name.clone(), bound);
+                            &*g
+                        }
+                        _ => generics,
+                    };
+                    let target = self.resolve_ann(extends, module, g)?;
                     let branch = if type_extends(&part, &target, *span)? { yes } else { no };
-                    results.push(self.resolve_ann(branch, module, &g)?);
+                    results.push(self.resolve_ann(branch, module, g)?);
                 }
                 Ty::union(results)
             }
@@ -686,7 +682,8 @@ impl Compiler<'_, '_> {
         generics: &HashMap<String, BoundType>,
     ) -> Result<Ty> {
         let (owner, local) = alias;
-        if self.duplicate_type_aliases.contains(&(owner, local.to_string())) {
+        let alias_key = (owner, local.to_string());
+        if self.duplicate_type_aliases.contains(&alias_key) {
             return err(
                 span,
                 "type declaration merging isn't supported; combine the declarations explicitly",
@@ -696,7 +693,8 @@ impl Compiler<'_, '_> {
             .iter()
             .map(|a| self.resolve_ann(a, module, generics))
             .collect::<Result<Vec<_>>>()?;
-        if let Some((params, body)) = self.type_aliases.get(&(owner, local.to_string())).cloned() {
+        if let Some(alias) = self.type_aliases.get(&alias_key).cloned() {
+            let (params, body) = &*alias;
             // A non-generic alias may refer to itself (a tree's `children: Node[]`): the reference
             // is `Ty::Rec`, which reads as the alias's body one level at a time.
             if params.is_empty() && args.is_empty() {
@@ -720,7 +718,7 @@ impl Compiler<'_, '_> {
                     return Ok(Ty::Rec { id, runtime: false });
                 }
                 self.resolving_aliases.push((key.clone(), None));
-                let result = self.resolve_ann(&body, owner, &HashMap::new());
+                let result = self.resolve_ann(body, owner, &HashMap::new());
                 let (_, rec) = self.resolving_aliases.pop().expect("pushed above");
                 let ty = result?;
                 if let Some(id) = rec {
@@ -772,7 +770,7 @@ impl Compiler<'_, '_> {
                 };
                 g.insert(p.name.clone(), BoundType { ty: t, mapped_source });
             }
-            return self.resolve_ann(&body, owner, &g);
+            return self.resolve_ann(body, owner, &g);
         }
         err(span, format!("unknown type `{name}`"))
     }
@@ -904,13 +902,30 @@ fn union_parts(t: Ty) -> Vec<Ty> {
     }
 }
 
+/// Whether any member of `t`, through nested unions, satisfies `f`.
+fn any_union_part(t: &Ty, f: &impl Fn(&Ty) -> bool) -> bool {
+    match t {
+        Ty::Union(parts) => parts.iter().any(|t| any_union_part(t, f)),
+        t => f(t),
+    }
+}
+
 fn finite_keys(t: &Ty, span: Span) -> Result<Vec<String>> {
+    // The members of `t` as [`union_parts`] splits them, all string literals.
+    fn collect(t: &Ty, keys: &mut Vec<String>) -> bool {
+        match t {
+            Ty::Union(parts) => parts.iter().all(|t| collect(t, keys)),
+            Ty::Never => true,
+            Ty::StrLit(key) => {
+                keys.push(key.clone());
+                true
+            }
+            _ => false,
+        }
+    }
     let mut keys = Vec::new();
-    for part in union_parts(t.clone()) {
-        let Ty::StrLit(key) = part else {
-            return err(span, "this type operation needs a finite union of string keys");
-        };
-        keys.push(key);
+    if !collect(t, &mut keys) {
+        return err(span, "this type operation needs a finite union of string keys");
     }
     if keys.len() > 512 {
         return err(span, "type operation exceeds SpacePress's 512-key limit");
@@ -1158,9 +1173,13 @@ fn recursion_is_guarded(t: &Ty, id: usize) -> bool {
 }
 
 fn type_step(steps: &mut usize, span: Span) -> Result<()> {
+    type_step_at(steps, || span)
+}
+
+fn type_step_at(steps: &mut usize, span: impl FnOnce() -> Span) -> Result<()> {
     *steps += 1;
     if *steps > 16_384 {
-        return err(span, "type expansion exceeds SpacePress's 16384-step limit");
+        return err(span(), "type expansion exceeds SpacePress's 16384-step limit");
     }
     Ok(())
 }

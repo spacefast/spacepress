@@ -71,8 +71,8 @@ impl Catalog {
             );
         }
         let mut readonly: BTreeSet<String> = locked.iter().filter(|a| a.readonly).map(|a| a.name.clone()).collect();
-        readonly.extend(own_readonly(schema));
         let own = own(schema);
+        readonly.extend(own_readonly(schema, &own));
         abilities.extend(own.abilities);
         Catalog {
             abilities,
@@ -329,7 +329,7 @@ fn object(o: &serde_json::Map<String, Value>, warnings: &mut Vec<String>, at: &s
         props
             .iter()
             .map(|(k, p)| {
-                let t = schema_ty(p, warnings, &format!("{at}/properties/{}", escape(k)));
+                let t = schema_ty(p, warnings, &format!("{at}/properties/{}", crate::escape_pointer(k)));
                 (k.clone(), (t, !required.contains(&k.as_str())))
             })
             .collect::<IndexMap<_, _>>(),
@@ -350,13 +350,9 @@ fn pointer(at: &str) -> String {
     if at.is_empty() { "/".into() } else { at.into() }
 }
 
-fn escape(key: &str) -> String {
-    key.replace('~', "~0").replace('/', "~1")
-}
-
 /// The app's own abilities that only read, as `Register` annotates them `readonly`: kind and media
 /// reads, revisions, staged reads, sync reads, global reads, and every `query()`.
-fn own_readonly(schema: &Schema) -> Vec<String> {
+fn own_readonly(schema: &Schema, own: &Own) -> Vec<String> {
     const READS: &[&str] = &[
         "-list",
         "-get",
@@ -366,21 +362,18 @@ fn own_readonly(schema: &Schema) -> Vec<String> {
         "-staged-compare",
         "-sync-read",
     ];
-    let actions: std::collections::BTreeSet<String> = schema
-        .actions
-        .values()
-        .map(|a| format!("{}/{}", kebab(&schema.name), kebab(&a.name)))
-        .collect();
-    own(schema)
-        .abilities
-        .into_iter()
-        .map(|(name, _)| name)
+    // Each action's ability name → whether the action only reads.
+    let app = kebab(&schema.name);
+    let mut actions: BTreeMap<String, bool> = BTreeMap::new();
+    for a in schema.actions.values() {
+        *actions.entry(format!("{app}/{}", kebab(&a.name))).or_default() |= a.readonly;
+    }
+    own.abilities
+        .iter()
+        .map(|(name, _)| name.clone())
         .filter(|name| {
-            if actions.contains(name) {
-                schema
-                    .actions
-                    .values()
-                    .any(|a| a.readonly && *name == format!("{}/{}", kebab(&schema.name), kebab(&a.name)))
+            if let Some(readonly) = actions.get(name) {
+                *readonly
             } else {
                 name.ends_with("/editing-describe") || READS.iter().any(|r| name.ends_with(r))
             }
@@ -432,10 +425,7 @@ fn own(schema: &Schema) -> Own {
         }
         let k = kebab(&c.table);
         let row = types::row_of(c);
-        let pk = c
-            .primary_key()
-            .map(|p| types::col_base(p, &types::json_ty, false))
-            .unwrap_or(Ty::Num);
+        let pk = types::pk_ty(c);
         let rows = opt(&[("rows", Ty::Array(Box::new(row.clone())), false)]);
         let id = || opt(&[("id", pk.clone(), false)]);
         if c.api.list {
@@ -486,12 +476,13 @@ fn own(schema: &Schema) -> Own {
             }
             opt(&fields)
         };
-        if c.api.update {
-            let patch = types::partial(types::insert_with(schema, &c.table, &types::json_ty));
+        // The update patch, shared by `-update` and the staged steps.
+        let patch = c.api.update.then(|| types::partial(types::insert(schema, &c.table)));
+        if let Some(patch) = &patch {
             out.push((
                 format!("{app}/{k}-update"),
                 (
-                    conditions(vec![("id", pk.clone(), false), ("patch", patch, false)]),
+                    conditions(vec![("id", pk.clone(), false), ("patch", patch.clone(), false)]),
                     row.clone(),
                 ),
             ));
@@ -539,8 +530,11 @@ fn own(schema: &Schema) -> Own {
             ));
         }
         // As Register::staged: one ability per step of a post kind's staged version.
-        if c.editor && c.revisions && c.staged && c.api.update {
-            let patch = types::partial(types::insert_with(schema, &c.table, &types::json_ty));
+        if c.editor
+            && c.revisions
+            && c.staged
+            && let Some(patch) = patch
+        {
             let user = opt(&[("id", Ty::Num, false), ("name", Ty::Str, false)]).nullable();
             let record = [
                 ("id", Ty::Num, false),
@@ -759,8 +753,11 @@ pub fn commerce_operations(schema: &Schema) -> Vec<(String, Value)> {
     {
         return Vec::new();
     }
-    let shapes: Value = serde_json::from_str(include_str!("../../runtime/SpacePress/Commerce/operations.json"))
-        .expect("commerce operation schemas");
+    static SHAPES: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    let shapes = SHAPES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../runtime/SpacePress/Commerce/operations.json"))
+            .expect("commerce operation schemas")
+    });
     shapes
         .as_object()
         .expect("commerce operations")
@@ -797,7 +794,7 @@ fn fields_input(fields: &indexmap::IndexMap<String, crate::schema::Column>) -> T
 /// auto-increment), required as the pipeline requires them before hooks (not filled by a
 /// before-create hook, not the generated slug), plus Register::collection's virtual inputs.
 fn create_input(schema: &Schema, c: &crate::schema::Collection) -> Ty {
-    let Ty::Obj(mut all) = types::insert_with(schema, &c.table, &types::json_ty) else {
+    let Ty::Obj(mut all) = types::insert(schema, &c.table) else {
         unreachable!()
     };
     let mut fields = IndexMap::new();

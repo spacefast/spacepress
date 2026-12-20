@@ -45,6 +45,12 @@ impl Place {
         place.path.push(step);
         place
     }
+    /// The place one step up, or `None` for a bare binding.
+    fn parent(&self) -> Option<Self> {
+        let mut place = self.clone();
+        place.path.pop()?;
+        Some(place)
+    }
 }
 
 // Debug builds count path projections, the step every solver rule repeats per pair of places,
@@ -125,6 +131,14 @@ impl IdSet {
     }
     fn len(&self) -> usize {
         self.order.len()
+    }
+    /// Empties the set and returns its numbers in insertion order. Only the touched bit words
+    /// are cleared, so a large scratch set empties in time proportional to what it held.
+    fn take_order(&mut self) -> Vec<Id> {
+        for &id in &self.order {
+            self.bits[id as usize / 64] = 0;
+        }
+        std::mem::take(&mut self.order)
     }
     /// The numbers from position `from` up to `to`, in insertion order.
     fn unread(&self, from: usize, to: usize) -> &[Id] {
@@ -250,13 +264,12 @@ impl Effects {
     /// the argument it was given, and copies carry them across aliases, so this covers writes
     /// through helpers, closures and other names for the same value. Every callee in compiled
     /// code is itself compiled, so an argument passed to a call has no unseen writer.
-    pub fn writes_below(&self, binding: Span) -> Vec<Vec<Step>> {
+    pub fn writes_below(&self, binding: Span) -> impl Iterator<Item = &[Step]> {
         self.binding_writes
             .get(&binding)
             .into_iter()
             .flatten()
-            .cloned()
-            .collect()
+            .map(Vec::as_slice)
     }
 
     pub fn has_local_effects(&self, event: Span) -> bool {
@@ -315,7 +328,7 @@ impl Effects {
             ..Graph::default()
         };
         for root in roots {
-            graph.function(&root.closure.func, &[], &root.closure.env);
+            graph.function(&root.closure.func, &mut Vec::new(), &root.closure.env);
             graph.reachable.insert(root.closure.func.span);
             graph.roots.insert(root.closure.func.span);
             let f = root.closure.func.span;
@@ -432,12 +445,7 @@ impl Effects {
 
     pub fn changes_refinement(&self, expression: Span, binding: Span, view: &[Step]) -> bool {
         self.places_in(&self.expression_writes, expression)
-            .is_some_and(|mut writes| {
-                writes.any(|p| {
-                    p.binding == binding
-                        && (projected_suffix(&p.path, view).is_some() || projected_suffix(view, &p.path).is_some())
-                })
-            })
+            .is_some_and(|mut writes| writes.any(|p| p.binding == binding && overlaps(&p.path, view)))
     }
 
     pub fn capture_type(&self, function: Span, binding: Span, view: &[Step], ty: &Ty, constraint: &Ty) -> Ty {
@@ -1306,16 +1314,56 @@ impl Graph {
     /// Adds a place to one of the numbered effect sets.
     fn record(&mut self, set: EffectSet, key: Span, place: Place) {
         let id = intern(&mut self.places, place);
-        let sets = match set {
+        self.effect_set(set).entry(key).or_default().insert(id);
+    }
+
+    /// The numbered effect set `set` names.
+    fn effect_set(&mut self, set: EffectSet) -> &mut IndexMap<Span, IdSet> {
+        match set {
             EffectSet::Events => &mut self.events,
             EffectSet::WriteEvents => &mut self.write_events,
             EffectSet::FunctionNumeric => &mut self.function_numeric,
             EffectSet::FunctionWrites => &mut self.function_writes,
-        };
-        sets.entry(key).or_default().insert(id);
+        }
     }
 
-    fn function(&mut self, f: &Rc<Func>, outer: &[IndexMap<String, Place>], env: &Rc<Scope>) -> Place {
+    /// The events `owner` has run so far, in order.
+    fn prior(&self, owner: Span) -> IndexSet<Span> {
+        self.history.get(&owner).cloned().unwrap_or_default()
+    }
+
+    /// How many events `owner` has run so far. History only grows, so the events since are its tail.
+    fn history_len(&self, owner: Span) -> usize {
+        self.history.get(&owner).map_or(0, IndexSet::len)
+    }
+
+    /// The events `owner` has run since it had run `before` of them.
+    fn history_since(&self, owner: Span, before: usize) -> IndexSet<Span> {
+        self.history
+            .get(&owner)
+            .and_then(|events| events.get_range(before..))
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect()
+    }
+
+    /// Records a write of `p` by the expression `event` in the function `owner`.
+    fn record_write(&mut self, event: Span, owner: Span, p: &Place) {
+        self.record(EffectSet::WriteEvents, event, p.clone());
+        self.record(EffectSet::FunctionWrites, owner, p.clone());
+    }
+
+    /// Records that a JavaScript function may store any value below `p`.
+    fn record_dynamic_write(&mut self, event: Span, owner: Span, p: &Place) {
+        let dynamic = p.at(Step::DynamicValue);
+        self.record(EffectSet::WriteEvents, event, dynamic.clone());
+        self.record(EffectSet::FunctionWrites, owner, dynamic.clone());
+        self.record(EffectSet::Events, event, dynamic.clone());
+        self.record(EffectSet::FunctionNumeric, owner, dynamic);
+    }
+
+    fn function(&mut self, f: &Rc<Func>, names: &mut Names, env: &Rc<Scope>) -> Place {
         let owner = f.span;
         if self.javascript_modules.contains(&f.module) {
             self.javascript_functions.insert(owner);
@@ -1341,7 +1389,8 @@ impl Graph {
         if let Some(index) = f.params.iter().position(|parameter| parameter.rest) {
             self.rest_parameters.insert(f.span, index);
         }
-        let mut names = outer.to_vec();
+        // The body sees the enclosing scopes and only adds to the ones it pushes; drop them after.
+        let outer_len = names.len();
         names.push(IndexMap::new());
         if let Some(name) = &f.name {
             names.last_mut().unwrap().insert(name.clone(), value.clone());
@@ -1350,7 +1399,7 @@ impl Graph {
             .params
             .iter()
             .map(|p| {
-                self.bind(&p.pat, &mut names, f.span);
+                self.bind(&p.pat, names, f.span);
                 let param = Place::new(p.pat.span());
                 self.bindings.insert(param.binding, owner);
                 self.external.insert(param.binding);
@@ -1384,51 +1433,30 @@ impl Graph {
             }
         }
         for p in &f.params {
-            self.defaults(&p.pat, &mut names, env, f.span);
+            self.defaults(&p.pat, names, env, f.span);
             if let Some(e) = &p.default {
-                let default = self.expr(e, &mut names, env, f.span);
+                let default = self.expr(e, names, env, f.span);
                 self.bind_value(&p.pat, default, owner);
             }
         }
         match &f.body {
             FnBody::Expr(e) => {
-                let result = self.expr(e, &mut names, env, f.span);
+                let result = self.expr(e, names, env, f.span);
                 if !self.scalar_functions.contains(&owner) {
                     self.copy(result, Some(value.at(Step::Result)), owner);
                 }
             }
-            FnBody::Block(body) => self.block(body, &mut names, env, f.span),
+            FnBody::Block(body) => self.block(body, names, env, f.span),
         }
+        names.truncate(outer_len);
         value
     }
 
     fn bind(&mut self, pat: &Pat, names: &mut Names, owner: Span) {
         let mut bindings = Vec::new();
-        fn collect(p: &Pat, out: &mut Vec<(String, Span)>) {
-            match p {
-                Pat::Id(name, span) => out.push((name.clone(), *span)),
-                Pat::Default(p, _) => collect(p, out),
-                Pat::Obj { props, rest, .. } => {
-                    for (_, p) in props {
-                        collect(p, out);
-                    }
-                    if let Some(p) = rest {
-                        out.push(p.clone());
-                    }
-                }
-                Pat::Arr { elems, rest, .. } => {
-                    for p in elems.iter().flatten() {
-                        collect(p, out);
-                    }
-                    if let Some(p) = rest {
-                        out.push(p.clone());
-                    }
-                }
-            }
-        }
-        collect(pat, &mut bindings);
+        pat.bindings(&mut bindings);
         for (name, span) in bindings {
-            names.last_mut().unwrap().insert(name, Place::new(span));
+            names.last_mut().unwrap().insert(name.to_string(), Place::new(span));
             self.bindings.insert(span, owner);
         }
     }
@@ -1467,16 +1495,11 @@ impl Graph {
         match pattern {
             AssignPat::Target(target) => {
                 if let Some(p) = self.expr(target, names, env, owner) {
-                    self.record(EffectSet::WriteEvents, event, p.clone());
-                    self.record(EffectSet::FunctionWrites, owner, p.clone());
+                    self.record_write(event, owner, &p);
                     self.record(EffectSet::Events, event, p.clone());
                     // As for `=`: a JavaScript function may store any value into a member.
                     if self.javascript_functions.contains(&owner) && !p.path.is_empty() {
-                        let dynamic = p.at(Step::DynamicValue);
-                        self.record(EffectSet::WriteEvents, event, dynamic.clone());
-                        self.record(EffectSet::FunctionWrites, owner, dynamic.clone());
-                        self.record(EffectSet::Events, event, dynamic.clone());
-                        self.record(EffectSet::FunctionNumeric, owner, dynamic);
+                        self.record_dynamic_write(event, owner, &p);
                     }
                     if shallow {
                         self.copy_members(src, Some(p), owner, ClassCopyKind::Shallow);
@@ -1638,7 +1661,7 @@ impl Graph {
         match value {
             Value::Class(c) => Some(self.class_place(c)),
             Value::Prototype(c) => Some(self.class_place(c).at(Step::Field("prototype".into()))),
-            Value::Closure(c) => Some(self.function(&c.func, &[], &c.env)),
+            Value::Closure(c) => Some(self.function(&c.func, &mut Vec::new(), &c.env)),
             Value::Array(_) | Value::Object(_) => self.data_place(value),
             _ => None,
         }
@@ -1708,68 +1731,30 @@ impl Graph {
             self.class_bases.insert(place.binding, parent.binding);
             self.copy(Some(parent), Some(place.clone()), Span::NONE);
         }
-        let env = Scope::new(Some(class.env.clone()), class.env.module);
-        env.vars.borrow_mut().insert(
-            ":class".into(),
-            Binding {
-                initialized: true,
-                value: Value::Class(class.clone()),
-                mutable: false,
-                module_level: false,
-                ann: None,
-            },
-        );
-        for (name, is_static, f) in &class.class.methods {
-            self.methods.insert(f.span);
-            let method_env = Scope::new(Some(env.clone()), env.module);
-            method_env.vars.borrow_mut().insert(
-                ":static".into(),
-                Binding {
-                    initialized: true,
-                    value: Value::Bool(*is_static),
-                    mutable: false,
-                    module_level: false,
-                    ann: None,
-                },
-            );
-            let function = self.function(f, &[], &method_env);
-            let receiver = if *is_static {
-                place.clone()
-            } else {
-                place.at(Step::Field(":prototype".into()))
-            };
-            self.copy(Some(function), Some(receiver.at(Step::Field(name.clone()))), Span::NONE);
-        }
+        let env = classes::class_environment(class);
         // Symbol-keyed methods are reached only through checked JavaScript dispatch
         // (`obj[symbol](...)`), so their place holds the function under a name no source can spell.
-        for (index, method) in class.class.symbol_methods.iter().enumerate() {
-            self.methods.insert(method.func.span);
-            let method_env = Scope::new(Some(env.clone()), env.module);
-            method_env.vars.borrow_mut().insert(
-                ":static".into(),
-                Binding {
-                    initialized: true,
-                    value: Value::Bool(method.is_static),
-                    mutable: false,
-                    module_level: false,
-                    ann: None,
-                },
-            );
-            let function = self.function(&method.func, &[], &method_env);
-            let receiver = if method.is_static {
+        let methods = class
+            .class
+            .methods
+            .iter()
+            .map(|(name, is_static, f)| (name.clone(), *is_static, f));
+        let symbol_methods = (class.class.symbol_methods.iter().enumerate())
+            .map(|(index, method)| (format!(":symbol{index}"), method.is_static, &method.func));
+        for (key, is_static, f) in methods.chain(symbol_methods) {
+            self.methods.insert(f.span);
+            let method_env = classes::marker_scope(&env, ":static", Value::Bool(is_static));
+            let function = self.function(f, &mut Vec::new(), &method_env);
+            let receiver = if is_static {
                 place.clone()
             } else {
                 place.at(Step::Field(":prototype".into()))
             };
-            self.copy(
-                Some(function),
-                Some(receiver.at(Step::Field(format!(":symbol{index}")))),
-                Span::NONE,
-            );
+            self.copy(Some(function), Some(receiver.at(Step::Field(key))), Span::NONE);
         }
         if let Some(f) = &class.class.constructor {
             self.methods.insert(f.span);
-            let function = self.function(f, &[], &env);
+            let function = self.function(f, &mut Vec::new(), &env);
             self.copy(
                 Some(function),
                 Some(place.at(Step::Field(":constructor".into()))),
@@ -1782,7 +1767,7 @@ impl Graph {
                 self.methods.insert(f.span);
                 self.field_initializers
                     .insert(f.span, field.name().cloned().map_or(Step::Index, Step::Field));
-                let function = self.function(&f, &[], &env);
+                let function = self.function(&f, &mut Vec::new(), &env);
                 self.copy(Some(function), Some(fields.clone()), Span::NONE);
             }
         }
@@ -1790,14 +1775,9 @@ impl Graph {
     }
 
     fn expr(&mut self, e: &Expr, names: &mut Names, env: &Rc<Scope>, owner: Span) -> Option<Place> {
-        let before = self.history.get(&owner).cloned().unwrap_or_default();
+        let before = self.history_len(owner);
         let result = self.expr_inner(e, names, env, owner);
-        let events = self
-            .history
-            .get(&owner)
-            .into_iter()
-            .flat_map(|events| events.difference(&before).copied())
-            .collect();
+        let events = self.history_since(owner, before);
         self.expression_events.insert(e.span, events);
         result
     }
@@ -1903,11 +1883,10 @@ impl Graph {
             }
             ExprKind::Update { target, .. } => {
                 if let Some(p) = self.expr(target, names, env, owner) {
-                    self.record(EffectSet::WriteEvents, e.span, p.clone());
+                    self.record_write(e.span, owner, &p);
                     self.numeric.insert(p.clone());
                     self.record(EffectSet::Events, e.span, p.clone());
-                    self.record(EffectSet::FunctionNumeric, owner, p.clone());
-                    self.record(EffectSet::FunctionWrites, owner, p);
+                    self.record(EffectSet::FunctionNumeric, owner, p);
                 }
                 self.history.entry(owner).or_default().insert(e.span);
             }
@@ -1915,14 +1894,9 @@ impl Graph {
                 let target = self.expr(target, names, env, owner);
                 let src = self.expr(value, names, env, owner);
                 if let Some(p) = &target {
-                    self.record(EffectSet::WriteEvents, e.span, p.clone());
-                    self.record(EffectSet::FunctionWrites, owner, p.clone());
+                    self.record_write(e.span, owner, p);
                     if self.javascript_functions.contains(&owner) && !p.path.is_empty() {
-                        let dynamic = p.at(Step::DynamicValue);
-                        self.record(EffectSet::WriteEvents, e.span, dynamic.clone());
-                        self.record(EffectSet::FunctionWrites, owner, dynamic.clone());
-                        self.record(EffectSet::Events, e.span, dynamic.clone());
-                        self.record(EffectSet::FunctionNumeric, owner, dynamic);
+                        self.record_dynamic_write(e.span, owner, p);
                     }
                     if matches!(op, Some(AssignOp::Bin(_))) {
                         self.numeric.insert(p.clone());
@@ -1944,8 +1918,7 @@ impl Graph {
             // `delete` writes its target place: the property becomes absent.
             ExprKind::Delete(target) => {
                 if let Some(p) = self.expr(target, names, env, owner) {
-                    self.record(EffectSet::WriteEvents, e.span, p.clone());
-                    self.record(EffectSet::FunctionWrites, owner, p.clone());
+                    self.record_write(e.span, owner, &p);
                     self.record(EffectSet::Events, e.span, p);
                 }
                 self.history.entry(owner).or_default().insert(e.span);
@@ -1983,7 +1956,7 @@ impl Graph {
                         result: value.clone(),
                         owner,
                         span: e.span,
-                        prior: self.history.get(&owner).cloned().unwrap_or_default(),
+                        prior: self.prior(owner),
                     });
                     self.history.entry(owner).or_default().insert(e.span);
                     return Some(value);
@@ -1991,7 +1964,7 @@ impl Graph {
                 if matches!(e.kind, ExprKind::New { .. })
                     && let Some(class) = callee_value.as_ref()
                 {
-                    let prior = self.history.get(&owner).cloned().unwrap_or_default();
+                    let prior = self.prior(owner);
                     self.calls.push(Call {
                         receiver: Some(value.clone()),
                         callee: class.clone(),
@@ -2038,7 +2011,12 @@ impl Graph {
                         index
                             .and_then(|index| argv.get(index))
                             .and_then(Option::as_ref)
-                            .is_some_and(|callback| self.values.iter().any(|(value, _)| callable_at(value, callback)))
+                            .is_some_and(|callback| {
+                                // While the graph is built every value is a function at its own
+                                // span (`function`), so only one value can be called here.
+                                let value = Place::new(callback.binding);
+                                callable_at(&value, callback) && self.values.contains(&(value, callback.binding))
+                            })
                     }
                     _ => false,
                 };
@@ -2089,11 +2067,7 @@ impl Graph {
                     _ => false,
                 };
                 if borrowed_call
-                    && let Some(method) = callee_value.as_ref().and_then(|callee| {
-                        let mut method = callee.clone();
-                        method.path.pop()?;
-                        Some(method)
-                    })
+                    && let Some(method) = callee_value.as_ref().and_then(Place::parent)
                     && let Some(Some(receiver)) = argv.first()
                 {
                     self.borrowed_slices
@@ -2101,28 +2075,17 @@ impl Graph {
                 }
                 if let ExprKind::Member { prop, .. } = &callee.kind {
                     // The receiver has already been visited above. Resolve its place without replaying effects.
-                    let recv = callee_value.as_ref().and_then(|p| {
-                        let mut p = p.clone();
-                        p.path.pop()?;
-                        Some(p)
-                    });
+                    let recv = callee_value.as_ref().and_then(Place::parent);
                     let mutation = crate::builtins::array_mutation(prop);
                     if mutation.is_some()
                         && let Some(p) = &recv
                     {
                         let target = p.at(Step::Index);
                         if self.javascript_functions.contains(&owner) {
-                            let dynamic = target.at(Step::DynamicValue);
-                            self.record(EffectSet::WriteEvents, e.span, dynamic.clone());
-                            self.record(EffectSet::FunctionWrites, owner, dynamic.clone());
-                            self.record(EffectSet::Events, e.span, dynamic.clone());
-                            self.record(EffectSet::FunctionNumeric, owner, dynamic);
+                            self.record_dynamic_write(e.span, owner, &target);
                         }
-                        self.record(EffectSet::WriteEvents, e.span, target.clone());
-                        self.record(EffectSet::FunctionWrites, owner, target);
-                        let resized = p.at(Step::Resize);
-                        self.record(EffectSet::WriteEvents, e.span, resized.clone());
-                        self.record(EffectSet::FunctionWrites, owner, resized);
+                        self.record_write(e.span, owner, &target);
+                        self.record_write(e.span, owner, &p.at(Step::Resize));
                     }
                     if let Some(mutation) = mutation
                         && let Some(recv) = &recv
@@ -2167,6 +2130,8 @@ impl Graph {
                     if let Some((index, args, result)) = callback
                         && let Some(Some(callback)) = argv.get(index)
                     {
+                        let mut prior = self.prior(owner);
+                        prior.insert(e.span);
                         if prop == "reduce" {
                             self.calls.push(Call {
                                 receiver: None,
@@ -2177,14 +2142,7 @@ impl Graph {
                                 result: result.clone(),
                                 owner,
                                 span: e.span,
-                                prior: self
-                                    .history
-                                    .get(&owner)
-                                    .into_iter()
-                                    .flatten()
-                                    .copied()
-                                    .chain(std::iter::once(e.span))
-                                    .collect(),
+                                prior: prior.clone(),
                             });
                         }
                         self.calls.push(Call {
@@ -2196,14 +2154,7 @@ impl Graph {
                             result: result.clone(),
                             owner,
                             span: e.span,
-                            prior: self
-                                .history
-                                .get(&owner)
-                                .into_iter()
-                                .flatten()
-                                .copied()
-                                .chain(std::iter::once(e.span))
-                                .collect(),
+                            prior,
                         });
                     }
                     match prop.as_str() {
@@ -2302,8 +2253,7 @@ impl Graph {
                         self.ident("this", names, env)
                     } else if matches!(&e.kind, ExprKind::Call { callee, .. } if matches!(callee.kind, ExprKind::Member { .. }))
                     {
-                        let mut p = callee.clone();
-                        p.path.pop().map(|_| p)
+                        callee.parent()
                     } else {
                         None
                     };
@@ -2316,7 +2266,7 @@ impl Graph {
                         result: value.clone(),
                         owner,
                         span: e.span,
-                        prior: self.history.get(&owner).cloned().unwrap_or_default(),
+                        prior: self.prior(owner),
                     });
                 }
                 self.history.entry(owner).or_default().insert(e.span);
@@ -2447,8 +2397,7 @@ impl Graph {
                     if init.is_some()
                         && let Some(target) = &target
                     {
-                        self.record(EffectSet::WriteEvents, *span, target.clone());
-                        self.record(EffectSet::FunctionWrites, owner, target.clone());
+                        self.record_write(*span, owner, target);
                         self.history.entry(owner).or_default().insert(*span);
                     }
                     self.copy(src, target, owner);
@@ -2483,17 +2432,17 @@ impl Graph {
             Stmt::Block(b) => self.block(b, names, env, owner),
             Stmt::While(e, b) => {
                 let first_call = self.calls.len();
-                let before = self.history.get(&owner).cloned().unwrap_or_default();
+                let before = self.history_len(owner);
                 self.expr(e, names, env, owner);
                 self.block(b, names, env, owner);
-                self.loop_history(owner, first_call, &before, e.span);
+                self.loop_history(owner, first_call, before, e.span);
             }
             Stmt::DoWhile(b, e) => {
                 let first_call = self.calls.len();
-                let before = self.history.get(&owner).cloned().unwrap_or_default();
+                let before = self.history_len(owner);
                 self.block(b, names, env, owner);
                 self.expr(e, names, env, owner);
-                self.loop_history(owner, first_call, &before, e.span);
+                self.loop_history(owner, first_call, before, e.span);
             }
             Stmt::Labeled(_, s, _) => self.stmt(s, names, env, owner),
             Stmt::For {
@@ -2513,12 +2462,12 @@ impl Graph {
                     self.stmt(init, names, env, owner);
                 }
                 let first_call = self.calls.len();
-                let before = self.history.get(&owner).cloned().unwrap_or_default();
+                let before = self.history_len(owner);
                 for e in [test, update].into_iter().flatten() {
                     self.expr(e, names, env, owner);
                 }
                 self.block(body, names, env, owner);
-                self.loop_history(owner, first_call, &before, *span);
+                self.loop_history(owner, first_call, before, *span);
                 names.pop();
             }
             Stmt::ForOf {
@@ -2532,7 +2481,7 @@ impl Graph {
                 self.property_read_functions.insert(owner);
                 let src = self.expr(iter, names, env, owner).map(|p| p.at(Step::Index));
                 let first_call = self.calls.len();
-                let before = self.history.get(&owner).cloned().unwrap_or_default();
+                let before = self.history_len(owner);
                 names.push(IndexMap::new());
                 if *kind != DeclKind::Var {
                     self.bind(pat, names, owner);
@@ -2548,7 +2497,7 @@ impl Graph {
                 }
                 self.defaults(pat, names, env, owner);
                 self.block(body, names, env, owner);
-                self.loop_history(owner, first_call, &before, *span);
+                self.loop_history(owner, first_call, before, *span);
                 names.pop();
             }
             Stmt::ForIn {
@@ -2561,7 +2510,7 @@ impl Graph {
                 self.property_read_functions.insert(owner);
                 self.expr(iter, names, env, owner);
                 let first_call = self.calls.len();
-                let before = self.history.get(&owner).cloned().unwrap_or_default();
+                let before = self.history_len(owner);
                 names.push(IndexMap::new());
                 if matches!(kind, Some(DeclKind::Let | DeclKind::Const))
                     && let ExprKind::Ident(name) = &target.kind
@@ -2572,12 +2521,11 @@ impl Graph {
                         .insert(name.clone(), Place::new(target.span));
                     self.bindings.insert(target.span, owner);
                 } else if let Some(target) = self.expr(target, names, env, owner) {
-                    self.record(EffectSet::WriteEvents, *span, target.clone());
-                    self.record(EffectSet::FunctionWrites, owner, target);
+                    self.record_write(*span, owner, &target);
                     self.history.entry(owner).or_default().insert(*span);
                 }
                 self.block(body, names, env, owner);
-                self.loop_history(owner, first_call, &before, *span);
+                self.loop_history(owner, first_call, before, *span);
                 names.pop();
             }
             Stmt::Try {
@@ -2670,13 +2618,8 @@ impl Graph {
         }
     }
 
-    fn loop_history(&mut self, owner: Span, first_call: usize, before: &IndexSet<Span>, key: Span) {
-        let events: IndexSet<_> = self
-            .history
-            .get(&owner)
-            .into_iter()
-            .flat_map(|events| events.difference(before).copied())
-            .collect();
+    fn loop_history(&mut self, owner: Span, first_call: usize, before: usize, key: Span) {
+        let events = self.history_since(owner, before);
         self.loop_events.insert(key, events.clone());
         for call in &mut self.calls[first_call..] {
             if call.owner == owner {
@@ -2827,10 +2770,10 @@ impl Graph {
                     self.widen_alias_group(alias, &mut groups, solved, runaway);
                 }
             }
-            for &id in &visited.order {
-                visited.bits[id as usize / 64] = 0;
-            }
-            visited.order.clear();
+            // Keep the order buffer's capacity for the next scratch use.
+            let mut order = visited.take_order();
+            order.clear();
+            visited.order = order;
             solved.scratch_visited = visited;
             return (touched_external, saw_hidden);
         }
@@ -3310,8 +3253,16 @@ impl Graph {
                     }
                 }
             }
+            let mut slice_methods: IndexMap<Span, Vec<&Place>> = IndexMap::new();
+            for value in &self.slice_methods {
+                slice_methods.entry(value.binding).or_default().push(value);
+            }
             for (method, receiver, result, owner) in &self.borrowed_slices {
-                if self.reachable.contains(owner) && self.slice_methods.iter().any(|value| callable_at(value, method)) {
+                if self.reachable.contains(owner)
+                    && slice_methods
+                        .get(&method.binding)
+                        .is_some_and(|values| values.iter().any(|value| callable_at(value, method)))
+                {
                     self.copies
                         .insert((receiver.at(Step::Index), result.at(Step::Index), *owner));
                 }
@@ -3382,6 +3333,12 @@ impl Graph {
                 external_by_owner.entry(owner).or_default().push(binding);
             }
         }
+        // The functions owning a captured binding; both sets are fixed once the graph is built.
+        let captured_owners: IndexSet<Span> = self
+            .captured
+            .iter()
+            .filter_map(|binding| self.bindings.get(binding).copied())
+            .collect();
         // Direct calls to immutable compiled TypeScript functions that perform no writes,
         // property/iterator reads, unknown calls, or constructors (directly or transitively)
         // cannot mutate state or leak their arguments.
@@ -3545,7 +3502,9 @@ impl Graph {
             }
             let mut escaped = Vec::new();
             for (src, dest, owner) in &self.copies {
+                // Re-adding a source that already escaped would not change the set.
                 if self.reachable.contains(owner)
+                    && !self.escaped.contains(src)
                     && escaped_by_binding
                         .get(&dest.binding)
                         .is_some_and(|escapes| escapes.iter().any(|e| projected_suffix(&dest.path, &e.path).is_some()))
@@ -3610,11 +3569,12 @@ impl Graph {
                     solved.external_touched.insert(event);
                 }
             }
+            // Escape indices are pushed in ascending order, so those from `from` on are a tail.
             let escaped = |p: &Place, from: usize| {
                 solved.escaped_by_binding.get(&p.binding).is_some_and(|escapes| {
-                    escapes
+                    escapes[escapes.partition_point(|&index| index < from)..]
                         .iter()
-                        .any(|&index| index >= from && projected_suffix(&p.path, &self.escaped[index].path).is_some())
+                        .any(|&index| projected_suffix(&p.path, &self.escaped[index].path).is_some())
                 })
             };
             for (function, paths) in &self.function_writes {
@@ -3632,11 +3592,12 @@ impl Graph {
                     .iter()
                     .map(place)
                     .any(|p| !p.path.is_empty() && (self.external.contains(&p.binding) || escaped(p, 0)))
-                    || paths
-                        .unread(0, places_seen)
-                        .iter()
-                        .map(place)
-                        .any(|p| !p.path.is_empty() && escaped(p, escapes_seen));
+                    || escapes_seen < end
+                        && paths
+                            .unread(0, places_seen)
+                            .iter()
+                            .map(place)
+                            .any(|p| !p.path.is_empty() && escaped(p, escapes_seen));
                 if changes_external {
                     solved.function_writes_external.insert(*function);
                 } else {
@@ -3666,11 +3627,12 @@ impl Graph {
                         .iter()
                         .map(place)
                         .any(|p| !p.path.is_empty() && (self.external.contains(&p.binding) || escaped(p, 0)))
-                    || paths
-                        .unread(0, places_seen)
-                        .iter()
-                        .map(place)
-                        .any(|p| !p.path.is_empty() && escaped(p, escapes_seen));
+                    || escapes_seen < end
+                        && paths
+                            .unread(0, places_seen)
+                            .iter()
+                            .map(place)
+                            .any(|p| !p.path.is_empty() && escaped(p, escapes_seen));
                 if changes_external {
                     if let Some(owner) = self.event_owners.get(event)
                         && let Some(bindings) = external_by_owner.get(owner)
@@ -3691,13 +3653,7 @@ impl Graph {
                 EffectSet::Events,
                 EffectSet::WriteEvents,
             ] {
-                let sets = match set {
-                    EffectSet::FunctionNumeric => &mut self.function_numeric,
-                    EffectSet::FunctionWrites => &mut self.function_writes,
-                    EffectSet::Events => &mut self.events,
-                    EffectSet::WriteEvents => &mut self.write_events,
-                };
-                let mut taken = std::mem::take(sets);
+                let mut taken = std::mem::take(self.effect_set(set));
                 let is_event_set = matches!(set, EffectSet::Events | EffectSet::WriteEvents);
                 let is_write_events = matches!(set, EffectSet::WriteEvents);
                 let mut last_expansion: Option<(Span, Vec<Id>, Vec<Id>)> = None;
@@ -3772,23 +3728,13 @@ impl Graph {
                     }
                     solved.expanded[set as usize].insert(*key, expanded_len);
                 }
-                *match set {
-                    EffectSet::FunctionNumeric => &mut self.function_numeric,
-                    EffectSet::FunctionWrites => &mut self.function_writes,
-                    EffectSet::Events => &mut self.events,
-                    EffectSet::WriteEvents => &mut self.write_events,
-                } = taken;
+                *self.effect_set(set) = taken;
                 if matches!(set, EffectSet::FunctionWrites) {
                     self.index_places(&mut solved.info);
                     // For self-recursive calls or closures calling an enclosing function that owns
                     // captured bindings, `call_summaries` drops callee-owned places, but hidden
                     // non-local entries in the callee summary can propagate forward
                     // (including through depth clamping) to caller-visible callee bindings.
-                    let captured_owners: IndexSet<Span> = self
-                        .captured
-                        .iter()
-                        .filter_map(|binding| self.bindings.get(binding).copied())
-                        .collect();
                     for &edge @ (index, function) in &edges {
                         let (span, owner) = (self.calls[index].span, self.calls[index].owner);
                         if owner != function && !captured_owners.contains(&function) {
@@ -3876,10 +3822,7 @@ impl Graph {
             for &id in start.iter().chain(sets.flat_map(|set| &set.order)) {
                 seen.insert(id);
             }
-            for id in &seen.order {
-                seen.bits[*id as usize / 64] = 0;
-            }
-            std::mem::take(&mut seen.order)
+            seen.take_order()
         };
         let mut capture_writes: IndexMap<Span, Vec<Id>> = IndexMap::new();
         if !self.captured.is_empty() {

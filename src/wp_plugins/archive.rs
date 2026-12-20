@@ -126,15 +126,34 @@ pub(super) fn extract(zip: &Path, dest: &Path, plugin: &Plugin) -> Result<()> {
     validate_headers(dest, plugin)
 }
 
-fn header(text: &str, key: &str) -> Option<String> {
-    // Match WordPress get_file_data(), including PHPDoc @ prefixes and CR line endings.
-    let text = text.replace('\r', "\n");
-    let pattern = regex::Regex::new(&format!(
-        r"(?im)^(?:[ \t]*<\?php)?[ \t/*#@]*{}:(.*)$",
-        regex::escape(key)
-    ))
-    .expect("escaped header pattern");
-    let captures = pattern.captures(&text)?;
+/// The headers read from a plugin's PHP files.
+#[derive(Clone, Copy)]
+enum Header {
+    PluginName,
+    Version,
+    RequiresPlugins,
+}
+
+/// A header's value in `text`, whose line ends are all `\n`.
+fn header(text: &str, key: Header) -> Option<String> {
+    use std::sync::LazyLock;
+    // Match WordPress get_file_data(), including PHPDoc @ prefixes.
+    fn pattern(key: &str) -> regex::Regex {
+        regex::Regex::new(&format!(
+            r"(?im)^(?:[ \t]*<\?php)?[ \t/*#@]*{}:(.*)$",
+            regex::escape(key)
+        ))
+        .expect("escaped header pattern")
+    }
+    static PLUGIN_NAME: LazyLock<regex::Regex> = LazyLock::new(|| pattern("Plugin Name"));
+    static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| pattern("Version"));
+    static REQUIRES_PLUGINS: LazyLock<regex::Regex> = LazyLock::new(|| pattern("Requires Plugins"));
+    let pattern = match key {
+        Header::PluginName => &PLUGIN_NAME,
+        Header::Version => &VERSION,
+        Header::RequiresPlugins => &REQUIRES_PLUGINS,
+    };
+    let captures = pattern.captures(text)?;
     let value = captures.get(1)?.as_str().split("*/").next()?.split("?>").next()?;
     Some(value.trim().to_string())
 }
@@ -148,9 +167,10 @@ fn validate_headers(dir: &Path, plugin: &Plugin) -> Result<()> {
         }
         let mut bytes = Vec::new();
         std::fs::File::open(&path)?.take(8192).read_to_end(&mut bytes)?;
-        let text = String::from_utf8_lossy(&bytes);
-        if header(&text, "Plugin Name").is_some_and(|s| !s.is_empty()) {
-            main.push(text.into_owned());
+        // WordPress get_file_data() reads CR line endings as line ends too.
+        let text = String::from_utf8_lossy(&bytes).replace('\r', "\n");
+        if header(&text, Header::PluginName).is_some_and(|s| !s.is_empty()) {
+            main.push(text);
         }
     }
     if main.len() != 1 {
@@ -161,13 +181,13 @@ fn validate_headers(dir: &Path, plugin: &Plugin) -> Result<()> {
         )));
     }
     let text = &main[0];
-    if !header(text, "Version").is_some_and(|v| super::version::header_matches(&v, &plugin.version)) {
+    if !header(text, Header::Version).is_some_and(|v| super::version::header_matches(&v, &plugin.version)) {
         return Err(invalid(format!(
             "plugin {}: archive Version does not match {}",
             plugin.slug, plugin.version
         )));
     }
-    if let Some(deps) = header(text, "Requires Plugins") {
+    if let Some(deps) = header(text, Header::RequiresPlugins) {
         for dep in deps.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             if !plugin.requires.iter().any(|d| d == dep) {
                 return Err(invalid(format!(

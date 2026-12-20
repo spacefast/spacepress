@@ -630,10 +630,15 @@ pub fn check_power_literals(_args: &[crate::ir::ArrEl], _span: Span) -> Result<(
 }
 
 pub fn contract(surface: &str, name: &str) -> Option<Contract> {
-    CONTRACTS
-        .iter()
-        .find(|(s, names, _)| *s == surface && names.contains(&name))
-        .map(|(_, _, c)| *c)
+    // One entry per `(surface, name)`; `CONTRACTS` lists each pair once (checked when the PHP arities render).
+    static INDEX: std::sync::LazyLock<std::collections::HashMap<(&str, &str), Contract>> =
+        std::sync::LazyLock::new(|| {
+            CONTRACTS
+                .iter()
+                .flat_map(|(surface, names, c)| names.iter().map(move |name| ((*surface, *name), *c)))
+                .collect()
+        });
+    INDEX.get(&(surface, name)).copied()
 }
 
 pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) -> Result<(), Diag> {

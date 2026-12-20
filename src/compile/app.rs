@@ -3,7 +3,46 @@
 //! (`runtime/SpacePress/Wp/AppRouter.php`) catches what `notFound()` and `redirect()` throw.
 use super::*;
 
+/// The `name: value` props of a built-in component's JSX props object, in source order. A spread
+/// prop is refused with `spread_help`, and so is any other non-static prop.
+pub(super) fn named_props<'e>(
+    name: &str,
+    props: &'e Expr,
+    span: Span,
+    spread_help: &str,
+) -> Result<Vec<(&'e str, &'e Expr)>> {
+    let ExprKind::Object(fields) = &props.kind else {
+        unreachable!("lowering builds a props object literal")
+    };
+    let mut named = Vec::new();
+    for p in fields {
+        match p {
+            Prop::KV(PropKey::Static(k), v) => named.push((k.as_str(), v)),
+            Prop::Spread(x) => return err_help(x.span, format!("`<{name}>` takes no spread props"), spread_help),
+            _ => return err(span, format!("`<{name}>` takes named props")),
+        }
+    }
+    Ok(named)
+}
+
 impl Compiler<'_, '_> {
+    /// A component prop compiled and checked against `want`: `None` when it is left out.
+    fn component_prop(&mut self, component: &str, k: &str, v: Option<&Expr>, want: &Ty) -> Result<Option<String>> {
+        let Some(v) = v else { return Ok(None) };
+        let out = self.value(v)?;
+        if !assignable(&out.ty, want) {
+            return err(
+                v.span,
+                format!(
+                    "`<{component} {k}>` takes {}, not {}",
+                    want.describe(),
+                    out.ty.describe()
+                ),
+            );
+        }
+        Ok(Some(out.php))
+    }
+
     /// The props the router passes a route file's default export (and its `metadata` function):
     /// `params` from the folder names above it, `search` from its `search` export, and for a
     /// layout, `children`.
@@ -154,9 +193,9 @@ impl Compiler<'_, '_> {
                 .map(|name| (name.clone(), (Ty::Str, true)))
                 .collect(),
         );
-        let mut error = IndexMap::new();
-        error.insert("code".to_string(), (Ty::Str, false));
-        error.insert("message".to_string(), (Ty::Str, false));
+        let Ty::Obj(mut error) = client::action_error() else {
+            unreachable!("an object type")
+        };
         error.insert("fields".to_string(), (by_field.clone(), false));
         let mut state = IndexMap::new();
         state.insert("pending".to_string(), (Ty::Bool, false));
@@ -180,19 +219,14 @@ impl Compiler<'_, '_> {
                 "write `<Comments for={item} />` with the item the thread is on",
             );
         };
-        let v = self.expr(item)?;
-        let v = self.finish_value(v, item.span)?;
+        let v = self.value(item)?;
         let mut kinds: Vec<&String> = self
             .schema
             .collections
             .iter()
-            .filter(|(_, c)| {
-                let row = self.row_accepting_with_relations(&c.table);
-                assignable(&v.ty, &row) || assignable(&v.ty, &row.nullable())
-            })
+            .filter(|(_, c)| self.accepts_row(&v.ty, &c.table))
             .map(|(name, _)| name)
             .collect();
-        kinds.dedup();
         if kinds.len() > 1
             && let Ty::Obj(actual) = v.ty.non_null()
         {
@@ -229,8 +263,7 @@ impl Compiler<'_, '_> {
         let class = match class {
             None => "null".to_string(),
             Some(c) => {
-                let out = self.expr(c)?;
-                let out = self.finish_value(out, c.span)?;
+                let out = self.value(c)?;
                 if !assignable(&out.ty, &Ty::union([Ty::Str, Ty::Undefined, Ty::Null])) {
                     return err(
                         c.span,
@@ -254,23 +287,12 @@ impl Compiler<'_, '_> {
     /// `kind` is a literal naming a collection with a URL to link results to; without it the search
     /// is site-wide. Nothing about what is searchable is a prop: that is each kind's own fields.
     fn search_component(&mut self, name: &str, named: &[(&str, &Expr)], span: Span) -> Result<Out> {
-        let get = |k: &str| named.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+        let get = |k: &str| prop(named, k);
         let optional_string = Ty::union([Ty::Str, Ty::Null, Ty::Undefined]);
         let value = |this: &mut Self, k: &str, want: &Ty| -> Result<String> {
-            match get(k) {
-                None => Ok("null".into()),
-                Some(v) => {
-                    let out = this.expr(v)?;
-                    let out = this.finish_value(out, v.span)?;
-                    if !assignable(&out.ty, want) {
-                        return err(
-                            v.span,
-                            format!("`<{name} {k}>` takes {}, not {}", want.describe(), out.ty.describe()),
-                        );
-                    }
-                    Ok(out.php)
-                }
-            }
+            Ok(this
+                .component_prop(name, k, get(k), want)?
+                .unwrap_or_else(|| "null".into()))
         };
         if name == "Search" {
             let action = match get("action") {
@@ -357,7 +379,7 @@ impl Compiler<'_, '_> {
     /// collection with a permalink; `where` and `orderBy` are `db.<kind>.list()`'s, checked against
     /// the schema; the child's `item` is the kind's row.
     fn collection_loop(&mut self, named: &[(&str, &Expr)], span: Span) -> Result<Out> {
-        let get = |k: &str| named.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+        let get = |k: &str| prop(named, k);
         let example = "write `<CollectionLoop kind=\"notes\">{(note) => <h2>{note.title}</h2>}</CollectionLoop>`";
         if self.client.is_some() {
             return err_help(
@@ -434,9 +456,7 @@ impl Compiler<'_, '_> {
         let empty = if let Some(value) = get("empty") {
             let module = self.fx().module;
             let (body, inner) = self.closure_scope(value.span, module, |this| {
-                let out = this.expr(value)?;
-                let out = this.finish_value(out, value.span)?;
-                this.jsx_child_type(&out.ty, value.span)?;
+                let out = this.jsx_child_value(value)?;
                 Ok(format!("{}return {};\n", pad(2), out.php))
             })?;
             self.closure_php(&inner, "", &body, Some(value.span))
@@ -446,8 +466,7 @@ impl Compiler<'_, '_> {
         let (per_page, paged) = match get("perPage") {
             None => ("null".to_string(), true),
             Some(v) => {
-                let n = self.expr(v)?;
-                let n = self.finish_value(n, v.span)?;
+                let n = self.value(v)?;
                 if !assignable(&n.ty, &Ty::union([Ty::Num, Ty::StrLit("all".into()), Ty::Undefined])) {
                     return err_help(
                         v.span,
@@ -464,8 +483,7 @@ impl Compiler<'_, '_> {
         let inherit = match get("inherit") {
             None => "true".to_string(),
             Some(v) => {
-                let out = self.expr(v)?;
-                let out = self.finish_value(out, v.span)?;
+                let out = self.value(v)?;
                 if !assignable(&out.ty, &Ty::union([Ty::Bool, Ty::Undefined])) {
                     return err_help(
                         v.span,
@@ -484,8 +502,7 @@ impl Compiler<'_, '_> {
         let class = match get("className") {
             None => "null".to_string(),
             Some(v) => {
-                let out = self.expr(v)?;
-                let out = self.finish_value(out, v.span)?;
+                let out = self.value(v)?;
                 if !assignable(&out.ty, &Ty::union([Ty::Str, Ty::Null, Ty::Undefined])) {
                     return err(
                         v.span,
@@ -564,8 +581,7 @@ impl Compiler<'_, '_> {
                         "use a path like \"/login\" or an http(s) URL",
                     );
                 }
-                let u = self.expr(url)?;
-                let u = self.finish_value(u, url.span)?;
+                let u = self.value(url)?;
                 if !assignable(&u.ty, &Ty::Str) {
                     return err(
                         url.span,
@@ -613,23 +629,7 @@ impl Compiler<'_, '_> {
         ) {
             self.route_opaque(name);
         }
-        let ExprKind::Object(fields) = &props.kind else {
-            unreachable!("lowering builds a props object literal")
-        };
-        let mut named: Vec<(&str, &Expr)> = Vec::new();
-        for p in fields {
-            match p {
-                Prop::KV(PropKey::Static(k), v) => named.push((k.as_str(), v)),
-                Prop::Spread(x) => {
-                    return err_help(
-                        x.span,
-                        format!("`<{name}>` takes no spread props"),
-                        "write each prop out",
-                    );
-                }
-                _ => return err(span, format!("`<{name}>` takes named props")),
-            }
-        }
+        let named = named_props(name, props, span, "write each prop out")?;
         let allowed: &[&str] = match name {
             "EmailHtml" => &["lang", "children"],
             "EmailBody" | "EmailText" => &["children"],
@@ -692,7 +692,7 @@ impl Compiler<'_, '_> {
                 );
             }
         }
-        let get = |k: &str| named.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+        let get = |k: &str| prop(&named, k);
         match name {
             "EmailHtml" | "EmailBody" | "EmailText" | "EmailButton" => {
                 let attr = match name {
@@ -702,8 +702,7 @@ impl Compiler<'_, '_> {
                 };
                 let attr = match attr.and_then(get) {
                     Some(value) => {
-                        let out = self.expr(value)?;
-                        let out = self.finish_value(out, value.span)?;
+                        let out = self.value(value)?;
                         if !assignable(&out.ty, &Ty::Str) {
                             return err(value.span, "this email attribute must be a string");
                         }
@@ -711,13 +710,9 @@ impl Compiler<'_, '_> {
                     }
                     None => "null".into(),
                 };
-                let children = if let Some(value) = get("children") {
-                    let out = self.expr(value)?;
-                    let out = self.finish_value(out, value.span)?;
-                    self.jsx_child_type(&out.ty, value.span)?;
-                    out.php
-                } else {
-                    "null".into()
+                let children = match get("children") {
+                    Some(c) => self.jsx_child_value(c)?.php,
+                    None => "null".into(),
                 };
                 Ok(Out::atom(
                     format!(
@@ -756,12 +751,7 @@ impl Compiler<'_, '_> {
                     );
                 }
                 let children = match get("children") {
-                    Some(c) => {
-                        let v = self.expr(c)?;
-                        let v = self.finish_value(v, c.span)?;
-                        self.jsx_child_type(&v.ty, c.span)?;
-                        v.php
-                    }
+                    Some(c) => self.jsx_child_value(c)?.php,
                     None => "null".into(),
                 };
                 // The children render inside the region's closure, so the endpoint can render the
@@ -782,8 +772,7 @@ impl Compiler<'_, '_> {
                         "write `<FileList paths={['/downloads/guide.pdf']} />`",
                     );
                 };
-                let out = self.expr(paths)?;
-                let out = self.finish_value(out, paths.span)?;
+                let out = self.value(paths)?;
                 if !assignable(&out.ty, &Ty::Array(Box::new(Ty::Str))) {
                     return err(paths.span, "`<FileList paths>` takes an array of strings");
                 }
@@ -805,8 +794,7 @@ impl Compiler<'_, '_> {
                                 .help("write `<Pagination page={search.page} pages={Math.ceil(total / 20)} />`")
                         }),
                         Some(v) => {
-                            let out = self.expr(v)?;
-                            let out = self.finish_value(out, v.span)?;
+                            let out = self.value(v)?;
                             if !assignable(&out.ty, &want) {
                                 return err(
                                     v.span,
@@ -838,26 +826,7 @@ impl Compiler<'_, '_> {
                         "place the theme's parts in a layout or page",
                     );
                 }
-                let mut arg = |k: &str, want: Ty| -> Result<Option<String>> {
-                    match get(k) {
-                        None => Ok(None),
-                        Some(v) => {
-                            let out = self.expr(v)?;
-                            let out = self.finish_value(out, v.span)?;
-                            if !assignable(&out.ty, &want) {
-                                return err(
-                                    v.span,
-                                    format!(
-                                        "`<TemplatePart {k}>` takes {}, not {}",
-                                        want.describe(),
-                                        out.ty.describe()
-                                    ),
-                                );
-                            }
-                            Ok(Some(out.php))
-                        }
-                    }
-                };
+                let mut arg = |k: &str, want: Ty| self.component_prop("TemplatePart", k, get(k), &want);
                 let Some(slug) = arg("slug", Ty::Str)? else {
                     return err_help(
                         span,
@@ -875,20 +844,9 @@ impl Compiler<'_, '_> {
             }
             "LoginForm" => {
                 let mut arg = |k: &str, want: Ty| -> Result<String> {
-                    match get(k) {
-                        None => Ok("null".into()),
-                        Some(v) => {
-                            let out = self.expr(v)?;
-                            let out = self.finish_value(out, v.span)?;
-                            if !assignable(&out.ty, &want) {
-                                return err(
-                                    v.span,
-                                    format!("`<LoginForm {k}>` takes {}, not {}", want.describe(), out.ty.describe()),
-                                );
-                            }
-                            Ok(out.php)
-                        }
-                    }
+                    Ok(self
+                        .component_prop("LoginForm", k, get(k), &want)?
+                        .unwrap_or_else(|| "null".into()))
                 };
                 let optional = Ty::union([Ty::Str, Ty::Null, Ty::Undefined]);
                 let class = arg("className", optional.clone())?;
@@ -911,8 +869,7 @@ impl Compiler<'_, '_> {
                 };
                 // A literal is the author's own markup; anything else is data and goes through kses.
                 let trusted = name == "Html" && matches!(value.kind, ExprKind::Str(_) | ExprKind::Template(..));
-                let v = self.expr(value)?;
-                let v = self.finish_value(v, value.span)?;
+                let v = self.value(value)?;
                 if !assignable(&v.ty, &Ty::union([Ty::Str, Ty::Undefined, Ty::Null])) {
                     return err(
                         value.span,
@@ -921,12 +878,9 @@ impl Compiler<'_, '_> {
                 }
                 if name == "Content" {
                     let post_id_php: Option<String> = if let Some(for_expr) = get("for") {
-                        let f_out = self.expr(for_expr)?;
-                        let f_out = self.finish_value(f_out, for_expr.span)?;
-                        let matched_collection = self.schema.collections.values().find(|c| {
-                            let row = self.row_accepting_with_relations(&c.table);
-                            assignable(&f_out.ty, &row) || assignable(&f_out.ty, &row.nullable())
-                        });
+                        let f_out = self.value(for_expr)?;
+                        let matched_collection =
+                            (self.schema.collections.values()).find(|c| self.accepts_row(&f_out.ty, &c.table));
                         if let Some(c) = matched_collection {
                             if !c.editor {
                                 return err_help(
@@ -966,10 +920,9 @@ impl Compiler<'_, '_> {
                         .ok()
                         .and_then(|obj_out| {
                             let is_post_content = self.schema.collections.values().any(|c| {
-                                c.editor && c.content.as_deref() == Some(prop.as_str()) && {
-                                    let row = self.row_accepting_with_relations(&c.table);
-                                    assignable(&obj_out.ty, &row) || assignable(&obj_out.ty, &row.nullable())
-                                }
+                                c.editor
+                                    && c.content.as_deref() == Some(prop.as_str())
+                                    && self.accepts_row(&obj_out.ty, &c.table)
                             });
                             is_post_content.then(|| format!("\\SpacePress\\Content\\Nav::id({})", obj_out.php))
                         })
@@ -1048,21 +1001,20 @@ impl Compiler<'_, '_> {
                         }
                     }
 
-                    let call = match (compiled_entries.is_empty(), post_id_php) {
-                        (false, Some(pid)) => format!(
-                            "\\SpacePress\\Render\\Markup::content({}, [{}], {pid})",
-                            v.php,
-                            compiled_entries.join(", ")
-                        ),
-                        (false, None) => format!(
-                            "\\SpacePress\\Render\\Markup::content({}, [{}])",
-                            v.php,
-                            compiled_entries.join(", ")
-                        ),
-                        (true, Some(pid)) => format!("\\SpacePress\\Render\\Markup::content({}, null, {pid})", v.php),
-                        (true, None) => format!("\\SpacePress\\Render\\Markup::content({})", v.php),
-                    };
-                    return Ok(Out::atom(call, Ty::Html));
+                    // Trailing arguments are left out when unused: `components`, then the post id.
+                    let mut args = vec![v.php];
+                    if !compiled_entries.is_empty() || post_id_php.is_some() {
+                        args.push(if compiled_entries.is_empty() {
+                            "null".into()
+                        } else {
+                            format!("[{}]", compiled_entries.join(", "))
+                        });
+                    }
+                    args.extend(post_id_php);
+                    return Ok(Out::atom(
+                        format!("\\SpacePress\\Render\\Markup::content({})", args.join(", ")),
+                        Ty::Html,
+                    ));
                 }
                 let f = if trusted { "trusted" } else { "kses" };
                 Ok(Out::atom(
@@ -1092,8 +1044,7 @@ impl Compiler<'_, '_> {
                 }
                 let mut attrs = Vec::new();
                 for (k, v) in &named {
-                    let out = self.expr(v)?;
-                    let out = self.finish_value(out, v.span)?;
+                    let out = self.value(v)?;
                     if *k == "priority" && !assignable(&out.ty, &Ty::union([Ty::Bool, Ty::Undefined])) {
                         return err(
                             v.span,
@@ -1142,28 +1093,16 @@ impl Compiler<'_, '_> {
                     if *k == "children" {
                         continue;
                     }
-                    let out = self.expr(v)?;
-                    let out = self.finish_value(out, v.span)?;
                     let want = if matches!(*k, "prefetch" | "reloadDocument" | "requireAuth") {
                         Ty::union([Ty::Bool, Ty::Undefined])
                     } else {
                         Ty::union([Ty::Str, Ty::Null, Ty::Undefined])
                     };
-                    if !assignable(&out.ty, &want) {
-                        return err(
-                            v.span,
-                            format!("`<Link {k}>` takes {}, not {}", want.describe(), out.ty.describe()),
-                        );
-                    }
-                    attrs.push(format!("{} => {}", php_str(k), out.php));
+                    let php = self.component_prop("Link", k, Some(v), &want)?.expect("passed prop");
+                    attrs.push(format!("{} => {}", php_str(k), php));
                 }
                 let children = match get("children") {
-                    Some(c) => {
-                        let v = self.expr(c)?;
-                        let v = self.finish_value(v, c.span)?;
-                        self.jsx_child_type(&v.ty, c.span)?;
-                        v.php
-                    }
+                    Some(c) => self.jsx_child_value(c)?.php,
                     None => "null".into(),
                 };
                 Ok(Out::atom(
@@ -1174,6 +1113,11 @@ impl Compiler<'_, '_> {
             _ => unreachable!("only components reach here"),
         }
     }
+}
+
+/// The value of the named prop `k`, if the JSX passes it.
+fn prop<'e>(named: &[(&str, &'e Expr)], k: &str) -> Option<&'e Expr> {
+    named.iter().find(|(n, _)| *n == k).map(|(_, v)| *v)
 }
 
 /// Unwraps `ExprKind::Chain` wrappers produced by optional chaining (`row?.content`).

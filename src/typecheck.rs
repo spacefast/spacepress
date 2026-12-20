@@ -367,8 +367,9 @@ struct Overlay {
     case_sensitive: bool,
     /// Relative paths of generated files (under `<dir>/_generated/`) to include as root files.
     generated_files: Vec<String>,
-    /// Overlaid file contents, keyed by canonical path (`overlay_key`).
-    files: BTreeMap<String, String>,
+    /// Overlaid file contents, keyed by canonical path (`overlay_key`): the embedded declarations
+    /// borrowed, the generated ones owned.
+    files: BTreeMap<String, std::borrow::Cow<'static, str>>,
     /// Each directory above an overlaid file: (files, directories) directly in it, keyed by
     /// canonical directory path (`overlay_key`).
     dirs: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>,
@@ -409,13 +410,13 @@ impl Overlay {
         let mut generated_files = Vec::with_capacity(generated.len());
         for (name, text) in editor_types {
             let full = normalize_path_no_trailing(&tspath::combine_paths(project, &[".sp", name]));
-            files.insert(overlay_key(&full, case_sensitive), (*text).to_string());
+            files.insert(overlay_key(&full, case_sensitive), std::borrow::Cow::Borrowed(*text));
             original_paths.push(full);
         }
         for (rel, text) in generated {
             let rel_norm = tspath::normalize_slashes(&rel);
             let full = normalize_path_no_trailing(&tspath::combine_paths(project, &[&rel_norm]));
-            files.insert(overlay_key(&full, case_sensitive), text);
+            files.insert(overlay_key(&full, case_sensitive), std::borrow::Cow::Owned(text));
             original_paths.push(full);
             generated_files.push(rel_norm);
         }
@@ -469,7 +470,7 @@ impl FS for Overlay {
 
     fn read_file(&self, path: &str) -> Option<String> {
         match self.files.get(&self.key(path)) {
-            Some(text) => Some(text.clone()),
+            Some(text) => Some(text.to_string()),
             None => self.os.read_file(path),
         }
     }

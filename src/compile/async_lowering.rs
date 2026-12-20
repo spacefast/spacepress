@@ -132,6 +132,13 @@ pub(super) fn may_be_promise(ty: &Ty) -> bool {
 }
 
 impl Compiler<'_, '_> {
+    /// A direct async helper used as a value (not awaited in place) returns its Promise, so it
+    /// keeps the wrapper, and the caller may suspend.
+    pub(super) fn require_promise_wrapper(&mut self, helper: String) {
+        self.async_lowering.needs_promise_wrapper.insert(helper);
+        self.mark_job_suspends();
+    }
+
     /// Marks the current function as potentially suspending or invoking unknown/dynamic code.
     /// Does not itself force `JsJobs::run` on purely synchronous roots.
     pub(super) fn mark_suspends(&mut self) {
@@ -222,13 +229,9 @@ impl Compiler<'_, '_> {
 
         for (_, info) in async_fns {
             let emitted = if suspending.contains(&info.name) {
-                self.uses_jobs = true;
-                self.job_functions.insert(info.name.clone());
+                self.mark_uses_jobs_for(info.name.clone());
                 let body_name = self.unique_name(&format!("{}__body", info.name));
-                let callee = format!(
-                    "\\Closure::fromCallable({})",
-                    php_str(&format!("\\SpacePressApp\\{body_name}"))
-                );
+                let callee = app_callable(&body_name);
                 format!(
                     "{}function {body_name}({}) {{\n{}}}\n\n{}function {}(mixed ...$args) {{\n\treturn \\SpacePress\\JsJobs::async({callee}, $args);\n}}\n",
                     info.body_docs, info.params_php, info.body, info.wrapper_docs, info.name
@@ -265,24 +268,20 @@ impl Compiler<'_, '_> {
                     kind,
                     fallback_php,
                 } => {
-                    let replacement = if !suspending.contains(&owner) {
-                        match kind {
-                            AsyncDirect::SyncExpr(inner_php) => inner_php,
-                            AsyncDirect::AsyncHelper { callee, args_php } => {
-                                if let Some((target, _)) = sync_targets.get(&callee) {
-                                    format!("\\SpacePressApp\\{target}({args_php})")
-                                } else {
-                                    self.uses_jobs = true;
-                                    self.job_functions.insert(owner);
-                                    fallback_php
-                                }
-                            }
-                        }
+                    // A caller that does not suspend calls the result directly when there is one.
+                    let direct = if suspending.contains(&owner) {
+                        None
                     } else {
-                        self.uses_jobs = true;
-                        self.job_functions.insert(owner);
-                        fallback_php
+                        match kind {
+                            AsyncDirect::SyncExpr(inner_php) => Some(inner_php),
+                            AsyncDirect::AsyncHelper { callee, args_php } => (sync_targets.get(&callee))
+                                .map(|(target, _)| format!("\\SpacePressApp\\{target}({args_php})")),
+                        }
                     };
+                    let replacement = direct.unwrap_or_else(|| {
+                        self.mark_uses_jobs_for(owner);
+                        fallback_php
+                    });
                     replacements.insert(token, replacement);
                 }
                 DeferredSite::JsxComponent {
@@ -339,34 +338,8 @@ fn expand_tokens<'a>(
 
     while i < len {
         match bytes[i] {
-            b'\'' => {
-                // Single-quoted PHP string: only `\\` and `\'` are escapes.
-                i += 1;
-                while i < len {
-                    if bytes[i] == b'\\' && i + 1 < len && matches!(bytes[i + 1], b'\\' | b'\'') {
-                        i += 2;
-                    } else if bytes[i] == b'\'' {
-                        i += 1;
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
-            }
-            b'"' => {
-                // Double-quoted PHP string: `\` escapes the following byte.
-                i += 1;
-                while i < len {
-                    if bytes[i] == b'\\' && i + 1 < len {
-                        i += 2;
-                    } else if bytes[i] == b'"' {
-                        i += 1;
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
-            }
+            // PHP strings: a token inside one is text, not a placeholder.
+            b'\'' | b'"' => i = crate::chunks::skip_quoted(bytes, i),
             b'/' if i + 1 < len && bytes[i + 1] == b'/' => {
                 // Line comment: skip to end of line.
                 i += 2;

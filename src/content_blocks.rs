@@ -104,6 +104,19 @@ pub struct Block {
     pub preloads: Vec<crate::assets::FontPreload>,
 }
 
+/// Whether `name` is a valid WordPress `namespace/name` block name (`[a-z][a-z0-9-]*/[a-z][a-z0-9-]*`).
+pub fn is_valid_block_name(name: &str) -> bool {
+    let Some((ns, slug)) = name.split_once('/') else {
+        return false;
+    };
+    let valid_part = |part: &str| {
+        let mut chars = part.chars();
+        chars.next().is_some_and(|c| c.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    valid_part(ns) && valid_part(slug)
+}
+
 /// `Callout` → `callout`, `CodeGroup` → `code-group`.
 pub fn kebab(name: &str) -> String {
     let mut out = String::new();
@@ -338,7 +351,8 @@ fn split_nullable(ty: &Ty) -> (Ty, bool) {
 
 /// The `blocks` entry of `schema.php`.
 pub fn schema_php(blocks: &[Block]) -> String {
-    use crate::compile::{php_json, php_str};
+    use crate::compile::{php_json, php_json_map, php_str};
+    use std::fmt::Write as _;
     let mut out = String::from("    ],\n    'blocks' => [\n");
     for b in blocks {
         let react_island = b
@@ -364,16 +378,17 @@ pub fn schema_php(blocks: &[Block]) -> String {
                 .collect();
             format!(", 'preloads' => [{}]", items.join(", "))
         };
-        out.push_str(&format!(
-            "        {} => ['tag' => {}, 'component' => {}, 'attributes' => {}, 'fields' => {}, 'required' => {}, 'children' => {}{react_island}{styles}{preloads}],\n",
+        let _ = writeln!(
+            out,
+            "        {} => ['tag' => {}, 'component' => {}, 'attributes' => {}, 'fields' => {}, 'required' => {}, 'children' => {}{react_island}{styles}{preloads}],",
             php_str(&b.name),
             php_str(&b.tag),
             php_str(&b.component),
-            php_json(&Value::Object(b.attributes.clone())),
-            php_json(&Value::Object(b.fields.clone())),
+            php_json_map(&b.attributes),
+            php_json_map(&b.fields),
             php_json(&json!(b.required)),
             b.children
-        ));
+        );
     }
     out
 }

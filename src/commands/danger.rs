@@ -128,22 +128,23 @@ pub(crate) fn inspect_project(project: &Path) -> Result<Json, String> {
 
     let folded = migrate::fold(&ops_files).map_err(|d| d.message)?;
 
+    // The migration that last retired each column: a later one overwrites an earlier one.
+    let mut column_origins = std::collections::HashMap::new();
+    for (id, doc) in &ops_files {
+        for op in doc["ops"].as_array().into_iter().flatten() {
+            if op["op"] == "retireColumn"
+                && let (Some(table), Some(column)) = (op["table"].as_str(), op["column"].as_str())
+            {
+                column_origins.insert((table, column), id.as_str());
+            }
+        }
+    }
     let mut retired_columns = Vec::new();
     for (table, cols) in &folded.retired_columns {
         for column in cols.keys() {
-            let retired_in = ops_files
-                .iter()
-                .rev()
-                .find(|(_, doc)| {
-                    doc["ops"].as_array().is_some_and(|ops| {
-                        ops.iter().any(|op| {
-                            op["op"] == "retireColumn"
-                                && op["table"] == table.as_str()
-                                && op["column"] == column.as_str()
-                        })
-                    })
-                })
-                .map(|(id, _)| id.clone())
+            let retired_in = column_origins
+                .get(&(table.as_str(), column.as_str()))
+                .copied()
                 .unwrap_or_default();
             retired_columns.push(json!({
                 "table": table,
@@ -157,17 +158,7 @@ pub(crate) fn inspect_project(project: &Path) -> Result<Json, String> {
         if migrate::is_system_table(def) {
             continue;
         }
-        let retired_in = ops_files
-            .iter()
-            .rev()
-            .find(|(_, doc)| {
-                doc["ops"].as_array().is_some_and(|ops| {
-                    ops.iter()
-                        .any(|op| op["op"] == "retireTable" && op["table"] == table.as_str())
-                })
-            })
-            .map(|(id, _)| id.clone())
-            .unwrap_or_default();
+        let retired_in = folded.retired_table_origins.get(table).cloned().unwrap_or_default();
         retired_tables.push(json!({
             "table": table,
             "retiredIn": retired_in,
@@ -195,8 +186,15 @@ pub(crate) fn inspect_project(project: &Path) -> Result<Json, String> {
 
 fn compile_project(project: &Path) -> Result<crate::pipeline::Built, String> {
     let program = crate::loader::load(&project.join("spacepress.config.ts")).map_err(|d| d.message)?;
-    crate::pipeline::build(project, &program, || Ok(crate::pipeline::Previous::none()), |_| None)
-        .map_err(|ds| ds.into_iter().map(|d| d.message).collect::<Vec<_>>().join("\n"))
+    // Only the schema is read: nothing is emitted.
+    crate::pipeline::build_with_options(
+        project,
+        &program,
+        || Ok(crate::pipeline::Previous::none()),
+        |_| None,
+        crate::pipeline::BuildOptions { emit: false },
+    )
+    .map_err(|ds| ds.into_iter().map(|d| d.message).collect::<Vec<_>>().join("\n"))
 }
 
 #[cfg(test)]

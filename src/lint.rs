@@ -6,12 +6,12 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrayExpressionElement, ArrowFunctionBody, AssignmentTarget, AssignmentTargetMaybeDefault, AssignmentTargetPattern,
-    AssignmentTargetProperty, BindingPattern, Class, ClassElement, Declaration, ExportDefaultDeclarationKind,
-    Expression, ForStatementInit, ForStatementLeft, FormalParameters, Function, FunctionBody, JSXAttributeItem,
-    JSXAttributeName, JSXAttributeValue, JSXChild, JSXElement, JSXExpression, ObjectPropertyKind, Program, PropertyKey,
-    SimpleAssignmentTarget, Statement, SwitchCase, TSNamespaceDeclaration, TSNamespaceDeclarationBody,
-    VariableDeclaration,
+    Argument, ArrayExpressionElement, ArrowFunctionBody, AssignmentTarget, AssignmentTargetMaybeDefault,
+    AssignmentTargetPattern, AssignmentTargetProperty, BindingPattern, Class, ClassElement, Declaration,
+    ExportDefaultDeclarationKind, Expression, ForStatementInit, ForStatementLeft, FormalParameters, Function,
+    FunctionBody, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXChild, JSXElement, JSXExpression,
+    ObjectPropertyKind, Program, PropertyKey, SimpleAssignmentTarget, Statement, StringLiteral, SwitchCase,
+    TSNamespaceDeclaration, TSNamespaceDeclarationBody, TemplateLiteral, VariableDeclaration,
 };
 use oxc_parser::Parser;
 use oxc_span::SourceType;
@@ -48,20 +48,22 @@ pub fn check_project(root: &Path) -> Vec<Warning> {
 
 pub fn check_project_with_layout(root: &Path, layout: &crate::layout::Layout) -> Vec<Warning> {
     let mut warnings = Vec::new();
-    let mut seen = HashSet::new();
-    for (path, source) in crate::diag::registered_files() {
-        if !seen.insert(path.clone()) {
-            continue;
+    crate::diag::with_registered_files(|files| {
+        let mut seen = HashSet::new();
+        for (path, source) in files {
+            if !seen.insert(path) {
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            if !should_lint(rel, layout) {
+                continue;
+            }
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            check_source_unsorted(path, &rel_str, source, &mut warnings);
         }
-        let Ok(rel) = path.strip_prefix(root) else {
-            continue;
-        };
-        if !should_lint(rel, layout) {
-            continue;
-        }
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-        check_source_unsorted(&path, &rel_str, &source, &mut warnings);
-    }
+    });
     warnings.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.start.cmp(&b.start)));
     warnings
 }
@@ -133,7 +135,7 @@ impl<'a> CapitalPDangitVisitor<'a> {
                 }
                 let abs_start = start + rel_start;
                 let abs_end = start + rel_end;
-                let (line, column) = line_col_utf16(self.source, abs_start);
+                let (line, column) = crate::diag::line_col_utf16(self.source, abs_start);
                 let utf16_start = self.source[..abs_start].encode_utf16().count();
                 let utf16_end = utf16_start + needle.encode_utf16().count();
                 self.warnings.push(Warning {
@@ -256,9 +258,6 @@ impl<'a> CapitalPDangitVisitor<'a> {
                 self.visit_expression(&s.object);
                 self.visit_statement(&s.body);
             }
-            Statement::VariableDeclaration(decl) => self.visit_var_decl(decl),
-            Statement::FunctionDeclaration(func) => self.visit_function(func),
-            Statement::ClassDeclaration(class) => self.visit_class(class),
             Statement::ExportDefaultDeclaration(export) => match &export.declaration {
                 ExportDefaultDeclarationKind::FunctionDeclaration(func) => self.visit_function(func),
                 ExportDefaultDeclarationKind::ClassDeclaration(class) => self.visit_class(class),
@@ -269,16 +268,12 @@ impl<'a> CapitalPDangitVisitor<'a> {
                 }
             },
             Statement::ExportDeclaration(export) => self.visit_declaration(&export.declaration),
-            Statement::TSEnumDeclaration(en) => {
-                for member in &en.body.members {
-                    if let Some(init) = &member.initializer {
-                        self.visit_expression(init);
-                    }
+            // Skip ImportDeclaration, ExportAllDeclaration, type-only declarations, and empty/jump statements.
+            other => {
+                if let Some(decl) = other.as_declaration() {
+                    self.visit_declaration(decl);
                 }
             }
-            Statement::TSNamespaceDeclaration(m) => self.visit_ts_namespace(m),
-            // Skip ImportDeclaration, ExportAllDeclaration, type-only declarations, and empty/jump statements.
-            _ => {}
         }
     }
 
@@ -508,27 +503,21 @@ impl<'a> CapitalPDangitVisitor<'a> {
                     }
                     if let Some(val) = &it.value {
                         match val {
-                            JSXAttributeValue::StringLiteral(s) => {
-                                let start = s.span.start as usize;
-                                let end = s.span.end as usize;
-                                if end >= start + 2 {
-                                    self.scan_span(start + 1, end - 1, true);
-                                }
-                            }
+                            JSXAttributeValue::StringLiteral(s) => self.scan_string_literal(s),
                             JSXAttributeValue::ExpressionContainer(c) => self.visit_jsx_expr(&c.expression),
                             JSXAttributeValue::Element(e) => self.visit_jsx_element(e),
-                            JSXAttributeValue::Fragment(f) => {
-                                for child in &f.children {
-                                    self.visit_jsx_child(child);
-                                }
-                            }
+                            JSXAttributeValue::Fragment(f) => self.visit_jsx_children(&f.children),
                         }
                     }
                 }
                 JSXAttributeItem::SpreadAttribute(s) => self.visit_expression(&s.argument),
             }
         }
-        for child in &elem.children {
+        self.visit_jsx_children(&elem.children);
+    }
+
+    fn visit_jsx_children(&mut self, children: &[JSXChild<'_>]) {
+        for child in children {
             self.visit_jsx_child(child);
         }
     }
@@ -538,12 +527,39 @@ impl<'a> CapitalPDangitVisitor<'a> {
             JSXChild::Text(t) => self.scan_span(t.span.start as usize, t.span.end as usize, false),
             JSXChild::ExpressionContainer(c) => self.visit_jsx_expr(&c.expression),
             JSXChild::Element(e) => self.visit_jsx_element(e),
-            JSXChild::Fragment(f) => {
-                for ch in &f.children {
-                    self.visit_jsx_child(ch);
+            JSXChild::Fragment(f) => self.visit_jsx_children(&f.children),
+            JSXChild::Spread(s) => self.visit_expression(&s.expression),
+        }
+    }
+
+    /// A string literal's contents, without its quotes.
+    fn scan_string_literal(&mut self, s: &StringLiteral<'_>) {
+        let start = s.span.start as usize;
+        let end = s.span.end as usize;
+        if end >= start + 2 {
+            self.scan_span(start + 1, end - 1, true);
+        }
+    }
+
+    fn visit_template(&mut self, t: &TemplateLiteral<'_>) {
+        for (i, q) in t.quasis.iter().enumerate() {
+            self.scan_span(q.span.start as usize, q.span.end as usize, false);
+            if let Some(e) = t.expressions.get(i) {
+                self.visit_expression(e);
+            }
+        }
+    }
+
+    fn visit_arguments(&mut self, args: &[Argument<'_>]) {
+        for arg in args {
+            match arg {
+                Argument::SpreadElement(s) => self.visit_expression(&s.argument),
+                other => {
+                    if let Some(e) = other.as_expression() {
+                        self.visit_expression(e);
+                    }
                 }
             }
-            JSXChild::Spread(s) => self.visit_expression(&s.expression),
         }
     }
 
@@ -555,36 +571,14 @@ impl<'a> CapitalPDangitVisitor<'a> {
 
     fn visit_expression(&mut self, expr: &Expression<'_>) {
         match expr {
-            Expression::StringLiteral(s) => {
-                let start = s.span.start as usize;
-                let end = s.span.end as usize;
-                if end >= start + 2 {
-                    self.scan_span(start + 1, end - 1, true);
-                }
-            }
-            Expression::TemplateLiteral(t) => {
-                for (i, q) in t.quasis.iter().enumerate() {
-                    self.scan_span(q.span.start as usize, q.span.end as usize, false);
-                    if let Some(e) = t.expressions.get(i) {
-                        self.visit_expression(e);
-                    }
-                }
-            }
+            Expression::StringLiteral(s) => self.scan_string_literal(s),
+            Expression::TemplateLiteral(t) => self.visit_template(t),
             Expression::TaggedTemplateExpression(t) => {
                 self.visit_expression(&t.tag);
-                for (i, q) in t.quasi.quasis.iter().enumerate() {
-                    self.scan_span(q.span.start as usize, q.span.end as usize, false);
-                    if let Some(e) = t.quasi.expressions.get(i) {
-                        self.visit_expression(e);
-                    }
-                }
+                self.visit_template(&t.quasi);
             }
             Expression::JSXElement(e) => self.visit_jsx_element(e),
-            Expression::JSXFragment(f) => {
-                for child in &f.children {
-                    self.visit_jsx_child(child);
-                }
-            }
+            Expression::JSXFragment(f) => self.visit_jsx_children(&f.children),
             Expression::ArrayExpression(arr) => {
                 for elem in &arr.elements {
                     match elem {
@@ -619,23 +613,11 @@ impl<'a> CapitalPDangitVisitor<'a> {
             }
             Expression::CallExpression(c) => {
                 self.visit_expression(&c.callee);
-                for arg in &c.arguments {
-                    if let Some(e) = arg.as_expression() {
-                        self.visit_expression(e);
-                    } else if let oxc_ast::ast::Argument::SpreadElement(s) = arg {
-                        self.visit_expression(&s.argument);
-                    }
-                }
+                self.visit_arguments(&c.arguments);
             }
             Expression::NewExpression(n) => {
                 self.visit_expression(&n.callee);
-                for arg in &n.arguments {
-                    if let Some(e) = arg.as_expression() {
-                        self.visit_expression(e);
-                    } else if let oxc_ast::ast::Argument::SpreadElement(s) = arg {
-                        self.visit_expression(&s.argument);
-                    }
-                }
+                self.visit_arguments(&n.arguments);
             }
             Expression::ComputedMemberExpression(m) => {
                 self.visit_expression(&m.object);
@@ -690,13 +672,7 @@ impl<'a> CapitalPDangitVisitor<'a> {
             Expression::ChainExpression(c) => match &c.expression {
                 oxc_ast::ast::ChainElement::CallExpression(call) => {
                     self.visit_expression(&call.callee);
-                    for arg in &call.arguments {
-                        if let Some(e) = arg.as_expression() {
-                            self.visit_expression(e);
-                        } else if let oxc_ast::ast::Argument::SpreadElement(s) = arg {
-                            self.visit_expression(&s.argument);
-                        }
-                    }
+                    self.visit_arguments(&call.arguments);
                 }
                 oxc_ast::ast::ChainElement::ComputedMemberExpression(m) => {
                     self.visit_expression(&m.object);
@@ -780,14 +756,6 @@ fn has_clean_boundaries(slice: &str, start: usize, end: usize) -> bool {
         }
     }
     true
-}
-
-fn line_col_utf16(src: &str, offset: usize) -> (usize, usize) {
-    let before = &src[..offset.min(src.len())];
-    let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
-    let line_start = before.rfind('\n').map_or(0, |at| at + 1);
-    let col = src[line_start..offset].encode_utf16().count() + 1;
-    (line, col)
 }
 
 /// Applies auto-fixes for `warnings` in place on disk. Returns `(fixes_applied, files_modified)`.

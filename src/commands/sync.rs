@@ -41,7 +41,8 @@ struct Flags {
     adopt: bool,
     commit: bool,
     watch: bool,
-    interval: u64,
+    /// `--interval`, in seconds; `--watch` polls every 2 without it.
+    interval: Option<u64>,
     json: bool,
     pr: bool,
     repo: Option<String>,
@@ -54,6 +55,13 @@ enum Mode {
     Resolve(String),
 }
 
+impl Flags {
+    /// Reports what a sync would do and writes nothing (`--check` or `status`).
+    fn check(&self) -> bool {
+        self.check || matches!(self.mode, Mode::Status)
+    }
+}
+
 fn parse(args: &[String]) -> Result<Flags, String> {
     let mut flags = Flags {
         mode: Mode::Sync,
@@ -64,7 +72,7 @@ fn parse(args: &[String]) -> Result<Flags, String> {
         adopt: false,
         commit: true,
         watch: false,
-        interval: 2,
+        interval: None,
         json: false,
         pr: false,
         repo: None,
@@ -72,7 +80,6 @@ fn parse(args: &[String]) -> Result<Flags, String> {
     };
     let mut positional = Vec::new();
     let mut it = args.iter();
-    let mut interval_set = false;
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
         match a.as_str() {
@@ -102,8 +109,7 @@ fn parse(args: &[String]) -> Result<Flags, String> {
                 if secs == 0 {
                     return Err("--interval must be at least 1 second".into());
                 }
-                flags.interval = secs;
-                interval_set = true;
+                flags.interval = Some(secs);
             }
             other if other.starts_with("--") => return Err(format!("unknown flag {other}")),
             other => positional.push(other.to_string()),
@@ -143,7 +149,7 @@ fn parse(args: &[String]) -> Result<Flags, String> {
     if flags.watch && (flags.check || flags.pr || flags.adopt || !matches!(flags.mode, Mode::Sync)) {
         return Err("--watch syncs continuously; it takes no --check, --pr, --adopt, status or resolve".into());
     }
-    if interval_set && !flags.watch {
+    if flags.interval.is_some() && !flags.watch {
         return Err("--interval goes with --watch".into());
     }
     if !flags.pr && (flags.repo.is_some() || flags.base.is_some()) {
@@ -173,18 +179,18 @@ fn collect_dir(dir: &Path, out: &mut BTreeMap<PathBuf, FileStamp>) {
         return;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
-        if let Some(name) = path.file_name().and_then(|n| n.to_str())
-            && name.starts_with('.')
-        {
+        if entry.file_name().to_str().is_some_and(crate::sync::files::hidden) {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
+        let Ok(ty) = entry.file_type() else {
             continue;
         };
-        if meta.is_dir() {
+        let path = entry.path();
+        if ty.is_dir() {
             collect_dir(&path, out);
-        } else if meta.is_file() {
+        } else if ty.is_file()
+            && let Ok(meta) = entry.metadata()
+        {
             out.insert(
                 path,
                 FileStamp {
@@ -198,7 +204,6 @@ fn collect_dir(dir: &Path, out: &mut BTreeMap<PathBuf, FileStamp>) {
 
 fn render_output(
     flags: &Flags,
-    check: bool,
     report: &Report,
     result: &Result<(), String>,
     commit: Option<&str>,
@@ -248,8 +253,12 @@ fn render_output(
         if let Err(e) = result {
             eprintln!("✗ {e}");
         }
-        let verb = if check { "pending" } else { "applied" };
-        let count = if check { report.pending.len() } else { report.applied };
+        let verb = if flags.check() { "pending" } else { "applied" };
+        let count = if flags.check() {
+            report.pending.len()
+        } else {
+            report.applied
+        };
         println!(
             "{count} {verb}, {} conflicts{}",
             report.conflicts.len(),
@@ -266,96 +275,172 @@ fn render_output(
     }
 }
 
-fn sync_pass(
-    project: &Path,
-    client: &Client,
-    flags: &Flags,
-    options: &Options,
-) -> (Report, Result<(), String>, Option<String>, u8) {
+/// The exit status for a finished run (see the module doc).
+fn exit_code(flags: &Flags, report: &Report, result: &Result<(), String>) -> u8 {
+    let check = flags.check();
+    match result {
+        _ if report.denied => 4,
+        Err(_) => 1,
+        _ if !report.failures.is_empty() => 1,
+        _ if check
+            && matches!(flags.mode, Mode::Sync)
+            && (!report.pending.is_empty() || !report.conflicts.is_empty()) =>
+        {
+            2
+        }
+        // `--pr` delivers conflicts as drafts in its pull request, so a scheduled run stays green.
+        _ if !check && !flags.pr && !report.conflicts.is_empty() => 5,
+        _ => 0,
+    }
+}
+
+struct Pass {
+    report: Report,
+    result: Result<(), String>,
+    commit: Option<String>,
+    code: u8,
+    /// The site's schema, when the pass read it.
+    schema: Option<serde_json::Value>,
+}
+
+fn sync_pass(project: &Path, client: &Client, flags: &Flags, options: &Options) -> Pass {
     let mut report = Report::new(project);
+    let mut schema = None;
     let result = match &flags.mode {
         Mode::Resolve(uid) => apply::resolve(project, client, uid, &mut report),
-        _ => apply::run(project, client, options, &mut report),
+        _ => apply::schema(client, &mut report)
+            .and_then(|s| apply::run_with_schema(project, client, options, &mut report, schema.insert(s))),
     };
     let mut commit = None;
-    if result.is_ok() && !options.check && !flags.adopt && flags.commit && !flags.pr && !report.written.is_empty() {
-        let paths = report.written.clone();
+    if result.is_ok() && !options.check && !flags.adopt && flags.commit && !report.written.is_empty() {
         let message = format!(
             "spacepress sync: {} applied, {} conflicts",
             report.applied,
             report.conflicts.len()
         );
-        match git::commit(project, &paths, &message) {
+        match git::commit(project, &report.written, &message) {
             Ok(done) => commit = done.then_some(message),
             Err(e) => report.fail(e),
         }
     }
-    let code = match (&result, options.check) {
-        _ if report.denied => 4,
-        (Err(_), _) => 1,
-        _ if !report.failures.is_empty() => 1,
-        (_, true)
-            if matches!(flags.mode, Mode::Sync) && (!report.pending.is_empty() || !report.conflicts.is_empty()) =>
-        {
-            2
-        }
-        (_, false) if !flags.pr && !report.conflicts.is_empty() => 5,
-        _ => 0,
-    };
-    (report, result, commit, code)
+    let code = exit_code(flags, &report, &result);
+    Pass {
+        report,
+        result,
+        commit,
+        code,
+        schema,
+    }
 }
 
 fn run_watch(project: &Path, site: &str, client: &Client, flags: &Flags, options: &Options) -> ExitCode {
-    let (report, result, commit, code) = sync_pass(project, client, flags, options);
-    render_output(flags, false, &report, &result, commit.as_deref(), None, code);
-    if code == 4 {
-        return ExitCode::from(4);
-    }
-    let mut dirs = apply::watch_dirs(project, client, &flags.only).unwrap_or_else(|_| vec![project.join("content")]);
-    let mut snapshot = snapshot_dirs(&dirs);
-    let poll_every = Duration::from_secs(flags.interval);
+    let interval = flags.interval.unwrap_or(2);
+    let poll_every = Duration::from_secs(interval);
     let tick = Duration::from_millis(250);
+    let mut dirs = vec![project.join("content")];
+    let mut snapshot = BTreeMap::new();
     let mut last_sync = Instant::now();
-    if !flags.json {
-        println!(
-            "watching {} against {site} every {}s (Ctrl-C to stop)",
-            dirs.iter()
-                .map(|d| d.strip_prefix(project).unwrap_or(d).display().to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
-            flags.interval
-        );
-    }
+    let mut first = true;
     loop {
-        std::thread::sleep(tick);
-        let current = snapshot_dirs(&dirs);
-        let local_changed = current != snapshot;
-        let remote_due = last_sync.elapsed() >= poll_every;
-        if !local_changed && !remote_due {
-            continue;
+        if !first {
+            std::thread::sleep(tick);
+            let local_changed = snapshot_dirs(&dirs) != snapshot;
+            if !local_changed && last_sync.elapsed() < poll_every {
+                continue;
+            }
+            // Small debounce after a local filesystem edit so multi-file saves settle before syncing.
+            if local_changed {
+                std::thread::sleep(Duration::from_millis(150));
+            }
         }
-        // Small debounce after a local filesystem edit so multi-file saves settle before syncing.
-        if local_changed {
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        let (report, result, commit, code) = sync_pass(project, client, flags, options);
+        let pass = sync_pass(project, client, flags, options);
         last_sync = Instant::now();
-        if let Ok(updated_dirs) = apply::watch_dirs(project, client, &flags.only) {
-            dirs = updated_dirs;
+        // The dirs follow the site's schema; without one this pass, the last ones stay watched.
+        if let Some(updated) = pass
+            .schema
+            .as_ref()
+            .and_then(|schema| apply::watch_dirs_for_schema(schema, project, &flags.only).ok())
+        {
+            dirs = updated;
         }
         snapshot = snapshot_dirs(&dirs);
-        let noteworthy = result.is_err()
+        let report = &pass.report;
+        let noteworthy = pass.result.is_err()
             || report.applied > 0
             || !report.conflicts.is_empty()
             || !report.failures.is_empty()
             || !report.refused.is_empty()
             || !report.written.is_empty();
-        if noteworthy {
-            render_output(flags, false, &report, &result, commit.as_deref(), None, code);
+        if first || noteworthy {
+            render_output(flags, report, &pass.result, pass.commit.as_deref(), None, pass.code);
         }
-        if code == 4 {
+        if pass.code == 4 {
             return ExitCode::from(4);
         }
+        if first && !flags.json {
+            println!(
+                "watching {} against {site} every {interval}s (Ctrl-C to stop)",
+                dirs.iter().map(|d| report.rel(d)).collect::<Vec<_>>().join(", "),
+            );
+        }
+        first = false;
+    }
+}
+
+/// Why the site refuses `client`'s credential, if it does: 401 or 403 from /me, or an anonymous answer.
+fn refused(client: &Client) -> Option<String> {
+    match client.get("/me") {
+        Err(p) if p.is_auth() => Some(p.message()),
+        Ok(me) if me.is_null() => Some("the credential signs in as nobody".into()),
+        _ => None,
+    }
+}
+
+/// The site, the canonical project, and a client whose credential the site accepts; or the message and
+/// exit status of why there is none.
+fn connect(flags: &Flags) -> Result<(String, PathBuf, Client), (String, u8)> {
+    let usage = |e: String| (e, 3);
+    let site = match &flags.site {
+        Some(site) => site.clone(),
+        None => super::dev::url(&flags.project).map_err(usage)?,
+    };
+    let project = flags.project.canonicalize().unwrap_or(flags.project.clone());
+    // The project's own dev site needs no `spacepress login`: one is minted for it on first use.
+    let dev_site = flags.site.is_none();
+    if dev_site {
+        super::dev::secure(&site).map_err(usage)?;
+    }
+    // Only a missing credential falls back to minting; a misconfigured one (both env vars set) is reported.
+    let stored = if dev_site {
+        super::remote::sign_in(&site)
+    } else {
+        super::remote::require(&site).map(Some)
+    }
+    .map_err(|e| usage(format!("{e}\n{USAGE}\n{}", super::remote::SIGN_IN)))?;
+    let minted = stored.is_none();
+    let client_for = |fresh: bool| -> Result<Client, (String, u8)> {
+        match &stored {
+            Some(signed) => Ok(Client::new(&site, signed.credential.clone())
+                .map_err(usage)?
+                .with_rest_root(signed.rest.as_deref().unwrap_or_default())),
+            None => Client::new(
+                &site,
+                Credential::AppPassword(super::dev::credential(&project, &site, fresh).map_err(usage)?),
+            )
+            .map_err(usage),
+        }
+    };
+    // Fail on credentials before touching any file.
+    let mut client = client_for(false)?;
+    let mut why = refused(&client);
+    // A minted password outlives a dev site that was deleted and created again: mint a new one once.
+    if minted && why.is_some() {
+        client = client_for(true)?;
+        why = refused(&client);
+    }
+    match why {
+        Some(why) => Err((format!("{site}: {why}"), 4)),
+        None => Ok((site, project, client)),
     }
 }
 
@@ -367,87 +452,16 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    let site = match flags.site.clone() {
-        Some(site) => site,
-        None => match super::dev::url(&flags.project) {
-            Ok(url) => url,
-            Err(e) => {
-                eprintln!("{e}");
-                return ExitCode::from(3);
-            }
-        },
-    };
-    let project = flags.project.canonicalize().unwrap_or(flags.project.clone());
-    // The project's own dev site needs no `spacepress login`: one is minted for it on first use.
-    let dev_site = flags.site.is_none();
-    if dev_site && let Err(e) = super::dev::secure(&site) {
-        eprintln!("{e}");
-        return ExitCode::from(3);
-    }
-    // Only a missing credential falls back to minting; a misconfigured one (both env vars set) is reported.
-    let stored = match super::remote::sign_in(&site) {
-        Ok(Some(signed)) => Some(signed),
-        Ok(None) if dev_site => None,
-        Ok(None) => {
-            let e = super::remote::require(&site).err().unwrap_or_default();
-            eprintln!("{e}\n{USAGE}\n{}", super::remote::SIGN_IN);
-            return ExitCode::from(3);
-        }
-        Err(e) => {
-            eprintln!("{e}\n{USAGE}\n{}", super::remote::SIGN_IN);
-            return ExitCode::from(3);
-        }
-    };
-    let minted = stored.is_none();
-    let connect = |fresh: bool| -> Result<Client, String> {
-        match &stored {
-            Some(signed) => Ok(Client::new(&site, signed.credential.clone())?
-                .with_rest_root(signed.rest.as_deref().unwrap_or_default())),
-            None => Client::new(
-                &site,
-                Credential::AppPassword(super::dev::credential(&project, &site, fresh)?),
-            ),
-        }
-    };
-    let mut client = match connect(false) {
-        Ok(c) => c,
-        Err(e) => {
+    let (site, project, client) = match connect(&flags) {
+        Ok(connected) => connected,
+        Err((e, code)) => {
             eprintln!("{e}");
-            return ExitCode::from(3);
+            return ExitCode::from(code);
         }
     };
-    // A minted password outlives a dev site that was deleted and created again: mint a new one once.
-    // An anonymous answer is a refused credential too.
-    if minted
-        && match client.get("/me") {
-            Err(p) => matches!(p.status, 401 | 403),
-            Ok(me) => me.is_null(),
-        }
-    {
-        client = match connect(true) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("{e}");
-                return ExitCode::from(3);
-            }
-        };
-    }
-    // Fail on credentials before touching any file; an anonymous answer from /me is a wrong credential.
-    match client.get("/me") {
-        Err(p) if matches!(p.status, 401 | 403) => {
-            eprintln!("{site}: {}", p.message());
-            return ExitCode::from(4);
-        }
-        Ok(me) if me.is_null() => {
-            eprintln!("{site}: the credential signs in as nobody");
-            return ExitCode::from(4);
-        }
-        _ => {}
-    }
-    let check = flags.check || matches!(flags.mode, Mode::Status);
     let options = Options {
         only: flags.only.clone(),
-        check,
+        check: flags.check(),
         adopt: flags.adopt,
     };
     if flags.watch {
@@ -472,19 +486,20 @@ pub fn run(args: &[String]) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        let code = match &result {
-            _ if report.denied => 4,
-            Err(_) => 1,
-            _ if !report.failures.is_empty() => 1,
-            // `--pr` delivers conflicts as drafts in its pull request, so a scheduled run stays green.
-            _ => 0,
-        };
-        render_output(&flags, check, &report, &result, None, pr_outcome.as_ref(), code);
+        let code = exit_code(&flags, &report, &result);
+        render_output(&flags, &report, &result, None, pr_outcome.as_ref(), code);
         return ExitCode::from(code);
     }
-    let (report, result, commit, code) = sync_pass(&project, &client, &flags, &options);
-    render_output(&flags, check, &report, &result, commit.as_deref(), None, code);
-    ExitCode::from(code)
+    let pass = sync_pass(&project, &client, &flags, &options);
+    render_output(
+        &flags,
+        &pass.report,
+        &pass.result,
+        pass.commit.as_deref(),
+        None,
+        pass.code,
+    );
+    ExitCode::from(pass.code)
 }
 
 #[cfg(test)]
@@ -499,11 +514,11 @@ mod tests {
     fn parse_watch_flags_and_reject_invalid_combinations() {
         let f = parse(&args(&["--watch"])).unwrap();
         assert!(f.watch);
-        assert_eq!(f.interval, 2);
+        assert_eq!(f.interval, None);
 
         let f = parse(&args(&["--watch", "--interval", "5", "--no-commit"])).unwrap();
         assert!(f.watch);
-        assert_eq!(f.interval, 5);
+        assert_eq!(f.interval, Some(5));
         assert!(!f.commit);
 
         assert!(parse(&args(&["--watch", "--interval", "0"])).is_err());

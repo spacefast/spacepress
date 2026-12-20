@@ -90,7 +90,7 @@ impl Compiler<'_, '_> {
     /// The input fields of one handler, and the type its second parameter (after `ctx`) has inside the handler.
     fn inferred_input(&mut self, f: &Func, what: &str) -> Result<(IndexMap<String, Column>, Ty)> {
         // Param 0 is `ctx` (after hidden `this` if present); param 1 is the typed input.
-        let Some(p) = f.params.get(usize::from(receives_this(f)) + 1) else {
+        let Some(p) = f.params.get(usize::from(f.receives_this) + 1) else {
             return Ok((IndexMap::new(), Ty::Obj(IndexMap::new())));
         };
         let help = "for a query or mutation use `input: { id: f.integer() }`, or type the second parameter after `ctx`: `async (ctx, { id, limit = 10 }: { id: number; limit?: number }) => ...`";
@@ -127,7 +127,7 @@ impl Compiler<'_, '_> {
         };
         let mut fields = Vec::new();
         for (name, (t, optional)) in props {
-            if !valid_input_name(name) {
+            if !super::is_ascii_identifier(name) {
                 return err_help(
                     p.span,
                     format!("`{name}` can't be an input field name"),
@@ -135,7 +135,7 @@ impl Compiler<'_, '_> {
                 );
             }
             // An optional property's undefined is presence, not a value the caller sends.
-            let t = if *optional { strip_undefined(t) } else { t.clone() };
+            let t = if *optional { t.without_undefined() } else { t.clone() };
             fields.push(Field {
                 name: name.clone(),
                 ty: t,
@@ -158,9 +158,9 @@ impl Compiler<'_, '_> {
             Ty::Num => Column::new(&field.name, ColType::Real),
             Ty::Str => Column::new(&field.name, ColType::Text),
             Ty::Bool => Column::new(&field.name, ColType::Boolean),
-            t if string_literals(t).is_some() => {
+            t if let Some(values) = string_literals(t) => {
                 let mut c = Column::new(&field.name, ColType::Text);
-                c.enum_values = string_literals(t);
+                c.enum_values = Some(values);
                 c
             }
             Ty::Date
@@ -245,30 +245,10 @@ fn input_shape(name: &str, base: &Ty, span: Span) -> Result<Option<serde_json::V
 
 /// `string` literals of a union like `"asc" | "desc"`, or None.
 fn string_literals(t: &Ty) -> Option<Vec<String>> {
-    let items: Vec<&Ty> = match t {
-        Ty::Union(items) => items.iter().collect(),
-        other => vec![other],
-    };
-    items
-        .into_iter()
-        .map(|t| match t {
-            Ty::StrLit(s) | Ty::FreshStrLit(s) => Some(s.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn strip_undefined(t: &Ty) -> Ty {
     match t {
-        Ty::Union(items) => Ty::union(items.iter().filter(|t| **t != Ty::Undefined).cloned()),
-        other => other.clone(),
+        Ty::Union(items) => items.iter().map(|t| t.str_literal().map(str::to_string)).collect(),
+        t => t.str_literal().map(|s| vec![s.to_string()]),
     }
-}
-
-fn valid_input_name(s: &str) -> bool {
-    let mut chars = s.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Stores what [`Compiler::infer_inputs`] found.

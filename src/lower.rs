@@ -184,8 +184,9 @@ impl Lowerer {
                         if let Some(id) = &f.id
                             && id.name.as_str().starts_with(|c: char| c.is_ascii_uppercase())
                         {
-                            self.react_island_func_stub(Some(id.name.to_string()), &f.params, f.span)
-                                .map(|func| decl.push(Stmt::Exported(Box::new(Stmt::Func(func)))))
+                            let func = self.react_island_func_stub(Some(id.name.to_string()), &f.params, f.span);
+                            decl.push(Stmt::Exported(Box::new(Stmt::Func(func))));
+                            Ok(())
                         } else {
                             Ok(())
                         }
@@ -266,12 +267,12 @@ impl Lowerer {
                 a::Statement::ExportDefaultDeclaration(e) => match &e.declaration {
                     a::ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
                         let name = f.id.as_ref().map(|id| id.name.to_string());
-                        self.react_island_func_stub(name, &f.params, f.span).map(|func| {
-                            decl.push(Stmt::ExportDefault(Expr {
-                                kind: ExprKind::Func(func),
-                                span: self.sp(f.span),
-                            }));
-                        })
+                        let func = self.react_island_func_stub(name, &f.params, f.span);
+                        decl.push(Stmt::ExportDefault(Expr {
+                            kind: ExprKind::Func(func),
+                            span: self.sp(f.span),
+                        }));
+                        Ok(())
                     }
                     a::ExportDefaultDeclarationKind::ClassDeclaration(c) => {
                         let name =
@@ -368,8 +369,7 @@ impl Lowerer {
         name: Option<String>,
         params: &a::FormalParameters<'_>,
         span: oxc_span::Span,
-    ) -> Result<Rc<Func>> {
-        let sp = self.sp(span);
+    ) -> Rc<Func> {
         let stub_params = match params.items.first() {
             None => Vec::new(),
             Some(first) => {
@@ -388,13 +388,18 @@ impl Lowerer {
                 }]
             }
         };
-        Ok(Rc::new(Func {
+        self.island_stub(name, stub_params, self.sp(span))
+    }
+
+    /// A null-bodied function standing in for a React island component at build time.
+    fn island_stub(&self, name: Option<String>, params: Vec<Param>, span: Span) -> Rc<Func> {
+        Rc::new(Func {
             name,
             is_arrow: false,
-            params: stub_params,
+            params,
             body: FnBody::Expr(Expr {
                 kind: ExprKind::Null,
-                span: sp,
+                span,
             }),
             is_async: false,
             is_generator: false,
@@ -403,9 +408,9 @@ impl Lowerer {
             uses_arguments: false,
             ret: None,
             type_params: Vec::new(),
-            span: sp,
+            span,
             module: self.module,
-        }))
+        })
     }
 
     fn react_island_expr_stub(
@@ -416,12 +421,12 @@ impl Lowerer {
         visited: &mut std::collections::HashSet<String>,
     ) -> Option<Rc<Func>> {
         match expr {
-            a::Expression::ArrowFunctionExpression(f) => self
-                .react_island_func_stub(Some(name.to_string()), &f.params, f.span)
-                .ok(),
-            a::Expression::FunctionExpression(f) => self
-                .react_island_func_stub(Some(name.to_string()), &f.params, f.span)
-                .ok(),
+            a::Expression::ArrowFunctionExpression(f) => {
+                Some(self.react_island_func_stub(Some(name.to_string()), &f.params, f.span))
+            }
+            a::Expression::FunctionExpression(f) => {
+                Some(self.react_island_func_stub(Some(name.to_string()), &f.params, f.span))
+            }
             a::Expression::Identifier(id) => {
                 let mut func = self.find_local_react_island_stub(p, id.name.as_str(), visited)?;
                 if let Some(f) = Rc::get_mut(&mut func) {
@@ -467,24 +472,7 @@ impl Lowerer {
         } else {
             Vec::new()
         };
-        Rc::new(Func {
-            name: Some(name),
-            is_arrow: false,
-            params,
-            body: FnBody::Expr(Expr {
-                kind: ExprKind::Null,
-                span: sp,
-            }),
-            is_async: false,
-            is_generator: false,
-            receives_this: false,
-            this_reads: Vec::new(),
-            uses_arguments: false,
-            ret: None,
-            type_params: Vec::new(),
-            span: sp,
-            module: self.module,
-        })
+        self.island_stub(Some(name), params, sp)
     }
 
     fn find_local_react_island_stub(
@@ -499,9 +487,7 @@ impl Lowerer {
         for stmt in &p.body {
             match stmt {
                 a::Statement::FunctionDeclaration(f) if f.id.as_ref().is_some_and(|id| id.name.as_str() == target) => {
-                    return self
-                        .react_island_func_stub(Some(target.to_string()), &f.params, f.span)
-                        .ok();
+                    return Some(self.react_island_func_stub(Some(target.to_string()), &f.params, f.span));
                 }
                 a::Statement::ClassDeclaration(c) if c.id.as_ref().is_some_and(|id| id.name.as_str() == target) => {
                     return Some(self.react_island_class_stub(target.to_string(), c));
@@ -530,11 +516,7 @@ impl Lowerer {
                 for spec in d.specifiers.iter().flatten() {
                     match spec {
                         a::ImportDeclarationSpecifier::ImportSpecifier(s) => {
-                            let imported = match &s.imported {
-                                a::ModuleExportName::IdentifierName(n) => n.name.to_string(),
-                                a::ModuleExportName::IdentifierReference(n) => n.name.to_string(),
-                                a::ModuleExportName::StringLiteral(l) => self.utf8(l.value.as_str(), l.span)?,
-                            };
+                            let imported = self.export_name(&s.imported)?;
                             let imported = if imported == "default" {
                                 ImportName::Default
                             } else {
@@ -572,13 +554,7 @@ impl Lowerer {
                 if d.export_kind == a::ImportOrExportKind::Type {
                     return Ok(());
                 }
-                let mut names = Vec::new();
-                for s in &d.specifiers {
-                    if s.export_kind == a::ImportOrExportKind::Type {
-                        continue;
-                    }
-                    names.push((self.export_name(&s.local)?, self.export_name(&s.exported)?));
-                }
+                let names = self.export_names(&d.specifiers)?;
                 out.push(Stmt::ExportNames {
                     names,
                     from: None,
@@ -589,13 +565,7 @@ impl Lowerer {
                 if d.export_kind == a::ImportOrExportKind::Type {
                     return Ok(());
                 }
-                let mut names = Vec::new();
-                for s in &d.specifiers {
-                    if s.export_kind == a::ImportOrExportKind::Type {
-                        continue;
-                    }
-                    names.push((self.export_name(&s.local)?, self.export_name(&s.exported)?));
-                }
+                let names = self.export_names(&d.specifiers)?;
                 out.push(Stmt::ExportNames {
                     names,
                     from: Some(self.utf8(d.source.value.as_str(), d.source.span)?),
@@ -641,6 +611,15 @@ impl Lowerer {
             other => self.inner_stmt(other, out)?,
         }
         Ok(())
+    }
+
+    /// `(local, exported)` for each value export specifier; type-only ones are dropped.
+    fn export_names(&self, specifiers: &[a::ExportSpecifier<'_>]) -> Result<Vec<(String, String)>> {
+        specifiers
+            .iter()
+            .filter(|s| s.export_kind != a::ImportOrExportKind::Type)
+            .map(|s| Ok((self.export_name(&s.local)?, self.export_name(&s.exported)?)))
+            .collect()
     }
 
     fn export_name(&self, n: &a::ModuleExportName<'_>) -> Result<String> {
@@ -739,17 +718,12 @@ impl Lowerer {
         if v.declare {
             return Ok(());
         }
-        let kind = match v.kind {
-            a::VariableDeclarationKind::Const => DeclKind::Const,
-            a::VariableDeclarationKind::Let => DeclKind::Let,
-            a::VariableDeclarationKind::Var => DeclKind::Var,
-            _ => {
-                return self.unsupported(
-                    v.span,
-                    "`using` declarations",
-                    "release the resource explicitly in a `try { ... } finally { ... }`",
-                );
-            }
+        let Some(kind) = decl_kind(v.kind) else {
+            return self.unsupported(
+                v.span,
+                "`using` declarations",
+                "release the resource explicitly in a `try { ... } finally { ... }`",
+            );
         };
         for d in &v.declarations {
             let pat = self.pattern(&d.id)?;
@@ -897,11 +871,8 @@ impl Lowerer {
                         "declare it: `for (const x of xs)`",
                     );
                 };
-                let kind = match v.kind {
-                    a::VariableDeclarationKind::Const => DeclKind::Const,
-                    a::VariableDeclarationKind::Let => DeclKind::Let,
-                    a::VariableDeclarationKind::Var => DeclKind::Var,
-                    _ => return self.unsupported(v.span, "this loop declaration", "use `const`"),
+                let Some(kind) = decl_kind(v.kind) else {
+                    return self.unsupported(v.span, "this loop declaration", "use `const`");
                 };
                 Stmt::ForOf {
                     is_await: f.r#await,
@@ -915,11 +886,8 @@ impl Lowerer {
             a::Statement::ForInStatement(f) => {
                 let (kind, target) = match &f.left {
                     a::ForStatementLeft::VariableDeclaration(v) => {
-                        let kind = match v.kind {
-                            a::VariableDeclarationKind::Const => DeclKind::Const,
-                            a::VariableDeclarationKind::Let => DeclKind::Let,
-                            a::VariableDeclarationKind::Var => DeclKind::Var,
-                            _ => return self.unsupported(v.span, "this loop declaration", "use `const`"),
+                        let Some(kind) = decl_kind(v.kind) else {
+                            return self.unsupported(v.span, "this loop declaration", "use `const`");
                         };
                         let a::BindingPattern::BindingIdentifier(id) = &v.declarations[0].id else {
                             return self.unsupported(
@@ -1063,24 +1031,7 @@ impl Lowerer {
             let mut func = Rc::try_unwrap(func).expect("new function");
             func.receives_this = true;
             func.this_reads = self.this_reads.take();
-            func.params.insert(
-                0,
-                Param {
-                    pat: Pat::Id(
-                        "this".into(),
-                        Span {
-                            end: func.span.start,
-                            ..func.span
-                        },
-                    ),
-                    ann: this_ann.clone(),
-                    declared: None,
-                    default: None,
-                    optional: false,
-                    rest: false,
-                    span: func.span,
-                },
-            );
+            func.params.insert(0, this_param(func.span, this_ann.clone()));
             Rc::new(func)
         });
         self.class_context.set(saved);
@@ -1174,9 +1125,9 @@ impl Lowerer {
                         if matches!(
                             name.as_str(),
                             "__proto__" | "prototype" | "constructor" | "toJSON" | "toString" | "valueOf"
-                        ) || accessor_names
-                            .iter()
-                            .any(|(s, _, n): &(bool, bool, String)| *s == p.r#static && *n == name)
+                        ) || [false, true]
+                            .into_iter()
+                            .any(|setter| accessor_names.contains(&(p.r#static, setter, name.to_string())))
                             || !names.insert((p.r#static, name.to_string()))
                         {
                             return self.unsupported(
@@ -1227,24 +1178,10 @@ impl Lowerer {
                         };
                         let key = self.expr(key)?;
                         let mut func = self.function_inner(&m.value)?;
-                        Rc::get_mut(&mut func).expect("new function").params.insert(
-                            0,
-                            Param {
-                                pat: Pat::Id(
-                                    "this".into(),
-                                    Span {
-                                        end: m.span.start,
-                                        ..self.sp(m.span)
-                                    },
-                                ),
-                                ann: None,
-                                declared: None,
-                                default: None,
-                                optional: false,
-                                rest: false,
-                                span: self.sp(m.span),
-                            },
-                        );
+                        Rc::get_mut(&mut func)
+                            .expect("new function")
+                            .params
+                            .insert(0, this_param(self.sp(m.span), None));
                         symbol_methods.push(SymbolMethod {
                             key,
                             is_static: m.r#static,
@@ -1328,24 +1265,7 @@ impl Lowerer {
                                 });
                             }
                         }
-                        f_mut.params.insert(
-                            0,
-                            Param {
-                                pat: Pat::Id(
-                                    "this".into(),
-                                    Span {
-                                        end: m.span.start,
-                                        ..self.sp(m.span)
-                                    },
-                                ),
-                                ann: None,
-                                declared: None,
-                                default: None,
-                                optional: false,
-                                rest: false,
-                                span: self.sp(m.span),
-                            },
-                        );
+                        f_mut.params.insert(0, this_param(self.sp(m.span), None));
                         if is_ctor {
                             let FnBody::Block(body) = &mut f_mut.body else {
                                 unreachable!()
@@ -1422,7 +1342,10 @@ impl Lowerer {
                                 func: f,
                             });
                         } else {
-                            if accessor_names.iter().any(|(s, _, n)| *s == m.r#static && *n == name) {
+                            if [false, true]
+                                .into_iter()
+                                .any(|setter| accessor_names.contains(&(m.r#static, setter, name.clone())))
+                            {
                                 return self.unsupported(
                                     m.span,
                                     "duplicate or protocol class members",
@@ -1607,21 +1530,7 @@ impl Lowerer {
                     let key = key?;
                     props.push((key, self.pattern(&prop.value)?));
                 }
-                let rest = match &o.rest {
-                    None => None,
-                    Some(r) => match &r.argument {
-                        a::BindingPattern::BindingIdentifier(id) => {
-                            Some((self.binding_name(id.name.as_str(), id.span)?, self.sp(id.span)))
-                        }
-                        _ => {
-                            return self.unsupported(
-                                r.span,
-                                "nested rest patterns",
-                                "bind the rest to a name, then destructure that name in a second statement",
-                            );
-                        }
-                    },
-                };
+                let rest = o.rest.as_ref().map(|r| self.rest_binding(r)).transpose()?;
                 Pat::Obj {
                     props,
                     rest,
@@ -1633,21 +1542,7 @@ impl Lowerer {
                 for e in &arr.elements {
                     elems.push(e.as_binding_pattern().map(|e| self.pattern(e)).transpose()?);
                 }
-                let rest = match &arr.rest {
-                    None => None,
-                    Some(r) => match &r.argument {
-                        a::BindingPattern::BindingIdentifier(id) => {
-                            Some((self.binding_name(id.name.as_str(), id.span)?, self.sp(id.span)))
-                        }
-                        _ => {
-                            return self.unsupported(
-                                r.span,
-                                "nested rest patterns",
-                                "bind the rest to a name, then destructure that name in a second statement",
-                            );
-                        }
-                    },
-                };
+                let rest = arr.rest.as_ref().map(|r| self.rest_binding(r)).transpose()?;
                 Pat::Arr {
                     elems,
                     rest,
@@ -1658,6 +1553,20 @@ impl Lowerer {
                 Pat::Default(Box::new(self.pattern(&ap.left)?), Rc::new(self.expr(&ap.right)?))
             }
         })
+    }
+
+    /// The name a destructuring rest element binds; nested rest patterns are refused.
+    fn rest_binding(&self, r: &a::BindingRestElement<'_>) -> Result<(String, Span)> {
+        match &r.argument {
+            a::BindingPattern::BindingIdentifier(id) => {
+                Ok((self.binding_name(id.name.as_str(), id.span)?, self.sp(id.span)))
+            }
+            _ => self.unsupported(
+                r.span,
+                "nested rest patterns",
+                "bind the rest to a name, then destructure that name in a second statement",
+            ),
+        }
     }
 
     fn args(&self, args: &[a::Argument<'_>]) -> Result<Vec<ArrEl>> {
@@ -1728,7 +1637,7 @@ impl Lowerer {
                         None => self.mk(attr.span, ExprKind::Bool(true)),
                         Some(a::JSXAttributeValue::StringLiteral(text)) => self.mk(
                             text.span,
-                            ExprKind::Str(decode_jsx_entities(&self.utf8(text.value.as_str(), text.span)?)),
+                            ExprKind::Str(decode_jsx_entities(self.utf8(text.value.as_str(), text.span)?)),
                         ),
                         Some(a::JSXAttributeValue::ExpressionContainer(c)) => match &c.expression {
                             a::JSXExpression::EmptyExpression(e) => {
@@ -2889,65 +2798,13 @@ fn check_parameter_default(value: &Expr, uninitialized: &[(&str, Span)], allow_f
             )
             .help("initialize that value in the function body or pass it explicitly"));
         }
-        ExprKind::Array(values) => values
-            .iter()
-            .map(|v| match v {
-                ArrEl::Item(v) | ArrEl::Spread(v) => v,
-            })
-            .collect(),
-        ExprKind::Object(properties) => {
-            let mut children = Vec::new();
-            for property in properties {
-                match property {
-                    Prop::KV(key, value) => {
-                        if let PropKey::Computed(key) = key {
-                            children.push(key);
-                        }
-                        children.push(value);
-                    }
-                    Prop::Spread(value) => children.push(value),
-                    Prop::NullPrototype => {}
-                }
-            }
-            children
-        }
-        ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => std::iter::once(callee.as_ref())
-            .chain(args.iter().map(|v| match v {
-                ArrEl::Item(v) | ArrEl::Spread(v) => v,
-            }))
-            .collect(),
         ExprKind::Yield { arg: None, .. } => vec![],
-        ExprKind::Yield { arg: Some(value), .. }
-        | ExprKind::Unary(_, value)
-        | ExprKind::Delete(value)
-        | ExprKind::IsNullish(value, _)
-        | ExprKind::Chain(value)
-        | ExprKind::Await(value)
-        | ExprKind::As(value, _)
-        | ExprKind::NonNull(value)
-        | ExprKind::Member { obj: value, .. }
-        | ExprKind::Update { target: value, .. } => vec![value],
-        ExprKind::Binary(_, a, b)
-        | ExprKind::Logical(_, a, b)
-        | ExprKind::Instanceof(a, b)
-        | ExprKind::In(a, b)
-        | ExprKind::Index { obj: a, index: b, .. }
-        | ExprKind::Assign {
+        ExprKind::Yield { arg: Some(value), .. } | ExprKind::Update { target: value, .. } => vec![value],
+        ExprKind::Assign {
             target: a, value: b, ..
         } => vec![a, b],
-        ExprKind::Cond(a, b, c) => vec![a, b, c],
         ExprKind::AssignPattern(pattern, value) => pattern.exprs().into_iter().chain([&**value]).collect(),
-        ExprKind::Template(_, values) | ExprKind::Sequence(values) => values.iter().collect(),
-        ExprKind::Jsx(jsx) => jsx.exprs(),
-        ExprKind::Ident(_)
-        | ExprKind::Num(_)
-        | ExprKind::Str(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Null
-        | ExprKind::Undefined
-        | ExprKind::Regex { .. }
-        | ExprKind::BigInt(_)
-        | ExprKind::TemplateStrings { .. } => Vec::new(),
+        _ => value.children(),
     };
     for child in children {
         check_parameter_default(child, uninitialized, allow_functions)?;
@@ -3081,6 +2938,10 @@ fn check_parameter_statements(body: &[Stmt], uninitialized: &[(&str, Span)]) -> 
 }
 
 fn check_parameter_defaults(parameters: &[Param], body: &FnBody) -> Result<()> {
+    // Only a default can read a parameter too early; most functions have none.
+    if !parameters.iter().any(|p| p.default.is_some() || p.pat.has_default()) {
+        return Ok(());
+    }
     let allow_functions = !parameter_body_has_bindings(body);
     for (index, parameter) in parameters.iter().enumerate() {
         let mut uninitialized = Vec::new();
@@ -3095,14 +2956,39 @@ fn check_parameter_defaults(parameters: &[Param], body: &FnBody) -> Result<()> {
     Ok(())
 }
 
+/// The hidden `this` receiver a method or `this`-reading function takes first.
+fn this_param(span: Span, ann: Option<TyAnn>) -> Param {
+    Param {
+        pat: Pat::Id(
+            "this".into(),
+            Span {
+                end: span.start,
+                ..span
+            },
+        ),
+        ann,
+        declared: None,
+        default: None,
+        optional: false,
+        rest: false,
+        span,
+    }
+}
+
+/// `const`, `let` or `var`; `None` for `using` declarations.
+fn decl_kind(kind: a::VariableDeclarationKind) -> Option<DeclKind> {
+    match kind {
+        a::VariableDeclarationKind::Const => Some(DeclKind::Const),
+        a::VariableDeclarationKind::Let => Some(DeclKind::Let),
+        a::VariableDeclarationKind::Var => Some(DeclKind::Var),
+        _ => None,
+    }
+}
+
 /// Whether a function's own body assigns its name (not shadowed by a parameter, a `var` or a
 /// nested binding). A named function expression's name is immutable there: writing it throws.
 fn func_assigns_own_name(func: &Func, name: &str) -> bool {
-    let mut params = Vec::new();
-    for p in &func.params {
-        p.pat.bindings(&mut params);
-    }
-    if params.iter().any(|(n, _)| *n == name) {
+    if func.params.iter().any(|p| p.pat.binds(name)) {
         return false;
     }
     // Parameter defaults run in the function's scope, where the name is still the function.
@@ -3144,11 +3030,7 @@ fn hoists_var(body: &[Stmt], name: &str) -> bool {
             kind: DeclKind::Var,
             pat,
             ..
-        } => {
-            let mut names = Vec::new();
-            pat.bindings(&mut names);
-            names.iter().any(|(n, _)| *n == name)
-        }
+        } => pat.binds(name),
         Stmt::For { init, body, .. } => {
             init.as_deref()
                 .is_some_and(|i| hoists_var(std::slice::from_ref(i), name))
@@ -3159,11 +3041,7 @@ fn hoists_var(body: &[Stmt], name: &str) -> bool {
             pat,
             body,
             ..
-        } => {
-            let mut names = Vec::new();
-            pat.bindings(&mut names);
-            names.iter().any(|(n, _)| *n == name) || hoists_var(body, name)
-        }
+        } => pat.binds(name) || hoists_var(body, name),
         Stmt::ForIn {
             kind: Some(DeclKind::Var),
             target,
@@ -3195,11 +3073,7 @@ fn hoists_var(body: &[Stmt], name: &str) -> bool {
 /// Whether a block declares `name` itself (a `var`, `let`, `const` or function), which shadows it.
 fn declares(body: &[Stmt], name: &str) -> bool {
     body.iter().any(|s| match s {
-        Stmt::Decl { pat, .. } => {
-            let mut names = Vec::new();
-            pat.bindings(&mut names);
-            names.iter().any(|(n, _)| *n == name)
-        }
+        Stmt::Decl { pat, .. } => pat.binds(name),
         Stmt::Func(f) => f.name.as_deref() == Some(name),
         _ => false,
     })
@@ -3262,59 +3136,7 @@ fn expr_assigns(x: &Expr, name: &str) -> bool {
             pattern.targets().iter().any(|t| target_is_name(t)) || expr_assigns(value, name)
         }
         ExprKind::Func(f) => func_assigns_own_name(f, name),
-        _ => {
-            let mut children = Vec::new();
-            expr_children(x, &mut children);
-            children.into_iter().any(|c| expr_assigns(c, name))
-        }
-    }
-}
-
-/// The direct sub-expressions of an expression (not inside nested functions).
-fn expr_children<'a>(x: &'a Expr, out: &mut Vec<&'a Expr>) {
-    let item = |a: &'a ArrEl| match a {
-        ArrEl::Item(v) | ArrEl::Spread(v) => v,
-    };
-    match &x.kind {
-        ExprKind::Array(items) => out.extend(items.iter().map(item)),
-        ExprKind::Object(props) => {
-            for p in props {
-                match p {
-                    Prop::KV(key, value) => {
-                        if let PropKey::Computed(k) = key {
-                            out.push(k);
-                        }
-                        out.push(value);
-                    }
-                    Prop::Spread(v) => out.push(v),
-                    Prop::NullPrototype => {}
-                }
-            }
-        }
-        ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => {
-            out.push(callee);
-            out.extend(args.iter().map(item));
-        }
-        ExprKind::Unary(_, v)
-        | ExprKind::Delete(v)
-        | ExprKind::IsNullish(v, _)
-        | ExprKind::Chain(v)
-        | ExprKind::Await(v)
-        | ExprKind::As(v, _)
-        | ExprKind::NonNull(v)
-        | ExprKind::Member { obj: v, .. } => out.push(v),
-        ExprKind::Binary(_, a, b)
-        | ExprKind::Logical(_, a, b)
-        | ExprKind::Instanceof(a, b)
-        | ExprKind::In(a, b)
-        | ExprKind::Index { obj: a, index: b, .. } => {
-            out.push(a);
-            out.push(b);
-        }
-        ExprKind::Cond(a, b, c) => out.extend([&**a, &**b, &**c]),
-        ExprKind::Template(_, values) | ExprKind::Sequence(values) => out.extend(values.iter()),
-        ExprKind::Jsx(jsx) => out.extend(jsx.exprs()),
-        _ => {}
+        _ => x.children().into_iter().any(|c| expr_assigns(c, name)),
     }
 }
 
@@ -3341,16 +3163,16 @@ fn jsx_text(raw: &str) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    Some(decode_jsx_entities(&parts.join(" ")))
+    Some(decode_jsx_entities(parts.join(" ")))
 }
 
 /// HTML entities in JSX text and attribute strings, decoded the way TypeScript and Babel do.
-fn decode_jsx_entities(s: &str) -> String {
+fn decode_jsx_entities(s: String) -> String {
     if !s.contains('&') {
-        return s.to_string();
+        return s;
     }
     let mut out = String::with_capacity(s.len());
-    let mut rest = s;
+    let mut rest = s.as_str();
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         let tail = &rest[at + 1..];

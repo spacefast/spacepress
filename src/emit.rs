@@ -72,10 +72,6 @@ fn read_migrations(bound: &Path, dir: &Path) -> std::io::Result<Files> {
     Ok(out)
 }
 
-pub(crate) fn runtime_file(rel: &str) -> std::io::Result<Option<Vec<u8>>> {
-    runtime_assets::read_file(rel)
-}
-
 /// Every shipped file below `prefix` (a subdirectory of the runtime tree, without trailing `/`),
 /// as (path below `prefix`, bytes).
 #[cfg(feature = "cli")]
@@ -128,24 +124,32 @@ fn load_spacepress_runtime(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)
         .collect()
 }
 
-fn require_runtime_file(rel: &str) -> std::io::Result<Vec<u8>> {
-    runtime_file(rel)?
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("missing runtime asset: {rel}")))
+/// A shipped runtime file, or NotFound when the runtime doesn't have it.
+pub(crate) fn require_runtime_file(rel: &str) -> std::io::Result<Vec<u8>> {
+    require(runtime_assets::read_file(rel)?, rel)
 }
 
 fn require_runtime_file_from(root: &Path, rel: &str) -> std::io::Result<Vec<u8>> {
-    runtime_assets::read_file_from(root, rel)?
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("missing runtime asset: {rel}")))
+    require(runtime_assets::read_file_from(root, rel)?, rel)
+}
+
+fn require(file: Option<Vec<u8>>, rel: &str) -> std::io::Result<Vec<u8>> {
+    file.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("missing runtime asset: {rel}")))
+}
+
+/// The runtime's `{dir}/` tree, refused when it is empty.
+fn required_tree(files: Vec<(String, Vec<u8>)>, dir: &str) -> std::io::Result<Vec<(String, Vec<u8>)>> {
+    if files.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("SpacePress runtime is missing the {dir}/ tree"),
+        ));
+    }
+    Ok(files)
 }
 
 fn build_runtime_tree(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
-    let runtime = load_spacepress_runtime(root)?;
-    if runtime.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "SpacePress runtime is missing the SpacePress/ tree",
-        ));
-    }
+    let runtime = required_tree(load_spacepress_runtime(root)?, "SpacePress")?;
     let runtime_hash = {
         use sha2::Digest;
         let mut hash = sha2::Sha256::new();
@@ -198,35 +202,20 @@ fn build_runtime_tree(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
         let rest = rel.strip_prefix("SpacePress/").expect("SpacePress runtime tree");
         (format!("spacepress-runtime/sp/{rest}"), bytes)
     }));
-    let identity = runtime_assets::collect_tree_from(root, "identity")?;
-    if identity.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "SpacePress runtime is missing the identity/ tree",
-        ));
-    }
-    for (rel, bytes) in identity {
-        if let Some(rest) = rel.strip_prefix("identity/") {
-            files.push((format!("spacepress-identity/{rest}"), bytes));
-        }
-    }
-    let admin = runtime_assets::collect_tree_from(root, "admin")?;
-    if admin.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "SpacePress runtime is missing the admin/ tree",
-        ));
-    }
-    for (rel, bytes) in admin {
-        if let Some(rest) = rel.strip_prefix("admin/") {
+    for dir in ["identity", "admin"] {
+        let strip = format!("{dir}/");
+        for (rel, bytes) in required_tree(runtime_assets::collect_tree_from(root, dir)?, dir)? {
+            let Some(rest) = rel.strip_prefix(&strip) else {
+                continue;
+            };
             // The committed admin plugin (PHP, routes.js, notices, the built modules); its header
             // carries the same version placeholders as the generated plugins.
-            let bytes = if rest == "spacepress-admin.php" {
+            let bytes = if dir == "admin" && rest == "spacepress-admin.php" {
                 substitute(&String::from_utf8_lossy(&bytes), &vars).into_bytes()
             } else {
                 bytes
             };
-            files.push((format!("spacepress-admin/{rest}"), bytes));
+            files.push((format!("spacepress-{dir}/{rest}"), bytes));
         }
     }
     Ok(files)
@@ -247,7 +236,10 @@ pub(crate) fn emit_generated(
     }
     let (_, files) = app_files(project, migrations, built)?;
     // The migrations directory exists even when the ledger has no SQL yet, as it always has.
-    std::fs::create_dir_all(plugins.join(format!("spacepress-app-{}/sp/app/migrations", built.schema.name)))?;
+    std::fs::create_dir_all(plugins.join(format!(
+        "{}/sp/app/migrations",
+        crate::app_plugin::app_slug(&built.schema.name)
+    )))?;
     for (rel, bytes) in files {
         write(&plugins.join(rel), bytes)?;
     }
@@ -291,35 +283,28 @@ pub(crate) fn app_files(project: &Path, migrations: &Path, built: &Built) -> std
     };
     let (schema_php, mut files) =
         crate::app_plugin::package(built, read_migrations(bound, migrations)?, public_files(project)?);
+    let slug = crate::app_plugin::app_slug(&built.schema.name);
     if built
         .schema
         .license
         .as_deref()
         .is_some_and(crate::app_plugin::is_gpl2_license)
     {
-        files.push((
-            format!("spacepress-app-{}/LICENSE", built.schema.name),
-            require_runtime_file("SpacePress/LICENSE")?,
-        ));
+        files.push((format!("{slug}/LICENSE"), require_runtime_file("SpacePress/LICENSE")?));
     }
     if built.schema.ships_seed() {
         let seeds = crate::bundle::shipped_seed_records(&crate::loader::Disk, project, &built.schema, true)
             .map_err(|e| std::io::Error::other(e.message))?;
-        use sha2::{Digest, Sha256};
         let mut hashes = serde_json::Map::new();
-        // Written as PHP. The web server serves the plugin directory, so a `.json` seed here could
-        // be downloaded, and a product's seed holds its paid download's file URL.
+        // Seed records may contain paid download URLs. Only ship them as PHP.
         for (name, records) in seeds {
             let php = format!("<?php\nreturn {};\n", crate::compile::php_json(&records));
-            hashes.insert(format!("{name}.php"), crate::hex(Sha256::digest(php.as_bytes())).into());
-            files.push((
-                format!("spacepress-app-{}/sp/app/seed/{name}.php", built.schema.name),
-                php.into_bytes(),
-            ));
+            hashes.insert(format!("{name}.php"), crate::sha256_hex(&php).into());
+            files.push((format!("{slug}/sp/app/seed/{name}.php"), php.into_bytes()));
         }
         let manifest = crate::compile::php_json(&serde_json::Value::Object(hashes));
         files.push((
-            format!("spacepress-app-{}/sp/app/seed-version.php", built.schema.name),
+            format!("{slug}/sp/app/seed-version.php"),
             format!("<?php return {manifest};\n").into_bytes(),
         ));
     }
@@ -335,8 +320,9 @@ pub(crate) fn public_files(project: &Path) -> std::io::Result<Files> {
     } else {
         Vec::new()
     };
+    let mut seen: std::collections::HashSet<String> = files.iter().map(|(rel, _)| rel.clone()).collect();
     for (rel, bytes) in crate::markdown_site::public_files(project)? {
-        if !files.iter().any(|(have, _)| *have == rel) {
+        if seen.insert(rel.clone()) {
             files.push((rel, bytes));
         }
     }

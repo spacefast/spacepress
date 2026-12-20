@@ -211,21 +211,20 @@ impl<T: Clone, E, F: FnMut(&T, &T) -> Result<bool, E>> Sort<'_, T, F> {
         let mut start = if low == start { start + 1 } else { start };
         while start < high {
             let (mut left, mut right) = (low, start);
-            let pivot = at(self.work, right).clone();
+            // The pivot stays at `start` during the search, which reads only `[low, start)`.
             while left < right {
                 let middle = left + ((right - left) >> 1);
-                if (self.less)(&pivot, at(self.work, middle))? {
+                if (self.less)(at(self.work, start), at(self.work, middle))? {
                     right = middle;
                 } else {
                     left = middle + 1;
                 }
             }
-            let mut p = start;
-            while p > left {
-                set(self.work, p, at(self.work, p - 1).clone());
-                p -= 1;
-            }
-            set(self.work, left, pivot);
+            let (left, end) = (
+                usize::try_from(left).expect("sort index"),
+                usize::try_from(start).expect("sort index"),
+            );
+            self.work[left..=end].rotate_right(1);
             start += 1;
         }
         Ok(())
@@ -239,15 +238,12 @@ impl<T: Clone, E, F: FnMut(&T, &T) -> Result<bool, E>> Sort<'_, T, F> {
             return Ok(1);
         }
         let mut run = 2;
-        let mut previous = at(self.work, low).clone();
-        let descending = (self.less)(&previous, at(self.work, low - 1))?;
+        let descending = (self.less)(at(self.work, low), at(self.work, low - 1))?;
         for index in low + 1..high {
-            let current = at(self.work, index).clone();
-            let order_less = (self.less)(&current, &previous)?;
+            let order_less = (self.less)(at(self.work, index), at(self.work, index - 1))?;
             if descending != order_less {
                 break;
             }
-            previous = current;
             run += 1;
         }
         if descending {
@@ -287,15 +283,14 @@ impl<T: Clone, E, F: FnMut(&T, &T) -> Result<bool, E>> Sort<'_, T, F> {
             self.runs[i + 1] = self.runs[i + 2];
         }
         self.runs.pop();
-        let key = at(self.work, base_b).clone();
-        let k = gallop_right(&mut self.less, self.work, &key, base_a, length_a, 0)?;
+        let k = gallop_right(&mut self.less, self.work, at(self.work, base_b), base_a, length_a, 0)?;
         base_a += k;
         length_a -= k;
         if length_a == 0 {
             return Ok(());
         }
-        let key = at(self.work, base_a + length_a - 1).clone();
-        length_b = gallop_left(&mut self.less, self.work, &key, base_b, length_b, length_b - 1)?;
+        let key = at(self.work, base_a + length_a - 1);
+        length_b = gallop_left(&mut self.less, self.work, key, base_b, length_b, length_b - 1)?;
         if length_b == 0 {
             return Ok(());
         }
@@ -362,8 +357,7 @@ impl<T: Clone, E, F: FnMut(&T, &T) -> Result<bool, E>> Sort<'_, T, F> {
                     first = false;
                     min_gallop = (min_gallop - 1).max(1);
                     self.min_gallop = min_gallop;
-                    let key = at(self.work, cursor_b).clone();
-                    wins_a = gallop_right(&mut self.less, &temp, &key, cursor_temp, length_a, 0)?;
+                    wins_a = gallop_right(&mut self.less, &temp, at(self.work, cursor_b), cursor_temp, length_a, 0)?;
                     if wins_a > 0 {
                         copy_into(&temp, cursor_temp, self.work, dest, wins_a);
                         dest += wins_a;
@@ -383,8 +377,7 @@ impl<T: Clone, E, F: FnMut(&T, &T) -> Result<bool, E>> Sort<'_, T, F> {
                     if length_b == 0 {
                         break 'body Exit::Succeed;
                     }
-                    let key = at(&temp, cursor_temp).clone();
-                    wins_b = gallop_left(&mut self.less, self.work, &key, cursor_b, length_b, 0)?;
+                    wins_b = gallop_left(&mut self.less, self.work, at(&temp, cursor_temp), cursor_b, length_b, 0)?;
                     if wins_b > 0 {
                         move_within(self.work, cursor_b, dest, wins_b);
                         dest += wins_b;
@@ -477,8 +470,8 @@ impl<T: Clone, E, F: FnMut(&T, &T) -> Result<bool, E>> Sort<'_, T, F> {
                     first = false;
                     min_gallop = (min_gallop - 1).max(1);
                     self.min_gallop = min_gallop;
-                    let key = at(&temp, cursor_temp).clone();
-                    let k = gallop_right(&mut self.less, self.work, &key, base_a, length_a, length_a - 1)?;
+                    let key = at(&temp, cursor_temp);
+                    let k = gallop_right(&mut self.less, self.work, key, base_a, length_a, length_a - 1)?;
                     wins_a = length_a - k;
                     if wins_a > 0 {
                         dest -= wins_a;
@@ -496,8 +489,8 @@ impl<T: Clone, E, F: FnMut(&T, &T) -> Result<bool, E>> Sort<'_, T, F> {
                     if length_b == 1 {
                         break 'body Exit::CopyRest;
                     }
-                    let key = at(self.work, cursor_a).clone();
-                    let k = gallop_left(&mut self.less, &temp, &key, 0, length_b, length_b - 1)?;
+                    let key = at(self.work, cursor_a);
+                    let k = gallop_left(&mut self.less, &temp, key, 0, length_b, length_b - 1)?;
                     wins_b = length_b - k;
                     if wins_b > 0 {
                         dest -= wins_b;

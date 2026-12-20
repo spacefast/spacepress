@@ -16,7 +16,7 @@ impl Credential {
     pub fn header(&self) -> String {
         match self {
             Credential::Bearer(t) => format!("Bearer {t}"),
-            Credential::AppPassword(p) => format!("Basic {}", base64(p.as_bytes())),
+            Credential::AppPassword(p) => format!("Basic {}", crate::assets::base64_encode(p.as_bytes())),
         }
     }
 }
@@ -68,12 +68,7 @@ impl Client {
             return Err("--site must be the site's URL without a query or fragment (https://example.test or https://example.test/blog)".into());
         }
         let auth = credential.header();
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(60)))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .build()
-            .into();
+        let agent = agent(60);
         let mut url = url;
         let path = url.path().trim_end_matches('/').to_string();
         if !path.ends_with(API) {
@@ -141,30 +136,24 @@ impl Client {
             return Err(Problem { status, body: parsed });
         }
         // A success is always `{ data }`; anything else is not a SpacePress site and must not read as "empty".
-        match parsed.get("data") {
-            Some(data) => Ok(data.clone()),
-            None => Err(invalid("without a data envelope".into())),
+        match parsed {
+            Value::Object(mut envelope) if envelope.contains_key("data") => {
+                Ok(envelope.shift_remove("data").expect("checked"))
+            }
+            _ => Err(invalid("without a data envelope".into())),
         }
     }
 }
 
-pub(crate) fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(TABLE[((n >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+/// An agent for credentialed calls: a `seconds` budget per call, every status answered as a
+/// response, and no redirects, so a credential never follows one to another host.
+pub(crate) fn agent(seconds: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(seconds)))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .into()
 }
 
 #[cfg(test)]

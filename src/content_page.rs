@@ -17,12 +17,13 @@
 //! Any other key is a build error at its line, so a typo never silently does nothing.
 
 use crate::app::{RouteKind, Segment};
-use crate::compile::{php_json, php_str};
+use crate::compile::{php_json_map, php_str};
 use crate::diag::{Diag, Span};
 use crate::schema::AppFile;
 use crate::{extract, loader};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 
 /// The route file name of a content-owned page.
 pub const FILE: &str = "page.md";
@@ -70,26 +71,6 @@ impl Page {
     }
 }
 
-fn stem(file: &str) -> String {
-    let mut out = String::new();
-    for c in file.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.ends_with('_') {
-            out.push('_');
-        }
-    }
-    out.trim_matches('_').to_string()
-}
-
-/// The byte offset of 1-based `line` in `text`.
-fn offset(text: &str, line: usize) -> u32 {
-    text.split_inclusive('\n')
-        .take(line.saturating_sub(1))
-        .map(str::len)
-        .sum::<usize>() as u32
-}
-
 /// The line a top-level front matter key is on, for diagnostics.
 fn key_line(text: &str, key: &str) -> usize {
     text.lines()
@@ -133,14 +114,7 @@ pub fn register(program: &loader::Program, ext: &mut extract::Extracted) -> Resu
         let path = first.join(&route.file);
         let text = &program.page_sources[&route.file];
         let file = crate::diag::register_file(&path, text);
-        let at = |line: usize| {
-            let start = offset(text, line);
-            Span {
-                file,
-                start,
-                end: start,
-            }
-        };
+        let at = |line: usize| crate::diag::line_span(file, text, line);
         // One Page has one URL: a dynamic segment would give it many.
         if let Some(dynamic) = route.segments.iter().find(|s| !matches!(s, Segment::Literal(_))) {
             let name = match dynamic {
@@ -249,7 +223,7 @@ pub fn register(program: &loader::Program, ext: &mut extract::Extracted) -> Resu
         // `a-b/` and `a_b/` spell one stem; the path's hash keeps their functions apart.
         let stem = format!(
             "{}_{}",
-            stem(&route.file),
+            crate::pipeline::stem(&route.file),
             crate::hex(&Sha256::digest(route.file.as_bytes())[..4])
         );
         // Keyed by URL, or by its `id`: the Page stands for the address, so moving the file between
@@ -294,8 +268,7 @@ pub fn register(program: &loader::Program, ext: &mut extract::Extracted) -> Resu
             .iter()
             .any(|l| app.files.get(l).is_some_and(|f| f.guard.is_some()));
         page.digest = crate::hex(Sha256::digest(
-            serde_json::to_vec(&json!([page.title, page.description, page.status(), page.body]))
-                .expect("JSON of strings"),
+            serde_json::to_vec(&(&page.title, &page.description, page.status(), &page.body)).expect("JSON of strings"),
         ));
         app.files.insert(
             page.file.clone(),
@@ -315,15 +288,17 @@ pub fn functions_php(schema: &crate::schema::Schema) -> String {
     let mut out = String::new();
     for (route, page) in schema.app.iter().flat_map(|app| &app.content) {
         let route = php_str(route);
-        out.push_str(&format!(
+        let _ = write!(
+            out,
             "/**\n * Render the WordPress Page for this Markdown route.\n *\n * @return \\SpacePress\\Html\n */\nfunction {}(): \\SpacePress\\Html {{\n\treturn \\SpacePress\\Wp\\ContentPages::html({route});\n}}\n\n",
             page.component
-        ));
-        out.push_str(&format!(
+        );
+        let _ = write!(
+            out,
             "/**\n * Read the WordPress Page metadata for this Markdown route.\n *\n * @return \\SpacePress\\JsObject\n */\nfunction {}(): \\SpacePress\\JsObject {{\n\treturn \\SpacePress\\Wp\\ContentPages::metadata({route}, {});\n}}\n\n",
             page.metadata,
-            php_json(&Value::Object(page.fixed.clone()))
-        ));
+            php_json_map(&page.fixed)
+        );
     }
     out
 }
@@ -332,20 +307,24 @@ pub fn functions_php(schema: &crate::schema::Schema) -> String {
 pub fn schema_php(schema: &crate::schema::App) -> String {
     let mut out = String::from("        'content' => [\n");
     for (route, page) in &schema.content {
-        out.push_str(&format!(
-            "            {} => ['path' => {}, 'slug' => {}, 'title' => {}, 'description' => {}, 'status' => {}, 'digest' => {}, 'file' => {}, 'sourceHash' => {}, 'guarded' => {}, 'fixed' => {}],\n",
+        let _ = writeln!(
+            out,
+            "            {} => ['path' => {}, 'slug' => {}, 'title' => {}, 'description' => {}, 'status' => {}, 'digest' => {}, 'file' => {}, 'sourceHash' => {}, 'guarded' => {}, 'fixed' => {}],",
             php_str(route),
             php_str(&page.path),
             php_str(&page.slug),
             php_str(&page.title),
-            page.description.as_deref().map(php_str).unwrap_or_else(|| "null".into()),
+            page.description
+                .as_deref()
+                .map(php_str)
+                .unwrap_or_else(|| "null".into()),
             php_str(page.status()),
             php_str(&page.digest),
             php_str(&page.file),
             php_str(&page.source_hash),
             page.guarded,
-            php_json(&Value::Object(page.fixed.clone())),
-        ));
+            php_json_map(&page.fixed),
+        );
     }
     out.push_str("        ],\n");
     out
@@ -362,7 +341,7 @@ pub fn bodies_php(schema: &crate::schema::Schema) -> Option<String> {
         "<?php\n\n// Generated by `spacepress build` from sp/app/**/page.md. Do not edit.\n\ndeclare(strict_types=1);\n\nreturn [\n",
     );
     for (route, page) in content {
-        out.push_str(&format!("    {} => {},\n", php_str(route), php_str(&page.body)));
+        let _ = writeln!(out, "    {} => {},", php_str(route), php_str(&page.body));
     }
     out.push_str("];\n");
     Some(out)
@@ -388,6 +367,7 @@ mod tests {
 
     #[test]
     fn stems_keep_page_md_apart_from_page_tsx() {
+        let stem = crate::pipeline::stem;
         assert_eq!(stem("app/(site)/about/page.md"), "app_site_about_page_md");
         assert_eq!(
             stem("app/a-b/page.md"),

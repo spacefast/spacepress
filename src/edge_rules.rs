@@ -39,6 +39,20 @@ const WP_CLOUD_MAX_CONDITIONS_PER_RULE: usize = 50;
 const WP_CLOUD_MAX_IN_VALUES: usize = 1000;
 const WP_CLOUD_OPCACHE_MAX_FILE_BYTES: usize = 1_048_576;
 
+/// Non-WordPress session and locale cookies: a request carrying one is never served cached HTML.
+const SESSION_COOKIES: &[&str] = &["zi_session", "__Host-zi_session", "pll_language"];
+/// WordPress cookie name prefixes (and `wp_lang`) that mark a logged-in, previewing or localized
+/// visitor. WP Cloud's edge already bypasses its cache for all but `wp_lang`.
+const WP_COOKIE_MARKERS: &[&str] = &[
+    "wordpress_logged_in_",
+    "wordpress_sec_",
+    "wp-postpass_",
+    "comment_author_",
+    "wp_lang",
+];
+/// Request headers whose presence means the response is personal or a prerender.
+const BYPASS_HEADERS: &[&str] = &["authorization", "x-spacepress-prerender"];
+
 /// Emit `sp/app/edge-rules.json`: validator-compliant WP Cloud `managed.*` edge rule set
 /// and Atomic Nginx static-serving inventory derived statically from the compiled `Schema`.
 pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
@@ -50,7 +64,7 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
 
     if let Some(app) = &schema.app {
         for route in &app.routes {
-            let is_literal = !route.pattern.split('/').any(|s| s.starts_with([':', '*']));
+            let is_literal = route.is_literal();
             let class = route.plan.as_ref().map(|p| p.class);
             if route.page.is_some()
                 && is_literal
@@ -80,17 +94,21 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
     //    Matches WP Cloud's `edge-rule-catalog.json` schema (`op`, `values`, `exists` without `value`).
     //    Bypasses WP Cloud edge cache for custom non-WP session/locale cookies, Markdown content
     //    negotiation, SpacePress REST/live APIs, and private route prefixes.
-    let mut bypass_conditions: Vec<Value> = vec![
-        json!({ "field": "http.cookie", "key": "zi_session", "op": "exists" }),
-        json!({ "field": "http.cookie", "key": "__Host-zi_session", "op": "exists" }),
-        json!({ "field": "http.cookie", "key": "pll_language", "op": "exists" }),
-        json!({ "field": "http.cookie", "key": "wp_lang", "op": "exists" }),
-        json!({ "field": "http.header", "key": "authorization", "op": "exists" }),
-        json!({ "field": "http.header", "key": "x-spacepress-prerender", "op": "exists" }),
-        json!({ "field": "http.header", "key": "accept", "op": "contains", "value": "text/markdown" }),
-        json!({ "field": "http.path", "op": "starts_with", "value": "/wp-json/" }),
-        json!({ "field": "http.path", "op": "starts_with", "value": "/identity/" }),
-    ];
+    let mut bypass_conditions: Vec<Value> = SESSION_COOKIES
+        .iter()
+        .chain(&["wp_lang"])
+        .map(|cookie| json!({ "field": "http.cookie", "key": cookie, "op": "exists" }))
+        .chain(
+            BYPASS_HEADERS
+                .iter()
+                .map(|header| json!({ "field": "http.header", "key": header, "op": "exists" })),
+        )
+        .chain([
+            json!({ "field": "http.header", "key": "accept", "op": "contains", "value": "text/markdown" }),
+            json!({ "field": "http.path", "op": "starts_with", "value": "/wp-json/" }),
+            json!({ "field": "http.path", "op": "starts_with", "value": "/identity/" }),
+        ])
+        .collect();
     // Deduplicate redundant child prefixes (e.g. `/portal/` already covers `/portal/tickets/`)
     // to conserve WP Cloud's 50-condition rule budget.
     let mut minimal_private_prefixes: Vec<String> = Vec::new();
@@ -144,7 +162,7 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
     //    Reserve 2 slots for host/platform rules.
     let reserved_platform_slots = 2usize;
     let max_rewrite_budget = WP_CLOUD_MAX_RULES_PER_SITE.saturating_sub(reserved_platform_slots);
-    static_literal_routes.sort_by_key(|p| (p != "/", p.matches('/').count(), p.clone()));
+    static_literal_routes.sort_by_cached_key(|p| (p != "/", p.matches('/').count(), p.clone()));
     static_literal_routes.dedup();
     let mut covered_static_routes: Vec<String> = Vec::new();
     let mut omitted_static_routes: Vec<String> = Vec::new();
@@ -164,6 +182,27 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
         } else {
             format!("{}/", pattern.trim_end_matches('/'))
         };
+        let mut conditions = vec![
+            json!({ "field": "http.method", "op": "in", "values": ["GET", "HEAD"] }),
+            json!({ "field": "http.path", "op": "eq", "value": canonical_path }),
+            json!({ "field": "http.query", "op": "eq", "value": "" }),
+        ];
+        conditions.extend(
+            BYPASS_HEADERS
+                .iter()
+                .map(|header| json!({ "field": "http.header", "key": header, "op": "exists", "negate": true })),
+        );
+        conditions.push(
+            json!({ "field": "http.header", "key": "accept", "op": "contains", "value": "text/markdown", "negate": true }),
+        );
+        conditions.extend(
+            SESSION_COOKIES
+                .iter()
+                .map(|cookie| json!({ "field": "http.cookie", "key": cookie, "op": "exists", "negate": true })),
+        );
+        conditions.extend(WP_COOKIE_MARKERS.iter().map(
+            |marker| json!({ "field": "http.header", "key": "cookie", "op": "contains", "value": marker, "negate": true }),
+        ));
         rules.push(json!({
             "name": format!("sp-{}-static-{idx}", schema.name),
             "rule_key": "managed.rewrite",
@@ -173,22 +212,7 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
                 "input": {
                     "path": target,
                     "condition_logic": "all",
-                    "conditions": [
-                        { "field": "http.method", "op": "in", "values": ["GET", "HEAD"] },
-                        { "field": "http.path", "op": "eq", "value": canonical_path },
-                        { "field": "http.query", "op": "eq", "value": "" },
-                        { "field": "http.header", "key": "authorization", "op": "exists", "negate": true },
-                        { "field": "http.header", "key": "x-spacepress-prerender", "op": "exists", "negate": true },
-                        { "field": "http.header", "key": "accept", "op": "contains", "value": "text/markdown", "negate": true },
-                        { "field": "http.cookie", "key": "zi_session", "op": "exists", "negate": true },
-                        { "field": "http.cookie", "key": "__Host-zi_session", "op": "exists", "negate": true },
-                        { "field": "http.cookie", "key": "pll_language", "op": "exists", "negate": true },
-                        { "field": "http.header", "key": "cookie", "op": "contains", "value": "wordpress_logged_in_", "negate": true },
-                        { "field": "http.header", "key": "cookie", "op": "contains", "value": "wordpress_sec_", "negate": true },
-                        { "field": "http.header", "key": "cookie", "op": "contains", "value": "wp-postpass_", "negate": true },
-                        { "field": "http.header", "key": "cookie", "op": "contains", "value": "comment_author_", "negate": true },
-                        { "field": "http.header", "key": "cookie", "op": "contains", "value": "wp_lang", "negate": true },
-                    ],
+                    "conditions": conditions,
                 },
             },
         }));
@@ -264,12 +288,22 @@ location ~* ^/wp-content/(?:plugins/spacepress-app-[^/]+/sp/app/(?:assets|client
 set $sp_bypass 0;
 if ($request_method !~ ^(GET|HEAD)$) { set $sp_bypass 1; }
 if ($query_string != "") { set $sp_bypass 1; }
-if ($http_cookie ~* "(wordpress_logged_in_|wordpress_sec_|wp-postpass_|comment_author_|wp_lang|zi_session|__Host-zi_session|pll_language)") { set $sp_bypass 1; }
-if ($http_authorization != "") { set $sp_bypass 1; }
-if ($http_x_spacepress_prerender != "") { set $sp_bypass 1; }
-if ($http_accept ~* "text/markdown") { set $sp_bypass 1; }
 "#,
     );
+    let cookies: Vec<&str> = WP_COOKIE_MARKERS.iter().chain(SESSION_COOKIES).copied().collect();
+    let _ = writeln!(
+        out,
+        "if ($http_cookie ~* \"({})\") {{ set $sp_bypass 1; }}",
+        cookies.join("|")
+    );
+    for header in BYPASS_HEADERS {
+        let _ = writeln!(
+            out,
+            "if ($http_{} != \"\") {{ set $sp_bypass 1; }}",
+            header.replace('-', "_")
+        );
+    }
+    out.push_str("if ($http_accept ~* \"text/markdown\") { set $sp_bypass 1; }\n");
     let _ = writeln!(
         out,
         r#"location / {{

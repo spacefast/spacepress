@@ -121,19 +121,24 @@ enum LoopStep {
     Leave(Flow),
 }
 
+/// The names `export <declaration>` binds.
+fn exported_bindings(inner: &Stmt) -> Vec<(&str, Span)> {
+    let mut names = Vec::new();
+    match inner {
+        Stmt::Decl { pat, .. } => pat.bindings(&mut names),
+        Stmt::Func(f) => names.extend(f.name.as_deref().map(|n| (n, f.span))),
+        _ => {}
+    }
+    names
+}
+
 /// The names a module explicitly exports. `export *` never overrides these.
 fn own_exports(body: &[Stmt]) -> HashSet<String> {
     let mut out = HashSet::new();
     for stmt in body {
         match stmt {
             Stmt::Exported(inner) => {
-                let mut names = Vec::new();
-                match inner.as_ref() {
-                    Stmt::Decl { pat, .. } => pat.bindings(&mut names),
-                    Stmt::Func(f) => names.extend(f.name.as_deref().map(|n| (n, f.span))),
-                    _ => {}
-                }
-                out.extend(names.into_iter().map(|(n, _)| n.to_string()));
+                out.extend(exported_bindings(inner).into_iter().map(|(n, _)| n.to_string()));
             }
             Stmt::ExportNames { names, .. } => out.extend(names.iter().map(|(_, exported)| exported.clone())),
             Stmt::ExportAll {
@@ -167,8 +172,9 @@ fn err_help<T>(span: Span, msg: impl Into<String>, help: impl Into<String>) -> R
     Err(Ctl::Err(Diag::new(span, msg).help(help)))
 }
 
-fn supported_power(a: f64, b: f64, _span: Span) -> R<f64> {
-    Ok(crate::num::pow(a, b).unwrap_or(f64::NAN))
+/// `a ** b` as JavaScript computes it.
+fn js_pow(a: f64, b: f64) -> f64 {
+    crate::num::pow(a, b).unwrap_or(f64::NAN)
 }
 
 fn require_callable(value: &Value, span: Span) -> R<()> {
@@ -223,8 +229,19 @@ fn native_value(constructor: &'static str, method: Option<Rc<str>>, args: Vec<Va
     })))
 }
 
+/// A value neither static check can refuse: it holds no `env()` token and converts without hooks.
+fn is_primitive_data(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Undef | Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_) | Value::BigInt(_)
+    )
+}
+
 /// Runtime tokens may be carried through config composition, but never consumed as build-time data.
 fn require_static_data(value: &Value, span: Span) -> R<()> {
+    if is_primitive_data(value) {
+        return Ok(());
+    }
     let mut seen = HashSet::new();
     let mut stack = vec![value.clone()];
     while let Some(current) = stack.pop() {
@@ -251,6 +268,14 @@ fn require_static_data(value: &Value, span: Span) -> R<()> {
 /// Pure conversions do not execute user-defined ToPrimitive hooks.
 fn require_static_coercion(value: &Value, span: Span) -> R<()> {
     require_static_data(value, span)?;
+    coercion_walk(value, span)
+}
+
+/// The ToPrimitive half of [`require_static_coercion`], for a value already known to be static data.
+fn coercion_walk(value: &Value, span: Span) -> R<()> {
+    if is_primitive_data(value) {
+        return Ok(());
+    }
     let mut seen = HashSet::new();
     let mut stack = vec![value.clone()];
     while let Some(current) = stack.pop() {
@@ -604,6 +629,15 @@ pub enum GlobalMember {
 }
 
 /// The provided global named `name`: `GLOBALS` plus the built-in Error constructors.
+/// A provided global's value: `Infinity` and `NaN` are numbers, the rest builtins.
+fn global_value(g: &'static str) -> Value {
+    match g {
+        "Infinity" => Value::Num(f64::INFINITY),
+        "NaN" => Value::Num(f64::NAN),
+        g => Value::Builtin(Builtin::Global(g)),
+    }
+}
+
 pub fn provided_global(name: &str) -> Option<&'static str> {
     GLOBALS
         .iter()
@@ -682,12 +716,6 @@ pub struct Evaluator<'p> {
     /// Allocations of module namespace objects. Node binds such a namespace as `this`
     /// for `ns.f()`, and it's frozen and holds live bindings, which a copy can't reproduce.
     pub namespace_imports: HashSet<usize>,
-    /// `import { x } from "spacepress:db"` bindings, filled once every app module has registered
-    /// (see [`Evaluator::bind_db`]): (scope, local name, kind name, span).
-    db_imports: Vec<(Rc<Scope>, String, String, Span)>,
-    /// The registered kinds, once [`Evaluator::bind_db`] has run: later `"spacepress:db"` imports (the
-    /// `sp/wp-hooks/` modules) bind on the spot.
-    db_kinds: Option<IndexMap<String, Value>>,
     /// The object literal that defines each method reading `this`, keyed by the closure's
     /// allocation. The compiler types that method's `this` as its object and compiles it only as
     /// a method of it. Both are kept here so their allocations are never reused.
@@ -731,8 +759,6 @@ impl<'p> Evaluator<'p> {
             duplicate_keys: HashMap::new(),
             pending_labels: Vec::new(),
             namespace_imports: HashSet::new(),
-            db_imports: Vec::new(),
-            db_kinds: None,
             method_homes: HashMap::new(),
             method_home_fields: HashMap::new(),
             built: Vec::new(),
@@ -766,32 +792,8 @@ impl<'p> Evaluator<'p> {
         self.program
     }
 
-    /// Fills every `"spacepress/server/db"` binding from `kinds` (registered name → kind), once registration has
-    /// run. An unknown name is refused at its import, with the closest registered name.
-    pub fn bind_db(&mut self, kinds: &IndexMap<String, Value>) -> Result<(), Diag> {
-        self.db_kinds = Some(kinds.clone());
-        let where_str = if self.program.layout.is_root() {
-            "the project root".to_string()
-        } else {
-            format!("a module under {}/", self.program.layout.root())
-        };
-        for (scope, local, name, span) in std::mem::take(&mut self.db_imports) {
-            let Some(value) = kinds.get(&name) else {
-                let mut d = Diag::new(span, format!("\"spacepress/server/db\" has no kind named `{name}`"));
-                if let Some(s) = suggest(&name, kinds.keys().map(String::as_str)) {
-                    d = d.help(format!("did you mean `{s}`?"));
-                } else {
-                    d = d.help(format!(
-                        "export the kind from {where_str}, e.g. `export const posts = collection({{ ... }})`"
-                    ));
-                }
-                return Err(d);
-            };
-            if let Some(binding) = scope.vars.borrow_mut().get_mut(&local) {
-                binding.value = value.clone();
-                binding.initialized = true;
-            }
-        }
+    /// Retained for Rust callers. The evaluator no longer queues database imports.
+    pub fn bind_db(&mut self, _kinds: &IndexMap<String, Value>) -> Result<(), Diag> {
         Ok(())
     }
 
@@ -1045,18 +1047,14 @@ impl<'p> Evaluator<'p> {
             let last = self.diagnostics.pop().expect("a failed import records its error");
             return Err(Ctl::Err(last));
         }
+        // The module's own export names, computed at its first anonymous `export *`.
+        let mut own: Option<HashSet<String>> = None;
         for stmt in &module.body {
             match stmt {
                 Stmt::Import { .. } => {}
                 Stmt::Exported(inner) => {
                     self.exec(inner, &scope)?;
-                    let mut names = Vec::new();
-                    match inner.as_ref() {
-                        Stmt::Decl { pat, .. } => pat.bindings(&mut names),
-                        Stmt::Func(f) => names.extend(f.name.as_deref().map(|name| (name, f.span))),
-                        _ => {}
-                    }
-                    for (n, _) in names {
+                    for (n, _) in exported_bindings(inner) {
                         scope.exported.borrow_mut().insert(n.to_string());
                         let v = scope.lookup(n).map(|b| b.value).unwrap_or(Value::Undef);
                         self.exports[id].insert(n.to_string(), v);
@@ -1106,18 +1104,16 @@ impl<'p> Evaluator<'p> {
                     let Some(&target) = self.program.resolved.get(&(id, from.clone())) else {
                         return err(*span, "`export * from \"spacepress\"` isn't supported");
                     };
-                    let all: Vec<(String, Value)> = self.exports[target]
-                        .iter()
-                        .filter(|(k, _)| *k != "default")
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect();
                     // A module's own exports win over `export *` wherever they sit, and the first
                     // star that has a name keeps it, as `import_ann` reads them.
-                    let own = own_exports(&self.program.modules[id].body);
+                    let own = own.get_or_insert_with(|| own_exports(&module.body));
+                    let all: Vec<(String, Value)> = self.exports[target]
+                        .iter()
+                        .filter(|(k, _)| *k != "default" && !own.contains(*k))
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
                     for (k, v) in all {
-                        if !own.contains(&k) {
-                            self.exports[id].entry(k).or_insert(v);
-                        }
+                        self.exports[id].entry(k).or_insert(v);
                     }
                 }
                 Stmt::ExportDefault(e) => {
@@ -1237,13 +1233,7 @@ impl<'p> Evaluator<'p> {
             for stmt in &module.body {
                 match stmt {
                     Stmt::Exported(inner) => {
-                        let mut names = Vec::new();
-                        match inner.as_ref() {
-                            Stmt::Decl { pat, .. } => pat.bindings(&mut names),
-                            Stmt::Func(f) => names.extend(f.name.as_deref().map(|n| (n, f.span))),
-                            _ => {}
-                        }
-                        exported_here |= names.iter().any(|(n, _)| *n == name);
+                        exported_here |= exported_bindings(inner).iter().any(|(n, _)| *n == name);
                     }
                     Stmt::ExportNames { names, from, .. } => {
                         if let Some((l, _)) = names.iter().find(|(_, exported)| *exported == name) {
@@ -2006,22 +1996,23 @@ impl<'p> Evaluator<'p> {
     }
 
     fn lookup(&self, name: &str, scope: &Rc<Scope>, span: Span) -> R<Value> {
-        if let Some(b) = scope.lookup(name) {
-            if !b.initialized {
-                return err_help(
-                    span,
-                    format!("`{name}` isn't initialized"),
-                    "initialize the lexical binding before reading or assigning it",
-                );
+        // Walks the chain itself to clone only the value, not the binding's type annotation.
+        let mut s = Some(scope.as_ref());
+        while let Some(sc) = s {
+            if let Some(b) = sc.vars.borrow().get(name) {
+                if !b.initialized {
+                    return err_help(
+                        span,
+                        format!("`{name}` isn't initialized"),
+                        "initialize the lexical binding before reading or assigning it",
+                    );
+                }
+                return Ok(b.value.clone());
             }
-            return Ok(b.value);
+            s = sc.parent.as_deref();
         }
         if let Some(g) = provided_global(name) {
-            return Ok(match g {
-                "Infinity" => Value::Num(f64::INFINITY),
-                "NaN" => Value::Num(f64::NAN),
-                g => Value::Builtin(Builtin::Global(g)),
-            });
+            return Ok(global_value(g));
         }
         let mut d = Diag::new(span, format!("`{name}` isn't defined"));
         let mut candidates: Vec<String> = Vec::new();
@@ -2216,7 +2207,6 @@ impl<'p> Evaluator<'p> {
                             return Ok(Value::Bool(true));
                         }
                         let key = self.eval(index, scope)?;
-                        require_static_data(&key, e.span)?;
                         require_static_coercion(&key, e.span)?;
                         let Some(key) = key.to_js_string() else {
                             return err(e.span, "`delete` at build time needs a primitive property key");
@@ -2266,7 +2256,6 @@ impl<'p> Evaluator<'p> {
             ExprKind::In(key, object) => {
                 let key = self.eval(key, scope)?;
                 let object = self.eval(object, scope)?;
-                require_static_data(&key, e.span)?;
                 require_static_coercion(&key, e.span)?;
                 let Some(key) = key.to_js_string() else {
                     return err(e.span, "`in` at build time needs a primitive property key");
@@ -2937,10 +2926,7 @@ impl<'p> Evaluator<'p> {
             Value::Regex(_, f) if prop == "flags" => Ok(Value::str(f)),
             Value::Num(_) | Value::Column(_) | Value::Regex(..) => bound(),
             // `kind.on({ ... })`: the hooks method, never a field (spec §2.8).
-            Value::Collection(c) if prop == "on" && !c.columns.contains_key(prop) => {
-                Ok(Value::Bound(Rc::new(v.clone()), Rc::from(prop)))
-            }
-            Value::Collection(c) if prop == "index" && !c.columns.contains_key(prop) => {
+            Value::Collection(c) if matches!(prop, "on" | "index") && !c.columns.contains_key(prop) => {
                 Ok(Value::Bound(Rc::new(v.clone()), Rc::from(prop)))
             }
             Value::Collection(c) => {
@@ -2979,9 +2965,7 @@ impl<'p> Evaluator<'p> {
                 "use `wp.action(hook, [options,] handler)` or `wp.filter(hook, [options,] handler)`",
             ),
             Value::Builtin(Builtin::Global("globalThis")) => match global_member(prop) {
-                GlobalMember::Provided("Infinity") => Ok(Value::Num(f64::INFINITY)),
-                GlobalMember::Provided("NaN") => Ok(Value::Num(f64::NAN)),
-                GlobalMember::Provided(g) => Ok(Value::Builtin(Builtin::Global(g))),
+                GlobalMember::Provided(g) => Ok(global_value(g)),
                 GlobalMember::Absent => Ok(Value::Undef),
                 GlobalMember::Refused => Err(Ctl::Err(refused_global_member(prop, span))),
             },
@@ -3088,11 +3072,8 @@ impl<'p> Evaluator<'p> {
     }
 
     /// A plain call: an ordinary function that reads `this` receives `undefined` (strict mode).
-    fn call_closure(&mut self, f: &Rc<Closure>, mut args: Vec<Value>, span: Span) -> R<Value> {
-        if f.func.receives_this && !f.func.is_arrow {
-            args.insert(0, Value::Undef);
-        }
-        self.call_closure_raw(f, args, span)
+    fn call_closure(&mut self, f: &Rc<Closure>, args: Vec<Value>, span: Span) -> R<Value> {
+        self.call_with_this(f, Value::Undef, args, span)
     }
 
     /// An accessor property's getter, called with the object it was read from as `this`.
@@ -3615,8 +3596,7 @@ impl<'p> Evaluator<'p> {
                 "`defineRelations()` is gone: a reference is a field",
                 "declare `location: ref(locations)` on the referencing kind; `with: { location: true }` loads the row, and the target gets the reverse list named after the referencing kind",
             ),
-            Builtin::DefineConfig => Ok(arg(0)),
-            Builtin::DefineStyle => Ok(arg(0)),
+            Builtin::DefineConfig | Builtin::DefineStyle => Ok(arg(0)),
             Builtin::AdminScreen => match arg(0) {
                 config @ Value::Object(_) => {
                     let value = Value::Screen(Rc::new(ActionVal::object(config, span)));
@@ -4350,7 +4330,7 @@ impl<'p> Evaluator<'p> {
                     -1.0
                 })
             }
-            ("Math", "pow") => Value::Num(supported_power(num(0), num(1), span)?),
+            ("Math", "pow") => Value::Num(js_pow(num(0), num(1))),
             ("Math", "atan2") => Value::Num(crate::num::atan2(num(0), num(1))),
             ("Math", "imul") => Value::Num(crate::num::imul(num(0), num(1))),
             ("Math", "clz32") => Value::Num(crate::num::clz32(num(0))),
@@ -4422,7 +4402,7 @@ impl<'p> Evaluator<'p> {
                     return err(span, format!("JSON.parse needs a string, not {}", raw.describe()));
                 };
                 match serde_json::from_str::<serde_json::Value>(&text) {
-                    Ok(parsed) => from_json(&parsed),
+                    Ok(parsed) => Value::from_json(&parsed),
                     Err(error) => {
                         return Err(Ctl::Throw(
                             Value::Error(Rc::new(crate::value::ErrorVal::new(
@@ -5066,7 +5046,9 @@ impl<'p> Evaluator<'p> {
             }
         }
         let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Undef);
-        let items = a.borrow().clone();
+        // A snapshot of the elements, for the methods that read them all up front. The callback
+        // methods re-read `a` per index, so their callbacks see the array as it changes.
+        let items = || a.borrow().clone();
         let f = arg(0);
         if matches!(
             m,
@@ -5077,7 +5059,8 @@ impl<'p> Evaluator<'p> {
         Ok(match m {
             "map" | "filter" | "find" | "findIndex" | "some" | "every" | "flatMap" | "forEach" => {
                 let mut out = Vec::new();
-                for i in 0..items.len() {
+                let len = a.borrow().len();
+                for i in 0..len {
                     let x = a.borrow().get(i).cloned();
                     let Some(x) = x.or_else(|| matches!(m, "find" | "findIndex").then_some(Value::Undef)) else {
                         if m == "map" {
@@ -5112,7 +5095,7 @@ impl<'p> Evaluator<'p> {
                 }
             }
             "reduce" => {
-                let mut iter = items.into_iter().enumerate();
+                let mut iter = items().into_iter().enumerate();
                 let mut acc = if args.len() > 1 {
                     arg(1)
                 } else {
@@ -5130,6 +5113,7 @@ impl<'p> Evaluator<'p> {
                 acc
             }
             "includes" | "indexOf" => {
+                let items = items();
                 let (start, _) = slice_bounds(items.len() as f64, &arg(1), &Value::Undef);
                 let found = items.iter().enumerate().skip(start).find(|(_, x)| {
                     if m == "includes" {
@@ -5152,11 +5136,12 @@ impl<'p> Evaluator<'p> {
                 Value::str(&Value::array_join(a, &sep).unwrap_or_default())
             }
             "slice" => {
+                let items = items();
                 let (s, e) = slice_bounds(items.len() as f64, &arg(0), &arg(1));
                 Value::array(items[s..e.max(s)].to_vec())
             }
             "concat" => {
-                let mut out = items;
+                let mut out = items();
                 for x in args {
                     match x {
                         Value::Array(more) => out.extend(more.borrow().iter().cloned()),
@@ -5170,6 +5155,7 @@ impl<'p> Evaluator<'p> {
                 Value::Num(a.borrow().len() as f64)
             }
             "sort" | "toSorted" => {
+                let items = items();
                 let length = items.len();
                 let mut sorted = self.sorted(items, &f, span)?;
                 if m == "toSorted" {
@@ -5351,7 +5337,7 @@ fn styles_export(name: &str, span: Span) -> R<Value> {
         return Ok(Value::Undef);
     }
     match crate::style::starters().into_iter().find(|(n, _)| *n == name) {
-        Some((_, value)) => Ok(from_json(&value)),
+        Some((_, value)) => Ok(Value::from_json(&value)),
         None => err_help(
             span,
             format!("\"spacepress/styles\" has no export named `{name}`"),
@@ -5368,18 +5354,6 @@ fn styles_export(name: &str, span: Span) -> R<Value> {
 }
 
 /// A JSON value as the evaluator's plain data.
-fn from_json(value: &serde_json::Value) -> Value {
-    use serde_json::Value as J;
-    match value {
-        J::Null => Value::Null,
-        J::Bool(b) => Value::Bool(*b),
-        J::Number(n) => Value::Num(n.as_f64().unwrap_or(0.0)),
-        J::String(s) => Value::str(s),
-        J::Array(items) => Value::Array(Rc::new(std::cell::RefCell::new(items.iter().map(from_json).collect()))),
-        J::Object(map) => Value::object(map.iter().map(|(k, v)| (k.clone(), from_json(v))).collect()),
-    }
-}
-
 impl Evaluator<'_> {
     fn sp_export(&mut self, name: &str, span: Span) -> R<Value> {
         Ok(Value::Builtin(match name {
@@ -5753,7 +5727,7 @@ fn wordpress_export(name: &str, span: Span) -> R<Value> {
     Ok(Value::Builtin(match name {
         "wp" => Builtin::WpServer,
         "abilities" => Builtin::Abilities,
-        n if crate::wordpress::function(n).is_some() => Builtin::WpFunction(n.into()),
+        n if crate::wordpress::has_function(n) => Builtin::WpFunction(n.into()),
         n if WORDPRESS_TYPES.contains(&n) => return Ok(Value::Undef),
         _ => {
             let mut d = Diag::new(span, format!("\"spacepress/server/wp\" has no export named `{name}`"));
@@ -6920,7 +6894,7 @@ fn slice_bounds(len: f64, start: &Value, end: &Value) -> (usize, usize) {
 }
 
 /// Own string names of Object.prototype and Array.prototype, as Node reports them.
-const OBJECT_PROTOTYPE: &[&str] = &[
+pub(crate) const OBJECT_PROTOTYPE: &[&str] = &[
     "constructor",
     "__defineGetter__",
     "__defineSetter__",
@@ -7605,8 +7579,8 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
     require_static_data(a, span)?;
     require_static_data(b, span)?;
     if !matches!(op, BinOp::Eq | BinOp::Ne) {
-        require_static_coercion(a, span)?;
-        require_static_coercion(b, span)?;
+        coercion_walk(a, span)?;
+        coercion_walk(b, span)?;
     }
     let prim = |v: &Value| -> R<Value> {
         match v {
@@ -7764,7 +7738,7 @@ fn binary(op: BinOp, a: &Value, b: &Value, span: Span) -> R<Value> {
                 BinOp::Mul => Value::Num(na * nb),
                 BinOp::Div => Value::Num(na / nb),
                 BinOp::Rem => Value::Num(na % nb),
-                BinOp::Exp => Value::Num(supported_power(na, nb, span)?),
+                BinOp::Exp => Value::Num(js_pow(na, nb)),
                 _ => Value::Num(crate::num::bitwise(op, na, nb)),
             }
         }

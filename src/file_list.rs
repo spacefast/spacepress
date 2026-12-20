@@ -3,6 +3,13 @@
 const ROW: &str = include_str!("../runtime/SpacePress/Render/FileListRow.html");
 const LIST: &str = include_str!("../runtime/SpacePress/Render/FileList.html");
 
+/// `ROW` split around its `{{href}}` and `{{label}}` slots.
+static ROW_PARTS: std::sync::LazyLock<(&str, &str, &str)> = std::sync::LazyLock::new(|| {
+    let (before_href, rest) = ROW.trim_end().split_once("{{href}}").expect("file list href slot");
+    let (before_label, after_label) = rest.split_once("{{label}}").expect("file list label slot");
+    (before_href, before_label, after_label)
+});
+
 /// Render a row for a root-relative file or directory path.
 ///
 /// Enforces the same path rules as `runtime/SpacePress/Render/FileList.php` (leading `/`, no `\`,
@@ -39,22 +46,16 @@ pub fn row(path: &str) -> String {
     };
     let name = segments.last().copied().unwrap_or_default();
     let label = if is_dir { format!("{name}/") } else { name.to_owned() };
-    let (before_href, rest) = ROW.trim_end().split_once("{{href}}").expect("file list href slot");
-    let (before_label, after_label) = rest.split_once("{{label}}").expect("file list label slot");
-    format!("{before_href}{href}{before_label}{}{after_label}", escape(&label))
+    let (before_href, before_label, after_label) = *ROW_PARTS;
+    format!(
+        "{before_href}{href}{before_label}{}{after_label}",
+        crate::compile::jsx_escape(&label)
+    )
 }
 
 /// Wrap rendered row fragments or a host's row insertion marker.
 pub fn list(rows: &str) -> String {
     LIST.trim_end().replace("{{rows}}", rows)
-}
-
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#x27;")
 }
 
 #[cfg(test)]

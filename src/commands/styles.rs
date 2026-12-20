@@ -15,13 +15,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: spacepress styles pull [project-dir] [--site <dir | @alias>] [--check]";
 
 pub fn cli(args: &[String]) -> ExitCode {
-    match run(args) {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("{e}");
-            ExitCode::from(1)
-        }
-    }
+    super::finish(run(args))
 }
 
 /// The file as the project commits it: tabs, as WordPress's own theme.json files, and a newline.
@@ -56,19 +50,11 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let site = Site::resolve(site.as_deref(), &project);
     let output = site.wp_output(&["spacepress".into(), "styles".into(), "export".into()])?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    // The answer is the last line that is a JSON object: a PHP notice or a Studio banner may come first.
-    let answer = stdout
-        .lines()
-        .rev()
-        .find_map(|line| {
-            serde_json::from_str::<Value>(line.trim())
-                .ok()
-                .filter(|v| v.get("data").is_some() || v.get("error").is_some())
-        })
-        .ok_or_else(|| {
+    let answer =
+        super::last_document(&stdout, |v| v.get("data").is_some() || v.get("error").is_some()).ok_or_else(|| {
             format!(
                 "the site did not answer `wp spacepress styles export` (exit {}):\n{}{}",
-                output.status.code().map_or("signal".into(), |c| c.to_string()),
+                super::exit_text(output.status),
                 stdout.trim(),
                 String::from_utf8_lossy(&output.stderr).trim()
             )
@@ -94,14 +80,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         eprintln!("{theme_rel} differs from the site's styles. Run `spacepress styles pull` to update it");
         return Ok(ExitCode::from(1));
     }
-    crate::sync::write_atomic(&path, text.as_bytes())?;
     // Compile once with the new file, so <dir>/_generated/theme.css follows; a project that does not
     // compile keeps its old file.
-    if let Err(diagnostic) = super::build::refresh(&project) {
-        match &current {
-            Some(old) => crate::sync::write_atomic(&path, old.as_bytes())?,
-            None => std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?,
-        }
+    if let Err(diagnostic) = super::build::replace_and_refresh(&project, &path, &text, current.as_deref())? {
         return Err(format!(
             "the project does not compile; {theme_rel} was left as it was\n{diagnostic}"
         ));

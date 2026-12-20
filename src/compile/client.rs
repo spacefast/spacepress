@@ -130,35 +130,26 @@ impl Compiler<'_, '_> {
                     }
                 }
                 // `useQuery` / `useLive`: the server answers the initial read synchronously as the
-                // visitor, and the browser hydrates from that answer without flash.
+                // visitor, and the browser hydrates from that answer without flash. `useMutation`:
+                // initial reactive `{ pending: false, error: undefined }` state on the server.
                 Stmt::Decl {
                     pat: Pat::Id(name, nspan),
                     span,
                     ..
-                } if analysis.live.iter().any(|q| q.field == *name) => {
+                } if let Some(seed) = if analysis.live.iter().any(|q| q.field == *name) {
+                    Some(LIVE_SEED)
+                } else if analysis.mutations.iter().any(|m| m.field == *name) {
+                    Some(MUTATION_SEED)
+                } else {
+                    None
+                } =>
+                {
                     out.push(Stmt::Decl {
                         kind: DeclKind::Const,
                         pat: Pat::Id(name.clone(), *nspan),
                         ann: None,
                         init: Some(Expr {
-                            kind: ExprKind::Ident(format!("{LIVE_SEED}{name}")),
-                            span: *span,
-                        }),
-                        span: *span,
-                    });
-                }
-                // `useMutation`: initial reactive `{ pending: false, error: undefined }` state on the server.
-                Stmt::Decl {
-                    pat: Pat::Id(name, nspan),
-                    span,
-                    ..
-                } if analysis.mutations.iter().any(|m| m.field == *name) => {
-                    out.push(Stmt::Decl {
-                        kind: DeclKind::Const,
-                        pat: Pat::Id(name.clone(), *nspan),
-                        ann: None,
-                        init: Some(Expr {
-                            kind: ExprKind::Ident(format!("{MUTATION_SEED}{name}")),
+                            kind: ExprKind::Ident(format!("{seed}{name}")),
                             span: *span,
                         }),
                         span: *span,
@@ -186,17 +177,9 @@ impl Compiler<'_, '_> {
         let is_root = std::mem::take(&mut ctx.root_pending);
         if is_root {
             extra.push(format!("'data-wp-interactive' => {}", php_str(&ctx.analysis.namespace)));
-            let mut reactive_names = Vec::new();
-            for (name, _) in &ctx.analysis.state {
-                reactive_names.push(name.clone());
-            }
-            for q in &ctx.analysis.live {
-                reactive_names.push(q.field.clone());
-            }
-            for m in &ctx.analysis.mutations {
-                reactive_names.push(m.field.clone());
-            }
-            reactive_names.extend(ctx.analysis.dynamic.iter().cloned());
+            let reactive_names: Vec<String> = (ctx.analysis.reactive_fields().chain(&ctx.analysis.dynamic))
+                .cloned()
+                .collect();
             let mut template_reactive = Vec::new();
             for name in reactive_names {
                 if let Resolved::Local(l) = self.resolve(&name, Span::NONE)? {
@@ -408,7 +391,6 @@ impl Compiler<'_, '_> {
                         "htmlFor" => "for".to_string(),
                         other => other.to_string(),
                     };
-                    let _ = span;
                     extra.push(format!(
                         "{} => {}",
                         php_str(&format!("data-wp-bind--{attribute}")),
@@ -425,16 +407,7 @@ impl Compiler<'_, '_> {
     pub(super) fn client_root_context(&mut self) -> Result<String> {
         let used = self.client_mut().analysis.prune_unused_derived();
         let ctx = self.client();
-        let mut fields = Vec::new();
-        for (name, _) in &ctx.analysis.state {
-            fields.push(name.clone());
-        }
-        for q in &ctx.analysis.live {
-            fields.push(q.field.clone());
-        }
-        for m in &ctx.analysis.mutations {
-            fields.push(m.field.clone());
-        }
+        let mut fields: Vec<String> = ctx.analysis.reactive_fields().cloned().collect();
         let mut server_props = Vec::new();
         for name in &ctx.analysis.props {
             if fields.contains(name) {
@@ -832,8 +805,7 @@ impl Compiler<'_, '_> {
                     let php_test = if inner {
                         "false".to_string()
                     } else {
-                        let v = self.expr(test)?;
-                        let v = self.finish_value(v, test.span)?;
+                        let v = self.value(test)?;
                         let t = self.truthy(&v);
                         if negate { format!("!({t})") } else { t }
                     };
@@ -984,8 +956,7 @@ impl Compiler<'_, '_> {
                 php_str(op)
             ),
             (op, Some(id_expr)) => {
-                let id_v = self.expr(id_expr)?;
-                let id_v = self.finish_value(id_v, id_expr.span)?;
+                let id_v = self.value(id_expr)?;
                 format!(
                     "\\SpacePress\\Islands::live({}, {}, {on}, {}, {})",
                     php_str(kind),
@@ -1001,27 +972,28 @@ impl Compiler<'_, '_> {
             "paginate" => Ty::union([types::query_page(row), Ty::Undefined]),
             _ => Ty::union([Ty::Array(Box::new(row)), Ty::Undefined]),
         };
-        let mut error = IndexMap::new();
-        error.insert("code".to_string(), (Ty::Str, false));
-        error.insert("message".to_string(), (Ty::Str, false));
-        let mut state = IndexMap::new();
-        state.insert("data".to_string(), (data_ty, false));
-        state.insert("error".to_string(), (Ty::union([Ty::Obj(error), Ty::Undefined]), false));
-        state.insert("loading".to_string(), (Ty::Bool, false));
-        Ok(Out::atom(php_call, Ty::Obj(state)))
+        let state = types::obj(&[
+            ("data", data_ty),
+            ("error", Ty::union([action_error(), Ty::Undefined])),
+            ("loading", Ty::Bool),
+        ]);
+        Ok(Out::atom(php_call, state))
     }
 
     /// A `useMutation` field's initial state on first server render: `{ pending: false, error: undefined }`.
     pub(super) fn client_mutation_seed(&mut self) -> Result<Out> {
-        let mut error = IndexMap::new();
-        error.insert("code".to_string(), (Ty::Str, false));
-        error.insert("message".to_string(), (Ty::Str, false));
-        let mut state = IndexMap::new();
-        state.insert("pending".to_string(), (Ty::Bool, false));
-        state.insert("error".to_string(), (Ty::union([Ty::Obj(error), Ty::Undefined]), false));
+        let state = types::obj(&[
+            ("pending", Ty::Bool),
+            ("error", Ty::union([action_error(), Ty::Undefined])),
+        ]);
         Ok(Out::atom(
             "(new \\SpacePress\\JsObject(['pending' => false, 'error' => \\SpacePress\\JsUndefined::Value]))",
-            Ty::Obj(state),
+            state,
         ))
     }
+}
+
+/// The `{ code, message }` error a failed action, live read or mutation reports.
+pub(super) fn action_error() -> Ty {
+    types::obj(&[("code", Ty::Str), ("message", Ty::Str)])
 }

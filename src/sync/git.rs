@@ -4,22 +4,26 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// `git -C dir`.
+pub(super) fn git_in(dir: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.arg("-C").arg(dir);
+    git
+}
+
 /// Commit `paths` (absolute, inside `project`). Ok(false) when there was nothing to commit or the
 /// project isn't in a git repository.
 pub fn commit(project: &Path, paths: &[PathBuf], message: &str) -> Result<bool, String> {
-    let inside = Command::new("git")
-        .arg("-C")
-        .arg(project)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .output();
+    let inside = git_in(project).args(["rev-parse", "--is-inside-work-tree"]).output();
+    if !inside.is_ok_and(|o| o.status.success()) {
+        return Ok(false);
+    }
     // Conflict files are the user's working files under the ignored .sp/; only the bases are committed.
-    let conflicts = project.join(".sp/conflicts");
+    let conflicts = project.join(super::CONFLICTS);
     let paths: Vec<PathBuf> = paths.iter().filter(|p| !p.starts_with(&conflicts)).cloned().collect();
     // A path that's gone and was never tracked (written and moved within the run) isn't a change.
     let tracked = |p: &PathBuf| {
-        Command::new("git")
-            .arg("-C")
-            .arg(project)
+        git_in(project)
             .args(["ls-files", "--error-unmatch", "--"])
             .arg(p)
             .output()
@@ -27,13 +31,11 @@ pub fn commit(project: &Path, paths: &[PathBuf], message: &str) -> Result<bool, 
     };
     let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists() || tracked(p)).collect();
     let paths = paths.as_slice();
-    if !inside.is_ok_and(|o| o.status.success()) || paths.is_empty() {
+    if paths.is_empty() {
         return Ok(false);
     }
     let git = |args: &[&str], paths: &[PathBuf]| {
-        Command::new("git")
-            .arg("-C")
-            .arg(project)
+        git_in(project)
             .args(args)
             .arg("--")
             .args(paths)
@@ -43,7 +45,7 @@ pub fn commit(project: &Path, paths: &[PathBuf], message: &str) -> Result<bool, 
     // `-A` stages deletions and renames too. The base lives under `.sp/`, which an ignore file of the
     // repository around the project (`.sp/` at its root, say) may hide whatever the project's own
     // `.gitignore` re-includes: it is the one path added with `-f`, as `--pr` adds it.
-    let base = project.join(".sp/sync-base.json");
+    let base = project.join(super::BASE_FILE);
     let (forced, plain): (Vec<PathBuf>, Vec<PathBuf>) = paths.iter().cloned().partition(|p| *p == base);
     for (args, paths) in [(&["add", "-A"][..], &plain), (&["add", "-A", "-f"][..], &forced)] {
         if paths.is_empty() {

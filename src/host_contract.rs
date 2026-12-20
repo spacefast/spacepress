@@ -34,14 +34,21 @@ pub const RESERVED_PATHS: &[(&str, &str)] = &[
 pub const API_PREFIX: &str = "/wp-json/spacepress/v1";
 pub const ACTION_PREFIX: &str = "/wp-json/spacepress/v1/actions/";
 
+/// The WordPress action fired with each change notice.
+const REALTIME_ACTION: &str = "sp_realtime_changes";
+/// The PHP interface a host's publisher implements.
+const REALTIME_PUBLISHER: &str = "SpacePress\\Realtime\\Publisher";
+/// The page-wide client registry on `globalThis`.
+const REALTIME_REGISTRY: &str = "__spRealtime";
+
 /// Live updates: what a host's transport and publisher deal in.
 pub const LIVE_UPDATES: &[(&str, &str)] = &[
     (
-        "sp_realtime_changes",
+        REALTIME_ACTION,
         "WordPress action fired once per committed transaction with its change notice `{id, at, changes: [{collection, ops, ids}]}`",
     ),
     (
-        "SpacePress\\Realtime\\Publisher",
+        REALTIME_PUBLISHER,
         "PHP interface a host implements to send each notice to its realtime transport (`SpacePress\\Realtime\\Module::publish`)",
     ),
     (
@@ -49,7 +56,7 @@ pub const LIVE_UPDATES: &[(&str, &str)] = &[
         "the notice with the ids of collections not every visitor can list set to null, for a room every visitor shares",
     ),
     (
-        "__spRealtime",
+        REALTIME_REGISTRY,
         "the page-wide registry on `globalThis` that every generated client on a page shares; a host script calls `registerRealtimeTransport` from the client to set it",
     ),
 ];
@@ -242,17 +249,20 @@ pub const TABLE_PREFIX: &str = "SpacePress puts every table under WordPress's `$
 /// longer table name is the app's choice and is refused at deploy by MySQL's 64-character limit.
 pub const MAX_SUFFIX: usize = 29;
 
+/// The longest `$wpdb->prefix` a host may set: MySQL's 64-character name limit less [`MAX_SUFFIX`].
+pub const MAX_TABLE_PREFIX: usize = 64 - MAX_SUFFIX;
+
 /// The `host` object of the hosted manifest.
 pub fn manifest_host() -> Value {
     json!({
         "reservedPaths": RESERVED_PATHS.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
         "apiPrefix": API_PREFIX,
         "actionPrefix": ACTION_PREFIX,
-        "liveUpdates": {"action": "sp_realtime_changes", "publisher": "SpacePress\\Realtime\\Publisher", "registry": "__spRealtime"},
+        "liveUpdates": {"action": REALTIME_ACTION, "publisher": REALTIME_PUBLISHER, "registry": REALTIME_REGISTRY},
         "hooks": HOOKS.iter().map(|(name, _, _)| *name).collect::<Vec<_>>(),
         "mount": "SpacePress\\Loader\\Loader::load",
         "jobsCommand": "wp spacepress jobs tick",
-        "maxTablePrefix": 64 - MAX_SUFFIX,
+        "maxTablePrefix": MAX_TABLE_PREFIX,
     })
 }
 
@@ -284,7 +294,7 @@ pub fn render_doc() -> String {
     out.push_str(&format!("### Frontend ownership\n\n{OWNS_FRONTEND}\n\n"));
     out.push_str(&format!("### Sealed mode\n\n{SEALED}\n\n"));
     out.push_str(&format!("### Prebuilt pages\n\n{PREBUILT}\n\n"));
-    out.push_str(&format!("### Table prefix\n\n{TABLE_PREFIX} The longest name SpacePress adds after it is {MAX_SUFFIX} characters, so a prefix may be at most {} characters.\n\n", 64 - MAX_SUFFIX));
+    out.push_str(&format!("### Table prefix\n\n{TABLE_PREFIX} The longest name SpacePress adds after it is {MAX_SUFFIX} characters, so a prefix may be at most {MAX_TABLE_PREFIX} characters.\n\n"));
     out.push_str("### Manifest `host` object\n\nFor a build with `store()`, both the hosted manifest's `maxTablePrefix` and\n`host.maxTablePrefix` are **20**, because Woo's longest table suffix is 44 characters.\nThe loader's early commerce policy enforces this before Woo initializes. Other builds use\nthe ordinary 35-character limit shown below.\n\n```json\n");
     out.push_str(&serde_json::to_string_pretty(&manifest_host()).unwrap());
     out.push_str("\n```\n");

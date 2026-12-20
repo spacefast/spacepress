@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, FileTimes};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -50,9 +50,7 @@ impl PngCache<'_> {
         height: u32,
         fonts: impl FnOnce() -> &'f Fonts,
     ) -> Result<PngResponse> {
-        if !(16..=2048).contains(&width) || !(16..=2048).contains(&height) {
-            return Err("image dimensions must be between 16 and 2048".into());
-        }
+        super::check_dimensions(width, height)?;
         let cache = self.root.filter(|_| !self.revision.is_empty()).map(|root| {
             let key = node_key(self.revision, node, width, height);
             root.join(&key[..2]).join(format!("{key}.png"))
@@ -96,9 +94,8 @@ pub fn valid_png(bytes: &[u8]) -> bool {
 
 fn read_cache_entry(path: &Path) -> Option<Vec<u8>> {
     let file = File::open(path).ok()?;
-    let mut bytes = Vec::new();
-    (&file).take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > MAX_BYTES || !valid_png(&bytes) {
+    let bytes = super::read_capped(&file, MAX_BYTES).ok()??;
+    if !valid_png(&bytes) {
         return None;
     }
     // Eviction is oldest-mtime-first.

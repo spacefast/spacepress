@@ -99,23 +99,15 @@ fn walk_statements(
                         let layer = prelude.layer.as_ref().map(|l| match l {
                             ast::ImportPreludeLayer::Empty(_) => String::new(),
                             ast::ImportPreludeLayer::WithName(f) => {
-                                let raw = &text[f.span.start as usize..f.span.end as usize];
-                                raw.strip_prefix("layer(")
-                                    .or_else(|| raw.strip_prefix("LAYER("))
-                                    .and_then(|s| s.strip_suffix(')'))
-                                    .unwrap_or(raw)
-                                    .trim()
-                                    .to_string()
+                                call_body(&text[f.span.start as usize..f.span.end as usize], "layer(", "LAYER(")
                             }
                         });
                         let supports = prelude.supports.as_ref().map(|s| {
-                            let raw = &text[s.span.start as usize..s.span.end as usize];
-                            raw.strip_prefix("supports(")
-                                .or_else(|| raw.strip_prefix("SUPPORTS("))
-                                .and_then(|r| r.strip_suffix(')'))
-                                .unwrap_or(raw)
-                                .trim()
-                                .to_string()
+                            call_body(
+                                &text[s.span.start as usize..s.span.end as usize],
+                                "supports(",
+                                "SUPPORTS(",
+                            )
                         });
                         let media = prelude
                             .media
@@ -315,30 +307,42 @@ fn record_url(u: &ast::Url<'_>, font_face: Option<usize>, out: &mut Scanned) {
     }
 }
 
+/// The body of a `name(...)` prelude (`layer(base)` → `base`), trimmed; `raw` itself when it isn't one.
+fn call_body(raw: &str, lower: &str, upper: &str) -> String {
+    raw.strip_prefix(lower)
+        .or_else(|| raw.strip_prefix(upper))
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(raw)
+        .trim()
+        .to_string()
+}
+
 /// `text` with each scanned class renamed by `name`.
 pub fn rename(text: &str, scanned: &Scanned, name: impl Fn(&str) -> String) -> String {
-    let mut out = String::with_capacity(text.len() + scanned.classes.len() * 8);
-    let mut at = 0;
-    for (start, end, class) in &scanned.classes {
-        out.push_str(&text[at..*start]);
-        out.push_str(&name(class));
-        at = *end;
-    }
-    out.push_str(&text[at..]);
-    out
+    splice(
+        text,
+        scanned
+            .classes
+            .iter()
+            .map(|(start, end, class)| (*start, *end, name(class))),
+    )
 }
 
 /// Splices non-overlapping `(start, end, replacement)` byte edits (in ascending order) into `text`.
 pub fn rewrite_ranges(text: &str, replacements: &[(usize, usize, String)]) -> String {
-    if replacements.is_empty() {
-        return text.to_string();
-    }
+    splice(
+        text,
+        replacements.iter().map(|(start, end, r)| (*start, *end, r.as_str())),
+    )
+}
+
+fn splice<S: AsRef<str>>(text: &str, edits: impl IntoIterator<Item = (usize, usize, S)>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    for (start, end, replacement) in replacements {
-        out.push_str(&text[at..*start]);
-        out.push_str(replacement);
-        at = *end;
+    for (start, end, replacement) in edits {
+        out.push_str(&text[at..start]);
+        out.push_str(replacement.as_ref());
+        at = end;
     }
     out.push_str(&text[at..]);
     out
@@ -370,6 +374,15 @@ pub fn minify(text: &str) -> String {
             _ => false,
         }
     };
+    // Before a string or `url(`: keep a pending space unless the previous byte makes it redundant.
+    let flush_space_before_token = |out: &mut Vec<u8>, pending_space: &mut bool, in_calc: bool| {
+        if std::mem::take(pending_space)
+            && let Some(prev) = out.last().copied()
+            && !trim_space_after(prev, in_calc)
+        {
+            out.push(b' ');
+        }
+    };
 
     while i < b.len() {
         let c = b[i];
@@ -380,14 +393,7 @@ pub fn minify(text: &str) -> String {
         }
         // Preserve strings verbatim.
         if c == b'"' || c == b'\'' {
-            if pending_space {
-                if let Some(prev) = out.last().copied()
-                    && !trim_space_after(prev, !calc_depths.is_empty())
-                {
-                    out.push(b' ');
-                }
-                pending_space = false;
-            }
+            flush_space_before_token(&mut out, &mut pending_space, !calc_depths.is_empty());
             let end = string_end(b, i);
             out.extend_from_slice(&b[i..end]);
             i = end;
@@ -398,14 +404,7 @@ pub fn minify(text: &str) -> String {
             && b.get(i..i + 4).is_some_and(|s| s.eq_ignore_ascii_case(b"url("))
             && (i == 0 || !is_ident_char(b[i - 1]))
         {
-            if pending_space {
-                if let Some(prev) = out.last().copied()
-                    && !trim_space_after(prev, !calc_depths.is_empty())
-                {
-                    out.push(b' ');
-                }
-                pending_space = false;
-            }
+            flush_space_before_token(&mut out, &mut pending_space, !calc_depths.is_empty());
             let (end, body) = raw_url_body(text, i + 4);
             out.extend_from_slice(b"url(");
             out.extend_from_slice(body.trim().as_bytes());

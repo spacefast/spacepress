@@ -261,10 +261,7 @@ fn placeholder(name: &str, pattern: &str, kind: &UrlKind<'_>) -> Result<(), Inva
         Some((field, rest)) => (field, Some(rest)),
         None => (name, None),
     };
-    let valid = |s: &str| {
-        s.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    };
+    let valid = crate::extract::valid_ident;
     if !valid(field) || through.is_some_and(|t| !valid(t)) {
         return Err(invalid(
             format!("`:{name}` in \"{pattern}\" isn't a placeholder"),

@@ -28,9 +28,14 @@ pub mod uid;
 pub mod yaml_out;
 
 #[cfg(feature = "cli")]
-use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 #[cfg(feature = "cli")]
 use std::path::{Path, PathBuf};
+
+/// The sync bases (`base.rs`), relative to the project.
+pub const BASE_FILE: &str = ".sp/sync-base.json";
+/// The folder conflict files are written to, relative to the project.
+pub const CONFLICTS: &str = ".sp/conflicts";
 
 /// A push waiting for a reference to land.
 #[cfg(feature = "cli")]
@@ -54,6 +59,8 @@ pub struct Deferred {
 pub struct Report {
     project: PathBuf,
     pub written: Vec<PathBuf>,
+    /// `written`, for its dedup.
+    seen: HashSet<PathBuf>,
     pub applied: usize,
     pub conflicts: Vec<String>,
     pub pending: Vec<String>,
@@ -74,6 +81,7 @@ impl Report {
         Report {
             project: project.to_path_buf(),
             written: Vec::new(),
+            seen: HashSet::new(),
             applied: 0,
             conflicts: Vec::new(),
             pending: Vec::new(),
@@ -95,7 +103,7 @@ impl Report {
     }
 
     pub fn written(&mut self, path: &Path) {
-        if !self.written.iter().any(|p| p == path) {
+        if self.seen.insert(path.to_path_buf()) {
             self.written.push(path.to_path_buf());
         }
     }
@@ -140,13 +148,12 @@ impl Report {
 pub fn uid_mint() -> String {
     let mut seed = [0u8; 16];
     getrandom(&mut seed);
-    let hash = Sha256::digest(seed);
-    let hex = crate::hex(hash);
+    let hex = crate::sha256_hex(seed);
     format!("zr_{}", &hex[..20])
 }
 
 #[cfg(feature = "cli")]
-fn getrandom(buf: &mut [u8]) {
+fn getrandom(buf: &mut [u8; 16]) {
     use std::io::Read;
     if std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(buf))
@@ -161,10 +168,8 @@ fn getrandom(buf: &mut [u8]) {
         std::process::id(),
         buf.as_ptr()
     );
-    let hash = Sha256::digest(entropy.as_bytes());
-    for (b, h) in buf.iter_mut().zip(hash.iter()) {
-        *b = *h;
-    }
+    use sha2::{Digest, Sha256};
+    buf.copy_from_slice(&Sha256::digest(entropy.as_bytes())[..16]);
 }
 
 /// Write through a temporary file in the same directory and rename it into place.
@@ -173,6 +178,25 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("a file needs a directory")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::io::Write::write_all(&mut tmp, bytes).map_err(|e| e.to_string())?;
+    tmp.persist(path)
+        .map_err(|e| format!("{}: {}", path.display(), e.error))?;
+    Ok(())
+}
+
+/// [`write_atomic`] for a file that holds a secret: owner-only (0600 on Unix) before any byte is
+/// written. The directory must exist.
+#[cfg(feature = "cli")]
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path.parent().ok_or("a file needs a directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
     std::io::Write::write_all(&mut tmp, bytes).map_err(|e| e.to_string())?;
     tmp.persist(path)
         .map_err(|e| format!("{}: {}", path.display(), e.error))?;

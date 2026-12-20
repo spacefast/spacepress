@@ -16,30 +16,35 @@ pub(crate) const SLUG: &str = "spacepress";
 /// The plugin files by content, with this compiler's version and pins: the same plugin
 /// has the same hash wherever it is written.
 pub(crate) fn hash() -> std::io::Result<String> {
+    Ok(hash_of(crate::emit::runtime_dir_files("spacepress-plugin")?))
+}
+
+/// [`hash`] over the plugin's runtime files as `runtime_dir_files` lists them.
+fn hash_of(mut files: Vec<(String, Vec<u8>)>) -> String {
     use sha2::Digest as _;
     let mut hash = sha2::Sha256::new();
-    let mut files = crate::emit::runtime_dir_files("spacepress-plugin")?;
     files.sort();
-    for (path, bytes) in files {
+    for (path, bytes) in &files {
         hash.update(path.as_bytes());
         hash.update([0]);
         hash.update((bytes.len() as u64).to_be_bytes());
-        hash.update(&bytes);
+        hash.update(bytes);
     }
     hash.update(env!("CARGO_PKG_VERSION").as_bytes());
     hash.update(platform::requirements().to_string().as_bytes());
-    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    crate::hex(hash.finalize())
 }
 
 /// The plugin's files, as (path below the plugins directory, bytes).
 pub(crate) fn files() -> std::io::Result<Vec<(String, Vec<u8>)>> {
+    let runtime = crate::emit::runtime_dir_files("spacepress-plugin")?;
     let vars = [
         ("spVersion", env!("CARGO_PKG_VERSION").to_string()),
         ("wpVersion", platform::WORDPRESS.to_string()),
         ("phpVersion", platform::PHP.to_string()),
-        ("pluginHash", hash()?),
+        ("pluginHash", hash_of(runtime.clone())),
     ];
-    let mut files: Vec<(String, Vec<u8>)> = crate::emit::runtime_dir_files("spacepress-plugin")?
+    let mut files: Vec<(String, Vec<u8>)> = runtime
         .into_iter()
         .map(|(rest, bytes)| {
             let bytes = if matches!(rest.as_str(), "spacepress.php" | "readme.txt") {
@@ -52,15 +57,12 @@ pub(crate) fn files() -> std::io::Result<Vec<(String, Vec<u8>)>> {
         .collect();
     files.push((
         format!("{SLUG}/requirements.json"),
-        (serde_json::to_string_pretty(&platform::requirements()).expect("JSON") + "\n").into_bytes(),
+        super::pretty_json(&platform::requirements()).into_bytes(),
     ));
-    let license = crate::emit::runtime_file("SpacePress/LICENSE")?.ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "missing runtime asset: SpacePress/LICENSE",
-        )
-    })?;
-    files.push((format!("{SLUG}/LICENSE"), license));
+    files.push((
+        format!("{SLUG}/LICENSE"),
+        crate::emit::require_runtime_file("SpacePress/LICENSE")?,
+    ));
     files.sort();
     Ok(files)
 }
@@ -71,31 +73,6 @@ pub(crate) fn archive() -> std::io::Result<Vec<u8>> {
     zip(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())), true)
 }
 
-/// Seconds since the Unix epoch as a UTC date and time (Howard Hinnant's civil-from-days).
-fn civil(seconds: u64) -> (i64, u8, u8, u8, u8, u8) {
-    let (days, rest) = ((seconds / 86_400) as i64, seconds % 86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    (
-        year_of_era + era * 400 + i64::from(month <= 2),
-        month as u8,
-        day as u8,
-        (rest / 3_600) as u8,
-        (rest % 3_600 / 60) as u8,
-        (rest % 60) as u8,
-    )
-}
-
 /// Now, as a ZIP timestamp (UTC). The plugin's files are replaced in place on a site, and PHP's
 /// opcode cache keeps a file whose modification time did not change, so they can't all carry the
 /// format's default of 1980-01-01.
@@ -104,8 +81,16 @@ fn now() -> Option<zip::DateTime> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs();
-    let (year, month, day, hour, minute, second) = civil(seconds);
-    zip::DateTime::from_date_and_time(u16::try_from(year).ok()?, month, day, hour, minute, second).ok()
+    let (year, month, day, hour, minute, second) = crate::num::civil_from_epoch(seconds);
+    zip::DateTime::from_date_and_time(
+        u16::try_from(year).ok()?,
+        month as u8,
+        day as u8,
+        hour as u8,
+        minute as u8,
+        second as u8,
+    )
+    .ok()
 }
 
 /// A ZIP of `files` (paths with `/`). `stamped` gives every entry the current time; without it they
@@ -211,7 +196,7 @@ mod tests {
             let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
             archive.by_index(0).unwrap().last_modified().map(|t| t.year())
         };
-        let this_year = civil(
+        let this_year = crate::num::civil_from_epoch(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -231,15 +216,5 @@ mod tests {
             zip([("a.txt", b"a".as_slice())], false).unwrap(),
             zip([("a.txt", b"a".as_slice())], false).unwrap()
         );
-    }
-
-    #[test]
-    fn seconds_become_calendar_dates() {
-        assert_eq!(civil(0), (1970, 1, 1, 0, 0, 0));
-        assert_eq!(civil(951_782_399), (2000, 2, 28, 23, 59, 59));
-        assert_eq!(civil(951_782_400), (2000, 2, 29, 0, 0, 0));
-        assert_eq!(civil(1_709_251_199), (2024, 2, 29, 23, 59, 59));
-        assert_eq!(civil(1_709_251_200), (2024, 3, 1, 0, 0, 0));
-        assert_eq!(civil(4_102_444_800), (2100, 1, 1, 0, 0, 0));
     }
 }

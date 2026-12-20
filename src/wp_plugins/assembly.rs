@@ -186,9 +186,8 @@ impl Prepared {
                     )));
                 }
             }
-            if std::fs::symlink_metadata(&dest).is_ok() {
+            if let Ok(meta) = std::fs::symlink_metadata(&dest) {
                 let previous = self.previous.get(&tree.dependency.slug);
-                let meta = std::fs::symlink_metadata(&dest)?;
                 if !meta.is_dir()
                     || previous
                         .is_none_or(|p| archive::tree_digest(&dest).ok().as_deref() != Some(p.tree_sha256.as_str()))

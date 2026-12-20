@@ -42,6 +42,21 @@ fn from_cached<T: Clone>(res: &CachedResult<T>) -> io::Result<T> {
     res.clone().map_err(|(kind, msg)| io::Error::new(kind, msg))
 }
 
+/// `path`'s entry in `map`, fetched once.
+fn cached<T: Clone>(
+    map: &RefCell<HashMap<PathBuf, CachedResult<T>>>,
+    path: &Path,
+    fetch: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    if let Some(cached) = map.borrow().get(path) {
+        return from_cached(cached);
+    }
+    let cached = to_cached(fetch());
+    let res = from_cached(&cached);
+    map.borrow_mut().insert(path.to_path_buf(), cached);
+    res
+}
+
 fn call<T: DeserializeOwned>(
     path: &Path,
     operation: unsafe extern "C" fn(*const u8, usize) -> *mut u8,
@@ -94,35 +109,18 @@ impl Fs for Host {
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
     }
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        if let Some(cached) = self.read.borrow().get(path) {
-            return from_cached(cached);
-        }
-        let fetched = call::<String>(path, read_file_bytes).and_then(|encoded| {
-            crate::assets::base64_decode(&encoded)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "host file response is not base64"))
-        });
-        let cached = to_cached(fetched);
-        let res = from_cached(&cached);
-        self.read.borrow_mut().insert(path.to_path_buf(), cached);
-        res
+        cached(&self.read, path, || {
+            call::<String>(path, read_file_bytes).and_then(|encoded| {
+                crate::assets::base64_decode(&encoded)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "host file response is not base64"))
+            })
+        })
     }
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        if let Some(cached) = self.canonicalize.borrow().get(path) {
-            return from_cached(cached);
-        }
-        let cached = to_cached(call(path, canonicalize));
-        let res = from_cached(&cached);
-        self.canonicalize.borrow_mut().insert(path.to_path_buf(), cached);
-        res
+        cached(&self.canonicalize, path, || call(path, canonicalize))
     }
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        if let Some(cached) = self.read_dir.borrow().get(path) {
-            return from_cached(cached);
-        }
-        let cached = to_cached(call(path, read_dir));
-        let res = from_cached(&cached);
-        self.read_dir.borrow_mut().insert(path.to_path_buf(), cached);
-        res
+        cached(&self.read_dir, path, || call(path, read_dir))
     }
     fn is_file(&self, path: &Path) -> bool {
         self.stat_cached(path).is_some_and(|s| s.file)

@@ -7,9 +7,8 @@
 //! UI, hooks, actions, jobs and pages are left out: two builds with the same `storage.json` read
 //! and write the same stored values the same way.
 //!
-//! Object keys are sorted (serde_json's `Value` map is ordered by insertion, so this module sorts
-//! them itself); lists whose order means something (choices, an index's columns) keep it. The
-//! deployment design compares two of these to decide whether a rollback crosses a storage change.
+//! Object keys are sorted; lists whose order means something (choices, an index's columns) keep it.
+//! The deployment design compares two of these to decide whether a rollback crosses a storage change.
 
 use crate::schema::{ColType, Collection, Column, DefaultKind, Schema};
 use indexmap::IndexMap;
@@ -18,9 +17,19 @@ use serde_json::{Map, Value as Json, json};
 pub const FORMAT: &str = "spacepress.storage.v1";
 pub const FILE: &str = "storage.json";
 
+/// The postmeta key holding a post-backed row's uid.
+pub(crate) const UID_META_KEY: &str = "_sp_uid";
+
+/// The meta key an ordinary post or user field is stored under.
+pub(crate) fn meta_key(name: &str) -> String {
+    format!("sp_{name}")
+}
+
 /// The canonical bytes: sorted keys, no whitespace, a trailing newline.
 pub fn bytes(schema: &Schema) -> Vec<u8> {
-    let mut out = serde_json::to_vec(&sorted(describe(schema))).expect("storage serializes");
+    let mut value = describe(schema);
+    value.sort_all_objects();
+    let mut out = serde_json::to_vec(&value).expect("storage serializes");
     out.push(b'\n');
     out
 }
@@ -30,9 +39,10 @@ pub fn describe(schema: &Schema) -> Json {
     // so indexes the compiler infers from queries (`<field>_queried`) are not storage. They follow the
     // code, like the page read index, and code that changes only its queries stores the same.
     let snapshot = crate::migrate::snapshot(schema);
+    let report = crate::migrate::index_report(&snapshot);
     let mut kinds = Map::new();
     for c in schema.collections.values() {
-        kinds.insert(c.table.clone(), kind(c, &snapshot));
+        kinds.insert(c.table.clone(), kind(c, &report));
     }
     let mut globals = Map::new();
     for g in schema.globals.values() {
@@ -53,14 +63,14 @@ pub fn describe(schema: &Schema) -> Json {
             (
                 key.clone(),
                 json!({ "table": format!("sp__join_{key}"), "owner": def["join"]["owner"], "target": def["join"]["target"],
-                    "columns": ["owner_id", "target_id", "position"], "indexes": indexes(key, &snapshot) }),
+                    "columns": ["owner_id", "target_id", "position"], "indexes": indexes(key, &report) }),
             )
         })
         .collect::<Map<_, _>>();
     json!({ "format": FORMAT, "kinds": kinds, "globals": globals, "joins": joins })
 }
 
-fn kind(c: &Collection, snapshot: &Json) -> Json {
+fn kind(c: &Collection, report: &Json) -> Json {
     if let Some(resource) = &c.commerce {
         let fields = c
             .columns
@@ -97,7 +107,7 @@ fn kind(c: &Collection, snapshot: &Json) -> Json {
             out["table"] = table.into();
             out["adopted"] = c.existing_table.is_some().into();
             out["localized"] = c.localized.into();
-            out["indexes"] = indexes(&c.table, snapshot);
+            out["indexes"] = indexes(&c.table, report);
         }
         _ => {}
     }
@@ -106,16 +116,14 @@ fn kind(c: &Collection, snapshot: &Json) -> Json {
 
 /// Where one top-level field's value lives.
 fn at(c: &Collection, place: &str, table: &str, name: &str, col: &Column) -> Json {
+    if col.ty == ColType::RefList && place != "users" {
+        return json!({ "join": col.references.as_ref().and_then(|r| r.join.clone()) });
+    }
     match place {
-        "table" if col.ty == ColType::RefList => {
-            json!({ "join": col.references.as_ref().and_then(|r| r.join.clone()) })
-        }
         "table" => json!({ "table": table, "column": col.physical_name() }),
         "posts" => {
             let core = |field: &str| json!({ "post": field });
-            if col.ty == ColType::RefList {
-                json!({ "join": col.references.as_ref().and_then(|r| r.join.clone()) })
-            } else if col.primary_key {
+            if col.primary_key {
                 core("ID")
             } else if c.title.as_deref() == Some(name) {
                 core("post_title")
@@ -134,11 +142,11 @@ fn at(c: &Collection, place: &str, table: &str, name: &str, col: &Column) -> Jso
             } else if col.system && name == "publishedAt" {
                 core("post_date_gmt")
             } else if col.system && name == "uid" {
-                json!({ "meta": "_sp_uid" })
+                json!({ "meta": UID_META_KEY })
             } else if col.system && matches!(name, "locale" | "translationGroup") {
                 json!({ "polylang": name })
             } else {
-                json!({ "meta": format!("sp_{name}") })
+                json!({ "meta": meta_key(name) })
             }
         }
         _ => {
@@ -158,7 +166,7 @@ fn at(c: &Collection, place: &str, table: &str, name: &str, col: &Column) -> Jso
             } else if name == "suspendedAt" {
                 json!({ "identity": "status" })
             } else {
-                json!({ "meta": format!("sp_{name}") })
+                json!({ "meta": meta_key(name) })
             }
         }
     }
@@ -230,9 +238,9 @@ fn sub(fields: &IndexMap<String, Column>) -> Json {
         .into()
 }
 
-/// A SQL table's indexes and foreign keys, as the migrations create them.
-fn indexes(key: &str, snapshot: &Json) -> Json {
-    let report = crate::migrate::index_report(snapshot);
+/// A SQL table's indexes and foreign keys, as the migrations create them, from the snapshot's
+/// [`crate::migrate::index_report`].
+fn indexes(key: &str, report: &Json) -> Json {
     Json::Array(
         report
             .as_array()
@@ -242,17 +250,4 @@ fn indexes(key: &str, snapshot: &Json) -> Json {
             .map(|ix| json!({ "name": ix["name"], "unique": ix["unique"], "columns": ix["columns"] }))
             .collect(),
     )
-}
-
-/// Every object's keys sorted, at every depth; arrays keep their order.
-fn sorted(value: Json) -> Json {
-    match value {
-        Json::Object(map) => {
-            let mut entries: Vec<_> = map.into_iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            Json::Object(entries.into_iter().map(|(k, v)| (k, sorted(v))).collect())
-        }
-        Json::Array(items) => Json::Array(items.into_iter().map(sorted).collect()),
-        other => other,
-    }
 }

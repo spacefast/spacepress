@@ -21,22 +21,28 @@ pub(super) fn find(name: &str) -> Option<(&'static str, &'static str)> {
     DOCS.entries().iter().copied().find(|(doc, _)| *doc == path)
 }
 
+/// A Markdown file's front matter (between the `---` lines it starts with) and the text after it.
+pub(in crate::commands) fn front_matter(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix("---\n")?;
+    let end = rest.find("\n---\n")?;
+    Some((&rest[..end], &rest[end + 5..]))
+}
+
+/// The value of `key:` in front matter, unquoted.
+pub(in crate::commands) fn front_value<'a>(front: &'a str, key: &str) -> Option<&'a str> {
+    front
+        .lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
+        .map(|v| v.trim().trim_matches('"'))
+}
+
 /// A page without its front matter, and the front matter's `title` and `description`.
 fn parts(text: &'static str) -> (&'static str, Option<&'static str>, Option<&'static str>) {
-    let Some(rest) = text.strip_prefix("---\n") else {
+    let Some((front, body)) = front_matter(text) else {
         return (text, None, None);
     };
-    let Some(end) = rest.find("\n---\n") else {
-        return (text, None, None);
-    };
-    let value = |key: &str| {
-        rest[..end]
-            .lines()
-            .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
-            .map(|v| v.trim().trim_matches('"'))
-            .filter(|v| !v.is_empty())
-    };
-    (rest[end + 5..].trim_start(), value("title"), value("description"))
+    let value = |key: &str| front_value(front, key).filter(|v| !v.is_empty());
+    (body.trim_start(), value("title"), value("description"))
 }
 
 /// A heading line's level and text. Lines inside a code fence are never headings; the caller tracks that.
@@ -90,9 +96,17 @@ fn sections(body: &str) -> Vec<Section<'_>> {
 }
 
 fn title(path: &str, body: &str, front: Option<&str>) -> String {
+    match front {
+        Some(front) => front.to_string(),
+        None => title_in(path, None, &sections(body)),
+    }
+}
+
+/// [`title`], from the page's sections already split.
+fn title_in(path: &str, front: Option<&str>, sections: &[Section]) -> String {
     front
         .or_else(|| {
-            sections(body)
+            sections
                 .iter()
                 .find(|section| section.level == 1)
                 .map(|section| section.heading)
@@ -155,6 +169,48 @@ fn snippet(text: &str, terms: &[String]) -> String {
     )
 }
 
+/// A page as [`search`] reads it, split and tokenized once: the documentation is fixed for the
+/// life of the server.
+struct PageIndex {
+    path: &'static str,
+    title: String,
+    /// The words of the page's path and title.
+    words: Vec<String>,
+    sections: Vec<SectionIndex>,
+}
+
+struct SectionIndex {
+    heading: &'static str,
+    body: &'static str,
+    heading_words: Vec<String>,
+    body_words: Vec<String>,
+}
+
+static INDEX: std::sync::LazyLock<Vec<PageIndex>> = std::sync::LazyLock::new(|| {
+    DOCS.entries()
+        .iter()
+        .map(|(path, text)| {
+            let (body, front_title, _) = parts(text);
+            let sections = sections(body);
+            let title = title_in(path, front_title, &sections);
+            PageIndex {
+                path,
+                words: words(&format!("{path} {title}")),
+                title,
+                sections: sections
+                    .into_iter()
+                    .map(|section| SectionIndex {
+                        heading: section.heading,
+                        body: section.body,
+                        heading_words: words(section.heading),
+                        body_words: words(section.body),
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+});
+
 /// Sections ranked for `query` by which of its words they hold and where.
 pub(super) fn search(query: &str, limit: usize) -> Vec<Value> {
     let terms = {
@@ -167,15 +223,12 @@ pub(super) fn search(query: &str, limit: usize) -> Vec<Value> {
         return Vec::new();
     }
     let mut hits: Vec<(f64, Value)> = Vec::new();
-    for (path, text) in DOCS.entries() {
-        let (body, front_title, _) = parts(text);
-        let page_title = title(path, body, front_title);
-        let page_words = words(&format!("{path} {page_title}"));
-        for section in sections(body) {
-            let heading_words = words(section.heading);
+    for page in INDEX.iter() {
+        let (path, page_title, page_words) = (page.path, &page.title, &page.words);
+        for section in &page.sections {
+            let (heading_words, text_words) = (&section.heading_words, &section.body_words);
             // Whole words, so `access` does not match `accessors`; a plural or a possessive still
             // matches (`rules` for `rule`, `site's` for `site`).
-            let text_words = words(section.body);
             let same = |word: &String, term: &String| {
                 word == term
                     || word.strip_suffix('s').is_some_and(|stem| stem == term)
@@ -224,7 +277,7 @@ pub(super) fn read(name: &str, section: Option<&str>) -> Result<Value, String> {
         .filter(|s| (1..=3).contains(&s.level))
         .map(|s| s.heading)
         .collect();
-    let mut out = json!({ "path": path, "title": title(path, body, front_title), "sections": outline });
+    let mut out = json!({ "path": path, "title": title_in(path, front_title, &all), "sections": outline });
     if let Some(wanted) = section {
         let at = all
             .iter()

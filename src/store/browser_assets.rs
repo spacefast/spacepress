@@ -2,7 +2,6 @@
 //! because the app digest covers this inventory too. Only the host grants public access.
 use crate::assets;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +58,7 @@ impl BrowserAssets {
                 }
                 let public = dir == "public";
                 let Some(mime) = mime(file, public) else { continue };
-                let sha256 = crate::hex(Sha256::digest(bytes));
+                let sha256 = crate::sha256_hex(bytes);
                 // Imported files can share an alias across app builds. The extension and
                 // the stem alone cannot establish that a name belongs to these bytes.
                 let hashed = file.rsplit_once('.').and_then(|(stem, _)| stem.rsplit_once('-'));
@@ -76,7 +75,7 @@ impl BrowserAssets {
                 {
                     files.push(BrowserAsset {
                         path: format!("app/{path}.gz"),
-                        sha256: crate::hex(Sha256::digest(gzip)),
+                        sha256: crate::sha256_hex(gzip),
                         mime: "application/gzip".into(),
                         immutable: true,
                         alias: format!("{alias}.gz"),
@@ -110,7 +109,7 @@ impl BrowserAssets {
             if let Some(mime) = mime(path, false) {
                 files.push(BrowserAsset {
                     path: format!("runtime/{path}"),
-                    sha256: crate::hex(Sha256::digest(bytes)),
+                    sha256: crate::sha256_hex(bytes),
                     mime: mime.into(),
                     immutable: true,
                     alias: format!("r-{{runtime}}/{path}"),

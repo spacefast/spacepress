@@ -8,13 +8,18 @@
 //! a compact PHP array in `sp/app/functions.map.php`.
 
 use crate::diag::Span;
-use indexmap::IndexMap;
+use indexmap::IndexSet;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
 #[derive(Default)]
 pub(crate) struct SourceFileTable {
-    files: IndexMap<String, usize>,
+    files: IndexSet<String>,
+    /// Per registered diag file: its marker file id and line-start offsets, or `None` when the
+    /// file is outside the project root (or unregistered) and gets no markers. The compiler passes
+    /// one root for the whole run, so each file is resolved once.
+    lines: HashMap<u32, Option<(usize, Vec<usize>)>>,
 }
 
 impl SourceFileTable {
@@ -22,26 +27,24 @@ impl SourceFileTable {
         if span == Span::NONE {
             return String::new();
         }
-        let Some((file, line, _)) = crate::diag::position(span, root) else {
-            return String::new();
-        };
-        if Path::new(&file).is_absolute() {
-            return String::new();
-        }
-        let file = file.replace('\\', "/");
-        let id = match self.files.get(&file) {
-            Some(&id) => id,
-            None => {
-                let id = self.files.len();
-                self.files.insert(file, id);
-                id
+        let files = &mut self.files;
+        let entry = self.lines.entry(span.file).or_insert_with(|| {
+            let (file, starts) = crate::diag::line_index(span.file, root)?;
+            if Path::new(&file).is_absolute() {
+                return None;
             }
+            let (id, _) = files.insert_full(file.replace('\\', "/"));
+            Some((id, starts))
+        });
+        let Some((id, starts)) = entry else {
+            return String::new();
         };
+        let line = starts.partition_point(|&start| start <= span.start as usize);
         format!("{}// @sp:{id}:{line}\n", "\t".repeat(indent))
     }
 
     pub(crate) fn files(&self) -> Vec<String> {
-        self.files.keys().cloned().collect()
+        self.files.iter().cloned().collect()
     }
 }
 

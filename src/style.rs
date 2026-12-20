@@ -317,28 +317,22 @@ impl Config {
             for (role, value) in set {
                 mode.insert(role.clone(), value.clone());
             }
-            for role in [
-                "primary",
-                "secondary",
-                "accent",
-                "destructive",
-                "card",
-                "popover",
-                "muted",
+            for (role, on) in [
+                ("primary", "primary-foreground"),
+                ("secondary", "secondary-foreground"),
+                ("accent", "accent-foreground"),
+                ("destructive", "destructive-foreground"),
+                ("card", "card-foreground"),
+                ("popover", "popover-foreground"),
+                ("muted", "muted-foreground"),
+                ("background", "foreground"),
             ] {
-                let on = format!("{role}-foreground");
                 if set.contains_key(role)
-                    && !set.contains_key(&on)
+                    && !set.contains_key(on)
                     && let Some(text) = on_color(&set[role])
                 {
-                    mode.insert(on, text);
+                    mode.insert(on.into(), text);
                 }
-            }
-            if set.contains_key("background")
-                && !set.contains_key("foreground")
-                && let Some(text) = on_color(&set["background"])
-            {
-                mode.insert("foreground".into(), text);
             }
             if set.contains_key("primary") && !set.contains_key("ring") {
                 mode.insert("ring".into(), set["primary"].clone());
@@ -634,6 +628,17 @@ pub struct Resolved {
     pub wide_width: String,
     /// `style.tokens`: extra variables, the same in both modes.
     pub extra: Colors,
+}
+
+impl Resolved {
+    /// The colors the palette holds: the dark ones for a dark-only site.
+    pub fn colors(&self) -> &Colors {
+        if self.appearance == Appearance::Dark {
+            &self.dark
+        } else {
+            &self.light
+        }
+    }
 }
 
 /// SpacePress's neutral style, which a config's values go over: Tailwind's neutral grays,

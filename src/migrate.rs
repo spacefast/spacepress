@@ -61,6 +61,13 @@ impl FoldedState {
         Self::default()
     }
 
+    /// The migration that retired `table`, while it is still retired.
+    fn retired_by(&self, table: &str) -> Option<&String> {
+        self.retired_table_origins
+            .get(table)
+            .filter(|_| self.retired_tables.contains_key(table))
+    }
+
     /// Snapshot view of the active folded tables (for `index_report`, `preservation_problems`, etc.).
     pub fn to_snapshot(&self) -> Json {
         json!({ "version": 2, "tables": self.tables })
@@ -94,7 +101,7 @@ fn table(t: &str, tables: &Map) -> String {
     if t == REVISIONS {
         format!("`{{prefix}}{t}`")
     } else if let Some(kind) = tables.get(t).and_then(|d| d["shadow"]["collection"].as_str()) {
-        format!("`{{prefix}}sp__meta_{kind}`")
+        format!("`{{prefix}}{}`", meta_table_key(kind))
     } else if tables.get(t).is_some_and(|d| d["join"].is_object()) {
         format!("`{{prefix}}sp__join_{t}`")
     } else {
@@ -183,39 +190,8 @@ fn sanitize_slug(raw: &str) -> String {
     }
 }
 
-/// Convert Unix epoch seconds to UTC `(year, month, day, hour, minute, second)` using Howard
-/// Hinnant's civil-from-days algorithm (zero external crate dependencies).
-fn utc_from_epoch(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let hour = (rem / 3600) as u32;
-    let minute = ((rem % 3600) / 60) as u32;
-    let second = (rem % 60) as u32;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m as u32, d as u32, hour, minute, second)
-}
-
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = (y - era * 400) as u64;
-    let m = month as u64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as u64) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + (doe as i64) - 719_468
-}
-
 fn format_ts(secs: u64) -> String {
-    let (y, mo, d, h, mi, s) = utc_from_epoch(secs);
+    let (y, mo, d, h, mi, s) = crate::num::civil_from_epoch(secs);
     format!("{y:04}{mo:02}{d:02}{h:02}{mi:02}{s:02}")
 }
 
@@ -229,7 +205,7 @@ fn parse_ts_epoch(ts: &str) -> Option<u64> {
     let h: u64 = ts[8..10].parse().ok()?;
     let mi: u64 = ts[10..12].parse().ok()?;
     let s: u64 = ts[12..14].parse().ok()?;
-    let days = days_from_civil(y, mo, d);
+    let days = crate::num::days_from_civil(y, mo, d);
     if days < 0 {
         return None;
     }
@@ -273,7 +249,7 @@ pub fn next_id(existing_ids: &[String], ops: &[Json], slug: &str) -> String {
 
 /// True when a planned migration op targets an internal `sp__meta_<kind>` postmeta shadow table.
 fn is_shadow_op(op: &Json) -> bool {
-    op["table"].as_str().is_some_and(|t| t.starts_with("sp__meta_")) || op["def"]["shadow"].is_object()
+    op["table"].as_str().is_some_and(|t| t.starts_with("sp__meta_")) || is_shadow(&op["def"])
 }
 
 /// Derives a concise, human-readable slug from the planned ops.
@@ -361,7 +337,7 @@ pub fn snapshot_with(schema: &Schema, queried: &std::collections::BTreeSet<(Stri
                 .collect();
         }
         tables.insert(c.table.clone(), t);
-        if !c.shadow_meta_columns().is_empty() {
+        if c.columns.values().any(|col| c.is_shadow_meta_column(col)) {
             tables.insert(meta_table_key(&c.table), shadow_snapshot(c, schema, queried));
         }
     }
@@ -616,6 +592,11 @@ fn revisions_table_def() -> Json {
     json!({ "editor": false, "drafts": false, "system": true, "columns": cols })
 }
 
+/// Whether a table definition is stored as its own SQL table (not editor posts or WordPress users).
+fn sql_table(def: &Json) -> bool {
+    def["editor"].as_bool() == Some(false) && def["auth"].as_bool() != Some(true)
+}
+
 /// The SQL tables a snapshot holds: custom tables, join tables, plus `{prefix}sp__revisions` once
 /// there is any collection.
 fn tables(snap: &Json) -> Map {
@@ -623,10 +604,9 @@ fn tables(snap: &Json) -> Map {
     let empty = Map::new();
     let tables = snap["tables"].as_object().unwrap_or(&empty);
     for (t, def) in tables {
-        if def["editor"].as_bool() != Some(false) || def["auth"].as_bool() == Some(true) {
-            continue;
+        if sql_table(def) {
+            out.insert(t.clone(), def.clone());
         }
-        out.insert(t.clone(), def.clone());
     }
     if !tables.is_empty() && !out.contains_key(REVISIONS) {
         out.insert(REVISIONS.into(), revisions_table_def());
@@ -639,7 +619,7 @@ fn tables(snap: &Json) -> Map {
 fn folded_sql_tables(state: &FoldedState) -> Map {
     let mut out = Map::new();
     for (t, def) in &state.tables {
-        if def["editor"].as_bool() == Some(false) && def["auth"].as_bool() != Some(true) {
+        if sql_table(def) {
             out.insert(t.clone(), def.clone());
         }
     }
@@ -735,7 +715,7 @@ pub fn index_report(snapshot: &Json) -> Json {
     let tables = tables(snapshot);
     let mut out = Vec::new();
     for (t, def) in &tables {
-        if def["system"].as_bool() == Some(true) {
+        if is_system_table(def) {
             continue;
         }
         let empty = Map::new();
@@ -845,7 +825,7 @@ fn indexes(t: &str, def: &Json) -> Vec<(String, bool, Vec<String>)> {
             vec!["target_id".into(), "owner_id".into(), "position".into()],
         ));
     }
-    if def["system"].as_bool() == Some(true) && t == REVISIONS {
+    if is_system_table(def) && t == REVISIONS {
         if cols.contains_key("version") {
             out.push((
                 "row_version".into(),
@@ -922,6 +902,27 @@ fn sql_type_token(c: &Json) -> String {
 /// without requiring strict SQL mode or table copy (e.g., relaxing NOT NULL on retirement, changing a
 /// literal default, or widening VARCHAR without crossing the 255-byte length-prefix boundary, which is
 /// 63 characters in `utf8mb4`).
+/// Fills existing NULL rows of `k` with its literal default before the column becomes required.
+fn backfill_sql(tbl_sql: &str, k: &str, c: &Json) -> String {
+    let ty = c["type"].as_str().unwrap_or("text");
+    format!(
+        "UPDATE {tbl_sql} SET {} = {} WHERE {} IS NULL;",
+        q(k),
+        default_literal(ty, &c["default"]),
+        q(k)
+    )
+}
+
+/// `MODIFY COLUMN` to `sql`, online when the change from `prev` to `next` allows it.
+fn modify_column_sql(tbl_sql: &str, sql: &str, prev: &Json, next: &Json) -> String {
+    let suffix = if can_modify_column_inplace(prev, next) {
+        ONLINE_DDL
+    } else {
+        ""
+    };
+    format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {sql}{suffix};")
+}
+
 fn can_modify_column_inplace(prev: &Json, next: &Json) -> bool {
     if prev["primaryKey"] == true
         || next["primaryKey"] == true
@@ -985,7 +986,7 @@ fn create_table_with_fks(
 ) -> String {
     let empty = Map::new();
     let cols = def["columns"].as_object().unwrap_or(&empty);
-    if def["existingTable"].is_string() {
+    if adopted(def) {
         let integer_columns: Vec<Json> = cols
             .iter()
             .filter(|(_, c)| matches!(c["type"].as_str(), Some("integer" | "media" | "file")))
@@ -1150,7 +1151,7 @@ fn legacy_revisions(doc: &Json, system: &mut bool) -> Json {
             continue;
         }
         if op["op"] == "createTable" {
-            *system = op["def"]["system"].as_bool() == Some(true);
+            *system = is_system_table(&op["def"]);
         }
         if !*system {
             continue;
@@ -1163,6 +1164,50 @@ fn legacy_revisions(doc: &Json, system: &mut bool) -> Json {
         }
     }
     doc
+}
+
+/// Adds `items` missing from the table metadata list `key`.
+fn list_add(obj: &mut Map, key: &str, items: &Json) {
+    let mut arr = obj.get(key).and_then(Json::as_array).cloned().unwrap_or_default();
+    for item in items.as_array().into_iter().flatten() {
+        if !arr.contains(item) {
+            arr.push(item.clone());
+        }
+    }
+    obj.insert(key.into(), Json::Array(arr));
+}
+
+/// Removes `items` from the table metadata list `key`, and the key once the list is empty.
+fn list_remove(obj: &mut Map, key: &str, items: &Json) {
+    let mut arr = obj.get(key).and_then(Json::as_array).cloned().unwrap_or_default();
+    if let Some(rm) = items.as_array() {
+        arr.retain(|item| !rm.contains(item));
+    }
+    if arr.is_empty() {
+        obj.shift_remove(key);
+    } else {
+        obj.insert(key.into(), Json::Array(arr));
+    }
+}
+
+/// The NOT NULL and UNIQUE relaxation a retired column gets, matching the DDL that retires it:
+/// NOT NULL is relaxed only when the column had no literal default (columns with a default keep
+/// their NOT NULL constraint in the live database). The flag says whether NOT NULL was relaxed.
+fn relaxed_on_retire(col: &Json) -> (Json, bool) {
+    let mut relaxed = col.clone();
+    let relax_not_null = col["notNull"] == true && col["primaryKey"] != true && col["default"].is_null();
+    if relax_not_null {
+        relaxed["notNull"] = json!(false);
+    }
+    relaxed["unique"] = json!(false);
+    (relaxed, relax_not_null)
+}
+
+/// The migration that last touched `table.col`, for conflict messages.
+fn column_origin<'a>(col_origin: &'a BTreeMap<(String, String), String>, table: &str, col: &str) -> &'a str {
+    col_origin
+        .get(&(table.to_string(), col.to_string()))
+        .map_or("an earlier migration", String::as_str)
 }
 
 /// Folds a set of `(migration_id, ops_json)` entries in sorted ID order into the baseline
@@ -1225,9 +1270,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                     if is_system_table(&def) && state.retired_tables.get(&t).is_some_and(is_system_table) {
                         state.retired_tables.shift_remove(&t);
                         state.retired_table_origins.remove(&t);
-                    } else if let Some(prev_id) = state.retired_table_origins.get(&t)
-                        && state.retired_tables.contains_key(&t)
-                    {
+                    } else if let Some(prev_id) = state.retired_by(&t) {
                         return Err(Diag::new(
                             Span::NONE,
                             format!(
@@ -1249,9 +1292,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                     let t = op["table"].as_str().unwrap_or("").to_string();
                     let col = op["column"].as_str().unwrap_or("").to_string();
                     let def = op["def"].clone();
-                    if let Some(ret_id) = state.retired_table_origins.get(&t)
-                        && state.retired_tables.contains_key(&t)
-                    {
+                    if let Some(ret_id) = state.retired_by(&t) {
                         return Err(Diag::new(
                             Span::NONE,
                             format!(
@@ -1270,10 +1311,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                     };
                     let cols = table_def["columns"].as_object_mut().expect("table columns object");
                     if cols.contains_key(&col) {
-                        let prev_id = col_origin
-                            .get(&(t.clone(), col.clone()))
-                            .map(String::as_str)
-                            .unwrap_or("an earlier migration");
+                        let prev_id = column_origin(&col_origin, &t, &col);
                         return Err(Diag::new(
                             Span::NONE,
                             format!(
@@ -1290,9 +1328,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                     let t = op["table"].as_str().unwrap_or("").to_string();
                     let col = op["column"].as_str().unwrap_or("").to_string();
                     let to = op["to"].clone();
-                    if let Some(ret_id) = state.retired_table_origins.get(&t)
-                        && state.retired_tables.contains_key(&t)
-                    {
+                    if let Some(ret_id) = state.retired_by(&t) {
                         return Err(Diag::new(
                             Span::NONE,
                             format!(
@@ -1310,10 +1346,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                     };
                     let cols = table_def["columns"].as_object_mut().expect("table columns object");
                     let Some(current) = cols.get(&col) else {
-                        let prev_id = col_origin
-                            .get(&(t.clone(), col.clone()))
-                            .map(String::as_str)
-                            .unwrap_or("an earlier migration");
+                        let prev_id = column_origin(&col_origin, &t, &col);
                         return Err(Diag::new(
                             Span::NONE,
                             format!(
@@ -1323,10 +1356,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                         .code(Code::Schema));
                     };
                     if !op["from"].is_null() && column_sql(&col, current) != column_sql(&col, &op["from"]) {
-                        let prev_id = col_origin
-                            .get(&(t.clone(), col.clone()))
-                            .map(String::as_str)
-                            .unwrap_or("an earlier migration");
+                        let prev_id = column_origin(&col_origin, &t, &col);
                         return Err(Diag::new(
                             Span::NONE,
                             format!(
@@ -1344,15 +1374,9 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                     let col = op["column"].as_str().unwrap_or("").to_string();
                     if let Some(table_def) = state.tables.get_mut(&t)
                         && let Some(cols) = table_def["columns"].as_object_mut()
-                        && let Some(mut old_def) = cols.shift_remove(&col)
+                        && let Some(old_def) = cols.shift_remove(&col)
                     {
-                        // Match the actual DDL emitted on retirement: NOT NULL is relaxed only
-                        // when the column had no literal default (columns with a default keep
-                        // their NOT NULL constraint in the live database).
-                        if old_def["notNull"] == true && old_def["primaryKey"] != true && old_def["default"].is_null() {
-                            old_def["notNull"] = json!(false);
-                        }
-                        old_def["unique"] = json!(false);
+                        let (mut old_def, _) = relaxed_on_retire(&old_def);
                         old_def["references"] = Json::Null;
                         state
                             .retired_columns
@@ -1404,50 +1428,10 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                     {
                         for (k, v) in meta {
                             match k.as_str() {
-                                "addIndexes" => {
-                                    let mut arr =
-                                        obj.get("indexes").and_then(Json::as_array).cloned().unwrap_or_default();
-                                    for item in v.as_array().into_iter().flatten() {
-                                        if !arr.contains(item) {
-                                            arr.push(item.clone());
-                                        }
-                                    }
-                                    obj.insert("indexes".into(), Json::Array(arr));
-                                }
-                                "removeIndexes" => {
-                                    let mut arr =
-                                        obj.get("indexes").and_then(Json::as_array).cloned().unwrap_or_default();
-                                    if let Some(rm) = v.as_array() {
-                                        arr.retain(|item| !rm.contains(item));
-                                    }
-                                    if arr.is_empty() {
-                                        obj.shift_remove("indexes");
-                                    } else {
-                                        obj.insert("indexes".into(), Json::Array(arr));
-                                    }
-                                }
-                                "addQueried" => {
-                                    let mut arr =
-                                        obj.get("queried").and_then(Json::as_array).cloned().unwrap_or_default();
-                                    for item in v.as_array().into_iter().flatten() {
-                                        if !arr.contains(item) {
-                                            arr.push(item.clone());
-                                        }
-                                    }
-                                    obj.insert("queried".into(), Json::Array(arr));
-                                }
-                                "removeQueried" => {
-                                    let mut arr =
-                                        obj.get("queried").and_then(Json::as_array).cloned().unwrap_or_default();
-                                    if let Some(rm) = v.as_array() {
-                                        arr.retain(|item| !rm.contains(item));
-                                    }
-                                    if arr.is_empty() {
-                                        obj.shift_remove("queried");
-                                    } else {
-                                        obj.insert("queried".into(), Json::Array(arr));
-                                    }
-                                }
+                                "addIndexes" => list_add(obj, "indexes", v),
+                                "removeIndexes" => list_remove(obj, "indexes", v),
+                                "addQueried" => list_add(obj, "queried", v),
+                                "removeQueried" => list_remove(obj, "queried", v),
                                 _ => {
                                     if v.is_null() {
                                         obj.shift_remove(k);
@@ -1466,10 +1450,7 @@ pub fn fold(entries: &[(String, Json)]) -> Result<FoldedState, Diag> {
                     {
                         for c in ix_cols.iter().filter_map(Json::as_str) {
                             if retired.contains_key(c) {
-                                let prev_id = col_origin
-                                    .get(&(t.to_string(), c.to_string()))
-                                    .map(String::as_str)
-                                    .unwrap_or("an earlier migration");
+                                let prev_id = column_origin(&col_origin, t, c);
                                 return Err(Diag::new(
                                     Span::NONE,
                                     format!(
@@ -1667,21 +1648,10 @@ pub fn plan_forward_only(
                             .code(Code::Schema));
                         }
                         if required && !c["default"].is_null() {
-                            let ty = c["type"].as_str().unwrap_or("text");
-                            statements.push(format!(
-                                "UPDATE {tbl_sql} SET {} = {} WHERE {} IS NULL;",
-                                q(k),
-                                default_literal(ty, &c["default"]),
-                                q(k)
-                            ));
+                            statements.push(backfill_sql(&tbl_sql, k, c));
                         }
                         if column_sql(k, old_col) != sql {
-                            let suffix = if can_modify_column_inplace(old_col, c) {
-                                ONLINE_DDL
-                            } else {
-                                ""
-                            };
-                            statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {sql}{suffix};"));
+                            statements.push(modify_column_sql(&tbl_sql, &sql, old_col, c));
                         }
                         ops.push(json!({ "op": "unretireColumn", "table": t, "column": k, "to": c }));
                         continue;
@@ -1728,20 +1698,9 @@ pub fn plan_forward_only(
                             .code(Code::Schema));
                         }
                         if tightens && !c["default"].is_null() {
-                            let ty = c["type"].as_str().unwrap_or("text");
-                            statements.push(format!(
-                                "UPDATE {tbl_sql} SET {} = {} WHERE {} IS NULL;",
-                                q(k),
-                                default_literal(ty, &c["default"]),
-                                q(k)
-                            ));
+                            statements.push(backfill_sql(&tbl_sql, k, c));
                         }
-                        let suffix = if can_modify_column_inplace(prev_col, c) {
-                            ONLINE_DDL
-                        } else {
-                            ""
-                        };
-                        statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {sql}{suffix};"));
+                        statements.push(modify_column_sql(&tbl_sql, &sql, prev_col, c));
                         ops.push(json!({ "op": "modifyColumn", "table": t, "column": k, "from": prev_col, "to": c }));
                     } else if prev_col != c {
                         // Non-DDL column metadata changed (e.g., unique/references/enum): sync in ops.json.
@@ -1754,19 +1713,14 @@ pub fn plan_forward_only(
         // Retired columns: NEVER drop! Relax NOT NULL without default so future inserts succeed.
         for (k, prev_col) in pc {
             if !nc.contains_key(k) {
-                let needs_relax =
-                    prev_col["notNull"] == true && prev_col["primaryKey"] != true && prev_col["default"].is_null();
+                let (relaxed, needs_relax) = relaxed_on_retire(prev_col);
                 if needs_relax {
-                    let mut relaxed = prev_col.clone();
-                    relaxed["notNull"] = json!(false);
-                    relaxed["unique"] = json!(false);
-                    let relaxed_sql = column_sql(k, &relaxed);
-                    let suffix = if can_modify_column_inplace(prev_col, &relaxed) {
-                        ONLINE_DDL
-                    } else {
-                        ""
-                    };
-                    statements.push(format!("ALTER TABLE {tbl_sql} MODIFY COLUMN {relaxed_sql}{suffix};"));
+                    statements.push(modify_column_sql(
+                        &tbl_sql,
+                        &column_sql(k, &relaxed),
+                        prev_col,
+                        &relaxed,
+                    ));
                 }
                 ops.push(json!({ "op": "retireColumn", "table": t, "column": k }));
                 warnings.push(format!(
@@ -1806,45 +1760,27 @@ pub fn plan_forward_only(
                 meta_diff.insert(key.into(), next_v);
             }
         }
-        let prev_idx = prev_def.get("indexes").and_then(Json::as_array);
-        let next_idx = next_def.get("indexes").and_then(Json::as_array);
-        let add_idx: Vec<Json> = next_idx
-            .into_iter()
-            .flatten()
-            .filter(|ix| prev_idx.is_none_or(|p| !p.contains(ix)))
-            .cloned()
-            .collect();
-        let rm_idx: Vec<Json> = prev_idx
-            .into_iter()
-            .flatten()
-            .filter(|ix| next_idx.is_none_or(|n| !n.contains(ix)))
-            .cloned()
-            .collect();
-        if !add_idx.is_empty() {
-            meta_diff.insert("addIndexes".into(), Json::Array(add_idx));
-        }
-        if !rm_idx.is_empty() {
-            meta_diff.insert("removeIndexes".into(), Json::Array(rm_idx));
-        }
-        let prev_q = prev_def.get("queried").and_then(Json::as_array);
-        let next_q = next_def.get("queried").and_then(Json::as_array);
-        let add_q: Vec<Json> = next_q
-            .into_iter()
-            .flatten()
-            .filter(|q| prev_q.is_none_or(|p| !p.contains(q)))
-            .cloned()
-            .collect();
-        let rm_q: Vec<Json> = prev_q
-            .into_iter()
-            .flatten()
-            .filter(|q| next_q.is_none_or(|n| !n.contains(q)))
-            .cloned()
-            .collect();
-        if !add_q.is_empty() {
-            meta_diff.insert("addQueried".into(), Json::Array(add_q));
-        }
-        if !rm_q.is_empty() {
-            meta_diff.insert("removeQueried".into(), Json::Array(rm_q));
+        for (key, add_key, remove_key) in [
+            ("indexes", "addIndexes", "removeIndexes"),
+            ("queried", "addQueried", "removeQueried"),
+        ] {
+            let prev_list = prev_def.get(key).and_then(Json::as_array);
+            let next_list = next_def.get(key).and_then(Json::as_array);
+            let missing = |from: Option<&Vec<Json>>, other: Option<&Vec<Json>>| -> Vec<Json> {
+                from.into_iter()
+                    .flatten()
+                    .filter(|item| other.is_none_or(|o| !o.contains(item)))
+                    .cloned()
+                    .collect()
+            };
+            let added = missing(next_list, prev_list);
+            let removed = missing(prev_list, next_list);
+            if !added.is_empty() {
+                meta_diff.insert(add_key.into(), Json::Array(added));
+            }
+            if !removed.is_empty() {
+                meta_diff.insert(remove_key.into(), Json::Array(removed));
+            }
         }
         if !meta_diff.is_empty() {
             ops.push(json!({ "op": "updateTableMeta", "table": t, "meta": meta_diff }));
@@ -1914,15 +1850,14 @@ pub fn destructive(prev: &Json, next: &Json) -> Vec<String> {
                         "changes the existing SQL table binding for \"{t}\"; rows are not moved"
                     ));
                 }
-                let wp_table = |d: &Json| d["editor"].as_bool() == Some(false) && d["auth"].as_bool() != Some(true);
-                if wp_table(def) == wp_table(n) {
+                if sql_table(def) == sql_table(n) {
                     for k in def["columns"].as_object().unwrap_or(&empty).keys() {
                         if !n["columns"].as_object().unwrap_or(&empty).contains_key(k) {
                             out.push(format!("retires column \"{t}\".\"{k}\""));
                         }
                     }
                 }
-                if wp_table(def) && !wp_table(n) {
+                if sql_table(def) && !sql_table(n) {
                     let to = if n["auth"].as_bool() == Some(true) {
                         "WordPress users"
                     } else {
@@ -1932,7 +1867,7 @@ pub fn destructive(prev: &Json, next: &Json) -> Vec<String> {
                         "retires the WordPress table for \"{t}\" (it becomes {to}; existing rows aren't moved)"
                     ));
                 }
-                if !wp_table(def) && wp_table(n) {
+                if !sql_table(def) && sql_table(n) {
                     let from = if def["auth"].as_bool() == Some(true) {
                         "WordPress users"
                     } else {
@@ -2394,11 +2329,7 @@ mod tests {
         use crate::schema::{Api, ColType, Collection, Column};
         use indexmap::IndexMap;
         let mut columns = IndexMap::new();
-        let mut pk = Column::new("id", ColType::Integer);
-        pk.primary_key = true;
-        pk.auto_increment = true;
-        pk.not_null = true;
-        columns.insert("id".into(), pk);
+        columns.insert("id".into(), Column::primary_id());
         let mut title = Column::new("title", ColType::Text);
         title.not_null = true;
         columns.insert("title".into(), title);
@@ -2430,13 +2361,7 @@ mod tests {
             hooks: IndexMap::new(),
             before_create_fills: Vec::new(),
             access: IndexMap::new(),
-            api: Api {
-                list: true,
-                get: true,
-                create: true,
-                update: true,
-                delete: true,
-            },
+            api: Api::all(true),
             uid: false,
             sync: None,
             seed_only: false,

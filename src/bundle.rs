@@ -31,63 +31,6 @@ pub struct SourceBundle {
     pub canonical: BTreeMap<String, String>,
 }
 
-fn base64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let a = chunk[0];
-        let b = chunk.get(1).copied().unwrap_or(0);
-        let c = chunk.get(2).copied().unwrap_or(0);
-        let n = (u32::from(a) << 16) | (u32::from(b) << 8) | u32::from(c);
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-#[cfg(feature = "host")]
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    let val = |b: u8| match b {
-        b'A'..=b'Z' => Some(b - b'A'),
-        b'a'..=b'z' => Some(b - b'a' + 26),
-        b'0'..=b'9' => Some(b - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    };
-    let bytes = text.as_bytes();
-    if !bytes.len().is_multiple_of(4) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for chunk in bytes.as_chunks::<4>().0 {
-        let a = val(chunk[0])?;
-        let b = val(chunk[1])?;
-        out.push((a << 2) | (b >> 4));
-        if chunk[2] != b'=' {
-            let c = val(chunk[2])?;
-            out.push((b << 4) | (c >> 2));
-            if chunk[3] != b'=' {
-                let d = val(chunk[3])?;
-                out.push((c << 6) | d);
-            }
-        } else if chunk[3] != b'=' {
-            return None;
-        }
-    }
-    Some(out)
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -110,16 +53,7 @@ fn io(error: std::io::Error) -> Diag {
 }
 
 pub(crate) fn relative(root: &Path, path: &Path) -> std::io::Result<String> {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other.as_os_str()),
-        }
-    }
+    let normalized = loader::normalize_path(path);
     let path = normalized
         .strip_prefix(root)
         .map_err(|_| std::io::Error::other("compiler input escapes project"))?;
@@ -137,6 +71,21 @@ struct Recording {
     packages: bool,
 }
 
+impl Recording {
+    /// Resolves `path` inside the project and records its canonical entry, returning the real path
+    /// with the project-relative forms of `path` and of the real path.
+    fn resolve(&self, path: &Path) -> std::io::Result<(PathBuf, String, String)> {
+        let rel = relative(self.project.real(), path)?;
+        let real = self.project.contain(&*self.fs, path)?;
+        let real_rel = relative(self.project.real(), &real)?;
+        // The project itself is the bundle's root, not an input.
+        if !rel.is_empty() {
+            self.canonical.borrow_mut().insert(rel.clone(), real_rel.clone());
+        }
+        Ok((real, rel, real_rel))
+    }
+}
+
 impl Fs for Recording {
     fn allow_packages(&self) -> bool {
         self.packages
@@ -145,9 +94,7 @@ impl Fs for Recording {
         self.project.read_dir(&*self.fs, path)
     }
     fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
-        let real = self.canonicalize(path)?;
-        let path_rel = relative(self.project.real(), path)?;
-        let real_rel = relative(self.project.real(), &real)?;
+        let (real, path_rel, real_rel) = self.resolve(path)?;
         let text = if let Some(bytes) = self.cached.borrow().get(&real_rel).cloned() {
             String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?
         } else {
@@ -163,9 +110,7 @@ impl Fs for Recording {
         Ok(text)
     }
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
-        let real = self.canonicalize(path)?;
-        let path_rel = relative(self.project.real(), path)?;
-        let real_rel = relative(self.project.real(), &real)?;
+        let (real, path_rel, real_rel) = self.resolve(path)?;
         let bytes = if let Some(bytes) = self.cached.borrow().get(&real_rel).cloned() {
             bytes
         } else {
@@ -179,15 +124,7 @@ impl Fs for Recording {
         Ok(bytes)
     }
     fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
-        let rel = relative(self.project.real(), path)?;
-        let real = self.project.contain(&*self.fs, path)?;
-        // The project itself is the bundle's root, not an input.
-        if !rel.is_empty() {
-            self.canonical
-                .borrow_mut()
-                .insert(rel, relative(self.project.real(), &real)?);
-        }
-        Ok(real)
+        self.resolve(path).map(|(real, _, _)| real)
     }
     // A path that resolves out of the project is reported as it is on disk, as the loader sees it
     // natively: a symlinked folder the loader skips stays skipped, and reading or listing one fails.
@@ -330,7 +267,9 @@ fn capture_after_build(
                     bundle.files.insert(path.clone(), text);
                 }
                 Err(err) => {
-                    bundle.binary.insert(path.clone(), base64_encode(&err.into_bytes()));
+                    bundle
+                        .binary
+                        .insert(path.clone(), crate::assets::base64_encode(&err.into_bytes()));
                 }
             }
         }
@@ -636,7 +575,7 @@ impl Fs for CapturedFs {
             return Ok(text.as_bytes().to_vec());
         }
         if let Some(encoded) = self.sources.binary.get(&key) {
-            return base64_decode(encoded).ok_or_else(|| {
+            return crate::assets::base64_decode(encoded).ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid base64 in source bundle")
             });
         }
@@ -925,7 +864,7 @@ fn is_valid_url(s: &str) -> bool {
     }
 }
 
-fn parse_date(s: &str) -> Option<(i64, u32, u32)> {
+pub(crate) fn parse_date(s: &str) -> Option<(i64, u32, u32)> {
     let bytes = s.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
@@ -947,17 +886,6 @@ fn parse_date(s: &str) -> Option<(i64, u32, u32)> {
     let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
     let max_day = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][(mo - 1) as usize];
     (1..=max_day).contains(&d).then_some((y, mo, d))
-}
-
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400) as u64;
-    let m = u64::from(m);
-    let d = u64::from(d);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe as i64 - 719_468
 }
 
 /// Epoch ms or ISO-8601 timestamp matching PHP `Schema::timestamp()` (four-digit UTC year `0000..=9999`).
@@ -983,7 +911,7 @@ fn is_valid_timestamp(value: &serde_json::Value) -> bool {
     let Some((y, mo, d)) = parse_date(&s[..10]) else {
         return false;
     };
-    let day_ms = days_from_civil(y, mo, d) * 86_400_000;
+    let day_ms = crate::num::days_from_civil(y, mo, d) * 86_400_000;
     if bytes.len() == 10 {
         return (MIN_MS..=MAX_MS).contains(&day_ms);
     }
@@ -1089,17 +1017,29 @@ fn matches_js_pattern(source: &str, flags: &str, text: &str) -> Option<bool> {
     {
         return None;
     }
-    let re = regex::RegexBuilder::new(source)
-        .case_insensitive(flags.contains('i'))
-        .multi_line(flags.contains('m'))
-        .dot_matches_new_line(flags.contains('s'))
-        .build()
-        .ok()?;
-    if flags.contains('y') {
-        Some(re.find(text).is_some_and(|m| m.start() == 0))
-    } else {
-        Some(re.is_match(text))
+    thread_local! {
+        // Seed validation checks the same column pattern once per record; compile it once.
+        static COMPILED: RefCell<std::collections::HashMap<(String, String), Option<regex::Regex>>> =
+            RefCell::default();
     }
+    COMPILED.with_borrow_mut(|compiled| {
+        let re = compiled
+            .entry((source.to_owned(), flags.to_owned()))
+            .or_insert_with(|| {
+                regex::RegexBuilder::new(source)
+                    .case_insensitive(flags.contains('i'))
+                    .multi_line(flags.contains('m'))
+                    .dot_matches_new_line(flags.contains('s'))
+                    .build()
+                    .ok()
+            })
+            .as_ref()?;
+        if flags.contains('y') {
+            Some(re.find(text).is_some_and(|m| m.start() == 0))
+        } else {
+            Some(re.is_match(text))
+        }
+    })
 }
 
 fn validate_nested_fields_normalize(
@@ -1471,6 +1411,15 @@ pub fn validate_column_value(
     validate_column_rules(column, value, name)
 }
 
+#[cfg(feature = "host")]
+/// A `beforeCreate`/`beforeUpdate` hook may fill or change fields, so seed checks defer to runtime.
+fn has_before_write_hook(collection: &crate::schema::Collection) -> bool {
+    use crate::schema::HookKind;
+    [HookKind::BeforeCreate, HookKind::BeforeUpdate]
+        .iter()
+        .any(|hook| collection.hooks.contains_key(hook))
+}
+
 /// What the seed would refuse in one record's fields, as (field, message, help), in the runtime's
 /// own words (`Sync\Wire::decode`, `Schema::normalize`, `Schema::checkRules`, `Db::insert`).
 ///
@@ -1484,7 +1433,6 @@ fn seed_field_problem(
     fields: &serde_json::Map<String, serde_json::Value>,
     runtime_fields: bool,
 ) -> Option<(String, String, Option<String>)> {
-    use crate::schema::HookKind;
     let primary_key = collection.primary_key().map(|c| c.name.as_str());
     let content = collection.content.as_deref();
     let translations = |c: &Column| c.name == "translations" && collection.localized && c.system;
@@ -1499,9 +1447,7 @@ fn seed_field_problem(
             && c.ty != ColType::Attestation
             && (!c.derived || translations(c))
     };
-    let hooked = [HookKind::BeforeCreate, HookKind::BeforeUpdate]
-        .iter()
-        .any(|hook| collection.hooks.contains_key(hook));
+    let hooked = has_before_write_hook(collection);
     for (name, value) in fields {
         let Some(column) = collection.columns.get(name).filter(|c| writable(c)) else {
             // With `runtimeSchema` the site may have fields this build doesn't declare.
@@ -1595,19 +1541,7 @@ fn markdown_html_block(body: &str, components: bool) -> Option<(usize, String)> 
 #[cfg(feature = "host")]
 fn seed_diagnostic(path: &Path, text: &str, line: usize, message: String) -> Diag {
     let file = crate::diag::register_file(path, text);
-    let start = text
-        .split_inclusive('\n')
-        .take(line.saturating_sub(1))
-        .map(str::len)
-        .sum::<usize>() as u32;
-    Diag::new(
-        Span {
-            file,
-            start,
-            end: start,
-        },
-        message,
-    )
+    Diag::new(crate::diag::line_span(file, text, line), message)
 }
 
 #[cfg(feature = "host")]
@@ -1769,12 +1703,9 @@ fn resolve_record_references(
     indexes: &BTreeMap<String, CollectionIndex>,
     check: bool,
 ) -> Result<(), Diag> {
-    use crate::schema::HookKind;
     use serde_json::Value;
 
-    let hooked = [HookKind::BeforeCreate, HookKind::BeforeUpdate]
-        .iter()
-        .any(|hook| collection.hooks.contains_key(hook));
+    let hooked = has_before_write_hook(collection);
     let fail = |record: &PendingRecord, field: &str, message: String, help: Option<String>| -> Diag {
         let problem = seed_diagnostic(&record.path, &record.text, field_line(&record.text, field), message);
         match help {
@@ -2029,6 +1960,8 @@ fn seed_records_inner(
             // A folder tree: (record index, the file holding its parent), resolved once every file is read.
             let mut parents: Vec<(usize, Option<String>)> = Vec::new();
             let mut by_path: BTreeMap<String, String> = BTreeMap::new();
+            // Each placed file's slug, to the path below the sync folder that has it.
+            let mut by_slug: BTreeMap<String, String> = BTreeMap::new();
             for path in sync_files(&scoped, root, sync)? {
                 let text = scoped.read_to_string(&path).map_err(io)?;
                 let parsed = if sync["format"] == "md" {
@@ -2068,16 +2001,13 @@ fn seed_records_inner(
                 } else {
                     None
                 };
-                if place.is_some() {
+                let placed_slug = if place.is_some() {
                     // Slugs are unique in a kind, and a file without a uid is identified by its slug.
                     let slug = fields[collection.slug.as_deref().unwrap_or("slug")]
                         .as_str()
                         .unwrap_or_default()
                         .to_string();
-                    if let Some((other, _)) = by_path.iter().find(|(p, _)| {
-                        crate::sync::files::tree_place(p, sync["format"].as_str().unwrap_or("md"))
-                            .is_ok_and(|(s, _)| s == slug)
-                    }) {
+                    if let Some(other) = by_slug.get(&slug) {
                         return Err(diagnostic(
                             1,
                             format!(
@@ -2085,7 +2015,10 @@ fn seed_records_inner(
                             ),
                         ));
                     }
-                }
+                    Some(slug)
+                } else {
+                    None
+                };
                 let uid = match fields.shift_remove("uid") {
                     None if nested => crate::sync::uid::for_tree_file(
                         name,
@@ -2105,6 +2038,9 @@ fn seed_records_inner(
                 let shown = validate(&path, &text, &uid, &fields, body.as_deref())?;
                 if let Some(parent) = place {
                     parents.push((records.len(), parent));
+                    if let Some(slug) = placed_slug {
+                        by_slug.insert(slug, below.clone());
+                    }
                     by_path.insert(below, uid.clone());
                 }
                 records.push(PendingRecord {
@@ -2577,7 +2513,7 @@ pub(crate) fn compile_tree(
 fn hosted_first(schema: &crate::schema::Schema) -> Vec<String> {
     [
         "spacepress-runtime".to_string(),
-        format!("spacepress-app-{}", schema.name),
+        crate::app_plugin::app_slug(&schema.name),
     ]
     .into_iter()
     .chain(
@@ -2625,12 +2561,9 @@ pub(crate) fn sealed_plugins(
     Some(slugs)
 }
 
+/// Renders a command's diagnostic on failure.
 #[cfg(feature = "cli")]
-pub(crate) fn sources_cli(args: &[String]) -> std::process::ExitCode {
-    let result = match args {
-        [project, flag, output] if flag == "--out" => sources(Path::new(project), Path::new(output)).map(|_| ()),
-        _ => Err(failure("usage: spacepress sources <project> --out <new-directory>")),
-    };
+fn cli_exit(result: Result<(), Diag>) -> std::process::ExitCode {
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
@@ -2640,57 +2573,51 @@ pub(crate) fn sources_cli(args: &[String]) -> std::process::ExitCode {
     }
 }
 
+#[cfg(feature = "cli")]
+pub(crate) fn sources_cli(args: &[String]) -> std::process::ExitCode {
+    cli_exit(match args {
+        [project, flag, output] if flag == "--out" => sources(Path::new(project), Path::new(output)).map(|_| ()),
+        _ => Err(failure("usage: spacepress sources <project> --out <new-directory>")),
+    })
+}
+
 /// `spacepress compile-to-store <sources> <store> <assets> [previous-build]`: prints the build receipt.
 #[cfg(feature = "cli")]
 pub(crate) fn compile_to_store_cli(args: &[String]) -> std::process::ExitCode {
-    let result = match args {
-        [source, root, assets] => {
-            crate::store::compile_to_store(Path::new(source), Path::new(root), Path::new(assets), None)
-        }
-        [source, root, assets, previous] => {
-            crate::store::compile_to_store(Path::new(source), Path::new(root), Path::new(assets), Some(previous))
-        }
-        _ => Err(failure(
-            "usage: spacepress compile-to-store <sources> <store> <assets> [previous-build]",
-        )),
-    };
-    match result {
-        Ok(build) => {
+    cli_exit(match args {
+        [source, root, assets, previous @ ..] if previous.len() <= 1 => crate::store::compile_to_store(
+            Path::new(source),
+            Path::new(root),
+            Path::new(assets),
+            previous.first().map(String::as_str),
+        )
+        .map(|build| {
             println!(
                 "{}",
                 serde_json::json!({"build": build.build_id, "runtime": build.runtime_revision, "app": build.app_hash})
             );
-            std::process::ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("{}", crate::diag::render(&e, Path::new(".")));
-            std::process::ExitCode::FAILURE
-        }
-    }
+        }),
+        _ => Err(failure(
+            "usage: spacepress compile-to-store <sources> <store> <assets> [previous-build]",
+        )),
+    })
 }
 
 /// Native hosts pass private input/output directories, never author PHP.
 #[cfg(feature = "cli")]
 pub(crate) fn compile_cli(args: &[String]) -> std::process::ExitCode {
-    let result = match args {
-        [source, output, assets] => compile(Path::new(source), Path::new(output), Path::new(assets), None),
-        [source, output, assets, previous] => compile(
+    cli_exit(match args {
+        [source, output, assets, previous @ ..] if previous.len() <= 1 => compile(
             Path::new(source),
             Path::new(output),
             Path::new(assets),
-            Some(Path::new(previous)),
-        ),
+            previous.first().map(Path::new),
+        )
+        .map(|_| ()),
         _ => Err(failure(
             "usage: spacepress compile-sources <sources> <new-output> <assets> [previous-output]",
         )),
-    };
-    match result {
-        Ok(_) => std::process::ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("{}", crate::diag::render(&e, Path::new(".")));
-            std::process::ExitCode::FAILURE
-        }
-    }
+    })
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 use super::front_matter;
 use serde_json::{Map, Value};
 
-type Parsed = Result<(Map<String, Value>, Option<String>), (usize, String)>;
+pub type Parsed = Result<(Map<String, Value>, Option<String>), (usize, String)>;
 
 pub fn md_record(text: &str) -> Parsed {
     let doc = front_matter::parse_document(text).map_err(|e| (e.line, e.message))?;
@@ -61,10 +61,15 @@ pub const BUNDLE_MAX: usize = 2 * 1024 * 1024;
 /// A Markdown file that may have no front matter (`AGENTS.md`, a plain `SKILL.md`): the whole text
 /// is then its body.
 pub fn md_record_plain(text: &str) -> Parsed {
-    if text.replace("\r\n", "\n").starts_with("---\n") {
+    if starts_front_matter(text) {
         return md_record(text);
     }
     Ok((Map::new(), (!text.is_empty()).then(|| text.to_string())))
+}
+
+/// Whether `text` opens with a front matter fence (`---` and a line end).
+fn starts_front_matter(text: &str) -> bool {
+    text.starts_with("---\n") || text.starts_with("---\r\n")
 }
 
 /// The front matter a file-or-bundle record is written with. The uid line is left out when the
@@ -78,15 +83,14 @@ pub fn md_plain(uid: &str, derived: &str, fields: &Map<String, Value>, body: Opt
     let body = body.unwrap_or("");
     if fields.is_empty() {
         // A body that starts like front matter would be read back as front matter.
-        return if body.replace("\r\n", "\n").starts_with("---\n") {
+        return if starts_front_matter(body) {
             format!("---\n---\n{body}")
         } else {
             body.to_string()
         };
     }
-    let text = crate::sync::yaml_out::markdown(uid, fields, Some(body));
-    // Drop the uid line `markdown` writes first: the folder or file name stands for it.
-    text.replacen(&format!("uid: {uid}\n"), "", 1)
+    // No uid line: the folder or file name stands for it.
+    crate::sync::yaml_out::document(None, fields, Some(body))
 }
 
 /// A path a bundle leaves on the machine (`.env`, `.DS_Store`, `.git/`): never read, sent or written.
@@ -127,7 +131,6 @@ pub fn companion_refused(rel: &str) -> Option<String> {
 /// A bundle's companion files as the record's `files` field: path → `{ sha256, size, text }`, or
 /// `base64` instead of `text` for bytes that aren't UTF-8. None when there are none.
 pub fn manifest(entries: &[(String, Vec<u8>)]) -> Result<Value, String> {
-    use sha2::{Digest, Sha256};
     if entries.is_empty() {
         return Ok(Value::Null);
     }
@@ -140,7 +143,7 @@ pub fn manifest(entries: &[(String, Vec<u8>)]) -> Result<Value, String> {
         }
         within_limits(rel, bytes.len(), &mut total)?;
         let mut entry = Map::new();
-        entry.insert("sha256".into(), Value::String(crate::hex(Sha256::digest(bytes))));
+        entry.insert("sha256".into(), Value::String(crate::sha256_hex(bytes)));
         entry.insert("size".into(), Value::from(bytes.len()));
         match std::str::from_utf8(bytes) {
             Ok(text) => entry.insert("text".into(), Value::String(text.into())),
@@ -153,7 +156,6 @@ pub fn manifest(entries: &[(String, Vec<u8>)]) -> Result<Value, String> {
 
 /// A manifest's files as bytes, each checked against its digest and size.
 pub fn unpack(manifest: &Value) -> Result<Vec<(String, Vec<u8>)>, String> {
-    use sha2::{Digest, Sha256};
     let Some(map) = manifest.as_object() else {
         return if manifest.is_null() {
             Ok(Vec::new())
@@ -175,7 +177,7 @@ pub fn unpack(manifest: &Value) -> Result<Vec<(String, Vec<u8>)>, String> {
             }
             _ => return Err(format!("{rel}: a companion file has text or base64")),
         };
-        if entry["sha256"].as_str() != Some(crate::hex(Sha256::digest(&bytes)).as_str())
+        if entry["sha256"].as_str() != Some(crate::sha256_hex(&bytes).as_str())
             || entry["size"].as_u64() != Some(bytes.len() as u64)
         {
             return Err(format!("{rel}: its bytes don't match its sha256 and size"));
@@ -219,13 +221,7 @@ fn collisions<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), String> {
 }
 
 pub fn valid_slug(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 200
-        && !s.starts_with('-')
-        && !s.ends_with('-')
-        && !s.contains("--")
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    s.len() <= 200 && crate::is_kebab_slug(s)
 }
 
 /// Where a file of a folder-tree sync (`content/docs/**/*.md`) sits in its kind's tree, from its
@@ -271,17 +267,12 @@ pub fn tree_place(rel: &str, format: &str) -> Result<(String, Option<String>), S
 /// children is its folder's index file.
 pub fn tree_path(ancestors: &[&str], slug: &str, has_children: bool, format: &str) -> String {
     let mut out: Vec<&str> = ancestors.to_vec();
+    out.push(slug);
+    let path = out.join("/");
     if has_children {
-        out.push(slug);
-        format!("{}/index.{format}", out.join("/"))
+        format!("{path}/index.{format}")
     } else {
-        out.push(slug);
-        let (last, dirs) = out.split_last().expect("one slug at least");
-        if dirs.is_empty() {
-            format!("{last}.{format}")
-        } else {
-            format!("{}/{last}.{format}", dirs.join("/"))
-        }
+        format!("{path}.{format}")
     }
 }
 
@@ -320,10 +311,9 @@ mod bundle_tests {
 
     #[test]
     fn a_manifest_holds_files_and_folders_up_to_their_limits_exactly() {
-        use sha2::{Digest, Sha256};
         let entry = |size: usize| {
             let bytes = vec![b'a'; size];
-            serde_json::json!({"sha256": crate::hex(Sha256::digest(&bytes)), "size": size, "text": String::from_utf8(bytes).unwrap()})
+            serde_json::json!({"sha256": crate::sha256_hex(&bytes), "size": size, "text": String::from_utf8(bytes).unwrap()})
         };
         let at_file_limit = serde_json::json!({"a.txt": entry(BUNDLE_FILE_MAX)});
         assert_eq!(unpack(&at_file_limit).unwrap()[0].1.len(), BUNDLE_FILE_MAX);

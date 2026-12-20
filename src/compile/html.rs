@@ -106,32 +106,10 @@ pub(super) fn open_tag_parts(tag: &str, attrs: &[(&str, AttrVal<'_>)]) -> Option
 /// Returns `None` when the attribute must stay on `Html::element`, `Some(None)` when skipped,
 /// or `Some(Some(markup))` when rendered.
 fn literal_attr_fragment(tag: &str, name: &str, value: Lit) -> Option<Option<String>> {
-    if matches!(
-        name,
-        "children" | "key" | "ref" | "suppressContentEditableWarning" | "suppressHydrationWarning"
-    ) {
+    let Name::Keep { folded, is_url, .. } = normalize(name)? else {
         return Some(None);
-    }
-    let written = alias(name).unwrap_or(if name == "xlinkHref" { "xlink:href" } else { name });
-    if !written.is_ascii() {
-        return None;
-    }
-    if !safe_ascii_name(written) {
-        return Some(None);
-    }
-    let lower = written.to_ascii_lowercase();
-    let folded = match lower.strip_prefix("xlink:") {
-        Some(rest) => format!("xlink{rest}"),
-        None => lower,
     };
-    if folded.len() > 2 && folded.starts_with("on") {
-        return Some(None);
-    }
-    if folded == "srcdoc" {
-        return Some(None);
-    }
-    let url = URL.contains(&folded.as_str()) || URL.contains(&folded.strip_prefix("xlink").unwrap_or(&folded));
-    if url
+    if is_url
         && let Lit::Str(text) = value
         && !super::safe_url(text)
         && !super::safe_data_media_url(tag, &folded, text)
@@ -139,6 +117,62 @@ fn literal_attr_fragment(tag: &str, name: &str, value: Lit) -> Option<Option<Str
         return Some(None);
     }
     Some(Some(attribute(name, value, tag)?))
+}
+
+/// How `Html::attributes` treats an attribute name before rendering its value.
+enum Name<'a> {
+    /// Dropped: React-only props, unsafe names, event handlers and `srcdoc`.
+    Skip,
+    /// Rendered as `written`; `folded` is the lowercased name with `xlink:` folded to `xlink`.
+    Keep {
+        written: &'a str,
+        folded: String,
+        is_url: bool,
+    },
+}
+
+/// The name handling shared by literal and dynamic attributes; `None` for a non-ASCII name,
+/// which stays on `Html::element`.
+fn normalize(name: &str) -> Option<Name<'_>> {
+    if matches!(
+        name,
+        "children" | "key" | "ref" | "suppressContentEditableWarning" | "suppressHydrationWarning"
+    ) {
+        return Some(Name::Skip);
+    }
+    let written = alias(name).unwrap_or(if name == "xlinkHref" { "xlink:href" } else { name });
+    if !written.is_ascii() {
+        return None;
+    }
+    if !safe_ascii_name(written) {
+        return Some(Name::Skip);
+    }
+    let lower = written.to_ascii_lowercase();
+    let folded = match lower.strip_prefix("xlink:") {
+        Some(rest) => format!("xlink{rest}"),
+        None => lower,
+    };
+    if (folded.len() > 2 && folded.starts_with("on")) || folded == "srcdoc" {
+        return Some(Name::Skip);
+    }
+    let is_url = URL.contains(&folded.as_str()) || URL.contains(&folded.strip_prefix("xlink").unwrap_or(&folded));
+    Some(Name::Keep {
+        written,
+        folded,
+        is_url,
+    })
+}
+
+/// Whether a name may render a boolean value: `data-*` and `aria-*`, case-insensitively.
+fn data_or_aria(name: &str) -> bool {
+    name.get(..5)
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|p| p == "data-" || p == "aria-")
+}
+
+/// Whether `name` is an `on*` event handler, case-insensitively.
+fn event_handler(name: &str) -> bool {
+    name.len() > 2 && name.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("on"))
 }
 
 /// Append fragments for one dynamic attribute, matching `Html::attributes` + `Html::attribute` byte for byte.
@@ -150,31 +184,15 @@ fn dynamic_attr_parts(tag: &str, name: &str, php: &str, pure: bool, parts: &mut 
             parts.push(TagPart::Dyn(format!("((null === ({php})) ? '' : '')")));
         }
     };
-    if matches!(
-        name,
-        "children" | "key" | "ref" | "suppressContentEditableWarning" | "suppressHydrationWarning"
-    ) {
+    let Name::Keep {
+        written,
+        folded,
+        is_url,
+    } = normalize(name)?
+    else {
         push_discard(parts);
         return Some(());
-    }
-    let written = alias(name).unwrap_or(if name == "xlinkHref" { "xlink:href" } else { name });
-    if !written.is_ascii() {
-        return None;
-    }
-    if !safe_ascii_name(written) {
-        push_discard(parts);
-        return Some(());
-    }
-    let lower = written.to_ascii_lowercase();
-    let folded = match lower.strip_prefix("xlink:") {
-        Some(rest) => format!("xlink{rest}"),
-        None => lower,
     };
-    if (folded.len() > 2 && folded.starts_with("on")) || folded == "srcdoc" {
-        push_discard(parts);
-        return Some(());
-    }
-    let is_url = URL.contains(&folded.as_str()) || URL.contains(&folded.strip_prefix("xlink").unwrap_or(&folded));
     if is_url {
         let drop_empty = name == "src" || (name == "href" && tag != "a");
         let data_media_tag = if folded == "src" && matches!(tag, "img" | "audio" | "video" | "source") {
@@ -233,15 +251,11 @@ fn dynamic_attr_parts(tag: &str, name: &str, php: &str, pure: bool, parts: &mut 
     if matches!(name, "cols" | "rows" | "size" | "span" | "rowSpan" | "start") {
         return None;
     }
-    if name.len() > 2 && name.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("on")) {
+    if event_handler(name) {
         push_discard(parts);
         return Some(());
     }
-    let allow_bool = written
-        .get(..5)
-        .map(str::to_ascii_lowercase)
-        .is_some_and(|p| p == "data-" || p == "aria-");
-    if allow_bool {
+    if data_or_aria(written) {
         parts.push(TagPart::Dyn(format!(
             "\\SpacePress\\Html::attr({}, {php}, true)",
             super::php_str(written)
@@ -347,15 +361,12 @@ fn attribute(name: &str, value: Lit, tag: &str) -> Option<String> {
     if matches!(name, "cols" | "rows" | "size" | "span" | "rowSpan" | "start") {
         return None;
     }
-    if name.len() > 2 && name.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("on")) {
+    if event_handler(name) {
         return Some(String::new());
     }
     let name = alias(name).unwrap_or(name);
-    if matches!(value, Lit::Bool(_)) {
-        let prefix = name.get(..5).map(str::to_ascii_lowercase);
-        if !matches!(prefix.as_deref(), Some("data-" | "aria-")) {
-            return Some(String::new());
-        }
+    if matches!(value, Lit::Bool(_)) && !data_or_aria(name) {
+        return Some(String::new());
     }
     Some(format!(" {name}=\"{}\"", escape(text)))
 }
@@ -365,7 +376,7 @@ fn alias(name: &str) -> Option<&'static str> {
 }
 
 /// React's VALID_ATTRIBUTE_NAME_REGEX (Html::safeName) on an ASCII name.
-fn safe_ascii_name(name: &str) -> bool {
+pub(super) fn safe_ascii_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
@@ -507,7 +518,7 @@ const BOOLEANISH: &[&str] = &[
     "preserveAlpha",
 ];
 
-const URL: &[&str] = &[
+pub(super) const URL: &[&str] = &[
     "href",
     "src",
     "action",

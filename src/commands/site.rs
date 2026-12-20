@@ -62,7 +62,7 @@ impl Site {
             Site::Alias(_) => format!("cannot run wp (WP-CLI) from PATH: {e}"),
             _ => format!("spacepress needs Node.js 22+ and npm (npx) for the dev site: {e}"),
         })?;
-        Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
+        Ok(super::exit_code(status))
     }
 }
 
@@ -103,10 +103,7 @@ impl Site {
 
 /// An offline deployment workspace (`spacepress deploy init`) carries its adapter's owner record.
 fn is_workspace(dir: &Path) -> bool {
-    std::fs::read(dir.join("owner.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|owner| owner["adapter"] == "spacepress-offline-wordpress-v1")
+    super::read_json(&dir.join("owner.json")).is_some_and(|owner| owner["adapter"] == "spacepress-offline-wordpress-v1")
 }
 
 /// Run WP-CLI on the site and exit with its status; stdin, stdout and stderr are the caller's.

@@ -23,18 +23,24 @@ pub(super) enum Ran {
 
 /// Stops a command and everything it started: it leads a process group of its own.
 pub(super) fn stop(pid: u32) {
-    let mut command = if cfg!(unix) {
-        let mut command = Command::new("/bin/sh");
-        // A negative number is the process group. No `--` before it: dash's builtin reads that
-        // as the number itself.
-        command.args(["-c", "kill -TERM \"-$1\"", "sh", &pid.to_string()]);
-        command
+    if cfg!(unix) {
+        signal_group(pid, "TERM");
     } else {
-        let mut command = Command::new("taskkill");
-        command.args(["/PID", &pid.to_string(), "/T", "/F"]);
-        command
-    };
-    let _ = command
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Sends `signal` to the process group `pid` leads (Unix).
+fn signal_group(pid: u32, signal: &str) {
+    // A negative number is the process group. No `--` before it: dash's builtin reads that as the
+    // number itself.
+    let _ = Command::new("/bin/sh")
+        .args(["-c", &format!("kill -{signal} \"-$1\""), "sh", &pid.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -97,12 +103,7 @@ impl Drop for Guard {
 /// Kills a command's whole process group: for one that ignored [`stop`].
 fn stop_hard(pid: u32) {
     if cfg!(unix) {
-        let _ = Command::new("/bin/sh")
-            .args(["-c", "kill -KILL \"-$1\"", "sh", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        signal_group(pid, "KILL");
     }
 }
 

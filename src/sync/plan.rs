@@ -79,11 +79,7 @@ pub fn plan(
     may_infer_deletion: bool,
     merged_body: Option<Result<String, ()>>,
 ) -> Action {
-    let changed = |side: Option<&Item>| match (side, base) {
-        (Some(s), Some(b)) => s.digest != b.digest,
-        (None, None) => false,
-        _ => true,
-    };
+    let changed = |side: &Item| base.is_none_or(|b| b.digest != side.digest);
     match (local, remote) {
         (_, Remote::Refused(message)) => Action::Refused(message.clone()),
         (None, Remote::Gone) => {
@@ -98,7 +94,7 @@ pub fn plan(
                 record: l.record.clone(),
                 expect: "absent".into(),
             },
-            Some(_) if !changed(Some(l)) => Action::DeleteFile,
+            Some(_) if !changed(l) => Action::DeleteFile,
             Some(_) => Action::Conflict(vec!["/".into()]),
         },
         (None, Remote::Live(r)) => match base {
@@ -106,7 +102,7 @@ pub fn plan(
             Some(_) if !may_infer_deletion => {
                 Action::Skip("the file is missing, but deletions are off this run".into())
             }
-            Some(_) if !changed(Some(r)) => Action::TrashRemote {
+            Some(_) if !changed(r) => Action::TrashRemote {
                 expect: r.digest.clone(),
             },
             Some(_) => Action::Conflict(vec!["/".into()]),
@@ -119,7 +115,7 @@ pub fn plan(
                     Action::Adopt(r.clone())
                 };
             }
-            match (changed(Some(l)), changed(Some(r))) {
+            match (changed(l), changed(r)) {
                 (false, true) => Action::Pull(r.clone()),
                 (true, false) => Action::Push {
                     record: l.record.clone(),

@@ -4,6 +4,7 @@
 //! pipeline; this file makes wp-admin's own "+ translation" button behave the same way.
 
 use crate::schema::{Collection, Schema};
+use crate::storage::{UID_META_KEY, meta_key};
 use std::fmt::Write as _;
 
 fn xml(s: &str) -> String {
@@ -37,32 +38,25 @@ pub fn render(schema: &Schema) -> Option<String> {
     let mut seen = std::collections::BTreeMap::new();
     for c in &collections {
         for col in c.columns.values().filter(|col| !c.is_core_column(&col.name)) {
-            // Generated per row (default now/fn, onUpdate) like createdAt/updatedAt: never copied.
-            let generated = col.on_update.is_some()
-                || matches!(
-                    col.default,
-                    Some(crate::schema::DefaultKind::Now | crate::schema::DefaultKind::Fn(_))
-                );
             let action = if col.translated() {
                 "translate"
-            } else if generated {
+            } else if col.generated_per_row() {
                 "ignore"
             } else {
                 "copy"
             };
-            let nested = col.fields.is_some() || col.layouts.is_some();
-            for key in [format!("sp_{}", col.name)]
-                .into_iter()
-                .chain(nested.then(|| format!("sp_{}_*", col.name)))
-            {
-                // One action per meta key: two collections disagreeing on a shared key is untranslatable.
-                seen.entry(key).or_insert(action);
+            // One action per meta key: two collections disagreeing on a shared key is untranslatable.
+            let key = meta_key(&col.name);
+            if col.fields.is_some() || col.layouts.is_some() {
+                seen.entry(format!("{key}_*")).or_insert(action);
             }
+            seen.entry(key).or_insert(action);
         }
     }
     for (key, action) in &seen {
         let _ = writeln!(out, "    <custom-field action=\"{action}\">{}</custom-field>", xml(key));
     }
-    out.push_str("    <custom-field action=\"ignore\">_sp_uid</custom-field>\n  </custom-fields>\n</wpml-config>\n");
+    let _ = writeln!(out, "    <custom-field action=\"ignore\">{UID_META_KEY}</custom-field>");
+    out.push_str("  </custom-fields>\n</wpml-config>\n");
     Some(out)
 }

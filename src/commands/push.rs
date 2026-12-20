@@ -18,17 +18,7 @@ const MAX_PART_BYTES: usize = 16 << 20;
 const MAX_UPLOAD_PARTS: usize = 4096;
 
 pub(crate) fn cli(args: &[String]) -> ExitCode {
-    match run(args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("{e}");
-            ExitCode::from(1)
-        }
-    }
-}
-
-fn hex(bytes: impl AsRef<[u8]>) -> String {
-    bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    super::finish(run(args).map(|()| ExitCode::SUCCESS))
 }
 
 fn short(id: &str) -> &str {
@@ -89,7 +79,7 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         } else {
             let zip = super::plugin::archive().map_err(|e| e.to_string())?;
-            let sha = hex(Sha256::digest(&zip));
+            let sha = crate::hex(Sha256::digest(&zip));
             api.upload("/plugin", &[("sha256", &sha)], &zip)
                 .map_err(|e| format!("updating the SpacePress plugin on {site}: {e}"))?;
             info = api.get("/site", &[]).map_err(|e| e.to_string())?;
@@ -137,18 +127,14 @@ fn run(args: &[String]) -> Result<(), String> {
             std::fs::create_dir_all(dir.join("migrations")).map_err(|e| e.to_string())?;
             write(dir.join("snapshot.json"), &answer["snapshot"])?;
             for (name, content) in answer["migrations"].as_object().into_iter().flatten() {
-                if name.contains('\\') || name.starts_with('.') || name.contains("..") {
-                    return Err(format!("the site sent a migration with an unsafe name ({name})"));
-                }
-                let Some((id, file)) = name.split_once('/') else {
+                let safe = !name.contains('\\') && !name.starts_with('.') && !name.contains("..");
+                let Some((id, file)) = name.split_once('/').filter(|(id, file)| {
+                    safe && !file.contains('/')
+                        && crate::migrate::is_migration_id(id)
+                        && matches!(*file, "ops.json" | "migration.sql")
+                }) else {
                     return Err(format!("the site sent a migration with an unsafe name ({name})"));
                 };
-                if file.contains('/')
-                    || !crate::migrate::is_migration_id(id)
-                    || !matches!(file, "ops.json" | "migration.sql")
-                {
-                    return Err(format!("the site sent a migration with an unsafe name ({name})"));
-                }
                 let dest = dir.join("migrations").join(id).join(file);
                 if let Some(parent) = dest.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -418,11 +404,7 @@ fn upload_part_bytes(info: &Value, site: &str) -> Result<usize, String> {
 
 /// Compute the number of upload parts for an archive and reject budgets that exceed the receiver's part cap.
 fn plan_upload_parts(zip_len: usize, part: usize, kind: &str) -> Result<usize, String> {
-    if part == 0 {
-        return Err(format!(
-            "cannot upload the {kind} tree: site upload part size is 0 bytes; increase PHP post_max_size and MySQL max_allowed_packet"
-        ));
-    }
+    debug_assert!(part > 0, "upload_part_bytes never returns 0");
     let total = zip_len.div_ceil(part).max(1);
     if total > MAX_UPLOAD_PARTS {
         return Err(format!(
@@ -437,7 +419,7 @@ fn upload(api: &Api, id: &str, kind: &str, tree: &Path, part: usize) -> Result<(
     let files = crate::store::tree_files(tree).map_err(|e| format!("{}: {e}", tree.display()))?;
     let zip = super::plugin::zip(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())), false)
         .map_err(|e| format!("can't archive the {kind} tree: {e}"))?;
-    let sha = hex(Sha256::digest(&zip));
+    let sha = crate::hex(Sha256::digest(&zip));
     let total = plan_upload_parts(zip.len(), part, kind)?;
     println!(
         "uploading the {kind} tree: {} files, {:.1} MB in {total} part{}",

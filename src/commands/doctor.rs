@@ -215,8 +215,7 @@ fn remote(
             },
         );
         for (name, minimum) in [("wordpress", platform::WORDPRESS), ("php", platform::PHP)] {
-            let key = if name == "wordpress" { "version" } else { name };
-            let found = versions[key].as_str().unwrap_or("inactive");
+            let found = versions[version_key(name)].as_str().unwrap_or("inactive");
             check(
                 checks,
                 name,
@@ -225,14 +224,7 @@ fn remote(
             );
         }
         for plugin in platform::plugins(manifest["requires"].get("polylang").is_some()) {
-            let key = match plugin.slug.as_str() {
-                "secure-custom-fields" => "scf",
-                "action-scheduler" => "actionScheduler",
-                "mcp-adapter" => "mcpAdapter",
-                "two-factor" => "twoFactor",
-                other => other,
-            };
-            let found = versions[key].as_str().unwrap_or("inactive");
+            let found = versions[version_key(&plugin.slug)].as_str().unwrap_or("inactive");
             check(
                 checks,
                 &plugin.slug,
@@ -385,6 +377,19 @@ fn language_slugs(list: &[Value]) -> Vec<String> {
     let mut out: Vec<String> = list.iter().map(|l| l.as_str().unwrap_or("").to_lowercase()).collect();
     out.sort();
     out
+}
+
+/// The `runtime.wp` key of a slug's version, as PHP's `Platform::KEYS` names it: the slug itself
+/// unless listed.
+fn version_key(slug: &str) -> &str {
+    const KEYS: &[(&str, &str)] = &[
+        ("wordpress", "version"),
+        ("secure-custom-fields", "scf"),
+        ("action-scheduler", "actionScheduler"),
+        ("mcp-adapter", "mcpAdapter"),
+        ("two-factor", "twoFactor"),
+    ];
+    KEYS.iter().find(|(name, _)| *name == slug).map_or(slug, |(_, key)| key)
 }
 
 #[cfg(test)]

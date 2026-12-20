@@ -182,29 +182,33 @@ pub(crate) fn split(schema: &Schema, functions_php: &str, force: bool) -> Option
     // Fixed-point safety pass: any route-exclusive function directly referenced in the PHP body of
     // a shared item or a *different* route's item must be promoted to `shared_pins` so it can never
     // trigger an undefined-function fatal when that caller runs without loading the target route chunk.
+    // The candidates only shrink and an item's owner only goes from Some to None, so each item's
+    // body is searched once for the names it mentions and the passes run on those.
+    let mentions: Vec<Vec<String>> = items
+        .iter()
+        .map(|item| {
+            exclusive_owner
+                .keys()
+                .filter(|cand| item.code.contains(cand.as_str()))
+                .cloned()
+                .collect()
+        })
+        .collect();
     let mut changed = true;
     while changed && !exclusive_owner.is_empty() {
         changed = false;
-        let candidates: Vec<String> = exclusive_owner.keys().cloned().collect();
-        for item in &items {
+        for (item, mentioned) in items.iter().zip(&mentions) {
             let item_owner = item
                 .name
                 .as_deref()
-                .map(|n| {
-                    n.strip_suffix("__body")
-                        .or_else(|| n.strip_suffix("__sync"))
-                        .unwrap_or(n)
-                })
+                .map(base_fn_name)
                 .and_then(|base| exclusive_owner.get(base))
                 .cloned();
-            for cand in &candidates {
+            for cand in mentioned {
                 let Some(cand_owner) = exclusive_owner.get(cand) else {
                     continue;
                 };
-                if item_owner.as_deref() == Some(cand_owner.as_str()) {
-                    continue;
-                }
-                if item.code.contains(cand.as_str()) {
+                if item_owner.as_deref() != Some(cand_owner.as_str()) {
                     exclusive_owner.remove(cand);
                     changed = true;
                 }
@@ -225,15 +229,10 @@ pub(crate) fn split(schema: &Schema, functions_php: &str, force: bool) -> Option
         }
         if item.is_function
             && let Some(name) = &item.name
+            && let Some(route_id) = exclusive_owner.get(base_fn_name(name))
         {
-            let base = name
-                .strip_suffix("__body")
-                .or_else(|| name.strip_suffix("__sync"))
-                .unwrap_or(name.as_str());
-            if let Some(route_id) = exclusive_owner.get(base) {
-                route_buckets.entry(route_id.clone()).or_default().push(item);
-                continue;
-            }
+            route_buckets.entry(route_id.clone()).or_default().push(item);
+            continue;
         }
         shared_items.push(item);
     }
@@ -258,126 +257,68 @@ pub(crate) fn split(schema: &Schema, functions_php: &str, force: bool) -> Option
     let mut fn_map: BTreeMap<String, String> = BTreeMap::new();
     let mut oversized_chunks: Vec<(String, usize)> = Vec::new();
 
-    // Emit outlined intra-function part files first in `all_paths` (so direct `functions.php`
-    // loaders define every helper before any caller), while keeping them OFF `shared_paths` so
-    // route-exclusive parts stay lazy via `require_once __DIR__ . '/part-<k>.php'` in their parent chunk.
-    for (rel, content) in part_files {
+    // Records one chunk file, noting one past the OPcache warning size.
+    let mut emit = |rel: String, content: String, all_paths: &mut Vec<String>| {
         if content.len() > OPCACHE_WARN_BYTES {
             oversized_chunks.push((rel.clone(), content.len()));
         }
         all_paths.push(rel.clone());
         files.push((rel, content));
+    };
+
+    // Emit outlined intra-function part files first in `all_paths` (so direct `functions.php`
+    // loaders define every helper before any caller), while keeping them OFF `shared_paths` so
+    // route-exclusive parts stay lazy via `require_once __DIR__ . '/part-<k>.php'` in their parent chunk.
+    for (rel, content) in part_files {
+        emit(rel, content, &mut all_paths);
     }
 
     // Pack shared items into chunks <= MAX_SHARED_CHUNK_BYTES.
     let shared_chunks = pack_chunks(shared_items, MAX_SHARED_CHUNK_BYTES);
     for (idx, chunk) in shared_chunks.into_iter().enumerate() {
         let rel = format!("chunks/shared-{idx}.php");
-        let content = render_chunk(&chunk);
-        if content.len() > OPCACHE_WARN_BYTES {
-            oversized_chunks.push((rel.clone(), content.len()));
-        }
         shared_paths.push(rel.clone());
-        all_paths.push(rel.clone());
-        files.push((rel, content));
+        emit(rel, render_chunk(&chunk), &mut all_paths);
     }
 
-    // Pack route buckets into chunks <= MAX_ROUTE_CHUNK_BYTES, keeping each route's functions together.
+    // Pack route buckets into chunks <= MAX_ROUTE_CHUNK_BYTES, keeping each route's functions
+    // together. No bucket is over MAX_SHARED_CHUNK_BYTES: those went to the shared chunks above.
+    let mut route_chunks: Vec<Vec<TopItem>> = Vec::new();
     let mut current_items: Vec<TopItem> = Vec::new();
     let mut current_bytes: usize = 0;
-    let mut route_chunk_idx: usize = 0;
-
-    let flush_route_chunk = |items: &mut Vec<TopItem>,
-                             bytes: &mut usize,
-                             idx: &mut usize,
-                             files: &mut Vec<(String, String)>,
-                             all_paths: &mut Vec<String>,
-                             fn_map: &mut BTreeMap<String, String>,
-                             oversized_chunks: &mut Vec<(String, usize)>| {
-        if items.is_empty() {
-            return;
+    for (_route_id, bucket) in route_buckets {
+        let bucket_bytes: usize = bucket.iter().map(|i| i.code.len() + 2).sum();
+        if !current_items.is_empty() && current_bytes + bucket_bytes > MAX_ROUTE_CHUNK_BYTES {
+            route_chunks.push(std::mem::take(&mut current_items));
+            current_bytes = 0;
         }
-        let rel = format!("chunks/route-{}.php", *idx);
-        *idx += 1;
-        for item in items.iter() {
+        current_bytes += bucket_bytes;
+        current_items.extend(bucket);
+    }
+    if !current_items.is_empty() {
+        route_chunks.push(current_items);
+    }
+    for (idx, chunk) in route_chunks.into_iter().enumerate() {
+        let rel = format!("chunks/route-{idx}.php");
+        for item in &chunk {
             if let Some(name) = &item.name {
                 fn_map.insert(name.clone(), rel.clone());
             }
         }
-        let content = render_chunk(items);
-        if content.len() > OPCACHE_WARN_BYTES {
-            oversized_chunks.push((rel.clone(), content.len()));
-        }
-        all_paths.push(rel.clone());
-        files.push((rel, content));
-        items.clear();
-        *bytes = 0;
-    };
-
-    for (_route_id, bucket) in route_buckets {
-        let bucket_bytes: usize = bucket.iter().map(|i| i.code.len() + 2).sum();
-        if !current_items.is_empty() && current_bytes + bucket_bytes > MAX_ROUTE_CHUNK_BYTES {
-            flush_route_chunk(
-                &mut current_items,
-                &mut current_bytes,
-                &mut route_chunk_idx,
-                &mut files,
-                &mut all_paths,
-                &mut fn_map,
-                &mut oversized_chunks,
-            );
-        }
-        if bucket_bytes > MAX_SHARED_CHUNK_BYTES {
-            // Very large single route: sub-split safely below OPcache limit.
-            for sub in pack_chunks(bucket, MAX_SHARED_CHUNK_BYTES) {
-                let rel = format!("chunks/route-{route_chunk_idx}.php");
-                route_chunk_idx += 1;
-                for item in &sub {
-                    if let Some(name) = &item.name {
-                        fn_map.insert(name.clone(), rel.clone());
-                    }
-                }
-                let content = render_chunk(&sub);
-                if content.len() > OPCACHE_WARN_BYTES {
-                    oversized_chunks.push((rel.clone(), content.len()));
-                }
-                all_paths.push(rel.clone());
-                files.push((rel, content));
-            }
-        } else {
-            current_bytes += bucket_bytes;
-            current_items.extend(bucket);
-        }
+        emit(rel, render_chunk(&chunk), &mut all_paths);
     }
-    flush_route_chunk(
-        &mut current_items,
-        &mut current_bytes,
-        &mut route_chunk_idx,
-        &mut files,
-        &mut all_paths,
-        &mut fn_map,
-        &mut oversized_chunks,
-    );
 
     // Emit OPcache-resident chunks/index.php.
     let mut index = String::from(
         "<?php\n\n// Generated by `spacepress build`. Do not edit.\n\ndeclare(strict_types=1);\n\nreturn [\n",
     );
-    index.push_str("    'shared' => [");
-    for (i, path) in shared_paths.iter().enumerate() {
-        if i > 0 {
-            index.push_str(", ");
-        }
-        index.push_str(&php_str(path));
-    }
-    index.push_str("],\n    'all' => [");
-    for (i, path) in all_paths.iter().enumerate() {
-        if i > 0 {
-            index.push_str(", ");
-        }
-        index.push_str(&php_str(path));
-    }
-    index.push_str("],\n    'functions' => [\n");
+    let list = |paths: &[String]| paths.iter().map(|p| php_str(p)).collect::<Vec<_>>().join(", ");
+    let _ = write!(
+        index,
+        "    'shared' => [{}],\n    'all' => [{}],\n    'functions' => [\n",
+        list(&shared_paths),
+        list(&all_paths)
+    );
     for (fn_name, rel) in &fn_map {
         let _ = writeln!(index, "        {} => {},", php_str(fn_name), php_str(rel));
     }
@@ -434,6 +375,13 @@ fn collect_file_fns(file: &crate::schema::AppFile, visit: &mut impl FnMut(&str))
     if let Some(Access::Fn(g)) = &file.handler_guard {
         visit(g);
     }
+}
+
+/// The function a generated `foo__body` or `foo__sync` belongs with, which must share its chunk.
+fn base_fn_name(name: &str) -> &str {
+    name.strip_suffix("__body")
+        .or_else(|| name.strip_suffix("__sync"))
+        .unwrap_or(name)
 }
 
 fn pack_chunks(items: Vec<TopItem>, max_bytes: usize) -> Vec<Vec<TopItem>> {
@@ -573,15 +521,16 @@ fn split_oversized_item(
     out_files
 }
 
-/// Advance past a PHP single-quoted string starting at `i` (where `bytes[i] == b'\''`).
-/// Returns the byte index just after the closing `'`, or `bytes.len()`.
-fn skip_single_quoted(bytes: &[u8], mut i: usize) -> usize {
+/// Advance past a PHP quoted string starting at `i`, whose quote is `bytes[i]`.
+/// Returns the byte index just after the closing quote, or `bytes.len()`.
+pub(crate) fn skip_quoted(bytes: &[u8], mut i: usize) -> usize {
     let n = bytes.len();
+    let quote = bytes[i];
     i += 1;
     while i < n {
         if bytes[i] == b'\\' {
             i = (i + 2).min(n);
-        } else if bytes[i] == b'\'' {
+        } else if bytes[i] == quote {
             return i + 1;
         } else {
             i += 1;
@@ -590,20 +539,30 @@ fn skip_single_quoted(bytes: &[u8], mut i: usize) -> usize {
     n
 }
 
-/// Advance past a PHP double-quoted string starting at `i` (where `bytes[i] == b'"'`).
-fn skip_double_quoted(bytes: &[u8], mut i: usize) -> usize {
-    let n = bytes.len();
-    i += 1;
-    while i < n {
-        if bytes[i] == b'\\' {
-            i = (i + 2).min(n);
-        } else if bytes[i] == b'"' {
-            return i + 1;
-        } else {
-            i += 1;
-        }
+/// Whether a heredoc or nowdoc (`<<<`) starts at `i`.
+fn starts_heredoc(bytes: &[u8], i: usize) -> bool {
+    bytes[i..].starts_with(b"<<<")
+}
+
+/// The index of the first non-whitespace byte at or after `i`.
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
     }
-    n
+    i
+}
+
+/// After a `function`/`fn` keyword ending at `i`: the `)` closing its parameter list, past an
+/// optional by-reference `&`, or `None` when no balanced list follows.
+fn closure_params_end(bytes: &[u8], i: usize) -> Option<usize> {
+    let mut k = skip_ws(bytes, i);
+    if bytes.get(k) == Some(&b'&') {
+        k = skip_ws(bytes, k + 1);
+    }
+    if bytes.get(k) != Some(&b'(') {
+        return None;
+    }
+    find_matching_delim(bytes, k, b'(', b')')
 }
 
 /// Advance past a PHP line or block comment starting at `i`. Returns `Some(next_i)` if a comment started.
@@ -702,7 +661,7 @@ fn outline_large_strings(code: &mut String, next_helper_id: &mut usize, helpers:
         }
         let b = bytes[i];
         // Bail out safely on heredoc/nowdoc.
-        if b == b'<' && i + 2 < n && bytes[i + 1] == b'<' && bytes[i + 2] == b'<' {
+        if starts_heredoc(bytes, i) {
             return;
         }
         if b == b'#' && i + 1 < n && bytes[i + 1] == b'[' {
@@ -711,11 +670,11 @@ fn outline_large_strings(code: &mut String, next_helper_id: &mut usize, helpers:
             continue;
         }
         if b == b'"' {
-            i = skip_double_quoted(bytes, i);
+            i = skip_quoted(bytes, i);
             continue;
         }
         if b == b'\'' {
-            let end = skip_single_quoted(bytes, i);
+            let end = skip_quoted(bytes, i);
             let raw_len = end.saturating_sub(i);
             if brace_depth >= 1
                 && attr_depth == 0
@@ -785,31 +744,15 @@ fn outline_large_strings(code: &mut String, next_helper_id: &mut usize, helpers:
                 if word.eq_ignore_ascii_case(b"const") {
                     in_const_or_static_decl = true;
                 } else if word.eq_ignore_ascii_case(b"static") {
-                    let mut k = i;
-                    while k < n && bytes[k].is_ascii_whitespace() {
-                        k += 1;
-                    }
+                    let k = skip_ws(bytes, i);
                     if k < n && bytes[k] == b'$' {
                         in_const_or_static_decl = true;
                     }
-                } else if word.eq_ignore_ascii_case(b"function") || word.eq_ignore_ascii_case(b"fn") {
-                    let mut k = i;
-                    while k < n && bytes[k].is_ascii_whitespace() {
-                        k += 1;
-                    }
-                    if k < n && bytes[k] == b'&' {
-                        k += 1;
-                        while k < n && bytes[k].is_ascii_whitespace() {
-                            k += 1;
-                        }
-                    }
-                    if k < n
-                        && bytes[k] == b'('
-                        && let Some(close_p) = find_matching_delim(bytes, k, b'(', b')')
-                    {
-                        i = close_p + 1;
-                        continue;
-                    }
+                } else if (word.eq_ignore_ascii_case(b"function") || word.eq_ignore_ascii_case(b"fn"))
+                    && let Some(close_p) = closure_params_end(bytes, i)
+                {
+                    i = close_p + 1;
+                    continue;
                 }
             }
             continue;
@@ -851,11 +794,11 @@ fn parse_function_header(src: &str) -> Option<(HashSet<String>, usize)> {
             continue;
         }
         if bytes[i] == b'\'' {
-            i = skip_single_quoted(bytes, i);
+            i = skip_quoted(bytes, i);
             continue;
         }
         if bytes[i] == b'"' {
-            i = skip_double_quoted(bytes, i);
+            i = skip_quoted(bytes, i);
             continue;
         }
         if is_ident_start(bytes[i]) {
@@ -894,11 +837,11 @@ fn parse_function_header(src: &str) -> Option<(HashSet<String>, usize)> {
         }
         let b = bytes[i];
         if b == b'\'' {
-            i = skip_single_quoted(bytes, i);
+            i = skip_quoted(bytes, i);
             continue;
         }
         if b == b'"' {
-            i = skip_double_quoted(bytes, i);
+            i = skip_quoted(bytes, i);
             continue;
         }
         if b == b'(' {
@@ -952,14 +895,14 @@ fn find_matching_delim(bytes: &[u8], open_idx: usize, open: u8, close: u8) -> Op
         }
         let b = bytes[i];
         if b == b'\'' {
-            i = skip_single_quoted(bytes, i);
+            i = skip_quoted(bytes, i);
             continue;
         }
         if b == b'"' {
-            i = skip_double_quoted(bytes, i);
+            i = skip_quoted(bytes, i);
             continue;
         }
-        if b == b'<' && i + 2 < n && bytes[i + 1] == b'<' && bytes[i + 2] == b'<' {
+        if starts_heredoc(bytes, i) {
             return None;
         }
         if b == open {
@@ -993,14 +936,14 @@ fn split_top_level_items(src: &str, inner_start: usize, inner_end: usize) -> Opt
         }
         let b = bytes[i];
         if b == b'\'' {
-            i = skip_single_quoted(bytes, i).min(inner_end);
+            i = skip_quoted(bytes, i).min(inner_end);
             continue;
         }
         if b == b'"' {
-            i = skip_double_quoted(bytes, i).min(inner_end);
+            i = skip_quoted(bytes, i).min(inner_end);
             continue;
         }
-        if b == b'<' && i + 2 < inner_end && bytes[i + 1] == b'<' && bytes[i + 2] == b'<' {
+        if bytes[i..inner_end].starts_with(b"<<<") {
             return None;
         }
         match b {
@@ -1030,7 +973,7 @@ fn split_top_level_items(src: &str, inner_start: usize, inner_end: usize) -> Opt
     Some(out)
 }
 
-fn is_superglobal(name: &str) -> bool {
+pub(crate) fn is_superglobal(name: &str) -> bool {
     matches!(
         name,
         "GLOBALS" | "_SERVER" | "_GET" | "_POST" | "_FILES" | "_COOKIE" | "_SESSION" | "_REQUEST" | "_ENV"
@@ -1049,17 +992,8 @@ fn analyze_outlineable_expr(expr: &str, known_locals: &HashSet<String>, allow_ke
     let n = bytes.len();
 
     // Reject PHP 8 named arguments (`foo: expr`) when outlining call arguments.
-    if !allow_key_value && is_ident_start(bytes[0]) {
-        let mut k = 0;
-        while k < n && is_ident_byte(bytes[k]) {
-            k += 1;
-        }
-        while k < n && bytes[k].is_ascii_whitespace() {
-            k += 1;
-        }
-        if k < n && bytes[k] == b':' && bytes.get(k + 1) != Some(&b':') {
-            return None;
-        }
+    if !allow_key_value && is_named_call_arg(trimmed) {
+        return None;
     }
 
     let mut free_vars: BTreeSet<String> = BTreeSet::new();
@@ -1076,12 +1010,12 @@ fn analyze_outlineable_expr(expr: &str, known_locals: &HashSet<String>, allow_ke
         }
         let b = bytes[i];
         if b == b'\'' {
-            i = skip_single_quoted(bytes, i);
+            i = skip_quoted(bytes, i);
             continue;
         }
         if b == b'"' {
             // Double-quoted strings can interpolate `$var` or `{$var}` — scan inner for `$`.
-            let end = skip_double_quoted(bytes, i);
+            let end = skip_quoted(bytes, i);
             let inner = &bytes[i + 1..end.saturating_sub(1)];
             if inner.contains(&b'$') {
                 return None;
@@ -1089,7 +1023,7 @@ fn analyze_outlineable_expr(expr: &str, known_locals: &HashSet<String>, allow_ke
             i = end;
             continue;
         }
-        if b == b'<' && i + 2 < n && bytes[i + 1] == b'<' && bytes[i + 2] == b'<' {
+        if starts_heredoc(bytes, i) {
             return None;
         }
         // Reject top-level `=>` (associative array key => value).
@@ -1101,10 +1035,7 @@ fn analyze_outlineable_expr(expr: &str, known_locals: &HashSet<String>, allow_ke
             return None;
         }
         if b == b'&' {
-            let mut k = i + 1;
-            while k < n && bytes[k].is_ascii_whitespace() {
-                k += 1;
-            }
+            let k = skip_ws(bytes, i + 1);
             if k < n && bytes[k] == b'$' {
                 return None;
             }
@@ -1113,10 +1044,7 @@ fn analyze_outlineable_expr(expr: &str, known_locals: &HashSet<String>, allow_ke
         if b == b'['
             && let Some(close_b) = find_matching_delim(bytes, i, b'[', b']')
         {
-            let mut k = close_b + 1;
-            while k < n && bytes[k].is_ascii_whitespace() {
-                k += 1;
-            }
+            let k = skip_ws(bytes, close_b + 1);
             if k < n && bytes[k] == b'=' && !matches!(bytes.get(k + 1), Some(b'=' | b'>')) {
                 return None;
             }
@@ -1180,10 +1108,7 @@ fn analyze_outlineable_expr(expr: &str, known_locals: &HashSet<String>, allow_ke
                     | "parse_str" | "next" | "prev" | "reset" | "end" => return None,
                     "return" | "break" | "continue" if brace == 0 => return None,
                     "static" => {
-                        let mut k = i;
-                        while k < n && bytes[k].is_ascii_whitespace() {
-                            k += 1;
-                        }
+                        let k = skip_ws(bytes, i);
                         // Allow `static fn` and `static function`; reject `static::` and `static $x`.
                         if !(bytes[k..].starts_with(b"fn") && bytes.get(k + 2).is_some_and(|c| !is_ident_byte(*c))
                             || bytes[k..].starts_with(b"function")
@@ -1193,15 +1118,9 @@ fn analyze_outlineable_expr(expr: &str, known_locals: &HashSet<String>, allow_ke
                         }
                     }
                     "fn" | "function" => {
-                        let mut k = i;
-                        while k < n && bytes[k].is_ascii_whitespace() {
-                            k += 1;
-                        }
+                        let mut k = skip_ws(bytes, i);
                         if k < n && bytes[k] == b'&' {
-                            k += 1;
-                            while k < n && bytes[k].is_ascii_whitespace() {
-                                k += 1;
-                            }
+                            k = skip_ws(bytes, k + 1);
                         }
                         if k < n && bytes[k] == b'(' {
                             let close_p = find_matching_delim(bytes, k, b'(', b')')?;
@@ -1229,15 +1148,9 @@ fn analyze_outlineable_expr(expr: &str, known_locals: &HashSet<String>, allow_ke
                             }
                             // For `function (...) use ($a, $b) { ... }`, do NOT add params to
                             // `local_bound` (its body is skipped); only `use(...)` vars come from outer scope.
-                            let mut u = close_p + 1;
-                            while u < n && bytes[u].is_ascii_whitespace() {
-                                u += 1;
-                            }
+                            let mut u = skip_ws(bytes, close_p + 1);
                             if bytes[u..].starts_with(b"use") && bytes.get(u + 3).is_some_and(|c| !is_ident_byte(*c)) {
-                                u += 3;
-                                while u < n && bytes[u].is_ascii_whitespace() {
-                                    u += 1;
-                                }
+                                u = skip_ws(bytes, u + 3);
                                 if u < n && bytes[u] == b'(' {
                                     let close_u = find_matching_delim(bytes, u, b'(', b')')?;
                                     let use_slice = &trimmed[u + 1..close_u];
@@ -1345,9 +1258,7 @@ fn has_inc_dec_before(bytes: &[u8], mut idx: usize) -> bool {
 fn is_mutated_after(bytes: &[u8], mut idx: usize) -> bool {
     let n = bytes.len();
     loop {
-        while idx < n && bytes[idx].is_ascii_whitespace() {
-            idx += 1;
-        }
+        idx = skip_ws(bytes, idx);
         // Walk past chained array subscripts (`$arr[$k] = ...`, `$arr[] = ...`, `$arr[$k]++`).
         if idx < n
             && bytes[idx] == b'['
@@ -1397,9 +1308,7 @@ fn is_named_call_arg(slice: &str) -> bool {
     while k < n && is_ident_byte(bytes[k]) {
         k += 1;
     }
-    while k < n && bytes[k].is_ascii_whitespace() {
-        k += 1;
-    }
+    k = skip_ws(bytes, k);
     k < n && bytes[k] == b':' && bytes.get(k + 1) != Some(&b':')
 }
 
@@ -1531,10 +1440,7 @@ fn detect_stmt_start_assignment(bytes: &[u8], i: usize) -> Option<String> {
     if j == start {
         return None;
     }
-    let mut k = j;
-    while k < n && bytes[k].is_ascii_whitespace() {
-        k += 1;
-    }
+    let k = skip_ws(bytes, j);
     if k < n
         && bytes[k] == b'='
         && !matches!(bytes.get(k + 1), Some(b'=' | b'>'))
@@ -1575,9 +1481,7 @@ fn prev_ident_is_array_prefix_keyword(bytes: &[u8], mut pos: usize) -> bool {
 
 fn next_is_single_equals(bytes: &[u8], mut idx: usize) -> bool {
     let n = bytes.len();
-    while idx < n && bytes[idx].is_ascii_whitespace() {
-        idx += 1;
-    }
+    idx = skip_ws(bytes, idx);
     idx < n && bytes[idx] == b'=' && !matches!(bytes.get(idx + 1), Some(b'=' | b'>'))
 }
 
@@ -1622,11 +1526,11 @@ fn outline_large_list_arrays(code: &mut String, next_helper_id: &mut usize, help
         }
         if b == b'\'' {
             at_stmt_start = false;
-            i = skip_single_quoted(bytes, i);
+            i = skip_quoted(bytes, i);
             continue;
         }
         if b == b'"' {
-            let end = skip_double_quoted(bytes, i);
+            let end = skip_quoted(bytes, i);
             if double_quoted_has_complex_interp(bytes, i, end) {
                 return;
             }
@@ -1634,7 +1538,7 @@ fn outline_large_list_arrays(code: &mut String, next_helper_id: &mut usize, help
             i = end;
             continue;
         }
-        if b == b'<' && i + 2 < n && bytes[i + 1] == b'<' && bytes[i + 2] == b'<' {
+        if starts_heredoc(bytes, i) {
             return;
         }
         if attr_depth > 0 {
@@ -1661,33 +1565,17 @@ fn outline_large_list_arrays(code: &mut String, next_helper_id: &mut usize, help
                 if word.eq_ignore_ascii_case(b"const") {
                     in_const_or_static_decl = true;
                 } else if word.eq_ignore_ascii_case(b"static") {
-                    let mut k = i;
-                    while k < n && bytes[k].is_ascii_whitespace() {
-                        k += 1;
-                    }
+                    let k = skip_ws(bytes, i);
                     if k < n && bytes[k] == b'$' {
                         in_const_or_static_decl = true;
                     }
-                } else if word.eq_ignore_ascii_case(b"function") || word.eq_ignore_ascii_case(b"fn") {
+                } else if (word.eq_ignore_ascii_case(b"function") || word.eq_ignore_ascii_case(b"fn"))
                     // Skip parameter list defaults (`function ($a = [...])`).
-                    let mut k = i;
-                    while k < n && bytes[k].is_ascii_whitespace() {
-                        k += 1;
-                    }
-                    if k < n && bytes[k] == b'&' {
-                        k += 1;
-                        while k < n && bytes[k].is_ascii_whitespace() {
-                            k += 1;
-                        }
-                    }
-                    if k < n
-                        && bytes[k] == b'('
-                        && let Some(close_p) = find_matching_delim(bytes, k, b'(', b')')
-                    {
-                        at_stmt_start = false;
-                        i = close_p + 1;
-                        continue;
-                    }
+                    && let Some(close_p) = closure_params_end(bytes, i)
+                {
+                    at_stmt_start = false;
+                    i = close_p + 1;
+                    continue;
                 }
             }
             at_stmt_start = false;
@@ -1781,11 +1669,11 @@ fn has_top_level_fat_arrow(slice: &str) -> bool {
         }
         let b = bytes[i];
         if b == b'\'' {
-            i = skip_single_quoted(bytes, i);
+            i = skip_quoted(bytes, i);
             continue;
         }
         if b == b'"' {
-            i = skip_double_quoted(bytes, i);
+            i = skip_quoted(bytes, i);
             continue;
         }
         match b {
@@ -1838,11 +1726,11 @@ fn outline_large_variadic_html_calls(code: &mut String, next_helper_id: &mut usi
         }
         if b == b'\'' {
             at_stmt_start = false;
-            i = skip_single_quoted(bytes, i);
+            i = skip_quoted(bytes, i);
             continue;
         }
         if b == b'"' {
-            let end = skip_double_quoted(bytes, i);
+            let end = skip_quoted(bytes, i);
             if double_quoted_has_complex_interp(bytes, i, end) {
                 return;
             }
@@ -1850,7 +1738,7 @@ fn outline_large_variadic_html_calls(code: &mut String, next_helper_id: &mut usi
             i = end;
             continue;
         }
-        if b == b'<' && i + 2 < n && bytes[i + 1] == b'<' && bytes[i + 2] == b'<' {
+        if starts_heredoc(bytes, i) {
             return;
         }
         if brace == 1 && paren == 0 && bracket == 0 && at_stmt_start && b == b'$' {
@@ -1937,9 +1825,7 @@ fn parse_top_items(src: &str) -> Option<Vec<TopItem>> {
     let mut i = 0;
 
     while i < n {
-        while i < n && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
+        i = skip_ws(bytes, i);
         if i >= n {
             break;
         }
@@ -1953,12 +1839,12 @@ fn parse_top_items(src: &str) -> Option<Vec<TopItem>> {
             let b = bytes[i];
             // Single-quoted string
             if b == b'\'' {
-                i = skip_single_quoted(bytes, i);
+                i = skip_quoted(bytes, i);
                 continue;
             }
             // Double-quoted string
             if b == b'"' {
-                i = skip_double_quoted(bytes, i);
+                i = skip_quoted(bytes, i);
                 continue;
             }
             // Line or block comment
@@ -1967,7 +1853,7 @@ fn parse_top_items(src: &str) -> Option<Vec<TopItem>> {
                 continue;
             }
             // Bail out cleanly on heredoc/nowdoc (<<<).
-            if b == b'<' && i + 2 < n && bytes[i + 1] == b'<' && bytes[i + 2] == b'<' {
+            if starts_heredoc(bytes, i) {
                 return None;
             }
             // Capture top-level `function <name>` declaration before first `{` using byte slices
@@ -1979,15 +1865,9 @@ fn parse_top_items(src: &str) -> Option<Vec<TopItem>> {
                 && bytes[i..].starts_with(b"function")
                 && bytes.get(i + 8).is_some_and(u8::is_ascii_whitespace)
             {
-                let mut j = i + 8;
-                while j < n && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
+                let mut j = skip_ws(bytes, i + 8);
                 if j < n && bytes[j] == b'&' {
-                    j += 1;
-                    while j < n && bytes[j].is_ascii_whitespace() {
-                        j += 1;
-                    }
+                    j = skip_ws(bytes, j + 1);
                 }
                 let name_start = j;
                 while j < n && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {

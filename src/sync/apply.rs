@@ -3,13 +3,14 @@
 
 use crate::sync::base::Bases;
 use crate::sync::client::{Client, Problem};
-use crate::sync::conflict::{self, Side};
+use crate::sync::conflict;
 use crate::sync::files::{self as layout, Shape, json_record, md_record, md_record_plain, tree_path, tree_place};
 use crate::sync::plan::{self, Action, Item, Remote};
 use crate::sync::uid::{for_file, valid as valid_uid};
 use crate::sync::{Deferred, Report, write_atomic, yaml_out};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub struct Options {
@@ -35,14 +36,37 @@ struct Collection {
     /// Columns a record's `fields` carries, in schema order.
     fields: Vec<String>,
     references: Vec<String>,
-    /// `content/docs/**/*.md` on a hierarchical kind: a file's folders are its parent chain and its
-    /// name its slug (`crate::sync::files::tree_place`), so neither is written in its front matter.
-    nested: bool,
     /// How the kind's files sit on disk: a flat folder, a folder tree, one file, or a folder per record.
     shape: Shape,
     /// A folder tree's records as this run knows them, uid → (slug, parent uid): where each file
     /// belongs depends on its ancestors, so the tree is kept whole and updated as records land.
     tree: std::cell::RefCell<IndexMap<String, (String, Option<String>)>>,
+    /// How many of `tree`'s records name each uid as their parent.
+    children: std::cell::RefCell<HashMap<String, usize>>,
+}
+
+impl Collection {
+    /// `content/docs/**/*.md` on a hierarchical kind: a file's folders are its parent chain and its
+    /// name its slug (`crate::sync::files::tree_place`), so neither is written in its front matter.
+    fn nested(&self) -> bool {
+        matches!(self.shape, Shape::Tree)
+    }
+
+    /// The column a record's slug is in.
+    fn slug_col(&self) -> &str {
+        self.slug.as_deref().unwrap_or("slug")
+    }
+
+    /// A record file's front matter (or JSON object) and body.
+    fn parse(&self, text: &str) -> layout::Parsed {
+        if self.format == "json" {
+            json_record(text, self.content)
+        } else if matches!(self.shape, Shape::File(_) | Shape::Bundle(_)) {
+            md_record_plain(text)
+        } else {
+            md_record(text)
+        }
+    }
 }
 
 /// Collections that sync, targets of references first (a cycle keeps config order).
@@ -68,9 +92,10 @@ fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Re
             ));
         }
         let pk = spec["primaryKey"].as_str().unwrap_or("id");
-        let columns = spec["columns"].as_object().cloned().unwrap_or_default();
+        let columns = spec["columns"].as_object();
         let fields = columns
-            .iter()
+            .into_iter()
+            .flatten()
             .filter(|(c, def)| {
                 *c != pk
                     && Some(c.as_str()) != content
@@ -84,7 +109,8 @@ fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Re
             .map(|(c, _)| c.clone())
             .collect();
         let references = columns
-            .values()
+            .into_iter()
+            .flat_map(|c| c.values())
             .filter_map(|def| def["references"]["collection"].as_str().map(String::from))
             .filter(|target| target != name)
             .collect();
@@ -99,9 +125,9 @@ fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Re
                 commerce: spec["commerce"].is_string(),
                 fields,
                 references,
-                nested: sync.get("nested").is_some_and(|n| n == true),
-                shape: layout::shape(&Value::Object(sync.clone())),
+                shape: layout::shape(&spec["sync"]),
                 tree: Default::default(),
+                children: Default::default(),
             },
         );
     }
@@ -155,8 +181,7 @@ impl File {
 }
 
 fn bytes_digest(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    crate::hex(Sha256::digest(bytes))
+    crate::sha256_hex(bytes)
 }
 
 /// Existing components below the project must be real paths, including a dangling final link.
@@ -188,6 +213,15 @@ fn unchanged(path: &Path, read: Option<&str>) -> bool {
     }
 }
 
+/// Whether the site holds this record without its body (content this user can't read, by field
+/// access): the live record has none, or, gone from the site, its base had none.
+fn hides_body(remote: Option<&Remote>, base: Option<&Value>) -> bool {
+    match remote {
+        Some(Remote::Live(item)) => item.record.get("body").is_none(),
+        _ => base.is_some_and(|b| b.get("body").is_none()),
+    }
+}
+
 /// A record without its body: content the user can't read (field access) arrives that way, and a file
 /// can't carry what it never received, so local records are compared and pushed without one too.
 fn without_body(item: &Item) -> Item {
@@ -198,6 +232,15 @@ fn without_body(item: &Item) -> Item {
     Item::new(record)
 }
 
+/// An item's digest as the site compares it: without its body when the site hides it.
+fn projected_digest(item: &Item, hidden_body: bool) -> String {
+    if hidden_body {
+        without_body(item).digest
+    } else {
+        item.digest.clone()
+    }
+}
+
 /// Every record file of a collection by uid; files without a uid get one written in first.
 fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<String, File>, bool) {
     match &c.shape {
@@ -205,16 +248,15 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
         Shape::Bundle(entry) => return read_bundles(c, entry, report),
         Shape::Flat | Shape::Tree => {}
     }
-    let mut out = IndexMap::new();
     let mut clean = true;
     let entries = match std::fs::read_dir(&c.dir) {
         Ok(entries) => entries,
         // No directory yet: genuinely no files (spacepress pull creates it).
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (out, true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (IndexMap::new(), true),
         // Anything else would look like every file was deleted: report it and infer no deletions.
         Err(e) => {
             report.fail(format!("{}: {e}", report.rel(&c.dir)));
-            return (out, false);
+            return (IndexMap::new(), false);
         }
     };
     let mut paths: Vec<PathBuf> = Vec::new();
@@ -223,7 +265,7 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
         for entry in entries {
             match entry {
                 // A folder tree's subfolders are read too; a symlink never is.
-                Ok(entry) if c.nested && entry.file_type().is_ok_and(|t| t.is_dir()) => {
+                Ok(entry) if c.nested() && entry.file_type().is_ok_and(|t| t.is_dir()) => {
                     match std::fs::read_dir(entry.path()) {
                         Ok(more) => pending.push(more),
                         Err(e) => {
@@ -245,6 +287,8 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
     // A folder tree: (uid, the file holding its parent), turned into parent uids once all are read.
     let mut parents: Vec<(String, Option<String>)> = Vec::new();
     let mut by_path: IndexMap<String, String> = IndexMap::new();
+    // uid → (path, record, sha256 of the bytes read); a tree record's parent is filled in below.
+    let mut read: IndexMap<String, (PathBuf, Value, String)> = IndexMap::new();
     for path in paths {
         let rel = report.rel(&path);
         let raw = match std::fs::read(&path) {
@@ -255,18 +299,13 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
                 continue;
             }
         };
-        let Ok(text) = String::from_utf8(raw.clone()) else {
+        let mut bytes = bytes_digest(&raw);
+        let Ok(text) = String::from_utf8(raw) else {
             report.fail(format!("{rel}: not UTF-8 text"));
             clean = false;
             continue;
         };
-        let mut bytes = bytes_digest(&raw);
-        let parsed = if c.format == "json" {
-            json_record(&text, c.content)
-        } else {
-            md_record(&text)
-        };
-        let (mut front, body) = match parsed {
+        let (mut front, body) = match c.parse(&text) {
             Ok(p) => p,
             Err((line, message)) => {
                 report.fail(format!("{rel}:{line}: {message}"));
@@ -279,21 +318,18 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        let place = if c.nested {
+        let place = if c.nested() {
             match tree_place(&below, &c.format) {
                 Ok((slug, parent)) => {
-                    let slug_col = c.slug.clone().unwrap_or_else(|| "slug".into());
-                    if let Some(key) = [slug_col.as_str(), "parent"]
-                        .into_iter()
-                        .find(|k| front.contains_key(*k))
-                    {
+                    let slug_col = c.slug_col();
+                    if let Some(key) = [slug_col, "parent"].into_iter().find(|k| front.contains_key(*k)) {
                         report.fail(format!(
                             "{rel}: `{key}` comes from where the file is; remove it from the front matter"
                         ));
                         clean = false;
                         continue;
                     }
-                    front.insert(slug_col, Value::String(slug));
+                    front.insert(slug_col.to_string(), Value::String(slug));
                     Some(parent)
                 }
                 Err(message) => {
@@ -308,20 +344,13 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
         let uid = match front.shift_remove("uid") {
             Some(Value::String(u)) if valid_uid(&u) => u,
             None if !check => {
-                let uid = if c.nested {
-                    crate::sync::uid::for_tree_file(
-                        &c.name,
-                        front[c.slug.as_deref().unwrap_or("slug")].as_str().unwrap_or_default(),
-                    )
+                let uid = if c.nested() {
+                    crate::sync::uid::for_tree_file(&c.name, front[c.slug_col()].as_str().unwrap_or_default())
                 } else {
                     for_file(&c.name, &path.file_name().unwrap_or_default().to_string_lossy())
                 };
-                // The slug stays out of a folder-tree file: its name is the slug.
-                let mut written = front.clone();
-                if c.nested {
-                    written.shift_remove(c.slug.as_deref().unwrap_or("slug"));
-                }
-                let text = render(c, &uid, &written, body.as_deref());
+                // `render` leaves the slug out of a folder-tree file: its name is the slug.
+                let text = render(c, &uid, &front, body.as_deref());
                 // Never write over an edit (or recreate a deletion) made since the file was read.
                 if !unchanged(&path, Some(&bytes)) {
                     report.fail(format!(
@@ -353,9 +382,8 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
                 continue;
             }
         };
-        if let Some(other) = out.get(&uid) {
-            let other: &File = other;
-            report.fail(format!("{rel}: uid {uid} is also in {}", report.rel(&other.path)));
+        if let Some((other, ..)) = read.get(&uid) {
+            report.fail(format!("{rel}: uid {uid} is also in {}", report.rel(other)));
             clean = false;
             continue;
         }
@@ -364,15 +392,7 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
             by_path.insert(below.clone(), uid.clone());
         }
         let record = json!({"uid": uid, "fields": front, "body": body});
-        out.insert(
-            uid,
-            File {
-                path,
-                item: Item::new(record),
-                bytes,
-                companions: Vec::new(),
-            },
-        );
+        read.insert(uid, (path, record, bytes));
     }
     // Each file's parent is its folder's index file, by uid, as the site stores it.
     for (uid, parent) in parents {
@@ -381,19 +401,30 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
             Some(p) => match by_path.get(&p) {
                 Some(parent_uid) => Value::String(parent_uid.clone()),
                 None => {
-                    let rel = out.get(&uid).map(|f: &File| report.rel(&f.path)).unwrap_or_default();
+                    let rel = read.get(&uid).map(|(path, ..)| report.rel(path)).unwrap_or_default();
                     report.fail(format!("{rel}: its folder has no {p}, the page the folder stands for"));
                     clean = false;
-                    out.shift_remove(&uid);
+                    read.shift_remove(&uid);
                     continue;
                 }
             },
         };
-        if let Some(f) = out.get_mut(&uid) {
-            f.item.record["fields"]["parent"] = value;
-            f.item = Item::new(f.item.record.clone());
+        if let Some((_, record, _)) = read.get_mut(&uid) {
+            record["fields"]["parent"] = value;
         }
     }
+    let out = read
+        .into_iter()
+        .map(|(uid, (path, record, bytes))| {
+            let file = File {
+                path,
+                item: Item::new(record),
+                bytes,
+                companions: Vec::new(),
+            };
+            (uid, file)
+        })
+        .collect();
     (out, clean)
 }
 
@@ -401,31 +432,20 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
 fn render(c: &Collection, uid: &str, fields: &Map<String, Value>, body: Option<&str>) -> String {
     let mut ordered = Map::new();
     let derived = derived_uid(c, fields);
-    // A bundle's folder name is its slug and its other files are its manifest: neither is repeated.
-    let fields = &{
-        let mut f = fields.clone();
-        if matches!(c.shape, Shape::Bundle(_)) {
-            f.shift_remove(c.slug.as_deref().unwrap_or("slug"));
-            f.shift_remove(layout::BUNDLE_FILES);
-        }
-        f
-    };
-    // A folder-tree file's path says its slug and parent; its front matter doesn't repeat them.
-    let fields = &{
-        let mut f = fields.clone();
-        if c.nested {
-            f.shift_remove(c.slug.as_deref().unwrap_or("slug"));
-            f.shift_remove("parent");
-        }
-        f
+    // A bundle's folder name is its slug and its other files are its manifest; a folder-tree file's
+    // path says its slug and parent. The file doesn't repeat them.
+    let skip: &[&str] = match c.shape {
+        Shape::Bundle(_) => &[c.slug_col(), layout::BUNDLE_FILES],
+        Shape::Tree => &[c.slug_col(), "parent"],
+        Shape::Flat | Shape::File(_) => &[],
     };
     for name in &c.fields {
-        if let Some(v) = fields.get(name) {
+        if let Some(v) = fields.get(name).filter(|_| !skip.contains(&name.as_str())) {
             ordered.insert(name.clone(), v.clone());
         }
     }
     for (k, v) in fields {
-        if !ordered.contains_key(k) {
+        if !skip.contains(&k.as_str()) && !ordered.contains_key(k) {
             ordered.insert(k.clone(), v.clone());
         }
     }
@@ -449,9 +469,7 @@ fn derived_uid(c: &Collection, fields: &Map<String, Value>) -> Option<String> {
     match &c.shape {
         Shape::File(name) => Some(for_file(&c.name, name)),
         Shape::Bundle(_) => {
-            let slug = fields
-                .get(c.slug.as_deref().unwrap_or("slug"))
-                .and_then(Value::as_str)?;
+            let slug = fields.get(c.slug_col()).and_then(Value::as_str)?;
             Some(crate::sync::uid::for_tree_file(&c.name, slug))
         }
         Shape::Flat | Shape::Tree => None,
@@ -496,16 +514,12 @@ fn read_single(c: &Collection, name: &str, report: &mut Report) -> (IndexMap<Str
             return (out, false);
         }
     };
-    let Ok(text) = String::from_utf8(raw.clone()) else {
+    let bytes = bytes_digest(&raw);
+    let Ok(text) = String::from_utf8(raw) else {
         report.fail(format!("{rel}: not UTF-8 text"));
         return (out, false);
     };
-    let parsed = if c.format == "json" {
-        json_record(&text, c.content)
-    } else {
-        md_record_plain(&text)
-    };
-    let (front, body) = match parsed {
+    let (front, body) = match c.parse(&text) {
         Ok(p) => p,
         Err((line, message)) => {
             report.fail(format!("{rel}:{line}: {message}"));
@@ -519,7 +533,7 @@ fn read_single(c: &Collection, name: &str, report: &mut Report) -> (IndexMap<Str
                 File {
                     path,
                     item: Item::new(record),
-                    bytes: bytes_digest(&raw),
+                    bytes,
                     companions: Vec::new(),
                 },
             );
@@ -591,7 +605,7 @@ fn read_bundles(c: &Collection, entry: &str, report: &mut Report) -> (IndexMap<S
             return (out, false);
         }
     };
-    let slug_col = c.slug.clone().unwrap_or_else(|| "slug".into());
+    let slug_col = c.slug_col();
     let mut dirs: Vec<PathBuf> = Vec::new();
     for item in folders {
         match item {
@@ -629,12 +643,13 @@ fn read_bundles(c: &Collection, entry: &str, report: &mut Report) -> (IndexMap<S
             clean = false;
             continue;
         }
-        let Ok(text) = String::from_utf8(raw.clone()) else {
+        let bytes = bytes_digest(&raw);
+        let Ok(text) = String::from_utf8(raw) else {
             report.fail(format!("{rel}: not UTF-8 text"));
             clean = false;
             continue;
         };
-        let (mut front, body) = match md_record_plain(&text) {
+        let (mut front, body) = match c.parse(&text) {
             Ok(p) => p,
             Err((line, message)) => {
                 report.fail(format!("{rel}:{line}: {message}"));
@@ -642,7 +657,7 @@ fn read_bundles(c: &Collection, entry: &str, report: &mut Report) -> (IndexMap<S
                 continue;
             }
         };
-        if let Some(key) = [slug_col.as_str(), layout::BUNDLE_FILES]
+        if let Some(key) = [slug_col, layout::BUNDLE_FILES]
             .into_iter()
             .find(|k| front.contains_key(*k))
         {
@@ -687,7 +702,7 @@ fn read_bundles(c: &Collection, entry: &str, report: &mut Report) -> (IndexMap<S
                 continue;
             }
         };
-        front.insert(slug_col.clone(), Value::String(slug.clone()));
+        front.insert(slug_col.to_string(), Value::String(slug.clone()));
         front.insert(layout::BUNDLE_FILES.into(), manifest);
         match place_record(c, &path, front, body, report) {
             Ok((uid, record)) => {
@@ -702,7 +717,7 @@ fn read_bundles(c: &Collection, entry: &str, report: &mut Report) -> (IndexMap<S
                     File {
                         path,
                         item: Item::new(record),
-                        bytes: bytes_digest(&raw),
+                        bytes,
                         companions: read,
                     },
                 );
@@ -744,7 +759,7 @@ fn file_name(c: &Collection, record: &Value, current: Option<&Path>) -> String {
 
 /// Remember where a record sits in a folder tree, so its children's files follow it.
 fn note_tree(c: &Collection, record: &Value) {
-    if !c.nested {
+    if !c.nested() {
         return;
     }
     let Some(uid) = record["uid"].as_str() else { return };
@@ -755,7 +770,16 @@ fn note_tree(c: &Collection, record: &Value) {
         .filter(|s| !s.is_empty())
         .unwrap_or(uid);
     let parent = record["fields"]["parent"].as_str().map(String::from);
-    c.tree.borrow_mut().insert(uid.to_string(), (slug.to_string(), parent));
+    let mut children = c.children.borrow_mut();
+    if let Some(p) = &parent {
+        *children.entry(p.clone()).or_default() += 1;
+    }
+    let before = c.tree.borrow_mut().insert(uid.to_string(), (slug.to_string(), parent));
+    if let Some((_, Some(p))) = before
+        && let Some(n) = children.get_mut(&p)
+    {
+        *n -= 1;
+    }
 }
 
 /// A folder-tree record's file below the sync folder: its ancestors' slugs are its folders, and a
@@ -790,7 +814,7 @@ fn tree_file(c: &Collection, record: &Value, current: Option<&Path>) -> String {
     // A folder's index file stays one while it has no children yet: the author made the folder.
     let index = tree_path(&names, &slug, true, &c.format);
     let is_index = current.is_some_and(|p| p == c.dir.join(&index));
-    let has_children = tree.values().any(|(_, p)| p.as_deref() == Some(uid));
+    let has_children = c.children.borrow().get(uid).is_some_and(|n| *n > 0);
     tree_path(&names, &slug, has_children || is_index, &c.format)
 }
 
@@ -804,8 +828,9 @@ fn pull(client: &Client, c: &Collection) -> Result<IndexMap<String, Remote>, Pro
     let mut out = IndexMap::new();
     let mut after: i64 = 0;
     loop {
-        let page = client.get(&format!("/sync/{}?after={after}&first=100", c.name))?;
-        let (Some(records), Some(next)) = (page["records"].as_array(), page.get("next")) else {
+        let mut page = client.get(&format!("/sync/{}?after={after}&first=100", c.name))?;
+        let records = page.get_mut("records").map(Value::take);
+        let (Some(Value::Array(records)), Some(next)) = (records, page.get("next")) else {
             return Err(invalid("the answer is not a records page".into()));
         };
         let next = match next {
@@ -832,7 +857,7 @@ fn pull(client: &Client, c: &Collection) -> Result<IndexMap<String, Remote>, Pro
 }
 
 /// One entry of a records page: trashed, refused or a live record with its digest.
-fn entry(item: &Value) -> Result<(String, Remote), String> {
+fn entry(mut item: Value) -> Result<(String, Remote), String> {
     let digest_ok =
         |d: &str| d.len() == 71 && d.starts_with("sha256:") && d[7..].bytes().all(|b| b.is_ascii_hexdigit());
     if item["trashed"] == true {
@@ -859,11 +884,13 @@ fn entry(item: &Value) -> Result<(String, Remote), String> {
     let uid = record["uid"]
         .as_str()
         .filter(|u| valid_uid(u))
-        .ok_or_else(|| format!("an entry has no valid record uid: {item}"))?;
+        .ok_or_else(|| format!("an entry has no valid record uid: {item}"))?
+        .to_string();
     let digest = item["digest"]
         .as_str()
         .filter(|d| digest_ok(d))
-        .ok_or_else(|| format!("{uid} has no valid digest"))?;
+        .ok_or_else(|| format!("{uid} has no valid digest"))?
+        .to_string();
     // `body` is absent when this user can't read the content (field access); present, it's text or null.
     let body_ok = record.get("body").is_none_or(|b| b.is_null() || b.is_string());
     if !record["fields"].is_object() || !body_ok {
@@ -874,18 +901,25 @@ fn entry(item: &Value) -> Result<(String, Remote), String> {
         return Err(format!("{uid}'s digest doesn't match its record"));
     }
     Ok((
-        uid.into(),
+        uid,
         Remote::Live(Item {
-            record: record.clone(),
-            digest: digest.into(),
+            record: item["record"].take(),
+            digest,
         }),
     ))
 }
 
-/// Returns the local directories synced for this site (for `spacepress sync --watch`).
 pub fn watch_dirs(project: &Path, client: &Client, only: &Option<Vec<String>>) -> Result<Vec<PathBuf>, String> {
-    let schema = client.get("").map_err(|p| p.message())?;
-    let all = collections(&schema, project, only)?;
+    watch_dirs_for_schema(&client.get("").map_err(|p| p.message())?, project, only)
+}
+
+/// The local directories the site's `schema` syncs (for `spacepress sync --watch`).
+pub(crate) fn watch_dirs_for_schema(
+    schema: &Value,
+    project: &Path,
+    only: &Option<Vec<String>>,
+) -> Result<Vec<PathBuf>, String> {
+    let all = collections(schema, project, only)?;
     let mut dirs: Vec<PathBuf> = Vec::new();
     for c in all {
         if !dirs.contains(&c.dir) {
@@ -962,7 +996,7 @@ fn sync_page(
         .is_none_or(|hash| base != hash && previous.as_ref() != Some(&receipt(hash)))
     {
         let copy = project
-            .join(".sp/conflicts")
+            .join(super::CONFLICTS)
             .join(format!("page-{}.md", bytes_digest(source.as_bytes())));
         if !check {
             check_sync_path(project, &copy).map_err(|e| e.to_string())?;
@@ -1038,7 +1072,7 @@ pub fn before_push(project: &Path, site: &str, client: &Client) -> Result<(), St
                 adopt: false,
             },
             &mut report,
-            schema,
+            &schema,
         )?;
     } else if schema["pageSync"] == true {
         sync_pages(project, client, &schema, true, &mut report)?;
@@ -1058,32 +1092,37 @@ pub fn before_push(project: &Path, site: &str, client: &Client) -> Result<(), St
 }
 
 pub fn run(project: &Path, client: &Client, options: &Options, report: &mut Report) -> Result<(), String> {
-    let schema = client
-        .get("")
-        .map_err(|p| report.problem("could not read the site's schema", &p))?;
-    run_with_schema(project, client, options, report, schema)
+    let schema = schema(client, report)?;
+    run_with_schema(project, client, options, report, &schema)
 }
 
-fn run_with_schema(
+/// The site's schema (`GET /wp-json/spacepress/v1`), which every sync run starts from.
+pub fn schema(client: &Client, report: &mut Report) -> Result<Value, String> {
+    client
+        .get("")
+        .map_err(|p| report.problem("could not read the site's schema", &p))
+}
+
+pub fn run_with_schema(
     project: &Path,
     client: &Client,
     options: &Options,
     report: &mut Report,
-    schema: Value,
+    schema: &Value,
 ) -> Result<(), String> {
     let site = schema["site"]["id"]
         .as_str()
         .ok_or("the site's schema has no site id; rebuild and deploy with this SpacePress version")?
         .to_string();
     if schema["pageSync"] == true && options.only.is_none() && !options.adopt {
-        sync_pages(project, client, &schema, options.check, report)?;
+        sync_pages(project, client, schema, options.check, report)?;
     }
     let mut bases = Bases::load(project)?;
     let known = bases.knows_site(&site);
     if !known {
         report.note("spacepress sync with this site: records are matched, nothing is deleted".into());
     }
-    let all = collections(&schema, project, &options.only)?;
+    let all = collections(schema, project, &options.only)?;
     // Every base change is made only after both sides landed, so whatever the run did is recorded
     // even when a later step fails: a run that stops early never leaves an older base behind.
     let outcome = run_collections(client, &all, &site, known, &mut bases, options, report);
@@ -1109,9 +1148,9 @@ fn run_collections(
     for c in all {
         collection(client, c, site, known, bases, options, report, None)?;
     }
-    // Records whose references weren't on the site yet (cycles, self-references): once more, now that
-    // every collection's records have been pushed. Their bases only move when they land.
-    // Records waiting on references: pass again while each pass lands something, then report the rest.
+    // Records whose references weren't on the site yet (cycles, self-references): pass again, now that
+    // every collection's records have been pushed, while each pass lands something, then report the
+    // rest. Their bases only move when they land.
     loop {
         let deferred = std::mem::take(&mut report.deferred);
         if deferred.is_empty() {
@@ -1195,18 +1234,20 @@ fn collection(
             note_tree(c, &f.item.record);
         }
     }
-    let mut uids: Vec<String> = files.keys().cloned().collect();
-    for uid in remote.keys().chain(base_entries.keys()) {
-        if !uids.contains(uid) {
-            uids.push(uid.clone());
-        }
-    }
+    let mut uids: Vec<String> = files
+        .keys()
+        .chain(remote.keys())
+        .chain(base_entries.keys())
+        .cloned()
+        .collect::<indexmap::IndexSet<String>>()
+        .into_iter()
+        .collect();
     if let Some(only) = only {
         uids.retain(|u| only.contains_key(u));
     }
     // A folder tree: parents before their children, so a child's parent exists on the site when the
     // child is pushed, and its file lands below its parent's folder.
-    if c.nested {
+    if c.nested() {
         let tree = c.tree.borrow();
         let depth = |uid: &str| {
             let mut n = 0;
@@ -1220,7 +1261,7 @@ fn collection(
             }
             n
         };
-        uids.sort_by_key(|u| depth(u));
+        uids.sort_by_cached_key(|u| depth(u));
     }
     // Bodies both sides changed are merged on the server, in batches.
     let mut merges: Vec<(String, plan::BodyMerge)> = Vec::new();
@@ -1230,9 +1271,10 @@ fn collection(
             digest: b["digest"].as_str().unwrap_or_default().into(),
         })
     };
+    let gone = Remote::Gone;
     for uid in uids.iter().filter(|_| !options.adopt) {
-        let r = remote.get(uid).cloned().unwrap_or(Remote::Gone);
-        if let Some(m) = plan::body_merge(files.get(uid).map(|f| &f.item), &r, base_of(uid).as_ref()) {
+        let r = remote.get(uid).unwrap_or(&gone);
+        if let Some(m) = plan::body_merge(files.get(uid).map(|f| &f.item), r, base_of(uid).as_ref()) {
             merges.push((uid.clone(), m));
         }
     }
@@ -1254,10 +1296,7 @@ fn collection(
         let base = base_of(uid);
         // Content this user can't read (field access) has no body on the site, so neither in the base nor
         // in the comparison: the file's record is compared and pushed without one.
-        let hidden_body = match &r {
-            Remote::Live(item) => item.record.get("body").is_none(),
-            _ => base.as_ref().is_some_and(|b| b.record.get("body").is_none()),
-        };
+        let hidden_body = hides_body(Some(&r), base.as_ref().map(|b| &b.record));
         let bodiless;
         let file = match files.get(uid) {
             Some(f) if hidden_body && f.item.record.get("body").is_some() => {
@@ -1358,6 +1397,11 @@ fn collection(
 
 struct Stale;
 
+/// Whether `f` already sits where `record` belongs.
+fn in_place(c: &Collection, f: &File, record: &Value) -> bool {
+    f.path == c.dir.join(file_name(c, record, Some(&f.path)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn perform(
     client: &Client,
@@ -1379,7 +1423,7 @@ fn perform(
     if options.adopt {
         // Agreement only: a record that sits where its slug puts it becomes the base; nothing moves.
         if let Action::Adopt(item) = action
-            && file.is_none_or(|f| f.path == c.dir.join(file_name(c, &item.record, Some(&f.path))))
+            && file.is_none_or(|f| in_place(c, f, &item.record))
         {
             bases.set(site, name, uid, &item.digest, &item.record);
         }
@@ -1388,7 +1432,7 @@ fn perform(
     match action {
         // Both sides agree; a file whose slug changed on both sides alike still moves.
         Action::Nothing => {
-            if let Some(f) = file.filter(|f| f.path != c.dir.join(file_name(c, &f.item.record, Some(&f.path)))) {
+            if let Some(f) = file.filter(|f| !in_place(c, f, &f.item.record)) {
                 if options.check {
                     pending(report, "move the file to its slug");
                 } else {
@@ -1401,7 +1445,7 @@ fn perform(
         Action::Adopt(item) => {
             // Both sides already agree; a slug both changed alike still moves the file, and the base
             // moves once the file is where it belongs.
-            let misplaced = file.filter(|f| f.path != c.dir.join(file_name(c, &item.record, Some(&f.path))));
+            let misplaced = file.filter(|f| !in_place(c, f, &item.record));
             if options.check {
                 if misplaced.is_some() {
                     pending(report, "move the file to its slug");
@@ -1451,12 +1495,10 @@ fn perform(
                         .unwrap_or_else(|| record.clone());
                     let digest = answer["digest"].as_str().unwrap_or_default().to_string();
                     // The file already holds the stored record unless the server reshaped it or its slug moved it.
-                    let in_place = file.is_some_and(|f| {
-                        f.item.digest == digest
-                            && f.path == c.dir.join(file_name(c, &stored, Some(&f.path)))
-                            && unchanged(&f.path, Some(&f.bytes))
+                    let settled = file.is_some_and(|f| {
+                        f.item.digest == digest && in_place(c, f, &stored) && unchanged(&f.path, Some(&f.bytes))
                     });
-                    let landed = in_place || write_record(c, file, &stored, report);
+                    let landed = settled || write_record(c, file, &stored, report);
                     if landed {
                         bases.set(site, name, uid, &digest, &stored);
                         report.applied();
@@ -1573,20 +1615,20 @@ fn perform(
                 Remote::Live(item) => Some(item),
                 _ => None,
             };
-            let path = report.project().join(".sp/conflicts").join(format!("{uid}.md"));
+            let path = report.project().join(super::CONFLICTS).join(format!("{uid}.md"));
             if !options.check {
                 let text = conflict::render(conflict::Conflict {
                     uid,
                     pointers: &pointers,
                     local_digest: file.map_or("absent", |f| f.item.digest.as_str()),
                     remote_digest: theirs.map_or("absent", |t| t.digest.as_str()),
-                    ours: Side {
+                    ours: conflict::Side {
                         record: file.map(|f| &f.item.record),
                     },
-                    base: Side {
+                    base: conflict::Side {
                         record: base.map(|b| &b.record),
                     },
-                    theirs: Side {
+                    theirs: conflict::Side {
                         record: theirs.map(|t| &t.record),
                     },
                 });
@@ -1624,7 +1666,6 @@ fn perform(
     Ok(())
 }
 
-/// A file in the collection's directory holding this uid (a deletion that was undone), if any.
 /// Whether a record file holding this uid (top-level `uid`) is in the collection's directory now.
 /// `Err` when that can't be told (a directory or file that can't be read or parsed): never treat
 /// that as absence.
@@ -1647,7 +1688,7 @@ fn reappeared(c: &Collection, uid: &str) -> Result<Option<PathBuf>, String> {
         for entry in entries {
             let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
             let path = entry.path();
-            if c.nested && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            if c.nested() && entry.file_type().is_ok_and(|t| t.is_dir()) {
                 pending.push(path);
                 continue;
             }
@@ -1655,12 +1696,9 @@ fn reappeared(c: &Collection, uid: &str) -> Result<Option<PathBuf>, String> {
                 continue;
             }
             let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let parsed = if c.format == "json" {
-                json_record(&text, c.content)
-            } else {
-                md_record(&text)
-            };
-            let (front, _) = parsed.map_err(|(line, m)| format!("{}:{line}: {m}", path.display()))?;
+            let (front, _) = c
+                .parse(&text)
+                .map_err(|(line, m)| format!("{}:{line}: {m}", path.display()))?;
             if front.get("uid").and_then(Value::as_str) == Some(uid) {
                 return Ok(Some(path));
             }
@@ -1690,7 +1728,7 @@ fn identity_push(client: &Client, name: &str, record: &Value, first: &Problem) -
             .as_str()
             .and_then(|p| p.strip_prefix('/'))
             .filter(|c| !c.contains('/'))
-            .map(|c| c.replace("~1", "/").replace("~0", "~"));
+            .map(crate::unescape_pointer);
         match column {
             Some(c) if identity["fields"].get(&c).is_some_and(|v| !v.is_null()) => {
                 identity["fields"][c.as_str()] = Value::Null;
@@ -1969,7 +2007,7 @@ fn remove_empty_parents(path: &Path, stop: &Path) {
 
 /// `spacepress sync resolve <uid>`: the edited conflict file becomes the record on both sides.
 pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) -> Result<(), String> {
-    let path = project.join(".sp/conflicts").join(format!("{uid}.md"));
+    let path = project.join(super::CONFLICTS).join(format!("{uid}.md"));
     let raw = std::fs::read(&path).map_err(|e| format!("{}: {e}", report.rel(&path)))?;
     let draft = bytes_digest(&raw);
     let text = String::from_utf8(raw).map_err(|_| format!("{}: not UTF-8 text", report.rel(&path)))?;
@@ -1992,17 +2030,8 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
         }
         // The same projection the run that wrote the conflict used: no body where the site has none.
         let base = bases.get(&site, &c.name, uid).map(|b| b["record"].clone());
-        let hidden_body = match on_site {
-            Some(Remote::Live(i)) => i.record.get("body").is_none(),
-            _ => base.as_ref().is_some_and(|b| b.get("body").is_none()),
-        };
-        let local_now = in_files.map_or("absent".to_string(), |f| {
-            if hidden_body {
-                without_body(&f.item).digest
-            } else {
-                f.item.digest.clone()
-            }
-        });
+        let hidden_body = hides_body(on_site, base.as_ref());
+        let local_now = in_files.map_or("absent".to_string(), |f| projected_digest(&f.item, hidden_body));
         let remote_now = match on_site {
             Some(Remote::Live(i)) => i.digest.clone(),
             _ => "absent".into(),
@@ -2109,11 +2138,7 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
         if !unchanged(&path, Some(&draft)) {
             // Point the kept draft at the state just applied, so `resolve` can apply it in turn.
             let now = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            let local = if hidden_body {
-                without_body(&Item::new(stored.clone())).digest
-            } else {
-                Item::new(stored.clone()).digest
-            };
+            let local = projected_digest(&Item::new(stored.clone()), hidden_body);
             let site_digest = answer["digest"].as_str().unwrap_or_default();
             write_atomic(&path, conflict::with_digests(&now, &local, site_digest).as_bytes())?;
             return Err(format!(
@@ -2168,9 +2193,9 @@ mod tests {
             commerce: false,
             fields: vec!["title".into(), "slug".into(), "files".into()],
             references: Vec::new(),
-            nested: false,
             shape: Shape::Bundle("SKILL.md".into()),
             tree: Default::default(),
+            children: Default::default(),
         }
     }
 
@@ -2299,15 +2324,15 @@ mod tests {
         let digest = format!("sha256:{}", "0".repeat(64));
         let record = json!({"uid": "zr_00000000000000000000", "fields": {}, "body": null});
         let live = json!({"record": record, "digest": crate::sync::canon::digest(&record), "trashed": false});
-        assert!(matches!(entry(&live), Ok((_, Remote::Live(_)))));
+        assert!(matches!(entry(live), Ok((_, Remote::Live(_)))));
         // No body key: content this user can't read (field access), still a live record.
         let hidden = json!({"uid": "zr_00000000000000000000", "fields": {}});
         assert!(matches!(
-            entry(&json!({"record": hidden, "digest": crate::sync::canon::digest(&hidden), "trashed": false})),
+            entry(json!({"record": hidden, "digest": crate::sync::canon::digest(&hidden), "trashed": false})),
             Ok((_, Remote::Live(_)))
         ));
         assert!(matches!(
-            entry(&json!({"uid": "zr_00000000000000000000", "record": null, "digest": null, "trashed": true})),
+            entry(json!({"uid": "zr_00000000000000000000", "record": null, "digest": null, "trashed": true})),
             Ok((_, Remote::Gone))
         ));
         for bad in [
@@ -2320,7 +2345,8 @@ mod tests {
             json!({"record": record, "digest": digest, "trashed": false}),
             json!({"uid": "", "trashed": true}),
         ] {
-            assert!(entry(&bad).is_err(), "{bad}");
+            let shown = bad.to_string();
+            assert!(entry(bad).is_err(), "{shown}");
         }
     }
 }

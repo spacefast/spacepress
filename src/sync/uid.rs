@@ -14,7 +14,7 @@ pub fn for_tree_file(collection: &str, slug: &str) -> String {
 }
 
 pub fn valid(u: &str) -> bool {
-    u.len() == 23 && u.starts_with("zr_") && u[3..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    u.len() == 23 && u.starts_with("zr_") && crate::is_lower_hex(&u[3..])
 }
 
 #[cfg(test)]

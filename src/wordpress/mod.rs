@@ -36,9 +36,9 @@ pub fn hook_names() -> impl Iterator<Item = &'static str> {
         .map(String::as_str)
 }
 
-pub fn hook(name: &str) -> Option<Hook> {
-    let h = catalog()["hooks"].get(name)?;
-    let params: Vec<(String, Ty)> = h["params"]
+/// A catalog entry's `params` as (name, type) pairs.
+fn params(entry: &Value) -> Vec<(String, Ty)> {
+    entry["params"]
         .as_array()
         .expect("params")
         .iter()
@@ -48,7 +48,12 @@ pub fn hook(name: &str) -> Option<Hook> {
                 ts(p["type"].as_str().expect("type")),
             )
         })
-        .collect();
+        .collect()
+}
+
+pub fn hook(name: &str) -> Option<Hook> {
+    let h = catalog()["hooks"].get(name)?;
+    let params = params(h);
     let filter = h["kind"] == "filter";
     Some(Hook {
         filter,
@@ -75,20 +80,15 @@ pub fn function_names() -> impl Iterator<Item = &'static str> {
         .map(String::as_str)
 }
 
+/// Whether the catalog admits a WordPress function by this name.
+pub fn has_function(name: &str) -> bool {
+    catalog()["functions"].get(name).is_some()
+}
+
 pub fn function(name: &str) -> Option<Function> {
     let f = catalog()["functions"].get(name)?;
     Some(Function {
-        params: f["params"]
-            .as_array()
-            .expect("params")
-            .iter()
-            .map(|p| {
-                (
-                    p["name"].as_str().expect("name").to_string(),
-                    ts(p["type"].as_str().expect("type")),
-                )
-            })
-            .collect(),
+        params: params(f),
         returns: ts(f["returns"].as_str().expect("returns")),
         fixed: f["fixed"].as_object().expect("fixed").values().cloned().collect(),
     })

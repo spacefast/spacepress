@@ -80,12 +80,11 @@ fn check_node() -> Result<String> {
 fn node_satisfies(version: &str, wanted: &str) -> bool {
     let parse = |text: &str| -> Option<(u64, u64, u64)> {
         let text = text.trim();
-        let (core, build) = match text.split_once('+') {
-            Some((core, build)) if !build.is_empty() => (core, Some(build)),
+        let core = match text.split_once('+') {
+            Some((core, build)) if !build.is_empty() => core,
             Some(_) => return None,
-            None => (text, None),
+            None => text,
         };
-        let _ = build;
         if core.contains('-') {
             return None;
         }
@@ -163,10 +162,16 @@ fn owner_only(path: &Path) -> std::io::Result<()> {
 #[cfg(unix)]
 fn current_user() -> std::result::Result<(u32, u32), String> {
     use std::os::unix::fs::MetadataExt;
-    tempfile::tempfile()
+    // Every cache check asks; one probe file per process answers them all.
+    static USER: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    if let Some(user) = USER.get() {
+        return Ok(*user);
+    }
+    let user = tempfile::tempfile()
         .and_then(|f| f.metadata())
         .map(|m| (m.uid(), m.gid()))
-        .map_err(|e| format!("can't tell which user this is: {e}"))
+        .map_err(|e| format!("can't tell which user this is: {e}"))?;
+    Ok(*USER.get_or_init(|| user))
 }
 
 /// Whether `gid` is a local User Private Group whose sole member is `uid` (standard on Linux
@@ -363,7 +368,7 @@ pub(crate) fn toolchain() -> Result<PathBuf> {
     // Native packages differ by platform (Lightning CSS, Rolldown, Tailwind's oxide): a cache shared
     // between machines or Node builds keeps one entry each. The Node version is left out.
     hash.update(platform.split_once(' ').map_or("", |(_, rest)| rest).as_bytes());
-    let digest: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    let digest = crate::hex(hash.finalize());
     let key = &digest[..16];
     let dir = cache.join(key);
     let ready = dir.join(".installed");
@@ -473,18 +478,13 @@ pub(crate) fn toolchain() -> Result<PathBuf> {
     }
     // npm can finish with a tree that doesn't load (a native binding it skipped). Load what the
     // build loads before the entry counts as installed.
-    let probe = Command::new("node")
-        .current_dir(staging.path())
-        .args([
-            "--input-type=module",
-            "--eval",
-            "const m = await import(process.argv[1]); await import('lightningcss'); await import('@tailwindcss/oxide'); await import('rolldown'); if (typeof m.buildFrontend !== 'function') process.exit(1);",
-        ])
-        .arg(file_url(&staging.path().join("src/index.mjs"))?)
-        .stdin(Stdio::null())
-        .stdout(std::io::stderr())
-        .stderr(Stdio::inherit())
-        .status()
+    let probe = node_eval(
+        staging.path(),
+        "const m = await import(process.argv[1]); await import('lightningcss'); await import('@tailwindcss/oxide'); await import('rolldown'); if (typeof m.buildFrontend !== 'function') process.exit(1);",
+    )
+    .arg(file_url(&staging.path().join("src/index.mjs"))?)
+    .stdin(Stdio::null())
+    .status()
         .map_err(|e| error(format!("can't start Node.js to check the frontend build: {e}")))?;
     if !probe.success() {
         return Err(error(format!(
@@ -528,6 +528,47 @@ fn file_url(path: &Path) -> Result<String> {
 /// `import(...)` of the bundled build, for the scripts below.
 pub(crate) fn module_url() -> Result<String> {
     file_url(&toolchain()?.join("src/index.mjs"))
+}
+
+/// [`module_url`] for one build: checked the first time a step needs it, then reused.
+#[derive(Default)]
+struct Module(std::cell::OnceCell<String>);
+
+impl Module {
+    fn url(&self) -> Result<&str> {
+        if let Some(url) = self.0.get() {
+            return Ok(url);
+        }
+        let url = module_url()?;
+        Ok(self.0.get_or_init(|| url))
+    }
+}
+
+/// `node --eval <script>` as a module in `dir`. Node's standard output goes to stderr (the command's
+/// own standard output is its report, e.g. `built … -> …`) unless the caller routes it elsewhere.
+fn node_eval(dir: &Path, script: &str) -> Command {
+    let mut node = Command::new("node");
+    node.current_dir(dir)
+        .args(["--input-type=module", "--eval", script])
+        .stdout(std::io::stderr())
+        .stderr(Stdio::inherit());
+    node
+}
+
+/// Runs `node` with `input` on its standard input. Answers its exit status and whether `input` was
+/// fully sent: a script that fails early closes its input, so its status is the better report.
+fn run_with_stdin(
+    mut node: Command,
+    input: &[u8],
+    what: &str,
+) -> Result<(std::process::ExitStatus, std::io::Result<()>)> {
+    let mut child = node
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| error(format!("can't start {what} with Node.js: {e}")))?;
+    let write = child.stdin.take().expect("stdin is piped").write_all(input);
+    let status = child.wait().map_err(|e| error(format!("can't wait for {what}: {e}")))?;
+    Ok((status, write))
 }
 
 /// Builds the project's frontend assets and answers the lock that keeps another build from
@@ -581,10 +622,17 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
     let disk = crate::loader::Disk;
     let root = crate::project_root::ProjectRoot::new(&disk, project).map_err(|e| vec![error(e.to_string())])?;
     let scoped = root.scoped(&disk);
-    let enabled = crate::loader::frontend_enabled(&scoped, project).map_err(one)?;
-    let mut browser = crate::layout::Browser::from_fs(&scoped, &project.join(crate::layout::CONFIG)).map_err(one)?;
+    let (layout, mut browser) =
+        crate::layout::config_options(&scoped, &project.join(crate::layout::CONFIG)).map_err(one)?;
     let configured = browser.on();
-    let (react_islands, imports) = crate::loader::frontend_inputs(project)?;
+    let enabled = configured || crate::loader::package_names_frontend(&scoped, project).map_err(one)?;
+    // The steps below write only generated metadata that imports no stylesheet, so one discovery
+    // load answers the styles too.
+    let crate::loader::FrontendInputs {
+        islands: react_islands,
+        imports,
+        styles,
+    } = crate::loader::frontend_inputs(project)?;
     crate::loader::merge_browser_entries(&mut browser, &imports).map_err(one)?;
     // The last import can disappear without its source file being deleted. Rebuild the
     // generated entry list even then, rather than replaying that file from the dev record.
@@ -592,18 +640,18 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .is_some_and(|record| record["pageImports"] == true);
-    let layout = crate::layout::Layout::from_project(project).map_err(one)?;
     let stale_islands = project.join(layout.react_islands()).is_file();
     if !enabled && !browser.on() && !had_imports && react_islands.is_empty() && !stale_islands {
         return Ok(None);
     }
+    let module = Module::default();
     let guard = FrontendLock::acquire(project)
         .map_err(|e| vec![error(format!("can't lock frontend assets for this build: {e}"))])?;
     let islands = if defer_islands && !react_islands.is_empty() {
         react_islands
     } else {
         if !react_islands.is_empty() || stale_islands {
-            build_react_islands(project, layout.root(), &react_islands).map_err(one)?;
+            react_islands_with(project, layout.root(), &react_islands, &module).map_err(one)?;
         }
         Vec::new()
     };
@@ -615,48 +663,37 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
         crate::layout::Browser::Entries(entries)
             if discovered || had_imports || std::env::var_os(DEV_SERVES_ENTRIES).is_none() =>
         {
-            build_entries(project, layout.root(), entries, discovered, configured).map_err(one)?
+            build_entries(project, layout.root(), entries, discovered, configured, &module).map_err(one)?
         }
         crate::layout::Browser::Off if had_imports => {
-            build_entries(project, layout.root(), &[], true, configured).map_err(one)?
+            build_entries(project, layout.root(), &[], true, configured, &module).map_err(one)?
         }
-        crate::layout::Browser::Off if enabled => rebuild_entries(project, layout.root()).map_err(one)?,
+        crate::layout::Browser::Off if enabled => rebuild_entries(project, layout.root(), &module).map_err(one)?,
         _ => {}
     }
     if !enabled {
         return Ok(Some(prepared));
     }
-    let styles = crate::loader::stylesheet_inputs(project)?;
     if styles.is_empty() && !project.join(layout.frontend_styles()).is_file() {
         // The browser entries were just rebuilt into public/: the lock still covers reading them.
         return Ok(Some(prepared));
     }
 
     let input = serde_json::to_vec(
-        &serde_json::json!({ "styles": styles, "dir": layout.root(), "module": module_url().map_err(one)? }),
+        &serde_json::json!({ "styles": styles, "dir": layout.root(), "module": module.url().map_err(one)? }),
     )
     .expect("paths are strings");
-    let mut child = Command::new("node")
-        .current_dir(project)
-        .args([
-            "--input-type=module",
-            "--eval",
-            r#"
+    let mut node = node_eval(
+        project,
+        r#"
 import { readFileSync } from 'node:fs';
 const payload = JSON.parse(readFileSync(0, 'utf8'));
 const { buildStyles } = await import(payload.module);
 await buildStyles({ root: process.cwd(), styles: payload.styles, dir: payload.dir });
 "#,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| vec![error(format!("can't start the frontend build with Node.js: {e}"))])?;
-    let write = child.stdin.take().expect("stdin is piped").write_all(&input);
-    let status = child
-        .wait()
-        .map_err(|e| vec![error(format!("can't wait for the frontend build: {e}"))])?;
+    );
+    node.stdout(Stdio::inherit());
+    let (status, write) = run_with_stdin(node, &input, "the frontend build").map_err(one)?;
     if !status.success() {
         return Err(vec![error(format!("frontend build failed ({status})"))
             .help("Install the project's own dependencies (what its stylesheets and browser code import), and check the output above.")]);
@@ -681,33 +718,31 @@ pub(crate) fn build_react_islands(
     dir: &str,
     islands: &[crate::loader::ReactIslandInput],
 ) -> Result<()> {
+    react_islands_with(project, dir, islands, &Module::default())
+}
+
+fn react_islands_with(
+    project: &Path,
+    dir: &str,
+    islands: &[crate::loader::ReactIslandInput],
+    module: &Module,
+) -> Result<()> {
     let input = serde_json::to_vec(&serde_json::json!({
         "dir": dir,
         "islands": islands,
-        "module": module_url()?,
+        "module": module.url()?,
     }))
     .expect("react island inputs are JSON");
-    let mut child = Command::new("node")
-        .current_dir(project)
-        .args([
-            "--input-type=module",
-            "--eval",
-            r#"
+    let node = node_eval(
+        project,
+        r#"
 import { readFileSync } from 'node:fs';
 const payload = JSON.parse(readFileSync(0, 'utf8'));
 const { buildReactIslands } = await import(payload.module);
 await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payload.islands, logLevel: 'warn' });
 "#,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(std::io::stderr())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| error(format!("can't start the React islands build with Node.js: {e}")))?;
-    let write = child.stdin.take().expect("stdin is piped").write_all(&input);
-    let status = child
-        .wait()
-        .map_err(|e| error(format!("can't wait for the React islands build: {e}")))?;
+    );
+    let (status, write) = run_with_stdin(node, &input, "the React islands build")?;
     if !status.success() {
         return Err(error(format!("React islands build failed ({status})")).help(
             "Install the project's React and UI dependencies (`react`, `react-dom`, and any npm packages your \"use client\" islands import), then run the command again.",
@@ -725,38 +760,34 @@ fn build_entries(
     entries: &[(String, String)],
     page_imports: bool,
     configured: bool,
+    module: &Module,
 ) -> Result<()> {
     let entries: serde_json::Map<String, serde_json::Value> = entries
         .iter()
         .map(|(name, file)| (name.clone(), file.clone().into()))
         .collect();
-    let status = Command::new("node")
-        .current_dir(project)
-        .args([
-            "--input-type=module",
-            "--eval",
-            r#"
+    let status = node_eval(
+        project,
+        r#"
 const { buildFrontend } = await import(process.env.SP_FRONTEND_MODULE);
 await buildFrontend({
   root: process.cwd(), dir: process.env.SP_FRONTEND_DIR, logLevel: 'warn',
   ...JSON.parse(process.env.SP_FRONTEND_OPTIONS),
 });
 "#,
-        ])
-        .env("SP_FRONTEND_MODULE", module_url()?)
-        .env("SP_FRONTEND_DIR", dir)
-        .env(
-            "SP_FRONTEND_OPTIONS",
-            serde_json::json!({
-                "entries": entries, "pageImports": page_imports, "configured": configured,
-            })
-            .to_string(),
-        )
-        .stdin(Stdio::null())
-        .stdout(std::io::stderr())
-        .stderr(Stdio::inherit())
-        .status()
-        .map_err(|e| error(format!("can't start the frontend build with Node.js: {e}")))?;
+    )
+    .env("SP_FRONTEND_MODULE", module.url()?)
+    .env("SP_FRONTEND_DIR", dir)
+    .env(
+        "SP_FRONTEND_OPTIONS",
+        serde_json::json!({
+            "entries": entries, "pageImports": page_imports, "configured": configured,
+        })
+        .to_string(),
+    )
+    .stdin(Stdio::null())
+    .status()
+    .map_err(|e| error(format!("can't start the frontend build with Node.js: {e}")))?;
     if !status.success() {
         return Err(error(format!("the browser entries could not be built ({status})"))
             .help("Fix the error above. The entries' own imports (React, Motion, ...) come from the project's node_modules: install them."));
@@ -770,28 +801,22 @@ await buildFrontend({
 /// the one from before the session's edits. A project with no record (a fresh checkout) is left to
 /// its own build script, as before. A project whose config names its entries builds them instead
 /// ([`build_entries`]).
-fn rebuild_entries(project: &Path, dir: &str) -> Result<()> {
+fn rebuild_entries(project: &Path, dir: &str, module: &Module) -> Result<()> {
     if std::env::var_os(DEV_SERVES_ENTRIES).is_some() || !project.join(".sp/frontend-dev.json").is_file() {
         return Ok(());
     }
-    let status = Command::new("node")
-        .current_dir(project)
-        .args([
-            "--input-type=module",
-            "--eval",
-            r#"
+    let status = node_eval(
+        project,
+        r#"
 const { rebuildFrontend } = await import(process.env.SP_FRONTEND_MODULE);
 await rebuildFrontend({ root: process.cwd(), dir: process.env.SP_FRONTEND_DIR });
 "#,
-        ])
-        .env("SP_FRONTEND_MODULE", module_url()?)
-        .env("SP_FRONTEND_DIR", dir)
-        .stdin(Stdio::null())
-        // The command's own standard output is its report (`built … -> …`); Vite's goes to stderr.
-        .stdout(std::io::stderr())
-        .stderr(Stdio::inherit())
-        .status()
-        .map_err(|e| error(format!("can't start the frontend build with Node.js: {e}")))?;
+    )
+    .env("SP_FRONTEND_MODULE", module.url()?)
+    .env("SP_FRONTEND_DIR", dir)
+    .stdin(Stdio::null())
+    .status()
+    .map_err(|e| error(format!("can't start the frontend build with Node.js: {e}")))?;
     if !status.success() {
         return Err(error(format!("the browser entries in public/spacepress-assets could not be rebuilt ({status})"))
             .help("Fix the error above, or run the project's own frontend build. The existing bundle may be older than the sources."));

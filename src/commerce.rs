@@ -7,20 +7,23 @@ use indexmap::IndexMap;
 use serde_json::{Value as Json, json};
 
 pub fn store(config: &IndexMap<String, Value>, schema: &mut Schema, span: Span) -> Result<()> {
-    let stores = match config.get("stores") {
-        Some(Value::Object(o)) => o.borrow().values().cloned().collect::<Vec<_>>(),
-        _ => vec![],
+    let store = match config.get("stores") {
+        Some(Value::Object(o)) => {
+            let stores = o.borrow();
+            if stores.len() > 1 {
+                return Err(Diag::new(span, "at most one store() is allowed"));
+            }
+            stores.values().next().cloned()
+        }
+        _ => None,
     };
-    if stores.len() > 1 {
-        return Err(Diag::new(span, "at most one store() is allowed"));
-    }
-    if stores.is_empty() {
+    let Some(store) = store else {
         if schema.collections.values().any(|c| c.commerce.is_some()) {
             return Err(Diag::new(span, "commerce kinds require an exported store()"));
         }
         return Ok(());
-    }
-    let Value::Store(value) = &stores[0] else {
+    };
+    let Value::Store(value) = &store else {
         return Err(Diag::new(span, "stores entries must be declared with store()"));
     };
     let data = to_json(&value.config).ok_or_else(|| Diag::new(value.span, "store settings must be static data"))?;
@@ -123,7 +126,6 @@ fn validate_store(v: &Json) -> std::result::Result<(), String> {
     if let Some(zones) = o.get("shipping") {
         let zones = zones.as_array().ok_or("shipping must be an array")?;
         let mut names = std::collections::HashSet::new();
-        let mut rest = false;
         for (index, zone) in zones.iter().enumerate() {
             let z = object(zone, &["name", "countries", "methods"], "shipping zone")?;
             let name = text(z.get("name"), "zone name")?;
@@ -135,26 +137,22 @@ fn validate_store(v: &Json) -> std::result::Result<(), String> {
             }
             let c = z.get("countries").ok_or("shipping zone needs countries")?;
             countries(c, true)?;
-            if c != "rest"
-                && (name.starts_with('\0')
+            if c == "rest" {
+                if index + 1 != zones.len() {
+                    return Err("the rest shipping zone must be last".into());
+                }
+            } else {
+                if name.starts_with('\0')
                     || name.ends_with('\0')
                     || name.contains("  ")
                     || name.contains(['\t', '\n', '\r', '<'])
-                    || has_percent_escape(name))
-            {
-                return Err("shipping zone name contains formatting WooCommerce would remove".into());
-            }
-            if c != "rest" && name == "0" {
-                return Err("a named shipping zone cannot be called 0".into());
-            }
-            if c == "rest" && index + 1 != zones.len() {
-                return Err("the rest shipping zone must be last".into());
-            }
-            if c == "rest" {
-                if rest {
-                    return Err("only one rest shipping zone is allowed".into());
+                    || has_percent_escape(name)
+                {
+                    return Err("shipping zone name contains formatting WooCommerce would remove".into());
                 }
-                rest = true;
+                if name == "0" {
+                    return Err("a named shipping zone cannot be called 0".into());
+                }
             }
             for m in z
                 .get("methods")
@@ -212,12 +210,20 @@ fn validate_store(v: &Json) -> std::result::Result<(), String> {
 }
 const CURRENCIES: &str = "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTC BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GGP GHS GIP GMD GNF GTQ GYD HKD HNL HRK HTG HUF IDR ILS IMP INR IQD IRR IRT ISK JEP JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PRB PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLL SLE SOS SRD SSP STN SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VEF VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW";
 
-fn field(c: &mut Collection, name: &str, ty: ColType, required: bool, read: bool, default: Option<Json>) {
+fn field<'a>(
+    c: &'a mut Collection,
+    name: &str,
+    ty: ColType,
+    required: bool,
+    read: bool,
+    default: Option<Json>,
+) -> &'a mut Column {
     let mut col = Column::new(name, ty);
     col.not_null = required;
     col.read_only = read;
     col.default = default.map(DefaultKind::Value);
-    c.columns.insert(name.into(), col);
+    let (i, _) = c.columns.insert_full(name.into(), col);
+    &mut c.columns[i]
 }
 pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
     let kind = value.kind;
@@ -236,15 +242,17 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
     let o = match &value.options {
         None => json!({}),
         Some(options) => {
-            let Value::Object(options) = options else {
+            let Value::Object(object) = options else {
                 unreachable!("validated by evaluator")
             };
-            let mut options = options.borrow().clone();
-            if kind == StorageKind::Product {
+            let json = if kind == StorageKind::Product {
+                let mut options = object.borrow().clone();
                 options.shift_remove("fields");
-            }
-            to_json(&Value::object(options))
-                .ok_or_else(|| Diag::new(value.span, "commerce options must be static data"))?
+                to_json(&Value::object(options))
+            } else {
+                to_json(options)
+            };
+            json.ok_or_else(|| Diag::new(value.span, "commerce options must be static data"))?
         }
     };
     let allowed = if kind == StorageKind::Order {
@@ -315,13 +323,7 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
     }
     if let Some(api) = o.get("api") {
         if api == &Json::Bool(false) {
-            c.api = Api {
-                list: false,
-                get: false,
-                create: false,
-                update: false,
-                delete: false,
-            };
+            c.api = Api::all(false);
         } else {
             let a = object(api, &["list", "get", "create", "update", "delete"], "api")
                 .map_err(|e| Diag::new(value.span, e))?;
@@ -332,13 +334,7 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
                 if kind == StorageKind::Order && v && !["list", "get"].contains(&key.as_str()) {
                     return Err(Diag::new(value.span, "order() is read-only"));
                 }
-                match key.as_str() {
-                    "list" => c.api.list = v,
-                    "get" => c.api.get = v,
-                    "create" => c.api.create = v,
-                    "update" => c.api.update = v,
-                    _ => c.api.delete = v,
-                }
+                c.api.set(key, v);
             }
         }
     }
@@ -353,31 +349,9 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
         }
         c.sync = Some(sync);
     }
-    if let Some(url) = o.get("url") {
-        let url = text(Some(url), "url").map_err(|e| Diag::new(value.span, e))?;
-        let mut columns = IndexMap::new();
-        columns.insert("slug".into(), Column::new("slug", ColType::Slug));
-        columns.insert("id".into(), Column::new("id", ColType::Integer));
-        crate::kind_url::check(
-            url,
-            &crate::kind_url::UrlKind {
-                columns: &columns,
-                dated: false,
-                hierarchical: c.hierarchical,
-                public_slug: &|_| false,
-            },
-        )
-        .map_err(|e| Diag::new(value.span, e.message))?;
-        c.url = Some(url.into());
-    }
-    let mut id = Column::new("id", ColType::Integer);
-    id.primary_key = true;
-    id.auto_increment = true;
-    id.not_null = true;
-    c.columns.insert("id".into(), id);
+    c.columns.insert("id".into(), Column::primary_id());
     if c.uid {
-        field(c, "uid", ColType::Text, true, false, None);
-        let uid = c.columns.get_mut("uid").unwrap();
+        let uid = field(c, "uid", ColType::Text, true, false, None);
         uid.system = true;
         uid.unique = true;
         uid.rules.max = Some(23.0);
@@ -399,14 +373,14 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
             ("discountTotal", ColType::Text),
             ("shippingTotal", ColType::Text),
             ("taxTotal", ColType::Text),
-            ("billing", ColType::Json),
-            ("shipping", ColType::Json),
-            ("lines", ColType::Json),
-            ("shippingLines", ColType::Json),
-            ("taxLines", ColType::Json),
-            ("feeLines", ColType::Json),
-            ("couponLines", ColType::Json),
-            ("refunds", ColType::Json),
+            ("billing", ColType::Group),
+            ("shipping", ColType::Group),
+            ("lines", ColType::Repeater),
+            ("shippingLines", ColType::Repeater),
+            ("taxLines", ColType::Repeater),
+            ("feeLines", ColType::Repeater),
+            ("couponLines", ColType::Repeater),
+            ("refunds", ColType::Repeater),
         ] {
             field(
                 c,
@@ -418,9 +392,7 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
             );
         }
         for name in ["billing", "shipping"] {
-            let col = c.columns.get_mut(name).unwrap();
-            col.ty = ColType::Group;
-            col.fields = Some(
+            c.columns.get_mut(name).unwrap().fields = Some(
                 [
                     "first_name",
                     "last_name",
@@ -513,9 +485,7 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
                 ],
             ),
         ] {
-            let col = c.columns.get_mut(name).unwrap();
-            col.ty = ColType::Repeater;
-            col.fields = Some(
+            c.columns.get_mut(name).unwrap().fields = Some(
                 fields
                     .into_iter()
                     .map(|(name, ty)| {
@@ -528,8 +498,7 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
         }
     } else {
         field(c, "name", ColType::Text, true, false, None);
-        field(c, "slug", ColType::Slug, true, false, None);
-        c.columns.get_mut("slug").unwrap().source = Some("name".into());
+        field(c, "slug", ColType::Slug, true, false, None).source = Some("name".into());
         field(
             c,
             "description",
@@ -547,12 +516,12 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
             }
             field(c, "count", ColType::Integer, true, true, None);
         } else {
-            for name in ["sku", "shortDescription", "price"] {
+            for name in ["sku", "shortDescription"] {
                 field(c, name, ColType::Text, false, false, None);
             }
-            c.columns.get_mut("price").unwrap().rules.pattern = Some((r"^\d+(?:\.\d+)?$".into(), String::new()));
-            field(c, "status", ColType::Text, true, false, Some(json!("published")));
-            c.columns.get_mut("status").unwrap().enum_values = Some(
+            field(c, "price", ColType::Text, false, false, None).rules.pattern =
+                Some((r"^\d+(?:\.\d+)?$".into(), String::new()));
+            field(c, "status", ColType::Text, true, false, Some(json!("published"))).enum_values = Some(
                 ["draft", "pending", "scheduled", "published", "private"]
                     .map(String::from)
                     .into(),
@@ -561,8 +530,7 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
             for name in ["virtual", "downloadable"] {
                 field(c, name, ColType::Boolean, true, false, Some(json!(false)));
             }
-            field(c, "downloads", ColType::Repeater, true, false, Some(json!([])));
-            c.columns.get_mut("downloads").unwrap().fields = Some(
+            field(c, "downloads", ColType::Repeater, true, false, Some(json!([]))).fields = Some(
                 ["id", "name", "file"]
                     .into_iter()
                     .map(|name| {
@@ -594,67 +562,61 @@ pub fn relations(schema: &mut Schema) {
         .filter(|c| c.taxonomy.is_some() && c.uid && c.hierarchical)
     {
         if let Some(parent) = c.columns.get_mut("parent") {
-            parent.references = Some(Reference {
-                collection: c.table.clone(),
-                column: "id".into(),
-                on_delete: None,
-                on_update: None,
-                join: None,
-            });
+            parent.references = Some(id_ref(&c.table, None));
         }
     }
-    let product = schema
-        .collections
-        .values()
-        .find(|c| c.commerce.as_deref() == Some("product"))
-        .map(|c| c.table.clone());
-    let Some(product) = product else { return };
-    let product_key = schema.collections[&product].key.clone();
-    for (kind, name) in [("productCategory", "categories"), ("productTag", "tags")] {
-        let term = schema
+    let table_of = |schema: &Schema, kind: &str| {
+        schema
             .collections
             .values()
             .find(|c| c.commerce.as_deref() == Some(kind))
-            .map(|c| c.table.clone());
-        let Some(term) = term else { continue };
+            .map(|c| c.table.clone())
+    };
+    let Some(product) = table_of(schema, "product") else {
+        return;
+    };
+    let product_key = schema.collections[&product].key.clone();
+    for (kind, name) in [("productCategory", "categories"), ("productTag", "tags")] {
+        let Some(term) = table_of(schema, kind) else { continue };
         let join = term_join(&term);
         let c = schema.collections.get_mut(&product).unwrap();
         let mut col = Column::new(name, ColType::RefList);
         col.not_null = true;
         col.default = Some(DefaultKind::Value(json!([])));
-        col.references = Some(Reference {
-            collection: term.clone(),
-            column: "id".into(),
-            on_delete: None,
-            on_update: None,
-            join: Some(join.clone()),
-        });
+        col.references = Some(id_ref(&term, Some(join.clone())));
         c.columns.insert(name.into(), col);
-        c.relations.insert(
-            name.into(),
-            Relation {
-                name: name.into(),
-                kind: RelKind::Many,
-                collection: term.clone(),
-                from: "id".into(),
-                to: "id".into(),
-                optional: false,
-                through: Some((join.clone(), "owner_id".into(), "target_id".into())),
-            },
-        );
+        c.relations
+            .insert(name.into(), many_through(name, &term, &join, "owner_id", "target_id"));
         let c = schema.collections.get_mut(&term).unwrap();
         c.relations.insert(
             product_key.clone(),
-            Relation {
-                name: product_key.clone(),
-                kind: RelKind::Many,
-                collection: product.clone(),
-                from: "id".into(),
-                to: "id".into(),
-                optional: false,
-                through: Some((join, "target_id".into(), "owner_id".into())),
-            },
+            many_through(&product_key, &product, &join, "target_id", "owner_id"),
         );
+    }
+}
+
+/// A reference to the `id` of a `collection` row, linked through `join` when it is a many-ref.
+fn id_ref(collection: &str, join: Option<String>) -> Reference {
+    Reference {
+        collection: collection.into(),
+        column: "id".into(),
+        on_delete: None,
+        on_update: None,
+        join,
+    }
+}
+
+/// The relation `name` to the `collection` rows linked through `join`, from its column `own` (naming
+/// this side's row) to `other`.
+fn many_through(name: &str, collection: &str, join: &str, own: &str, other: &str) -> Relation {
+    Relation {
+        name: name.into(),
+        kind: RelKind::Many,
+        collection: collection.into(),
+        from: "id".into(),
+        to: "id".into(),
+        optional: false,
+        through: Some((join.into(), own.into(), other.into())),
     }
 }
 
@@ -666,7 +628,11 @@ pub fn pages(schema: &Schema, span: Span) -> Result<()> {
     let checkout = store["checkout"].as_str().unwrap_or("/checkout").trim_end_matches('/');
     for route in &app.routes {
         let path = route.pattern.trim_end_matches('/');
-        if route.prerender && (path == "/cart" || path == checkout || path.starts_with(&format!("{checkout}/"))) {
+        if route.prerender
+            && (path == "/cart"
+                || path == checkout
+                || path.strip_prefix(checkout).is_some_and(|rest| rest.starts_with('/')))
+        {
             return Err(Diag::new(
                 span,
                 "cart, checkout and receipt pages are private and cannot be prerendered",
@@ -719,15 +685,10 @@ fn has_checkout_block(body: &str) -> bool {
         regex::Regex::new(r#"(?i)<div\s+[^<>]*?\bdata-block-name="woocommerce/checkout-actions-block"(?:\s|>)"#)
             .unwrap()
     });
-    let comments = &*COMMENTS;
-    let delimiter = &*DELIMITER;
-    let legacy = &*LEGACY;
-    let wrapper = &*WRAPPER;
-    let action_tag = &*ACTION_TAG;
     let mut open = Vec::new();
     let mut found = false;
-    for comment in comments.captures_iter(&html) {
-        let Some(token) = delimiter.captures(comment.get(1).unwrap().as_str()) else {
+    for comment in COMMENTS.captures_iter(&html) {
+        let Some(token) = DELIMITER.captures(comment.get(1).unwrap().as_str()) else {
             continue;
         };
         let name = token.get(2).unwrap().as_str();
@@ -741,9 +702,9 @@ fn has_checkout_block(body: &str) -> bool {
             }
             if name == "woocommerce/checkout" {
                 let content = &html[start..span.start()];
-                let markup = comments.replace_all(content, "");
-                found |= legacy.is_match(content.trim())
-                    || (wrapper.is_match(&markup) && (has_action || action_tag.is_match(&markup)));
+                let markup = COMMENTS.replace_all(content, "");
+                found |= LEGACY.is_match(content.trim())
+                    || (WRAPPER.is_match(&markup) && (has_action || ACTION_TAG.is_match(&markup)));
             }
         } else {
             if name == "woocommerce/checkout-actions-block"

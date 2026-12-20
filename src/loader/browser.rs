@@ -3,7 +3,6 @@
 //! which contains the browser output but no JavaScript dependencies.
 use super::{Diag, Result, Span, Stmt, normalize_path};
 use crate::layout::Browser;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
@@ -32,7 +31,7 @@ fn entry_name(file: &str) -> String {
     if !name.starts_with(|c: char| c.is_ascii_lowercase()) {
         name.insert_str(0, "entry-");
     }
-    format!("{}-{}", name, crate::hex(&Sha256::digest(file.as_bytes())[..6]))
+    format!("{}-{}", name, crate::short_hash(file))
 }
 
 impl BrowserImports {
@@ -87,9 +86,14 @@ impl BrowserImports {
             }
             removed.push(index);
         }
-        for index in removed.into_iter().rev() {
-            body.remove(index);
-        }
+        // `removed` is ascending, so one pass keeps every other statement in order.
+        let mut index = 0;
+        let mut removed = removed.into_iter().peekable();
+        body.retain(|_| {
+            let drop = removed.next_if_eq(&index).is_some();
+            index += 1;
+            !drop
+        });
         Ok(())
     }
 
@@ -100,12 +104,7 @@ impl BrowserImports {
 
 #[cfg(feature = "cli")]
 pub(crate) fn browser_imports(project: &Path) -> std::result::Result<Vec<(String, String)>, Vec<Diag>> {
-    super::load_with_styles(
-        std::rc::Rc::new(super::Disk),
-        &project.join(crate::layout::CONFIG),
-        super::Frontend::Discover,
-    )
-    .map(|program| program.browser_imports.inputs())
+    super::load_project(project, super::Frontend::Discover).map(|program| program.browser_imports.inputs())
 }
 
 pub(crate) fn merge_browser_entries(browser: &mut Browser, imports: &[(String, String)]) -> Result<()> {
@@ -140,7 +139,8 @@ pub(crate) fn frontend_plan(
     if program.browser_imports.entries.is_empty() {
         return Ok(serde_json::json!({}));
     }
-    let enabled = super::frontend_enabled(&program.project.scoped(&*fs), &program.root).map_err(|d| vec![d])?;
+    let enabled = program.browser.on()
+        || super::package_names_frontend(&program.project.scoped(&*fs), &program.root).map_err(|d| vec![d])?;
     let islands = super::island_inputs(&program, &program.root)?;
     let mut browser = std::mem::take(&mut program.browser);
     let configured = browser.on();

@@ -250,6 +250,23 @@ impl Pat {
             Pat::Default(pat, _) => pat.bindings(out),
         }
     }
+
+    /// Whether the pattern has a default value anywhere (`{ a = 1 }`, `[b = 2]`).
+    pub fn has_default(&self) -> bool {
+        match self {
+            Pat::Id(..) => false,
+            Pat::Obj { props, .. } => props.iter().any(|(_, pat)| pat.has_default()),
+            Pat::Arr { elems, .. } => elems.iter().flatten().any(Pat::has_default),
+            Pat::Default(..) => true,
+        }
+    }
+
+    /// Whether the pattern binds `name`.
+    pub fn binds(&self, name: &str) -> bool {
+        let mut names = Vec::new();
+        self.bindings(&mut names);
+        names.iter().any(|(n, _)| *n == name)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,6 +384,53 @@ pub struct Expr {
     pub span: Span,
 }
 
+impl Expr {
+    /// The direct sub-expressions, in evaluation order. Nothing inside a nested function or class,
+    /// and none of an assignment, update or `yield`: callers that walk those handle them first.
+    pub fn children(&self) -> Vec<&Expr> {
+        let mut out = Vec::new();
+        match &self.kind {
+            ExprKind::Array(items) => out.extend(items.iter().map(ArrEl::expr)),
+            ExprKind::Object(props) => {
+                for p in props {
+                    match p {
+                        Prop::KV(key, value) => {
+                            if let PropKey::Computed(k) = key {
+                                out.push(k);
+                            }
+                            out.push(value);
+                        }
+                        Prop::Spread(v) => out.push(v),
+                        Prop::NullPrototype => {}
+                    }
+                }
+            }
+            ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => {
+                out.push(&**callee);
+                out.extend(args.iter().map(ArrEl::expr));
+            }
+            ExprKind::Unary(_, v)
+            | ExprKind::Delete(v)
+            | ExprKind::IsNullish(v, _)
+            | ExprKind::Chain(v)
+            | ExprKind::Await(v)
+            | ExprKind::As(v, _)
+            | ExprKind::NonNull(v)
+            | ExprKind::Member { obj: v, .. } => out.push(&**v),
+            ExprKind::Binary(_, a, b)
+            | ExprKind::Logical(_, a, b)
+            | ExprKind::Instanceof(a, b)
+            | ExprKind::In(a, b)
+            | ExprKind::Index { obj: a, index: b, .. } => out.extend([&**a, &**b]),
+            ExprKind::Cond(a, b, c) => out.extend([&**a, &**b, &**c]),
+            ExprKind::Template(_, values) | ExprKind::Sequence(values) => out.extend(values.iter()),
+            ExprKind::Jsx(jsx) => out.extend(jsx.exprs()),
+            _ => {}
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnOp {
     Neg,
@@ -418,6 +482,27 @@ impl BinOp {
             _ => return None,
         })
     }
+
+    /// The JavaScript spelling of any binary operator.
+    pub fn js_symbol(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::Exp => "**",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::Eq => "===",
+            BinOp::Ne => "!==",
+            BinOp::LooseEq => "==",
+            BinOp::LooseNe => "!=",
+            bitwise => bitwise.bitwise_symbol().expect("bitwise operator"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -431,6 +516,15 @@ pub enum LogOp {
 pub enum ArrEl {
     Item(Expr),
     Spread(Expr),
+}
+
+impl ArrEl {
+    /// The element's expression, spread or not.
+    pub fn expr(&self) -> &Expr {
+        match self {
+            ArrEl::Item(e) | ArrEl::Spread(e) => e,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -573,6 +667,15 @@ pub enum JsxAttr {
     Spread(Expr),
 }
 
+impl JsxAttr {
+    /// The attribute's value, or the spread object.
+    pub fn value(&self) -> &Expr {
+        match self {
+            JsxAttr::Named { value, .. } | JsxAttr::Spread(value) => value,
+        }
+    }
+}
+
 impl Jsx {
     /// Every expression the node holds, in evaluation order: callee, attributes, children.
     pub fn exprs(&self) -> Vec<&Expr> {
@@ -580,11 +683,7 @@ impl Jsx {
         if let JsxKind::Component(callee) = &self.kind {
             out.push(&**callee);
         }
-        for attr in &self.attrs {
-            match attr {
-                JsxAttr::Named { value, .. } | JsxAttr::Spread(value) => out.push(value),
-            }
-        }
+        out.extend(self.attrs.iter().map(JsxAttr::value));
         out.extend(&self.children);
         out
     }
@@ -656,20 +755,31 @@ impl AssignPat {
 
     /// The leaf assignment targets, in source order.
     pub fn targets(&self) -> Vec<&Expr> {
+        let mut out = Vec::new();
+        self.collect_targets(&mut out);
+        out
+    }
+
+    fn collect_targets<'a>(&'a self, out: &mut Vec<&'a Expr>) {
         match self {
-            AssignPat::Target(e) => vec![e],
-            AssignPat::Default(p, _) => p.targets(),
-            AssignPat::Obj { props, rest, .. } => props
-                .iter()
-                .flat_map(|(_, p)| p.targets())
-                .chain(rest.iter().flat_map(|r| r.targets()))
-                .collect(),
-            AssignPat::Arr { elems, rest, .. } => elems
-                .iter()
-                .flatten()
-                .flat_map(|p| p.targets())
-                .chain(rest.iter().flat_map(|r| r.targets()))
-                .collect(),
+            AssignPat::Target(e) => out.push(e),
+            AssignPat::Default(p, _) => p.collect_targets(out),
+            AssignPat::Obj { props, rest, .. } => {
+                for (_, p) in props {
+                    p.collect_targets(out);
+                }
+                if let Some(r) = rest {
+                    r.collect_targets(out);
+                }
+            }
+            AssignPat::Arr { elems, rest, .. } => {
+                for p in elems.iter().flatten() {
+                    p.collect_targets(out);
+                }
+                if let Some(r) = rest {
+                    r.collect_targets(out);
+                }
+            }
         }
     }
 }

@@ -7,8 +7,15 @@ use serde_json::{Map, Value};
 
 /// A Markdown sync file: `uid` first, then the fields, then the body (None writes no body).
 pub fn markdown(uid: &str, fields: &Map<String, Value>, body: Option<&str>) -> String {
+    document(Some(uid), fields, body)
+}
+
+/// [`markdown`] with no uid line when `uid` is None: the file's place stands for it.
+pub fn document(uid: Option<&str>, fields: &Map<String, Value>, body: Option<&str>) -> String {
     let mut out = String::from("---\n");
-    out.push_str(&format!("uid: {}\n", scalar(&Value::String(uid.into()))));
+    if let Some(uid) = uid {
+        out.push_str(&format!("uid: {}\n", scalar(&Value::String(uid.into()))));
+    }
     for (key, value) in fields {
         entry(&mut out, 0, key, value);
     }

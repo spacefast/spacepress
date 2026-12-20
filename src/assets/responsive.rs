@@ -54,7 +54,7 @@ fn has_transparency(source: &DynamicImage) -> bool {
 /// Filter color weighted by opacity so invisible pixels cannot darken the edge of a logo.
 /// The float buffer is limited to small inputs, and WebP receives straight alpha again.
 #[cfg(feature = "responsive-images")]
-fn resize_transparent(source: &DynamicImage, width: u32, height: u32) -> DynamicImage {
+fn premultiply(source: &DynamicImage) -> image::Rgba32FImage {
     let mut pixels = source.to_rgba32f();
     for pixel in pixels.pixels_mut() {
         let alpha = pixel[3];
@@ -62,7 +62,13 @@ fn resize_transparent(source: &DynamicImage, width: u32, height: u32) -> Dynamic
             *channel *= alpha;
         }
     }
-    let mut resized = image::imageops::resize(&pixels, width, height, FilterType::Triangle);
+    pixels
+}
+
+/// Resizes [`premultiply`]'s pixels and returns them with straight alpha.
+#[cfg(feature = "responsive-images")]
+fn resize_premultiplied(pixels: &image::Rgba32FImage, width: u32, height: u32) -> DynamicImage {
+    let mut resized = image::imageops::resize(pixels, width, height, FilterType::Triangle);
     for pixel in resized.pixels_mut() {
         let alpha = pixel[3];
         if alpha > 0.0 {
@@ -123,6 +129,8 @@ pub(crate) fn generate(file: &str, bytes: &[u8], meta: &ImageMeta) -> Option<Vec
     let is_jpeg = meta.format == "jpeg";
     let mut variants = Vec::new();
     let widths: &[u32] = if small { &[80, 48] } else { &[1600, 960, 480] };
+    // A transparent image is small, so every width samples the original: premultiply it once.
+    let premultiplied = transparent.then(|| premultiply(&source));
     let mut current = source;
     let mut limit = bytes.len();
     for &width in widths {
@@ -131,8 +139,8 @@ pub(crate) fn generate(file: &str, bytes: &[u8], meta: &ImageMeta) -> Option<Vec
         }
         let height = ((u64::from(meta.height) * u64::from(width) + u64::from(meta.width) / 2) / u64::from(meta.width))
             .max(1) as u32;
-        let resized = if transparent {
-            resize_transparent(&current, width, height)
+        let resized = if let Some(pixels) = &premultiplied {
+            resize_premultiplied(pixels, width, height)
         } else {
             current.resize_exact(width, height, FilterType::Triangle)
         };
@@ -166,6 +174,21 @@ pub(crate) fn generate(file: &str, bytes: &[u8], meta: &ImageMeta) -> Option<Vec
     }
     variants.reverse();
     (!variants.is_empty()).then_some(variants)
+}
+
+/// [`generate`] for each `(file, bytes, meta)`, in input order. The images are independent and
+/// encoding is slow, so native builds spread them over the available cores.
+pub(crate) fn generate_all(images: &[(&str, &[u8], &ImageMeta)]) -> Vec<Option<Vec<Variant>>> {
+    #[cfg(all(feature = "responsive-images", not(target_arch = "wasm32")))]
+    {
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+        crate::parallel_map(images, workers, |(file, bytes, meta)| generate(file, bytes, meta))
+    }
+    #[cfg(any(not(feature = "responsive-images"), target_arch = "wasm32"))]
+    images
+        .iter()
+        .map(|(file, bytes, meta)| generate(file, bytes, meta))
+        .collect()
 }
 
 #[cfg(not(feature = "responsive-images"))]

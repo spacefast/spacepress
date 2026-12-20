@@ -29,16 +29,13 @@ impl EmbeddedTable {
                 decoder.read_to_end(&mut raw).expect("decompress embedded table");
                 let count = u32::from_le_bytes(raw[0..4].try_into().expect("table count")) as usize;
                 let header_end = 4 + count * 8;
-                let mut lengths = Vec::with_capacity(count);
-                let mut at = 4;
-                for _ in 0..count {
-                    let path_len = u32::from_le_bytes(raw[at..at + 4].try_into().expect("path len")) as usize;
-                    let text_len = u32::from_le_bytes(raw[at + 4..at + 8].try_into().expect("text len")) as usize;
-                    lengths.push((path_len, text_len));
-                    at += 8;
-                }
-                let text = String::from_utf8(raw.split_off(header_end)).expect("embedded table UTF-8");
-                let stored = self.text.get_or_init(|| text);
+                let len = |at: usize| u32::from_le_bytes(raw[at..at + 4].try_into().expect("entry length")) as usize;
+                let lengths: Vec<(usize, usize)> = (0..count).map(|i| (len(4 + i * 8), len(8 + i * 8))).collect();
+                // Drop the header in place: the text keeps the decompressed buffer, with no copy.
+                raw.drain(..header_end);
+                let stored = self
+                    .text
+                    .get_or_init(|| String::from_utf8(raw).expect("embedded table UTF-8"));
                 let mut out = Vec::with_capacity(count);
                 let mut cursor = 0;
                 for (path_len, text_len) in lengths {

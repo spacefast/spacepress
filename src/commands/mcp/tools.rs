@@ -16,7 +16,12 @@ type Arguments = Map<String, Value>;
 /// The answer to a tool call that ran: the JSON, and the same JSON as text for a client that reads
 /// only text (the specification asks for both).
 fn ok(value: Value) -> Value {
-    json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value, "isError": false })
+    structured(value.to_string(), value, false)
+}
+
+/// A tool result with `value` as its structured content and `text` as its text.
+fn structured(text: String, value: Value, is_error: bool) -> Value {
+    json!({ "content": [{ "type": "text", "text": text }], "structuredContent": value, "isError": is_error })
 }
 
 /// A failure the caller can act on (a wrong argument, a project that does not compile, a site that
@@ -34,7 +39,11 @@ fn tool(name: &str, title: &str, description: &str, input: Value, annotations: V
 }
 
 /// The tools, in one fixed order. The write tools are listed only under `--allow-writes`.
-pub(super) fn list(options: &Options) -> Vec<Value> {
+pub(super) fn list(options: &Options) -> &[Value] {
+    options.tools.get_or_init(|| tools(options))
+}
+
+fn tools(options: &Options) -> Vec<Value> {
     let read = json!({ "readOnlyHint": true, "openWorldHint": false });
     let kind = json!({ "type": "string", "description": "A kind's name as `schema` lists it." });
     let mut tools = vec![
@@ -227,8 +236,7 @@ fn name_argument<'a>(arguments: &'a Arguments, name: &str) -> Result<&'a str, St
 
 /// Refuses an argument the tool does not take: a misspelt `where` must not read as "no filter".
 fn known_arguments(options: &Options, name: &str, arguments: &Arguments) -> Result<(), String> {
-    let tools = list(options);
-    let Some(properties) = tools
+    let Some(properties) = list(options)
         .iter()
         .find(|tool| tool["name"] == name)
         .and_then(|tool| tool["inputSchema"]["properties"].as_object())
@@ -266,14 +274,19 @@ pub(super) fn compiled(project: &std::path::Path, types: bool) -> Value {
 
 /// Why a command run for a tool gave no answer, as the tool's result.
 fn not_run(what: &str, ran: child::Ran, options: &Options) -> Value {
+    failed(not_run_message(what, ran, options))
+}
+
+/// Why a command run for a tool gave no answer.
+fn not_run_message(what: &str, ran: child::Ran, options: &Options) -> String {
     match ran {
-        child::Ran::TimedOut => failed(format!(
+        child::Ran::TimedOut => format!(
             "{what} took longer than {} seconds and was stopped; SP_MCP_TIMEOUT sets the limit",
             options.timeout.as_secs()
-        )),
+        ),
         // Never sent: the client cancelled the request.
-        child::Ran::Cancelled => failed(format!("{what} was cancelled")),
-        child::Ran::Failed(error) => failed(format!("cannot run {what}: {error}")),
+        child::Ran::Cancelled => format!("{what} was cancelled"),
+        child::Ran::Failed(error) => format!("cannot run {what}: {error}"),
         child::Ran::Finished(_) => unreachable!("a finished command has an answer"),
     }
 }
@@ -300,10 +313,7 @@ fn compile(options: &Options, types: bool) -> Result<(Value, Option<Value>), Val
                 }
                 None => Err(failed(format!(
                     "the compiler stopped without an answer (exit {}):\n{}",
-                    output
-                        .status
-                        .code()
-                        .map_or("signal".to_string(), |code| code.to_string()),
+                    crate::commands::exit_text(output.status),
                     String::from_utf8_lossy(&output.stderr).trim()
                 ))),
             }
@@ -321,15 +331,6 @@ fn storage_name(options: &Options, kind: &str) -> Result<String, Value> {
         .unwrap_or_else(|| kind.to_string()))
 }
 
-/// The JSON document a site command printed: its last line that is one. A PHP notice or a Studio
-/// banner printed before it does not turn a finished command into one that "did not answer".
-fn document(stdout: &str) -> Option<Value> {
-    stdout
-        .lines()
-        .rev()
-        .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok().filter(Value::is_object))
-}
-
 /// Runs `spacepress <args>` in the project, as an author would, and answers with what it printed. The
 /// site commands print one JSON document: `{"data": …}`, or `{"error": …}` with a non-zero status.
 fn site_command(options: &Options, args: &[String]) -> Value {
@@ -344,13 +345,9 @@ fn site_command(options: &Options, args: &[String]) -> Value {
         ran => return not_run(&format!("spacepress {}", args[0]), ran, options),
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
-    match document(&stdout) {
+    match crate::commands::last_document(&stdout, Value::is_object) {
         Some(answer) if output.status.success() && answer.get("error").is_none() => ok(answer),
-        Some(answer) => json!({
-            "content": [{ "type": "text", "text": answer.to_string() }],
-            "structuredContent": answer,
-            "isError": true,
-        }),
+        Some(answer) => structured(answer.to_string(), answer, true),
         // Not a document: the site could not be reached. What the command said is the explanation.
         None => {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -363,10 +360,7 @@ fn site_command(options: &Options, args: &[String]) -> Value {
             failed(format!(
                 "spacepress {} did not answer (exit {}):\n{tail}",
                 args[0],
-                output
-                    .status
-                    .code()
-                    .map_or("signal".to_string(), |code| code.to_string())
+                crate::commands::exit_text(output.status)
             ))
         }
     }
@@ -490,11 +484,13 @@ pub(super) fn call(options: &Options, name: &str, arguments: &Arguments) -> Resu
                 Err(answer) => return Ok(answer),
             };
             let Some(mut schema) = schema else {
-                return Ok(json!({
-                    "content": [{ "type": "text", "text": format!("The project does not compile, so it has no schema yet. Fix these diagnostics first:\n{envelope}") }],
-                    "structuredContent": envelope,
-                    "isError": true,
-                }));
+                return Ok(structured(
+                    format!(
+                        "The project does not compile, so it has no schema yet. Fix these diagnostics first:\n{envelope}"
+                    ),
+                    envelope,
+                    true,
+                ));
             };
             if let Some(kind) = text(arguments, "kind")? {
                 let Some(found) = schema["kinds"].get(kind).cloned() else {
@@ -537,12 +533,7 @@ pub(super) fn call(options: &Options, name: &str, arguments: &Arguments) -> Resu
         // Studio's own status, for a site with no state file, is bounded and cancellable too.
         "dev_status" => dev::status_with(&options.project, |studio| match child::run(options, studio) {
             child::Ran::Finished(output) => Ok(output),
-            ran => Err(
-                not_run("the dev site's status (npx wp-studio)", ran, options)["content"][0]["text"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string(),
-            ),
+            ran => Err(not_run_message("the dev site's status (npx wp-studio)", ran, options)),
         })
         .map(ok),
         _ => return Err(RpcError::new(INVALID_PARAMS, format!("Unknown tool: {name}"))),

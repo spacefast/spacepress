@@ -2,7 +2,7 @@
 //! `sp/_generated/client/schema.ts` (the `SCHEMA` descriptor the runtime reads), and
 //! the handwritten runtime from `runtime/client/` (`index.ts`, `react.ts`, `README.md`).
 
-use crate::schema::{Access, ColType, Collection, Column, RelKind, Schema};
+use crate::schema::{Access, ColType, Collection, Column, RelKind, Schema, upper_first};
 use crate::types::Ty;
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
@@ -19,11 +19,7 @@ pub fn type_name(name: &str) -> String {
     let mut out = String::new();
     for (i, w) in words.iter().enumerate() {
         let w = if i + 1 == n { singular(w) } else { w.clone() };
-        let mut c = w.chars();
-        if let Some(f) = c.next() {
-            out.extend(f.to_uppercase());
-            out.push_str(c.as_str());
-        }
+        out.push_str(&upper_first(&w));
     }
     if out.is_empty() { "Row".into() } else { out }
 }
@@ -150,9 +146,7 @@ fn col_ts_with(c: &Column, mode: impl Into<Mode>, json_type: &dyn Fn(&Column) ->
 /// A read rule other than "anyone" can hide the column from a viewer, and hidden keys are removed
 /// from rows (phase 2 §4.3), so read types make it optional.
 fn may_hide(c: &Column) -> bool {
-    c.access
-        .get("read")
-        .is_some_and(|r| !matches!(r, Access::Allow(true)) && !matches!(r, Access::Role(role) if role == "anyone"))
+    c.access.get("read").is_some_and(|r| !r.is_anyone())
 }
 
 /// An update rule (or a read rule) can make the viewer's patch leave a sub-field out; so can one
@@ -371,7 +365,7 @@ pub(crate) fn names(schema: &Schema) -> ClientNames {
     for a in schema.actions.values() {
         out.actions.insert(
             a.name.clone(),
-            claim_names(action_type(&a.name), &["Input", "Output"], &mut used),
+            claim_names(upper_first(&a.name), &["Input", "Output"], &mut used),
         );
     }
     out
@@ -448,16 +442,19 @@ fn rec_name(id: usize) -> String {
 /// `export type Inline$0 = ...;` for every recursive alias `s` names, and those their bodies name.
 pub(crate) fn rec_types(s: &str, rows: &[(String, Ty)]) -> String {
     let count = || crate::types::REC_TYPES.with(|t| t.borrow().len());
-    let mut wanted: Vec<usize> = (0..count()).filter(|id| s.contains(&rec_name(*id))).collect();
+    // Each alias's generated name, by id; aliases are only ever appended.
+    let mut names: Vec<String> = (0..count()).map(rec_name).collect();
+    let mut wanted: Vec<usize> = (0..names.len()).filter(|id| s.contains(&names[*id])).collect();
     let mut out = String::new();
     let mut i = 0;
     while i < wanted.len() {
         let body = crate::types::REC_TYPES.with(|t| t.borrow()[wanted[i]].1.clone());
         // Typing the body can add aliases (a member's present values), so count after it.
         let ts = ty_ts(&crate::types::json_wire_type(&body), rows);
-        let _ = writeln!(out, "export type {} = {ts};", rec_name(wanted[i]));
-        for id in 0..count() {
-            if !wanted.contains(&id) && ts.contains(&rec_name(id)) {
+        names.extend((names.len()..count()).map(rec_name));
+        let _ = writeln!(out, "export type {} = {ts};", names[wanted[i]]);
+        for (id, name) in names.iter().enumerate() {
+            if !wanted.contains(&id) && ts.contains(name.as_str()) {
                 wanted.push(id);
             }
         }
@@ -594,18 +591,6 @@ fn locale_ts(schema: &Schema) -> String {
     }
 }
 
-fn upper_first(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => String::new(),
-    }
-}
-
-fn action_type(name: &str) -> String {
-    upper_first(name)
-}
-
 fn collection_types(s: &mut String, c: &Collection, names: &IndexMap<String, String>, schema: &Schema) {
     let n = &names[&c.table];
     // Hidden columns (auth's passwordHash, ...) never cross the API, so no client type names them.
@@ -702,8 +687,6 @@ fn collection_types(s: &mut String, c: &Collection, names: &IndexMap<String, Str
     // With: relations (true or nested options) and media columns (true).
     let mut with = Vec::new();
     for r in c.relations.values() {
-        let t = &names[&r.collection];
-        let _ = t;
         with.push(format!(
             "{}?: true | {{ where?: {tn}Filter; orderBy?: {tn}Order; limit?: number; offset?: number; with?: {tn}With }}",
             key(&r.name),
@@ -759,7 +742,6 @@ fn collection_types(s: &mut String, c: &Collection, names: &IndexMap<String, Str
             order.join(" | ")
         }
     );
-    let _ = schema;
     s.push('\n');
 }
 
@@ -1008,14 +990,19 @@ pub fn files(
     results: &HashMap<String, Ty>,
     runtime: impl Fn(&str) -> Option<&'static [u8]>,
 ) -> Vec<(String, Vec<u8>)> {
+    let types = types_ts(schema, results);
+    let schema_src = schema_ts(schema);
     let mut out = vec![
-        ("types.ts".to_string(), types_ts(schema, results).into_bytes()),
-        ("schema.ts".to_string(), schema_ts(schema).into_bytes()),
+        ("types.ts".to_string(), types.clone().into_bytes()),
+        ("schema.ts".to_string(), schema_src.clone().into_bytes()),
+        (
+            "client.js".to_string(),
+            browser_javascript(schema, &schema_src).into_bytes(),
+        ),
     ];
-    out.push(("client.js".into(), browser_javascript(schema).into_bytes()));
     #[cfg(feature = "host")]
     {
-        let source = browser_source(schema, results);
+        let source = browser_source(schema, &types, &schema_src);
         out.push(("client.d.ts".into(), browser_declarations(&source).into_bytes()));
     }
     // The copied runtime half of the client is MIT; its notice travels with it. `react.ts` is the
@@ -1078,23 +1065,20 @@ pub fn embedded_file(rel: &str) -> Option<&'static [u8]> {
 const CLIENT_RUNTIME_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/client_runtime.js"));
 const COMMERCE_RUNTIME_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/commerce_runtime.js"));
 
+/// `runtime/client/index.ts` without its imports, and `commerce.ts` followed by `cart-store.ts`
+/// without its imports, as `build.rs` filters them before stripping them to JS.
+#[cfg(feature = "host")]
+const CLIENT_RUNTIME_BODY: &str = include_str!(concat!(env!("OUT_DIR"), "/client_runtime_body.ts"));
+#[cfg(feature = "host")]
+const COMMERCE_RUNTIME_BODY: &str = include_str!(concat!(env!("OUT_DIR"), "/commerce_runtime_body.ts"));
+
 /// The canonical client as one TypeScript module: the app's types and schema, then the runtime
 /// half without its imports (`runtime/client/index.ts`).
 #[cfg(feature = "host")]
-fn browser_source(schema: &Schema, results: &HashMap<String, Ty>) -> String {
-    let body = CLIENT_RUNTIME
-        .lines()
-        .filter(|line| {
-            !line.starts_with("import ") && !line.starts_with("export type *") && *line != "export { SCHEMA };"
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut source = format!("{}\n{}\n{}\n", types_ts(schema, results), schema_ts(schema), body);
+fn browser_source(schema: &Schema, types: &str, schema_src: &str) -> String {
+    let mut source = format!("{types}\n{schema_src}\n{CLIENT_RUNTIME_BODY}\n");
     if schema.store.is_some() {
-        source.push_str(COMMERCE_RUNTIME);
-        for line in CART_STORE_RUNTIME.lines().filter(|line| !line.starts_with("import ")) {
-            let _ = writeln!(source, "{line}");
-        }
+        source.push_str(COMMERCE_RUNTIME_BODY);
     }
     source
 }
@@ -1127,8 +1111,8 @@ fn browser_declarations(source: &str) -> String {
 /// A dependency-free browser module from the canonical client: its TypeScript stripped, nothing
 /// else changed. The static client runtime (`runtime/client/index.ts` and commerce modules) is
 /// pre-stripped once in `build.rs`, so only the small per-app `SCHEMA` declaration is emitted here.
-fn browser_javascript(schema: &Schema) -> String {
-    let schema_stmt = schema_ts(schema).replace(" as const;\n\nexport type SchemaDescriptor = typeof SCHEMA;\n", ";\n");
+fn browser_javascript(schema: &Schema, schema_src: &str) -> String {
+    let schema_stmt = schema_src.replace(" as const;\n\nexport type SchemaDescriptor = typeof SCHEMA;\n", ";\n");
     #[cfg(feature = "host")]
     let schema_js = {
         use oxc_allocator::Allocator;

@@ -26,7 +26,7 @@
 //! compile to the next, and a compile is bounded and cancellable like any other command.
 
 mod child;
-mod docs;
+pub(super) mod docs;
 mod tools;
 
 use serde_json::{Map, Value, json};
@@ -77,6 +77,8 @@ pub(crate) struct Options {
     /// How long a command run for a tool may take before it is stopped.
     timeout: Duration,
     flight: Arc<Mutex<Flight>>,
+    /// The tool list, built once: it follows only these options.
+    tools: std::sync::OnceLock<Vec<Value>>,
 }
 
 /// What the thread reading stdin needs to know to act on a cancellation.
@@ -175,6 +177,7 @@ pub(crate) fn cli(args: &[String]) -> ExitCode {
             allow_writes,
             timeout: Duration::from_secs(timeout),
             flight: flight.clone(),
+            tools: Default::default(),
         },
         initialized: false,
     };

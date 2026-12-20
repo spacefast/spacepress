@@ -115,19 +115,13 @@ pub fn is_generated_api_import(
         return false;
     };
     let joined = normalize_path(&parent.join(spec));
-    let base = normalize_path(&project_root.join(layout.generated()).join("api"));
-    if joined == base {
-        return true;
-    }
-    for ext in ["js", "mjs", "ts", "d.ts"] {
-        let mut with_ext = base.as_os_str().to_os_string();
-        with_ext.push(".");
-        with_ext.push(ext);
-        if joined.as_os_str() == with_ext {
-            return true;
-        }
-    }
-    false
+    joined.parent() == Some(normalize_path(&project_root.join(layout.generated())).as_path())
+        && joined.file_name().is_some_and(|name| {
+            matches!(
+                name.to_str(),
+                Some("api" | "api.js" | "api.mjs" | "api.ts" | "api.d.ts")
+            )
+        })
 }
 
 /// Whether a type-only import targets a generated per-route `./$types` declaration.
@@ -135,7 +129,31 @@ pub fn is_route_types_import(spec: &str) -> bool {
     matches!(spec, "./$types" | "./$types.ts" | "./$types.d.ts")
 }
 
-fn normalize_path(path: &Path) -> PathBuf {
+/// A parse's syntax errors, each as a diagnostic at its first label.
+pub(crate) fn syntax_diags<'r>(file: u32, ret: &'r oxc_parser::ParserReturn<'_>) -> impl Iterator<Item = Diag> + 'r {
+    ret.diagnostics.errors().map(move |err| {
+        let span = err
+            .labels
+            .first()
+            .map(|l| Span {
+                file,
+                start: l.offset(),
+                end: l.offset() + l.len(),
+            })
+            .unwrap_or(Span { file, start: 0, end: 0 });
+        Diag::new(span, format!("syntax error: {}", err.message)).code(diag::Code::Syntax)
+    })
+}
+
+/// `path` relative to `root` with `/` separators, or all of `path` when it is not under `root`.
+pub(crate) fn slash_relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
     for c in path.components() {
@@ -281,9 +299,15 @@ impl Overlay {
         self.files.get(&normalize_path(path))
     }
 
+    /// Whether an overlaid file is below `path`. Paths order by component, so the first key after
+    /// `path` is below it when any is.
     fn holds_dir(&self, path: &Path) -> bool {
+        use std::ops::Bound;
         let path = normalize_path(path);
-        self.files.keys().any(|file| file != &path && file.starts_with(&path))
+        self.files
+            .range::<Path, _>((Bound::Excluded(path.as_path()), Bound::Unbounded))
+            .next()
+            .is_some_and(|(file, _)| file.starts_with(&path))
     }
 }
 
@@ -477,11 +501,10 @@ pub(crate) fn load_for_check(fs: Rc<dyn Fs>, entry: &Path) -> std::result::Resul
     load_with_styles(fs, entry, Frontend::Check)
 }
 
+/// Loads the project from disk through its `spacepress.config.ts`.
 #[cfg(feature = "cli")]
-pub(crate) fn stylesheet_inputs(project: &Path) -> std::result::Result<Vec<String>, Vec<Diag>> {
-    let entry = project.join(crate::layout::CONFIG);
-    let program = load_with_styles(Rc::new(Disk), &entry, Frontend::Discover)?;
-    Ok(authored_styles(program))
+fn load_project(project: &Path, mode: Frontend) -> std::result::Result<Program, Vec<Diag>> {
+    load_with_styles(Rc::new(Disk), &project.join(crate::layout::CONFIG), mode)
 }
 
 fn authored_styles(program: Program) -> Vec<String> {
@@ -504,9 +527,15 @@ fn authored_stylesheet(source: &str, layout: &crate::layout::Layout) -> bool {
 /// stylesheets and browser entries: `defineConfig({ browser })` turns it on. A project from before
 /// it was bundled turned it on by naming `@spacepress/frontend` in package.json; that still does.
 pub(crate) fn frontend_enabled(fs: &dyn Fs, root: &Path) -> Result<bool> {
-    if crate::layout::Browser::from_fs(fs, &root.join(crate::layout::CONFIG))?.on() {
-        return Ok(true);
-    }
+    Ok(
+        crate::layout::Browser::from_fs(fs, &root.join(crate::layout::CONFIG))?.on()
+            || package_names_frontend(fs, root)?,
+    )
+}
+
+/// Whether the project's package.json names `@spacepress/frontend`, the way a project turned the
+/// frontend build on before it was bundled.
+pub(crate) fn package_names_frontend(fs: &dyn Fs, root: &Path) -> Result<bool> {
     let package = match fs.read_to_string(&root.join("package.json")) {
         Ok(text) => serde_json::from_str::<serde_json::Value>(&text).map_err(std::io::Error::other),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -532,25 +561,9 @@ struct ReactIslandsManifest {
 /// Matches `\SpacePress\Islands::reactSsrKey($props, $hasChildren)` in PHP byte for byte.
 pub fn react_ssr_key(props: &serde_json::Value, has_children: bool) -> String {
     use sha2::{Digest, Sha256};
-    fn canonical(v: &serde_json::Value) -> serde_json::Value {
-        match v {
-            serde_json::Value::Object(map) => {
-                let mut sorted: std::collections::BTreeMap<String, serde_json::Value> =
-                    std::collections::BTreeMap::new();
-                for (k, val) in map {
-                    sorted.insert(k.clone(), canonical(val));
-                }
-                let mut out = serde_json::Map::new();
-                for (k, val) in sorted {
-                    out.insert(k, val);
-                }
-                serde_json::Value::Object(out)
-            }
-            serde_json::Value::Array(arr) => serde_json::Value::Array(arr.iter().map(canonical).collect()),
-            other => other.clone(),
-        }
-    }
-    let json = serde_json::to_string(&canonical(props)).unwrap_or_else(|_| "{}".to_string());
+    let mut canonical = props.clone();
+    canonical.sort_all_objects();
+    let json = canonical.to_string();
     let prefix = if has_children { "1:" } else { "0:" };
     let mut hasher = Sha256::new();
     hasher.update(prefix.as_bytes());
@@ -586,9 +599,6 @@ pub struct ReactIslandInput {
 fn json_number(n: f64) -> Option<serde_json::Value> {
     if !n.is_finite() {
         return None;
-    }
-    if n == 0.0 {
-        return Some(serde_json::Value::Number(serde_json::Number::from(0)));
     }
     if n.fract() == 0.0 {
         let i = n as i64;
@@ -858,21 +868,33 @@ fn collect_static_island_calls(
 /// bundling and optional build-time `renderToString` SSR.
 #[cfg(feature = "cli")]
 pub fn react_island_inputs(project: &Path) -> std::result::Result<Vec<ReactIslandInput>, Vec<Diag>> {
-    frontend_inputs(project).map(|(islands, _)| islands)
+    frontend_inputs(project).map(|inputs| inputs.islands)
+}
+
+/// What the frontend build takes from one discovery load of the project.
+#[cfg(feature = "cli")]
+#[derive(Default)]
+pub(crate) struct FrontendInputs {
+    pub islands: Vec<ReactIslandInput>,
+    /// Browser entries that pages import, by name.
+    pub imports: Vec<(String, String)>,
+    /// The authored plain stylesheets, sorted.
+    pub styles: Vec<String>,
 }
 
 #[cfg(feature = "cli")]
-type FrontendInputs = (Vec<ReactIslandInput>, Vec<(String, String)>);
-
-#[cfg(feature = "cli")]
 pub(crate) fn frontend_inputs(project: &Path) -> std::result::Result<FrontendInputs, Vec<Diag>> {
-    let entry = project.join(crate::layout::CONFIG);
-    if !entry.is_file() {
+    if !project.join(crate::layout::CONFIG).is_file() {
         return Ok(Default::default());
     }
-    let program = load_with_styles(Rc::new(Disk), &entry, Frontend::Discover)?;
+    let mut program = load_project(project, Frontend::Discover)?;
     let islands = island_inputs(&program, project)?;
-    Ok((islands, program.browser_imports.inputs()))
+    let imports = std::mem::take(&mut program.browser_imports).inputs();
+    Ok(FrontendInputs {
+        islands,
+        imports,
+        styles: authored_styles(program),
+    })
 }
 
 fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<ReactIslandInput>, Vec<Diag>> {
@@ -887,10 +909,10 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
         .file_name()
         .or_else(|| project.file_name())
         .map(|n| crate::extract::slugify_name(&n.to_string_lossy()))
-        .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "app".into());
     let app_name = extract_app_name(program, &default_name);
     let tags = crate::content_blocks::page_tags(program);
+    let components: std::collections::HashSet<usize> = program.components.iter().map(|(_, id)| *id).collect();
     let mut inputs = Vec::new();
     let mut targets: HashMap<(usize, String), String> = HashMap::new();
     let mut seen_ids = std::collections::HashSet::new();
@@ -1004,9 +1026,7 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
                 suffix += 1;
             }
             let is_block = block_names.contains(&display_name)
-                || (!explicit_blocks
-                    && tags.contains(display_name.as_str())
-                    && program.components.iter().any(|(_, id)| *id == module.id));
+                || (!explicit_blocks && tags.contains(display_name.as_str()) && components.contains(&module.id));
             let block_name = is_block.then(|| format!("{app_name}/{}", crate::content_blocks::kebab(&display_name)));
             if ssr_enabled {
                 targets.insert((module.id, export_key.clone()), namespace.clone());
@@ -1110,11 +1130,7 @@ enum Frontend {
 /// replace the previous island manifest once it has this build's client.
 #[cfg(feature = "cli")]
 pub(crate) fn load_for_islands(project: &Path) -> std::result::Result<Program, Vec<Diag>> {
-    load_with_styles(
-        Rc::new(Disk),
-        &project.join(crate::layout::CONFIG),
-        Frontend::PendingIslands,
-    )
+    load_project(project, Frontend::PendingIslands)
 }
 
 pub(crate) fn read_react_islands(
@@ -1142,13 +1158,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
     let project = crate::project_root::ProjectRoot::new(&*fs, parent).map_err(import_error)?;
     let root = project.real().to_path_buf();
     let entry = project.contain(&*fs, entry).map_err(import_error)?;
-    let (layout, browser) = {
-        let scoped = project.scoped(&*fs);
-        (
-            crate::layout::Layout::from_fs(&scoped, &entry).map_err(|diag| vec![diag])?,
-            crate::layout::Browser::from_fs(&scoped, &entry).map_err(|diag| vec![diag])?,
-        )
-    };
+    let (layout, browser) = crate::layout::config_options(&project.scoped(&*fs), &entry).map_err(|diag| vec![diag])?;
     let metadata = layout.rel("_generated/frontend.ts");
     let unbuilt_frontend = match &browser {
         crate::layout::Browser::Entries(entries) if !fs.captured() && !fs.exists(&root.join(&metadata)) => {
@@ -1165,7 +1175,13 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
     let manifest = root.join(&frontend_styles_rel);
     // A live project that names the package builds its plain stylesheets with it, and has no
     // manifest before its first build (a fresh clone). A stored capture took its manifest along.
-    let frontend = !fs.captured() && frontend_enabled(&scoped, &root).map_err(|diag| vec![diag])?;
+    // The config's `browser` is already parsed when the entry is the project's config.
+    let frontend = !fs.captured()
+        && if entry == root.join(crate::layout::CONFIG) {
+            browser.on() || package_names_frontend(&scoped, &root).map_err(|diag| vec![diag])?
+        } else {
+            frontend_enabled(&scoped, &root).map_err(|diag| vec![diag])?
+        };
     let frontend_styles = if !discover_styles && fs.is_file(&manifest) && (fs.captured() || frontend) {
         scoped
             .read_to_string(&manifest)
@@ -1327,8 +1343,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
                     .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
                 {
                     Ok(module) => {
-                        let relative = path.strip_prefix(&sp_dir).unwrap_or(&path);
-                        let relative = relative.to_string_lossy().replace('\\', "/");
+                        let relative = slash_relative(&sp_dir, &path);
                         program.components.push((relative, module));
                     }
                     Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
@@ -1367,23 +1382,23 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
     }
     // Insert in reverse so each stored index still points between the same
     // two neighbours, preserving the original registration order.
+    let browser_entries: std::collections::HashSet<PathBuf> = program
+        .browser_imports
+        .entries
+        .values()
+        .map(|file| program.root.join(file))
+        .collect();
     for (path, index) in pending.into_iter().rev() {
-        if program
-            .browser_imports
-            .entries
-            .values()
-            .any(|file| program.root.join(file) == path)
-        {
+        if browser_entries.contains(&path) {
             continue;
         }
         match discovered(&scoped, &path)
             .and_then(|path| load_module(&*fs, &path, &mut program, &mut by_path, &mut diagnostics))
         {
             Ok(module) if path.extension().is_some_and(|ext| ext == "tsx") => {
-                let relative = path.strip_prefix(&sp_dir).unwrap_or(&path);
                 program
                     .components
-                    .insert(index, (relative.to_string_lossy().replace('\\', "/"), module));
+                    .insert(index, (slash_relative(&sp_dir, &path), module));
             }
             Ok(module) => program.app_modules.insert(index, module),
             Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
@@ -1410,14 +1425,15 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
     match component_files(&scoped, &program.root.join(EMAILS_DIR)) {
         Ok(files) => {
             for path in files {
-                let relative = path.strip_prefix(&program.root).unwrap_or(&path);
-                if relative
+                if path
+                    .strip_prefix(&program.root)
+                    .unwrap_or(&path)
                     .components()
                     .any(|c| c.as_os_str().to_string_lossy().starts_with('_'))
                 {
                     continue;
                 }
-                let relative = relative.to_string_lossy().replace('\\', "/");
+                let relative = slash_relative(&program.root, &path);
                 let module = discovered(&scoped, &path).and_then(|path| {
                     if !email_module(&program.root, &path) {
                         return Err(Diag::new(Span::NONE, format!("{relative} must resolve inside emails/")));
@@ -1478,15 +1494,19 @@ fn exports_blocks(module: &crate::ir::Module) -> bool {
     })
 }
 
-/// JSX belongs to components: a `.tsx` module that `spacepress.config.ts`, an app module or a
-/// `sp/wp-hooks/` handler reaches through its imports is refused, even if its JSX never runs at
+/// JSX belongs to components: a `.tsx` module that `spacepress.config.ts` or an app module
+/// reaches through its imports is refused, even if its JSX never runs at
 /// build time, and a `"use client"` file is refused until generator B compiles it.
 fn jsx_reachability(program: &Program) -> Vec<Diag> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut imports: HashMap<usize, Vec<usize>> = HashMap::new();
+    for ((from, _), to) in &program.resolved {
+        imports.entry(*from).or_default().push(*to);
+    }
+    let components: std::collections::HashSet<usize> = program.components.iter().map(|(_, id)| *id).collect();
     let mut stack: Vec<usize> = std::iter::once(program.entry)
         .chain(program.app_modules.iter().copied())
-        .chain(program.wp_hooks.iter().map(|h| h.module))
         .collect();
     while let Some(id) = stack.pop() {
         if !seen.insert(id) {
@@ -1499,7 +1519,7 @@ fn jsx_reachability(program: &Program) -> Vec<Diag> {
         }
         // Collections may import registered `export const blocks` components for starter `template: [...]`;
         // their imports stay inside sp/components/.
-        if program.components.iter().any(|(_, cid)| *cid == id) && exports_blocks(module) {
+        if components.contains(&id) && exports_blocks(module) {
             continue;
         }
         if module.jsx {
@@ -1517,13 +1537,7 @@ fn jsx_reachability(program: &Program) -> Vec<Diag> {
             );
             continue;
         }
-        stack.extend(
-            program
-                .resolved
-                .iter()
-                .filter(|((from, _), _)| *from == id)
-                .map(|(_, to)| *to),
-        );
+        stack.extend(imports.get(&id).into_iter().flatten().copied());
     }
     for module in &program.modules {
         if !module.is_browser_component() {
@@ -1756,7 +1770,8 @@ fn load_module(
         use_interactive,
         react_island,
     } = parse(fs, &source, path, &program.root, &program.layout, file, id, diagnostics)?;
-    if email_module(&program.root, path) {
+    let is_email = email_module(&program.root, path);
+    if is_email {
         if use_client || use_interactive {
             return Err(Diag::new(
                 Span { file, start: 0, end: 0 },
@@ -1787,7 +1802,6 @@ fn load_module(
             .take(&program.root, path, id, &mut body, &program.browser)?;
     }
     normalize_spacefast_modules(&mut body, commonjs.as_mut());
-    let is_email = email_module(&program.root, path);
     let mut imports: Vec<_> = body
         .iter()
         .filter_map(|s| import_source_with_kind(s, react_island))
@@ -2016,23 +2030,7 @@ fn resolve_query_asset(fs: &dyn Fs, from: &Path, bare: &str, span: Span) -> Resu
         .unwrap_or("")
         .to_ascii_lowercase();
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
-    if name.starts_with('.')
-        || matches!(
-            ext,
-            "php"
-                | "phtml"
-                | "phar"
-                | "php3"
-                | "php4"
-                | "php5"
-                | "php7"
-                | "php8"
-                | "phps"
-                | "htaccess"
-                | "htpasswd"
-                | "ini"
-        )
-    {
+    if name.starts_with('.') || crate::assets::REFUSED_PUBLIC.contains(&ext) {
         return Err(Diag::new(span, format!("can't import \"{bare}\" as an asset")).code(diag::Code::Import));
     }
     Ok(canonical)
@@ -2051,11 +2049,7 @@ fn load_query_asset(
     by_path: &mut HashMap<PathBuf, usize>,
     span: Span,
 ) -> Result<usize> {
-    let relative = path
-        .strip_prefix(&program.root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/");
+    let relative = slash_relative(&program.root, path);
     let kind = match query {
         crate::assets::Query::Default => unreachable!(),
         crate::assets::Query::Raw => crate::assets::Kind::Raw,
@@ -2076,31 +2070,14 @@ fn load_query_asset(
                 let mut stack = Vec::new();
                 let (file, rewritten, preloads, _) = bundle_css(fs, path, false, program, by_path, &mut stack, span)?;
                 let minified = crate::css::minify(&rewritten).into_bytes();
-                let mut asset = crate::assets::Asset::with_preloads(
+                let asset = crate::assets::Asset::with_preloads(
                     &relative,
                     crate::assets::Kind::File,
                     minified,
                     file,
                     preloads,
                 )?;
-                // Preserve `.css` extension (stem/hash already uses `.css` from `relative`).
-                asset.kind = crate::assets::Kind::File;
-                let id = program.modules.len();
-                program.modules.push(Rc::new(Module {
-                    id,
-                    file,
-                    path: path.to_path_buf(),
-                    body: Vec::new(),
-                    commonjs: None,
-                    dynamic: false,
-                    type_names: Default::default(),
-                    jsx: false,
-                    use_client: false,
-                    use_interactive: false,
-                    react_island: false,
-                }));
-                program.assets.insert(id, asset);
-                return Ok(id);
+                return Ok(push_asset_module(program, file, path.to_path_buf(), asset));
             }
             // Copies raw entry bytes for self-contained `.js`/`.mjs` scripts without bundling
             // relative imports.
@@ -2135,11 +2112,16 @@ fn load_query_asset(
         .help("ensure the file is a valid image (PNG, JPEG, WebP, AVIF, GIF, ICO, BMP, TIFF, or SVG with viewBox/width/height)")
         .code(diag::Code::Import));
     }
+    Ok(push_asset_module(program, file, path.to_path_buf(), asset))
+}
+
+/// Registers a body-less module for a stylesheet or static asset and returns its id.
+fn push_asset_module(program: &mut Program, file: u32, path: PathBuf, asset: crate::assets::Asset) -> usize {
     let id = program.modules.len();
     program.modules.push(Rc::new(Module {
         id,
         file,
-        path: path.to_path_buf(),
+        path,
         body: Vec::new(),
         commonjs: None,
         dynamic: false,
@@ -2150,7 +2132,7 @@ fn load_query_asset(
         react_island: false,
     }));
     program.assets.insert(id, asset);
-    Ok(id)
+    id
 }
 
 /// A host that moved an earlier capture's source files keeps the old root as a canonical alias.
@@ -2173,11 +2155,7 @@ fn load_asset(
     if let Some(&id) = by_path.get(path) {
         return Ok(id);
     }
-    let relative = path
-        .strip_prefix(&program.root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/");
+    let relative = slash_relative(&program.root, path);
     let authored_css = kind == crate::assets::Kind::Css && authored_stylesheet(&relative, &program.layout);
     let bundled_url = authored_css
         .then(|| program.frontend_styles.get(&relative).cloned())
@@ -2236,27 +2214,13 @@ fn load_asset(
         }
         asset.file = url;
     }
-    let id = program.modules.len();
-    by_path.insert(path.to_path_buf(), id);
-    program.modules.push(Rc::new(Module {
-        id,
-        file,
-        path: path.to_path_buf(),
-        body: Vec::new(),
-        commonjs: None,
-        dynamic: false,
-        type_names: Default::default(),
-        jsx: false,
-        use_client: false,
-        use_interactive: false,
-        react_island: false,
-    }));
-    program.assets.insert(id, asset);
-    Ok(id)
+    by_path.insert(path.to_path_buf(), program.modules.len());
+    Ok(push_asset_module(program, file, path.to_path_buf(), asset))
 }
 
 /// Recursively bundles local relative `@import` rules and relative `url(...)` references inside a
 /// stylesheet, returning `(diag_file_id, rewritten_css, font_preloads, has_external_import)`.
+/// `css_stack` holds the stylesheets being bundled, to refuse `@import` cycles.
 fn bundle_css(
     fs: &dyn Fs,
     path: &Path,
@@ -2266,17 +2230,28 @@ fn bundle_css(
     css_stack: &mut Vec<PathBuf>,
     span: Span,
 ) -> Result<(u32, String, Vec<crate::assets::FontPreload>, bool)> {
-    let relative = path
-        .strip_prefix(&program.root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/");
     if css_stack.iter().any(|p| p == path) {
+        let relative = slash_relative(&program.root, path);
         return Err(Diag::new(span, format!("circular CSS `@import` involving {relative}"))
             .help("remove the cycle between the imported stylesheets")
             .code(diag::Code::Import));
     }
     css_stack.push(path.to_path_buf());
+    let result = bundle_css_inner(fs, path, is_module, program, by_path, css_stack, span);
+    css_stack.pop();
+    result
+}
+
+fn bundle_css_inner(
+    fs: &dyn Fs,
+    path: &Path,
+    is_module: bool,
+    program: &mut Program,
+    by_path: &mut HashMap<PathBuf, usize>,
+    css_stack: &mut Vec<PathBuf>,
+    span: Span,
+) -> Result<(u32, String, Vec<crate::assets::FontPreload>, bool)> {
+    let relative = slash_relative(&program.root, path);
     let text = fs
         .read_to_string(path)
         .map_err(|e| Diag::new(span, format!("can't import {relative}: {e}")).code(diag::Code::Import))?;
@@ -2324,11 +2299,10 @@ fn bundle_css(
         }
         let imp_span = Span {
             file,
-            start: imp.at as u32,
-            end: (imp.at + "@import".len()) as u32,
+            start: imp.start as u32,
+            end: (imp.start + "@import".len()) as u32,
         };
         if !imp.href.starts_with("./") && !imp.href.starts_with("../") {
-            css_stack.pop();
             return Err(Diag::new(
                 imp_span,
                 format!("`@import \"{}\"` isn't a local relative stylesheet", imp.href),
@@ -2338,7 +2312,6 @@ fn bundle_css(
         }
         let candidate = path.parent().expect("stylesheet has a directory").join(&imp.href);
         if !fs.is_file(&candidate) {
-            css_stack.pop();
             return Err(Diag::new(
                 imp_span,
                 format!("can't find \"{}\" imported from {relative}", imp.href),
@@ -2354,7 +2327,6 @@ fn bundle_css(
             crate::assets::kind(&target),
             Some(crate::assets::Kind::Css | crate::assets::Kind::CssModule)
         ) {
-            css_stack.pop();
             return Err(
                 Diag::new(imp_span, format!("`@import \"{}\"` must name a .css file", imp.href))
                     .code(diag::Code::Import),
@@ -2394,11 +2366,7 @@ fn bundle_css(
         let keep_as_import = last_external_idx.is_some_and(|last| idx < last || (child_has_external && idx > 0));
         if keep_as_import {
             has_external_import = true;
-            let target_rel = target
-                .strip_prefix(&program.root)
-                .unwrap_or(&target)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let target_rel = slash_relative(&program.root, &target);
             let child = crate::assets::Asset::with_preloads(
                 &target_rel,
                 crate::assets::Kind::File,
@@ -2407,21 +2375,7 @@ fn bundle_css(
                 Vec::new(),
             )?;
             let child_file = child.file.clone();
-            let child_id = program.modules.len();
-            program.modules.push(Rc::new(Module {
-                id: child_id,
-                file: inner_file,
-                path: target,
-                body: Vec::new(),
-                commonjs: None,
-                dynamic: false,
-                type_names: Default::default(),
-                jsx: false,
-                use_client: false,
-                use_interactive: false,
-                react_island: false,
-            }));
-            program.assets.insert(child_id, child);
+            push_asset_module(program, inner_file, target, child);
             let mut rule = format!("@import \"./{child_file}\"");
             if let Some(layer) = &imp.layer {
                 if layer.is_empty() {
@@ -2478,7 +2432,6 @@ fn bundle_css(
         })?;
         let candidate = path.parent().expect("stylesheet has a directory").join(&decoded);
         if !fs.is_file(&candidate) {
-            css_stack.pop();
             return Err(Diag::new(
                 url_span,
                 format!("can't find \"{raw_path}\" referenced by `url({})`", rel.target),
@@ -2496,7 +2449,6 @@ fn bundle_css(
         };
         let target = fence(&program.root, &program.layout, path, &spec, canonical, url_span)?;
         if crate::assets::kind(&target) != Some(crate::assets::Kind::File) {
-            css_stack.pop();
             return Err(Diag::new(
                 url_span,
                 format!("can't bundle \"{raw_path}\" from `url({})`", rel.target),
@@ -2534,7 +2486,6 @@ fn bundle_css(
 
     edits.sort_by_key(|(s, _, _)| *s);
     let rewritten = crate::css::rewrite_ranges(&text, &edits);
-    css_stack.pop();
     Ok((file, rewritten, preloads, has_external_import))
 }
 
@@ -2578,17 +2529,13 @@ fn fence(
     // it for a package a workspace hoisted into a parent directory. A project that itself sits under
     // some node_modules is still fenced, since only the path below the root counts there. A module
     // outside the root that is not in a node_modules (a linked package's real directory) is fenced.
-    let in_node_modules = |p: &Path| p.components().any(|c| c.as_os_str() == "node_modules");
-    let installed = |p: &Path| {
-        p.strip_prefix(root)
-            .map_or_else(|_| in_node_modules(p), in_node_modules)
-    };
     let has_dot_component = target.strip_prefix(root).ok().is_some_and(|rel| {
         rel.components()
             .any(|c| matches!(c, std::path::Component::Normal(p) if p.to_string_lossy().starts_with('.')))
     });
+    let target_email = email_module(root, &target);
     if email_module(root, from) {
-        return if email_module(root, &target) && !has_dot_component {
+        return if target_email && !has_dot_component {
             Ok(target)
         } else {
             Err(
@@ -2600,13 +2547,13 @@ fn fence(
     let in_dist = target.starts_with(root.join(layout.dist()));
     let in_root_public = layout.is_root() && target.starts_with(root.join("public"));
     // App code imports email templates to render them with `mail.render()`.
-    let template = email_module(root, &target) && target.extension().is_some_and(|e| e == "tsx") && !has_dot_component;
+    let template = target_email && target.extension().is_some_and(|e| e == "tsx") && !has_dot_component;
     let in_app_root = target.starts_with(layout.root_path(root))
-        && !email_module(root, &target)
+        && !target_email
         && !has_dot_component
         && !in_dist
         && !in_root_public;
-    if !spec.starts_with('.') || installed(from) || template || in_app_root {
+    if !spec.starts_with('.') || installed_source(root, from) || template || in_app_root {
         return Ok(target);
     }
     let importer = from.strip_prefix(root).unwrap_or(from).display().to_string();
@@ -2644,7 +2591,7 @@ fn fence(
         .help("files in public/ are served as static assets at `/<path>`, not imported as app modules"));
     }
     if layout.is_root() {
-        if email_module(root, &target) {
+        if target_email {
             return Err(Diag::new(
                 span,
                 format!("{importer} imports \"{spec}\" ({shown_rel}), which is inside emails/"),
@@ -2939,18 +2886,9 @@ fn parse(
         .help("JSX compiles in components (`sp/components/`), pages, and files that start with \"use client\" or \"use interactive\""));
     }
     let mut syntax_failed = false;
-    for err in ret.diagnostics.errors() {
+    for diag in syntax_diags(file, &ret) {
         syntax_failed = true;
-        let span = err
-            .labels
-            .first()
-            .map(|l| Span {
-                file,
-                start: l.offset(),
-                end: l.offset() + l.len(),
-            })
-            .unwrap_or(Span { file, start: 0, end: 0 });
-        diagnostics.push(Diag::new(span, format!("syntax error: {}", err.message)).code(diag::Code::Syntax));
+        diagnostics.push(diag);
     }
     if syntax_failed {
         return Ok(Parsed::default());
@@ -3237,9 +3175,7 @@ fn validate_commonjs_name(name: &str, span: Span) -> Result<()> {
 }
 
 fn binds_arguments(pattern: &Pat) -> bool {
-    let mut names = Vec::new();
-    pattern.bindings(&mut names);
-    names.iter().any(|(name, _)| *name == "arguments")
+    pattern.binds("arguments")
 }
 
 fn declares_lexical_arguments(statement: &Stmt) -> bool {
@@ -3895,10 +3831,9 @@ fn resolve_package(fs: &dyn Fs, from: &Path, spec: &str, span: Span, conditions:
     } else {
         path
     };
-    // A stylesheet or file a package exports (`import "@acme/ui/styles.css"`) loads as an asset.
-    if crate::assets::kind(&path).is_some() && fs.is_file(&path) && conditions == Conditions::Import {
+    let contained = |path: &Path| -> Result<PathBuf> {
         let resolved = fs
-            .canonicalize(&path)
+            .canonicalize(path)
             .map_err(|e| package_error(spec, span, &e.to_string()))?;
         let package = fs
             .canonicalize(&package)
@@ -3906,7 +3841,11 @@ fn resolve_package(fs: &dyn Fs, from: &Path, spec: &str, span: Span, conditions:
         if !resolved.starts_with(package) {
             return Err(package_error(spec, span, "package source target escapes its package"));
         }
-        return Ok(resolved);
+        Ok(resolved)
+    };
+    // A stylesheet or file a package exports (`import "@acme/ui/styles.css"`) loads as an asset.
+    if crate::assets::kind(&path).is_some() && fs.is_file(&path) && conditions == Conditions::Import {
+        return contained(&path);
     }
     if !fs.is_file(&path)
         || target.ends_with(".d.ts")
@@ -3922,16 +3861,7 @@ fn resolve_package(fs: &dyn Fs, from: &Path, spec: &str, span: Span, conditions:
             "expected TypeScript or JavaScript source at the exact package target",
         ));
     }
-    let resolved = fs
-        .canonicalize(&path)
-        .map_err(|e| package_error(spec, span, &e.to_string()))?;
-    let package = fs
-        .canonicalize(&package)
-        .map_err(|e| package_error(spec, span, &e.to_string()))?;
-    if !resolved.starts_with(package) {
-        return Err(package_error(spec, span, "package source target escapes its package"));
-    }
-    Ok(resolved)
+    contained(&path)
 }
 
 fn package_export(value: &serde_json::Value, conditions: Conditions) -> Option<&str> {

@@ -100,14 +100,11 @@ pub fn declare(program: &Program, ev: &mut Evaluator<'_>, config: &Value) -> Res
         return Ok(None);
     }
     let lock_rel = program.layout.runtime_schema_lock();
-    let path = program.root.join(&lock_rel);
-    if !program.fs.exists(&path) {
-        return Ok(None);
-    }
-    let text = program
-        .project
-        .read_to_string(&*program.fs, &path)
+    let text = crate::pipeline::read_optional(program, &program.root.join(&lock_rel))
         .map_err(|e| Diag::new(Span::NONE, format!("can't read {lock_rel}: {e}")).code(Code::Import))?;
+    let Some(text) = text else {
+        return Ok(None);
+    };
     let lock: Json = serde_json::from_str(&text)
         .map_err(|e| Diag::new(Span::NONE, format!("{lock_rel} isn't valid JSON: {e}")).code(Code::Schema))?;
     declare_lock(&lock_rel, &lock, ev, cfg).map_err(|d| prefix_lock(&lock_rel, d))
@@ -341,7 +338,7 @@ fn kind(
                     "`access` maps operations to a role, \"anyone\", \"authenticated\", true or false",
                 )
             })?;
-        options.insert("access".to_string(), value(&Json::Object(rules.clone())));
+        options.insert("access".to_string(), Value::from_json(&Json::Object(rules.clone())));
     }
     // A global is named by the registry key it is listed under, as an exported one is by its export.
     let args = vec![Value::object(columns), Value::object(options)];
@@ -359,6 +356,24 @@ pub fn apply(lock: Option<&Lock>, ev: &mut Evaluator<'_>, ext: &mut Extracted) -
     apply_lock(lock, ev, ext).map_err(|d| prefix_lock(&lock.lock_rel, d))
 }
 
+/// Whether the project declares the global (`global`) or collection named `kind`.
+fn kind_exists(ext: &Extracted, global: bool, kind: &str) -> bool {
+    if global {
+        ext.schema.globals.contains_key(kind)
+    } else {
+        ext.schema.collections.contains_key(kind)
+    }
+}
+
+/// The fields of a global, or the columns of a collection, the project declares.
+fn kind_fields_mut<'a>(ext: &'a mut Extracted, global: bool, kind: &str) -> Option<&'a mut IndexMap<String, Column>> {
+    if global {
+        ext.schema.globals.get_mut(kind).map(|g| &mut g.fields)
+    } else {
+        ext.schema.collections.get_mut(kind).map(|c| &mut c.columns)
+    }
+}
+
 fn apply_lock(lock: &Lock, ev: &mut Evaluator<'_>, ext: &mut Extracted) -> Result<(), Diag> {
     for (global, kind) in &lock.added {
         if !global && let Some(collection) = ext.schema.collections.get_mut(kind) {
@@ -366,11 +381,7 @@ fn apply_lock(lock: &Lock, ev: &mut Evaluator<'_>, ext: &mut Extracted) -> Resul
         }
     }
     for (global, kind) in &lock.kinds {
-        let exists = match global {
-            true => ext.schema.globals.contains_key(kind),
-            false => ext.schema.collections.contains_key(kind),
-        };
-        if !exists {
+        if !kind_exists(ext, *global, kind) {
             let what = if *global { "global" } else { "collection" };
             return Err(
                 refuse(kind, format!("this project declares no {what} with that name")).help(format!(
@@ -416,27 +427,21 @@ fn apply_lock(lock: &Lock, ev: &mut Evaluator<'_>, ext: &mut Extracted) -> Resul
                         format!("a global field is required unless it has a default (`{name}`)"),
                     ));
                 }
-                ext.schema
-                    .globals
-                    .get_mut(kind)
+                kind_fields_mut(ext, true, kind)
                     .expect("global")
-                    .fields
                     .insert(name.clone(), column);
             }
             None => {
                 let mut column = column;
                 column.runtime_added = true;
-                let collection = ext.schema.collections.get_mut(kind).expect("collection");
-                collection.columns.insert(name.clone(), column);
+                kind_fields_mut(ext, false, kind)
+                    .expect("collection")
+                    .insert(name.clone(), column);
             }
         }
     }
     for (global, kind, entry) in &lock.overrides {
-        let exists = match global {
-            true => ext.schema.globals.contains_key(kind),
-            false => ext.schema.collections.contains_key(kind),
-        };
-        if !exists {
+        if !kind_exists(ext, *global, kind) {
             return Err(refuse(kind, "an override names a kind this project doesn't declare")
                 .help("run `spacepress pull` again, or remove the entry from the lock"));
         }
@@ -462,17 +467,7 @@ fn apply_lock(lock: &Lock, ev: &mut Evaluator<'_>, ext: &mut Extracted) -> Resul
             // Checked as `.ui()` on a field is, by building one that carries it.
             let carrier = serde_json::json!({ "type": "text", "ui": ui });
             let checked = field(ev, ext, *global, kind, "ui", &carrier, &at)?.ui;
-            let column = match global {
-                true => ext.schema.globals.get_mut(kind).expect("global").fields.get_mut(name),
-                false => ext
-                    .schema
-                    .collections
-                    .get_mut(kind)
-                    .expect("collection")
-                    .columns
-                    .get_mut(name),
-            };
-            match column {
+            match kind_fields_mut(ext, *global, kind).expect("kind").get_mut(name) {
                 Some(column) if !column.system && !column.primary_key => column.ui = checked,
                 _ => return Err(refuse(&at, format!("`{kind}` has no field `{name}` to present"))),
             }
@@ -708,7 +703,7 @@ fn builder(ev: &Evaluator<'_>, definition: &Json, at: &str) -> Result<std::rc::R
         None if ty == "select" => return Err(refuse(at, "a `select` field needs `enum`")),
         None => None,
         Some(Json::Array(items)) if items.iter().all(Json::is_string) => {
-            Some(Value::array(items.iter().map(value).collect()))
+            Some(Value::array(items.iter().map(Value::from_json).collect()))
         }
         // PHP reads `{}` and `[]` as the same empty array, so both are the empty list here too.
         Some(Json::Object(items)) if items.is_empty() => Some(Value::array(Vec::new())),
@@ -758,7 +753,10 @@ fn builder(ev: &Evaluator<'_>, definition: &Json, at: &str) -> Result<std::rc::R
                 None => ("media", vec![]),
                 Some(accept @ Json::String(_)) => (
                     "media",
-                    vec![Value::object(IndexMap::from([("accept".to_string(), value(accept))]))],
+                    vec![Value::object(IndexMap::from([(
+                        "accept".to_string(),
+                        Value::from_json(accept),
+                    )]))],
                 ),
                 Some(_) => return Err(refuse(at, "`accept` is \"image\" or \"any\"")),
             }
@@ -797,7 +795,7 @@ fn builder(ev: &Evaluator<'_>, definition: &Json, at: &str) -> Result<std::rc::R
         for key in ["min", "max"] {
             match rules.get(key) {
                 None => {}
-                Some(n @ Json::Number(_)) => modifiers.push((key, vec![value(n)])),
+                Some(n @ Json::Number(_)) => modifiers.push((key, vec![Value::from_json(n)])),
                 Some(_) => return Err(refuse(at, format!("`rules.{key}` must be a number"))),
             }
         }
@@ -811,7 +809,7 @@ fn builder(ev: &Evaluator<'_>, definition: &Json, at: &str) -> Result<std::rc::R
             // One value: `schema.php` writes a list or object default in a second form as well, which
             // a stored definition doesn't carry. Those are declared in source.
             (Some(literal), None) if literal.is_boolean() || literal.is_number() || literal.is_string() => {
-                modifiers.push(("default", vec![value(literal)]));
+                modifiers.push(("default", vec![Value::from_json(literal)]));
             }
             (None, Some(Json::Bool(true))) => modifiers.push(("defaultNow", vec![])),
             _ => {
@@ -825,21 +823,10 @@ fn builder(ev: &Evaluator<'_>, definition: &Json, at: &str) -> Result<std::rc::R
     // An empty `ui` is no `ui` (PHP can't tell `{}` from `[]`).
     let empty = |v: &Json| v.as_object().is_some_and(Map::is_empty) || v.as_array().is_some_and(Vec::is_empty);
     if let Some(ui) = def.get("ui").filter(|ui| !empty(ui)) {
-        modifiers.push(("ui", vec![value(ui)]));
+        modifiers.push(("ui", vec![Value::from_json(ui)]));
     }
     ev.field_from_data(name, &args, &modifiers, Span::NONE)
         .map_err(|d| located(at, d, Code::Evaluation))
-}
-
-fn value(json: &Json) -> Value {
-    match json {
-        Json::Null => Value::Null,
-        Json::Bool(b) => Value::Bool(*b),
-        Json::Number(n) => Value::Num(n.as_f64().unwrap_or(f64::NAN)),
-        Json::String(s) => Value::str(s),
-        Json::Array(items) => Value::array(items.iter().map(value).collect()),
-        Json::Object(map) => Value::object(map.iter().map(|(k, v)| (k.clone(), value(v))).collect()),
-    }
 }
 
 /// Which of the build's fields its compiled code can name: `sp/app/references.php`.
@@ -862,20 +849,37 @@ pub fn references(schema: &crate::schema::Schema, root: &Path) -> Json {
 pub fn references_with_layout(schema: &crate::schema::Schema, root: &Path, layout: &crate::layout::Layout) -> Json {
     let lock = root.join(layout.runtime_schema_lock());
     let generated = root.join(layout.generated());
-    let sources = crate::diag::sources(|path| !path.starts_with(&generated) && path != lock);
+    // Only the names this function asks about are kept, so no word of the sources is copied.
+    let candidates: std::collections::HashSet<&str> = schema
+        .collections
+        .iter()
+        .flat_map(|(name, c)| c.columns.keys().chain([name, &c.key]))
+        .chain(
+            schema
+                .globals
+                .iter()
+                .flat_map(|(name, g)| g.fields.keys().chain([name])),
+        )
+        .map(String::as_str)
+        .collect();
     let mut words = std::collections::HashSet::new();
-    for source in &sources {
-        let mut word = String::new();
-        for c in source.chars().chain([' ']) {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
-                word.push(c);
-            } else if !word.is_empty() {
-                words.insert(std::mem::take(&mut word));
+    crate::diag::with_registered_files(|files| {
+        for (path, source) in files {
+            if path.starts_with(&generated) || path == &lock {
+                continue;
+            }
+            for word in source.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$')) {
+                if let Some(&name) = candidates.get(word) {
+                    words.insert(name);
+                }
             }
         }
-    }
+    });
     let named = |fields: Vec<&String>| -> Json {
-        let mut names: Vec<&String> = fields.into_iter().filter(|name| words.contains(*name)).collect();
+        let mut names: Vec<&String> = fields
+            .into_iter()
+            .filter(|name| words.contains(name.as_str()))
+            .collect();
         names.sort();
         Json::from(names.into_iter().cloned().collect::<Vec<_>>())
     };
@@ -891,9 +895,9 @@ pub fn references_with_layout(schema: &crate::schema::Schema, root: &Path, layou
         .collections
         .iter()
         .map(|(name, c)| (name, &c.key))
-        .filter(|(name, key)| words.contains(*name) || words.contains(*key))
+        .filter(|(name, key)| words.contains(name.as_str()) || words.contains(key.as_str()))
         .map(|(name, _)| name)
-        .chain(schema.globals.keys().filter(|name| words.contains(*name)))
+        .chain(schema.globals.keys().filter(|name| words.contains(name.as_str())))
         .collect();
     kinds.sort();
     serde_json::json!({ "format": FORMAT, "kinds": kinds, "collections": collections, "globals": globals })

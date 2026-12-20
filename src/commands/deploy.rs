@@ -1,5 +1,4 @@
 //! Local lifecycle adapter. The PHP tool is also runnable without CLI registration.
-use std::io::Write;
 use std::process::{Command, ExitCode};
 
 /// Build calls this in its private stage before publishing the artifact directory.
@@ -20,27 +19,23 @@ pub(crate) fn write_metadata(stage: &std::path::Path, built: &crate::pipeline::B
 pub(crate) fn adapter(args: &[String]) -> ExitCode {
     let result = (|| -> std::io::Result<ExitCode> {
         let directory = tempfile::tempdir()?;
-        {
-            let mut entry = std::fs::File::create(directory.path().join("entry.php"))?;
-            entry.write_all(include_bytes!("../../scripts/deploy/local.php"))?;
-        }
+        std::fs::write(
+            directory.path().join("entry.php"),
+            include_bytes!("../../scripts/deploy/local.php"),
+        )?;
         for (name, rel) in [
             ("Json.php", "SpacePress/Json.php"),
             ("Env.php", "SpacePress/Env.php"),
             ("Artifact.php", "SpacePress/Deployment/Artifact.php"),
             ("Local.php", "SpacePress/Deployment/Local.php"),
         ] {
-            let bytes = crate::emit::runtime_file(rel)?.ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::NotFound, format!("missing runtime asset: {rel}"))
-            })?;
-            let mut file = std::fs::File::create(directory.path().join(name))?;
-            file.write_all(&bytes)?;
+            std::fs::write(directory.path().join(name), crate::emit::require_runtime_file(rel)?)?;
         }
         let status = Command::new(std::env::var_os("SP_DEPLOY_PHP").unwrap_or_else(|| "php".into()))
             .arg(directory.path().join("entry.php"))
             .args(args)
             .status()?;
-        Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
+        Ok(super::exit_code(status))
     })();
     result.unwrap_or_else(|e| {
         println!(

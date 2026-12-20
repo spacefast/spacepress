@@ -52,9 +52,7 @@ impl Compiler<'_, '_> {
                 "use a DataView with getUint32/setUint32 pairs, or a Uint8Array",
             );
         }
-        if !self.javascript_module(self.fx.as_ref().expect("fn").module)
-            && !crate::eval::TYPED_BINARY_GLOBALS.contains(&name)
-        {
+        if !self.in_javascript() && !crate::eval::TYPED_BINARY_GLOBALS.contains(&name) {
             return err_help(
                 span,
                 format!("`{name}` is only available in imported JavaScript so far"),
@@ -68,7 +66,12 @@ impl Compiler<'_, '_> {
         self.ev_program().modules[module].dynamic
     }
 
-    pub(super) fn javascript_binary(&self, op: BinOp, a: Out, b: Out, _span: Span) -> Result<Out> {
+    /// Whether the function being compiled comes from an imported JavaScript module.
+    pub(super) fn in_javascript(&self) -> bool {
+        self.javascript_module(self.fx.as_ref().expect("fn").module)
+    }
+
+    pub(super) fn javascript_binary(&self, op: BinOp, a: Out, b: Out) -> Result<Out> {
         let (operator, ty) = match op {
             BinOp::Add => ("+", Ty::Dynamic),
             BinOp::Sub => ("-", Ty::Num),
@@ -103,13 +106,18 @@ impl Compiler<'_, '_> {
         ))
     }
 
+    /// `receiver?.…`: evaluates the receiver once into a temporary and short-circuits to
+    /// `undefined` when it is nullish, else runs `f` on the temporary.
+    pub(super) fn nullish_guarded(&mut self, receiver_php: &str, f: impl FnOnce(&str) -> String) -> String {
+        let tmp = self.tmp_var();
+        undefined_if_nullish(&tmp, receiver_php, &f(&tmp))
+    }
+
     pub(super) fn javascript_get(&mut self, receiver: Out, key: Out, optional: bool) -> Out {
         let source = if optional {
-            let tmp = self.tmp_var();
-            format!(
-                "(\\SpacePress\\Js::isNullish({tmp} = {}) ? \\SpacePress\\JsUndefined::Value : \\SpacePress\\Js::dynamicGet({tmp}, {}))",
-                receiver.php, key.php
-            )
+            self.nullish_guarded(&receiver.php, |tmp| {
+                format!("\\SpacePress\\Js::dynamicGet({tmp}, {})", key.php)
+            })
         } else {
             format!("\\SpacePress\\Js::dynamicGet({}, {})", receiver.php, key.php)
         };
@@ -145,13 +153,11 @@ impl Compiler<'_, '_> {
                             k.php
                         }
                     };
-                    let v = self.expr(value)?;
-                    let v = self.finish_value(v, value.span)?;
+                    let v = self.value(value)?;
                     parts.push(format!("['k', {key}, {}]", v.php));
                 }
                 Prop::Spread(x) => {
-                    let v = self.expr(x)?;
-                    let v = self.finish_value(v, x.span)?;
+                    let v = self.value(x)?;
                     parts.push(format!("['s', {}]", v.php));
                 }
                 Prop::NullPrototype => {}
@@ -176,26 +182,31 @@ impl Compiler<'_, '_> {
     pub(super) fn javascript_argument_list(&mut self, args: &[ArrEl]) -> Result<String> {
         let mut parts = Vec::new();
         for arg in args {
-            match arg {
-                ArrEl::Item(expr) => {
-                    let value = if matches!(expr.kind, ExprKind::Undefined) {
-                        Out::atom("\\SpacePress\\JsUndefined::Value", Ty::Dynamic)
-                    } else {
-                        self.expr(expr)?
-                    };
-                    let value = self.finish_value(value, expr.span)?;
-                    parts.push(value.php);
-                }
-                ArrEl::Spread(expr) => {
-                    let value = self.expr(expr)?;
-                    parts.push(format!("...(\\SpacePress\\Js::dynamicIterable({}))->a", value.php));
-                }
-            }
+            parts.push(match arg {
+                ArrEl::Item(expr) => self.javascript_arg(expr)?,
+                ArrEl::Spread(expr) => self.javascript_spread_arg(expr)?,
+            });
         }
         Ok(parts.join(", "))
     }
 
-    pub(super) fn javascript_arguments(&mut self, f: &Func, indent: usize) -> Result<String> {
+    /// One argument passed to JavaScript: a literal `undefined` stays `undefined`, not null.
+    pub(super) fn javascript_arg(&mut self, expr: &Expr) -> Result<String> {
+        let value = if matches!(expr.kind, ExprKind::Undefined) {
+            Out::atom("\\SpacePress\\JsUndefined::Value", Ty::Dynamic)
+        } else {
+            self.expr(expr)?
+        };
+        Ok(self.finish_value(value, expr.span)?.php)
+    }
+
+    /// `...expr` passed to JavaScript: any iterable, spread into the PHP argument list.
+    pub(super) fn javascript_spread_arg(&mut self, expr: &Expr) -> Result<String> {
+        let value = self.expr(expr)?;
+        Ok(format!("...(\\SpacePress\\Js::dynamicIterable({}))->a", value.php))
+    }
+
+    pub(super) fn javascript_arguments(&mut self, f: &Func, indent: usize) -> String {
         let mut source = String::new();
         let mut bindings = Vec::new();
         for parameter in &f.params {
@@ -223,11 +234,11 @@ impl Compiler<'_, '_> {
             };
             let _ = writeln!(source, "{}{php} = \\SpacePress\\Js::arguments({args});", pad(indent));
         }
-        Ok(source)
+        source
     }
 
     pub(super) fn javascript_prologue(&mut self, f: &Func, indent: usize) -> Result<String> {
-        let mut source = self.javascript_arguments(f, indent)?;
+        let mut source = self.javascript_arguments(f, indent);
         if let FnBody::Block(body) = &f.body {
             let mut declarations = Vec::new();
             collect_var_declarations(body, &mut declarations);
@@ -278,37 +289,46 @@ impl Compiler<'_, '_> {
     }
 
     pub(super) fn mark_uses_jobs(&mut self) {
-        self.uses_jobs = true;
-        if !self.current.is_empty() {
-            self.job_functions.insert(self.current.clone());
+        if self.current.is_empty() {
+            self.uses_jobs = true;
+        } else {
+            self.mark_uses_jobs_for(self.current.clone());
         }
     }
 
-    fn suspending_kind(&mut self, f: &Func) -> &'static str {
+    /// Records that the generated function `name` runs JavaScript jobs.
+    pub(super) fn mark_uses_jobs_for(&mut self, name: String) {
+        self.uses_jobs = true;
+        self.job_functions.insert(name);
+    }
+
+    /// The runtime class a suspending function's body runs in: a generator class, or `None`
+    /// for a plain async function, which runs on the job queue.
+    fn generator_class(&mut self, f: &Func) -> Option<&'static str> {
         if f.is_async {
             self.mark_job_suspends();
         }
         match (f.is_async, f.is_generator) {
-            (true, true) => "\\SpacePress\\JsAsyncGenerator",
-            (false, true) => "\\SpacePress\\JsGenerator",
-            _ => "\\SpacePress\\JsJobs",
+            (true, true) => Some("\\SpacePress\\JsAsyncGenerator"),
+            (false, true) => Some("\\SpacePress\\JsGenerator"),
+            _ => None,
         }
     }
 
     /// The call of a module-level async/generator function's `__body` helper.
     pub(super) fn suspending_wrapper(&mut self, f: &Func, body: &str) -> String {
         let callee = format!("\\Closure::fromCallable({})", php_str(body));
-        match self.suspending_kind(f) {
-            "\\SpacePress\\JsJobs" => format!("\\SpacePress\\JsJobs::async({callee}, $args)"),
-            kind => format!("new {kind}({callee}(...$args))"),
+        match self.generator_class(f) {
+            None => format!("\\SpacePress\\JsJobs::async({callee}, $args)"),
+            Some(class) => format!("new {class}({callee}(...$args))"),
         }
     }
 
     /// An async/generator closure value: each call starts a new body.
     pub(super) fn suspending_closure(&mut self, f: &Func, closure: String) -> String {
-        match self.suspending_kind(f) {
-            "\\SpacePress\\JsJobs" => format!("\\SpacePress\\JsJobs::asyncFunction({closure})"),
-            kind => format!("{kind}::function({closure})"),
+        match self.generator_class(f) {
+            None => format!("\\SpacePress\\JsJobs::asyncFunction({closure})"),
+            Some(class) => format!("{class}::function({closure})"),
         }
     }
 
@@ -335,27 +355,32 @@ impl Compiler<'_, '_> {
         Ok(Out::atom(php, Ty::Dynamic))
     }
 
-    fn reaches_jobs(&self, root: &str) -> bool {
-        let mut seen = HashSet::new();
-        let mut stack = vec![root.to_string()];
-        while let Some(name) = stack.pop() {
-            if self.job_functions.contains(&name) {
-                return true;
+    /// The generated functions that queue or await jobs, or call one that does.
+    fn functions_reaching_jobs(&self) -> HashSet<&str> {
+        let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (caller, callees) in &self.calls {
+            for callee in callees {
+                callers.entry(callee).or_default().push(caller);
             }
-            for callee in self.calls.get(&name).into_iter().flatten() {
-                if seen.insert(callee.clone()) {
-                    stack.push(callee.clone());
+        }
+        let mut reaching: HashSet<&str> = self.job_functions.iter().map(String::as_str).collect();
+        let mut stack: Vec<&str> = reaching.iter().copied().collect();
+        while let Some(name) = stack.pop() {
+            for &caller in callers.get(name).into_iter().flatten() {
+                if reaching.insert(caller) {
+                    stack.push(caller);
                 }
             }
         }
-        false
+        reaching
     }
 
     /// Every root reaching code that queues or awaits jobs runs inside `JsJobs::run`, starting on
     /// an empty queue and finishing it before returning.
     pub(super) fn wrap_roots_with_job_queue(&mut self, roots: &[(Slot, String)]) {
+        let reaching: HashSet<String> = self.functions_reaching_jobs().into_iter().map(str::to_string).collect();
         for (_, name) in roots {
-            if !self.reaches_jobs(name) {
+            if !reaching.contains(name) {
                 continue;
             }
             // Source paths in PHPDoc can contain declaration-like text. Only match
@@ -369,13 +394,13 @@ impl Compiler<'_, '_> {
             self.output.replace_range(start..start + header.len(), &renamed);
             let _ = writeln!(
                 self.output,
-                "{}function {name}(mixed ...$args) {{\n\treturn \\SpacePress\\JsJobs::run(\\Closure::fromCallable({}), $args);\n}}\n",
+                "{}function {name}(mixed ...$args) {{\n\treturn \\SpacePress\\JsJobs::run({}, $args);\n}}\n",
                 php_function_doc(
                     "Execute the callback and drain its JavaScript job queue.",
                     " * @param mixed ...$args Arguments forwarded to the callback.\n",
                     "mixed",
                 ),
-                php_str(&format!("\\SpacePressApp\\{inner}"))
+                app_callable(&inner)
             );
         }
     }

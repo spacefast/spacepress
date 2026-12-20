@@ -93,7 +93,13 @@ struct Screen<'a, 'b, 'c> {
 }
 
 /// One object option, with the span of its key (or the object's) for errors.
-fn options(v: &Value, span: Span, what: &str, allowed: &[&str], ev: &Evaluator<'_>) -> Result<IndexMap<String, Value>> {
+pub(crate) fn options(
+    v: &Value,
+    span: Span,
+    what: &str,
+    allowed: &[&str],
+    ev: &Evaluator<'_>,
+) -> Result<IndexMap<String, Value>> {
     let Value::Object(o) = v else {
         return Err(Diag::new(span, format!("{what} must be an object")));
     };
@@ -111,7 +117,7 @@ fn options(v: &Value, span: Span, what: &str, allowed: &[&str], ev: &Evaluator<'
     Ok(o.into_iter().filter(|(_, v)| !matches!(v, Value::Undef)).collect())
 }
 
-fn text(o: &IndexMap<String, Value>, key: &str, span: Span, what: &str) -> Result<Option<String>> {
+pub(crate) fn text(o: &IndexMap<String, Value>, key: &str, span: Span, what: &str) -> Result<Option<String>> {
     match o.get(key) {
         None => Ok(None),
         Some(Value::Str(s)) if !s.is_empty() => Ok(Some(s.to_string())),
@@ -120,6 +126,78 @@ fn text(o: &IndexMap<String, Value>, key: &str, span: Span, what: &str) -> Resul
             format!("{what} `{key}` must be a nonempty string, not {}", other.describe()),
         )
         .help(format!("write `{key}: \"...\"`"))),
+    }
+}
+
+/// How `capability()` names what it checks, so each declaration keeps its own messages.
+pub(crate) struct AccessWording {
+    /// "a screen": what has the `access` or `capability`.
+    pub what: &'static str,
+    /// "an admin screen": what takes a role.
+    pub taker: &'static str,
+    pub capability_note: &'static str,
+    pub role_note: &'static str,
+    pub type_note: &'static str,
+}
+
+const SCREEN_ACCESS: AccessWording = AccessWording {
+    what: "a screen",
+    taker: "an admin screen",
+    capability_note: " (a WordPress capability)",
+    role_note: "; an admin screen needs a signed-in user",
+    type_note: "; each action still checks its own access when it runs",
+};
+
+/// `access` (a SpacePress role) or `capability` (a WordPress capability); default administrators.
+pub(crate) fn capability(
+    ev: &Evaluator<'_>,
+    cfg: &Value,
+    o: &IndexMap<String, Value>,
+    span: Span,
+    wording: &AccessWording,
+) -> Result<String> {
+    let at = |key: &str| ev.key_span(cfg, key).unwrap_or(span);
+    let AccessWording {
+        what,
+        taker,
+        capability_note,
+        role_note,
+        type_note,
+    } = wording;
+    match (o.get("access"), o.get("capability")) {
+        (Some(_), Some(_)) => Err(Diag::new(
+            at("capability"),
+            format!("{what} has `access` or `capability`, not both"),
+        )
+        .help(format!(
+            "keep `access: \"editor\"` (a SpacePress role) or `capability: \"edit_others_posts\"`{capability_note}"
+        ))),
+        (Some(Value::Str(role)), None) => ROLES
+            .iter()
+            .find(|(r, _)| *r == role.as_ref())
+            .map(|(_, cap)| cap.to_string())
+            .ok_or_else(|| {
+                let d = Diag::new(at("access"), format!("`access: \"{role}\"` isn't a role {taker} takes"));
+                match suggest(role, ROLES.iter().map(|(r, _)| *r)) {
+                    Some(s) => d.help(format!("did you mean `\"{s}\"`?")),
+                    None => d.help(format!(
+                        "use \"admin\", \"editor\", \"author\", \"subscriber\" or \"authenticated\"{role_note}"
+                    )),
+                }
+            }),
+        (None, Some(Value::Str(cap))) if !cap.is_empty() => Ok(cap.to_string()),
+        (Some(other), None) | (None, Some(other)) => Err(Diag::new(
+            at(if o.contains_key("access") {
+                "access"
+            } else {
+                "capability"
+            }),
+            format!("{what}'s access is a string, not {}", other.describe()),
+        )
+        .help(format!(
+            "write `access: \"editor\"` or `capability: \"edit_others_posts\"`{type_note}"
+        ))),
+        (None, None) => Ok("manage_options".into()),
     }
 }
 
@@ -145,7 +223,10 @@ impl Screen<'_, '_, '_> {
         if let Some(d) = text(&o, "description", self.at(cfg, "description", span), "the screen's")? {
             decl.insert("description".into(), json!(d));
         }
-        decl.insert("capability".into(), json!(self.capability(cfg, &o, span)?));
+        decl.insert(
+            "capability".into(),
+            json!(capability(self.ev, cfg, &o, span, &SCREEN_ACCESS)?),
+        );
         for (key, keys) in [
             ("classic", &["parent", "icon", "position"][..]),
             ("menu", &["parent", "icon", "section"][..]),
@@ -268,33 +349,6 @@ impl Screen<'_, '_, '_> {
             decl.insert("data".into(), to_json(data).unwrap_or(Json::Null));
         }
         Ok(Json::Object(decl))
-    }
-
-    /// `access` (a SpacePress role) or `capability` (a WordPress capability); default administrators.
-    fn capability(&self, cfg: &Value, o: &IndexMap<String, Value>, span: Span) -> Result<String> {
-        match (o.get("access"), o.get("capability")) {
-            (Some(_), Some(_)) => Err(Diag::new(self.at(cfg, "capability", span), "a screen has `access` or `capability`, not both")
-                .help("keep `access: \"editor\"` (a SpacePress role) or `capability: \"edit_others_posts\"` (a WordPress capability)")),
-            (Some(Value::Str(role)), None) => ROLES
-                .iter()
-                .find(|(r, _)| *r == role.as_ref())
-                .map(|(_, cap)| cap.to_string())
-                .ok_or_else(|| {
-                    let mut d = Diag::new(self.at(cfg, "access", span), format!("`access: \"{role}\"` isn't a role an admin screen takes"));
-                    d = match suggest(role, ROLES.iter().map(|(r, _)| *r)) {
-                        Some(s) => d.help(format!("did you mean `\"{s}\"`?")),
-                        None => d.help("use \"admin\", \"editor\", \"author\", \"subscriber\" or \"authenticated\"; an admin screen needs a signed-in user"),
-                    };
-                    d
-                }),
-            (None, Some(Value::Str(cap))) if !cap.is_empty() => Ok(cap.to_string()),
-            (Some(other), None) | (None, Some(other)) => Err(Diag::new(
-                self.at(cfg, if o.contains_key("access") { "access" } else { "capability" }, span),
-                format!("a screen's access is a string, not {}", other.describe()),
-            )
-            .help("write `access: \"editor\"` or `capability: \"edit_others_posts\"`; each action still checks its own access when it runs")),
-            (None, None) => Ok("manage_options".into()),
-        }
     }
 
     /// The registered action a value refers to.
@@ -503,12 +557,13 @@ impl Screen<'_, '_, '_> {
                             tspan,
                             format!("field `{id}` has the type `{got}`, which DataViews doesn't show"),
                         );
-                        d = match ty {
-                            Value::Str(t) if suggest(t, FIELD_TYPES.iter().copied()).is_some() => d.help(format!(
-                                "did you mean `\"{}\"`?",
-                                suggest(t, FIELD_TYPES.iter().copied()).unwrap_or_default()
-                            )),
-                            _ => d.help(format!("use one of {}", FIELD_TYPES.join(", "))),
+                        let hit = match ty {
+                            Value::Str(t) => suggest(t, FIELD_TYPES.iter().copied()),
+                            _ => None,
+                        };
+                        d = match hit {
+                            Some(s) => d.help(format!("did you mean `\"{s}\"`?")),
+                            None => d.help(format!("use one of {}", FIELD_TYPES.join(", "))),
                         };
                         return Err(d);
                     }

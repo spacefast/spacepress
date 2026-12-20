@@ -32,9 +32,9 @@ pub fn render(c: Conflict) -> String {
     out.push_str("# Edit the record between the markers into the version to keep (or leave only `(deleted)` to\n");
     out.push_str("# delete it on both sides), delete every marker line,\n");
     out.push_str(&format!("# then run: spacepress sync resolve {uid}\n"));
-    out.push_str(&format!("<<<<<<< files\n{}", rendered(uid, c.ours.record)));
-    out.push_str(&format!("||||||| base\n{}", rendered(uid, c.base.record)));
-    out.push_str(&format!("=======\n{}", rendered(uid, c.theirs.record)));
+    out.push_str(&format!("<<<<<<< files\n{}", rendered(uid, c.ours)));
+    out.push_str(&format!("||||||| base\n{}", rendered(uid, c.base)));
+    out.push_str(&format!("=======\n{}", rendered(uid, c.theirs)));
     out.push_str(">>>>>>> wordpress\n");
     out
 }
@@ -57,8 +57,8 @@ pub fn with_digests(text: &str, files: &str, site: &str) -> String {
     out
 }
 
-fn rendered(uid: &str, record: Option<&Value>) -> String {
-    match record {
+fn rendered(uid: &str, side: Side) -> String {
+    match side.record {
         None => "(deleted)\n".into(),
         Some(record) => {
             let empty = Map::new();

@@ -1,7 +1,7 @@
 //! Collect render dependencies from the emitted function graph, after app exports have names.
 
 use crate::compile::RouteEffects;
-use crate::schema::{Access, AppRoute, CacheClass, RouteDependency, RoutePlan, Schema};
+use crate::schema::{Access, CacheClass, RouteDependency, RoutePlan, Schema};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Returns the pages whose paged `<CollectionLoop>` meets a `search.page` that is not a whole
@@ -87,7 +87,7 @@ pub(super) fn build(
         if route.page.is_none() || special.is_some() {
             dependencies.insert(RouteDependency::opaque(special.unwrap_or("HTTP handler")));
         }
-        let immutable = pure && blank && search.is_none() && dependencies.is_empty() && literal(route);
+        let immutable = pure && blank && search.is_none() && dependencies.is_empty() && route.is_literal();
         let class = if private {
             CacheClass::RequestPrivate
         } else if immutable {
@@ -106,7 +106,7 @@ pub(super) fn build(
         // canonical redirect even when the active theme prevents an early file hit.
         let window = if private { 0 } else { 300 };
         let dependencies = dependencies.into_iter().collect::<Vec<_>>();
-        let fixed_purge = literal(route)
+        let fixed_purge = route.is_literal()
             && special.is_none()
             && matches!(class, CacheClass::Immutable | CacheClass::AnonymousPublic)
             && dependencies.iter().all(|dep| dep.purge_key().is_some());
@@ -139,10 +139,6 @@ pub(super) fn build(
         });
     }
     clashes
-}
-
-fn literal(route: &AppRoute) -> bool {
-    !route.pattern.split('/').any(|segment| segment.starts_with([':', '*']))
 }
 
 /// FieldAccess evaluates read rules recursively through groups, repeaters and every block layout.

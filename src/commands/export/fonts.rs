@@ -265,7 +265,11 @@ impl Export<'_> {
             Some(rest) => ("\u{feff}", rest),
             None => ("", css),
         };
-        if !css.to_ascii_lowercase().contains("@font-face") {
+        if !css
+            .as_bytes()
+            .windows(10)
+            .any(|w| w.eq_ignore_ascii_case(b"@font-face"))
+        {
             return Ok(Sheet::default());
         }
         let arena = Allocator::default();

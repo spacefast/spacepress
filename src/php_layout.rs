@@ -10,20 +10,7 @@ fn tokenize(source: &str) -> Vec<std::ops::Range<usize>> {
     while i < bytes.len() {
         let start = i;
         match bytes[i] {
-            b'\'' | b'"' | b'`' => {
-                let quote = bytes[i];
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i = (i + 2).min(bytes.len());
-                    } else if bytes[i] == quote {
-                        i += 1;
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
-            }
+            b'\'' | b'"' | b'`' => i = crate::chunks::skip_quoted(bytes, i),
             b'/' if bytes.get(i + 1) == Some(&b'*') => {
                 i += 2;
                 while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
@@ -328,6 +315,7 @@ fn multiline_arrays(source: &str) -> String {
     }
     let tokens = tokenize(source);
     let value = |n: usize| &source[tokens[n].clone()];
+    let comment = |n: usize| ["//", "/*", "#"].iter().any(|p| value(n).starts_with(p));
     let mut groups: Vec<Group> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
     let mut closed = vec![None; tokens.len()];
@@ -400,7 +388,7 @@ fn multiline_arrays(source: &str) -> String {
         for comma in &group.commas {
             if comma + 1 < group.close {
                 let mut next = comma + 1;
-                while next < group.close && ["//", "/*", "#"].iter().any(|p| value(next).starts_with(p)) {
+                while next < group.close && comment(next) {
                     next += 1;
                 }
                 if next < group.close {
@@ -411,7 +399,7 @@ fn multiline_arrays(source: &str) -> String {
         if group.array {
             let last = (group.open + 1..group.close)
                 .rev()
-                .find(|n| !["//", "/*", "#"].iter().any(|prefix| value(*n).starts_with(prefix)))
+                .find(|n| !comment(*n))
                 .expect("multiline array has items");
             commas[last] = value(last) != ",";
             let mut start = group.open + 1;
@@ -422,7 +410,7 @@ fn multiline_arrays(source: &str) -> String {
                     start = group.commas[separator] + 1;
                     separator += 1;
                 }
-                while start < *arrow && ["//", "/*", "#"].iter().any(|prefix| value(start).starts_with(prefix)) {
+                while start < *arrow && comment(start) {
                     start += 1;
                 }
                 let width = source[tokens[start].start..tokens[*arrow].start]

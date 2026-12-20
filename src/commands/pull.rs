@@ -18,18 +18,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: spacepress pull [project-dir] [--site <url>] [--check]   (as an administrator)";
 
 pub fn cli(args: &[String]) -> ExitCode {
-    match run(args) {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("{e}");
-            ExitCode::from(1)
-        }
-    }
-}
-
-/// The lock as the project commits it: stable bytes for the same site version.
-fn render(lock: &Value) -> String {
-    serde_json::to_string_pretty(lock).expect("JSON") + "\n"
+    super::finish(run(args))
 }
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
@@ -74,7 +63,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let layout = crate::layout::Layout::from_project(&project).map_err(|d| d.message)?;
     let lock_rel = layout.runtime_schema_lock();
     let path = project.join(&lock_rel);
-    let text = render(lock);
+    let text = super::pretty_json(lock);
     let current = std::fs::read_to_string(&path).ok();
     if current.as_deref() == Some(text.as_str()) {
         println!("{lock_rel} is at the site's schema version {version}");
@@ -91,12 +80,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     }
     // Compile with the new lock before it replaces the old one: a lock the compiler refuses (the
     // project declares one of its names differently, say) leaves the project as it was.
-    crate::sync::write_atomic(&path, text.as_bytes())?;
-    if let Err(diagnostic) = super::build::refresh(&project) {
-        match &current {
-            Some(old) => crate::sync::write_atomic(&path, old.as_bytes())?,
-            None => std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?,
-        }
+    if let Err(diagnostic) = super::build::replace_and_refresh(&project, &path, &text, current.as_deref())? {
         return Err(format!(
             "the site's schema version {version} does not compile with this project; {lock_rel} was left as it was\n{diagnostic}"
         ));

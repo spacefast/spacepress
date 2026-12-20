@@ -7,6 +7,7 @@ pub mod assembly;
 pub mod version;
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "cli")]
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -108,10 +109,7 @@ pub fn parse(value: serde_json::Value) -> Result<Config> {
 }
 
 fn slug(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 100
-        && s.split('-')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
+    s.len() <= 100 && crate::is_kebab_slug(s)
 }
 
 #[cfg(feature = "cli")]
@@ -144,9 +142,11 @@ impl Plugin {
                 self.slug
             )));
         }
-        if self.sha256.as_ref().is_some_and(|sha| {
-            sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        }) {
+        if self
+            .sha256
+            .as_ref()
+            .is_some_and(|sha| sha.len() != 64 || !crate::is_lower_hex(sha))
+        {
             return Err(invalid(format!(
                 "plugin {} needs a lowercase 64-character sha256 pin",
                 self.slug
@@ -164,8 +164,7 @@ impl Plugin {
                     return Err(invalid(format!("URL plugin {} requires an authored sha256", self.slug)));
                 }
                 let u = url::Url::parse(url).map_err(|e| invalid(format!("plugin {}: invalid URL: {e}", self.slug)))?;
-                let loopback = matches!(u.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
-                if !(u.scheme() == "https" || (u.scheme() == "http" && loopback))
+                if !(u.scheme() == "https" || (u.scheme() == "http" && crate::is_loopback(&u)))
                     || u.host_str().is_none()
                     || !u.username().is_empty()
                     || u.password().is_some()
@@ -327,7 +326,7 @@ pub fn unsupported(config: &Config) -> Vec<String> {
 }
 
 pub fn digest(bytes: &[u8]) -> String {
-    hex(Sha256::digest(bytes))
+    crate::sha256_hex(bytes)
 }
 
 #[cfg(feature = "cli")]
@@ -444,6 +443,22 @@ fn fetch_once(
     Ok((file, hex(hasher.finalize())))
 }
 
+/// The SHA-256 of a file's bytes, read in pieces.
+#[cfg(feature = "cli")]
+fn file_digest(path: &Path) -> io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => return Ok(hex(hash.finalize())),
+            Ok(n) => hash.update(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 #[cfg(feature = "cli")]
 fn acquire(plugin: &Plugin, pin: Option<&str>, cache: &Path, url: &str) -> Result<(PathBuf, String)> {
     acquire_with(plugin, pin, cache, url, DEFAULT_DOWNLOAD_TIMEOUTS, &mut |wait| {
@@ -463,9 +478,8 @@ fn acquire_with(
     std::fs::create_dir_all(cache)?;
     if let Some(pin) = pin {
         let path = cache.join(format!("{pin}.zip"));
-        if std::fs::symlink_metadata(&path).is_ok() {
-            let meta = std::fs::symlink_metadata(&path)?;
-            if !meta.is_file() || meta.len() > MAX_ZIP || digest(&std::fs::read(&path)?) != pin {
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if !meta.is_file() || meta.len() > MAX_ZIP || file_digest(&path)? != pin {
                 return Err(invalid(format!(
                     "plugin {}: corrupt or unsafe cache entry; remove {} and rebuild",
                     plugin.slug,
@@ -509,6 +523,7 @@ fn acquire_with(
     Ok((path, sha))
 }
 
+#[cfg(feature = "cli")]
 use crate::hex;
 
 #[cfg(test)]

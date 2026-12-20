@@ -1,6 +1,5 @@
-use crate::app_plugin::plugin_vars;
 use crate::diag::{Diag, Span};
-use crate::emit::{app_files, emit_runtime, runtime_file, runtime_tree, write};
+use crate::emit::{app_files, emit_runtime, require_runtime_file, runtime_tree, write};
 use crate::pipeline::{self, Built};
 use crate::{diag, layout, loader, platform, wp_plugins};
 use std::path::{Path, PathBuf};
@@ -234,6 +233,25 @@ pub(super) fn refresh(project: &Path) -> Result<(), String> {
     emit_project(project, &built).map_err(|e| e.to_string())
 }
 
+/// Writes `text` to `path`, then [`refresh`]es the project. A project that does not compile with it
+/// gets `previous` back (no file, when there was none), and its diagnostics are the inner error.
+pub(super) fn replace_and_refresh(
+    project: &Path,
+    path: &Path,
+    text: &str,
+    previous: Option<&str>,
+) -> Result<Result<(), String>, String> {
+    crate::sync::write_atomic(path, text.as_bytes())?;
+    let Err(diagnostic) = refresh(project) else {
+        return Ok(Ok(()));
+    };
+    match previous {
+        Some(old) => crate::sync::write_atomic(path, old.as_bytes())?,
+        None => std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?,
+    }
+    Ok(Err(diagnostic))
+}
+
 /// Persist new migrations and plugin grants alongside the reproducible outputs.
 pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()> {
     let layout = &built.layout;
@@ -254,7 +272,7 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
             let _ = std::fs::remove_dir_all(&tmp);
         }
         let staged = (|| -> std::io::Result<()> {
-            write_new(&tmp.join("ops.json"), serde_json::to_string_pretty(&entry.ops)? + "\n")?;
+            write_new(&tmp.join("ops.json"), super::pretty_json(&entry.ops))?;
             write_new(&tmp.join("migration.sql"), &entry.sql)?;
             std::fs::rename(&tmp, &folder)
         })();
@@ -264,10 +282,7 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
         }
     }
     if let Some(lock) = &built.plugin_lock {
-        write(
-            &project.join(layout.plugins_lock()),
-            serde_json::to_string_pretty(lock)? + "\n",
-        )?;
+        write(&project.join(layout.plugins_lock()), super::pretty_json(lock))?;
     }
     emit_generated(project, built)
 }
@@ -284,10 +299,26 @@ fn emit_generated(project: &Path, built: &Built) -> std::io::Result<()> {
             let _ = std::fs::remove_file(project.join(layout.routes_types()));
         }
     }
+    // Only the route types that changed are written, so an unchanged file keeps its timestamp and
+    // type-checkers watching the folder stay quiet; one no longer generated is removed.
     let route_types_root = project.join(layout.route_types_dir());
-    let _ = std::fs::remove_dir_all(&route_types_root);
+    let mut existing = Vec::new();
+    if route_types_root.is_dir() && listing(&route_types_root, &route_types_root, &mut existing).is_err() {
+        // Not a tree SpacePress wrote: start it again.
+        let _ = std::fs::remove_dir_all(&route_types_root);
+        existing.clear();
+    }
+    let wanted: std::collections::BTreeSet<&str> = built.route_type_files.iter().map(|(rel, _)| rel.as_str()).collect();
+    for (rel, _) in &existing {
+        if !wanted.contains(rel.as_str()) {
+            let _ = std::fs::remove_file(route_types_root.join(rel));
+        }
+    }
     for (rel, content) in &built.route_type_files {
         write(&route_types_root.join(rel), content)?;
+    }
+    if route_types_root.is_dir() && remove_empty_dirs(&route_types_root).unwrap_or(false) {
+        let _ = std::fs::remove_dir(&route_types_root);
     }
     write(&project.join(layout.openapi()), crate::openapi::render(&built.openapi))?;
     write(&project.join(layout.theme_tokens()), &built.theme_css)?;
@@ -449,12 +480,7 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     prepared.install_into(&stage.join("plugins"))?;
     let commerce_bootstrap = stage.join("mu-plugins/spacepress-commerce.php");
     if built.schema.store.is_some() {
-        let commerce = runtime_file("wp-plugin/spacepress-commerce.php")?.ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "missing runtime asset: wp-plugin/spacepress-commerce.php",
-            )
-        })?;
+        let commerce = require_runtime_file("wp-plugin/spacepress-commerce.php")?;
         write(&commerce_bootstrap, commerce)?;
     } else if commerce_bootstrap.is_file() {
         std::fs::remove_file(commerce_bootstrap)?;
@@ -462,9 +488,7 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     let plugins = stage.join("plugins");
     let generated = crate::app_plugin::sp_plugins(&built.schema);
     let revision = crate::store::try_runtime_revision()?;
-    let previous_revision = std::fs::read(stage.join("spacepress-manifest.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    let previous_revision = super::read_json(&stage.join("spacepress-manifest.json"))
         .and_then(|manifest| manifest["runtimeRevision"].as_str().map(str::to_string));
     // Admin is also owned here when its opt-in is removed.
     if !built.schema.admin {
@@ -484,11 +508,7 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
             if !changed.is_empty() || !directory.with_extension("zip").is_file() {
                 zip_plugin(&directory)?;
             }
-            let hash = plugin_vars(&built.schema, &schema_php)
-                .into_iter()
-                .find(|(key, _)| *key == "schemaHash")
-                .unwrap()
-                .1;
+            let hash = crate::app_plugin::schema_hash(&schema_php);
             versions.insert(slug, format!("{}+{hash}", env!("CARGO_PKG_VERSION")).into());
         } else {
             // A runtime plugin is the same for every build of this compiler: the previous one is kept
@@ -527,10 +547,7 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     if let Some(sealed) = crate::bundle::sealed_plugins(&built.schema, crate::app_plugin::sp_plugins(&built.schema)) {
         manifest["sealed"] = sealed.into();
     }
-    write(
-        &stage.join("spacepress-manifest.json"),
-        serde_json::to_string_pretty(&manifest)? + "\n",
-    )?;
+    write(&stage.join("spacepress-manifest.json"), super::pretty_json(&manifest))?;
 
     super::deploy::write_metadata(&stage, built)?;
     let lock_bytes = prepared.lock_bytes()?;
@@ -566,34 +583,28 @@ fn php_lint(files: &[PathBuf]) -> Result<(), String> {
         .filter(|path| path.extension().is_some_and(|e| e == "php"))
         .collect();
     let width = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
-    for batch in php.chunks(width) {
-        let mut children = Vec::new();
-        for path in batch {
-            let child = std::process::Command::new("php")
-                .arg("-l")
-                .arg(path)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn();
-            match child {
-                Ok(child) => children.push(child),
-                Err(_) => return Ok(()), // no PHP on this machine: skip the lint
-            }
-        }
-        let mut failure = None;
-        for child in children {
-            let o = child.wait_with_output().map_err(|e| e.to_string())?;
-            if !o.status.success() && failure.is_none() {
-                failure = Some(format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&o.stdout),
-                    String::from_utf8_lossy(&o.stderr)
-                ));
-            }
-        }
-        if let Some(failure) = failure {
-            return Err(failure);
+    let results = crate::parallel_map(&php, width, |path| {
+        let child = std::process::Command::new("php")
+            .arg("-l")
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .ok()?;
+        Some(child.wait_with_output())
+    });
+    for result in results {
+        let Some(output) = result else {
+            return Ok(()); // no PHP on this machine: skip the lint
+        };
+        let o = output.map_err(|e| e.to_string())?;
+        if !o.status.success() {
+            return Err(format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ));
         }
     }
     Ok(())
@@ -720,52 +731,53 @@ fn check_source(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
 /// no diagnostics. Compiles in memory and writes nothing. With `types`, a project that compiles is also
 /// type-checked: its type errors are `typeDiagnostics` and make `ok` false.
 pub(crate) fn check(project: &Path, frozen: bool, types: bool) -> (serde_json::Value, Option<Built>) {
-    let built = check_source(project, frozen)
-        .and_then(|built| check_seed(project, &built).map(|()| built).map_err(|d| vec![d]));
+    let built = check_source(project, frozen).and_then(|built| seeded(project, built));
     let mut envelope = diag::envelope(built.as_ref().err().map_or(&[], Vec::as_slice), project);
     if let Ok(built) = &built {
         envelope = envelope.with_indexes(&built.snapshot);
     }
     let mut envelope = serde_json::to_value(envelope).expect("diagnostic envelope serializes");
-    // Each plugin's package, source integrity, locked and inferred grant, and read→send flows.
-    if let Ok(built) = &built
-        && built.plugin_report.as_array().is_some_and(|p| !p.is_empty())
-    {
-        envelope["plugins"] = built.plugin_report.clone();
-    }
-    if types && let Ok(built) = &built {
-        let types = crate::typecheck::check(project, built);
-        if !types.diagnostics.is_empty() {
-            envelope["typeDiagnostics"] = serde_json::to_value(&types.diagnostics).expect("type diagnostics serialize");
+    if let Ok(built) = &built {
+        // Each plugin's package, source integrity, locked and inferred grant, and read→send flows.
+        if built.plugin_report.as_array().is_some_and(|p| !p.is_empty()) {
+            envelope["plugins"] = built.plugin_report.clone();
         }
-        if types.errors > 0 {
-            envelope["ok"] = false.into();
+        if types {
+            let types = crate::typecheck::check(project, built);
+            if !types.diagnostics.is_empty() {
+                envelope["typeDiagnostics"] =
+                    serde_json::to_value(&types.diagnostics).expect("type diagnostics serialize");
+            }
+            if types.errors > 0 {
+                envelope["ok"] = false.into();
+            }
         }
-    }
-    if let Ok(built) = &built
-        && !built.lint_warnings.is_empty()
-    {
-        envelope["warnings"] = serde_json::to_value(&built.lint_warnings).expect("lint warnings serialize");
-    }
-    if let Ok(built) = &built
-        && let Some(app) = &built.schema.app
-    {
-        envelope["routePlan"] = serde_json::Value::Array(
-            app.routes
-                .iter()
-                .chain(app.not_found.iter())
-                .chain(app.login.iter())
-                .filter_map(|route| {
-                    route.plan.as_ref().map(|plan| {
-                        serde_json::json!({
-                            "id": route.id, "pattern": route.pattern, "prerender": route.prerender, "plan": plan,
+        if !built.lint_warnings.is_empty() {
+            envelope["warnings"] = serde_json::to_value(&built.lint_warnings).expect("lint warnings serialize");
+        }
+        if let Some(app) = &built.schema.app {
+            envelope["routePlan"] = serde_json::Value::Array(
+                app.routes
+                    .iter()
+                    .chain(app.not_found.iter())
+                    .chain(app.login.iter())
+                    .filter_map(|route| {
+                        route.plan.as_ref().map(|plan| {
+                            serde_json::json!({
+                                "id": route.id, "pattern": route.pattern, "prerender": route.prerender, "plan": plan,
+                            })
                         })
                     })
-                })
-                .collect(),
-        );
+                    .collect(),
+            );
+        }
     }
     (envelope, built.ok())
+}
+
+/// `built`, once its shipped seed records check.
+fn seeded(project: &Path, built: Built) -> Result<Built, Vec<Diag>> {
+    check_seed(project, &built).map(|()| built).map_err(|d| vec![d])
 }
 
 fn emit_lint_warnings(warnings: &[crate::lint::Warning]) {
@@ -818,21 +830,25 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     } else {
         build(&project, frozen).map(|built| (built, None))
     };
+    // The diagnostics file, then each diagnostic on stderr: the compile failed.
+    let fail = |diagnostics: &[diag::Diag], render: fn(&diag::Diag, &Path) -> String| {
+        report(diagnostics);
+        for d in diagnostics {
+            eprint!("{}", render(d, &project));
+        }
+        ExitCode::from(1)
+    };
     let (mut built, _frontend) =
-        match compiled.and_then(|output| check_seed(&project, &output.0).map(|()| output).map_err(|d| vec![d])) {
+        match compiled.and_then(|(built, frontend)| seeded(&project, built).map(|built| (built, frontend))) {
             Ok(b) => b,
             Err(diagnostics) => {
-                report(&diagnostics);
                 // `build` names the code in the heading; `check` keeps the plain `error:` others match on.
                 let render = if args.command == "build" {
                     diag::render_with_code
                 } else {
                     diag::render
                 };
-                for d in &diagnostics {
-                    eprint!("{}", render(d, &project));
-                }
-                return ExitCode::from(1);
+                return fail(&diagnostics, render);
             }
         };
     if args.command == "check" && args.fix && !built.lint_warnings.is_empty() {
@@ -843,19 +859,11 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
                     if fixes == 1 { "" } else { "s" },
                     if files == 1 { "" } else { "s" }
                 );
-                built = match diag::isolated(|| {
-                    check_source(&project, frozen)
-                        .and_then(|built| check_seed(&project, &built).map(|()| built).map_err(|d| vec![d]))
-                }) {
-                    Ok(b) => b,
-                    Err(diagnostics) => {
-                        report(&diagnostics);
-                        for d in &diagnostics {
-                            eprint!("{}", diag::render(d, &project));
-                        }
-                        return ExitCode::from(1);
-                    }
-                };
+                built =
+                    match diag::isolated(|| check_source(&project, frozen).and_then(|built| seeded(&project, built))) {
+                        Ok(b) => b,
+                        Err(diagnostics) => return fail(&diagnostics, diag::render),
+                    };
             }
             Ok(_) => {}
             Err(e) => {
@@ -879,7 +887,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     }
     // A project that ran `spacepress init`: its agent files follow the config and the compiler.
     let agent_files = (!args.quiet)
-        .then(|| super::init::stale_hint(&project, &built.schema))
+        .then(|| super::init::stale_hint(&project, &built.schema, &built.layout))
         .flatten();
     if args.command == "check" {
         if !args.quiet {

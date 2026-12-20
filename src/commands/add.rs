@@ -283,15 +283,18 @@ fn rewrite_dir(content: &str, layout: &crate::layout::Layout) -> String {
     } else {
         format!("`{}/`", layout.root())
     };
-    content
+    let mut content = content
         .replace("./sp/_generated/", &format!("./{}/", layout.generated()))
         .replace("sp/_generated/", &format!("{}/", layout.generated()))
         .replace("sp/app/", &format!("{}/", layout.app()))
-        .replace("sp/components/", &format!("{}/", layout.components()))
-        .replace("sp/tables.ts", &layout.rel("tables.ts"))
-        .replace("sp/shop.ts", &layout.rel("shop.ts"))
-        .replace("sp/DATABASE.md", &layout.rel("DATABASE.md"))
-        .replace("sp/API.md", &layout.rel("API.md"))
+        .replace("sp/components/", &format!("{}/", layout.components()));
+    // The modules' own files at the top of `sp/` (`sp/tables.ts`, `sp/API.md`, …).
+    for path in MODULES.iter().flat_map(|m| m.files).map(|f| f.path) {
+        if path.strip_prefix("sp/").is_some_and(|rest| !rest.contains('/')) {
+            content = content.replace(path, &target_path(path, layout));
+        }
+    }
+    content
         .replace("`sp/`", &root_label)
         .replace("\"sp/**/*.ts\"", &format!("\"{}\"", layout.rel("**/*.ts")))
 }

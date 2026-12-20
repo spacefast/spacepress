@@ -22,13 +22,7 @@ pub(crate) fn cli(command: &str, args: &[String]) -> ExitCode {
         "logout" => logout(args),
         _ => login(args),
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("{e}");
-            ExitCode::from(1)
-        }
-    }
+    super::finish(result.map(|()| ExitCode::SUCCESS))
 }
 
 fn logout(args: &[String]) -> Result<(), String> {
@@ -48,13 +42,10 @@ fn logout(args: &[String]) -> Result<(), String> {
                     "removed the local credential for {site} (the remote application password was already invalid or revoked)"
                 );
             }
-            Some(remote::RevokeStatus::Failed(reason)) => {
-                eprintln!("warning: could not revoke the application password on {site}: {reason}");
-                println!(
-                    "forgot the credential for {site} on this machine. To revoke it on the site: Users, Profile, Application Passwords."
-                );
-            }
-            None => {
+            other => {
+                if let Some(remote::RevokeStatus::Failed(reason)) = other {
+                    eprintln!("warning: could not revoke the application password on {site}: {reason}");
+                }
                 println!(
                     "forgot the credential for {site} on this machine. To revoke it on the site: Users, Profile, Application Passwords."
                 );

@@ -373,7 +373,7 @@ function AppStatusWidget() {
 		return { context: admin.getDashboardContext(), menu: admin.getMenuItems() };
 	}, []);
 	const links = menu.filter(({ id, to }) =>
-		to && ['design-styles', 'users-identity', 'settings'].includes(id)
+		to && ['users-identity', 'settings'].includes(id)
 	);
 	const [summary, setSummary] = useState<{
 		collections: number;

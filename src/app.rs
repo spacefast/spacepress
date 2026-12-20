@@ -17,7 +17,7 @@
 
 use crate::diag::{Code, Diag, Span};
 use crate::loader::Fs;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The routing folder, under the SpacePress root.
@@ -208,26 +208,6 @@ pub fn discover(fs: &dyn Fs, first: &Path) -> std::result::Result<Table, Vec<Dia
     }
     table.files.sort();
     table.files.dedup();
-    // A layout, guard or error page that no route sits under never runs: say so instead of
-    // building a file that does nothing.
-    let used: HashSet<&str> = table
-        .routes
-        .iter()
-        .chain(table.not_found.iter())
-        .chain(table.login.iter())
-        .flat_map(|r| r.layouts.iter().chain(r.error.as_ref()).chain([&r.file]))
-        .map(String::as_str)
-        .collect();
-    for file in &table.files {
-        if !is_image_template(file) && !used.contains(file.as_str()) {
-            diags.push(located(
-                fs,
-                &first.join(file),
-                format!("{file} wraps no page"),
-                "add a page.tsx in its folder or below it, or remove the file",
-            ));
-        }
-    }
     // Two files claiming one URL: `(a)/x/page.tsx` and `(b)/x/page.tsx`, or a page and a handler.
     // Param names don't matter for matching, so `/blog/[id]` and `/blog/[slug]` collide too.
     // Each URL shape's first route in table order.
@@ -646,11 +626,11 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
             "default",
             "route",
             "metadata",
-            "template",
             "search",
             "prerender",
             "staticParams",
             "canonical",
+            "editable",
             "access",
             "signature",
             "GET",
@@ -660,7 +640,7 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
             "DELETE",
         ],
         "opengraph-image.tsx" => &["default", "maxAge"],
-        "layout.tsx" => &["default", "metadata", "access", "template"],
+        "layout.tsx" => &["default", "metadata", "access", "pageLayout"],
         "not-found.tsx" | "error.tsx" | "login.tsx" => &["default", "metadata"],
         "route.ts" => &["access", "signature", "GET", "POST", "PUT", "PATCH", "DELETE"],
         _ => &[],
@@ -690,7 +670,6 @@ pub const EXPORTS: &[&str] = &[
     "Pagination",
     "Search",
     "SearchResults",
-    "TemplatePart",
 ];
 /// Type-only exports of `"spacepress/app"`: importable, erased.
 pub const TYPES: &[&str] = &[
@@ -704,7 +683,6 @@ pub const TYPES: &[&str] = &[
     "RouteResponse",
     "Access",
     "Guard",
-    "Template",
     "SearchParams",
     "FormState",
     "StaticParams",

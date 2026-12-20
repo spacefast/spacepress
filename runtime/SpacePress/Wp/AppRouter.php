@@ -41,8 +41,8 @@ use SpacePress\Viewer;
  * WordPress resolves a query.
  *
  * When `sp/app/` exists, SpacePress owns the front end: a URL no route matches renders
- * `not-found.tsx` (or WordPress's own 404 page when there is none). Kind URLs WordPress itself
- * resolves (a post, a term archive) keep rendering with the theme until an app route matches them.
+ * `not-found.tsx` or the built-in 404. Singular posts WordPress resolves use the app layout.
+ * WordPress still handles archives and feeds.
  *
  * An anonymous visitor's render of a page without a guard is cacheable (Batcache and
  * the edge, `SpacePress\Render\Cache::policy`); everything else is `private, no-store`. Each cacheable
@@ -72,8 +72,7 @@ final class AppRouter {
 			Images::register();
 		}
 		add_filter( 'do_parse_request', array( self::$instance, 'handlers' ), 0 );
-		// wp-login.php's sign-in view, once wp-login.php has decided what it shows: `login.tsx`, or
-		// the sign-in block template an owner edited in the Site Editor.
+		// Let login.tsx supply wp-login.php's sign-in view.
 		add_filter( 'wp_login_errors', array( self::$instance, 'login' ), PHP_INT_MAX, 2 );
 		// After the frontend-mode gate (-1) and a kind URL's old-slug redirect (0).
 		add_action( 'template_redirect', array( self::$instance, 'claim' ), 1 );
@@ -99,22 +98,13 @@ final class AppRouter {
 		return true;
 	}
 
-	/**
-	 * The block template document() renders in (a slug, BlockTemplates): SpacePress's page template
-	 * until a route chooses another. Null only with a classic theme, where SpacePress prints the document.
-	 */
-	private ?string $template = BlockTemplates::PAGE;
-	/** @var array<string, ?string> templateFor() by path, for this request */
-	private array $templates = array();
+	/** Whether the current render is the login view (links out use full browser navigation). */
+	private bool $is_login = false;
 	/** Only the document that declares a replacement feed may hide the posts feed. */
 	private ?\Closure $hide_posts_feed = null;
 
 	/** Whether the page's own icon links replaced WordPress's site icon. */
 	private bool $own_icons = false;
-	/** The wp_head callback that prints the head's description, canonical and social tags in a block template. */
-	private ?\Closure $headTags = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** The wp_head callback that prints a block template's viewport meta tag ({@see viewport()}). */
-	private ?\Closure $viewportTag = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Matches the headTags property.
 	/** The wp_head callback that prints `metadata.scripts`' blocking classic scripts, when there are any. */
 	private ?\Closure $headScripts = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Matches the headTags property.
 	/** @var list<string> the stylesheets of the route being rendered, linked by document() */
@@ -340,21 +330,13 @@ final class AppRouter {
 	}
 
 	/**
-	 * A route's layouts, root first, each with its file's spec and `path`. Under SpacePress's default
-	 * template the theme's header and footer replace the root layout's chrome: `app/layout.tsx`
-	 * keeps its metadata and guard and doesn't render (`chrome` false), unless it chose a template
-	 * itself or the route renders in another template (docs/pages.md "Block templates").
+	 * A route's layouts, root first, each with its file's spec and `path`.
 	 *
 	 * @param array<string, mixed> $route
 	 * @return list<array<string, mixed>>
 	 */
 	private function layouts( array $route ): array {
-		$layouts = array_map( fn ( string $l ): array => $this->file( $l ) + array( 'path' => $l ), $route['layouts'] ?? array() );
-		if ( array() !== $layouts && self::rootLayout( $layouts[0]['path'] ) && ( $layouts[0]['template'] ?? null ) === null
-			&& 'theme' === $route['template'] && self::themed() ) {
-			$layouts[0]['chrome'] = false;
-		}
-		return $layouts;
+		return array_map( fn ( string $l ): array => $this->file( $l ) + array( 'path' => $l ), $route['layouts'] ?? array() );
 	}
 
 	/** Whether a layout is a root layout: `app/layout.tsx`, or one below route groups only (`app/(site)/layout.tsx`). */
@@ -412,6 +394,10 @@ final class AppRouter {
 			$id = ContentPages::pageId( $key );
 			return null === $id ? null : array( $id, null );
 		}
+		if ( 'tsx' === $owner && $this->can_edit_tsx( $route['id'] ) ) {
+			$id = EditableTsx::post_id( $route['id'] );
+			return null === $id ? null : array( $id, null );
+		}
 		$kind = $route['kind'] ?? null;
 		if ( 'item' !== $owner || null === $kind || ! $this->plugin->schema->hasCollection( $kind['name'] ) ) {
 			return null;
@@ -453,13 +439,55 @@ final class AppRouter {
 			&& \SpacePress\Commerce\Module::routePath( $this->plugin, $path ) === $path;
 	}
 
+	/** Compiled layout route for a native WordPress Page or singular post. */
+	private function native_page_route( \WP_Post $post ): array {
+		$source = $this->page_layout_path( $post->ID );
+		$layout = null !== $source ? $this->link_page( $source ) : ( $this->app['pageLayout'] ?? array() );
+		return array(
+			'id'       => 'native-page:' . $post->ID,
+			'pattern'  => '',
+			'page'     => null,
+			'handler'  => null,
+			'layouts'  => $layout['layouts'] ?? array(),
+			'error'    => $layout['error'] ?? null,
+			'styles'   => $layout['styles'] ?? array(),
+			'preloads' => $layout['preloads'] ?? array(),
+			'guards'   => $layout['guards'] ?? array(),
+			'plan'     => array( 'class' => 'request-private' ),
+		);
+	}
+
+	/** Native pages use the same layout in an auto-draft, a published editor and a visitor request. */
+	public function native_page_canvas( \WP_Post $post ): ?array {
+		$viewer = CoreAccess::viewer();
+		if ( null === $viewer?->user || 'page' !== $post->post_type || ! current_user_can( 'edit_post', $post->ID )
+			|| metadata_exists( 'post', $post->ID, ContentPages::META ) || null !== $this->plugin->unavailable() ) {
+			return null;
+		}
+		$route = $this->native_page_route( $post );
+		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
+			return null;
+		}
+		$this->plugin->app();
+		return array(
+			'styles' => $this->canvas_styles( $route ),
+			'layout' => $this->canvas_layout( $route, array(), $viewer ),
+		);
+	}
+
 	/** Compiled styles for the editor canvas, after the caller has resolved the editable record. */
 	public function editing_styles( string $path, ?int $post_id = null ): array {
-		if ( null === $this->link_page( $path ) ) {
-			$path = $this->page_layout_path( $post_id ?? url_to_postid( home_url( $path ) ) ) ?? $path;
+		$route = $this->link_page( $path );
+		if ( null === $route ) {
+			$post  = get_post( $post_id ?? url_to_postid( home_url( $path ) ) );
+			$route = $post instanceof \WP_Post ? $this->native_page_route( $post ) : array();
 		}
+		return $this->canvas_styles( $route );
+	}
+
+	private function canvas_styles( array $route ): array {
 		// The editor can insert a block absent from the current page.
-		$files = array_unique( array_merge( $this->link_page( $path )['styles'] ?? array(), Blocks::styles( $this->plugin->schema->contentBlocks() ) ) );
+		$files = array_unique( array_merge( $route['styles'] ?? array(), Blocks::styles( $this->plugin->schema->contentBlocks() ) ) );
 		$urls  = array();
 		foreach ( $files as $file ) {
 			$urls[] = str_starts_with( $file, '/' )
@@ -487,37 +515,18 @@ final class AppRouter {
 	}
 
 	/**
-	 * The block template a path renders in (a template slug), or `document` when pages print their
-	 * own document (a classic theme), or null when no app page serves it. `<Link>` carries it, so a
-	 * click to a page in another template loads the whole page instead of swapping the region.
+	 * `document` when an app page serves `$path`, or null when no app page serves it.
 	 */
 	public function templateFor( string $path ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( array_key_exists( $path, $this->templates ) ) {
-			return $this->templates[ $path ];
-		}
 		$route = $this->link_page( $path );
 		// A kind served at the site root (`/:path`) answers only its own items, and claim() leaves
 		// every other path to WordPress: which one a path is, only that request knows.
-		$template = match ( true ) {
-			null === $route || $this->root_kind( $route ) => null,
-			! self::themed() => 'document',
-			default => BlockTemplates::slug( $route['template'] ),
-		};
-		return $this->templates[ $path ] = $template; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+		return null === $route || $this->root_kind( $route ) ? null : 'document';
 	}
 
-	/** wp-login.php has its own template. Links that leave it use full browser navigation. */
+	/** wp-login.php uses full browser navigation when leaving the login screen. */
 	public function linkTemplateFor( string $path ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$target = $this->templateFor( $path );
-		if ( $this->template === BlockTemplates::LOGIN && $target !== ( self::themed() ? BlockTemplates::LOGIN : 'document' ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-			return null;
-		}
-		return $target;
-	}
-
-	/** Whether pages render in block templates: the active theme is a block theme. */
-	public static function themed(): bool {
-		return function_exists( 'wp_is_block_theme' ) && wp_is_block_theme();
+		return $this->is_login ? null : $this->templateFor( $path );
 	}
 
 	// ------------------------------------------------------------------ HTTP handlers
@@ -656,24 +665,33 @@ final class AppRouter {
 				$wp_query->is_feed = false;
 			}
 		}
-		// WordPress resolved the native Page, including visibility and preview checks.
-		// Borrow only the layout. Never run the source page's component or metadata.
-		if ( is_page() && ! is_404() && ( null === $page || ( '/' === $match['route']['pattern'] && ! is_front_page() ) ) ) {
+		// WordPress resolved a native Page or singular post without a matching `sp/app/` route:
+		// wrap its content in the app's React layout (`_sp_page_layout` or `pageLayout`).
+		$unrouted_singular = is_singular() && ! is_404() && (
+			null === $page
+			|| ( '/' === $match['route']['pattern'] && ! ( is_front_page() || is_home() ) )
+			|| ( $this->root_kind( $match['route'] ) && ! $this->root_item_queried( $match['route'] ) )
+		);
+		if ( $unrouted_singular ) {
 			$post = get_queried_object();
-			if ( $post instanceof \WP_Post && '' === $post->post_password && metadata_exists( 'post', $post->ID, self::PAGE_LAYOUT ) ) {
-				$layout = $this->page_layout_path( $post->ID );
-				$viewer = CoreAccess::viewer();
-				if ( null !== $layout && null !== $viewer && null === $this->plugin->unavailable() ) {
-					$route         = $this->link_page( $layout );
-					$route['id']   = 'native-page:' . $post->ID;
-					$route['plan'] = array( 'class' => 'request-private' );
-					$this->serve( $route, array(), $viewer, 200, null, $post );
+			if ( $post instanceof \WP_Post ) {
+				if ( null !== $this->plugin->unavailable() ) {
+					$this->document( 503, array( 'title' => get_bloginfo( 'name' ) ), '<p>' . esc_html__( 'This page is temporarily unavailable.' ) . '</p>' );
 				}
+				$viewer = CoreAccess::viewer();
+				if ( null === $viewer ) {
+					$this->notFound();
+				}
+				// Core normally canonicalizes these requests later on template_redirect.
+				$moved = redirect_canonical( null, false );
+				$this->serve( $this->native_page_route( $post ), array(), $viewer, 200, is_string( $moved ) ? $moved : null, $post );
 			}
 		}
 		if ( null === $page ) {
-			// A URL WordPress resolved itself (a post, an archive, search) keeps its theme
-			// template; anything else is the app's 404.
+			// A site layout with no front page should not expose WordPress's starter posts.
+			if ( '/' === $path && is_home() && is_front_page() && isset( $this->app['pageLayout'] ) ) {
+				$this->notFound();
+			}
 			if ( is_404() ) {
 				$this->notFound( $this->shareable_unrouted_miss( $path ) );
 			}
@@ -948,8 +966,6 @@ final class AppRouter {
 		$route  = $this->app['notFound'] ?? null;
 		$viewer = CoreAccess::viewer() ?? new Viewer( null );
 		if ( ! is_array( $route ) ) {
-			// The theme's own 404 template, as WordPress renders it, with core's title.
-			$this->template = BlockTemplates::NOT_FOUND;
 			if ( $sharedItemMiss ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$uri                = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 				$this->cacheControl = \SpacePress\Render\Cache::not_found_policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -959,14 +975,24 @@ final class AppRouter {
 					false
 				);
 			}
-			$this->document(
-				404,
-				array(
-					'title'     => __( 'Page not found' ),
-					'coreTitle' => true,
-				),
-				'<h1>' . esc_html__( 'Page not found' ) . '</h1>'
-			);
+			$body = '<h1>' . esc_html__( 'Page not found' ) . '</h1>';
+			$head = array( 'title' => __( 'Page not found' ) );
+			$pl   = $this->app['pageLayout'] ?? null;
+			if ( is_array( $pl ) && array() === ( $pl['guards'] ?? array() ) && null === $this->plugin->unavailable() ) {
+				try {
+					$this->plugin->app();
+					$layouts        = $this->layouts( $pl );
+					$props          = self::page_props( array(), $viewer );
+					$this->styles   = $pl['styles'] ?? array();
+					$this->preloads = $pl['preloads'] ?? array();
+					$wrapped        = Seam::asViewer( $viewer, fn () => Html::child( $this->wrap_layouts( Html::raw( $body ), $layouts, $props ) ) );
+					$body           = $wrapped;
+				} catch ( \Throwable ) {
+					$this->styles   = array();
+					$this->preloads = array();
+				}
+			}
+			$this->document( 404, $head, $body );
 		}
 		$this->serve( $route, array(), $viewer, 404, null, null, $sharedItemMiss ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
@@ -1007,8 +1033,8 @@ final class AppRouter {
 			return $errors;
 		}
 		$route = $this->app['login'] ?? null;
-		// Without login.tsx, WordPress's own page stays until the owner edits the sign-in template.
-		if ( ! is_array( $route ) && ! BlockTemplates::loginCustomized() ) {
+		// Without login.tsx, WordPress's own sign-in page renders.
+		if ( ! is_array( $route ) ) {
 			return $errors;
 		}
 		$login = '';
@@ -1021,16 +1047,11 @@ final class AppRouter {
 			$this->plugin->app();
 			\SpacePress\Render\LoginView::capture( $errors, is_string( $redirectTo ) ? $redirectTo : '', $login ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$viewer         = CoreAccess::viewer() ?? new Viewer( null );
-			$this->template = BlockTemplates::LOGIN;
-			if ( is_array( $route ) ) {
-				$page = $this->file( $route['page'] );
-				// The root layouts wrap the page; their `guard` doesn't apply to the page that signs people in.
-				$layouts       = $this->layouts( $route );
-				[$head, $body] = Seam::asViewer( $viewer, fn (): array => $this->render( $page, $layouts, \SpacePress\Render\LoginView::props() ) );
-			} else {
-				// The owner's sign-in template, with the `sp/login-form` block in it.
-				[$head, $body] = array( array( 'title' => __( 'Log In' ) ), '' );
-			}
+			$this->is_login = true;
+			$page           = $this->file( $route['page'] );
+			// The root layouts wrap the page; their `guard` doesn't apply to the page that signs people in.
+			$layouts       = $this->layouts( $route );
+			[$head, $body] = Seam::asViewer( $viewer, fn (): array => $this->render( $page, $layouts, \SpacePress\Render\LoginView::props() ) );
 		} catch ( Halt $halt ) {
 			if ( null === $halt->location ) {
 				return $errors;
@@ -1096,8 +1117,7 @@ final class AppRouter {
 		if ( 404 !== $status ) {
 			self::found();
 		}
-		$this->template = 404 === $status ? BlockTemplates::NOT_FOUND : BlockTemplates::slug( $route['template'] );
-		$guards         = $route['guards'];
+		$guards   = $route['guards'];
 		$plan           = $route['plan'] ?? array();
 		$raw_uri        = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 		$uri            = $raw_uri;
@@ -1126,7 +1146,7 @@ final class AppRouter {
 				'native'   => $native,
 				'metadata' => array(
 					'title'       => $native->post_title,
-					'description' => $native->post_excerpt,
+					'description' => '' === $native->post_password ? $native->post_excerpt : '',
 					'canonical'   => get_permalink( $native ),
 				),
 			);
@@ -1660,7 +1680,6 @@ final class AppRouter {
 				} catch ( \Throwable $again ) {
 					// Each fallback attempt (and the generic document) shares this request, but has its own metadata.
 					$restore_preloads();
-					$this->remove_template_head();
 					if ( null !== $this->hide_posts_feed ) {
 						remove_filter( 'feed_links_show_posts_feed', $this->hide_posts_feed );
 						$this->hide_posts_feed = null;
@@ -1753,7 +1772,7 @@ final class AppRouter {
 				}
 			}
 			if ( isset( $page['native'] ) ) {
-				$html = ContentPages::page_html( $page['native'] );
+				$html = ContentPages::native_html( $page['native'] );
 			} else {
 				\SpacePress\App::ensureFunction( (string) $page['component'] );
 				$fn   = '\\SpacePressApp\\' . $page['component'];
@@ -1831,28 +1850,63 @@ final class AppRouter {
 		);
 	}
 
+	/** Resolve the active build again, including when a client reuses an older editor URL. */
+	public function editable_tsx_route( string $path ): ?string {
+		$route = $this->link_page( $path );
+		return 'tsx' === ( $route['editing'] ?? null ) && $this->can_edit_tsx( $route['id'] ) ? $route['id'] : null;
+	}
+
+	public function can_edit_tsx( string $route_id ): bool {
+		$path = $this->app['editableTsx'][ $route_id ]['path'] ?? null;
+		if ( null === $path || null !== $this->plugin->unavailable() || null !== $this->plugin->schema->frontend()
+			|| ! current_user_can( 'edit_pages' ) || ! current_user_can( 'edit_private_pages' )
+			|| ! current_user_can( 'read_private_pages' ) || ! current_user_can( 'publish_pages' ) || Feeds::owns_path( $path ) ) {
+			return false;
+		}
+		$route = $this->link_page( $path );
+		return ( $route['id'] ?? null ) === $route_id && 'tsx' === $route['editing'] && empty( $route['prerender'] ) && empty( $route['guards'] );
+	}
+
+	/** Render the page body only. The canvas supplies the same surrounding layout as the public route. */
+	public function render_tsx_preview( string $route_id ): string {
+		$viewer = CoreAccess::viewer();
+		if ( null === $viewer?->user || ! $this->can_edit_tsx( $route_id ) ) {
+			return '';
+		}
+		$route = $this->link_page( $this->app['editableTsx'][ $route_id ]['path'] );
+		$file  = $this->file( $route['page'] ?? null );
+		if ( null === $file || ! is_string( $file['component'] ?? null ) ) {
+			return '';
+		}
+		$this->plugin->app();
+		\SpacePress\App::ensureFunction( $file['component'] );
+		$fn    = '\\SpacePressApp\\' . $file['component'];
+		$props = self::page_props( array(), $viewer );
+		if ( isset( $file['search'] ) ) {
+			$props->p['search'] = $this->search( $file['search'] );
+		}
+		return Seam::asViewer( $viewer, static fn (): string => Html::child( Html::component( $fn( ... ), $props ) ) );
+	}
+
 	/** Render the surrounding layout as the editor, without running the page or its metadata. */
 	public function editing_layout( string $path ): ?string {
 		$route  = $this->link_page( $path );
+		$params = null !== $route ? $this->match_path( $path )['params'] : array();
+		if ( null === $route && is_array( $this->app['pageLayout'] ?? null ) ) {
+			$route = $this->app['pageLayout'];
+		}
 		$viewer = CoreAccess::viewer();
-		if ( null === $route || null === $viewer?->user || ! $this->page_allowed( $route['guards'], $viewer ) ) {
+		if ( null === $route || null === $viewer?->user || ! $this->page_allowed( $route['guards'] ?? array(), $viewer ) ) {
 			return null;
 		}
 		$this->plugin->app();
-		return $this->canvas_layout( $route, $this->match_path( $path )['params'], $viewer );
+		return $this->canvas_layout( $route, $params, $viewer );
 	}
 
 	private function canvas_layout( array $route, array $params, Viewer $viewer ): string {
 		$props = self::page_props( $params, $viewer );
 		$slot  = Html::raw( '<div data-sp-page-slot></div>' );
-		$body  = Seam::asViewer( $viewer, fn () => Html::child( $this->wrap_layouts( $slot, $this->layouts( $route ), $props ) ) );
-		if ( self::themed() ) {
-			$template = BlockTemplates::resolve( BlockTemplates::slug( $route['template'] ) );
-			if ( null !== $template ) {
-				$body = BlockTemplates::html( $template, $body ) ?? $body;
-			}
-		}
-		return $body;
+		return Seam::asViewer( $viewer, fn () => Html::child( $this->wrap_layouts( $slot, $this->layouts( $route ), $props ) ) );
 	}
 
 	/**
@@ -2570,68 +2624,6 @@ final class AppRouter {
 		exit;
 	}
 
-	/**
-	 * The page inside a block template, as `template-canvas.php` prints one: the template's blocks
-	 * render first (so their styles reach `wp_head`), then the document around them. WordPress
-	 * writes the `<title>` from the page's metadata (`pre_get_document_title`); SpacePress adds the
-	 * description, canonical and social tags to `wp_head`. The router region holds the page only,
-	 * so `<Link>` navigation swaps it and the theme's header and footer stay.
-	 *
-	 * @param array<string, mixed> $head
-	 */
-	private function templated( \WP_Block_Template $template, array $head, string $body, int $status ): never {
-		// A non-empty pre_get_document_title is printed as it is, without core's escaping. The
-		// router's own fallback pages (WordPress's 404) keep core's title ("Page not found – Site").
-		if ( ! ( $head['coreTitle'] ?? false ) ) {
-			add_filter( 'pre_get_document_title', static fn (): string => esc_html( (string) $head['title'] ), PHP_INT_MAX );
-		}
-		$this->viewportTag = static fn () => self::viewport( $head ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
-		add_action( 'wp_head', $this->viewportTag, 0 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
-		add_action( 'wp_head', '_block_template_render_title_tag', 1 );
-		add_action(
-			'wp_head',
-			$this->headTags = static function () use ( $head ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				if ( is_string( $head['description'] ?? null ) && '' !== $head['description'] ) {
-					echo '<meta name="description" content="' . esc_attr( $head['description'] ) . "\">\n";
-				}
-				if ( is_string( $head['canonical'] ?? null ) && '' !== $head['canonical'] ) {
-					echo '<link rel="canonical" href="' . esc_url( self::absolute( self::href( $head['canonical'] ) ) ) . "\">\n";
-				}
-				echo self::social( $head );
-			},
-			2
-		);
-		$queued = self::queued();
-		$html   = BlockTemplates::html( $template, Navigation::region( 'sp-page' ) . $body . Navigation::END );
-		if ( null === $html ) {
-			// The template didn't place the page: the default template, else First's own document,
-			// without the styles and scripts the failed render's blocks enqueued.
-			self::dequeue_since( $queued );
-			$fallback = $template->slug === BlockTemplates::PAGE ? null : BlockTemplates::resolve( BlockTemplates::PAGE ); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-			$html     = null === $fallback ? null : BlockTemplates::html( $fallback, Navigation::region( 'sp-page' ) . $body . Navigation::END );
-			if ( null === $html ) {
-				self::dequeue_since( $queued );
-			}
-			if ( null === $html ) {
-				$this->template = null;
-				$this->plain( $head, $body, $status );
-			}
-			$template = $fallback;
-		}
-		// The template's blocks ran after the cache policy was set: a sign-in form in a part or
-		// template (the Login form block) carries per-request fields, so the page is never shared.
-		$this->private_if_login_fields();
-		echo "<!DOCTYPE html>\n<html " . get_language_attributes() . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
-		wp_head();
-		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( 'spacepress-app' ) ) ) . '" data-sp-template="' . esc_attr( $template->slug ) . "\">\n";
-		wp_body_open();
-		echo $html, "\n";
-		wp_footer();
-		echo "</body>\n</html>\n";
-		$this->finishPage( $status );
-		exit;
-	}
-
 	/** @param array<string, mixed> $head */
 	private function document( int $status, array $head, string $body ): never {
 		status_header( $status );
@@ -2736,11 +2728,7 @@ final class AppRouter {
 		if ( str_starts_with( $this->cacheControl, 'public' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			ob_start();
 		}
-		$template = null !== $this->template && self::themed() ? BlockTemplates::resolve( $this->template ) : null;
-		\SpacePress\Render\Forms::expire( $template?->slug ?? 'document' );
-		if ( null !== $template ) {
-			$this->templated( $template, $head, $body, $status );
-		}
+		\SpacePress\Render\Forms::expire( 'document' );
 		$this->plain( $head, $body, $status );
 	}
 
@@ -2836,68 +2824,11 @@ final class AppRouter {
 	}
 
 	/**
-	 * A page with a block template rendered, or one the router found private after the template's
-	 * blocks ran: the Cache-Control header is still unsent, so it can change.
-	 */
-	private function private_if_login_fields(): void {
-		if ( ! \SpacePress\Render\LoginView::private() || str_starts_with( $this->cacheControl, 'private' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			return;
-		}
-		if ( headers_sent( $file, $line ) ) {
-			error_log( "SpacePress: a Login form block made this page private, but output started at $file:$line, so its Cache-Control could not change" );
-			return;
-		}
-		$this->cacheControl = 'private, no-store, max-age=0'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		nocache_headers();
-		\SpacePress\Render\Cache::send( $this->cacheControl ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		if ( function_exists( 'batcache_cancel' ) ) {
-			batcache_cancel();
-		}
-		// A prebuilt file would serve one visitor's form fields to everyone.
-		\SpacePress\Render\Prebuilt::viewerCall( 'login_form' );
-	}
-
-	/**
-	 * What is enqueued now (styles, scripts, script modules), to take back what a render adds.
-	 *
-	 * @return array{0: list<string>, 1: list<string>, 2: list<string>}
-	 */
-	private static function queued(): array {
-		return array( wp_styles()->queue, wp_scripts()->queue, function_exists( 'wp_script_modules' ) ? wp_script_modules()->get_queue() : array() );
-	}
-
-	/** @param array{0: list<string>, 1: list<string>, 2: list<string>} $before */
-	private static function dequeue_since( array $before ): void {
-		[$styles, $scripts, $modules] = self::queued();
-		foreach ( array_diff( $styles, $before[0] ) as $handle ) {
-			wp_dequeue_style( $handle );
-		}
-		foreach ( array_diff( $scripts, $before[1] ) as $handle ) {
-			wp_dequeue_script( $handle );
-		}
-		foreach ( array_diff( $modules, $before[2] ) as $id ) {
-			wp_dequeue_script_module( $id );
-		}
-	}
-
-	/** Drop metadata callbacks when a template fails or cannot place the page. */
-	private function remove_template_head(): void {
-		remove_action( 'wp_head', '_block_template_render_title_tag', 1 );
-		if ( null !== $this->viewportTag ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
-			remove_action( 'wp_head', $this->viewportTag, 0 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
-		}
-		if ( null !== $this->headTags ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			remove_action( 'wp_head', $this->headTags, 2 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		}
-	}
-
-	/**
-	 * SpacePress's own document: under a classic theme, or when a block template can't place the page.
+	 * Print the HTML document for a SpacePress page.
 	 *
 	 * @param array<string, mixed> $head
 	 */
 	private function plain( array $head, string $body, int $status ): never {
-		$this->remove_template_head();
 		echo "<!DOCTYPE html>\n<html " . get_language_attributes() . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
 		self::viewport( $head );
 		echo '<title>' . esc_html( (string) $head['title'] ) . "</title>\n";
@@ -2918,7 +2849,15 @@ final class AppRouter {
 		if ( is_string( $head['canonical'] ?? null ) && '' !== $head['canonical'] ) {
 			echo '<link rel="canonical" href="' . esc_url( self::absolute( self::href( $head['canonical'] ) ) ) . "\">\n";
 		}
-		echo self::social( $head );
+		// Print metadata links, Open Graph, and JSON-LD at wp_head priority 3, right after
+		// bundled font preloads (priority 2) and before stylesheets (priority 8).
+		add_action(
+			'wp_head',
+			static function () use ( $head ): void {
+				echo self::social( $head );
+			},
+			3
+		);
 		wp_head();
 		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( 'spacepress-app' ) ) ) . "\" data-sp-template=\"document\">\n";
 		wp_body_open();

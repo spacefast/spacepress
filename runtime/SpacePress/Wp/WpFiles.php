@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
-use SpacePress\Media\FileStorage;
 use SpacePress\Media\Files;
+use SpacePress\Media\IndexedFileStorage;
 use SpacePress\Media\LocalBlobs;
 use SpacePress\Media\VerifiedDownload;
 
@@ -20,7 +20,7 @@ use SpacePress\Media\VerifiedDownload;
  * A host that keeps the files outside its web root names the directory with `sp_private_dir`.
  * The host vouches that nothing serves it directly, so there is no `.htaccess` and no probe.
  */
-final class WpFiles implements FileStorage {
+final class WpFiles implements IndexedFileStorage {
 
 	public const SECRET    = 'sp_runtime_secret';
 	public const OK        = 'sp_runtime_private_ok';
@@ -275,7 +275,10 @@ final class WpFiles implements FileStorage {
 		);
 
 		$id = $this->db->insertId();
-		$this->db->run( 'INSERT INTO `' . $this->state_table() . '` (`id`, `sha256`) VALUES (?, ?)', array( $id, $row['sha256'] ) );
+		$this->db->run(
+			'INSERT INTO `' . $this->state_table() . '` (`id`, `sha256`, `object_key`) VALUES (?, ?, ?)',
+			array( $id, $row['sha256'], $row['key'] ?? null )
+		);
 
 		return $id;
 	}
@@ -288,12 +291,112 @@ final class WpFiles implements FileStorage {
 		$out = array();
 		// Rows belong to one app: another app on the same site (or a replaced one) never resolves them.
 		$visible = $including_retired ? '' : ' AND (s.retired = 0 OR s.retired IS NULL)';
-		$sql     = 'SELECT f.*, s.sha256, s.retired FROM `' . $this->table() . '` f LEFT JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.id IN (' . implode( ', ', array_fill( 0, count( $ids ), '?' ) ) . ')' . $visible;
+		$sql     = 'SELECT f.*, s.sha256, s.retired, s.object_key FROM `' . $this->table() . '` f LEFT JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.id IN (' . implode( ', ', array_fill( 0, count( $ids ), '?' ) ) . ')' . $visible;
 		foreach ( $this->db->run( $sql, array( $this->app, ...$ids ) ) as $r ) {
 			$out[ (int) $r['id'] ] = Files::normalizeRow( $r ) + array( 'retired' => (bool) $r['retired'] );
 		}
 
 		return $out;
+	}
+
+	public function findByKey( string $bucket, string $key ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match sibling getMany() naming.
+		$sql    = 'SELECT f.*, s.sha256, s.retired, s.object_key FROM `' . $this->table() . '` f INNER JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.bucket = ? AND s.object_key = ?';
+		$params = array( $this->app, $bucket, $key );
+		if ( ! $this->db->sqlite() ) {
+			$sql     .= ' AND CAST(f.bucket AS BINARY) = CAST(? AS BINARY) AND CAST(s.object_key AS BINARY) = CAST(? AS BINARY)';
+			$params[] = $bucket;
+			$params[] = $key;
+		}
+		$sql .= ' AND (s.retired = 0 OR s.retired IS NULL) ORDER BY f.id DESC';
+		foreach ( $this->db->run( $sql, $params ) as $r ) {
+			if ( (string) ( $r['bucket'] ?? '' ) === $bucket && (string) ( $r['object_key'] ?? '' ) === $key ) {
+				return Files::normalizeRow( $r ) + array( 'retired' => (bool) $r['retired'] );
+			}
+		}
+
+		return null;
+	}
+
+	public function listByPrefix( string $bucket, string $prefix = '', int $limit = 100, ?int $owner_id = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match sibling getMany() naming.
+		$limit  = max( 1, min( $limit, 1000 ) );
+		$sql    = 'SELECT f.*, s.sha256, s.retired, s.object_key FROM `' . $this->table() . '` f INNER JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.bucket = ? AND s.object_key IS NOT NULL AND (s.retired = 0 OR s.retired IS NULL)';
+		$params = array( $this->app, $bucket );
+		if ( ! $this->db->sqlite() ) {
+			$sql     .= ' AND CAST(f.bucket AS BINARY) = CAST(? AS BINARY)';
+			$params[] = $bucket;
+		}
+		if ( '' !== $prefix ) {
+			$sql     .= ' AND s.object_key LIKE ?';
+			$params[] = addcslashes( $prefix, '\\_%' ) . '%';
+		}
+		$sql .= ' ORDER BY s.object_key ASC, f.id DESC';
+
+		$seen = array();
+		$out  = array();
+		foreach ( $this->db->run( $sql, $params ) as $r ) {
+			if ( (string) ( $r['bucket'] ?? '' ) !== $bucket ) {
+				continue;
+			}
+			$object_key = (string) ( $r['object_key'] ?? '' );
+			if ( '' === $object_key || isset( $seen[ $object_key ] ) ) {
+				continue;
+			}
+			if ( '' !== $prefix && ! str_starts_with( $object_key, $prefix ) ) {
+				continue;
+			}
+			// Match findByKey: an inaccessible replacement still supersedes the older version.
+			$seen[ $object_key ] = true;
+			if ( null !== $owner_id && (int) $r['ownerId'] !== $owner_id ) {
+				continue;
+			}
+			$out[] = Files::normalizeRow( $r ) + array( 'retired' => (bool) $r['retired'] );
+			if ( count( $out ) >= $limit ) {
+				break;
+			}
+		}
+
+		return $out;
+	}
+
+	public function usedBytes( ?string $bucket = null, bool $for_update = false ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match sibling getMany() naming.
+		$where  = 'FROM `' . $this->table() . '` f LEFT JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND (s.retired = 0 OR s.retired IS NULL)';
+		$params = array( $this->app );
+		if ( null !== $bucket ) {
+			// Keep the indexed lookup and reject case-insensitive matches on both SQLite and MySQL.
+			$where   .= ' AND f.bucket = ? AND HEX(f.bucket) = HEX(?)';
+			$params[] = $bucket;
+			$params[] = $bucket;
+		}
+		if ( $for_update && ! $this->db->sqlite() ) {
+			// MySQL 8.0 forbids FOR UPDATE with aggregate functions; sum row sizes after a locking current read.
+			$total = 0;
+			foreach ( $this->db->run( 'SELECT f.size ' . $where . ' FOR UPDATE', $params ) as $r ) {
+				$total += (int) ( $r['size'] ?? 0 );
+			}
+			return $total;
+		}
+		$rows = $this->db->run( 'SELECT COALESCE(SUM(f.size), 0) AS total ' . $where, $params );
+
+		return (int) ( $rows[0]['total'] ?? 0 );
+	}
+
+	public function withQuotaLock( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match sibling getMany() and Connection::transaction() naming.
+		$lock_and_run = function () use ( $fn ): mixed {
+			// Sentinel id=0 (retired=1) never matches any auto-increment sp__files row.
+			// On MySQL, INSERT ... ON DUPLICATE KEY UPDATE acquires an InnoDB exclusive (X) lock
+			// directly in one statement (avoiding the S-to-X upgrade deadlock of INSERT IGNORE +
+			// FOR UPDATE). On SQLite, running this write statement materializes any deferred
+			// db()->reading() transaction into BEGIN IMMEDIATE before the quota SUM executes.
+			$this->db->run(
+				'INSERT INTO `' . $this->state_table() . '` (`id`, `sha256`, `retired`) VALUES (0, NULL, 1) ON DUPLICATE KEY UPDATE `retired` = VALUES(`retired`)'
+			);
+			return $fn();
+		};
+		if ( $this->db->inTransaction() ) {
+			return $lock_and_run();
+		}
+
+		return $this->db->transaction( $lock_and_run );
 	}
 
 	public function set_retired( int $id, bool $retired ): void {

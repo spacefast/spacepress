@@ -221,10 +221,6 @@ impl Layout {
         self.rel("_generated/react-islands.json")
     }
 
-    pub fn theme_file(&self) -> String {
-        self.rel("theme.json")
-    }
-
     pub fn wp_hooks(&self) -> String {
         self.rel("wp-hooks")
     }
@@ -790,7 +786,6 @@ mod tests {
         assert_eq!(layout.theme_host_tokens(), "_generated/theme-tokens.css");
         assert_eq!(layout.frontend_styles(), "_generated/frontend-styles.json");
         assert_eq!(layout.react_islands(), "_generated/react-islands.json");
-        assert_eq!(layout.theme_file(), "theme.json");
         assert_eq!(layout.wp_hooks(), "wp-hooks");
         assert_eq!(layout.components(), "components");
         assert_eq!(layout.app(), "app");

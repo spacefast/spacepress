@@ -176,7 +176,7 @@ final class Cache {
 		}
 	}
 
-	/** Recheck headers after wp_head, block templates, wp_body_open and wp_footer. */
+	/** Recheck headers after wp_head, wp_body_open and wp_footer. */
 	public static function finishPage( string $cacheControl, int $status ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		foreach ( headers_list() as $header ) {
 			if ( stripos( $header, 'Cache-Control:' ) === 0 ) {

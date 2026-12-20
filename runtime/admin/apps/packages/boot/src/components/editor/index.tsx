@@ -30,7 +30,6 @@ type SiteEditorProps = {
 	settings: Record< string, unknown >;
 	postType: string;
 	postId: string;
-	templateId?: string;
 	isPreview?: boolean;
 	editLink?: string | null;
 };
@@ -91,11 +90,8 @@ function EditorNavigation( { to }: { to: string } ) {
 	);
 }
 
-function backPath( postType: string, postId: string, editLink: string ) {
-	if ( postType === 'wp_template_part' ) {
-		return postId.endsWith( '//header' ) ? '/design/navigation/list' : '/';
-	}
-	if ( postType === 'wp_navigation' ) return '/design/navigation/list';
+function backPath( postType: string, _postId: string, editLink: string ) {
+	if ( postType === 'sp_tsx_page' ) return '/';
 	if ( editLink.startsWith( '/types/' ) ) return `/types/${ encodeURIComponent( postType ) }`;
 	return editLink.slice( 0, editLink.lastIndexOf( '/' ) ) || '/';
 }
@@ -104,7 +100,6 @@ function SiteEditor( {
 	settings,
 	postType,
 	postId,
-	templateId,
 	isPreview = false,
 	editLink: requestedEditLink,
 	entityEditorPath,
@@ -165,14 +160,11 @@ function SiteEditor( {
 		isPreview,
 		entityEditorPath
 	);
-	// Keep layout previews and saved template URLs working. Content editors
-	// should only edit the document, including when a block theme is active.
-	const contentOnly = Boolean( postType && postId && ! isPreview && postType !== 'wp_template' );
-	// A retained preview can still be rendering template blocks. With no
-	// template to load, core waits instead of applying the saved mode again.
+	// Gutenberg can restore a legacy template preference after mounting.
+	// Both preview and edit display the document inside the app layout.
 	const needsPostMode = useSelect(
-		( select ) => contentOnly && select( editorStore ).getRenderingMode() === 'template-locked',
-		[ contentOnly ]
+		( select ) => select( editorStore ).getRenderingMode() === 'template-locked',
+		[]
 	);
 	const { setRenderingMode } = useDispatch( editorStore );
 	useLayoutEffect( () => {
@@ -182,11 +174,9 @@ function SiteEditor( {
 		return {
 			...settings,
 			...navigationEditorSettings,
-			...( contentOnly && {
-				supportsTemplateMode: false,
-				availableTemplates: {},
-				defaultRenderingMode: 'post-only',
-			} ),
+			supportsTemplateMode: false,
+			availableTemplates: {},
+			defaultRenderingMode: 'post-only',
 			// Gutenberg merges settings between renders, so explicitly restore
 			// the document's own permissions when leaving Content.
 			templateLock: canvas.mode === 'content' && settings.templateLock !== 'contentOnly' ? 'all' : settings.templateLock,
@@ -194,17 +184,16 @@ function SiteEditor( {
 			codeEditingEnabled: canvas.mode === 'content' ? false : settings.codeEditingEnabled ?? true,
 			isPreviewMode: isPreview || canvas.mode === 'interact',
 		};
-	}, [ settings, isPreview, contentOnly, navigationEditorSettings, canvas.mode ] );
+	}, [ settings, isPreview, navigationEditorSettings, canvas.mode ] );
 
 	if ( ! postType || ! postId ) {
 		return null;
 	}
 	return (
-		<div ref={ revisionsRef } className="spacepress-admin-site-editor">
+		<div ref={ revisionsRef } className="spacepress-admin-site-editor" data-fixed-page={ canvas.fixed || undefined }>
 			<Editor
 				postType={ postType }
 				postId={ postId }
-				templateId={ contentOnly ? undefined : templateId }
 				settings={ allEditorSettings }
 				styles={ settings.styles }
 				forceDisableBlockTools={ isPreview }

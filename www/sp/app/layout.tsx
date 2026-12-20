@@ -5,8 +5,6 @@ import wapuuLogo from "../art/wapuu-logo.webp";
 import { description } from "../data/site";
 import "./site.css";
 
-export const template = "blank";
-
 export const metadata = {
   title: { default: "SpacePress · Build WordPress apps in TypeScript", template: "%s · SpacePress" },
   description,

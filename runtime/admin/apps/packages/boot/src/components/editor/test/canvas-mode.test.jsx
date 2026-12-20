@@ -1,8 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { InteractExit, ModePicker, useCanvasMode } from '../canvas-mode';
 
-function Editor( { body, id = '1' } ) {
-	const canvas = useCanvasMode( body, 'page', id, false );
+function Editor( { body, id = '1', type = 'page' } ) {
+	const canvas = useCanvasMode( body, type, id, false );
 	return canvas.mode === 'interact'
 		? <InteractExit body={ body } exit={ canvas.exit } />
 		: <ModePicker { ...canvas } />;
@@ -39,4 +39,12 @@ it( 'allows app controls in Interact while preventing navigation and form submis
 	unmount();
 	expect( body.dataset.spEditorMode ).toBeUndefined();
 	iframe.remove();
+} );
+
+it( 'keeps a TSX page in Content mode without changing the next document', () => {
+	const body = document.createElement( 'div' );
+	const { rerender } = render( <Editor body={ body } type="sp_tsx_page" /> );
+	expect( body.dataset.spEditorMode ).toBe( 'content' );
+	rerender( <Editor body={ body } /> );
+	expect( body.dataset.spEditorMode ).toBe( 'design' );
 } );

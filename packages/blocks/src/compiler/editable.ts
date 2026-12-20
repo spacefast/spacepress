@@ -227,7 +227,7 @@ export async function editableProject(entry: string, options: { out?: string; ti
   files.set("sp/components/Imported.tsx", page.components + "\n");
   files.set("sp/app/page.md", "---\ntitle: " + JSON.stringify(title) + "\n---\n\n" + page.tags.join("\n\n") + "\n");
   files.set("sp/app/layout.tsx", 'import type { LayoutProps } from "spacepress/app";\n' + page.imports +
-    'export const template = "blank";\nexport default function Layout({ children }: LayoutProps) { return <div className="sp-import">' +
+    'export default function Layout({ children }: LayoutProps) { return <div className="sp-import">' +
     page.layout + "</div>; }\n");
   if (!options.dryRun && options.out) {
     const out = path.resolve(options.out);

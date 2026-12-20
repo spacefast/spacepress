@@ -678,71 +678,7 @@ $disable_req->set_body_params( array( 'id' => $app_id, 'enabled' => false ) );
 wp_set_current_user( 0 );
 eq( 'disabling application invalidates origin cache immediately', \SpacePress\Identity\OAuth::allowedOrigin( $db, $origin ), false );
 
-// ================================================================ 7. Theme update_info & auto_updates overrides
-
-delete_site_transient( 'update_themes' );
-$theme_http_calls = 0;
-$theme_http_watch = static function ( mixed $pre, array $args, string $url ) use ( &$theme_http_calls ): mixed {
-	++$theme_http_calls;
-	return new WP_Error( 'blocked', 'unexpected outbound HTTP' );
-};
-$allow_update_themes = static fn ( array $caps, string $cap ): array => 'update_themes' === $cap ? array( 'exist' ) : $caps;
-add_filter( 'map_meta_cap', $allow_update_themes, PHP_INT_MAX, 2 );
-add_filter( 'pre_http_request', $theme_http_watch, 10, 3 );
-wp_set_current_user( $admin_id );
-try {
-	$active_theme = wp_get_theme();
-	$update_info  = sp_admin_get_theme_update_info(
-		array(
-			'stylesheet' => $active_theme->get_stylesheet(),
-			'version'    => $active_theme->get( 'Version' ),
-		)
-	);
-	eq( 'sp_admin_get_theme_update_info never triggers wp_update_themes() outbound HTTP', array( $theme_http_calls, $update_info['has_update'] ), array( 0, false ) );
-
-	set_site_transient(
-		'update_themes',
-		(object) array(
-			'response' => array(
-				$active_theme->get_stylesheet() => array(
-					'new_version' => '9.9.9',
-					'url'         => 'https://example.test/theme',
-					'package'     => 'https://example.test/theme.zip',
-				),
-			),
-		)
-	);
-	$update_info2 = sp_admin_get_theme_update_info(
-		array(
-			'stylesheet' => $active_theme->get_stylesheet(),
-			'version'    => $active_theme->get( 'Version' ),
-		)
-	);
-	eq( 'sp_admin_get_theme_update_info reads cached update_themes transient', array( $update_info2['has_update'], $update_info2['new_version'] ), array( true, '9.9.9' ) );
-	delete_site_transient( 'update_themes' );
-
-	$auto_data = sp_admin_get_theme_auto_updates_data( array( 'stylesheet' => $active_theme->get_stylesheet() ) );
-	check( 'sp_admin_get_theme_auto_updates_data returns autoupdate structure for active theme', is_array( $auto_data ) && array_key_exists( 'enabled', $auto_data ) && array_key_exists( 'supported', $auto_data ) );
-	$inactive_themes = array_values( array_filter( wp_get_themes(), static fn ( WP_Theme $t ): bool => $t->get_stylesheet() !== $active_theme->get_stylesheet() ) );
-	if ( array() !== $inactive_themes ) {
-		$inactive_slug = $inactive_themes[0]->get_stylesheet();
-		$prev_auto     = get_site_option( 'auto_update_themes', array() );
-		update_site_option( 'auto_update_themes', array( $inactive_slug ) );
-		try {
-			$inactive_auto = sp_admin_get_theme_auto_updates_data( array( 'stylesheet' => $inactive_slug ) );
-			eq( 'sp_admin_get_theme_auto_updates_data reports enabled=true for inactive theme with non-zero array key', $inactive_auto['enabled'] ?? null, true );
-		} finally {
-			update_site_option( 'auto_update_themes', $prev_auto );
-		}
-	}
-	eq( 'sp_admin_get_theme_auto_updates_data returns defaults for nonexistent theme', sp_admin_get_theme_auto_updates_data( array( 'stylesheet' => 'no-such-theme-xyz' ) ), array( 'enabled' => false, 'supported' => false, 'forced' => false ) );
-} finally {
-	remove_filter( 'pre_http_request', $theme_http_watch, 10 );
-	remove_filter( 'map_meta_cap', $allow_update_themes, PHP_INT_MAX );
-	wp_set_current_user( 0 );
-}
-
-// ================================================================ 8. Users REST: batched post_count & sp_account, EXISTS name_search, sp_admin_has_members cache
+// ================================================================ 7. Users REST: batched post_count & sp_account, EXISTS name_search, sp_admin_has_members cache
 
 wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_author' => $alpha_id, 'post_title' => 'Alpha Post 1' ) );
 wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_author' => $alpha_id, 'post_title' => 'Alpha Post 2' ) );
@@ -796,7 +732,7 @@ eq( 'adding _spacefast_principal_kind invalidates sp_admin_has_members() cache',
 delete_user_meta( $gamma_id, SP_ADMIN_MEMBER_META );
 eq( 'deleting _spacefast_principal_kind invalidates sp_admin_has_members() cache', sp_admin_has_members(), false );
 
-// ================================================================ 9. new-from-page.php O(1) slug check
+// ================================================================ 8. new-from-page.php O(1) slug check
 
 $src_page = wp_insert_post(
 	array(
@@ -822,7 +758,7 @@ $copy_ok = new WP_REST_Request( 'POST', "/spacepress-admin/v1/pages/{$src_page}/
 $copy_ok->set_body_params( array( 'title' => 'Fresh Copy', 'slug' => "fresh-copy-{$tag}" ) );
 eq( 'copy page creates draft for available slug', rest_do_request( $copy_ok )->get_status(), 201 );
 
-// ================================================================ 10. home.php sp_admin_recent_posts() cache & invalidation
+// ================================================================ 9. home.php sp_admin_recent_posts() cache & invalidation
 
 [$recent1, $rq1] = capture_queries( static fn () => sp_admin_recent_posts() );
 [$recent2, $rq2] = capture_queries( static fn () => sp_admin_recent_posts() );
@@ -831,7 +767,7 @@ $newest_id = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'pub
 $recent3   = sp_admin_recent_posts();
 eq( 'wp_insert_post invalidates sp_admin_recent_posts() cache via posts:last_changed', $recent3[0]['path'] ?? null, '/types/post/edit/' . $newest_id );
 
-// ================================================================ 11. taxonomy-hierarchy.php cycle guard, O(N), caching & PHP page slicing
+// ================================================================ 10. taxonomy-hierarchy.php cycle guard, O(N), caching & PHP page slicing
 
 // Direct cycle guard & id=>parent map support.
 $cyclic = sp_admin_sort_terms_hierarchically(
@@ -904,7 +840,7 @@ $where_req->set_param( 'where', wp_json_encode( array( 'visibility' => 'private'
 $where_res = rest_do_request( $where_req );
 eq( 'orderby_hierarchy with ?where= computes accurate filtered X-WP-Total and page 2', array( (int) ( $where_res->get_headers()['X-WP-Total'] ?? 0 ), array_column( $where_res->get_data(), 'id' ) ), array( 2, array( $hid_child ) ) );
 
-// ================================================================ 12. Attachments controller: allowlist order, filter cleanup, array orderby, parent priming
+// ================================================================ 11. Attachments controller: allowlist order, filter cleanup, array orderby, parent priming
 
 $parent1 = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'Attach Parent 1' ) );
 $parent2 = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'Attach Parent 2' ) );
@@ -948,7 +884,7 @@ eq( 'GET /wp/v2/media?orderby=date&order=asc succeeds', $date_res->get_status(),
 $date_orderby_sql = array_values( array_filter( $date_queries, static fn ( string $q ): bool => str_contains( $q, "post_type = 'attachment'" ) && str_contains( $q, 'ORDER BY' ) ) );
 check( 'attachments date ASC builds clean secondary ID ASC orderby', count( $date_orderby_sql ) >= 1 && str_contains( $date_orderby_sql[0], 'post_date ASC' ) && str_contains( $date_orderby_sql[0], '.ID ASC' ), $date_orderby_sql );
 
-// ================================================================ 13. Plugins controller: skip no-op recently_activated writes
+// ================================================================ 12. Plugins controller: skip no-op recently_activated writes
 
 update_option( 'recently_activated', array( 'active-recent/plugin.php' => time() - 60 ), false );
 $plugins_req = new WP_REST_Request( 'GET', '/wp/v2/plugins' );
@@ -960,50 +896,6 @@ eq( 'GET /wp/v2/plugins skips update_option when recently_activated has no expir
 update_option( 'recently_activated', array( 'expired-old/plugin.php' => time() - ( 2 * WEEK_IN_SECONDS ) ), false );
 [, $plugins_queries2] = capture_queries( static fn () => rest_do_request( $plugins_req ) );
 eq( 'GET /wp/v2/plugins prunes expired recently_activated entries when present', get_option( 'recently_activated' ), array() );
-
-// ================================================================ 14. Resolved template controller: normalize_record & nav fallback reuse
-
-wp_insert_post(
-	array(
-		'post_type'    => 'wp_navigation',
-		'post_status'  => 'publish',
-		'post_title'   => 'Primary Nav',
-		'post_content' => '<!-- wp:navigation-link {"label":"Home","url":"/","kind":"custom"} /-->',
-	)
-);
-$rt_controller = new SpacePress_Admin_REST_Resolved_Template_Controller();
-$norm_method   = new ReflectionMethod( $rt_controller, 'normalize_record' );
-
-// Non-post kind (`root/menu`) must never call get_post() even when id matches a real post ID!
-$menu_record = array(
-	'id'    => $parent1,
-	'title' => array( 'rendered' => 'Menu Name' ),
-);
-[$norm_menu, $norm_menu_q] = capture_queries(
-	static fn () => $norm_method->invoke( $rt_controller, 'root', 'menu', $menu_record, $parent1 )
-);
-eq( 'normalize_record ignores non-post kinds (root/menu) without overwriting title or calling get_post', array( $norm_menu, count( $norm_menu_q ) ), array( $menu_record, 0 ) );
-
-// Record with content.raw and title.raw already populated skips get_block_template().
-$ready_tpl = array(
-	'id'      => get_stylesheet() . '//index',
-	'content' => array( 'raw' => '<!-- wp:paragraph --><p>Hi</p><!-- /wp:paragraph -->' ),
-	'title'   => array( 'raw' => 'Index' ),
-);
-[$norm_tpl, $norm_tpl_q] = capture_queries(
-	static fn () => $norm_method->invoke( $rt_controller, 'postType', 'wp_template', $ready_tpl, $ready_tpl['id'] )
-);
-eq( 'normalize_record skips get_block_template when raw fields already exist', array( $norm_tpl, count( $norm_tpl_q ) ), array( $ready_tpl, 0 ) );
-
-// Resolved template with navigation block reuses fetched wp_navigation without duplicate get_posts().
-$header_req = new WP_REST_Request( 'POST', '/wp/v2/template-parts/' . get_stylesheet() . '//header' );
-$header_req->set_param( 'content', '<!-- wp:navigation /-->' );
-rest_do_request( $header_req );
-$rt_req = new WP_REST_Request( 'GET', '/wp/v2/resolved-template' );
-[$rt_res, $rt_queries] = capture_queries( static fn () => rest_do_request( $rt_req ) );
-eq( 'GET /wp/v2/resolved-template succeeds', $rt_res->get_status(), 200 );
-$nav_queries = array_values( array_filter( $rt_queries, static fn ( string $q ): bool => str_contains( $q, "post_type = 'wp_navigation'" ) ) );
-eq( 'GET /wp/v2/resolved-template reuses collected wp_navigation instead of running a duplicate fallback query', count( $nav_queries ), 1 );
 
 wp_set_current_user( 0 );
 finish( 'wpvip_identity_admin' );

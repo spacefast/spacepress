@@ -23,6 +23,7 @@ pub mod content_page;
 pub mod css;
 pub mod diag;
 pub mod edge_rules;
+pub mod editable_tsx;
 pub mod eval;
 pub mod extract;
 pub mod file_list;

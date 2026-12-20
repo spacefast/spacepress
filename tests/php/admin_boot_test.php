@@ -87,13 +87,9 @@ foreach ( array(
 	'/wp/v2/field-collections'         => 'SpacePress_Admin_REST_Field_Collections_Controller',
 	'/spacepress-admin/v1/view-config' => 'SpacePress_Admin_REST_View_Config_Controller',
 	'/wp/v2/plugins'                   => 'SpacePress_Admin_REST_Plugins_Controller',
-	'/wp/v2/resolved-template'         => 'SpacePress_Admin_REST_Resolved_Template_Controller',
 ) as $path => $controller ) {
 	eq( "$path uses its admin controller", get_class( $routes[ $path ][0]['callback'][0] ), $controller );
 }
-$theme_path        = '/wp/v2/themes/(?P<stylesheet>' . WP_REST_Themes_Controller::PATTERN . ')';
-$theme_controllers = array_map( static fn ( $endpoint ) => get_class( $endpoint['callback'][0] ), $routes[ $theme_path ] );
-eq( 'theme routes include the admin controller', in_array( 'SpacePress_Admin_REST_Themes_Controller', $theme_controllers, true ), true );
 
 // No live-request .htaccess flushing or mod_rewrite_rules regex patching.
 eq( 'no mod_rewrite_rules regex filter is registered', has_filter( 'mod_rewrite_rules', 'sp_admin_remove_qsa_flag' ), false );

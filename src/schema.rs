@@ -881,7 +881,7 @@ pub struct Schema {
     pub seed: bool,
     /// The build ships the `spacepress-admin` plugin (the default); `defineConfig({ admin: false })` leaves it out.
     pub admin: bool,
-    /// `defineConfig({ frontend })` (spec §5); `None` is the default: the theme, or `sp/app`.
+    /// `defineConfig({ frontend })` (spec §5). `None` serves the site locally with `sp/app` and WordPress.
     pub frontend: Option<crate::kind_url::Frontend>,
     /// `defineConfig({ output })` (docs/decisions/2026-11-13-static-output.md): `Server` renders
     /// pages per request and prebuilds the ones that say `prerender = true`; `Static` prebuilds them all.
@@ -906,8 +906,7 @@ pub struct Schema {
     pub retention: Option<Retention>,
     /// Opt-in migration providers registered by plugins (`use: [destructiveMigrations()]`).
     pub migration_providers: Vec<MigrationProviderConfig>,
-    /// `defineConfig({ style })` resolved (`crate::style`): `None` when the config sets no style, and
-    /// the build ships only `sp/theme.json`, as before.
+    /// Resolved `defineConfig({ style })` (`crate::style`), or `None` when the config sets no style.
     pub style: Option<crate::style::Resolved>,
     /// Bundled web fonts shipped in `sp/app/assets/` for CSS, WordPress and Takumi OG cards.
     pub bundled_fonts: Vec<crate::fonts::BundledFont>,
@@ -1362,12 +1361,44 @@ pub struct App {
     pub not_found: Option<AppRoute>,
     /// `login.tsx`: wp-login.php's sign-in view, rendered in the root layout.
     pub login: Option<AppRoute>,
+    /// Layout chain that wraps native WordPress pages/singulars (`export const pageLayout = true`,
+    /// or `app/layout.tsx` by default).
+    pub page_layout: Option<AppPageLayout>,
     /// Route file (relative to `sp/`) → its compiled exports.
     pub files: IndexMap<String, AppFile>,
     /// Compiled component and helper changes must invalidate cached images even if the schema is unchanged.
     pub image_revision: Option<String>,
     /// Content-owned pages (`page.md`), by URL path: what the site stores as a WordPress Page.
     pub content: IndexMap<String, crate::content_page::Page>,
+    /// Static `page.tsx` routes with extracted editable literals for Gutenberg + TSX sync writeback.
+    pub editable_tsx: IndexMap<String, crate::editable_tsx::EditableTsxPage>,
+}
+
+impl App {
+    /// Layouts and error boundaries used by both file routes and native WordPress pages.
+    pub(crate) fn layout_files(&self) -> std::collections::HashSet<&str> {
+        self.routes
+            .iter()
+            .chain(&self.not_found)
+            .chain(&self.login)
+            .flat_map(|route| route.layouts.iter().chain(&route.error))
+            .chain(
+                self.page_layout
+                    .iter()
+                    .flat_map(|page| page.layouts.iter().chain(&page.error)),
+            )
+            .map(String::as_str)
+            .collect()
+    }
+}
+
+/// The compiled layout chain used to render native WordPress pages inside the app's React layout.
+#[derive(Debug, Clone)]
+pub struct AppPageLayout {
+    pub layouts: Vec<String>,
+    pub error: Option<String>,
+    pub styles: Vec<String>,
+    pub preloads: Vec<crate::assets::FontPreload>,
 }
 
 #[derive(Debug, Clone)]
@@ -1392,6 +1423,8 @@ pub struct AppRoute {
     /// The kind whose `url` this page serves (spec §2.7), with each pattern placeholder's folder
     /// parameter: the page receives that kind's `item`, and a missing one is a 404.
     pub kind: Option<(String, Vec<(String, String)>)>,
+    /// Static `page.tsx` route with extracted editable literals (`App::editable_tsx`).
+    pub editable_tsx: bool,
 }
 
 impl AppRoute {
@@ -1400,8 +1433,7 @@ impl AppRoute {
         !self.pattern.split('/').any(|segment| segment.starts_with([':', '*']))
     }
 
-    /// Only a stored Markdown page or a canonical item owns a route. Layouts and
-    /// arbitrary data dependencies never transfer ownership to the editor.
+    /// Only a stored Markdown page, canonical item, or editable static `page.tsx` owns a route.
     pub fn editing_owner(&self) -> &'static str {
         if self.page.is_none() || self.prerender {
             "code"
@@ -1409,6 +1441,8 @@ impl AppRoute {
             "page"
         } else if self.kind.is_some() {
             "item"
+        } else if self.editable_tsx {
+            "tsx"
         } else {
             "code"
         }
@@ -1515,12 +1549,13 @@ pub struct AppFile {
     pub prerender: Option<bool>,
     /// `export async function staticParams()`: the compiled function listing a dynamic page's params.
     pub static_params: Option<String>,
-    /// The block template the page renders in (`export const template = "blank"`, or a template
-    /// slug), on a page or layout. A layout that imports `<TemplatePart>` places the theme's parts
-    /// itself, so it is `"blank"` unless it says otherwise (docs/pages.md "Block templates").
-    pub template: Option<String>,
+    /// `export const pageLayout = true` on a `layout.tsx` marks it (with its ancestor layouts) as
+    /// the layout chain that wraps native WordPress pages.
+    pub page_layout: bool,
     /// `export const canonical = "<kind>" | false`: explicitly claims or opts out of canonical route binding for a kind.
     pub canonical: Option<Option<String>>,
+    /// `export const editable = true | false` on a `page.tsx` (defaults to automatic for static `page.tsx`).
+    pub editable: Option<bool>,
 }
 
 #[derive(Debug, Clone)]

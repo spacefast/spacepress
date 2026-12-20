@@ -30,11 +30,13 @@ final class FileRoutes {
 		if ( 2 === $n ) {
 			App::allow( $method, array( 'POST' ) );
 			[$tmp, $filename] = Files::uploaded( $files );
+			$key              = is_string( $form['key'] ?? null ) && '' !== $form['key'] ? $form['key'] : null;
 
-			return array( 201, Files::upload( $bucket, $tmp, $filename, $viewer ) );
+			return array( 201, Files::upload( $bucket, $tmp, $filename, $viewer, key: $key ) );
 		}
 		if ( 3 === $n && 'upload' === $segments[2] ) {
 			App::allow( $method, array( 'POST', 'PUT' ) );
+
 			return 'POST' === $method ? SignedUpload::issue( $bucket, $body, $viewer ) : SignedUpload::put( $bucket, $query, $body, $viewer );
 		}
 		if ( ! preg_match( '/^\d{1,18}$/D', $segments[2] ) ) {

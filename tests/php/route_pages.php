@@ -67,6 +67,16 @@ $out       = array(
 );
 // wp-admin's Pages list and counts, and REST edit lists, as an editor.
 $site->actAs( 'chief' );
+// Editing React copy never grants write access to the public WordPress identity.
+$about = $codePages['(site)/about'];
+$doc   = \SpacePress\Wp\EditableTsx::ensure_post( '(site)/about' );
+$out['editor'] = array(
+	'current'  => \SpacePress\Wp\Editing::describe( '/about/' )['current']['postType'] ?? null,
+	'private'  => $doc ? get_post_status( $doc ) : null,
+	'identity' => get_post_type( $about ),
+	'content'  => get_post_field( 'post_content', $about ),
+	'canEdit'  => current_user_can( 'edit_post', $about ),
+);
 require_once ABSPATH . 'wp-admin/includes/class-wp-screen.php';
 require_once ABSPATH . 'wp-admin/includes/screen.php';
 set_current_screen( 'edit-page' );

@@ -1,6 +1,5 @@
 import { resolveSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
-import { settingsCanvas } from './canvas';
 
 export const route = {
 	loader: async () => {
@@ -11,5 +10,4 @@ export const route = {
 			} ),
 		] );
 	},
-	canvas: settingsCanvas,
 };

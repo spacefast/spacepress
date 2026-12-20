@@ -21,12 +21,12 @@ interface FileStorage {
 	 */
 	public function store( string $source, array $row ): void;
 
-	/** @param array{bucket: string, filename: string, mime: string, size: int, sha256: string, path: string, ownerId: ?int, createdAt: string} $row */
+	/** @param array{bucket: string, filename: string, mime: string, size: int, sha256: string, path: string, ownerId: ?int, createdAt: string, key?: ?string} $row */
 	public function insert( array $row ): int;
 
 	/**
 	 * @param list<int> $ids
-	 * @return array<int, array{id: int, bucket: string, filename: string, mime: string, size: int, path: string, ownerId: ?int, createdAt: string}>
+	 * @return array<int, array{id: int, bucket: string, filename: string, mime: string, size: int, path: string, ownerId: ?int, createdAt: string, key?: ?string}>
 	 */
 	public function getMany( array $ids, bool $including_retired = false ): array; // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 

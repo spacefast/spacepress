@@ -262,7 +262,36 @@ final class Facade {
 		$history = array( 'sync', 'pages', 'history' ) === $segments;
 		if ( $history || array( 'sync', 'pages', 'export' ) === $segments ) {
 			\SpacePress\App::allow( $method, array( 'GET' ) );
-			return self::json( 200, array( 'data' => ContentPages::changes( $query, $history ) ) );
+			// A single cursor counts examined routes, including unchanged pages of either kind.
+			$offset = ContentPages::can_export() ? count( $plugin->schema->app()['content'] ?? array() ) : 0;
+			$after  = filter_var( $query['after'] ?? 0, FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 0 ) ) );
+			if ( false === $after ) {
+				throw HttpError::invalidInput( 'Expected a non-negative offset', '/after' );
+			}
+			$tsx         = EditableTsx::can_export();
+			$include_tsx = '1' === ( $query['tsx'] ?? '' );
+			$data        = $tsx && $after >= $offset ? array(
+				'records' => array(),
+				'next'    => null,
+			) : ContentPages::changes( $query, $history );
+			if ( $tsx && ! isset( $data['next'] ) && ( $include_tsx || ! $history ) ) {
+				$remaining = 50 - max( 0, $offset - $after );
+				$more      = EditableTsx::changes( max( 0, $after - $offset ), $history, $remaining );
+				if ( ! $include_tsx && $more['records'] ) {
+					// Legacy sync and push use the same export. Let sync pull Markdown,
+					// then stop the push check at the first page of pending TSX edits.
+					if ( $data['records'] ) {
+						$data['next'] = $offset;
+						return self::json( 200, array( 'data' => $data ) );
+					}
+					throw new HttpError( 409, 'tsx_sync_required', 'This site has pending TSX page edits. Update the SpacePress CLI and run spacepress sync before pushing.' );
+				}
+				$data = array(
+					'records' => array_merge( $data['records'], $more['records'] ),
+					'next'    => null === $more['next'] ? null : $offset + $more['next'],
+				);
+			}
+			return self::json( 200, array( 'data' => $data ) );
 		}
 		if ( 'me' === $name && count( $segments ) === 1 ) {
 			\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );

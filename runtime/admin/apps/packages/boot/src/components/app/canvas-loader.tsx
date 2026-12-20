@@ -3,11 +3,7 @@ import { store as coreStore } from '@wordpress/core-data';
 import { parse } from '@wordpress/block-serialization-default-parser';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import { prepareLegacyContent } from './legacy-content';
-import type {
-	FrontPageCanvas,
-	PostCanvas,
-	RouteCanvas,
-} from '../../store/types';
+import type { RouteCanvas } from '../../store/types';
 
 // packages/block-serialization-default-parser/src/index.ts
 type ParsedBlock = {
@@ -38,41 +34,14 @@ function getPostContentRaw( post: unknown ): string | undefined {
 	return undefined;
 }
 
-function getPostStylesId( post: unknown ): string | undefined {
-	if ( post && typeof post === 'object' && 'styles_post_id' in post ) {
-		return typeof post.styles_post_id === 'string'
-			? post.styles_post_id
-			: undefined;
-	}
-	return undefined;
-}
-
 function preloadBlockContent( content?: string ) {
 	return content ? preloadBlocks( parse( content ) ) : undefined;
 }
 
-// Preload the records the editor's template-part, navigation and page-list
-// blocks read, recursing into the template parts and navigation posts.
 async function preloadBlocks( blocks: ParsedBlock[] ) {
 	const promises: Promise< unknown >[] = [];
 	for ( const block of walkBlocks( blocks ) ) {
-		if ( block.blockName === 'core/template-part' && block.attrs ) {
-			const theme = block.attrs.theme;
-			const slug = block.attrs.slug;
-			if ( typeof theme === 'string' && typeof slug === 'string' ) {
-				promises.push(
-					resolveSelect( coreStore )
-						.getEntityRecord(
-							'postType',
-							'wp_template_part',
-							`${ theme }//${ slug }`
-						)
-						.then( ( post ) =>
-							preloadBlockContent( getPostContentRaw( post ) )
-						)
-				);
-			}
-		} else if ( block.blockName === 'core/navigation' ) {
+		if ( block.blockName === 'core/navigation' ) {
 			promises.push(
 				resolveSelect( coreStore ).getEntityRecords( 'root', 'menu', {
 					per_page: -1,
@@ -184,131 +153,36 @@ async function preloadStylesPost( stylesPostId?: string | number ) {
 	] );
 }
 
-/**
- * Resolves the posts to preload for template-based canvas routes.
- *
- * For FrontPageCanvas (no postId): resolves theme, permissions, and front
- * page ID in parallel before looking up the template.
- *
- * For PostCanvas (has postId): resolves the theme check and template lookup.
- *
- * @param routeCanvas The canvas to resolve.
- */
-async function resolveTemplatePosts(
-	routeCanvas: FrontPageCanvas | PostCanvas
-) {
-	const postsToPreload: { postType: string; postId: string }[] = [];
-
-	if ( ! ( 'postId' in routeCanvas ) ) {
-		// FrontPageCanvas — run all three independent gates in parallel.
-		/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access */
-		const [ theme, canManageSite, defaultTemplateId ] = await Promise.all( [
-			resolveSelect( coreStore ).getCurrentTheme(),
-			resolveSelect( coreStore ).canUser( 'update', {
-				kind: 'root',
-				name: 'site',
-			} ),
-			resolveSelect( coreStore ).getDefaultTemplateId( {
-				slug: 'front-page',
-			} ),
-		] );
-
-		if ( ! theme?.is_block_theme || ! canManageSite ) {
-			return null;
-		}
-		/* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access */
-
-		if ( defaultTemplateId ) {
-			postsToPreload.push( {
-				postType: 'wp_template',
-				postId: defaultTemplateId,
-			} );
-		}
-	} else {
-		// PostCanvas — only the theme check is needed as a gate.
-		/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access */
-		const theme = await resolveSelect( coreStore ).getCurrentTheme();
-		if ( ! theme?.is_block_theme ) {
-			return null;
-		}
-		/* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access */
-
-		if ( routeCanvas.postType && routeCanvas.postId ) {
-			postsToPreload.push( {
-				postType: routeCanvas.postType,
-				postId: routeCanvas.postId,
-			} );
-		}
-	}
-
-	return postsToPreload;
-}
-
 export class EditorAssetError extends Error {}
 
-/**
- * Given a route's canvas object, resolves and preloads all the necessary
- * data to render the correpsonding editor component for that route.
- *
- * @param routeCanvas The canvas to resolve.
- * @return The resolved canvas with all the necessary data preloaded.
- */
 export async function canvasLoader(
 	routeCanvas: RouteCanvas
 ): Promise< void > {
-	if ( ! routeCanvas ) {
+	if ( ! routeCanvas || 'url' in routeCanvas || ! routeCanvas.postId ) {
 		return;
 	}
-
-	if ( 'url' in routeCanvas ) {
-		return;
-	}
+	const { postType, postId } = routeCanvas;
 
 	// Core-data parses and caches a post's blocks when resolving its record.
 	// Register editor blocks before that first parse, including on direct loads.
 	try {
 		const { editorPost, loadEditorAssets } = await import( '@spacepress-admin/lazy-editor' );
-		await loadEditorAssets( 'postType' in routeCanvas ? editorPost( routeCanvas.postType, routeCanvas.postId ) : undefined );
+		await loadEditorAssets( editorPost( postType, postId ) );
 	} catch ( cause ) {
 		throw new EditorAssetError( 'Could not load editor assets', { cause } );
 	}
 
-	let postsToPreload: { postType: string; postId: string }[];
-
-	if ( ! ( 'getTemplate' in routeCanvas ) ) {
-		const result = await resolveTemplatePosts( routeCanvas );
-		if ( result === null ) {
-			return; // Gates failed (non-block theme or insufficient permissions).
-		}
-		postsToPreload = result;
-	} else if ( routeCanvas.postType && routeCanvas.postId ) {
-		postsToPreload = [
-			{
-				postType: routeCanvas.postType,
-				postId: routeCanvas.postId,
-			},
-		];
-	} else {
-		postsToPreload = [];
-	}
-
 	await Promise.allSettled( [
-		...postsToPreload.map( async ( { postType, postId } ) =>
-			resolveSelect( coreStore )
-				.getEntityRecord( 'postType', postType, postId )
-				.then( ( post ) => {
-					const raw = getPostContentRaw( post );
-					const blocks = raw ? parse( raw ) : [];
-					// Undelimited classic HTML at the top level of the document.
-					if ( raw && blocks.some( ( block ) => ! block.blockName && block.innerHTML.trim() ) ) {
-						prepareLegacyContent( postType, postId, raw );
-					}
-					return Promise.all( [
-						preloadBlocks( blocks ),
-						preloadStylesPost( getPostStylesId( post ) ),
-					] );
-				} )
-		),
+		resolveSelect( coreStore )
+			.getEntityRecord( 'postType', postType, postId )
+			.then( ( post ) => {
+				const raw = getPostContentRaw( post );
+				const blocks = raw ? parse( raw ) : [];
+				if ( raw && blocks.some( ( block ) => ! block.blockName && block.innerHTML.trim() ) ) {
+					prepareLegacyContent( postType, postId, raw );
+				}
+				return preloadBlocks( blocks );
+			} ),
 		resolveSelect( coreStore ).canUser( 'update', {
 			kind: 'root',
 			name: 'site',

@@ -723,6 +723,7 @@ fn own(schema: &Schema) -> Own {
                 opt(&[("path", Ty::Str, true)]),
                 opt(&[
                     ("current", current.nullable(), false),
+                    ("editableTsx", Ty::Bool, true),
                     ("destinations", Ty::Array(Box::new(destination)), false),
                 ]),
             ),

@@ -47,11 +47,8 @@ const routerLink = (ref) =>
   !ref.hasAttribute("download") &&
   ref.origin === window.location.origin;
 
-// The block template a page renders in (`<body data-sp-template>`) and the one a link's target
-// renders in (`data-sp-template` on the link): the router region swaps only between pages of one
-// template, so a link to a page with other chrome (the theme's header, or none) loads the page.
-// A link with no template (an address no app page serves) loads the page: what answers there has
-// no router region to swap.
+// App pages share a document marker. Load other destinations in full, including
+// unmarked WordPress URLs and pages from earlier builds with different wrappers.
 const sameTemplate = (ref) => {
   const target = ref.dataset.spTemplate;
   return target !== undefined && target === document.body.dataset.spTemplate;
@@ -326,7 +323,7 @@ store("sp/router", {
         // A `<Live>` swap in progress finishes first; then this answer takes effect only if the
         // visitor is still where they submitted from, the form is still on the page, and no later
         // submit's answer is on the page already. Checked before the full-page fallback branches so
-        // a stale answer in another block template (or without a router region) never overrides a
+        // a stale answer with a different document marker (or without a router region) never overrides a
         // later navigation or submit.
         yield forms.live;
         if (forms.navigations !== navigations || pagePath(window.location.href) !== from || !form.isConnected) return;
@@ -334,7 +331,7 @@ store("sp/router", {
           showError(form, "overtaken");
           return;
         }
-        // An answer at another address, in another block template, has other chrome around its
+        // An answer at another address with a different document marker cannot share this
         // region: it loads in full, as a <Link> to it would. The server kept its flash for that load
         // (the fetch said which template and page this is, `X-SP-Template`, `X-SP-From`), so the page
         // reads it once more, with the marker. The page the form is on, come back as its 404, swaps.

@@ -661,6 +661,8 @@ pub struct Compiler<'a, 'p> {
     job_values: &'a HashMap<usize, String>,
     /// Each registered content block component closure → `(block_name, component_key)`.
     block_components: &'a HashMap<usize, (String, String)>,
+    /// The literal / list read in a page's JSX and its editable schema entry.
+    editable_fields: HashMap<Span, (&'a str, &'a crate::editable_tsx::EditableField)>,
     type_aliases: HashMap<(usize, String), TypeAlias>,
     duplicate_type_aliases: HashSet<(usize, String)>,
     annotation_depth: usize,
@@ -860,6 +862,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
         for m in &program.modules {
             collect_aliases(&m.body, m.id, &mut type_aliases, &mut duplicate_type_aliases);
         }
+        let mut editable_fields = HashMap::new();
+        if let Some(app) = &schema.app {
+            for page in app.editable_tsx.values() {
+                for field in &page.fields {
+                    let (start, end) = field.expr_span;
+                    let span = Span {
+                        file: page.file_id,
+                        start,
+                        end,
+                    };
+                    editable_fields.insert(span, (page.route.as_str(), field));
+                }
+            }
+        }
         Compiler {
             classes: HashMap::new(),
             class_ids: HashMap::new(),
@@ -869,6 +885,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             action_values: &ext.action_values,
             job_values: &ext.job_values,
             block_components: &ext.block_components,
+            editable_fields,
             type_aliases,
             duplicate_type_aliases,
             annotation_depth: 0,
@@ -5150,6 +5167,27 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Out { ty: t, ..v }
             }
         };
+        // A mapped list is instrumented at its sole JSX reference. Its declaration
+        // remains a regular TypeScript value, including for module-level constants.
+        let out = if let Some(&(route, field)) = self.editable_fields.get(&span) {
+            let args = format!("{}, {}", php_str(route), php_str(&field.key));
+            let default = &out.php;
+            let php = match field.syntax {
+                crate::editable_tsx::EditableSyntax::ArrayLiteral => {
+                    format!("\\SpacePress\\Wp\\EditableTsx::list({args}, {default})")
+                }
+                crate::editable_tsx::EditableSyntax::JsxText => {
+                    let text = php_str(field.default_value.as_str().expect("JSX text"));
+                    let leading = php_str(&field.leading_ws);
+                    let trailing = php_str(&field.trailing_ws);
+                    format!("\\SpacePress\\Wp\\EditableTsx::text({args}, {text}, {leading}, {trailing})")
+                }
+                _ => format!("\\SpacePress\\Wp\\EditableTsx::attr({args}, {default})"),
+            };
+            Out::atom(php, out.ty)
+        } else {
+            out
+        };
         // A value read through a recursive alias's edge (`node.children[0]`) is the alias's body.
         let out = Out {
             ty: out.ty.unfold(),
@@ -8391,7 +8429,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
     fn jsx_children_typed(&mut self, children: &[Expr]) -> Result<Vec<CompiledChild>> {
         let mut out = Vec::with_capacity(children.len());
         for child in children {
-            if let ExprKind::Str(text) = &child.kind {
+            if let ExprKind::Str(text) = &child.kind
+                && !self.editable_fields.contains_key(&child.span)
+            {
                 out.push(CompiledChild {
                     php: html_raw(&jsx_escape(text)),
                     ty: Ty::Html,
@@ -8723,11 +8763,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 [
                     Expr {
                         kind: ExprKind::Str(text),
-                        ..
+                        span,
                     },
                 ],
                 _,
-            ) => {
+            ) if !self.editable_fields.contains_key(span) => {
                 args.push(php_str(text));
                 compiled_children.push(CompiledChild {
                     php: html_raw(&jsx_escape(text)),
@@ -8910,7 +8950,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let mut attrs = Vec::with_capacity(compiled_attrs.len());
         for a in compiled_attrs {
             let val = match &a.expr.kind {
-                ExprKind::Str(text) => html::AttrVal::Lit(html::Lit::Str(text)),
+                ExprKind::Str(text) if !self.editable_fields.contains_key(&a.expr.span) => {
+                    html::AttrVal::Lit(html::Lit::Str(text))
+                }
                 ExprKind::Bool(b) => html::AttrVal::Lit(html::Lit::Bool(*b)),
                 ExprKind::Num(n) if n.is_finite() && (*n == 0.0 || (n.fract() == 0.0 && n.abs() < 1e15)) => {
                     html::AttrVal::Lit(html::Lit::Num(*n))
@@ -15992,7 +16034,7 @@ fn is_url_attribute(folded: &str) -> bool {
 }
 
 /// `\SpacePress\Html::safeUrl` at build time, for literal URLs.
-fn safe_url(url: &str) -> bool {
+pub(crate) fn safe_url(url: &str) -> bool {
     let url: String = url
         .trim_matches(|c: char| c <= ' ')
         .chars()

@@ -1,9 +1,6 @@
 import { vote } from "../../server";
 
-// The blank block template: a form whose answer page renders in another template (the test points
-// its `_sp_return` at `/`, in the theme's template) loads that page in full.
-export const template = "blank";
-
+// The test sends this form's result to the home page.
 export default function Bare() {
   return (
     <main>

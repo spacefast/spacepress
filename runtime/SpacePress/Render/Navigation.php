@@ -30,11 +30,7 @@ final class Navigation {
 		self::$used = false;
 	}
 
-	/**
-	 * The router region's opening tag; the page's HTML follows it, then `</div>`. On its own it is
-	 * the document's `wp-site-blocks`; inside a block template (which has that root already) it is
-	 * the page's own box.
-	 */
+	/** Open the region containing the page and its React layouts. */
 	public static function region( string $class = 'wp-site-blocks' ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
 		return '<div class="' . esc_attr( $class ) . '" data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-router-region="' . esc_attr( self::REGION ) . '">';
 	}

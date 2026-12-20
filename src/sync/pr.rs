@@ -541,7 +541,7 @@ fn description(site: &str, base: &str, listed: &[String], report: &Report, confl
     }
     if !conflicts.is_empty() {
         s.push_str(&format!(
-            "\n**{} conflicts**: the same field changed in git and on the site. Nothing was written to either side for them; resolve them before merging (see the comment below).\n",
+            "\n**{} conflicts** need review before merging. See the conflict files and the comment below.\n",
             report.conflicts.len().max(conflicts.len())
         ));
     }
@@ -560,16 +560,21 @@ fn conflict_comment(files: &[String]) -> String {
         return "**No conflicts left.** Every record this pull request carries agrees with the site now.".into();
     }
     let mut s = String::from(
-        "**Sync conflicts.** The same fields of these records changed in git and on the site since they last agreed. \
-         Each is a conflict file on this branch, with both versions:\n\n",
+        "**Sync conflicts.** Review these files before merging. Sync left the conflicting content unchanged on both sides.\n\n",
     );
     for f in files {
         s.push_str(&format!("- `{f}`\n"));
     }
+    if files.iter().any(|file| file.contains(".sp/conflicts/page-")) {
+        s.push_str(
+            "\nFor a missing or changed app page, compare the site's saved edits with the source on the default branch. \
+             A page JSON file lists the changed TSX fields. A page Markdown file contains the site's copy. \
+             Apply the edits you want to keep to the page source before publishing.\n",
+        );
+    }
     s.push_str(
-        "\nNothing was written to either side for them. To resolve one, make the record the same on both sides: edit it \
-         on the site, or edit its file on the default branch, into the version to keep. The next run of \
-         `spacepress sync --pr` finds them equal, records that, and drops the conflict file from this pull request.\n",
+        "\nFor collection records, compare both versions in the conflict file. Edit the site or the default branch \
+         to make the two versions agree. The next `spacepress sync --pr` drops resolved conflicts.\n",
     );
     s
 }

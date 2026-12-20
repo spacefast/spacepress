@@ -1,1 +1,0 @@
-<?php return array('name' => 'design-navigation', 'dependencies' => array('wp-core-data', 'wp-data'), 'moduleDependencies' => array('@wordpress/route'), 'version' => '8ace59434898d009fac3');

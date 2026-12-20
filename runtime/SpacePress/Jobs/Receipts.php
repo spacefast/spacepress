@@ -149,19 +149,33 @@ final class Receipts {
 
 	/** Extensions::aroundOperation: creates always, actions when `idempotent: true`. */
 	public static function around( string $scope, array $spec, string $rawBody, array $headers, ?Viewer $viewer, callable $next ): Response { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$hash = hash( 'sha256', $rawBody ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$key  = $headers['idempotency-key'] ?? null;
-		$next = static fn (): Response => self::withFingerprint( hash( 'sha256', $rawBody ), $next ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null === $key || ( str_starts_with( $scope, 'action:' ) && ! ( $spec['idempotent'] ?? false ) ) ) {
-			return $next();
+			return self::withFingerprint( $hash, $next );
 		}
+
+		return self::aroundHash( $scope, $key, $hash, $viewer, $next );
+	}
+
+	/**
+	 * Idempotent operation wrapper accepting a precomputed lowercase 64-hex SHA-256 input hash
+	 * directly, so streaming uploads share exact receipt fingerprints with raw-body requests
+	 * without buffering file bytes in memory.
+	 */
+	public static function aroundHash( string $scope, string $key, string $input_hash, ?Viewer $viewer, callable $next ): Response { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match withFingerprint/inScope camelCase helpers.
+		if ( 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $input_hash ) ) {
+			throw new \InvalidArgumentException( 'Expected a lowercase 64-hex SHA-256 input hash' );
+		}
+		$wrapped  = static fn (): Response => self::withFingerprint( $input_hash, $next );
 		$replayed = false;
 		$stored   = self::remember(
 			$scope,
 			self::key( $key, '/Idempotency-Key' ),
 			(int) ( $viewer?->user['id'] ?? 0 ),
-			hash( 'sha256', $rawBody ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			static function () use ( $next ): array {
-				$response = $next();
+			$input_hash,
+			static function () use ( $wrapped ): array {
+				$response = $wrapped();
 
 				return array(
 					'status' => $response->status,

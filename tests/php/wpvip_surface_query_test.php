@@ -15,7 +15,6 @@ use SpacePress\Wp\MarkdownTwins;
 use SpacePress\Wp\Plugin;
 use SpacePress\Wp\Retention;
 use SpacePress\Wp\RevisionVersions;
-use SpacePress\Wp\RoutePages;
 use SpacePress\Wp\SchemaLock;
 use SpacePress\Wp\Sitemap;
 use SpacePress\Wp\Staged;
@@ -552,16 +551,12 @@ check(
 );
 
 // ---------------------------------------------------------------------------
-// 9. Editing::pages_relevant() & RoutePages
+// 9. Editing::pages_relevant()
 // ---------------------------------------------------------------------------
 wp_set_current_user( 1 );
-// Remove default sample page so only code-owned route page exists.
-foreach ( get_posts( array( 'post_type' => 'page', 'post_status' => 'any', 'numberposts' => -1, 'fields' => 'ids' ) ) as $pid ) {
-	wp_delete_post( (int) $pid, true );
-}
-RoutePages::instance()->reconcile();
+// Unedited WordPress installer pages (sample-page, privacy policy draft) do not surface Pages.
 [$rel_false, $rel_sql] = wpCaptureSql( static fn () => Editing::pages_relevant( $plugin ) );
-eq( 'Editing::pages_relevant() is false when only route pages exist', $rel_false, false );
+eq( 'Editing::pages_relevant() is false when only unedited installer pages exist', $rel_false, false );
 check(
 	'Editing::pages_relevant() does not emit NOT IN SQL',
 	count( array_filter( $rel_sql, static fn ( string $q ): bool => str_contains( $q, 'NOT IN' ) ) ) === 0
@@ -573,17 +568,9 @@ $native_page = wp_insert_post(
 		'post_title'  => 'User Page',
 	)
 );
-eq( 'Editing::pages_relevant() is true once a non-route page exists', Editing::pages_relevant( $plugin ), true );
-
-// RoutePages excludes code-owned pages in SQL so multi-page page sitemaps keep exact page counts.
-$route_page_ids    = array_values( RoutePages::instance()->pages() );
-$sitemap_page_args = apply_filters( 'wp_sitemaps_posts_query_args', array( 'post_type' => 'page', 'post_status' => 'publish', 'posts_per_page' => 2000 ), 'page' );
-eq( 'RoutePages::unlisted() excludes code-owned page IDs via post__not_in', $sitemap_page_args['post__not_in'] ?? array(), $route_page_ids );
-$sp_page_q = new \WP_Query( $sitemap_page_args );
-eq( 'RoutePages excludes code-owned pages from sitemap query results', array_map( static fn ( \WP_Post $p ): int => $p->ID, $sp_page_q->posts ), array( $native_page ) );
+eq( 'Editing::pages_relevant() is true once a user page exists', Editing::pages_relevant( $plugin ), true );
 wp_delete_post( $native_page, true );
-$sp_empty_q = new \WP_Query( $sitemap_page_args + array( 'fields' => 'ids', 'no_found_rows' => false ) );
-eq( 'RoutePages reports 0 sitemap pages when only code-owned pages exist', $sp_empty_q->max_num_pages, 0 );
+eq( 'Editing::pages_relevant() returns to false after removing the user page', Editing::pages_relevant( $plugin ), false );
 
 // ---------------------------------------------------------------------------
 // 10. CoreAccess::xmlrpcQuery() SQL pushdown (no post__in materialization)

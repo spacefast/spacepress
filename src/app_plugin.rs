@@ -272,40 +272,20 @@ fn build_files(
         at("sp/app/nginx.conf"),
         crate::edge_rules::render_nginx_conf(schema).into_bytes(),
     ));
-    // The project's styles (`sp/theme.json`), which the runtime merges over the active theme's
-    // theme.json, below the site owner's Global Styles (SpacePress\Wp\ThemeStyles). Local
-    // `file:./...` fontFace sources have already been bundled into `ThemeStyles`, so strip them
-    // from the shipped theme.json to avoid duplicate broken theme-relative `@font-face` rules.
-    let shipped_theme = built.theme.as_ref().map(crate::theme::strip_bundled_local_font_faces);
-    let mut theme_layer_for_php: Option<serde_json::Value> = shipped_theme.clone();
+    // `defineConfig({ style })`: semantic variables and dark overrides inlined on the site and
+    // in the editor canvas, plus the build-time token sheet a host loads for its own UI.
     let mut theme_tokens_for_php: Option<String> = None;
-    if let Some(theme) = &shipped_theme {
-        files.push((
-            at(crate::theme::SHIPPED),
-            (serde_json::to_string_pretty(theme).expect("JSON") + "\n").into_bytes(),
-        ));
-    }
-    // `defineConfig({ style })`: its theme.json with the project's file merged over it, the semantic
-    // variables and dark variant the runtime inlines on the site and in the editor canvas, and the
-    // build-time token sheet a host loads for its own UI.
     if let Some(style) = &schema.style {
-        let layer = crate::theme::combine(Some(crate::theme::theme_json(style)), shipped_theme.clone())
-            .expect("a generated layer");
-        let light = crate::theme::site_palette(style, built.theme.as_ref());
+        let light = built.light_palette();
         let runtime_css = crate::theme::runtime_css(style, &light);
-        theme_layer_for_php = Some(layer.clone());
         theme_tokens_for_php = Some(runtime_css.clone());
-        files.push((
-            at(crate::theme::PRESET_SHIPPED),
-            (serde_json::to_string_pretty(&layer).expect("JSON") + "\n").into_bytes(),
-        ));
         files.push((at(crate::theme::RUNTIME_SHIPPED), runtime_css.into_bytes()));
         files.push((
             at(crate::theme::HOST_SHIPPED),
             crate::theme::host_css(style, &light).into_bytes(),
         ));
     }
-    // OPcache-resident theme styles bundle: avoids 3x is_readable + 2x json_decode + file_get_contents per request.
+    // OPcache-resident styles bundle: avoids filesystem reads per request.
     let bundled_fonts: Vec<_> = schema
         .bundled_fonts
         .iter()
@@ -324,8 +304,6 @@ fn build_files(
         })
         .collect();
     let mut theme_styles = serde_json::json!({
-        "data": built.theme,
-        "layer": theme_layer_for_php,
         "tokens": theme_tokens_for_php,
         "fonts": bundled_fonts,
     });

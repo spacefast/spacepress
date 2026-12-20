@@ -3143,7 +3143,7 @@ fn expr_assigns(x: &Expr, name: &str) -> bool {
 /// JSX text as React sees it (Babel's `cleanJSXElementLiteralChild`): lines are trimmed, lines
 /// holding only whitespace disappear, the rest join with one space, and entities are decoded.
 /// `None` when nothing is left.
-fn jsx_text(raw: &str) -> Option<String> {
+pub(crate) fn jsx_text(raw: &str) -> Option<String> {
     let lines: Vec<&str> = raw.split(['\n', '\r', '\u{2028}', '\u{2029}']).collect();
     let last = lines.len() - 1;
     let mut parts = Vec::new();
@@ -3167,7 +3167,7 @@ fn jsx_text(raw: &str) -> Option<String> {
 }
 
 /// HTML entities in JSX text and attribute strings, decoded the way TypeScript and Babel do.
-fn decode_jsx_entities(s: String) -> String {
+pub(crate) fn decode_jsx_entities(s: String) -> String {
     if !s.contains('&') {
         return s;
     }

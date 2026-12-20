@@ -31,14 +31,14 @@ jest.mock( '../content-fields-panel', () => ( {} ) );
 jest.mock( '../../media-modal', () => ( {} ) );
 jest.mock( '../style.scss', () => ( {} ) );
 
-it( 'edits the page after a locked preview without changing the saved preview preference', async () => {
+it( 'previews and edits the document without overwriting legacy template preferences', async () => {
 	const modes = { example: { page: 'template-locked' } };
 	await dispatch( preferencesStore ).set( 'core', 'renderingModes', modes );
 	await dispatch( editorStore ).setRenderingMode( 'template-locked' );
-	const page = { settings: {}, postType: 'page', postId: '42', templateId: 'example//page' };
+	const page = { settings: {}, postType: 'page', postId: '42' };
 	const { rerender } = render( <SiteEditor { ...page } isPreview /> );
-	expect( await screen.findByText( page.templateId ) ).toBeInTheDocument();
-	expect( select( editorStore ).getRenderingMode() ).toBe( 'template-locked' );
+	expect( await screen.findByText( 'document' ) ).toBeInTheDocument();
+	expect( select( editorStore ).getRenderingMode() ).toBe( 'post-only' );
 
 	rerender( <SiteEditor { ...page } /> );
 	expect( screen.getByText( 'document' ) ).toBeInTheDocument();
@@ -54,8 +54,6 @@ it( 'edits the page after a locked preview without changing the saved preview pr
 	await act( async () => {
 		await dispatch( editorStore ).setRenderingMode( 'template-locked' );
 	} );
-	expect( select( editorStore ).getRenderingMode() ).toBe( 'template-locked' );
-	rerender( <SiteEditor { ...page } postType="wp_template" postId={ page.templateId } /> );
-	expect( screen.getByText( page.templateId ) ).toBeInTheDocument();
-	expect( select( editorStore ).getRenderingMode() ).toBe( 'template-locked' );
+	expect( select( editorStore ).getRenderingMode() ).toBe( 'post-only' );
+	expect( screen.getByText( 'document' ) ).toBeInTheDocument();
 } );

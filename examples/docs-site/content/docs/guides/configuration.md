@@ -15,8 +15,6 @@ import type { LayoutProps } from "spacepress/app";
 import { DocsShell, searchEntries } from "@spacepress/docs";
 import "@spacepress/docs/docs.css";
 
-export const template = "blank";
-
 export default async function Root({ children, db }: LayoutProps) {
   return (
     <DocsShell title="Acme Docs" github="acme/docs" search={searchEntries(await db.docs.nav())}>

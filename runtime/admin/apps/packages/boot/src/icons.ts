@@ -187,9 +187,6 @@ const MENU_ITEM_ICONS: Record< string, IconType > = {
 	'settings-tools': tool,
 	'settings-deployments': archive,
 	'settings-experiments': tool,
-	design: brush,
-	'design-styles': styles,
-	'design-navigation': navigation,
 	// Common post types and core sections
 	page,
 	post: verse,

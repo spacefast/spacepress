@@ -8,7 +8,7 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.2+). Requires the 
 
 ## When to use
 
-- The app should render a URL itself, from TSX, instead of leaving it to the WordPress theme.
+- The app needs a TSX page or a shared layout for WordPress Pages.
 - A URL needs raw HTTP handlers: a webhook, a form target, a file download.
 
 `sp/app/` is optional. Without it, WordPress and its theme render every URL.
@@ -72,8 +72,8 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.2+). Requires the 
    use `f.integer().default(1)`. The built-in `/recipes/feed/` lists what guests may read.
    Set `feed: { date, description, size }` on the collection to customize it.
 
-4. Shared chrome goes in `layout.tsx`; it wraps every page below its folder. To require sign-in
-   for a section, export `access` from its layout: `export const access = "subscriber";`.
+4. Use `sp/app/layout.tsx` for shared styles and chrome. Native Pages also use it. A group can opt in with `export const pageLayout = true`.
+   Use `export const access = "subscriber";` to require sign-in. Pull Gutenberg edits to static pages with `spacepress sync` or opt out with `export const editable = false`.
 
 5. For raw HTTP, add `route.ts` at the URL's folder and export a function per method, with who
    may call it:

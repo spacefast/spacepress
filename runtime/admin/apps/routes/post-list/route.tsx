@@ -4,7 +4,7 @@ import { preloadFieldCollections } from '@spacepress-admin/core-data-next';
 import { resolveSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
 import { MediaEditor } from '../attachment/media-editor';
-import { ensureView, postListQuery } from './view-utils';
+import { ensureView } from './view-utils';
 
 export const route = {
 	inspector: async ( {
@@ -104,7 +104,7 @@ export const route = {
 			resolveSelect( coreStore ).getEntityRecords(
 				'postType',
 				params.type,
-				postListQuery( view, params.type )
+				viewToQuery( view, params.type )
 			)
 		);
 		await Promise.all( [

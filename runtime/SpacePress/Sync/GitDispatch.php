@@ -66,7 +66,15 @@ final class GitDispatch {
 	/** Extensions::onWritten: inside the write's transaction, so a rollback drops the dispatch too. */
 	public static function written( string $op, string $collection, array $row, ?array $previous ): void {
 		$spec = \SpacePress\db()->schema()->collection( $collection );
-		if ( self::$quiet || ( $spec['sync'] ?? null ) === null || ! empty( $spec['seedOnly'] ) || self::problem() !== null ) {
+		if ( ( $spec['sync'] ?? null ) === null || ! empty( $spec['seedOnly'] ) ) {
+			return;
+		}
+		self::notify();
+	}
+
+	/** Queue one debounced git-dispatch notification when configured and not suppressed. */
+	public static function notify(): void {
+		if ( self::$quiet || self::problem() !== null ) {
 			return;
 		}
 		$window = Env::get( 'SP_GITHUB_DISPATCH_WINDOW' );

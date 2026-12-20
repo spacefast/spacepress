@@ -149,6 +149,10 @@ pub fn register_file(path: &Path, source: &str) -> u32 {
     })
 }
 
+pub(crate) fn file_source(file: u32) -> Option<String> {
+    with_file(file, |_, source| source.to_owned())
+}
+
 /// Runs `f` on a registered file's path and text; `None` when `file` isn't registered.
 fn with_file<T>(file: u32, f: impl FnOnce(&Path, &str) -> T) -> Option<T> {
     FILES.with(|files| {

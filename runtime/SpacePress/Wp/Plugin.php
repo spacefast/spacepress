@@ -255,7 +255,6 @@ final class Plugin {
 		);
 		Facade::register( $this );
 		AppRouter::register( $this );
-		BlockTemplates::register( $this );
 		ThemeStyles::register( $this );
 		SiteMeta::register( $this );
 		\SpacePress\Render\Prebuilt::boot( $this );
@@ -270,6 +269,7 @@ final class Plugin {
 		add_action( 'init', array( FieldBindings::class, 'register' ), 5 );
 		ContentPages::register( $this );
 		RoutePages::register( $this );
+		EditableTsx::register( $this );
 		// Before KindUrls, whose rewrite rules include each kind's feed.
 		Feeds::register( $this );
 		add_action( 'init', array( \SpacePress\Render\CollectionLoop::class, 'register' ), 5 );

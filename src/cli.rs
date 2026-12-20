@@ -134,7 +134,7 @@ fn command_help(command: &str, rest: &[String]) -> Option<String> {
             continue;
         };
         // An exact row decides the group (`abilities` is a site command, `abilities pull` a build
-        // one); otherwise the rows the name starts (`styles` → `styles pull`).
+        // command). Otherwise check all matching subcommands.
         let build = match entries.iter().find(|e| e.name == name) {
             Some(entry) => entry.group == "build",
             None => {
@@ -321,16 +321,17 @@ pub fn main() -> ExitCode {
         ))),
         "deploy" => crate::commands::deploy::adapter(&rest),
         "danger" => crate::commands::danger::cli(&rest),
+        "styles" if rest.first().is_some_and(|sub| sub == "pull") => {
+            eprintln!(
+                "`spacepress styles pull` was retired. Move styles from theme.json to CSS or defineConfig({{ style }})."
+            );
+            ExitCode::from(2)
+        }
         "add" => crate::commands::add::cli(&rest),
         "abilities" if rest.first().is_some_and(|sub| sub == "pull") => crate::commands::abilities::cli(&rest),
         "abilities" if rest.first().is_some_and(|sub| !sub.starts_with('-')) => exit(Err(usage_error(
             "abilities",
             format!("no command abilities {}", rest[0]),
-        ))),
-        "styles" if rest.first().is_some_and(|sub| sub == "pull") => crate::commands::styles::cli(&rest),
-        "styles" => exit(Err(usage_error(
-            "styles",
-            format!("no command styles {}", rest.first().map_or("", String::as_str)),
         ))),
         // `migrate` applies the app's own database migrations and takes flags only. A word after it
         // is an import request, which the separate importer answers.

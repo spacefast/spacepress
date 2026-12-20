@@ -77,15 +77,7 @@ pub(crate) fn split(schema: &Schema, functions_php: &str, force: bool) -> Option
 
     if let Some(app) = &schema.app {
         // Every layout file is potentially shared across routes; pin its functions in shared chunks.
-        let mut layout_files: HashSet<&str> = HashSet::new();
-        for route in app.routes.iter().chain(app.not_found.iter()).chain(app.login.iter()) {
-            for l in &route.layouts {
-                layout_files.insert(l.as_str());
-            }
-            if let Some(err) = &route.error {
-                layout_files.insert(err.as_str());
-            }
-        }
+        let layout_files = app.layout_files();
         for (file_path, file) in &app.files {
             if layout_files.contains(file_path.as_str()) || crate::app::is_image_template(file_path) {
                 collect_file_fns(file, &mut |name| {
@@ -1940,6 +1932,7 @@ mod tests {
             prerender: false,
             plan: None,
             kind: None,
+            editable_tsx: false,
         });
         app.routes.push(AppRoute {
             id: "about".into(),
@@ -1954,6 +1947,7 @@ mod tests {
             prerender: false,
             plan: None,
             kind: None,
+            editable_tsx: false,
         });
         app.files.insert(
             "layout.tsx".into(),
@@ -2017,6 +2011,7 @@ mod tests {
             prerender: false,
             plan: None,
             kind: None,
+            editable_tsx: false,
         });
         app.files.insert(
             "mega/page.tsx".into(),
@@ -2123,6 +2118,7 @@ mod tests {
             prerender: false,
             plan: None,
             kind: None,
+            editable_tsx: false,
         });
         app.files.insert(
             "catalog/page.tsx".into(),
@@ -2256,6 +2252,7 @@ final class Html {
             prerender: false,
             plan: None,
             kind: None,
+            editable_tsx: false,
         });
         app.files.insert(
             "edge/page.tsx".into(),

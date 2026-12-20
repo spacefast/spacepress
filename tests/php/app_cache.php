@@ -150,8 +150,8 @@ $out         = array(
 	// nocache_headers() with an Expires: 1984 header; public responses must strip it.
 	'docs deep'        => fetch( "$url/docs/a/b/" ),
 	'docs bare'        => fetch( "$url/docs/a/b" ),
-	// Canonical trailing-slash 301s: only static pages share the edge cache when anonymous,
-	// unguarded, and query-free; strictly private when query-copying, signed in, or setting cookies.
+	// The note redirect depends on a published item. Only redirects independent of
+	// stored data can be shared with anonymous visitors.
 	'note bare'        => fetch( "$url/notes/hello" ),
 	'note bare utm'    => fetch( "$url/notes/hello?utm_source=x" ),
 	'note bare editor' => fetch( "$url/notes/hello", array( $cookie( 'chief' ) ) ),

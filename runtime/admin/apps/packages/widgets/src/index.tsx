@@ -31,9 +31,10 @@ export function useSpacePressWidgetTypes(
 ): DashboardWidgetType<unknown>[] {
 	const moduleWidgets = useWidgetTypes(registered);
 	const hasStore = context?.has_store;
+	const hasAppData = context?.has_app_data;
 
 	return useMemo(() => {
-		const builtins = builtinWidgetTypes({ has_store: hasStore });
+		const builtins = hasAppData === false && !hasStore ? [] : builtinWidgetTypes({ has_store: hasStore });
 		const custom = declarative.map(toDashboardWidgetType);
 		const seen = new Set<string>();
 		const merged: DashboardWidgetType<unknown>[] = [];
@@ -45,7 +46,7 @@ export function useSpacePressWidgetTypes(
 			}
 		}
 		return merged;
-	}, [moduleWidgets, declarative, hasStore]);
+	}, [moduleWidgets, declarative, hasStore, hasAppData]);
 }
 
 /**

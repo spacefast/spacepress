@@ -46,6 +46,7 @@ final class Buffer {
 
 	/** Variable-width methods supply byteLength at the call site. */
 	private const VARIABLE_INTS = array(
+		'writeUIntLE' => array( null, false, false, true ),
 		'readIntBE'   => array( null, true, true, false ),
 		'readIntLE'   => array( null, true, false, false ),
 		'readUIntBE'  => array( null, false, true, false ),
@@ -801,14 +802,8 @@ final class Buffer {
 			throw self::range( 'value', ">= $min and <= $max", $value );
 		}
 		$at    = self::at( $buffer, $offset, $size );
-		$bytes = JsTypedArray::encode(
-			array(
-				1 => 'Uint8Array',
-				2 => 'Uint16Array',
-				4 => 'Uint32Array',
-			)[ $size ],
-			$value
-		);
+		// All supported widths fit in a PHP integer. Keep the low bytes in LE order.
+		$bytes = substr( pack( 'P', (int) $value ), 0, $size );
 		self::put( $buffer, $at, $big ? strrev( $bytes ) : $bytes );
 		return $at + $size;
 	}

@@ -620,20 +620,41 @@ final class EditableTsx {
 			return $options;
 		};
 		$read   = static fn ( $value ) => get_current_blog_id() === $blog ? $entry : $value;
-		$finish = function () use ( $blog, $key, $route, $mask, $read ): void {
+		$finish = function ( bool $saved ) use ( $blog, $key, $route, $mask, $read, $entry ): void {
 			remove_filter( 'pre_cache_alloptions', $mask, PHP_INT_MAX );
 			remove_filter( "option_{$key}", $read, PHP_INT_MIN );
-			unset( $this->values[ $blog ][ $route ] );
+			// A plugin can update another blog's page and switch back before the transaction ends.
+			$switched = get_current_blog_id() !== $blog;
+			try {
+				if ( $switched ) {
+					switch_to_blog( $blog );
+				}
+				if ( $saved ) {
+					wp_cache_delete( $key, 'options' );
+					wp_cache_delete( 'alloptions', 'options' );
+				} elseif ( $switched ) {
+					// Connection already cleared the active blog's post cache on rollback.
+					clean_post_cache( $entry['post'] );
+				}
+			} finally {
+				unset( $this->values[ $blog ][ $route ] );
+				if ( $switched ) {
+					restore_current_blog();
+				}
+			}
 		};
 		add_filter( 'pre_cache_alloptions', $mask, PHP_INT_MAX );
-		$db->onRollback( $finish );
-		$db->afterCommit(
-			static function () use ( $finish, $key ): void {
-				$finish();
-				wp_cache_delete( $key, 'options' );
-				wp_cache_delete( 'alloptions', 'options' );
+		$db->onRollback(
+			static function () use ( $finish, $entry ): void {
+				try {
+					$finish( false );
+				} catch ( \Throwable $error ) {
+					// Keep the original save error and let the other rollback callbacks run.
+					error_log( '[spacepress] TSX page ' . $entry['post'] . ' rolled back but cache cleanup failed: ' . $error::class );
+				}
 			}
 		);
+		$db->afterCommit( static fn () => $finish( true ) );
 		$updated = $wpdb->update(
 			$wpdb->options,
 			array( 'option_value' => maybe_serialize( $entry ) ),

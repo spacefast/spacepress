@@ -262,43 +262,88 @@ eq( 'A successful retry consumes its token', $content_only( $retry )->get_status
 
 $next                      = parse_blocks( $read()['content']['raw'] )[0];
 $next['attrs'][ $heading ] = 'Open on Tuesdays';
-// A plugin can switch blogs while WordPress prepares a save response. The single-site
-// fixture needs a separate options table and object cache for the second blog.
+// Model two blogs with the same app, route and post ID. The single-site harness
+// needs separate tables and a cache that survives switching back to the first blog.
 require_once ABSPATH . WPINC . '/ms-blogs.php';
+require_once ABSPATH . 'wp-admin/includes/schema.php';
 $key                                 = 'sp_journal_tsx_' . hash( 'sha256', $route );
 $other_blog                          = get_option( $key );
 $other_blog['save']                  = wp_generate_uuid4();
 $other_blog['overrides'][ $heading ] = 'Other studio';
-$site->exec( 'CREATE TABLE {prefix}2_options (option_name varchar(191) PRIMARY KEY, option_value longtext, autoload varchar(20))' );
-$site->exec( "INSERT INTO {prefix}2_options (option_name, option_value, autoload) VALUES (?, ?, 'on')", array( $key, maybe_serialize( $other_blog ) ) );
-$visit_blog  = static function () use ( $key, $route, $heading, $original ): void {
+$writer_blog                         = get_current_blog_id();
+$caches                              = array(
+	$writer_blog => $GLOBALS['wp_object_cache'],
+	2            => new WP_Object_Cache(),
+);
+$use_blog                            = static function ( int $blog ) use ( $caches ): void {
 	global $wpdb, $wp_object_cache;
-	$cache = $wp_object_cache;
+	$wp_object_cache = $caches[ $blog ];
+	if ( 2 === $blog ) {
+		$wpdb->options  = $wpdb->base_prefix . '2_options';
+		$wpdb->posts    = $wpdb->base_prefix . '2_posts';
+		$wpdb->postmeta = $wpdb->base_prefix . '2_postmeta';
+	}
+};
+add_action( 'switch_blog', $use_blog, PHP_INT_MIN );
+switch_to_blog( 2 );
+try {
+	foreach ( explode( ';', wp_get_db_schema( 'blog' ) ) as $ddl ) {
+		if ( preg_match( '/CREATE TABLE \w+_2_(options|posts|postmeta) /', $ddl ) ) {
+			$site->exec( $ddl );
+		}
+	}
+	$site->exec( "INSERT INTO {prefix}2_options (option_name, option_value, autoload) VALUES (?, ?, 'on')", array( $key, maybe_serialize( $other_blog ) ) );
+	$site->exec( 'INSERT INTO {prefix}2_posts SELECT * FROM {prefix}posts WHERE ID = ?', array( $id ) );
+	$site->exec( 'INSERT INTO {prefix}2_postmeta SELECT * FROM {prefix}postmeta WHERE post_id = ?', array( $id ) );
+	$site->exec( 'UPDATE {prefix}2_posts SET post_content = ? WHERE ID = ?', array( str_replace( 'Studio hours', 'Other studio', $original->post_content ), $id ) );
+} finally {
+	restore_current_blog();
+}
+$visit_blog  = static function ( string $expected, bool $write = false ) use ( $key, $route, $heading, $original, $id, $site ): void {
 	switch_to_blog( 2 );
 	try {
-		$wp_object_cache = new WP_Object_Cache();
-		$wpdb->options   = $wpdb->base_prefix . '2_options';
 		eq( 'An unopened route stays absent on the second blog', apply_filters( 'pre_cache_alloptions', array() ), array() );
 		$options = wp_load_alloptions();
-		eq( 'A cold cache on the second blog contains its own option', maybe_unserialize( $options[ $key ] )['overrides'][ $heading ], 'Other studio' );
-		eq( 'The second blog reads its own option', get_option( $key )['overrides'][ $heading ], 'Other studio' );
-		eq( 'The second blog renders its own heading', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Other studio' );
+		eq( 'The second blog caches its own option', maybe_unserialize( $options[ $key ] )['overrides'][ $heading ], $expected );
+		eq( 'The second blog reads its own option', get_option( $key )['overrides'][ $heading ], $expected );
+		eq( 'The second blog renders its own heading', EditableTsx::text( $route, $heading, 'Studio hours' ), $expected );
 		eq( 'An identical block on another blog has no open editor revision', parse_blocks( $original->post_content )[0]['attrs']['_rev'] ?? null, null );
+		$stored = $site->scalar( 'SELECT option_value FROM {prefix}2_options WHERE option_name = ?', array( $key ) );
+		eq( 'The second blog stored the expected override', maybe_unserialize( $stored )['overrides'][ $heading ], $expected );
+		$content = $site->scalar( 'SELECT post_content FROM {prefix}2_posts WHERE ID = ?', array( $id ) );
+		eq( 'The second blog stored the expected document', parse_blocks( $content )[0]['attrs'][ $heading ], $expected );
+		$doc = parse_blocks( get_post( $id )->post_content )[0];
+		eq( 'The second blog reads its own private post', $doc['attrs'][ $heading ], $expected );
+		if ( $write ) {
+			$doc['attrs'][ $heading ] = 'Updated studio';
+			$update                   = array(
+				'ID'           => $id,
+				'post_content' => serialize_block( $doc ),
+			);
+			eq( 'WordPress saves a second blog in the same transaction', wp_update_post( wp_slash( $update ), true ), $id );
+			eq( 'The second blog reads its pending post', get_post( $id )->post_content, $update['post_content'] );
+			eq( 'The second blog sees its pending override', get_option( $key )['overrides'][ $heading ], 'Updated studio' );
+			eq( 'The second blog renders its pending override', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Updated studio' );
+			eq( 'Its warm cache still holds the committed heading', maybe_unserialize( wp_cache_get( 'alloptions', 'options' )[ $key ] )['overrides'][ $heading ], $expected );
+		}
 	} finally {
-		$wp_object_cache = $cache;
 		restore_current_blog();
 	}
 };
 $switch_blog = static function () use ( $visit_blog, $route, $heading, $key ): void {
+	if ( 2 === get_current_blog_id() ) {
+		return;
+	}
 	eq( 'The writer renders its pending edit before switching blogs', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Open on Tuesdays' );
-	$visit_blog();
+	$visit_blog( 'Other studio', true );
 	eq( 'The restored blog reads its pending option', get_option( $key )['overrides'][ $heading ], 'Open on Tuesdays' );
 	eq( 'The restored blog still renders the pending edit', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Open on Tuesdays' );
 };
-$after_save  = static function ( string $expected ) use ( $visit_blog, $key, $route, $heading ): void {
+$after_save  = static function ( string $expected, string $other ) use ( $visit_blog, $key, $route, $heading, $writer_blog ): void {
+	eq( 'Cleanup restores the writer without a pending blog switch', array( get_current_blog_id(), ms_is_switched() ), array( $writer_blog, false ) );
 	eq( 'Cache refills no longer inject the previous option', apply_filters( 'pre_cache_alloptions', array() ), array() );
 	eq( 'Option reads no longer substitute the pending edit', apply_filters( "option_{$key}", null, $key ), null );
-	$visit_blog();
+	$visit_blog( $other );
 	eq( 'Returning to the writer renders the committed heading', EditableTsx::text( $route, $heading, 'Studio hours' ), $expected );
 };
 $updates     = did_action( "update_option_{$key}" );
@@ -311,12 +356,22 @@ $fail_response = static function () use ( $visitor ): void {
 	$visitor( 'A cache refill retains the previously committed edit', 'Open on Mondays' );
 	throw new RuntimeException( 'Interrupted before commit' );
 };
+// A cache hook throwing after invalidation must not strand the writer on the
+// second blog or prevent later rollback callbacks from resetting the purge.
+$fail_cleanup = static function ( int $post_id ) use ( $site, $id ): void {
+	if ( $id === $post_id && 2 === get_current_blog_id() && ! $site->connection()->inTransaction() ) {
+		throw new RuntimeException( 'Interrupted after clearing the second post' );
+	}
+};
+add_action( 'clean_post_cache', $fail_cleanup );
 add_filter( 'rest_prepare_sp_tsx_page', $fail_response, 20 );
 $failed = $content_only( $next );
 remove_filter( 'rest_prepare_sp_tsx_page', $fail_response, 20 );
+remove_action( 'clean_post_cache', $fail_cleanup );
 eq( 'The interrupted response rolls back the second edit', $failed->get_status(), 500 );
-eq( 'The option hook ran before rollback', did_action( "update_option_{$key}" ), $updates + 1 );
-$after_save( 'Open on Mondays' );
+check( 'The failed rollback cleanup is logged', str_contains( $site->debugLog(), "TSX page $id rolled back but cache cleanup failed" ) );
+eq( 'The option hook ran before rollback', did_action( "update_option_{$key}" ), $updates + 2 );
+$after_save( 'Open on Mondays', 'Other studio' );
 $visitor( 'The previous edit remains visible after rollback', 'Open on Mondays' );
 
 // A host cache purge runs after commit. Its failure must not make Gutenberg retry a saved edit.
@@ -331,8 +386,9 @@ $committed = $content_only( $next );
 remove_action( "update_option_{$key}", $switch_blog );
 remove_action( 'sp_purge_urls', $fail_purge );
 eq( 'A failed purge does not fail a committed save', $committed->get_status(), 200 );
-eq( 'The option hook ran again before commit', did_action( "update_option_{$key}" ), $updates + 2 );
-$after_save( 'Open on Tuesdays' );
+eq( 'The option hook ran again before commit', did_action( "update_option_{$key}" ), $updates + 4 );
+$after_save( 'Open on Tuesdays', 'Updated studio' );
+remove_action( 'switch_blog', $use_blog, PHP_INT_MIN );
 check( 'The failed purge included the edited route', in_array( '/studio/', $purged, true ), $purged );
 check( 'The post-commit failure is logged', str_contains( $site->debugLog(), "TSX page $id committed but a callback failed" ) );
 eq( 'Gutenberg receives the committed revision', $committed->get_data()['_rev'] ?? null, $read()['_rev'] );

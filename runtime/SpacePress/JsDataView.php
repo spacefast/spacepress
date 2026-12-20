@@ -6,6 +6,7 @@ namespace SpacePress;
 final class JsDataView {
 
 	private const BIG_METHODS = array(
+		'getBigUint64',
 		'getBigInt64',
 	);
 
@@ -71,7 +72,8 @@ final class JsDataView {
 		$at = $this->offset + $index;
 		if ( null === $kind ) {
 			$bits = unpack( $little ? 'P' : 'J', $this->buffer->bytes, $at )[1];
-			return JsBigInt::fromInt( $bits );
+			$value = JsBigInt::fromInt( $bits );
+			return 'getBigUint64' === $name && $bits < 0 ? $value->add( JsBigInt::literal( '18446744073709551616' ) ) : $value;
 		}
 		if ( $write ) {
 			$bytes               = JsTypedArray::encode( $kind, $number );

@@ -1926,6 +1926,7 @@ $deviations[] = array(
 );
 
 $big_view_methods = array(
+	'getBigUint64',
 	'getBigInt64',
 );
 foreach ( $big_view_methods as $method ) {

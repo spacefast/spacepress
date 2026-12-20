@@ -6,10 +6,21 @@
 // real site.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { spLoader } from "../src/index.js";
+import { spLiveLoader, spLoader } from "../src/index.js";
 import { context } from "./context.mjs";
 
 const DESC = { data: { kinds: { notes: { type: "table", key: "notes", route: "/wp/v2/notes", primaryKey: "id", columns: {}, relations: {} } } } };
+
+test("live reads use the current request headers on a reused loader", async () => {
+  const headers = { "accept-language": "en" };
+  const fetch = async (url, init) => Response.json(new URL(url).pathname.endsWith("/v1")
+    ? DESC : { data: [{ id: 1, title: init.headers["accept-language"] }] });
+  const live = spLiveLoader("notes", { site: "https://example.test", headers, fetch, rendered: "never" });
+  assert.equal((await live.loadCollection({ filter: {} })).entries[0].data.title, "en");
+  headers["accept-language"] = "nl";
+  assert.equal((await live.loadEntry({ filter: { id: 1 } })).data.title, "nl");
+});
+
 test("paging keeps every row exactly once and the pages near rows / size, through random writes", async () => {
 for (const seed0 of [1, 2, 3, 4, 5, 6, 7, 8]) {
   let seed = seed0; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);

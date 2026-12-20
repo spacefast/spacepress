@@ -247,21 +247,17 @@ function rowTags(info, row) {
  * @param {import("./index.d.ts").SpacePressLoaderOptions} [options]
  */
 export function spLoader(kind, options = {}) {
-  // One connection per loader: with a custom `fetch`, connect() does not share one, and a new
-  // one would describe the site again. A throw (no SP_URL) is not kept, so the next call retries.
-  let conn;
-  const connected = () => (conn ??= connect(options));
   return {
     name: "@spacepress/astro",
     async createSchema() {
-      const connection = connected();
+      const connection = connect(options);
       const info = await connection.kind(kind);
       const { kinds } = await connection.describe();
       const fields = rowFields(info, kinds, withOf(info, options));
       return { schema: zodRow(fields), types: entryType(fields) };
     },
     async load(context) {
-      const connection = connected();
+      const connection = connect(options);
       const info = await connection.kind(kind);
       if (!info.sp && nonEmpty(options.with)) throw builtinFilter(info);
       if (info.sp && nonEmpty(options.query)) throw new Error("@spacepress/astro: `query` is for WordPress's own kinds; a SpacePress kind takes `where`");
@@ -595,15 +591,12 @@ export function spLiveLoader(kindOrOptions, maybeOptions) {
   const fail = (e) => ({ error: e instanceof Error ? e : new Error(String(e)) });
   // The loader's `with`, plus the filter's own.
   const liveWith = (info, w) => withOf(info, { ...options, with: { ...options.with, ...w } });
-  // See spLoader: one connection per loader, so a custom `fetch` describes the site once.
-  let conn;
-  const connected = () => (conn ??= connect(options));
   return {
     name: "@spacepress/astro/live",
     async loadCollection({ filter }) {
       try {
         const { kind, rest } = pick(filter);
-        const connection = connected();
+        const connection = connect(options);
         const info = await connection.kind(kind);
         const { where, with: w, rendered, query: core, ...list } = rest;
         if (!info.sp && (nonEmpty(w) || nonEmpty(options.with) || list.orderBy !== undefined)) throw builtinFilter(info);
@@ -622,7 +615,7 @@ export function spLiveLoader(kindOrOptions, maybeOptions) {
     async loadEntry({ filter }) {
       try {
         const { kind, rest } = pick(filter);
-        const connection = connected();
+        const connection = connect(options);
         const info = await connection.kind(kind);
         const { id, where, with: w, ...fields } = rest;
         const match = and(where, fields);

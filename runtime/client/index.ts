@@ -1178,8 +1178,12 @@ export function createClient(options: ClientOptions = {}): Client {
     async handleCallback() {
       const { sessionStorage, location } = browser();
       const params = new URLSearchParams(location?.search ?? "");
-      // No usable sign-in in progress: the state check below refuses it.
-      const pkce = parseObject(sessionStorage?.getItem(PKCE_KEY)) ?? {};
+      let pkce: Json = {};
+      try {
+        pkce = parseObject(sessionStorage?.getItem(PKCE_KEY)) ?? {};
+      } catch {
+        // A blocked storage read leaves no sign-in state to verify.
+      }
       const state = params.get("state");
       if (typeof pkce.state !== "string" || typeof pkce.verifier !== "string" || state !== pkce.state) {
         throw authError(400, "invalid_state", "This sign-in response does not match a sign-in started here");

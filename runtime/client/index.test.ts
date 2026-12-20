@@ -788,6 +788,18 @@ test("signIn redirects to <issuer>/authorize with PKCE S256, state and nonce kep
   }
 });
 
+test("handleCallback reports invalid_state when the browser blocks storage", async () => {
+  const browser = stubBrowser("?state=lost&code=unused");
+  try {
+    globalThis.sessionStorage.getItem = () => { throw new DOMException("Storage blocked", "SecurityError"); };
+    const client = mod.createClient({ url: origin });
+    await assert.rejects(client.auth.handleCallback(), (e: unknown) =>
+      e instanceof mod.SpacePressError && e.status === 400 && e.code === "invalid_state");
+  } finally {
+    browser.restore();
+  }
+});
+
 test("handleCallback refuses a foreign state, exchanges the code with the verifier, and signOut revokes then logs out", async () => {
   const issuer = `${origin}/identity`;
   const auth = { issuer, clientId: "app_blog", redirectUri: "https://blog.test/callback", storage: "session" };

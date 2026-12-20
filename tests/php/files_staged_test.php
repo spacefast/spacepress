@@ -1088,6 +1088,25 @@ eq(
 );
 
 delete_option( 'sp_test_space_quota' );
+update_option( 'sp_test_bucket_quota_decks', '__none__' );
+
+// The newest live version owns the key, even when it belongs to a different author.
+$replacement = Files::commitStaged( 'decks', stage_temp( 'new version' ), 'new.txt', hash( 'sha256', 'new version' ), $bob_viewer, key: 'slides/q1.txt' );
+problem( 'the previous owner cannot read the replacement by key', static fn () => Files::getByKey( 'decks', 'slides/q1.txt', $alice_viewer ), 403, 'forbidden' );
+eq( 'listing does not resurrect an older version for the previous owner', Files::listByPrefix( 'decks', 'slides/q1.txt', $alice_viewer ), array() );
+eq( 'listing returns the current version for its owner', array_column( Files::listByPrefix( 'decks', 'slides/q1.txt', $bob_viewer ), 'id' ), array( $replacement->data['id'] ) );
+
+// A receipt-only retry cannot replay a signed URL, or vice versa.
+foreach ( array( false, true ) as $only ) {
+	$mode_key = $only ? 'receipt-only' : 'full-response';
+	$path     = stage_temp( 'response mode' );
+	$commit   = static fn ( bool $mode ) => Files::commitStaged( 'shared', $path, 'mode.txt', hash( 'sha256', 'response mode' ), $alice_viewer, idempotency_key: $mode_key, receipt_only: $mode );
+	$first    = $commit( $only );
+	eq( "signed URL presence for $mode_key", isset( $first->data['url'] ), ! $only );
+	eq( "same-mode retry replays $mode_key", $commit( $only )->data, $first->data );
+	problem( "changing the response mode rejects $mode_key replay", static fn () => $commit( ! $only ), 409, 'idempotency_mismatch' );
+}
+
 delete_option( 'sp_test_bucket_quota_decks' );
 
 finish( 'files_staged' );

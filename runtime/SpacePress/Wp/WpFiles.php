@@ -325,10 +325,6 @@ final class WpFiles implements IndexedFileStorage {
 			$sql     .= ' AND CAST(f.bucket AS BINARY) = CAST(? AS BINARY)';
 			$params[] = $bucket;
 		}
-		if ( null !== $owner_id ) {
-			$sql     .= ' AND f.ownerId = ?';
-			$params[] = $owner_id;
-		}
 		if ( '' !== $prefix ) {
 			$sql     .= ' AND s.object_key LIKE ?';
 			$params[] = addcslashes( $prefix, '\\_%' ) . '%';
@@ -348,8 +344,12 @@ final class WpFiles implements IndexedFileStorage {
 			if ( '' !== $prefix && ! str_starts_with( $object_key, $prefix ) ) {
 				continue;
 			}
+			// Match findByKey: an inaccessible replacement still supersedes the older version.
 			$seen[ $object_key ] = true;
-			$out[]               = Files::normalizeRow( $r ) + array( 'retired' => (bool) $r['retired'] );
+			if ( null !== $owner_id && (int) $r['ownerId'] !== $owner_id ) {
+				continue;
+			}
+			$out[] = Files::normalizeRow( $r ) + array( 'retired' => (bool) $r['retired'] );
 			if ( count( $out ) >= $limit ) {
 				break;
 			}

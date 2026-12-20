@@ -318,6 +318,10 @@ final class Files {
 					$receipt_hash = hash( 'sha256', (string) json_encode( $descriptor, JSON_THROW_ON_ERROR ) );
 				}
 
+				// Keep legacy receipt-only fingerprints. A full response also contains a signed URL.
+				if ( ! $receipt_only ) {
+					$receipt_hash = hash( 'sha256', 'files:full:' . $receipt_hash );
+				}
 				return Receipts::aroundHash(
 					$receipt_scope,
 					$idempotency_key,

@@ -135,13 +135,16 @@ function sp_admin_get_boot_context( $widgets = null ) {
 				// `?return=<relative-path>`: same-tab return link back to the live page.
 				'return_path'              => sp_admin_return_path_request(),
 				'inplace'                  => sp_admin_inplace_request(),
+				'editorTarget'             => null,
 			)
 		)
 	);
 	// A host can keep the admin embedded across redirects that drop the query.
 	// Use the same values for the first paint and the client router.
-	$context['embed'] = true === ( $context['embed'] ?? false );
-	$context['theme'] = in_array( $context['theme'] ?? null, array( 'light', 'dark' ), true ) ? $context['theme'] : null;
+	$context['embed']        = true === ( $context['embed'] ?? false );
+	$context['theme']        = in_array( $context['theme'] ?? null, array( 'light', 'dark' ), true ) ? $context['theme'] : null;
+	$context['editorTarget'] = sp_admin_sanitize_editor_target( $context['editorTarget'] ?? $context['editor_target'] ?? null );
+	unset( $context['editor_target'] );
 	return $context;
 }
 

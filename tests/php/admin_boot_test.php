@@ -247,4 +247,63 @@ eq( 'an administrator can also replace the role-restricted image groups', rest_d
 $site->actAs( null );
 eq( 'the signed-out viewer cannot load the canvas', rest_do_request( $canvas )->get_status(), 401 );
 
+// Editor target banner sanitization and boot-context filter normalization.
+eq( 'unknown editor target kinds are dropped', sp_admin_sanitize_editor_target( 'staging' ), null );
+eq(
+	'string shorthand normalizes preview target with default label and detail',
+	sp_admin_sanitize_editor_target( 'preview' ),
+	array(
+		'kind'   => 'preview',
+		'label'  => 'Editing Preview',
+		'detail' => 'Changes stay in this preview.',
+	)
+);
+eq(
+	'array target normalizes custom label and allows explicit null detail',
+	sp_admin_sanitize_editor_target(
+		array(
+			'kind'   => 'PREVIEW',
+			'label'  => "  Editing Preview\tv12 ",
+			'detail' => null,
+		)
+	),
+	array(
+		'kind'   => 'preview',
+		'label'  => 'Editing Preview v12',
+		'detail' => null,
+	)
+);
+eq(
+	'live target omits detail by default',
+	sp_admin_sanitize_editor_target( array( 'kind' => 'live', 'label' => 'Editing Live v4' ) ),
+	array(
+		'kind'   => 'live',
+		'label'  => 'Editing Live v4',
+		'detail' => null,
+	)
+);
+$editor_target_filter = static function ( array $context ): array {
+	$context['editor_target'] = array(
+		'kind'   => 'draft',
+		'label'  => 'Editing Draft v9',
+		'detail' => 'Changes stay in draft v9.',
+	);
+	return $context;
+};
+add_filter( 'sp_admin_boot_context', $editor_target_filter );
+$boot_with_target = sp_admin_get_boot_context();
+remove_filter( 'sp_admin_boot_context', $editor_target_filter );
+eq(
+	'sp_admin_get_boot_context normalizes editor_target into canonical editorTarget',
+	array( $boot_with_target['editorTarget'] ?? null, array_key_exists( 'editor_target', $boot_with_target ) ),
+	array(
+		array(
+			'kind'   => 'draft',
+			'label'  => 'Editing Draft v9',
+			'detail' => 'Changes stay in draft v9.',
+		),
+		false,
+	)
+);
+
 finish( 'admin_boot' );

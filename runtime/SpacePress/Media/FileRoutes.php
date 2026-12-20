@@ -41,7 +41,9 @@ final class FileRoutes {
 				throw HttpError::invalidInput( 'The upload failed (error ' . $err . ')', '/file' );
 			}
 
-			return array( 201, Files::upload( $bucket, (string) $file['tmp_name'], (string) ( $file['name'] ?? 'file' ), $viewer ) );
+			$key = is_string( $form['key'] ?? null ) && '' !== $form['key'] ? $form['key'] : null;
+
+			return array( 201, Files::upload( $bucket, (string) $file['tmp_name'], (string) ( $file['name'] ?? 'file' ), $viewer, key: $key ) );
 		}
 		if ( 3 === $n && 'upload' === $segments[2] ) {
 			App::allow( $method, array( 'POST', 'PUT' ) );

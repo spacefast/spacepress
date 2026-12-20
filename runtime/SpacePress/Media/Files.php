@@ -7,6 +7,7 @@ namespace SpacePress\Media;
 use SpacePress\Access;
 use SpacePress\Extensions;
 use SpacePress\HttpError;
+use SpacePress\Jobs\Receipts;
 use SpacePress\Js;
 use SpacePress\Response;
 use SpacePress\Schema;
@@ -43,7 +44,9 @@ final class Files {
 		\SpacePress\SystemTables::register(
 			'__sp_file_state',
 			array(
-				'CREATE TABLE IF NOT EXISTS `{prefix}sp__file_state` (`id` BIGINT UNSIGNED NOT NULL, `sha256` CHAR(64) NULL, `retired` TINYINT NOT NULL DEFAULT 0, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
+				'CREATE TABLE IF NOT EXISTS `{prefix}sp__file_state` (`id` BIGINT UNSIGNED NOT NULL, `sha256` CHAR(64) NULL, `retired` TINYINT NOT NULL DEFAULT 0, `object_key` VARCHAR(512) NULL, PRIMARY KEY (`id`), KEY `object_key` (`object_key`(191))) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
+				'ALTER TABLE `{prefix}sp__file_state` ADD COLUMN `object_key` VARCHAR(512) NULL',
+				'ALTER TABLE `{prefix}sp__file_state` ADD KEY `object_key` (`object_key`(191))',
 			)
 		);
 		// `file({ bucket })` columns: existence + bucket on write, populate with `with`, null on delete.
@@ -124,10 +127,11 @@ final class Files {
 	}
 
 	/** A signed PUT gets only an upload receipt, never the download grant of an ordinary upload. */
-	public static function upload( string $name, string $tmpPath, string $filename, ?Viewer $viewer, ?string $expected_sha256 = null, bool $receipt_only = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Existing parameter.
+	public static function upload( string $name, string $tmpPath, string $filename, ?Viewer $viewer, ?string $expected_sha256 = null, bool $receipt_only = false, ?string $key = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Existing parameter.
 		$bucket = self::bucket( $name );
 		self::require( $bucket, $name, 'create', $viewer, null );
-		$storage = self::upload_storage();
+		$normalized_key = null !== $key ? self::key( $key ) : null;
+		$storage        = self::upload_storage();
 		if ( ! is_file( $tmpPath ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			throw HttpError::invalidInput( 'No file was uploaded', '/file' );
 		}
@@ -135,6 +139,7 @@ final class Files {
 		if ( $size > (int) $bucket['maxBytes'] ) {
 			throw new HttpError( 413, 'payload_too_large', "Files in $name are limited to {$bucket['maxBytes']} bytes" );
 		}
+		self::checkQuota( $bucket, $name, $size, $storage );
 		$mime = ( new \finfo( FILEINFO_MIME_TYPE ) )->file( $tmpPath ) ?: 'application/octet-stream'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase, Universal.Operators.DisallowShortTernary.Found -- Preserve the existing PHP variable name. Keep the existing falsey fallback.
 		if ( ! self::accepts( $bucket['accept'], $mime ) ) {
 			throw HttpError::invalidInput( "$name accepts " . implode( ', ', $bucket['accept'] ) . "; this file is $mime", '/file' );
@@ -146,20 +151,145 @@ final class Files {
 		if ( null !== $expected_sha256 && ! hash_equals( $expected_sha256, $digest ) ) {
 			throw new HttpError( 422, 'file_digest_mismatch', 'The uploaded file does not match the expected SHA-256', '/file' );
 		}
-		$row = array(
+		$resolved_name = '' === trim( $filename ) && null !== $normalized_key ? $normalized_key : $filename;
+		$row           = array(
 			'bucket'    => $name,
-			'filename'  => self::filename( $filename ),
+			'filename'  => self::filename( $resolved_name ),
 			'mime'      => $mime,
 			'size'      => $size,
 			'path'      => $name . '/' . wp_generate_uuid4(),
 			'sha256'    => $digest,
+			'key'       => $normalized_key,
 			'ownerId'   => isset( db()->actor()['id'] ) ? (int) db()->actor()['id'] : null,
 			'createdAt' => Js::iso( Js::now() ),
 		);
 		$storage->store( $tmpPath, $row ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Existing parameter.
 		$row['id'] = $storage->insert( $row );
 
-		return $receipt_only ? array_intersect_key( $row, array_flip( array( 'id', 'bucket', 'filename', 'mime', 'size', 'sha256' ) ) ) : self::present( $row );
+		if ( $receipt_only ) {
+			$receipt = array_intersect_key( $row, array_flip( array( 'id', 'bucket', 'filename', 'mime', 'size', 'sha256' ) ) );
+			if ( null !== $normalized_key ) {
+				$receipt['key'] = $normalized_key;
+			}
+			return $receipt;
+		}
+		return self::present( $row );
+	}
+
+	/**
+	 * Commit an already-streamed local temporary file through SpacePress's access-rule,
+	 * quota, MIME, SHA-256, storage, and idempotency-receipt pipeline without buffering
+	 * file bytes in memory.
+	 *
+	 * Runs under the supplied projected principal (`$viewer`) without mutating WordPress's
+	 * global current-user session. When `$idempotency_key` is provided, wraps the commit
+	 * inside `Receipts::around()` so replays return the stored 201 JSON response even after
+	 * the temporary file has been consumed.
+	 */
+	public static function commitStaged( // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match runtime camelCase helpers (readBytes, getOrNull).
+		string $name,
+		string $tmp_path,
+		string $filename,
+		string $sha256,
+		?Viewer $viewer,
+		?string $key = null,
+		?string $idempotency_key = null,
+		?int $expected_size = null,
+		bool $receipt_only = true,
+		string $receipt_scope = 'files:staged',
+		?string $fingerprint_sha256 = null
+	): Response {
+		$bucket = self::bucket( $name );
+		if ( 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $sha256 ) ) {
+			throw HttpError::invalidInput( 'Expected a lowercase SHA-256 digest', '/sha256' );
+		}
+		if ( null !== $fingerprint_sha256 && 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $fingerprint_sha256 ) ) {
+			throw HttpError::invalidInput( 'Expected a lowercase SHA-256 digest', '/sha256' );
+		}
+		$normalized_key = null !== $key ? self::key( $key ) : null;
+		$resolved_name  = '' === trim( $filename ) && null !== $normalized_key ? $normalized_key : $filename;
+		$safe_filename  = self::filename( $resolved_name );
+		if ( null !== $expected_size && $expected_size < 0 ) {
+			throw HttpError::invalidInput( 'Expected a non-negative byte count', '/size' );
+		}
+
+		$previous = db()->actor();
+		db()->setActor( $viewer?->user );
+		try {
+			// Recheck create access before reading any receipt so revoked permissions block replays too.
+			self::require( $bucket, $name, 'create', $viewer, null );
+			$commit = static function () use ( $name, $tmp_path, $safe_filename, $sha256, $fingerprint_sha256, $viewer, $normalized_key, $expected_size, $receipt_only ): Response {
+				if ( null !== $fingerprint_sha256 && ! hash_equals( $sha256, $fingerprint_sha256 ) ) {
+					throw new HttpError( 422, 'file_digest_mismatch', 'The uploaded file does not match the expected SHA-256', '/file' );
+				}
+				if ( ! is_file( $tmp_path ) ) {
+					throw HttpError::invalidInput( 'No file was uploaded', '/file' );
+				}
+				if ( null !== $expected_size && (int) filesize( $tmp_path ) !== $expected_size ) {
+					throw HttpError::invalidInput( 'The staged file length does not match the expected byte count', '/size' );
+				}
+				return Response::json(
+					self::upload( $name, $tmp_path, $safe_filename, $viewer, $sha256, receipt_only: $receipt_only, key: $normalized_key ),
+					201
+				);
+			};
+
+			if ( null !== $idempotency_key ) {
+				$fingerprint = (string) json_encode(
+					array(
+						'bucket'   => $name,
+						'filename' => $safe_filename,
+						'key'      => $normalized_key,
+						'size'     => $expected_size,
+						'sha256'   => $fingerprint_sha256 ?? $sha256,
+					),
+					JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+				);
+				return Receipts::around(
+					$receipt_scope,
+					array(),
+					$fingerprint,
+					array( 'idempotency-key' => $idempotency_key ),
+					$viewer,
+					$commit
+				)->withHeaders( array( 'Cache-Control' => 'private, no-store' ) );
+			}
+
+			return db()->transaction( $commit )->withHeaders( array( 'Cache-Control' => 'private, no-store' ) );
+		} finally {
+			db()->setActor( $previous );
+		}
+	}
+
+	/**
+	 * Enforce optional bucket-level (`$bucket['quotaBytes']` / `sp_files_bucket_quota_bytes`)
+	 * and space-level (`sp_files_space_quota_bytes`) byte quotas before storing `$incoming_bytes`.
+	 */
+	public static function checkQuota( array $bucket, string $name, int $incoming_bytes, ?FileStorage $storage = null ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match runtime camelCase helpers.
+		$bucket_quota = isset( $bucket['quotaBytes'] ) && is_int( $bucket['quotaBytes'] ) ? $bucket['quotaBytes'] : null;
+		$space_quota  = null;
+		if ( function_exists( 'apply_filters' ) ) {
+			$filtered_bucket = apply_filters( 'sp_files_bucket_quota_bytes', $bucket_quota, $name, $bucket );
+			$bucket_quota    = is_int( $filtered_bucket ) ? $filtered_bucket : null;
+			$filtered_space  = apply_filters( 'sp_files_space_quota_bytes', null, $name, $bucket );
+			$space_quota     = is_int( $filtered_space ) ? $filtered_space : null;
+		}
+		if ( ( null === $bucket_quota || $bucket_quota < 0 ) && ( null === $space_quota || $space_quota < 0 ) ) {
+			return;
+		}
+		$storage ??= self::storage();
+		if ( null !== $bucket_quota && $bucket_quota >= 0 ) {
+			$used = $storage->usedBytes( $name );
+			if ( $incoming_bytes > $bucket_quota || $used > ( $bucket_quota - $incoming_bytes ) ) {
+				throw new HttpError( 413, 'quota_exceeded', "Bucket $name quota of $bucket_quota bytes exceeded", '/size' );
+			}
+		}
+		if ( null !== $space_quota && $space_quota >= 0 ) {
+			$used = $storage->usedBytes( null );
+			if ( $incoming_bytes > $space_quota || $used > ( $space_quota - $incoming_bytes ) ) {
+				throw new HttpError( 413, 'quota_exceeded', "Space file quota of $space_quota bytes exceeded", '/size' );
+			}
+		}
 	}
 
 	/** Readable row with a fresh signed url, or a 404 for a missing row / wrong bucket. */
@@ -169,6 +299,50 @@ final class Files {
 		self::require( $bucket, $name, 'read', $viewer, $row );
 
 		return self::present( $row );
+	}
+
+	/** Latest non-retired row for a hierarchical bucket key, with read-rule enforcement and signed url. */
+	public static function getByKey( string $name, string $key, ?Viewer $viewer ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match runtime camelCase helpers.
+		$bucket     = self::bucket( $name );
+		$normalized = self::key( $key );
+		$row        = self::storage()->findByKey( $name, $normalized );
+		if ( null === $row || $row['bucket'] !== $name ) {
+			throw HttpError::notFound( "No file '$normalized' in $name" );
+		}
+		self::require( $bucket, $name, 'read', $viewer, $row );
+
+		return self::present( $row );
+	}
+
+	/**
+	 * List latest non-retired keyed rows in `$name` matching `$prefix`, filtered by bucket read rules.
+	 *
+	 * @return list<array<string, mixed>>
+	 */
+	public static function listByPrefix( string $name, string $prefix = '', ?Viewer $viewer = null, int $limit = 100 ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match runtime camelCase helpers.
+		$bucket     = self::bucket( $name );
+		$normalized = self::keyPrefix( $prefix );
+		$owner_id   = null;
+		if ( null !== $viewer ) {
+			$rule = $bucket['access']['read'] ?? self::RULES['read'];
+			if ( true === ( $rule['owner'] ?? false ) ) {
+				if ( null === $viewer->user ) {
+					throw Access::deny( null, "read files in $name" );
+				}
+				$owner_id = (int) $viewer->user['id'];
+			} else {
+				self::require( $bucket, $name, 'read', $viewer, null );
+			}
+		}
+		$rows = self::storage()->listByPrefix( $name, $normalized, $limit, $owner_id );
+		$out  = array();
+		foreach ( $rows as $row ) {
+			if ( self::allowed( $bucket, 'read', $viewer, $row ) ) {
+				$out[] = self::present( $row );
+			}
+		}
+
+		return $out;
 	}
 
 	/** Maximum file size read into memory by trusted server handlers (`readText` / `readBase64`). */
@@ -307,7 +481,7 @@ final class Files {
 			)
 		);
 
-		return array(
+		$presented = array(
 			'id'        => $row['id'],
 			'bucket'    => $row['bucket'],
 			'filename'  => $row['filename'],
@@ -318,6 +492,11 @@ final class Files {
 			'createdAt' => $row['createdAt'],
 			'url'       => self::storage()->apiUrl( $route ) . ( str_contains( self::storage()->apiUrl( $route ), '?' ) ? '&' : '?' ) . $query,
 		);
+		if ( isset( $row['key'] ) && '' !== (string) $row['key'] ) {
+			$presented['key'] = (string) $row['key'];
+		}
+
+		return $presented;
 	}
 
 	/** An immutable attachment must never depend on an access callback or a signed grant. */
@@ -433,8 +612,55 @@ final class Files {
 		return '' === $name ? 'file' : mb_substr( $name, 0, 200, 'UTF-8' );
 	}
 
+	/**
+	 * Validate and normalize a hierarchical bucket key (e.g. `avatars/u1.png`).
+	 * Accepts an optional single leading slash and rejects empty segments, trailing slashes,
+	 * backslashes, control characters, `.` / `..` / `.blobs` segments, and keys over 512 bytes.
+	 */
+	public static function key( string $raw ): string {
+		if ( 1 === preg_match( '/[\\\\\x00-\x1F\x7F]/', $raw ) || str_contains( $raw, '//' ) ) {
+			throw HttpError::invalidInput( 'Invalid file key path', '/key' );
+		}
+		$value = str_starts_with( $raw, '/' ) ? substr( $raw, 1 ) : $raw;
+		if ( '' === $value || str_ends_with( $value, '/' ) || strlen( $value ) > 512 ) {
+			throw HttpError::invalidInput( 'File key must be 1 to 512 bytes with no trailing slash', '/key' );
+		}
+		$segments = explode( '/', $value );
+		foreach ( $segments as $segment ) {
+			if (
+				'' === $segment
+				|| trim( $segment ) !== $segment
+				|| '.' === $segment
+				|| '..' === $segment
+				|| '.blobs' === $segment
+				|| mb_strlen( $segment, 'UTF-8' ) > 200
+			) {
+				throw HttpError::invalidInput( 'Invalid file key segment', '/key' );
+			}
+		}
+
+		return implode( '/', $segments );
+	}
+
+	/** Validate and normalize a hierarchical bucket key prefix for prefix listings. */
+	public static function keyPrefix( string $raw ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match runtime camelCase helpers.
+		if ( '' === $raw || '/' === $raw ) {
+			return '';
+		}
+		$trailing = str_ends_with( $raw, '/' );
+		$trimmed  = $trailing ? substr( $raw, 0, -1 ) : $raw;
+		if ( '' === $trimmed || str_ends_with( $trimmed, '/' ) ) {
+			throw HttpError::invalidInput( 'Invalid file key prefix', '/prefix' );
+		}
+		$normalized = self::key( $trimmed );
+
+		return $trailing ? $normalized . '/' : $normalized;
+	}
+
 	/** Rows as stored → typed. */
 	public static function normalizeRow( array $r ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$object_key = $r['object_key'] ?? $r['key'] ?? null;
+
 		return array(
 			'id'        => (int) $r['id'],
 			'bucket'    => (string) $r['bucket'],
@@ -443,6 +669,7 @@ final class Files {
 			'size'      => (int) $r['size'],
 			'path'      => (string) $r['path'],
 			'sha256'    => $r['sha256'] ?? null,
+			'key'       => is_string( $object_key ) && '' !== $object_key ? $object_key : null,
 			'ownerId'   => null === $r['ownerId'] ? null : (int) $r['ownerId'],
 			'createdAt' => (string) $r['createdAt'],
 		);

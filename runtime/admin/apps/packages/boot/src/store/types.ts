@@ -306,6 +306,22 @@ export interface PageEditing {
 	history: boolean;
 }
 
+export type EditorTargetKind = 'preview' | 'draft' | 'live';
+
+export interface EditorTarget {
+	kind: EditorTargetKind;
+	label: string;
+	detail?: string | null;
+}
+
+export type EditorTargetInput =
+	| EditorTargetKind
+	| {
+			kind: EditorTargetKind;
+			label?: string;
+			detail?: string | null;
+	  };
+
 export interface DashboardContext {
 	inplace?: PageEditing | null;
 	dashboard_widget_types?: RegisteredDashboardWidgetType[];
@@ -320,6 +336,10 @@ export interface DashboardContext {
 	embed?: boolean;
 	/** `?theme=light|dark` on an embedded page. */
 	theme?: 'light' | 'dark' | null;
+	/** Explicit target banner showing whether edits save to preview, draft, or live. */
+	editorTarget?: EditorTargetInput | null;
+	/** Snake-case alias normalized alongside `editorTarget`. */
+	editor_target?: EditorTargetInput | null;
 	logout_url: string;
 	overrideRoute?: string;
 	partner: { slug: string; dashboard_url: string; dashboard_name: string };

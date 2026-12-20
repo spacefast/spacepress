@@ -21,6 +21,9 @@ export type {
 	DeclarativeWidgetField,
 	DeclarativeWidgetMetric,
 	CustomDashboardDefinition,
+	EditorTarget,
+	EditorTargetInput,
+	EditorTargetKind,
 	EntityDependency,
 	RegisteredModal,
 } from './store/types';
@@ -28,3 +31,5 @@ import './view-transitions.scss';
 
 export { siteConfig } from './site';
 export { isEmbedded } from './embed';
+export { parseEditorTarget, resolveEditorTarget } from './editor-target';
+export { EditorTargetBanner } from './components/editor-target-banner';

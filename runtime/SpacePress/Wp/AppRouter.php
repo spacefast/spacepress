@@ -1670,7 +1670,46 @@ final class AppRouter {
 	 */
 	private function failed( array $route, \Throwable $error, Viewer $viewer, array $params = array() ): never {
 		$this->cacheControl = \SpacePress\Render\Cache::PRIVATE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		error_log( 'SpacePress page ' . ( $route['id'] ?? '?' ) . ' failed: ' . $error::class . ': ' . $error->getMessage() );
+		$route_id           = is_string( $route['id'] ?? null ) && '' !== $route['id'] ? $route['id'] : '?';
+		$message            = 'SpacePress page ' . $route_id . ' failed: ' . $error::class . ': ' . $error->getMessage();
+		error_log( $message );
+		if ( function_exists( 'do_action' ) ) {
+			try {
+				/**
+				 * Fires when rendering a SpacePress page throws an uncaught error, before the 500 response is sent.
+				 *
+				 * @param array{
+				 *     route: array<string, mixed>,
+				 *     routeId: string,
+				 *     pattern: ?string,
+				 *     path: string,
+				 *     uri: string,
+				 *     method: string,
+				 *     params: array<string, string|list<string>>,
+				 *     viewer: Viewer,
+				 *     error: \Throwable,
+				 *     message: string,
+				 * } $context
+				 */
+				do_action(
+					'sp_page_failed',
+					array(
+						'route'   => $route,
+						'routeId' => $route_id,
+						'pattern' => is_string( $route['pattern'] ?? null ) ? $route['pattern'] : null,
+						'path'    => self::requestPath(),
+						'uri'     => (string) ( $_SERVER['REQUEST_URI'] ?? '/' ),
+						'method'  => strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ),
+						'params'  => $params,
+						'viewer'  => $viewer,
+						'error'   => $error,
+						'message' => $message,
+					)
+				);
+			} catch ( \Throwable $hook_error ) {
+				error_log( 'SpacePress sp_page_failed hook failed: ' . $hook_error->getMessage() );
+			}
+		}
 		$file = $this->file( $route['error'] ?? null );
 		if ( null !== $file ) {
 			$layouts  = $this->layouts( $route );

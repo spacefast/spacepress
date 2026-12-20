@@ -54,6 +54,9 @@ import UnsavedChangesWarning from '../unsaved-changes-warning';
 import { findClosestMenuItem } from '../sidebar/path-matching';
 import NavigationProgressBar from '../navigation-progress-bar';
 import { announceRoute, announceTitle, isEmbedded } from '../../embed';
+import { parseEditorTarget, resolveEditorTarget } from '../../editor-target';
+import type { EditorTargetInput } from '../../store/types';
+import EditorTargetBanner from '../editor-target-banner';
 const AIAgent = lazy(() => import('@spacepress-admin/ai-agent'));
 const Canvas = lazy( () => import('../canvas') );
 import UnsavedChangesModal from '../unsaved-changes-modal';
@@ -164,8 +167,25 @@ function useDocumentTitleManager( currentRouteId: string ) {
 	}, [ leafTitle ] );
 }
 
-function Root() {
-	const agentEnabled = useSelect(select => select(rootStore).getDashboardContext().ai_agent_enabled === true, []);
+function Root( {
+	editorTarget: editorTargetProp,
+}: {
+	editorTarget?: EditorTargetInput | null;
+} = {} ) {
+	const { agentEnabled, bootEditorTarget } = useSelect( ( select ) => {
+		const context = select( rootStore ).getDashboardContext();
+		return {
+			agentEnabled: context.ai_agent_enabled === true,
+			bootEditorTarget: context.editorTarget ?? context.editor_target,
+		};
+	}, [] );
+	const activeEditorTarget = useMemo(
+		() =>
+			editorTargetProp !== undefined
+				? parseEditorTarget( editorTargetProp )
+				: resolveEditorTarget( { editorTarget: bootEditorTarget } ),
+		[ editorTargetProp, bootEditorTarget ]
+	);
 	const { themeColorSettings } = useColorPreference();
 	const isMobileViewport = useViewportMatch( 'medium', '<' );
 	const [ isMobileSidebarOpen, setIsMobileSidebarOpen ] = useState( false );
@@ -286,6 +306,7 @@ function Root() {
 								navigateRegionsProps.className,
 								{
 									'is-embedded': embedded,
+									'has-editor-target': Boolean( activeEditorTarget ),
 									'has-full-canvas':
 										canvas && ! canvas.isPreview,
 									'is-canvas-compact':
@@ -395,6 +416,7 @@ function Root() {
 									</ThemeProvider>
 								) }
 							</div>
+							<EditorTargetBanner target={ activeEditorTarget } />
 						</div>
 						{ /* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access */ }
 					</ThemeProvider>

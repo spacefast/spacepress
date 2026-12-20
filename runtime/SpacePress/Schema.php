@@ -549,7 +549,7 @@ final class Schema {
 					static fn ( array $b ): array => array(
 						'accept'   => $b['accept'],
 						'maxBytes' => $b['maxBytes'],
-					),
+					) + ( isset( $b['quotaBytes'] ) ? array( 'quotaBytes' => $b['quotaBytes'] ) : array() ),
 					$this->files()
 				),
 				'auth'        => array_intersect_key(

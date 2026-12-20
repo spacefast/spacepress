@@ -1,0 +1,40 @@
+.spacepress-admin-editor-target {
+	position: relative;
+	z-index: 6;
+	flex-shrink: 0;
+	height: var( --sp-admin-editor-target-height, 28px );
+	padding: 0 12px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	background: #23282d;
+	color: #fff;
+	font-size: 12px;
+	line-height: 1.2;
+	box-sizing: border-box;
+
+	&.is-preview {
+		background: #164b74;
+	}
+
+	&.is-draft {
+		background: #78350f;
+	}
+}
+
+.spacepress-admin-editor-target__label {
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.spacepress-admin-editor-target__detail {
+	opacity: 0.92;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+
+	@media ( max-width: 420px ) {
+		display: none;
+	}
+}

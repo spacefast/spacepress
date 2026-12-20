@@ -314,3 +314,43 @@
 		}
 	}
 }
+
+// Native editor-target banner (preview / draft / live): reserve its height inside the shell
+// so full-screen canvases and mobile surfaces never hide behind it.
+.spacepress-admin-layout.has-editor-target {
+	--sp-admin-editor-target-height: 28px;
+
+	.spacepress-admin-layout__content {
+		height: auto;
+		min-height: 0;
+		flex: 1 1 0;
+	}
+
+	.spacepress-admin-layout__canvas.is-full-canvas,
+	.spacepress-admin-layout__sidebar.is-mobile,
+	.spacepress-admin-layout__sidebar-backdrop {
+		bottom: var( --sp-admin-editor-target-height );
+	}
+
+	&.has-full-canvas .spacepress-admin-layout__sidebar-region {
+		height: calc( 100vh - var( --sp-admin-editor-target-height ) );
+	}
+
+	.spacepress-admin-layout__surface {
+		bottom: var( --sp-admin-editor-target-height );
+		height: calc( 100vh - var( --sp-admin-editor-target-height ) );
+
+		@include mixins.break-medium {
+			bottom: auto;
+			height: auto;
+		}
+	}
+
+	.spacepress-admin-layout__canvas-container {
+		bottom: var( --sp-admin-editor-target-height );
+
+		@include mixins.break-medium {
+			bottom: auto;
+		}
+	}
+}

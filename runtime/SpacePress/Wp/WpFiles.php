@@ -275,7 +275,10 @@ final class WpFiles implements FileStorage {
 		);
 
 		$id = $this->db->insertId();
-		$this->db->run( 'INSERT INTO `' . $this->state_table() . '` (`id`, `sha256`) VALUES (?, ?)', array( $id, $row['sha256'] ) );
+		$this->db->run(
+			'INSERT INTO `' . $this->state_table() . '` (`id`, `sha256`, `object_key`) VALUES (?, ?, ?)',
+			array( $id, $row['sha256'], $row['key'] ?? null )
+		);
 
 		return $id;
 	}
@@ -288,12 +291,69 @@ final class WpFiles implements FileStorage {
 		$out = array();
 		// Rows belong to one app: another app on the same site (or a replaced one) never resolves them.
 		$visible = $including_retired ? '' : ' AND (s.retired = 0 OR s.retired IS NULL)';
-		$sql     = 'SELECT f.*, s.sha256, s.retired FROM `' . $this->table() . '` f LEFT JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.id IN (' . implode( ', ', array_fill( 0, count( $ids ), '?' ) ) . ')' . $visible;
+		$sql     = 'SELECT f.*, s.sha256, s.retired, s.object_key FROM `' . $this->table() . '` f LEFT JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.id IN (' . implode( ', ', array_fill( 0, count( $ids ), '?' ) ) . ')' . $visible;
 		foreach ( $this->db->run( $sql, array( $this->app, ...$ids ) ) as $r ) {
 			$out[ (int) $r['id'] ] = Files::normalizeRow( $r ) + array( 'retired' => (bool) $r['retired'] );
 		}
 
 		return $out;
+	}
+
+	public function findByKey( string $bucket, string $key ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match sibling getMany() naming.
+		$sql = 'SELECT f.*, s.sha256, s.retired, s.object_key FROM `' . $this->table() . '` f INNER JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.bucket = ? AND s.object_key = ? AND (s.retired = 0 OR s.retired IS NULL) ORDER BY f.id DESC';
+		foreach ( $this->db->run( $sql, array( $this->app, $bucket, $key ) ) as $r ) {
+			if ( (string) ( $r['object_key'] ?? '' ) === $key ) {
+				return Files::normalizeRow( $r ) + array( 'retired' => (bool) $r['retired'] );
+			}
+		}
+
+		return null;
+	}
+
+	public function listByPrefix( string $bucket, string $prefix = '', int $limit = 100, ?int $owner_id = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match sibling getMany() naming.
+		$limit  = max( 1, min( $limit, 1000 ) );
+		$sql    = 'SELECT f.*, s.sha256, s.retired, s.object_key FROM `' . $this->table() . '` f INNER JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.bucket = ? AND s.object_key IS NOT NULL AND (s.retired = 0 OR s.retired IS NULL)';
+		$params = array( $this->app, $bucket );
+		if ( null !== $owner_id ) {
+			$sql     .= ' AND f.ownerId = ?';
+			$params[] = $owner_id;
+		}
+		if ( '' !== $prefix ) {
+			$sql     .= ' AND s.object_key LIKE ?';
+			$params[] = addcslashes( $prefix, '\\_%' ) . '%';
+		}
+		$sql .= ' ORDER BY s.object_key ASC, f.id DESC';
+
+		$seen = array();
+		$out  = array();
+		foreach ( $this->db->run( $sql, $params ) as $r ) {
+			$object_key = (string) ( $r['object_key'] ?? '' );
+			if ( '' === $object_key || isset( $seen[ $object_key ] ) ) {
+				continue;
+			}
+			if ( '' !== $prefix && ! str_starts_with( $object_key, $prefix ) ) {
+				continue;
+			}
+			$seen[ $object_key ] = true;
+			$out[]               = Files::normalizeRow( $r ) + array( 'retired' => (bool) $r['retired'] );
+			if ( count( $out ) >= $limit ) {
+				break;
+			}
+		}
+
+		return $out;
+	}
+
+	public function usedBytes( ?string $bucket = null ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match sibling getMany() naming.
+		$sql    = 'SELECT COALESCE(SUM(f.size), 0) AS total FROM `' . $this->table() . '` f LEFT JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND (s.retired = 0 OR s.retired IS NULL)';
+		$params = array( $this->app );
+		if ( null !== $bucket ) {
+			$sql     .= ' AND f.bucket = ?';
+			$params[] = $bucket;
+		}
+		$rows = $this->db->run( $sql, $params );
+
+		return (int) ( $rows[0]['total'] ?? 0 );
 	}
 
 	public function set_retired( int $id, bool $retired ): void {

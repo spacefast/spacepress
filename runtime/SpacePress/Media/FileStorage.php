@@ -21,14 +21,27 @@ interface FileStorage {
 	 */
 	public function store( string $source, array $row ): void;
 
-	/** @param array{bucket: string, filename: string, mime: string, size: int, sha256: string, path: string, ownerId: ?int, createdAt: string} $row */
+	/** @param array{bucket: string, filename: string, mime: string, size: int, sha256: string, path: string, ownerId: ?int, createdAt: string, key?: ?string} $row */
 	public function insert( array $row ): int;
 
 	/**
 	 * @param list<int> $ids
-	 * @return array<int, array{id: int, bucket: string, filename: string, mime: string, size: int, path: string, ownerId: ?int, createdAt: string}>
+	 * @return array<int, array{id: int, bucket: string, filename: string, mime: string, size: int, path: string, ownerId: ?int, createdAt: string, key?: ?string}>
 	 */
 	public function getMany( array $ids, bool $including_retired = false ): array; // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+
+	/** Latest non-retired row matching exact hierarchical key in `$bucket`, or null. */
+	public function findByKey( string $bucket, string $key ): ?array; // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match sibling getMany() naming.
+
+	/**
+	 * Latest non-retired keyed rows in `$bucket` whose key starts with `$prefix`, ordered by key.
+	 *
+	 * @return list<array{id: int, bucket: string, filename: string, mime: string, size: int, path: string, sha256: ?string, key: ?string, ownerId: ?int, createdAt: string, retired: bool}>
+	 */
+	public function listByPrefix( string $bucket, string $prefix = '', int $limit = 100, ?int $owner_id = null ): array; // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match sibling getMany() naming.
+
+	/** Total bytes of non-retired files in `$bucket`, or across the entire app when `$bucket` is null. */
+	public function usedBytes( ?string $bucket = null ): int; // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match sibling getMany() naming.
 
 	/** Retain the immutable bytes and metadata for revision restores. */
 	public function set_retired( int $id, bool $retired ): void;

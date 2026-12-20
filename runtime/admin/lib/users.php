@@ -625,6 +625,64 @@ function sp_admin_return_path_request() {
 }
 
 /**
+ * Validate and normalize an editor-target banner descriptor passed via `sp_admin_boot_context`.
+ *
+ * Accepts either a shorthand target kind (`'preview'`, `'draft'`, `'live'`) or an array with:
+ * - `kind`: `'preview' | 'draft' | 'live'`
+ * - `label`: optional short heading (defaults to `Editing Preview` / `Editing Draft` / `Editing Live`)
+ * - `detail`: optional secondary status copy (null or `''` hides it; omitted uses a default for preview/draft)
+ *
+ * @param mixed $raw Raw editor target value.
+ * @return array{kind: string, label: string, detail: ?string}|null
+ */
+function sp_admin_sanitize_editor_target( $raw ) {
+	if ( is_string( $raw ) ) {
+		$raw = array( 'kind' => $raw );
+	}
+	if ( ! is_array( $raw ) ) {
+		return null;
+	}
+	$kind = is_string( $raw['kind'] ?? null ) ? strtolower( trim( $raw['kind'] ) ) : '';
+	if ( ! in_array( $kind, array( 'preview', 'draft', 'live' ), true ) ) {
+		return null;
+	}
+	$default_labels  = array(
+		'preview' => __( 'Editing Preview', 'spacepress-admin' ),
+		'draft'   => __( 'Editing Draft', 'spacepress-admin' ),
+		'live'    => __( 'Editing Live', 'spacepress-admin' ),
+	);
+	$default_details = array(
+		'preview' => __( 'Changes stay in this preview.', 'spacepress-admin' ),
+		'draft'   => __( 'Changes stay in this draft.', 'spacepress-admin' ),
+		'live'    => null,
+	);
+
+	$clean = static function ( $value, int $max_length ): ?string {
+		if ( ! is_string( $value ) ) {
+			return null;
+		}
+		$text = trim( (string) preg_replace( '/[\x00-\x1F\x7F]+/', ' ', $value ) );
+		if ( '' === $text ) {
+			return null;
+		}
+		return function_exists( 'mb_substr' ) ? mb_substr( $text, 0, $max_length, 'UTF-8' ) : substr( $text, 0, $max_length );
+	};
+
+	$label = $clean( $raw['label'] ?? null, 120 ) ?? $default_labels[ $kind ];
+	if ( array_key_exists( 'detail', $raw ) ) {
+		$detail = $clean( $raw['detail'], 240 );
+	} else {
+		$detail = $default_details[ $kind ];
+	}
+
+	return array(
+		'kind'   => $kind,
+		'label'  => $label,
+		'detail' => $detail,
+	);
+}
+
+/**
  * The origins that may frame the admin, as a CSP `frame-ancestors` source list. On a site the host
  * manages, its own policy decides and this is empty unless it adds to it.
  *

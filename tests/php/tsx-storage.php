@@ -275,13 +275,17 @@ $caches                              = array(
 	$writer_blog => $GLOBALS['wp_object_cache'],
 	2            => new WP_Object_Cache(),
 );
-$use_blog                            = static function ( int $blog ) use ( $caches ): void {
+$use_blog                            = static function ( int $blog ) use ( $caches, $site, $route, $heading ): void {
 	global $wpdb, $wp_object_cache;
 	$wp_object_cache = $caches[ $blog ];
 	if ( 2 === $blog ) {
 		$wpdb->options  = $wpdb->base_prefix . '2_options';
 		$wpdb->posts    = $wpdb->base_prefix . '2_posts';
 		$wpdb->postmeta = $wpdb->base_prefix . '2_postmeta';
+		// A plugin may render while the commit callback switches blogs to evict options.
+		if ( ! $site->connection()->inTransaction() && wp_cache_get( 'alloptions', 'options' ) ) {
+			EditableTsx::text( $route, $heading, 'Studio hours' );
+		}
 	}
 };
 add_action( 'switch_blog', $use_blog, PHP_INT_MIN );
@@ -346,8 +350,35 @@ $after_save  = static function ( string $expected, string $other ) use ( $visit_
 	$visit_blog( $other );
 	eq( 'Returning to the writer renders the committed heading', EditableTsx::text( $route, $heading, 'Studio hours' ), $expected );
 };
-$updates     = did_action( "update_option_{$key}" );
 add_action( "update_option_{$key}", $switch_blog );
+
+// WordPress has already updated the private post by the time these hooks run.
+// Only the nested write fails. The outer editor must be able to retry the same copy.
+foreach ( array( 'veto', 'throw', 'before overrides' ) as $failure ) {
+	$hook           = 'before overrides' === $failure ? 'save_post_sp_tsx_page' : 'pre_update_option';
+	$pending        = null;
+	$interrupt_blog = static function ( $value, $option, $old ) use ( $failure, $key, $id, $heading, $refuse, &$pending ) {
+		if ( 2 !== get_current_blog_id() || ( 'before overrides' !== $failure && $key !== $option ) ) {
+			return $value;
+		}
+		$pending = parse_blocks( get_post( $id )->post_content )[0]['attrs'][ $heading ];
+		if ( 'veto' === $failure ) {
+			return $refuse( $value, $option, $old );
+		}
+		throw new RuntimeException( 'Interrupted nested save' );
+	};
+	add_filter( $hook, $interrupt_blog, 10, 3 );
+	$failed = $content_only( $next );
+	remove_filter( $hook, $interrupt_blog );
+	eq( "The second blog cached the pending document before the failure ($failure)", $pending, 'Updated studio' );
+	eq( "Nested failure ($failure) aborts the outer save", $failed->get_status(), 500 );
+	if ( 'veto' === $failure ) {
+		eq( 'The nested veto reports the refused publication', $failed->get_data()['code'] ?? null, 'tsx_save_failed' );
+	}
+	eq( "Nested failure ($failure) keeps the editor revision", $read()['_rev'], $next['attrs']['_rev'] );
+	$after_save( 'Open on Mondays', 'Other studio' );
+}
+$updates = did_action( "update_option_{$key}" );
 
 // A failed response must keep the previous non-default override visible to other requests.
 $fail_response = static function () use ( $visitor ): void {
@@ -358,8 +389,10 @@ $fail_response = static function () use ( $visitor ): void {
 };
 // A cache hook throwing after invalidation must not strand the writer on the
 // second blog or prevent later rollback callbacks from resetting the purge.
-$fail_cleanup = static function ( int $post_id ) use ( $site, $id ): void {
+$fail_cleanup = static function ( int $post_id ) use ( $site, $id, $key, $route, $heading ): void {
 	if ( $id === $post_id && 2 === get_current_blog_id() && ! $site->connection()->inTransaction() ) {
+		eq( 'Rollback hooks see the committed option', get_option( $key )['overrides'][ $heading ], 'Other studio' );
+		eq( 'Rollback hooks render the committed heading', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Other studio' );
 		throw new RuntimeException( 'Interrupted after clearing the second post' );
 	}
 };

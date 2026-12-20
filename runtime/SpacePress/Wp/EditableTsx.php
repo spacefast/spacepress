@@ -457,6 +457,24 @@ final class EditableTsx {
 			if ( null !== $page ) {
 				$data['post_title'] = wp_slash( self::label( $page['path'] ) );
 			}
+			// Core caches the new post before save_post and before any override filters run.
+			// Track the write even if a hook stops it before on_save() reaches store().
+			$blog = get_current_blog_id();
+			$this->plugin->connection()->onRollback(
+				function () use ( $blog, $id, $route ): void {
+					// Connection already cleared posts on the blog that rolled back.
+					if ( get_current_blog_id() === $blog ) {
+						return;
+					}
+					unset( $this->values[ $blog ][ $route ] );
+					try {
+						self::on_blog( $blog, static fn () => clean_post_cache( $id ) );
+					} catch ( \Throwable $error ) {
+						// Keep the original save error and let the other rollback callbacks run.
+						error_log( '[spacepress] TSX page ' . $id . ' rolled back but cache cleanup failed: ' . $error::class );
+					}
+				}
+			);
 			wp_save_post_revision( $id );
 		}
 
@@ -600,6 +618,21 @@ final class EditableTsx {
 		}
 	}
 
+	/** A plugin can update another blog's page and switch back before the transaction ends. */
+	private static function on_blog( int $blog, callable $callback ): void {
+		$switched = get_current_blog_id() !== $blog;
+		try {
+			if ( $switched ) {
+				switch_to_blog( $blog );
+			}
+			$callback();
+		} finally {
+			if ( $switched ) {
+				restore_current_blog();
+			}
+		}
+	}
+
 	/** update_option() would publish the pending override to other requests before commit. */
 	private function update_in_transaction( string $route, string $key, array $previous, array $entry ): bool {
 		$blog  = get_current_blog_id();
@@ -612,48 +645,32 @@ final class EditableTsx {
 		$wpdb      = $db->wpdb();
 		$committed = wp_load_alloptions()[ $key ];
 		// Even a cold cache rebuilt on this connection must only contain the committed copy.
-		$mask   = static function ( array $options ) use ( $blog, $key, $committed ): array {
+		$mask = static function ( array $options ) use ( $blog, $key, $committed ): array {
 			if ( get_current_blog_id() === $blog ) {
 				$options[ $key ] = $committed;
 			}
 
 			return $options;
 		};
-		$read   = static fn ( $value ) => get_current_blog_id() === $blog ? $entry : $value;
-		$finish = function ( bool $saved ) use ( $blog, $key, $route, $mask, $read, $entry ): void {
+		// Earlier rollback hooks can read the option before this filter is removed.
+		$read   = static fn ( $value ) => get_current_blog_id() === $blog && $db->inTransaction() ? $entry : $value;
+		$evict  = static function () use ( $key ): void {
+			wp_cache_delete( $key, 'options' );
+			wp_cache_delete( 'alloptions', 'options' );
+		};
+		$finish = function ( bool $saved ) use ( $blog, $key, $route, $mask, $read, $evict ): void {
 			remove_filter( 'pre_cache_alloptions', $mask, PHP_INT_MAX );
 			remove_filter( "option_{$key}", $read, PHP_INT_MIN );
-			// A plugin can update another blog's page and switch back before the transaction ends.
-			$switched = get_current_blog_id() !== $blog;
 			try {
-				if ( $switched ) {
-					switch_to_blog( $blog );
-				}
 				if ( $saved ) {
-					wp_cache_delete( $key, 'options' );
-					wp_cache_delete( 'alloptions', 'options' );
-				} elseif ( $switched ) {
-					// Connection already cleared the active blog's post cache on rollback.
-					clean_post_cache( $entry['post'] );
+					self::on_blog( $blog, $evict );
 				}
 			} finally {
 				unset( $this->values[ $blog ][ $route ] );
-				if ( $switched ) {
-					restore_current_blog();
-				}
 			}
 		};
 		add_filter( 'pre_cache_alloptions', $mask, PHP_INT_MAX );
-		$db->onRollback(
-			static function () use ( $finish, $entry ): void {
-				try {
-					$finish( false );
-				} catch ( \Throwable $error ) {
-					// Keep the original save error and let the other rollback callbacks run.
-					error_log( '[spacepress] TSX page ' . $entry['post'] . ' rolled back but cache cleanup failed: ' . $error::class );
-				}
-			}
-		);
+		$db->onRollback( static fn () => $finish( false ) );
 		$db->afterCommit( static fn () => $finish( true ) );
 		$updated = $wpdb->update(
 			$wpdb->options,

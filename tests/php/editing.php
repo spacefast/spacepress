@@ -94,6 +94,14 @@ $answer = apply_filters( 'rest_post_dispatch', rest_do_request( $run ), rest_get
 eq( 'WordPress REST resolves the same record privately', array( $answer->get_status(), $answer->get_headers()['Cache-Control'] ?? null, json_decode( wp_json_encode( $answer->get_data() ), true )['current'] ?? null ), array( 200, 'private, no-store', $result['current'] ) );
 // Installing the admin adds the native canvas without changing the existing public destinations.
 require dirname( __DIR__, 2 ) . '/runtime/admin/lib/inplace.php';
+$studio = $describe( '/studio/' );
+eq( 'Discovering static TSX needs no backing post', array( $studio['editableTsx'] ?? false, $studio['current'] ), array( true, null ) );
+eq( 'Guarded TSX never creates editable fields', isset( $describe( '/staff/manual/' )['editableTsx'] ), false );
+eq( 'Opted-out TSX stays in code', isset( $describe( '/internal/' )['editableTsx'] ), false );
+eq( 'Dynamic routes never gain a shared TSX editor', isset( $describe( '/memos/x/new/' )['editableTsx'] ), false );
+( static function () {
+	require __DIR__ . '/tsx-storage.php';
+} )();
 $memo = wp_insert_post(
 	array(
 		'post_type'   => 'sp_memos',
@@ -116,6 +124,7 @@ wp_update_post( array( 'ID' => $memo, 'post_name' => 'safe' ) );
 $site->actAs( 'admin' );
 check( 'An authorized administrator can read the field in the same layout', str_contains( $canvas()['layout'] ?? '', '<p>Restricted</p>' ) );
 $site->actAs( 'subscriber' );
+eq( 'A reader cannot launch TSX editing', isset( $describe( '/studio/' )['editableTsx'] ), false );
 eq( 'A subscriber has no draft canvas', $canvas(), null );
 eq( 'No editor metadata for a reader', isset( $record( 'GET' )['viewPath'] ), false );
 $result = $describe( '/notes/first' );

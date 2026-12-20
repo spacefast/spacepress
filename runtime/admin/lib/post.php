@@ -37,7 +37,7 @@ function sp_admin_post_type_view_settings( WP_Post_Type $type ) {
 	);
 
 	$quick_edit_form = (object) array();
-	if ( in_array( $post_type, array( 'post', 'page', 'wp_template' ), true ) ) {
+	if ( in_array( $post_type, array( 'post', 'page' ), true ) ) {
 		$quick_edit_form = array(
 			'layout' => array( 'type' => 'panel' ),
 			'fields' => array(
@@ -103,18 +103,6 @@ function sp_admin_post_type_view_settings( WP_Post_Type $type ) {
 				),
 				'grid'  => array( 'fields' => array() ),
 				'list'  => array( 'fields' => array( 'status' ) ),
-			);
-			break;
-
-		case 'wp_template':
-			$default_view['mediaField']       = 'content-preview';
-			$default_view['descriptionField'] = 'description';
-			$default_view['showMedia']        = false;
-			$default_view['fields']           = array();
-			$default_layouts                  = array(
-				'table' => array( 'showMedia' => false ),
-				'grid'  => array( 'showMedia' => true ),
-				'list'  => array( 'showMedia' => false ),
 			);
 			break;
 
@@ -194,8 +182,7 @@ function sp_admin_post_type_view_settings( WP_Post_Type $type ) {
 				$filtered( 'application', __( 'Files', 'spacepress-admin' ), 'media_type', 'application' ),
 			);
 		}
-	} elseif ( 'wp_template' !== $post_type && true === $type->show_ui ) {
-		// wp_template keeps its own settings below.
+	} elseif ( true === $type->show_ui ) {
 		if ( ! isset( $args['default_view'] ) ) {
 			$args['default_view'] = $default_view;
 		}
@@ -247,10 +234,6 @@ function sp_admin_post_type_view_settings( WP_Post_Type $type ) {
 				}
 			}
 		}
-	} elseif ( 'wp_template' === $post_type ) {
-		$args['default_view']    = $default_view;
-		$args['default_layouts'] = $default_layouts;
-		$args['quick_edit_form'] = $quick_edit_form;
 	} else {
 		$args['default_view']    = array();
 		$args['default_layouts'] = array();
@@ -263,19 +246,6 @@ function sp_admin_post_type_view_settings( WP_Post_Type $type ) {
 
 	return $args;
 }
-
-/**
- * Enable show_ui for wp_template so that the templates route is available..
- *
- * @param array $args Post type arguments.
- * @return array Modified post type arguments.
- */
-function sp_admin_enable_template_show_ui( $args ) {
-	$args['show_ui'] = true;
-	return $args;
-}
-add_filter( 'register_wp_template_post_type_args', 'sp_admin_enable_template_show_ui', 10, 1 );
-
 
 /**
  * Add explicit support for the duplicate-post DataViews action for post types.

@@ -97,7 +97,7 @@ export interface BundledFontFace {
 /**
  * `defineConfig({ style })`: the site's look as plain data. Start from a starter in `"spacepress/styles"`
  * (or a package's style) and spread what you change. Every value is one CSS value. The build generates
- * the site's theme.json, CSS variables, Tailwind tokens and host tokens from it.
+ * the site's CSS variables, Tailwind tokens and host tokens from it.
  */
 export interface StyleConfig {
   /** `"light"` (the default), `"dark"`, or `"system"`: follows the visitor's setting; `.dark`/`.light` force one. */
@@ -1834,8 +1834,9 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
    */
   runtimeSchema?: boolean;
   /**
-   * Who renders the public site. Leave it out for the theme (or `sp/app` when it exists); `false`
-   * for backend only; an external site's `https://` address to point links, previews and feeds there.
+   * By default, SpacePress serves `sp/app` routes and WordPress pages on this site.
+   * Set `false` for backend only or supply an external site's `https://` address to point links,
+   * previews and feeds there.
    */
   frontend?: false | `https://${string}` | `http://localhost${string}` | `http://127.0.0.1${string}`;
   /**
@@ -1855,9 +1856,9 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
   /** The site's public identity: title, description, logo, favicon, Open Graph image. */
   meta?: PublicMeta;
   /**
-   * The site's look, compiled at build time into WordPress Global Styles (the public site and the block
-   * editor canvas), Tailwind v4 tokens in `sp/_generated/theme.css`, and `sp/_generated/theme-tokens.css`
-   * for hosts. `sp/theme.json`, when it exists, still applies over it.
+   * The site's look, compiled at build time into runtime CSS custom properties,
+   * Tailwind v4 tokens in `sp/_generated/theme.css`, and `sp/_generated/theme-tokens.css`
+   * for hosts.
    */
   style?: StyleConfig;
   /**

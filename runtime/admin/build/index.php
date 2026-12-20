@@ -236,61 +236,14 @@ function wp_plugin_build_apps_discover_routes() {
 			'has_route_asset' => true,
 		),
 		array(
-			'path' => '/design/navigation',
+			'path' => '/edit-page/$',
 			'content_module' => null,
-			'route_module' => 'spacepress-admin-design-navigation-route',
-			'before_load' => true,
-			'name' => 'design-navigation',
+			'route_module' => 'spacepress-admin-edit-page-route',
+			'before_load' => false,
+			'name' => 'edit-page',
 			'has_content_asset' => false,
 			'has_route_asset' => true,
-			'static_data' => array(
-				'telemetry' => array(
-					'surfaceArea' => 'navigation',
-				),
-			),
-		),
-		array(
-			'path' => '/design/navigation/edit/$id',
-			'content_module' => 'spacepress-admin-design-navigation-edit',
-			'route_module' => 'spacepress-admin-design-navigation-edit-route',
-			'before_load' => false,
-			'name' => 'design-navigation-edit',
-			'has_content_asset' => true,
-			'has_route_asset' => true,
-			'static_data' => array(
-				'telemetry' => array(
-					'surfaceArea' => 'navigation_details',
-				),
-			),
-		),
-		array(
-			'path' => '/design/navigation/list',
-			'content_module' => 'spacepress-admin-design-navigation-list',
-			'route_module' => 'spacepress-admin-design-navigation-list-route',
-			'before_load' => false,
-			'name' => 'design-navigation-list',
-			'has_content_asset' => true,
-			'has_route_asset' => true,
-			'static_data' => array(
-				'telemetry' => array(
-					'surfaceArea' => 'navigation_list',
-					'customPageView' => true,
-				),
-			),
-		),
-		array(
-			'path' => '/design/styles',
-			'content_module' => 'spacepress-admin-design-styles',
-			'route_module' => 'spacepress-admin-design-styles-route',
-			'before_load' => false,
-			'name' => 'design-styles',
-			'has_content_asset' => true,
-			'has_route_asset' => true,
-			'static_data' => array(
-				'telemetry' => array(
-					'surfaceArea' => 'design_styles',
-				),
-			),
+			'gc_time' => 0,
 		),
 		array(
 			'path' => '/globals/$name',
@@ -536,21 +489,6 @@ function wp_plugin_build_apps_discover_routes() {
 			'static_data' => array(
 				'telemetry' => array(
 					'surfaceArea' => 'term_list',
-					'customPageView' => true,
-				),
-			),
-		),
-		array(
-			'path' => '/design/themes',
-			'content_module' => null,
-			'route_module' => 'spacepress-admin-theme-list-route',
-			'before_load' => true,
-			'name' => 'theme-list',
-			'has_content_asset' => false,
-			'has_route_asset' => true,
-			'static_data' => array(
-				'telemetry' => array(
-					'surfaceArea' => 'theme_list',
 					'customPageView' => true,
 				),
 			),

@@ -20,7 +20,7 @@ Labels:
 
 | label | captured at | how |
 |---|---|---|
-| `head` | 1:1 postmeta shadow index tables (`{prefix}sp__meta_<kind>`) for typed post-backed `collection()` fields (2026-12-03) | `tests/fixtures/spacepress-sources/capture.sh head`, with the compiler built from that commit |
+| `head` | React layouts replace WordPress block themes (removed `export const template`, `<TemplatePart>`, `sp/theme.json`) (2026-12-20) | `tests/fixtures/spacepress-sources/capture.sh head`, with the compiler built from that commit |
 
 The examples are `pantry` (SQL tables, references, a job, actions), `blog` (post-backed kinds, a user
 projection, a global, files, synced content, `public/`) and `full-site` (`sp/app/` pages and
@@ -44,7 +44,8 @@ compiled with main at `6ca0f37fe` (2026-11-14), before the first kept fixture.
 
 | captured at | example | form before | form after | what the current compiler says |
 |---|---|---|---|---|
-| current `head` | full-site | `export const access = "anyone"` on an HTTP route | `export const guard = "anyone"` | The captured source recompiles against its existing migration and storage baseline. |
+| current `head` | full-site | `export const template = "blank"` and `<TemplatePart>` on layouts/pages | layouts render directly without WordPress themes; optional `export const pageLayout = true` on one group layout | `` `export const template` was removed `` |
+| `head` before layout unification (2026-12-03) | full-site | `export const access = "anyone"` on an HTTP route | `export const guard = "anyone"` | The captured source recompiles against its existing migration and storage baseline. |
 | `4ff013b52` (#243, the rename to SpacePress) | pantry | `timestamp().notNull().defaultNow()` | required by default; `.optional()` for one that may be empty (#273) | `` `.notNull()` is gone: fields are required by default `` |
 | `4ff013b52` | blog | `text().notNull().max(80)` | `text().max(80)` (#273) | `` `.notNull()` is gone: fields are required by default `` |
 | `4ff013b52` | full-site | TSX pages for the old pages renderer (`sp/pages.json`) | pages under `sp/app/` (#315) | `this bundle has TSX pages from the old pages renderer (sp/pages.json), which SpacePress no longer has` |

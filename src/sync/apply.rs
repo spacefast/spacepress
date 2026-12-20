@@ -914,16 +914,19 @@ fn sync_page(
     check: bool,
     report: &mut Report,
 ) -> Result<(), String> {
-    let (Some(file), Some(source)) = (record["file"].as_str(), record["source"].as_str()) else {
-        return Err("invalid content page export".into());
-    };
+    use crate::app::{Segment, parse_segment};
+    use crate::editable_tsx::{WritebackResult, apply_overrides, source_hash};
+
+    let tsx = record["kind"] == "tsx";
+    let file = record["file"].as_str().ok_or("invalid content page export")?;
     if !file.starts_with("app/")
-        || !file.ends_with("/page.md")
+        || !file.ends_with(if tsx { "/page.tsx" } else { "/page.md" })
         || file.split('/').any(|p| {
             p.is_empty()
                 || p.starts_with('.')
                 || p == "node_modules"
                 || p.contains(['\\', ':'])
+                || (tsx && !matches!(parse_segment(p), Ok(None | Some(Segment::Literal(_)))))
                 || p.chars().any(char::is_control)
         })
     {
@@ -937,14 +940,68 @@ fn sync_page(
     let key = bytes_digest(format!("{site_id}\n{file}").as_bytes());
     let marker = project.join(".sp/page-bases").join(format!("{key}.sha256"));
     let previous = read_page_file(project, &marker)?;
-    let source_hash = bytes_digest(source.replace("\r\n", "\n").as_bytes());
     // A later publish invalidates this pull. Restoring an old file is then a local edit.
     let base = record["base"].as_str().unwrap_or_default();
     let receipt = |hash: &str| bytes_digest(format!("{base}\n{hash}").as_bytes());
-    let pulled = receipt(&source_hash);
-    let local_hash = local
+    let local_hash = local.as_deref().map(source_hash);
+    let can_write = local_hash
         .as_ref()
-        .map(|text| bytes_digest(text.replace("\r\n", "\n").as_bytes()));
+        .is_some_and(|hash| base == hash || previous.as_ref() == Some(&receipt(hash)));
+
+    // --pr carries files in .sp/conflicts even if nothing else changed. A TSX export
+    // contains only data, never server-provided source code or byte spans.
+    let mut conflict = |reason: &str| -> Result<(), String> {
+        if !check {
+            let (extension, content) = if tsx {
+                let edits = json!({ "file": file, "base": base, "overrides": record["overrides"] });
+                ("json", serde_json::to_string_pretty(&edits).map_err(|e| e.to_string())?)
+            } else {
+                (
+                    "md",
+                    record["source"]
+                        .as_str()
+                        .ok_or("invalid content page export")?
+                        .to_owned(),
+                )
+            };
+            let copy = project
+                .join(".sp/conflicts")
+                .join(format!("page-{}.{extension}", bytes_digest(content.as_bytes())));
+            check_sync_path(project, &copy).map_err(|e| e.to_string())?;
+            if !copy.exists() {
+                write_atomic(&copy, content.as_bytes())?;
+            }
+            report.note(format!(
+                "Review the site's edits at {} before publishing.",
+                report.rel(&copy)
+            ));
+        }
+        report.conflict(format!("{name}: {reason}"));
+        Ok(())
+    };
+
+    let updated;
+    let source = if tsx {
+        if base.len() != 64 || !base.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid TSX page base".into());
+        }
+        let overrides = record["overrides"].as_object().ok_or("invalid TSX page overrides")?;
+        let Some(source) = local.as_deref() else {
+            return conflict("local TSX file is missing");
+        };
+        updated = match apply_overrides(source, overrides)? {
+            // A fresh checkout may already contain the edits. Do not mark unrelated
+            // local code as a trusted base for a subsequent pull.
+            WritebackResult::Unchanged => return Ok(()),
+            WritebackResult::Updated(text) => text,
+            WritebackResult::Conflict(reason) => return conflict(&reason),
+        };
+        updated.as_str()
+    } else {
+        record["source"].as_str().ok_or("invalid content page export")?
+    };
+    let incoming_hash = source_hash(source);
+    let pulled = receipt(&incoming_hash);
     let remember = || {
         if !check && previous.as_ref() != Some(&pulled) {
             if read_page_file(project, &marker)? != previous {
@@ -954,27 +1011,13 @@ fn sync_page(
         }
         Ok(())
     };
-    if local_hash.as_ref() == Some(&source_hash) {
+    if local_hash.as_ref() == Some(&incoming_hash) {
         return remember();
     }
-    if local_hash
-        .as_ref()
-        .is_none_or(|hash| base != hash && previous.as_ref() != Some(&receipt(hash)))
-    {
-        let copy = project
-            .join(".sp/conflicts")
-            .join(format!("page-{}.md", bytes_digest(source.as_bytes())));
-        if !check {
-            check_sync_path(project, &copy).map_err(|e| e.to_string())?;
-            if !copy.exists() {
-                write_atomic(&copy, source.as_bytes())?;
-            }
-            report.note(format!("Review the site's copy at {}. Keep the local changes separately until the site's copy has been published.", report.rel(&copy)));
-        }
-        report.conflict(format!(
-            "{name}: local file missing or changed since the site was built"
-        ));
-    } else if check {
+    if !can_write {
+        return conflict("local file missing or changed since the site was built");
+    }
+    if check {
         report.pending(format!("{name}: pull editor changes"));
     } else {
         check_sync_path(project, &path).map_err(|e| e.to_string())?;
@@ -2131,6 +2174,39 @@ pub fn resolve(project: &Path, client: &Client, uid: &str, report: &mut Report) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tsx_exports_cannot_write_other_files_or_supply_executable_source() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().join("cms");
+        let page = root.join("app/page.tsx");
+        std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+        let original = "export default function Home() { return <h1>Home</h1>; }";
+        std::fs::write(&page, original).unwrap();
+        let mut report = Report::new(project.path());
+        let mut record = json!({
+            "kind": "tsx",
+            "source": "throw new Error()",
+            "base": bytes_digest(original.as_bytes()),
+            "overrides": {"heading_1": "Welcome"}
+        });
+        for file in [
+            "app/../page.tsx",
+            "app/[slug]/page.tsx",
+            "app/layout.tsx",
+            "app/page.md",
+        ] {
+            record["file"] = json!(file);
+            sync_page(project.path(), &root, "site", &record, false, &mut report).unwrap_err();
+        }
+        record["file"] = json!("app/page.tsx");
+        sync_page(project.path(), &root, "site", &record, false, &mut report).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&page).unwrap(),
+            original.replace(">Home<", ">Welcome<")
+        );
+        assert_eq!(report.written, [page]);
+    }
 
     #[test]
     fn a_file_changed_since_it_was_read_is_not_unchanged() {

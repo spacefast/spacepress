@@ -1,9 +1,8 @@
 /*
-Theme Name: SpacePress Default
-Description: SpacePress's minimal block theme. WordPress renders with it when no installed theme is active.
+Theme Name: SpacePress
+Description: Minimal silent theme for SpacePress apps. Layouts live in sp/app/.
 Version: 1.0.0
-Requires at least: 7.2
-Requires PHP: 8.2
-License: GPL-2.0-or-later
 Text Domain: spacepress-default
+License: GPL-2.0-or-later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
 */

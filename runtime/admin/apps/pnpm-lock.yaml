@@ -1422,203 +1422,14 @@ importers:
         specifier: 0.28.1
         version: 0.28.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
 
-  routes/design-navigation:
+  routes/edit-page:
     dependencies:
-      '@wordpress/core-data':
-        specifier: 9.4.1
-        version: 9.4.1(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/data':
-        specifier: 11.4.1
-        version: 11.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/route':
-        specifier: 0.28.1
-        version: 0.28.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-
-  routes/design-navigation-edit:
-    dependencies:
-      '@spacepress-admin/admin-toolkit':
-        specifier: workspace:*
-        version: link:../../packages/admin-toolkit
-      '@spacepress-admin/dataviews':
-        specifier: workspace:*
-        version: link:../../packages/dataviews
-      '@spacepress-admin/lazy-editor':
-        specifier: workspace:*
-        version: link:../../packages/lazy-editor
-      '@wordpress/block-editor':
-        specifier: 20.3.1
-        version: 20.3.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/blocks':
-        specifier: 17.4.1
-        version: 17.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/components':
-        specifier: 45.2.1
-        version: 45.2.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/core-data':
-        specifier: 9.4.1
-        version: 9.4.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/data':
-        specifier: 11.4.1
-        version: 11.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/editor':
-        specifier: 16.4.1
-        version: 16.4.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/element':
-        specifier: 10.4.1
-        version: 10.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/html-entities':
-        specifier: 5.4.1
-        version: 5.4.1
-      '@wordpress/i18n':
-        specifier: 7.4.1
-        version: 7.4.1
-      '@wordpress/icons':
-        specifier: 21.2.1
-        version: 21.2.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/notices':
-        specifier: 6.4.1
-        version: 6.4.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/route':
-        specifier: 0.28.1
-        version: 0.28.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/ui':
-        specifier: 0.29.1
-        version: 0.29.1(@date-fns/tz@1.5.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-
-  routes/design-navigation-list:
-    dependencies:
-      '@spacepress-admin/admin-toolkit':
-        specifier: workspace:*
-        version: link:../../packages/admin-toolkit
-      '@spacepress-admin/dataviews':
-        specifier: workspace:*
-        version: link:../../packages/dataviews
-      '@spacepress-admin/design-system':
-        specifier: workspace:*
-        version: link:../../packages/design-system
-      '@spacepress-admin/fields-next':
-        specifier: workspace:*
-        version: link:../../packages/fields-next
-      '@spacepress-admin/telemetry':
-        specifier: workspace:*
-        version: link:../../packages/telemetry
-      '@spacepress-admin/views':
-        specifier: workspace:*
-        version: link:../../packages/views
-      '@wordpress/components':
-        specifier: 45.2.1
-        version: 45.2.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/core-data':
-        specifier: 9.4.1
-        version: 9.4.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/data':
-        specifier: 11.4.1
-        version: 11.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/editor':
-        specifier: 16.4.1
-        version: 16.4.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/element':
-        specifier: 10.4.1
-        version: 10.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/html-entities':
-        specifier: 5.4.1
-        version: 5.4.1
-      '@wordpress/i18n':
-        specifier: 7.4.1
-        version: 7.4.1
-      '@wordpress/icons':
-        specifier: 21.2.1
-        version: 21.2.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/notices':
-        specifier: 6.4.1
-        version: 6.4.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/route':
-        specifier: 0.28.1
-        version: 0.28.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/ui':
-        specifier: 0.29.1
-        version: 0.29.1(@date-fns/tz@1.5.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-
-  routes/design-styles:
-    dependencies:
-      '@spacepress-admin/admin-toolkit':
-        specifier: workspace:*
-        version: link:../../packages/admin-toolkit
-      '@spacepress-admin/design-system':
-        specifier: workspace:*
-        version: link:../../packages/design-system
-      '@spacepress-admin/global-styles-engine':
-        specifier: workspace:*
-        version: link:../../packages/global-styles-engine
-      '@wordpress/a11y':
-        specifier: 5.4.1
-        version: 5.4.1
       '@wordpress/api-fetch':
         specifier: 8.4.1
         version: 8.4.1
-      '@wordpress/block-editor':
-        specifier: 20.3.1
-        version: 20.3.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/blocks':
-        specifier: 17.4.1
-        version: 17.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/components':
-        specifier: 45.2.1
-        version: 45.2.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/compose':
-        specifier: 9.4.1
-        version: 9.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/core-data':
-        specifier: 9.4.1
-        version: 9.4.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/data':
-        specifier: 11.4.1
-        version: 11.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/date':
-        specifier: 6.4.1
-        version: 6.4.1
-      '@wordpress/editor':
-        specifier: 16.4.1
-        version: 16.4.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/element':
-        specifier: 10.4.1
-        version: 10.4.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/i18n':
-        specifier: 7.4.1
-        version: 7.4.1
-      '@wordpress/icons':
-        specifier: 21.2.1
-        version: 21.2.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/kebab-case':
-        specifier: 2.4.1
-        version: 2.4.1
-      '@wordpress/keycodes':
-        specifier: 5.4.1
-        version: 5.4.1(@types/react@18.3.27)
-      '@wordpress/media-utils':
-        specifier: 6.4.1
-        version: 6.4.1(@date-fns/tz@1.5.0)(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@wordpress/route':
         specifier: 0.28.1
         version: 0.28.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@wordpress/style-engine':
-        specifier: 3.4.1
-        version: 3.4.1(@types/react@18.3.27)
-      '@wordpress/ui':
-        specifier: 0.29.1
-        version: 0.29.1(@date-fns/tz@1.5.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      classnames:
-        specifier: '*'
-        version: 2.5.1
-      clsx:
-        specifier: ^2.1.1
-        version: 2.1.1
-      colord:
-        specifier: ^2.9.2
-        version: 2.10.0
-      fast-deep-equal:
-        specifier: ^3.1.3
-        version: 3.1.3
 
   routes/global-edit:
     dependencies:
@@ -2236,12 +2047,6 @@ importers:
       dequal:
         specifier: ^2.0.3
         version: 2.0.3
-
-  routes/theme-list:
-    dependencies:
-      '@wordpress/route':
-        specifier: 0.28.1
-        version: 0.28.1(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
 
   routes/user:
     dependencies:
@@ -4973,9 +4778,6 @@ packages:
 
   cjs-module-lexer@2.3.0:
     resolution: {integrity: sha512-lmNyBzi6iYiqyrExTctfmjd8tInx+dHu9PBomTfH5RXS53c27JMFJgzNv5TyAnm3PgGf+MLy0+Ws41/HlVxdKQ==}
-
-  classnames@2.5.1:
-    resolution: {integrity: sha512-saHYOzhIQs6wy2sVxTM6bUDsQO4F50V9RQ22qBpEdCW+I+/Wmke2HOl6lS6dTpdxVhb88/I6+Hs+438c3lfUow==}
 
   cli-cursor@5.0.0:
     resolution: {integrity: sha512-aCj4O5wKyszjMmDT4tZj93kxyydN/K5zPWSCe6/0AV/AA1pqe5ZBIw0a2ZfPQV7lL5/yb5HsUreJ6UFAF1tEQw==}
@@ -10236,8 +10038,6 @@ snapshots:
   ci-info@4.4.0: {}
 
   cjs-module-lexer@2.3.0: {}
-
-  classnames@2.5.1: {}
 
   cli-cursor@5.0.0:
     dependencies:

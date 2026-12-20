@@ -259,7 +259,24 @@ final class Facade {
 		$history = array( 'sync', 'pages', 'history' ) === $segments;
 		if ( $history || array( 'sync', 'pages', 'export' ) === $segments ) {
 			\SpacePress\App::allow( $method, array( 'GET' ) );
-			return self::json( 200, array( 'data' => ContentPages::changes( $query, $history ) ) );
+			// A single cursor counts examined routes, including unchanged pages of either kind.
+			$offset = ContentPages::can_export() ? count( $plugin->schema->app()['content'] ?? array() ) : 0;
+			$after  = filter_var( $query['after'] ?? 0, FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 0 ) ) );
+			if ( false === $after ) {
+				throw HttpError::invalidInput( 'Expected a non-negative offset', '/after' );
+			}
+			$tsx = EditableTsx::can_export();
+
+			$data = $tsx && $after >= $offset ? null : ContentPages::changes( $query, $history );
+			if ( $tsx && ! isset( $data['next'] ) ) {
+				$remaining = 50 - max( 0, $offset - $after );
+				$more      = EditableTsx::changes( max( 0, $after - $offset ), $history, $remaining );
+				$data      = array(
+					'records' => array_merge( $data['records'] ?? array(), $more['records'] ),
+					'next'    => null === $more['next'] ? null : $offset + $more['next'],
+				);
+			}
+			return self::json( 200, array( 'data' => $data ) );
 		}
 		if ( 'me' === $name && count( $segments ) === 1 ) {
 			\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );

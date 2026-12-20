@@ -616,7 +616,7 @@ final class Kinds {
 			);
 		}
 
-		if ( ContentPages::can_export() ) {
+		if ( ContentPages::can_export() || EditableTsx::can_export() ) {
 			$described['pageSync'] = true;
 		}
 		if ( ! isset( $kinds['page-fragments'] ) && ! isset( $described['globals']['page-fragments'] ) && has_filter( 'sp_public_page_fragments' ) ) {

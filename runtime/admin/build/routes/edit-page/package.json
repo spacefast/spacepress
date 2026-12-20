@@ -1,0 +1,14 @@
+{
+	"name": "@spacepress-admin/route-edit-page",
+	"version": "1.0.0",
+	"private": true,
+	"route": {
+		"path": "/edit-page/$",
+		"gcTime": 0
+	},
+	"license": "GPL-2.0-or-later",
+	"dependencies": {
+		"@wordpress/api-fetch": "catalog:",
+		"@wordpress/route": "catalog:"
+	}
+}

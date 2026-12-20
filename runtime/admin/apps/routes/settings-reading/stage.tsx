@@ -1,8 +1,6 @@
 import { Page } from '@spacepress-admin/admin-toolkit';
 import type { Form as FormType } from '@spacepress-admin/dataviews';
 import { __ } from '@wordpress/i18n';
-import { canPreviewHome } from '../design-styles/home-preview';
-import PreviewButton from './components/preview-button';
 import Form from './components/form';
 
 const form: FormType = {
@@ -15,10 +13,7 @@ const form: FormType = {
 
 function SettingsReading() {
 	return (
-		<Page
-			title={ __( 'Reading settings', 'spacepress-admin' ) }
-			actions={ canPreviewHome() && <PreviewButton path="/settings/reading" /> }
-		>
+		<Page title={ __( 'Reading settings', 'spacepress-admin' ) }>
 			<Form form={ form } />
 		</Page>
 	);

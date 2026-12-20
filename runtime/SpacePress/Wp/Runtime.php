@@ -198,6 +198,7 @@ final class Runtime {
 		\SpacePress\Commerce\Module::initialize( self::$plugin );
 		ContentPages::install();
 		RoutePages::install();
+		EditableTsx::install();
 		\SpacePress\Search\Index::reindexChanged();
 		self::installRewrites();
 		// The Pages log and swallow a failure on a request (the next one retries); initialize's

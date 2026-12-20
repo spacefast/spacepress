@@ -8,6 +8,7 @@ use SpacePress\Html;
 use SpacePress\JsArray;
 use SpacePress\JsObject;
 use SpacePress\Seam;
+use SpacePress\Wp\EditableTsx;
 use SpacePress\Wp\Runtime;
 use WP_HTML_Tag_Processor as Tags;
 
@@ -119,7 +120,7 @@ final class Blocks {
 	 * holds inner blocks, edited where the component places them.
 	 */
 	public static function register(): void {
-		$blocks = self::all();
+		$blocks = self::all() + EditableTsx::blocks();
 		if ( array() === $blocks ) {
 			return;
 		}
@@ -132,6 +133,14 @@ final class Blocks {
 			},
 			10,
 			3
+		);
+		add_filter(
+			'rest_request_after_callbacks',
+			static function ( mixed $response ): mixed {
+				self::$previewing = false;
+				self::$marking    = false;
+				return $response;
+			}
 		);
 		add_action(
 			'enqueue_block_editor_assets',
@@ -148,6 +157,7 @@ final class Blocks {
 						'required'    => $spec['required'] ?? array(),
 						'children'    => ! empty( $spec['children'] ),
 						'reactIsland' => $react_ns,
+						'supports'    => $spec['supports'] ?? null,
 					);
 					if ( null !== $react_ns && null !== $plugin && is_array( $react_islands[ $react_ns ] ?? null ) ) {
 						$island = $react_islands[ $react_ns ];
@@ -179,7 +189,7 @@ final class Blocks {
 				}
 				wp_enqueue_script( 'spacepress-inline', plugins_url( 'sp/Content/client/inline.js', \SpacePress\Wp\Runtime::file() ), array(), null, true );
 				wp_enqueue_script( 'spacepress-content-blocks', plugins_url( 'sp/Content/client/blocks.js', \SpacePress\Wp\Runtime::file() ), array( 'spacepress-inline', 'wp-api-fetch', 'wp-blocks', 'wp-block-editor', 'wp-components', 'wp-data', 'wp-element', 'wp-i18n', 'wp-url' ), null, true );
-				wp_add_inline_script( 'spacepress-content-blocks', 'window.spContentBlocks = ' . wp_json_encode( (object) $specs ) . ';', 'before' );
+				wp_add_inline_script( 'spacepress-content-blocks', 'window.spContentBlocks = ' . wp_json_encode( (object) $specs, JSON_HEX_TAG ) . ';', 'before' );
 			}
 		);
 		foreach ( $blocks as $name => $spec ) {
@@ -192,8 +202,10 @@ final class Blocks {
 					'title'           => $spec['tag'],
 					'category'        => 'design',
 					'attributes'      => self::attributes( $spec ),
-					'supports'        => array( 'html' => false ),
-					'render_callback' => static fn ( array $attrs, string $content ): string => self::render( $spec, $attrs, $content ),
+					'supports'        => $spec['supports'] ?? array( 'html' => false ),
+					'render_callback' => ! empty( $spec['editableTsx'] )
+						? static fn ( array $attrs ): string => EditableTsx::render_block( $spec, $attrs )
+						: static fn ( array $attrs, string $content ): string => self::render( $spec, $attrs, $content ),
 				)
 			);
 			self::$registered[ $name ] = true;
@@ -297,6 +309,11 @@ final class Blocks {
 		return new JsObject( $object );
 	}
 
+	/** Whether the current request is rendering a Gutenberg inline-editable block preview. */
+	public static function marking(): bool {
+		return self::$marking;
+	}
+
 	/**
 	 * The editor's preview: each text, media and link prop carries its path (`title`, `tiers.0.name`)
 	 * in invisible characters, which client/inline.js reads off the rendered HTML to find the element
@@ -304,7 +321,7 @@ final class Blocks {
 	 * where it starts and ends; a URL is followed by its mark (U+2063, the path, U+2064), so it still
 	 * starts with its scheme and passes the renderer's URL checks.
 	 */
-	private static function mark( mixed $value, array $field, string $path ): mixed {
+	public static function mark( mixed $value, array $field, string $path ): mixed {
 		$kind = $field['kind'] ?? null;
 		if ( is_string( $value ) && '' !== $value && in_array( $kind, array( 'text', 'media', 'url' ), true ) ) {
 			$code = '';
@@ -804,7 +821,7 @@ final class Blocks {
 		if ( ! $has_owned ) {
 			return $content;
 		}
-		$all = self::all();
+		$all = self::all() + EditableTsx::blocks();
 		if ( array() === $all ) {
 			return $content;
 		}

@@ -397,17 +397,26 @@ test("developer mode is a user setting on core's user route, and decides whether
   assert.equal(wp("eval", `echo get_user_meta(${harness.users.admin.id}, 'sp_admin_developer_mode', true);`), "");
 });
 
-test("the sidebar reaches classic-only screens through /classic/ and leaves out what the app turned off", async () => {
-  const items = await sidebar(await loginCookie(site, "admin", `${site}/wp-admin/new/`));
-  const to = (id: string) => items.find((i) => i.id === id)?.to;
-  // Settings pages SpacePress Admin has no screen for, and Tools, framed. Tools has no entry of its
-  // own for someone who may manage options: its pages are under Settings.
-  for (const page of ["options-writing.php", "options-discussion.php", "options-media.php", "options-permalink.php", "options-privacy.php"]) {
-    assert.equal(to(`settings-${page.replace(/[^a-z0-9_-]/g, "")}`), `/classic/${page}`, page);
+test("the sidebar reserves classic maintenance screens for developer mode", async () => {
+  const cookie = await loginCookie(site, "admin", `${site}/wp-admin/new/`);
+  const items = await sidebar(cookie);
+  const developerPages = ["options-writing.php", "options-media.php", "options-privacy.php", "site-health.php"];
+  for (const page of [...developerPages, "options-general.php", "options-permalink.php"]) {
+    assert.equal(items.some((item) => item.to === `/classic/${page}`), false, page);
   }
-  assert.equal(items.some((i) => i.parent === "settings" && i.to === "/classic/options-general.php"), false, "General has its own screen");
-  assert.equal(to("settings-site-healthphp"), "/classic/site-health.php");
-  assert.equal(items.some((i) => i.id === "tools" || i.parent === "tools"), false, "Tools is under Settings");
+  const discussion = JSON.parse(wp("eval", "echo wp_json_encode(sp_admin_discussion_relevant());"));
+  assert.equal(items.some((item) => item.to === "/classic/options-discussion.php"), discussion);
+  const admin = harness.users.admin.id;
+  wp("eval", `update_user_meta(${admin}, 'sp_admin_developer_mode', '1');`);
+  try {
+    const developerItems = await sidebar(cookie);
+    for (const page of developerPages) {
+      assert.equal(developerItems.some((item) => item.parent === "settings" && item.to === `/classic/${page}`), true, page);
+    }
+    assert.equal(developerItems.some((item) => item.to === "/classic/options-permalink.php"), false);
+  } finally {
+    wp("eval", `delete_user_meta(${admin}, 'sp_admin_developer_mode');`);
+  }
   // The hardening switches refuse installs, file editors and the Customizer: none of them is offered.
   for (const item of items) {
     assert.doesNotMatch(item.to, /plugin-install\.php|theme-install\.php|theme-editor\.php|plugin-editor\.php|customize\.php|\/plugins\/install/, `${item.id} -> ${item.to}`);

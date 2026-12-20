@@ -1,0 +1,1 @@
+<?php return array('name' => 'edit-page', 'dependencies' => array('wp-api-fetch'), 'moduleDependencies' => array('@wordpress/route'), 'version' => '8536985c11e645d9783f');

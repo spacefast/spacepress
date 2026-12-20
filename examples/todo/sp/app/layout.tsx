@@ -2,8 +2,6 @@ import { get_current_user_id, get_option, get_userdata, home_url, is_user_logged
 import { Link, type LayoutProps } from "spacepress/app";
 import "./todo.css";
 
-export const template = "blank";
-
 export const metadata = () => {
   const title = String(get_option("blogname"));
   return { title: { default: title, template: `%s · ${title}` } };

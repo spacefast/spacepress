@@ -24,6 +24,8 @@ export default function Events() {
 }
 ```
 
+An editor can [change this copy in Gutenberg](/docs/operations/admin#edit-a-react-page) and pull it back into `page.tsx` with `spacepress sync`. Add `export const editable = false` to keep this page entirely in code.
+
 Open `/events` and select the question to reveal the answer. The browser
 handles the disclosure. For client state, live data, or event handlers,
 add an interactive island.
@@ -47,10 +49,24 @@ Use `export const access = "authenticated"` to require sign-in.
 Import [per-route types](/docs/getting-started/project-structure#per-route-types-types)
 such as `PageProps` and `LayoutProps` from `"./$types"`.
 
-With `template = "theme"`, WordPress renders the TSX page in the block theme's
-**Page content** block (`<!-- wp:sp/page /-->`). Use the Site Editor to change
-the header, footer, or other blocks around it. Use `template = "blank"` when
-your layout supplies those elements.
+### Share a layout with Gutenberg
+
+Each `layout.tsx` wraps the files beneath it. The root `sp/app/layout.tsx` also
+wraps [pages created in WordPress](/docs/operations/admin#create-a-page-in-wordpress)
+and the default 404. A layout can be the only file in `sp/app/` if editors
+create all the pages in WordPress. Set a WordPress front page or add a
+`page.tsx` or `page.md` at the root to serve `/`.
+
+If the header and footer live in `sp/app/(site)/layout.tsx`, add
+`export const pageLayout = true` there. Gutenberg and visitors see the same
+root and group layouts. Only one layout can declare this default.
+
+Use CSS, Tailwind or `defineConfig({ style })` for site styles. When upgrading,
+remove `export const template`, replace `<TemplatePart>` with React components,
+and move any styles you need from `sp/theme.json` into code. SpacePress no
+longer reads that file or provides `spacepress styles pull`. WordPress keeps
+its saved theme settings. Apps with React layouts use an internal WordPress
+theme for compatibility.
 
 ### Head tags with `metadata`
 
@@ -185,7 +201,6 @@ to run before the first paint in the page's inline metadata.
 | `<Comments>` | Show a WordPress comment thread. |
 | `<Pagination>`, `<Search>`, `<SearchResults>` | Browse lists and search results. |
 | `<LoginForm>` | Render a WordPress sign-in form. |
-| `<TemplatePart>` | Include part of the current theme. |
 | `<Live id="...">` | Mark a region for live updates. |
 
 ### Navigate with Link
@@ -949,8 +964,7 @@ style: {
 
 An entry is a family name from WordPress.com's font CDN (`"JetBrains Mono"`),
 `{ family, weights?, style? }` for more weights from the CDN, or
-`{ family, src, weight?, style?, unicodeRange? }` for a file in the project.
-Local `fontFace` files in `sp/theme.json` are bundled the same way. For a
+`{ family, src, weight?, style?, unicodeRange? }` for a file in the project. For a
 family split into subset files, give each file its `unicodeRange`, such as
 `"U+0000-00FF, U+0131"` for Latin and `"U+0100-02AF, U+1E00-1EFF"` for
 Latin Extended. A page then downloads a file only when its text needs it. The build
@@ -983,17 +997,12 @@ uses.
   split into character subsets, cards load the Basic Latin subset. The default
   card uses `sans` and `heading`.
 
-- **WordPress Global Styles.** A generated theme.json in the app plugin holds the palette, the font
-  families, the radius sizes and the layout widths. It is merged into the theme layer, so the public
-  site and the block editor canvas render with the same values, and the site owner can still change
-  them in the Styles screen. `sp/theme.json`, when you have one, is merged over it by preset slug:
-  your colors are added to the generated ones, and a color with the same slug replaces it.
 - **CSS variables and Tailwind v4.** The site and the editor canvas get `--background`, `--primary`,
   `--radius`, `--font-sans`, `--font-heading`, `--font-mono` and the rest, with the dark variant.
   `sp/_generated/theme.css` maps them to Tailwind utilities (`bg-primary`, `text-muted-foreground`,
   `rounded-lg`, `font-heading`).
 - **Host tokens.** `sp/_generated/theme-tokens.css` (also shipped as the app plugin's
-  `sp/app/theme-tokens.css`) holds the same names with fixed values and no WordPress variables.
+  `sp/app/theme-tokens.css`) holds the same names with fixed values.
 
 The `style` entry of `spacepress-manifest.json` lists the colors, fonts, radius and the sheet's path,
 with `loginFonts` for the sign-in screen: a `https://fonts-api.wp.com/css2` stylesheet for each font
@@ -1051,7 +1060,7 @@ Run `spacepress check --json` and inspect `routePlan` for each route's cache cla
 
 | Cache class | Meaning |
 |---|---|
-| `immutable` | A fixed route with literal markup and a blank template. |
+| `immutable` | A fixed route with literal markup and no editable fields or runtime reads. |
 | `anonymous-public` | A route with known data dependencies. |
 | `request-private` | A route that uses viewer state or has an `access` rule. |
 | `unknown` | The compiler could not establish the route's dependencies. |
@@ -1060,7 +1069,7 @@ WordPress can make a response private at runtime. Examples include signed-in req
 
 For a fixed route with no query string, the compiler's purge map can cover the reads that the render made. Other shareable pages record their reads by URL, including query variants. Committed writes purge affected URLs and their Markdown twins.
 
-SpacePress automatically prebuilds eligible literal pages on apps without a WooCommerce store, locale routing, or compiled WordPress hooks. Set `export const prerender = false` to opt out. Set `export const prerender = true` to prebuild an eligible page explicitly.
+SpacePress renders editable TSX pages on request so saved changes can reach visitors immediately. It automatically prebuilds eligible code-only pages on apps without a WooCommerce store, locale routing, or compiled WordPress hooks. Set `export const prerender = false` to opt out. Set `export const prerender = true` to prebuild an eligible page explicitly.
 
 On WordPress, Action Scheduler runs `sp_prebuild` in the background. When
 a write invalidates a prebuilt page, WordPress renders it on request until

@@ -10,11 +10,12 @@
 		nav { display: flex; padding: 4px; background: #1e1e1e; color: #fff; border: 1px solid #ffffff36;
 			border-radius: 12px; box-shadow: 0 2px 12px #0003; font: 500 14px/1.5 system-ui, sans-serif }
 		nav:empty { display: none }
-		a { color: inherit; text-decoration: none; padding: 6px 12px; border-radius: 8px }
-		a:hover, a:focus-visible { background: #ffffff30 }
-		a[data-edit] { background: #fff; color: #1e1e1e }
+		a, nav button { color: inherit; text-decoration: none; padding: 6px 12px; border-radius: 8px }
+		a:hover, a:focus-visible, nav button:hover, nav button:focus-visible { background: #ffffff30 }
+		nav button { font: inherit; border: 0; cursor: pointer }
+		nav [data-edit] { background: #fff; color: #1e1e1e }
 		dialog { width: 100%; height: 100%; max-height: none; max-width: none; padding: 0; border: none; margin: 0 }
-		button { position: absolute; inset: auto auto 18px 18px; padding: 8px 14px; border: 0;
+		dialog button { position: absolute; inset: auto auto 18px 18px; padding: 8px 14px; border: 0;
 			background: #1e1e1e; color: #fff; font: 500 14px/1.5 system-ui, sans-serif; border-radius: 8px; cursor: pointer }
 		iframe { display: block; width: 100%; height: 100%; border: none }
 	`;
@@ -100,6 +101,39 @@
 		if ( path !== location.pathname ) return;
 		if ( links.login ) link( 'Sign in to edit', links.login );
 		if ( links.admin ) link( 'SpacePress', links.admin );
+		if ( links.launch ) {
+			const button = document.createElement( 'button' );
+			button.textContent = 'Edit';
+			button.dataset.edit = '';
+			nav.append( button );
+			button.onclick = async () => {
+				button.disabled = true;
+				try {
+					const result = await fetch( links.launch, {
+						method: 'POST',
+						signal: request.signal,
+						headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': links.nonce },
+						body: JSON.stringify( { path: links.path } ),
+					} );
+					if ( result.status === 409 ) {
+						button.textContent = ( await result.json() ).message;
+						return;
+					}
+					if ( ! result.ok ) throw new Error();
+					const edit = new URL( ( await result.json() ).edit, location.href );
+					if ( edit.origin !== location.origin ) throw new Error();
+					if ( path !== location.pathname || ! button.isConnected ) return;
+					edit.searchParams.set( 'return', path + location.search );
+					edit.searchParams.set( 'inplace', '1' );
+					openEditor( edit );
+				} catch {
+					button.textContent = 'Retry editing';
+				} finally {
+					button.disabled = false;
+				}
+			};
+			return;
+		}
 		if ( ! links.edit ) return;
 		const edit = new URL( links.edit, location.href );
 		edit.searchParams.set( 'return', path + location.search );

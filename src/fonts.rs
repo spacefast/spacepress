@@ -1,7 +1,6 @@
 //! Bundled web fonts for pages, the WordPress editor, sign-in screens and Open Graph cards.
 //!
-//! A project can bundle local `.woff2`/`.ttf`/`.otf` files (via `style.fonts.bundle` or
-//! `sp/theme.json` `fontFace`), or request families from WordPress.com's font CDN
+//! `style.fonts.bundle` accepts local `.woff2`/`.ttf`/`.otf` files and families from WordPress.com's font CDN
 //! (`fonts-api.wp.com/css2`, fetched once at build time and cached locally). Every bundled file
 //! lands in `sp/app/assets/` with a content-hashed name so the browser, WordPress and Takumi
 //! share one offline-safe copy with zero runtime network requests.
@@ -136,8 +135,7 @@ pub fn with_fallbacks(stack: &str, fallbacks: &[String]) -> String {
 }
 
 /// The `@font-face` rule of the fallback face ([`metrics::fallback_face`]) of each bundled family a
-/// `style` stack names (the stacks [`with_fallbacks`] rewrites; a family only `sp/theme.json` uses
-/// gets none, since nothing would name it). Measured on the family's regular face (normal style,
+/// `style` stack names (the stacks [`with_fallbacks`] rewrites). Measured on the family's regular face (normal style,
 /// the weight nearest 400), standing in for the generic family that ends the stack, else the one
 /// its tables declare, else sans.
 pub fn fallback_faces(fonts: &[BundledFont], style: Option<&crate::style::Resolved>) -> Vec<(String, String)> {

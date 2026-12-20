@@ -17,7 +17,7 @@ namespace SpacePress\Wp;
  */
 final class Hardening {
 
-	/** SpacePress's minimal block theme (runtime/SpacePress/theme/spacepress-default), used when no installed theme is active. */
+	/** SpacePress's minimal theme (runtime/SpacePress/theme/spacepress-default), active whenever `sp/app/` owns the front end or no installed theme exists. */
 	public const THEME = 'spacepress-default';
 	/** Pretty permalinks: the structure SpacePress's URL patterns assume. */
 	public const PERMALINKS = '/%postname%/';
@@ -441,16 +441,24 @@ final class Hardening {
 	}
 
 	/**
-	 * A block theme always renders. While the active theme is installed, it stays: choosing one is the
-	 * owner's. When none is (a fresh box, a deleted theme), WordPress renders with SpacePress's minimal block
-	 * theme, registered from the runtime's own directory. The stored theme options are never rewritten.
+	 * When the app defines `sp/app/`, SpacePress's React layouts own the entire front end, so
+	 * WordPress always uses SpacePress's minimal silent theme (no Twenty Twenty-Five CSS or header).
+	 * Without `sp/app/`, an installed theme stays active and SpacePress's minimal theme is used only
+	 * when none exists. The stored theme options are never rewritten.
 	 */
-	private static function block_theme(): void {
+	private static function block_theme( \SpacePress\Schema $schema ): void {
 		$root = dirname( __DIR__ ) . '/theme';
 		register_theme_directory( $root );
+		$always = is_array( $schema->app() );
+		if ( $always ) {
+			self::refuse( array( 'switch_themes' ) );
+		}
 		$resolving = false;
 		$missing   = null;
-		$fallback  = static function () use ( &$resolving, &$missing ): bool {
+		$use_stub  = static function () use ( $always, &$resolving, &$missing ): bool {
+			if ( $always ) {
+				return true;
+			}
 			if ( null === $missing ) {
 				$resolving = true;
 				try {
@@ -471,15 +479,15 @@ final class Hardening {
 		foreach ( array( 'template', 'stylesheet' ) as $option ) {
 			add_filter(
 				"option_$option",
-				static function ( mixed $value ) use ( &$resolving, $fallback ): mixed {
-					return ! $resolving && $fallback() ? self::THEME : $value;
+				static function ( mixed $value ) use ( &$resolving, $use_stub ): mixed {
+					return ! $resolving && $use_stub() ? self::THEME : $value;
 				},
 				PHP_INT_MAX
 			);
 			add_filter(
 				"option_{$option}_root",
-				static function ( mixed $value ) use ( &$resolving, $fallback, $root ): mixed {
-					return ! $resolving && $fallback() ? $root : $value;
+				static function ( mixed $value ) use ( &$resolving, $use_stub, $root ): mixed {
+					return ! $resolving && $use_stub() ? $root : $value;
 				},
 				PHP_INT_MAX
 			);

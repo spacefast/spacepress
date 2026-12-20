@@ -421,8 +421,7 @@ try {
     await page.close();
   }
 
-  // A submit whose answer renders in another block template (`<body data-sp-template>`): its page
-  // loads in full, as a <Link> to it would, never a region swapped into other chrome.
+  // A submit from `/bare` returning to `/`: updates the page in place with its flash message.
   {
     const { page } = await open(`${url}/bare`);
     await page.evaluate(() => {
@@ -431,21 +430,18 @@ try {
     });
     const from = await page.evaluate(() => document.body.dataset.spTemplate);
     await page.click("form.bare-vote button");
-    await page.waitForFunction(() => document.body?.dataset.spTemplate === "sp-page" && document.querySelector(".voted"), null, { timeout: 15000 });
+    await page.waitForFunction(() => document.querySelector(".voted"), null, { timeout: 15000 });
     out.otherTemplate = {
       from,
       to: await page.evaluate(() => document.body.dataset.spTemplate),
       voted: await page.textContent(".voted"),
-      // One document, not a region swapped into other chrome: the theme's header and the page.
-      header: await page.$$eval("header.wp-block-template-part", (h) => h.length),
       regions: await page.$$eval("[data-wp-router-region]", (r) => r.length),
       url: path(page.url()),
     };
     await page.close();
   }
 
-  // A stale answer in another block template arriving after a `<Link>` navigation is dropped, not
-  // navigated to (#537).
+  // A stale answer arriving after a `<Link>` navigation is dropped, not navigated to (#537).
   {
     const { page } = await open(`${url}/?ref=nav`);
     await page.evaluate(() => {
@@ -471,8 +467,8 @@ try {
     await page.close();
   }
 
-  // A stale answer in another block template overtaken by a later submit stays on the newer submit's
-  // page and marks the older form overtaken (#537).
+  // A stale answer overtaken by a later submit stays on the newer submit's page and marks the
+  // older form overtaken (#537).
   {
     const { page } = await open(`${url}/?ref=nav`);
     await page.evaluate(() => {

@@ -3,7 +3,6 @@ import { get_option } from "spacepress/server/wp";
 import "./site.css";
 
 // Use a blank WordPress block template so this layout owns the header and footer.
-export const template = "blank";
 // WordPress reads the site title from meta.title in spacepress.config.ts.
 export const metadata = () => {
   const title = String(get_option("blogname"));

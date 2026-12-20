@@ -4,7 +4,9 @@
 //! - `default`: the page, layout, not-found or error component, compiled like any component;
 //! - `metadata`: a literal object (title, description, robots, canonical) or a function of the
 //!   page's props returning one;
-//! - `guard`: page and layout read access, and the default authorization for HTTP handlers;
+//! - `access`: page and layout read access and the default authorization for HTTP handlers
+//! - `pageLayout`: select a layout for native WordPress pages
+//! - `editable`: control Gutenberg editing for static TSX pages
 //! - `search` (pages): an object of field builders, parsed from the query string and passed to the
 //!   page as `search`;
 //! - `GET`/`POST`/... (pages and `route.ts`): HTTP handlers, `(req, ctx) => { status, headers, body }`,
@@ -18,6 +20,7 @@ use crate::extract::{self, Root, Slot};
 use crate::schema::{Access, AppFile, AppRoute, AppSearch, Output, Schema};
 use crate::value::Value;
 use crate::{eval, loader};
+use std::path::{Path, PathBuf};
 
 fn at(program: &loader::Program, module: usize) -> Span {
     Span {
@@ -109,101 +112,45 @@ fn route_id(v: &Value, span: Span) -> Result<String, Diag> {
     }
 }
 
-/// `export const template` on a page or layout: the block template the page renders in
-/// (docs/pages.md "Block templates"). `"theme"` is SpacePress's template with the theme's header and
-/// footer parts, `"blank"` the one with none; any other slug names a template the theme, a plugin
-/// or the Site Editor provides. A layout that says nothing and places `<TemplatePart>` itself is
-/// `"blank"`: it lays out the theme's parts where it wants them.
-fn template(
-    path: &str,
-    value: Option<&Value>,
-    program: &loader::Program,
-    module: usize,
-    span: Span,
-) -> Result<Option<String>, Diag> {
-    let help = "write `export const template = \"blank\"` for a page with no theme header and footer, `\"theme\"` for the theme's, or a template's slug";
-    match value {
-        None | Some(Value::Undef) => {
-            Ok((path.ends_with("layout.tsx") && places_template_parts(program, module)).then(|| "blank".to_string()))
+/// Walks ancestor directories of `layout` (e.g. `app/(site)/layout.tsx`) from `app/` down to the
+/// layout's folder and returns every `layout.tsx` present in `files`, outermost first.
+fn layout_chain(layout: &str, files: &indexmap::IndexMap<String, AppFile>) -> Vec<String> {
+    let mut chain = Vec::new();
+    let dir = Path::new(layout).parent().unwrap_or(Path::new("app"));
+    let mut cur = PathBuf::new();
+    for part in dir.components() {
+        cur.push(part);
+        let candidate = cur.join("layout.tsx").to_string_lossy().replace('\\', "/");
+        if files.contains_key(&candidate) {
+            chain.push(candidate);
         }
-        Some(Value::Str(s))
-            if !s.is_empty()
-                && s.len() <= 100
-                && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-                && s.chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') =>
-        {
-            Ok(Some(s.to_string()))
-        }
-        Some(Value::Str(s)) => Err(Diag::new(
-            export_at(program, module, "template"),
-            format!("`template` is \"{s}\", which isn't a block template's slug"),
-        )
-        .help(help)),
-        Some(other) => Err(Diag::new(
-            span,
-            format!("`template` is {}, not a template's slug", other.describe()),
-        )
-        .help(help)),
     }
+    chain
 }
 
-/// Whether `path` is the outermost layout of some route: `app/layout.tsx`, or a route group's
-/// (`app/(site)/layout.tsx`) when nothing above it wraps it.
-pub fn is_root_layout(path: &str, table: &app::Table) -> bool {
-    table
-        .routes
-        .iter()
-        .chain(table.not_found.iter())
-        .chain(table.login.iter())
-        .any(|r| r.layouts.first().is_some_and(|l| l == path))
+/// Nearest `error.tsx` at or above `layout`'s directory.
+fn nearest_error(layout: &str, files: &indexmap::IndexMap<String, AppFile>) -> Option<String> {
+    let mut dir = Path::new(layout).parent();
+    while let Some(d) = dir {
+        let candidate = d.join("error.tsx").to_string_lossy().replace('\\', "/");
+        if files.contains_key(&candidate) {
+            return Some(candidate);
+        }
+        if d == Path::new("app") {
+            break;
+        }
+        dir = d.parent();
+    }
+    None
 }
 
-/// Whether a layout component returns anything besides its `children` (or a fragment of only them).
-fn draws_chrome(func: &crate::ir::Func) -> bool {
-    use crate::ir::{Expr, ExprKind, FnBody, JsxKind, Stmt};
-    fn children_only(e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Ident(n) => n == "children",
-            ExprKind::Member { prop, .. } => prop == "children",
-            ExprKind::Jsx(j) => matches!(j.kind, JsxKind::Fragment) && j.children.iter().all(children_only),
-            ExprKind::Str(s) => s.trim().is_empty(),
-            _ => false,
-        }
-    }
-    fn returns(stmts: &[Stmt], out: &mut Vec<Expr>) {
-        for s in stmts {
-            match s {
-                Stmt::Return(Some(e), _) => out.push(e.clone()),
-                Stmt::If(_, t, e) => {
-                    returns(t, out);
-                    if let Some(e) = e {
-                        returns(e, out);
-                    }
-                }
-                Stmt::Block(b) => returns(b, out),
-                _ => {}
-            }
-        }
-    }
-    let mut out = Vec::new();
-    match &func.body {
-        FnBody::Expr(e) => out.push(e.clone()),
-        FnBody::Block(b) => returns(b, &mut out),
-    }
-    out.iter()
-        .any(|e| matches!(e.kind, ExprKind::Jsx(_)) && !children_only(e))
-}
-
-/// Whether a module imports `TemplatePart` from `"spacepress/app"`.
-fn places_template_parts(program: &loader::Program, module: usize) -> bool {
-    use crate::ir::{ImportName, Stmt};
-    program.modules[module].body.iter().any(|stmt| match stmt {
-        Stmt::Import { source, specs, .. } if source == loader::APP_MODULE => specs
-            .iter()
-            .any(|s| matches!(&s.imported, ImportName::Named(n) if n == "TemplatePart")),
-        _ => false,
-    })
+/// Whether any folder segment above `layout` is a dynamic parameter (`[slug]`, `[...rest]`).
+fn layout_has_dynamic_segment(layout: &str) -> bool {
+    Path::new(layout)
+        .parent()
+        .into_iter()
+        .flat_map(|p| p.components())
+        .any(|c| c.as_os_str().to_string_lossy().starts_with('['))
 }
 
 /// The compiled-function name stem for a route file: `app/blog/[slug]/page.tsx` → `app__blog__slug__page`.
@@ -1037,7 +984,8 @@ pub(super) fn register(
     blocks: &[super::BlockRoot],
     diagnostics: &mut Vec<Diag>,
 ) {
-    if program.app.routes.is_empty() && program.app.not_found.is_none() && program.app.login.is_none() {
+    // Markdown-only routes have no TypeScript module. A layout alone can wrap native Pages.
+    if program.app.routes.is_empty() && program.app.files.is_empty() {
         return;
     }
     let mut files = indexmap::IndexMap::new();
@@ -1068,6 +1016,9 @@ pub(super) fn register(
             if !allowed.contains(&name.as_str()) {
                 let help = if name == "guard" {
                     "rename `export const guard` to `export const access`".to_string()
+                } else if name == "template" {
+                    "delete `export const template`; SpacePress layouts render directly without WordPress themes"
+                        .to_string()
                 } else if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
                     "move components into sp/components/ (or a `_private` folder) and import them".to_string()
                 } else {
@@ -1078,6 +1029,8 @@ pub(super) fn register(
                 };
                 let msg = if name == "guard" {
                     format!("{path}: `export const guard` is now `export const access`")
+                } else if name == "template" {
+                    format!("{path}: `export const template` was removed")
                 } else {
                     format!("{path} can't export `{name}`")
                 };
@@ -1200,22 +1153,49 @@ pub(super) fn register(
                 );
             }
         }
-        match template(path, exports.get("template"), program, *module, span) {
-            Ok(t) => file.template = t,
-            Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
+        if path.ends_with("page.tsx") {
+            match exports.get("editable") {
+                None | Some(Value::Undef) => {}
+                Some(Value::Bool(b)) => file.editable = Some(*b),
+                Some(other) => {
+                    diagnostics.push(
+                        Diag::new(
+                            export_at(program, *module, "editable"),
+                            format!("`editable` is {}, not true or false", other.describe()),
+                        )
+                        .help("write `export const editable = false` to keep a static page code-only, or omit it")
+                        .phase(crate::diag::Code::Schema),
+                    );
+                }
+            }
         }
-        // A root layout that draws chrome of its own doesn't render under the theme's header and
-        // footer (docs/pages.md "Block templates"): say so, once, at build time.
-        if file.template.is_none()
-            && is_root_layout(path, &program.app)
-            && let Some(Value::Closure(c)) = exports.get("default")
-            && draws_chrome(&c.func)
-        {
-            let hint = format!(
-                "{path} renders markup around {{children}}, which the theme's header and footer replace on a block theme; add `export const template = \"blank\"` to keep it (docs/pages.md \"Block templates\")"
-            );
-            if !ext.hints.contains(&hint) {
-                ext.hints.push(hint);
+        if path.ends_with("layout.tsx") {
+            match exports.get("pageLayout") {
+                None | Some(Value::Undef) => {}
+                Some(Value::Bool(b)) => {
+                    if *b && layout_has_dynamic_segment(path) {
+                        diagnostics.push(
+                            Diag::new(
+                                export_at(program, *module, "pageLayout"),
+                                format!("{path} can't export `pageLayout = true` inside a dynamic folder"),
+                            )
+                            .help("place `export const pageLayout = true` on a static or route-group layout such as `sp/app/(site)/layout.tsx`")
+                            .phase(crate::diag::Code::Schema),
+                        );
+                    } else {
+                        file.page_layout = *b;
+                    }
+                }
+                Some(other) => {
+                    diagnostics.push(
+                        Diag::new(
+                            export_at(program, *module, "pageLayout"),
+                            format!("`pageLayout` is {}, not true or false", other.describe()),
+                        )
+                        .help("write `export const pageLayout = true` to wrap native WordPress pages in this layout")
+                        .phase(crate::diag::Code::Schema),
+                    );
+                }
             }
         }
         match exports.get("staticParams") {
@@ -1413,6 +1393,7 @@ pub(super) fn register(
                         .find_map(|(k, u)| app::serves_kind_url(r, u).map(|b| (k.clone(), b)))
                 })
                 .flatten(),
+            editable_tsx: false,
         }
     };
     for asset in program.assets.values() {
@@ -1423,14 +1404,111 @@ pub(super) fn register(
             }
         }
     }
-    ext.schema.app = Some(crate::schema::App {
+    let chosen_page_layouts: Vec<&str> = files
+        .iter()
+        .filter_map(|(path, f)| f.page_layout.then_some(path.as_str()))
+        .collect();
+    if chosen_page_layouts.len() > 1 {
+        let second = chosen_page_layouts[1];
+        let span = module_of(second).map_or(Span::NONE, |m| export_at(program, m, "pageLayout"));
+        diagnostics.push(
+            Diag::new(
+                span,
+                format!(
+                    "only one layout may export `pageLayout = true` (already set on {})",
+                    chosen_page_layouts[0]
+                ),
+            )
+            .help("keep `export const pageLayout = true` on a single layout")
+            .phase(crate::diag::Code::Schema),
+        );
+    }
+    let page_layout_target = chosen_page_layouts
+        .first()
+        .copied()
+        .or_else(|| files.contains_key("app/layout.tsx").then_some("app/layout.tsx"));
+    let page_layout = page_layout_target.map(|target| {
+        let layouts = layout_chain(target, &files);
+        let roots: Vec<usize> = layouts.iter().filter_map(|f| module_of(f)).collect();
+        crate::schema::AppPageLayout {
+            styles: crate::assets::stylesheets(program, &roots),
+            preloads: crate::assets::preloads(program, &roots),
+            error: nearest_error(target, &files),
+            layouts,
+        }
+    });
+    let mut routes: Vec<AppRoute> = program.app.routes.iter().map(route).collect();
+    let mut editable_tsx = indexmap::IndexMap::new();
+    for (r, discovered) in routes.iter_mut().zip(&program.app.routes) {
+        if r.prerender
+            || r.kind.is_some()
+            || !discovered
+                .segments
+                .iter()
+                .all(|s| matches!(s, app::Segment::Literal(_)))
+        {
+            continue;
+        }
+        let Some(page_file) = r.page.as_ref().filter(|f| f.ends_with(".tsx")) else {
+            continue;
+        };
+        // A guarded page must never expose an editor or a source export.
+        if files.get(page_file).and_then(|f| f.editable) == Some(false)
+            || r.layouts
+                .iter()
+                .chain([page_file])
+                .any(|file| files.get(file).is_some_and(|f| f.guard.is_some()))
+        {
+            continue;
+        }
+        let Some(module) = module_of(page_file).map(|id| &program.modules[id]) else {
+            continue;
+        };
+        if module.is_browser_component() {
+            continue;
+        }
+        let Some(source) = crate::diag::file_source(module.file) else {
+            continue;
+        };
+        let extracted = crate::editable_tsx::extract_source(&source);
+        if extracted.fields.is_empty() {
+            continue;
+        }
+        r.editable_tsx = true;
+        editable_tsx.insert(
+            r.id.clone(),
+            crate::editable_tsx::EditableTsxPage {
+                file_id: module.file,
+                route: r.id.clone(),
+                file: page_file.clone(),
+                path: r.pattern.clone(),
+                source_hash: extracted.source_hash,
+                fields: extracted.fields,
+            },
+        );
+    }
+    let app = crate::schema::App {
         image_revision: None,
-        routes: program.app.routes.iter().map(route).collect(),
+        routes,
         not_found: program.app.not_found.as_ref().map(route),
         login: program.app.login.as_ref().map(route),
+        page_layout,
         files,
         content: indexmap::IndexMap::new(),
-    });
+        editable_tsx,
+    };
+    // A native WordPress page can be the only consumer of a layout or error boundary.
+    let used = app.layout_files();
+    for (file, module) in &program.app_files {
+        if (file.ends_with("/layout.tsx") || file.ends_with("/error.tsx")) && !used.contains(file.as_str()) {
+            diagnostics.push(
+                Diag::new(at(program, *module), format!("{file} wraps no page"))
+                    .help("add a page.tsx below it, select a layout for WordPress pages with pageLayout, or remove the file")
+                    .phase(crate::diag::Code::Import),
+            );
+        }
+    }
+    ext.schema.app = Some(app);
 }
 
 /// WordPress functions whose answer depends on who is asking: a prebuilt page is one file for every

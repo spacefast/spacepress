@@ -1,8 +1,8 @@
 # `@spacepress/blocks`
 
-Author valid Gutenberg block content and complete WordPress block themes in **TSX** for **SpacePress** (`spacepress.dev`).
+Write Gutenberg content in TSX or import HTML and React into a SpacePress project. Components, imports, loops and conditionals run at build time and produce Gutenberg block markup.
 
-Components, imports, loops, and conditionals execute once at build time and serialize into standard Gutenberg block markup that opens cleanly without validation errors in the WordPress Block Editor and Site Editor.
+For an existing SpacePress `page.tsx`, use [direct React editing](../../www/content/docs/operations/admin.md#edit-a-react-page). Use this importer when you want a block document in `page.md`.
 
 ## Requirements
 

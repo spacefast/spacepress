@@ -20,7 +20,7 @@ final class RevisionVersions {
 			return;
 		}
 		$type = get_post_type( $post_id );
-		if ( 'page' === $type || ( $type && null !== CoreAccess::collection( $type ) ) ) {
+		if ( 'page' === $type || EditableTsx::POST_TYPE === $type || ( $type && null !== CoreAccess::collection( $type ) ) ) {
 			// update_post_meta redirects writes on revisions to their parent.
 			add_metadata( 'post', $revision, self::KEY, $version, true );
 		}

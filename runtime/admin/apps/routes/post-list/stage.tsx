@@ -4,11 +4,10 @@ import {
 	useSearch,
 	useInvalidate,
 } from '@wordpress/route';
-import { Page, RouterLink, unlock } from '@spacepress-admin/admin-toolkit';
+import { Page, RouterLink, unlock, viewToQuery } from '@spacepress-admin/admin-toolkit';
 // eslint-disable-next-line @spacepress-admin/design-system/use-new-components -- See: ARC-1359
 import { Select, Tabs } from '@spacepress-admin/design-system';
 import { useView, DataViews } from '@spacepress-admin/views';
-import { filterSortAndPaginate } from '@spacepress-admin/dataviews';
 import type { View, Action } from '@spacepress-admin/dataviews';
 import {
 	store as coreStore,
@@ -26,11 +25,7 @@ import { useQuickEditAction } from './actions/quick-edit';
 import { useFullEditAction } from './actions/full-edit';
 import { AddNewMediaUploadButton } from './add-new-media';
 import './style.scss';
-import {
-	getDefaultView,
-	isClientSidePostType as isClientSide,
-	postListQuery,
-} from './view-utils';
+import { getDefaultView } from './view-utils';
 
 // Unlock WordPress private APIs
 const { useEntityRecordsWithPermissions } = unlock( coreDataPrivateApis );
@@ -118,10 +113,8 @@ function PostList() {
 		}
 	};
 
-	const isClientSidePostType = isClientSide( postType );
-
 	const postTypeQuery = useMemo(
-		() => postListQuery( view, postType ),
+		() => viewToQuery( view, postType ),
 		[ view, postType ]
 	);
 	const { records, totalItems, totalPages, isResolving } =
@@ -153,28 +146,11 @@ function PostList() {
 			} );
 	}, [ allFields, slug ] );
 
-	// `wp_template` doesn't server-side search, so
-	// use the full record set and let DataViews handle filtering locally.
-	const { data: posts, paginationInfo } = useMemo( () => {
-		if ( isClientSidePostType ) {
-			return filterSortAndPaginate< Post >( records, view, fields );
-		}
-
-		return {
-			data: records ?? [],
-			paginationInfo: {
-				totalItems: totalItems ?? 0,
-				totalPages: totalPages ?? 1,
-			},
-		};
-	}, [
-		fields,
-		isClientSidePostType,
-		records,
-		totalItems,
-		totalPages,
-		view,
-	] );
+	const posts = records ?? [];
+	const paginationInfo = {
+		totalItems: totalItems ?? 0,
+		totalPages: totalPages ?? 1,
+	};
 
 	usePageView( isResolving, {
 		total_pages: paginationInfo.totalPages,
@@ -376,19 +352,17 @@ function PostList() {
 						buttonVariant="primary"
 					/>
 				) : (
-					postType !== 'wp_template' && (
-						<Button
-							variant="primary"
-							onClick={ () => {
-								navigate( {
-									to: `/types/${ postType }/new`,
-								} );
-							} }
-							size="compact"
-						>
-							{ labels.add_new_item }
-						</Button>
-					)
+					<Button
+						variant="primary"
+						onClick={ () => {
+							navigate( {
+								to: `/types/${ postType }/new`,
+							} );
+						} }
+						size="compact"
+					>
+						{ labels.add_new_item }
+					</Button>
 				) )
 			}
 			hasPadding={ false }

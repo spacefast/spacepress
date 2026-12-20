@@ -124,6 +124,7 @@ function sp_admin_get_boot_context( $widgets = null ) {
 				'managed'                  => \SpacePress\Wp\Runtime::managed(),
 				'sealed'                   => sp_admin_sealed(),
 				'has_store'                => null !== $plugin->schema->commerce(),
+				'has_app_data'             => null === $plugin->schema->app() || $plugin->schema->kinds() || $plugin->schema->globals(),
 				'identity_active'          => class_exists( '\\SpacePress\\Identity\\Plugin' ),
 				// Where this admin is mounted and where wp-admin is: a WordPress installed below the
 				// origin root (`/blog/`) routes and frames correctly only if the app learns both here.
@@ -190,16 +191,14 @@ if ( null === $sp_admin_plugin->unavailable() && sp_admin_route_uses_schema( $sp
 	$sp_admin_schema = \SpacePress\Wp\Kinds::describe_admin( $sp_admin_plugin );
 }
 $sp_admin_bootstrap = array(
-	'native'         => $sp_admin_native,
-	'readable'       => $sp_admin_readable,
-	'role'           => $sp_admin_role,
-	'mount'          => sp_admin_url(),
-	// Gutenberg's homepage canvas follows Reading settings. It cannot render an app route.
-	'canPreviewHome' => wp_is_block_theme() && sp_admin_reading_relevant(),
+	'native'       => $sp_admin_native,
+	'readable'     => $sp_admin_readable,
+	'role'         => $sp_admin_role,
+	'mount'        => sp_admin_url(),
 	// The users collection in edit context omits every account the viewer cannot edit.
-	'canEditUsers'   => current_user_can( 'edit_users' ),
+	'canEditUsers' => current_user_can( 'edit_users' ),
 	// SpacePress's API (/wp-json/spacepress/v1): the admin's own reads and writes go through it, as every client's do.
-	'api'            => \SpacePress\Wp\Facade::url(),
+	'api'          => \SpacePress\Wp\Facade::url(),
 );
 // The host supplies navigation. Its embedded dashboard only displays widgets.
 if ( $sp_admin_context['embed'] ) {
@@ -261,24 +260,6 @@ $sp_admin_preload_data = array_reduce(
 	'rest_preload_api_request',
 	array()
 );
-
-// Gutenberg reads the inspector title from the entity labels. Scope the
-// wording to the admin's preloaded copy, leaving core and REST clients alone.
-if ( in_array( '/design/navigation', array_column( $sp_admin_menu, 'to' ), true ) ) {
-	$sp_admin_part_path    = '/wp/v2/types/wp_template_part?context=edit';
-	$sp_admin_preload_data = rest_preload_api_request( $sp_admin_preload_data, $sp_admin_part_path );
-	$sp_admin_part_labels  = $sp_admin_preload_data[ $sp_admin_part_path ]['body']['labels'] ?? null;
-	if ( $sp_admin_part_labels ) {
-		$sp_admin_preload_data[ $sp_admin_part_path ]['body']['labels'] = array_replace(
-			(array) $sp_admin_part_labels,
-			array(
-				'name'          => __( 'Sections', 'spacepress-admin' ),
-				'singular_name' => __( 'Section', 'spacepress-admin' ),
-				'edit_item'     => __( 'Edit section', 'spacepress-admin' ),
-			)
-		);
-	}
-}
 
 wp_add_inline_script(
 	'wp-api-fetch',

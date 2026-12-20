@@ -53,11 +53,8 @@ final class Forms {
 	private static array $opened = array();
 
 	/**
-	 * Expires the flash cookie this request read (AppRouter::document, before its headers go, with
-	 * the block template the page renders in), unless a JavaScript submit from a page in another
-	 * template and at another address fetched it (client/router.js sends `X-SP-Template` and
-	 * `X-SP-From`): that submit loads this page in full, which reads the flash then. Called once;
-	 * later calls do nothing.
+	 * Expire the flash cookie once, before the document sends headers. Older clients
+	 * with a different document marker need the flash again on a full navigation.
 	 */
 	public static function expire( ?string $template ): void {
 		$name = self::$name;
@@ -429,9 +426,7 @@ final class Forms {
 		if ( ! is_string( $sealed ) ) {
 			return self::$flash;
 		}
-		// Read once: the cookie goes with this response, unless the page that submitted the form is
-		// in another block template than this one (client/router.js sends `X-SP-Template`). That
-		// submit loads this page in full, which reads the flash then (Forms::keepFor()).
+		// Defer expiration until the router knows whether the client will navigate in full.
 		if ( ! headers_sent() ) {
 			self::$name = $name;
 			// The router expires it as it answers (AppRouter::document, once it knows the template);

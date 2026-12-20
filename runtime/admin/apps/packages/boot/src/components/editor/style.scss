@@ -9,6 +9,11 @@ $header-height: variables.$header-height;
 	position: relative;
 }
 
+// A TSX page has one locked block and no insertion points.
+.spacepress-admin-site-editor[data-fixed-page] .editor-document-tools__inserter-toggle {
+	display: none !important; // Override Gutenberg’s button display in all toolbar states.
+}
+
 .spacepress-admin-site-editor .interface-interface-skeleton {
 	position: relative;
 	height: 100%;

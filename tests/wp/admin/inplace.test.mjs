@@ -62,7 +62,6 @@ test('edit the visible block, insert content, review revisions and return to the
   await writeFile(join(app, 'sp/app/layout.tsx'), `
     import type { LayoutProps } from "spacepress/app";
     import "./page.css";
-    export const template = "blank";
     export default function Layout({ children }: LayoutProps) { return <div className="paper">
       <header><a href="/about/">Site navigation</a></header>
       <main>{children}</main><footer>Site footer</footer>

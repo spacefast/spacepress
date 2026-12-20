@@ -14,7 +14,6 @@
     { "name": "mcp", "args": "[dir] [--allow-remote-read] [--allow-writes]", "summary": "serve the project to a coding agent as an MCP server on stdio" },
     { "name": "sync", "args": "[status | resolve <uid>] [dir] [--site url] [--only c1,c2] [--check] [--adopt] [--no-commit] [--watch [--interval seconds]] [--pr [--repo owner/name] [--base branch]] [--json]", "summary": "content files <-> site records" },
     { "name": "pull", "args": "[dir] [--site url] [--check]", "summary": "write a site's runtime schema versions to sp/_generated/runtime-schema.json, signed in as an administrator" },
-    { "name": "styles pull", "args": "[dir] [--site dir|@alias] [--check]", "summary": "write a site's Global Styles (the Styles screen, the Site Editor) over sp/theme.json; the build ships it and generates sp/_generated/theme.css" },
     { "name": "abilities pull", "args": "[dir] --site url [--only vendor/*]", "summary": "lock a site's abilities into sp/_generated/abilities.json" },
     { "name": "plugin", "args": "[--out file.zip]", "summary": "write the SpacePress WordPress plugin (spacepress.zip) to upload and activate in wp-admin" },
     { "name": "login", "args": "<site-url> [dir] [--no-browser]", "summary": "sign in to a WordPress site that runs the SpacePress plugin; the site's owner approves an application password in the browser, and every command that talks to the site uses it" },

@@ -40,12 +40,30 @@ final class FileRoutes {
 			if ( $err !== UPLOAD_ERR_OK ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 				throw HttpError::invalidInput( 'The upload failed (error ' . $err . ')', '/file' );
 			}
+			$key        = is_string( $form['key'] ?? null ) && '' !== $form['key'] ? $form['key'] : null;
+			$bucket_def = Files::bucket( $bucket );
 
-			return array( 201, Files::upload( $bucket, (string) $file['tmp_name'], (string) ( $file['name'] ?? 'file' ), $viewer ) );
+			return array(
+				201,
+				Files::withQuotaLock(
+					$bucket_def,
+					$bucket,
+					static fn (): array => Files::upload( $bucket, (string) $file['tmp_name'], (string) ( $file['name'] ?? 'file' ), $viewer, key: $key )
+				),
+			);
 		}
 		if ( 3 === $n && 'upload' === $segments[2] ) {
 			App::allow( $method, array( 'POST', 'PUT' ) );
-			return 'POST' === $method ? SignedUpload::issue( $bucket, $body, $viewer ) : SignedUpload::put( $bucket, $query, $body, $viewer );
+			if ( 'POST' === $method ) {
+				return SignedUpload::issue( $bucket, $body, $viewer );
+			}
+			$bucket_def = Files::bucket( $bucket );
+
+			return Files::withQuotaLock(
+				$bucket_def,
+				$bucket,
+				static fn (): Response => SignedUpload::put( $bucket, $query, $body, $viewer )
+			);
 		}
 		if ( ! preg_match( '/^\d{1,18}$/D', $segments[2] ) ) {
 			throw HttpError::notFound( "No file {$segments[2]} in $bucket" );

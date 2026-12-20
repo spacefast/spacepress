@@ -28,6 +28,13 @@ final class WpFiles implements FileStorage {
 	private const DIR      = 'spacepress-private';
 	private const HTACCESS = "# SpacePress private files: served only through signed download URLs.\n<IfModule mod_authz_core.c>\n\tRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n\tOrder deny,allow\n\tDeny from all\n</IfModule>\n";
 
+	/**
+	 * Re-entrant SQLite quota-lock descriptors held by the current PHP process, keyed by lock path.
+	 *
+	 * @var array<string, array{handle: resource, depth: int}>
+	 */
+	private static array $quota_locks = array();
+
 	public function __construct( private readonly Connection $db, private readonly string $app ) {
 	}
 
@@ -275,7 +282,10 @@ final class WpFiles implements FileStorage {
 		);
 
 		$id = $this->db->insertId();
-		$this->db->run( 'INSERT INTO `' . $this->state_table() . '` (`id`, `sha256`) VALUES (?, ?)', array( $id, $row['sha256'] ) );
+		$this->db->run(
+			'INSERT INTO `' . $this->state_table() . '` (`id`, `sha256`, `object_key`) VALUES (?, ?, ?)',
+			array( $id, $row['sha256'], $row['key'] ?? null )
+		);
 
 		return $id;
 	}
@@ -288,12 +298,173 @@ final class WpFiles implements FileStorage {
 		$out = array();
 		// Rows belong to one app: another app on the same site (or a replaced one) never resolves them.
 		$visible = $including_retired ? '' : ' AND (s.retired = 0 OR s.retired IS NULL)';
-		$sql     = 'SELECT f.*, s.sha256, s.retired FROM `' . $this->table() . '` f LEFT JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.id IN (' . implode( ', ', array_fill( 0, count( $ids ), '?' ) ) . ')' . $visible;
+		$sql     = 'SELECT f.*, s.sha256, s.retired, s.object_key FROM `' . $this->table() . '` f LEFT JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.id IN (' . implode( ', ', array_fill( 0, count( $ids ), '?' ) ) . ')' . $visible;
 		foreach ( $this->db->run( $sql, array( $this->app, ...$ids ) ) as $r ) {
 			$out[ (int) $r['id'] ] = Files::normalizeRow( $r ) + array( 'retired' => (bool) $r['retired'] );
 		}
 
 		return $out;
+	}
+
+	public function findByKey( string $bucket, string $key ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match sibling getMany() naming.
+		$sql = 'SELECT f.*, s.sha256, s.retired, s.object_key FROM `' . $this->table() . '` f INNER JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.bucket = ? AND s.object_key = ? AND (s.retired = 0 OR s.retired IS NULL) ORDER BY f.id DESC';
+		foreach ( $this->db->run( $sql, array( $this->app, $bucket, $key ) ) as $r ) {
+			if ( (string) ( $r['object_key'] ?? '' ) === $key ) {
+				return Files::normalizeRow( $r ) + array( 'retired' => (bool) $r['retired'] );
+			}
+		}
+
+		return null;
+	}
+
+	public function listByPrefix( string $bucket, string $prefix = '', int $limit = 100, ?int $owner_id = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match sibling getMany() naming.
+		$limit  = max( 1, min( $limit, 1000 ) );
+		$sql    = 'SELECT f.*, s.sha256, s.retired, s.object_key FROM `' . $this->table() . '` f INNER JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND f.bucket = ? AND s.object_key IS NOT NULL AND (s.retired = 0 OR s.retired IS NULL)';
+		$params = array( $this->app, $bucket );
+		if ( null !== $owner_id ) {
+			$sql     .= ' AND f.ownerId = ?';
+			$params[] = $owner_id;
+		}
+		if ( '' !== $prefix ) {
+			$sql     .= ' AND s.object_key LIKE ?';
+			$params[] = addcslashes( $prefix, '\\_%' ) . '%';
+		}
+		$sql .= ' ORDER BY s.object_key ASC, f.id DESC';
+
+		$seen = array();
+		$out  = array();
+		foreach ( $this->db->run( $sql, $params ) as $r ) {
+			$object_key = (string) ( $r['object_key'] ?? '' );
+			if ( '' === $object_key || isset( $seen[ $object_key ] ) ) {
+				continue;
+			}
+			if ( '' !== $prefix && ! str_starts_with( $object_key, $prefix ) ) {
+				continue;
+			}
+			$seen[ $object_key ] = true;
+			$out[]               = Files::normalizeRow( $r ) + array( 'retired' => (bool) $r['retired'] );
+			if ( count( $out ) >= $limit ) {
+				break;
+			}
+		}
+
+		return $out;
+	}
+
+	public function usedBytes( ?string $bucket = null, bool $for_update = false ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match sibling getMany() naming.
+		$where  = 'FROM `' . $this->table() . '` f LEFT JOIN `' . $this->state_table() . '` s ON s.id = f.id WHERE f.app = ? AND (s.retired = 0 OR s.retired IS NULL)';
+		$params = array( $this->app );
+		if ( null !== $bucket ) {
+			$where   .= ' AND f.bucket = ?';
+			$params[] = $bucket;
+		}
+		if ( $for_update && ! $this->db->sqlite() ) {
+			// MySQL 8.0 forbids FOR UPDATE with aggregate functions; sum row sizes after a locking current read.
+			$total = 0;
+			foreach ( $this->db->run( 'SELECT f.size ' . $where . ' FOR UPDATE', $params ) as $r ) {
+				$total += (int) ( $r['size'] ?? 0 );
+			}
+			return $total;
+		}
+		$rows = $this->db->run( 'SELECT COALESCE(SUM(f.size), 0) AS total ' . $where, $params );
+
+		return (int) ( $rows[0]['total'] ?? 0 );
+	}
+
+	public function withQuotaLock( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match sibling getMany() and Connection::transaction() naming.
+		if ( $this->db->sqlite() ) {
+			return $this->with_sqlite_quota_lock( $fn );
+		}
+		$lock_and_run = function () use ( $fn ): mixed {
+			// Sentinel id=0 (retired=1) never matches any auto-increment sp__files row and
+			// serializes concurrent bucket and space quota checks across InnoDB transactions.
+			$this->db->run(
+				'INSERT IGNORE INTO `' . $this->state_table() . '` (`id`, `sha256`, `retired`) VALUES (0, NULL, 1)'
+			);
+			$this->db->run(
+				'SELECT `id` FROM `' . $this->state_table() . '` WHERE `id` = 0 FOR UPDATE'
+			);
+			return $fn();
+		};
+		if ( $this->db->inTransaction() ) {
+			return $lock_and_run();
+		}
+
+		return $this->db->transaction( $lock_and_run );
+	}
+
+	/** Serialize concurrent SQLite quota writers via an exclusive process-shared file lock. */
+	private function with_sqlite_quota_lock( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match withQuotaLock().
+		$lock_path = $this->sqlite_quota_lock_path();
+		if ( isset( self::$quota_locks[ $lock_path ] ) ) {
+			++self::$quota_locks[ $lock_path ]['depth'];
+		} else {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Report a structured 503 if the lock file cannot be opened.
+			$handle = @fopen( $lock_path, 'c+' );
+			if ( false === $handle || ! flock( $handle, LOCK_EX ) ) {
+				if ( is_resource( $handle ) ) {
+					fclose( $handle );
+				}
+				throw new \SpacePress\HttpError( 503, 'quota_busy', 'Cannot acquire storage quota lock' );
+			}
+			self::$quota_locks[ $lock_path ] = array(
+				'handle' => $handle,
+				'depth'  => 1,
+			);
+		}
+
+		$released = false;
+		$release  = static function () use ( $lock_path, &$released ): void {
+			if ( $released || ! isset( self::$quota_locks[ $lock_path ] ) ) {
+				return;
+			}
+			$released = true;
+			--self::$quota_locks[ $lock_path ]['depth'];
+			if ( self::$quota_locks[ $lock_path ]['depth'] <= 0 ) {
+				$handle = self::$quota_locks[ $lock_path ]['handle'];
+				unset( self::$quota_locks[ $lock_path ] );
+				if ( is_resource( $handle ) ) {
+					flock( $handle, LOCK_UN );
+					fclose( $handle );
+				}
+			}
+		};
+
+		if ( $this->db->inTransaction() ) {
+			$this->db->afterCommit( $release );
+			$this->db->onRollback( $release );
+			return $fn();
+		}
+
+		try {
+			return $fn();
+		} finally {
+			$release();
+		}
+	}
+
+	private function sqlite_quota_lock_path(): string {
+		$db_id = '';
+		if ( defined( 'FQDB' ) && is_string( FQDB ) && '' !== FQDB ) {
+			$db_id = FQDB;
+		} elseif ( defined( 'DB_PATH' ) && is_string( DB_PATH ) && '' !== DB_PATH ) {
+			$db_id = DB_PATH;
+		} elseif ( defined( 'DB_DIR' ) && defined( 'DB_FILE' ) ) {
+			$db_id = rtrim( (string) DB_DIR, '/\\' ) . '/' . ltrim( (string) DB_FILE, '/\\' );
+		} elseif ( ! $this->db->inTransaction() ) {
+			$dbh = $this->db->wpdb()->dbh;
+			if ( $dbh instanceof \PDO ) {
+				$rows = $dbh->query( 'PRAGMA database_list' )?->fetchAll( \PDO::FETCH_ASSOC );
+				if ( is_array( $rows ) && isset( $rows[0]['file'] ) && '' !== (string) $rows[0]['file'] ) {
+					$db_id = (string) $rows[0]['file'];
+				}
+			}
+		}
+		if ( '' === $db_id ) {
+			$db_id = 'sqlite';
+		}
+
+		return sys_get_temp_dir() . '/sp-files-quota-' . hash( 'sha256', $db_id . ':' . $this->db->prefix() . ':' . $this->app ) . '.lock';
 	}
 
 	public function set_retired( int $id, bool $retired ): void {

@@ -1471,6 +1471,30 @@ foreach ( array(
 	$cases[] = array( json_encode( $dates ) . '.map(Date.parse)', static fn () => array_map( Js::dateParse( ... ), $dates ) );
 }
 
+// Compare the return value and the whole buffer, including both untouched ends.
+$integer_methods = array(
+	'readUIntLE',
+	'readUintLE',
+);
+foreach ( $integer_methods as $method ) {
+	$cases[] = array(
+		'[1,2,3,4,5,6,0,7,1.5,"3"].map(n => { const m = "' . $method . '"; const b = Buffer.from("00ff80fe81fdfcaa", "hex"); let result; try { result = m.startsWith("write") ? b[m](m.includes("Int") ? -42 : 42, 1, n) : b[m](1, n); } catch (e) { result = e.code; } return [result, b.toString("hex")]; })',
+		static fn () => array_map(
+			static function ( $width ) use ( $method ) {
+				$buffer = \SpacePress\Node\Buffer::wrap( hex2bin( '00ff80fe81fdfcaa' ) );
+				$args   = str_starts_with( $method, 'write' ) ? array( str_contains( $method, 'Int' ) ? -42 : 42, 1, $width ) : array( 1, $width );
+				try {
+					$result = Js::dynamicCallMethod( $buffer, $method, new JsArray( $args ) );
+				} catch ( JsError $error ) {
+					$result = $error->node_code;
+				}
+				return array( $result, bin2hex( $buffer->bytes() ) );
+			},
+			array( 1, 2, 3, 4, 5, 6, 0, 7, 1.5, '3' )
+		),
+	);
+}
+
 $deviations = array(
 	array(
 		'new Boolean through a stored reference throws the wrapper-object message',

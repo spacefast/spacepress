@@ -44,6 +44,11 @@ final class Buffer {
 	/** Node 22 uses TypedArray.set below half its default 8 KiB pool size. */
 	private const POOL_THRESHOLD = 4096;
 
+	/** Variable-width methods supply byteLength at the call site. */
+	private const VARIABLE_INTS = array(
+		'readUIntLE'  => array( null, false, false, false ),
+	);
+
 	/** read/write method suffix => [bytes, signed, big-endian]. */
 	private const INTS = array(
 		'UInt8'    => array( 1, false, false ),
@@ -424,6 +429,16 @@ final class Buffer {
 		$int = self::int( $name );
 		if ( null !== $int ) {
 			[$size, $signed, $big, $write] = $int;
+			if ( null === $size ) {
+				$offset = $arg( $write ? 1 : 0 );
+				if ( ! $write && JsUndefined::Value === $offset ) {
+					throw self::type( 'offset', 'number', $offset );
+				}
+				$size = self::offset( $arg( $write ? 2 : 1 ), 'byteLength', 1, 6 );
+				if ( JsUndefined::Value === $offset ) {
+					throw self::type( 'offset', 'number', $offset );
+				}
+			}
 			return $write ? self::write_int( $buffer, $size, $signed, $big, $arg( 0 ), $arg( 1 ) ) : self::read_int( $buffer, $size, $signed, $big, $arg( 0 ) );
 		}
 		return match ( $name ) {
@@ -486,6 +501,10 @@ final class Buffer {
 
 	/** `[bytes, signed, big-endian, write]` for readUInt16LE, writeInt32BE, readUint8, ...; else null. */
 	private static function int( string $name ): ?array {
+		$canonical = str_replace( 'Uint', 'UInt', $name );
+		if ( isset( self::VARIABLE_INTS[ $canonical ] ) ) {
+			return self::VARIABLE_INTS[ $canonical ];
+		}
 		if ( ! preg_match( '/^(read|write)(U[Ii]nt|Int)(8|16|32)(LE|BE)?$/D', $name, $m ) ) {
 			return null;
 		}

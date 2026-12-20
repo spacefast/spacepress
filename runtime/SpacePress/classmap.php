@@ -115,6 +115,7 @@ return array(
 	'SpacePress\\Media\\FileStorage'               => __DIR__ . '/Media/FileStorage.php',
 	'SpacePress\\Media\\Files'                     => __DIR__ . '/Media/Files.php',
 	'SpacePress\\Media\\Images'                    => __DIR__ . '/Media/Images.php',
+	'SpacePress\\Media\\IndexedFileStorage'        => __DIR__ . '/Media/IndexedFileStorage.php',
 	'SpacePress\\Media\\Module'                    => __DIR__ . '/Media/Module.php',
 	'SpacePress\\Media\\RemoteDownload'            => __DIR__ . '/Media/RemoteDownload.php',
 	'SpacePress\\Media\\S3'                        => __DIR__ . '/Media/S3.php',

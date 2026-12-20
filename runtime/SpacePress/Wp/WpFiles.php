@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
-use SpacePress\Media\FileStorage;
 use SpacePress\Media\Files;
+use SpacePress\Media\IndexedFileStorage;
 use SpacePress\Media\LocalBlobs;
 use SpacePress\Media\VerifiedDownload;
 
@@ -20,20 +20,13 @@ use SpacePress\Media\VerifiedDownload;
  * A host that keeps the files outside its web root names the directory with `sp_private_dir`.
  * The host vouches that nothing serves it directly, so there is no `.htaccess` and no probe.
  */
-final class WpFiles implements FileStorage {
+final class WpFiles implements IndexedFileStorage {
 
 	public const SECRET    = 'sp_runtime_secret';
 	public const OK        = 'sp_runtime_private_ok';
 	public const CHECKED   = 'sp_runtime_private_checked';
 	private const DIR      = 'spacepress-private';
 	private const HTACCESS = "# SpacePress private files: served only through signed download URLs.\n<IfModule mod_authz_core.c>\n\tRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n\tOrder deny,allow\n\tDeny from all\n</IfModule>\n";
-
-	/**
-	 * Re-entrant SQLite quota-lock descriptors held by the current PHP process, keyed by lock path.
-	 *
-	 * @var array<string, array{handle: resource, depth: int}>
-	 */
-	private static array $quota_locks = array();
 
 	public function __construct( private readonly Connection $db, private readonly string $app ) {
 	}
@@ -373,7 +366,10 @@ final class WpFiles implements FileStorage {
 
 	public function withQuotaLock( callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match sibling getMany() and Connection::transaction() naming.
 		if ( $this->db->sqlite() ) {
-			return $this->with_sqlite_quota_lock( $fn );
+			// WordPress's SQLite driver translates START TRANSACTION to BEGIN IMMEDIATE, which
+			// acquires the database-wide exclusive write lock before any statement executes.
+			// Reusing that single lock avoids AB-BA deadlocks with App::dispatch() transactions.
+			return $this->db->inTransaction() ? $fn() : $this->db->transaction( $fn );
 		}
 		$lock_and_run = function () use ( $fn ): mixed {
 			// Sentinel id=0 (retired=1) never matches any auto-increment sp__files row and
@@ -391,80 +387,6 @@ final class WpFiles implements FileStorage {
 		}
 
 		return $this->db->transaction( $lock_and_run );
-	}
-
-	/** Serialize concurrent SQLite quota writers via an exclusive process-shared file lock. */
-	private function with_sqlite_quota_lock( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match withQuotaLock().
-		$lock_path = $this->sqlite_quota_lock_path();
-		if ( isset( self::$quota_locks[ $lock_path ] ) ) {
-			++self::$quota_locks[ $lock_path ]['depth'];
-		} else {
-			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Report a structured 503 if the lock file cannot be opened.
-			$handle = @fopen( $lock_path, 'c+' );
-			if ( false === $handle || ! flock( $handle, LOCK_EX ) ) {
-				if ( is_resource( $handle ) ) {
-					fclose( $handle );
-				}
-				throw new \SpacePress\HttpError( 503, 'quota_busy', 'Cannot acquire storage quota lock' );
-			}
-			self::$quota_locks[ $lock_path ] = array(
-				'handle' => $handle,
-				'depth'  => 1,
-			);
-		}
-
-		$released = false;
-		$release  = static function () use ( $lock_path, &$released ): void {
-			if ( $released || ! isset( self::$quota_locks[ $lock_path ] ) ) {
-				return;
-			}
-			$released = true;
-			--self::$quota_locks[ $lock_path ]['depth'];
-			if ( self::$quota_locks[ $lock_path ]['depth'] <= 0 ) {
-				$handle = self::$quota_locks[ $lock_path ]['handle'];
-				unset( self::$quota_locks[ $lock_path ] );
-				if ( is_resource( $handle ) ) {
-					flock( $handle, LOCK_UN );
-					fclose( $handle );
-				}
-			}
-		};
-
-		if ( $this->db->inTransaction() ) {
-			$this->db->afterCommit( $release );
-			$this->db->onRollback( $release );
-			return $fn();
-		}
-
-		try {
-			return $fn();
-		} finally {
-			$release();
-		}
-	}
-
-	private function sqlite_quota_lock_path(): string {
-		$db_id = '';
-		if ( defined( 'FQDB' ) && is_string( FQDB ) && '' !== FQDB ) {
-			$db_id = FQDB;
-		} elseif ( defined( 'DB_PATH' ) && is_string( DB_PATH ) && '' !== DB_PATH ) {
-			$db_id = DB_PATH;
-		} elseif ( defined( 'DB_DIR' ) && defined( 'DB_FILE' ) ) {
-			$db_id = rtrim( (string) DB_DIR, '/\\' ) . '/' . ltrim( (string) DB_FILE, '/\\' );
-		} elseif ( ! $this->db->inTransaction() ) {
-			$dbh = $this->db->wpdb()->dbh;
-			if ( $dbh instanceof \PDO ) {
-				$rows = $dbh->query( 'PRAGMA database_list' )?->fetchAll( \PDO::FETCH_ASSOC );
-				if ( is_array( $rows ) && isset( $rows[0]['file'] ) && '' !== (string) $rows[0]['file'] ) {
-					$db_id = (string) $rows[0]['file'];
-				}
-			}
-		}
-		if ( '' === $db_id ) {
-			$db_id = 'sqlite';
-		}
-
-		return sys_get_temp_dir() . '/sp-files-quota-' . hash( 'sha256', $db_id . ':' . $this->db->prefix() . ':' . $this->app ) . '.lock';
 	}
 
 	public function set_retired( int $id, bool $retired ): void {

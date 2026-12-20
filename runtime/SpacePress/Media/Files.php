@@ -170,7 +170,7 @@ final class Files {
 		};
 
 		if ( self::hasQuota( $bucket, $name ) ) {
-			$storage->withQuotaLock(
+			self::indexed_storage( $storage )->withQuotaLock(
 				static function () use ( $persist ): void {
 					db()->transaction( $persist );
 				}
@@ -300,19 +300,20 @@ final class Files {
 
 			$run = static function () use ( $name, $safe_filename, $normalized_key, $expected_size, $expected_sha256, $input_hash, $idempotency_key, $receipt_scope, $viewer, $commit ): Response {
 				if ( null !== $idempotency_key ) {
-					$receipt_hash = $input_hash ?? hash(
-						'sha256',
-						(string) json_encode(
-							array(
-								'bucket'   => $name,
-								'filename' => $safe_filename,
-								'key'      => $normalized_key,
-								'size'     => $expected_size,
-								'sha256'   => $expected_sha256,
-							),
-							JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
-						)
-					);
+					if ( null !== $input_hash ) {
+						$receipt_hash = $input_hash;
+					} else {
+						$descriptor = array(
+							'bucket'   => $name,
+							'filename' => $safe_filename,
+							'size'     => $expected_size,
+							'sha256'   => $expected_sha256,
+						);
+						if ( null !== $normalized_key ) {
+							$descriptor['key'] = $normalized_key;
+						}
+						$receipt_hash = hash( 'sha256', (string) json_encode( $descriptor, JSON_THROW_ON_ERROR ) );
+					}
 
 					return Receipts::aroundHash(
 						$receipt_scope,
@@ -379,7 +380,7 @@ final class Files {
 			return $fn();
 		}
 
-		return self::storage()->withQuotaLock( $fn );
+		return self::indexed_storage( self::storage() )->withQuotaLock( $fn );
 	}
 
 	/**
@@ -393,19 +394,27 @@ final class Files {
 		if ( null === $bucket_quota && null === $space_quota ) {
 			return;
 		}
-		$storage ??= self::storage();
+		$indexed = self::indexed_storage( $storage ?? self::storage() );
 		if ( null !== $bucket_quota ) {
-			$used = $storage->usedBytes( $name, $for_update );
+			$used = $indexed->usedBytes( $name, $for_update );
 			if ( $incoming_bytes > $bucket_quota || $used > ( $bucket_quota - $incoming_bytes ) ) {
 				throw new HttpError( 413, 'quota_exceeded', "Bucket $name quota of $bucket_quota bytes exceeded", '/size' );
 			}
 		}
 		if ( null !== $space_quota ) {
-			$used = $storage->usedBytes( null, $for_update );
+			$used = $indexed->usedBytes( null, $for_update );
 			if ( $incoming_bytes > $space_quota || $used > ( $space_quota - $incoming_bytes ) ) {
 				throw new HttpError( 413, 'quota_exceeded', "Space file quota of $space_quota bytes exceeded", '/size' );
 			}
 		}
+	}
+
+	private static function indexed_storage( FileStorage $storage ): IndexedFileStorage {
+		if ( ! $storage instanceof IndexedFileStorage ) {
+			throw new \LogicException( 'The active file storage backend does not implement IndexedFileStorage' );
+		}
+
+		return $storage;
 	}
 
 	/** Readable row with a fresh signed url, or a 404 for a missing row / wrong bucket. */
@@ -421,7 +430,7 @@ final class Files {
 	public static function getByKey( string $name, string $key, ?Viewer $viewer ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match runtime camelCase helpers.
 		$bucket     = self::bucket( $name );
 		$normalized = self::key( $key );
-		$row        = self::storage()->findByKey( $name, $normalized );
+		$row        = self::indexed_storage( self::storage() )->findByKey( $name, $normalized );
 		if ( null === $row || $row['bucket'] !== $name ) {
 			throw HttpError::notFound( "No file '$normalized' in $name" );
 		}
@@ -450,7 +459,7 @@ final class Files {
 				self::require( $bucket, $name, 'read', $viewer, null );
 			}
 		}
-		$rows = self::storage()->listByPrefix( $name, $normalized, $limit, $owner_id );
+		$rows = self::indexed_storage( self::storage() )->listByPrefix( $name, $normalized, $limit, $owner_id );
 		$out  = array();
 		foreach ( $rows as $row ) {
 			if ( self::allowed( $bucket, 'read', $viewer, $row ) ) {

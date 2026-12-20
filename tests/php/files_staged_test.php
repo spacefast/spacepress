@@ -601,6 +601,71 @@ problem( 'commitStaged refuses same idempotency_key with different bucket', stat
 $revoked_projected = new Viewer( array( 'id' => $alice_id, 'role' => 'subscriber' ) );
 problem( 'revoked projected principal cannot replay staged commit receipt', static fn () => Files::commitStaged( 'decks', $staged_path, '', $streamed_sha, $revoked_projected, key: 'tus/uploads/deck.txt', idempotency_key: $idem_key, expected_size: strlen( $streamed_bytes ) ), 403, 'forbidden' );
 
+// 6b. Monorepo #7561 compatibility:
+// (a) FileStorage remains backward-compatible with original 10-method implementations (no fatal error).
+// (b) A pre-seeded #7561 JSON receipt (`['bucket', 'filename', 'size', 'sha256']` in `files:put`) replays via commitStaged().
+$legacy_storage = new class() implements \SpacePress\Media\FileStorage {
+	public function secret(): string { return str_repeat( 's', 32 ); }
+	public function unavailable(): ?string { return null; }
+	public function store( string $source, array $row ): void {}
+	public function insert( array $row ): int { return 1; }
+	public function getMany( array $ids, bool $including_retired = false ): array { return array(); }
+	public function set_retired( int $id, bool $retired ): void {}
+	public function intact( array $row ): bool { return true; }
+	public function stream( string $rel, ?array $verify = null, bool $head = false ): string|\Closure { return ''; }
+	public function apiUrl( string $route ): string { return $route; }
+	public function describe(): array { return array(); }
+};
+eq( 'original 10-method FileStorage implementations remain source-compatible', $legacy_storage instanceof \SpacePress\Media\FileStorage && ! ( $legacy_storage instanceof \SpacePress\Media\IndexedFileStorage ), true );
+
+$mono_bytes = "Monorepo direct\n";
+$mono_sha   = hash( 'sha256', $mono_bytes );
+$mono_key   = hash( 'sha256', 'sf-bucket-upload:upl_7561_001' );
+$mono_hash  = hash(
+	'sha256',
+	json_encode(
+		array(
+			'bucket'   => 'decks',
+			'filename' => 'café.txt',
+			'size'     => strlen( $mono_bytes ),
+			'sha256'   => $mono_sha,
+		),
+		JSON_THROW_ON_ERROR
+	)
+);
+$mono_seeded = array(
+	'status' => 201,
+	'data'   => array(
+		'id'       => 75610,
+		'bucket'   => 'decks',
+		'filename' => 'café.txt',
+		'mime'     => 'text/plain',
+		'size'     => strlen( $mono_bytes ),
+		'sha256'   => $mono_sha,
+	),
+);
+$wp->connection()->run(
+	'INSERT INTO `' . $prefix . 'sp__receipts` (`scope`, `key`, `userId`, `inputHash`, `state`, `result`, `createdAt`) VALUES (?, ?, ?, ?, \'done\', ?, ?)',
+	array( 'files:put', $mono_key, $alice_id, $mono_hash, serialize( $mono_seeded ), '2026-12-20T00:00:00.000Z' )
+);
+$mono_replay = Files::commitStaged(
+	'decks',
+	'/nonexistent/already-consumed-tmp',
+	'café.txt',
+	$mono_sha,
+	$projected,
+	key: null,
+	idempotency_key: $mono_key,
+	expected_size: strlen( $mono_bytes ),
+	receipt_only: true,
+	receipt_scope: 'files:put'
+);
+eq(
+	'commitStaged replays pre-existing monorepo #7561 JSON files:put receipts byte-for-byte',
+	array( $mono_replay->status, $mono_replay->headers['Idempotent-Replayed'] ?? null, $mono_replay->data ),
+	array( 201, 'true', $mono_seeded['data'] )
+);
+
 // ================================================================ 7. Multi-process quota concurrency (Bucket quota + Cross-bucket Space quota)
 
 // 7a. Bucket quota concurrency: 4 parallel OS workers each uploading 15 bytes into `decks` with 30 bytes remaining.

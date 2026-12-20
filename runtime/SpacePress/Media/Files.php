@@ -210,7 +210,7 @@ final class Files {
 		bool $receipt_only = true,
 		string $receipt_scope = 'files:staged'
 	): Response {
-		return self::finalizeUpload(
+		$response = self::finalizeUpload(
 			$name,
 			static fn (): array => array(
 				'path'    => $tmp_path,
@@ -225,6 +225,17 @@ final class Files {
 			receipt_only: $receipt_only,
 			receipt_scope: $receipt_scope
 		);
+		// Fresh commits already hash the upload. A replay may supply a new file or reuse a consumed path.
+		if ( isset( $response->headers['Idempotent-Replayed'] ) && is_file( $tmp_path ) ) {
+			$digest = hash_file( 'sha256', $tmp_path );
+			if ( false === $digest ) {
+				throw new HttpError( 422, 'file_unreadable', 'Cannot read the uploaded file', '/file' );
+			}
+			if ( ! hash_equals( $sha256, $digest ) ) {
+				throw new HttpError( 409, 'idempotency_mismatch', 'This idempotency key was used with a different request' );
+			}
+		}
+		return $response;
 	}
 
 	/**

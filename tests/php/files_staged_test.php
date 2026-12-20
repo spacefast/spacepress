@@ -619,6 +619,10 @@ eq(
 $replay_res = Files::commitStaged( 'decks', $staged_path, '', $streamed_sha, $projected, key: 'tus/uploads/deck.txt', idempotency_key: $idem_key, expected_size: strlen( $streamed_bytes ) );
 eq( 'commitStaged replays idempotently after temp file removal', array( $replay_res->status, $replay_res->headers['Idempotent-Replayed'] ?? null, $replay_res->data ), array( 201, 'true', $commit_res->data ) );
 
+$retry_staged = static fn ( string $bytes ) => Files::commitStaged( 'decks', stage_temp( $bytes ), '', $streamed_sha, $projected, key: 'tus/uploads/deck.txt', idempotency_key: $idem_key, expected_size: strlen( $streamed_bytes ) );
+eq( 'commitStaged replays matching bytes staged again', $retry_staged( $streamed_bytes )->data, $commit_res->data );
+problem( 'commitStaged rejects different bytes with unchanged metadata', static fn () => $retry_staged( strrev( $streamed_bytes ) ), 409, 'idempotency_mismatch' );
+
 // Mutating any metadata field on the same idempotency_key must trigger 409 idempotency_mismatch.
 problem( 'commitStaged refuses same idempotency_key with different sha256', static fn () => Files::commitStaged( 'decks', $staged_path, '', hash( 'sha256', 'other' ), $projected, key: 'tus/uploads/deck.txt', idempotency_key: $idem_key, expected_size: strlen( $streamed_bytes ) ), 409, 'idempotency_mismatch' );
 problem( 'commitStaged refuses same idempotency_key with different key', static fn () => Files::commitStaged( 'decks', $staged_path, '', $streamed_sha, $projected, key: 'tus/uploads/other.txt', idempotency_key: $idem_key, expected_size: strlen( $streamed_bytes ) ), 409, 'idempotency_mismatch' );

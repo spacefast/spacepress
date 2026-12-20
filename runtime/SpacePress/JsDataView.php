@@ -6,6 +6,7 @@ namespace SpacePress;
 final class JsDataView {
 
 	private const BIG_METHODS = array(
+		'setBigInt64',
 		'getBigUint64',
 		'getBigInt64',
 	);
@@ -65,18 +66,22 @@ final class JsDataView {
 		$size   = null === $kind ? 8 : JsTypedArray::KINDS[ $kind ][0];
 		$index  = is_int( $a[0] ?? null ) && $a[0] >= 0 ? $a[0] : JsArrayBuffer::byteCount( $a[0] ?? JsUndefined::Value );
 		$write  = str_starts_with( $name, 'set' );
-		$number = $write ? Js::toNumber( array_key_exists( 1, $a ) ? $a[1] : JsUndefined::Value ) : 0;
+		$number = 0;
+		if ( $write ) {
+			$value  = array_key_exists( 1, $a ) ? $a[1] : JsUndefined::Value;
+			$number = null === $kind ? (int) (string) JsBigInt::asIntN( 64, $value, true ) : Js::toNumber( $value );
+		}
 		$little = Js::truthy( $a[ $write ? 2 : 1 ] ?? JsUndefined::Value );
 		if ( $index + $size > $this->length ) {
 			throw new JsError( 'Offset is outside the bounds of the DataView', 'RangeError' ); }
 		$at = $this->offset + $index;
-		if ( null === $kind ) {
+		if ( ! $write && null === $kind ) {
 			$bits = unpack( $little ? 'P' : 'J', $this->buffer->bytes, $at )[1];
 			$value = JsBigInt::fromInt( $bits );
 			return 'getBigUint64' === $name && $bits < 0 ? $value->add( JsBigInt::literal( '18446744073709551616' ) ) : $value;
 		}
 		if ( $write ) {
-			$bytes               = JsTypedArray::encode( $kind, $number );
+			$bytes               = null === $kind ? pack( 'P', $number ) : JsTypedArray::encode( $kind, $number );
 			$this->buffer->bytes = substr_replace( $this->buffer->bytes, $little ? $bytes : strrev( $bytes ), $at, $size );
 			return JsUndefined::Value;
 		}

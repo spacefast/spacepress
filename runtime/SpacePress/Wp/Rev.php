@@ -39,6 +39,11 @@ final class Rev {
 		return Staged::enabled( $spec ) || ( isset( $spec['table'] ) && ( $spec['revisions'] ?? false ) );
 	}
 
+	/** Private editing documents have a save ID instead of a collection. Bind it to the exact copy read. */
+	public static function document( \WP_Post $post, string $save ): string {
+		return self::digest( array( $post->ID, $post->post_content, $save ) );
+	}
+
 	/** The item's live token (what an item read carries), or null for a kind without `_rev`. */
 	public static function live( string $collection, int|string $id ): ?string {
 		$state = self::state( $collection, $id );

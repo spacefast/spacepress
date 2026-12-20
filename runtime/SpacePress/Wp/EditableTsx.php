@@ -238,7 +238,13 @@ final class EditableTsx {
 			return null;
 		}
 
-		return self::post_id( $route ) ?? Migrator::locked( $self->plugin->connection(), $self->option( $route ), fn () => $self->open( $route ) );
+		$id = self::post_id( $route ) ?? Migrator::locked( $self->plugin->connection(), $self->option( $route ), fn () => $self->open( $route ) );
+		if ( null !== $id ) {
+			$post = get_post( $id );
+			TsxEditorParser::open( $post, Rev::document( $post, $self->entry( $route )['save'] ) );
+		}
+
+		return $id;
 	}
 
 	private function open( string $route ): ?int {
@@ -259,10 +265,7 @@ final class EditableTsx {
 				throw new HttpError( 409, 'source_conflict', 'Sync the pending page edits before editing this version.' );
 			}
 		}
-		$attrs = array(
-			self::SOURCE => $page['sourceHash'],
-			Rev::FIELD   => wp_generate_uuid4(),
-		);
+		$attrs = array( self::SOURCE => $page['sourceHash'] );
 		foreach ( $page['fields'] as $key => $field ) {
 			$attrs[ $key ] = $field['default'];
 		}
@@ -285,7 +288,8 @@ final class EditableTsx {
 
 	/** Require one complete block, rejecting stale tabs as well as added or malformed fields. */
 	private static function document( array $page, string $content ): ?array {
-		$blocks = parse_blocks( trim( $content ) );
+		// Validate the bytes supplied by the writer, without decorating an opened copy.
+		$blocks = ( new \WP_Block_Parser() )->parse( trim( $content ) );
 		if ( 1 !== count( $blocks ) || $page['block'] !== $blocks[0]['blockName'] || '' !== $blocks[0]['innerHTML'] || $blocks[0]['innerBlocks'] ) {
 			return null;
 		}
@@ -342,7 +346,16 @@ final class EditableTsx {
 	/** Gutenberg needs the saved revision independent of the block attributes in its undo history. */
 	public function prepare_edit( \WP_REST_Response $response, \WP_Post $post, \WP_REST_Request $request ): \WP_REST_Response {
 		if ( 'edit' === $request['context'] && isset( $response->data['content']['raw'] ) ) {
-			$response->data[ Rev::FIELD ] = parse_blocks( trim( $post->post_content ) )[0]['attrs'][ Rev::FIELD ] ?? null;
+			$route = get_post_meta( $post->ID, self::ROUTE_META, true );
+			$entry = $this->entry( $route );
+			$page  = $this->pages[ $route ] ?? null;
+			$attrs = null === $page ? null : self::document( $page, $post->post_content );
+			if ( null !== $attrs && ( $entry['post'] ?? null ) === $post->ID ) {
+				$revision                         = Rev::document( $post, $entry['save'] );
+				$attrs[ Rev::FIELD ]              = $revision;
+				$response->data[ Rev::FIELD ]     = $revision;
+				$response->data['content']['raw'] = get_comment_delimited_block_content( $page['block'], $attrs, '' );
+			}
 		}
 
 		return $response;
@@ -359,20 +372,30 @@ final class EditableTsx {
 		if ( ! is_string( $route ) || ! self::has_route( $route ) ) {
 			return $result;
 		}
+		$db = $this->plugin->connection();
 		try {
 			return Migrator::locked(
-				$this->plugin->connection(),
+				$db,
 				$this->option( $route ),
-				static function () use ( $id, $request, $handler ) {
-					// The permission check may have cached the previous editor's copy.
-					wp_cache_delete( $id, 'posts' );
-					wp_cache_delete( 'alloptions', 'options' );
+				static fn () => $db->transaction(
+					static function () use ( $id, $request, $handler ) {
+						// The permission check may have cached the previous editor's copy.
+						wp_cache_delete( $id, 'posts' );
+						wp_cache_delete( 'alloptions', 'options' );
+						$response = $handler['callback']( $request );
+						// Core can refuse additional fields after it has already updated the post.
+						if ( is_wp_error( $response ) ) {
+							throw new HttpError( (int) ( $response->get_error_data()['status'] ?? 500 ), (string) $response->get_error_code(), $response->get_error_message() );
+						}
 
-					return $handler['callback']( $request );
-				}
+						return $response;
+					}
+				)
 			);
 		} catch ( LockBusy ) {
 			return new \WP_Error( 'sp_locked', __( 'Another save is in progress. Try again shortly.' ), array( 'status' => 409 ) );
+		} catch ( \Throwable $e ) {
+			return CoreAccess::problemError( $e );
 		}
 	}
 
@@ -393,18 +416,15 @@ final class EditableTsx {
 		if ( null === $attrs ) {
 			return new \WP_Error( 'invalid_tsx_page', __( 'Check the page fields and links, then reopen the page if its code has changed.' ), array( 'status' => 422 ) );
 		}
-		// Core keeps private autosaves as per-user revisions, separate from the live post.
-		if ( preg_match( '#/autosaves/?$#i', $request->get_route() ) ) {
-			return $prepared;
-		}
-
-		// Content-only REST clients echo the block as read. Documents opened before revision
-		// tracking have no token until their first save, after which an old copy cannot match.
-		$current  = self::document( $page, get_post( $prepared->ID )->post_content );
+		// Undo can restore old block attributes. Gutenberg sends the saved revision separately.
 		$expected = $request->get_param( Rev::FIELD ) ?? ( $attrs[ Rev::FIELD ] ?? null );
-		if ( null === $current || ( $current[ Rev::FIELD ] ?? null ) !== $expected ) {
+		// Core keeps private autosaves as per-user revisions, separate from the live post.
+		if ( ! preg_match( '#/autosaves/?$#i', $request->get_route() )
+			&& Rev::document( get_post( $prepared->ID ), $this->entry( $route )['save'] ) !== $expected ) {
 			return new \WP_Error( 'sp_stale_revision', __( 'This page has changed. Copy your edits, reload the page, then reapply them.' ), array( 'status' => 409 ) );
 		}
+		unset( $attrs[ Rev::FIELD ] );
+		$prepared->post_content = get_comment_delimited_block_content( $page['block'], $attrs, '' );
 
 		return $prepared;
 	}
@@ -424,9 +444,8 @@ final class EditableTsx {
 			$attrs    = null === $page ? null : self::document( $page, $incoming );
 			if ( null === $attrs ) {
 				$data['post_content'] = wp_slash( $content );
-			} elseif ( $incoming !== $content ) {
-				// A restore also needs a fresh token, even when it brings back a previous heading.
-				$attrs[ Rev::FIELD ]  = wp_generate_uuid4();
+			} elseif ( isset( $attrs[ Rev::FIELD ] ) ) {
+				unset( $attrs[ Rev::FIELD ] );
 				$data['post_content'] = wp_slash( get_comment_delimited_block_content( $page['block'], $attrs, '' ) );
 			}
 			if ( null !== $page ) {
@@ -464,8 +483,14 @@ final class EditableTsx {
 		}
 		$this->store( $route, $id, $overrides );
 		$url = home_url( $page['path'] );
-		Purges::announce( array( $url, trailingslashit( $url ) ) );
-		GitDispatch::notify();
+		$this->plugin->connection()->afterCommit(
+			static function () use ( $url ): void {
+				// Another request could have cached the previous committed options during the save.
+				wp_cache_delete( 'alloptions', 'options' );
+				Purges::announce( array( $url, trailingslashit( $url ) ) );
+				GitDispatch::notify();
+			}
+		);
 	}
 
 	public static function can_export(): bool {
@@ -556,16 +581,23 @@ final class EditableTsx {
 
 	private function store( string $route, int $id, array $overrides ): void {
 		unset( $this->values[ $route ] );
-		update_option(
-			$this->option( $route ),
-			array(
-				'post'       => $id,
-				'save'       => wp_generate_uuid4(),
-				'sourceHash' => $this->pages[ $route ]['sourceHash'],
-				'overrides'  => $overrides,
-			),
-			true
+		$key = $this->option( $route );
+		$db  = $this->plugin->connection();
+		$db->touchOption( $key );
+		$db->onRollback(
+			function () use ( $route ): void {
+				unset( $this->values[ $route ] );
+			}
 		);
+		$entry = array(
+			'post'       => $id,
+			'save'       => wp_generate_uuid4(),
+			'sourceHash' => $this->pages[ $route ]['sourceHash'],
+			'overrides'  => $overrides,
+		);
+		if ( ! update_option( $key, $entry, true ) || $this->entry( $route ) !== $entry ) {
+			throw new HttpError( 500, 'tsx_save_failed', __( 'The page could not be saved. Try again.' ) );
+		}
 	}
 
 	private static function label( string $path ): string {

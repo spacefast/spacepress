@@ -13,7 +13,10 @@ eq( 'The current record points to the React page', Editing::describe( '/studio/'
 eq( 'Opening the editor produces no edits to sync', EditableTsx::changes()['records'], array() );
 $original = get_post( $id );
 eq( 'No new public WP page', array( $original->post_type, $original->post_status ), array( EditableTsx::POST_TYPE, 'private' ) );
-$block   = parse_blocks( $original->post_content )[0];
+$block        = parse_blocks( $original->post_content )[0];
+$stored_attrs = static fn ( WP_Post $post ) => ( new WP_Block_Parser() )->parse( $post->post_content )[0]['attrs'];
+$legacy_keys  = array_merge( array( '_spSource' ), array_keys( EditableTsx::blocks()[ $block['blockName'] ]['fields'] ) );
+eq( 'A new post still has exactly the attributes accepted by the previous runtime', array_keys( $stored_attrs( $original ) ), $legacy_keys );
 $heading = array_search( 'Studio hours', $block['attrs'], true );
 $link    = array_search( '/about', $block['attrs'], true );
 $list    = array_search( array( 'Print', 'Bind' ), $block['attrs'], true );
@@ -55,7 +58,8 @@ check( 'The block preview marks edited text inside the actual component', str_co
 check( 'Image and component props reach the compiled elements', str_contains( $html, '<h2>' ) && str_contains( $html, 'Open workshops' ) && str_contains( $html, '/spring.png' ) && str_contains( $html, 'Spring poster' ), $html );
 eq( 'Preview changes never reach the live route', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Studio hours' );
 $initial = $read();
-$save    = static fn ( array $doc, array $copy ) => $rest(
+eq( 'PHP editors parsing the opened post get the same revision as REST readers', $block['attrs']['_rev'] ?? null, $initial['_rev'] );
+$save = static fn ( array $doc, array $copy ) => $rest(
 	'POST',
 	"sp-tsx-pages/$id",
 	array(
@@ -76,8 +80,22 @@ $invalid                       = $block;
 $invalid['attrs']['_spSource'] = str_repeat( '0', 64 );
 eq( 'A stale tab cannot replace the active source version', $save( $invalid, $initial )->get_status(), 422 );
 eq( 'A failed edit leaves the previous document intact', get_post( $id )->post_content, $original->post_content );
+// Fail after core writes the private post, before wp_after_insert_post publishes its overrides.
+$interrupt = static function ( WP_Post $post ) use ( $original ): void {
+	check( 'The interruption hits an already changed post', get_post( $post->ID )->post_content !== $original->post_content );
+	throw new RuntimeException( 'Interrupted after post update' );
+};
+add_action( 'rest_after_insert_sp_tsx_page', $interrupt );
+$failed = $save( $block, $initial );
+remove_action( 'rest_after_insert_sp_tsx_page', $interrupt );
+eq( 'An interrupted write fails', $failed->get_status(), 500 );
+eq( 'The interrupted post rolls back', get_post( $id )->post_content, $original->post_content );
+eq( 'The interrupted save consumes no revision', $read()['_rev'], $initial['_rev'] );
+eq( 'No interrupted heading goes live', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Studio hours' );
+eq( 'No interrupted heading goes to sync', EditableTsx::changes()['records'], array() );
 $save_result = $save( $block, $initial );
-eq( 'Gutenberg saves the literal edits', $save_result->get_status(), 200 );
+eq( 'Gutenberg can retry the same edit after rollback', $save_result->get_status(), 200 );
+eq( 'A saved post remains readable by the previous runtime', array_keys( $stored_attrs( get_post( $id ) ) ), $legacy_keys );
 eq( 'The saved text is live without a rebuild', EditableTsx::text( $route, $heading, 'Studio hours' ), $block['attrs'][ $heading ] );
 $change = EditableTsx::changes()['records'][0] ?? array();
 eq( 'Only the changed heading is sent to source sync', (array) ( $change['overrides'] ?? array() ), array( $heading => $block['attrs'][ $heading ] ) );
@@ -95,7 +113,7 @@ wp_set_current_user( $editor );
 $undo                      = parse_blocks( $edited['content']['raw'] )[0];
 $undo['attrs'][ $heading ] = 'Studio hours';
 eq( 'A fresh save can undo the heading', $save( $undo, $edited )->get_status(), 200 );
-$current   = $read();
+$stored    = get_post( $id )->post_content;
 $paragraph = array_search( 'Visit on Saturday', $undo['attrs'], true );
 $history   = array_keys( wp_get_post_revisions( $id ) );
 foreach ( array(
@@ -109,7 +127,7 @@ foreach ( array(
 	eq( "Editor $user cannot restore a stale heading with a paragraph edit", $result->get_status(), 409 );
 	eq( 'The conflict identifies the outdated document', $result->get_data()['code'] ?? null, 'sp_stale_revision' );
 	check( 'The editor gets recovery instructions', str_contains( $result->get_data()['message'] ?? '', 'reload' ) );
-	eq( 'No change to the stored document', get_post( $id )->post_content, $current['content']['raw'] );
+	eq( 'No change to the stored document', get_post( $id )->post_content, $stored );
 	eq( 'No new revision', array_keys( wp_get_post_revisions( $id ) ), $history );
 	eq( 'The public heading stays reverted', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Studio hours' );
 	eq( 'The public paragraph stays unchanged', EditableTsx::text( $route, $paragraph, 'Visit on Saturday' ), 'Visit on Saturday' );
@@ -124,6 +142,30 @@ $missing                    = $fresh;
 unset( $missing['attrs']['_rev'] );
 eq( 'A missing revision cannot bypass the guard', $content_only( $missing )->get_status(), 409 );
 eq( 'Undo does not revive the initial revision token', $save( $fresh, $initial )->get_status(), 409 );
+// A refused option update must not leave the private page ahead of visitors and sync.
+$refuse = static fn ( $value, $option, $old ) => is_array( $value ) && ( $value['post'] ?? null ) === $id && isset( $value['overrides'] ) ? $old : $value;
+add_filter( 'pre_update_option', $refuse, 10, 3 );
+$failed = $content_only( $fresh );
+remove_filter( 'pre_update_option', $refuse );
+eq( 'A refused publication fails the save', $failed->get_status(), 500 );
+eq( 'The publication failure is reported', $failed->get_data()['code'] ?? null, 'tsx_save_failed' );
+eq( 'The failed publication leaves the post intact', get_post( $id )->post_content, $stored );
+eq( 'The failed publication leaves history intact', array_keys( wp_get_post_revisions( $id ) ), $history );
+eq( 'A stale copy cannot recover a failed publication', $content_only( $stale )->get_status(), 409 );
+eq( 'The public heading stays reverted after the failure', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Studio hours' );
+eq( 'The export stays reverted after the failure', (array) EditableTsx::changes()['records'][0]['overrides'], array( $heading => 'Studio hours' ) );
+// A later failure must also roll back WordPress option caches and the request's rendered values.
+$interrupt_response = static function () use ( $route, $heading ): void {
+	eq( 'The response sees the edit in the transaction', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Weekend hours' );
+	throw new RuntimeException( 'Interrupted after publishing overrides' );
+};
+add_filter( 'rest_prepare_sp_tsx_page', $interrupt_response, 20 );
+$failed = $content_only( $fresh );
+remove_filter( 'rest_prepare_sp_tsx_page', $interrupt_response, 20 );
+eq( 'An interrupted response fails the save', $failed->get_status(), 500 );
+eq( 'The reader gets the same document and revision', $read()['content']['raw'], $current['content']['raw'] );
+eq( 'Rendering does not reuse the rolled-back heading', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Studio hours' );
+eq( 'Sync does not reuse the rolled-back option', (array) EditableTsx::changes()['records'][0]['overrides'], array( $heading => 'Studio hours' ) );
 eq( 'An existing content-only writer can save after reloading', $content_only( $fresh )->get_status(), 200 );
 wp_set_current_user( $editor );
 wp_restore_post_revision( $before->ID );
@@ -136,3 +178,4 @@ eq( 'Restoring a revision never revives its previous edit token', $save( $block,
 $autosave = $rest( 'POST', "sp-tsx-pages/$id/autosaves", array( 'content' => serialize_block( $fresh ) ) );
 eq( 'Gutenberg can keep a private autosave', $autosave->get_status(), 200 );
 eq( 'An autosave does not advance the live revision', $read()['_rev'], $restored['_rev'] );
+eq( 'Autosaves also keep the previous block format', array_keys( $stored_attrs( wp_get_post_autosave( $id, $editor ) ) ), $legacy_keys );

@@ -1318,12 +1318,24 @@ pub struct App {
     pub not_found: Option<AppRoute>,
     /// `login.tsx`: wp-login.php's sign-in view, rendered in the root layout.
     pub login: Option<AppRoute>,
+    /// Layout chain that wraps native WordPress pages/singulars (`export const pageLayout = true`,
+    /// or `app/layout.tsx` by default).
+    pub page_layout: Option<AppPageLayout>,
     /// Route file (relative to `sp/`) → its compiled exports.
     pub files: IndexMap<String, AppFile>,
     /// Compiled component and helper changes must invalidate cached images even if the schema is unchanged.
     pub image_revision: Option<String>,
     /// Content-owned pages (`page.md`), by URL path: what the site stores as a WordPress Page.
     pub content: IndexMap<String, crate::content_page::Page>,
+}
+
+/// The compiled layout chain used to render native WordPress pages inside the app's React layout.
+#[derive(Debug, Clone)]
+pub struct AppPageLayout {
+    pub layouts: Vec<String>,
+    pub error: Option<String>,
+    pub styles: Vec<String>,
+    pub preloads: Vec<crate::assets::FontPreload>,
 }
 
 #[derive(Debug, Clone)]
@@ -1466,10 +1478,9 @@ pub struct AppFile {
     pub prerender: Option<bool>,
     /// `export async function staticParams()`: the compiled function listing a dynamic page's params.
     pub static_params: Option<String>,
-    /// The block template the page renders in (`export const template = "blank"`, or a template
-    /// slug), on a page or layout. A layout that imports `<TemplatePart>` places the theme's parts
-    /// itself, so it is `"blank"` unless it says otherwise (docs/pages.md "Block templates").
-    pub template: Option<String>,
+    /// `export const pageLayout = true` on a `layout.tsx` marks it (with its ancestor layouts) as
+    /// the layout chain that wraps native WordPress pages.
+    pub page_layout: bool,
     /// `export const canonical = "<kind>" | false`: explicitly claims or opts out of canonical route binding for a kind.
     pub canonical: Option<Option<String>>,
 }

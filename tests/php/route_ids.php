@@ -15,8 +15,6 @@ require __DIR__ . '/wp.php';
 $site = wpSite( 'route-ids', array( 'wpContent' => $argv[1] ) );
 $site->actAs( null );
 $pages = static function (): array {
-	\SpacePress\Wp\RoutePages::instance()?->reconcile();
-
 	$out = array();
 	foreach ( get_posts(
 		array(
@@ -48,7 +46,7 @@ curl_setopt_array( $ch, array( CURLOPT_RETURNTRANSFER => true ) );
 curl_exec( $ch );
 return curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
 } )();
-// A request stores the build's Pages: code Pages and page.md Pages alike.
+// A request stores the build's `page.md` Pages.
 $out          = array( 'first served' => array( $get( '/about/' ), $get( '/colophon/' ) ) );
 $out['first'] = $pages();
 $app          = glob( $site->dir . '/content/plugins/spacepress-app-*' )[0];

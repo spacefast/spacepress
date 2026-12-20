@@ -333,17 +333,6 @@ pub fn main() -> ExitCode {
             );
             ExitCode::from(2)
         }
-        "styles" if rest.first().is_some_and(|sub| sub == "pull") => crate::commands::styles::cli(&rest),
-        "styles" => {
-            eprintln!(
-                "{}",
-                usage_error(
-                    "styles",
-                    format!("no command styles {}", rest.first().map_or("", String::as_str))
-                )
-            );
-            ExitCode::from(2)
-        }
         // `migrate` applies the app's own database migrations and takes flags only. A word after it
         // is an import request, which the separate importer answers.
         "migrate" if migrate_positional(&rest).is_some() => {

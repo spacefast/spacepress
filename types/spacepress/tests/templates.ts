@@ -1,16 +1,5 @@
-// `export const template` and <TemplatePart> (docs/pages.md "Block templates").
+// Collection block templates (`template` and `templateLock`).
 import { collection, extend, f, table, taxonomy, type BlockTemplateEntry, type BlockTemplateLock } from "spacepress";
-import { TemplatePart, type Template } from "spacepress/app";
-
-export const theme: Template = "theme";
-export const blank: Template = "blank";
-export const custom: Template = "landing";
-// @ts-expect-error a template is a slug
-export const wrong: Template = 3;
-
-export const header = TemplatePart({ slug: "header", tagName: "header" });
-// @ts-expect-error a part needs its slug
-export const missing = TemplatePart({ tagName: "header" });
 
 declare function QuickAnswer(props: { heading: string }): unknown;
 declare function Divider(): unknown;

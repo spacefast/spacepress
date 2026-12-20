@@ -304,15 +304,6 @@ final class Editing {
 				$out[] = self::entry( 'reading', 'reading', array( 'label' => __( 'Reading' ) ) );
 			}
 		}
-		if ( null === $scope && current_user_can( 'edit_theme_options' ) && null === $plugin->schema->frontend() ) {
-			// A separately installed admin knows which parts of the layout are mounted.
-			if ( function_exists( 'sp_admin_styles_relevant' ) ? sp_admin_styles_relevant() : ThemeStyles::has_layer() ) {
-				$out[] = self::entry( 'styles', 'styles', array( 'label' => __( 'Styles' ) ) );
-			}
-			if ( function_exists( 'sp_admin_navigation_relevant' ) && sp_admin_navigation_relevant() ) {
-				$out[] = self::entry( 'navigation', 'navigation', array( 'label' => __( 'Navigation' ) ) );
-			}
-		}
 		return $out;
 	}
 
@@ -332,19 +323,19 @@ final class Editing {
 		if ( null === $app || ! empty( $app['content'] ) ) {
 			return true;
 		}
-		$route_pages = array_values( array_unique( array_map( 'intval', RoutePages::instance()?->pages() ?? array() ) ) );
-		$ids         = get_posts(
-			array(
-				'post_type'              => 'page',
-				'fields'                 => 'ids',
-				'numberposts'            => count( $route_pages ) + 1,
-				'post_status'            => array( 'publish', 'draft', 'future', 'pending', 'private' ),
-				'no_found_rows'          => true,
-				'update_post_meta_cache' => false,
-				'update_post_term_cache' => false,
+		global $wpdb;
+		$privacy = (int) get_option( 'wp_page_for_privacy_policy' );
+		$found   = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT p.ID FROM {$wpdb->posts} p WHERE p.post_type = 'page'"
+				. " AND p.post_status IN ('publish', 'draft', 'future', 'pending', 'private')"
+				. " AND NOT ((p.post_name = 'sample-page' OR p.ID = %d) AND p.post_modified_gmt = p.post_date_gmt"
+				. " AND NOT EXISTS (SELECT 1 FROM {$wpdb->posts} r WHERE r.post_parent = p.ID AND r.post_type = 'revision'))"
+				. ' LIMIT 1',
+				$privacy
 			)
 		);
 
-		return array() !== array_diff( array_map( 'intval', $ids ), $route_pages );
+		return null !== $found;
 	}
 }

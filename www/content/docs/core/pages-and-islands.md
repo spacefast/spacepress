@@ -47,10 +47,9 @@ Use `export const access = "authenticated"` to require sign-in.
 Import [per-route types](/docs/getting-started/project-structure#per-route-types-types)
 such as `PageProps` and `LayoutProps` from `"./$types"`.
 
-With `template = "theme"`, WordPress renders the TSX page in the block theme's
-**Page content** block (`<!-- wp:sp/page /-->`). Use the Site Editor to change
-the header, footer, or other blocks around it. Use `template = "blank"` when
-your layout supplies those elements.
+Each `layout.tsx` wraps the pages beneath it directly — there are no WordPress
+themes or block templates. Native WordPress pages also render inside your root
+`sp/app/layout.tsx` (or whichever group layout exports `export const pageLayout = true`).
 
 ### Head tags with `metadata`
 
@@ -185,7 +184,6 @@ to run before the first paint in the page's inline metadata.
 | `<Comments>` | Show a WordPress comment thread. |
 | `<Pagination>`, `<Search>`, `<SearchResults>` | Browse lists and search results. |
 | `<LoginForm>` | Render a WordPress sign-in form. |
-| `<TemplatePart>` | Include part of the current theme. |
 | `<Live id="...">` | Mark a region for live updates. |
 
 ### Navigate with Link
@@ -949,8 +947,7 @@ style: {
 
 An entry is a family name from WordPress.com's font CDN (`"JetBrains Mono"`),
 `{ family, weights?, style? }` for more weights from the CDN, or
-`{ family, src, weight?, style?, unicodeRange? }` for a file in the project.
-Local `fontFace` files in `sp/theme.json` are bundled the same way. For a
+`{ family, src, weight?, style?, unicodeRange? }` for a file in the project. For a
 family split into subset files, give each file its `unicodeRange`, such as
 `"U+0000-00FF, U+0131"` for Latin and `"U+0100-02AF, U+1E00-1EFF"` for
 Latin Extended. A page then downloads a file only when its text needs it. The build
@@ -983,17 +980,12 @@ uses.
   split into character subsets, cards load the Basic Latin subset. The default
   card uses `sans` and `heading`.
 
-- **WordPress Global Styles.** A generated theme.json in the app plugin holds the palette, the font
-  families, the radius sizes and the layout widths. It is merged into the theme layer, so the public
-  site and the block editor canvas render with the same values, and the site owner can still change
-  them in the Styles screen. `sp/theme.json`, when you have one, is merged over it by preset slug:
-  your colors are added to the generated ones, and a color with the same slug replaces it.
 - **CSS variables and Tailwind v4.** The site and the editor canvas get `--background`, `--primary`,
   `--radius`, `--font-sans`, `--font-heading`, `--font-mono` and the rest, with the dark variant.
   `sp/_generated/theme.css` maps them to Tailwind utilities (`bg-primary`, `text-muted-foreground`,
   `rounded-lg`, `font-heading`).
 - **Host tokens.** `sp/_generated/theme-tokens.css` (also shipped as the app plugin's
-  `sp/app/theme-tokens.css`) holds the same names with fixed values and no WordPress variables.
+  `sp/app/theme-tokens.css`) holds the same names with fixed values.
 
 The `style` entry of `spacepress-manifest.json` lists the colors, fonts, radius and the sheet's path,
 with `loginFonts` for the sign-in screen: a `https://fonts-api.wp.com/css2` stylesheet for each font

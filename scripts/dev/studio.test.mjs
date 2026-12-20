@@ -509,14 +509,9 @@ test('watch inputs include imported TypeScript, public files and Markdown pages 
   const markdownEdit = await sourceDigest(project);
   assert.notEqual(markdownEdit, markdownPage);
   await waitForDigest(markdownEdit);
-  // The project's styles are a build input too.
-  await writeFile(join(project, 'sp/theme.json'), '{"version":3}');
-  const styles = await sourceDigest(project);
-  assert.notEqual(styles, markdownEdit);
-  await waitForDigest(styles);
   await writeFile(join(project, 'README.md'), 'notes');
   await writeFile(join(project, 'sp/app/about/notes.md'), 'notes');
-  assert.equal(await sourceDigest(project), styles);
+  assert.equal(await sourceDigest(project), markdownEdit);
   // Adding `@spacepress/frontend` to package.json while watching turns on Tailwind-scanned inputs
   // without restarting dev (even when SP_DEV_FRONTEND was unset at startup).
   await writeFile(join(project, 'package.json'), '{"devDependencies":{"@spacepress/frontend":"0.1.0"}}');
@@ -1001,13 +996,12 @@ test('migrationHistory hashes folder-based ops.json and migration.sql entries in
   assert.notEqual(second['20261121120100_000002_add_col/migration.sql'], first['20261121120100_000002_add_col/migration.sql']);
 });
 
-test('dir "." ignores root _generated and dist while tracking root app page.md, theme.json, and migrations', async (t) => {
+test('dir "." ignores root _generated and dist while tracking root app page.md and migrations', async (t) => {
   const project = await mkdtemp(join(tmpdir(), 'spacepress-dev-root-dir-'));
   t.after(() => rm(project, { recursive: true, force: true }));
   await writeFile(join(project, 'spacepress.config.ts'), 'export default defineConfig({ name: "root", dir: "." });\n');
   await mkdir(join(project, 'app/about'), { recursive: true });
   await writeFile(join(project, 'app/about/page.md'), '# About\n');
-  await writeFile(join(project, 'theme.json'), '{"version":3}\n');
   const initial = await sourceDigest(project);
 
   // Generated outputs and target/ at project root must not change the source digest.
@@ -1020,18 +1014,60 @@ test('dir "." ignores root _generated and dist while tracking root app page.md, 
   await writeFile(join(project, 'target/debug/out.ts'), 'export const ignored = 1;\n');
   assert.equal(await sourceDigest(project), initial);
 
-  // Root-level page.md, nested app/target/ route, and theme.json edits change the source digest.
+  // Root-level page.md and nested app/target/ route edits change the source digest.
   await writeFile(join(project, 'app/about/page.md'), '# About us\n');
   const afterMd = await sourceDigest(project);
   assert.notEqual(afterMd, initial);
   await mkdir(join(project, 'app/target'), { recursive: true });
   await writeFile(join(project, 'app/target/page.tsx'), 'export default function Target() { return null; }\n');
-  const afterNestedTarget = await sourceDigest(project);
-  assert.notEqual(afterNestedTarget, afterMd);
-  await writeFile(join(project, 'theme.json'), '{"version":3,"styles":{}}\n');
-  assert.notEqual(await sourceDigest(project), afterNestedTarget);
+  assert.notEqual(await sourceDigest(project), afterMd);
 
   // migrationHistory reads _generated/migrations/ directly at project root.
   const history = await migrationHistory(project);
   assert.deepEqual(Object.keys(history), ['20261121120000_000001_init/ops.json']);
+});
+
+test('setup.php deletes unedited starter posts on first provision and preserves edited ones', async (t) => {
+  const site = await mkdtemp(join(tmpdir(), 'spacepress-dev-setup-posts-'));
+  t.after(() => rm(site, { recursive: true, force: true }));
+  const spec = join(site, 'spec.json');
+  const setupPath = fileURLToPath(new URL('./setup.php', import.meta.url));
+  await writeFile(spec, JSON.stringify({ site, wordpress: '7.2', sqlite: '3.0.0', localized: false }));
+  const harness = `
+    define('ABSPATH', ${JSON.stringify(site)});
+    define('SQLITE_DRIVER_VERSION', '3.0.0');
+    class WP_CLI { public static function error($m) { if (str_starts_with($m, 'Studio PHP is missing ')) return; fwrite(STDERR, $m . "\\n"); exit(1); } }
+    class WP_Post { public function __construct(public int $ID, public string $post_date_gmt, public string $post_modified_gmt) {} }
+    $GLOBALS['opts'] = [];
+    $GLOBALS['posts'] = [
+      1 => new WP_Post(1, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+      2 => new WP_Post(2, '2026-01-01 00:00:00', '2026-01-02 00:00:00'),
+      3 => new WP_Post(3, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+    ];
+    $GLOBALS['deleted'] = [];
+    function extension_loaded($e) { return true; }
+    function get_bloginfo($k) { return '7.2'; }
+    function get_option($k) { return $GLOBALS['opts'][$k] ?? false; }
+    function update_option($k, $v) { $GLOBALS['opts'][$k] = $v; }
+    function flush_rewrite_rules($hard = true) {}
+    function get_post($id) { return $GLOBALS['posts'][$id] ?? null; }
+    function wp_delete_post($id, $force = false) { $GLOBALS['deleted'][] = [$id, $force]; unset($GLOBALS['posts'][$id]); }
+    $args = [${JSON.stringify(spec)}];
+    ob_start();
+    require ${JSON.stringify(setupPath)};
+    ob_end_clean();
+    // Second run must not delete anything else after sp_dev_provisioned is set.
+    $GLOBALS['posts'][1] = new WP_Post(1, '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+    ob_start();
+    require ${JSON.stringify(setupPath)};
+    ob_end_clean();
+    echo json_encode(['deleted' => $GLOBALS['deleted'], 'remaining' => array_keys($GLOBALS['posts']), 'provisioned' => $GLOBALS['opts']['sp_dev_provisioned'] ?? false]);
+  `;
+  // Only run when PHP has no fatal conflict on redefining built-in extension_loaded; override in a namespace-free way via temp check.
+  const out = execFileSync('php', ['-r', harness.replace('function extension_loaded($e) { return true; }', '')], { encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(out), {
+    deleted: [[1, true], [3, true]],
+    remaining: [2, 1],
+    provisioned: true,
+  });
 });

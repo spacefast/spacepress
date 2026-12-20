@@ -445,7 +445,7 @@ fn layout_tsx(pages: &[Page]) -> String {
         String::new()
     };
     format!(
-        "// Written by SpacePress for a folder of Markdown files; nothing on disk.\nimport {{ Link, type LayoutProps }} from \"spacepress/app\";\nimport \"./site.css\";\n\nexport const template = \"blank\";\n\nexport default function Site({{ children }}: LayoutProps) {{\n  return (\n    <div className=\"sp-md-site\">\n{nav}      <main>{{children}}</main>\n    </div>\n  );\n}}\n"
+        "// Written by SpacePress for a folder of Markdown files; nothing on disk.\nimport {{ Link, type LayoutProps }} from \"spacepress/app\";\nimport \"./site.css\";\n\nexport default function Site({{ children }}: LayoutProps) {{\n  return (\n    <div className=\"sp-md-site\">\n{nav}      <main>{{children}}</main>\n    </div>\n  );\n}}\n"
     )
 }
 

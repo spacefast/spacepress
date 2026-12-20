@@ -1,6 +1,6 @@
-//! `defineConfig({ meta, style })` end to end: `spacepress build` writes the generated theme.json, the
-//! runtime and host token sheets, the Tailwind tokens, the managed meta images and Open Graph card, and
-//! the manifest's `style` and `meta`; a config without them builds as it did before.
+//! `defineConfig({ meta, style })` end to end: `spacepress build` writes the runtime and host token
+//! sheets, the Tailwind tokens, the managed meta images and Open Graph card, and the manifest's
+//! `style` and `meta`; a config without them builds cleanly without style sheets.
 use std::path::Path;
 use std::process::Command;
 
@@ -29,51 +29,33 @@ fn meta_and_style_compile_into_every_output() {
     let project = project.path();
     std::fs::create_dir_all(project.join("sp")).unwrap();
     std::fs::write(project.join("logo.svg"), LOGO).unwrap();
-    // The project's own file still applies, over the generated one.
-    std::fs::write(
-        project.join("sp/theme.json"),
-        r##"{"version":3,"settings":{"color":{"palette":[{"slug":"brand","color":"#123456","name":"Brand"},{"slug":"primary","color":"#ff0000","name":"Primary"}]}}}"##,
-    )
-    .unwrap();
     let out = build(
         project,
         r##"import { defineConfig } from "spacepress";
 import { defineStyle, studio } from "spacepress/styles";
-const style = defineStyle({ ...studio, radius: "lg", fonts: { sans: "Inter, sans-serif" } });
+const style = defineStyle({
+  ...studio,
+  radius: "lg",
+  fonts: { sans: "Inter, sans-serif" },
+  colors: { light: { ...studio.colors.light, primary: "#ff0000" }, dark: studio.colors.dark },
+});
 export default defineConfig({ name: "themed", admin: false, style, meta: { title: "Themed", logo: "./logo.svg" } });
 "##,
     );
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let app = project.join("sp/dist/wp-content/plugins/spacepress-app-themed");
 
-    // WordPress Global Styles: the starter's palette with the project's colors over it by slug.
-    let layer: serde_json::Value = serde_json::from_str(&read(app.join("sp/app/theme-preset.json"))).unwrap();
-    let palette = layer["settings"]["color"]["palette"].as_array().unwrap();
-    assert!(
-        palette
-            .iter()
-            .any(|c| c["slug"] == "primary" && c["color"] == "#ff0000"),
-        "{layer}"
-    );
-    assert_eq!(palette.last().unwrap()["slug"], "brand", "{layer}");
-    assert_eq!(
-        layer["settings"]["typography"]["fontFamilies"][0]["fontFamily"],
-        "Inter, sans-serif"
-    );
-    assert_eq!(layer["settings"]["layout"]["wideSize"], "80rem");
-    // The project's file ships unchanged, for `spacepress styles pull`.
-    let shipped: serde_json::Value = serde_json::from_str(&read(app.join("sp/app/theme.json"))).unwrap();
-    assert_eq!(shipped["settings"]["color"]["palette"].as_array().unwrap().len(), 2);
+    // No WordPress theme.json layers are emitted; runtime CSS holds direct values.
+    assert!(!app.join("sp/app/theme-preset.json").exists());
+    assert!(!app.join("sp/app/theme.json").exists());
 
-    // The runtime sheet: `.light` restores the merged palette, with the project's primary.
+    // The runtime sheet: `.light` restores the light palette with the custom primary.
     let runtime = read(app.join("sp/app/theme.css"));
-    assert!(
-        runtime.contains("--primary:var(--wp--preset--color--primary);"),
-        "{runtime}"
-    );
+    assert!(runtime.contains("--primary:#ff0000;"), "{runtime}");
+    assert!(!runtime.contains("--wp--preset--"), "{runtime}");
     assert!(runtime.contains("--radius:0.75rem;"), "{runtime}");
     let light = runtime.lines().find(|l| l.starts_with(":root.light")).unwrap();
-    assert!(light.contains("--wp--preset--color--primary:#ff0000;"), "{light}");
+    assert!(light.contains("--primary:#ff0000;"), "{light}");
     let host = read(project.join("sp/_generated/theme-tokens.css"));
     assert_eq!(host, read(app.join("sp/app/theme-tokens.css")));
     assert!(
@@ -82,27 +64,13 @@ export default defineConfig({ name: "themed", admin: false, style, meta: { title
     );
     assert!(host.contains("  --primary: #818cf8;\n"), "the dark primary: {host}");
     let tailwind = read(project.join("sp/_generated/theme.css"));
-    assert!(
-        tailwind.contains("  --color-primary: var(--wp--preset--color--primary);\n"),
-        "{tailwind}"
-    );
-    assert!(
-        tailwind.contains("  --color-brand: var(--wp--preset--color--brand);\n"),
-        "{tailwind}"
-    );
-    assert!(
-        tailwind.contains("  --radius-lg: var(--wp--preset--border-radius--lg);\n"),
-        "{tailwind}"
-    );
+    assert!(tailwind.contains("  --color-primary: var(--primary);\n"), "{tailwind}");
+    assert!(tailwind.contains("  --radius-lg: var(--radius-lg);\n"), "{tailwind}");
 
     let manifest = read_manifest(project);
     assert_eq!(manifest["style"]["appearance"], "system");
     assert_eq!(manifest["style"]["colors"]["light"]["primary"], "#ff0000");
     assert_eq!(manifest["style"]["colors"]["light"]["primaryForeground"], "#ffffff");
-    assert!(
-        manifest["style"]["colors"]["light"].get("brand").is_none(),
-        "roles only"
-    );
     assert_eq!(
         manifest["style"]["css"],
         "spacepress-app-themed/sp/app/theme-tokens.css"
@@ -151,7 +119,7 @@ export default defineConfig({ name: "themed", admin: false, meta: { title: "Them
     );
     std::fs::remove_dir_all(project.join("public")).unwrap();
 
-    // Without `style` and `meta`: no generated layer, no host sheet, no manifest keys; the project's file alone.
+    // Without `style` and `meta`: no runtime/host sheets and no manifest keys.
     let out = build(
         project,
         r#"import { defineConfig } from "spacepress";
@@ -161,23 +129,20 @@ export default defineConfig({ name: "themed", admin: false });
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     for gone in [
         "sp/app/theme-preset.json",
+        "sp/app/theme.json",
         "sp/app/theme.css",
         "sp/app/theme-tokens.css",
     ] {
         assert!(!app.join(gone).exists(), "{gone}");
     }
     assert!(!project.join("sp/_generated/theme-tokens.css").exists());
-    assert!(app.join("sp/app/theme.json").exists());
     let manifest = read_manifest(project);
     assert!(
         manifest.get("style").is_none() && manifest.get("meta").is_none(),
         "{manifest}"
     );
     let tailwind = read(project.join("sp/_generated/theme.css"));
-    assert!(
-        !tailwind.contains("--color-background:") && tailwind.contains("--color-brand:"),
-        "{tailwind}"
-    );
+    assert!(!tailwind.contains("--color-background:"), "{tailwind}");
 }
 
 #[test]
@@ -466,10 +431,9 @@ export default defineConfig({{ name: "fonted", admin: false, style: {{ fonts: {{
         "Inter, 'Inter Fallback', ui-sans-serif, system-ui, sans-serif"
     );
     assert_eq!(manifest["style"]["fonts"]["heading"], "Broken, Georgia, serif");
-    let layer: serde_json::Value = serde_json::from_str(&read(app.join("sp/app/theme-preset.json"))).unwrap();
-    assert_eq!(
-        layer["settings"]["typography"]["fontFamilies"][0]["fontFamily"],
-        "Inter, 'Inter Fallback', ui-sans-serif, system-ui, sans-serif"
+    assert!(
+        read(app.join("sp/app/theme.css"))
+            .contains("--font-sans:Inter, 'Inter Fallback', ui-sans-serif, system-ui, sans-serif;")
     );
     assert!(
         read(project.join("sp/_generated/theme-tokens.css"))

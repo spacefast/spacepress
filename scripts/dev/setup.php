@@ -20,6 +20,12 @@ if ( ! defined( 'SQLITE_DRIVER_VERSION' ) || version_compare( SQLITE_DRIVER_VERS
 if ( ! get_option( 'sp_dev_provisioned' ) ) {
 	update_option( 'permalink_structure', '/%postname%/' );
 	flush_rewrite_rules( false );
+	foreach ( array( 1, 2, 3 ) as $starter_id ) {
+		$starter = get_post( $starter_id );
+		if ( $starter instanceof \WP_Post && $starter->post_modified_gmt === $starter->post_date_gmt ) {
+			wp_delete_post( $starter_id, true );
+		}
+	}
 	update_option( 'sp_dev_provisioned', true );
 }
 if ( class_exists( \SpacePress\Wp\Platform::class ) ) {

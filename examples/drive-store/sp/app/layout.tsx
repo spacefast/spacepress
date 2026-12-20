@@ -4,8 +4,6 @@ import "./site.css";
 
 // Draws its own header and footer: the blank block template, so the theme's parts don't double them
 // (docs/pages.md "Block templates").
-export const template = "blank";
-
 export const metadata = () => {
   const title = String(get_option("blogname"));
   return {

@@ -197,7 +197,6 @@ final class Runtime {
 		}
 		\SpacePress\Commerce\Module::initialize( self::$plugin );
 		ContentPages::install();
-		RoutePages::install();
 		\SpacePress\Search\Index::reindexChanged();
 		self::installRewrites();
 		// The Pages log and swallow a failure on a request (the next one retries); initialize's
@@ -273,7 +272,7 @@ final class Runtime {
 	 * @return list<array>
 	 */
 	public static function installPlan(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$steps = array( ...ContentPages::plan(), ...RoutePages::plan() );
+		$steps = array( ...ContentPages::plan() );
 		if ( null !== self::$plugin ) {
 			$steps = array( ...$steps, ...\SpacePress\Commerce\Module::plan( self::$plugin ) ); }
 		if ( class_exists( \SpacePress\Search\Index::class, false ) && \SpacePress\Search\Index::shapeChanged() ) {

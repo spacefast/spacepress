@@ -1,6 +1,6 @@
 import { resolveSelect } from '@wordpress/data';
 import { store as preferencesStore } from '@wordpress/preferences';
-import { canPreviewHome } from '../design-styles/home-preview';
+import { canPreviewHome } from '../settings-general/home-preview';
 
 export async function settingsCanvas() {
 	if ( ! canPreviewHome() ) {

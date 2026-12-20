@@ -317,17 +317,17 @@ test("timezone: the Space's timezone from SP_SITE_TIMEZONE; the owner's setting 
   }
 });
 
-test("blockTheme: SpacePress's minimal block theme renders when no installed theme is active", async () => {
+test("blockTheme: SpacePress's minimal theme renders when no installed theme is active", async () => {
   const stored = wp("option", "get", "stylesheet", "--skip-plugins");
   // --skip-themes: between the two writes the template and stylesheet name different themes, and
   // WordPress 7.2's default theme requires files from the template's directory when it loads.
   wp("option", "update", "template", "gone-theme", "--skip-plugins", "--skip-themes");
   wp("option", "update", "stylesheet", "gone-theme", "--skip-plugins", "--skip-themes");
   try {
-    assert.deepEqual(evalJson("echo wp_json_encode([get_stylesheet(), wp_is_block_theme()]);"), ["spacepress-default", true]);
+    assert.deepEqual(evalJson("echo wp_json_encode([get_stylesheet(), wp_is_block_theme()]);"), ["spacepress-default", false]);
     const response = await page("/");
     assert.equal(response.status, 200);
-    assert.match(await response.text(), /wp-block-site-title/);
+    assert.match(await response.text(), /wp-theme-spacepress-default/);
   } finally {
     wp("option", "update", "template", stored, "--skip-plugins", "--skip-themes");
     wp("option", "update", "stylesheet", stored, "--skip-plugins", "--skip-themes");

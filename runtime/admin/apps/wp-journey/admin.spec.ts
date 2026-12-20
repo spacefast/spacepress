@@ -1147,31 +1147,11 @@ test('restored native WordPress routes persist settings and published content an
     await expect(createEvent).toHaveAttribute('href', /collections(?:%2F|\/)events(?:%2F|\/)-(?:%2F|\/)new/);
     await page.keyboard.press('Escape');
     await expect(createEvent).toBeHidden();
-    await expect(home.getByRole('link', { name: 'Styles', exact: true })).toBeInViewport();
+    await expect(page.getByRole('link', { name: 'Styles', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Navigation', exact: true })).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Templates', exact: true })).toHaveCount(0);
     await page.screenshot({ path: test.info().outputPath('admin-home.png') });
-    await home.getByRole('link', { name: 'Styles', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Typography', exact: true })).toBeVisible();
-    await page.screenshot({ path: test.info().outputPath('native-design.png') });
-    await page.goto(`${site}/wp-admin/new/`);
-    await home.getByRole('link', { name: 'Navigation', exact: true }).click();
-    await expect(page.getByRole('region', { name: 'Editor content', exact: true })).toBeVisible();
-    await openInspector(page);
-    await expect(page.getByRole('tab', { name: 'Section', exact: true })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('heading', { name: 'Header · Section', exact: true })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Go back', exact: true }))
-        .toHaveAttribute('href', /design(?:%2F|\/)navigation(?:%2F|\/)list$/);
     const canvas = page.frameLocator('iframe[name="editor-canvas"]');
-    const inspector = page.getByRole('region', { name: 'Editor settings', exact: true });
-    await canvas.locator('[data-type="core/navigation"]').focus();
-    await inspector.getByRole('tab', { name: 'Settings', exact: true }).click();
-    const overlayHelp = inspector.getByText(/^Collapses the navigation options/);
-    await page.emulateMedia({ colorScheme: 'dark' });
-    await expect(overlayHelp).toHaveCSS('color', 'rgb(188, 188, 188)');
-    await page.emulateMedia({ colorScheme: 'light' });
-    await expect(overlayHelp).toHaveCSS('color', 'rgb(96, 96, 96)');
-
-    await page.goto(`${site}/wp-admin/new/`);
     await home.getByRole('link', { name: title, exact: true }).click();
     await expect(page).toHaveURL(adminAt(site, `/types/post/edit/${post.id}`));
     await expect(page).toHaveTitle(/^Edit Post — /);

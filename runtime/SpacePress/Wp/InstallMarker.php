@@ -182,7 +182,7 @@ final class InstallMarker {
 			return false;
 		}
 
-		return KindUrls::recorded() && ContentPages::plan() === array() && RoutePages::plan() === array()
+		return KindUrls::recorded() && ContentPages::plan() === array()
 			&& ! \SpacePress\Search\Index::shapeChanged() && \SpacePress\RuntimeSchema\Surfaces::granted();
 	}
 }

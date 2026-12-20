@@ -1855,9 +1855,9 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
   /** The site's public identity: title, description, logo, favicon, Open Graph image. */
   meta?: PublicMeta;
   /**
-   * The site's look, compiled at build time into WordPress Global Styles (the public site and the block
-   * editor canvas), Tailwind v4 tokens in `sp/_generated/theme.css`, and `sp/_generated/theme-tokens.css`
-   * for hosts. `sp/theme.json`, when it exists, still applies over it.
+   * The site's look, compiled at build time into runtime CSS custom properties,
+   * Tailwind v4 tokens in `sp/_generated/theme.css`, and `sp/_generated/theme-tokens.css`
+   * for hosts.
    */
   style?: StyleConfig;
   /**

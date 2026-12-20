@@ -1,7 +1,7 @@
 import { Page } from '@spacepress-admin/admin-toolkit';
 import type { Form as FormType } from '@spacepress-admin/dataviews';
 import { __ } from '@wordpress/i18n';
-import { canPreviewHome } from '../design-styles/home-preview';
+import { canPreviewHome } from '../settings-general/home-preview';
 import PreviewButton from './components/preview-button';
 import Form from './components/form';
 

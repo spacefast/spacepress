@@ -15,7 +15,7 @@ import {
 import type { ExtendedUser } from '../user/types';
 import { isInviteUser, isSpaceMember, manageInText } from '../user/utils';
 import { runAccountAction } from '../user-list/actions/account';
-import { bootFlag } from '../design-styles/home-preview';
+import { bootFlag } from '../settings-general/home-preview';
 
 const labels: PeopleViewLabels = {
 	search: __( 'Search people', 'spacepress-admin' ),

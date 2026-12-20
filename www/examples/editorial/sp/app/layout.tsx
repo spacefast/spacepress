@@ -1,7 +1,5 @@
 import { Link, type LayoutProps } from "spacepress/app";
 
-export const template = "blank";
-
 export const metadata = {
   title: { default: "Editorial", template: "%s · Editorial" },
   description: "Server-rendered TSX pages backed by WordPress.",

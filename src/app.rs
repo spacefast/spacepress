@@ -639,7 +639,6 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
             "default",
             "route",
             "metadata",
-            "template",
             "search",
             "prerender",
             "staticParams",
@@ -653,7 +652,7 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
             "DELETE",
         ],
         "opengraph-image.tsx" => &["default", "maxAge"],
-        "layout.tsx" => &["default", "metadata", "access", "template"],
+        "layout.tsx" => &["default", "metadata", "access", "pageLayout"],
         "not-found.tsx" | "error.tsx" | "login.tsx" => &["default", "metadata"],
         "route.ts" => &["access", "signature", "GET", "POST", "PUT", "PATCH", "DELETE"],
         _ => &[],
@@ -683,7 +682,6 @@ pub const EXPORTS: &[&str] = &[
     "Pagination",
     "Search",
     "SearchResults",
-    "TemplatePart",
 ];
 /// Type-only exports of `"spacepress/app"`: importable, erased.
 pub const TYPES: &[&str] = &[
@@ -697,7 +695,6 @@ pub const TYPES: &[&str] = &[
     "RouteResponse",
     "Access",
     "Guard",
-    "Template",
     "SearchParams",
     "FormState",
     "StaticParams",

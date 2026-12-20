@@ -126,8 +126,7 @@ function fetch( string $url, array $requestHeaders = array() ): array {
 		// The Markdown twin the page names: in its `Link` header, then in its `<link>` tag.
 		'twin'            => array( $twin, isset( $tag[1] ) ? html_entity_decode( $tag[1] ) : null ),
 		'menu'           => str_contains( $body, 'Fixture menu link' ),
-		'template'        => str_contains( $body, 'Fixture template body' ),
-		'rolled template' => str_contains( $body, 'Template rollback probe' ),
+		'rolled menu'    => str_contains( $body, 'Menu rollback probe' ),
 		'items'           => $items[1],
 		'line'            => $line[1] ?? null,
 		'currency'        => $currency[1] ?? null,
@@ -368,73 +367,51 @@ $out['negative'] += array(
 );
 
 $menu         = wp_create_nav_menu( 'Fixture menu' );
+$menu_item    = 0;
 $out['menu']  = array( 'before' => fetch( "$url/about/" )['menu'] );
 $changed      = $announced(
-	static fn () => wp_update_nav_menu_item(
-		$menu,
-		0,
-		array(
-			'menu-item-type'   => 'custom',
-			'menu-item-title'  => 'Fixture menu link',
-			'menu-item-url'    => home_url( '/catalog/' ),
-			'menu-item-status' => 'publish',
-		)
-	)
+	static function () use ( $menu, &$menu_item ): void {
+		$menu_item = (int) wp_update_nav_menu_item(
+			$menu,
+			0,
+			array(
+				'menu-item-type'   => 'custom',
+				'menu-item-title'  => 'Fixture menu link',
+				'menu-item-url'    => home_url( '/catalog/' ),
+				'menu-item-status' => 'publish',
+			)
+		);
+	}
 );
 $out['menu'] += array(
 	'announced' => $changed,
 	'after'     => fetch( "$url/about/" )['menu'],
 );
 
-$template                 = 0;
-$body                     = static fn ( string $text ): string => '<!-- wp:paragraph --><p>' . $text . '</p><!-- /wp:paragraph --><!-- wp:sp/page /-->';
-$out['template']          = array( 'before' => fetch( "$url/about/" )['template'] );
-$changed                  = $announced(
-	static function () use ( $db, $body, &$template ): void {
-		$db->transaction(
-			static function () use ( $body, &$template ): void {
-				\SpacePress\Wp\Functions::tracked(
-					static function () use ( $body, &$template ): void {
-						$template = wp_insert_post(
-							array(
-								'post_type'    => 'wp_template',
-								'post_name'    => 'sp-blank',
-								'post_title'   => 'Fixture template',
-								'post_status'  => 'publish',
-								'post_content' => $body( 'Fixture template body' ),
-							)
-						);
-						wp_set_object_terms( $template, get_stylesheet(), 'wp_theme' );
-					}
-				);
-			}
-		);
-	}
-);
-$out['template']         += array(
-	'announced' => $changed,
-	'after'     => fetch( "$url/about/" )['template'],
-);
-$rolled                   = $announced(
+$rolled               = $announced(
 	static fn () => $db->transaction(
-		static function () use ( $body, $template ): void {
-		\SpacePress\Wp\Functions::tracked(
-			static fn () => wp_update_post(
-				array(
-					'ID'           => $template,
-					'post_content' => $body( 'Template rollback probe' ),
+		static function () use ( $menu, $menu_item ): void {
+			\SpacePress\Wp\Functions::tracked(
+				static fn () => wp_update_nav_menu_item(
+					$menu,
+					$menu_item,
+					array(
+						'menu-item-type'   => 'custom',
+						'menu-item-title'  => 'Menu rollback probe',
+						'menu-item-url'    => home_url( '/catalog/' ),
+						'menu-item-status' => 'publish',
+					)
 				)
-			)
-		);
-		throw new \RuntimeException( 'rollback' );
+			);
+			throw new \RuntimeException( 'rollback' );
 		}
 	)
 );
-$afterRoll                = fetch( "$url/about/" );
-$out['template rollback'] = array(
+$afterRoll            = fetch( "$url/about/" );
+$out['menu rollback'] = array(
 	'announced' => $rolled,
-	'previous'  => $afterRoll['template'],
-	'attempted' => $afterRoll['rolled template'],
+	'previous'  => $afterRoll['menu'],
+	'attempted' => $afterRoll['rolled menu'],
 );
 
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";

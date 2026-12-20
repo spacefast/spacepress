@@ -203,12 +203,12 @@ function fetch( string $url, string $method = 'GET' ): array {
 $strip = static fn ( ?string $u ): ?string => null === $u ? null : str_replace( $url, '', $u );
 $got   = static fn ( string $path ) => fetch( $url . $path );
 $note1 = $got( '/notes/hello-note/' );
-// Who rendered a page: the block theme's template (SpacePress's default theme, `spacepress-default`), or the
-// app router (its router region and module).
+// Who rendered a page: the silent fallback theme (`spacepress-default`, without the app router),
+// or the app router (its router region and module).
 $rendered = static function ( array $r ): array {
 	return array(
 		'status' => $r['status'],
-		'theme'  => str_contains( $r['body'], 'wp-theme-spacepress-default' ) && str_contains( $r['body'], 'wp-block-template-part' ),
+		'theme'  => str_contains( $r['body'], 'wp-theme-spacepress-default' ),
 		'router' => str_contains( $r['body'], 'data-wp-router-region' ) || str_contains( $r['body'], 'sp/Render/client/router.js' ),
 	);
 };

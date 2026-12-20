@@ -1014,15 +1014,12 @@ $ready_tpl = array(
 );
 eq( 'normalize_record skips get_block_template when raw fields already exist', array( $norm_tpl, count( $norm_tpl_q ) ), array( $ready_tpl, 0 ) );
 
-// Resolved template with navigation block reuses fetched wp_navigation without duplicate get_posts().
-$header_req = new WP_REST_Request( 'POST', '/wp/v2/template-parts/' . get_stylesheet() . '//header' );
-$header_req->set_param( 'content', '<!-- wp:navigation /-->' );
-rest_do_request( $header_req );
-$rt_req = new WP_REST_Request( 'GET', '/wp/v2/resolved-template' );
+// SpacePress's minimal theme is not a block theme, so /wp/v2/resolved-template refuses cleanly without extra queries.
+$rt_req                = new WP_REST_Request( 'GET', '/wp/v2/resolved-template' );
 [$rt_res, $rt_queries] = capture_queries( static fn () => rest_do_request( $rt_req ) );
-eq( 'GET /wp/v2/resolved-template succeeds', $rt_res->get_status(), 200 );
+eq( 'GET /wp/v2/resolved-template returns 400 without a block theme', $rt_res->get_status(), 400 );
 $nav_queries = array_values( array_filter( $rt_queries, static fn ( string $q ): bool => str_contains( $q, "post_type = 'wp_navigation'" ) ) );
-eq( 'GET /wp/v2/resolved-template reuses collected wp_navigation instead of running a duplicate fallback query', count( $nav_queries ), 1 );
+eq( 'GET /wp/v2/resolved-template runs no wp_navigation queries without a block theme', count( $nav_queries ), 0 );
 
 wp_set_current_user( 0 );
 finish( 'wpvip_identity_admin' );

@@ -91,11 +91,7 @@ function EditorNavigation( { to }: { to: string } ) {
 	);
 }
 
-function backPath( postType: string, postId: string, editLink: string ) {
-	if ( postType === 'wp_template_part' ) {
-		return postId.endsWith( '//header' ) ? '/design/navigation/list' : '/';
-	}
-	if ( postType === 'wp_navigation' ) return '/design/navigation/list';
+function backPath( postType: string, _postId: string, editLink: string ) {
 	if ( editLink.startsWith( '/types/' ) ) return `/types/${ encodeURIComponent( postType ) }`;
 	return editLink.slice( 0, editLink.lastIndexOf( '/' ) ) || '/';
 }

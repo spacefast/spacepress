@@ -1,8 +1,6 @@
 import { Link, type LayoutProps } from "spacepress/app";
 import "./global.css";
 
-export const template = "blank";
-
 export const metadata = {
   title: { default: "Enterprise Atlas", template: "%s · Enterprise Atlas" },
   description: "High-throughput declarative cloud platform on SpacePress.",

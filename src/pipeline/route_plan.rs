@@ -44,7 +44,6 @@ pub(super) fn build(
             .filter_map(|f| app.files.get(f));
         let mut pending = Vec::new();
         let mut private = special == Some("login");
-        let mut blank = false;
         let mut pure = route.page.is_some();
         for file in files {
             if let Some(guard) = &file.guard {
@@ -60,9 +59,6 @@ pub(super) fn build(
             if let Some(name) = file.metadata.as_ref().and_then(|meta| meta["fn"].as_str()) {
                 pure = false;
                 pending.push(name);
-            }
-            if let Some(template) = &file.template {
-                blank = template == "blank";
             }
         }
         let page = route.page.as_ref().and_then(|page| app.files.get(page));
@@ -87,7 +83,7 @@ pub(super) fn build(
         if route.page.is_none() || special.is_some() {
             dependencies.insert(RouteDependency::opaque(special.unwrap_or("HTTP handler")));
         }
-        let immutable = pure && blank && search.is_none() && dependencies.is_empty() && literal(route);
+        let immutable = pure && search.is_none() && dependencies.is_empty() && literal(route);
         let class = if private {
             CacheClass::RequestPrivate
         } else if immutable {

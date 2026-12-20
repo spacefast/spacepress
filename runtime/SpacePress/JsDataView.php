@@ -2,8 +2,12 @@
 declare(strict_types=1);
 namespace SpacePress;
 
-/** A JavaScript DataView over a shared JsArrayBuffer. BigInt accessors are refused. */
+/** A JavaScript DataView over a shared JsArrayBuffer. */
 final class JsDataView {
+
+	private const BIG_METHODS = array(
+		'getBigInt64',
+	);
 
 	private const TYPES = array(
 		'Int8'    => 'Int8Array',
@@ -44,19 +48,20 @@ final class JsDataView {
 	}
 
 	public static function method( string $name ): bool {
+		if ( in_array( $name, self::BIG_METHODS, true ) ) {
+			return true;
+		}
 		return (bool) preg_match( '/^(?:get|set)(?:Int8|Uint8|Int16|Uint16|Int32|Uint32|Float32|Float64)$/D', $name );
 	}
 
 	public function call( string $name, array $a ): mixed {
 		$kind = self::TYPES[ substr( $name, 3 ) ] ?? null;
-		if ( null === $kind || ! self::method( $name ) ) {
+		if ( ! self::method( $name ) ) {
 			if ( 'toString' === $name || 'valueOf' === $name ) {
 				return JsBinary::call( $this, $name, $a ); }
-			if ( preg_match( '/^(get|set)Big(?:Int|Uint)64$/D', $name ) ) {
-				throw new JsError( 'BigInt DataView accessors are not supported', 'TypeError' ); }
 			throw new JsError( $name . ' is not a function', 'TypeError' );
 		}
-		$size   = JsTypedArray::KINDS[ $kind ][0];
+		$size   = null === $kind ? 8 : JsTypedArray::KINDS[ $kind ][0];
 		$index  = is_int( $a[0] ?? null ) && $a[0] >= 0 ? $a[0] : JsArrayBuffer::byteCount( $a[0] ?? JsUndefined::Value );
 		$write  = str_starts_with( $name, 'set' );
 		$number = $write ? Js::toNumber( array_key_exists( 1, $a ) ? $a[1] : JsUndefined::Value ) : 0;
@@ -64,6 +69,10 @@ final class JsDataView {
 		if ( $index + $size > $this->length ) {
 			throw new JsError( 'Offset is outside the bounds of the DataView', 'RangeError' ); }
 		$at = $this->offset + $index;
+		if ( null === $kind ) {
+			$bits = unpack( $little ? 'P' : 'J', $this->buffer->bytes, $at )[1];
+			return JsBigInt::fromInt( $bits );
+		}
 		if ( $write ) {
 			$bytes               = JsTypedArray::encode( $kind, $number );
 			$this->buffer->bytes = substr_replace( $this->buffer->bytes, $little ? $bytes : strrev( $bytes ), $at, $size );

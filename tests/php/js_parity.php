@@ -1925,6 +1925,25 @@ $deviations[] = array(
 	array( true, 1, 2, true, true, true ),
 );
 
+$big_view_methods = array(
+	'getBigInt64',
+);
+foreach ( $big_view_methods as $method ) {
+	$cases[] = array(
+		'[false,true].map(le => { const b = Buffer.from("aaff02030405060780bb","hex"); const d = new DataView(b.buffer,b.byteOffset+1,8); const m = "' . $method . '"; const x = m.startsWith("get") ? d[m](0,le) : d[m](0,18446744073709551618n,le); return [String(x),b.toString("hex")]; })',
+		static fn () => array_map(
+			static function ( $little ) use ( $method ) {
+				$buffer = new \SpacePress\JsArrayBuffer( hex2bin( 'aaff02030405060780bb' ) );
+				$view   = new \SpacePress\JsDataView( $buffer, 1, 8 );
+				$args   = str_starts_with( $method, 'get' ) ? array( 0, $little ) : array( 0, \SpacePress\JsBigInt::of( '18446744073709551618' ), $little );
+				$result = Js::dynamicCallMethod( $view, $method, new JsArray( $args ) );
+				return array( Js::str( $result ), bin2hex( $buffer->bytes ) );
+			},
+			array( false, true )
+		),
+	);
+}
+
 // ---------------------------------------------------------------- run node once
 
 $node    = getenv( 'NODE' ) ?: 'node';

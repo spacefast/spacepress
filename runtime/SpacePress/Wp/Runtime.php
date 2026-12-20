@@ -82,6 +82,12 @@ final class Runtime {
 						\WP_CLI::line( (string) \SpacePress\Js::jsonStringify( array( 'error' => \SpacePress\App::problem( new \SpacePress\HttpError( 503, 'unavailable', (string) self::$plugin->unavailable() ) ) ) ) );
 						\WP_CLI::halt( 1 );
 					}
+					// Older CLIs write a successful export over the project's theme.json.
+					if ( array( 'styles', 'export' ) === $args ) {
+						$problem = \SpacePress\App::problem( new \SpacePress\HttpError( 410, 'styles_retired', 'Styles export was retired. Move styles from theme.json to CSS or defineConfig({ style }).' ) );
+						\WP_CLI::line( (string) wp_json_encode( array( 'error' => $problem + array( 'message' => $problem['detail'] ) ) ) );
+						\WP_CLI::halt( 1 );
+					}
 					if ( ( $args[0] ?? '' ) === 'seed' ) {
 						$code = \SpacePress\Sync\Seed::wpCli( self::$plugin, $args, $flags );
 						0 === $code || \WP_CLI::halt( $code );

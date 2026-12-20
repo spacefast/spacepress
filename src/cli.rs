@@ -324,6 +324,12 @@ pub fn main() -> ExitCode {
         }
         "deploy" => crate::commands::deploy::adapter(&rest),
         "danger" => crate::commands::danger::cli(&rest),
+        "styles" if rest.first().is_some_and(|sub| sub == "pull") => {
+            eprintln!(
+                "`spacepress styles pull` was retired. Move styles from theme.json to CSS or defineConfig({{ style }})."
+            );
+            ExitCode::from(2)
+        }
         "add" => crate::commands::add::cli(&rest),
         "abilities" if rest.first().is_some_and(|sub| sub == "pull") => crate::commands::abilities::cli(&rest),
         "abilities" if rest.first().is_some_and(|sub| !sub.starts_with('-')) => {

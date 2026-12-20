@@ -231,6 +231,25 @@ fn migrate_takes_flags_only_and_points_an_import_at_the_importer() {
 }
 
 #[test]
+fn retired_styles_pull_explains_migration_and_preserves_local_styles() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sp/theme.json");
+    std::fs::create_dir(dir.path().join("sp")).unwrap();
+    std::fs::write(&file, r#"{"version":3}"#).unwrap();
+    std::fs::write(dir.path().join("spacepress.config.ts"), CONFIG).unwrap();
+    let out = first().args(["styles", "pull"]).arg(dir.path()).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("defineConfig"), "{}", text(&out.stderr));
+    let out = first().arg("check").arg(dir.path()).output().unwrap();
+    assert!(
+        out.status.success() && text(&out.stderr).contains("sp/theme.json"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), r#"{"version":3}"#);
+}
+
+#[test]
 fn abilities_pull_runs_here_and_bare_abilities_forwards_to_the_site() {
     // `abilities pull` reads a site over HTTP from this binary; `abilities` alone is `wp spacepress abilities`.
     let wp = fake_wp();
@@ -828,6 +847,12 @@ fn site_commands_reach_wp_zero_on_a_real_wordpress_and_answer_the_same_json() {
         "{unknown}"
     );
     mcp.finish();
+    // A legacy CLI must receive a structured error, never an empty export that overwrites local styles.
+    let retired = direct(&["styles", "export"]);
+    assert!(!retired.status.success());
+    let reply: serde_json::Value = serde_json::from_slice(&retired.stdout).unwrap();
+    assert_eq!(reply["error"]["code"], "styles_retired");
+    assert!(reply["error"]["message"].as_str().unwrap().contains("defineConfig"));
     // `spacepress wp` reaches plain WordPress commands.
     let mut command = first();
     command.args(["wp", "--site", "@lane", "option", "get", "blogname"]);

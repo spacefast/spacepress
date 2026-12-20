@@ -290,6 +290,12 @@ pub(crate) fn build_with_options(
         }
     };
     let catalog = crate::wordpress::abilities::Catalog::new(&ext.schema, &lock);
+    let legacy_theme = program.layout.rel("theme.json");
+    if program.fs.exists(&program.root.join(&legacy_theme)) {
+        ext.hints.push(format!(
+            "{legacy_theme} no longer applies. Move its styles to CSS or defineConfig({{ style }})."
+        ));
+    }
     if let Err(d) = resolve_fonts(program, root, &mut ext, options.emit) {
         diagnostics.push(d);
     }

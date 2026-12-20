@@ -62,11 +62,14 @@ If the header and footer live in `sp/app/(site)/layout.tsx`, add
 root and group layouts. Only one layout can declare this default.
 
 Use CSS, Tailwind or `defineConfig({ style })` for site styles. When upgrading,
-remove `export const template`, replace `<TemplatePart>` with React components,
-and move any styles you need from `sp/theme.json` into code. SpacePress no
-longer reads that file or provides `spacepress styles pull`. WordPress keeps
-its saved theme settings. Apps with React layouts use an internal WordPress
-theme for compatibility.
+`export const template = "blank"` still works and can be removed. For named
+templates, move the header and footer into `layout.tsx`, replace `<TemplatePart>`
+with React components and remove the template export.
+
+Move styles from `sp/theme.json` into code before publishing. The compiler
+leaves that file intact and no longer applies its styles. `spacepress styles pull`
+is retired. WordPress keeps its saved theme settings. Apps with React layouts
+use an internal WordPress theme for compatibility.
 
 ### Head tags with `metadata`
 

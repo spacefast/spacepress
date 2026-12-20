@@ -1012,12 +1012,22 @@ pub(super) fn register(
                 .map(|e| e.phase(crate::diag::Code::Evaluation)),
         );
         let allowed = app::allowed_exports(path);
-        for name in exports.keys() {
+        for (name, value) in &exports {
+            // The blank block template already rendered the layout without theme chrome.
+            if name == "template"
+                && matches!(path.rsplit('/').next(), Some("page.tsx" | "layout.tsx"))
+                && matches!(value, Value::Str(slug) if slug.as_ref() == "blank")
+            {
+                ext.hints.push(format!(
+                    "{path}: remove `export const template = \"blank\"`. React layouts already render directly."
+                ));
+                continue;
+            }
             if !allowed.contains(&name.as_str()) {
                 let help = if name == "guard" {
                     "rename `export const guard` to `export const access`".to_string()
                 } else if name == "template" {
-                    "delete `export const template`; SpacePress layouts render directly without WordPress themes"
+                    "move the template’s header and footer into layout.tsx, then remove `export const template`"
                         .to_string()
                 } else if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
                     "move components into sp/components/ (or a `_private` folder) and import them".to_string()

@@ -9714,11 +9714,11 @@ fn json<T: serde::Serialize>(v: T) -> serde_json::Value {
     serde_json::to_value(v).unwrap()
 }
 
-/// Removed block-template exports (`export const template`, `<TemplatePart>`) are rejected with
+/// Blank templates migrate directly. Other block templates and `<TemplatePart>` are rejected with
 /// actionable errors, and `export const pageLayout` is validated (boolean, at most one layout,
 /// never under a dynamic `[...]` segment).
 #[test]
-fn template_and_template_part_are_rejected_and_page_layout_is_validated() {
+fn legacy_templates_and_page_layout_are_validated() {
     let dir = tempfile::tempdir().unwrap();
     let check = |name: &str, files: &[(&str, &str)]| -> (bool, String) {
         let project = dir.path().join(name);
@@ -9741,19 +9741,18 @@ fn template_and_template_part_are_rejected_and_page_layout_is_validated() {
         "export default function Home() { return <h1>Home</h1>; }\n",
     );
 
-    // 1. `export const template` is refused with a clear migration error.
+    // A blank template already renders without theme chrome. A named template needs migration.
+    let layout = r#"import type { LayoutProps } from "spacepress/app";
+export const template = "blank";
+export default function Root({ children }: LayoutProps) { return <div>{children}</div>; }
+"#;
+    let (ok, err) = check("blank-template", &[("sp/app/layout.tsx", layout), page]);
+    assert!(ok && err.contains("export const template"), "{err}");
     let (ok, err) = check(
-        "removed-template",
-        &[
-            (
-                "sp/app/layout.tsx",
-                "import type { LayoutProps } from \"spacepress/app\";\nexport const template = \"blank\";\nexport default function Root({ children }: LayoutProps) { return <div>{children}</div>; }\n",
-            ),
-            page,
-        ],
+        "custom-template",
+        &[("sp/app/layout.tsx", &layout.replace("blank", "custom")), page],
     );
-    assert!(!ok, "expected failure for removed `export const template`: {err}");
-    assert!(err.contains("export const template"), "{err}");
+    assert!(!ok && err.contains("export const template"), "{err}");
 
     // 2. `<TemplatePart>` import from `spacepress/app` is refused.
     let (ok, err) = check(

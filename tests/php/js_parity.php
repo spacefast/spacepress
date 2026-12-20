@@ -1473,6 +1473,7 @@ foreach ( array(
 
 // Compare the return value and the whole buffer, including both untouched ends.
 $integer_methods = array(
+	'writeIntBE',
 	'writeIntLE',
 	'writeUIntBE',
 	'writeUintBE',
@@ -1486,12 +1487,27 @@ $integer_methods = array(
 	'readUintLE',
 );
 foreach ( $integer_methods as $method ) {
+	if ( str_starts_with( $method, 'write' ) ) {
+		$cases[] = array(
+			'[1,2,6].map(n => { try { return Buffer.alloc(8).' . $method . '(1e20, undefined, n); } catch (e) { return e.code; } })',
+			static fn () => array_map(
+				static function ( $width ) use ( $method ) {
+					try {
+						return Js::dynamicCallMethod( \SpacePress\Node\Buffer::wrap( '00000000' ), $method, new JsArray( array( 1e20, \SpacePress\JsUndefined::Value, $width ) ) );
+					} catch ( JsError $error ) {
+						return $error->node_code;
+					}
+				},
+				array( 1, 2, 6 )
+			),
+		);
+	}
 	$cases[] = array(
-		'[1,2,3,4,5,6,0,7,1.5,"3"].map(n => { const m = "' . $method . '"; const b = Buffer.from("00ff80fe81fdfcaa", "hex"); let result; try { result = m.startsWith("write") ? b[m](m.includes("Int") ? -42 : 42, 1, n) : b[m](1, n); } catch (e) { result = e.code; } return [result, b.toString("hex")]; })',
+		'[1,2,3,4,5,6,0,7,1.5,"3"].map(n => { const m = "' . $method . '"; const b = Buffer.from("00ff80fe81fdfcaa", "hex"); let result; try { result = m.startsWith("write") ? b[m](m.startsWith("writeInt") ? -42 : 42, 1, n) : b[m](1, n); } catch (e) { result = e.code; } return [result, b.toString("hex")]; })',
 		static fn () => array_map(
 			static function ( $width ) use ( $method ) {
 				$buffer = \SpacePress\Node\Buffer::wrap( hex2bin( '00ff80fe81fdfcaa' ) );
-				$args   = str_starts_with( $method, 'write' ) ? array( str_contains( $method, 'Int' ) ? -42 : 42, 1, $width ) : array( 1, $width );
+				$args   = str_starts_with( $method, 'write' ) ? array( str_starts_with( $method, 'writeInt' ) ? -42 : 42, 1, $width ) : array( 1, $width );
 				try {
 					$result = Js::dynamicCallMethod( $buffer, $method, new JsArray( $args ) );
 				} catch ( JsError $error ) {

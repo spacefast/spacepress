@@ -46,6 +46,7 @@ final class Buffer {
 
 	/** Variable-width methods supply byteLength at the call site. */
 	private const VARIABLE_INTS = array(
+		'writeIntBE'  => array( null, true, true, true ),
 		'writeIntLE'  => array( null, true, false, true ),
 		'writeUIntBE' => array( null, false, true, true ),
 		'writeUIntLE' => array( null, false, false, true ),
@@ -441,8 +442,8 @@ final class Buffer {
 					throw self::type( 'offset', 'number', $offset );
 				}
 				$size = self::offset( $arg( $write ? 2 : 1 ), 'byteLength', 1, 6 );
-				if ( JsUndefined::Value === $offset ) {
-					throw self::type( 'offset', 'number', $offset );
+				if ( $write ) {
+					return self::write_int( $buffer, $size, $signed, $big, $arg( 0 ), $offset, true );
 				}
 			}
 			return $write ? self::write_int( $buffer, $size, $signed, $big, $arg( 0 ), $arg( 1 ) ) : self::read_int( $buffer, $size, $signed, $big, $arg( 0 ) );
@@ -797,13 +798,20 @@ final class Buffer {
 		return $at + $size;
 	}
 
-	private static function write_int( JsTypedArray $buffer, int $size, bool $signed, bool $big, mixed $value, mixed $offset ): int {
-		$value       = Js::toNumber( $value );
+	private static function write_int( JsTypedArray $buffer, int $size, bool $signed, bool $big, mixed $value, mixed $offset, bool $variable = false ): int {
+		$value = Js::toNumber( $value );
+		// Node's one-byte writer validates the offset type before the value range.
+		if ( $variable && 1 === $size && ! is_int( $offset ) && ! is_float( $offset ) ) {
+			throw self::type( 'offset', 'number', $offset );
+		}
 		[$min, $max] = $signed ? array( -( 2 ** ( 8 * $size - 1 ) ), 2 ** ( 8 * $size - 1 ) - 1 ) : array( 0, 2 ** ( 8 * $size ) - 1 );
 		if ( $value > $max || $value < $min ) {
 			throw self::range( 'value', ">= $min and <= $max", $value );
 		}
-		$at    = self::at( $buffer, $offset, $size );
+		if ( $variable && JsUndefined::Value === $offset ) {
+			throw self::type( 'offset', 'number', $offset );
+		}
+		$at = self::at( $buffer, $offset, $size );
 		// All supported widths fit in a PHP integer. Keep the low bytes in LE order.
 		$bytes = substr( pack( 'P', (int) $value ), 0, $size );
 		self::put( $buffer, $at, $big ? strrev( $bytes ) : $bytes );

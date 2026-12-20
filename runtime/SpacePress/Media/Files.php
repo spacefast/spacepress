@@ -564,8 +564,7 @@ final class Files {
 		$files   = $storage->getMany( array_column( $refs, 0 ), true );
 		$retired         = array();
 		$checked         = array();
-		$bytes_by_bucket = array();
-		$total_bytes     = 0;
+		$buckets_touched = array();
 		foreach ( $refs as [$id, $bucket, $pointer] ) {
 			$file = $files[ $id ] ?? null;
 			if ( null === $file || $file['bucket'] !== $bucket ) {
@@ -577,9 +576,7 @@ final class Files {
 			if ( $file['retired'] ) {
 				self::require( self::bucket( $bucket ), $bucket, 'delete', $viewer, $file );
 				$retired[]                  = $id;
-				$size                       = (int) $file['size'];
-				$bytes_by_bucket[ $bucket ] = ( $bytes_by_bucket[ $bucket ] ?? 0 ) + $size;
-				$total_bytes               += $size;
+				$buckets_touched[ $bucket ] = true;
 			}
 			if ( ! $storage->intact( $file ) ) {
 				throw new HttpError( 409, 'revision_file_missing', 'A file needed by this revision is missing or damaged', $pointer );
@@ -592,7 +589,7 @@ final class Files {
 
 		$quotas_by_bucket = array();
 		$needs_quota      = false;
-		foreach ( array_keys( $bytes_by_bucket ) as $bucket_name ) {
+		foreach ( array_keys( $buckets_touched ) as $bucket_name ) {
 			$quotas                           = self::quotas( self::bucket( $bucket_name ), $bucket_name );
 			$quotas_by_bucket[ $bucket_name ] = $quotas;
 			if ( null !== $quotas['bucket'] || null !== $quotas['space'] ) {
@@ -600,19 +597,69 @@ final class Files {
 			}
 		}
 
-		$unretire = static function () use ( $storage, $retired ): void {
-			foreach ( $retired as $id ) {
+		$unretire = static function ( array $ids ) use ( $storage ): void {
+			foreach ( $ids as $id ) {
 				$storage->set_retired( $id, false );
 			}
 		};
 		if ( ! $needs_quota ) {
-			$unretire();
+			$unretire( $retired );
 			return;
 		}
 
 		$indexed = self::indexed_storage( $storage );
 		$indexed->withQuotaLock(
-			static function () use ( $indexed, $bytes_by_bucket, $quotas_by_bucket, $total_bytes, $unretire ): void {
+			static function () use ( $storage, $indexed, $retired, $quotas_by_bucket, $unretire ): void {
+				// Re-read retirement state under the quota lock so files already restored by a
+				// concurrent request are never counted in both live usage and incoming bytes.
+				$current         = $storage->getMany( $retired, true );
+				$still_retired   = array();
+				$bytes_by_bucket = array();
+				$total_bytes     = 0;
+				foreach ( $retired as $id ) {
+					$row = $current[ $id ] ?? null;
+					if ( null === $row || ! ( $row['retired'] ?? false ) ) {
+						continue;
+					}
+					$still_retired[]       = $id;
+					$b                     = (string) $row['bucket'];
+					$size                  = (int) $row['size'];
+					$bytes_by_bucket[ $b ] = ( $bytes_by_bucket[ $b ] ?? 0 ) + $size;
+					$total_bytes          += $size;
+				}
+				if ( array() === $still_retired ) {
+					return;
+				}
+
+				if ( $storage instanceof \SpacePress\Wp\WpFiles ) {
+					// On SQL databases (including MySQL REPEATABLE READ where getMany() uses a
+					// snapshot read), un-retire inside a savepoint and validate the post-restore
+					// locking current-read usage so an already-live row is never double-counted.
+					db()->transaction(
+						static function () use ( $indexed, $still_retired, $bytes_by_bucket, $quotas_by_bucket, $unretire ): void {
+							$unretire( $still_retired );
+							$space_used = null;
+							foreach ( array_keys( $bytes_by_bucket ) as $bucket_name ) {
+								$quotas       = $quotas_by_bucket[ $bucket_name ];
+								$bucket_quota = $quotas['bucket'];
+								if ( null !== $bucket_quota && $indexed->usedBytes( $bucket_name, true ) > $bucket_quota ) {
+									throw new HttpError( 413, 'quota_exceeded', "Bucket $bucket_name quota of $bucket_quota bytes exceeded", '/size' );
+								}
+								$space_quota = $quotas['space'];
+								if ( null !== $space_quota ) {
+									if ( null === $space_used ) {
+										$space_used = $indexed->usedBytes( null, true );
+									}
+									if ( $space_used > $space_quota ) {
+										throw new HttpError( 413, 'quota_exceeded', "Space file quota of $space_quota bytes exceeded", '/size' );
+									}
+								}
+							}
+						}
+					);
+					return;
+				}
+
 				$space_used = null;
 				foreach ( $bytes_by_bucket as $bucket_name => $incoming_bytes ) {
 					$quotas       = $quotas_by_bucket[ $bucket_name ];
@@ -633,7 +680,7 @@ final class Files {
 						}
 					}
 				}
-				$unretire();
+				$unretire( $still_retired );
 			}
 		);
 	}

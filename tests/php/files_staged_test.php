@@ -162,6 +162,18 @@ try {
 			$job['sha256'] ?? null
 		);
 		echo json_encode( array( 'status' => $res->status, 'data' => $res->data, 'replayed' => $res->headers['Idempotent-Replayed'] ?? null ), JSON_THROW_ON_ERROR );
+	} elseif ( 'restoreRef' === $mode ) {
+		\SpacePress\Media\Files::restore_references(
+			array(
+				'doc' => array(
+					'type'   => 'file',
+					'bucket' => (string) $job['bucket'],
+				),
+			),
+			array( 'doc' => (int) $job['fileId'] ),
+			$viewer
+		);
+		echo json_encode( array( 'status' => 200 ), JSON_THROW_ON_ERROR );
 	}
 } catch ( \SpacePress\HttpError $e ) {
 	echo json_encode( array( 'status' => $e->status, 'code' => $e->errorCode, 'detail' => $e->getMessage() ), JSON_THROW_ON_ERROR );
@@ -1039,6 +1051,37 @@ eq(
 		Files::storage()->usedBytes( 'decks' ) - $used_retired_decks,
 	),
 	array( false, strlen( $restore_bytes ) )
+);
+
+// Concurrent restores of the same retired file at exact quota never double-count its bytes.
+Files::delete( 'decks', $restore_id, $projected );
+$concurrent_restore = run_concurrent_workers(
+	$wp,
+	array(
+		array(
+			'mode'   => 'restoreRef',
+			'bucket' => 'decks',
+			'fileId' => $restore_id,
+			'userId' => $alice_id,
+			'role'   => 'author',
+		),
+		array(
+			'mode'   => 'restoreRef',
+			'bucket' => 'decks',
+			'fileId' => $restore_id,
+			'userId' => $alice_id,
+			'role'   => 'author',
+		),
+	)
+);
+eq(
+	'concurrent restores of the same retired file at exact quota both succeed without double-counting',
+	array(
+		array_column( $concurrent_restore, 'status' ),
+		Files::storage()->getMany( array( $restore_id ), true )[ $restore_id ]['retired'] ?? null,
+		Files::storage()->usedBytes( 'decks' ) - $used_retired_decks,
+	),
+	array( array( 200, 200 ), false, strlen( $restore_bytes ) )
 );
 
 delete_option( 'sp_test_space_quota' );

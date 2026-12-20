@@ -69,7 +69,7 @@ final class JsDataView {
 		$write  = str_starts_with( $name, 'set' );
 		$number = 0;
 		if ( $write ) {
-			$value  = array_key_exists( 1, $a ) ? $a[1] : JsUndefined::Value;
+			$value = array_key_exists( 1, $a ) ? $a[1] : JsUndefined::Value;
 			// Signed and unsigned setters store the same low 64 bits.
 			$number = null === $kind ? (int) (string) JsBigInt::asIntN( 64, $value, true ) : Js::toNumber( $value );
 		}
@@ -78,7 +78,7 @@ final class JsDataView {
 			throw new JsError( 'Offset is outside the bounds of the DataView', 'RangeError' ); }
 		$at = $this->offset + $index;
 		if ( ! $write && null === $kind ) {
-			$bits = unpack( $little ? 'P' : 'J', $this->buffer->bytes, $at )[1];
+			$bits  = unpack( $little ? 'P' : 'J', $this->buffer->bytes, $at )[1];
 			$value = JsBigInt::fromInt( $bits );
 			return 'getBigUint64' === $name && $bits < 0 ? $value->add( JsBigInt::literal( '18446744073709551616' ) ) : $value;
 		}

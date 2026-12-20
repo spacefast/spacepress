@@ -1948,6 +1948,8 @@ foreach ( $big_view_methods as $method ) {
 }
 
 $big_buffer_methods = array(
+	'writeBigUInt64BE',
+	'writeBigUint64BE',
 	'writeBigUInt64LE',
 	'writeBigUint64LE',
 	'writeBigInt64BE',
@@ -1955,7 +1957,7 @@ $big_buffer_methods = array(
 );
 foreach ( $big_buffer_methods as $method ) {
 	$cases[] = array(
-		'[-2n,9223372036854775807n,18446744073709551615n,18446744073709551616n,1].map(v => { const b = Buffer.alloc(10,170); let x; try { x = b.' . $method . '(v,1); } catch (e) { x = e.code || e.name; } return [x,b.toString("hex")]; })',
+		'[-9223372036854775809n,-9223372036854775808n,-2n,9223372036854775807n,18446744073709551615n,18446744073709551616n,1].map(v => { const b = Buffer.alloc(10,170); let x; try { x = b.' . $method . '(v,1); } catch (e) { x = e.code || e.name; } return [x,b.toString("hex")]; })',
 		static fn () => array_map(
 			static function ( $value ) use ( $method ) {
 				$buffer = \SpacePress\Node\Buffer::wrap( str_repeat( "\xaa", 10 ) );
@@ -1967,7 +1969,7 @@ foreach ( $big_buffer_methods as $method ) {
 				}
 				return array( $result, bin2hex( $buffer->bytes() ) );
 			},
-			array( '-2', '9223372036854775807', '18446744073709551615', '18446744073709551616', 1 )
+			array( '-9223372036854775809', '-9223372036854775808', '-2', '9223372036854775807', '18446744073709551615', '18446744073709551616', 1 )
 		),
 	);
 }

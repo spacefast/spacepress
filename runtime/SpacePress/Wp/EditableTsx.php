@@ -25,9 +25,9 @@ final class EditableTsx {
 	private const SOURCE     = '_spSource';
 
 	private static ?self $instance = null;
-	/** @var ?array{route: string, values: array} Only while rendering the matching editor block. */
+	/** @var ?array{blog: int, route: string, values: array} Only while rendering the matching editor block. */
 	private static ?array $preview = null;
-	/** @var array<string, array> */
+	/** @var array<int, array<string, array>> Overrides by blog and route. */
 	private array $values = array();
 
 	private function __construct( private readonly Plugin $plugin, private readonly array $pages ) {
@@ -159,6 +159,7 @@ final class EditableTsx {
 			return '';
 		}
 		self::$preview = array(
+			'blog'   => get_current_blog_id(),
 			'route'  => $route,
 			'values' => $attrs,
 		);
@@ -175,15 +176,16 @@ final class EditableTsx {
 		if ( ! isset( $self->pages[ $route ] ) ) {
 			return null;
 		}
-		if ( ( self::$preview['route'] ?? null ) === $route ) {
+		$blog = get_current_blog_id();
+		if ( ( self::$preview['route'] ?? null ) === $route && self::$preview['blog'] === $blog ) {
 			return Blocks::mark( self::$preview['values'][ $key ], $self->pages[ $route ]['fields'][ $key ], $key );
 		}
-		if ( ! isset( $self->values[ $route ] ) ) {
-			$entry                  = $self->entry( $route );
-			$self->values[ $route ] = self::current( $self->pages[ $route ], $entry ) ? $entry['overrides'] : array();
+		if ( ! isset( $self->values[ $blog ][ $route ] ) ) {
+			$entry                           = $self->entry( $route );
+			$self->values[ $blog ][ $route ] = self::current( $self->pages[ $route ], $entry ) ? $entry['overrides'] : array();
 		}
 
-		return $self->values[ $route ][ $key ] ?? null;
+		return $self->values[ $blog ][ $route ][ $key ] ?? null;
 	}
 
 	public static function text( string $route, string $key, string $literal, string $leading = '', string $trailing = '' ): string {
@@ -580,7 +582,7 @@ final class EditableTsx {
 	}
 
 	private function store( string $route, int $id, array $overrides, ?array $previous = null ): void {
-		unset( $this->values[ $route ] );
+		unset( $this->values[ get_current_blog_id() ][ $route ] );
 		$key   = $this->option( $route );
 		$db    = $this->plugin->connection();
 		$entry = array(
@@ -600,6 +602,7 @@ final class EditableTsx {
 
 	/** update_option() would publish the pending override to other requests before commit. */
 	private function update_in_transaction( string $route, string $key, array $previous, array $entry ): bool {
+		$blog  = get_current_blog_id();
 		$value = apply_filters( "pre_update_option_{$key}", sanitize_option( $key, $entry ), $previous, $key );
 		if ( apply_filters( 'pre_update_option', $value, $key, $previous ) !== $entry ) {
 			return false;
@@ -609,16 +612,18 @@ final class EditableTsx {
 		$wpdb      = $db->wpdb();
 		$committed = wp_load_alloptions()[ $key ];
 		// Even a cold cache rebuilt on this connection must only contain the committed copy.
-		$mask   = static function ( array $options ) use ( $key, $committed ): array {
-			$options[ $key ] = $committed;
+		$mask   = static function ( array $options ) use ( $blog, $key, $committed ): array {
+			if ( get_current_blog_id() === $blog ) {
+				$options[ $key ] = $committed;
+			}
 
 			return $options;
 		};
-		$read   = static fn () => $entry;
-		$finish = function () use ( $key, $route, $mask, $read ): void {
+		$read   = static fn ( $value ) => get_current_blog_id() === $blog ? $entry : $value;
+		$finish = function () use ( $blog, $key, $route, $mask, $read ): void {
 			remove_filter( 'pre_cache_alloptions', $mask, PHP_INT_MAX );
 			remove_filter( "option_{$key}", $read, PHP_INT_MIN );
-			unset( $this->values[ $route ] );
+			unset( $this->values[ $blog ][ $route ] );
 		};
 		add_filter( 'pre_cache_alloptions', $mask, PHP_INT_MAX );
 		$db->onRollback( $finish );

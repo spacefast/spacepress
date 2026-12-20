@@ -262,6 +262,48 @@ eq( 'A successful retry consumes its token', $content_only( $retry )->get_status
 
 $next                      = parse_blocks( $read()['content']['raw'] )[0];
 $next['attrs'][ $heading ] = 'Open on Tuesdays';
+// A plugin can switch blogs while WordPress prepares a save response. The single-site
+// fixture needs a separate options table and object cache for the second blog.
+require_once ABSPATH . WPINC . '/ms-blogs.php';
+$key                                 = 'sp_journal_tsx_' . hash( 'sha256', $route );
+$other_blog                          = get_option( $key );
+$other_blog['save']                  = wp_generate_uuid4();
+$other_blog['overrides'][ $heading ] = 'Other studio';
+$site->exec( 'CREATE TABLE {prefix}2_options (option_name varchar(191) PRIMARY KEY, option_value longtext, autoload varchar(20))' );
+$site->exec( "INSERT INTO {prefix}2_options (option_name, option_value, autoload) VALUES (?, ?, 'on')", array( $key, maybe_serialize( $other_blog ) ) );
+$visit_blog  = static function () use ( $key, $route, $heading, $original ): void {
+	global $wpdb, $wp_object_cache;
+	$cache = $wp_object_cache;
+	switch_to_blog( 2 );
+	try {
+		$wp_object_cache = new WP_Object_Cache();
+		$wpdb->options   = $wpdb->base_prefix . '2_options';
+		eq( 'An unopened route stays absent on the second blog', apply_filters( 'pre_cache_alloptions', array() ), array() );
+		$options = wp_load_alloptions();
+		eq( 'A cold cache on the second blog contains its own option', maybe_unserialize( $options[ $key ] )['overrides'][ $heading ], 'Other studio' );
+		eq( 'The second blog reads its own option', get_option( $key )['overrides'][ $heading ], 'Other studio' );
+		eq( 'The second blog renders its own heading', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Other studio' );
+		eq( 'An identical block on another blog has no open editor revision', parse_blocks( $original->post_content )[0]['attrs']['_rev'] ?? null, null );
+	} finally {
+		$wp_object_cache = $cache;
+		restore_current_blog();
+	}
+};
+$switch_blog = static function () use ( $visit_blog, $route, $heading, $key ): void {
+	eq( 'The writer renders its pending edit before switching blogs', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Open on Tuesdays' );
+	$visit_blog();
+	eq( 'The restored blog reads its pending option', get_option( $key )['overrides'][ $heading ], 'Open on Tuesdays' );
+	eq( 'The restored blog still renders the pending edit', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Open on Tuesdays' );
+};
+$after_save  = static function ( string $expected ) use ( $visit_blog, $key, $route, $heading ): void {
+	eq( 'Cache refills no longer inject the previous option', apply_filters( 'pre_cache_alloptions', array() ), array() );
+	eq( 'Option reads no longer substitute the pending edit', apply_filters( "option_{$key}", null, $key ), null );
+	$visit_blog();
+	eq( 'Returning to the writer renders the committed heading', EditableTsx::text( $route, $heading, 'Studio hours' ), $expected );
+};
+$updates     = did_action( "update_option_{$key}" );
+add_action( "update_option_{$key}", $switch_blog );
+
 // A failed response must keep the previous non-default override visible to other requests.
 $fail_response = static function () use ( $visitor ): void {
 	wp_cache_delete( 'alloptions', 'options' );
@@ -273,6 +315,8 @@ add_filter( 'rest_prepare_sp_tsx_page', $fail_response, 20 );
 $failed = $content_only( $next );
 remove_filter( 'rest_prepare_sp_tsx_page', $fail_response, 20 );
 eq( 'The interrupted response rolls back the second edit', $failed->get_status(), 500 );
+eq( 'The option hook ran before rollback', did_action( "update_option_{$key}" ), $updates + 1 );
+$after_save( 'Open on Mondays' );
 $visitor( 'The previous edit remains visible after rollback', 'Open on Mondays' );
 
 // A host cache purge runs after commit. Its failure must not make Gutenberg retry a saved edit.
@@ -284,8 +328,11 @@ $fail_purge = static function ( array $urls ) use ( &$purged, $site ): void {
 };
 add_action( 'sp_purge_urls', $fail_purge );
 $committed = $content_only( $next );
+remove_action( "update_option_{$key}", $switch_blog );
 remove_action( 'sp_purge_urls', $fail_purge );
 eq( 'A failed purge does not fail a committed save', $committed->get_status(), 200 );
+eq( 'The option hook ran again before commit', did_action( "update_option_{$key}" ), $updates + 2 );
+$after_save( 'Open on Tuesdays' );
 check( 'The failed purge included the edited route', in_array( '/studio/', $purged, true ), $purged );
 check( 'The post-commit failure is logged', str_contains( $site->debugLog(), "TSX page $id committed but a callback failed" ) );
 eq( 'Gutenberg receives the committed revision', $committed->get_data()['_rev'] ?? null, $read()['_rev'] );

@@ -18,12 +18,12 @@ final class TsxEditorParser extends \WP_Block_Parser {
 		if ( ! self::$opened ) {
 			add_filter( 'block_parser_class', static fn ( $parser ) => 'WP_Block_Parser' === $parser ? self::class : $parser );
 		}
-		self::$opened[ get_current_user_id() ][ $post->post_content ] = $revision;
+		self::$opened[ get_current_blog_id() ][ get_current_user_id() ][ $post->post_content ] = $revision;
 	}
 
 	public function parse( $document ): array {
 		$blocks   = parent::parse( $document );
-		$revision = is_string( $document ) ? self::$opened[ get_current_user_id() ][ $document ] ?? null : null;
+		$revision = is_string( $document ) ? self::$opened[ get_current_blog_id() ][ get_current_user_id() ][ $document ] ?? null : null;
 		if ( null !== $revision && 1 === count( $blocks ) && is_array( $blocks[0]['attrs'] ) ) {
 			$blocks[0]['attrs'][ Rev::FIELD ] = $revision;
 		}

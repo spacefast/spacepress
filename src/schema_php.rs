@@ -790,10 +790,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 "fonts":{"sans":style.sans,"mono":style.mono,"heading":style.heading}});
             let _ = writeln!(out, "        'imageRevision' => {},", php_str(revision));
             let _ = writeln!(out, "        'imageStyle' => {},", php_json(&tokens));
+            // Only faces the renderer can use: it reads no `unicode-range`, so a split family's Latin subset.
             if !schema.bundled_fonts.is_empty() {
-                let fonts: Vec<_> = schema
-                    .bundled_fonts
-                    .iter()
+                let fonts: Vec<_> = crate::fonts::card_candidates(&schema.bundled_fonts)
                     .map(|f| {
                         serde_json::json!({
                             "family": f.family,

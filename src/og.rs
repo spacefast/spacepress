@@ -604,13 +604,89 @@ pub fn card_with_fonts(
         let images = drawable_logo(meta)
             .map(|(file, bytes)| vec![(format!("asset:{file}"), bytes.to_vec())])
             .unwrap_or_default();
+        let mut stacks = Vec::new();
+        font_families(&tree, &mut stacks);
+        let fonts = named(custom_fonts, &stacks);
         let node: Node = serde_json::from_value(tree).map_err(|e| format!("this isn't a takumi node tree: {e}"))?;
-        return png_with_custom(node, WIDTH, HEIGHT, images, custom_fonts).map(Some);
+        return png_with_custom(node, WIDTH, HEIGHT, images, &fonts).map(Some);
     }
     if meta.og_image.is_some() || meta.title.is_none() {
         return Ok(None);
     }
-    render_default_og_card_with_fonts(meta, style, custom_fonts).map(Some)
+    // The default card sets its text in the sans and heading stacks.
+    let fonts = named(custom_fonts, &[style.sans.as_str(), style.heading.as_str()]);
+    render_default_og_card_with_fonts(meta, style, &fonts).map(Some)
+}
+
+/// Every `fontFamily` value in a card's node tree, and the family list of every `font` shorthand.
+fn font_families<'a>(tree: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+    match tree {
+        serde_json::Value::Object(map) => {
+            for (key, value) in map {
+                match value {
+                    serde_json::Value::String(stack) if key == "fontFamily" => out.push(stack),
+                    serde_json::Value::String(font) if key == "font" => out.push(shorthand_families(font)),
+                    _ => font_families(value, out),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|item| font_families(item, out)),
+        _ => {}
+    }
+}
+
+/// The faces of the families `stacks` (`font-family` or `font` values) name: the only bundled
+/// faces a card can draw with.
+fn named<'a>(fonts: &[CustomFont<'a>], stacks: &[&str]) -> Vec<CustomFont<'a>> {
+    let mut total = 0usize;
+    fonts
+        .iter()
+        .filter(|font| {
+            font.family.is_some_and(|family| {
+                stacks
+                    .iter()
+                    .any(|stack| crate::fonts::stack_families(stack).any(|name| name.eq_ignore_ascii_case(family)))
+            })
+        })
+        .filter(|font| {
+            let fits = total + font.bytes.len() <= crate::fonts::MAX_CARD_FONT_BYTES;
+            if fits {
+                total += font.bytes.len();
+            }
+            fits
+        })
+        .copied()
+        .collect()
+}
+
+/// The family list of a CSS `font` shorthand: what follows its size (`italic 700 64px/1.2 Brand,
+/// serif` → `Brand, serif`). Matches `SpacePress\Wp\ImageAssets::shorthand_families`.
+fn shorthand_families(font: &str) -> &str {
+    const SIZES: [&str; 10] = [
+        "xx-small",
+        "x-small",
+        "small",
+        "medium",
+        "large",
+        "x-large",
+        "xx-large",
+        "xxx-large",
+        "smaller",
+        "larger",
+    ];
+    let mut rest = font.trim_start();
+    while let Some(end) = rest.find(char::is_whitespace) {
+        let (token, after) = rest.split_at(end);
+        let size = token.split('/').next().unwrap_or_default();
+        let digits = size.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+        let length =
+            digits.len() < size.len() && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit() || c == '.');
+        if length || SIZES.iter().any(|k| k.eq_ignore_ascii_case(size)) {
+            return after.trim_start();
+        }
+        rest = after.trim_start();
+    }
+    font
 }
 
 #[cfg(test)]
@@ -653,6 +729,61 @@ mod tests {
             render_default_og_card(&meta, &dark).unwrap(),
             "the colors come from the style"
         );
+    }
+
+    #[test]
+    fn a_card_loads_only_the_faces_of_families_it_names() {
+        let face = |family: &'static str| CustomFont {
+            family: Some(family),
+            weight: None,
+            style: None,
+            bytes: INTER_REGULAR,
+        };
+        let fonts = [face("Brand"), face("Brand"), face("Code"), face("Display")];
+        let style = crate::style::Config::from_json(&serde_json::json!({
+            "fonts": { "sans": "Brand, 'Brand Fallback', sans-serif", "heading": "Display, serif" }
+        }))
+        .unwrap()
+        .resolve();
+        let source = r#"export default function Image(meta, style) {
+  return <div style={{ display: "flex", fontFamily: style.fonts.sans }}><span style={{ fontFamily: "'Code', monospace" }}>{meta.title}</span><p style={{ font: "700 64px Display" }}>!</p></div>;
+}"#;
+        let tree = opengraph_tree(source, &Meta::default(), &style).unwrap();
+        let mut stacks = Vec::new();
+        font_families(&tree, &mut stacks);
+        fn families(chosen: Vec<CustomFont<'static>>) -> Vec<&'static str> {
+            chosen.iter().map(|f| f.family.unwrap()).collect()
+        }
+        assert_eq!(families(named(&fonts, &stacks)), ["Brand", "Brand", "Code", "Display"]);
+        // The default card sets text in the sans and heading stacks only.
+        assert_eq!(
+            families(named(&fonts, &[style.sans.as_str(), style.heading.as_str()])),
+            ["Brand", "Brand", "Display"]
+        );
+        assert!(named(&fonts, &["Inter"]).is_empty());
+        // Whole names only: `Brand Display` is not `Brand` or `Display`.
+        assert!(named(&fonts, &["'Brand Display', serif"]).is_empty());
+        assert_eq!(
+            shorthand_families("italic 700 64px/1.2 'Code', monospace"),
+            "'Code', monospace"
+        );
+        assert_eq!(shorthand_families("bold large Brand 2 Display"), "Brand 2 Display");
+        // A digit in a family name isn't a size.
+        assert!(named(&fonts, &["'Brand 2 Display', serif"]).is_empty());
+        // A stack naming a fallback face the renderer doesn't have still draws.
+        let card = card_with_fonts(
+            &Meta {
+                title: Some("Fonts".into()),
+                ..Meta::default()
+            },
+            &style,
+            "sp",
+            &fonts,
+            |_| None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(size(&card), (WIDTH, HEIGHT));
     }
 
     #[test]

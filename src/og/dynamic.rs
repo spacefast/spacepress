@@ -66,7 +66,7 @@ pub fn render_image(input: impl Read, mut output: impl Write) -> Result<(), Stri
     let png = if req.fonts.is_empty() {
         super::png(tree, width, height, images)?
     } else {
-        if req.fonts.len() > crate::fonts::MAX_BUNDLED_FACES {
+        if req.fonts.len() > crate::fonts::MAX_CARD_FACES {
             return Err("too many font faces".into());
         }
         let mut loaded: Vec<LoadedFont> = Vec::with_capacity(req.fonts.len());
@@ -82,7 +82,7 @@ pub fn render_image(input: impl Read, mut output: impl Write) -> Result<(), Stri
             if !meta.file_type().is_file() {
                 return Err("font path must be a regular file".into());
             }
-            let remaining = crate::fonts::MAX_TOTAL_FONT_BYTES.saturating_sub(total);
+            let remaining = crate::fonts::MAX_CARD_FONT_BYTES.saturating_sub(total);
             let limit = remaining.min(crate::fonts::MAX_FONT_FILE_BYTES) as u64;
             let mut buf = Vec::new();
             file.take(limit + 1)

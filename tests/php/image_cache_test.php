@@ -335,4 +335,30 @@ $rev_b = \SpacePress\Wp\ImageAssets::fonts_revision(
 check( 'font revision has :fonts- prefix', str_starts_with( $rev_a, ':fonts-' ) );
 check( 'font revision changes when stamp changes', $rev_a !== $rev_b );
 
+// A card loads only the fonts of families its markup names, within the per-render byte budget.
+$font_dir = sys_get_temp_dir() . '/sp-card-fonts-' . bin2hex( random_bytes( 4 ) );
+mkdir( $font_dir );
+$candidates = array();
+foreach ( array( 'Brand', 'Brand', 'Other', 'Code' ) as $i => $family ) {
+	file_put_contents( "$font_dir/$i.woff2", str_repeat( 'x', 64 ) );
+	$candidates[] = array(
+		'path'   => "$font_dir/$i.woff2",
+		'family' => $family,
+		'stamp'  => (string) $i,
+	);
+}
+$card_fonts = static function ( string $html ) use ( $candidates ): array {
+	$spec = \SpacePress\Wp\ImageAssets::spec( \SpacePress\Wp\Runtime::plugin(), $html, $candidates );
+	return array_map( static fn ( array $f ): string => basename( $f['path'] ), $spec['fonts'] ?? array() );
+};
+eq( 'a card naming one family loads only its faces', $card_fonts( '<div style="width:100%;font-family:\'Brand\', Inter"><span>Hi</span></div>' ), array( '0.woff2', '1.woff2' ) );
+eq( 'nested font-family declarations count', $card_fonts( '<div style="color:red; font-family: Brand"><span style="font-family:&quot;Code&quot;,monospace">x</span></div>' ), array( '0.woff2', '1.woff2', '3.woff2' ) );
+eq( 'the font shorthand names a family too', $card_fonts( '<div style="font: 700 64px Code, monospace">Hi</div>' ), array( '3.woff2' ) );
+eq( 'a family whose name contains another loads only itself', $card_fonts( '<div style="font-family:\'Brand Display\', Other">Hi</div>' ), array( '2.woff2' ) );
+eq( 'a digit in a family name is not a font size', $card_fonts( '<div style="font-family:\'Brand 2 Code\'">Hi</div>' ), array() );
+eq( 'a comma inside a quoted name is part of the name', $card_fonts( '<div style="font-family:&quot;Brand, Display&quot;, Code">Hi</div>' ), array( '3.woff2' ) );
+eq( 'a card naming no bundled family loads none', $card_fonts( '<div style="font-family:Inter">Hi</div>' ), array() );
+array_map( 'unlink', glob( "$font_dir/*" ) );
+rmdir( $font_dir );
+
 finish( 'image_cache' );

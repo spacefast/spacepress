@@ -304,6 +304,17 @@ pub(crate) fn build_with_options(
     if let Err(d) = resolve_fonts(program, root, theme.as_ref(), &mut ext, options.emit) {
         diagnostics.push(d);
     }
+    // Each bundled family's metric-matched fallback goes right after it in the style's stacks, so
+    // `--font-sans` and the rest swap without a layout shift.
+    let fallbacks: Vec<String> = crate::fonts::fallback_faces(&ext.schema.bundled_fonts, ext.schema.style.as_ref())
+        .into_iter()
+        .map(|(family, _)| family)
+        .collect();
+    if let Some(style) = ext.schema.style.as_mut() {
+        for stack in [&mut style.sans, &mut style.heading, &mut style.mono] {
+            *stack = crate::fonts::with_fallbacks(stack, &fallbacks);
+        }
+    }
     if let Err(d) = resolve_meta(program, root, &mut ext, options.emit) {
         diagnostics.push(d);
     }
@@ -1276,10 +1287,7 @@ fn resolve_meta(program: &loader::Program, root: &Path, ext: &mut extract::Extra
             .unwrap_or_else(|| crate::style::Config::default().resolve());
         let source = |rel: &str| read(rel).and_then(|bytes| String::from_utf8(bytes).ok());
         if emit {
-            let custom_fonts: Vec<crate::og::CustomFont<'_>> = ext
-                .schema
-                .bundled_fonts
-                .iter()
+            let custom_fonts: Vec<crate::og::CustomFont<'_>> = crate::fonts::card_candidates(&ext.schema.bundled_fonts)
                 .filter_map(|font| {
                     let bytes = ext.schema.assets.get(&font.file)?.as_slice();
                     let weight = font
@@ -1353,7 +1361,12 @@ fn resolve_fonts(
         .map(|spec| (root, spec))
         .chain(theme_specs.iter().map(|spec| (theme_dir, spec)));
     for (base_dir, spec) in local_entries {
-        let crate::style::FontSourceSpec::File { src, weight } = &spec.source else {
+        let crate::style::FontSourceSpec::File {
+            src,
+            weight,
+            unicode_range,
+        } = &spec.source
+        else {
             continue;
         };
         let path = base_dir.join(src);
@@ -1368,11 +1381,8 @@ fn resolve_fonts(
             .phase(diag::Code::Schema));
         }
         total_bytes += bytes.len();
-        if resolved.len() >= crate::fonts::MAX_BUNDLED_FACES || total_bytes > crate::fonts::MAX_TOTAL_FONT_BYTES {
-            return Err(
-                Diag::new(Span::NONE, "bundled fonts exceed the limit of 16 faces / 8 MiB total")
-                    .phase(diag::Code::Schema),
-            );
+        if total_bytes > crate::fonts::MAX_TOTAL_FONT_BYTES {
+            return Err(over_font_budget());
         }
         let ext_name = src
             .rsplit_once('.')
@@ -1382,9 +1392,10 @@ fn resolve_fonts(
             family: spec.family.clone(),
             weight: weight.clone(),
             style: spec.style.clone(),
-            unicode_range: None,
+            unicode_range: unicode_range.clone(),
             ext: ext_name,
             bytes,
+            preload: spec.preload,
         });
     }
     #[cfg(feature = "cli")]
@@ -1393,11 +1404,8 @@ fn resolve_fonts(
             .map_err(|e| Diag::new(Span::NONE, e).phase(diag::Code::Schema))?;
         for face in wpcom {
             total_bytes += face.bytes.len();
-            if resolved.len() >= crate::fonts::MAX_BUNDLED_FACES || total_bytes > crate::fonts::MAX_TOTAL_FONT_BYTES {
-                return Err(
-                    Diag::new(Span::NONE, "bundled fonts exceed the limit of 16 faces / 8 MiB total")
-                        .phase(diag::Code::Schema),
-                );
+            if total_bytes > crate::fonts::MAX_TOTAL_FONT_BYTES {
+                return Err(over_font_budget());
             }
             resolved.push(face);
         }
@@ -1417,6 +1425,20 @@ fn resolve_fonts(
 
     for face in resolved {
         let (file, hash) = crate::fonts::asset_filename(&face.family, &face.bytes, &face.ext);
+        // Its family's fallback face is sized from these. A face that doesn't parse still ships.
+        let metrics = match crate::fonts::metrics::read(&face.bytes) {
+            Ok(metrics) => Some(metrics),
+            Err(why) => {
+                let hint = format!(
+                    "bundled font `{}` ({file}) has no fallback face: {why}; the page may shift when it loads",
+                    face.family
+                );
+                if !ext.hints.contains(&hint) {
+                    ext.hints.push(hint);
+                }
+                None
+            }
+        };
         ext.schema.assets.entry(file.clone()).or_insert(face.bytes);
         let entry = crate::fonts::BundledFont {
             family: face.family,
@@ -1425,12 +1447,33 @@ fn resolve_fonts(
             unicode_range: face.unicode_range,
             file,
             hash,
+            preload: face.preload,
+            metrics,
         };
-        if !ext.schema.bundled_fonts.contains(&entry) {
-            ext.schema.bundled_fonts.push(entry);
+        match ext.schema.bundled_fonts.iter_mut().find(|f| {
+            f.file == entry.file
+                && f.family == entry.family
+                && f.weight == entry.weight
+                && f.style == entry.style
+                && f.unicode_range == entry.unicode_range
+        }) {
+            // The same face in the config and `sp/theme.json`: preloaded if either asks.
+            Some(existing) => existing.preload |= entry.preload,
+            None => ext.schema.bundled_fonts.push(entry),
         }
     }
     Ok(())
+}
+
+fn over_font_budget() -> Diag {
+    Diag::new(
+        Span::NONE,
+        format!(
+            "bundled fonts exceed the {} MiB budget; bundle WOFF2 files, fewer weights, or a variable font",
+            crate::fonts::MAX_TOTAL_FONT_BYTES / (1024 * 1024)
+        ),
+    )
+    .phase(diag::Code::Schema)
 }
 
 /// `<dir>/theme.json` beside the program's `spacepress.config.ts`, read like the abilities lock so the

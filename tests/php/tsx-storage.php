@@ -2,9 +2,13 @@
 
 declare(strict_types=1);
 
+use SpacePress\Env;
+use SpacePress\Sync\GitDispatch;
 use SpacePress\Wp\AppRouter;
 use SpacePress\Wp\EditableTsx;
 use SpacePress\Wp\Editing;
+use SpacePress\Wp\Jobs\ActionSchedulerQueue;
+use SpacePress\Wp\Purges;
 
 $route = AppRouter::instance()->editable_tsx_route( '/studio/' );
 $id    = EditableTsx::ensure_post( $route );
@@ -179,3 +183,64 @@ $autosave = $rest( 'POST', "sp-tsx-pages/$id/autosaves", array( 'content' => ser
 eq( 'Gutenberg can keep a private autosave', $autosave->get_status(), 200 );
 eq( 'An autosave does not advance the live revision', $read()['_rev'], $restored['_rev'] );
 eq( 'Autosaves also keep the previous block format', array_keys( $stored_attrs( wp_get_post_autosave( $id, $editor ) ) ), $legacy_keys );
+
+Purges::flush(); // Finish the earlier classic restore before the next REST request.
+
+// Exercise the real job row and Action Scheduler delivery. No job runs in this fixture.
+Env::isolate(
+	array(
+		'SP_GITHUB_REPOSITORY'     => 'example/studio',
+		'SP_GITHUB_DISPATCH_TOKEN' => 'fixture-only',
+		'SP_GITHUB_API_URL'        => 'https://github.invalid',
+	)
+);
+$jobs                       = static fn () => $site->sql( 'SELECT id FROM {prefix}sp__jobs WHERE job = ?', array( GitDispatch::JOB ) );
+$actions                    = static fn () => as_get_scheduled_actions(
+	array(
+		'hook'   => ActionSchedulerQueue::HOOK,
+		'status' => 'pending',
+	),
+	'ids'
+);
+$original_actions           = $actions();
+$retry                      = parse_blocks( $restored['content']['raw'] )[0];
+$retry['attrs'][ $heading ] = 'Open on Mondays';
+$refuse_schedule            = static fn ( $pre, $at, $hook ) => ActionSchedulerQueue::HOOK === $hook ? 0 : $pre;
+add_filter( 'pre_as_schedule_single_action', $refuse_schedule, 10, 3 );
+$failed                     = $content_only( $retry );
+remove_filter( 'pre_as_schedule_single_action', $refuse_schedule );
+eq( 'A refused sync delivery fails the save', $failed->get_status(), 500 );
+eq( 'Scheduling failure keeps the same document and token', $read()['content']['raw'], $restored['content']['raw'] );
+eq( 'Scheduling failure leaves the live heading unchanged', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Studio hours' );
+eq( 'Scheduling failure leaves the export unchanged', (array) EditableTsx::changes()['records'][0]['overrides'], array( $heading => 'Studio hours' ) );
+eq( 'No job or delivery survived the failed save', array( $jobs(), $actions() ), array( array(), $original_actions ) );
+eq( 'The same edit remains retryable', $content_only( $retry )->get_status(), 200 );
+$queued = $jobs();
+eq( 'The successful retry commits a dispatch job', count( $queued ), 1 );
+eq( 'A successful retry consumes its token', $content_only( $retry )->get_status(), 409 );
+
+// A host cache purge runs after commit. Its failure must not make Gutenberg retry a saved edit.
+$purged                    = array();
+$fail_purge                = static function ( array $urls ) use ( &$purged, $site ): void {
+	$purged = $urls;
+	eq( 'The host purge runs after commit', $site->connection()->inTransaction(), false );
+	throw new RuntimeException( 'Host purge failed' );
+};
+$next                      = parse_blocks( $read()['content']['raw'] )[0];
+$next['attrs'][ $heading ] = 'Open on Tuesdays';
+add_action( 'sp_purge_urls', $fail_purge );
+$committed = $content_only( $next );
+remove_action( 'sp_purge_urls', $fail_purge );
+eq( 'A failed purge does not fail a committed save', $committed->get_status(), 200 );
+check( 'The failed purge included the edited route', in_array( '/studio/', $purged, true ), $purged );
+check( 'The post-commit failure is logged', str_contains( $site->debugLog(), "TSX page $id committed but a callback failed" ) );
+eq( 'Gutenberg receives the committed revision', $committed->get_data()['_rev'] ?? null, $read()['_rev'] );
+eq( 'The committed heading is live', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Open on Tuesdays' );
+eq( 'The committed heading is exported', (array) EditableTsx::changes()['records'][0]['overrides'], array( $heading => 'Open on Tuesdays' ) );
+eq( 'The retry and subsequent edit share one dispatch job', $jobs(), $queued );
+$deliveries = array_values( array_diff( $actions(), $original_actions ) );
+eq( 'The dispatch has one scheduled delivery', count( $deliveries ), 1 );
+if ( $deliveries && $queued ) {
+	eq( 'The delivery points to the committed job', ActionScheduler::store()->fetch_action( $deliveries[0] )->get_args()['id'], $queued[0]['id'] );
+}
+Env::isolate( array() );

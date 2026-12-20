@@ -372,24 +372,28 @@ final class EditableTsx {
 		if ( ! is_string( $route ) || ! self::has_route( $route ) ) {
 			return $result;
 		}
-		$db = $this->plugin->connection();
+		$db   = $this->plugin->connection();
+		$save = static function () use ( $id, $request, $handler ) {
+			// The permission check may have cached the previous editor's copy.
+			wp_cache_delete( $id, 'posts' );
+			wp_cache_delete( 'alloptions', 'options' );
+			$response = $handler['callback']( $request );
+			// Core can refuse additional fields after it has already updated the post.
+			if ( is_wp_error( $response ) ) {
+				throw new HttpError( (int) ( $response->get_error_data()['status'] ?? 500 ), (string) $response->get_error_code(), $response->get_error_message() );
+			}
+
+			return $response;
+		};
 		try {
 			return Migrator::locked(
 				$db,
 				$this->option( $route ),
-				static fn () => $db->transaction(
-					static function () use ( $id, $request, $handler ) {
-						// The permission check may have cached the previous editor's copy.
-						wp_cache_delete( $id, 'posts' );
-						wp_cache_delete( 'alloptions', 'options' );
-						$response = $handler['callback']( $request );
-						// Core can refuse additional fields after it has already updated the post.
-						if ( is_wp_error( $response ) ) {
-							throw new HttpError( (int) ( $response->get_error_data()['status'] ?? 500 ), (string) $response->get_error_code(), $response->get_error_message() );
-						}
-
-						return $response;
-					}
+				static fn () => $db->isolatingAfterCommit(
+					static function ( \Throwable $error ) use ( $id ): void {
+						error_log( '[spacepress] TSX page ' . $id . ' committed but a callback failed: ' . $error::class );
+					},
+					static fn () => $db->transaction( $save )
 				)
 			);
 		} catch ( LockBusy ) {
@@ -482,15 +486,13 @@ final class EditableTsx {
 			return;
 		}
 		$this->store( $route, $id, $overrides );
+		// The dispatch job and its Action Scheduler delivery must commit with the document.
+		GitDispatch::notify();
+		// Another request could have cached the previous committed options during the save.
+		$this->plugin->connection()->afterCommit( static fn () => wp_cache_delete( 'alloptions', 'options' ) );
+		// Purges collects URLs now and flushes them only after the transaction commits.
 		$url = home_url( $page['path'] );
-		$this->plugin->connection()->afterCommit(
-			static function () use ( $url ): void {
-				// Another request could have cached the previous committed options during the save.
-				wp_cache_delete( 'alloptions', 'options' );
-				Purges::announce( array( $url, trailingslashit( $url ) ) );
-				GitDispatch::notify();
-			}
-		);
+		Purges::announce( array( $url, trailingslashit( $url ) ) );
 	}
 
 	public static function can_export(): bool {

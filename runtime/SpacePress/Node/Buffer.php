@@ -410,13 +410,24 @@ final class Buffer {
 		};
 	}
 
+	/** BigInt writers indexed by method name, with [big endian, signed]. */
+	private const BIG_WRITES = array(
+		'writeBigInt64LE'  => array( false, true ),
+	);
+
 	/** Methods a Buffer has beyond Uint8Array's (and the ones it overrides). */
 	public static function has( string $name ): bool {
+		if ( isset( self::BIG_WRITES[ $name ] ) ) {
+			return true;
+		}
 		return in_array( $name, self::OWN, true ) || in_array( $name, self::VIEWS, true ) || self::int( $name ) !== null;
 	}
 
 	public static function call( JsTypedArray $buffer, string $name, array $a ): mixed {
 		$arg = static fn ( int $i ): mixed => array_key_exists( $i, $a ) ? $a[ $i ] : JsUndefined::Value;
+		if ( isset( self::BIG_WRITES[ $name ] ) ) {
+			return self::write_big( $buffer, $arg( 0 ), $arg( 1 ), ...self::BIG_WRITES[ $name ] );
+		}
 		if ( in_array( $name, self::VIEWS, true ) ) {
 			// `buf.slice` is a view in Node, like subarray.
 			return self::flag( $buffer->call( 'slice' === $name ? 'subarray' : $name, $a ) );
@@ -796,6 +807,21 @@ final class Buffer {
 		$n     = unpack( $big ? 'J' : 'P', $buffer->buffer->bytes, $buffer->offset + self::at( $buffer, $offset, 8 ) )[1];
 		$value = JsBigInt::fromInt( $n );
 		return $signed || $n >= 0 ? $value : $value->add( JsBigInt::literal( '18446744073709551616' ) );
+	}
+
+	private static function write_big( JsTypedArray $buffer, mixed $value, mixed $offset, bool $big, bool $signed ): int {
+		$value = Js::primitive( $value, 'number' );
+		if ( ! $value instanceof JsBigInt ) {
+			throw new JsError( 'Cannot mix BigInt and other types, use explicit conversions', 'TypeError' );
+		}
+		if ( ! $value->equals( $value->asN( 64, $signed ) ) ) {
+			$range = $signed ? '>= -(2n ** 63n) and < 2n ** 63n' : '>= 0n and < 2n ** 64n';
+			throw self::range( 'value', $range, (string) $value . 'n' );
+		}
+		$at   = self::at( $buffer, $offset, 8 );
+		$bits = (int) (string) $value->asN( 64, true );
+		self::put( $buffer, $at, pack( $big ? 'J' : 'P', $bits ) );
+		return $at + 8;
 	}
 
 	private static function slot( JsTypedArray $buffer, mixed $offset, int $size ): string {

@@ -447,7 +447,7 @@ final class Hardening {
 	 * when none exists. The stored theme options are never rewritten.
 	 */
 	private static function block_theme( \SpacePress\Schema $schema ): void {
-		$root      = dirname( __DIR__ ) . '/theme';
+		$root = dirname( __DIR__ ) . '/theme';
 		register_theme_directory( $root );
 		$always    = is_array( $schema->app() );
 		$resolving = false;

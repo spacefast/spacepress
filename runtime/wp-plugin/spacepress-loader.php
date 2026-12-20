@@ -601,9 +601,6 @@ if ( ! class_exists( Store::class, false ) ) {
 				'migrations' => $migrations,
 				'seed'       => self::seed( $root, $build, $defer_seed ),
 			);
-			if ( empty( $result['seed']['deferred'] ) ) {
-				self::clear_pending_seed( $root, $build );
-			}
 			Store::writeJson(
 				$root,
 				'ready/' . $build . '.json',
@@ -612,6 +609,9 @@ if ( ! class_exists( Store::class, false ) ) {
 					'initializedAt' => gmdate( 'c' ),
 				) + $result
 			);
+			if ( empty( $result['seed']['deferred'] ) ) {
+				self::clear_pending_seed( $root, $build );
+			}
 			@unlink( $progress_path );
 			return $result;
 		}

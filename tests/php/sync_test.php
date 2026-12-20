@@ -2117,6 +2117,13 @@ try {
 	exit;
 }
 try {
+	// A pending seed must stay recoverable until its counts are on disk.
+	$option = \SpacePress\Loader\Loader::PENDING_SEED_OPTION;
+	update_option( $option, array( 'root' => $store, 'build' => $build, 'runtime' => \SpacePress\Loader\Store::manifest( $store, $build )['runtime'] ) );
+	$seedAtClear = null;
+	add_action( "delete_option_$option", static function () use ( $store, $build, &$seedAtClear ) {
+		$seedAtClear = \SpacePress\Loader\Store::receipt( $store, $build )['seed'] ?? null;
+	} );
 	$receipt = \SpacePress\Loader\Loader::initialize( $store, $build );
 	// A standalone app can still call the runtime after the managed build mounted.
 	$managed = \SpacePress\Wp\Runtime::plugin();
@@ -2129,6 +2136,7 @@ try {
 			'duplicate'  => array( $other, $managed === \SpacePress\Wp\Runtime::plugin(), str_contains( $notices, 'only one SpacePress app can be active' ) ),
 			'ok'         => true,
 			'receipt'    => $receipt,
+			'seedAtClear' => $seedAtClear,
 			'articles'   => \SpacePress\db()->findMany( 'seedArticles' ),
 			'authors'    => \SpacePress\db()->findMany( 'seedAuthors' ),
 			'remembered' => get_option( 'sp_notes_seed_collections' ),
@@ -2313,6 +2321,7 @@ eq(
 
 $goodInit = $runLoader( $goodBuildId );
 eq( 'a subsequent fixed build initializes cleanly through Loader::initialize()', $goodInit['ok'], true );
+eq( 'the inline seed writes its counts before dropping the pending entry', $goodInit['seedAtClear'], $goodInit['receipt']['seed'] );
 eq( 'a later standalone app leaves the managed app running and reports a notice', $goodInit['duplicate'], array( null, true, true ) );
 eq( 'the fixed build writes ready/<build>.json and leaves the refused build unready', array( is_file( "$loaderStore/ready/$goodBuildId.json" ), is_file( "$loaderStore/ready/$badBuildId.json" ) ), array( true, false ) );
 eq(

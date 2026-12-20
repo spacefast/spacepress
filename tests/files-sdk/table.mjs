@@ -17,16 +17,17 @@ import { binary, cell, runCheck } from "./util.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
-export async function check(first, app) {
-  const { report, stderr, status } = await runCheck(first, app);
+export function check(first, app) {
+  const { report, stderr, status, error } = runCheck(first, app);
+  if (error) throw error;
   if (!report) throw new Error(`spacepress check printed no JSON (exit ${status}):\n${stderr}`);
   return { ok: report.ok === true, compilerVersion: report.compilerVersion, diagnostics: report.diagnostics };
 }
 
 // One check at a time: each `spacepress check` peaks at several GB.
 export async function measure(first) {
-  const dist = await check(first, path.join(root, "app"));
-  return { dist, raw: await check(first, await buildRawSrc()) };
+  const dist = check(first, path.join(root, "app"));
+  return { dist, raw: check(first, await buildRawSrc()) };
 }
 
 export function table(results, label) {

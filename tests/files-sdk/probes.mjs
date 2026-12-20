@@ -5,7 +5,7 @@
 // `spacepress check` reports no diagnostics.
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { cell, mapLimit, runCheck } from "./util.mjs";
+import { cell, runCheck } from "./util.mjs";
 
 // [name, typed TS body, JS body (null when it is the TS body), module-scope declarations].
 // Each body returns a string, number or boolean. Declarations are shared by both variants and sit at
@@ -31,7 +31,8 @@ export const PROBES = [
   ["private fields", "return new A().get();", null, "class A { #x = 1; #y() { return this.#x; } get() { return this.#y(); } }"],
   ["getters / setters", "const o = new A(); o.v = 2; return o.v;", null, "class A { _v = 0; get v() { return this._v; } set v(x) { this._v = x * 2; } }"],
   ["class extends Error", "let caught = false; try { throw new E(\"m\"); } catch (e) { caught = e instanceof E; } return caught;", "try { throw new E(\"m\"); } catch (e) { return e instanceof E; }", 'class E extends Error { code = "c"; }'],
-  ["class inside a function", "function make() { class A { v() { return 1; } } return new A(); } return make().v();", null],];
+  ["class inside a function", "function make() { class A { v() { return 1; } } return new A(); } return make().v();", null],
+];
 
 const config = (body) => `import { defineConfig, text, query } from "spacepress";
 ${body.imports ?? ""}
@@ -41,8 +42,8 @@ ${body.handler}
 export default defineConfig({ name: "probe" });
 `;
 
-async function verdict(first, dir) {
-  const { report, stderr } = await runCheck(first, dir);
+function verdict(first, dir) {
+  const { report, stderr } = runCheck(first, dir, 16 * 1024 * 1024);
   if (!report) return { ok: false, first: (stderr || "no JSON").trim().split("\n")[0] };
   if (report.ok) return { ok: true, first: "" };
   const d = report.diagnostics[0];
@@ -51,7 +52,7 @@ async function verdict(first, dir) {
 
 export async function runProbes(first, work) {
   await rm(work, { recursive: true, force: true });
-  const apps = [];
+  const rows = [];
   for (const [index, [name, ts, jsBody, declarations = ""]] of PROBES.entries()) {
     const js = jsBody ?? ts;
     const tsDir = path.join(work, `${index}-ts`);
@@ -74,11 +75,9 @@ export async function runProbes(first, work) {
           : "return { v: String(run(input.s)) };",
       }),
     );
-    apps.push(tsDir, jsDir);
+    rows.push({ name, ts: verdict(first, tsDir), js: verdict(first, jsDir) });
   }
-  // Every probe app is written; check them in parallel. Results keep PROBES order.
-  const verdicts = await mapLimit(apps, (dir) => verdict(first, dir));
-  return PROBES.map(([name], index) => ({ name, ts: verdicts[2 * index], js: verdicts[2 * index + 1] }));
+  return rows;
 }
 
 export function probeTable(rows) {

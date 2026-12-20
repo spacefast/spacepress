@@ -19,10 +19,13 @@ export const STUDIO_PACKAGE = 'wp-studio@2.7.0';
 /** Remove the Studio registration of an exact, already stopped site, keeping its files. */
 export const deleteStudioRegistration = (site, { cwd = repository } = {}) =>
   execute('npx', ['--yes', '--package', STUDIO_PACKAGE, '--', 'studio', 'delete', '--path', site, '--no-files'], { cwd, timeout: 120000 });
-/** A new application password for `login`, as a Basic authorization header. `run` runs `spacepress wp` args. */
-export async function applicationAuthorization(run, login, name) {
-  const password = await run('user', 'application-password', 'create', login, name, '--porcelain');
-  return `Basic ${Buffer.from(`${login}:${password}`).toString('base64')}`;
+export async function applicationCredentials(run, user, name) {
+  const password = await run('user', 'application-password', 'create', user, name, '--porcelain');
+  const login = `${user}:${password}`;
+  return { login, authorization: `Basic ${Buffer.from(login).toString('base64')}` };
+}
+export async function applicationAuthorization(run, user, name) {
+  return (await applicationCredentials(run, user, name)).authorization;
 }
 export async function freePort() {
   // SP_EXAMPLE_PORT pins the WordPress port (a shared machine's assigned lane); otherwise any free one.

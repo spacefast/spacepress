@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { access, cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { applicationAuthorization, cleanup, command, makeProject, repository, start, wp } from './local.mjs';
+import { applicationAuthorization, cleanup, command, makeProject, start, wp } from './local.mjs';
 
 const evidence = await mkdtemp(join(tmpdir(), 'spacepress-emdash-publishing-evidence-'));
 const results = [];

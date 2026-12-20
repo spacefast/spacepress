@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { chromium, expect } from '@playwright/test';
 import { submitSignIn } from '../sign-in.mjs';
-import { applicationAuthorization, deleteStudioRegistration, first, freePort } from '../starter/local.mjs';
+import { applicationAuthorization, applicationCredentials, deleteStudioRegistration, first, freePort } from '../starter/local.mjs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -31,7 +31,7 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
       if (!args.includes('application-password')) records.push({ command: ['first', ...args], exitCode: error.code, stdout: error.stdout, stderr: error.stderr });
       throw error;
     });
-    if (args[0] !== 'dev' || !args.includes('application-password')) records.push({ command: ['first', ...args], stdout: result.stdout, stderr: result.stderr });
+    if (!args.includes('application-password')) records.push({ command: ['first', ...args], stdout: result.stdout, stderr: result.stderr });
     return result.stdout.trim();
   };
   const wp = (...args) => command(['wp', '--site', project, ...args]);
@@ -84,7 +84,8 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
     await wp('user', 'create', login, `${login}@example.test`, `--role=${role}`, '--user_pass=disposable-platform-only');
     credentials[role] = await applicationAuthorization(wp, login, 'platform-acceptance');
   }
-  credentials.admin = await applicationAuthorization(wp, 'admin', 'platform-acceptance');
+  const adminCredentials = await applicationCredentials(wp, 'admin', 'platform-acceptance');
+  credentials.admin = adminCredentials.authorization;
   async function http(path, { method = 'GET', body, role = 'editor', raw, headers = {}, expected } = {}) {
     const response = await fetch(base + path, {
       method, headers: { ...(role ? { authorization: credentials[role] } : {}), ...(body === undefined && raw === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
@@ -193,7 +194,7 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
     await writeFile(join(evidence, 'webhook.json'), JSON.stringify(delivery, null, 2));
   });
   await step('CLI sync pushes a Markdown draft and pulls a native WordPress edit without a commit', async () => {
-    const login = `admin:${adminPassword}`;
+    const login = adminCredentials.login;
     const sync = async () => {
       const value = await exec(first, ['sync', project, '--site', base, '--no-commit', '--json'], { cwd: repo, timeout: 180000, env: { ...process.env, SP_APP_PASSWORD: login } }).catch((error) => { throw new Error(String(error.message).replaceAll(login, '[redacted]')); });
       records.push({ command: ['SP_APP_PASSWORD=[redacted]', 'first', 'sync', project, '--site', base, '--no-commit', '--json'], stdout: value.stdout, stderr: value.stderr });

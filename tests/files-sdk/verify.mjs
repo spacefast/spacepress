@@ -7,7 +7,7 @@
 // --expect-red keeps the exit code 0 while the probe is blocked or diverges, so
 // CI shows the state without blocking unrelated PRs. Remove the flag from CI in
 // the PR that makes every scenario match.
-import { execFile, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,16 +33,6 @@ const CASES = [
   { action: "handles", input: {}, node: () => scenarios.handles() },
   { action: "errors", input: {}, node: () => scenarios.errors() },
 ].filter((entry) => !options.only || options.only.includes(entry.action));
-
-/** Run php with these arguments: its stdout, stderr and exit status. */
-function php(args) {
-  return new Promise((resolve, reject) =>
-    execFile("php", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (typeof error?.code === "string") reject(error);
-      else resolve({ stdout, stderr, status: error ? (error.code ?? 1) : 0 });
-    }),
-  );
-}
 
 async function probe(input) {
   const { Files } = await import("files-sdk");
@@ -76,24 +66,21 @@ if (measured.dist.ok) {
   await mkdir(work, { recursive: true });
   const build = spawnSync(first, ["build", path.join(root, "app"), "--out", out, "--quiet"], { encoding: "utf8" });
   if (build.status !== 0) outcomes.push({ action: "*", status: "build-error", detail: build.stderr.trim() });
-  else {
-    // Node first, one case at a time; then every generated-PHP run at once. Outcomes keep CASES order.
-    const expected = [];
+  else
     for (const entry of CASES) {
+      let expected;
       try {
-        expected.push(JSON.stringify(await entry.node(entry.input)));
+        expected = JSON.stringify(await entry.node(entry.input));
       } catch (error) {
         throw new Error(`${entry.action}: Node threw ${error.stack}`);
       }
+      const php = spawnSync("php", [path.join(root, "run-php.php"), out, entry.action, JSON.stringify(entry.input)], {
+        encoding: "utf8",
+      });
+      const actual = php.stdout.replace(/\n$/, "");
+      const status = php.status !== 0 ? "runtime-error" : actual === expected ? "match" : "mismatch";
+      outcomes.push({ action: entry.action, status, expected, actual, stderr: php.stderr.trim() });
     }
-    const runs = await Promise.all(CASES.map((entry) => php([path.join(root, "run-php.php"), out, entry.action, JSON.stringify(entry.input)])));
-    for (const [index, entry] of CASES.entries()) {
-      const run = runs[index];
-      const actual = run.stdout.replace(/\n$/, "");
-      const status = run.status !== 0 ? "runtime-error" : actual === expected[index] ? "match" : "mismatch";
-      outcomes.push({ action: entry.action, status, expected: expected[index], actual, stderr: run.stderr.trim() });
-    }
-  }
   await writeFile(path.join(work, "verify.json"), JSON.stringify({ measured, outcomes }, null, 2) + "\n");
 }
 

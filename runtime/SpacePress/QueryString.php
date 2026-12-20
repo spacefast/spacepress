@@ -29,6 +29,10 @@ final class QueryString {
 
 	/** `+` is a space; a `%` not followed by two hex digits stays as it is; bytes that are not UTF-8 become U+FFFD. */
 	private static function decode( string $part ): string {
+		// Plain ASCII without escapes or `+` decodes to itself, and is already valid UTF-8.
+		if ( false === strpbrk( $part, '%+' ) && preg_match( '/[\x80-\xff]/', $part ) !== 1 ) {
+			return $part;
+		}
 		$bytes = preg_replace_callback( '/%([0-9A-Fa-f]{2})/', static fn ( array $m ): string => chr( (int) hexdec( $m[1] ) ), str_replace( '+', ' ', $part ) );
 
 		// U+FFFD for each invalid sequence, as the URL Standard's UTF-8 decode without BOM does.
@@ -48,12 +52,16 @@ final class QueryString {
 	 * @param list<array{string, string}> $pairs
 	 */
 	public static function toJs( array $pairs ): JsObject { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$all = static fn ( mixed $name ): array => array_values(
-			array_map(
-				static fn ( array $pair ): string => $pair[1],
-				array_filter( $pairs, static fn ( array $pair ): bool => $pair[0] === Js::str( $name ) ), // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-			)
-		);
+		$all = static function ( mixed $name ) use ( $pairs ): array {
+			$key = Js::str( $name );
+
+			return array_values(
+				array_map(
+					static fn ( array $pair ): string => $pair[1],
+					array_filter( $pairs, static fn ( array $pair ): bool => $pair[0] === $key ), // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+				)
+			);
+		};
 
 		return new JsObject(
 			array(

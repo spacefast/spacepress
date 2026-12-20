@@ -86,7 +86,7 @@ final class Module implements Dispatch {
 	public static function method( string $key, \Closure $call ): \Closure {
 		if ( ! isset( self::$methods[ $key ] ) ) {
 			$invoke                = static fn ( mixed $this_arg, JsArray $args ): mixed => $call( $this_arg, $args->a );
-			self::$methods[ $key ] = Js::dynamicMethodFunction( static fn ( ...$args ) => $invoke( JsUndefined::Value, new JsArray( $args ) ), $invoke );
+			self::$methods[ $key ] = Js::invokerFunction( $invoke );
 		}
 		return self::$methods[ $key ];
 	}

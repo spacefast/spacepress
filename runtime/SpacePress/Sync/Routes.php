@@ -224,10 +224,7 @@ final class Routes {
 		// Authorize with the values the pipeline will see, before answering anything about the row.
 		// Every stale answer comes before the first write: a returned 409 still commits the request.
 		if ( null !== $trashed ) {
-			// A trashed post is outside every filter, so restoring it needs an update rule that allows every row.
-			if ( null !== $viewer && Access::evaluate( Access::collectionRules( $spec )['update'], $viewer, 'update', $data, $spec['columns'], $collection ) !== true ) {
-				throw Access::deny( $viewer->user, "restore $collection rows" );
-			}
+			self::authorize_restore( $collection, $spec, $viewer, $data );
 			self::raise_missing( $missing );
 			if ( ! Lock::fresh( $collection, $trashed ) ) {
 				return self::stale( $collection, $spec, $viewer, false, "$collection $uid changed while this request ran; read it again" );
@@ -238,9 +235,7 @@ final class Routes {
 			// read-only one doesn't refuse the restore).
 			$data = Wire::decode( $collection, $record, false, $missing, $current['row'] ?? null, $viewer, $incoming_footnotes );
 		} elseif ( null !== $soft_deleted ) {
-			if ( null !== $viewer && Access::evaluate( Access::collectionRules( $spec )['update'], $viewer, 'update', $data, $spec['columns'], $collection ) !== true ) {
-				throw Access::deny( $viewer->user, "restore $collection rows" );
-			}
+			self::authorize_restore( $collection, $spec, $viewer, $data );
 			self::raise_missing( $missing );
 			db()->restore( $collection, array( $pk => $soft_deleted ), false, $viewer );
 			$current = self::current( $collection, $uid, $viewer );
@@ -280,7 +275,7 @@ final class Routes {
 			&& null !== $incoming_footnotes;
 		$footnotes_json    = $can_store_fn ? $incoming_footnotes : '';
 		$stored_footnotes  = $can_store_fn && null !== $current
-			? Markdown::encodeFootnotes( Markdown::decodeFootnotes( Wire::readFootnotes( $spec, $current['row'] ) ) )
+			? self::stored_footnotes( $spec, $current['row'] )
 			: '';
 		$footnotes_changed = $can_store_fn
 			&& ( null === $current ? '' !== $footnotes_json : $footnotes_json !== $stored_footnotes );
@@ -313,13 +308,13 @@ final class Routes {
 					return;
 				}
 				$post_id  = (int) $current['row'][ $pk ];
-				$prev_rev = $footnotes_changed && ( $spec['revisions'] ?? false ) ? self::latest_revision_id( $post_id ) : 0;
+				$prev_rev = $footnotes_changed && ( $spec['revisions'] ?? false ) ? \SpacePress\Wp\RevisionVersions::latestId( $post_id ) : 0;
 				db()->update( $collection, $data, array( $pk => $current['row'][ $pk ] ), true, $viewer )[0]
 					?? throw HttpError::notFound( "No such $collection row" );
 				if ( $footnotes_changed ) {
 					self::write_footnotes( $post_id, $footnotes_json );
 					if ( $spec['revisions'] ?? false ) {
-						$new_rev = self::latest_revision_id( $post_id );
+						$new_rev = \SpacePress\Wp\RevisionVersions::latestId( $post_id );
 						if ( $new_rev > 0 && $new_rev !== $prev_rev ) {
 							self::write_revision_footnotes( $new_rev, $footnotes_json );
 						}
@@ -470,6 +465,16 @@ final class Routes {
 	}
 
 	/**
+	 * The viewer may restore a trashed or soft-deleted row: it is outside every filter, so restoring
+	 * it needs an update rule that allows every row.
+	 */
+	private static function authorize_restore( string $collection, array $spec, ?Viewer $viewer, array $data ): void {
+		if ( null !== $viewer && Access::evaluate( Access::collectionRules( $spec )['update'], $viewer, 'update', $data, $spec['columns'], $collection ) !== true ) {
+			throw Access::deny( $viewer->user, "restore $collection rows" );
+		}
+	}
+
+	/**
 	 * The viewer may $op this existing row: its rule allows every row, or is a filter the row matches.
 	 * A row outside the filter is masked as 404, as phase-1 item routes do.
 	 */
@@ -553,11 +558,7 @@ final class Routes {
 	}
 
 	private static function decode( string $body ): mixed {
-		try {
-			$in = trim( $body ) === '' ? array() : Js::decodeJson( $body );
-		} catch ( \JsonException $e ) {
-			throw new HttpError( 400, 'invalid_json', 'Request body is not valid JSON: ' . $e->getMessage() );
-		}
+		$in = \SpacePress\App::parse_body( $body );
 		if ( ! $in instanceof \SpacePress\JsObject && array() !== $in ) {
 			throw HttpError::invalidInput( 'Body must be a JSON object', '' );
 		}
@@ -586,9 +587,12 @@ final class Routes {
 		if ( ! isset( $spec['wp']['postType'] ) || ! Wire::markdown( $spec ) || null === $incoming_footnotes ) {
 			return false;
 		}
-		$stored = Markdown::encodeFootnotes( Markdown::decodeFootnotes( Wire::readFootnotes( $spec, $current_row ) ) );
+		return self::stored_footnotes( $spec, $current_row ) !== $incoming_footnotes;
+	}
 
-		return $incoming_footnotes !== $stored;
+	/** A post's stored `footnotes` meta in canonical form, as an incoming record's footnotes are compared. */
+	private static function stored_footnotes( array $spec, array $row ): string {
+		return Markdown::encodeFootnotes( Markdown::decodeFootnotes( Wire::readFootnotes( $spec, $row ) ) );
 	}
 
 	/** Store or clear WordPress's native `footnotes` post meta inside the active write transaction. */
@@ -596,14 +600,22 @@ final class Routes {
 		if ( $post_id <= 0 || ! function_exists( 'update_post_meta' ) ) {
 			return;
 		}
-		$plugin = \SpacePress\Wp\Plugin::instance();
-		$write  = static function () use ( $post_id, $footnotes_json ): void {
+		$write = static function () use ( $post_id, $footnotes_json ): void {
 			if ( '' === $footnotes_json ) {
 				delete_post_meta( $post_id, 'footnotes' );
 			} else {
 				update_post_meta( $post_id, 'footnotes', wp_slash( $footnotes_json ) );
 			}
 		};
+		self::write_post_meta( $post_id, $write );
+	}
+
+	/**
+	 * Runs $write, a post meta write, as WordPress core (the post touched first, so the write counts
+	 * as a change to it), then drops the post's cached copy.
+	 */
+	private static function write_post_meta( int $post_id, callable $write ): void {
+		$plugin = \SpacePress\Wp\Plugin::instance();
 		if ( null !== $plugin ) {
 			$plugin->connection()->touchPost( $post_id );
 			$plugin->connection()->core( $write );
@@ -618,38 +630,14 @@ final class Routes {
 		if ( $revision_id <= 0 || ! function_exists( 'update_metadata' ) ) {
 			return;
 		}
-		$plugin = \SpacePress\Wp\Plugin::instance();
-		$write  = static function () use ( $revision_id, $footnotes_json ): void {
+		$write = static function () use ( $revision_id, $footnotes_json ): void {
 			if ( '' === $footnotes_json ) {
 				delete_metadata( 'post', $revision_id, 'footnotes' );
 			} else {
 				update_metadata( 'post', $revision_id, 'footnotes', wp_slash( $footnotes_json ) );
 			}
 		};
-		if ( null !== $plugin ) {
-			$plugin->connection()->touchPost( $revision_id );
-			$plugin->connection()->core( $write );
-		} else {
-			$write();
-		}
-		clean_post_cache( $revision_id );
-	}
-
-	private static function latest_revision_id( int $post_id ): int {
-		if ( $post_id <= 0 || ! function_exists( 'wp_get_post_revisions' ) ) {
-			return 0;
-		}
-		$revs   = wp_get_post_revisions(
-			$post_id,
-			array(
-				'posts_per_page' => 1,
-				'orderby'        => 'ID',
-				'order'          => 'DESC',
-			)
-		);
-		$latest = reset( $revs );
-
-		return $latest instanceof \WP_Post ? (int) $latest->ID : 0;
+		self::write_post_meta( $revision_id, $write );
 	}
 
 	/**
@@ -692,21 +680,14 @@ final class Routes {
 		if ( ( ! is_int( $id ) && ! is_numeric( $id ) ) || '' === $digest ) {
 			return;
 		}
-		$pk     = (int) $id;
-		$key    = \SpacePress\Wp\WpPostStore::SEED_DIGEST_META;
-		$plugin = \SpacePress\Wp\Plugin::instance();
+		$pk  = (int) $id;
+		$key = \SpacePress\Wp\WpPostStore::SEED_DIGEST_META;
 		if ( isset( $spec['wp']['postType'] ) && function_exists( 'update_post_meta' ) ) {
-			$write = static fn () => update_post_meta( $pk, $key, $digest );
-			if ( null !== $plugin ) {
-				$plugin->connection()->touchPost( $pk );
-				$plugin->connection()->core( $write );
-			} else {
-				$write();
-			}
-			clean_post_cache( $pk );
+			self::write_post_meta( $pk, static fn () => update_post_meta( $pk, $key, $digest ) );
 			return;
 		}
 		if ( ( $spec['taxonomy'] ?? false ) && function_exists( 'update_term_meta' ) ) {
+			$plugin   = \SpacePress\Wp\Plugin::instance();
 			$taxonomy = (string) ( $spec['wp']['taxonomy'] ?? '' );
 			$write    = static fn () => update_term_meta( $pk, $key, $digest );
 			if ( null !== $plugin ) {

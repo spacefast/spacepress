@@ -61,15 +61,9 @@ final class Module {
 		if ( null === $spec ) {
 			return;
 		}
-		$pk                  = $spec['primaryKey'] ?? 'id';
-		$id                  = $row[ $pk ] ?? $previous[ $pk ] ?? null;
-		$entry               = &self::$pending[ $collection ];
-		$entry             ??= array(
-			'ops'      => array(),
-			'ids'      => array(),
-			'overflow' => false,
-		);
-		$entry['ops'][ $op ] = true;
+		$pk    = $spec['primaryKey'] ?? 'id';
+		$id    = $row[ $pk ] ?? $previous[ $pk ] ?? null;
+		$entry = &self::entry( $collection, $op );
 		if ( is_string( $id ) && strlen( $id ) > self::MAX_ID_LENGTH ) {
 			$entry['overflow'] = true;
 			$entry['ids']      = array();
@@ -85,14 +79,29 @@ final class Module {
 		self::arm();
 	}
 
-	/** Flush the pending batch after the outermost commit (now, outside a transaction); discard it on rollback. */
+	/**
+	 * The pending entry for $key, created empty on first use, with $op marked.
+	 *
+	 * @return array{ops: array<string, true>, ids: array<string, int|string>, overflow: bool}
+	 */
+	private static function &entry( string $key, string $op ): array {
+		$entry               = &self::$pending[ $key ];
+		$entry             ??= array(
+			'ops'      => array(),
+			'ids'      => array(),
+			'overflow' => false,
+		);
+		$entry['ops'][ $op ] = true;
+
+		return $entry;
+	}
+
+		/** Flush the pending batch after the outermost commit (now, outside a transaction); discard it on rollback. */
 	private static function arm(): void {
 		if ( ! self::$armed ) {
 			self::$armed = true;
-			$store       = db()->store();
 			// Discard on rollback, flush after commit. Without a transaction afterCommit runs now.
-			$connection = $store instanceof \SpacePress\Wp\CompositeStore ? $store->db : ( method_exists( $store, 'onRollback' ) ? $store : null );
-			$connection?->onRollback(
+			Extensions::onRollback(
 				static function (): void {
 					self::$pending = array();
 					self::$armed   = false;
@@ -124,15 +133,9 @@ final class Module {
 		if ( ! self::enabled() ) {
 			return;
 		}
-		$entry               = &self::$pending[ $key ];
-		$entry             ??= array(
-			'ops'      => array(),
-			'ids'      => array(),
-			'overflow' => false,
-		);
-		$entry['ops'][ $op ] = true;
-		$entry['overflow']   = true; // no ids: the notice says only that it changed
-		$entry['ids']        = array();
+		$entry             = &self::entry( $key, $op );
+		$entry['overflow'] = true; // no ids: the notice says only that it changed
+		$entry['ids']      = array();
 		unset( $entry );
 		self::arm();
 	}

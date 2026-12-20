@@ -51,6 +51,12 @@ use SpacePress\Viewer;
 final class AppRouter {
 
 	private static ?self $instance = null;
+	/** A classic script's loading strategies, least strict first. */
+	private const STRATEGY_RANK = array(
+		'async'    => 0,
+		'defer'    => 1,
+		'blocking' => 2,
+	);
 	/** @var array<string, mixed> */
 	private array $app;
 
@@ -234,6 +240,11 @@ final class AppRouter {
 	 * so no two of them take the same request for different pages. `$uri` is a request URI other
 	 * than this request's (the page cache's read index names a URL by it).
 	 */
+	/** The home URL's path without its trailing slash: '' at the domain root, `/blog` in a subdirectory install. */
+	public static function homePath(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches requestPath().
+		return rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+	}
+
 	public static function requestPath( ?string $uri = null ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return (string) ( wp_parse_url( '/' . ltrim( $uri ?? (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '/' ), PHP_URL_PATH ) ?? '/' );
 	}
@@ -287,7 +298,7 @@ final class AppRouter {
 				$path                 = $unwrapped;
 			}
 		}
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
+		$base = self::homePath();
 		if ( '' !== $base ) {
 			if ( $path !== $base && ! str_starts_with( $path, $base . '/' ) ) {
 				return null;
@@ -555,15 +566,7 @@ final class AppRouter {
 					'Content-Type' => 'application/problem+json',
 					'Allow'        => implode( ', ', array_keys( $methods + ( $page ? array( 'GET' => true ) : array() ) ) ),
 				),
-				(string) Js::jsonStringify(
-					array(
-						'type'   => 'about:blank',
-						'title'  => 'Method not allowed',
-						'status' => 405,
-						'code'   => 'method_not_allowed',
-						'detail' => "$method is not allowed on $path",
-					)
-				)
+				(string) Js::jsonStringify( \SpacePress\App::problem( new \SpacePress\HttpError( 405, 'method_not_allowed', "$method is not allowed on $path" ) ) )
 			);
 		}
 		if ( $this->plugin->unavailable() !== null ) {
@@ -584,20 +587,7 @@ final class AppRouter {
 				)
 			);
 		}
-		$headers = array();
-		foreach ( $_SERVER as $key => $value ) {
-			if ( is_string( $value ) && str_starts_with( (string) $key, 'HTTP_' ) ) {
-				$headers[ strtolower( str_replace( '_', '-', substr( (string) $key, 5 ) ) ) ] = $value;
-			}
-		}
-		foreach ( array(
-			'CONTENT_TYPE'   => 'content-type',
-			'CONTENT_LENGTH' => 'content-length',
-		) as $key => $name ) {
-			if ( isset( $_SERVER[ $key ] ) && is_string( $_SERVER[ $key ] ) ) {
-				$headers[ $name ] = $_SERVER[ $key ];
-			}
-		}
+		$headers = Facade::headers();
 		if ( isset( $headers['if-range'] ) ) {
 			$headers['if-range'] = wp_unslash( $headers['if-range'] );
 		}
@@ -745,11 +735,7 @@ final class AppRouter {
 	 * goes on, and the router answers it).
 	 */
 	public function moveTo( string $url ): ?bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$path = (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' );
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
-		if ( '' !== $base && str_starts_with( $path, $base ) ) {
-			$path = substr( $path, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-		}
+		$path  = MarkdownTwins::relative( (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' ) );
 		$match = $this->reserved( $path ) ? null : $this->match_path( $path );
 		if ( null === $match || ( $match['route']['page'] ?? null ) === null ) {
 			return null;
@@ -824,7 +810,7 @@ final class AppRouter {
 		MarkdownTwins::anonymous();
 		$viewer = new Viewer( null );
 		$params = $match['params'];
-		$base     = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+		$base     = self::homePath();
 		$page     = self::address( $source );
 		$fonts    = ImageAssets::fonts( $this->plugin );
 		$ttl      = isset( $route['imageMaxAge'] ) ? (int) $route['imageMaxAge'] : DAY_IN_SECONDS;
@@ -968,7 +954,7 @@ final class AppRouter {
 				$uri                = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 				$this->cacheControl = \SpacePress\Render\Cache::not_found_policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 					! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
-						&& ! \SpacePress\Render\Forms::marked() && ! \SpacePress\Render\SearchView::marked() && ! \SpacePress\Render\LoginView::private()
+						&& ! \SpacePress\Render\Cache::visitorPrivate()
 						&& \SpacePress\Render\Cache::shareable( $uri, array() ),
 					false
 				);
@@ -1224,7 +1210,7 @@ final class AppRouter {
 		// A page a form came back to (`?_flash=`), or one that ran a search, shows that visitor's
 		// result: never shared, never recorded for purges.
 		$anonymous = ! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
-			&& ! \SpacePress\Render\Forms::marked() && ! \SpacePress\Render\SearchView::marked() && ! \SpacePress\Render\LoginView::private()
+			&& ! \SpacePress\Render\Cache::visitorPrivate()
 			&& \SpacePress\Render\Cache::shareable( $uri, $declared );
 		$guarded   = array() !== $guards || 'request-private' === ( $plan['class'] ?? null );
 		if ( 404 === $status && $shareable_miss ) {
@@ -1270,9 +1256,7 @@ final class AppRouter {
 			&& 'request-private' !== ( $plan['class'] ?? null )
 			&& null === $viewer->user
 			&& RoutePlan::requestAllowsSharing( $this->plugin )
-			&& ! \SpacePress\Render\Forms::marked()
-			&& ! \SpacePress\Render\SearchView::marked()
-			&& ! \SpacePress\Render\LoginView::private()
+			&& ! \SpacePress\Render\Cache::visitorPrivate()
 			&& ! \SpacePress\Render\Prebuilt::prerendering()
 			&& \SpacePress\Render\Cache::shareable( $raw_uri, array() )
 			&& ! str_contains( $location, '?' );
@@ -1482,11 +1466,7 @@ final class AppRouter {
 
 	/** @return ?array{route: array, params: array} */
 	private function twin_route( string $url ): ?array {
-		$path = (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' );
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
-		if ( '' !== $base && str_starts_with( $path, $base ) ) {
-			$path = substr( $path, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-		}
+		$path = MarkdownTwins::relative( (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' ) );
 		if ( $this->reserved( $path ) || \SpacePress\Commerce\Module::privatePath( $this->plugin, $path ) ) {
 			return null;
 		}
@@ -1530,12 +1510,7 @@ final class AppRouter {
 		try {
 			$rendered = Reads::during(
 				function () use ( $match, $route, $page, $layouts, $viewer ): ?array {
-					$props = new JsObject(
-						array(
-							'params' => new JsObject( array_map( static fn ( $v ) => is_array( $v ) ? new \SpacePress\JsArray( $v ) : $v, $match['params'] ) ),
-							'user'   => self::user_prop( $viewer ),
-						)
-					);
+					$props = self::page_props( $match['params'], $viewer );
 					if ( ( $page['search'] ?? null ) !== null ) {
 						$props->p['search'] = $this->search( $page['search'] );
 					}
@@ -1588,7 +1563,7 @@ final class AppRouter {
 		$path  = (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' );
 		$query = (string) ( wp_parse_url( $url, PHP_URL_QUERY ) ?? '' );
 		// Below a home URL in a subdirectory, the route is the path after it, as for a GET.
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
+		$base = self::homePath();
 		if ( '' !== $base && str_starts_with( $path, $base . '/' ) ) {
 			$path = substr( $path, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		}
@@ -1614,12 +1589,7 @@ final class AppRouter {
 			$captured = \SpacePress\Render\Live::capture(
 				$region,
 				function () use ( $page, $layouts, $match, $viewer ): void {
-					$props = new JsObject(
-						array(
-							'params' => new JsObject( array_map( static fn ( $v ) => is_array( $v ) ? new \SpacePress\JsArray( $v ) : $v, $match['params'] ) ),
-							'user'   => self::user_prop( $viewer ),
-						)
-					);
+					$props = self::page_props( $match['params'], $viewer );
 					if ( ( $page['search'] ?? null ) !== null ) {
 						$props->p['search'] = $this->search( $page['search'] );
 					}
@@ -1873,12 +1843,7 @@ final class AppRouter {
 	}
 
 	private function canvas_layout( array $route, array $params, Viewer $viewer ): string {
-		$props = new JsObject(
-			array(
-				'params' => new JsObject( array_map( static fn ( $v ) => is_array( $v ) ? new JsArray( $v ) : $v, $params ) ),
-				'user'   => self::user_prop( $viewer ),
-			)
-		);
+		$props = self::page_props( $params, $viewer );
 		$slot  = Html::raw( '<div data-sp-page-slot></div>' );
 		$body  = Seam::asViewer( $viewer, fn () => Html::child( $this->wrap_layouts( $slot, $this->layouts( $route ), $props ) ) );
 		if ( self::themed() ) {
@@ -2273,6 +2238,7 @@ final class AppRouter {
 	 */
 	private function scripts( array $head ): void {
 		$classic = array();
+		$client  = null;
 		foreach ( is_array( $head['scripts'] ?? null ) ? $head['scripts'] : array() as $entry ) {
 			if ( is_array( $entry ) ) {
 				$entry = self::classic_entry( $entry );
@@ -2281,9 +2247,8 @@ final class AppRouter {
 				}
 				// One tag per script: named twice (a layout and its page), the stricter strategy
 				// wins, blocking over defer over async, at the place it was first named.
-				$key  = isset( $entry['inline'] ) ? 'inline:' . $entry['inline'] : 'src:' . $entry['src'];
-				$rank = array_flip( array( 'async', 'defer', 'blocking' ) );
-				if ( ! isset( $classic[ $key ] ) || $rank[ $entry['strategy'] ] > $rank[ $classic[ $key ]['strategy'] ] ) {
+				$key = isset( $entry['inline'] ) ? 'inline:' . $entry['inline'] : 'src:' . $entry['src'];
+				if ( ! isset( $classic[ $key ] ) || self::STRATEGY_RANK[ $entry['strategy'] ] > self::STRATEGY_RANK[ $classic[ $key ]['strategy'] ] ) {
 					$classic[ $key ] = isset( $classic[ $key ] ) ? array( 'strategy' => $entry['strategy'] ) + $classic[ $key ] : $entry;
 				}
 				continue;
@@ -2294,7 +2259,7 @@ final class AppRouter {
 			$src    = $entry;
 			$handle = 'spacepress-app-script-' . substr( md5( $src ), 0, 12 );
 			$url    = $this->script_url( $src );
-			$client = Plugin::instance()?->schema->commerce() !== null && \SpacePress\Islands::registerClient();
+			$client ??= Plugin::instance()?->schema->commerce() !== null && \SpacePress\Islands::registerClient();
 			wp_register_script_module( $handle, $url, $client ? array( \SpacePress\Islands::CLIENT ) : array(), null );
 			wp_enqueue_script_module( $handle );
 			// A <Link> that swaps the router region onto a page naming this module loads it then,
@@ -2552,7 +2517,7 @@ final class AppRouter {
 			&& ! isset( $_COOKIE['wp_lang'] )
 			&& ! \SpacePress\Render\Cache::viewerCookie()
 			&& ! ( function_exists( 'get_option' )
-				&& ( (int) get_option( 'blog_public', 1 ) < 0 || get_option( 'wpcom_public_coming_soon' ) || get_option( 'wpcom_coming_soon' ) ) );
+				&& ! RoutePlan::sitePublic() );
 		if ( $body instanceof \Closure ) {
 			// A verified attachment already has a digest. Never buffer it in Batcache
 			// or advertise a private request as a publicly reusable download.

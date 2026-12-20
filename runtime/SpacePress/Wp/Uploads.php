@@ -31,13 +31,10 @@ final class Uploads {
 		if ( null === $prefix || preg_match( '/[\x00-\x20\x7f]/', $prefix ) ) {
 			throw S3::unavailable();
 		}
-		$site = get_option( 'sp_upload_namespace' );
-		if ( ! is_string( $site ) || ! preg_match( '/^[a-f0-9]{32}$/D', $site ) ) {
+		$site = self::site_namespace();
+		if ( null === $site ) {
 			add_option( 'sp_upload_namespace', bin2hex( random_bytes( 16 ) ), '', false );
-			$site = get_option( 'sp_upload_namespace' );
-			if ( ! is_string( $site ) || ! preg_match( '/^[a-f0-9]{32}$/D', $site ) ) {
-				throw S3::unavailable();
-			}
+			$site = self::site_namespace() ?? throw S3::unavailable();
 		}
 
 		return trim( $prefix, '/' ) . '/' . $site . '/' . hash( 'sha256', BrandUpgrade::uploadApp( Runtime::plugin()->schema->name() ) ) . '/';
@@ -97,9 +94,18 @@ final class Uploads {
 		if ( ! self::active() ) {
 			return true;
 		}
+		return null !== self::site_namespace() && as_has_scheduled_action( self::MAINTAIN, array(), 'spacepress' );
+	}
+
+	/** The site's upload namespace option, when it holds a valid one. */
+	private static function site_namespace(): ?string {
 		$site = get_option( 'sp_upload_namespace' );
 
-		return is_string( $site ) && preg_match( '/^[a-f0-9]{32}$/D', $site ) === 1 && as_has_scheduled_action( self::MAINTAIN, array(), 'spacepress' );
+		return is_string( $site ) && preg_match( '/^[a-f0-9]{32}$/D', $site ) === 1 ? $site : null;
+	}
+
+	private static function migration_required(): HttpError {
+		return new HttpError( 503, 'uploads_migration_required', 'This attachment must be migrated before enabling S3 uploads' );
 	}
 
 	private static function schedule(): void {
@@ -218,10 +224,10 @@ final class Uploads {
 				if ( ! self::active() || doing_action( 'delete_attachment' ) || self::$deleting === $id ) {
 					return $file;
 				}
-				$rel   = get_post_meta( $id, '_wp_attached_file', true );
-				$entry = self::manifest( $id )[ $rel ] ?? null;
-				if ( null === $entry ) {
-					throw new HttpError( 503, 'uploads_migration_required', 'This attachment must be migrated before enabling S3 uploads' );
+				$rel      = get_post_meta( $id, '_wp_attached_file', true );
+				$manifest = self::manifest( $id );
+				if ( ! isset( $manifest[ $rel ] ) ) {
+					throw self::migration_required();
 				}
 				$dest = self::scratch() . '/' . $rel;
 				// An API read or delete of a media item needs the path, never the bytes (core's attachment
@@ -230,7 +236,7 @@ final class Uploads {
 					return $dest;
 				}
 				// Core image editing/restoration may need backups and sizes alongside the original.
-				foreach ( self::manifest( $id ) as $variant => $object ) {
+				foreach ( $manifest as $variant => $object ) {
 					$local = self::scratch() . '/' . $variant;
 					if ( ! is_file( $local ) ) {
 						wp_mkdir_p( dirname( $local ) );
@@ -251,7 +257,7 @@ final class Uploads {
 				}
 				$rel = get_post_meta( $id, '_wp_attached_file', true );
 				if ( ! isset( self::manifest( $id )[ $rel ] ) ) {
-					throw new HttpError( 503, 'uploads_migration_required', 'This attachment must be migrated before enabling S3 uploads' );
+					throw self::migration_required();
 				}
 				return self::url( $id, $rel );
 			},
@@ -290,10 +296,11 @@ final class Uploads {
 			'wp_calculate_image_srcset',
 			static function ( $sources, $size, $src, $meta, int $id ) {
 				if ( self::active() && is_array( $sources ) ) {
-					$rel = get_post_meta( $id, '_wp_attached_file', true );
+					$rel      = get_post_meta( $id, '_wp_attached_file', true );
+					$manifest = self::manifest( $id );
 					foreach ( $sources as &$source ) {
 						$path = dirname( $rel ) . '/' . wp_basename( wp_parse_url( $source['url'], PHP_URL_PATH ) ?: '' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-						if ( isset( self::manifest( $id )[ $path ] ) ) {
+						if ( isset( $manifest[ $path ] ) ) {
 							$source['url'] = self::url( $id, $path );
 						} else {
 							// Already rewritten full-size URLs, or an external filter, have no local basename.
@@ -360,11 +367,11 @@ final class Uploads {
 
 	/** Reuse only identical bytes, never overwrite a committed object during an edit. */
 	private static array $written = array();
-	private static function object( string $path ): array {
+	private static function object( string $path, ?string $sha = null ): array {
 		if ( ! is_file( $path ) || ! str_starts_with( $path, self::scratch() . '/' ) ) {
 			throw S3::unavailable();
 		}
-		$sha   = hash_file( 'sha256', $path );
+		$sha ??= hash_file( 'sha256', $path );
 		$cache = $path . ':' . $sha;
 		if ( isset( self::$written[ $cache ] ) ) {
 			return self::$written[ $cache ];
@@ -400,7 +407,8 @@ final class Uploads {
 				}
 				throw S3::unavailable();
 			}
-			$next[ $rel ] = isset( $old[ $rel ] ) && hash_file( 'sha256', $path ) === $old[ $rel ]['sha'] ? $old[ $rel ] : self::object( $path );
+			$sha          = hash_file( 'sha256', $path );
+			$next[ $rel ] = isset( $old[ $rel ] ) && $sha === $old[ $rel ]['sha'] ? $old[ $rel ] : self::object( $path, is_string( $sha ) ? $sha : null );
 		}
 		Runtime::plugin()?->connection()->touchPost( $id );
 		if ( $next !== $old && update_post_meta( $id, self::MANIFEST, wp_slash( $next ) ) === false ) {

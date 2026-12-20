@@ -67,8 +67,9 @@ final class Lock {
 		} else {
 			$current = array();
 			if ( ( $row['translationGroup'] ?? null ) !== null ) {
+				$column = db()->schema()->collection( $collection )['columns'][ $pk ];
 				foreach ( $store->db->run( 'SELECT `' . $pk . '` AS pk, `locale` FROM `' . $store->tables->table( $collection ) . '` WHERE `translationGroup` = ? FOR UPDATE', array( $row['translationGroup'] ) ) as $r ) {
-					$current[ (string) $r['locale'] ] = \SpacePress\Schema::decode( db()->schema()->collection( $collection )['columns'][ $pk ], $r['pk'] );
+					$current[ (string) $r['locale'] ] = \SpacePress\Schema::decode( $column, $r['pk'] );
 				}
 			}
 			$current += $seen;
@@ -80,7 +81,8 @@ final class Lock {
 		return $current;
 	}
 
-	private static function conflict(): HttpError {
+	/** The 409 a request gets when another one changed the translation group first. */
+	public static function conflict(): HttpError {
 		return new HttpError( 409, 'conflict', 'The translation group changed while this request ran; retry it' );
 	}
 }

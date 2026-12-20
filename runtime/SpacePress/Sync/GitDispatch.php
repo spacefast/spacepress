@@ -105,11 +105,23 @@ final class GitDispatch {
 		if ( self::repository() === null ) {
 			return 'no repository is set: wp spacepress git-dispatch set --repo=<owner/name>';
 		}
-		if ( ( Env::get( 'SP_GITHUB_DISPATCH_TOKEN' ) ?? '' ) === '' && ! function_exists( 'wp_get_secret' ) ) {
+		if ( null === self::env_token() && ! function_exists( 'wp_get_secret' ) ) {
 			return self::NO_SECRETS;
 		}
 
 		return null;
+	}
+
+	/** SP_GITHUB_DISPATCH_TOKEN, or null when it is unset or empty. */
+	private static function env_token(): ?string {
+		$token = Env::get( 'SP_GITHUB_DISPATCH_TOKEN' );
+
+		return null === $token || '' === $token ? null : $token;
+	}
+
+	/** Why a stored token can't be read now (its key or provider), or null when $secret is readable or absent. */
+	private static function unreadable( mixed $secret ): ?string {
+		return function_exists( 'is_wp_error' ) && is_wp_error( $secret ) ? 'the dispatch token is stored but unreadable: ' . $secret->get_error_message() : null;
 	}
 
 	private static function secrets_available(): bool {
@@ -124,8 +136,8 @@ final class GitDispatch {
 
 	/** The token and where it came from, or [null, why]. Never logged or returned to a caller. */
 	private static function token(): array {
-		$token = Env::get( 'SP_GITHUB_DISPATCH_TOKEN' );
-		if ( null !== $token && '' !== $token ) {
+		$token = self::env_token();
+		if ( null !== $token ) {
 			return array( $token, 'environment' );
 		}
 		if ( ! self::secrets_available() ) {
@@ -135,9 +147,10 @@ final class GitDispatch {
 		if ( null === $secret ) {
 			return array( null, self::NO_TOKEN );
 		}
-		if ( function_exists( 'is_wp_error' ) && is_wp_error( $secret ) ) {
+		$unreadable = self::unreadable( $secret );
+		if ( null !== $unreadable ) {
 			// Stored but unreadable now (key or provider): a retry may succeed; never ask for a new one.
-			throw new \RuntimeException( 'the dispatch token is stored but unreadable: ' . $secret->get_error_message() );
+			throw new \RuntimeException( $unreadable );
 		}
 
 		return array( (string) $secret->reveal(), 'secrets' );
@@ -190,16 +203,16 @@ final class GitDispatch {
 	}
 
 	private static function status(): array {
-		$env        = Env::get( 'SP_GITHUB_DISPATCH_TOKEN' );
+		$env        = self::env_token();
 		$stored     = false;
 		$unreadable = null;
-		if ( ( null === $env || '' === $env ) && self::secrets_available() ) {
+		if ( null === $env && self::secrets_available() ) {
 			$secret     = wp_get_secret( self::SECRET );
-			$stored     = null !== $secret && ! ( function_exists( 'is_wp_error' ) && is_wp_error( $secret ) );
-			$unreadable = null !== $secret && ! $stored ? 'the dispatch token is stored but unreadable: ' . $secret->get_error_message() : null;
+			$unreadable = null === $secret ? null : self::unreadable( $secret );
+			$stored     = null !== $secret && null === $unreadable;
 		}
 
-		$token = ( $env ?? '' ) !== '' ? 'environment' : ( $stored ? 'secrets' : null );
+		$token = null !== $env ? 'environment' : ( $stored ? 'secrets' : null );
 
 		return array(
 			'repository'     => self::repository(),

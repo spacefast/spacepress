@@ -48,13 +48,7 @@ if ( ! class_exists( Store::class, false ) ) {
 					&& ( $cached['_id'] ?? null ) === $build
 					&& is_int( $cached['_jsonBytes'] ?? null )
 					&& @filesize( $json ) === $cached['_jsonBytes']
-					&& is_array( $m )
-					&& ( $m['format'] ?? null ) === self::FORMAT
-					&& is_string( $m['name'] ?? null ) && preg_match( '/\A[a-z0-9-]+\z/D', $m['name'] ) === 1
-					&& self::validId( $m['runtime'] ?? null ) && self::validId( $m['app'] ?? null )
-					&& is_bool( $m['identity'] ?? null ) && is_bool( $m['admin'] ?? null )
-					&& ( ! array_key_exists( 'sealed', $m ) || ( is_array( $m['sealed'] ) && array_is_list( $m['sealed'] )
-						&& array_filter( $m['sealed'], static fn ( $s ): bool => ! is_string( $s ) || preg_match( '/\A[a-z0-9._-]+\z/D', $s ) !== 1 ) === array() ) ) ) {
+					&& self::valid_manifest( $m ) ) {
 					// The compiler caches just the mount map so a page request never reads the file list.
 					$mounts = is_array( $cached['browserAssetMounts'] ?? null ) ? $cached['browserAssetMounts'] : null;
 					return $m;
@@ -88,12 +82,7 @@ if ( ! class_exists( Store::class, false ) ) {
 				throw new \RuntimeException( "SpacePress build $build does not match its ID" );
 			}
 			$manifest = json_decode( $bytes, true, 16, JSON_THROW_ON_ERROR );
-			if ( ! is_array( $manifest ) || ( $manifest['format'] ?? null ) !== self::FORMAT
-			|| ! is_string( $manifest['name'] ?? null ) || preg_match( '/\A[a-z0-9-]+\z/D', $manifest['name'] ) !== 1
-			|| ! self::validId( $manifest['runtime'] ?? null ) || ! self::validId( $manifest['app'] ?? null )
-			|| ! is_bool( $manifest['identity'] ?? null ) || ! is_bool( $manifest['admin'] ?? null )
-			|| ! ( ! array_key_exists( 'sealed', $manifest ) || ( is_array( $manifest['sealed'] ) && array_is_list( $manifest['sealed'] )
-				&& array_filter( $manifest['sealed'], static fn ( $s ): bool => ! is_string( $s ) || preg_match( '/\A[a-z0-9._-]+\z/D', $s ) !== 1 ) === array() ) ) ) {
+			if ( ! self::valid_manifest( $manifest ) ) {
 				throw new \RuntimeException( "Invalid SpacePress build manifest $build" );
 			}
 			self::$manifests[ $cache_key ] = array(
@@ -103,6 +92,17 @@ if ( ! class_exists( Store::class, false ) ) {
 				'manifest' => $manifest,
 			);
 			return $manifest;
+		}
+
+		/** The fields every reader of a build manifest relies on: format, name, tree IDs, flags and sealed list. */
+		private static function valid_manifest( mixed $m ): bool {
+			return is_array( $m )
+				&& ( $m['format'] ?? null ) === self::FORMAT
+				&& is_string( $m['name'] ?? null ) && preg_match( '/\A[a-z0-9-]+\z/D', $m['name'] ) === 1
+				&& self::validId( $m['runtime'] ?? null ) && self::validId( $m['app'] ?? null )
+				&& is_bool( $m['identity'] ?? null ) && is_bool( $m['admin'] ?? null )
+				&& ( ! array_key_exists( 'sealed', $m ) || ( is_array( $m['sealed'] ) && array_is_list( $m['sealed'] )
+					&& array_filter( $m['sealed'], static fn ( $s ): bool => ! is_string( $s ) || preg_match( '/\A[a-z0-9._-]+\z/D', $s ) !== 1 ) === array() ) );
 		}
 
 		/**
@@ -511,7 +511,7 @@ if ( ! class_exists( Store::class, false ) ) {
 		 */
 		public static function initialize( string $root, string $build, array $options = array() ): array {
 			$root = rtrim( $root, '/' );
-			if ( null === self::$loaded || self::$loaded['root'] !== $root || self::$loaded['build'] !== $build ) {
+			if ( ! self::is_loaded( $root, $build ) ) {
 				throw new \LogicException( 'Load this SpacePress build before initializing it' );
 			}
 			if ( self::$loaded['inspect'] ) {
@@ -525,23 +525,14 @@ if ( ! class_exists( Store::class, false ) ) {
 			$receipt    = Store::receipt( $root, $build );
 			if ( null !== $receipt ) {
 				if ( 'migrate' !== $phase && is_array( $receipt['seed'] ?? null ) && ! empty( $receipt['seed']['deferred'] ) ) {
-					$seed = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
-					if ( is_dir( $seed ) ) {
-						$runtime = (string) self::$loaded['manifest']['runtime'];
-						if ( $defer_seed && self::can_defer_seed() ) {
-							$receipt['seed'] = self::queue_deferred_seed( $root, $build, $runtime, $seed );
-							if ( empty( $receipt['seed']['deferred'] ) ) {
-								$receipt['seededAt'] = gmdate( 'c' );
-								Store::writeJson( $root, 'ready/' . $build . '.json', $receipt );
-							}
-						} else {
-							$counts              = self::run_seed( $seed, $runtime );
-							$receipt['seed']     = $counts;
-							$receipt['seededAt'] = gmdate( 'c' );
-							Store::writeJson( $root, 'ready/' . $build . '.json', $receipt );
-							self::clear_pending_seed( $root, $build );
-						}
-					} else {
+					// Record the counts before dropping the pending entry, so a failed write leaves the deferred job to finish it.
+					$seed            = self::seed( $root, $build, $defer_seed );
+					$receipt['seed'] = $seed ?? $receipt['seed'];
+					if ( null !== $seed && empty( $seed['deferred'] ) ) {
+						$receipt['seededAt'] = gmdate( 'c' );
+						Store::writeJson( $root, 'ready/' . $build . '.json', $receipt );
+					}
+					if ( empty( $seed['deferred'] ) ) {
 						self::clear_pending_seed( $root, $build );
 					}
 				}
@@ -551,9 +542,7 @@ if ( ! class_exists( Store::class, false ) ) {
 					'seed'       => $receipt['seed'] ?? null,
 				);
 			}
-			if ( ! class_exists( \SpacePress\Wp\Runtime::class, false ) || ! \SpacePress\Wp\Runtime::managed() || \SpacePress\Wp\Runtime::plugin() === null ) {
-				throw new \RuntimeException( 'The SpacePress build did not mount; WordPress must reach plugins_loaded first' );
-			}
+			self::require_mounted();
 			$progress_rel  = 'ready/' . $build . '.progress.json';
 			$progress_path = $root . '/' . $progress_rel;
 			$progress      = array(
@@ -608,23 +597,13 @@ if ( ! class_exists( Store::class, false ) ) {
 				);
 			}
 			// Phase 4: content seed (either deferred to Action Scheduler for large HTTP deploys or inline).
-			$seed    = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
-			$runtime = (string) self::$loaded['manifest']['runtime'];
-			$counts  = null;
-			if ( is_dir( $seed ) ) {
-				if ( $defer_seed && self::can_defer_seed() ) {
-					$counts = self::queue_deferred_seed( $root, $build, $runtime, $seed );
-				} else {
-					$counts = self::run_seed( $seed, $runtime );
-					self::clear_pending_seed( $root, $build );
-				}
-			} else {
-				self::clear_pending_seed( $root, $build );
-			}
 			$result = array(
 				'migrations' => $migrations,
-				'seed'       => $counts,
+				'seed'       => self::seed( $root, $build, $defer_seed ),
 			);
+			if ( empty( $result['seed']['deferred'] ) ) {
+				self::clear_pending_seed( $root, $build );
+			}
 			Store::writeJson(
 				$root,
 				'ready/' . $build . '.json',
@@ -635,6 +614,44 @@ if ( ! class_exists( Store::class, false ) ) {
 			);
 			@unlink( $progress_path );
 			return $result;
+		}
+
+		/** Whether this request loaded `$build` from `$root`. */
+		private static function is_loaded( string $root, string $build ): bool {
+			return null !== self::$loaded && self::$loaded['root'] === $root && self::$loaded['build'] === $build;
+		}
+
+		private static function require_mounted(): void {
+			if ( ! class_exists( \SpacePress\Wp\Runtime::class, false ) || ! \SpacePress\Wp\Runtime::managed() || \SpacePress\Wp\Runtime::plugin() === null ) {
+				throw new \RuntimeException( 'The SpacePress build did not mount; WordPress must reach plugins_loaded first' );
+			}
+		}
+
+		/** The loaded build's seed directory. */
+		private static function seed_dir( string $root ): string {
+			return $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
+		}
+
+		/**
+		 * Seed the loaded build's content: queued to Action Scheduler when `$defer` and it is available,
+		 * else inline. The caller clears the pending record when the seed is no longer deferred.
+		 */
+		private static function seed( string $root, string $build, bool $defer ): ?array {
+			$seed = self::seed_dir( $root );
+			if ( ! is_dir( $seed ) ) {
+				return null;
+			}
+			$runtime = (string) self::$loaded['manifest']['runtime'];
+			if ( $defer && self::can_defer_seed() ) {
+				return self::queue_deferred_seed( $root, $build, $runtime, $seed );
+			}
+
+			return self::run_seed( $seed, $runtime );
+		}
+
+		/** Whether the deferred seed with these arguments is already waiting in Action Scheduler. */
+		private static function seed_scheduled( array $args ): bool {
+			return function_exists( 'as_has_scheduled_action' ) && as_has_scheduled_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' );
 		}
 
 		private static function can_defer_seed(): bool {
@@ -700,16 +717,13 @@ if ( ! class_exists( Store::class, false ) ) {
 				'runtime' => $runtime,
 			);
 			update_option( self::PENDING_SEED_OPTION, $entries, true );
-			if ( function_exists( 'as_has_scheduled_action' ) && as_has_scheduled_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' ) ) {
+			if ( self::seed_scheduled( $args ) ) {
 				return array( 'deferred' => true );
 			}
 			$action_id = as_enqueue_async_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' );
 			if ( 0 === $action_id ) {
 				// Fall back to inline seeding if Action Scheduler refused to enqueue.
-				$counts = self::run_seed( $seed, $runtime );
-				self::clear_pending_seed( $root, $build );
-
-				return $counts;
+				return self::run_seed( $seed, $runtime );
 			}
 
 			return array(
@@ -748,7 +762,7 @@ if ( ! class_exists( Store::class, false ) ) {
 				return;
 			}
 			$args = array( $entry['root'], $entry['build'], $entry['runtime'] );
-			if ( ! function_exists( 'as_has_scheduled_action' ) || ! as_has_scheduled_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' ) ) {
+			if ( ! self::seed_scheduled( $args ) ) {
 				as_enqueue_async_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' );
 			}
 		}
@@ -780,8 +794,7 @@ if ( ! class_exists( Store::class, false ) ) {
 		 */
 		public static function runDeferredSeed( string $root, string $build, string $runtime ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name style.
 			$root = rtrim( $root, '/' );
-			if ( null === self::$loaded || self::$loaded['root'] !== $root || self::$loaded['build'] !== $build
-				|| ! class_exists( \SpacePress\Wp\Runtime::class, false ) || \SpacePress\Wp\Runtime::plugin() === null ) {
+			if ( ! self::is_loaded( $root, $build ) || ! class_exists( \SpacePress\Wp\Runtime::class, false ) || \SpacePress\Wp\Runtime::plugin() === null ) {
 				// Another worker may still have the previous build loaded before/during cutover.
 				// Only reschedule promptly when this build is actually live; if another build is live,
 				// leave this build's pending record intact so rollback resumes it via ensureDeferredSeed().
@@ -791,26 +804,23 @@ if ( ! class_exists( Store::class, false ) ) {
 				$live = get_option( 'sp_live_build' );
 				if ( isset( $entries[ $key ] ) && $live === $build && function_exists( 'as_schedule_single_action' ) ) {
 					$args = array( $root, $build, $runtime );
-					if ( ! function_exists( 'as_has_scheduled_action' ) || ! as_has_scheduled_action( self::DEFERRED_SEED_HOOK, $args, 'spacepress' ) ) {
+					if ( ! self::seed_scheduled( $args ) ) {
 						as_schedule_single_action( time() + 5, self::DEFERRED_SEED_HOOK, $args, 'spacepress' );
 					}
 				}
 
 				return null;
 			}
-			$seed = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
+			$seed = self::seed_dir( $root );
 
 			$execute = static function () use ( $root, $build, $runtime, $seed ): ?array {
 				wp_cache_delete( 'sp_live_build', 'options' );
 				wp_cache_delete( 'alloptions', 'options' );
-				$live = class_exists( \SpacePressPlugin\Site::class, false )
-					? \SpacePressPlugin\Site::live()
-					: get_option( 'sp_live_build' );
-				if ( is_string( $live ) && Store::validId( $live ) && $live !== $build ) {
-					// Another build became live before we acquired the lock; leave this build's pending work intact.
-					return null;
-				}
-				if ( class_exists( \SpacePressPlugin\Site::class, false ) && $live !== $build ) {
+				$site = class_exists( \SpacePressPlugin\Site::class, false );
+				$live = $site ? \SpacePressPlugin\Site::live() : get_option( 'sp_live_build' );
+				// Another build became live before we acquired the lock; leave this build's pending work intact.
+				// Under the plugin a site with no live build has nothing to seed either.
+				if ( $site ? $live !== $build : ( is_string( $live ) && Store::validId( $live ) && $live !== $build ) ) {
 					return null;
 				}
 				if ( ! is_dir( $seed ) ) {
@@ -821,38 +831,25 @@ if ( ! class_exists( Store::class, false ) ) {
 				try {
 					$counts = self::run_seed( $seed, $runtime );
 				} catch ( \SpacePress\Sync\SeedRefused $refused ) {
-					if ( class_exists( \SpacePressPlugin\Site::class, false ) && method_exists( \SpacePressPlugin\Site::class, 'assertLease' ) ) {
-						\SpacePressPlugin\Site::assertLease( 'deploy' );
-					}
-					Store::locked(
+					self::commit_receipt(
 						$root,
-						static function () use ( $root, $build, $refused ): void {
-							$receipt = Store::receipt( $root, $build );
-							if ( is_array( $receipt ) ) {
-								$receipt['seed']      = array( 'refused' => \SpacePress\App::problem( $refused ) );
-								$receipt['refusedAt'] = gmdate( 'c' );
-								Store::writeJson( $root, 'ready/' . $build . '.json', $receipt );
-							}
-						}
+						$build,
+						array(
+							'seed'      => array( 'refused' => \SpacePress\App::problem( $refused ) ),
+							'refusedAt' => gmdate( 'c' ),
+						)
 					);
 					self::clear_pending_seed( $root, $build );
 
 					throw $refused;
 				}
-				if ( class_exists( \SpacePressPlugin\Site::class, false ) && method_exists( \SpacePressPlugin\Site::class, 'assertLease' ) ) {
-					\SpacePressPlugin\Site::assertLease( 'deploy' );
-				}
-				// Hold the store flock across receipt read/write so GC cannot sweep `.tmp` before rename.
-				Store::locked(
+				self::commit_receipt(
 					$root,
-					static function () use ( $root, $build, $counts ): void {
-						$receipt = Store::receipt( $root, $build );
-						if ( is_array( $receipt ) ) {
-							$receipt['seed']     = $counts;
-							$receipt['seededAt'] = gmdate( 'c' );
-							Store::writeJson( $root, 'ready/' . $build . '.json', $receipt );
-						}
-					}
+					$build,
+					array(
+						'seed'     => $counts,
+						'seededAt' => gmdate( 'c' ),
+					)
 				);
 				self::clear_pending_seed( $root, $build );
 
@@ -870,6 +867,25 @@ if ( ! class_exists( Store::class, false ) ) {
 		}
 
 		/**
+		 * Merge `$fields` into the build's receipt, still holding the deploy lease when the plugin hosts
+		 * this build. The store flock is held across the read and write so GC cannot sweep `.tmp` before rename.
+		 */
+		private static function commit_receipt( string $root, string $build, array $fields ): void {
+			if ( class_exists( \SpacePressPlugin\Site::class, false ) && method_exists( \SpacePressPlugin\Site::class, 'assertLease' ) ) {
+				\SpacePressPlugin\Site::assertLease( 'deploy' );
+			}
+			Store::locked(
+				$root,
+				static function () use ( $root, $build, $fields ): void {
+					$receipt = Store::receipt( $root, $build );
+					if ( is_array( $receipt ) ) {
+						Store::writeJson( $root, 'ready/' . $build . '.json', array_merge( $receipt, $fields ) );
+					}
+				}
+			);
+		}
+
+		/**
 		 * What {@see initialize()} would run for the loaded build on this site, computed without
 		 * writing anything ({@see \SpacePress\Wp\Runtime::inspect()}). `$drops` are the `--drop` confirmations
 		 * the schema check would take.
@@ -878,18 +894,15 @@ if ( ! class_exists( Store::class, false ) ) {
 		 */
 		public static function inspect( string $root, string $build, array $drops = array() ): array {
 			$root = rtrim( $root, '/' );
-			if ( null === self::$loaded || self::$loaded['root'] !== $root || self::$loaded['build'] !== $build ) {
+			if ( ! self::is_loaded( $root, $build ) ) {
 				throw new \LogicException( 'Load this SpacePress build before inspecting it' );
 			}
-			if ( ! class_exists( \SpacePress\Wp\Runtime::class, false ) || ! \SpacePress\Wp\Runtime::managed() || \SpacePress\Wp\Runtime::plugin() === null ) {
-				throw new \RuntimeException( 'The SpacePress build did not mount; WordPress must reach plugins_loaded first' );
-			}
-			$seed = $root . '/app/' . self::$loaded['manifest']['app'] . '/seed';
+			self::require_mounted();
 
 			return array(
 				'build'    => $build,
 				'manifest' => self::$loaded['manifest'],
-				'seed'     => is_dir( $seed ),
+				'seed'     => is_dir( self::seed_dir( $root ) ),
 			) + \SpacePress\Wp\Runtime::inspect( $drops );
 		}
 

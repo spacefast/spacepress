@@ -174,16 +174,48 @@ final class Files {
 	/** Maximum file size read into memory by trusted server handlers (`readText` / `readBase64`). */
 	public const MAX_READ_BYTES = 16_777_216;
 
+	/**
+	 * The multipart `file` field of an upload route, checked: its temporary path and its name.
+	 *
+	 * @param array<string, mixed> $files the request's `$_FILES`
+	 * @return array{string, string}
+	 */
+	public static function uploaded( array $files ): array {
+		$file = self::upload_field( $files );
+		$err  = (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE );
+		if ( UPLOAD_ERR_OK !== $err ) {
+			throw HttpError::invalidInput( 'The upload failed (error ' . $err . ')', '/file' );
+		}
+
+		return array( (string) $file['tmp_name'], (string) ( $file['name'] ?? 'file' ) );
+	}
+
+	/**
+	 * The multipart `file` field as PHP received it: one file, not over the server's size limits.
+	 * Other upload errors are left to the caller.
+	 *
+	 * @param array<string, mixed> $files the request's `$_FILES`
+	 */
+	public static function upload_field( array $files ): array {
+		$file = $files['file'] ?? null;
+		if ( ! is_array( $file ) || is_array( $file['error'] ?? null ) ) {
+			throw HttpError::invalidInput( 'Send the file as multipart/form-data field "file"', '/file' );
+		}
+		$err = (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE );
+		if ( UPLOAD_ERR_INI_SIZE === $err || UPLOAD_ERR_FORM_SIZE === $err ) {
+			throw new HttpError( 413, 'payload_too_large', 'The upload is larger than this server accepts' );
+		}
+
+		return $file;
+	}
+
 	/** Trusted server metadata read (+ signed url) as a JsObject, or null when missing / wrong bucket. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function getOrNull( string $name, int $id ): ?\SpacePress\JsObject {
 		self::bucket( $name );
-		$row = self::storage()->getMany( array( $id ) )[ $id ] ?? null;
-		if ( null === $row || $row['bucket'] !== $name ) {
-			return null;
-		}
+		$row = self::row( $name, $id );
 
-		return new \SpacePress\JsObject( self::present( $row ) );
+		return null === $row ? null : new \SpacePress\JsObject( self::present( $row ) );
 	}
 
 	/** Trusted server read of raw file bytes from the configured local or S3 storage backend. */
@@ -230,20 +262,20 @@ final class Files {
 		$bucket = self::bucket( $name );
 		$row    = self::find( $name, $id );
 		self::require( $bucket, $name, 'delete', $viewer, $row );
-		$db = db();
-		foreach ( $db->schema()->collections() as $c => $spec ) {
-			foreach ( $spec['columns'] as $col => $def ) {
-				if ( 'file' === $def['type'] && ( $def['bucket'] ?? null ) === $name ) {
-					$db->update( (string) $c, array( $col => null ), array( $col => $id ) );
-				}
+		$db      = db();
+		$holders = array();
+		foreach ( $db->schema()->collections() as $c => $_ ) {
+			foreach ( array_keys( self::file_columns( (string) $c ), $name, true ) as $col ) {
+				$holders[] = array( (string) $c, $col );
 			}
 		}
+		foreach ( $holders as [$c, $col] ) {
+			$db->update( $c, array( $col => null ), array( $col => $id ) );
+		}
 		// Only once every column is nulled: a hook on a later update may have put an id back.
-		foreach ( $db->schema()->collections() as $c => $spec ) {
-			foreach ( $spec['columns'] as $col => $def ) {
-				if ( 'file' === $def['type'] && ( $def['bucket'] ?? null ) === $name && $db->findFirst( (string) $c, array( 'where' => array( $col => $id ) ) ) !== null ) {
-					throw new HttpError( 409, 'reference_violation', "Rows in $c still reference file $id", HttpError::seg( (string) $col ) );
-				}
+		foreach ( $holders as [$c, $col] ) {
+			if ( $db->findFirst( $c, array( 'where' => array( $col => $id ) ) ) !== null ) {
+				throw new HttpError( 409, 'reference_violation', "Rows in $c still reference file $id", HttpError::seg( (string) $col ) );
 			}
 		}
 		self::refuse_nested( $name, $id );
@@ -288,18 +320,20 @@ final class Files {
 	}
 
 	private static function find( string $name, int $id ): array {
-		$row = self::storage()->getMany( array( $id ) )[ $id ] ?? null;
-		if ( null === $row || $row['bucket'] !== $name ) {
-			throw HttpError::notFound( "No file $id in $name" );
-		}
+		return self::row( $name, $id ) ?? throw HttpError::notFound( "No file $id in $name" );
+	}
 
-		return $row;
+	/** File $id, when it is in bucket $name. */
+	private static function row( string $name, int $id ): ?array {
+		$row = self::storage()->getMany( array( $id ) )[ $id ] ?? null;
+
+		return null === $row || $row['bucket'] !== $name ? null : $row;
 	}
 
 	/** The public row: no storage path, a signed url valid for TTL seconds. */
 	public static function present( array $row ): array {
 		$exp   = intdiv( Js::now(), 1000 ) + self::TTL;
-		$route = "/files/{$row['bucket']}/{$row['id']}/download";
+		$url   = self::storage()->apiUrl( "/files/{$row['bucket']}/{$row['id']}/download" );
 		$query = http_build_query(
 			array(
 				'exp' => $exp,
@@ -316,7 +350,7 @@ final class Files {
 			'sha256'    => $row['sha256'],
 			'ownerId'   => $row['ownerId'],
 			'createdAt' => $row['createdAt'],
-			'url'       => self::storage()->apiUrl( $route ) . ( str_contains( self::storage()->apiUrl( $route ), '?' ) ? '&' : '?' ) . $query,
+			'url'       => $url . ( str_contains( $url, '?' ) ? '&' : '?' ) . $query,
 		);
 	}
 
@@ -375,7 +409,7 @@ final class Files {
 	}
 
 	private static function safe_integer( mixed $value ): bool {
-		return ( is_int( $value ) || ( is_float( $value ) && floor( $value ) === $value ) ) && $value >= 0 && $value <= 9007199254740991;
+		return Js::isInteger( $value ) && $value >= 0 && $value <= 9007199254740991;
 	}
 
 	/** Stream a file for a valid signature: no session, no access rule; the signature is the grant. */

@@ -87,7 +87,7 @@ final class Module {
 					array(
 						'search' => $q,
 						'limit'  => $limit,
-					) + self::every_locale( $kind ),
+					) + Index::everyLocale( $kind ),
 					$viewer
 				);
 			} catch ( HttpError $e ) {
@@ -111,9 +111,5 @@ final class Module {
 				'results' => $results,
 			),
 		);
-	}
-
-	private static function every_locale( string $kind ): array {
-		return \SpacePress\Locale\Module::localized( $kind ) ? array( 'locale' => '*' ) : array();
 	}
 }

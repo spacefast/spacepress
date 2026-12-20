@@ -186,25 +186,26 @@ final class Assets {
 				continue;
 			}
 			if ( $limit > 0 && null !== $inline_map && isset( $inline_map[ $file ] ) && strlen( (string) $inline_map[ $file ] ) <= $limit ) {
-				$css = self::resolve_inline_urls( (string) $inline_map[ $file ] );
-				wp_register_style( $handle, false, array(), null );
-				wp_enqueue_style( $handle );
-				wp_add_inline_style( $handle, $css );
+				self::inline_style( $handle, (string) $inline_map[ $file ] );
 				continue;
 			}
 			$disk = null !== $plugin ? $plugin->dir . '/' . self::DIR . $file : null;
 			if ( $limit > 0 && null !== $disk && is_file( $disk ) && ( $size = @filesize( $disk ) ) !== false && $size <= $limit ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 				$css = (string) @file_get_contents( $disk );
 				if ( stripos( $css, '@import' ) === false ) {
-					$css = self::resolve_inline_urls( $css );
-					wp_register_style( $handle, false, array(), null );
-					wp_enqueue_style( $handle );
-					wp_add_inline_style( $handle, $css );
+					self::inline_style( $handle, $css );
 					continue;
 				}
 			}
 			wp_enqueue_style( $handle, self::url( $file ), array(), null );
 		}
+	}
+
+	/** A stylesheet printed inline under $handle, its relative URLs resolved. */
+	private static function inline_style( string $handle, string $css ): void {
+		wp_register_style( $handle, false, array(), null );
+		wp_enqueue_style( $handle );
+		wp_add_inline_style( $handle, self::resolve_inline_urls( $css ) );
 	}
 
 	/** Rewrite sibling `url(./<file>)` references inside inlined CSS to full `wp-content/` asset URLs. */

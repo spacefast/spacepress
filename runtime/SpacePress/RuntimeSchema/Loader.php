@@ -297,16 +297,7 @@ final class Loader {
 				if ( null !== $kind ) {
 					// The kind with its built-in fields (a collection's title and body), then its own
 					// fields under the same rules as fields added to any kind.
-					$sysCols                  = array( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-						'status'       => 1,
-						'publishedAt'  => 1,
-						'author'       => 1,
-						'createdAt'    => 1,
-						'updatedAt'    => 1,
-						'deletedAt'    => 1,
-						'deletedBy'    => 1,
-						'deletedGroup' => 1,
-					);
+					$sysCols                  = Kinds::SYSTEM_COLUMNS; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					$own                      = 'globals' === $section ? array() : array_intersect_key(
 						$kind['columns'],
 						array(
@@ -405,7 +396,7 @@ final class Loader {
 	 * @param bool $ownKind the fields came with a kind the site added: a required field is fine there
 	 */
 	private static function add_fields( array $raw, bool $global, string $kind, array $fields, bool $ownKind ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.globalFound, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP parameter name. Preserve the existing PHP variable name.
-		[$section, $inner] = $global ? array( 'globals', 'fields' ) : array( 'collections', 'columns' );
+		[$section, $inner] = Changes::section( $global );
 		$keysOf            = static function ( array $raw ) use ( $global, $kind ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$keys = array();
 			foreach ( $global ? $raw['globals'] : array( $kind => $raw['collections'][ $kind ] ) as $name => $spec ) {

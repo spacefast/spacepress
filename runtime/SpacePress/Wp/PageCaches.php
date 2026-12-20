@@ -158,7 +158,7 @@ final class PageCaches {
 	}
 
 	/** `https://example.com` (with its port): what a root-relative path is joined to. */
-	private static function origin(): string {
+	public static function origin(): string {
 		$home = (array) wp_parse_url( home_url( '/' ) );
 		$port = isset( $home['port'] ) ? ':' . $home['port'] : '';
 

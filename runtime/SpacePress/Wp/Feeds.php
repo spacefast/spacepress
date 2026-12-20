@@ -65,6 +65,9 @@ final class Feeds {
 	/** @var array<int, array{0: ?array<string, mixed>, 1: array<string, mixed>, 2: list<string>}> terms as a signed-out visitor reads them, by term id, with what that read depended on */
 	private array $terms = array();
 
+	/** @var array<string, array<string, string>> {@see term_fields()} by kind (the schema is readonly) */
+	private array $term_fields = array();
+
 	/** @var ?array{0: array<string, array{ids: list<int|string>, listed: bool}>, 1: list<string>} what the feed being served read, recorded once it is known to answer ({@see validate()}) */
 	private ?array $read = null;
 
@@ -410,10 +413,8 @@ final class Feeds {
 			return $vars;
 		}
 		$this->feed = true;
-		// The rest of this request is a signed-out visitor's, as a sitemap's is (Sitemap::anonymous).
-		wp_set_current_user( 0 );
-		add_filter( 'determine_current_user', static fn (): int => 0, PHP_INT_MAX );
-		unset( $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] );
+		// The rest of this request is a signed-out visitor's, as a sitemap's is.
+		Sitemap::anonymous();
 		// Core's validator is not this feed's ({@see headers()}): it never sees the request's. A feed
 		// a plugin registered keeps the request's, and core's answer to it.
 		if ( self::core( $feed ) ) {
@@ -485,8 +486,7 @@ final class Feeds {
 		$path = (string) ( wp_parse_url( $uri, PHP_URL_PATH ) ?? '/' );
 		if ( $wp instanceof \WP && '' !== (string) $wp->matched_rule && '' !== trim( (string) $wp->request, '/' ) && user_trailingslashit( $path, 'feed' ) !== $path ) {
 			$query = (string) ( wp_parse_url( $uri, PHP_URL_QUERY ) ?? '' );
-			$home  = wp_parse_url( home_url() );
-			wp_safe_redirect( ( $home['scheme'] ?? 'http' ) . '://' . ( $home['host'] ?? '' ) . ( isset( $home['port'] ) ? ':' . $home['port'] : '' ) . user_trailingslashit( $path, 'feed' ) . ( '' !== $query ? '?' . $query : '' ), 301 );
+			wp_safe_redirect( PageCaches::origin() . user_trailingslashit( $path, 'feed' ) . ( '' !== $query ? '?' . $query : '' ), 301 );
 			exit;
 		}
 		if ( $this->guarded ) {
@@ -724,7 +724,12 @@ final class Feeds {
 			$owner    = is_string( $taxonomy ) ? CoreAccess::taxonomyKind( $taxonomy ) : null;
 			$term     = null !== $owner && is_string( $slug ) ? get_term_by( 'slug', $slug, $taxonomy ) : null;
 
-			return $term instanceof \WP_Term && array() !== $this->attached( $owner ) ? array( $this->attached( $owner ), $owner, $term ) : null;
+			if ( ! $term instanceof \WP_Term ) {
+				return null;
+			}
+			$attached = $this->attached( $owner );
+
+			return array() !== $attached ? array( $attached, $owner, $term ) : null;
 		}
 		if ( $query->is_archive() || $query->is_search() ) {
 			return null;
@@ -843,21 +848,17 @@ final class Feeds {
 			}
 			$pk     = (string) ( $spec['primaryKey'] ?? 'id' );
 			$locale = \SpacePress\Locale\Module::localized( $name ) ? array( 'locale' => '*' ) : array();
-			try {
-				$found = db()->findMany(
+			$found  = self::readable(
+				static fn (): array => db()->findMany(
 					$name,
 					array(
 						'where' => array( $pk => array( 'in' => $wanted ) ),
 						'limit' => count( $wanted ),
 					) + $locale,
 					$viewer
-				);
-			} catch ( \SpacePress\HttpError $e ) {
-				if ( ! in_array( $e->status, array( 401, 403 ), true ) ) {
-					throw $e;
-				}
-				$found = array();
-			}
+				),
+				array()
+			);
 			foreach ( $found as $row ) {
 				$this->items[ (int) $row[ $pk ] ] = array(
 					'kind' => $name,
@@ -869,6 +870,19 @@ final class Feeds {
 		$this->names = $this->term_names( $viewer );
 
 		return array_values( array_filter( $posts, fn ( mixed $post ): bool => ! $post instanceof \WP_Post || null === CoreAccess::collection( $post->post_type ) || isset( $this->items[ $post->ID ] ) ) );
+	}
+
+	/** $read's result, or $refused when the read rule refuses the reader (401/403). */
+	private static function readable( callable $read, mixed $refused ): mixed {
+		try {
+			return $read();
+		} catch ( \SpacePress\HttpError $e ) {
+			if ( ! in_array( $e->status, array( 401, 403 ), true ) ) {
+				throw $e;
+			}
+
+			return $refused;
+		}
 	}
 
 	/** Whether a kind's items show in a term's feed: it has a feed, and public pages for its items. */
@@ -888,15 +902,17 @@ final class Feeds {
 	 */
 	private function term_row( string $owner, \WP_Term $term ): ?array {
 		if ( ! array_key_exists( $term->term_id, $this->terms ) ) {
-			$pk = (string) ( $this->plugin->schema->collection( $owner )['primaryKey'] ?? 'id' );
-			try {
-				$row = \SpacePress\Render\Reads::during( static fn (): ?array => db()->findFirst( $owner, array( 'where' => array( $pk => $term->term_id ) ), new \SpacePress\Viewer( null ) ), $reads, $also );
-			} catch ( \SpacePress\HttpError $e ) {
-				if ( ! in_array( $e->status, array( 401, 403 ), true ) ) {
-					throw $e;
-				}
-				$row = null;
-			}
+			$pk    = (string) ( $this->plugin->schema->collection( $owner )['primaryKey'] ?? 'id' );
+			$reads = null;
+			$also  = null;
+
+			$row = self::readable(
+				static function () use ( $owner, $pk, $term, &$reads, &$also ): ?array {
+					return \SpacePress\Render\Reads::during( static fn (): ?array => db()->findFirst( $owner, array( 'where' => array( $pk => $term->term_id ) ), new \SpacePress\Viewer( null ) ), $reads, $also );
+				},
+				null
+			);
+
 			$this->terms[ $term->term_id ] = array( $row, $reads ?? array(), $also ?? array() );
 		}
 		[$row, $reads, $also] = $this->terms[ $term->term_id ];
@@ -926,8 +942,9 @@ final class Feeds {
 			$and[] = $where;
 		}
 		$locale = \SpacePress\Locale\Module::localized( $name ) ? array( 'locale' => '*' ) : array();
-		try {
-			$rows = db()->findMany(
+		// A kind the visitor may not read has an empty feed.
+		$rows = self::readable(
+			static fn (): array => db()->findMany(
 				$name,
 				array(
 					'orderBy' => array(
@@ -937,13 +954,9 @@ final class Feeds {
 					'limit'   => $size,
 				) + ( array() === $and ? array() : array( 'where' => array( 'AND' => $and ) ) ) + $locale,
 				$viewer
-			);
-		} catch ( \SpacePress\HttpError $e ) {
-			if ( in_array( $e->status, array( 401, 403 ), true ) ) {
-				return array(); // a kind the visitor may not read has an empty feed
-			}
-			throw $e;
-		}
+			),
+			array()
+		);
 		$out = array();
 		foreach ( $rows as $row ) {
 			$at    = is_string( $row[ $clock ] ?? null ) ? self::moment( $row[ $clock ] ) : null;
@@ -1001,6 +1014,9 @@ final class Feeds {
 
 	/** @return array<string, string> a kind's terms fields: field => taxonomy kind */
 	private function term_fields( string $kind ): array {
+		if ( isset( $this->term_fields[ $kind ] ) ) {
+			return $this->term_fields[ $kind ];
+		}
 		$out = array();
 		foreach ( $this->plugin->schema->collection( $kind )['columns'] as $field => $column ) {
 			$to = $column['references'] ?? array();
@@ -1008,6 +1024,8 @@ final class Feeds {
 				$out[ (string) $field ] = (string) $to['collection'];
 			}
 		}
+
+		$this->term_fields[ $kind ] = $out;
 
 		return $out;
 	}

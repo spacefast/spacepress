@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SpacePress\Locale;
 
+use SpacePress\Extensions;
 use SpacePress\HttpError;
 use SpacePress\Js;
 use SpacePress\Schema;
@@ -70,7 +71,7 @@ final class GroupSync {
 		$of             = $provided['translationOf'] ?? null;
 		if ( null === $of ) {
 			if ( ! Module::polylang( $collection ) ) {
-				$data['translationGroup'] = self::uuid();
+				$data['translationGroup'] = \SpacePress\Crypto::randomUUID();
 			}
 
 			return;
@@ -111,27 +112,18 @@ final class GroupSync {
 		if ( array() === self::$joining ) {
 			// Entries live for one transaction: a create that replays a receipt never persists, so
 			// its entry must not survive to match a later create.
-			db()->store()->afterCommit(
-				static function (): void {
-					self::$joining = array();
-				}
-			);
-			$store    = db()->store();
-			$rollback = $store instanceof \SpacePress\Wp\CompositeStore ? array( $store->db, 'onRollback' ) : ( method_exists( $store, 'onRollback' ) ? array( $store, 'onRollback' ) : null );
-			if ( null !== $rollback ) {
-				$rollback(
-					static function (): void {
-						self::$joining = array();
-					}
-				);
-			}
+			$forget = static function (): void {
+				self::$joining = array();
+			};
+			db()->store()->afterCommit( $forget );
+			Extensions::onRollback( $forget );
 		}
 		self::$joining[] = array( $collection, $data['locale'], $source[ $pk ], $supplied );
 		if ( Module::polylang( $collection ) ) {
 			$data['translations'] = Module::members( $source, $pk ); // the group WpPostStore::insert joins
 		} else {
 			if ( null === $source['translationGroup'] ) { // a row from before the collection was localized
-				$source['translationGroup'] = self::uuid();
+				$source['translationGroup'] = \SpacePress\Crypto::randomUUID();
 				db()->store()->update( $collection, $source[ $pk ], array( 'translationGroup' => $source['translationGroup'] ) );
 			}
 			$data['translationGroup'] = $source['translationGroup'];
@@ -247,7 +239,7 @@ final class GroupSync {
 			if ( null !== $current && ! Module::same( $row[ $col ], $current[ $col ] ) ) {
 				throw in_array( $col, $supplied, true )
 					? self::synced( $col )
-					: new HttpError( 409, 'conflict', 'The translation group changed while this request ran; retry it' );
+					: Lock::conflict();
 			}
 		}
 	}
@@ -284,8 +276,9 @@ final class GroupSync {
 			)
 		);
 		foreach ( Module::synced( $spec ) as $col ) {
+			$first = Js::jsonStringify( $members[0][ $col ] );
 			foreach ( $members as $member ) {
-				if ( ! Module::same( $member[ $col ], $members[0][ $col ] ) ) {
+				if ( Js::jsonStringify( $member[ $col ] ) !== $first ) { // Module::same, with the first member's side encoded once
 					throw new HttpError( 409, 'conflict', "A hook changed $col on one translation; synced columns must stay equal across the group", HttpError::seg( $col ) );
 				}
 			}
@@ -304,12 +297,7 @@ final class GroupSync {
 		$source = $rows[0];
 		$synced = Module::synced( $spec );
 		foreach ( array_slice( $rows, 1 ) as $row ) {
-			$patch = array();
-			foreach ( $synced as $col ) {
-				if ( ! Module::same( $row[ $col ], $source[ $col ] ) ) {
-					$patch[ $col ] = $source[ $col ];
-				}
-			}
+			$patch = self::patch( $synced, $row, $source );
 			if ( array() !== $patch ) {
 				self::quietly( self::key( $collection, $row, $pk ), static fn () => db()->update( $collection, $patch, array( $pk => $row[ $pk ] ) ) );
 			}
@@ -333,16 +321,27 @@ final class GroupSync {
 			) ) === null ) {
 			return;
 		}
-		$patch = array();
-		foreach ( Module::synced( $spec ) as $col ) {
-			if ( ! Module::same( $row[ $col ], $source[ $col ] ) ) {
-				$patch[ $col ] = $source[ $col ];
-			}
-		}
+		$patch = self::patch( Module::synced( $spec ), $row, $source );
 		if ( array() !== $patch ) {
 			self::quietly( self::key( $collection, $row, $pk ), static fn () => db()->update( $collection, $patch, array( $pk => $row[ $pk ] ) ) );
 			self::agrees( $collection, $row[ $pk ] ); // the adopting row's hooks may have rewritten what it adopted
 		}
+	}
+
+	/**
+	 * The synced values of $source that $row doesn't hold yet.
+	 *
+	 * @param list<string> $synced
+	 */
+	private static function patch( array $synced, array $row, array $source ): array {
+		$patch = array();
+		foreach ( $synced as $col ) {
+			if ( ! Module::same( $row[ $col ], $source[ $col ] ) ) {
+				$patch[ $col ] = $source[ $col ];
+			}
+		}
+
+		return $patch;
 	}
 
 	/** A translation group's identity while its members don't change: its oldest member. */
@@ -363,13 +362,5 @@ final class GroupSync {
 				unset( self::$active[ $group ] );
 			}
 		}
-	}
-
-	private static function uuid(): string {
-		$b    = random_bytes( 16 );
-		$b[6] = chr( ( ord( $b[6] ) & 0x0f ) | 0x40 );
-		$b[8] = chr( ( ord( $b[8] ) & 0x3f ) | 0x80 );
-
-		return vsprintf( '%s%s-%s-%s-%s-%s%s%s', str_split( bin2hex( $b ), 4 ) );
 	}
 }

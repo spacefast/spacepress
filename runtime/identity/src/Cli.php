@@ -22,15 +22,10 @@ final class Cli {
 
 			return 0;
 		} catch ( \Throwable $e ) {
-			$error = $e instanceof Failure
-				? array(
-					'code'   => $e->kind,
-					'detail' => $e->getMessage(),
-				)
-				: array(
-					'code'   => 'internal',
-					'detail' => $e->getMessage(),
-				);
+			$error = array(
+				'code'   => $e instanceof Failure ? $e->kind : 'internal',
+				'detail' => $e->getMessage(),
+			);
 			\WP_CLI::line( (string) wp_json_encode( array( 'error' => $error ), JSON_UNESCAPED_SLASHES ) );
 
 			return 1;

@@ -8,8 +8,8 @@ use function SpacePress\db;
 
 /**
  * Raw SQL on the jobs system tables, on the active store's connection (so it shares the request
- * transaction). Statements are written with "double-quoted" identifiers and `{jobs}` and
- * `{receipts}` placeholders, rendered with backticks and the WordPress table prefix.
+ * transaction). Statements are written in MySQL with "double-quoted" identifiers and `{jobs}`,
+ * `{receipts}` and `{actions}` placeholders, rendered with backticks and the WordPress table prefix.
  */
 final class Storage {
 
@@ -17,9 +17,16 @@ final class Storage {
 
 	/** @param list<int|float|string|null> $params @return list<array<string, mixed>> */
 	public static function run( string $sql, array $params = array() ): array {
+		$db = self::connection();
+
+		return $db->run( self::sql( $sql, $db->prefix() ), $params );
+	}
+
+	/** The active store's WordPress connection: the jobs tables live only there. */
+	public static function connection(): \SpacePress\Wp\Connection {
 		$store = db()->store();
 		if ( $store instanceof \SpacePress\Wp\CompositeStore ) {
-			return $store->db->run( self::sql( $sql, $store->db->prefix() ), $params );
+			return $store->db;
 		}
 
 		throw new \LogicException( 'SpacePress jobs need the WordPress store' );
@@ -30,39 +37,18 @@ final class Storage {
 		return new \SpacePress\Wp\Bytes( $value );
 	}
 
-	public static function forUpdate(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		return ' FOR UPDATE';
-	}
-
-	/** A shared locking read: sees the latest commit without asking for an exclusive lock. */
-	public static function forShare(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		return ' LOCK IN SHARE MODE';
-	}
-
 	/** Rows changed by the previous statement on this connection (0 for an ignored insert). */
 	public static function changes(): int {
-		$store = db()->store();
-		if ( $store instanceof \SpacePress\Wp\CompositeStore ) {
-			return $store->db->changes();
-		}
-
-		throw new \LogicException( 'SpacePress jobs need the WordPress store' );
+		return self::connection()->changes();
 	}
 
-	/** `UPDATE IGNORE`: a unique conflict leaves the row unchanged instead of failing. */
-	public static function updateIgnore(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		return 'UPDATE IGNORE';
-	}
-
-	public static function insertIgnore(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		return 'INSERT IGNORE';
-	}
-
-	/** The statement with `{jobs}`/`{receipts}` and "double-quoted" identifiers made MySQL's. */
+	/** The statement with `{jobs}`/`{receipts}`/`{actions}` and "double-quoted" identifiers made MySQL's. */
 	public static function sql( string $sql, string $prefix ): string {
 		foreach ( self::TABLES as $t ) {
 			$sql = str_replace( '{' . $t . '}', "\"{$prefix}sp__$t\"", $sql );
 		}
+		// Action Scheduler's actions table, for the jobs that have no delivery (Runner::orphan()).
+		$sql = str_replace( '{actions}', "\"{$prefix}actionscheduler_actions\"", $sql );
 
 		return str_replace( '"', '`', $sql );
 	}

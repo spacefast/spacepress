@@ -95,6 +95,11 @@ final class Nav {
 		return self::$items[ $key ] = $out; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 	}
 
+	/** The current item's id as nav() and pager() receive it from compiled code. */
+	private static function current_id( mixed $current ): ?int {
+		return is_int( $current ) ? $current : ( is_float( $current ) ? (int) $current : null );
+	}
+
 	/** @return array<int, list<array>> parent id (0 for the top) => children, sorted */
 	private static function by_parent( array $items ): array {
 		$ids = array_flip( array_column( $items, 'id' ) );
@@ -111,7 +116,7 @@ final class Nav {
 
 	/** `nav(kind, current?)`: the tree, `$depth` levels deep, marking the current item and its ancestors. */
 	public static function tree( string $kind, mixed $current, int $depth ): JsArray {
-		$current  = is_int( $current ) ? $current : ( is_float( $current ) ? (int) $current : null );
+		$current  = self::current_id( $current );
 		$children = self::by_parent( self::items( $kind ) );
 		$build    = static function ( int $parent, int $depth ) use ( &$build, $children, $current ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.parentFound -- Preserve the existing PHP parameter name.
 			$out = array();
@@ -138,7 +143,7 @@ final class Nav {
 
 	/** `pager(kind, current)`: the items before and after the current one, reading the tree top to bottom. */
 	public static function pager( string $kind, mixed $current ): JsObject {
-		$current  = is_int( $current ) ? $current : ( is_float( $current ) ? (int) $current : null );
+		$current  = self::current_id( $current );
 		$children = self::by_parent( self::items( $kind ) );
 		$flat     = array();
 		$walk     = static function ( int $parent ) use ( &$walk, &$flat, $children ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.parentFound -- Preserve the existing PHP parameter name.
@@ -175,8 +180,7 @@ final class Nav {
 	 * rendered page gives each one (headingIds()), for a table of contents.
 	 */
 	public static function headings( mixed $row, string $column ): JsArray {
-		$row     = Seam::container( $row );
-		$blocks  = is_array( $row ) && is_string( $row[ $column ] ?? null ) ? $row[ $column ] : '';
+		$blocks  = Document::content_string( $row, $column );
 		$html    = self::render( $blocks );
 		$scanned = self::scan( $html );
 		if ( '' !== $html ) {
@@ -287,11 +291,7 @@ final class Nav {
 			// in a table of contents with its runs of white space as one space.
 			$id = $own;
 			if ( null === $id ) {
-				$base = self::slug( trim( $raw, " \t\n\r\f" ) );
-				$id   = $base;
-				for ( $n = 1; isset( $seen[ $id ] ); $n++ ) {
-					$id = "$base-$n";
-				}
+				$id          = self::uniqueSlug( self::slug( trim( $raw, " \t\n\r\f" ) ), $seen );
 				$seen[ $id ] = true;
 			}
 			$out[ $i ] = array( $depth, trim( (string) preg_replace( '/\s+/u', ' ', $raw ) ), $id );
@@ -316,6 +316,16 @@ final class Nav {
 		$slug = str_replace( ' ', '-', $kept );
 
 		return '' === $slug ? 'section' : $slug;
+	}
+
+	/** $base, or `$base-1`, `$base-2`, ... : the first one not yet in $seen (as github-slugger numbers repeats). */
+	public static function uniqueSlug( string $base, array $seen ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the camelCase helpers Document calls.
+		$id = $base;
+		for ( $n = 1; isset( $seen[ $id ] ); $n++ ) {
+			$id = "$base-$n";
+		}
+
+		return $id;
 	}
 
 	/**

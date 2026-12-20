@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
+use SpacePress\ColumnRef;
+use SpacePress\Dialect;
 use SpacePress\HttpError;
 use SpacePress\Js;
 use SpacePress\Schema;
@@ -75,24 +77,7 @@ final class Scf {
 				}
 				$fields[] = array( 'sp_top' => true ) + self::field( $schema, $spec['wp']['fieldKeyPrefix'] . $col, $spec['wp']['metaPrefix'] . $col, $col, $def, $spec );
 			}
-			acf_add_local_field_group(
-				array(
-					'key'          => $spec['wp']['groupKey'],
-					'title'        => $spec['label'] ?? $name,
-					'fields'       => $fields,
-					'location'     => array(
-						array(
-							array(
-								'param'    => 'post_type',
-								'operator' => '==',
-								'value'    => $spec['wp']['postType'],
-							),
-						),
-					),
-					'show_in_rest' => 1,
-					'active'       => true,
-				)
-			);
+			self::group( (string) $spec['wp']['groupKey'], (string) ( $spec['label'] ?? $name ), $fields, 'post_type', (string) $spec['wp']['postType'] );
 		}
 		// A taxonomy's term fields (ruling 25): `group_sp_<name>` on its term screens.
 		foreach ( $schema->taxonomies() as $name => $spec ) {
@@ -105,24 +90,7 @@ final class Scf {
 			if ( array() === $fields ) {
 				continue;
 			}
-			acf_add_local_field_group(
-				array(
-					'key'          => $spec['wp']['groupKey'],
-					'title'        => $spec['label'] ?? $name,
-					'fields'       => $fields,
-					'location'     => array(
-						array(
-							array(
-								'param'    => 'taxonomy',
-								'operator' => '==',
-								'value'    => $spec['wp']['taxonomy'],
-							),
-						),
-					),
-					'show_in_rest' => 1,
-					'active'       => true,
-				)
-			);
+			self::group( (string) $spec['wp']['groupKey'], (string) ( $spec['label'] ?? $name ), $fields, 'taxonomy', (string) $spec['wp']['taxonomy'] );
 		}
 		$menu = 'spacepress-' . $schema->name();
 		foreach ( $schema->globals() as $name => $g ) {
@@ -144,25 +112,30 @@ final class Scf {
 				// Option names are `<postId>_<name>` (SCF's convention), so the field name is the bare field.
 				$fields[] = array( 'sp_top' => true ) + self::field( $schema, $wp['fieldKeyPrefix'] . $field, (string) $field, (string) $field, $def, $g );
 			}
-			acf_add_local_field_group(
-				array(
-					'key'          => $wp['groupKey'],
-					'title'        => $g['label'] ?? $name,
-					'fields'       => $fields,
-					'location'     => array(
+			self::group( (string) $wp['groupKey'], (string) ( $g['label'] ?? $name ), $fields, 'options_page', (string) $wp['menuSlug'] );
+		}
+	}
+
+	/** acf_add_local_field_group for SpacePress's fields, shown where $param == $value. */
+	private static function group( string $key, string $title, array $fields, string $param, string $value ): void {
+		acf_add_local_field_group(
+			array(
+				'key'          => $key,
+				'title'        => $title,
+				'fields'       => $fields,
+				'location'     => array(
+					array(
 						array(
-							array(
-								'param'    => 'options_page',
-								'operator' => '==',
-								'value'    => $wp['menuSlug'],
-							),
+							'param'    => $param,
+							'operator' => '==',
+							'value'    => $value,
 						),
 					),
-					'show_in_rest' => 1,
-					'active'       => true,
-				)
-			);
-		}
+				),
+				'show_in_rest' => 1,
+				'active'       => true,
+			)
+		);
 	}
 
 	public static function registerFilters(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -572,7 +545,7 @@ final class Scf {
 		$db                            = \SpacePress\Db::instance();
 		try {
 			$norm   = Schema::normalize( $def, self::fromScf( $def, wp_unslash( $value ), (string) $field['key'] ), $col, HttpError::seg( $col ) );
-			$viewer = get_current_user_id() === 0 ? null : ( CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' ) );
+			$viewer = get_current_user_id() === 0 ? null : CoreAccess::requireViewer();
 			$db->validateWriteReferences( $collection, array( $col => $norm ), $viewer );
 			$db->writeLinks( array( $col => $def ), $id, array( $col => $norm ?? array() ) );
 		} catch ( HttpError $e ) {
@@ -611,6 +584,25 @@ final class Scf {
 	/** SCF unformatted value → storage form. */
 	public static function toStorage( array $def, mixed $raw, string $key ): int|float|string|null { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return Schema::store( $def, self::fromScf( $def, $raw, $key ) );
+	}
+
+	/**
+	 * How post, term and user meta stores read an SCF meta value of $type, with the meta row joined
+	 * as `{j}` by $join; null for a type each store maps itself. SCF's date/time pickers keep
+	 * 'Y-m-d H:i:s' (UTC) and 'Ymd', and a multiple select is a PHP-serialized array (§3.5.1).
+	 */
+	public static function metaRef( string $type, string $join, Dialect $dialect ): ?ColumnRef { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match the class's camelCase API.
+		$v = "NULLIF({j}.meta_value, '')";
+
+		return match ( $type ) {
+			'integer', 'media' => new ColumnRef( $v, $join, "CAST($v AS SIGNED)", 'scalar' ),
+			'real' => new ColumnRef( $v, $join, "CAST($v AS DECIMAL(30,10))", 'scalar' ),
+			'timestamp' => new ColumnRef( "CONCAT(REPLACE($v, ' ', 'T'), '.000Z')", $join, $v, 'scalar' ),
+			'date' => new ColumnRef( $dialect->isoDate( $v ), $join, $v, 'scalar' ),
+			'json' => new ColumnRef( $v, $join, '', 'json' ),
+			'select' => new ColumnRef( $v, $join, '{j}.meta_value', 'serialized-list' ),
+			default => null,
+		};
 	}
 
 	/** Storage form → the string SCF keeps in a scalar meta row (unique checks compare against it). */

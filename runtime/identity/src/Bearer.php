@@ -26,10 +26,7 @@ final class Bearer {
 		// An application password (core, priority 20 before us) wins; a logged-in WordPress cookie
 		// doesn't: REST discards a cookie user without a nonce, and an explicit Bearer is the
 		// caller's chosen identity.
-		if ( $userId && ( null === $raw || self::appPassword() ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			return $userId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		}
-		if ( null === $raw ) {
+		if ( null === $raw || ( $userId && Plugin::applicationPassword() instanceof \WP_User ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			return $userId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
 		if ( '' === $raw ) {
@@ -44,21 +41,16 @@ final class Bearer {
 				$status        = null !== $claims && is_string( $claims['sub'] ?? null ) && ctype_digit( $claims['sub'] )
 					? Plugin::$accounts->status( (int) $claims['sub'] )
 					: 'none';
-				self::$failure = in_array( $status, array( 'suspended', 'deletion_requested', 'deleted' ), true ) ? 'suspended' : 'invalid_token';
+				self::$failure = Accounts::usable( $status ) ? 'invalid_token' : 'suspended';
 				// Never fall back to a WordPress login cookie when an explicit Bearer failed.
 				return 0;
 			}
-			self::$failure = null;
-			self::$token   = $token;
+			self::$token = $token;
 			return $token['uid'];
 		} catch ( Failure $e ) {
 			self::$failure = $e->kind;
 			return 0;
 		}
-	}
-
-	private static function appPassword(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		return Plugin::applicationPassword() instanceof \WP_User;
 	}
 
 	/** rest_authentication_errors: a failed Bearer becomes an error unless a consumer handles it. */

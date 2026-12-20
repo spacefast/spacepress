@@ -181,35 +181,14 @@ final class PublicFiles {
 		return $maps[ $dir ];
 	}
 
-	/** Content version (12-hex SHA-256) of a JavaScript file in `public/`, or null. */
-	public static function scriptVersion( Plugin $plugin, string $relative ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$ext = strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) );
-		if ( 'js' !== $ext && 'mjs' !== $ext ) {
-			return null;
-		}
-		$manifest = self::manifest( $plugin );
-
-		return $manifest[ $relative ] ?? null;
-	}
-
 	/**
 	 * Direct `wp-content/` URL for a file in `public/` (preserving any query string or
 	 * fragment), or null when `$src` does not name a shipped `public/` file.
 	 */
 	public static function url( Plugin $plugin, string $src ): ?string {
-		if ( ! str_starts_with( $src, '/' ) || str_starts_with( $src, '//' ) ) {
-			return null;
-		}
-		$cut    = strcspn( $src, '?#' );
-		$path   = substr( $src, 0, $cut );
-		$suffix = substr( $src, $cut );
-		$rel    = self::relative_path( $path, $plugin->schema->reserved() );
-		if ( null === $rel || ! isset( self::manifest( $plugin )[ $rel ] ) ) {
-			return null;
-		}
-		$encoded = implode( '/', array_map( 'rawurlencode', explode( '/', $rel ) ) );
+		$file = self::shipped( $plugin, $src );
 
-		return $plugin->url( 'public/' . $encoded ) . $suffix;
+		return null === $file ? null : $plugin->url( 'public/' . $file['encoded'] ) . $file['suffix'];
 	}
 
 	/**
@@ -217,25 +196,45 @@ final class PublicFiles {
 	 * content version appended before any fragment, or null when `$src` is not in `public/`.
 	 */
 	public static function script_url( Plugin $plugin, string $src ): ?string {
+		$file = self::shipped( $plugin, $src );
+		if ( null === $file ) {
+			return null;
+		}
+		$suffix = $file['suffix'];
+		$ext    = strtolower( pathinfo( $file['rel'], PATHINFO_EXTENSION ) );
+		if ( 'js' === $ext || 'mjs' === $ext ) {
+			// The manifest's content version (12-hex SHA-256).
+			$parts     = explode( '#', $suffix, 2 );
+			$parts[0] .= ( str_contains( $parts[0], '?' ) ? '&' : '?' ) . 'spv=' . $file['version'];
+			$suffix    = implode( '#', $parts );
+		}
+
+		return $plugin->url( 'public/' . $file['encoded'] ) . $suffix;
+	}
+
+	/**
+	 * The shipped `public/` file a root-relative `$src` names: its relative path, that path
+	 * URL-encoded, its manifest version, and the query/fragment suffix; null when it names none.
+	 *
+	 * @return ?array{rel: string, encoded: string, version: string, suffix: string}
+	 */
+	private static function shipped( Plugin $plugin, string $src ): ?array {
 		if ( ! str_starts_with( $src, '/' ) || str_starts_with( $src, '//' ) ) {
 			return null;
 		}
-		$cut    = strcspn( $src, '?#' );
-		$path   = substr( $src, 0, $cut );
-		$suffix = substr( $src, $cut );
-		$rel    = self::relative_path( $path, $plugin->schema->reserved() );
-		if ( null === $rel || ! isset( self::manifest( $plugin )[ $rel ] ) ) {
+		$cut     = strcspn( $src, '?#' );
+		$rel     = self::relative_path( substr( $src, 0, $cut ), $plugin->schema->reserved() );
+		$version = null === $rel ? null : ( self::manifest( $plugin )[ $rel ] ?? null );
+		if ( null === $version ) {
 			return null;
 		}
-		$version = self::scriptVersion( $plugin, $rel );
-		if ( null !== $version ) {
-			$parts     = explode( '#', $suffix, 2 );
-			$parts[0] .= ( str_contains( $parts[0], '?' ) ? '&' : '?' ) . 'spv=' . $version;
-			$suffix    = implode( '#', $parts );
-		}
-		$encoded = implode( '/', array_map( 'rawurlencode', explode( '/', $rel ) ) );
 
-		return $plugin->url( 'public/' . $encoded ) . $suffix;
+		return array(
+			'rel'     => $rel,
+			'encoded' => implode( '/', array_map( 'rawurlencode', explode( '/', $rel ) ) ),
+			'version' => (string) $version,
+			'suffix'  => substr( $src, $cut ),
+		);
 	}
 
 	/** Whether the app's `public/` folder serves a file at `$path` (below the home URL). */
@@ -428,21 +427,8 @@ final class PublicFiles {
 				if ( self::route_owns_path( $schema, $page_path ) || self::parent_shadows_route( $schema, $rel ) ) {
 					continue;
 				}
-				$real = realpath( $source_top . '/' . $rel );
-				if ( false === $real || ! str_starts_with( $real, $source_top . DIRECTORY_SEPARATOR ) || ! is_file( $real ) ) {
-					continue;
-				}
-				if ( self::is_refused_name( basename( $real ) ) ) {
-					continue;
-				}
-				$dot = false;
-				foreach ( explode( DIRECTORY_SEPARATOR, substr( $real, strlen( $source_top ) + 1 ) ) as $part ) {
-					if ( str_starts_with( $part, '.' ) ) {
-						$dot = true;
-						break;
-					}
-				}
-				if ( ! $dot ) {
+				$real = self::file_inside( $source_top, $source_top . '/' . $rel );
+				if ( null !== $real ) {
 					$desired[ $rel ] = $real;
 				}
 			}
@@ -543,7 +529,7 @@ final class PublicFiles {
 		}
 		$pending_dirs = false;
 		$prune_list   = $prev_root === $root ? array_keys( $owned_dirs ) : $prev_dirs;
-		usort( $prune_list, static fn ( string $a, string $b ): int => substr_count( $b, '/' ) <=> substr_count( $a, '/' ) ?: strlen( $b ) <=> strlen( $a ) ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+		usort( $prune_list, self::deepest_first( ... ) );
 		foreach ( $prune_list as $dir ) {
 			if ( $prev_root !== $root || ! isset( $needed_dirs[ $dir ] ) ) {
 				$dir_path = $prev_root . '/' . $dir;
@@ -610,7 +596,7 @@ final class PublicFiles {
 			}
 		}
 		$dirs = is_array( $stored['dirs'] ?? null ) ? array_values( array_filter( $stored['dirs'], 'is_string' ) ) : array();
-		usort( $dirs, static fn ( string $a, string $b ): int => substr_count( $b, '/' ) <=> substr_count( $a, '/' ) ?: strlen( $b ) <=> strlen( $a ) ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+		usort( $dirs, self::deepest_first( ... ) );
 		$remaining_dirs = array();
 		foreach ( $dirs as $dir ) {
 			if ( '' === $dir ) {
@@ -675,7 +661,7 @@ final class PublicFiles {
 				$remaining[] = $item;
 			}
 		}
-		usort( $dirs, static fn ( array $a, array $b ): int => substr_count( $b['path'], '/' ) <=> substr_count( $a['path'], '/' ) ?: strlen( $b['path'] ) <=> strlen( $a['path'] ) ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+		usort( $dirs, static fn ( array $a, array $b ): int => self::deepest_first( $a['path'], $b['path'] ) );
 		foreach ( $dirs as $item ) {
 			$full = $item['root'] . '/' . $item['path'];
 			if ( is_dir( $full ) && ! @rmdir( $full ) && is_dir( $full ) ) {
@@ -794,14 +780,9 @@ final class PublicFiles {
 		if ( false === $top ) {
 			return null;
 		}
-		$real = realpath( $top . '/' . $rel );
-		if ( false === $real || ! str_starts_with( $real, $top . DIRECTORY_SEPARATOR ) || ! is_file( $real ) || self::is_refused_name( basename( $real ) ) ) {
+		$real = self::file_inside( $top, $top . '/' . $rel );
+		if ( null === $real ) {
 			return null;
-		}
-		foreach ( explode( DIRECTORY_SEPARATOR, substr( $real, strlen( $top ) + 1 ) ) as $part ) {
-			if ( str_starts_with( $part, '.' ) ) {
-				return null;
-			}
 		}
 
 		return array(
@@ -865,12 +846,18 @@ final class PublicFiles {
 		if ( self::is_refused_name( $name ) ) {
 			return null;
 		}
-		$top  = realpath( $root . '/.well-known' );
-		$real = realpath( $root . '/' . implode( '/', $segments ) );
-		if ( false === $real || false === $top || ! str_starts_with( $real, $top . DIRECTORY_SEPARATOR ) || ! is_file( $real ) ) {
-			return null;
-		}
-		if ( self::is_refused_name( basename( $real ) ) ) {
+		$top = realpath( $root . '/.well-known' );
+
+		return false === $top ? null : self::file_inside( $top, $root . '/' . implode( '/', $segments ) );
+	}
+
+	/**
+	 * The real path of $path when it resolves to a file below $top (itself a real path) whose name
+	 * isn't refused and whose path below $top has no dot segment; else null.
+	 */
+	private static function file_inside( string $top, string $path ): ?string {
+		$real = realpath( $path );
+		if ( false === $real || ! str_starts_with( $real, $top . DIRECTORY_SEPARATOR ) || ! is_file( $real ) || self::is_refused_name( basename( $real ) ) ) {
 			return null;
 		}
 		foreach ( explode( DIRECTORY_SEPARATOR, substr( $real, strlen( $top ) + 1 ) ) as $part ) {
@@ -880,6 +867,11 @@ final class PublicFiles {
 		}
 
 		return $real;
+	}
+
+	/** Deepest path first (then longest), so children go before their parents. */
+	private static function deepest_first( string $a, string $b ): int {
+		return substr_count( $b, '/' ) <=> substr_count( $a, '/' ) ?: strlen( $b ) <=> strlen( $a ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 	}
 
 	/** Request path below `home_url('/')`, or null if outside the site's base path. */

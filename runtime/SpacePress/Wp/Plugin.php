@@ -16,10 +16,9 @@ use SpacePress\Viewer;
  */
 final class Plugin {
 
-	public const MIN_WP = Platform::WORDPRESS;
 	/** What callers outside wp-admin's notices see while storage is behind; the detail is for admins. */
 	public const UNAVAILABLE = 'Storage is being upgraded; try again shortly';
-	public const MIN_SCF     = Platform::PLUGINS['secure-custom-fields']['version'];
+	private const ROLE_SYNC_PENDING = 'Pending SpacePress role sync requires explicit execution (wp spacepress migrate).';
 	/** Action Scheduler hook for batched member default/role backfill. */
 	public const BACKFILL_HOOK       = 'sp_backfill_members_batch';
 	public const BACKFILL_BATCH_SIZE = 200;
@@ -52,6 +51,7 @@ final class Plugin {
 	private bool $wrapping_shadow_meta = false;
 	/** Re-entrancy guard while wrapping direct `update_metadata_by_mid('post', ...)` in a transaction. */
 	private ?int $wrapping_shadow_meta_mid = null;
+	private ?PostMetaShadow $shadow        = null;
 
 	/** A standalone deploy can replace schema.php mid-request. A managed build's files are immutable. */
 	private ?string $loadedHash       = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -115,16 +115,8 @@ final class Plugin {
 				if ( $post instanceof \WP_Post && doing_action( 'wp_scheduled_delete' ) && Retention::blocksWpScheduledDelete( $this->schema, $post->post_type ) ) {
 					return false;
 				}
-				if ( null === $check && $post instanceof \WP_Post && ! $this->connection()->busy() && ! wp_doing_cron()
-				&& ( is_admin() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) && get_current_user_id() > 0 ) {
-					$collection = $this->collection_of( $post->ID );
-					if ( null !== $collection && ( $this->schema->collection( $collection )['softDelete'] ?? false ) ) {
-						$viewer  = CoreAccess::viewer();
-						$allowed = null !== $viewer && $this->withTrash( fn () => $this->app()->db->permits( $collection, 'purge', $post->ID, $viewer ) );
-						if ( ! $allowed ) {
-							return false;
-						}
-					}
+				if ( null === $check && $post instanceof \WP_Post && ! wp_doing_cron() && $this->soft_delete_refused( $post, 'purge' ) ) {
+					return false;
 				}
 
 				return $refuseDelete( $check, $post ) ?? $this->prepareDelete( $check, $post ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -142,16 +134,8 @@ final class Plugin {
 				if ( $this->unavailable() !== null && $post instanceof \WP_Post && $this->touches_collection( (array) $post ) ) {
 					return false;
 				}
-				if ( null === $check && $post instanceof \WP_Post && ! $this->connection()->busy()
-				&& ( is_admin() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) && get_current_user_id() > 0 ) {
-					$collection = $this->collection_of( $post->ID );
-					if ( null !== $collection && ( $this->schema->collection( $collection )['softDelete'] ?? false ) ) {
-						$viewer  = CoreAccess::viewer();
-						$allowed = null !== $viewer && $this->withTrash( fn () => $this->app()->db->permits( $collection, 'restore', $post->ID, $viewer ) );
-						if ( ! $allowed ) {
-							return false;
-						}
-					}
+				if ( null === $check && $post instanceof \WP_Post && $this->soft_delete_refused( $post, 'restore' ) ) {
+					return false;
 				}
 
 				return $check;
@@ -201,10 +185,7 @@ final class Plugin {
 					try {
 						$this->post_meta_shadow()->set_live( $collection, $postId, true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					} catch ( HttpError | DbError $e ) {
-						if ( EditorSave::is_open() ) {
-							EditorSave::fail( $e );
-						}
-						throw $e;
+						EditorSave::fail( $e ); // rethrows when no editor save is open
 					}
 				}
 				if ( ! ( $this->schema->collection( $collection )['softDelete'] ?? false ) ) {
@@ -474,6 +455,23 @@ final class Plugin {
 	}
 
 	/**
+	 * A signed-in wp-admin or core REST purge/restore ($op) of a soft-deletable collection's post that
+	 * the collection's own access rules don't permit.
+	 */
+	private function soft_delete_refused( \WP_Post $post, string $op ): bool {
+		if ( $this->connection()->busy() || ! ( is_admin() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) || get_current_user_id() <= 0 ) {
+			return false;
+		}
+		$collection = $this->collection_of( $post->ID );
+		if ( null === $collection || ! ( $this->schema->collection( $collection )['softDelete'] ?? false ) ) {
+			return false;
+		}
+		$viewer = CoreAccess::viewer();
+
+		return null === $viewer || ! $this->withTrash( fn () => $this->app()->db->permits( $collection, $op, $post->ID, $viewer ) );
+	}
+
+	/**
 	 * A write that touches a SpacePress collection: the incoming post is one (or a revision/autosave of one),
 	 * or it updates a post that is one now (so changing its type can't move it out of the collection).
 	 */
@@ -509,17 +507,16 @@ final class Plugin {
 	}
 
 	private function is_collection_type( string $type ): bool {
-		foreach ( $this->post_backed() as $spec ) {
-			if ( $spec['wp']['postType'] === $type ) {
-				return true;
-			}
-		}
-
-		return false;
+		return null !== $this->collection_for_type( $type );
 	}
 
 	public static function instance(): ?self {
 		return self::$instance;
+	}
+
+	/** The booted plugin; a LogicException when there is none. */
+	public static function required(): self {
+		return self::$instance ?? throw new \LogicException( 'No SpacePress app' );
 	}
 
 	public function connection(): Connection {
@@ -567,8 +564,7 @@ final class Plugin {
 			// The plugin stays active with SpacePress's routes refusing, so `wp spacepress migrate --drop=…` can
 			// confirm what was refused; deactivating would leave no way to run it. Each request
 			// reports the refusal (see maybeMigrate).
-			$this->unavailable = $this->remember( $refused );
-			$this->notice( $this->unavailable );
+			$this->hold( $this->remember( $refused ) );
 		} catch ( \Throwable $error ) {
 			deactivate_plugins( plugin_basename( $this->mainFile ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			wp_die( esc_html( $error->getMessage() ), 'SpacePress', array( 'back_link' => true ) );
@@ -678,13 +674,14 @@ final class Plugin {
 		if ( ( $this->schema->auth()['collection'] ?? null ) === null ) {
 			return;
 		}
-		$saved = get_option( $this->backfill_cursor_option() );
-		if ( ! is_array( $saved ) || ( $saved['schema'] ?? null ) !== $this->schemaHash() ) {
+		$saved       = get_option( $this->backfill_cursor_option() );
+		$schema_hash = $this->schemaHash();
+		if ( ! is_array( $saved ) || ( $saved['schema'] ?? null ) !== $schema_hash ) {
 			return;
 		}
 		$after = max( 0, (int) ( $saved['after'] ?? 0 ) );
 		$size  = max( 1, (int) ( $saved['size'] ?? self::BACKFILL_BATCH_SIZE ) );
-		$this->schedule_backfill_batch( $after, $this->schemaHash(), $size );
+		$this->schedule_backfill_batch( $after, $schema_hash, $size );
 	}
 
 	/**
@@ -741,7 +738,7 @@ final class Plugin {
 	/** Enqueue a member backfill batch into Action Scheduler (with WP-Cron fallback). */
 	private function schedule_backfill_batch( int $after_id, string $schema_hash, int $batch_size ): bool {
 		$args  = array( $after_id, $schema_hash, $batch_size );
-		$group = 'spacepress-' . $this->schema->name();
+		$group = Jobs\ActionSchedulerQueue::group( $this );
 		if ( function_exists( 'as_enqueue_async_action' ) && class_exists( \ActionScheduler::class ) && \ActionScheduler::is_initialized() ) {
 			if ( function_exists( 'as_has_scheduled_action' ) && as_has_scheduled_action( self::BACKFILL_HOOK, $args, $group ) ) {
 				return true;
@@ -782,8 +779,7 @@ final class Plugin {
 				$this->ensure_pending_backfill();
 				$this->maybe_sync_roles();
 			} elseif ( ( $this->schema->auth()['collection'] ?? null ) !== null && ! WpUserStore::rolesCurrent() ) {
-				$this->unavailable = 'Pending SpacePress role sync requires explicit execution (wp spacepress migrate).';
-				$this->notice( $this->unavailable );
+				$this->hold( self::ROLE_SYNC_PENDING );
 			}
 
 			return;
@@ -792,26 +788,19 @@ final class Plugin {
 			try {
 				$runtime = SchemaVersions::of( $this )?->verify();
 				if ( ( $runtime['refusals'] ?? array() ) !== array() ) {
-					$refused           = new SchemaRefused( array_map( static fn ( array $r ): array => $r + array( 'rows' => 0 ), $runtime['refusals'] ) );
-					$drop              = $refused->drops();
-					$this->unavailable = 'Schema change refused: ' . $refused->getMessage()
-						. ( array() === $drop ? '' : ' To confirm: wp spacepress migrate --drop=' . implode( ',', $drop ) );
-					$this->notice( $this->unavailable );
+					$this->hold( self::refusal_problem( new SchemaRefused( array_map( static fn ( array $r ): array => $r + array( 'rows' => 0 ), $runtime['refusals'] ) ) ) );
 
 					return;
 				}
 			} catch ( \Throwable $error ) {
-				$this->unavailable = $error->getMessage();
-				$this->notice( $this->unavailable );
+				$this->hold( $error->getMessage() );
 
 				return;
 			}
 			if ( $this->pendingMigrations() !== array() ) {
-				$this->unavailable = 'Pending SpacePress migrations require explicit execution (wp spacepress migrate).';
-				$this->notice( $this->unavailable );
+				$this->hold( 'Pending SpacePress migrations require explicit execution (wp spacepress migrate).' );
 			} elseif ( ( $this->schema->auth()['collection'] ?? null ) !== null && ! WpUserStore::rolesCurrent() ) {
-				$this->unavailable = 'Pending SpacePress role sync requires explicit execution (wp spacepress migrate).';
-				$this->notice( $this->unavailable );
+				$this->hold( self::ROLE_SYNC_PENDING );
 			}
 
 			return;
@@ -821,8 +810,7 @@ final class Plugin {
 		// row counts and report it, rather than recounting large tables on every page load.
 		$refused = get_option( $this->refusal_option() );
 		if ( is_array( $refused ) && ( $refused['state'] ?? null ) === $this->refusal_state() ) {
-			$this->unavailable = (string) $refused['problem'];
-			$this->notice( $this->unavailable );
+			$this->hold( (string) $refused['problem'] );
 
 			return;
 		}
@@ -865,9 +853,7 @@ final class Plugin {
 
 	/** Keeps a refusal for this build and ledger, with the command that confirms it; returns the report. */
 	private function remember( SchemaRefused $refused ): string {
-		$drop    = $refused->drops();
-		$problem = 'Schema change refused: ' . $refused->getMessage()
-			. ( array() === $drop ? '' : ' To confirm: wp spacepress migrate --drop=' . implode( ',', $drop ) );
+		$problem = self::refusal_problem( $refused );
 		update_option(
 			$this->refusal_option(),
 			array(
@@ -880,15 +866,22 @@ final class Plugin {
 		return $problem;
 	}
 
+	/** The report of a schema refusal, with the command that confirms it. */
+	private static function refusal_problem( SchemaRefused $refused ): string {
+		$drop = $refused->drops();
+
+		return 'Schema change refused: ' . $refused->getMessage()
+			. ( array() === $drop ? '' : ' To confirm: wp spacepress migrate --drop=' . implode( ',', $drop ) );
+	}
+
 	private function notice( string $problem ): void {
-		add_action(
-			'admin_notices',
-			static function () use ( $problem ): void {
-				if ( current_user_can( 'manage_options' ) ) {
-					printf( '<div class="notice notice-error"><p>%s</p></div>', esc_html( 'SpacePress: ' . $problem ) );
-				}
-			}
-		);
+		Migrator::notice( $problem );
+	}
+
+	/** Refuse SpacePress operations for this request, and tell administrators why. */
+	private function hold( string $problem ): void {
+		$this->unavailable = $problem;
+		$this->notice( $problem );
 	}
 
 	private function refusal_option(): string {
@@ -1054,19 +1047,8 @@ final class Plugin {
 	public function requireWritableStorage(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$ttl       = $this->storage_check_ttl();
 		$cache_key = $this->storage_verified_cache_key();
-		if ( $ttl > 0 ) {
-			$version = $this->storage_verified_version();
-			if ( wp_cache_get( $cache_key, 'spacepress' ) === $version ) {
-				return;
-			}
-			$bad = $this->storageProblems();
-			if ( array() !== $bad ) {
-				wp_cache_delete( $cache_key, 'spacepress' );
-				error_log( '[spacepress] SpacePress requires InnoDB and utf8mb4: ' . implode( ', ', $bad ) );
-				throw new \SpacePress\HttpError( 503, 'unavailable', self::UNAVAILABLE );
-			}
-			wp_cache_set( $cache_key, $version, 'spacepress', $ttl );
-
+		$version   = $ttl > 0 ? $this->storage_verified_version() : null;
+		if ( null !== $version && wp_cache_get( $cache_key, 'spacepress' ) === $version ) {
 			return;
 		}
 		$bad = $this->storageProblems();
@@ -1074,6 +1056,9 @@ final class Plugin {
 			wp_cache_delete( $cache_key, 'spacepress' );
 			error_log( '[spacepress] SpacePress requires InnoDB and utf8mb4: ' . implode( ', ', $bad ) );
 			throw new \SpacePress\HttpError( 503, 'unavailable', self::UNAVAILABLE );
+		}
+		if ( null !== $version ) {
+			wp_cache_set( $cache_key, $version, 'spacepress', $ttl );
 		}
 	}
 
@@ -1167,11 +1152,8 @@ final class Plugin {
 				// are its post meta, and NativePosts gives core's type SpacePress's REST controller.
 				$native_object = get_post_type_object( (string) $spec['wp']['postType'] );
 				if ( $native_object instanceof \WP_Post_Type ) {
-					if ( isset( $spec['template'] ) && is_array( $spec['template'] ) ) {
-						$native_object->template = self::normalize_template( $spec['template'] );
-					}
-					if ( array_key_exists( 'templateLock', $spec ) && null !== $spec['templateLock'] ) {
-						$native_object->template_lock = $spec['templateLock'];
+					foreach ( self::template_args( $spec ) as $arg => $value ) {
+						$native_object->$arg = $value;
 					}
 				}
 				PostMeta::register( $spec );
@@ -1214,13 +1196,7 @@ final class Plugin {
 				// agents through the app's own abilities only.
 				'show_in_abilities'     => false,
 			);
-			if ( isset( $spec['template'] ) && is_array( $spec['template'] ) ) {
-				$post_type_args['template'] = self::normalize_template( $spec['template'] );
-			}
-			if ( array_key_exists( 'templateLock', $spec ) && null !== $spec['templateLock'] ) {
-				$post_type_args['template_lock'] = $spec['templateLock'];
-			}
-			register_post_type( $type, $post_type_args );
+			register_post_type( $type, self::template_args( $spec ) + $post_type_args );
 			if ( isset( $spec['content'], $spec['access']['update']['contributor'] ) ) {
 				add_post_type_support( $type, 'editor', array( 'notes' => true ) );
 				add_filter( 'rest_endpoints', array( ContributorEditor::class, 'endpoints' ) );
@@ -1236,6 +1212,24 @@ final class Plugin {
 			PostMeta::registerFootnotes( $spec );
 		}
 		$this->register_taxonomies();
+	}
+
+	/**
+	 * A spec's editor starter template as post type args: `template` (normalized) and `template_lock`,
+	 * each only when the spec sets it.
+	 *
+	 * @return array{template?: list<array<int, mixed>>, template_lock?: mixed}
+	 */
+	public static function template_args( array $spec ): array {
+		$args = array();
+		if ( isset( $spec['template'] ) && is_array( $spec['template'] ) ) {
+			$args['template'] = self::normalize_template( $spec['template'] );
+		}
+		if ( array_key_exists( 'templateLock', $spec ) && null !== $spec['templateLock'] ) {
+			$args['template_lock'] = $spec['templateLock'];
+		}
+
+		return $args;
 	}
 
 	/**
@@ -1608,6 +1602,17 @@ final class Plugin {
 		$spec    = $this->schema->collection( $collection );
 		$store   = CompositeStore::create( $this->schema, $this->connection() )->posts;
 		$values  = array();
+		// The signed-in viewer, resolved on first use (a suspended account throws there).
+		$resolved = false;
+		$viewer   = null;
+		$viewerOf = static function () use ( &$resolved, &$viewer ): ?Viewer { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Matches the file's camelCase locals.
+			if ( ! $resolved ) {
+				$viewer   = get_current_user_id() === 0 ? null : CoreAccess::requireViewer();
+				$resolved = true;
+			}
+
+			return $viewer;
+		};
 		foreach ( $spec['columns'] as $col => $def ) {
 			$col = (string) $col;
 			if ( ! $store->isMeta( $spec, $col ) ) {
@@ -1616,8 +1621,7 @@ final class Plugin {
 			$generation = ! $created && isset( $def['onUpdate'] ) ? $def['onUpdate'] : ( $def['default'] ?? null );
 			if ( null !== $generation ) {
 				try {
-					$viewer = get_current_user_id() === 0 ? null : ( CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' ) );
-					$this->db()->requireGeneratedVisibility( $collection, array( $col => $generation ), $viewer );
+					$this->db()->requireGeneratedVisibility( $collection, array( $col => $generation ), $viewerOf() ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Matches the file's camelCase locals.
 				} catch ( HttpError $e ) {
 					EditorSave::fail( $e );
 				}
@@ -1637,7 +1641,7 @@ final class Plugin {
 		$this->filled[ $postId ] = array_map( 'strval', array_keys( $values ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( array() !== $values ) {
 			try {
-				$viewer = get_current_user_id() === 0 ? null : ( CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' ) );
+				$viewer = $viewerOf(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Matches the file's camelCase locals.
 				$this->db()->requireUniqueVisibility( $collection, $values, $viewer );
 				$this->db()->validateWriteReferences( $collection, $values, $viewer );
 				$store->update( $collection, $postId, $values ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -1674,23 +1678,16 @@ final class Plugin {
 
 	/** @return array<string, array> post-backed collections */
 	private function post_backed(): array {
-		return array_filter( $this->schema->collections(), static fn ( array $c ) => ( $c['editor'] ?? true ) && ( $c['wp'] ?? null ) !== null );
+		return array_filter( $this->schema->collections(), CompositeStore::postBackedSpec( ... ) );
 	}
 
 	private function collection_of( int $postId ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$type = get_post_type( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		foreach ( $this->post_backed() as $name => $spec ) {
-			if ( $spec['wp']['postType'] === $type ) {
-				return (string) $name;
-			}
-		}
-
-		return null;
+		return $this->collection_for_type( (string) get_post_type( $postId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
 	/** 1:1 shadow index coordinator for post-backed collections. */
 	public function post_meta_shadow(): PostMetaShadow {
-		return new PostMetaShadow( $this->connection(), $this->schema );
+		return $this->shadow ??= new PostMetaShadow( $this->connection(), $this->schema );
 	}
 
 	/**
@@ -1699,37 +1696,7 @@ final class Plugin {
 	 * refuse writes to shadowed columns while storage is unavailable.
 	 */
 	public function wrap_direct_add_meta( mixed $check, mixed $object_id, mixed $meta_key, mixed $meta_value, mixed $unique ): mixed {
-		if ( null !== $check || $this->wrapping_shadow_meta || ! is_string( $meta_key ) ) {
-			return $check;
-		}
-		$conn = $this->connection();
-		if ( $conn->busy() ) {
-			return $check;
-		}
-		$post_id    = (int) $object_id;
-		$collection = $this->collection_of( $post_id );
-		if ( null === $collection || ! $this->post_meta_shadow()->owns_meta_key( $collection, $meta_key ) ) {
-			return $check;
-		}
-		if ( null !== $this->unavailable() ) {
-			return false;
-		}
-		if ( $conn->inTransaction() ) {
-			return $check;
-		}
-		$conn->watchPostWrites();
-		$this->wrapping_shadow_meta = true;
-		try {
-			return $conn->transaction(
-				static function () use ( $conn, $post_id, $meta_key, $meta_value, $unique ): mixed {
-					$conn->touchPost( $post_id );
-
-					return add_metadata( 'post', $post_id, wp_slash( $meta_key ), wp_slash( $meta_value ), (bool) $unique );
-				}
-			);
-		} finally {
-			$this->wrapping_shadow_meta = false;
-		}
+		return $this->wrap_shadow_meta_write( $check, $object_id, $meta_key, static fn ( int $post_id ): mixed => add_metadata( 'post', $post_id, wp_slash( $meta_key ), wp_slash( $meta_value ), (bool) $unique ) );
 	}
 
 	/**
@@ -1738,6 +1705,16 @@ final class Plugin {
 	 * refuse writes to shadowed columns while storage is unavailable.
 	 */
 	public function wrap_direct_update_meta( mixed $check, mixed $object_id, mixed $meta_key, mixed $meta_value, mixed $prev_value ): mixed {
+		return $this->wrap_shadow_meta_write( $check, $object_id, $meta_key, static fn ( int $post_id ): mixed => update_metadata( 'post', $post_id, wp_slash( $meta_key ), wp_slash( $meta_value ), $prev_value ) );
+	}
+
+	/**
+	 * The shared guard of the two wrappers above: run `$write` (given the post id) in its own
+	 * transaction when it writes a shadowed column outside one, refuse it while storage is behind.
+	 *
+	 * @param callable(int): mixed $write
+	 */
+	private function wrap_shadow_meta_write( mixed $check, mixed $object_id, mixed $meta_key, callable $write ): mixed {
 		if ( null !== $check || $this->wrapping_shadow_meta || ! is_string( $meta_key ) ) {
 			return $check;
 		}
@@ -1760,10 +1737,10 @@ final class Plugin {
 		$this->wrapping_shadow_meta = true;
 		try {
 			return $conn->transaction(
-				static function () use ( $conn, $post_id, $meta_key, $meta_value, $prev_value ): mixed {
+				static function () use ( $conn, $post_id, $write ): mixed {
 					$conn->touchPost( $post_id );
 
-					return update_metadata( 'post', $post_id, wp_slash( $meta_key ), wp_slash( $meta_value ), $prev_value );
+					return $write( $post_id );
 				}
 			);
 		} finally {
@@ -1901,7 +1878,7 @@ final class Plugin {
 			return;
 		}
 		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '?' ) );
-		$postmeta_tbl = '`' . str_replace( '`', '``', $this->connection()->wpdb()->postmeta ) . '`';
+		$postmeta_tbl = Connection::quoteIdent( $this->connection()->wpdb()->postmeta );
 		$rows         = $this->connection()->run_on_primary(
 			"SELECT DISTINCT post_id FROM $postmeta_tbl WHERE meta_id IN ($placeholders)",
 			$ids,
@@ -1960,10 +1937,7 @@ final class Plugin {
 				$shadow->sync_meta_key( $collection, $post_id, $renamed_from );
 			}
 		} catch ( HttpError | DbError $e ) {
-			if ( EditorSave::is_open() ) {
-				EditorSave::fail( $e );
-			}
-			throw $e;
+			EditorSave::fail( $e ); // rethrows when no editor save is open
 		}
 	}
 
@@ -1990,25 +1964,13 @@ final class Plugin {
 		try {
 			$this->post_meta_shadow()->sync_post( $collection, $post_id );
 		} catch ( HttpError | DbError $e ) {
-			if ( EditorSave::is_open() ) {
-				EditorSave::fail( $e );
-			}
-			throw $e;
+			EditorSave::fail( $e ); // rethrows when no editor save is open
 		}
 	}
 
 	/** Resolve the SpacePress post-backed collection name for a WordPress `post_type`, or null. */
 	private function collection_for_type( string $type ): ?string {
-		if ( '' === $type ) {
-			return null;
-		}
-		foreach ( $this->post_backed() as $name => $spec ) {
-			if ( $spec['wp']['postType'] === $type ) {
-				return (string) $name;
-			}
-		}
-
-		return null;
+		return CoreAccess::collectionIn( $this->schema, $type );
 	}
 
 	/** Remove `{prefix}sp__meta_<kind>` row when a post is permanently deleted (`delete_post`). */

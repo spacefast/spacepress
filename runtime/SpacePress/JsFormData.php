@@ -68,13 +68,7 @@ final class JsFormData implements \JsonSerializable, \Stringable {
 	}
 
 	public function has( mixed $name ): bool {
-		$name = Js::str( $name );
-		foreach ( $this->entries as $entry ) {
-			if ( $entry['name'] === $name ) {
-				return true;
-			}
-		}
-		return false;
+		return null !== $this->get( $name ); // stored values are never null
 	}
 
 	/** @return \Generator<int, array{name: string, value: string|JsBlob}> */

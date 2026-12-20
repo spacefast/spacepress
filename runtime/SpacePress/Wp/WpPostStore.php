@@ -21,6 +21,8 @@ use SpacePress\Store;
  */
 final class WpPostStore implements Store {
 
+	use ConnectionStore;
+
 	/** The sync uid (§5.3): hidden meta, not an SCF field. */
 	public const UID_META           = '_sp_uid';
 	/** Last seeded canonical Wire digest, so untouched seeded posts update cleanly while site edits win. */
@@ -33,6 +35,8 @@ final class WpPostStore implements Store {
 
 	/** @var array<string, Source> */
 	private array $sources = array();
+	/** @var array<string, array{shadow_cols: array<string, array>, wide: bool}> per collection, from its (immutable) spec */
+	private array $spec_info = array();
 	/** Only during an exact-ID editor read, before the first Save draft. */
 	private ?array $auto_draft = null;
 
@@ -89,22 +93,6 @@ final class WpPostStore implements Store {
 		return $this->shadow;
 	}
 
-	public function afterCommit( callable $fn ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		$this->db->afterCommit( $fn );
-	}
-
-	public function applySystemStatements( array $statements ): void {
-		$this->db->applySystemStatements( $statements );
-	}
-
-	public function transaction( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		return $this->db->transaction( $fn );
-	}
-
-	public function dialect(): Dialect {
-		return $this->dialect;
-	}
-
 	// ================================================================ reads
 
 	public function source( string $collection ): Source {
@@ -117,11 +105,8 @@ final class WpPostStore implements Store {
 			$draft = "{a}.post_type = '$type' AND {a}.post_status = 'auto-draft' AND {a}.ID = " . $this->auto_draft[1];
 			return new Source( $source->table, $draft, $source->columns );
 		}
-		if ( ! $this->trashVisible ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			return $source;
-		}
 
-		return new Source( $source->table, str_replace( "NOT IN ('trash', ", 'NOT IN (', $source->baseWhere ), $source->columns ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		return $source;
 	}
 
 	/** Read one new document through normal collection and field access before it becomes a draft. */
@@ -229,9 +214,10 @@ final class WpPostStore implements Store {
 	 * @return list<string>
 	 */
 	private static function visible_post_statuses( bool $include_trash ): array {
-		$excluded = $include_trash
-			? array( 'auto-draft', 'inherit', self::STAGED_STATUS, 'request-pending', 'request-confirmed', 'request-failed', 'request-completed' )
-			: array( 'trash', 'auto-draft', 'inherit', self::STAGED_STATUS, 'request-pending', 'request-confirmed', 'request-failed', 'request-completed' );
+		$excluded = array( 'auto-draft', 'inherit', self::STAGED_STATUS, 'request-pending', 'request-confirmed', 'request-failed', 'request-completed' );
+		if ( ! $include_trash ) {
+			$excluded[] = 'trash';
+		}
 		$statuses = function_exists( 'get_post_stati' )
 			? array_values( array_diff( array_values( get_post_stati( array(), 'names' ) ), $excluded ) )
 			: array();
@@ -246,7 +232,7 @@ final class WpPostStore implements Store {
 	}
 
 	/** Whether WordPress stores identical local and GMT timestamps (UTC site timezone). */
-	private static function is_utc_site(): bool {
+	public static function is_utc_site(): bool {
 		if ( ! function_exists( 'get_option' ) ) {
 			return false;
 		}
@@ -274,8 +260,7 @@ final class WpPostStore implements Store {
 	/** @return list<array|\SpacePress\SqlPredicate> the password-protection guards of a post kind for $viewer */
 	private function password_guards( string $collection, \SpacePress\Viewer $viewer, array $spec, bool $forSelect ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$statuses     = self::visible_post_statuses( $this->trashVisible ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		$status_in    = implode( ', ', array_fill( 0, count( $statuses ), '?' ) );
-		$statusFilter = "post_status IN ($status_in)"; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$statusFilter = 'post_status IN (' . \SpacePress\Sql::placeholders( $statuses ) . ')'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$type         = (string) $spec['wp']['postType'];
 		if ( null === $viewer->user ) {
 			$guard = $this->password_guard( $collection, $viewer, $spec );
@@ -291,7 +276,7 @@ final class WpPostStore implements Store {
 			return array() === $hidden ? array() : array( $guard );
 		}
 
-		$public = self::password_predicate( array( '', '30' ) );
+		$public = self::password_predicate( array() );
 		$stamp  = null;
 		$key    = "spacepress-unprotected:$type";
 		if ( $forSelect && ! $this->db->inTransaction() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -307,7 +292,7 @@ final class WpPostStore implements Store {
 		$editable          = array();
 		$acceptedPasswords = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$posts             = $this->db->run(
-			'SELECT ID, post_password FROM `' . $this->db->wpdb()->posts . '` WHERE post_type = ? AND ' . $statusFilter . " AND NOT ((post_password = '' AND LENGTH(post_password) = 0) OR (post_password = '0' AND LENGTH(post_password) = 1))", // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			'SELECT ID, post_password FROM `' . $this->db->wpdb()->posts . '` WHERE post_type = ? AND ' . $statusFilter . ' AND NOT (' . str_replace( '{a}.', '', $public->sql ) . ')', // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			array( $type, ...$statuses ),
 		);
 		if ( array() === $posts && null !== $stamp ) {
@@ -348,11 +333,11 @@ final class WpPostStore implements Store {
 		}
 		// A password proof still has to match the row when SQL reads it. Editors may read the
 		// rows they can edit independently of which password those rows hold.
-		$passwords = self::password_predicate( array( '', '30', ...array_map( 'strval', array_keys( array_filter( $acceptedPasswords ) ) ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$passwords = self::password_predicate( array_map( 'strval', array_keys( array_filter( $acceptedPasswords ) ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( array() === $editable ) {
 			return array( $passwords );
 		}
-		$placeholders = implode( ', ', array_fill( 0, count( $editable ), '?' ) );
+		$placeholders = \SpacePress\Sql::placeholders( $editable );
 
 		return array( new \SpacePress\SqlPredicate( "({$passwords->sql} OR {a}.ID IN ($placeholders))", array( ...$passwords->params, ...$editable ) ) );
 	}
@@ -364,10 +349,10 @@ final class WpPostStore implements Store {
 	private function password_guard( string $collection, \SpacePress\Viewer $viewer, array $spec, array|false|null $scope = null ): \SpacePress\SqlPredicate {
 		// HEX preserves byte equality, including case and trailing spaces, on both MySQL
 		// and the SQLite translator. The site's text collation must not unlock a password.
-		$accepted = array( '', '30' ); // WordPress treats exactly '' and '0' as public.
-		$proof    = $this->readPassword; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		if ( null !== $proof && $proof['collection'] === $collection && $proof['viewer']->user === $viewer->user ) {
-			$accepted[] = strtoupper( bin2hex( $proof['password'] ) );
+		$accepted = array(); // Besides the public '' and '0' (password_predicate).
+		$proof    = $this->proof_password( $collection, $viewer );
+		if ( null !== $proof ) {
+			$accepted[] = strtoupper( bin2hex( $proof ) );
 		}
 		$hash = false === $scope ? null : self::postpass_cookie();
 		if ( null !== $hash ) {
@@ -375,16 +360,12 @@ final class WpPostStore implements Store {
 				$accepted[] = $this->cookieMatch[ $hash ]; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			} elseif ( count( $this->cookieChecked[ $hash ] ?? array() ) < self::MAX_PASSWORD_HASH_CHECKS ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				if ( null === $scope && null !== $this->passwordPostId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-					$passwords = $this->db->run(
-						'SELECT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE ID = ? AND post_type = ? AND HEX(post_password) NOT IN (?, ?) LIMIT 1',
-						array( $this->passwordPostId, $spec['wp']['postType'], '', '30' ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-					);
+					$passwords = $this->protected_password( $this->passwordPostId, $spec['wp']['postType'] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				} else {
 					$limit     = self::MAX_PASSWORD_HASH_CHECKS;
 					$statuses  = self::visible_post_statuses( $this->trashVisible ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-					$status_in = implode( ', ', array_fill( 0, count( $statuses ), '?' ) );
 					$passwords = $this->db->run(
-						'SELECT DISTINCT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE post_type = ? AND post_status IN (' . $status_in . ') AND HEX(post_password) NOT IN (?, ?)'
+						'SELECT DISTINCT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE post_type = ? AND post_status IN (' . \SpacePress\Sql::placeholders( $statuses ) . ') AND HEX(post_password) NOT IN (?, ?)'
 						. ( null === $scope ? ' LIMIT ' . $limit : ' AND ID IN (' . $scope['sql'] . ') LIMIT ' . $limit . $this->dialect->writeLock() ),
 						array( $spec['wp']['postType'], ...$statuses, '', '30', ...( $scope['params'] ?? array() ) ),
 					);
@@ -401,6 +382,21 @@ final class WpPostStore implements Store {
 		return self::password_predicate( array_values( array_unique( $accepted ) ) );
 	}
 
+	/** The read-password proof's password when it applies to $collection and $viewer, else null. */
+	private function proof_password( string $collection, \SpacePress\Viewer $viewer ): ?string {
+		$proof = $this->readPassword; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+
+		return null !== $proof && $proof['collection'] === $collection && $proof['viewer']->user === $viewer->user ? $proof['password'] : null;
+	}
+
+	/** The hex password of post $id when it is a protected post of $post_type (zero or one row). */
+	private function protected_password( int $id, string $post_type ): array {
+		return $this->db->run(
+			'SELECT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE ID = ? AND post_type = ? AND HEX(post_password) NOT IN (?, ?) LIMIT 1',
+			array( $id, $post_type, '', '30' ),
+		);
+	}
+
 	/**
 	 * Verify a `wp-postpass_*` cookie against one known post ID first so an item route or single-post
 	 * capability check never exhausts the collection-wide hash budget on unrelated posts first.
@@ -413,11 +409,7 @@ final class WpPostStore implements Store {
 		if ( null === $hash || isset( $this->cookieMatch[ $hash ] ) || count( $this->cookieChecked[ $hash ] ?? array() ) >= self::MAX_PASSWORD_HASH_CHECKS ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return;
 		}
-		$spec = $this->schema->collection( $collection );
-		$rows = $this->db->run(
-			'SELECT HEX(post_password) AS password FROM `' . $this->db->wpdb()->posts . '` WHERE ID = ? AND post_type = ? AND HEX(post_password) NOT IN (?, ?) LIMIT 1',
-			array( $post_id, $spec['wp']['postType'], '', '30' ),
-		);
+		$rows = $this->protected_password( $post_id, $this->schema->collection( $collection )['wp']['postType'] );
 		if ( isset( $rows[0]['password'] ) ) {
 			$this->check_cookie_hex( strtoupper( (string) $rows[0]['password'] ), $hash );
 		}
@@ -478,23 +470,23 @@ final class WpPostStore implements Store {
 		return $matched;
 	}
 
-	/** @param list<string> $accepted */
+	/**
+	 * Public posts (WordPress treats exactly '' and '0' as public) plus the posts whose password is one
+	 * of $accepted (uppercase hex). HEX preserves byte equality, including case and trailing spaces,
+	 * on both MySQL and the SQLite translator.
+	 *
+	 * @param list<string> $accepted
+	 */
 	private static function password_predicate( array $accepted ): \SpacePress\SqlPredicate {
 		// Byte-exact public checks avoid HEX() string allocation on every row while rejecting
 		// PAD-SPACE collation matches such as ' ' or '0 ' across MySQL collations and SQLite.
 		$public_sql = "({a}.post_password = '' AND LENGTH({a}.post_password) = 0) OR ({a}.post_password = '0' AND LENGTH({a}.post_password) = 1)";
 		$extras     = array_values( array_diff( $accepted, array( '', '30' ) ) );
-		if ( array() === $extras && in_array( '', $accepted, true ) && in_array( '30', $accepted, true ) ) {
+		if ( array() === $extras ) {
 			return new \SpacePress\SqlPredicate( $public_sql, array() );
 		}
-		if ( in_array( '', $accepted, true ) && in_array( '30', $accepted, true ) ) {
-			return new \SpacePress\SqlPredicate(
-				$public_sql . ' OR HEX({a}.post_password) IN (' . implode( ', ', array_fill( 0, count( $extras ), '?' ) ) . ')',
-				$extras,
-			);
-		}
 
-		return new \SpacePress\SqlPredicate( 'HEX({a}.post_password) IN (' . implode( ', ', array_fill( 0, count( $accepted ), '?' ) ) . ')', $accepted );
+		return new \SpacePress\SqlPredicate( $public_sql . ' OR HEX({a}.post_password) IN (' . \SpacePress\Sql::placeholders( $extras ) . ')', $extras );
 	}
 
 	/** Native REST's password proof belongs only to its collection and explicit viewer, including nested dispatches. */
@@ -515,9 +507,8 @@ final class WpPostStore implements Store {
 	}
 
 	private function password_accepted( string $password, string $collection, \SpacePress\Viewer $viewer ): bool {
-		$proof = $this->readPassword; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		if ( null !== $proof && $proof['collection'] === $collection && $proof['viewer']->user === $viewer->user
-			&& hash_equals( $password, $proof['password'] ) ) {
+		$proof = $this->proof_password( $collection, $viewer );
+		if ( null !== $proof && hash_equals( $password, $proof ) ) {
 			return true;
 		}
 		// Match WordPress's post-password cookie, without its REST filter borrowing the ambient user's edit authority.
@@ -530,18 +521,43 @@ final class WpPostStore implements Store {
 	}
 
 	private function build_source( string $collection, bool $includeDeleted = false, bool $use_shadow = false, bool $is_utc = false ): Source { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$spec         = $this->schema->collection( $collection );
-		$postmeta     = $this->db->wpdb()->postmeta;
-		$prefix       = $spec['wp']['metaPrefix'];
-		$m            = static fn ( string $col ) => "LEFT JOIN `$postmeta` {j} ON {j}.post_id = {a}.ID AND {j}.meta_key = '" . addslashes( $prefix . $col ) . "'";
-		$v            = "NULLIF({j}.meta_value, '')";
+		$spec     = $this->schema->collection( $collection );
+		$postmeta = $this->db->wpdb()->postmeta;
+		$prefix   = $spec['wp']['metaPrefix'];
+		$by_key   = static fn ( string $key ) => "LEFT JOIN `$postmeta` {j} ON {j}.post_id = {a}.ID AND {j}.meta_key = '" . addslashes( $key ) . "'";
+		$m        = static fn ( string $col ) => $by_key( $prefix . $col );
+		$v        = "NULLIF({j}.meta_value, '')";
+		// A soft-delete column reads its hidden meta only where trashed posts are visible.
+		$deleted = static fn ( string $key, string $cmp = '' ) => $includeDeleted // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			? new ColumnRef( $v, $by_key( $key ), $cmp, 'scalar' )
+			: new ColumnRef( 'NULL', '', '', 'scalar' );
+		// Core's GMT date when set, else its local one; `.000L` in the hydrate expression marks a local
+		// time for finish() to convert.
+		$iso          = fn ( string $f ) => $this->dialect->isoTimestamp( '{a}.' . $f );
+		$gmt_or_local = static fn ( string $f, string $order ) => new ColumnRef(
+			"CASE WHEN {a}.{$f}_gmt <> '0000-00-00 00:00:00' THEN " . $iso( "{$f}_gmt" ) . ' ELSE ' . $iso( $f ) . ' END',
+			'',
+			"CASE WHEN {a}.{$f}_gmt <> '0000-00-00 00:00:00' THEN {a}.{$f}_gmt ELSE {a}.$f END",
+			'scalar',
+			'',
+			'',
+			null,
+			$order,
+			"CASE WHEN {a}.{$f}_gmt <> '0000-00-00 00:00:00' THEN " . $iso( "{$f}_gmt" ) . ' ELSE ' . str_replace( '.000Z', '.000L', $iso( $f ) ) . ' END',
+		);
+		// SCF keeps a file id as an integer, an attestation as JSON and a media list as a serialized list.
+		$meta_type    = static fn ( string $type ) => array(
+			'file'        => 'integer',
+			'attestation' => 'json',
+			'mediaList'   => 'select',
+		)[ $type ] ?? $type;
 		$shadow_table = $use_shadow ? $this->shadow->table( $collection ) : null;
-		$shadow_cols  = null !== $shadow_table ? Schema::shadow_columns( $spec ) : array();
+		$shadow_cols  = null !== $shadow_table ? $this->spec_info( $collection )['shadow_cols'] : array();
 		$shadow_join  = null !== $shadow_table
 			? 'LEFT JOIN ' . $this->dialect->quote( $shadow_table ) . ' {j} ON {j}.post_id = {a}.ID'
 			: '';
 		$pending      = isset( $spec['access']['update']['contributor'] );
-		$hydrate_wide = null === $shadow_table && $this->is_wide_meta_collection( $spec );
+		$hydrate_wide = null === $shadow_table && $this->spec_info( $collection )['wide'];
 		$refs         = array();
 		foreach ( $spec['columns'] as $col => $def ) {
 			$col    = (string) $col;
@@ -556,19 +572,6 @@ final class WpPostStore implements Store {
 					ColumnRef::kindFor( $type ),
 					'meta',
 				);
-				continue;
-			}
-			if ( $hydrate_wide && $this->isMeta( $spec, $col ) ) {
-				$refs[ $col ] = match ( true ) {
-					'integer' === $type, 'media' === $type, 'file' === $type => new ColumnRef( 'NULL', $m( $col ), "CAST($v AS SIGNED)", 'scalar' ),
-					'real' === $type => new ColumnRef( 'NULL', $m( $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
-					'timestamp' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
-					'date' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
-					'json' === $type, 'attestation' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'json' ),
-					'select' === $type, 'mediaList' === $type => new ColumnRef( 'NULL', $m( $col ), '{j}.meta_value', 'serialized-list' ),
-					in_array( $type, array( 'group', 'repeater', 'blocks' ), true ) => new ColumnRef( 'NULL', $m( $col ), "NULLIF(NULLIF({j}.meta_value, ''), '0')", 'json' ),
-					default => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
-				};
 				continue;
 			}
 			$refs[ $col ] = match ( true ) {
@@ -596,54 +599,13 @@ final class WpPostStore implements Store {
 						'else' => 'draft',
 					),
 				),
-				$system && 'uid' === $col => new ColumnRef( $v, "LEFT JOIN `$postmeta` {j} ON {j}.post_id = {a}.ID AND {j}.meta_key = '" . self::UID_META . "'", $v, 'scalar' ),
+				$system && 'uid' === $col => new ColumnRef( $v, $by_key( self::UID_META ), $v, 'scalar' ),
 				$system && 'author' === $col => new ColumnRef( 'NULLIF({a}.post_author, 0)', '', 'NULLIF({a}.post_author, 0)', 'scalar', '', '{a}.post_author' ),
-				$system && 'createdAt' === $col => new ColumnRef(
-					"CASE WHEN {a}.post_date_gmt <> '0000-00-00 00:00:00' THEN " . $this->dialect->isoTimestamp( '{a}.post_date_gmt' ) . ' ELSE ' . $this->dialect->isoTimestamp( '{a}.post_date' ) . ' END',
-					'',
-					"CASE WHEN {a}.post_date_gmt <> '0000-00-00 00:00:00' THEN {a}.post_date_gmt ELSE {a}.post_date END",
-					'scalar',
-					'',
-					'',
-					null,
-					$is_utc ? '{a}.post_date' : '',
-					"CASE WHEN {a}.post_date_gmt <> '0000-00-00 00:00:00' THEN " . $this->dialect->isoTimestamp( '{a}.post_date_gmt' ) . ' ELSE ' . str_replace( '.000Z', '.000L', $this->dialect->isoTimestamp( '{a}.post_date' ) ) . ' END',
-				),
-				$system && 'updatedAt' === $col => new ColumnRef(
-					"CASE WHEN {a}.post_modified_gmt <> '0000-00-00 00:00:00' THEN " . $this->dialect->isoTimestamp( '{a}.post_modified_gmt' ) . ' ELSE ' . $this->dialect->isoTimestamp( '{a}.post_modified' ) . ' END',
-					'',
-					"CASE WHEN {a}.post_modified_gmt <> '0000-00-00 00:00:00' THEN {a}.post_modified_gmt ELSE {a}.post_modified END",
-					'scalar',
-					'',
-					'',
-					null,
-					'',
-					"CASE WHEN {a}.post_modified_gmt <> '0000-00-00 00:00:00' THEN " . $this->dialect->isoTimestamp( '{a}.post_modified_gmt' ) . ' ELSE ' . str_replace( '.000Z', '.000L', $this->dialect->isoTimestamp( '{a}.post_modified' ) ) . ' END',
-				),
-				$system && 'deletedAt' === $col => $includeDeleted // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					? new ColumnRef(
-						$v,
-						"LEFT JOIN `$postmeta` {j} ON {j}.post_id = {a}.ID AND {j}.meta_key = '" . self::DELETED_AT_META . "'",
-						'',
-						'scalar',
-					)
-					: new ColumnRef( 'NULL', '', '', 'scalar' ),
-				$system && 'deletedBy' === $col => $includeDeleted // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					? new ColumnRef(
-						$v,
-						"LEFT JOIN `$postmeta` {j} ON {j}.post_id = {a}.ID AND {j}.meta_key = '" . self::DELETED_BY_META . "'",
-						"CAST($v AS SIGNED)",
-						'scalar',
-					)
-					: new ColumnRef( 'NULL', '', '', 'scalar' ),
-				$system && 'deletedGroup' === $col => $includeDeleted // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					? new ColumnRef(
-						$v,
-						"LEFT JOIN `$postmeta` {j} ON {j}.post_id = {a}.ID AND {j}.meta_key = '" . self::DELETED_GROUP_META . "'",
-						'',
-						'scalar',
-					)
-					: new ColumnRef( 'NULL', '', '', 'scalar' ),
+				$system && 'createdAt' === $col => $gmt_or_local( 'post_date', $is_utc ? '{a}.post_date' : '' ),
+				$system && 'updatedAt' === $col => $gmt_or_local( 'post_modified', '' ),
+				$system && 'deletedAt' === $col => $deleted( self::DELETED_AT_META ),
+				$system && 'deletedBy' === $col => $deleted( self::DELETED_BY_META, "CAST($v AS SIGNED)" ),
+				$system && 'deletedGroup' === $col => $deleted( self::DELETED_GROUP_META ),
 				$system && 'publishedAt' === $col => new ColumnRef(
 					"CASE WHEN {a}.post_date_gmt = '0000-00-00 00:00:00' THEN NULL ELSE " . $this->dialect->isoTimestamp( '{a}.post_date_gmt' ) . ' END',
 					'',
@@ -654,16 +616,15 @@ final class WpPostStore implements Store {
 					null,
 					$is_utc ? '{a}.post_date' : '{a}.post_date_gmt',
 				),
-				'integer' === $type, 'media' === $type, 'file' === $type => new ColumnRef( $v, $m( $col ), "CAST($v AS SIGNED)", 'scalar' ),
-				'real' === $type => new ColumnRef( $v, $m( $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
-				'timestamp' === $type => new ColumnRef( "CONCAT(REPLACE($v, ' ', 'T'), '.000Z')", $m( $col ), $v, 'scalar' ),
-				'date' === $type => new ColumnRef( $this->dialect->isoDate( $v ), $m( $col ), $v, 'scalar' ),
-				'json' === $type, 'attestation' === $type => new ColumnRef( $v, $m( $col ), '', 'json' ),
-				'select' === $type, 'mediaList' === $type => new ColumnRef( $v, $m( $col ), '{j}.meta_value', 'serialized-list' ),
 				'refList' === $type => new ColumnRef( 'NULL', '', '', 'serialized-list' ), // read from the join table
 				in_array( $type, array( 'group', 'repeater', 'blocks' ), true ) => new ColumnRef( 'NULL', $m( $col ), "NULLIF(NULLIF({j}.meta_value, ''), '0')", 'json' ),
-				default => new ColumnRef( $v, $m( $col ), $v, 'scalar' ),
+				default => Scf::metaRef( $meta_type( $type ), $m( $col ), $this->dialect ) ?? new ColumnRef( $v, $m( $col ), $v, 'scalar' ),
 			};
+			if ( $hydrate_wide && $this->isMeta( $spec, $col ) ) {
+				// Hydrated after the query from one meta-cache pass: same join and comparisons, no projection.
+				$ref          = $refs[ $col ];
+				$refs[ $col ] = new ColumnRef( 'NULL', $ref->join, '' === $ref->cmpExpr ? $ref->expr : $ref->cmpExpr, $ref->kind ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			}
 		}
 
 		if ( $spec['localized'] ?? false ) {
@@ -672,7 +633,7 @@ final class WpPostStore implements Store {
 
 		return new Source(
 			'`' . $this->db->wpdb()->posts . '`',
-			"{a}.post_type = '" . addslashes( $spec['wp']['postType'] ) . "' AND {a}.post_status NOT IN ('trash', 'auto-draft', 'inherit')",
+			"{a}.post_type = '" . addslashes( $spec['wp']['postType'] ) . "' AND {a}.post_status NOT IN (" . ( $includeDeleted ? '' : "'trash', " ) . "'auto-draft', 'inherit')", // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$refs,
 		);
 	}
@@ -697,8 +658,8 @@ final class WpPostStore implements Store {
 		}
 		$spec         = $this->schema->collection( $collection );
 		$pk           = $spec['primaryKey'];
-		$shadow_cols  = $from_shadow && $this->shadow->is_ready( $collection ) ? Schema::shadow_columns( $spec ) : array();
-		$hydrate_wide = ! $meta_hydrated && array() === $shadow_cols && $this->is_wide_meta_collection( $spec ) && isset( $rows[0][ $pk ] );
+		$shadow_cols  = $from_shadow && $this->shadow->is_ready( $collection ) ? $this->spec_info( $collection )['shadow_cols'] : array();
+		$hydrate_wide = ! $meta_hydrated && array() === $shadow_cols && $this->spec_info( $collection )['wide'] && isset( $rows[0][ $pk ] );
 		$lists        = array();
 		$nested       = array();
 		$wide_cols    = array();
@@ -779,24 +740,24 @@ final class WpPostStore implements Store {
 		$has_updated = array_key_exists( 'updatedAt', $rows[0] );
 		if ( $has_created || $has_updated ) {
 			$non_utc = null;
+			$cols    = array_keys(
+				array_filter(
+					array(
+						'createdAt' => $has_created,
+						'updatedAt' => $has_updated,
+					)
+				)
+			);
 			foreach ( $rows as &$row ) {
-				if ( $has_created && is_string( $row['createdAt'] ?? null ) && str_ends_with( $row['createdAt'], 'L' ) ) {
-					$non_utc ??= '' !== (string) get_option( 'timezone_string', '' ) || 0.0 !== (float) get_option( 'gmt_offset', 0 );
-					if ( $non_utc && '0000-00-00T00:00:00.000L' !== $row['createdAt'] ) {
-						$local            = substr( $row['createdAt'], 0, 10 ) . ' ' . substr( $row['createdAt'], 11, 8 );
-						$row['createdAt'] = str_replace( ' ', 'T', get_gmt_from_date( $local ) ) . '.000Z';
-					} else {
-						$row['createdAt'] = substr( $row['createdAt'], 0, -1 ) . 'Z';
+				foreach ( $cols as $c ) {
+					$at = $row[ $c ] ?? null;
+					if ( ! is_string( $at ) || ! str_ends_with( $at, 'L' ) ) {
+						continue;
 					}
-				}
-				if ( $has_updated && is_string( $row['updatedAt'] ?? null ) && str_ends_with( $row['updatedAt'], 'L' ) ) {
 					$non_utc ??= '' !== (string) get_option( 'timezone_string', '' ) || 0.0 !== (float) get_option( 'gmt_offset', 0 );
-					if ( $non_utc && '0000-00-00T00:00:00.000L' !== $row['updatedAt'] ) {
-						$local            = substr( $row['updatedAt'], 0, 10 ) . ' ' . substr( $row['updatedAt'], 11, 8 );
-						$row['updatedAt'] = str_replace( ' ', 'T', get_gmt_from_date( $local ) ) . '.000Z';
-					} else {
-						$row['updatedAt'] = substr( $row['updatedAt'], 0, -1 ) . 'Z';
-					}
+					$row[ $c ] = $non_utc && '0000-00-00T00:00:00.000L' !== $at
+						? str_replace( ' ', 'T', get_gmt_from_date( substr( $at, 0, 10 ) . ' ' . substr( $at, 11, 8 ) ) ) . '.000Z'
+						: substr( $at, 0, -1 ) . 'Z';
 				}
 			}
 			unset( $row );
@@ -819,22 +780,28 @@ final class WpPostStore implements Store {
 	}
 
 	/**
-	 * Rows for arbitrary posts (revisions) read through the same mapping as live rows, with
-	 * $where (aliases: r = the post) replacing the collection's baseWhere.
+	 * Rows for arbitrary posts read through the same mapping as live rows, with $where (aliases:
+	 * r = the post) replacing the collection's baseWhere. Revision posts ($is_revision) have no
+	 * shadow row, so they read their meta from wp_postmeta. With $only, just those columns (and the
+	 * primary key) are selected, so the other columns' joins are left out too.
 	 *
+	 * @param ?array<string, true> $only
 	 * @return list<array<string, mixed>>
 	 */
-	private function rows_where( string $collection, string $where, array $params ): array {
-		$is_revision = str_contains( $where, "'revision'" );
-		$src         = $is_revision ? $this->build_source( $collection, false, false ) : $this->source( $collection );
+	private function rows_where( string $collection, string $where, array $params, bool $is_revision = false, ?array $only = null ): array {
+		$rev_key     = $this->db->prefix() . ':' . $collection . ':revision';
+		$src         = $is_revision ? ( $this->sources[ $rev_key ] ??= $this->build_source( $collection, false, false ) ) : $this->source( $collection );
 		$spec        = $this->schema->collection( $collection );
-		$hydrate_all = $is_revision && $this->is_wide_meta_collection( $spec );
+		$hydrate_all = $is_revision && $this->spec_info( $collection )['wide'];
 		$select      = array();
 		$joins       = array();
 		$shared      = array();
 		$i           = 0;
 		foreach ( $src->columns as $name => $ref ) {
 			$name = (string) $name;
+			if ( null !== $only && ! isset( $only[ $name ] ) && $name !== $spec['primaryKey'] ) {
+				continue;
+			}
 			if ( $hydrate_all && $this->isMeta( $spec, $name ) ) {
 				$select[] = 'NULL AS ' . $this->dialect->quote( $name );
 				continue;
@@ -892,7 +859,7 @@ final class WpPostStore implements Store {
 			'post_status' => 'publish',
 			'post_author' => get_current_user_id(),
 		);
-		$id   = $this->db->core( fn () => $this->with_status( $post, fn ( array $post ) => $this->with_slug( $post, static fn () => wp_insert_post( wp_slash( $post ), true ) ) ) );
+		$id   = $this->db->core( fn () => $this->with_status( $post, fn ( array $post ) => $this->with_slug( $spec, $post, static fn () => wp_insert_post( wp_slash( $post ), true ) ) ) );
 		if ( $id instanceof \WP_Error ) {
 			throw new \RuntimeException( 'wp_insert_post failed: ' . $id->get_error_message() );
 		}
@@ -927,7 +894,7 @@ final class WpPostStore implements Store {
 			$post['ID'] = $id;
 			// SpacePress writes the revision itself after the meta is saved (Db::updateOne → revisionWrite);
 			// core's own post-update revision would be a second, meta-less one.
-			$r = $this->db->core( fn () => $this->without_core_revision( fn () => $this->with_status( $post, fn ( array $post ) => $this->with_slug( $post, static fn () => wp_update_post( wp_slash( $post ), true ), $preserveSlug ) ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$r = $this->db->core( fn () => $this->without_core_revision( fn () => $this->with_status( $post, fn ( array $post ) => $this->with_slug( $spec, $post, static fn () => wp_update_post( wp_slash( $post ), true ), $preserveSlug ) ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			if ( $r instanceof \WP_Error ) {
 				throw new \RuntimeException( 'wp_update_post failed: ' . $r->get_error_message() );
 			}
@@ -1033,12 +1000,7 @@ final class WpPostStore implements Store {
 				$filter = static fn ( string $newStatus, int $postId, string $previous ): string => $postId === $id && is_string( $prevStatus ) && '' !== $prevStatus // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				? $prevStatus // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				: ( $postId === $id && '' !== $previous ? $previous : $newStatus ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				add_filter( 'wp_untrash_post_status', $filter, PHP_INT_MAX, 3 );
-				try {
-					return wp_untrash_post( $id );
-				} finally {
-					remove_filter( 'wp_untrash_post_status', $filter, PHP_INT_MAX );
-				}
+				return Hooks::with( 'wp_untrash_post_status', $filter, PHP_INT_MAX, 3, static fn () => wp_untrash_post( $id ) );
 			}
 		);
 		clean_post_cache( $id );
@@ -1111,13 +1073,7 @@ final class WpPostStore implements Store {
 
 	/** wp_save_post_revision bails when the post type keeps 0 revisions. */
 	private function without_core_revision( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		$none = static fn () => 0;
-		add_filter( 'wp_revisions_to_keep', $none, PHP_INT_MAX );
-		try {
-			return $fn();
-		} finally {
-			remove_filter( 'wp_revisions_to_keep', $none, PHP_INT_MAX );
-		}
+		return Hooks::with( 'wp_revisions_to_keep', static fn () => 0, PHP_INT_MAX, 1, $fn );
 	}
 
 	/**
@@ -1139,36 +1095,26 @@ final class WpPostStore implements Store {
 
 			return $data;
 		};
-		add_filter( 'wp_insert_post_data', $filter, PHP_INT_MAX, 3 );
-		try {
-			return $fn( $post );
-		} finally {
-			remove_filter( 'wp_insert_post_data', $filter, PHP_INT_MAX );
-		}
+
+		return Hooks::with( 'wp_insert_post_data', $filter, PHP_INT_MAX, 3, static fn () => $fn( $post ) );
 	}
 
 	/** Pass the slug through verbatim (SpacePress already checked it is unique in this post type). */
-	private function with_slug( array $post, callable $fn, bool $preserveEmpty = false ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP parameter name. Preserve the existing PHP variable name.
+	private function with_slug( array $spec, array $post, callable $fn, bool $preserveEmpty = false ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP parameter name. Preserve the existing PHP variable name.
 		if ( ! isset( $post['post_name'] ) || ( '' === $post['post_name'] && ! $preserveEmpty ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			return $fn();
 		}
 		// A `wp.posts` kind's slug is WordPress's: it has no unique check of SpacePress's, so core's
 		// wp_unique_post_slug makes a taken one unique (`hello-2`), as in the block editor. A kept slug
 		// (an update that doesn't change it) is passed through as before.
-		$collection = CoreAccess::collection( (string) ( $post['post_type'] ?? get_post_type( (int) ( $post['ID'] ?? 0 ) ) ) );
-		$spec       = null === $collection ? null : $this->schema->collection( $collection );
-		if ( null !== $spec && isset( $spec['excerpt'] ) && ! $preserveEmpty ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( ( $spec['native'] ?? false ) && ! $preserveEmpty ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			return $fn();
 		}
 		$slug   = $post['post_name'];
 		$id     = (int) ( $post['ID'] ?? 0 );
 		$filter = static fn ( $override, $_slug, $postId ) => $postId === $id ? $slug : $override; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		add_filter( 'pre_wp_unique_post_slug', $filter, 10, 3 );
-		try {
-			return $fn();
-		} finally {
-			remove_filter( 'pre_wp_unique_post_slug', $filter );
-		}
+
+		return Hooks::with( 'pre_wp_unique_post_slug', $filter, 10, 3, $fn );
 	}
 
 	private function write_meta( array $spec, int $id, array $values ): void {
@@ -1221,18 +1167,28 @@ final class WpPostStore implements Store {
 		return ! ( $spec['columns'][ $col ]['system'] ?? false ) && ( $spec['columns'][ $col ]['type'] ?? null ) !== 'refList';
 	}
 
-	private function is_wide_meta_collection( array $spec ): bool {
-		$count = 0;
-		foreach ( array_keys( $spec['columns'] ?? array() ) as $col ) {
-			if ( $this->isMeta( $spec, (string) $col ) ) {
-				++$count;
-				if ( $count > self::WIDE_META_THRESHOLD ) {
-					return true;
+	/**
+	 * The collection's shadow-table columns (when its shadow table is ready) and whether it has more
+	 * than WIDE_META_THRESHOLD meta columns. Both follow from the spec alone, so they are worked out once.
+	 *
+	 * @return array{shadow_cols: array<string, array>, wide: bool}
+	 */
+	private function spec_info( string $collection ): array {
+		if ( ! isset( $this->spec_info[ $collection ] ) ) {
+			$spec  = $this->schema->collection( $collection );
+			$count = 0;
+			foreach ( array_keys( $spec['columns'] ?? array() ) as $col ) {
+				if ( $this->isMeta( $spec, (string) $col ) ) {
+					++$count;
 				}
 			}
+			$this->spec_info[ $collection ] = array(
+				'shadow_cols' => Schema::shadow_columns( $spec ),
+				'wide'        => $count > self::WIDE_META_THRESHOLD,
+			);
 		}
 
-		return false;
+		return $this->spec_info[ $collection ];
 	}
 
 	/**
@@ -1245,7 +1201,7 @@ final class WpPostStore implements Store {
 		$spec        = $this->schema->collection( $collection );
 		$wpdb        = $this->db->wpdb();
 		$live        = "p.post_type = ? AND p.post_status NOT IN ('trash', 'auto-draft', 'inherit') AND p.ID <> ?";
-		$shadow_cols = $this->shadow->is_ready( $collection ) ? Schema::shadow_columns( $spec ) : array();
+		$shadow_cols = $this->shadow->is_ready( $collection ) ? $this->spec_info( $collection )['shadow_cols'] : array();
 		foreach ( $values as $col => $v ) {
 			$col = (string) $col;
 			$def = $spec['columns'][ $col ] ?? array();
@@ -1291,8 +1247,13 @@ final class WpPostStore implements Store {
 	private const REV_SEQ_META = '_sp_rev_seq';
 
 	public function revisions( string $collection, int|string $pk ): array {
-		$rows    = $this->rows_where( $collection, "r.post_type = 'revision' AND r.post_parent = ? AND r.post_name NOT LIKE '%autosave%'", array( (int) $pk ) );
-		$entries = array_map( fn ( array $row ) => $this->revision_entry( $collection, (int) $pk, $row ), $rows );
+		$rows = $this->rows_where( $collection, "r.post_type = 'revision' AND r.post_parent = ? AND r.post_name NOT LIKE '%autosave%'", array( (int) $pk ), true );
+		if ( array() !== $rows ) {
+			// revision_entry() reads each revision's post and meta.
+			_prime_post_caches( array_map( 'intval', array_column( $rows, $this->schema->collection( $collection )['primaryKey'] ) ), false, true );
+		}
+		$parent  = $this->parent_reader( $collection, (int) $pk );
+		$entries = array_map( fn ( array $row ) => $this->revision_entry( $collection, (int) $pk, $row, $parent ), $rows );
 		// Backfill monotonic 1-based version numbers oldest-to-newest for any WP-core-created revision lacking `_sp_rev_meta`.
 		$total = count( $entries );
 		for ( $i = 0; $i < $total; $i++ ) {
@@ -1305,16 +1266,23 @@ final class WpPostStore implements Store {
 	}
 
 	public function revision( string $collection, int|string $pk, int $revisionId, bool $byVersion = false ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		if ( $byVersion ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		// By version, else by id (or the other way round): the first that names a revision of this post.
+		$by_version = function () use ( $collection, $pk, $revisionId ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			foreach ( $this->revisions( $collection, $pk ) as $entry ) {
 				if ( $entry['version'] === $revisionId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					return $entry;
 				}
 			}
+
+			return null;
+		};
+		$found      = $byVersion ? $by_version() : null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( null !== $found ) {
+			return $found;
 		}
-		$rows = $this->rows_where( $collection, "r.post_type = 'revision' AND r.post_parent = ? AND r.ID = ?", array( (int) $pk, $revisionId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$rows = $this->rows_where( $collection, "r.post_type = 'revision' AND r.post_parent = ? AND r.ID = ?", array( (int) $pk, $revisionId ), true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( array() !== $rows ) {
-			$entry = $this->revision_entry( $collection, (int) $pk, $rows[0] );
+			$entry = $this->revision_entry( $collection, (int) $pk, $rows[0], $this->parent_reader( $collection, (int) $pk ) );
 			if ( 0 === $entry['version'] ) {
 				foreach ( $this->revisions( $collection, $pk ) as $listed ) {
 					if ( $listed['id'] === $entry['id'] ) {
@@ -1326,23 +1294,45 @@ final class WpPostStore implements Store {
 
 			return $entry;
 		}
-		if ( ! $byVersion ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			foreach ( $this->revisions( $collection, $pk ) as $entry ) {
-				if ( $entry['version'] === $revisionId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					return $entry;
-				}
-			}
-		}
 
-		return null;
+		return $byVersion ? null : $by_version(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/**
+	 * What revision_entry() takes from the parent post, read once however many entries ask:
+	 * `snapshot` its current snapshot columns, `translations` its translation group.
+	 *
+	 * @return callable(string): mixed
+	 */
+	private function parent_reader( string $collection, int $pk ): callable {
+		$memo = array();
+
+		return function ( string $what ) use ( $collection, $pk, &$memo ): mixed {
+			if ( ! array_key_exists( $what, $memo ) ) {
+				$memo[ $what ] = 'snapshot' === $what
+					? $this->snapshot_row( $collection, $pk )
+					: ( Polylang::group( $pk, $this->schema->locales()['all'] ?? array() ) ?: new \stdClass() ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+			}
+
+			return $memo[ $what ];
+		};
+	}
+
+	/** The post's current values of the columns a revision post doesn't carry itself ({@see snapshot_keys()}). */
+	private function snapshot_row( string $collection, int $pk ): array {
+		$keys = $this->snapshot_keys( $this->schema->collection( $collection ) );
+
+		return array_intersect_key( $this->rows_where( $collection, 'r.ID = ?', array( $pk ), false, $keys )[0] ?? array(), $keys );
 	}
 
 	/**
 	 * A revision post can't hold SpacePress's slug (core names it `<id>-revision-v1`) or status (`inherit`),
 	 * so snapshotRevision keeps them in `_sp_system`; revisions saved before it existed fall back
 	 * to the parent's current values.
+	 *
+	 * @param callable(string): mixed $from_parent {@see parent_reader()}
 	 */
-	private function revision_entry( string $collection, int $pk, array $row ): array {
+	private function revision_entry( string $collection, int $pk, array $row, callable $from_parent ): array {
 		$spec   = $this->schema->collection( $collection );
 		$rid    = (int) $row[ $spec['primaryKey'] ];
 		$post   = get_post( $rid );
@@ -1350,7 +1340,7 @@ final class WpPostStore implements Store {
 		$system = is_array( $system ) ? $system : array();
 		$keys   = $this->snapshot_keys( $spec );
 		if ( array_diff_key( $keys, $system ) !== array() ) {
-			$system += array_intersect_key( $this->rows_where( $collection, 'r.ID = ?', array( $pk ) )[0] ?? array(), $keys );
+			$system += $from_parent( 'snapshot' );
 		}
 		$row  = array_replace( $row, array_intersect_key( $system, $keys ) );
 		$meta = json_decode( (string) get_metadata( 'post', $rid, self::REV_META, true ), true );
@@ -1363,7 +1353,7 @@ final class WpPostStore implements Store {
 			}
 		}
 		if ( $spec['localized'] ?? false ) { // a revision post has no language: its group is the parent's
-			$row['translations'] = Js::jsonStringify( Polylang::group( $pk, $this->schema->locales()['all'] ?? array() ) ?: new \stdClass() ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+			$row['translations'] = Js::jsonStringify( $from_parent( 'translations' ) );
 		}
 		$row[ $spec['primaryKey'] ] = $pk;
 		$at                         = $post instanceof \WP_Post && '0000-00-00 00:00:00' !== $post->post_date_gmt ? $post->post_date_gmt : $post?->post_date;
@@ -1487,7 +1477,7 @@ final class WpPostStore implements Store {
 				$this->write_post_metadata( $revisionId, 'footnotes', $footnotes ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			}
 		}
-		$parent = array_intersect_key( $this->rows_where( $collection, 'r.ID = ?', array( $postId ) )[0] ?? array(), $this->snapshot_keys( $spec ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$parent = $this->snapshot_row( $collection, $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		update_metadata( 'post', $revisionId, '_sp_system', wp_slash( Js::jsonStringify( $parent ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
@@ -1576,7 +1566,7 @@ final class WpPostStore implements Store {
 			}
 			$rows = $this->db->run(
 				"SELECT post_parent, ID, post_name FROM `$posts` WHERE post_type = 'revision' AND post_name IN ("
-				. implode( ', ', array_fill( 0, count( $names ), '?' ) ) . ') ORDER BY ID',
+				. \SpacePress\Sql::placeholders( $names ) . ') ORDER BY ID',
 				$names,
 			);
 		}
@@ -1598,23 +1588,24 @@ final class WpPostStore implements Store {
 	 * retry, never a write on top of what it has not read.
 	 */
 	public function stagedLock( int $pk ): ?int {
-		$read = function ( string $lock ) use ( $pk ): array {
-			$posts      = $this->db->wpdb()->posts;
-			$postmeta   = $this->db->wpdb()->postmeta;
+		$posts      = $this->db->wpdb()->posts;
+		$postmeta   = $this->db->wpdb()->postmeta;
+		$collection = CoreAccess::collection( (string) get_post_type( $pk ) );
+
+		// The item's SpacePress fields live in its meta (and shadow index table when ready): a write of only those leaves the post row as it was.
+		$prefix       = $this->db->wpdb()->esc_like( null !== $collection ? ( $this->schema->collection( $collection )['wp']['metaPrefix'] ?? 'sp_' ) : 'sp_' );
+		$shadow_table = null !== $collection && $this->shadow->is_ready( $collection ) ? $this->shadow->table( $collection ) : null;
+		$read         = function ( string $lock ) use ( $pk, $posts, $postmeta, $prefix, $shadow_table ): array {
 			$item       = $this->db->run( "SELECT * FROM `$posts` WHERE ID = ?$lock", array( $pk ) );
-			$collection = CoreAccess::collection( (string) get_post_type( $pk ) );
-			// The item's SpacePress fields live in its meta (and shadow index table when ready): a write of only those leaves the post row as it was.
-			$prefix       = $this->db->wpdb()->esc_like( null !== $collection ? ( $this->schema->collection( $collection )['wp']['metaPrefix'] ?? 'sp_' ) : 'sp_' );
-			$itemMeta     = $this->db->run( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$itemMeta   = $this->db->run( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				"SELECT meta_id, meta_key, meta_value FROM `$postmeta` WHERE post_id = ? AND (meta_key LIKE ? OR meta_key LIKE ?) ORDER BY meta_id$lock",
 				array( $pk, $prefix . '%', '\\_' . $prefix . '%' ),
 			);
-			$shadow_table = null !== $collection && $this->shadow->is_ready( $collection ) ? $this->shadow->table( $collection ) : null;
-			$shadow_row   = null !== $shadow_table
+			$shadow_row = null !== $shadow_table
 				? $this->db->run( "SELECT * FROM `$shadow_table` WHERE post_id = ?$lock", array( $pk ) )
 				: array();
-			$staged       = $this->db->run( "SELECT * FROM `$posts` WHERE post_parent = ? AND post_type = 'revision' AND post_name IN (?, ?) ORDER BY ID$lock", array( $pk, ...self::staged_names( $pk ) ) );
-			$meta         = array_map(
+			$staged     = $this->db->run( "SELECT * FROM `$posts` WHERE post_parent = ? AND post_type = 'revision' AND post_name IN (?, ?) ORDER BY ID$lock", array( $pk, ...self::staged_names( $pk ) ) );
+			$meta       = array_map(
 				fn ( array $row ): array => $this->db->run(
 					"SELECT meta_id, meta_key, meta_value FROM `$postmeta` WHERE post_id = ? ORDER BY meta_id$lock",
 					array( (int) $row['ID'] ),
@@ -1704,23 +1695,8 @@ final class WpPostStore implements Store {
 		return array();
 	}
 
+	/** CompositeStore maps every store's errors through WpTableStore::mapError; shadow-table duplicates map in PostMetaShadow. */
 	public function mapError( \Throwable $e ): \Throwable {
-		if ( $e instanceof DbError && 1062 === $e->getCode() ) {
-			$key = preg_match( "/for key '(?:[^'.]*\\.)?([^']+)'/", $e->getMessage(), $m ) === 1 ? $m[1] : null;
-			if ( null !== $key ) {
-				if ( str_ends_with( $key, '__live' ) ) {
-					$key = substr( $key, 0, -strlen( '__live' ) );
-				}
-				if ( str_ends_with( $key, '_unique' ) ) {
-					$key = substr( $key, 0, -strlen( '_unique' ) );
-				} elseif ( 'PRIMARY' === $key || 'post_id' === $key ) {
-					$key = null;
-				}
-			}
-
-			return new HttpError( 409, 'unique_violation', 'A row with this ' . ( $key ?? 'value' ) . ' already exists', null === $key ? null : HttpError::seg( $key ) );
-		}
-
 		return $e;
 	}
 }

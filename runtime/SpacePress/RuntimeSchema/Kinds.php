@@ -19,7 +19,7 @@ final class Kinds {
 	private const RESERVED_ROUTES = array( 'media', 'files', 'globals', 'actions', 'me', '_schema', 'auth', 'services', 'cache' );
 	/** WordPress limits post types to 20 characters; SpacePress prefixes `sp_`. */
 	private const MAX_COLLECTION_NAME = 17;
-	private const ROLES               = array( 'anyone', 'authenticated', 'guest', 'subscriber', 'author', 'editor', 'admin' );
+	private const ROLES               = array( 'anyone', 'authenticated', ...\SpacePress\Schema::ROLES );
 	private const COLLECTION_OPS      = array( 'read', 'create', 'update', 'delete' );
 	private const GLOBAL_OPS          = array( 'read', 'update' );
 
@@ -149,6 +149,58 @@ final class Kinds {
 		return implode( ' ', array_map( 'ucfirst', array_filter( preg_split( '/[_-]/', $name ), static fn ( string $w ): bool => '' !== $w ) ) );
 	}
 
+	/** The columns every runtime collection gets after its own fields, as the compiler writes them. */
+	public const SYSTEM_COLUMNS = array(
+		'status'       => array(
+			'type'    => 'text',
+			'notNull' => true,
+			'enum'    => array( 'draft', 'published', 'scheduled' ),
+			'default' => array( 'value' => 'published' ),
+			'system'  => true,
+		),
+		'publishedAt'  => array(
+			'type'   => 'timestamp',
+			'system' => true,
+		),
+		'author'       => array(
+			'type'     => 'integer',
+			'readOnly' => true,
+			'system'   => true,
+		),
+		'createdAt'    => array(
+			'type'     => 'timestamp',
+			'notNull'  => true,
+			'default'  => array( 'now' => true ),
+			'readOnly' => true,
+			'system'   => true,
+		),
+		'updatedAt'    => array(
+			'type'     => 'timestamp',
+			'notNull'  => true,
+			'default'  => array( 'now' => true ),
+			'onUpdate' => array( 'now' => true ),
+			'readOnly' => true,
+			'system'   => true,
+		),
+		'deletedAt'    => array(
+			'type'     => 'timestamp',
+			'readOnly' => true,
+			'system'   => true,
+		),
+		'deletedBy'    => array(
+			'type'     => 'integer',
+			'readOnly' => true,
+			'system'   => true,
+		),
+		'deletedGroup' => array(
+			'type'     => 'text',
+			'rules'    => array( 'max' => 36 ),
+			'hidden'   => true,
+			'readOnly' => true,
+			'system'   => true,
+		),
+	);
+
 	/** What `schema.php` holds for a stored collection. */
 	public static function expandCollection( string $name, array $stored ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$access         = array_fill_keys( self::COLLECTION_OPS, array( 'role' => 'editor' ) );
@@ -181,56 +233,7 @@ final class Kinds {
 					'autoIncrement' => true,
 					'notNull'       => true,
 				),
-			) + $stored['fields'] + array(
-				'status'       => array(
-					'type'    => 'text',
-					'notNull' => true,
-					'enum'    => array( 'draft', 'published', 'scheduled' ),
-					'default' => array( 'value' => 'published' ),
-					'system'  => true,
-				),
-				'publishedAt'  => array(
-					'type'   => 'timestamp',
-					'system' => true,
-				),
-				'author'       => array(
-					'type'     => 'integer',
-					'readOnly' => true,
-					'system'   => true,
-				),
-				'createdAt'    => array(
-					'type'     => 'timestamp',
-					'notNull'  => true,
-					'default'  => array( 'now' => true ),
-					'readOnly' => true,
-					'system'   => true,
-				),
-				'updatedAt'    => array(
-					'type'     => 'timestamp',
-					'notNull'  => true,
-					'default'  => array( 'now' => true ),
-					'onUpdate' => array( 'now' => true ),
-					'readOnly' => true,
-					'system'   => true,
-				),
-				'deletedAt'    => array(
-					'type'     => 'timestamp',
-					'readOnly' => true,
-					'system'   => true,
-				),
-				'deletedBy'    => array(
-					'type'     => 'integer',
-					'readOnly' => true,
-					'system'   => true,
-				),
-				'deletedGroup' => array(
-					'type'     => 'text',
-					'rules'    => array( 'max' => 36 ),
-					'hidden'   => true,
-					'readOnly' => true,
-					'system'   => true,
-				),
-			),
+			) + $stored['fields'] + self::SYSTEM_COLUMNS,
 			'relations'         => array(),
 			'hooks'             => array(),
 			'beforeCreateFills' => array(),

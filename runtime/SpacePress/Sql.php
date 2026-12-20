@@ -96,8 +96,6 @@ final class Sql {
 
 	/** @return array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string, subAlias: string, subJoins: string, subWhere: string, whereJoins: string, orderJoins: string} */
 	private function compile_clauses( string $collection, string $alias, string $joinPrefix, array $opts, string $ptr, array $guards, bool $includeBaseWhere ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$spec                 = $this->schema->collection( $collection );
-		$src                  = $this->source( $collection );
 		$sub                  = $joinPrefix . 'r'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$this->used[ $sub ]   = array();
 		$this->used[ $alias ] = array();
@@ -105,38 +103,16 @@ final class Sql {
 			$sub   => $joinPrefix . 'm', // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$alias => $joinPrefix . 'o', // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		);
-		$conds                = array();
 		$deleted              = $opts['deleted'] ?? 'exclude';
-		if ( $includeBaseWhere && '' !== $src->baseWhere ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP property name. Preserve the existing PHP variable name.
-			$base    = 'exclude' === $deleted
-				? $src->baseWhere // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				: str_replace( "NOT IN ('trash', ", 'NOT IN (', $src->baseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$conds[] = $this->sub( $base, $sub, '' );
-			if ( 'only' === $deleted ) {
-				$conds[] = $sub . ".post_status = 'trash'";
-			}
-		} elseif ( $includeBaseWhere && ( $spec['softDelete'] ?? false ) && isset( $src->columns['_live'] ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			if ( 'exclude' === $deleted ) {
-				$conds[] = $this->cmp_ref( $collection, '_live', $sub ) . ' = 1';
-			} elseif ( 'only' === $deleted ) {
-				$conds[] = $this->cmp_ref( $collection, '_live', $sub ) . ' IS NULL';
-			}
-		}
+		$conds                = $includeBaseWhere ? $this->base_conds( $collection, $sub, $deleted ) : array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( isset( $opts['where'] ) ) {
 			$conds[] = $this->filter( $collection, $opts['where'], $sub, $ptr . '/where' );
 		}
 		foreach ( $guards as $g ) {
 			$conds[] = $this->guard( $collection, $g, $sub );
 		}
-		if ( 'exclude' === $deleted && isset( $this->positive_status[ $sub ] ) && isset( $conds[0] ) ) {
-			$conds[0] = str_replace(
-				array(
-					" AND {$sub}.post_status NOT IN ('trash', 'auto-draft', 'inherit')",
-					" AND {$sub}.post_status NOT IN ('trash', 'auto-draft')",
-				),
-				'',
-				$conds[0]
-			);
+		if ( 'exclude' === $deleted ) {
+			$this->drop_status_guard( $conds, $sub );
 		}
 		if ( isset( $this->published_only[ $sub ] ) ) {
 			$this->published_only[ $alias ] = true;
@@ -165,35 +141,45 @@ final class Sql {
 		);
 	}
 
-	/** @param ?array<string, mixed> $only the columns to select, by name; null selects every column */
-	private function compile( string $collection, array $opts, ?array $partition, string $ptr, array $guards, ?array $only = null ): array {
-		$spec    = $this->schema->collection( $collection );
-		$src     = $this->source( $collection );
-		$alias   = $this->alias();
-		$conds   = array();
-		$deleted = $opts['deleted'] ?? 'exclude';
+	/**
+	 * The conditions every read of $collection starts with: the store's base WHERE (with or without
+	 * trashed posts, by $deleted), or a soft-delete table's `_live` test.
+	 *
+	 * @return list<string>
+	 */
+	private function base_conds( string $collection, string $alias, string $deleted ): array {
+		$src = $this->source( $collection );
 		if ( '' !== $src->baseWhere ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$base    = 'exclude' === $deleted
+			$base  = 'exclude' === $deleted
 				? $src->baseWhere // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				: str_replace( "NOT IN ('trash', ", 'NOT IN (', $src->baseWhere ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$conds[] = $this->sub( $base, $alias, '' );
+			$conds = array( $this->sub( $base, $alias, '' ) );
 			if ( 'only' === $deleted ) {
 				$conds[] = $alias . ".post_status = 'trash'";
 			}
-		} elseif ( ( $spec['softDelete'] ?? false ) && isset( $src->columns['_live'] ) ) {
+
+			return $conds;
+		}
+		if ( ( $this->schema->collection( $collection )['softDelete'] ?? false ) && isset( $src->columns['_live'] ) ) {
 			if ( 'exclude' === $deleted ) {
-				$conds[] = $this->cmp_ref( $collection, '_live', $alias ) . ' = 1';
-			} elseif ( 'only' === $deleted ) {
-				$conds[] = $this->cmp_ref( $collection, '_live', $alias ) . ' IS NULL';
+				return array( $this->cmp_ref( $collection, '_live', $alias ) . ' = 1' );
+			}
+			if ( 'only' === $deleted ) {
+				return array( $this->cmp_ref( $collection, '_live', $alias ) . ' IS NULL' );
 			}
 		}
-		if ( isset( $opts['where'] ) ) {
-			$conds[] = $this->filter( $collection, $opts['where'], $alias, $ptr . '/where' );
-		}
-		foreach ( $guards as $g ) {
-			$conds[] = $this->guard( $collection, $g, $alias );
-		}
-		if ( 'exclude' === $deleted && isset( $this->positive_status[ $alias ] ) && isset( $conds[0] ) ) {
+
+		return array();
+	}
+
+	/**
+	 * A filter that names only positive statuses makes the base WHERE's status exclusion redundant:
+	 * drop it from the first condition (the base WHERE), so the status index serves the read.
+	 *
+	 * @param list<string> $conds
+	 */
+	private function drop_status_guard( array &$conds, string $alias ): void {
+		if ( isset( $this->positive_status[ $alias ] ) && isset( $conds[0] ) ) {
 			$conds[0] = str_replace(
 				array(
 					" AND {$alias}.post_status NOT IN ('trash', 'auto-draft', 'inherit')",
@@ -202,6 +188,37 @@ final class Sql {
 				'',
 				$conds[0]
 			);
+		}
+	}
+
+	/** `NOT (…)` around $fn's condition, compiled as a negated, non-top-level filter. */
+	private function negate( callable $fn ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match the file's other callback parameters.
+		$was             = $this->top_level;
+		$this->top_level = false;
+		++$this->negated;
+		try {
+			return 'NOT (' . $fn() . ')';
+		} finally {
+			--$this->negated;
+			$this->top_level = $was;
+		}
+	}
+
+	/** @param ?array<string, mixed> $only the columns to select, by name; null selects every column */
+	private function compile( string $collection, array $opts, ?array $partition, string $ptr, array $guards, ?array $only = null ): array {
+		$spec    = $this->schema->collection( $collection );
+		$src     = $this->source( $collection );
+		$alias   = $this->alias();
+		$deleted = $opts['deleted'] ?? 'exclude';
+		$conds   = $this->base_conds( $collection, $alias, $deleted );
+		if ( isset( $opts['where'] ) ) {
+			$conds[] = $this->filter( $collection, $opts['where'], $alias, $ptr . '/where' );
+		}
+		foreach ( $guards as $g ) {
+			$conds[] = $this->guard( $collection, $g, $alias );
+		}
+		if ( 'exclude' === $deleted ) {
+			$this->drop_status_guard( $conds, $alias );
 		}
 		if ( null !== $partition ) {
 			[$col, $values] = $partition;
@@ -438,15 +455,7 @@ final class Sql {
 			if ( 'OR' === $key || 'AND' === $key ) {
 				$parts[] = $this->combine( $key, $value, $kptr, fn ( $f, $p ) => $this->filter( $collection, $f, $alias, $p ) );
 			} elseif ( 'NOT' === $key ) {
-				$was             = $this->top_level;
-				$this->top_level = false;
-				++$this->negated;
-				try {
-					$parts[] = 'NOT (' . $this->filter( $collection, $value, $alias, $kptr ) . ')';
-				} finally {
-					--$this->negated;
-					$this->top_level = $was;
-				}
+				$parts[] = $this->negate( fn () => $this->filter( $collection, $value, $alias, $kptr ) );
 			} elseif ( Schema::filtersRelation( $spec, $key, $value ) ) {
 				$parts[] = $this->relation_filter( $collection, $spec['relations'][ $key ], $value, $alias, $kptr );
 			} elseif ( ( $spec['columns'][ $key ]['type'] ?? null ) === 'refList' ) {
@@ -527,15 +536,7 @@ final class Sql {
 
 		switch ( $op ) {
 			case 'NOT':
-				$was             = $this->top_level;
-				$this->top_level = false;
-				++$this->negated;
-				try {
-					return 'NOT (' . $this->field_filter( $collection, $name, $arg, $alias, $ptr ) . ')';
-				} finally {
-					--$this->negated;
-					$this->top_level = $was;
-				}
+				return $this->negate( fn () => $this->field_filter( $collection, $name, $arg, $alias, $ptr ) );
 			case 'OR':
 			case 'AND':
 				return $this->combine( $op, $arg, $ptr, fn ( $f, $p ) => $this->field_filter( $collection, $name, $f, $alias, $p ) );
@@ -696,14 +697,8 @@ final class Sql {
 						$this->published_only[ $alias ] = true;
 					}
 				}
-				if ( 1 === count( $db_vals ) ) {
-					$this->params[] = $db_vals[0];
 
-					return "$raw = ?";
-				}
-				array_push( $this->params, ...$db_vals );
-
-				return "$raw IN (" . self::placeholders( $db_vals ) . ')';
+				return $this->eq_or_in( $raw, $db_vals, false );
 			}
 			if ( null !== $else && $val === $else ) {
 				$vals = array_values( $map );
@@ -715,15 +710,7 @@ final class Sql {
 			return '0 = 1';
 		}
 		if ( isset( $map[ $val ] ) ) {
-			$db_vals = self::case_map_raw_values( $case_map, $val );
-			if ( 1 === count( $db_vals ) ) {
-				$this->params[] = $db_vals[0];
-
-				return "$raw <> ?";
-			}
-			array_push( $this->params, ...$db_vals );
-
-			return "$raw NOT IN (" . self::placeholders( $db_vals ) . ')';
+			return $this->eq_or_in( $raw, self::case_map_raw_values( $case_map, $val ), true );
 		}
 		if ( null !== $else && $val === $else ) {
 			$vals = array_values( $map );
@@ -736,6 +723,21 @@ final class Sql {
 		}
 
 		return '1 = 1';
+	}
+
+	/**
+	 * `$raw = ?` (or `<> ?`) for one value, `$raw IN (…)` (or `NOT IN`) for more, with the values
+	 * pushed as parameters.
+	 *
+	 * @param non-empty-list<string> $vals
+	 */
+	private function eq_or_in( string $raw, array $vals, bool $negate ): string {
+		array_push( $this->params, ...$vals );
+		if ( 1 === count( $vals ) ) {
+			return $negate ? "$raw <> ?" : "$raw = ?";
+		}
+
+		return "$raw " . ( $negate ? 'NOT IN' : 'IN' ) . ' (' . self::placeholders( $vals ) . ')';
 	}
 
 	private function in_list( string $collection, string $name, bool $negate, mixed $list, string $alias, string $ptr ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.listFound -- Preserve the existing PHP parameter name.
@@ -862,14 +864,8 @@ final class Sql {
 				if ( array() === $out_vals ) {
 					return '1 = 1';
 				}
-				if ( 1 === count( $out_vals ) ) {
-					$this->params[] = $out_vals[0];
 
-					return "$raw <> ?";
-				}
-				array_push( $this->params, ...$out_vals );
-
-				return "$raw NOT IN (" . self::placeholders( $out_vals ) . ')';
+				return $this->eq_or_in( $raw, $out_vals, true );
 			}
 			if ( array() === $in_vals ) {
 				return '0 = 1';
@@ -880,14 +876,8 @@ final class Sql {
 					$this->published_only[ $alias ] = true;
 				}
 			}
-			if ( 1 === count( $in_vals ) ) {
-				$this->params[] = $in_vals[0];
 
-				return "$raw = ?";
-			}
-			array_push( $this->params, ...$in_vals );
-
-			return "$raw IN (" . self::placeholders( $in_vals ) . ')';
+			return $this->eq_or_in( $raw, $in_vals, false );
 		}
 		if ( $has_else ) {
 			if ( array() === $out_vals ) {
@@ -899,26 +889,14 @@ final class Sql {
 					$this->published_only[ $alias ] = true;
 				}
 			}
-			if ( 1 === count( $out_vals ) ) {
-				$this->params[] = $out_vals[0];
 
-				return "$raw = ?";
-			}
-			array_push( $this->params, ...$out_vals );
-
-			return "$raw IN (" . self::placeholders( $out_vals ) . ')';
+			return $this->eq_or_in( $raw, $out_vals, false );
 		}
 		if ( array() === $in_vals ) {
 			return '1 = 1';
 		}
-		if ( 1 === count( $in_vals ) ) {
-			$this->params[] = $in_vals[0];
 
-			return "$raw <> ?";
-		}
-		array_push( $this->params, ...$in_vals );
-
-		return "$raw NOT IN (" . self::placeholders( $in_vals ) . ')';
+		return $this->eq_or_in( $raw, $in_vals, true );
 	}
 
 	private function like( string $collection, string $name, string $op, mixed $pattern, string $alias, string $ptr ): string {
@@ -1027,12 +1005,8 @@ final class Sql {
 		$target = $rel['collection'];
 		$src    = $this->source( $target );
 		$inner  = $this->alias();
-		$conds  = array();
-		if ( '' !== $src->baseWhere ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$conds[] = $this->sub( $src->baseWhere, $inner, '' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		} elseif ( ( $this->schema->collection( $target )['softDelete'] ?? false ) && isset( $src->columns['_live'] ) ) {
-			$conds[] = $this->cmp_ref( $target, '_live', $inner ) . ' = 1';
-		}
+		$conds  = $this->base_conds( $target, $inner, 'exclude' );
+
 		$to_ref      = $src->columns[ $rel['to'] ] ?? null;
 		$from_pk     = $this->schema->collection( $collection )['primaryKey'];
 		$to_expr     = null !== $to_ref && '' !== $to_ref->zero_is_null && $rel['from'] === $from_pk
@@ -1047,25 +1021,16 @@ final class Sql {
 		$this->top_level = true;
 		$this->negated   = 0;
 		try {
-			if ( ! $this->trusted && null !== $this->guardsFor ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				foreach ( $this->relationGuards[ $target ] ??= ( $this->guardsFor )( $target ) as $g ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-					$conds[] = $this->guard( $target, $g, $inner );
-				}
+			foreach ( $this->read_guards( $target ) as $g ) {
+				$conds[] = $this->guard( $target, $g, $inner );
 			}
 			if ( is_array( $value ) ) {
 				$conds[] = $this->filter( $target, $value, $inner, $ptr );
 			} elseif ( true !== $value && false !== $value ) {
 				throw HttpError::invalidQuery( 'Relation filter must be true, false or a filter object', $ptr );
 			}
-			if ( isset( $this->positive_status[ $inner ] ) && isset( $conds[0] ) && '' !== $src->baseWhere ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				$conds[0] = str_replace(
-					array(
-						" AND {$inner}.post_status NOT IN ('trash', 'auto-draft', 'inherit')",
-						" AND {$inner}.post_status NOT IN ('trash', 'auto-draft')",
-					),
-					'',
-					$conds[0]
-				);
+			if ( '' !== $src->baseWhere ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				$this->drop_status_guard( $conds, $inner );
 			}
 		} finally {
 			$this->negated   = $was_negated;
@@ -1203,7 +1168,8 @@ final class Sql {
 		};
 	}
 
-	private static function placeholders( array $values ): string {
+	/** `?, ?, …`: one placeholder per value. */
+	public static function placeholders( array $values ): string {
 		return implode( ', ', array_fill( 0, count( $values ), '?' ) );
 	}
 }

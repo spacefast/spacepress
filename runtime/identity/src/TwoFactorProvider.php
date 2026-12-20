@@ -31,7 +31,7 @@ final class TwoFactorProvider extends \Two_Factor_Provider {
 
 	public function is_available_for_user( $user ) {
 		try {
-			return $user instanceof \WP_User && ( new Mfa( Plugin::$db, Plugin::$security ) )->enabled( (int) $user->ID );
+			return $user instanceof \WP_User && Plugin::$mfa->enabled( (int) $user->ID );
 		} catch ( Failure ) {
 			// Storage can't say: count the factor as there, so Two Factor keeps asking for it.
 			return $user instanceof \WP_User;
@@ -57,7 +57,7 @@ final class TwoFactorProvider extends \Two_Factor_Provider {
 		try {
 			// Identity's own limit on second-factor attempts per address, besides Two Factor's per account.
 			Plugin::$security->limit( 'mfa:' . Security::clientIp() );
-			return ( new Mfa( Plugin::$db, Plugin::$security ) )->verify( (int) $user->ID, $code );
+			return Plugin::$mfa->verify( (int) $user->ID, $code );
 		} catch ( Failure ) {
 			return false;
 		}

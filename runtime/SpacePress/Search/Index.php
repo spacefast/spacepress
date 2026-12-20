@@ -184,7 +184,7 @@ final class Index {
 			return;
 		}
 		if ( 'delete' === $op ) {
-			Storage::run( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ?', array( Storage::bytes( $collection ), Storage::bytes( (string) $id ) ) );
+			Storage::remove( $collection, (string) $id );
 
 			return;
 		}
@@ -225,10 +225,10 @@ final class Index {
 				'where'   => array( $spec['primaryKey'] => $id ),
 				'columns' => array_fill_keys( array( $spec['primaryKey'], ...$fields ), true ),
 			)
-			+ self::every_locale( $collection )
+			+ self::everyLocale( $collection )
 		);
 		if ( null === $stored ) {
-			Storage::run( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ?', array( Storage::bytes( $collection ), Storage::bytes( (string) $id ) ) );
+			Storage::remove( $collection, (string) $id );
 
 			return;
 		}
@@ -259,7 +259,7 @@ final class Index {
 		}
 		// Entries of a field that is no longer searchable (a build changed the kind's fields).
 		$keep = array_map( static fn ( string $f ) => Storage::bytes( $f ), $fields );
-		Storage::run( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ?' . ( array() === $keep ? '' : ' AND "field" NOT IN (' . implode( ', ', array_fill( 0, count( $keep ), '?' ) ) . ')' ), array( $kind, $item, ...$keep ) );
+		Storage::run( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ?' . ( array() === $keep ? '' : ' AND "field" NOT IN (' . \SpacePress\Sql::placeholders( $keep ) . ')' ), array( $kind, $item, ...$keep ) );
 	}
 
 	/** A stored value as the words a reader sees: markup and block comments gone, entities decoded. */
@@ -307,7 +307,7 @@ final class Index {
 							'columns' => array( $pk => true ),
 							'orderBy' => array( $pk => 'asc' ),
 							'limit'   => self::BATCH,
-						) + self::every_locale( $kind )
+						) + self::everyLocale( $kind )
 					),
 					$pk
 				);
@@ -330,7 +330,7 @@ final class Index {
 					return;
 				}
 				// The last batch: what the rebuild didn't write is stale.
-				$in = array() === $fields ? '' : ' AND "field" NOT IN (' . implode( ', ', array_fill( 0, count( $fields ), '?' ) ) . ')';
+				$in = array() === $fields ? '' : ' AND "field" NOT IN (' . \SpacePress\Sql::placeholders( $fields ) . ')';
 				Storage::run( 'DELETE FROM {search} WHERE "kind" = ?' . $in, array( Storage::bytes( $kind ), ...array_map( Storage::bytes( ... ), $fields ) ) );
 				Storage::removeMissing( $kind, $spec );
 			}
@@ -396,7 +396,7 @@ final class Index {
 				foreach ( $shape as $kind => $fields ) {
 					// A kind with no rows yet (a new kind, a new site) has nothing to index: its rows are
 					// indexed as they are written.
-					if ( ( $previous[ $kind ] ?? null ) !== $fields && db()->count( $kind, null, null, self::every_locale( $kind ) ) > 0 ) {
+					if ( ( $previous[ $kind ] ?? null ) !== $fields && db()->count( $kind, null, null, self::everyLocale( $kind ) ) > 0 ) {
 						$generation = self::generation( $kind, $fields );
 						Jobs::enqueue(
 							self::JOB,
@@ -438,7 +438,7 @@ final class Index {
 		$key   = db()->store()->source( $collection )->columns[ $spec['primaryKey'] ]->expr;
 		$table = Storage::table();
 		$match = Storage::match( $terms );
-		$in    = implode( ', ', array_fill( 0, count( $fields ), '?' ) );
+		$in    = \SpacePress\Sql::placeholders( $fields );
 		// Every term in some readable field of the row, so a term found only in a hidden field never
 		// qualifies a row. On MySQL, use a non-correlated `IN` subquery so the optimizer can drive
 		// from the FULLTEXT index on `sp__search.body` instead of scanning the outer table first.
@@ -467,7 +467,8 @@ final class Index {
 		return array_slice( array_values( array_unique( $m[0] ) ), 0, self::MAX_TERMS );
 	}
 
-	private static function every_locale( string $kind ): array {
+	/** The read option that covers every locale of a localized kind (none for any other kind). */
+	public static function everyLocale( string $kind ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Shared PHP method name.
 		return \SpacePress\Locale\Module::localized( $kind ) ? array( 'locale' => '*' ) : array();
 	}
 

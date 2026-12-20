@@ -350,9 +350,7 @@ final class Polylang {
 		if ( $fresh ) {
 			// Under the lock: the committed value, past the option caches (an absent option is
 			// cached as a negative entry in `notoptions`, which deleting the key alone keeps).
-			global $wpdb;
-
-			return $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", 'sp_polylang_languages' ) ) === self::state( $locales );
+			return Hardening::rawOption( 'sp_polylang_languages' ) === self::state( $locales );
 		}
 
 		return get_option( 'sp_polylang_languages' ) === self::state( $locales );
@@ -369,15 +367,24 @@ final class Polylang {
 		if ( $schema?->locales() === null ) {
 			return array();
 		}
+		if ( self::$types_for === $schema ) {
+			return self::$types;
+		}
 		$out = array();
 		foreach ( $schema->collections() as $spec ) {
 			if ( ( $spec['localized'] ?? false ) && ( $spec['editor'] ?? true ) && isset( $spec['wp']['postType'] ) ) {
 				$out[] = $spec['wp']['postType'];
 			}
 		}
+		self::$types_for = $schema;
 
-		return $out;
+		return self::$types = $out; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache and return together.
 	}
+
+	/** {@see postTypes()} of the schema it was computed for (a schema is readonly). */
+	private static ?\SpacePress\Schema $types_for = null;
+	/** @var list<string> */
+	private static array $types = array();
 
 	/**
 	 * A group linked outside SpacePress's API (Polylang's "+", pll_save_post_translations). Like an
@@ -409,10 +416,9 @@ final class Polylang {
 			$db = $plugin->db();
 			$pk = $spec['primaryKey'];
 			// Hooks see the user who made the link, as on editor saves; revisions are theirs.
-			$previous = $db->actor();
-			$db->setActor( WpAuth::current() );
-			try {
-				$db->transaction(
+			$db->asActor(
+				WpAuth::current(),
+				static fn () => $db->transaction(
 					static function () use ( $db, $name, $pk, $members ): void {
 						$rows = $db->findMany(
 							(string) $name,
@@ -426,10 +432,8 @@ final class Polylang {
 							GroupSync::adoptAll( (string) $name, $rows );
 						}
 					}
-				);
-			} finally {
-				$db->setActor( $previous );
-			}
+				)
+			);
 
 			return;
 		}

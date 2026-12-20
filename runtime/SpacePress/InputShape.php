@@ -45,7 +45,7 @@ final class InputShape {
 		}
 		if ( 'object' === $kind ) {
 			$props = $schema['properties'] ?? array();
-			$obj   = self::entries( $v );
+			$obj   = Seam::container( $v );
 			foreach ( $schema['required'] ?? array() as $key ) {
 				if ( ! array_key_exists( $key, $obj ) ) {
 					throw HttpError::invalidInput( "$name.$key is required", $pointer . HttpError::seg( (string) $key ) );
@@ -63,7 +63,7 @@ final class InputShape {
 				self::check( $sub, $item, "$name.$key", $pointer . HttpError::seg( $key ) );
 			}
 		} elseif ( 'array' === $kind ) {
-			$list = self::entries( $v );
+			$list = Seam::container( $v );
 			if ( isset( $schema['minItems'] ) && count( $list ) < $schema['minItems'] ) {
 				throw HttpError::invalidInput( "$name must have at least {$schema['minItems']} items", $pointer );
 			}
@@ -90,15 +90,6 @@ final class InputShape {
 			$v instanceof JsArray, is_array( $v ) && array_is_list( $v ) && array() !== $v => 'array',
 			$v instanceof JsObject, $v instanceof \stdClass, is_array( $v ) => 'object',
 			default => 'unknown',
-		};
-	}
-
-	private static function entries( mixed $v ): array {
-		return match ( true ) {
-			$v instanceof JsArray => $v->a,
-			$v instanceof JsObject => $v->p,
-			$v instanceof \stdClass => get_object_vars( $v ),
-			default => (array) $v,
 		};
 	}
 

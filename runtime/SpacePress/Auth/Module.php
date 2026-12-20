@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace SpacePress\Auth;
 
+use SpacePress\Access;
 use SpacePress\App;
 use SpacePress\Extensions;
 use SpacePress\HttpError;
 use SpacePress\Response;
-use SpacePress\Schema;
 use SpacePress\Viewer;
 
 use function SpacePress\db;
@@ -96,7 +96,7 @@ final class Module {
 	}
 
 	private static function present( array $user ): array {
-		$collection = db()->schema()->auth()['collection'] ?? null;
+		$collection = self::auth_collection();
 		if ( null === $collection ) {
 			return $user;
 		}
@@ -113,6 +113,10 @@ final class Module {
 		}
 
 		return $user + array( 'member' => $member );
+	}
+
+	private static function auth_collection(): ?string {
+		return db()->schema()->auth()['collection'] ?? null;
 	}
 
 	/** Token responses carry the user like `/me` does. */
@@ -147,16 +151,16 @@ final class Module {
 		}
 		self::guard_filter( $collection, $opts['where'] ?? null, $pointer . '/where' );
 		$hidden = self::hidden( $collection );
-		$order  = $opts['orderBy'] ?? null;
-		foreach ( is_array( $order ) ? array_keys( $order ) : array() as $col ) {
-			if ( isset( $hidden[ (string) $col ] ) ) {
-				throw new HttpError( 403, 'forbidden', "$col " . self::HIDDEN_FILTER, $pointer . '/orderBy' . HttpError::seg( $col ) );
-			}
-		}
-		$columns = $opts['columns'] ?? null;
-		foreach ( is_array( $columns ) ? array_keys( $columns ) : array() as $col ) {
-			if ( isset( $hidden[ (string) $col ] ) ) {
-				throw new HttpError( 403, 'forbidden', "$col can't be selected", $pointer . '/columns' . HttpError::seg( $col ) );
+		$refusals = array(
+			'orderBy' => self::HIDDEN_FILTER,
+			'columns' => "can't be selected",
+		);
+		foreach ( $refusals as $option => $refusal ) {
+			$given = $opts[ $option ] ?? null;
+			foreach ( is_array( $given ) ? array_keys( $given ) : array() as $col ) {
+				if ( isset( $hidden[ (string) $col ] ) ) {
+					throw new HttpError( 403, 'forbidden', "$col $refusal", $pointer . '/' . $option . HttpError::seg( $col ) );
+				}
 			}
 		}
 	}
@@ -195,7 +199,7 @@ final class Module {
 	 * stays visible to trusted internal reads that maintain it.
 	 */
 	public static function strip( array $rows, string $collection, ?Viewer $viewer ): array {
-		$is_auth = $collection === ( db()->schema()->auth()['collection'] ?? null ); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+		$is_auth = self::auth_collection() === $collection;
 		$hidden  = null !== $viewer || $is_auth ? self::hidden( $collection ) : array();
 		if ( null === $viewer && $is_auth ) {
 			$hidden = array_intersect_key( $hidden, array_flip( array( 'passwordHash', 'suspendedAt', 'guest' ) ) );
@@ -209,7 +213,7 @@ final class Module {
 
 	/** The virtual `password` input on the auth collection: kept for wp_set_password. */
 	public static function password( string $op, string $collection, array &$data, ?array $existing, ?Viewer $viewer, array $provided ): void {
-		if ( 'delete' === $op || $collection !== ( db()->schema()->auth()['collection'] ?? null ) || ! array_key_exists( 'password', $data ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+		if ( 'delete' === $op || self::auth_collection() !== $collection || ! array_key_exists( 'password', $data ) ) {
 			return;
 		}
 		$password = $data['password'];
@@ -222,7 +226,7 @@ final class Module {
 
 	/** API writes never set system columns of the auth collection directly, and only admins change `role`. */
 	public static function guardWrite( string $op, string $collection, array &$data, ?array $existing, ?Viewer $viewer, array $provided ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( null === $viewer || 'delete' === $op || $collection !== ( db()->schema()->auth()['collection'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+		if ( null === $viewer || 'delete' === $op || self::auth_collection() !== $collection ) {
 			return;
 		}
 		foreach ( array_keys( self::hidden( $collection ) ) as $col ) {
@@ -230,7 +234,7 @@ final class Module {
 				throw HttpError::invalidInput( "Unknown field '$col'", HttpError::seg( $col ) );
 			}
 		}
-		$admin = null !== $viewer->user && Schema::roleRank( $viewer->user['role'] ) >= Schema::roleRank( 'admin' );
+		$admin = Access::atLeast( $viewer, 'admin' );
 		if ( array_key_exists( 'role', $provided ) ) {
 			if ( ! $admin && ! ( 'update' === $op && null !== $existing && $provided['role'] === $existing['role'] ) ) {
 				throw new HttpError( 403, 'forbidden', 'Only admins can change role', '/role' );

@@ -245,16 +245,7 @@ final class QueryString {
 	}
 
 	private static function escape( mixed $value = JsUndefined::Value ): string {
-		return strtr(
-			rawurlencode( Js::str( $value ) ),
-			array(
-				'%21' => '!',
-				'%27' => "'",
-				'%28' => '(',
-				'%29' => ')',
-				'%2A' => '*',
-			)
-		);
+		return strtr( rawurlencode( Js::str( $value ) ), Js::URI_MARKS );
 	}
 
 	private static function unescape( mixed $value = JsUndefined::Value, mixed $decode_spaces = false ): string {

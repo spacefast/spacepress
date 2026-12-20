@@ -21,20 +21,9 @@ final class Retention {
 
 	/** Effective retention in seconds for soft-deleted rows of $collection, or null for `"forever"`. */
 	public static function deletedSeconds( Schema $schema, string $collection ): ?int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$spec = $schema->hasCollection( $collection ) ? $schema->collection( $collection ) : null;
-		if ( null !== $spec && array_key_exists( 'retention', $spec ) && is_array( $spec['retention'] ) ) {
-			$sec = $spec['retention']['deletedSeconds'] ?? null;
+		$sec = self::policy( $schema, $collection )['deletedSeconds'] ?? null;
 
-			return is_int( $sec ) ? $sec : null;
-		}
-		$global = $schema->raw()['retention'] ?? null;
-		if ( is_array( $global ) ) {
-			$sec = $global['deletedSeconds'] ?? null;
-
-			return is_int( $sec ) ? $sec : null;
-		}
-
-		return null;
+		return is_int( $sec ) ? $sec : null;
 	}
 
 	/**
@@ -44,16 +33,20 @@ final class Retention {
 	 * @return ?array{keepLast: ?int, maxAgeSeconds: ?int}
 	 */
 	public static function revisionsPolicy( Schema $schema, string $collection ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$revisions = self::policy( $schema, $collection )['revisions'] ?? null;
+
+		return is_array( $revisions ) ? $revisions : null;
+	}
+
+	/** The collection's own retention when it declares one, else the global retention. */
+	private static function policy( Schema $schema, string $collection ): ?array {
 		$spec = $schema->hasCollection( $collection ) ? $schema->collection( $collection ) : null;
-		if ( null !== $spec && array_key_exists( 'retention', $spec ) && is_array( $spec['retention'] ) ) {
-			return is_array( $spec['retention']['revisions'] ?? null ) ? $spec['retention']['revisions'] : null;
+		if ( is_array( $spec['retention'] ?? null ) ) {
+			return $spec['retention'];
 		}
 		$global = $schema->raw()['retention'] ?? null;
-		if ( is_array( $global ) && is_array( $global['revisions'] ?? null ) ) {
-			return $global['revisions'];
-		}
 
-		return null;
+		return is_array( $global ) ? $global : null;
 	}
 
 	/**
@@ -133,10 +126,7 @@ final class Retention {
 		$conn           = $plugin->connection();
 		$rev_table_name = $conn->prefix() . 'sp__revisions';
 		$rev_table      = '`' . $rev_table_name . '`';
-		$has_rev_table  = $conn->run(
-			'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
-			array( $rev_table_name ),
-		) !== array();
+		$has_rev_table  = $conn->hasTable( $rev_table_name );
 		$posts_table    = '`' . $conn->wpdb()->posts . '`';
 
 		foreach ( $schema->collections() as $name => $spec ) {

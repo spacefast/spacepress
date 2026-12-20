@@ -28,12 +28,16 @@ final class Accounts {
 				404,
 			);
 		}
-		$this->db->run(
-			"INSERT IGNORE INTO {$this->db->prefix}accounts (wp_user_id,created_at) VALUES (%d,%d)",
-			$uid,
-			time(),
-		);
-		$this->db->touchStatus( $uid );
+		// A new row changes the status from `none`; an existing one leaves the cached status as it is.
+		if (
+			$this->db->run(
+				"INSERT IGNORE INTO {$this->db->prefix}accounts (wp_user_id,created_at) VALUES (%d,%d)",
+				$uid,
+				time(),
+			) > 0
+		) {
+			$this->db->touchStatus( $uid );
+		}
 	}
 	/**
 	 * A binary column compared with a string. SQLite's MySQL adapter stores BINARY and VARBINARY as
@@ -69,41 +73,7 @@ final class Accounts {
 	}
 	public function profile( int $uid ): array {
 		$this->ensure( $uid );
-		$a      = $this->db->row(
-			"SELECT * FROM {$this->db->prefix}accounts WHERE wp_user_id=%d",
-			$uid,
-		);
-		$u      = get_userdata( $uid );
-		$emails = $this->db->rows(
-			"SELECT * FROM {$this->db->prefix}emails WHERE wp_user_id=%d ORDER BY id",
-			$uid,
-		);
-		return array(
-			'id'         => (string) $uid,
-			'wp_user_id' => $uid,
-			'name'       => $u->display_name,
-			'status'     => $a['status'],
-			'emails'     => array_map(
-				fn( $e ) => array(
-					'id'          => (string) $e['id'],
-					'email'       => $e['normalized'],
-					'primary'     =>
-						(string) $a['primary_email_id'] === (string) $e['id'],
-					'verified_at' => (int) $e['verified_at'],
-				),
-				$emails,
-			),
-			'providers'  => array_map(
-				fn( $p ) => array(
-					'id'     => (string) $p['id'],
-					'issuer' => $p['issuer'],
-				),
-				$this->db->rows(
-					"SELECT id,issuer FROM {$this->db->prefix}providers WHERE wp_user_id=%d",
-					$uid,
-				),
-			),
-		);
+		return $this->profiles( array( $uid ) )[0];
 	}
 	/**
 	 * Read-only batch loader for admin people lists: primes WordPress user caches and queries
@@ -297,6 +267,8 @@ final class Accounts {
 	public const INSTALL_OPTIONS = array( self::DUMMY_PASSWORD_HASH, self::PASSWORD_PROFILES, self::PASSWORD_INVENTORY );
 
 	private const UNSUPPORTED_PASSWORD_PROFILE = 'unsupported';
+	/** @var array<string, string> profiles of the stored dummy hashes, which change only with their option */
+	private static array $dummy_profiles = array();
 	private const PASSWORD_INVENTORY           = 'sp_identity_password_inventory';
 	// Operational ceilings, including imported hashes; see docs/identity-security.md.
 	private const MAX_BCRYPT_COST      = 15;
@@ -387,8 +359,7 @@ final class Accounts {
 	private static function initialize_password_option( string $name, array $value ): void {
 		global $wpdb;
 		Plugin::$db->run( "INSERT INTO {$wpdb->options} (option_name,option_value,autoload) VALUES (%s,%s,'off') ON DUPLICATE KEY UPDATE option_name=VALUES(option_name)", $name, serialize( $value ) );
-		wp_cache_delete( $name, 'options' );
-		wp_cache_delete( 'notoptions', 'options' );
+		DB::flushOptions( array( $name ) );
 	}
 
 	/** Read from storage after acquiring the row lock, never from a pre-lock option cache. */
@@ -403,11 +374,15 @@ final class Accounts {
 
 	/** Keep profiles after upgrades: removing the last old hash must not change just its user's work. */
 	public static function rememberPasswordHash( string $hash ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		self::remember_profile( $hash, self::password_profile( $hash ) );
+	}
+
+	/** {@see rememberPasswordHash()} for a hash whose profile is already known. */
+	private static function remember_profile( string $hash, string $profile ): void {
 		// As in provisionPasswordHash(): the move would set the profiles written now aside.
 		if ( ! Legacy::settled() && ! Plugin::storageCurrent() ) {
 			return;
 		}
-		$profile = self::password_profile( $hash );
 		if ( self::UNSUPPORTED_PASSWORD_PROFILE === $profile ) {
 			return;
 		}
@@ -431,8 +406,7 @@ final class Accounts {
 					}
 				);
 			} finally {
-				wp_cache_delete( self::PASSWORD_PROFILES, 'options' );
-				wp_cache_delete( 'notoptions', 'options' );
+				DB::flushOptions( array( self::PASSWORD_PROFILES ) );
 			}
 		}
 	}
@@ -529,7 +503,7 @@ final class Accounts {
 				: get_user_by( 'login', $login ) );
 		$profile = $user ? self::password_profile( $user->user_pass ) : null;
 		if ( $user ) {
-			self::rememberPasswordHash( $user->user_pass );
+			self::remember_profile( $user->user_pass, $profile );
 		}
 		$valid = false;
 		if ( ! get_option( self::PASSWORD_INVENTORY )['complete'] ) {
@@ -542,7 +516,7 @@ final class Accounts {
 		} else {
 			// Complete inventories give every sign-in the same algorithm/cost schedule.
 			foreach ( get_option( self::PASSWORD_PROFILES ) as $kind => $dummy ) {
-				$dummyProfile = self::password_profile( $dummy ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$dummyProfile = self::$dummy_profiles[ $dummy ] ??= self::password_profile( $dummy ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				// Old inventory options must not replay costs rejected by the current policy.
 				if ( self::UNSUPPORTED_PASSWORD_PROFILE === $dummyProfile ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					continue;
@@ -641,18 +615,7 @@ final class Accounts {
 				$linkSessionId, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			) {
 				if ( null !== $linkUid ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					$this->db->lock( $linkUid ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					$session = $this->db->row(
-						"SELECT * FROM {$this->db->prefix}sessions WHERE id=%s AND wp_user_id=%d FOR UPDATE",
-						$linkSessionId ?? '', // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-						$linkUid, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					);
-					if (
-						! $session ||
-						null !== $session['revoked_at'] ||
-						(int) $session['expires_at'] <= time() ||
-						(int) $session['verified_at'] < time() - 300
-					) {
+					if ( null === $this->db->liveSession( $linkSessionId ?? '', $linkUid ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 						throw new Failure(
 							'link_session_invalid',
 							'The linking session expired or was revoked. Sign in again.',
@@ -757,10 +720,14 @@ final class Accounts {
 		$status = $row ? (string) $row['status'] : 'none';
 		// Cache normal states (`active`, `none`); non-active states are queried live so storage
 		// outages fail closed instead of masking availability errors.
-		if ( ! $known_tx && in_array( $status, array( 'active', 'none' ), true ) && ! $this->db->inAnyTransaction() ) {
+		if ( ! $known_tx && self::usable( $status ) && ! $this->db->inAnyTransaction() ) {
 			wp_cache_set( $uid, $status, self::STATUS_CACHE_GROUP, 300 );
 		}
 		return $status;
+	}
+	/** Whether an account in $status may act: an active one, or a WordPress user identity hasn't met. */
+	public static function usable( string $status ): bool {
+		return in_array( $status, array( 'active', 'none' ), true );
 	}
 	/**
 	 * Batch-load account statuses for a list of WordPress user IDs.
@@ -777,11 +744,9 @@ final class Accounts {
 		$missing  = array();
 		$known_tx = $this->db->hasKnownTransaction();
 		if ( ! $known_tx ) {
-			$cached = function_exists( 'wp_cache_get_multiple' )
-				? wp_cache_get_multiple( $unique, self::STATUS_CACHE_GROUP )
-				: array();
+			$cached = wp_cache_get_multiple( $unique, self::STATUS_CACHE_GROUP );
 			foreach ( $unique as $uid ) {
-				$value = $cached[ $uid ] ?? wp_cache_get( $uid, self::STATUS_CACHE_GROUP );
+				$value = $cached[ $uid ] ?? null;
 				if ( is_string( $value ) ) {
 					$results[ $uid ] = $value;
 				} else {
@@ -806,7 +771,9 @@ final class Accounts {
 			foreach ( $missing as $uid ) {
 				$status          = $fetched[ $uid ] ?? 'none';
 				$results[ $uid ] = $status;
-				if ( $can_cache && in_array( $status, array( 'active', 'none' ), true ) ) {
+				// Cache normal states only: non-active ones are read live, so a storage outage fails
+				// closed instead of answering from a stale entry.
+				if ( $can_cache && self::usable( $status ) ) {
 					wp_cache_set( $uid, $status, self::STATUS_CACHE_GROUP, 300 );
 				}
 			}

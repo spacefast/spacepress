@@ -82,11 +82,27 @@ final class Reads {
 	 */
 	public static function listed( string $collection ): void {
 		if ( null !== self::$current ) {
-			self::$current[ $collection ]         ??= array(
-				'ids'    => array(),
-				'listed' => false,
-			);
-			self::$current[ $collection ]['listed'] = true;
+			self::record( $collection, array(), true );
+		}
+	}
+
+	/**
+	 * Adds rows read from $collection to the active render's reads; $listed marks a read that
+	 * depended on all of the kind's rows.
+	 *
+	 * @param list<int|string> $ids
+	 */
+	private static function record( string $collection, array $ids, bool $listed ): void {
+		self::$current[ $collection ] ??= array(
+			'ids'    => array(),
+			'listed' => false,
+		);
+
+		$entry           = &self::$current[ $collection ];
+		$entry['listed'] = $entry['listed'] || $listed;
+		foreach ( $ids as $id ) {
+			// PHP converts numeric string keys to integers. Preserve strict ID identity.
+			$entry['ids'][ is_int( $id ) ? $id : ':' . $id ] = $id;
 		}
 	}
 
@@ -102,16 +118,7 @@ final class Reads {
 			return;
 		}
 		foreach ( $reads as $collection => $source ) {
-			self::$current[ $collection ] ??= array(
-				'ids'    => array(),
-				'listed' => false,
-			);
-			$entry                          = &self::$current[ $collection ];
-			$entry['listed']                = $entry['listed'] || $source['listed'];
-			foreach ( $source['ids'] as $id ) {
-				$entry['ids'][ is_int( $id ) ? $id : ':' . $id ] = $id;
-			}
-			unset( $entry );
+			self::record( (string) $collection, $source['ids'], $source['listed'] );
 		}
 		foreach ( $also as $dep ) {
 			self::$also[ $dep ] = true;
@@ -131,20 +138,14 @@ final class Reads {
 			\SpacePress\Extensions::onRead(
 				static function ( array $rows, string $collection ): array {
 					if ( null !== self::$current ) {
-						self::$current[ $collection ] ??= array(
-							'ids'    => array(),
-							'listed' => false,
-						);
-						$entry                          = &self::$current[ $collection ];
-						$entry['listed']                = $entry['listed'] || ( self::$exact !== $collection && self::$named !== $collection );
-						$pk                             = \SpacePress\Db::instance()->schema()->collection( $collection )['primaryKey'] ?? 'id';
+						$pk  = \SpacePress\Db::instance()->schema()->collection( $collection )['primaryKey'] ?? 'id';
+						$ids = array();
 						foreach ( $rows as $row ) {
 							if ( isset( $row[ $pk ] ) ) {
-								$id = $row[ $pk ];
-								// PHP converts numeric string keys to integers. Preserve strict ID identity.
-								$entry['ids'][ is_int( $id ) ? $id : ':' . $id ] = $id;
+								$ids[] = $row[ $pk ];
 							}
 						}
+						self::record( $collection, $ids, self::$exact !== $collection && self::$named !== $collection );
 					}
 					return $rows;
 				},

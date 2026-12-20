@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace SpacePress\Jobs;
 
 use SpacePress\Js;
-use function SpacePress\db;
 
 /**
  * `wp spacepress jobs tick`: one bounded pass of every background duty on this site, for a host whose
@@ -26,7 +25,7 @@ use function SpacePress\db;
  *
  * A failing job counts as a failure and is retried by its own policy; a failing action or event
  * counts too and the pass goes on. Expired receipts are the one thing it deletes: they are the
- * idempotency cache, kept 7 days by design (Runner::maintain deletes them the same way).
+ * idempotency cache, kept 7 days by design (Runner::housekeep, which Runner::maintain also runs).
  */
 final class Tick {
 
@@ -41,19 +40,10 @@ final class Tick {
 		$left      = static fn ( int $used ): int => microtime( true ) >= $deadline ? 0 : max( 0, $limit - $used );
 		$processed = 0;
 		$failures  = 0;
-		$remaining = false;
 
 		// 1 and 2. Recovery and expiry, bounded by the same limit.
-		$now                  = Js::now();
-		[$requeued, $expired] = db()->transaction(
-			static function () use ( $limit, $now ): array {
-				$requeued = Runner::requeueStuck( $now, $limit );
-				Storage::run( 'DELETE FROM {receipts} WHERE "createdAt" < ? LIMIT ' . $limit, array( Js::iso( $now - Runner::RECEIPT_TTL_MS ) ) );
-
-				return array( $requeued, Storage::changes() );
-			}
-		);
-		$remaining            = $remaining || $requeued === $limit || $expired === $limit;
+		[$requeued, $expired] = Runner::housekeep( Js::now(), $limit, $limit );
+		$remaining            = $requeued === $limit || $expired === $limit;
 
 		// 3. Due jobs, directly: at most half of what is left, and at least one.
 		$direct = max( 1, intdiv( $left( $processed ), 2 ) );

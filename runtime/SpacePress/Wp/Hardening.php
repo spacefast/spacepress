@@ -411,11 +411,17 @@ final class Hardening {
 	 */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Keep the existing runtime method name.
 	public static function rulesCurrent(): bool {
-		global $wpdb;
-		$stored   = maybe_unserialize( $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", 'rewrite_rules' ) ) );
-		$recorded = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::RULES ) );
+		$stored = maybe_unserialize( self::rawOption( 'rewrite_rules' ) );
 
-		return is_array( $stored ) && array() !== $stored && self::fingerprint( $stored ) === $recorded;
+		return is_array( $stored ) && array() !== $stored && self::fingerprint( $stored ) === self::rawOption( self::RULES );
+	}
+
+	/** An option's stored value as the database has it now, past the option caches and filters (null when absent). */
+	public static function rawOption( string $name ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the class's camelCase API.
+		global $wpdb;
+		$value = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name ) );
+
+		return null === $value ? null : (string) $value;
 	}
 
 	private static ?array $last_rules        = null;

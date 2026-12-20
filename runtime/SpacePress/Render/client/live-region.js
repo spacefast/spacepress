@@ -45,6 +45,35 @@ function snapshotIslands(root, overwrite = false) {
   }
 }
 
+// An island root's initial server-rendered context: the snapshot taken when it was first seen.
+function islandContext(el) {
+  return islandSnapshots.has(el) ? islandSnapshots.get(el) : el.getAttribute("data-wp-context");
+}
+
+// The hydrated island roots under `root`, by identity key, each as { ns, ctx, tagName }.
+function existingIslands(root) {
+  snapshotIslands(root);
+  const existing = new Map();
+  for (const el of root.querySelectorAll("[data-wp-interactive]")) {
+    const ctx = islandContext(el);
+    const key = islandIdentityKey(el, ctx);
+    const list = existing.get(key);
+    const info = { ns: el.getAttribute("data-wp-interactive"), ctx, tagName: el.tagName };
+    if (list) list.push(info);
+    else existing.set(key, [info]);
+  }
+  return existing;
+}
+
+// Whether the incoming island `el` keeps an existing island (taking it from `existing`): same
+// identity, tag, namespace and context.
+function keepsIsland(existing, el) {
+  const nextCtx = el.getAttribute("data-wp-context");
+  const queue = existing.get(islandIdentityKey(el, nextCtx));
+  const match = queue && queue.length > 0 ? queue.shift() : null;
+  return !!match && match.tagName === el.tagName && match.ns === el.getAttribute("data-wp-interactive") && match.ctx === nextCtx;
+}
+
 function baseWpKey(el) {
   const raw = el.getAttribute("data-wp-key");
   if (!raw) return null;
@@ -69,26 +98,8 @@ export function needsIslandHydration(target, incomingRoot) {
   if (!target || !incomingRoot || typeof incomingRoot.querySelectorAll !== "function") return false;
   const incomingIslands = [...incomingRoot.querySelectorAll("[data-wp-interactive]")];
   if (incomingIslands.length === 0) return false;
-  snapshotIslands(target);
-  const existing = new Map();
-  for (const el of target.querySelectorAll("[data-wp-interactive]")) {
-    const ctx = islandSnapshots.has(el) ? islandSnapshots.get(el) : el.getAttribute("data-wp-context");
-    const key = islandIdentityKey(el, ctx);
-    const list = existing.get(key);
-    const info = { ns: el.getAttribute("data-wp-interactive"), ctx, tagName: el.tagName };
-    if (list) list.push(info);
-    else existing.set(key, [info]);
-  }
-  for (const el of incomingIslands) {
-    const nextCtx = el.getAttribute("data-wp-context");
-    const nextNs = el.getAttribute("data-wp-interactive");
-    const key = islandIdentityKey(el, nextCtx);
-    const queue = existing.get(key);
-    const match = queue && queue.length > 0 ? queue.shift() : null;
-    if (!match) return true;
-    if (match.tagName !== el.tagName || match.ns !== nextNs || match.ctx !== nextCtx) return true;
-  }
-  return false;
+  const existing = existingIslands(target);
+  return incomingIslands.some((el) => !keepsIsland(existing, el));
 }
 
 function nodeKey(node) {
@@ -100,8 +111,7 @@ function nodeKey(node) {
   if (wpKey) return `wp:${wpKey}`;
   const interactive = node.getAttribute("data-wp-interactive");
   if (interactive) {
-    const ctx = islandSnapshots.has(node) ? islandSnapshots.get(node) : node.getAttribute("data-wp-context");
-    return `island:${node.tagName}:${interactive}:${ctx ?? ""}`;
+    return `island:${node.tagName}:${interactive}:${islandContext(node) ?? ""}`;
   }
   return null;
 }
@@ -128,9 +138,7 @@ function morphElement(current, incoming) {
     current.hasAttribute("data-wp-interactive") &&
     current.getAttribute("data-wp-interactive") === incoming.getAttribute("data-wp-interactive")
   ) {
-    const initialContext = islandSnapshots.has(current)
-      ? islandSnapshots.get(current)
-      : current.getAttribute("data-wp-context");
+    const initialContext = islandContext(current);
     const nextContext = incoming.getAttribute("data-wp-context");
     if (initialContext === nextContext) {
       return;
@@ -258,13 +266,18 @@ function morphChildren(currentParent, incomingParent) {
 
 /** Patch ONLY the targeted `[data-sp-live]` element in place with updated fragment HTML. */
 export function patchRegion(target, regionHtml) {
-  snapshotIslands(target);
   const template = document.createElement("template");
   template.innerHTML = regionHtml;
   const needsHydration = needsIslandHydration(target, template.content);
-  morphChildren(target, template.content);
-  snapshotIslands(target);
+  morphRegion(target, template.content);
   return { needsHydration };
+}
+
+// Morph an already-parsed fragment into the region (morphChildren imports nodes, so the fragment stays reusable).
+function morphRegion(target, fragment) {
+  snapshotIslands(target);
+  morphChildren(target, fragment);
+  snapshotIslands(target);
 }
 
 /**
@@ -286,16 +299,7 @@ async function hydrateViaRouter(id, liveTarget, regionHtml) {
   if (!router?.actions?.navigate) return false;
 
   // Map existing hydrated island roots in the live target so context-changed islands get remounted.
-  snapshotIslands(liveTarget);
-  const existingIslands = new Map();
-  for (const el of liveTarget.querySelectorAll("[data-wp-interactive]")) {
-    const ctx = islandSnapshots.has(el) ? islandSnapshots.get(el) : el.getAttribute("data-wp-context");
-    const key = islandIdentityKey(el, ctx);
-    const list = existingIslands.get(key);
-    const info = { ns: el.getAttribute("data-wp-interactive"), ctx, tagName: el.tagName };
-    if (list) list.push(info);
-    else existingIslands.set(key, [info]);
-  }
+  const existing = existingIslands(liveTarget);
 
   // Serialize only the `<head>` metadata the router inspects (title, stylesheets, interactivity data, router scripts).
   const headParts = [];
@@ -329,12 +333,7 @@ async function hydrateViaRouter(id, liveTarget, regionHtml) {
       // Stamp a fresh `data-wp-key` on any inserted or context-changed island so Preact mounts a
       // fresh hydrated instance with the new server context rather than keeping stale client state.
       for (const el of targetCopy.querySelectorAll("[data-wp-interactive]")) {
-        const nextCtx = el.getAttribute("data-wp-context");
-        const nextNs = el.getAttribute("data-wp-interactive");
-        const key = islandIdentityKey(el, nextCtx);
-        const queue = existingIslands.get(key);
-        const match = queue && queue.length > 0 ? queue.shift() : null;
-        if (!match || match.ns !== nextNs || match.ctx !== nextCtx || match.tagName !== el.tagName) {
+        if (!keepsIsland(existing, el)) {
           const prevWpKey = baseWpKey(el);
           el.setAttribute("data-wp-key", `${prevWpKey ? `${prevWpKey}::` : ""}sp-live-${++islandEpoch}`);
         }
@@ -394,7 +393,7 @@ async function apply(id, region, again) {
         const hydrated = await hydrateViaRouter(id, target, region);
         if (hydrated) return;
       }
-      patchRegion(target, region);
+      morphRegion(target, template.content);
     } finally {
       forms.living = false;
     }

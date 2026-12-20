@@ -135,15 +135,12 @@ final class BlockTemplates {
 			self::LOGIN => array(
 				__( 'Sign in' ),
 				__( 'wp-login.php\'s sign-in view.' ),
-				self::markup(
-					self::chrome( $app['login'] ?? null ),
-					self::block( is_array( $app['login'] ?? null ) ? self::PAGE_BLOCK : self::LOGIN_BLOCK ),
-				),
+				self::login_markup( $app ),
 			),
 		);
 		// A theme without a 404 template gets SpacePress's; one with a file has it replaced (notFoundFile).
 		if ( is_array( $app['notFound'] ?? null ) ) {
-			$templates[ self::NOT_FOUND ] = array( __( 'Page: 404' ), __( 'The page for an address nothing is published at.' ), self::markup( self::chrome( $app['notFound'] ), self::block( self::PAGE_BLOCK ) ) );
+			$templates[ self::NOT_FOUND ] = array( __( 'Page: 404' ), __( 'The page for an address nothing is published at.' ), self::not_found_markup( $app ) );
 		}
 		foreach ( $templates as $slug => [$title, $description, $content] ) {
 			$name = self::NAMESPACE . '//' . $slug;
@@ -169,9 +166,18 @@ final class BlockTemplates {
 		if ( ! $template instanceof \WP_Block_Template || self::NOT_FOUND !== $template->slug || 'theme' !== $template->source || 'wp_template' !== $template->type ) {
 			return $template;
 		}
-		$app               = self::$plugin?->schema->app();
-		$template->content = self::markup( self::chrome( $app['notFound'] ?? null ), self::block( self::PAGE_BLOCK ) );
+		$template->content = self::not_found_markup( self::$plugin?->schema->app() );
 		return $template;
+	}
+
+	/** The sign-in template's default content: the app's login.tsx page, else the Login form block. */
+	private static function login_markup( ?array $app ): string {
+		return self::markup( self::chrome( $app['login'] ?? null ), self::block( is_array( $app['login'] ?? null ) ? self::PAGE_BLOCK : self::LOGIN_BLOCK ) );
+	}
+
+	/** The 404 template's default content: the app's not-found.tsx page. */
+	private static function not_found_markup( ?array $app ): string {
+		return self::markup( self::chrome( $app['notFound'] ?? null ), self::block( self::PAGE_BLOCK ) );
 	}
 
 	private static function block( string $name ): string {
@@ -230,11 +236,10 @@ final class BlockTemplates {
 			error_log( "SpacePress: the block template \"$slug\" has no Page content block; the page renders in \"" . self::PAGE . '" instead' );
 		}
 		if ( self::LOGIN === $slug ) {
-			$app               = self::$plugin?->schema->app();
 			$fallback          = new \WP_Block_Template();
 			$fallback->id      = get_stylesheet() . '//' . self::LOGIN;
 			$fallback->slug    = self::LOGIN;
-			$fallback->content = self::markup( self::chrome( $app['login'] ?? null ), self::block( is_array( $app['login'] ?? null ) ? self::PAGE_BLOCK : self::LOGIN_BLOCK ) );
+			$fallback->content = self::login_markup( self::$plugin?->schema->app() );
 			return $fallback;
 		}
 		return self::PAGE === $slug ? null : self::resolve( self::PAGE );

@@ -49,6 +49,11 @@ final class Storage {
 		}
 	}
 
+	/** Deletes every entry of one row. */
+	public static function remove( string $kind, string $id ): void {
+		self::run( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ?', array( self::bytes( $kind ), self::bytes( $id ) ) );
+	}
+
 	/** Deletes the entries of a kind's rows that no longer exist (a rebuild's last step). */
 	public static function removeMissing( string $kind, array $spec ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$known = array();
@@ -67,13 +72,15 @@ final class Storage {
 							'where'   => array( $pk => array( 'in' => $values ) ),
 							'columns' => array( $pk => true ),
 						)
-						+ ( \SpacePress\Locale\Module::localized( $kind ) ? array( 'locale' => '*' ) : array() )
+						+ Index::everyLocale( $kind )
 					),
 					$pk
 				)
 			);
-			foreach ( array_diff( $chunk, $present ) as $gone ) {
-				self::run( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ?', array( self::bytes( $kind ), self::bytes( $gone ) ) );
+
+			$gone = array_values( array_diff( $chunk, $present ) );
+			if ( array() !== $gone ) {
+				self::run( 'DELETE FROM {search} WHERE "kind" = ? AND "item" IN (' . \SpacePress\Sql::placeholders( $gone ) . ')', array( self::bytes( $kind ), ...array_map( self::bytes( ... ), $gone ) ) );
 			}
 		}
 	}

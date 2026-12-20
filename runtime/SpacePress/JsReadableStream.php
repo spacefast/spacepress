@@ -132,15 +132,7 @@ final class JsReadableStream {
 			if ( Js::truthy( Js::dynamicGet( $result, 'done' ) ) ) {
 				break; }
 			$value = Js::dynamicGet( $result, 'value' );
-			fwrite(
-				$out,
-				match ( true ) {
-				is_string( $value ) => $value,
-				$value instanceof JsArrayBuffer => $value->bytes,
-				$value instanceof JsTypedArray, $value instanceof JsDataView => $value->bytes(),
-				default => Js::str( $value ),
-				}
-			);
+			fwrite( $out, JsText::bytesOf( $value ) ?? ( is_string( $value ) ? $value : Js::str( $value ) ) );
 		}
 		rewind( $out );
 		return $out;

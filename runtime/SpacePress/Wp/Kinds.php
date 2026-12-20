@@ -60,13 +60,14 @@ final class Kinds {
 		$auth = $plugin->schema->auth()['collection'] ?? null;
 		foreach ( $plugin->schema->collections() as $name => $spec ) {
 			$name = (string) $name;
+			$table = static fn (): array => array(
+				'name'  => $name,
+				'type'  => 'table',
+				'route' => '/wp/v2/' . $spec['table'],
+				'spec'  => $spec,
+			);
 			if ( isset( $spec['commerce'] ) ) {
-				$out[ $name ] = array(
-					'name'  => $name,
-					'type'  => 'table',
-					'route' => '/wp/v2/' . $spec['table'],
-					'spec'  => $spec,
-				);
+				$out[ $name ] = $table();
 			} elseif ( $name === $auth || ( $spec['builtin'] ?? null ) === 'users' ) {
 				$out[ $name ] = array(
 					'name'  => $name,
@@ -83,12 +84,7 @@ final class Kinds {
 				)
 					+ ( ( $spec['drafts'] ?? false ) ? array( 'drafts' => true ) : array() );
 			} elseif ( isset( $spec['table'] ) ) {
-				$out[ $name ] = array(
-					'name'  => $name,
-					'type'  => 'table',
-					'route' => '/wp/v2/' . $spec['table'],
-					'spec'  => $spec,
-				);
+				$out[ $name ] = $table();
 			}
 		}
 		// A `taxonomy()` kind: its core term route, answered through SpacePress's pipeline (TermsController).
@@ -413,10 +409,11 @@ final class Kinds {
 	}
 
 	private static function sp_input( array $kind, array $data, bool $create ): array {
-		$spec  = $kind['spec'];
-		$out   = array();
-		$meta  = array();
-		$first = array();
+		$spec   = $kind['spec'];
+		$out    = array();
+		$meta   = array();
+		$first  = array();
+		$fields = null; // PostMeta::fields( $spec ), read on first use
 		foreach ( $data as $col => $value ) {
 			$col = (string) $col;
 			if ( 'users' === $kind['type'] ) {
@@ -456,7 +453,7 @@ final class Kinds {
 				// A field another plugin registered on this post type's REST route (register_rest_field):
 				// core's own update of it runs, as for any core client.
 				$out[ $col ] = $value;
-			} elseif ( isset( PostMeta::fields( $spec )[ $col ] ) ) {
+			} elseif ( isset( ( $fields ??= PostMeta::fields( $spec ) )[ $col ] ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found -- Read the field map once, on first use.
 				// A field: core's `meta`, which core's permission check and SpacePress's rules on it read.
 				$meta[ $col ] = $value;
 			} else {

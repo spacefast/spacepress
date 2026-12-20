@@ -42,7 +42,7 @@ final class Seed {
 		$marker = array(
 			'version' => $version,
 			'schema'  => $plugin->buildHash(),
-			'runtime' => self::runtime(),
+			'runtime' => \SpacePress\Islands::runtimeVersion(),
 			'scope'   => self::scope( $plugin ),
 		);
 		if ( get_option( $key ) === $marker ) {
@@ -246,13 +246,21 @@ final class Seed {
 						$pending = $records;
 						$records = array();
 						$done    = array();
+						// Every uid being seeded: a parent among them that isn't done yet is still pending.
+						$seeded = array();
+						foreach ( $pending as $record ) {
+							$key = Seam::container( $record )['uid'] ?? null;
+							if ( is_string( $key ) || is_int( $key ) ) {
+								$seeded[ $key ] = true;
+							}
+						}
 						while ( array() !== $pending ) {
 							$progress = false;
 							foreach ( $pending as $i => $record ) {
 								$row    = Seam::container( $record );
 								$fields = Seam::container( $row['fields'] ?? array() );
 								$parent = $fields['parent'] ?? null;
-								if ( null !== $parent && ! isset( $done[ $parent ] ) && array_filter( $pending, static fn ( $r ) => Seam::container( $r )['uid'] === $parent ) ) {
+								if ( null !== $parent && ! isset( $done[ $parent ] ) && isset( $seeded[ $parent ] ) ) {
 									continue;
 								}
 								$records[]           = $record;
@@ -352,7 +360,7 @@ final class Seed {
 			$hash           = $hashes[ basename( $file ) ] ?? false;
 			$bytes[ $name ] = false === $hash || array_key_exists( $name, $bytes ) ? null : basename( $file ) . ':' . $hash;
 		}
-		$runtime ??= self::runtime();
+		$runtime ??= \SpacePress\Islands::runtimeVersion();
 
 		$digests = array();
 		foreach ( self::dependencies( $plugin, array_keys( $bytes ) ) as $name => $targets ) {
@@ -434,10 +442,6 @@ final class Seed {
 		$db       = $plugin->connection();
 		$location = $db->sqlite() ? ( defined( 'DB_PATH' ) ? DB_PATH : DB_DIR . '/' . DB_FILE ) : DB_HOST;
 		return hash( 'sha256', implode( "\0", array( $db->sqlite() ? 'sqlite' : 'mysql', $location, DB_NAME, $db->prefix() ) ) );
-	}
-
-	private static function runtime(): string {
-		return defined( 'SP_RUNTIME_HASH' ) ? (string) SP_RUNTIME_HASH : \SpacePress\Wp\Runtime::VERSION;
 	}
 
 	/** Dependencies first; schema cycles stay together, in deterministic source order. */

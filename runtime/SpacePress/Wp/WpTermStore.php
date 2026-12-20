@@ -31,6 +31,8 @@ use SpacePress\Store;
  */
 final class WpTermStore implements Store, Links {
 
+	use ConnectionStore;
+
 	/** @var array<string, Source> */
 	private array $sources = array();
 
@@ -39,22 +41,6 @@ final class WpTermStore implements Store, Links {
 		private readonly Schema $schema,
 		private readonly Dialect $dialect,
 	) {
-	}
-
-	public function afterCommit( callable $fn ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		$this->db->afterCommit( $fn );
-	}
-
-	public function applySystemStatements( array $statements ): void {
-		$this->db->applySystemStatements( $statements );
-	}
-
-	public function transaction( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		return $this->db->transaction( $fn );
-	}
-
-	public function dialect(): Dialect {
-		return $this->dialect;
 	}
 
 	/** The taxonomy's WordPress name (`sp_<name>`). */
@@ -87,13 +73,7 @@ final class WpTermStore implements Store, Links {
 				'parent' === $col => new ColumnRef( 'NULLIF({a}.parent, 0)', '', 'NULLIF({a}.parent, 0)', 'scalar', '', '{a}.parent' ),
 				'count' === $col => new ColumnRef( '{a}.count', '', '', 'scalar' ),
 				'url' === $col => new ColumnRef( 'NULL', '', '', 'scalar' ), // filled after the query
-				'integer' === $type, 'media' === $type => new ColumnRef( $v, $meta( $col ), "CAST($v AS SIGNED)", 'scalar' ),
-				'real' === $type => new ColumnRef( $v, $meta( $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
-				'timestamp' === $type => new ColumnRef( "CONCAT(REPLACE($v, ' ', 'T'), '.000Z')", $meta( $col ), $v, 'scalar' ),
-				'date' === $type => new ColumnRef( $this->dialect->isoDate( $v ), $meta( $col ), $v, 'scalar' ),
-				'json' === $type => new ColumnRef( $v, $meta( $col ), '', 'json' ),
-				'select' === $type => new ColumnRef( $v, $meta( $col ), '{j}.meta_value', 'serialized-list' ),
-				default => new ColumnRef( $v, $meta( $col ), $v, 'scalar' ),
+				default => Scf::metaRef( $type, $meta( $col ), $this->dialect ) ?? new ColumnRef( $v, $meta( $col ), $v, 'scalar' ),
 			};
 		}
 
@@ -115,7 +95,7 @@ final class WpTermStore implements Store, Links {
 		// A read that selected some columns (`columns`) finishes only those.
 		$lists  = array_keys( array_filter( $spec['columns'], static fn ( array $d, string|int $c ) => 'select' === $d['type'] && array_key_exists( $c, $rows[0] ), ARRAY_FILTER_USE_BOTH ) );
 		$linked = is_string( $spec['url'] ?? null );
-		if ( $linked && array_key_exists( 'url', $rows[0] ) && count( $rows ) >= 1 ) {
+		if ( $linked && array_key_exists( 'url', $rows[0] ) ) {
 			$this->primeLinkTerms( array_column( $rows, $pk ) );
 		}
 		foreach ( $rows as &$row ) {
@@ -316,25 +296,17 @@ final class WpTermStore implements Store, Links {
 		$wpdb     = $this->db->wpdb();
 		$taxonomy = $this->linkTaxonomy( $join );
 		$column   = 'target_id' === $by ? 'tt.term_id' : 'tr.object_id';
-		$in       = implode( ', ', array_fill( 0, count( $ids ), '?' ) );
 		$rows     = $this->db->run(
 			'SELECT tr.object_id AS `owner_id`, tt.term_id AS `target_id`, tr.term_order AS `position`'
 			. " FROM `{$wpdb->term_relationships}` tr"
 			. " INNER JOIN `{$wpdb->term_taxonomy}` tt ON tt.term_taxonomy_id = tr.term_taxonomy_id"
-			. " WHERE tt.taxonomy = ? AND $column IN ($in)"
+			. " WHERE tt.taxonomy = ? AND $column IN (" . \SpacePress\Sql::placeholders( $ids ) . ')'
 			. ' ORDER BY tr.object_id, tr.term_order, tt.term_id'
 			. ( $forUpdate ? $this->dialect->writeLock() : '' ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			array( $taxonomy, ...array_values( array_map( 'intval', $ids ) ) ),
 		);
 
-		return array_map(
-			static fn ( array $r ) => array(
-				'owner_id'  => (int) $r['owner_id'],
-				'target_id' => (int) $r['target_id'],
-				'position'  => (int) $r['position'],
-			),
-			$rows
-		);
+		return WpTableStore::linkRows( $rows );
 	}
 
 	/** An item's whole term set, in this order (core keeps it as `term_order`) and its counts. */
@@ -342,23 +314,42 @@ final class WpTermStore implements Store, Links {
 		$taxonomy  = $this->linkTaxonomy( $join );
 		$targets   = array_values( array_map( 'intval', $targets ) );
 		$owner_id  = (int) $owner;
-		$post_type = get_post_type( $owner_id );
-		$this->db->touchPost( $owner_id );
-		$this->db->touchObjectTerms( $owner_id, $taxonomy, is_string( $post_type ) ? $post_type : '' );
+		$post_type = $this->touch_object( $owner_id, $taxonomy );
 		foreach ( $targets as $target ) {
 			$this->db->touchTerm( $target, $taxonomy );
 		}
-		if ( in_array( $taxonomy, array( 'product_cat', 'product_tag' ), true ) && 'product' === $post_type ) {
+		// A product's WooCommerce categories and tags go through Woo, which keeps its own lookups current.
+		$woo_setter = match ( $this->schema->collection( substr( $join, strlen( 'term:' ) ) )['commerce'] ?? null ) {
+			'productCategory' => 'set_category_ids',
+			'productTag' => 'set_tag_ids',
+			default => null,
+		};
+		if ( null !== $woo_setter && 'product' === $post_type ) {
 			$product = wc_get_product( $owner_id );
-			$product->{'product_cat' === $taxonomy ? 'set_category_ids' : 'set_tag_ids'}( $targets );
+			$product->$woo_setter( $targets );
 			$this->db->core( static fn () => $product->save() );
 			// Woo owns membership; keep list positions on this product without changing taxonomy-wide sorting.
-			$wpdb = $this->db->wpdb();
-			foreach ( $targets as $position => $target ) {
-				$this->db->run(
-					"UPDATE `{$wpdb->term_relationships}` SET term_order = ? WHERE object_id = ? AND term_taxonomy_id IN (SELECT term_taxonomy_id FROM `{$wpdb->term_taxonomy}` WHERE taxonomy = ? AND term_id = ?)",
-					array( $position, $owner_id, $taxonomy, $target ),
+			// Two statements, not one per term: the terms' taxonomy ids, then every position at once.
+			$position = array_flip( $targets ); // a repeated term keeps its last position, as before
+			if ( array() !== $position ) {
+				$wpdb  = $this->db->wpdb();
+				$ttids = $this->db->run(
+					"SELECT term_id, term_taxonomy_id FROM `{$wpdb->term_taxonomy}` WHERE taxonomy = ? AND term_id IN (" . \SpacePress\Sql::placeholders( $position ) . ')',
+					array( $taxonomy, ...array_keys( $position ) ),
 				);
+				if ( array() !== $ttids ) {
+					$case   = '';
+					$params = array();
+					foreach ( $ttids as $tt ) {
+						$case .= ' WHEN ? THEN ?';
+						array_push( $params, (int) $tt['term_taxonomy_id'], $position[ (int) $tt['term_id'] ] );
+					}
+					$ids = array_map( static fn ( array $tt ) => (int) $tt['term_taxonomy_id'], $ttids );
+					$this->db->run(
+						"UPDATE `{$wpdb->term_relationships}` SET term_order = CASE term_taxonomy_id$case END WHERE object_id = ? AND term_taxonomy_id IN (" . \SpacePress\Sql::placeholders( $ids ) . ')',
+						array( ...$params, $owner_id, ...$ids ),
+					);
+				}
 			}
 			clean_object_term_cache( $owner_id, 'product' );
 			return;
@@ -372,10 +363,8 @@ final class WpTermStore implements Store, Links {
 	public function unlink( string $join, string $by, int|string $id ): void {
 		$taxonomy = $this->linkTaxonomy( $join );
 		if ( 'owner_id' === $by ) {
-			$owner_id  = (int) $id;
-			$post_type = get_post_type( $owner_id );
-			$this->db->touchPost( $owner_id );
-			$this->db->touchObjectTerms( $owner_id, $taxonomy, is_string( $post_type ) ? $post_type : '' );
+			$owner_id = (int) $id;
+			$this->touch_object( $owner_id, $taxonomy );
 			$this->db->core( static fn () => wp_delete_object_term_relationships( $owner_id, $taxonomy ) );
 
 			return;
@@ -384,11 +373,18 @@ final class WpTermStore implements Store, Links {
 		// A term going away: core's own delete removes its links; this is for a term removed otherwise.
 		foreach ( array_unique( array_column( $this->links( $join, 'target_id', array( $id ) ), 'owner_id' ) ) as $object ) {
 			$object_id = (int) $object;
-			$post_type = get_post_type( $object_id );
-			$this->db->touchPost( $object_id );
-			$this->db->touchObjectTerms( $object_id, $taxonomy, is_string( $post_type ) ? $post_type : '' );
+			$this->touch_object( $object_id, $taxonomy );
 			$this->db->core( static fn () => wp_remove_object_terms( $object_id, array( (int) $id ), $taxonomy ) );
 		}
+	}
+
+	/** Mark an item's post and its terms of $taxonomy as changing; returns its post type. */
+	private function touch_object( int $object_id, string $taxonomy ): string|false {
+		$post_type = get_post_type( $object_id );
+		$this->db->touchPost( $object_id );
+		$this->db->touchObjectTerms( $object_id, $taxonomy, is_string( $post_type ) ? $post_type : '' );
+
+		return $post_type;
 	}
 
 	// ================================================================ not kept for terms

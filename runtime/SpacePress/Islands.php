@@ -260,7 +260,11 @@ final class Islands {
 	 * load it: a page loads it only when a module it enqueues depends on it.
 	 */
 	public static function registerClient(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		static $registered = array();
 		$plugin = Wp\Runtime::plugin();
+		if ( null !== $plugin && isset( $registered[ $plugin->dir ] ) ) {
+			return true;
+		}
 		if ( null === $plugin || ! function_exists( 'wp_register_script_module' ) || ! is_file( $plugin->dir . '/sp/app/client/spacepress-client.js' ) ) {
 			return false;
 		}
@@ -278,6 +282,7 @@ final class Islands {
 			$hooked = true;
 			add_action( 'wp_footer', array( self::class, 'printClientData' ), 1 );
 		}
+		$registered[ $plugin->dir ] = true;
 
 		return true;
 	}
@@ -476,6 +481,8 @@ final class Islands {
 			return;
 		}
 		$islands = $plugin->schema->islands();
+		$defer   = false;
+		$app     = null;
 		foreach ( array_keys( self::$used ) as $namespace ) {
 			$island = $islands[ $namespace ] ?? null;
 			if ( ! is_array( $island ) ) {
@@ -503,7 +510,10 @@ final class Islands {
 			if ( isset( $island['entry'] ) ) {
 				$implementation = '@spacepress/islands/' . $file;
 				wp_register_script_module( $implementation, $plugin->url( 'sp/app/client/' . $file ), $deps, null );
-				wp_register_script_module( '@spacepress/defer', plugins_url( 'sp/Render/client/defer.js', Wp\Runtime::file() ), array( '@wordpress/interactivity' ), self::runtimeVersion() );
+				if ( ! $defer ) {
+					$defer = true;
+					wp_register_script_module( '@spacepress/defer', plugins_url( 'sp/Render/client/defer.js', Wp\Runtime::file() ), array( '@wordpress/interactivity' ), self::runtimeVersion() );
+				}
 				$file = $island['entry'];
 				$deps = array(
 					'@wordpress/interactivity',
@@ -525,7 +535,7 @@ final class Islands {
 			// the REST nonce, and reads `{ data }` back.
 			$config = array();
 			if ( ( $island['actions'] ?? array() ) !== array() ) {
-				$app     = Wp\Abilities\Register::kebab( $plugin->schema->name() );
+				$app   ??= Wp\Abilities\Register::kebab( $plugin->schema->name() );
 				$actions = array();
 				foreach ( $island['actions'] as $action ) {
 					$actions[ $action ] = $viaClient // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

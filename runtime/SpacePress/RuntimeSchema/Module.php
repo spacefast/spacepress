@@ -31,8 +31,7 @@ final class Module {
 				if ( ! isset( $description['runtimeSchema'] ) || isset( $description['runtimeSchema']['problem'] ) ) {
 					return $description;
 				}
-				$plugin  = class_exists( Runtime::class, false ) ? Runtime::plugin() : null;
-				$problem = null === $plugin ? null : SchemaVersions::of( $plugin )?->problem();
+				$problem = self::versions()?->problem();
 				if ( null !== $problem ) {
 					$description['runtimeSchema']['problem'] = $problem;
 				}
@@ -42,9 +41,15 @@ final class Module {
 		);
 	}
 
+	/** The active app's schema versions, or null without an app or runtime schema changes. */
+	private static function versions(): ?SchemaVersions {
+		$plugin = class_exists( Runtime::class, false ) ? Runtime::plugin() : null;
+
+		return null === $plugin ? null : SchemaVersions::of( $plugin );
+	}
+
 	public static function route( string $method, array $parts, array $query, string $body, Viewer $viewer ): array {
-		$plugin   = class_exists( Runtime::class, false ) ? Runtime::plugin() : null;
-		$versions = null === $plugin ? null : SchemaVersions::of( $plugin );
+		$versions = self::versions();
 		if ( null === $versions ) {
 			throw HttpError::notFound( 'This app does not use runtime schema changes (runtimeSchema: true in spacepress.config.ts)' );
 		}

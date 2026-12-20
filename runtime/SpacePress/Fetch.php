@@ -366,7 +366,7 @@ final class Fetch {
 		$port      = (int) ( $parts['port'] ?? ( 'http' === $scheme ? 80 : 443 ) );
 		$addresses = filter_var( $host, FILTER_VALIDATE_IP ) !== false ? array( $host ) : self::resolve( $host );
 		if ( array() === $addresses ) {
-			throw self::refuse( 'sp_fetch_upstream_unavailable', 'The fetch target could not be reached.' );
+			throw self::unreachable();
 		}
 		// Every address the name answers with must be public: a mixed answer is refused, not filtered.
 		// `sp_fetch_allow_address` lets a trusted site plugin open one named internal target
@@ -448,9 +448,16 @@ final class Fetch {
 		if ( strlen( $packed ) === 16 && str_starts_with( $packed, str_repeat( "\0", 10 ) . "\xff\xff" ) ) {
 			$packed = substr( $packed, 12 );
 		}
-		$denied = strlen( $packed ) === 4 ? self::DENIED_V4 : self::DENIED_V6;
-		foreach ( $denied as [$network, $prefix] ) {
-			if ( self::contains( $packed, (string) inet_pton( $network ), $prefix ) ) {
+		static $networks = null;
+		$networks      ??= array_map(
+			static fn ( array $denied ): array => array_map( static fn ( array $n ): array => array( (string) inet_pton( $n[0] ), $n[1] ), $denied ),
+			array(
+				4  => self::DENIED_V4,
+				16 => self::DENIED_V6,
+			)
+		);
+		foreach ( $networks[ strlen( $packed ) === 4 ? 4 : 16 ] as [$network, $prefix] ) {
+			if ( self::contains( $packed, $network, $prefix ) ) {
 				return false;
 			}
 		}
@@ -481,7 +488,7 @@ final class Fetch {
 		// other transport would resolve the name again, and could connect to a rebound address. So
 		// the request is sent with cURL or not at all, and the pin runs before cURL connects.
 		if ( ! class_exists( \WpOrg\Requests\Transport\Curl::class ) || ! \WpOrg\Requests\Transport\Curl::test( array( 'ssl' => 'https' === strtolower( (string) parse_url( $url, PHP_URL_SCHEME ) ) ) ) ) {
-			throw self::refuse( 'sp_fetch_upstream_unavailable', 'Outbound fetch needs the cURL transport to pin the checked address.' );
+			throw self::pin_unavailable();
 		}
 		// The URL cURL sees names exactly the host the pin covers: `example.com.` and `EXAMPLE.com`
 		// would otherwise miss the CURLOPT_RESOLVE entry and let cURL resolve the name itself.
@@ -522,10 +529,10 @@ final class Fetch {
 		// Fail closed: a request the pin did not reach, or that connected anywhere but the checked
 		// address (a later `http_api_curl` hook rewrote the handle), returns nothing to the handler.
 		if ( ! $pinned || ! $handle instanceof \CurlHandle || ! self::same_address( (string) curl_getinfo( $handle, CURLINFO_PRIMARY_IP ), $address ) ) {
-			throw self::refuse( 'sp_fetch_upstream_unavailable', 'Outbound fetch needs the cURL transport to pin the checked address.' );
+			throw self::pin_unavailable();
 		}
 		if ( is_wp_error( $response ) ) {
-			throw self::refuse( 'sp_fetch_upstream_unavailable', 'The fetch target could not be reached.' );
+			throw self::unreachable();
 		}
 		$raw = (string) wp_remote_retrieve_body( $response );
 		if ( strlen( $raw ) > $max_body ) {
@@ -568,7 +575,7 @@ final class Fetch {
 		$pinned_url = self::with_host( $url, $host );
 		$curl       = curl_init( $pinned_url );
 		if ( false === $curl ) {
-			throw self::refuse( 'sp_fetch_upstream_unavailable', 'The fetch target could not be reached.' );
+			throw self::unreachable();
 		}
 
 		$timeout_ms = max( 1, (int) ceil( $remaining * 1000 ) );
@@ -591,7 +598,7 @@ final class Fetch {
 		}
 
 		if ( ! curl_setopt_array( $curl, $options ) || ! self::pin( $curl, $host, $port, $address ) ) {
-			throw self::refuse( 'sp_fetch_upstream_unavailable', 'Outbound fetch needs the cURL transport to pin the checked address.' );
+			throw self::pin_unavailable();
 		}
 		if ( null !== self::$configure_curl ) {
 			( self::$configure_curl )( $curl, $pinned_url );
@@ -763,7 +770,7 @@ final class Fetch {
 		if ( CURLM_OK !== curl_multi_add_handle( self::$multi, $curl ) ) {
 			self::detach_signal( $transfer );
 			$transfer->headers_promise->reject(
-				self::refuse( 'sp_fetch_upstream_unavailable', 'The fetch target could not be reached.' )
+				self::unreachable()
 			);
 			return $transfer->headers_promise;
 		}
@@ -891,7 +898,7 @@ final class Fetch {
 
 		$errno = $info['result'] ?? CURLE_OK;
 		if ( $transfer->pin_failed ) {
-			self::fail_transfer( $transfer, self::refuse( 'sp_fetch_upstream_unavailable', 'Outbound fetch needs the cURL transport to pin the checked address.' ) );
+			self::fail_transfer( $transfer, self::pin_unavailable() );
 			return;
 		}
 		if ( $transfer->size_exceeded ) {
@@ -901,14 +908,14 @@ final class Fetch {
 		if ( CURLE_OK !== $errno ) {
 			$error = CURLE_OPERATION_TIMEDOUT === $errno
 				? self::refuse( 'sp_fetch_timeout', 'The fetch target did not answer in time.' )
-				: self::refuse( 'sp_fetch_upstream_unavailable', 'The fetch target could not be reached.' );
+				: self::unreachable();
 			self::fail_transfer( $transfer, $error );
 			return;
 		}
 
 		$primary = (string) curl_getinfo( $curl, CURLINFO_PRIMARY_IP );
 		if ( ! self::same_address( $primary, $transfer->address ) ) {
-			self::fail_transfer( $transfer, self::refuse( 'sp_fetch_upstream_unavailable', 'Outbound fetch needs the cURL transport to pin the checked address.' ) );
+			self::fail_transfer( $transfer, self::pin_unavailable() );
 			return;
 		}
 
@@ -1090,6 +1097,14 @@ final class Fetch {
 		$result = implode( '/', $out );
 
 		return str_starts_with( $result, '/' ) ? $result : '/' . $result;
+	}
+
+	private static function pin_unavailable(): JsError {
+		return self::refuse( 'sp_fetch_upstream_unavailable', 'Outbound fetch needs the cURL transport to pin the checked address.' );
+	}
+
+	private static function unreachable(): JsError {
+		return self::refuse( 'sp_fetch_upstream_unavailable', 'The fetch target could not be reached.' );
 	}
 
 	private static function refuse( string $code, string $message ): JsError {

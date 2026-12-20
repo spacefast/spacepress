@@ -30,14 +30,6 @@ final class JsIterator {
 
 	public function next(): JsObject {
 		$step = $this->step();
-		return new JsObject(
-			null === $step ? array(
-				'value' => JsUndefined::Value,
-				'done'  => true,
-			) : array(
-				'value' => $step[0],
-				'done'  => false,
-			)
-		);
+		return null === $step ? JsGenerator::result( JsUndefined::Value, true ) : JsGenerator::result( $step[0], false );
 	}
 }

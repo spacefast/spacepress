@@ -67,37 +67,56 @@ final class LoginView {
 		if ( trim( wp_strip_all_tags( $notice ) ) !== '' ) {
 			array_unshift( $messageList, $notice ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
+
 		// As login_header() builds them.
-		$errors_html = '';
-		if ( array() !== $errorList ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			$errors_html = count( $errorList ) > 1 // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$errors_html = array() === $errorList ? '' : self::filtered( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$errorList, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			count( $errorList ) > 1 // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				? '<ul class="login-error-list">' . implode( '', array_map( static fn ( string $e ): string => "<li>$e</li>", $errorList ) ) . '</ul>' // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				: '<p>' . $errorList[0] . '</p>'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			$filtered    = (string) apply_filters( 'login_errors', $errors_html );
-			if ( $filtered !== $errors_html ) {
-				// A filter rewrote them (the loginErrors hardening's one generic message): its text wins.
-				$errorList = '' === $filtered ? array() : array( $filtered ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			}
-			$errors_html = $filtered;
-		}
-		$messages_html = '';
-		if ( array() !== $messageList ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			$messages_html = implode( '', array_map( static fn ( string $m ): string => "<p>$m</p>", $messageList ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			$filtered      = (string) apply_filters( 'login_messages', $messages_html );
-			if ( $filtered !== $messages_html ) {
-				$messageList = '' === $filtered ? array() : array( $filtered ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			}
-			$messages_html = $filtered;
-		}
+				: '<p>' . $errorList[0] . '</p>', // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			'login_errors'
+		);
+
+		$messages_html = array() === $messageList ? '' : self::filtered( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$messageList, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			implode( '', array_map( static fn ( string $m ): string => "<p>$m</p>", $messageList ) ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			'login_messages'
+		);
+
 		return self::$state = array( // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 			'errors'      => $errors_html,
 			'messages'    => $messages_html,
-			'errorList'   => array_values( array_filter( array_map( self::text( ... ), $errorList ), static fn ( string $t ): bool => '' !== $t ) ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			'messageList' => array_values( array_filter( array_map( self::text( ... ), $messageList ), static fn ( string $t ): bool => '' !== $t ) ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			'errorList'   => self::texts( $errorList ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			'messageList' => self::texts( $messageList ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			'login'       => $login,
 			'remember'    => ! empty( $_POST['rememberme'] ),
 			'redirectTo'  => $redirectTo, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		);
+	}
+
+	/**
+	 * $html after the WordPress filter $filter. When a filter rewrote it (the loginErrors
+	 * hardening's one generic message), its text replaces $notices.
+	 *
+	 * @param list<string> $notices
+	 */
+	private static function filtered( array &$notices, string $html, string $filter ): string {
+		$filtered = (string) apply_filters( $filter, $html );
+		if ( $filtered !== $html ) {
+			$notices = '' === $filtered ? array() : array( $filtered );
+		}
+
+		return $filtered;
+	}
+
+	/**
+	 * The plain text of each notice, the empty ones left out.
+	 *
+	 * @param list<string> $notices
+	 * @return list<string>
+	 */
+	private static function texts( array $notices ): array {
+		return array_values( array_filter( array_map( self::text( ... ), $notices ), static fn ( string $t ): bool => '' !== $t ) );
 	}
 
 	/** `login.tsx`'s props (types/spacepress/app.d.ts `LoginProps`). */
@@ -179,8 +198,9 @@ final class LoginView {
 	private static function fresh(): array {
 		$uri = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 		// REQUEST_URI already holds a subdirectory install's path; home_url() would add it again.
-		$here = (string) wp_parse_url( home_url( '/' ), PHP_URL_SCHEME ) . '://' . (string) wp_parse_url( home_url( '/' ), PHP_URL_HOST )
-			. ( ( $port = wp_parse_url( home_url( '/' ), PHP_URL_PORT ) ) ? ":$port" : '' ) . ( str_starts_with( $uri, '/' ) ? $uri : '/' ); // phpcs:ignore WordPress.CodeAnalysis.AssignmentInTernaryCondition.FoundInTernaryCondition, Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+		$home = wp_parse_url( home_url( '/' ) );
+		$here = (string) ( $home['scheme'] ?? '' ) . '://' . (string) ( $home['host'] ?? '' )
+			. ( empty( $home['port'] ) ? '' : ':' . $home['port'] ) . ( str_starts_with( $uri, '/' ) ? $uri : '/' );
 		return array(
 			'errors'      => '',
 			'messages'    => '',

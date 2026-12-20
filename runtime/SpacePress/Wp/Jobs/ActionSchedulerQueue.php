@@ -118,7 +118,8 @@ final class ActionSchedulerQueue {
 					return;
 				}
 				$action = \ActionScheduler::store()->fetch_action( $action_id );
-				if ( $action->get_hook() !== self::SCHEDULE || $action->get_group() !== self::group( $plugin ) ) {
+				$group  = self::group( $plugin );
+				if ( $action->get_hook() !== self::SCHEDULE || $action->get_group() !== $group ) {
 					return;
 				}
 				$args      = array_values( $action->get_args() );
@@ -128,7 +129,7 @@ final class ActionSchedulerQueue {
 					array(
 						'hook'     => self::SCHEDULE,
 						'args'     => $args,
-						'group'    => self::group( $plugin ),
+						'group'    => $group,
 						'status'   => \ActionScheduler_Store::STATUS_PENDING,
 						'per_page' => 2,
 						'orderby'  => 'none',
@@ -241,7 +242,7 @@ final class ActionSchedulerQueue {
 	}
 
 	/** The Action Scheduler group of this app's jobs. */
-	private static function group( \SpacePress\Wp\Plugin $plugin ): string {
+	public static function group( \SpacePress\Wp\Plugin $plugin ): string {
 		return 'spacepress-' . $plugin->schema->name();
 	}
 
@@ -353,7 +354,7 @@ final class ActionSchedulerQueue {
 		if ( null === $plugin || $plugin->unavailable() !== null ) {
 			return; // storage is behind this build; a later request prepares
 		}
-		$groups = array( 'spacepress', 'spacepress-' . $plugin->schema->name() );
+		$groups = array( 'spacepress', self::group( $plugin ) );
 		$done   = self::prepared( $plugin );
 		if ( get_option( self::PREPARED ) === $done ) {
 			return;
@@ -432,9 +433,10 @@ final class ActionSchedulerQueue {
 
 			return;
 		}
-		$app = Runtime::plugin()?->schema->name() ?? 'app';
-		$at  = (int) floor( \SpacePress\Js::date( $runAtIso ) / 1000 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		if ( as_schedule_single_action( max( $at, time() ), self::HOOK, array( 'id' => $id ), 'spacepress-' . $app, false ) === 0 ) {
+		$plugin = Runtime::plugin();
+		$group  = null === $plugin ? 'spacepress-app' : self::group( $plugin );
+		$at     = (int) floor( \SpacePress\Js::date( $runAtIso ) / 1000 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		if ( as_schedule_single_action( max( $at, time() ), self::HOOK, array( 'id' => $id ), $group, false ) === 0 ) {
 			throw new \RuntimeException( "Action Scheduler refused to schedule job $id" );
 		}
 	}

@@ -44,7 +44,7 @@ final class JsDataView {
 	}
 
 	public static function method( string $name ): bool {
-		return (bool) preg_match( '/^(?:get|set)(?:Int8|Uint8|Int16|Uint16|Int32|Uint32|Float32|Float64)$/D', $name );
+		return ( str_starts_with( $name, 'get' ) || str_starts_with( $name, 'set' ) ) && isset( self::TYPES[ substr( $name, 3 ) ] );
 	}
 
 	public function call( string $name, array $a ): mixed {

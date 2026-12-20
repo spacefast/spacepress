@@ -2,6 +2,13 @@ import { useState, useEffect, type FormEvent, type ReactNode } from "react";
 import * as z from "zod";
 import { registerPasskey } from "./passkeys.js";
 import { providerLabel, useIdentity } from "./identity.js";
+import { errorMessage } from "./client.js";
+/** Runs an action with the busy, error and success states; `refresh: false` for a read-only load. */
+type Run = (
+  action: () => Promise<unknown>,
+  success?: string,
+  options?: { refresh?: boolean },
+) => Promise<void>;
 export function AccountProfile({ providers = [] }: { providers?: string[] }) {
   const { client, state, refresh } = useIdentity();
   const [tab, setTab] = useState("Profile");
@@ -20,28 +27,27 @@ export function AccountProfile({ providers = [] }: { providers?: string[] }) {
   const [passkeys, setPasskeys] = useState<
     { id: string; name: string; created_at: string }[]
   >([]);
-  async function run(action: () => Promise<unknown>, success = "Saved") {
+  const run: Run = async (action, success = "Saved", { refresh: reload = true } = {}) => {
     setBusy(true);
     setError("");
     setMessage("");
     try {
       await action();
-      await refresh();
+      // A read-only load changes nothing about the account.
+      if (reload) await refresh();
       setMessage(success);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Request failed");
+      setError(errorMessage(e, "Request failed"));
     } finally {
       setBusy(false);
     }
-  }
+  };
   useEffect(() => {
     if (tab === "Security")
       void client
         .sessions()
         .then(setSessions)
-        .catch((e) =>
-          setError(e instanceof Error ? e.message : "Unable to load sessions"),
-        );
+        .catch((e) => setError(errorMessage(e, "Unable to load sessions")));
   }, [tab, client, state.kind]);
   if (state.kind !== "signed_in") return null;
   const { account, mfa_enabled } = state.data;
@@ -49,16 +55,14 @@ export function AccountProfile({ providers = [] }: { providers?: string[] }) {
     action: (data: FormData) => Promise<unknown>,
     children: ReactNode,
     label: string,
+    success = "Saved",
   ) {
     return (
       <form
         onSubmit={(e) => {
           e.preventDefault();
           const data = new FormData(e.currentTarget);
-          void run(
-            () => action(data),
-            label === "Send verification code" ? "Code sent" : "Saved",
-          );
+          void run(() => action(data), success);
         }}
       >
         {children}
@@ -199,6 +203,7 @@ export function AccountProfile({ providers = [] }: { providers?: string[] }) {
                   <input name="email" type="email" required />
                 </label>,
                 "Send verification code",
+                "Code sent",
               )}
               {pending?.kind === "email" &&
                 form(
@@ -413,6 +418,7 @@ export function AccountProfile({ providers = [] }: { providers?: string[] }) {
                         ),
                       ),
                     "Passkeys loaded",
+                    { refresh: false },
                   )
                 }
               >
@@ -575,7 +581,7 @@ const organizationSchema = z.object({
 function OrganizationPanel({
   run,
 }: {
-  run: (action: () => Promise<unknown>, message?: string) => Promise<void>;
+  run: Run;
 }) {
   const { client } = useIdentity();
   const [items, setItems] = useState<z.infer<typeof organizationSchema>[]>([]);
@@ -583,7 +589,7 @@ function OrganizationPanel({
   const load = () =>
     client.request("organizations", z.array(organizationSchema)).then(setItems);
   useEffect(() => {
-    void run(load, "Organizations loaded");
+    void run(load, "Organizations loaded", { refresh: false });
   }, []);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -684,7 +690,7 @@ function OrganizationMembers({
   run,
 }: {
   organization: z.infer<typeof organizationSchema>;
-  run: (action: () => Promise<unknown>, message?: string) => Promise<void>;
+  run: Run;
 }) {
   const { client } = useIdentity();
   const [members, setMembers] = useState<z.infer<typeof memberSchema>[]>([]);
@@ -698,7 +704,9 @@ function OrganizationMembers({
     );
   return (
     <div className="organization-members">
-      <button onClick={() => void run(load, "Members loaded")}>
+      <button
+        onClick={() => void run(load, "Members loaded", { refresh: false })}
+      >
         View members
       </button>
       {members.map((member) => (

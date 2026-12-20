@@ -28,7 +28,7 @@ final class WpAuth implements Auth {
 		if ( IdentityBridge::available() ) {
 			match ( \SpacePress\Identity\Bearer::failure() ) {
 				'storage_unavailable' => throw new HttpError( 503, 'storage_unavailable', 'Identity storage is unavailable. Please retry.' ),
-				'suspended' => throw new HttpError( 403, 'suspended', 'This account is suspended' ),
+				'suspended' => throw HttpError::suspended(),
 				'invalid_token' => throw new HttpError( 401, 'unauthenticated', 'The access token is invalid, expired or revoked' ),
 				default => null,
 			};
@@ -43,7 +43,7 @@ final class WpAuth implements Auth {
 	public static function active( \WP_User $user ): array {
 		try {
 			if ( IdentityBridge::suspended( (int) $user->ID ) ) {
-				throw new HttpError( 403, 'suspended', 'This account is suspended' );
+				throw HttpError::suspended();
 			}
 		} catch ( \SpacePress\Identity\Failure $e ) {
 			throw new HttpError( $e->status, $e->kind, $e->getMessage() );

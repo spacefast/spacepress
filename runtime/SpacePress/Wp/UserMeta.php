@@ -106,7 +106,7 @@ final class UserMeta {
 		if ( null === $collection ) {
 			return array();
 		}
-		$spec = self::plugin()->schema->collection( $collection );
+		$spec = Plugin::required()->schema->collection( $collection );
 
 		return array_filter(
 			$spec['columns'],
@@ -141,7 +141,7 @@ final class UserMeta {
 		if ( Facade::dispatching() ) {
 			// The facade's row is SpacePress's: the member as this viewer may read it (email and role
 			// included, for one's own row too), or nothing when the read rule doesn't cover it.
-			$data[ Kinds::ROW ] = null === $row ? null : (object) PostMeta::values( $collection, $row, array_map( 'strval', array_keys( $row ) ) );
+			$data[ Kinds::ROW ] = null === $row ? null : (object) PostMeta::row( $collection, $row );
 		}
 		$response->set_data( $data );
 
@@ -174,7 +174,7 @@ final class UserMeta {
 			}
 			$ids = array_values( array_unique( $ids ) );
 			if ( count( $ids ) > 1 && count( $ids ) <= 100 ) {
-				$found = self::plugin()->db()->findMany(
+				$found = Plugin::required()->db()->findMany(
 					$collection,
 					array(
 						'where' => array( 'id' => array( 'in' => $ids ) ),
@@ -194,7 +194,7 @@ final class UserMeta {
 		if ( array_key_exists( $cache_key, self::$row_cache ) ) {
 			return self::$row_cache[ $cache_key ];
 		}
-		$row = self::plugin()->db()->findFirst( $collection, array( 'where' => array( 'id' => $user_id ) ), $viewer );
+		$row = Plugin::required()->db()->findFirst( $collection, array( 'where' => array( 'id' => $user_id ) ), $viewer );
 
 		return self::$row_cache[ $cache_key ] = $row; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the fetched row inline.
 	}
@@ -260,7 +260,7 @@ final class UserMeta {
 		$clauses                 = $selection;
 		$token                   = SpacePressQuery::token();
 		$args['sp_clause_token'] = $token;
-		$conn                    = self::plugin()->connection();
+		$conn                    = Plugin::required()->connection();
 		$apply                   = static function ( \WP_User_Query $query ) use ( $token, $clauses, $conn ): void {
 			if ( ( $query->query_vars['sp_clause_token'] ?? null ) !== $token ) {
 				return;
@@ -296,7 +296,7 @@ final class UserMeta {
 
 			return null;
 		}
-		$conn = self::plugin()->connection();
+		$conn = Plugin::required()->connection();
 		try {
 			$clauses = SpacePressQuery::clauses( $collection, $request, $viewer, $conn->wpdb()->users, searched: $searched );
 		} catch ( HttpError $e ) {
@@ -382,7 +382,7 @@ final class UserMeta {
 			}
 		}
 		$fields     = $core + $fields;
-		$connection = self::plugin()->connection();
+		$connection = Plugin::required()->connection();
 		$began      = ! $connection->inTransaction();
 		if ( $began ) {
 			$connection->begin();
@@ -419,9 +419,10 @@ final class UserMeta {
 	 */
 	private static function create( \WP_REST_Request $request, \WP_REST_Users_Controller $controller ): mixed {
 		$collection = self::collection() ?? throw new \LogicException( 'No users kind' );
-		$plugin     = self::plugin();
+		$plugin     = Plugin::required();
 		$meta       = PostMeta::input( $request );
-		$data       = is_array( $meta ) ? array_intersect_key( $meta, self::fields() ) : array();
+		$fields     = self::fields();
+		$data       = is_array( $meta ) ? array_intersect_key( $meta, $fields ) : array();
 		foreach ( array( 'email', 'name', 'password' ) as $param ) {
 			if ( $request->has_param( $param ) && $request->get_param( $param ) !== null ) {
 				$data[ $param ] = $request->get_param( $param );
@@ -445,10 +446,10 @@ final class UserMeta {
 			}
 		}
 		try {
-			$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+			$viewer = CoreAccess::requireViewer();
 
 			$user = $plugin->db()->transaction(
-				function () use ( $plugin, $collection, $data, $viewer, $request, $controller, $meta ): \WP_User {
+				function () use ( $plugin, $collection, $data, $viewer, $request, $controller, $meta, $fields ): \WP_User {
 					$id    = (int) $plugin->db()->insert( $collection, $data, true, $viewer )[0]['id'];
 					$login = $request->get_param( 'username' );
 					if ( is_string( $login ) && '' !== $login ) {
@@ -458,7 +459,7 @@ final class UserMeta {
 					// other plugins' registered meta, additional fields.
 					$user = get_user_by( 'id', $id ) ?: throw new \LogicException( "User $id vanished" ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 					do_action( 'rest_insert_user', $user, $request, true );
-					$others = is_array( $meta ) ? array_diff_key( $meta, self::fields() ) : array();
+					$others = is_array( $meta ) ? array_diff_key( $meta, $fields ) : array();
 					if ( array() !== $others ) {
 						$done = ( new \WP_REST_User_Meta_Fields() )->update_value( $others, $id );
 						if ( is_wp_error( $done ) ) {
@@ -479,7 +480,7 @@ final class UserMeta {
 				}
 			);
 		} catch ( HttpError | \SpacePress\JsError $e ) {
-			return CoreAccess::error( self::problem( $e ) );
+			return CoreAccess::problemError( $e );
 		}
 		$request->set_param( 'context', 'edit' );
 		$response = rest_ensure_response( $controller->prepare_item_for_response( $user, $request ) );
@@ -530,11 +531,11 @@ final class UserMeta {
 			return new \WP_Error( 'rest_user_invalid_reassign', __( 'Invalid user ID for reassignment.' ), array( 'status' => 400 ) );
 		}
 		$collection = self::collection() ?? throw new \LogicException( 'No users kind' );
-		$plugin     = self::plugin();
+		$plugin     = Plugin::required();
 		$request->set_param( 'context', 'edit' );
 		$previous = rest_ensure_response( $controller->prepare_item_for_response( $user, $request ) )->get_data();
 		try {
-			$viewer  = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+			$viewer  = CoreAccess::requireViewer();
 			$deleted = $plugin->db()->transaction(
 				function () use ( $plugin, $collection, $id, $reassign, $viewer ): array {
 					if ( 0 !== $reassign ) {
@@ -546,10 +547,10 @@ final class UserMeta {
 				}
 			);
 		} catch ( HttpError | \SpacePress\JsError $e ) {
-			return CoreAccess::error( self::problem( $e ) );
+			return CoreAccess::problemError( $e );
 		}
 		if ( Facade::dispatching() && is_array( $previous ) ) {
-			$previous[ Kinds::ROW ] = (object) PostMeta::values( $collection, $deleted, array_map( 'strval', array_keys( $deleted ) ) );
+			$previous[ Kinds::ROW ] = (object) PostMeta::row( $collection, $deleted );
 		}
 		$response = rest_ensure_response(
 			array(
@@ -562,24 +563,18 @@ final class UserMeta {
 		return $response;
 	}
 
-	private static function problem( \Throwable $e ): HttpError {
-		$problem = \SpacePress\App::problem( $e );
-
-		return new HttpError( $problem['status'], $problem['code'], $problem['detail'], $problem['pointer'] ?? null );
-	}
-
 	private static function apply( int $id ): void {
 		$collection = self::collection() ?? throw new \LogicException( 'No users kind' );
 		try {
-			$viewer  = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
-			$db      = self::plugin()->db();
+			$viewer  = CoreAccess::requireViewer();
+			$db      = Plugin::required()->db();
 			$updated = $db->update( $collection, self::$open['fields'], array( 'id' => $id ), true, $viewer );
 			if ( array() === $updated ) {
 				// The update rule doesn't cover this member: the facade's answer to the same write.
 				throw HttpError::notFound( "No $collection row with id $id" );
 			}
 		} catch ( HttpError | \SpacePress\JsError $e ) {
-			self::$open['error'] = self::problem( $e );
+			self::$open['error'] = CoreAccess::problem( $e );
 		}
 	}
 
@@ -588,7 +583,7 @@ final class UserMeta {
 		self::$open                            = null;
 		$failed                                = null !== $error || is_wp_error( $response )
 			|| ( $response instanceof \WP_REST_Response && $response->get_status() >= 400 );
-		$connection                            = self::plugin()->connection();
+		$connection                            = Plugin::required()->connection();
 		if ( $failed ) {
 			if ( $began ) {
 				$connection->rollback();
@@ -615,9 +610,5 @@ final class UserMeta {
 
 	private static function collection(): ?string {
 		return Plugin::instance()?->schema->auth()['collection'] ?? null;
-	}
-
-	private static function plugin(): Plugin {
-		return Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
 	}
 }

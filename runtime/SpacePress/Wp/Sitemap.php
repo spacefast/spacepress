@@ -158,7 +158,7 @@ final class Sitemap {
 	 * The rest of this request is a signed-out visitor's, whatever it carries: no user, and no
 	 * post-password cookie that would open a protected item to SpacePress's reads.
 	 */
-	private static function anonymous(): void {
+	public static function anonymous(): void {
 		wp_set_current_user( 0 );
 		add_filter( 'determine_current_user', static fn (): int => 0, PHP_INT_MAX );
 		unset( $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] );
@@ -500,14 +500,25 @@ final class Sitemap {
 		);
 	}
 
+	/**
+	 * The SQL scope that pages `$kind`'s listed items, null when it lists none, or false when SQL
+	 * can't page it (the caller scans instead).
+	 *
+	 * @return array{join: string, where: string}|false|null
+	 */
+	private static function paged_scope( Plugin $plugin, string $kind ): array|false|null {
+		$spec = $plugin->schema->collection( $kind );
+
+		return self::can_page_in_sql( $plugin, $kind, $spec ) ? self::sql_scope( $plugin, $kind, $spec ) : false;
+	}
+
 	/** Count listed items for `$kind` via SQL COUNT(*) when safe, else bounded chunked scan. */
 	private static function count_listed( Plugin $plugin, string $kind ): int {
 		if ( isset( self::$listed[ $kind ] ) ) {
 			return count( self::$listed[ $kind ] );
 		}
-		$spec = $plugin->schema->collection( $kind );
-		if ( self::can_page_in_sql( $plugin, $kind, $spec ) ) {
-			$scope = self::sql_scope( $plugin, $kind, $spec );
+		$scope = self::paged_scope( $plugin, $kind );
+		if ( false !== $scope ) {
 			if ( null === $scope ) {
 				return 0;
 			}
@@ -534,9 +545,8 @@ final class Sitemap {
 
 			return $slice;
 		}
-		$spec = $plugin->schema->collection( $kind );
-		if ( self::can_page_in_sql( $plugin, $kind, $spec ) ) {
-			$scope = self::sql_scope( $plugin, $kind, $spec );
+		$scope = self::paged_scope( $plugin, $kind );
+		if ( false !== $scope ) {
 			if ( null === $scope ) {
 				return array();
 			}

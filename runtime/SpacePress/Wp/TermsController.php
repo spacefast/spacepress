@@ -95,7 +95,7 @@ final class TermsController extends \WP_REST_Terms_Controller {
 		if ( ! \SpacePress\Extensions::constraintReadsSafe() ) {
 			return $this->get_items_filtered( $request, $viewer );
 		}
-		$conn = Plugin::instance()?->connection() ?? throw new \LogicException( 'No SpacePress app' );
+		$conn = Plugin::required()->connection();
 		try {
 			$sp_query = SpacePressQuery::clauses( $this->collection, $request, $viewer, 'tt', false );
 		} catch ( HttpError $e ) {
@@ -193,7 +193,7 @@ final class TermsController extends \WP_REST_Terms_Controller {
 
 	/** Batch-read SpacePress rows for the current REST term list page on first item preparation. */
 	private function prefetched_row( int $term_id, \SpacePress\Viewer $viewer, \WP_REST_Request $request ): ?array {
-		$db = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
+		$db = Plugin::required()->db();
 		if ( null !== $this->prefetched_page && $this->prefetched_page['request'] === $request ) {
 			$page       = &$this->prefetched_page;
 			$viewer_key = serialize( $viewer->user );
@@ -239,7 +239,7 @@ final class TermsController extends \WP_REST_Terms_Controller {
 		if ( Facade::dispatching() && $response instanceof \WP_REST_Response && is_array( $data = $response->get_data() ) // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			&& ( $viewer = CoreAccess::viewer() ) !== null && $item instanceof \WP_Term ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			$row                = $this->prefetched_row( (int) $item->term_id, $viewer, $request );
-			$data[ Kinds::ROW ] = null === $row ? null : (object) PostMeta::values( $this->collection, $row, array_map( 'strval', array_keys( $row ) ) );
+			$data[ Kinds::ROW ] = null === $row ? null : (object) PostMeta::row( $this->collection, $row );
 			$response->set_data( $data );
 		}
 
@@ -264,9 +264,9 @@ final class TermsController extends \WP_REST_Terms_Controller {
 	private function write_denial( string $op ): ?\WP_Error {
 		$viewer = CoreAccess::viewer();
 		if ( null === $viewer ) {
-			return CoreAccess::error( new HttpError( 403, 'suspended', 'This account is suspended' ) );
+			return CoreAccess::error( HttpError::suspended() );
 		}
-		$spec = Plugin::instance()?->schema->collection( $this->collection ) ?? throw new \LogicException( 'No SpacePress app' );
+		$spec = Plugin::required()->schema->collection( $this->collection );
 		$rule = \SpacePress\Access::collectionRules( $spec )[ $op ];
 		if ( ! isset( $rule['fn'] ) && \SpacePress\Access::evaluate( $rule, $viewer, $op, null ) === false ) {
 			return CoreAccess::error( \SpacePress\Access::deny( $viewer->user, "$op {$this->collection} rows" ) );
@@ -317,17 +317,17 @@ final class TermsController extends \WP_REST_Terms_Controller {
 	/** A create or update as SpacePress's write: core's term fields and `meta`, or the API's own body. */
 	private function write( \WP_REST_Request $request, ?int $id ): mixed {
 		$data = array();
+		$spec = \SpacePress\db()->schema()->collection( $this->collection );
 		// Only what the request sent: core fills its own defaults into params it never received.
 		$sent = (array) ( $request->get_json_params() ?? array() ) + (array) $request->get_body_params();
 		foreach ( array( 'name', 'slug', 'description', 'parent' ) as $field ) {
-			if ( array_key_exists( $field, $sent ) && ( 'parent' !== $field || isset( \SpacePress\db()->schema()->collection( $this->collection )['columns']['parent'] ) ) ) {
+			if ( array_key_exists( $field, $sent ) && ( 'parent' !== $field || isset( $spec['columns']['parent'] ) ) ) {
 				$data[ $field ] = $request->get_param( $field );
 			}
 		}
 		if ( array_key_exists( 'parent', $data ) ) {
 			$data['parent'] = 0 === (int) $data['parent'] ? null : (int) $data['parent'];
 		}
-		$spec = \SpacePress\db()->schema()->collection( $this->collection );
 		$meta = TermMeta::input( $request );
 		if ( is_array( $meta ) ) {
 			$data += array_intersect_key( $meta, TermMeta::fields( $spec ) );
@@ -362,29 +362,17 @@ final class TermsController extends \WP_REST_Terms_Controller {
 
 	/** One write as the viewer in one transaction; SpacePress's refusals as core's errors. */
 	private function pipeline( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		$plugin = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
+		$plugin = Plugin::required();
 		if ( $plugin->unavailable() !== null ) {
 			return new \WP_Error( 'sp_unavailable', Plugin::UNAVAILABLE, array( 'status' => 503 ) );
 		}
 		try {
-			$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+			$viewer = CoreAccess::requireViewer();
 			$db     = $plugin->db();
 
-			return $db->transaction(
-				function () use ( $db, $viewer, $fn ) {
-					$previous = $db->actor();
-					$db->setActor( $viewer->user );
-					try {
-						return $fn( $db, $viewer );
-					} finally {
-						$db->setActor( $previous );
-					}
-				}
-			);
+			return $db->transaction( fn () => $db->asActor( $viewer->user, fn () => $fn( $db, $viewer ) ) );
 		} catch ( HttpError | \SpacePress\JsError $e ) {
-			$problem = \SpacePress\App::problem( $e );
-
-			return CoreAccess::error( new HttpError( $problem['status'], $problem['code'], $problem['detail'], $problem['pointer'] ?? null ) );
+			return CoreAccess::problemError( $e );
 		}
 	}
 }

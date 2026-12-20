@@ -15,6 +15,16 @@ use SpacePress\JsObject;
  */
 final class Hooks {
 
+	/** Run $fn with $callback added to filter $hook, removing it again however $fn ends. */
+	public static function with( string $hook, callable $callback, int $priority, int $args, callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match the stores' callback parameter name.
+		add_filter( $hook, $callback, $priority, $args );
+		try {
+			return $fn();
+		} finally {
+			remove_filter( $hook, $callback, $priority );
+		}
+	}
+
 	public static function register( Plugin $plugin ): void {
 		$views = $plugin->schema->wpViews();
 		foreach ( $plugin->schema->wpHooks() as $hook ) {

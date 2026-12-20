@@ -231,7 +231,7 @@ final class DestructiveMigrations implements MigrationProvider {
 		$tables = array();
 		foreach ( $state['retiredTables'] as $info ) {
 			$phys_table = self::physicalTable( $plugin, $info['table'], $state['tableStorageNames'] );
-			$live       = self::table_exists( $conn, $phys_table ) ? self::count_rows( $conn, $phys_table ) : null;
+			$live       = $conn->hasTable( $phys_table ) ? self::count_rows( $conn, $phys_table ) : null;
 			$tables[]   = $info + array(
 				'physicalTable' => $phys_table,
 				'rows'          => $live,
@@ -241,7 +241,7 @@ final class DestructiveMigrations implements MigrationProvider {
 
 		$audit  = array();
 		$ledger = $conn->prefix() . 'sp__migrations';
-		if ( self::table_exists( $conn, $ledger ) ) {
+		if ( $conn->hasTable( $ledger ) ) {
 			$audit = $conn->run(
 				"SELECT `id`, `kind`, `applied_at`, `sql`, `actor`, `reason`, `rows_affected` FROM `$ledger` WHERE `app` = ? AND `kind` = 'destructive' ORDER BY `id` DESC LIMIT 50",
 				array( $plugin->schema->name() ),
@@ -298,8 +298,8 @@ final class DestructiveMigrations implements MigrationProvider {
 		}
 
 		$live_count = self::count_non_null( $conn, $phys_table, $column );
-		$q_table    = '`' . str_replace( '`', '``', $phys_table ) . '`';
-		$q_col      = '`' . str_replace( '`', '``', $column ) . '`';
+		$q_table    = self::quote( $phys_table );
+		$q_col      = self::quote( $column );
 		$ddl        = "ALTER TABLE $q_table DROP COLUMN $q_col;";
 
 		if ( ( $opts['dryRun'] ?? false ) === true ) {
@@ -395,12 +395,12 @@ final class DestructiveMigrations implements MigrationProvider {
 		if ( ! $is_managed && ! $is_join && ! $is_shadow ) {
 			throw new HttpError( 403, 'protected_table', "Refusing to drop non-app or system table `$phys_table`." );
 		}
-		if ( ! self::table_exists( $conn, $phys_table ) ) {
+		if ( ! $conn->hasTable( $phys_table ) ) {
 			throw HttpError::notFound( "Table `$phys_table` does not exist in the database (already dropped)." );
 		}
 
 		$live_count = self::count_rows( $conn, $phys_table );
-		$q_table    = '`' . str_replace( '`', '``', $phys_table ) . '`';
+		$q_table    = self::quote( $phys_table );
 		$ddl        = "DROP TABLE $q_table;";
 
 		if ( ( $opts['dryRun'] ?? false ) === true ) {
@@ -669,12 +669,9 @@ final class DestructiveMigrations implements MigrationProvider {
 			return str_replace( '{prefix}', $prefix, $physical_names[ $table ] );
 		}
 		if ( $plugin->schema->hasCollection( $table ) ) {
-			$spec = $plugin->schema->collection( $table );
-			if ( is_string( $spec['existingTable'] ?? null ) && '' !== $spec['existingTable'] ) {
-				return $spec['existingTable'];
-			}
-			if ( is_string( $spec['table'] ?? null ) && '' !== $spec['table'] ) {
-				return $prefix . $spec['table'];
+			$owned = self::owned_table( $plugin->schema->collection( $table ), $prefix );
+			if ( null !== $owned ) {
+				return $owned;
 			}
 		}
 
@@ -682,15 +679,26 @@ final class DestructiveMigrations implements MigrationProvider {
 		return $prefix . 'sp_' . $table;
 	}
 
+	/** The table a collection owns: its `existingTable`, else the prefixed `table`, else none. */
+	private static function owned_table( array $spec, string $prefix ): ?string {
+		if ( is_string( $spec['existingTable'] ?? null ) && '' !== $spec['existingTable'] ) {
+			return $spec['existingTable'];
+		}
+		if ( is_string( $spec['table'] ?? null ) && '' !== $spec['table'] ) {
+			return $prefix . $spec['table'];
+		}
+
+		return null;
+	}
+
+	private static function physical_column( string $logical, array $col ): string {
+		return is_string( $col['column'] ?? null ) && '' !== $col['column'] ? $col['column'] : $logical;
+	}
+
 	private static function is_active_physical_table( Plugin $plugin, string $phys_table ): bool {
 		$prefix = $plugin->connection()->prefix();
 		foreach ( $plugin->schema->collections() as $name => $spec ) {
-			$owned = null;
-			if ( is_string( $spec['existingTable'] ?? null ) && '' !== $spec['existingTable'] ) {
-				$owned = $spec['existingTable'];
-			} elseif ( is_string( $spec['table'] ?? null ) && '' !== $spec['table'] ) {
-				$owned = $prefix . $spec['table'];
-			}
+			$owned = self::owned_table( $spec, $prefix );
 			if ( null !== $owned && strcasecmp( $owned, $phys_table ) === 0 ) {
 				return true;
 			}
@@ -720,25 +728,18 @@ final class DestructiveMigrations implements MigrationProvider {
 					return true;
 				}
 				foreach ( \SpacePress\Schema::shadow_columns( $spec ) as $logical => $col ) {
-					$phys = is_string( $col['column'] ?? null ) && '' !== $col['column'] ? $col['column'] : (string) $logical;
-					if ( strcasecmp( $phys, $column ) === 0 ) {
+					if ( strcasecmp( self::physical_column( (string) $logical, $col ), $column ) === 0 ) {
 						return true;
 					}
 				}
 				continue;
 			}
-			$owned = null;
-			if ( is_string( $spec['existingTable'] ?? null ) && '' !== $spec['existingTable'] ) {
-				$owned = $spec['existingTable'];
-			} elseif ( is_string( $spec['table'] ?? null ) && '' !== $spec['table'] ) {
-				$owned = $prefix . $spec['table'];
-			}
+			$owned = self::owned_table( $spec, $prefix );
 			if ( null === $owned || strcasecmp( $owned, $phys_table ) !== 0 ) {
 				continue;
 			}
 			foreach ( $spec['columns'] ?? array() as $logical => $col ) {
-				$phys = is_string( $col['column'] ?? null ) && '' !== $col['column'] ? $col['column'] : (string) $logical;
-				if ( strcasecmp( $phys, $column ) === 0 ) {
+				if ( strcasecmp( self::physical_column( (string) $logical, $col ), $column ) === 0 ) {
 					return true;
 				}
 			}
@@ -750,18 +751,10 @@ final class DestructiveMigrations implements MigrationProvider {
 	private static function require_applied_retirement( Plugin $plugin, string $retiredIn, string $target ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$conn   = $plugin->connection();
 		$ledger = $conn->prefix() . 'sp__migrations';
-		if ( ! self::table_exists( $conn, $ledger ) ) {
-			throw new HttpError(
-				409,
-				'retirement_not_applied',
-				"Refusing to drop $target: retirement migration `$retiredIn` has not been applied to this database yet. Run `wp spacepress migrate` first.", // phpcs:ignore WordPress.NamingConventions.ValidVariableName.InterpolatedVariableNotSnakeCase -- Preserve the existing PHP variable name.
-			);
-		}
-		$rows = $conn->run(
+		if ( ! $conn->hasTable( $ledger ) || array() === $conn->run(
 			"SELECT 1 FROM `$ledger` WHERE `app` = ? AND `id` = ? LIMIT 1",
 			array( $plugin->schema->name(), $retiredIn ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		);
-		if ( array() === $rows ) {
+		) ) {
 			throw new HttpError(
 				409,
 				'retirement_not_applied',
@@ -770,18 +763,15 @@ final class DestructiveMigrations implements MigrationProvider {
 		}
 	}
 
-	private static function table_exists( Connection $conn, string $table ): bool {
-		return $conn->run(
-			'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
-			array( $table ),
-		) !== array();
+	private static function quote( string $ident ): string {
+		return '`' . str_replace( '`', '``', $ident ) . '`';
 	}
 
 	private static function column_exists( Connection $conn, string $table, string $column ): bool {
-		if ( ! self::table_exists( $conn, $table ) ) {
+		if ( ! $conn->hasTable( $table ) ) {
 			return false;
 		}
-		$q = '`' . str_replace( '`', '``', $table ) . '`';
+		$q = self::quote( $table );
 		foreach ( $conn->run( "SHOW COLUMNS FROM $q" ) as $col ) {
 			if ( strcasecmp( (string) ( $col['Field'] ?? '' ), $column ) === 0 ) {
 				return true;
@@ -792,14 +782,14 @@ final class DestructiveMigrations implements MigrationProvider {
 	}
 
 	private static function count_rows( Connection $conn, string $table ): int {
-		$q = '`' . str_replace( '`', '``', $table ) . '`';
+		$q = self::quote( $table );
 
 		return (int) ( $conn->run( "SELECT COUNT(*) AS n FROM $q" )[0]['n'] ?? 0 );
 	}
 
 	private static function count_non_null( Connection $conn, string $table, string $column ): int {
-		$q_table = '`' . str_replace( '`', '``', $table ) . '`';
-		$q_col   = '`' . str_replace( '`', '``', $column ) . '`';
+		$q_table = self::quote( $table );
+		$q_col   = self::quote( $column );
 
 		return (int) ( $conn->run( "SELECT COUNT(*) AS n FROM $q_table WHERE $q_col IS NOT NULL" )[0]['n'] ?? 0 );
 	}

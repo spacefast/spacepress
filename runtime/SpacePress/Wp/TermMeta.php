@@ -4,9 +4,6 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
-use SpacePress\Js;
-use SpacePress\Wp\Abilities\JsonSchema;
-
 /**
  * Core `meta` for a SpacePress taxonomy (ruling 25): every authored field is registered term meta
  * (`sp_<field>`, `show_in_rest` under its own name), so `/wp/v2/sp_<name>` reads `meta.<field>`
@@ -23,22 +20,7 @@ final class TermMeta extends \WP_REST_Term_Meta_Fields {
 	/** register_term_meta for every authored field of a taxonomy (init). */
 	public static function register( array $spec ): void {
 		foreach ( self::fields( $spec ) as $col => $def ) {
-			$schema = JsonSchema::column( $def, true );
-			$types  = array_values( array_diff( (array) $schema['type'], array( 'null' ) ) );
-			register_term_meta(
-				$spec['wp']['taxonomy'],
-				$spec['wp']['metaPrefix'] . $col,
-				array(
-					'single'        => true,
-					'type'          => count( $types ) === 1 ? $types[0] : 'object',
-					'label'         => (string) ( $def['ui']['label'] ?? $col ),
-					'show_in_rest'  => array(
-						'name'   => $col,
-						'schema' => $schema,
-					),
-					'auth_callback' => '__return_false',
-				)
-			);
+			register_term_meta( $spec['wp']['taxonomy'], $spec['wp']['metaPrefix'] . $col, PostMeta::metaArgs( (string) $col, $def ) );
 		}
 	}
 
@@ -49,25 +31,13 @@ final class TermMeta extends \WP_REST_Term_Meta_Fields {
 
 	/** The request's `meta`, read from a JSON body with SpacePress's decoder (core's turns `{}` into `[]`). */
 	public static function input( \WP_REST_Request $request ): ?array {
-		$body = (string) $request->get_body();
-		if ( ( $request->get_content_type()['value'] ?? null ) === 'application/json' && trim( $body ) !== '' ) {
-			try {
-				$decoded = \SpacePress\Seam::container( Js::decodeJson( $body ) );
-				if ( is_array( $decoded ) && array_key_exists( 'meta', $decoded ) ) {
-					$meta = \SpacePress\Seam::container( $decoded['meta'] );
-
-					return is_array( $meta ) ? $meta : null;
-				}
-			} catch ( \JsonException ) {
-			}
-		}
-		$meta = $request->get_param( 'meta' );
+		$meta = PostMeta::input( $request );
 
 		return is_array( $meta ) ? $meta : null;
 	}
 
 	public function get_value( $object_id, $request ) {
-		$plugin = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
+		$plugin = Plugin::required();
 		$spec   = $plugin->schema->collection( $this->collection );
 		$fields = array_keys( self::fields( $spec ) );
 		$viewer = CoreAccess::viewer();
@@ -76,6 +46,6 @@ final class TermMeta extends \WP_REST_Term_Meta_Fields {
 		$row     = null === $viewer ? null : $db->findFirst( $this->collection, array( 'where' => array( $spec['primaryKey'] => (int) $object_id ) ), $viewer );
 		$visible = null === $row ? array() : array_intersect_key( $row, array_flip( $fields ) );
 
-		return PostMeta::values( $this->collection, $visible, array_map( 'strval', array_keys( $visible ) ) );
+		return PostMeta::row( $this->collection, $visible );
 	}
 }

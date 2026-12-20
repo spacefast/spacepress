@@ -19,6 +19,8 @@ use SpacePress\Store;
  */
 final class WpTableStore implements Store, Links {
 
+	use ConnectionStore;
+
 	/** @var array<string, Source> */
 	private array $sources = array();
 
@@ -27,22 +29,6 @@ final class WpTableStore implements Store, Links {
 		private readonly Schema $schema,
 		private readonly Dialect $dialect,
 	) {
-	}
-
-	public function afterCommit( callable $fn ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		$this->db->afterCommit( $fn );
-	}
-
-	public function applySystemStatements( array $statements ): void {
-		$this->db->applySystemStatements( $statements );
-	}
-
-	public function transaction( callable $fn ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP parameter name.
-		return $this->db->transaction( $fn );
-	}
-
-	public function dialect(): Dialect {
-		return $this->dialect;
 	}
 
 	public function table( string $collection ): string {
@@ -83,9 +69,7 @@ final class WpTableStore implements Store, Links {
 	}
 
 	private function physical_column( string $collection, string $name ): string {
-		$cols = $this->schema->collection( $collection )['columns'];
-
-		return (string) ( $cols[ $name ]['column'] ?? $name );
+		return PostMetaShadow::physical_column( $this->schema->collection( $collection ), $name );
 	}
 
 	public function insert( string $collection, array $values ): int|string {
@@ -96,7 +80,7 @@ final class WpTableStore implements Store, Links {
 		}
 		$sql = 'INSERT INTO ' . $q( $this->table( $collection ) ) . ( array() === $physical
 			? ' () VALUES ()'
-			: ' (' . implode( ', ', array_map( $q, array_keys( $physical ) ) ) . ') VALUES (' . implode( ', ', array_fill( 0, count( $physical ), '?' ) ) . ')' );
+			: ' (' . implode( ', ', array_map( $q, array_keys( $physical ) ) ) . ') VALUES (' . \SpacePress\Sql::placeholders( $physical ) . ')' );
 		$this->db->run( $sql, array_values( $physical ) );
 		$pk = $this->schema->collection( $collection )['primaryKey'];
 		$id = $values[ $pk ] ?? $this->db->insertId();
@@ -194,11 +178,16 @@ final class WpTableStore implements Store, Links {
 		}
 		$by   = 'target_id' === $by ? 'target_id' : 'owner_id';
 		$rows = $this->db->run(
-			'SELECT `owner_id`, `target_id`, `position` FROM ' . $this->linkTable( $join ) . " WHERE `$by` IN (" . implode( ', ', array_fill( 0, count( $ids ), '?' ) ) . ') ORDER BY `owner_id`, `position`'
+			'SELECT `owner_id`, `target_id`, `position` FROM ' . $this->linkTable( $join ) . " WHERE `$by` IN (" . \SpacePress\Sql::placeholders( $ids ) . ') ORDER BY `owner_id`, `position`'
 			. ( $forUpdate ? $this->dialect->writeLock() : '' ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			array_values( array_map( 'intval', $ids ) ),
 		);
 
+		return self::linkRows( $rows );
+	}
+
+	/** Link rows read from SQL, as the Links contract returns them: (owner_id, target_id, position) ints. */
+	public static function linkRows( array $rows ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match the Links camelCase API.
 		return array_map(
 			static fn ( array $r ) => array(
 				'owner_id'  => (int) $r['owner_id'],
@@ -273,9 +262,13 @@ final class WpTableStore implements Store, Links {
 		return $this->db->latestSchemaMigration( $this->db->prefix() . 'sp__migrations', $this->schema->name() );
 	}
 
+	private function revisions_table(): string {
+		return '`' . $this->db->prefix() . 'sp__revisions`';
+	}
+
 	public function revisions( string $collection, int|string $pk ): array {
 		$rows = $this->db->run(
-			'SELECT * FROM `' . $this->db->prefix() . 'sp__revisions` WHERE `collection` = ? AND `pk` = ? ORDER BY `version` DESC, `id` DESC',
+			'SELECT * FROM ' . $this->revisions_table() . ' WHERE `collection` = ? AND `pk` = ? ORDER BY `version` DESC, `id` DESC',
 			array( $collection, (string) $pk ),
 		);
 
@@ -283,7 +276,7 @@ final class WpTableStore implements Store, Links {
 	}
 
 	public function revisionWrite( string $collection, int|string $pk, array $encodedRow, ?int $userId, array $meta = array() ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$table = '`' . $this->db->prefix() . 'sp__revisions`';
+		$table = $this->revisions_table();
 		// The insert owns its newly allocated key. A locking read of its revision history can lock
 		// the gap around that key and deadlock with another insert allocating a different key.
 		$for_update      = $this->db->sqlite() || ( $meta['allocatedKey'] ?? false ) ? '' : ' FOR UPDATE';
@@ -299,15 +292,16 @@ final class WpTableStore implements Store, Links {
 	}
 
 	public function revision( string $collection, int|string $pk, int $revisionId, bool $byVersion = false ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$table    = '`' . $this->db->prefix() . 'sp__revisions`';
-		$primary  = $byVersion ? 'version' : 'id'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$fallback = $byVersion ? 'id' : 'version'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$rows     = $this->db->run( "SELECT * FROM $table WHERE `collection` = ? AND `pk` = ? AND `$primary` = ? LIMIT 1", array( $collection, (string) $pk, $revisionId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		if ( array() === $rows ) {
-			$rows = $this->db->run( "SELECT * FROM $table WHERE `collection` = ? AND `pk` = ? AND `$fallback` = ? LIMIT 1", array( $collection, (string) $pk, $revisionId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$table = $this->revisions_table();
+		// By id, else by version (or the other way round): the first that names a revision of this row.
+		foreach ( $byVersion ? array( 'version', 'id' ) : array( 'id', 'version' ) as $col ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$rows = $this->db->run( "SELECT * FROM $table WHERE `collection` = ? AND `pk` = ? AND `$col` = ? LIMIT 1", array( $collection, (string) $pk, $revisionId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			if ( array() !== $rows ) {
+				return self::revision_row( $rows[0] );
+			}
 		}
 
-		return array() === $rows ? null : self::revision_row( $rows[0] );
+		return null;
 	}
 
 	/** Update encoded fields inside an already-recorded table revision snapshot (e.g. anchored attestations). */
@@ -315,7 +309,7 @@ final class WpTableStore implements Store, Links {
 		if ( array() === $values || ! $this->hasRevisionsTable() ) {
 			return;
 		}
-		$table = '`' . $this->db->prefix() . 'sp__revisions`';
+		$table = $this->revisions_table();
 		$rows  = $this->db->run( "SELECT `row` FROM $table WHERE `id` = ? AND `collection` = ? LIMIT 1", array( $revision_id, $collection ) );
 		if ( array() === $rows ) {
 			return;
@@ -366,7 +360,8 @@ final class WpTableStore implements Store, Links {
 		}
 		$code = $e->getCode();
 		if ( 1062 === $code ) { // ER_DUP_ENTRY: "Duplicate entry 'x' for key 'name'"
-			$col = preg_match( "/for key '(?:[^'.]*\\.)?([^']+)'/", $e->getMessage(), $m ) ? self::unique_column( $m[1] ) : null;
+			$key = $e->duplicateKey();
+			$col = null === $key ? null : self::unique_column( $key );
 
 			return new HttpError( 409, 'unique_violation', 'A row with this ' . ( $col ?? 'value' ) . ' already exists', null === $col ? null : HttpError::seg( $col ) );
 		}

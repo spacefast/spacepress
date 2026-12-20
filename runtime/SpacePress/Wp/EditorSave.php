@@ -104,7 +104,7 @@ final class EditorSave {
 			return $override;
 		}
 		try {
-			$viewer   = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+			$viewer   = CoreAccess::requireViewer();
 			$before   = $postId > 0 ? $plugin->db()->editorRow( $collection, $postId ) : null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$top      = self::top();
 			$wrapped  = null !== $top && $top['collection'] === $collection && $top['postId'] === $postId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -125,15 +125,7 @@ final class EditorSave {
 			}
 		} catch ( HttpError $e ) {
 			if ( null === self::top() && is_admin() ) {
-				wp_die(
-					esc_html( $e->getMessage() ),
-					'',
-					array(
-						'response'  => $e->status,
-						'code'      => $e->errorCode, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-						'back_link' => true,
-					)
-				);
+				self::die_with( $e->getMessage(), $e->status, $e->errorCode ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			}
 			self::fail( $e );
 		}
@@ -152,10 +144,13 @@ final class EditorSave {
 		$before = null === $postId ? null : $plugin->db()->editorRow( $collection, $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		try {
 			[$declared, $supplied] = CoreAccess::incoming( $collection, $request, singleSelector: true );
-			$viewer                = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+			$viewer                = CoreAccess::requireViewer();
 			$plugin->db()->requireUniqueVisibility( $collection, $declared, $viewer, null === $before, $before );
 			$plugin->db()->validateWriteReferences( $collection, $declared, $viewer );
-			self::check_core_fields( $collection, $request, $declared, $before, $viewer );
+			// The columns core stores itself (title, content, slug) under their SpacePress rules, as every
+			// other write path checks them; fields in `meta` and `acf` are checked where they're stored
+			// (PostMeta, Scf). A core-shaped name the request doesn't use is core's to ignore.
+			self::check_columns( $collection, $declared, $before, array_map( 'strval', array_keys( $declared ) ), $viewer );
 		} catch ( HttpError $e ) {
 			if ( $plugin->connection()->inTransaction() ) {
 				throw $e;
@@ -216,9 +211,7 @@ final class EditorSave {
 		} catch ( HttpError | \SpacePress\JsError $e ) {
 			// A SpacePress hook refused the save (§1.7): the editor sees its status and message, as the API answers.
 			self::rollback();
-			$problem = \SpacePress\App::problem( $e );
-
-			return CoreAccess::error( new HttpError( $problem['status'], $problem['code'], $problem['detail'], $problem['pointer'] ?? null ) );
+			return CoreAccess::problemError( $e );
 		} catch ( \Throwable $e ) {
 			self::rollback();
 			throw $e;
@@ -226,16 +219,6 @@ final class EditorSave {
 		is_wp_error( $result ) ? self::rollback() : self::commit();
 
 		return $result;
-	}
-
-	/**
-	 * The columns core stores itself (title, content, slug) under their SpacePress rules (min, max,
-	 * pattern, validate), as every other write path checks them; fields in `meta` and `acf` are
-	 * checked where they're stored (PostMeta, Scf). A core-shaped name the request doesn't use (an
-	 * unknown body key) is core's to ignore, as on any other core route.
-	 */
-	private static function check_core_fields( string $collection, \WP_REST_Request $request, array $declared, ?array $before, ?Viewer $viewer = null ): void {
-		self::check_columns( $collection, $declared, $before, array_map( 'strval', array_keys( $declared ) ), $viewer );
 	}
 
 	/** SpacePress's rules (min, max, pattern, validate) on the core columns (title, content, slug, excerpt) in $values. */
@@ -329,7 +312,7 @@ final class EditorSave {
 		// pushes its own nested scope onto the stack so it is validated and authorized too.
 		if ( null !== $top && in_array( $top['owner'], array( 'rest', 'restore' ), true ) && ! $top['claimed'] && $collection === $top['collection']
 			&& ( ( ! $update && null === $top['postId'] ) || ( $update && $id === $top['postId'] ) ) ) {
-			self::$stack[ count( self::$stack ) - 1 ]['claimed'] = true;
+			self::set_top( 'claimed', true );
 			self::lock_writer_draft( $plugin, $collection, $id );
 
 			return $data;
@@ -352,7 +335,7 @@ final class EditorSave {
 			$plugin->connection()->touchPost( $id );
 		}
 		if ( $id > 0 && get_post_status( $id ) === 'trash' ) {
-			self::$stack[ count( self::$stack ) - 1 ]['checked'] = true; // untrash: delete_post on the trashed post decided it
+			self::set_top( 'checked', true ); // untrash: delete_post on the trashed post decided it
 		}
 
 		return $data;
@@ -379,7 +362,7 @@ final class EditorSave {
 			|| CoreAccess::collection( $postType ) !== $top['collection'] ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve readable parameter name.
 			return;
 		}
-		self::$stack[ count( self::$stack ) - 1 ]['postId'] = $postId; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve readable parameter name.
+		self::set_top( 'postId', $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve readable parameter name.
 		Plugin::instance()?->connection()->touchPost( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve readable parameter name.
 	}
 
@@ -411,7 +394,7 @@ final class EditorSave {
 		$plugin = Plugin::instance();
 		$top    = self::top();
 		if ( null !== $top && 'delete' === $top['owner'] && $top['postId'] === (int) $postId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			self::$stack[ count( self::$stack ) - 1 ]['prepared'] = false; // prepared at pre_delete_post: core started it, it goes on in it
+			self::set_top( 'prepared', false ); // prepared at pre_delete_post: core started it, it goes on in it
 			return;
 		}
 		$post_type = (string) get_post_type( (int) $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -420,7 +403,7 @@ final class EditorSave {
 			return;
 		}
 		self::open( 'delete', $collection, (int) $postId, null, null, array() ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		self::$stack[ count( self::$stack ) - 1 ]['checked'] = true; // delete_post (the delete rule) decided it
+		self::set_top( 'checked', true ); // delete_post (the delete rule) decided it
 	}
 
 	/**
@@ -438,24 +421,26 @@ final class EditorSave {
 			return false;
 		}
 		self::open( 'delete', $collection, $postId, null, null, array() ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		self::$stack[ count( self::$stack ) - 1 ]['checked']  = true;
-		self::$stack[ count( self::$stack ) - 1 ]['prepared'] = true;
+		self::set_top( 'checked', true );
+		self::set_top( 'prepared', true );
 
 		return true;
 	}
 
 	/** The prepared delete was refused by its before half: nothing of it commits. */
 	public static function abandonDelete(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$top = self::top();
-		if ( null !== $top && 'delete' === $top['owner'] ) {
-			self::rollback();
-		}
+		self::abandon( false );
 	}
 
 	/** A prepared delete core never started (a later pre_delete_post declined it) rolls back. */
 	public static function abandonPrepared(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		self::abandon( true );
+	}
+
+	/** Roll back the open delete frame ($onlyPrepared: only one prepared by pre_delete_post). */
+	private static function abandon( bool $onlyPrepared ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Matches the file's camelCase locals.
 		$top = self::top();
-		if ( null !== $top && 'delete' === $top['owner'] && ( $top['prepared'] ?? false ) ) {
+		if ( null !== $top && 'delete' === $top['owner'] && ( ! $onlyPrepared || ( $top['prepared'] ?? false ) ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Matches the file's camelCase locals.
 			self::rollback();
 		}
 	}
@@ -549,10 +534,7 @@ final class EditorSave {
 				if ( $top['nested'] ) {
 					self::abort_nested( $e );
 				} else {
-					Plugin::instance()?->connection()->markRollbackOnly();
-					if ( isset( self::$stack[0] ) && ! isset( self::$stack[0]['failed'] ) ) {
-						self::$stack[0]['failed'] = $e;
-					}
+					self::poison( $e );
 				}
 			}
 			throw $e;
@@ -562,16 +544,7 @@ final class EditorSave {
 			throw $e; // the controller answers it
 		}
 		self::rollback();
-		$problem = \SpacePress\App::problem( $e );
-		wp_die(
-			esc_html( $problem['detail'] ),
-			'',
-			array(
-				'response'  => $problem['status'],
-				'code'      => $problem['code'],
-				'back_link' => true,
-			)
-		);
+		self::problem_page( $e );
 		throw $e; // a wp_die handler that returns
 	}
 
@@ -590,16 +563,27 @@ final class EditorSave {
 				throw $e->error;
 			}
 			self::rollback();
-			wp_die(
-				esc_html( $e->error->getMessage() ),
-				'',
-				array(
-					'response'  => $e->error->status,
-					'code'      => $e->error->errorCode,
-					'back_link' => true,
-				)
-			);
+			self::die_with( $e->error->getMessage(), $e->error->status, $e->error->errorCode ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
+	}
+
+	/** wp-admin's error page for a refused save, with a link back to the form. */
+	private static function die_with( string $detail, int $status, string $code ): void {
+		wp_die(
+			esc_html( $detail ),
+			'',
+			array(
+				'response'  => $status,
+				'code'      => $code,
+				'back_link' => true,
+			)
+		);
+	}
+
+	/** {@see die_with()} for any failure, as App::problem reports it (also ProfileForm's error page). */
+	public static function problem_page( \Throwable $e ): void {
+		$problem = \SpacePress\App::problem( $e );
+		self::die_with( $problem['detail'], $problem['status'], $problem['code'] );
 	}
 
 	/**
@@ -616,12 +600,17 @@ final class EditorSave {
 		if ( null !== $top && null !== $top['postId'] ) {
 			$plugin?->connection()->touchPost( $top['postId'] );
 		}
-		$plugin?->connection()->markRollbackOnly();
-		if ( isset( self::$stack[0] ) && ! isset( self::$stack[0]['failed'] ) ) {
-			self::$stack[0]['failed'] = $error;
-		}
+		self::poison( $error );
 		if ( null !== $top && $top['nested'] && 'rest' !== $top['owner'] ) {
 			array_pop( self::$stack );
+		}
+	}
+
+	/** Mark the open transaction rollback-only and record $error as the outer save's first failure. */
+	private static function poison( \Throwable $error ): void {
+		Plugin::instance()?->connection()->markRollbackOnly();
+		if ( isset( self::$stack[0] ) && ! isset( self::$stack[0]['failed'] ) ) {
+			self::$stack[0]['failed'] = $error;
 		}
 	}
 
@@ -639,16 +628,7 @@ final class EditorSave {
 			throw $error;
 		}
 		self::rollback();
-		$problem = \SpacePress\App::problem( $error );
-		wp_die(
-			esc_html( $problem['detail'] ),
-			'',
-			array(
-				'response'  => $problem['status'],
-				'code'      => $problem['code'],
-				'back_link' => true,
-			)
-		);
+		self::problem_page( $error );
 		throw $error;
 	}
 
@@ -669,7 +649,7 @@ final class EditorSave {
 		if ( null === $top ) {
 			return;
 		}
-		self::$stack[ count( self::$stack ) - 1 ]['checked'] = true;
+		self::set_top( 'checked', true );
 
 		$plugin = Plugin::instance();
 		if ( null === $top['postId'] || null === $plugin ) {
@@ -682,7 +662,7 @@ final class EditorSave {
 		}
 		$signedIn  = get_current_user_id() !== 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$viewer    = $signedIn // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			? ( CoreAccess::viewer() ?? throw new Refused( new HttpError( 403, 'suspended', 'This account is suspended' ) ) )
+			? ( CoreAccess::viewer() ?? throw new Refused( HttpError::suspended() ) )
 			: null;
 		$spec      = $plugin->schema->collection( $collection );
 		$generated = array_flip( array( ...$plugin->editorFilled( $id ), $spec['primaryKey'] ) ); // trusted, not input
@@ -780,12 +760,15 @@ final class EditorSave {
 			return array( null, array() );
 		}
 		$spec = Plugin::instance()?->schema->collection( $collection ) ?? array();
-		$data = array();
+		$data   = array();
+		$by_key = array(); // SCF field key => column
+		foreach ( $spec['columns'] ?? array() as $col => $def ) {
+			$by_key[ $spec['wp']['fieldKeyPrefix'] . $col ] = (string) $col;
+		}
 		foreach ( is_array( $_POST['acf'] ?? null ) ? wp_unslash( $_POST['acf'] ) : array() as $key => $value ) {
-			foreach ( $spec['columns'] ?? array() as $col => $def ) {
-				if ( $key === $spec['wp']['fieldKeyPrefix'] . $col ) {
-					$data[ (string) $col ] = Scf::fromScf( $def, $value, (string) $key );
-				}
+			$col = is_string( $key ) ? $by_key[ $key ] ?? null : null;
+			if ( null !== $col ) {
+				$data[ $col ] = Scf::fromScf( $spec['columns'][ $col ], $value, $key );
 			}
 		}
 		foreach ( array(
@@ -914,6 +897,11 @@ final class EditorSave {
 			clean_post_cache( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
 		CoreAccess::flush();
+	}
+
+	/** Sets $key on the innermost open frame. */
+	private static function set_top( string $key, mixed $value ): void {
+		self::$stack[ count( self::$stack ) - 1 ][ $key ] = $value;
 	}
 
 	private static function top(): ?array {

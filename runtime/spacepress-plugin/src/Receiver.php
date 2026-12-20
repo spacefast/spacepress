@@ -104,11 +104,6 @@ final class Receiver {
 		}
 	}
 
-	/**
-	 * Whether this request may use the receiver: every route's permission check, and what {@see Mount}
-	 * asks before it loads a deployment's uploaded code. It runs before WordPress initializes there, so
-	 * it uses nothing a build supplies.
-	 */
 	/** The application password this request signed in with (its UUID), or null: a cookie, or nobody. */
 	public static function password(): ?string {
 		// Resolves the user first; core records the password it accepted while doing so.
@@ -120,6 +115,11 @@ final class Receiver {
 		return is_string( $uuid ) && '' !== $uuid ? $uuid : null;
 	}
 
+	/**
+	 * Whether this request may use the receiver: every route's permission check, and what {@see Mount}
+	 * asks before it loads a deployment's uploaded code. It runs before WordPress initializes there, so
+	 * it uses nothing a build supplies.
+	 */
 	public static function authorized( bool $writes ): bool|\WP_Error {
 		if ( ! Site::mayDeploy() ) {
 			return new \WP_Error(
@@ -132,15 +132,16 @@ final class Receiver {
 		}
 		// A credential SpacePress scoped for an agent (`wp spacepress identity agent add`) is narrower than its
 		// user on purpose. Deploying installs code, which would be a way out of any scope.
-		$uuid = function_exists( 'rest_get_authenticated_app_password' ) ? rest_get_authenticated_app_password() : null;
-		if ( is_string( $uuid ) ) {
+		$uuid = self::password();
+		if ( null !== $uuid ) {
 			$password = \WP_Application_Passwords::get_user_application_password( get_current_user_id(), $uuid );
 			if ( is_array( $password ) && ( array_key_exists( 'sp_scope', $password ) || Legacy::scoped( $password ) ) ) {
 				return new \WP_Error( 'sp_forbidden', 'This application password is scoped for an agent and cannot deploy. Sign in with spacepress login.', array( 'status' => 403 ) );
 			}
 		}
-		if ( $writes && Site::closed() !== null ) {
-			return new \WP_Error( 'sp_closed', Site::closed(), array( 'status' => 403 ) );
+		$closed = $writes ? Site::closed() : null;
+		if ( null !== $closed ) {
+			return new \WP_Error( 'sp_closed', $closed, array( 'status' => 403 ) );
 		}
 
 		return true;
@@ -148,12 +149,13 @@ final class Receiver {
 
 	public static function site(): array {
 		$live     = Site::live();
-		$manifest = null === $live ? null : Site::manifest( $live );
+		$manifest = Site::liveManifest();
 		$history  = Site::history();
 		$limit    = wp_convert_hr_to_bytes( (string) ini_get( 'post_max_size' ) );
 		$db_part  = self::maxPacketPartBytes();
 		$part     = $limit > 0 ? (int) min( self::PART, intdiv( $limit, 2 ) ) : self::PART;
 		$part     = (int) min( $part, $db_part );
+		$checks   = Requirements::checks();
 
 		return array(
 			'protocol'     => Site::PROTOCOL,
@@ -167,12 +169,12 @@ final class Receiver {
 			'multisite'    => is_multisite(),
 			'wordpress'    => (string) get_bloginfo( 'version' ),
 			'php'          => PHP_VERSION,
-			'requirements' => Requirements::checks(),
-			'ready'        => Requirements::ready(),
-			'server'       => Requirements::server(),
+			'requirements' => $checks,
+			'ready'        => Requirements::ready( $checks ),
+			'server'       => Requirements::server( $checks ),
 			'installed'    => (object) Requirements::installed(),
 			'closed'       => Site::closed() ?? Site::conflict(),
-			'setup'        => admin_url( 'admin.php?page=' . Setup::PAGE ),
+			'setup'        => Setup::url(),
 			// A part is sent as a POST body (bounded by post_max_size) and staged base64-encoded in MySQL (bounded by max_allowed_packet).
 			'part'         => $part,
 			'live'         => null === $manifest ? null : array(
@@ -255,10 +257,7 @@ final class Receiver {
 		if ( '' === $body || strlen( $body ) > 8 * 1048576 || ! hash_equals( (string) $request->get_param( 'sha256' ), hash( 'sha256', $body ) ) ) {
 			throw new Refusal( 'sp_invalid', 'The plugin did not arrive whole; send it again.', 400 );
 		}
-		require_once ABSPATH . 'wp-admin/includes/file.php';
-		require_once ABSPATH . 'wp-admin/includes/misc.php';
-		require_once ABSPATH . 'wp-admin/includes/plugin.php';
-		require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+		Requirements::upgrader();
 		$package = wp_tempnam( 'spacepress.zip' );
 		try {
 			file_put_contents( $package, $body );
@@ -273,10 +272,9 @@ final class Receiver {
 				}
 			}
 			$archive->close();
-			$upgrader = new \Plugin_Upgrader( new \Automatic_Upgrader_Skin() );
-			$result   = $upgrader->install( $package, array( 'overwrite_package' => true ) );
-			if ( true !== $result ) {
-				throw new Refusal( 'sp_plugin', 'Could not replace the SpacePress plugin: ' . ( is_wp_error( $result ) ? $result->get_error_message() : implode( ' ', $upgrader->skin->get_upgrade_messages() ) ), 500 );
+			$failed = Requirements::installPackage( $package );
+			if ( null !== $failed ) {
+				throw new Refusal( 'sp_plugin', 'Could not replace the SpacePress plugin: ' . $failed, 500 );
 			}
 		} finally {
 			@unlink( $package );
@@ -296,11 +294,11 @@ final class Receiver {
 		} catch ( \RuntimeException $error ) {
 			throw new Refusal( 'sp_invalid', $error->getMessage(), 400 );
 		}
-		if ( Site::conflict() !== null ) {
-			throw new Refusal( 'sp_conflict', Site::conflict(), 409 );
+		$conflict = Site::conflict();
+		if ( null !== $conflict ) {
+			throw new Refusal( 'sp_conflict', $conflict, 409 );
 		}
-		$live    = Site::live();
-		$running = null === $live ? null : Site::manifest( $live );
+		$running = Site::liveManifest();
 		// A pre-release build named a renamed app for the earlier brand; a current one names it as it is.
 		if ( null !== $running && ( Legacy::build( $running ) ? Legacy::appName( $running['name'] ) : $running['name'] ) !== $manifest['name'] ) {
 			throw new Refusal( 'sp_other_app', "This site runs the app \"{$running['name']}\". A site runs one SpacePress app; this build is \"{$manifest['name']}\".", 409 );
@@ -308,8 +306,7 @@ final class Receiver {
 		$build = hash( 'sha256', $bytes );
 		self::current( $manifest, $build );
 		// The first build a site takes names its store.
-		$root = Site::store();
-		Trees::prepare( $root );
+		$root  = Site::store();
 		$id    = bin2hex( random_bytes( 16 ) );
 		$token = bin2hex( random_bytes( 32 ) );
 		// Coordinate manifest writes, baseline/prepared checks, and pending registration under the
@@ -320,7 +317,7 @@ final class Receiver {
 				if ( ! is_file( "$root/build/$build.json" ) ) {
 					Trees::write( $root, "build/$build.json", $bytes );
 				}
-				$pending        = array_filter( Site::pending(), static fn ( array $record ): bool => (int) ( $record['expires'] ?? 0 ) > time() );
+				$pending        = array_filter( Site::pending(), Site::open( ... ) );
 				$pending[ $id ] = array(
 					'build'   => $build,
 					'token'   => hash( 'sha256', $token ),
@@ -376,7 +373,7 @@ final class Receiver {
 	/** @return array{build: string, manifest: array} */
 	private static function deployment( string $id ): array {
 		$record = Site::pending()[ $id ] ?? null;
-		if ( ! is_array( $record ) || (int) ( $record['expires'] ?? 0 ) <= time() ) {
+		if ( ! Site::open( $record ) ) {
 			throw new Refusal( 'sp_unknown_deployment', 'This deployment is not open: it was finished, or it expired. Run spacepress push again.', 404 );
 		}
 		$manifest = Site::manifest( (string) $record['build'] );
@@ -414,7 +411,7 @@ final class Receiver {
 		if ( '' === $body ) {
 			throw new Refusal( 'sp_invalid', 'The part arrived empty; it may be larger than this server accepts (post_max_size).', 413 );
 		}
-		$max_part = min( self::PART_LIMIT, self::maxPacketPartBytes() );
+		$max_part = self::maxPacketPartBytes();
 		if ( $max_part <= 0 ) {
 			throw new Refusal( 'sp_db_config', 'MySQL max_allowed_packet is too small to stage deployment uploads; increase max_allowed_packet on the database server.', 500 );
 		}
@@ -430,7 +427,8 @@ final class Receiver {
 			static fn (): array => self::store( $root, $id, $deployment, $kind, $index, $total, $sha, $body ),
 			"deploy_part:$id:$kind",
 			60,
-			300
+			300,
+			false
 		);
 	}
 
@@ -469,12 +467,7 @@ final class Receiver {
 	private static function parts_table(): string {
 		global $wpdb;
 		$table = $wpdb->prefix . 'sp__deploy_parts';
-		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
-		$created = $wpdb->query( "CREATE TABLE IF NOT EXISTS `$table` (`deployment` CHAR(32) NOT NULL, `kind` VARCHAR(16) NOT NULL, `part_index` INT NOT NULL, `total` INT NOT NULL, `sha256` CHAR(64) NOT NULL, `bytes` BIGINT UNSIGNED NOT NULL, `body` LONGTEXT NOT NULL, `expires_at` BIGINT UNSIGNED NOT NULL, PRIMARY KEY (`deployment`, `kind`, `part_index`), KEY `expires_at` (`expires_at`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" );
-		if ( false === $created ) {
-			$err = '' !== $wpdb->last_error ? $wpdb->last_error : 'database error';
-			throw new \RuntimeException( "Cannot prepare SpacePress deployment parts table $table: $err" );
-		}
+		Site::ensureTable( $table, '(`deployment` CHAR(32) NOT NULL, `kind` VARCHAR(16) NOT NULL, `part_index` INT NOT NULL, `total` INT NOT NULL, `sha256` CHAR(64) NOT NULL, `bytes` BIGINT UNSIGNED NOT NULL, `body` LONGTEXT NOT NULL, `expires_at` BIGINT UNSIGNED NOT NULL, PRIMARY KEY (`deployment`, `kind`, `part_index`), KEY `expires_at` (`expires_at`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4', 'deployment parts' );
 
 		return $table;
 	}
@@ -535,6 +528,7 @@ final class Receiver {
 				throw new \RuntimeException( 'Cannot open temporary archive for assembly' );
 			}
 			$joined = 0;
+			$hash   = hash_init( 'sha256' );
 			try {
 				for ( $i = 0; $i < $total; $i++ ) {
 					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name is derived from $wpdb->prefix.
@@ -553,11 +547,12 @@ final class Receiver {
 					if ( '' !== $chunk && fwrite( $out, $chunk ) !== strlen( $chunk ) ) {
 						throw new \RuntimeException( 'Cannot write assembled tree archive' );
 					}
+					hash_update( $hash, $chunk );
 				}
 			} finally {
 				fclose( $out );
 			}
-			if ( ! hash_equals( $sha, (string) hash_file( 'sha256', $zip ) ) ) {
+			if ( ! hash_equals( $sha, hash_final( $hash ) ) ) {
 				throw new Refusal( 'sp_invalid', "The $kind tree did not arrive whole; send it again.", 409 );
 			}
 			// Archive checksum is verified: keep staged parts on transient lock contention so a retry
@@ -626,7 +621,7 @@ final class Receiver {
 	public static function activate( \WP_REST_Request $request ): array {
 		$deployment = self::deployment( $request['id'] );
 		self::mounted( $request['id'], $deployment, 'activate' );
-		Site::checkCommerce( $deployment['manifest'] );
+		Site::checkCommerce( $deployment['manifest'], true );
 		$phase = (string) ( $request->get_param( 'phase' ) ?? ( $request->get_json_params()['phase'] ?? 'all' ) );
 		if ( ! in_array( $phase, array( 'all', 'prepare', 'finalize' ), true ) ) {
 			throw new Refusal( 'sp_invalid', 'Activation phase must be one of: all, prepare, finalize.', 400 );
@@ -648,7 +643,7 @@ final class Receiver {
 				static function () use ( $root, $build, $deployment, $id, $phase ): array {
 					// Recheck admission under the deployment lock so concurrent changes cannot bypass checks.
 					self::deployment( $id );
-					Site::checkCommerce( $deployment['manifest'] );
+					Site::checkCommerce( $deployment['manifest'], true );
 					self::current( $deployment['manifest'], $build );
 					$init_method = new \ReflectionMethod( \SpacePress\Loader\Loader::class, 'initialize' );
 					if ( 'prepare' === $phase && $init_method->getNumberOfParameters() < 3 ) {
@@ -753,8 +748,7 @@ final class Receiver {
 					return array();
 				}
 				if ( ! class_exists( \SpacePress\Loader\Store::class, false ) ) {
-					$live     = Site::live();
-					$manifest = null === $live ? null : Site::manifest( $live );
+					$manifest = Site::liveManifest();
 					$loader   = null === $manifest ? null : $root . '/runtime/' . $manifest['runtime'] . '/spacepress-loader.php';
 					if ( null === $loader || ! is_file( $loader ) ) {
 						return array();
@@ -840,7 +834,7 @@ final class Receiver {
 				if ( null === $manifest || ! Site::complete( $manifest ) || ! Site::ready( $build ) ) {
 					throw new \RuntimeException( 'Only a build that was live on this site before can be made live again.' );
 				}
-				Site::checkCommerce( $manifest );
+				Site::checkCommerce( $manifest, true );
 				$root = (string) Site::root();
 				Trees::mirror_build( $root, Site::assets(), $manifest );
 				$canSyncPublic = class_exists( \SpacePress\Wp\PublicFiles::class ) && class_exists( \SpacePress\Schema::class ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -849,10 +843,10 @@ final class Receiver {
 				}
 				Site::makeLive( $build, $manifest, 'rollback' );
 				if ( $canSyncPublic ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					$appDir     = $root . '/app/' . $manifest['app'] . '/plugins/spacepress-app-' . $manifest['name']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+					$appDir     = Site::appPlugin( $root, $manifest ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					$schemaFile = $appDir . '/sp/app/schema.php'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					if ( is_file( $schemaFile ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-						$assetsPublic = Site::assets() . '/app/' . $manifest['app'] . '/plugins/spacepress-app-' . $manifest['name'] . '/public'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+						$assetsPublic = Site::appPlugin( Site::assets(), $manifest ) . '/public'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 						\SpacePress\Wp\PublicFiles::syncSymlinksForDir( $appDir, $assetsPublic, \SpacePress\Schema::load( $schemaFile ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					}
 				}

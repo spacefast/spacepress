@@ -41,23 +41,13 @@ final class Module {
 
 				return array( 200, db()->mediaList( $opts ) );
 			}
-			$file = $files['file'] ?? null;
-			if ( ! is_array( $file ) || is_array( $file['error'] ?? null ) ) {
-				throw HttpError::invalidInput( 'Send the file as multipart/form-data field "file"', '/file' );
-			}
-			$err = (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE );
-			if ( $err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				throw new HttpError( 413, 'payload_too_large', 'The upload is larger than this server accepts' );
-			}
-			if ( $err !== UPLOAD_ERR_OK ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				throw HttpError::invalidInput( 'The upload failed (error ' . $err . ')', '/file' );
-			}
+			[$tmp, $filename] = Files::uploaded( $files );
 			$alt = $form['alt'] ?? null;
 			if ( null !== $alt && ! is_string( $alt ) ) {
 				throw HttpError::invalidInput( 'alt must be a string', '/alt' );
 			}
 
-			return array( 201, db()->mediaUpload( (string) $file['tmp_name'], (string) ( $file['name'] ?? 'file' ), $alt, $viewer ) );
+			return array( 201, db()->mediaUpload( $tmp, $filename, $alt, $viewer ) );
 		}
 		if ( 2 !== $n ) {
 			throw HttpError::notFound( 'No such media route' );

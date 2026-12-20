@@ -383,7 +383,7 @@ final class OAuth {
 	 */
 	public function handoff( string $access ): string {
 		$token = $this->access( $access ) ?? throw new Failure( 'invalid_token', 'The access token is invalid or revoked.', 401 );
-		if ( ! in_array( 'sp_guest', (array) get_userdata( $token['uid'] )?->roles, true ) ) {
+		if ( ! Accounts::isGuest( (int) $token['uid'] ) ) {
 			throw new Failure( 'not_guest', 'Only guest accounts use a handoff.', 403 );
 		}
 		$secret = Security::token();
@@ -403,7 +403,7 @@ final class OAuth {
 
 	/** Consume a handoff and open an identity session for its still-live guest; returns the session. */
 	public function redeemHandoff( string $handoff ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		[$id, $secret] = array_pad( explode( '.', $handoff, 2 ), 2, '' );
+		[$id, $secret] = Security::pair( $handoff );
 		return $this->db->transaction(
 			function () use ( $id, $secret ) {
 				$challenge = Plugin::$security->consume( $id, 'guest_handoff', $secret );
@@ -416,7 +416,7 @@ final class OAuth {
 					$challenge['session_id'],
 					$uid,
 				);
-				if ( ! $live || ! in_array( 'sp_guest', (array) get_userdata( $uid )?->roles, true ) ) {
+				if ( ! $live || ! Accounts::isGuest( $uid ) ) {
 					throw new Failure( 'invalid_challenge', 'The code is incorrect, used, or expired.' );
 				}
 				return Plugin::$sessions->create( $uid );
@@ -452,7 +452,7 @@ final class OAuth {
 			}
 		}
 		if ( '' === $target ) {
-			$target = home_url( Plugin::basePath() );
+			$target = Plugin::url( '' );
 		} elseif ( isset( $query['state'] ) && is_string( $query['state'] ) ) {
 			$target = self::with_query( $target, array( 'state' => $query['state'] ) );
 		}
@@ -557,8 +557,7 @@ final class OAuth {
 		// A session opened from a WordPress sign-in lives only as long as that WordPress session:
 		// signing out of WordPress, or ending its sessions, ends the apps' too.
 		if ( $session && ! Sessions::linked( $session ) ) {
-			$this->db->run( "UPDATE {$this->db->prefix}sessions SET revoked_at=%d WHERE id=%s", time(), $sessionId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			$this->db->run( "UPDATE {$this->db->prefix}tokens SET revoked=1 WHERE session_id=%s", $sessionId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			Sessions::endUnlinked( $this->db, $sessionId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$session = null;
 		}
 		$ok = $account && 'active' === $account['status'] && $session;
@@ -581,7 +580,8 @@ final class OAuth {
 		return hash( 'sha256', $token );
 	}
 
-	private static function origin( string $url ): ?string {
+	/** A URL's origin (scheme://host[:port]), or null when it has no scheme and host. */
+	public static function origin( string $url ): ?string {
 		$parts = wp_parse_url( $url );
 		if ( ! is_array( $parts ) || ! isset( $parts['scheme'], $parts['host'] ) ) {
 			return null;

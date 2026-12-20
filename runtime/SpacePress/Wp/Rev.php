@@ -66,7 +66,7 @@ final class Rev {
 	 * @return array<array-key, mixed>
 	 */
 	public static function attachAll( string $collection, array $rows ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$spec = Plugin::instance()?->schema->hasCollection( $collection ) ? Plugin::instance()->schema->collection( $collection ) : null;
+		$spec = self::spec( Plugin::instance(), $collection );
 		if ( null === $spec || ! self::enabled( $spec ) ) {
 			return $rows;
 		}
@@ -131,7 +131,7 @@ final class Rev {
 			return;
 		}
 		$plugin = Plugin::instance();
-		$spec   = null !== $plugin && $plugin->schema->hasCollection( $collection ) ? $plugin->schema->collection( $collection ) : null;
+		$spec   = self::spec( $plugin, $collection );
 		$isPost = null !== $spec && Staged::enabled( $spec ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null !== $viewer ) {
 			$allowed = ( $isPost && CoreAccess::covers( $collection, 'update', (int) $id, $viewer ) ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -164,7 +164,7 @@ final class Rev {
 		if ( null === $plugin ) {
 			return $write();
 		}
-		$spec  = $plugin->schema->hasCollection( $collection ) ? $plugin->schema->collection( $collection ) : null;
+		$spec  = self::spec( $plugin, $collection );
 		$store = $plugin->db()->store();
 		if ( null === $spec || ! self::enabled( $spec ) || ! $store instanceof CompositeStore ) {
 			return $write();
@@ -186,12 +186,11 @@ final class Rev {
 
 		// SQL table kind: lock the row inside the transaction before checking `_rev`.
 		return $plugin->db()->transaction(
-			static function () use ( $plugin, $spec, $collection, $id, $expected, $takeover, $viewer, $write, $data ): mixed {
-				$conn      = $plugin->connection();
-				$table     = '`' . str_replace( '`', '``', $spec['existingTable'] ?? ( $conn->prefix() . $spec['table'] ) ) . '`';
-				$pkCol     = '`' . str_replace( '`', '``', (string) ( $spec['columns'][ $spec['primaryKey'] ]['column'] ?? $spec['primaryKey'] ) ) . '`'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				$forUpdate = $conn->sqlite() ? '' : ' FOR UPDATE'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				$conn->run( "SELECT 1 FROM $table WHERE $pkCol = ?$forUpdate", array( $id ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.InterpolatedVariableNotSnakeCase -- Preserve the existing PHP variable name.
+			static function () use ( $plugin, $store, $spec, $collection, $id, $expected, $takeover, $viewer, $write, $data ): mixed {
+				$conn         = $plugin->connection();
+				$dialect      = $store->dialect();
+				[$table, $pk] = self::table_sql( $dialect, $conn->prefix(), $spec );
+				$conn->run( "SELECT 1 FROM $table WHERE $pk = ?{$dialect->writeLock()}", array( $id ) );
 				self::require( $collection, $id, $expected, $takeover, $viewer, data: $data );
 
 				return $write();
@@ -287,6 +286,25 @@ final class Rev {
 		return $state;
 	}
 
+	/** The collection's spec, or null without a plugin or such a collection. */
+	private static function spec( ?Plugin $plugin, string $collection ): ?array {
+		return null !== $plugin && $plugin->schema->hasCollection( $collection ) ? $plugin->schema->collection( $collection ) : null;
+	}
+
+	/**
+	 * A SQL table kind's quoted table and primary-key column.
+	 *
+	 * @return array{0: string, 1: string}
+	 */
+	private static function table_sql( \SpacePress\Dialect $dialect, string $prefix, array $spec ): array {
+		$pk = (string) $spec['primaryKey'];
+
+		return array(
+			$dialect->quote( $spec['existingTable'] ?? ( $prefix . $spec['table'] ) ),
+			$dialect->quote( (string) ( $spec['columns'][ $pk ]['column'] ?? $pk ) ),
+		);
+	}
+
 	/**
 	 * Live tokens need only posts, their SpacePress meta and the newest live revisions.
 	 *
@@ -295,7 +313,7 @@ final class Rev {
 	 */
 	private static function states( string $collection, array $ids ): array {
 		$plugin = Plugin::instance();
-		$spec   = null !== $plugin && $plugin->schema->hasCollection( $collection ) ? $plugin->schema->collection( $collection ) : null;
+		$spec   = self::spec( $plugin, $collection );
 		$ids    = array_values( array_unique( $ids ) );
 		if ( null === $spec || ! self::enabled( $spec ) || array() === $ids ) {
 			return array();
@@ -303,10 +321,9 @@ final class Rev {
 		$db = $plugin->connection();
 		$in = static fn ( array $values ): string => implode( ', ', array_fill( 0, count( $values ), '?' ) );
 		if ( ! Staged::enabled( $spec ) ) {
-			$table  = '`' . str_replace( '`', '``', $spec['existingTable'] ?? ( $db->prefix() . $spec['table'] ) ) . '`';
-			$pkName = (string) $spec['primaryKey']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			$physPk = (string) ( $spec['columns'][ $pkName ]['column'] ?? $pkName ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			$pkCol  = '`' . str_replace( '`', '``', $physPk ) . '`'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			[$table, $pkCol] = self::table_sql( $plugin->db()->store()->dialect(), $db->prefix(), $spec ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$pkName          = (string) $spec['primaryKey']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$physPk          = (string) ( $spec['columns'][ $pkName ]['column'] ?? $pkName ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$intPk  = ( $spec['columns'][ $pkName ]['type'] ?? '' ) === 'integer'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$rows   = array();
 			foreach ( $db->run( "SELECT * FROM $table WHERE $pkCol IN ({$in($ids)})", $ids ) as $row ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.InterpolatedVariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -401,12 +418,12 @@ final class Rev {
 			$claim[] = $state['staged'] ?? '-';
 		}
 
-		return rtrim( strtr( base64_encode( (string) json_encode( $claim ) ), '+/', '-_' ), '=' );
+		return \SpacePress\Base64Url::encode( (string) json_encode( $claim ) );
 	}
 
 	/** @return ?array{id: int|string, revision: int, live: string, staged: ?string} (`staged` false-y for an item token) */
 	private static function decode( string $token ): ?array {
-		$claim = json_decode( (string) base64_decode( strtr( $token, '-_', '+/' ), true ), true );
+		$claim = json_decode( (string) \SpacePress\Base64Url::decode( $token ), true );
 		if ( ! is_array( $claim ) || ! in_array( $claim[0] ?? null, array( 'i', 's' ), true ) || count( $claim ) !== ( 's' === $claim[0] ? 5 : 4 )
 			|| ( ! is_int( $claim[1] ) && ! is_string( $claim[1] ) ) || ! is_int( $claim[2] ) || ! is_string( $claim[3] ) || ( isset( $claim[4] ) && ! is_string( $claim[4] ) ) ) {
 			return null;
@@ -449,7 +466,7 @@ final class Rev {
 		if ( 0 === $then['revision'] ) {
 			return $out;
 		}
-		$plugin = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
+		$plugin = Plugin::required();
 		$db     = $plugin->db();
 		try {
 			$before = $db->revisionRow( $collection, $id, $then['revision'] );

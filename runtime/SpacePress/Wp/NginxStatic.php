@@ -107,7 +107,7 @@ final class NginxStatic {
 			return false;
 		}
 		// Never materialize restricted / private / coming-soon sites into publicly served uploads.
-		if ( (int) get_option( 'blog_public', 1 ) < 0 || get_option( 'wpcom_public_coming_soon' ) || get_option( 'wpcom_coming_soon' ) ) {
+		if ( ! RoutePlan::sitePublic() ) {
 			return false;
 		}
 		$privacy_env = getenv( 'AT_PRIVACY_MODEL' );
@@ -123,7 +123,7 @@ final class NginxStatic {
 	private static function isPublicInDatabase(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
 		global $wpdb;
 		if ( ! isset( $wpdb ) || ! is_object( $wpdb ) || ! isset( $wpdb->options ) || ! method_exists( $wpdb, 'get_results' ) ) {
-			return (int) get_option( 'blog_public', 1 ) >= 0 && ! get_option( 'wpcom_public_coming_soon' ) && ! get_option( 'wpcom_coming_soon' );
+			return RoutePlan::sitePublic();
 		}
 		$rows = $wpdb->get_results(
 			"SELECT option_name, option_value FROM {$wpdb->options} WHERE option_name IN ('blog_public', 'wpcom_public_coming_soon', 'wpcom_coming_soon')",
@@ -260,8 +260,7 @@ final class NginxStatic {
 		if ( false === $v_real ) {
 			return false;
 		}
-		$trimmed = trim( $urlPath, '/' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
-		$rel     = '' === $trimmed ? 'index.html' : $trimmed . '/index.html';
+		$rel = self::pageRel( $urlPath ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
 		if ( ! self::isSafeRelativePath( $rel ) ) {
 			return false;
 		}
@@ -430,14 +429,9 @@ final class NginxStatic {
 		if ( ! self::isValidBuildId( $build ) || null === $root ) {
 			return false;
 		}
-		$v_root = $root . '/v';
-		if ( ! is_file( $v_root . '/' . self::OWNERSHIP_MARKER ) ) {
-			return false;
-		}
-		$v_real     = realpath( $v_root );
-		$build_real = realpath( $v_root . '/' . $build );
-		if ( false === $v_real || false === $build_real || ! is_dir( $build_real )
-			|| ! str_starts_with( $build_real . DIRECTORY_SEPARATOR, $v_real . DIRECTORY_SEPARATOR ) ) {
+		$v_real     = self::ownedVRoot( $root );
+		$build_real = null === $v_real ? null : self::ownedBuild( $v_real, $build );
+		if ( null === $build_real ) {
 			return false;
 		}
 		$activated = self::withLock(
@@ -487,12 +481,8 @@ final class NginxStatic {
 		if ( ! self::isValidBuildId( $build ) || null === $root ) {
 			return;
 		}
-		$v_root = $root . '/v';
-		if ( ! is_file( $v_root . '/' . self::OWNERSHIP_MARKER ) ) {
-			return;
-		}
-		$v_real = realpath( $v_root );
-		if ( false === $v_real ) {
+		$v_real = self::ownedVRoot( $root );
+		if ( null === $v_real ) {
 			return;
 		}
 		self::withLock(
@@ -527,18 +517,15 @@ final class NginxStatic {
 			}
 			return true;
 		};
-		$v_root   = $root . '/v';
-		if ( is_file( $v_root . '/' . self::OWNERSHIP_MARKER ) ) {
-			$v_real = realpath( $v_root );
-			if ( false !== $v_real ) {
-				return true === self::withLock(
-					$v_real,
-					static function () use ( $v_real, $unlink_c ): bool {
-						self::bumpFence( $v_real );
-						return $unlink_c();
-					}
-				);
-			}
+		$v_real   = self::ownedVRoot( $root );
+		if ( null !== $v_real ) {
+			return true === self::withLock(
+				$v_real,
+				static function () use ( $v_real, $unlink_c ): bool {
+					self::bumpFence( $v_real );
+					return $unlink_c();
+				}
+			);
 		}
 		return $unlink_c();
 	}
@@ -565,11 +552,37 @@ final class NginxStatic {
 		}
 	}
 
-	private static function removeTree( string $dir ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+	/** Deletes a directory and everything under it. @internal */
+	public static function removeTree( string $dir ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
 		foreach ( new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $dir, \FilesystemIterator::SKIP_DOTS ), \RecursiveIteratorIterator::CHILD_FIRST ) as $f ) {
 			$f->isDir() ? @rmdir( $f->getPathname() ) : @unlink( $f->getPathname() );
 		}
 		@rmdir( $dir );
+	}
+
+	/** The real path of `<root>/v` when SpacePress's ownership marker is in it, or null. */
+	private static function ownedVRoot( string $root ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$v_root = $root . '/v';
+		if ( ! is_file( $v_root . '/' . self::OWNERSHIP_MARKER ) ) {
+			return null;
+		}
+		$v_real = realpath( $v_root );
+
+		return false === $v_real ? null : $v_real;
+	}
+
+	/** The real path of build directory $build inside the owned `$v_real`, or null when it isn't one there. */
+	private static function ownedBuild( string $v_real, string $build ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$build_real = realpath( $v_real . '/' . $build );
+
+		return false === $build_real || ! is_dir( $build_real ) || ! str_starts_with( $build_real . DIRECTORY_SEPARATOR, $v_real . DIRECTORY_SEPARATOR ) ? null : $build_real;
+	}
+
+	/** The mirrored file of a URL path, relative to a build directory: `index.html` or `<path>/index.html`. */
+	private static function pageRel( string $urlPath ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
+		$trimmed = trim( $urlPath, '/' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
+
+		return '' === $trimmed ? 'index.html' : $trimmed . '/index.html';
 	}
 
 	/**
@@ -583,20 +596,14 @@ final class NginxStatic {
 		if ( ! self::isValidBuildId( $build ) || null === $root ) {
 			return;
 		}
-		$v_root = $root . '/v';
-		if ( ! is_file( $v_root . '/' . self::OWNERSHIP_MARKER ) ) {
-			return;
-		}
-		$v_real     = realpath( $v_root );
-		$build_real = realpath( $v_root . '/' . $build );
-		if ( false === $v_real || false === $build_real || ! is_dir( $build_real )
-			|| ! str_starts_with( $build_real . DIRECTORY_SEPARATOR, $v_real . DIRECTORY_SEPARATOR ) ) {
+		$v_real     = self::ownedVRoot( $root );
+		$build_real = null === $v_real ? null : self::ownedBuild( $v_real, $build );
+		if ( null === $build_real ) {
 			return;
 		}
 		$keep = array();
 		foreach ( $listed as $path ) {
-			$trimmed = trim( (string) $path, '/' );
-			$rel     = '' === $trimmed ? 'index.html' : $trimmed . '/index.html';
+			$rel = self::pageRel( (string) $path );
 			if ( self::isSafeRelativePath( $rel ) ) {
 				$full                  = $build_real . '/' . $rel;
 				$keep[ $full ]         = true;
@@ -702,12 +709,8 @@ final class NginxStatic {
 			self::revoke();
 			return;
 		}
-		$v_root = $root . '/v';
-		if ( ! is_file( $v_root . '/' . self::OWNERSHIP_MARKER ) ) {
-			return;
-		}
-		$v_real = realpath( $v_root );
-		if ( false === $v_real ) {
+		$v_real = self::ownedVRoot( $root );
+		if ( null === $v_real ) {
 			return;
 		}
 		$base = function_exists( 'home_url' )
@@ -734,8 +737,7 @@ final class NginxStatic {
 				$stripped = substr( $path, strlen( $base ) );
 				$path     = '' !== $stripped ? $stripped : '/';
 			}
-			$trimmed = trim( $path, '/' );
-			$rel     = '' === $trimmed ? 'index.html' : $trimmed . '/index.html';
+			$rel = self::pageRel( $path );
 			if ( ! self::isSafeRelativePath( $rel ) ) {
 				continue;
 			}

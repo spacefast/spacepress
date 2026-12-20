@@ -90,19 +90,20 @@ final class App {
 
 	/** Validate input against an action's schema, check its access, run its handler. */
 	private function action( string $name, string $rawBody, array $headers = array(), ?Viewer $viewer = null ): Response { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$input  = self::parse_body( $rawBody ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$action = $this->schema->action( $name );
+		$input   = self::parse_body( $rawBody ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$action  = $this->schema->action( $name );
+		$headers = array_change_key_case( $headers, CASE_LOWER );
 		if ( null !== $viewer && ( $action['signature'] ?? null ) !== null ) {
 			// A `signature` action authenticates by HMAC in the beforeAction seam instead of an access
 			// rule (§6.1): whoever is logged in, the verified caller is anonymous for everything after.
-			Extensions::action( $action, $name, $rawBody, array_change_key_case( $headers, CASE_LOWER ), $viewer ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			Extensions::action( $action, $name, $rawBody, $headers, $viewer ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$viewer = new Viewer( null );
 			$this->db->setActor( null );
 		} else {
 			if ( null !== $viewer ) {
 				$this->db->current( static fn () => Access::require( $action['access'] ?? Access::DEFAULT_WRITE, $viewer, 'create', null, "run $name" ) );
 			}
-			Extensions::action( $action, $name, $rawBody, array_change_key_case( $headers, CASE_LOWER ), $viewer ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			Extensions::action( $action, $name, $rawBody, $headers, $viewer ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
 		if ( isset( $action['rateLimit'] ) ) {
 			RateLimit::check( $name, $action['rateLimit'], $viewer?->user );
@@ -125,7 +126,7 @@ final class App {
 			'action:' . $name,
 			$action,
 			$rawBody, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			array_change_key_case( $headers, CASE_LOWER ),
+			$headers,
 			$viewer,
 			static fn (): Response => Response::json( JsBinary::refuseWire( Seam::asVisitor( $visitor, static fn (): mixed => Timers::run( static fn (): mixed => $fn( $ctx, $input ) ) ), 'action ' . $name ) )
 		);
@@ -262,20 +263,18 @@ final class App {
 
 	/** The shared operation dispatcher; errors throw, and response emission belongs to the transport. */
 	public function dispatch( string $method, string $path, array $query, string $body, Viewer $viewer, array $headers = array(), array $files = array(), array $form = array() ): Response {
-		$run = in_array( strtoupper( $method ), array( 'GET', 'HEAD' ), true ) ? $this->db->reading( ... ) : $this->db->transaction( ... );
+		$headers = array_change_key_case( $headers, CASE_LOWER );
 
-		return $run(
-			function () use ( $method, $path, $query, $body, $viewer, $headers, $files, $form ): Response {
-				$previous = $this->db->actor();
-				$this->db->setActor( $viewer->user );
-				try {
-					$result = $this->route( $method, $path, $query, $body, $viewer, array_change_key_case( $headers, CASE_LOWER ), $files, $form );
+		return $this->db->forMethod(
+			$method,
+			fn (): Response => $this->db->asActor(
+				$viewer->user,
+				function () use ( $method, $path, $query, $body, $viewer, $headers, $files, $form ): Response {
+					$result = $this->route( $method, $path, $query, $body, $viewer, $headers, $files, $form );
 
 					return $result instanceof Response ? $result : Response::json( $result[1], $result[0] );
-				} finally {
-					$this->db->setActor( $previous );
 				}
-			}
+			)
 		);
 	}
 
@@ -290,11 +289,12 @@ final class App {
 	 * @return array{int, array<string, string>, string|\Closure}
 	 */
 	public function handle( string $method, string $path, array $query, string $body, array $headers = array(), array $files = array(), array $form = array() ): array {
+		$headers = array_change_key_case( $headers, CASE_LOWER );
 		try {
-			$run                      = in_array( strtoupper( $method ), array( 'GET', 'HEAD' ), true ) ? $this->db->reading( ... ) : $this->db->transaction( ... );
-			$response                 = $run(
+			$response                 = $this->db->forMethod(
+				$method,
 				function () use ( $method, $path, $query, $body, $headers, $files, $form ): Response {
-					$user = $this->auth->resolve( array_change_key_case( $headers, CASE_LOWER ) );
+					$user = $this->auth->resolve( $headers );
 
 					return $this->dispatch( $method, $path, $query, $body, new Viewer( $user ), $headers, $files, $form );
 				}
@@ -314,9 +314,14 @@ final class App {
 		return array( $problem['status'], array( 'Content-Type' => 'application/problem+json' ), Js::jsonStringify( $problem ) ?? '{}' );
 	}
 
+	/** @return list<string> $path's non-empty segments, percent-decoded */
+	public static function segments( string $path ): array {
+		return array_map( 'rawurldecode', array_values( array_filter( explode( '/', $path ), static fn ( $s ) => '' !== $s ) ) );
+	}
+
 	/** @return array{int, mixed}|Response */
 	private function route( string $method, string $path, array $query, string $body, Viewer $viewer, array $headers, array $files, array $form ): array|Response {
-		$segments = array_map( 'rawurldecode', array_values( array_filter( explode( '/', $path ), static fn ( $s ) => '' !== $s ) ) );
+		$segments = self::segments( $path );
 		$n        = count( $segments );
 		$name     = $segments[0] ?? '';
 		$notFound = static fn () => HttpError::notFound( "No route for $path" ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -561,7 +566,7 @@ final class App {
 		if ( str_starts_with( $s, '{' ) ) {
 			$with = self::query_json( $s, '/with' );
 			$with = Seam::container( $with );
-			if ( ! is_array( $with ) || ( array() !== $with && array_is_list( $with ) ) ) {
+			if ( ! Seam::isObject( $with ) ) {
 				throw HttpError::invalidQuery( 'with must be an object', '/with' );
 			}
 
@@ -597,7 +602,8 @@ final class App {
 		}
 	}
 
-	private static function parse_body( string $body ): mixed {
+	/** A request body as JSON: an empty one is an empty object; invalid JSON is a 400. */
+	public static function parse_body( string $body ): mixed {
 		if ( trim( $body ) === '' ) {
 			return array();
 		}
@@ -611,7 +617,7 @@ final class App {
 
 	private static function object( mixed $v ): array {
 		$v = Seam::container( $v );
-		if ( ! is_array( $v ) || ( array() !== $v && array_is_list( $v ) ) ) {
+		if ( ! Seam::isObject( $v ) ) {
 			throw HttpError::invalidInput( 'Body must be a JSON object', '' );
 		}
 

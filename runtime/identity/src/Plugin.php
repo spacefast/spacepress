@@ -20,6 +20,7 @@ final class Plugin {
 	public static Accounts $accounts;
 	public static Sessions $sessions;
 	public static Security $security;
+	public static Mfa $mfa;
 	public static Api $api;
 	/** What core's application-password check last answered on this request: the user, the error, or null. */
 	private static \WP_User|\WP_Error|null $application_password = null;
@@ -29,9 +30,6 @@ final class Plugin {
 	public static function authenticationError(): ?\WP_Error { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$application = self::$application_password;
 		return self::$authentication_error ?? ( is_wp_error( $application ) && $application->get_error_code() === 'storage_unavailable' ? $application : null );
-	}
-	private static function refusal( Failure $error ): \WP_Error {
-		return new \WP_Error( $error->kind, $error->getMessage(), array( 'status' => $error->status ) );
 	}
 	/**
 	 * Whether a build from the store mounted identity (`SpacePress\Loader\Loader::load`): then booting
@@ -98,12 +96,14 @@ final class Plugin {
 		);
 		add_action( 'sp_identity_password_inventory', array( Accounts::class, 'inventoryPasswordHashes' ) );
 		self::$sessions = new Sessions( self::$db, self::$security );
-		self::$api      = new Api(
+		self::$sessions->register();
+		self::$mfa = new Mfa( self::$db, self::$security );
+		self::$api = new Api(
 			self::$db,
 			self::$accounts,
 			self::$sessions,
 			self::$security,
-			new Mfa( self::$db, self::$security ),
+			self::$mfa,
 		);
 		if ( ! self::managed() ) {
 			self::install_storage();
@@ -185,9 +185,19 @@ final class Plugin {
 		);
 		$ownCodes = array( 'rate_limited', 'storage_unavailable', 'storage_conflict', 'identity_mfa_required', 'account_unavailable' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
 		$attempt  = null;
+		// Best effort: a slot storage can't release expires with its window.
+		$releaseAll = static function ( array $reserved ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
+			foreach ( $reserved as [$bucket, $created, $prev, $expires] ) {
+				try {
+					self::$security->release( $bucket, $created, $prev, $expires );
+				} catch ( Failure ) {
+					// Storage unavailable on release.
+				}
+			}
+		};
 		add_filter(
 			'authenticate',
-			static function ( $user, $login = '', $password = '' ) use ( $buckets, &$attempt ) {
+			static function ( $user, $login = '', $password = '' ) use ( $buckets, $releaseAll, &$attempt ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
 				$attempt = null;
 				if ( ! is_string( $login ) || ! is_string( $password ) || '' === $login || '' === $password ) {
 					return $user;
@@ -202,32 +212,23 @@ final class Plugin {
 							}
 							$attempt = array(
 								'reserved' => array(),
-								'refusal'  => self::refusal( new Failure( 'rate_limited', 'Too many attempts. Try again later.', 429 ) ),
-								'counted'  => true,
+								'refusal'  => ( new Failure( 'rate_limited', 'Too many attempts. Try again later.', 429 ) )->wpError(),
 							);
 							return $user;
 						}
 						$reserved[] = array( $bucket, $slot['created'], $slot['prev_expires_at'], $slot['expires_at'] );
 					}
 				} catch ( Failure $e ) {
-					foreach ( $reserved as [$b, $created, $prev, $expires] ) {
-						try {
-							self::$security->release( $b, $created, $prev, $expires );
-						} catch ( Failure ) {
-							// Best-effort release if storage failed mid-reservation.
-						}
-					}
+					$releaseAll( $reserved ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
 					$attempt = array(
 						'reserved' => array(),
-						'refusal'  => self::refusal( $e ),
-						'counted'  => true,
+						'refusal'  => $e->wpError(),
 					);
 					return $user;
 				}
 				$attempt = array(
 					'reserved' => $reserved,
 					'refusal'  => null,
-					'counted'  => true,
 				);
 				return $user;
 			},
@@ -247,20 +248,14 @@ final class Plugin {
 		);
 		add_filter(
 			'authenticate',
-			static function ( $user ) use ( $ownCodes, &$attempt ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
+			static function ( $user ) use ( $ownCodes, $releaseAll, &$attempt ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
 				if ( ! is_array( $attempt ) ) {
 					return $user;
 				}
 				$release = $user instanceof \WP_User
 					|| ( $user instanceof \WP_Error && array_intersect( $user->get_error_codes(), $ownCodes ) !== array() ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
 				if ( $release && array() !== $attempt['reserved'] ) {
-					foreach ( $attempt['reserved'] as [$bucket, $created, $prev, $expires] ) {
-						try {
-							self::$security->release( $bucket, $created, $prev, $expires );
-						} catch ( Failure ) {
-							// Storage unavailable on release; slot will expire with the window.
-						}
-					}
+					$releaseAll( $attempt['reserved'] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
 					$attempt['reserved'] = array();
 				}
 				if ( $user instanceof \WP_User ) {
@@ -274,7 +269,8 @@ final class Plugin {
 		add_action(
 			'wp_login_failed',
 			static function ( $login, $error = null ) use ( $buckets, $ownCodes, &$attempt ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve naming style.
-				$already_counted = is_array( $attempt ) && $attempt['counted'];
+				// authenticate() already counted (or refused) this attempt.
+				$already_counted = is_array( $attempt );
 				$attempt         = null;
 				if ( $already_counted ) {
 					return;
@@ -320,7 +316,7 @@ final class Plugin {
 				try {
 					$uid = self::$accounts->owner( $login );
 				} catch ( Failure $e ) {
-					return self::refusal( $e );
+					return $e->wpError();
 				}
 				$account = $uid ? get_userdata( $uid ) : false;
 				// Core already checked this account's password: checking it again would make a
@@ -352,7 +348,7 @@ final class Plugin {
 							$user->ID,
 						);
 					} catch ( Failure $e ) {
-						return self::refusal( $e );
+						return $e->wpError();
 					}
 					if ( $row && 'active' !== $row['status'] ) {
 						return new \WP_Error(
@@ -371,9 +367,7 @@ final class Plugin {
 				try {
 					if (
 						$user instanceof \WP_User &&
-						( new Mfa( self::$db, self::$security ) )->enabled(
-							(int) $user->ID,
-						)
+						self::$mfa->enabled( (int) $user->ID )
 					) {
 						// Core runs this filter before it checks the password: only someone who
 						// knows it learns that the account exists and has a second factor.
@@ -393,7 +387,7 @@ final class Plugin {
 					}
 					return $user;
 				} catch ( Failure $e ) {
-					return self::refusal( $e );
+					return $e->wpError();
 				}
 			},
 			100,
@@ -418,7 +412,7 @@ final class Plugin {
 			'two_factor_enabled_providers_for_user',
 			static function ( $enabled, $uid ) {
 				try {
-					if ( ( new Mfa( self::$db, self::$security ) )->enabled( (int) $uid ) ) {
+					if ( self::$mfa->enabled( (int) $uid ) ) {
 						return array( self::TWO_FACTOR_KEY );
 					}
 				} catch ( Failure ) {
@@ -449,7 +443,7 @@ final class Plugin {
 				// The cookie goes either way.
 			}
 			if ( ! headers_sent() ) {
-				Sessions::cookie( '', time() - 3600 );
+				Sessions::clearCookie();
 			}
 			unset( $_COOKIE[ Sessions::cookieName() ] );
 		};
@@ -502,9 +496,7 @@ final class Plugin {
 				static function ( ...$args ) use ( $hook, $touched ): void {
 					$touched(
 						match ( $hook ) {
-							'wp_set_password' => $args[1] ?? 0,
-							'added_user_meta', 'updated_user_meta' => $args[1] ?? 0,
-							'deleted_user_meta' => $args[1] ?? 0,
+							'wp_set_password', 'added_user_meta', 'updated_user_meta', 'deleted_user_meta' => $args[1] ?? 0,
 							default => $args[0] ?? 0,
 						}
 					);
@@ -543,11 +535,11 @@ final class Plugin {
 			'wp_authenticate_application_password_errors',
 			static function ( $error, $user ) {
 				try {
-					if ( $user instanceof \WP_User && ! in_array( self::$accounts->status( (int) $user->ID ), array( 'active', 'none' ), true ) ) {
+					if ( $user instanceof \WP_User && ! Accounts::usable( self::$accounts->status( (int) $user->ID ) ) ) {
 						$error->add( 'account_unavailable', 'This account is unavailable.', array( 'status' => 403 ) );
 					}
 				} catch ( Failure $e ) {
-					$error->add( $e->kind, $e->getMessage(), array( 'status' => $e->status ) );
+					$error->merge_from( $e->wpError() );
 				}
 			},
 			10,
@@ -605,12 +597,12 @@ final class Plugin {
 					return $uid;
 				}
 				try {
-					if ( ! in_array( self::$accounts->status( (int) $uid ), array( 'active', 'none' ), true ) ) {
+					if ( ! Accounts::usable( self::$accounts->status( (int) $uid ) ) ) {
 						self::$authentication_error = new \WP_Error( 'suspended', 'This account is suspended.', array( 'status' => 403 ) );
 						return 0;
 					}
 				} catch ( Failure $e ) {
-					self::$authentication_error = self::refusal( $e );
+					self::$authentication_error = $e->wpError();
 					return 0;
 				}
 				return $uid;
@@ -791,7 +783,7 @@ final class Plugin {
 		return '/' === $normalized ? '/identity' : $normalized;
 	}
 	/** A path below the issuer as an absolute URL: `/authorize?…` → `https://site<basePath>/authorize?…`. */
-	private static function url( string $below ): string {
+	public static function url( string $below ): string {
 		return home_url( self::basePath() . $below );
 	}
 	/**
@@ -809,8 +801,7 @@ final class Plugin {
 		// The browser is signed in to WordPress as someone else than its identity cookie says (a
 		// planted cookie, a guest handoff, a sign-in elsewhere): WordPress's sign-in wins.
 		if ( $session ) {
-			Sessions::cookie( '', time() - 3600 );
-			unset( $_COOKIE[ Sessions::cookieName() ] );
+			Sessions::clearCookie( true );
 		}
 		// Until this site's storage has `sessions.wp_token` (a managed build serves requests before
 		// its initialize), a WordPress sign-in opens no identity session: one it couldn't tie to the
@@ -820,7 +811,7 @@ final class Plugin {
 		}
 		$token = wp_get_session_token();
 		$wp    = $uid > 0 && '' !== $token ? \WP_Session_Tokens::get_instance( $uid )->get( $token ) : null;
-		if ( ! is_array( $wp ) || in_array( self::$accounts->status( $uid ), array( 'suspended', 'deletion_requested', 'deleted' ), true ) ) {
+		if ( ! is_array( $wp ) || ! Accounts::usable( self::$accounts->status( $uid ) ) ) {
 			return null;
 		}
 		// An account with Identity MFA counts as signed in only when that WordPress sign-in passed
@@ -828,7 +819,7 @@ final class Plugin {
 		// session made any other way (another Two Factor method, a plugin that sets the auth cookie
 		// itself) doesn't open an identity session. A sign-in made before the rename recorded the
 		// provider's earlier name.
-		if ( ( new Mfa( self::$db, self::$security ) )->enabled( $uid )
+		if ( self::$mfa->enabled( $uid )
 			&& ( ! in_array( $wp['two-factor-provider'] ?? null, array( self::TWO_FACTOR_KEY, Legacy::TWO_FACTOR_KEY ), true ) || empty( $wp['two-factor-login'] ) ) ) {
 			return null;
 		}
@@ -845,10 +836,8 @@ final class Plugin {
 	 * `home_url()` would add it twice.
 	 */
 	private static function here(): string {
-		$home = wp_parse_url( home_url( '/' ) );
-		$uri  = (string) ( $_SERVER['REQUEST_URI'] ?? self::basePath() );
-		return $home['scheme'] . '://' . $home['host'] . ( isset( $home['port'] ) ? ':' . $home['port'] : '' )
-			. ( str_starts_with( $uri, '/' ) ? $uri : '/' );
+		$uri = (string) ( $_SERVER['REQUEST_URI'] ?? self::basePath() );
+		return Sessions::siteOrigin() . ( str_starts_with( $uri, '/' ) ? $uri : '/' );
 	}
 	/**
 	 * RP-initiated logout (`/identity/logout`). One sign-in means one sign-out: it ends this
@@ -910,7 +899,7 @@ final class Plugin {
 		if ( $session ) {
 			self::$sessions->revoke( (int) $session['wp_user_id'], (string) $session['id'] );
 		}
-		Sessions::cookie( '', time() - 3600 );
+		Sessions::clearCookie();
 		if ( $uid > 0 ) {
 			\WP_Session_Tokens::get_instance( $uid )->destroy( wp_get_session_token() );
 			wp_clear_auth_cookie();
@@ -1095,24 +1084,17 @@ final class Plugin {
 					)
 				);
 				if ( 'signed_in' === $result['kind'] && '' !== $signedIn['return_to'] ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-					wp_safe_redirect( home_url( self::basePath() . $signedIn['return_to'] ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+					wp_safe_redirect( self::url( $signedIn['return_to'] ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					exit();
 				}
-				wp_safe_redirect( home_url( self::basePath() ) . ( $params ? '?' . http_build_query( $params ) : '' ) );
+				wp_safe_redirect( self::url( '' ) . ( $params ? '?' . http_build_query( $params ) : '' ) );
 				exit();
 			}
 			if ( '/authorize' === $route ) {
-				$query = 'POST' === $_SERVER['REQUEST_METHOD'] ? $_POST : $_GET;
+				$query        = 'POST' === $_SERVER['REQUEST_METHOD'] ? $_POST : $_GET;
+				$freshSession = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				if ( isset( $query['resume'] ) ) {
-					[$resumeId, $resumeSecret] = array_pad( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-						explode(
-							'.',
-							(string) ( $_COOKIE[ Sessions::cookieName( 'zi_reauth' ) ] ?? '' ),
-							2,
-						),
-						2,
-						'',
-					);
+					[$resumeId, $resumeSecret] = Security::pair( (string) ( $_COOKIE[ Sessions::cookieName( 'zi_reauth' ) ] ?? '' ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					$resume                    = self::$security->consume(
 						$resumeId, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 						'authorize_reauth',
@@ -1148,16 +1130,11 @@ final class Plugin {
 					// the hosted screen attach an email before consenting.
 					$created = $oauth->redeemHandoff( $handoff );
 					Sessions::cookie( $created['secret'], $created['session']['expires_at'] );
-					wp_safe_redirect(
-						home_url(
-							self::basePath() .
-								'?upgrade=1&return_to=' .
-								rawurlencode( '/authorize?' . http_build_query( $query ) ),
-						),
-					);
+					wp_safe_redirect( self::url( '?upgrade=1&return_to=' . rawurlencode( '/authorize?' . http_build_query( $query ) ) ) );
 					exit();
 				}
-				$session = self::browserSession();
+				// A resumed authorization already found this browser's session above.
+				$session = $freshSession ?? self::browserSession(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				if (
 					'GET' === $_SERVER['REQUEST_METHOD'] &&
 					( ( $query['prompt'] ?? '' ) === 'login' ||
@@ -1178,21 +1155,11 @@ final class Plugin {
 						),
 						$binding,
 					);
-					setcookie(
-						Sessions::cookieName( 'zi_reauth' ),
-						$resumeId . '.' . $binding, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-						array(
-							'expires'  => time() + 300,
-							'path'     => '/',
-							'secure'   => is_ssl(),
-							'httponly' => true,
-							'samesite' => 'Lax',
-						)
-					);
+					Sessions::cookie( $resumeId . '.' . $binding, time() + 300, 'zi_reauth' ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					// A new sign-in on the site's one sign-in page: WordPress drops its cookies for
 					// `reauth`, and this browser's identity session is set aside, so only a sign-in
 					// made after this request resumes the authorization.
-					Sessions::cookie( '', time() - 3600 );
+					Sessions::clearCookie();
 					wp_redirect( wp_login_url( self::url( '/authorize?resume=1' ), true ) );
 					exit();
 				}
@@ -1245,7 +1212,7 @@ final class Plugin {
 				echo '<input type="hidden" name="csrf" value="' .
 					esc_attr( $session['csrf'] ) .
 					'"><button>Allow and continue</button></form><a href="' .
-					esc_url( home_url( self::basePath() ) ) .
+					esc_url( self::url( '' ) ) .
 					'">Cancel</a></main></body></html>';
 				exit();
 			}
@@ -1302,7 +1269,7 @@ final class Plugin {
 			'" data-dashboard="' .
 			esc_url( defined( 'SP_ADMIN_PLUGIN_DIR' ) && function_exists( 'sp_admin_url' ) ? sp_admin_url() : admin_url() ) .
 			'" data-portal="' .
-			esc_url( home_url( self::basePath() ) ) .
+			esc_url( self::url( '' ) ) .
 			'" data-site="' .
 			esc_attr( get_bloginfo( 'name' ) ) .
 			'"></div>';

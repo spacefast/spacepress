@@ -7,7 +7,6 @@ namespace SpacePress\Wp\Abilities;
 use WP\MCP\Core\McpServer;
 use WP\MCP\Domain\Utils\McpNameSanitizer;
 use WP\MCP\Transport\HttpTransport;
-use WP\MCP\Transport\Infrastructure\McpTransportContext;
 
 /**
  * Version-resilient HTTP transport for the SpacePress app MCP server.
@@ -76,13 +75,6 @@ final class LazyMcpTransport extends HttpTransport {
 	 */
 	public static function reset(): void {
 		self::$pending = array();
-	}
-
-	/**
-	 * Initialize transport and register its REST route identically to HttpTransport.
-	 */
-	public function __construct( McpTransportContext $transport_context ) {
-		parent::__construct( $transport_context );
 	}
 
 	/**

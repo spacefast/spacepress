@@ -40,8 +40,11 @@ final class CompositeStore implements Store, Links {
 	}
 
 	public function isPostBacked( string $collection ): bool {
-		$spec = $this->schema->collection( $collection );
+		return self::postBackedSpec( $this->schema->collection( $collection ) );
+	}
 
+	/** A collection's rows are WordPress posts (`editor` not false, with a `wp` mapping). */
+	public static function postBackedSpec( array $spec ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match CompositeStore camelCase public API.
 		return ( $spec['editor'] ?? true ) && ( $spec['wp'] ?? null ) !== null;
 	}
 
@@ -58,7 +61,7 @@ final class CompositeStore implements Store, Links {
 			return $this->commerce ??= new \SpacePress\Commerce\Store( $this->db, $this->schema, $this->tables );
 		}
 		if ( isset( $this->schema->taxonomies()[ $collection ] ) ) {
-			return $this->terms ?? throw new \LogicException( 'No term store' );
+			return $this->terms();
 		}
 
 		return $this->isPostBacked( $collection ) ? $this->posts : $this->tables;
@@ -182,7 +185,11 @@ final class CompositeStore implements Store, Links {
 	// (`term:<taxonomy>`) are core's term relationships.
 
 	private function links_for( string $join ): Links {
-		return str_starts_with( $join, 'term:' ) ? ( $this->terms ?? throw new \LogicException( 'No term store' ) ) : $this->tables;
+		return str_starts_with( $join, 'term:' ) ? $this->terms() : $this->tables;
+	}
+
+	private function terms(): WpTermStore {
+		return $this->terms ?? throw new \LogicException( 'No term store' );
 	}
 
 	public function linkTable( string $join ): string {

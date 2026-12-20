@@ -128,7 +128,7 @@ final class Events {
 		foreach ( $emitters as $emitter ) {
 			if ( $emitter instanceof JsAbortSignal ) {
 				$emitter->max_listeners = $limit;
-			} elseif ( $emitter instanceof JsObject && 'EventEmitter' === $emitter->class?->builtin && ! array_key_exists( 'setMaxListeners', $emitter->p ) ) {
+			} elseif ( self::native( $emitter, 'setMaxListeners' ) ) {
 				self::$instances[ $emitter ]->max_listeners = $limit;
 			} else {
 				$set = Js::dynamicGet( $emitter, 'setMaxListeners' );
@@ -227,7 +227,7 @@ final class Events {
 		if ( $emitter instanceof JsAbortSignal ) {
 			return 'abort' === $name ? $emitter->abort_listeners() : new JsArray();
 		}
-		if ( $emitter instanceof JsObject && 'EventEmitter' === $emitter->class?->builtin && ! array_key_exists( 'listeners', $emitter->p ) ) {
+		if ( self::native( $emitter, 'listeners' ) ) {
 			return new JsArray( array_column( self::$instances[ $emitter ]->for_event( self::key( $name ) ), 'listener' ) );
 		}
 		$listeners = Js::dynamicGet( $emitter, 'listeners' );
@@ -260,7 +260,7 @@ final class Events {
 	}
 
 	private static function legacy_count( mixed $emitter = JsUndefined::Value, mixed $name = JsUndefined::Value ): mixed {
-		if ( $emitter instanceof JsObject && 'EventEmitter' === $emitter->class?->builtin && ! array_key_exists( 'listenerCount', $emitter->p ) ) {
+		if ( self::native( $emitter, 'listenerCount' ) ) {
 			return count( self::$instances[ $emitter ]->for_event( self::key( $name ) ) );
 		}
 		$count = Js::dynamicGet( $emitter, 'listenerCount' );
@@ -420,6 +420,11 @@ final class Events {
 			}
 		}
 		return $promise;
+	}
+
+	/** A native EventEmitter whose own properties don't override $method: its state is read directly. */
+	private static function native( mixed $emitter, string $method ): bool {
+		return $emitter instanceof JsObject && 'EventEmitter' === $emitter->class?->builtin && ! array_key_exists( $method, $emitter->p );
 	}
 
 	private static function abort_error( JsAbortSignal $signal ): JsError {

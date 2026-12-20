@@ -13,6 +13,7 @@ use SpacePress\Seam;
 use SpacePress\Viewer;
 use SpacePress\Wp\CompositeStore;
 use SpacePress\Wp\CoreAccess;
+use SpacePress\Wp\Facade;
 use SpacePress\Wp\Plugin;
 
 /**
@@ -105,7 +106,7 @@ final class Module {
 		if ( count( $queries ) > self::MAX_QUERIES ) {
 			throw HttpError::invalidInput( 'At most ' . self::MAX_QUERIES . ' queries per request', '/queries' );
 		}
-		$viewer          = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+		$viewer          = CoreAccess::requireViewer();
 		$db              = $plugin->app()->db;
 		$evaluated       = self::evaluate_with_revisions( $db, $viewer, $queries );
 		$results         = $evaluated['results'];
@@ -124,11 +125,7 @@ final class Module {
 			$results
 		);
 
-		$headers = array(
-			'Content-Type'  => 'application/json; charset=utf-8',
-			'Cache-Control' => 'private, no-store',
-			'Vary'          => 'Origin, Cookie, Authorization',
-		);
+		$headers = array( 'Content-Type' => 'application/json; charset=utf-8' ) + Facade::PRIVATE;
 		if ( array() !== $topic_revisions ) {
 			$rev_header = \SpacePress\Wp\SyncTransport::format_revisions_header( $topic_revisions );
 			if ( '' !== $rev_header ) {
@@ -158,7 +155,7 @@ final class Module {
 	 */
 	public static function serve_region( Plugin $plugin, string $method, array $query ): array {
 		App::allow( $method, array( 'GET', 'HEAD' ) );
-		$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+		$viewer = CoreAccess::requireViewer();
 		$url    = $query['url'] ?? null;
 		$region = $query['region'] ?? null;
 		$token  = isset( $query['token'] ) && is_string( $query['token'] ) && '' !== $query['token'] ? $query['token'] : null;
@@ -184,10 +181,7 @@ final class Module {
 				isset( $err['pointer'] ) && is_string( $err['pointer'] ) ? $err['pointer'] : null
 			);
 		}
-		$headers = array(
-			'Cache-Control' => 'private, no-store',
-			'Vary'          => 'Origin, Cookie, Authorization',
-		);
+		$headers = Facade::PRIVATE;
 		if ( isset( $result['changed'] ) && false === $result['changed'] ) {
 			if ( isset( $result['token'] ) && is_string( $result['token'] ) ) {
 				$headers['X-SpacePress-Live-Token'] = $result['token'];
@@ -247,9 +241,10 @@ final class Module {
 				$collections = $db->schema()->collections();
 				$plans       = array();
 				$pairs       = array();
+				$prefetch    = null;
 				foreach ( $queries as $i => $query ) {
 					try {
-						$plan = self::plan( $db, $viewer, $query, "/queries/$i" );
+						$plan = self::plan( $db, $viewer, $query, "/queries/$i", $prefetch );
 					} catch ( HttpError | \SpacePress\JsError $e ) {
 						$plans[ $i ] = array( 'error' => App::problem( $e ) );
 						continue;
@@ -308,13 +303,7 @@ final class Module {
 						$results[] = array( 'pending' => true );
 						continue;
 					}
-					$counters = null;
-					if ( null !== $plan['scopes'] ) {
-						$counters = array();
-						foreach ( $plan['scopes'] as $kind => $scope ) {
-							$counters[] = array( (string) $kind, $scope, $versions[ "$kind\0$scope" ] );
-						}
-					}
+					$counters = self::counters( $plan['scopes'], $versions );
 					$held = $plan['held'];
 					if ( null !== $held && null !== $counters && ( $held['c'] ?? null ) === $counters
 					&& is_int( $held['t'] ?? null ) && $held['t'] <= $now && $now - $held['t'] < self::TRUST_SECONDS ) {
@@ -355,14 +344,7 @@ final class Module {
 						// read before the render for the kinds it read (null when any of them has no
 						// scope, it read nothing, or it read something SpacePress can't count).
 						$kinds    = $data['unseen'] ? null : array_keys( $data['reads'] );
-						$scopes   = self::page_scopes( $kinds, $plan['prefetch'] );
-						$counters = null;
-						if ( null !== $scopes ) {
-							$counters = array();
-							foreach ( $scopes as $kind => $scope ) {
-								$counters[] = array( (string) $kind, $scope, $versions[ "$kind\0$scope" ] );
-							}
-						}
+						$counters = self::counters( self::page_scopes( $kinds, $plan['prefetch'] ), $versions );
 						// The kinds the render read go back with the region (sorted, by the client's schema
 						// key, the names change notices use), so the browser subscribes with them as its
 						// dependencies: a notice or a write through the same client for one of them asks
@@ -413,10 +395,13 @@ final class Module {
 		return is_string( $url ) && strlen( $url ) <= 2048 && preg_match( '~\A/(?![/\\\\])[^\x00-\x20\x7f#]*\z~', $url ) === 1;
 	}
 
-	/** A GET seed has no counter snapshot from before its data was read. The first poll checks its hash. */
-	public static function pageSeed( Db $db, Viewer $viewer, string $url, string $region, string $html, array $reads, array $notices ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$kinds = self::keys( $db, $reads, $notices );
-		$seed  = array(
+	/**
+	 * A GET seed has no counter snapshot from before its data was read. The first poll checks its hash.
+	 *
+	 * @param list<string> $kinds the page's read kinds as {@see keys()} gives them
+	 */
+	public static function pageSeed( Db $db, Viewer $viewer, string $url, string $region, string $html, array $kinds ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		$seed = array(
 			'url'   => $url,
 			'kinds' => $kinds,
 		);
@@ -471,7 +456,7 @@ final class Module {
 	 *
 	 * @return array{kind: string, collection: string, op: string, args: array, id: mixed, token: mixed, scopes: ?array<string, string>}
 	 */
-	private static function plan( Db $db, Viewer $viewer, mixed $query, string $ptr ): array {
+	private static function plan( Db $db, Viewer $viewer, mixed $query, string $ptr, ?array &$prefetch ): array {
 		$query = Seam::container( $query );
 		if ( ! is_array( $query ) || ( array() !== $query && array_is_list( $query ) ) ) {
 			throw HttpError::invalidInput( 'A query is an object: { kind, op, args }', $ptr );
@@ -482,7 +467,7 @@ final class Module {
 			}
 		}
 		if ( ( $query['op'] ?? null ) === 'page' ) {
-			return self::plan_page( $db, $viewer, $query, $ptr );
+			return self::plan_page( $db, $viewer, $query, $ptr, $prefetch );
 		}
 		$kind       = $query['kind'] ?? null;
 		$collection = is_string( $kind ) ? self::collection( $db, $kind ) : null;
@@ -560,9 +545,12 @@ final class Module {
 	 * `url` is a path and query on this site; the router must resolve it to a page route (checked
 	 * when it renders). Its counters are known only after a render, so `scopes` starts from what the
 	 * held token says the region read, and `prefetch` lists every kind's counter this visitor could
-	 * be answered by, read with the others before anything renders.
+	 * be answered by, read with the others before anything renders. That map depends only on the
+	 * visitor and the schema, so $prefetch carries it from the batch's first page read to the rest.
+	 *
+	 * @param ?array<string, string> $prefetch
 	 */
-	private static function plan_page( Db $db, Viewer $viewer, array $query, string $ptr ): array {
+	private static function plan_page( Db $db, Viewer $viewer, array $query, string $ptr, ?array &$prefetch ): array {
 		$args = Seam::container( $query['args'] ?? null );
 		if ( ! is_array( $args ) || array_is_list( $args ) ) {
 			throw HttpError::invalidQuery( 'args must be an object: { url, region }', "$ptr/args" );
@@ -584,17 +572,7 @@ final class Module {
 		if ( isset( $query['id'] ) || isset( $query['kind'] ) ) {
 			throw HttpError::invalidInput( 'A page read names no kind and no id', $ptr );
 		}
-		$prefetch = array();
-		foreach ( $db->schema()->collections() as $name => $_ ) {
-			try {
-				$scope = self::scope( $db, $viewer, (string) $name );
-			} catch ( HttpError | \SpacePress\JsError | \LogicException ) {
-				$scope = null;
-			}
-			if ( null !== $scope ) {
-				$prefetch[ (string) $name ] = $scope;
-			}
-		}
+		$prefetch ??= self::prefetch( $db, $viewer );
 
 		return array(
 			'kind'       => '',
@@ -609,6 +587,46 @@ final class Module {
 			'scopes'     => null,
 			'prefetch'   => $prefetch,
 		);
+	}
+
+	/**
+	 * Every collection's counter scope this visitor could be answered by.
+	 *
+	 * @return array<string, string>
+	 */
+	private static function prefetch( Db $db, Viewer $viewer ): array {
+		$prefetch = array();
+		foreach ( $db->schema()->collections() as $name => $_ ) {
+			try {
+				$scope = self::scope( $db, $viewer, (string) $name );
+			} catch ( HttpError | \SpacePress\JsError | \LogicException ) {
+				$scope = null;
+			}
+			if ( null !== $scope ) {
+				$prefetch[ (string) $name ] = $scope;
+			}
+		}
+
+		return $prefetch;
+	}
+
+	/**
+	 * The `[kind, scope, version]` list a token records for $scopes, or null when no counter may answer.
+	 *
+	 * @param ?array<string, string> $scopes
+	 * @param array<string, int>     $versions "kind\0scope" => counter
+	 * @return ?list<array{string, string, int}>
+	 */
+	private static function counters( ?array $scopes, array $versions ): ?array {
+		if ( null === $scopes ) {
+			return null;
+		}
+		$counters = array();
+		foreach ( $scopes as $kind => $scope ) {
+			$counters[] = array( (string) $kind, $scope, $versions[ "$kind\0$scope" ] );
+		}
+
+		return $counters;
 	}
 
 	/**
@@ -656,7 +674,7 @@ final class Module {
 	 * @param list<string> $notices
 	 * @return list<string>
 	 */
-	private static function keys( Db $db, array $names, array $notices = array() ): array {
+	public static function keys( Db $db, array $names, array $notices = array() ): array {
 		$collections = $db->schema()->collections();
 		$out         = array_values( array_unique( array( ...array_map( static fn ( string $n ): string => (string) ( $collections[ $n ]['key'] ?? $n ), $names ), ...$notices ) ) );
 		sort( $out );
@@ -686,25 +704,22 @@ final class Module {
 		return 1 + $deepest;
 	}
 
-	/** The collection of a client schema key (`client.<key>`), or null. */
-	public static function collection_for_key( Db $db, string $key ): ?string {
-		return self::collection( $db, $key );
-	}
-
-	/** The counter scope (`all`, `published`, or `null`) that may answer `$viewer` for `$collection`. */
-	public static function scope_for_viewer( Db $db, Viewer $viewer, string $collection ): ?string {
-		return self::scope( $db, $viewer, $collection );
-	}
+	/** @var ?\WeakMap<\SpacePress\Schema, array<string, string>> per schema: client key => the first collection with it */
+	private static ?\WeakMap $by_key = null;
 
 	/** The collection of a client schema key (`client.<key>`), or null. */
-	private static function collection( Db $db, string $key ): ?string {
-		foreach ( $db->schema()->collections() as $name => $spec ) {
-			if ( (string) ( $spec['key'] ?? $name ) === $key ) {
-				return (string) $name;
+	public static function collection( Db $db, string $key ): ?string {
+		$schema         = $db->schema();
+		self::$by_key ??= new \WeakMap();
+		if ( ! isset( self::$by_key[ $schema ] ) ) {
+			$map = array();
+			foreach ( $schema->collections() as $name => $spec ) {
+				$map[ (string) ( $spec['key'] ?? $name ) ] ??= (string) $name;
 			}
+			self::$by_key[ $schema ] = $map;
 		}
 
-		return null;
+		return self::$by_key[ $schema ][ $key ] ?? null;
 	}
 
 	/**
@@ -775,7 +790,7 @@ final class Module {
 	 * viewer, or for a kind WordPress writes without SpacePress's write path (users, the built-ins).
 	 * Throws the read's own 401/403 when the rule refuses the viewer.
 	 */
-	private static function scope( Db $db, Viewer $viewer, string $collection ): ?string {
+	public static function scope( Db $db, Viewer $viewer, string $collection ): ?string {
 		$schema = $db->schema();
 		$spec   = $schema->collection( $collection );
 		$guards = $db->readScope( $collection, $viewer );

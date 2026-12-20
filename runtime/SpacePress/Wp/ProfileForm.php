@@ -75,7 +75,7 @@ final class ProfileForm {
 			return $value;
 		}
 		[$collection, $id, $def, $col] = array( $ctx['collection'], $ctx['id'], $ctx['def'], $ctx['col'] );
-		$row                           = self::plugin()->db()->editorRow( $collection, $id );
+		$row                           = Plugin::required()->db()->editorRow( $collection, $id );
 		$js                            = $row[ $col ] ?? null;
 		if ( null === $js ) {
 			return array();
@@ -131,15 +131,25 @@ final class ProfileForm {
 	 * the form renders an input for every sub-field.
 	 */
 	private static function readable( string $collection, int $id, ?array $stored, string $col, array $def, \SpacePress\Viewer $viewer ): bool {
-		return self::plugin()->db()->current( fn () => self::readable_in_context( $collection, $id, $stored, $col, $def, $viewer ) );
+		return self::shown( self::visible( $collection, $id, $stored, $viewer ), $stored, $col, $def, $viewer );
 	}
 
-	private static function readable_in_context( string $collection, int $id, ?array $stored, string $col, array $def, \SpacePress\Viewer $viewer ): bool {
-		if ( null === $stored || ! self::plugin()->db()->permits( $collection, 'read', $id, $viewer ) ) {
+	/** The stored row as the viewer reads it, or null when they can't read it at all. */
+	private static function visible( string $collection, int $id, ?array $stored, \SpacePress\Viewer $viewer ): ?array {
+		return null === $stored ? null : Plugin::required()->db()->current(
+			static fn () => Plugin::required()->db()->permits( $collection, 'read', $id, $viewer )
+				? FieldAccess::strip( array( $stored ), $collection, $viewer )[0] ?? array()
+				: null
+		);
+	}
+
+	/** Does the viewer read column $col of $stored whole, given the row as they read it ({@see visible()})? */
+	private static function shown( ?array $visible, ?array $stored, string $col, array $def, \SpacePress\Viewer $viewer ): bool {
+		if ( null === $visible ) {
 			return false;
 		}
-		$visible = FieldAccess::strip( array( $stored ), $collection, $viewer )[0] ?? array();
-		$nested  = in_array( $def['type'], self::STRUCTURED, true ) && FieldAccess::mayHide( array( 'access' => array() ) + $def, $viewer );
+		$nested = in_array( $def['type'], self::STRUCTURED, true )
+			&& Plugin::required()->db()->current( static fn () => FieldAccess::mayHide( array( 'access' => array() ) + $def, $viewer ) );
 
 		return ! $nested && array_key_exists( $col, $visible ) && $visible[ $col ] === ( $stored[ $col ] ?? null ); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 	}
@@ -200,7 +210,7 @@ final class ProfileForm {
 
 			return true;
 		}
-		self::plugin()->db()->update( $ctx['collection'], array( $ctx['col'] => $js ), array( 'id' => $ctx['id'] ) );
+		Plugin::required()->db()->update( $ctx['collection'], array( $ctx['col'] => $js ), array( 'id' => $ctx['id'] ) );
 		acf_flush_value_cache( $postId, (string) $field['name'] ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 
 		return true;
@@ -217,11 +227,11 @@ final class ProfileForm {
 	}
 
 	private static function incoming( array $ctx, mixed $raw, array $field, bool $form, bool $strict = false ): mixed {
-		return self::plugin()->db()->current( fn () => self::incoming_in_context( $ctx, $raw, $field, $form, $strict ) );
+		return Plugin::required()->db()->current( fn () => self::incoming_in_context( $ctx, $raw, $field, $form, $strict ) );
 	}
 
 	private static function incoming_in_context( array $ctx, mixed $raw, array $field, bool $form, bool $strict = false ): mixed {
-		$row      = self::plugin()->db()->editorRow( $ctx['collection'], $ctx['id'] );
+		$row      = Plugin::required()->db()->editorRow( $ctx['collection'], $ctx['id'] );
 		$viewer   = $form ? CoreAccess::viewer() : null;
 		$rendered = null !== $viewer && self::readable( $ctx['collection'], $ctx['id'], $row, $ctx['col'], $ctx['def'], $viewer );
 		// Never use a hidden field's stored value to interpret a guess submitted for it.
@@ -237,15 +247,15 @@ final class ProfileForm {
 
 	/** Select and authorize the patch while core still holds the original member row. */
 	private static function authorize(): void {
-		self::plugin()->db()->current( self::authorize_in_context( ... ) );
+		Plugin::required()->db()->current( self::authorize_in_context( ... ) );
 	}
 
 	private static function authorize_in_context(): void {
-		$plugin     = self::plugin();
+		$plugin     = Plugin::required();
 		$collection = (string) $plugin->schema->auth()['collection'];
 		$id         = self::$open['user'];
 		try {
-			$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+			$viewer = CoreAccess::requireViewer();
 			$patch  = self::changed( $collection, $id, self::$open['patch'], $viewer );
 			if ( array() !== $patch ) {
 				if ( ! $plugin->db()->permits( $collection, 'update', $id, $viewer, $patch ) ) {
@@ -262,7 +272,7 @@ final class ProfileForm {
 
 	/** profile_update: core accepted and wrote the user; apply the checked patch and commit together. */
 	public static function end( mixed $userId ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$plugin = self::plugin();
+		$plugin = Plugin::required();
 		if ( null === self::$open || self::$open['user'] !== (int) $userId || $plugin->connection()->busy() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			return;
 		}
@@ -274,13 +284,10 @@ final class ProfileForm {
 				// Authorization is complete against the original row. Do not re-select through its
 				// rule after core changes name/email; hooks must read the row core actually wrote.
 				// Keep its viewer for constraint confidentiality on generated/hook-written values.
-				$previous = $plugin->db()->actor();
-				$plugin->db()->setActor( self::$open['viewer']->user );
-				try {
-					$rows = $plugin->db()->update( $collection, $patch, array( 'id' => $id ), true, errorViewer: self::$open['viewer'] );
-				} finally {
-					$plugin->db()->setActor( $previous );
-				}
+				$rows = $plugin->db()->asActor(
+					self::$open['viewer']->user,
+					static fn () => $plugin->db()->update( $collection, $patch, array( 'id' => $id ), true, errorViewer: self::$open['viewer'] )
+				);
 				if ( array() === $rows ) {
 					throw new HttpError( 404, 'not_found', 'The member no longer exists' );
 				}
@@ -301,16 +308,7 @@ final class ProfileForm {
 
 	private static function fail( \Throwable $e ): void {
 		self::rollback();
-		$problem = \SpacePress\App::problem( $e );
-		wp_die(
-			esc_html( $problem['detail'] ),
-			'',
-			array(
-				'response'  => $problem['status'],
-				'code'      => $problem['code'],
-				'back_link' => true,
-			)
-		);
+		EditorSave::problem_page( $e );
 	}
 
 	/** user_profile_update_errors: core refused the user, so the form shows again; end the save first. */
@@ -331,7 +329,7 @@ final class ProfileForm {
 		$id         = self::$open['user'] ?? 0;
 		self::$open = null;
 		try {
-			self::plugin()->connection()->rollback();
+			Plugin::required()->connection()->rollback();
 		} finally {
 			self::forget( $id );
 		}
@@ -353,13 +351,14 @@ final class ProfileForm {
 	 * SpacePress reports it.
 	 */
 	private static function changed( string $collection, int $id, array $staged, \SpacePress\Viewer $viewer ): array {
-		$before  = self::plugin()->db()->editorRow( $collection, $id );
-		$columns = self::plugin()->schema->collection( $collection )['columns'];
+		$before  = Plugin::required()->db()->editorRow( $collection, $id );
+		$columns = Plugin::required()->schema->collection( $collection )['columns'];
+		$visible = array() === $staged ? null : self::visible( $collection, $id, $before, $viewer );
 		$patch   = array();
 		foreach ( $staged as $col => $js ) {
 			$col = (string) $col;
 			$def = $columns[ $col ];
-			if ( ! self::readable( $collection, $id, $before, $col, $def, $viewer ) ) {
+			if ( ! self::shown( $visible, $before, $col, $def, $viewer ) ) {
 				$patch[ $col ] = $js;
 				continue;
 			}
@@ -393,10 +392,12 @@ final class ProfileForm {
 			return $obj;
 		};
 
+		$group = static fn ( array $obj ): ?array => self::is_unset_group( $def['fields'] ?? array(), $obj ) ? null : $obj;
+
 		return match ( true ) {
 			'boolean' === $def['type'] && null === $v => false,
 			! is_array( $v ) => $v,
-			'group' === $def['type'] => self::is_unset_group( $def['fields'] ?? array(), $item( $def['fields'] ?? array(), $v ) ) ? null : $item( $def['fields'] ?? array(), $v ),
+			'group' === $def['type'] => $group( $item( $def['fields'] ?? array(), $v ) ),
 			'repeater' === $def['type'] => array() === $v ? null : array_map( static fn ( $row ) => is_array( $row ) ? $item( $def['fields'] ?? array(), $row ) : $row, $v ),
 			'blocks' === $def['type'] => array() === $v ? null : array_map( static fn ( $row ) => is_array( $row ) ? $item( $def['layouts'][ $row['layout'] ?? '' ] ?? array(), $row ) : $row, $v ),
 			default => $v,
@@ -602,9 +603,5 @@ final class ProfileForm {
 			'def'        => $def,
 			'structured' => in_array( $def['type'], self::STRUCTURED, true ),
 		);
-	}
-
-	private static function plugin(): Plugin {
-		return Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
 	}
 }

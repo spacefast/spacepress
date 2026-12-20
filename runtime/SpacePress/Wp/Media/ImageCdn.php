@@ -32,8 +32,7 @@ final class ImageCdn {
 	private static function wp_cloud(): bool {
 		if ( ! defined( 'ATOMIC_SITE_ID' ) || ! preg_match( '/^[1-9][0-9]*$/D', (string) ATOMIC_SITE_ID )
 			|| ( defined( 'AT_PRIVACY_MODEL' ) && 'wp_uploads' === AT_PRIVACY_MODEL )
-			|| Uploads::active() || (int) get_option( 'blog_public', 1 ) < 0
-			|| get_option( 'wpcom_public_coming_soon' ) || get_option( 'wpcom_coming_soon' ) ) {
+			|| Uploads::active() || ! \SpacePress\Render\RoutePlan::sitePublic() ) {
 			return false;
 		}
 

@@ -13,4 +13,8 @@ final class Failure extends \RuntimeException {
 	) {
 		parent::__construct( $message );
 	}
+	/** The same refusal as a WordPress error, its status as the REST response's. */
+	public function wpError(): \WP_Error { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Identity camelCase helper naming.
+		return new \WP_Error( $this->kind, $this->getMessage(), array( 'status' => $this->status ) );
+	}
 }

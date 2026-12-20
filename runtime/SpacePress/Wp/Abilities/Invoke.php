@@ -75,7 +75,8 @@ final class Invoke {
 			$collection = (string) ( $op['spacepress']['collection'] ?? '' );
 			$rev        = null;
 			$takeover   = false;
-			if ( ( $op['guard'] ?? false ) && in_array( $op['op'], array( 'update', 'delete' ), true ) ) {
+			$guarded    = ( $op['guard'] ?? false ) && in_array( $op['op'], array( 'update', 'delete' ), true );
+			if ( $guarded ) {
 				// `_rev` and `takeover` are the write's conditions, not fields ({@see \SpacePress\Wp\Rev}).
 				[$input, $rev, $takeover] = \SpacePress\Wp\Rev::split( $input );
 			}
@@ -87,7 +88,7 @@ final class Invoke {
 			try {
 				$viewer   = self::viewer();
 				$dispatch = static fn () => $app->invokeResponse( $method, $path, $query, $body, $viewer, Register::headers( $op['name'] ) );
-				$response = ( $op['guard'] ?? false ) && in_array( $op['op'], array( 'update', 'delete' ), true )
+				$response = $guarded
 					? \SpacePress\Wp\Rev::guarded( $collection, $input['id'] ?? '', $rev, $takeover, $viewer, $dispatch, 'update' === $op['op'] ? ( self::object( $input['patch'] ?? null ) ?? array() ) : null )
 					: $dispatch();
 				$headers  = $response->headers;
@@ -240,11 +241,16 @@ final class Invoke {
 
 	/** The row id as a path segment; core no longer pre-validates, so a missing id is SpacePress's 422. */
 	public static function id( array $input ): string {
+		return rawurlencode( (string) self::requireId( $input ) );
+	}
+
+	/** The input's `id`: an integer or a non-empty string. */
+	public static function requireId( array $input ): int|string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match SpacePress camelCase public API.
 		$id = $input['id'] ?? null;
 		if ( ! is_int( $id ) && ! ( is_string( $id ) && '' !== $id ) ) {
 			throw HttpError::invalidInput( 'id is required', '/id' );
 		}
 
-		return rawurlencode( (string) $id );
+		return $id;
 	}
 }

@@ -20,6 +20,9 @@ final class Receipts {
 
 	public const MAX_KEY = 64;
 
+	/** One receipt: its primary key, bound as (scope bytes, key bytes, user id). */
+	private const WHERE = 'WHERE "scope" = ? AND "key" = ? AND "userId" = ?';
+
 	/** Fingerprint of the operation input that once() calls are made for (§6.1: same key + different input → 409). */
 	private static string $fingerprint = '';
 
@@ -64,11 +67,10 @@ final class Receipts {
 	}
 
 	/**
-	 * once() is bound to the input of the operation it runs in: an action or create body
-	 * (aroundOperation) or a job's input (Runner). Other contexts (update/delete hooks, wp-admin saves,
-	 * CLI) bind to the key alone, so their keys must name what they guard (e.g. include the row id).
+	 * Run $fn with once() bound to this input: the action/create body (aroundOperation), or the
+	 * job's input (Runner). Other contexts (update/delete hooks, wp-admin saves, CLI) bind to the key
+	 * alone, so their keys must name what they guard (e.g. include the row id).
 	 */
-	/** Run $fn with once() bound to this input: the action/create body, or the job's input. */
 	public static function withFingerprint( string $hash, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		$previous          = self::$fingerprint;
 		self::$fingerprint = $hash;
@@ -84,39 +86,33 @@ final class Receipts {
 		if ( ! is_string( $key ) ) {
 			throw new \SpacePress\JsError( 'once key must be a string', 'TypeError' );
 		}
-		$valid_key                 = self::key( $key, '' );
-		$user_id                   = (int) ( db()->actor()['id'] ?? 0 );
-		$hash                      = self::$fingerprint ?: hash( 'sha256', '' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-		$where                     = 'WHERE "scope" = ? AND "key" = ? AND "userId" = ?';
-		[$scope_bytes, $key_bytes] = array( Storage::bytes( $scope ), Storage::bytes( $valid_key ) );
-		$parent_scope              = self::$scope_id;
-		$prev                      = self::$active_child[ $parent_scope ] ?? null;
-		$my_scope                  = ++self::$next_scope_id;
-		$sync_done                 = false;
-		$sync_value                = null;
-		$promise                   = null;
+		$valid_key    = self::key( $key, '' );
+		$user_id      = (int) ( db()->actor()['id'] ?? 0 );
+		$hash         = self::$fingerprint ?: hash( 'sha256', '' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+		$parent_scope = self::$scope_id;
+		$prev         = self::$active_child[ $parent_scope ] ?? null;
+		$my_scope     = ++self::$next_scope_id;
+		$sync_done    = false;
+		$sync_value   = null;
+		$promise      = null;
 
 		// Reserve the sibling's place before running user code. An inline await or a nested
 		// handler can drain the queue before async() returns and expose an open savepoint.
 		$gate                                = new \SpacePress\JsPromise();
 		self::$active_child[ $parent_scope ] = $gate;
-		$run                                 = static function () use ( $scope_bytes, $key_bytes, $user_id, $hash, $where, $fn, $parent_scope, $my_scope, $gate, &$sync_done, &$sync_value, &$promise ): mixed {
+		$run                                 = static function () use ( $scope, $valid_key, $user_id, $hash, $fn, $parent_scope, $my_scope, $gate, &$sync_done, &$sync_value, &$promise ): mixed {
 			try {
-				$stored = db()->transaction(
-					static function () use ( $scope_bytes, $key_bytes, $user_id, $hash, $where, $fn, $my_scope ): array {
-						$replayed = false;
-						$existing = self::claim( $scope_bytes, $key_bytes, $user_id, $hash, $where, $replayed );
-						if ( null !== $existing ) {
-							return $existing;
-						}
+				$stored = self::remember(
+					$scope,
+					$valid_key,
+					$user_id,
+					$hash,
+					static function () use ( $fn, $my_scope ): array {
 						$value = self::inScope( $my_scope, $fn );
-						if ( $value instanceof \SpacePress\JsPromise ) {
-							$value = \SpacePress\JsJobs::await( $value );
-						}
-						$result = array( 'data' => $value );
-						Storage::run( "UPDATE {receipts} SET \"state\" = 'done', \"result\" = ? $where", array( serialize( Js::clone( $result ) ), $scope_bytes, $key_bytes, $user_id ) );
-						return $result;
-					}
+
+						return array( 'data' => $value instanceof \SpacePress\JsPromise ? \SpacePress\JsJobs::await( $value ) : $value );
+					},
+					snapshot: static fn ( array $result ): mixed => Js::clone( $result )
 				);
 			} finally {
 				if ( ( self::$active_child[ $parent_scope ] ?? null ) === $gate ) {
@@ -198,15 +194,15 @@ final class Receipts {
 	 *
 	 * @return ?array stored result on replay, or null when freshly claimed
 	 */
-	private static function claim( mixed $scope_bytes, mixed $key_bytes, int $user_id, string $hash, string $where, bool &$replayed ): ?array {
+	private static function claim( mixed $scope_bytes, mixed $key_bytes, int $user_id, string $hash, bool &$replayed ): ?array {
 		// Claim first: the primary key decides a race (the loser waits, then is ignored), and no
 		// locking read ever runs on an absent key, so two first uses can't deadlock on gap locks.
 		Storage::run(
-			Storage::insertIgnore() . ' INTO {receipts} ("scope", "key", "userId", "inputHash", "state", "createdAt") VALUES (?, ?, ?, ?, \'started\', ?)',
+			'INSERT IGNORE INTO {receipts} ("scope", "key", "userId", "inputHash", "state", "createdAt") VALUES (?, ?, ?, ?, \'started\', ?)',
 			array( $scope_bytes, $key_bytes, $user_id, $hash, Js::iso( Js::now() ) )
 		);
 		$existing = Storage::changes() === 1 ? null
-			: Storage::run( "SELECT \"inputHash\", \"state\", \"result\" FROM {receipts} $where" . Storage::forShare(), array( $scope_bytes, $key_bytes, $user_id ) )[0] ?? null;
+			: Storage::run( 'SELECT "inputHash", "state", "result" FROM {receipts} ' . self::WHERE . ' LOCK IN SHARE MODE', array( $scope_bytes, $key_bytes, $user_id ) )[0] ?? null;
 		if ( null === $existing ) {
 			return null;
 		}
@@ -241,15 +237,14 @@ final class Receipts {
 	private static function remember( string $scope, string $key, int $user_id, string $hash, callable $run, bool &$replayed = false, ?callable $snapshot = null ): array {
 		return db()->transaction(
 			static function () use ( $scope, $key, $user_id, $hash, $run, &$replayed, $snapshot ): array {
-				$where                     = 'WHERE "scope" = ? AND "key" = ? AND "userId" = ?';
 				[$scope_bytes, $key_bytes] = array( Storage::bytes( $scope ), Storage::bytes( $key ) );
-				$existing                  = self::claim( $scope_bytes, $key_bytes, $user_id, $hash, $where, $replayed );
+				$existing                  = self::claim( $scope_bytes, $key_bytes, $user_id, $hash, $replayed );
 				if ( null !== $existing ) {
 					return $existing;
 				}
 				$result = $run();
 				// serialize() keeps empty objects and lists apart, so a replay is byte-identical.
-				Storage::run( "UPDATE {receipts} SET \"state\" = 'done', \"result\" = ? $where", array( serialize( null === $snapshot ? $result : $snapshot( $result ) ), $scope_bytes, $key_bytes, $user_id ) );
+				Storage::run( 'UPDATE {receipts} SET "state" = \'done\', "result" = ? ' . self::WHERE, array( serialize( null === $snapshot ? $result : $snapshot( $result ) ), $scope_bytes, $key_bytes, $user_id ) );
 
 				return $result;
 			}

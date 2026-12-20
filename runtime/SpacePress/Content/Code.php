@@ -220,13 +220,8 @@ final class Code {
 		$attrs    = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
 		$markup   = null !== $html ? $html : ( is_string( $block['innerHTML'] ?? null ) ? $block['innerHTML'] : '' );
 		$language = self::extract_language( $attrs, $markup );
-		$source   = '';
-		if ( preg_match( '#<code[^>]*>(.*?)</code>#s', $markup, $code ) === 1 ) {
-			$source = html_entity_decode( str_replace( array( '<br>', '<br/>', '<br />' ), "\n", $code[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
-			$source = rtrim( $source, "\n" );
-		}
-		$out = array(
-			'code'     => $source,
+		$out      = array(
+			'code'     => self::source_of( $markup ) ?? '',
 			'language' => $language,
 		);
 		foreach ( array( 'title', 'highlight', 'group' ) as $key ) {
@@ -238,19 +233,27 @@ final class Code {
 		return $out;
 	}
 
+	/** The block's first `<code>` body as source text (`<br>` as newlines, entities decoded); null without one. */
+	private static function source_of( string $html ): ?string {
+		if ( preg_match( '#<code[^>]*>(.*?)</code>#s', $html, $code ) !== 1 ) {
+			return null;
+		}
+
+		return rtrim( html_entity_decode( str_replace( array( '<br>', '<br/>', '<br />' ), "\n", $code[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ), "\n" );
+	}
+
 	/** `render_block_core/code`: the block's code, highlighted, with its title and marked lines. */
 	public static function render( string $html, array $block ): string {
 		if ( self::$suppress > 0 || \SpacePress\Render\Markup::overridesBlock( 'core/code' ) ) {
 			return $html;
 		}
-		$attrs = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
-		if ( preg_match( '#<code[^>]*>(.*?)</code>#s', $html, $code ) !== 1 ) {
+		$attrs  = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+		$source = self::source_of( $html );
+		if ( null === $source ) {
 			return $html;
 		}
 		$lang     = self::extract_language( $attrs, $html );
 		$language = '' !== $lang ? $lang : null;
-		$source   = html_entity_decode( str_replace( array( '<br>', '<br/>', '<br />' ), "\n", $code[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
-		$source   = rtrim( $source, "\n" );
 		$body     = self::highlight( $source, $language, (string) ( $attrs['highlight'] ?? '' ) );
 		$title    = is_string( $attrs['title'] ?? null ) && '' !== $attrs['title'] ? $attrs['title'] : null;
 		self::style();

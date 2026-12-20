@@ -21,8 +21,6 @@ final class Js {
 	private const JSON_FLAGS = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
 		| JSON_UNESCAPED_LINE_TERMINATORS | JSON_INVALID_UTF8_SUBSTITUTE;
 
-	private const MAX_TIME = 8.64e15;
-
 	// ---------------------------------------------------------------- conversions
 
 	public static function str( mixed $v ): string {
@@ -75,18 +73,17 @@ final class Js {
 			throw new JsError( 'URI malformed', 'URIError' );
 		}
 
-		// rawurlencode alone incorrectly escapes these JavaScript URI marks.
-		return strtr(
-			rawurlencode( $value ),
-			array(
-				'%21' => '!',
-				'%27' => "'",
-				'%28' => '(',
-				'%29' => ')',
-				'%2A' => '*',
-			)
-		);
+		return strtr( rawurlencode( $value ), self::URI_MARKS );
 	}
+
+	/** The JavaScript URI marks rawurlencode escapes and encodeURIComponent keeps, to put back. */
+	public const URI_MARKS = array(
+		'%21' => '!',
+		'%27' => "'",
+		'%28' => '(',
+		'%29' => ')',
+		'%2A' => '*',
+	);
 
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function numStr( int|float $n ): string {
@@ -302,7 +299,6 @@ final class Js {
 		return array( $value, $i );
 	}
 
-	/** Integral finite floats within int range become ints (except -0). */
 	/**
 	 * A float result as SpacePress's number: an int when it is a safe integer (|n| <= 2^53, not -0), else
 	 * the float. Ints beyond 2^53 would do exact arithmetic JS numbers can't (see n()).
@@ -913,6 +909,11 @@ final class Js {
 		return (string) mb_convert_encoding( $s, 'UTF-16LE', 'UTF-8' );
 	}
 
+	/** Whether $s is all ASCII: then each byte is one UTF-16 unit, and byte order is unit order. */
+	private static function ascii( string $s ): bool {
+		return ! preg_match( '/[\x80-\xff]/', $s );
+	}
+
 	/**
 	 * UTF-16LE → UTF-8. An index can split an astral character, leaving a lone surrogate that
 	 * UTF-8 can't hold. JS keeps it as a distinct value (`"😀".charAt(0) !== "😀".charAt(1)`);
@@ -993,19 +994,27 @@ final class Js {
 	}
 
 	public static function slice( string $s, int|float $start = 0, int|float|null $end = null ): string {
-		$u    = self::units( $s );
-		$len  = intdiv( strlen( $u ), 2 );
-		$from = self::relIndex( $start, $len );
-		$to   = null === $end ? $len : self::relIndex( $end, $len );
+		$ascii = self::ascii( $s );
+		$u     = $ascii ? $s : self::units( $s );
+		$len   = $ascii ? strlen( $s ) : intdiv( strlen( $u ), 2 );
+		$from  = self::relIndex( $start, $len );
+		$to    = null === $end ? $len : self::relIndex( $end, $len );
+		if ( $ascii ) {
+			return $from >= $to ? '' : substr( $s, $from, $to - $from );
+		}
 
 		return self::unitSlice( $u, $from, $to );
 	}
 
 	public static function substring( string $s, int|float $start, int|float|null $end = null ): string {
-		$u   = self::units( $s );
-		$len = intdiv( strlen( $u ), 2 );
-		$a   = self::clampIndex( $start, $len );
-		$b   = null === $end ? $len : self::clampIndex( $end, $len );
+		$ascii = self::ascii( $s );
+		$u     = $ascii ? $s : self::units( $s );
+		$len   = $ascii ? strlen( $s ) : intdiv( strlen( $u ), 2 );
+		$a     = self::clampIndex( $start, $len );
+		$b     = null === $end ? $len : self::clampIndex( $end, $len );
+		if ( $ascii ) {
+			return substr( $s, min( $a, $b ), abs( $b - $a ) );
+		}
 
 		return self::unitSlice( $u, min( $a, $b ), max( $a, $b ) );
 	}
@@ -1021,7 +1030,7 @@ final class Js {
 
 	/** `String.prototype.length`: UTF-16 code units (astral characters count twice). */
 	public static function length( string $s ): int {
-		return intdiv( strlen( self::units( $s ) ), 2 );
+		return self::ascii( $s ) ? strlen( $s ) : intdiv( strlen( self::units( $s ) ), 2 );
 	}
 
 	/** Map a positive UTF-16 position to bytes, reporting positions inside a surrogate pair. */
@@ -1029,7 +1038,7 @@ final class Js {
 		if ( $index > strlen( $s ) ) {
 			return null;
 		}
-		if ( ! preg_match( '/[\x80-\xff]/', $s ) ) {
+		if ( self::ascii( $s ) ) {
 			return (int) $index;
 		}
 		$units = self::units( $s );
@@ -1047,16 +1056,17 @@ final class Js {
 	/** `s.at(i)` and `s[i]`: one code unit, relative indexes allowed. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function strAt( string $s, mixed $i = 0 ): string|JsUndefined {
-		$i   = self::toNumber( $i );
-		$u   = self::units( $s );
-		$len = intdiv( strlen( $u ), 2 );
-		$i   = self::toInteger( $i );
-		$i   = $i < 0 ? $len + $i : $i;
+		$i     = self::toNumber( $i );
+		$ascii = self::ascii( $s );
+		$u     = $ascii ? $s : self::units( $s );
+		$len   = $ascii ? strlen( $s ) : intdiv( strlen( $u ), 2 );
+		$i     = self::toInteger( $i );
+		$i     = $i < 0 ? $len + $i : $i;
 		if ( $i < 0 || $i >= $len ) {
 			return JsUndefined::Value;
 		}
 
-		return self::unitSlice( $u, (int) $i, (int) $i + 1 );
+		return $ascii ? $s[ (int) $i ] : self::unitSlice( $u, (int) $i, (int) $i + 1 );
 	}
 
 	/** Numeric bracket access names a property, so only nonnegative integer indexes exist. */
@@ -1380,6 +1390,9 @@ final class Js {
 	/** JavaScript string ordering compares UTF-16 code units. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function stringCompare( string $a, string $b ): int {
+		if ( self::ascii( $a ) && self::ascii( $b ) ) {
+			return strcmp( $a, $b ) <=> 0;
+		}
 		return strcmp( mb_convert_encoding( $a, 'UTF-16BE', 'UTF-8' ), mb_convert_encoding( $b, 'UTF-16BE', 'UTF-8' ) ) <=> 0;
 	}
 
@@ -2251,7 +2264,7 @@ final class Js {
 		return $object;
 	}
 
-	/** Structural equality that tells `{}` from `[]` (two separately decoded `{}` handles are equal). */
+	/** An object literal from its spread parts, later parts' keys winning. */
 	public static function obj( array ...$parts ): JsObject {
 		$out = new JsObject();
 		foreach ( $parts as $part ) {
@@ -2529,6 +2542,7 @@ final class Js {
 		}
 	}
 
+	/** Structural equality that tells `{}` from `[]` (two separately decoded `{}` handles are equal). */
 	public static function sameJson( mixed $a, mixed $b ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::sameGraph( $a, $b, array() );
 	}
@@ -2780,12 +2794,6 @@ final class Js {
 		}
 	}
 
-	/**
-	 * Epoch ms. `SP_NOW` (ISO string or epoch ms) pins the clock for time-travel tests (§9.1);
-	 * it is read on every call so an in-process test can move it. With `SP_NOW_STEP` (ms) set too,
-	 * every read advances the pinned clock by that step: a test-only seam that makes "two reads see two
-	 * instants" deterministic. Inside atInstant() it is that one instant.
-	 */
 	/** Typed `new Map(entries?)`: entries are [key, value] arrays already checked by the compiler. */
 	public static function newMap( mixed $entries = JsUndefined::Value ): JsMap { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return self::dynamicConstruct( 'Map', new JsArray( JsUndefined::Value === $entries ? array() : array( $entries ) ) );
@@ -2834,6 +2842,12 @@ final class Js {
 		return $out;
 	}
 
+	/**
+	 * Epoch ms. `SP_NOW` (ISO string or epoch ms) pins the clock for time-travel tests (§9.1);
+	 * it is read on every call so an in-process test can move it. With `SP_NOW_STEP` (ms) set too,
+	 * every read advances the pinned clock by that step: a test-only seam that makes "two reads see two
+	 * instants" deterministic. Inside atInstant() it is that one instant.
+	 */
 	public static function now(): int {
 		if ( null !== self::$instant ) {
 			return self::$instant;
@@ -2890,10 +2904,6 @@ final class Js {
 		return self::str( $v );
 	}
 
-	private static function timeClip( float $t ): int|float { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		return JsDate::time_clip( $t );
-	}
-
 	/** @return array{int, int, int} */
 	private static function civilFromDays( int $z ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$z  += 719468;
@@ -2915,7 +2925,7 @@ final class Js {
 
 	/** Date.prototype.toISOString */
 	public static function iso( int|float $ms ): string {
-		$t = self::timeClip( (float) $ms );
+		$t = JsDate::time_clip( (float) $ms );
 		if ( is_float( $t ) ) {
 			throw new JsError( 'Invalid time value', 'RangeError' );
 		}

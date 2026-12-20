@@ -41,8 +41,7 @@ final class Setup {
 			return;
 		}
 		try {
-			$wanted    = array_filter( Requirements::checks(), static fn ( array $c ): bool => $c['plugin'] && ! $c['ok'] && ! $c['optional'] );
-			$installed = Requirements::install( array_intersect_key( Requirements::pinned(), array_flip( array_column( $wanted, 'id' ) ) ), $network );
+			$installed = Requirements::installMissing( array(), $network );
 			$notice    = array(
 				'type' => 'success',
 				'text' => array() === $installed ? '' : 'SpacePress installed and activated the plugins it needs: ' . implode( ', ', $installed ) . '.',
@@ -67,13 +66,12 @@ final class Setup {
 			'text' => '',
 		);
 		try {
-			if ( Site::closed() !== null ) {
-				throw new \RuntimeException( Site::closed() );
+			$closed = Site::closed();
+			if ( null !== $closed ) {
+				throw new \RuntimeException( $closed );
 			}
 			if ( isset( $_POST['install'] ) ) {
-				$also           = array_map( 'sanitize_key', (array) wp_unslash( $_POST['also'] ?? array() ) );
-				$wanted         = array_filter( Requirements::checks(), static fn ( array $c ): bool => $c['plugin'] && ! $c['ok'] && ( ! $c['optional'] || in_array( $c['id'], $also, true ) ) );
-				$installed      = Requirements::install( array_intersect_key( Requirements::pinned(), array_flip( array_column( $wanted, 'id' ) ) ) );
+				$installed      = Requirements::installMissing( array_map( 'sanitize_key', (array) wp_unslash( $_POST['also'] ?? array() ) ) );
 				$notice['text'] = array() === $installed ? 'Everything SpacePress needs is already installed.' : 'Installed and activated: ' . implode( ', ', $installed ) . '.';
 			} elseif ( isset( $_POST['live'] ) ) {
 				$build = sanitize_key( (string) wp_unslash( $_POST['live'] ) );
@@ -98,13 +96,13 @@ final class Setup {
 		$notice = get_transient( 'sp_setup_notice_' . get_current_user_id() );
 		delete_transient( 'sp_setup_notice_' . get_current_user_id() );
 		$checks   = Requirements::checks();
-		$ready    = Requirements::ready();
+		$ready    = Requirements::ready( $checks );
 		$closed   = Site::closed();
 		$live     = Site::live();
 		$manifest = null;
 		$broken   = Mount::error();
 		try {
-			$manifest = null === $live ? null : Site::manifest( $live );
+			$manifest = Site::liveManifest();
 		} catch ( \Throwable $error ) {
 			$broken ??= $error->getMessage();
 		}
@@ -146,10 +144,11 @@ final class Setup {
 					printf( '<p><label><input type="checkbox" name="also[]" value="%s"> Also install %s (needed only by an app with more than one language)</label></p>', esc_attr( $check['id'] ), esc_html( $check['label'] ) );
 				}
 			}
-			if ( array_filter( $missing, static fn ( array $c ): bool => ! $c['optional'] ) !== array() ) {
+			$required = array_filter( $missing, static fn ( array $c ): bool => ! $c['optional'] ) !== array();
+			if ( $required ) {
 				echo '<p>Each plugin is downloaded from wordpress.org at the version above and installed only if its checksum is the one SpacePress pins.</p>';
 			}
-			submit_button( array_filter( $missing, static fn ( array $c ): bool => ! $c['optional'] ) !== array() ? 'Install what is missing' : 'Install the selected plugin', 'primary', 'install', false );
+			submit_button( $required ? 'Install what is missing' : 'Install the selected plugin', 'primary', 'install', false );
 			echo '</form>';
 		}
 
@@ -172,7 +171,7 @@ spacepress push</pre>',
 				$user  = get_userdata( (int) ( $entry['user'] ?? 0 ) );
 				$build = (string) ( $entry['build'] ?? '' );
 				echo '<tr>';
-				printf( '<td>%s</td><td><code>%s</code></td><td>%s</td><td>%s</td><td>', esc_html( str_replace( array( 'T', '+00:00' ), array( ' ', '' ), (string) ( $entry['at'] ?? '' ) ) ), esc_html( substr( $build, 0, 12 ) ), esc_html( $user ? $user->user_login : '-' ), esc_html( ( $entry['kind'] ?? '' ) === 'rollback' ? 'Made live again' : 'Deployed' ) );
+				printf( '<td>%s</td><td><code>%s</code></td><td>%s</td><td>%s</td><td>', esc_html( str_replace( array( 'T', '+00:00' ), array( ' ', '' ), (string) ( $entry['at'] ?? '' ) ) ), esc_html( substr( $build, 0, 12 ) ), esc_html( $user ? $user->user_login : '-' ), esc_html( Deployments::how( $entry ) ) );
 				if ( $build === $live ) {
 					echo '<strong>Live</strong>';
 				} elseif ( null === $closed && Site::ready( $build ) ) {

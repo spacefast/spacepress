@@ -16,7 +16,12 @@ final class RoutePlan {
 			&& ( $_SERVER['HTTP_AUTHORIZATION'] ?? '' ) === '' && ( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '' ) === ''
 			&& ! isset( $_SERVER['PHP_AUTH_USER'] )
 			&& ! isset( $_COOKIE['pll_language'] ) && ! Cache::viewerCookie()
-			&& (int) get_option( 'blog_public', 1 ) >= 0 && ! get_option( 'wpcom_public_coming_soon' ) && ! get_option( 'wpcom_coming_soon' );
+			&& self::sitePublic();
+	}
+
+	/** Whether the site shows itself to the public: not private, and not "coming soon". */
+	public static function sitePublic(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Shared PHP method name.
+		return (int) get_option( 'blog_public', 1 ) >= 0 && ! get_option( 'wpcom_public_coming_soon' ) && ! get_option( 'wpcom_coming_soon' );
 	}
 
 	public static function requestAllowsSharing( Plugin $plugin ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.

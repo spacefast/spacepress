@@ -34,9 +34,7 @@ final class JsAsyncGenerator {
 		}
 		$promise       = new JsPromise();
 		$this->queue[] = array( $method, array_key_exists( 0, $args ) ? $args[0] : JsUndefined::Value, $promise );
-		if ( self::EXECUTING !== $this->state && self::AWAITING_RETURN !== $this->state ) {
-			$this->drain();
-		}
+		$this->drain();
 		return $promise;
 	}
 
@@ -51,18 +49,8 @@ final class JsAsyncGenerator {
 				if ( 'return' === $kind ) {
 					$this->state = self::AWAITING_RETURN;
 					JsPromise::from( $value )->then(
-						function ( $result ): JsUndefined {
-							$this->state = self::COMPLETED;
-							$this->complete( JsGenerator::result( $result, true ), false );
-							$this->drain();
-							return JsUndefined::Value;
-						},
-						function ( $reason ): JsUndefined {
-							$this->state = self::COMPLETED;
-							$this->complete( $reason, true );
-							$this->drain();
-							return JsUndefined::Value;
-						},
+						fn ( $result ): JsUndefined => $this->finish( JsGenerator::result( $result, true ), false ),
+						fn ( $reason ): JsUndefined => $this->finish( $reason, true ),
 						false
 					);
 					return;
@@ -73,6 +61,14 @@ final class JsAsyncGenerator {
 			$this->state = self::EXECUTING;
 			JsJobs::async( fn () => $this->resume( $kind, $value ) );
 		}
+	}
+
+	/** The body is done: settle the head request with $value, then serve the queued ones. */
+	private function finish( mixed $value, bool $rejected ): JsUndefined {
+		$this->state = self::COMPLETED;
+		$this->complete( $value, $rejected );
+		$this->drain();
+		return JsUndefined::Value;
 	}
 
 	private function complete( mixed $value, bool $rejected ): void {
@@ -102,15 +98,9 @@ final class JsAsyncGenerator {
 				$this->generator->throw( $signal );
 			}
 		} catch ( JsGeneratorReturn $returned ) {
-			$this->state = self::COMPLETED;
-			$this->complete( JsGenerator::result( $returned->value, true ), false );
-			$this->drain();
-			return JsUndefined::Value;
+			return $this->finish( JsGenerator::result( $returned->value, true ), false );
 		} catch ( JsError $error ) {
-			$this->state = self::COMPLETED;
-			$this->complete( Js::thrownValue( $error ), true );
-			$this->drain();
-			return JsUndefined::Value;
+			return $this->finish( Js::thrownValue( $error ), true );
 		}
 		if ( $this->generator->valid() ) {
 			$this->state = self::YIELD;
@@ -118,13 +108,11 @@ final class JsAsyncGenerator {
 		} else {
 			// Still executing while the return value is awaited, so no other request completes first.
 			try {
-				$result      = JsJobs::await( $this->generator->getReturn() );
-				$this->state = self::COMPLETED;
-				$this->complete( JsGenerator::result( $result, true ), false );
+				$result = JsJobs::await( $this->generator->getReturn() );
 			} catch ( JsError $error ) {
-				$this->state = self::COMPLETED;
-				$this->complete( Js::thrownValue( $error ), true );
+				return $this->finish( Js::thrownValue( $error ), true );
 			}
+			return $this->finish( JsGenerator::result( $result, true ), false );
 		}
 		$this->drain();
 		return JsUndefined::Value;

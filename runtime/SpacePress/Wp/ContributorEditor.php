@@ -62,9 +62,7 @@ final class ContributorEditor {
 		}
 		$post = get_post( (int) $comment->comment_post_ID );
 		if ( $post instanceof \WP_Post && self::allowed( $post ) ) {
-			$data = $response->get_data();
-			unset( $data['author_email'], $data['author_ip'], $data['author_user_agent'] );
-			$response->set_data( $data );
+			$response->set_data( array_diff_key( $response->get_data(), AgentScope::COMMENT_PRIVATE ) );
 		}
 
 		return $response;

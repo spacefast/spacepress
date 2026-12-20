@@ -27,15 +27,24 @@ final class JsBigInt implements \Stringable {
 
 	/** `BigInt(value)` (ECMAScript 21.2.1.1): numbers must be integral, strings parse, objects use their primitive. */
 	public static function of( mixed $value ): self {
-		$value = Js::primitive( $value, 'number' );
+		return self::to_bigint( Js::primitive( $value, 'number' ), true );
+	}
+
+	/** A primitive as a BigInt: ToBigInt, plus integral numbers when $numbers (the `BigInt()` call). */
+	private static function to_bigint( mixed $value, bool $numbers ): self {
 		return match ( true ) {
 			$value instanceof self => $value,
 			is_bool( $value ) => self::fromInt( (int) $value ),
 			// A PHP int is a JS number: past ±2^53 it is the nearest double first, as JS sees it.
-			is_int( $value ), is_float( $value ) => self::fromNumber( Js::n( $value ) ),
+			$numbers && ( is_int( $value ) || is_float( $value ) ) => self::fromNumber( Js::n( $value ) ),
 			is_string( $value ) => self::parse( $value ) ?? throw new JsError( 'Cannot convert ' . $value . ' to a BigInt', 'SyntaxError' ),
 			default => throw new JsError( 'Cannot convert ' . Js::str( $value ) . ' to a BigInt', 'TypeError' ),
 		};
+	}
+
+	/** 2 to the power $bits. */
+	private static function pow2( int|self $bits ): self {
+		return self::fromInt( 2 )->pow( is_int( $bits ) ? self::fromInt( $bits ) : $bits );
 	}
 
 	/** `BigInt.asIntN(bits, value)` / `BigInt.asUintN(bits, value)`: bits through ToIndex, value must be a BigInt. */
@@ -43,13 +52,7 @@ final class JsBigInt implements \Stringable {
 		$n = Js::toInteger( Js::toNumber( $bits ) );
 		if ( $n < 0 || $n > 9007199254740991 ) {
 			throw new JsError( 'Invalid value: not (convertible to) a safe integer', 'RangeError' ); }
-		$value = Js::primitive( $value, 'number' );
-		if ( ! $value instanceof self ) {
-			if ( is_bool( $value ) ) {
-				$value = self::fromInt( (int) $value ); } elseif ( is_string( $value ) ) {
-				$value = self::parse( $value ) ?? throw new JsError( 'Cannot convert ' . $value . ' to a BigInt', 'SyntaxError' ); } else {
-					throw new JsError( 'Cannot convert ' . Js::str( $value ) . ' to a BigInt', 'TypeError' ); }
-		}
+		$value = self::to_bigint( Js::primitive( $value, 'number' ), false );
 		if ( $n > 1_000_000 ) {
 			throw new JsError( 'Maximum BigInt size exceeded', 'RangeError' ); }
 		return $value->asN( (int) $n, $signed );
@@ -136,7 +139,7 @@ final class JsBigInt implements \Stringable {
 		// Exact: a double's integer part is its mantissa times a power of two.
 		$exponent = (int) floor( log( abs( $n ), 2 ) ) - 52;
 		$mantissa = (int) round( abs( $n ) / ( 2 ** $exponent ) );
-		$value    = self::fromInt( $mantissa )->mul( self::fromInt( 2 )->pow( self::fromInt( $exponent ) ) );
+		$value    = self::fromInt( $mantissa )->mul( self::pow2( $exponent ) );
 		return $n < 0 ? $value->neg() : $value;
 	}
 
@@ -360,7 +363,7 @@ final class JsBigInt implements \Stringable {
 
 	/** The low `$bits` bits of the two's-complement value, as a non-negative BigInt. */
 	private function mod_pow2( int $bits ): self {
-		$modulus = self::fromInt( 2 )->pow( self::fromInt( $bits ) );
+		$modulus = self::pow2( $bits );
 		[, $r]   = $this->divRem( $modulus );
 		return $r->negative ? $r->add( $modulus ) : $r;
 	}
@@ -384,7 +387,7 @@ final class JsBigInt implements \Stringable {
 		$byte     = self::fromInt( 256 );
 		for ( $i = count( $bytes ) - 1; $i >= 0; $i-- ) {
 			$value = $value->mul( $byte )->add( self::fromInt( $bytes[ $i ] ) ); }
-		return $negative ? $value->sub( self::fromInt( 2 )->pow( self::fromInt( count( $bytes ) * 8 ) ) ) : $value;
+		return $negative ? $value->sub( self::pow2( count( $bytes ) * 8 ) ) : $value;
 	}
 
 	private function byteWidth(): int {
@@ -417,7 +420,7 @@ final class JsBigInt implements \Stringable {
 				throw new JsError( 'Maximum BigInt size exceeded', 'RangeError' ); }
 			return $left || ! $this->negative ? self::first() : self::fromInt( -1 );
 		}
-		$factor = self::fromInt( 2 )->pow( $count );
+		$factor = self::pow2( $count );
 		if ( $left ) {
 			return $this->mul( $factor ); }
 		[$q, $r] = $this->divRem( $factor );
@@ -429,8 +432,8 @@ final class JsBigInt implements \Stringable {
 		if ( 0 === $bits ) {
 			return self::first(); }
 		$value = $this->mod_pow2( $bits );
-		if ( $signed && $value->compare( self::fromInt( 2 )->pow( self::fromInt( $bits - 1 ) ) ) >= 0 ) {
-			return $value->sub( self::fromInt( 2 )->pow( self::fromInt( $bits ) ) );
+		if ( $signed && $value->compare( self::pow2( $bits - 1 ) ) >= 0 ) {
+			return $value->sub( self::pow2( $bits ) );
 		}
 		return $value;
 	}

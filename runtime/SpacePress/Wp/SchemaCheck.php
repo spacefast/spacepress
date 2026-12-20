@@ -105,11 +105,11 @@ final class SchemaCheck {
 		$refusals = array();
 		foreach ( $pending as $id => $statements ) {
 			foreach ( $statements as $statement ) {
-				if ( ! str_starts_with( $statement, self::MARK ) ) {
+				$check = self::parse( $statement );
+				if ( null === $check ) {
 					$this->follow( $statement );
 					continue;
 				}
-				$check          = json_decode( substr( explode( "\n", $statement, 2 )[0], strlen( self::MARK ) ), true, flags: JSON_THROW_ON_ERROR );
 				$check['table'] = str_replace( '{prefix}', $this->db->prefix(), (string) $check['table'] );
 				$refusal        = match ( $check['check'] ) {
 					'drop' => $this->drop( $check ),
@@ -125,7 +125,7 @@ final class SchemaCheck {
 				if ( 'rename' === $check['check'] ) {
 					$this->renamed( $check );
 				}
-				$this->follow( explode( "\n", $statement, 2 )[1] ?? '' );
+				$this->follow( self::sql( $statement ) );
 			}
 		}
 		if ( array() !== $refusals ) {
@@ -394,35 +394,29 @@ final class SchemaCheck {
 		try {
 			$n = $this->db->run( $sql )[0]['n'] ?? null;
 		} catch ( DbError $e ) {
-			throw new SchemaRefused(
-				array(
-					array(
-						'code'    => 'check_failed',
-						'name'    => (string) ( $check['name'] ?? $table ),
-						'table'   => $table,
-						'rows'    => 0,
-						'message' => "Couldn't count the rows {$check['name']} would change: " . $e->getMessage(),
-						'fix'     => 'Nothing was changed. Report this with the message; the values in that column need a look before the change can run.',
-					),
-				)
-			);
+			throw self::check_failed( $check, $table, $e->getMessage(), 'Nothing was changed. Report this with the message; the values in that column need a look before the change can run.' );
 		}
 		if ( ! is_numeric( $n ) ) {
-			throw new SchemaRefused(
-				array(
-					array(
-						'code'    => 'check_failed',
-						'name'    => (string) ( $check['name'] ?? $table ),
-						'table'   => $table,
-						'rows'    => 0,
-						'message' => "Couldn't count the rows {$check['name']} would change: the count returned no row.",
-						'fix'     => 'Nothing was changed. Report this; the change can\'t run until it can be measured.',
-					),
-				)
-			);
+			throw self::check_failed( $check, $table, 'the count returned no row.', 'Nothing was changed. Report this; the change can\'t run until it can be measured.' );
 		}
 
 		return (int) $n;
+	}
+
+	/** A count that couldn't be taken: refused, never read as zero. */
+	private static function check_failed( array $check, string $table, string $reason, string $fix ): SchemaRefused {
+		return new SchemaRefused(
+			array(
+				array(
+					'code'    => 'check_failed',
+					'name'    => (string) ( $check['name'] ?? $table ),
+					'table'   => $table,
+					'rows'    => 0,
+					'message' => "Couldn't count the rows {$check['name']} would change: $reason",
+					'fix'     => $fix,
+				),
+			)
+		);
 	}
 
 	/** @var array<string, array<string, true>> table => columns pending statements add */

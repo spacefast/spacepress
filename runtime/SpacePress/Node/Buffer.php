@@ -59,7 +59,12 @@ final class Buffer {
 	);
 
 	/** Uint8Array methods whose result is a new view: on a Buffer they return a Buffer, as in Node. */
-	private const VIEWS = array( 'subarray', 'slice', 'map', 'filter' );
+	private const VIEWS = array(
+		'subarray' => true,
+		'slice'    => true,
+		'map'      => true,
+		'filter'   => true,
+	);
 
 	private const OWN = array( 'toString', 'equals', 'compare', 'write', 'copy', 'fill', 'indexOf', 'lastIndexOf', 'includes', 'toJSON', 'toLocaleString', 'swap16', 'swap32', 'swap64', 'readFloatLE', 'readFloatBE', 'writeFloatLE', 'writeFloatBE', 'readDoubleLE', 'readDoubleBE', 'writeDoubleLE', 'writeDoubleBE', 'readBigUInt64BE', 'readBigUInt64LE', 'readBigUint64BE', 'readBigUint64LE', 'readBigInt64BE', 'readBigInt64LE' );
 
@@ -186,7 +191,7 @@ final class Buffer {
 			'utf8' => JsText::decode( $bytes, false, true ),
 			'hex' => bin2hex( $bytes ),
 			'base64' => base64_encode( $bytes ),
-			'base64url' => rtrim( strtr( base64_encode( $bytes ), '+/', '-_' ), '=' ),
+			'base64url' => \SpacePress\Base64Url::encode( $bytes ),
 			'latin1' => (string) mb_convert_encoding( $bytes, 'UTF-8', 'ISO-8859-1' ),
 			'ascii' => (string) mb_convert_encoding( $bytes & str_repeat( "\x7F", strlen( $bytes ) ), 'UTF-8', 'ISO-8859-1' ),
 			'utf16le' => self::from_utf16( 0 === strlen( $bytes ) % 2 ? $bytes : substr( $bytes, 0, -1 ) ),
@@ -412,12 +417,15 @@ final class Buffer {
 
 	/** Methods a Buffer has beyond Uint8Array's (and the ones it overrides). */
 	public static function has( string $name ): bool {
-		return in_array( $name, self::OWN, true ) || in_array( $name, self::VIEWS, true ) || self::int( $name ) !== null;
+		static $own = null;
+		$own      ??= array_flip( self::OWN );
+
+		return isset( $own[ $name ] ) || isset( self::VIEWS[ $name ] ) || self::int( $name ) !== null;
 	}
 
 	public static function call( JsTypedArray $buffer, string $name, array $a ): mixed {
 		$arg = static fn ( int $i ): mixed => array_key_exists( $i, $a ) ? $a[ $i ] : JsUndefined::Value;
-		if ( in_array( $name, self::VIEWS, true ) ) {
+		if ( isset( self::VIEWS[ $name ] ) ) {
 			// `buf.slice` is a view in Node, like subarray.
 			return self::flag( $buffer->call( 'slice' === $name ? 'subarray' : $name, $a ) );
 		}
@@ -486,6 +494,10 @@ final class Buffer {
 
 	/** `[bytes, signed, big-endian, write]` for readUInt16LE, writeInt32BE, readUint8, ...; else null. */
 	private static function int( string $name ): ?array {
+		// Every Buffer member access asks: names that can't be one skip the pattern.
+		if ( ! str_starts_with( $name, 'read' ) && ! str_starts_with( $name, 'write' ) ) {
+			return null;
+		}
 		if ( ! preg_match( '/^(read|write)(U[Ii]nt|Int)(8|16|32)(LE|BE)?$/D', $name, $m ) ) {
 			return null;
 		}
@@ -883,15 +895,9 @@ final class Buffer {
 
 	/** Hex pairs up to the first invalid one, as Node decodes them. */
 	private static function from_hex( string $text ): string {
-		$out = '';
-		for ( $i = 0; $i + 1 < strlen( $text ); $i += 2 ) {
-			$pair = substr( $text, $i, 2 );
-			if ( ! ctype_xdigit( $pair ) ) {
-				break;
-			}
-			$out .= chr( (int) hexdec( $pair ) );
-		}
-		return $out;
+		// Whole pairs up to the first one that isn't hex, as Node decodes.
+		preg_match( '/\A(?:[0-9a-fA-F]{2})*/', $text, $m );
+		return (string) hex2bin( $m[0] );
 	}
 
 	/**

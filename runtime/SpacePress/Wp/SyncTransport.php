@@ -35,6 +35,7 @@ final class SyncTransport {
 	public const DEFAULT_SSE_MAX_SECONDS = 25;
 	public const MAX_SSE_SECONDS         = 55;
 	public const DEFAULT_SSE_INTERVAL_MS = 250;
+	private const TOPIC_NAME             = '/^[a-zA-Z0-9_:-]{1,128}$/';
 
 	/** Whether Server-Sent Events (`/_events`) are enabled for this host. */
 	public static function sse_enabled(): bool {
@@ -74,7 +75,7 @@ final class SyncTransport {
 				$name = $item;
 				$rev  = 0;
 			}
-			if ( '' === $name || preg_match( '/^[a-zA-Z0-9_:-]{1,128}$/', $name ) !== 1 ) {
+			if ( '' === $name || preg_match( self::TOPIC_NAME, $name ) !== 1 ) {
 				throw HttpError::invalidInput( "Invalid topic name '$item'", '/topics' );
 			}
 			$topics[ $name ] = $rev;
@@ -149,7 +150,7 @@ final class SyncTransport {
 				$topic_keys[] = 'wp:comments';
 				continue;
 			}
-			$collection = LiveModule::collection_for_key( $db, $topic );
+			$collection = LiveModule::collection( $db, $topic );
 			if ( null === $collection ) {
 				throw new HttpError( 404, 'not_found', "Unknown topic '$topic'", '/topics' );
 			}
@@ -158,7 +159,7 @@ final class SyncTransport {
 				throw new HttpError( 405, 'method_not_allowed', "Subscriptions are disabled for '$topic'", '/topics' );
 			}
 			// Throws 401/403 when the viewer is denied read access to the collection.
-			$scope = LiveModule::scope_for_viewer( $db, $viewer, $collection );
+			$scope = LiveModule::scope( $db, $viewer, $collection );
 			if ( null === $scope ) {
 				$uncached[] = $topic;
 				continue;
@@ -211,7 +212,7 @@ final class SyncTransport {
 				continue;
 			}
 			try {
-				$allowed_scope = LiveModule::scope_for_viewer( $db, $viewer, $collection );
+				$allowed_scope = LiveModule::scope( $db, $viewer, $collection );
 			} catch ( HttpError | \SpacePress\JsError | \LogicException ) {
 				continue;
 			}
@@ -238,7 +239,7 @@ final class SyncTransport {
 	 */
 	public static function serve_sync( Plugin $plugin, string $method, array $query, string $body ): array {
 		App::allow( $method, array( 'GET', 'HEAD', 'POST' ) );
-		$viewer  = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+		$viewer  = CoreAccess::requireViewer();
 		$db      = $plugin->app()->db;
 		$queries = null;
 
@@ -256,14 +257,7 @@ final class SyncTransport {
 			}
 			$wanted = self::topics_from_input( $input['topics'] ?? ( $query['topics'] ?? '' ) );
 			if ( isset( $input['queries'] ) ) {
-				$raw_queries = Seam::container( $input['queries'] );
-				if ( ! is_array( $raw_queries ) || ! array_is_list( $raw_queries ) ) {
-					throw HttpError::invalidInput( 'queries must be a list', '/queries' );
-				}
-				if ( count( $raw_queries ) > LiveModule::MAX_QUERIES ) {
-					throw HttpError::invalidInput( 'At most ' . LiveModule::MAX_QUERIES . ' queries per request', '/queries' );
-				}
-				$queries = $raw_queries;
+				$queries = self::queries( Seam::container( $input['queries'] ), 'queries must be a list' );
 			}
 		} else {
 			$wanted = self::parse_topics( is_string( $query['topics'] ?? null ) ? $query['topics'] : '' );
@@ -276,35 +270,19 @@ final class SyncTransport {
 				} catch ( \JsonException $e ) {
 					throw new HttpError( 400, 'invalid_json', 'queries parameter is not valid JSON: ' . $e->getMessage() );
 				}
-				if ( ! is_array( $decoded ) || ! array_is_list( $decoded ) ) {
-					throw HttpError::invalidInput( 'queries must be a JSON array', '/queries' );
-				}
-				if ( count( $decoded ) > LiveModule::MAX_QUERIES ) {
-					throw HttpError::invalidInput( 'At most ' . LiveModule::MAX_QUERIES . ' queries per request', '/queries' );
-				}
-				$queries = $decoded;
+				$queries = self::queries( $decoded, 'queries must be a JSON array' );
 			}
 		}
 
 		$snapshot  = self::viewer_revisions( $db, $viewer, array_keys( $wanted ) );
 		$revisions = $snapshot['revisions'];
 		$uncached  = $snapshot['uncached'];
-		$changed   = $uncached;
-		foreach ( $revisions as $topic => $current ) {
-			if ( ( $wanted[ $topic ] ?? -1 ) !== $current ) {
-				$changed[] = $topic;
-			}
-		}
-		sort( $changed );
+		$changed   = self::diff_revisions( $wanted, $revisions, $uncached );
 
 		$rev_header = self::format_revisions_header( $revisions );
 		$viewer_tag = (string) ( $viewer->user['id'] ?? 0 ) . ':' . (string) ( $viewer->user['role'] ?? '' );
 		$etag       = 'W/"sp-sync-' . substr( hash( 'sha256', $viewer_tag . '|' . $rev_header . '|' . implode( ',', $uncached ) ), 0, 16 ) . '"';
-		$headers    = array(
-			'Cache-Control' => 'private, no-store',
-			'Vary'          => 'Origin, Cookie, Authorization',
-			'ETag'          => $etag,
-		);
+		$headers    = Facade::PRIVATE + array( 'ETag' => $etag );
 		if ( '' !== $rev_header ) {
 			$headers[ self::HEADER_REVISIONS ] = $rev_header;
 		}
@@ -313,10 +291,8 @@ final class SyncTransport {
 		$if_none_match = isset( $_SERVER['HTTP_IF_NONE_MATCH'] ) && is_string( $_SERVER['HTTP_IF_NONE_MATCH'] )
 			? trim( $_SERVER['HTTP_IF_NONE_MATCH'] )
 			: '';
-		if ( ( 'GET' === $method || 'HEAD' === $method ) && null === $queries && array() === $changed && array() === $uncached ) {
-			return array( 304, $headers, '' );
-		}
-		if ( ( 'GET' === $method || 'HEAD' === $method ) && null === $queries && '' !== $if_none_match && $if_none_match === $etag && array() === $uncached ) {
+		if ( ( 'GET' === $method || 'HEAD' === $method ) && null === $queries && array() === $uncached
+			&& ( array() === $changed || ( '' !== $if_none_match && $if_none_match === $etag ) ) ) {
 			return array( 304, $headers, '' );
 		}
 
@@ -372,7 +348,7 @@ final class SyncTransport {
 		if ( ! self::sse_enabled() ) {
 			throw new HttpError( 501, 'sse_disabled', 'Server-Sent Events transport is not enabled on this host' );
 		}
-		$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+		$viewer = CoreAccess::requireViewer();
 		$db     = $plugin->app()->db;
 		$wanted = self::parse_topics( is_string( $query['topics'] ?? null ) ? $query['topics'] : '' );
 
@@ -434,18 +410,7 @@ final class SyncTransport {
 			$changed  = self::diff_revisions( $known, $snapshot['revisions'], $snapshot['uncached'] );
 			$event_id = self::format_revisions_header( $snapshot['revisions'] );
 			if ( array() !== $changed ) {
-				echo self::format_sse_event(
-					'invalidate',
-					array(
-						'revisions' => (object) $snapshot['revisions'],
-						'changed'   => $changed,
-						'uncached'  => $snapshot['uncached'],
-					),
-					'' !== $event_id ? $event_id : null
-				);
-				foreach ( $snapshot['revisions'] as $t => $v ) {
-					$known[ $t ] = $v;
-				}
+				echo self::invalidate_event( $snapshot, $changed, $known );
 			} else {
 				echo self::format_sse_event(
 					'ready',
@@ -477,19 +442,7 @@ final class SyncTransport {
 				}
 				$diff = self::diff_revisions( $known, $current['revisions'], array() );
 				if ( array() !== $diff ) {
-					$id = self::format_revisions_header( $current['revisions'] );
-					echo self::format_sse_event(
-						'invalidate',
-						array(
-							'revisions' => (object) $current['revisions'],
-							'changed'   => $diff,
-							'uncached'  => $current['uncached'],
-						),
-						'' !== $id ? $id : null
-					);
-					foreach ( $current['revisions'] as $t => $v ) {
-						$known[ $t ] = $v;
-					}
+					echo self::invalidate_event( $current, $diff, $known );
 					$last_keepalive = microtime( true );
 					self::flush_output();
 				} elseif ( microtime( true ) - $last_keepalive >= 10.0 ) {
@@ -521,7 +474,7 @@ final class SyncTransport {
 		$out = array();
 		foreach ( $raw as $name => $rev ) {
 			$name = (string) $name;
-			if ( preg_match( '/^[a-zA-Z0-9_:-]{1,128}$/', $name ) !== 1 ) {
+			if ( preg_match( self::TOPIC_NAME, $name ) !== 1 ) {
 				throw HttpError::invalidInput( "Invalid topic name '$name'", '/topics' );
 			}
 			if ( ! is_int( $rev ) || $rev < 0 ) {
@@ -551,6 +504,40 @@ final class SyncTransport {
 		sort( $changed );
 
 		return $changed;
+	}
+
+	/** The `queries` list of a sync request, refused unless it is a list of at most MAX_QUERIES. */
+	private static function queries( mixed $queries, string $not_list ): array {
+		if ( ! is_array( $queries ) || ! array_is_list( $queries ) ) {
+			throw HttpError::invalidInput( $not_list, '/queries' );
+		}
+		if ( count( $queries ) > LiveModule::MAX_QUERIES ) {
+			throw HttpError::invalidInput( 'At most ' . LiveModule::MAX_QUERIES . ' queries per request', '/queries' );
+		}
+
+		return $queries;
+	}
+
+	/**
+	 * The SSE `invalidate` event for a snapshot's $changed topics; $known takes the snapshot's revisions.
+	 *
+	 * @param array{revisions: array<string, int>, uncached: list<string>} $snapshot
+	 * @param list<string> $changed
+	 * @param array<string, int> $known
+	 */
+	private static function invalidate_event( array $snapshot, array $changed, array &$known ): string {
+		$id    = self::format_revisions_header( $snapshot['revisions'] );
+		$known = $snapshot['revisions'] + $known;
+
+		return self::format_sse_event(
+			'invalidate',
+			array(
+				'revisions' => (object) $snapshot['revisions'],
+				'changed'   => $changed,
+				'uncached'  => $snapshot['uncached'],
+			),
+			'' !== $id ? $id : null
+		);
 	}
 
 	private static function flush_output(): void {

@@ -987,6 +987,60 @@ eq(
 	array( array( 201, 201, 413, 413 ), 20 )
 );
 
+// 8. Revision restore enforces bucket and Space byte quotas under the quota lock.
+delete_option( 'sp_test_space_quota' );
+update_option( 'sp_test_bucket_quota_decks', '__none__' );
+$restore_bytes = "restore-quota-16"; // 16 bytes
+$restore_tmp   = stage_temp( $restore_bytes );
+$restore_row   = Files::commitStaged( 'decks', $restore_tmp, 'restore.txt', hash( 'sha256', $restore_bytes ), $projected, expected_size: strlen( $restore_bytes ) )->data;
+@unlink( $restore_tmp );
+$restore_id = (int) $restore_row['id'];
+Files::delete( 'decks', $restore_id, $projected );
+$restore_columns = array(
+	'doc' => array(
+		'type'   => 'file',
+		'bucket' => 'decks',
+	),
+);
+$used_retired_decks = Files::storage()->usedBytes( 'decks' );
+$used_retired_space = Files::storage()->usedBytes( null );
+
+// Tight bucket quota refuses restore and keeps the file retired.
+update_option( 'sp_test_bucket_quota_decks', (string) ( $used_retired_decks + strlen( $restore_bytes ) - 1 ) );
+problem(
+	'restore_references enforces bucket quota before un-retiring files',
+	static fn () => Files::restore_references( $restore_columns, array( 'doc' => $restore_id ), $projected ),
+	413,
+	'quota_exceeded',
+	'/size'
+);
+eq( 'rejected bucket-quota restore keeps file retired', Files::storage()->getMany( array( $restore_id ), true )[ $restore_id ]['retired'] ?? null, true );
+
+// Tight Space quota refuses restore even when bucket quota is unlimited.
+update_option( 'sp_test_bucket_quota_decks', '__none__' );
+update_option( 'sp_test_space_quota', (string) ( $used_retired_space + strlen( $restore_bytes ) - 1 ) );
+problem(
+	'restore_references enforces Space quota before un-retiring files',
+	static fn () => Files::restore_references( $restore_columns, array( 'doc' => $restore_id ), $projected ),
+	413,
+	'quota_exceeded',
+	'/size'
+);
+eq( 'rejected space-quota restore keeps file retired', Files::storage()->getMany( array( $restore_id ), true )[ $restore_id ]['retired'] ?? null, true );
+
+// Exact fitting bucket + Space quota allows restore and counts the file again.
+update_option( 'sp_test_bucket_quota_decks', (string) ( $used_retired_decks + strlen( $restore_bytes ) ) );
+update_option( 'sp_test_space_quota', (string) ( $used_retired_space + strlen( $restore_bytes ) ) );
+Files::restore_references( $restore_columns, array( 'doc' => $restore_id ), $projected );
+eq(
+	'restore_references un-retires file when bucket and Space quotas permit',
+	array(
+		Files::storage()->getMany( array( $restore_id ), true )[ $restore_id ]['retired'] ?? null,
+		Files::storage()->usedBytes( 'decks' ) - $used_retired_decks,
+	),
+	array( false, strlen( $restore_bytes ) )
+);
+
 delete_option( 'sp_test_space_quota' );
 delete_option( 'sp_test_bucket_quota_decks' );
 

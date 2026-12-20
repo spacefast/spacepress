@@ -562,8 +562,10 @@ final class Files {
 		}
 		$storage = self::storage();
 		$files   = $storage->getMany( array_column( $refs, 0 ), true );
-		$retired = array();
-		$checked = array();
+		$retired         = array();
+		$checked         = array();
+		$bytes_by_bucket = array();
+		$total_bytes     = 0;
 		foreach ( $refs as [$id, $bucket, $pointer] ) {
 			$file = $files[ $id ] ?? null;
 			if ( null === $file || $file['bucket'] !== $bucket ) {
@@ -574,16 +576,66 @@ final class Files {
 			}
 			if ( $file['retired'] ) {
 				self::require( self::bucket( $bucket ), $bucket, 'delete', $viewer, $file );
-				$retired[] = $id;
+				$retired[]                  = $id;
+				$size                       = (int) $file['size'];
+				$bytes_by_bucket[ $bucket ] = ( $bytes_by_bucket[ $bucket ] ?? 0 ) + $size;
+				$total_bytes               += $size;
 			}
 			if ( ! $storage->intact( $file ) ) {
 				throw new HttpError( 409, 'revision_file_missing', 'A file needed by this revision is missing or damaged', $pointer );
 			}
 			$checked[ $id ] = true;
 		}
-		foreach ( $retired as $id ) {
-			$storage->set_retired( $id, false );
+		if ( array() === $retired ) {
+			return;
 		}
+
+		$quotas_by_bucket = array();
+		$needs_quota      = false;
+		foreach ( array_keys( $bytes_by_bucket ) as $bucket_name ) {
+			$quotas                           = self::quotas( self::bucket( $bucket_name ), $bucket_name );
+			$quotas_by_bucket[ $bucket_name ] = $quotas;
+			if ( null !== $quotas['bucket'] || null !== $quotas['space'] ) {
+				$needs_quota = true;
+			}
+		}
+
+		$unretire = static function () use ( $storage, $retired ): void {
+			foreach ( $retired as $id ) {
+				$storage->set_retired( $id, false );
+			}
+		};
+		if ( ! $needs_quota ) {
+			$unretire();
+			return;
+		}
+
+		$indexed = self::indexed_storage( $storage );
+		$indexed->withQuotaLock(
+			static function () use ( $indexed, $bytes_by_bucket, $quotas_by_bucket, $total_bytes, $unretire ): void {
+				$space_used = null;
+				foreach ( $bytes_by_bucket as $bucket_name => $incoming_bytes ) {
+					$quotas       = $quotas_by_bucket[ $bucket_name ];
+					$bucket_quota = $quotas['bucket'];
+					if ( null !== $bucket_quota ) {
+						$used = $indexed->usedBytes( $bucket_name, true );
+						if ( $incoming_bytes > $bucket_quota || $used > ( $bucket_quota - $incoming_bytes ) ) {
+							throw new HttpError( 413, 'quota_exceeded', "Bucket $bucket_name quota of $bucket_quota bytes exceeded", '/size' );
+						}
+					}
+					$space_quota = $quotas['space'];
+					if ( null !== $space_quota ) {
+						if ( null === $space_used ) {
+							$space_used = $indexed->usedBytes( null, true );
+						}
+						if ( $total_bytes > $space_quota || $space_used > ( $space_quota - $total_bytes ) ) {
+							throw new HttpError( 413, 'quota_exceeded', "Space file quota of $space_quota bytes exceeded", '/size' );
+						}
+					}
+				}
+				$unretire();
+			}
+		);
 	}
 
 	private static function find( string $name, int $id ): array {

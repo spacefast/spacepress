@@ -331,7 +331,7 @@ final class KindUrls {
 	 */
 	private static function segments(): ?array {
 		$path = (string) wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH );
-		$home = MarkdownTwins::base();
+		$home = AppRouter::homePath();
 		if ( '' !== $home ) {
 			if ( $path !== $home && ! str_starts_with( $path, $home . '/' ) ) {
 				return null;

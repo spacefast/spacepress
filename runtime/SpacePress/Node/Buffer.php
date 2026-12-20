@@ -412,6 +412,7 @@ final class Buffer {
 
 	/** BigInt writers indexed by method name, with [big endian, signed]. */
 	private const BIG_WRITES = array(
+		'writeBigInt64BE'  => array( true, true ),
 		'writeBigInt64LE'  => array( false, true ),
 	);
 

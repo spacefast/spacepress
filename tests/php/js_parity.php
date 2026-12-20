@@ -1948,6 +1948,7 @@ foreach ( $big_view_methods as $method ) {
 }
 
 $big_buffer_methods = array(
+	'writeBigInt64BE',
 	'writeBigInt64LE',
 );
 foreach ( $big_buffer_methods as $method ) {

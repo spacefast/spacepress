@@ -105,9 +105,10 @@ export function Tracker() {
 
   // Explicit deps array checks Object.is shallow equality on [count] and ignores `other`.
   useEffect(() => {
-    setRuns(count + other);
+    const value = count + other;
+    setRuns(value);
     return () => {
-      console.log("cleanup", count);
+      console.log("cleanup", value);
     };
   }, [count]);
 
@@ -150,21 +151,26 @@ export function Tracker() {
         built.functions_php
     );
 
-    // Store JS checks shallow Object.is equality against [context.count] and tracks cleanup.
-    assert!(
-        island.source.contains("Object.is(v, prev.deps[i])"),
-        "store should compare deps with Object.is:\n{}",
-        island.source
+    let observed = run_store(
+        root,
+        &island.source,
+        r#"
+const log = [];
+console.log = (...parts) => log.push(parts.join(":"));
+const ctx = { count: 0, other: 0, set runs(value) { log.push("run:" + value); } };
+const unmount = registered.callbacks.__spCleanup();
+for (const count of [1, 1, NaN, NaN, 2]) {
+    ctx.other = Object.is(count, ctx.count) ? 10 : 0;
+    ctx.count = count;
+    registered.callbacks.effect2();
+}
+unmount();
+process.stdout.write(JSON.stringify(log));
+"#,
     );
-    assert!(
-        island.source.contains("const __spNext = [context.count];"),
-        "store should capture dependency array [context.count]:\n{}",
-        island.source
-    );
-    assert!(
-        island.source.contains("__spCleanup()"),
-        "store should emit __spCleanup for unmount cleanup:\n{}",
-        island.source
+    assert_eq!(
+        observed,
+        serde_json::json!(["run:1", "cleanup:1", "run:NaN", "cleanup:NaN", "run:2", "cleanup:2"])
     );
 }
 
@@ -1729,11 +1735,28 @@ echo json_encode([
     assert_eq!(observed["templates"], 0);
     assert_eq!(observed["badge"], "PRO");
     assert_eq!(observed["slot"], "Inner");
-    // Execute the compiled store module in Node against a minimal Interactivity store stub
-    // to verify only live derived getters exist and actions + derived state work end-to-end.
-    let store_path = tmp.path().join("store.mjs");
+    let js_observed = run_store(
+        tmp.path(),
+        &island.source,
+        r#"
+const ctx = { count: 3, step: 2, prefix: "Total: " };
+const stateKeys = Object.keys(registered.state);
+const before = registered.state.dynamicSummary;
+registered.actions.inc();
+const after = registered.state.dynamicSummary;
+console.log(JSON.stringify({ stateKeys, before, after, count: ctx.count }));
+"#,
+    );
+    assert_eq!(js_observed["stateKeys"], serde_json::json!(["dynamicSummary"]));
+    assert_eq!(js_observed["before"], "Total: 3");
+    assert_eq!(js_observed["after"], "Total: 5");
+    assert_eq!(js_observed["count"], 5);
+}
+
+// Execute the emitted callbacks with the WordPress Interactivity bindings supplied by the test.
+fn run_store(root: &Path, source: &str, scenario: &str) -> serde_json::Value {
+    let store_path = root.join("store.mjs");
     let stub = r#"
-let ctx = { count: 3, step: 2, prefix: "Total: " };
 let registered = null;
 const store = (_ns, def) => { registered = def; return def; };
 const getContext = () => ctx;
@@ -1742,15 +1765,12 @@ const getConfig = () => ({});
 const withScope = (fn) => fn;
 const withSyncEvent = (fn) => fn;
 "#;
-    let body = island
-        .source
+    let body = source
         .lines()
         .filter(|l| !l.trim_start().starts_with("import "))
         .collect::<Vec<_>>()
         .join("\n");
-    let harness = format!(
-        "{stub}\n{body}\nconst stateKeys = Object.keys(registered.state);\nconst before = registered.state.dynamicSummary;\nregistered.actions.inc();\nconst after = registered.state.dynamicSummary;\nconsole.log(JSON.stringify({{ stateKeys, before, after, count: ctx.count }}));\n"
-    );
+    let harness = format!("{stub}\n{body}\n{scenario}\n");
     std::fs::write(&store_path, harness).unwrap();
     let js_out = std::process::Command::new("node")
         .arg(&store_path)
@@ -1761,9 +1781,5 @@ const withSyncEvent = (fn) => fn;
         "node failed: {}",
         String::from_utf8_lossy(&js_out.stderr)
     );
-    let js_observed: serde_json::Value = serde_json::from_slice(&js_out.stdout).unwrap();
-    assert_eq!(js_observed["stateKeys"], serde_json::json!(["dynamicSummary"]));
-    assert_eq!(js_observed["before"], "Total: 3");
-    assert_eq!(js_observed["after"], "Total: 5");
-    assert_eq!(js_observed["count"], 5);
+    serde_json::from_slice(&js_out.stdout).unwrap()
 }

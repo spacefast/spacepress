@@ -4,7 +4,7 @@ declare(strict_types=1);
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
-$site = wpSite( 'editing', array( 'wpContent' => $argv[1] ) );
+$site = wpSite( 'editing', array( 'wpContent' => $argv[1], 'objectCache' => true ) );
 wp_set_current_user( 1 );
 \SpacePress\db()->insert(
 	'notes',

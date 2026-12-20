@@ -158,6 +158,13 @@ eq( 'The failed publication leaves history intact', array_keys( wp_get_post_revi
 eq( 'A stale copy cannot recover a failed publication', $content_only( $stale )->get_status(), 409 );
 eq( 'The public heading stays reverted after the failure', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Studio hours' );
 eq( 'The export stays reverted after the failure', (array) EditableTsx::changes()['records'][0]['overrides'], array( $heading => 'Studio hours' ) );
+// A database write that updates no row must fail even though the writer has a local copy.
+$miss   = static fn ( string $sql ) => str_starts_with( $sql, 'UPDATE' ) && str_contains( $sql, 'sp_journal_tsx_' ) ? $sql . ' AND 1=0' : $sql;
+add_filter( 'query', $miss );
+$failed = $content_only( $fresh );
+remove_filter( 'query', $miss );
+eq( 'A missed route update fails the save', $failed->get_data()['code'] ?? null, 'tsx_save_failed' );
+eq( 'The failed update leaves the document retryable', $read()['content']['raw'], $current['content']['raw'] );
 // A later failure must also roll back WordPress option caches and the request's rendered values.
 $interrupt_response = static function () use ( $route, $heading ): void {
 	eq( 'The response sees the edit in the transaction', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Weekend hours' );
@@ -205,29 +212,76 @@ $actions                    = static fn () => as_get_scheduled_actions(
 $original_actions           = $actions();
 $retry                      = parse_blocks( $restored['content']['raw'] )[0];
 $retry['attrs'][ $heading ] = 'Open on Mondays';
-$refuse_schedule            = static fn ( $pre, $at, $hook ) => ActionSchedulerQueue::HOOK === $hook ? 0 : $pre;
+// The cache fixture writes through immediately after save(). Pause the REST request
+// and render the public route in a different PHP process sharing only the site and cache.
+$site->startServer();
+$GLOBALS['wp_object_cache']->save();
+$visitor = static function ( string $label, string $expected ) use ( $site ): void {
+	$page = wpGet( $site->url() . '/studio/' );
+	preg_match( '#<h1>(.*?)</h1>#s', $page['body'], $match );
+	eq( $label, array( $page['status'], $match[1] ?? null ), array( 200, $expected ) );
+};
+$visitor( 'A visitor sees the last committed heading', 'Studio hours' );
+$refuse_schedule = static function ( $pre, $at, $hook ) use ( $visitor, $route, $heading ) {
+	if ( ActionSchedulerQueue::HOOK !== $hook ) {
+		return $pre;
+	}
+	eq( 'The writer sees the unsaved override', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Open on Mondays' );
+	$visitor( 'A warm cache hides the uncommitted heading before a refused enqueue', 'Studio hours' );
+	wp_cache_delete( 'alloptions', 'options' );
+	wp_load_alloptions();
+	$visitor( 'Rebuilding the cache during the transaction keeps the previous heading', 'Studio hours' );
+	eq( 'Sync in the writer still reads the pending override', (array) EditableTsx::changes()['records'][0]['overrides'], array( $heading => 'Open on Mondays' ) );
+
+	return 0;
+};
 add_filter( 'pre_as_schedule_single_action', $refuse_schedule, 10, 3 );
-$failed                     = $content_only( $retry );
+$failed = $content_only( $retry );
 remove_filter( 'pre_as_schedule_single_action', $refuse_schedule );
+$visitor( 'A visitor still sees the previous heading after rollback', 'Studio hours' );
 eq( 'A refused sync delivery fails the save', $failed->get_status(), 500 );
 eq( 'Scheduling failure keeps the same document and token', $read()['content']['raw'], $restored['content']['raw'] );
 eq( 'Scheduling failure leaves the live heading unchanged', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Studio hours' );
 eq( 'Scheduling failure leaves the export unchanged', (array) EditableTsx::changes()['records'][0]['overrides'], array( $heading => 'Studio hours' ) );
 eq( 'No job or delivery survived the failed save', array( $jobs(), $actions() ), array( array(), $original_actions ) );
-eq( 'The same edit remains retryable', $content_only( $retry )->get_status(), 200 );
+$during_save = static function ( $response ) use ( $visitor ) {
+	$visitor( 'A visitor sees the previous heading until commit', 'Studio hours' );
+	wp_cache_delete( 'alloptions', 'options' );
+	$visitor( 'A cold cache hides the uncommitted heading', 'Studio hours' );
+
+	return $response;
+};
+add_filter( 'rest_prepare_sp_tsx_page', $during_save, 20 );
+$result = $content_only( $retry );
+remove_filter( 'rest_prepare_sp_tsx_page', $during_save, 20 );
+eq( 'The same edit remains retryable', $result->get_status(), 200 );
+$visitor( 'The new heading becomes visible on commit', 'Open on Mondays' );
 $queued = $jobs();
 eq( 'The successful retry commits a dispatch job', count( $queued ), 1 );
 eq( 'A successful retry consumes its token', $content_only( $retry )->get_status(), 409 );
 
+$next                      = parse_blocks( $read()['content']['raw'] )[0];
+$next['attrs'][ $heading ] = 'Open on Tuesdays';
+// A failed response must keep the previous non-default override visible to other requests.
+$fail_response = static function () use ( $visitor ): void {
+	wp_cache_delete( 'alloptions', 'options' );
+	wp_load_alloptions();
+	$visitor( 'A cache refill retains the previously committed edit', 'Open on Mondays' );
+	throw new RuntimeException( 'Interrupted before commit' );
+};
+add_filter( 'rest_prepare_sp_tsx_page', $fail_response, 20 );
+$failed = $content_only( $next );
+remove_filter( 'rest_prepare_sp_tsx_page', $fail_response, 20 );
+eq( 'The interrupted response rolls back the second edit', $failed->get_status(), 500 );
+$visitor( 'The previous edit remains visible after rollback', 'Open on Mondays' );
+
 // A host cache purge runs after commit. Its failure must not make Gutenberg retry a saved edit.
-$purged                    = array();
-$fail_purge                = static function ( array $urls ) use ( &$purged, $site ): void {
+$purged     = array();
+$fail_purge = static function ( array $urls ) use ( &$purged, $site ): void {
 	$purged = $urls;
 	eq( 'The host purge runs after commit', $site->connection()->inTransaction(), false );
 	throw new RuntimeException( 'Host purge failed' );
 };
-$next                      = parse_blocks( $read()['content']['raw'] )[0];
-$next['attrs'][ $heading ] = 'Open on Tuesdays';
 add_action( 'sp_purge_urls', $fail_purge );
 $committed = $content_only( $next );
 remove_action( 'sp_purge_urls', $fail_purge );
@@ -235,6 +289,7 @@ eq( 'A failed purge does not fail a committed save', $committed->get_status(), 2
 check( 'The failed purge included the edited route', in_array( '/studio/', $purged, true ), $purged );
 check( 'The post-commit failure is logged', str_contains( $site->debugLog(), "TSX page $id committed but a callback failed" ) );
 eq( 'Gutenberg receives the committed revision', $committed->get_data()['_rev'] ?? null, $read()['_rev'] );
+$visitor( 'The next committed heading reaches the public page', 'Open on Tuesdays' );
 eq( 'The committed heading is live', EditableTsx::text( $route, $heading, 'Studio hours' ), 'Open on Tuesdays' );
 eq( 'The committed heading is exported', (array) EditableTsx::changes()['records'][0]['overrides'], array( $heading => 'Open on Tuesdays' ) );
 eq( 'The retry and subsequent edit share one dispatch job', $jobs(), $queued );

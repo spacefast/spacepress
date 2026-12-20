@@ -485,11 +485,9 @@ final class EditableTsx {
 		if ( $overrides === $entry['overrides'] ) {
 			return;
 		}
-		$this->store( $route, $id, $overrides );
+		$this->store( $route, $id, $overrides, $entry );
 		// The dispatch job and its Action Scheduler delivery must commit with the document.
 		GitDispatch::notify();
-		// Another request could have cached the previous committed options during the save.
-		$this->plugin->connection()->afterCommit( static fn () => wp_cache_delete( 'alloptions', 'options' ) );
 		// Purges collects URLs now and flushes them only after the transaction commits.
 		$url = home_url( $page['path'] );
 		Purges::announce( array( $url, trailingslashit( $url ) ) );
@@ -581,25 +579,73 @@ final class EditableTsx {
 		return isset( wp_load_alloptions()[ $key ] ) ? get_option( $key ) : array();
 	}
 
-	private function store( string $route, int $id, array $overrides ): void {
+	private function store( string $route, int $id, array $overrides, ?array $previous = null ): void {
 		unset( $this->values[ $route ] );
-		$key = $this->option( $route );
-		$db  = $this->plugin->connection();
-		$db->touchOption( $key );
-		$db->onRollback(
-			function () use ( $route ): void {
-				unset( $this->values[ $route ] );
-			}
-		);
+		$key   = $this->option( $route );
+		$db    = $this->plugin->connection();
 		$entry = array(
 			'post'       => $id,
 			'save'       => wp_generate_uuid4(),
 			'sourceHash' => $this->pages[ $route ]['sourceHash'],
 			'overrides'  => $overrides,
 		);
-		if ( ! update_option( $key, $entry, true ) || $this->entry( $route ) !== $entry ) {
+		$db->touchOption( $key );
+		$saved = null !== $previous && $db->inTransaction()
+			? $this->update_in_transaction( $route, $key, $previous, $entry )
+			: update_option( $key, $entry, true );
+		if ( ! $saved || $this->entry( $route ) !== $entry ) {
 			throw new HttpError( 500, 'tsx_save_failed', __( 'The page could not be saved. Try again.' ) );
 		}
+	}
+
+	/** update_option() would publish the pending override to other requests before commit. */
+	private function update_in_transaction( string $route, string $key, array $previous, array $entry ): bool {
+		$value = apply_filters( "pre_update_option_{$key}", sanitize_option( $key, $entry ), $previous, $key );
+		if ( apply_filters( 'pre_update_option', $value, $key, $previous ) !== $entry ) {
+			return false;
+		}
+		do_action( 'update_option', $key, $previous, $entry );
+		$db        = $this->plugin->connection();
+		$wpdb      = $db->wpdb();
+		$committed = wp_load_alloptions()[ $key ];
+		// Even a cold cache rebuilt on this connection must only contain the committed copy.
+		$mask   = static function ( array $options ) use ( $key, $committed ): array {
+			$options[ $key ] = $committed;
+
+			return $options;
+		};
+		$read   = static fn () => $entry;
+		$finish = function () use ( $key, $route, $mask, $read ): void {
+			remove_filter( 'pre_cache_alloptions', $mask, PHP_INT_MAX );
+			remove_filter( "option_{$key}", $read, PHP_INT_MIN );
+			unset( $this->values[ $route ] );
+		};
+		add_filter( 'pre_cache_alloptions', $mask, PHP_INT_MAX );
+		$db->onRollback( $finish );
+		$db->afterCommit(
+			static function () use ( $finish, $key ): void {
+				$finish();
+				wp_cache_delete( $key, 'options' );
+				wp_cache_delete( 'alloptions', 'options' );
+			}
+		);
+		$updated = $wpdb->update(
+			$wpdb->options,
+			array( 'option_value' => maybe_serialize( $entry ) ),
+			array(
+				'option_name'  => $key,
+				'option_value' => maybe_serialize( $previous ),
+			)
+		);
+		if ( 1 !== $updated ) {
+			return false;
+		}
+		// Only reads in this request, including the REST save response, see the pending revision.
+		add_filter( "option_{$key}", $read, PHP_INT_MIN );
+		do_action( "update_option_{$key}", $previous, $entry, $key );
+		do_action( 'updated_option', $key, $previous, $entry );
+
+		return true;
 	}
 
 	private static function label( string $path ): string {

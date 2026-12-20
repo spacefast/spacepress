@@ -69,6 +69,8 @@ After a rollback, older versions cannot edit, schedule or publish a suggestion. 
 
 ## Import an editable page
 
+Already have a SpacePress `page.tsx`? [Edit its copy directly](#edit-a-react-page) without an import. Use the importer to turn an existing site into rearrangeable blocks.
+
 Use Node.js 22 or later. Run the importer on trusted source. Choose a new directory for a complete site, or an unused route for an article in an existing project.
 
 Download the blocks archive from the [GitHub release](https://github.com/spacefast/spacepress/releases) that matches your CLI. Use the archive from that release even if an older release has the same filename. Save it in the directory where you will run the importer, then install it locally.
@@ -126,6 +128,31 @@ In local development, sign in from the bar on the public page and choose **Edit*
 
 The canvas shows the compiled site layout and page styles where available. Navigation, footers and other layout elements provide context and stay outside the saved blocks. Layout scripts and navigation stay inactive. Toggle **Use page styles** to work without the surrounding design.
 
+### Edit a React page
+
+Open a fixed path such as `/studio/` in `spacepress dev`, sign in as an editor and choose **Edit**. Click a heading or list item in the page to change it. Select the block to change a URL, image or component prop in the sidebar. Choose **Save** to show the changes to visitors immediately. [Sync them back into the original TSX](/docs/integrations/markdown-sync#pull-page-edits) before changing that file in code.
+
+```tsx
+// sp/app/studio/page.tsx
+const workshops = [{ title: "Screen printing" }, { title: "Bookbinding" }];
+
+export default function Studio() {
+  return <main>
+    <h1>Open studio</h1>
+    <ul>{workshops.map((item) => <li>{item.title}</li>)}</ul>
+    <a href="/hours">See studio hours</a>
+  </main>;
+}
+```
+
+SpacePress finds literal JSX text, link destinations, image sources and alt text, and common string props such as `heading` and `description`. A simple `.map()` over a dedicated literal array can expose a list. Keep at least one item so the compiler can infer its shape. Computed values, handlers, classes and the surrounding layout stay in code. The canvas locks the page structure in Content mode.
+
+If your root layout draws the header and footer, set `export const template = "blank"` in `sp/app/layout.tsx` to use that layout on a block theme.
+
+Add `export const editable = false` to the page to opt out. Editing requires a server-rendered page with a fixed, unguarded path. Dynamic routes, browser-only pages, explicit `prerender = true` and static exports stay outside this flow. Eligible pages render on request so a save can take effect without rebuilding.
+
+### Edit a block document
+
 Use **Editing mode** to choose how the canvas responds.
 
 | Mode | What you can do |
@@ -144,7 +171,7 @@ For a deck with one block per slide, **Focus slide** starts automatically when t
 
 To reuse an entire page, save first and choose **Create page from this**. Give the copy a title and an optional slug. Open the new draft to edit or publish it separately. The draft keeps the saved blocks and available layout. It lives in WordPress and has its own revision history. Creating a copy leaves your project files unchanged.
 
-Pages rendered entirely by application code need editable content before Gutenberg can change them. Use a `page.md` document with core blocks or registered components for content you want editors to change.
+Use a `page.md` document with core blocks or registered components when editors need to rearrange sections.
 
 ### Collection fields and history
 
@@ -271,6 +298,8 @@ A signed-in viewer can call the read-only WordPress ability `<app>/editing-descr
 
 The compiler binds a Markdown page to its stored Page, including a stable front matter ID. A canonical collection route uses the same lookup as the public page. A component that reads an article on the homepage does not give the article ownership of that page.
 
-A host can use the returned record ID and collection or post type to open its editor. When `current` is null, omit the contextual edit action. A viewer can have an empty destination list. Ask again when the viewer or build changes, and use the normal access checks for each read and save.
+For a React page with `editableTsx: true`, show **Edit** even when `current` is null. When the viewer chooses it, send an authenticated `POST /wp-json/spacepress-admin/v1/edit-page` with the same path and a WordPress REST nonce. Open the returned `edit` URL. The first launch creates a private revision history. Discovery alone creates nothing. A `409 source_conflict` means the previous version has pending edits to sync.
+
+For other pages a host can use the returned record ID and collection or post type to open its editor. When `current` is null, omit the contextual edit action. A viewer can have an empty destination list. Ask again when the viewer or build changes, and use the normal access checks for each read and save.
 
 Existing actions named `editing-describe` keep their behavior. Check for the ability metadata `spacepress.editing` equal to `describe` before using it as a discovery operation.

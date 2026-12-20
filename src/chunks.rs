@@ -2060,6 +2060,7 @@ mod tests {
             prerender: false,
             plan: None,
             kind: None,
+            editable_tsx: false,
         });
         app.routes.push(AppRoute {
             id: "about".into(),
@@ -2074,6 +2075,7 @@ mod tests {
             prerender: false,
             plan: None,
             kind: None,
+            editable_tsx: false,
         });
         app.files.insert(
             "layout.tsx".into(),
@@ -2137,6 +2139,7 @@ mod tests {
             prerender: false,
             plan: None,
             kind: None,
+            editable_tsx: false,
         });
         app.files.insert(
             "mega/page.tsx".into(),
@@ -2243,6 +2246,7 @@ mod tests {
             prerender: false,
             plan: None,
             kind: None,
+            editable_tsx: false,
         });
         app.files.insert(
             "catalog/page.tsx".into(),
@@ -2376,6 +2380,7 @@ final class Html {
             prerender: false,
             plan: None,
             kind: None,
+            editable_tsx: false,
         });
         app.files.insert(
             "edge/page.tsx".into(),

@@ -229,6 +229,7 @@ return array(
 	'SpacePress\\Wp\\CoreAccess'                   => __DIR__ . '/Wp/CoreAccess.php',
 	'SpacePress\\Wp\\DbError'                      => __DIR__ . '/Wp/DbError.php',
 	'SpacePress\\Wp\\DestructiveMigrations'        => __DIR__ . '/Wp/DestructiveMigrations.php',
+	'SpacePress\\Wp\\EditableTsx'                  => __DIR__ . '/Wp/EditableTsx.php',
 	'SpacePress\\Wp\\Editing'                      => __DIR__ . '/Wp/Editing.php',
 	'SpacePress\\Wp\\EditorSave'                   => __DIR__ . '/Wp/EditorSave.php',
 	'SpacePress\\Wp\\Facade'                       => __DIR__ . '/Wp/Facade.php',

@@ -6011,10 +6011,17 @@ fn app_pages_cache_and_purge_by_what_they_read() {
         assert_eq!(seen[key]["edge"], "no-cache", "{key}");
         assert_eq!(seen[key]["batcache"], "cancel", "{key}");
     }
-    // Anonymous, unguarded, query-free canonical trailing-slash 301s are shared at the edge with
-    // Batcache cancelled and no stale Expires header.
+    // An item can be unpublished. Its bare URL is outside the canonical purge set.
+    assert_eq!(
+        seen["note bare"],
+        serde_json::json!({
+            "status": 301, "cache": private, "edge": "no-cache",
+            "expires": "Wed, 11 Jan 1984 05:00:00 GMT",
+            "location": format!("{base}/notes/hello/"), "batcache": "cancel"
+        })
+    );
+    // Anonymous, unguarded, query-free redirects without a database read can be shared.
     for (key, target) in [
-        ("note bare", format!("{base}/notes/hello/")),
         ("docs bare", format!("{base}/docs/a/b/")),
         ("about bare", format!("{base}/about/")),
     ] {
@@ -11114,6 +11121,79 @@ export default function Home(): never { throw new Error("Page failed"); }"#,
 }
 
 #[test]
+fn edit_static_tsx_in_gutenberg_and_serve_the_saved_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path();
+    for (name, source) in [
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "workshop" });
+"#,
+        ),
+        (
+            "sp/app/layout.tsx",
+            r#"import type { LayoutProps } from "spacepress/app";
+import "./site.css";
+export const template = "blank";
+export default function Layout({children}: LayoutProps) {
+  return <div className="workshop"><header>Northbank Print Studio</header>{children}</div>;
+}
+"#,
+        ),
+        (
+            "sp/app/page.tsx",
+            r#"const workshops = [{ title: "Screen printing" }, { title: "Letterpress" }];
+export default function Home() {
+  return <main>
+    <h1>Open studio</h1>
+    <p>Drop in on Saturdays to print a poster or bind a book.</p>
+    <ul>{workshops.map((item) => <li>{item.title}</li>)}</ul>
+    <a href="/studio">See studio hours</a>
+  </main>;
+}
+"#,
+        ),
+        (
+            "sp/app/site.css",
+            r#".workshop { max-width: 760px; margin: auto; padding: 48px; color: #172343; font: 20px/1.5 system-ui; }
+.workshop header { font-size: 24px; font-weight: 700; border-bottom: 3px solid currentColor; padding-bottom: 16px; }
+.workshop h1 { font: 600 72px/1.1 Georgia; margin: 48px 0 24px; color: #2243b4; letter-spacing: -3px; }
+.workshop ul { list-style: none; padding: 0; margin: 32px 0; }
+.workshop li { padding: 14px 0; border-top: 1px solid #c0c6d6; }
+.workshop a { color: #2243b4; font-weight: 600; }
+"#,
+        ),
+        ("dev-bar.php", "<?php define( 'SP_DEV_BAR', true );"),
+    ] {
+        let path = project.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    build(project);
+    let mut server = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/serve_built.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .env("SP_SERVE_MU", project.join("dev-bar.php"))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(server.stdout.take().unwrap()), &mut line).unwrap();
+    let site: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let out = Command::new("node")
+        .arg(root().join("tests/differential/client/editor-tsx.mjs"))
+        .arg(site["url"].as_str().unwrap())
+        .output();
+    let _ = Command::new("kill").arg(server.id().to_string()).output();
+    let _ = server.wait();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
 fn editing_describes_only_the_viewers_canonical_record() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path();
@@ -11136,6 +11216,21 @@ export default defineConfig({ name: "journal", admin: false, permalinks: { memos
             r#"import { db } from "spacepress/server";
 export default async function Index() { const note = await db.notes.get({ slug: "first" }); return <p>{note?.title}</p>; }"#,
         ),
+        (
+            "sp/app/studio/page.tsx",
+            r#"function Notice({ heading }: { heading: string }) { return <h2>{heading}</h2>; }
+export default function Studio() {
+  const sessions = ["Print", "Bind"];
+  return <main><h1>Studio hours</h1><a href="/about">About</a>
+    <Notice heading="Upcoming classes" /><img src="/poster.png" alt="Class poster" />
+    {sessions.map(session => <p>{session}</p>)}
+  </main>;
+}"#,
+        ),
+        (
+            "sp/app/internal/page.tsx",
+            r#"export const editable = false; export default function Internal() { return <p>Code only</p>; }"#,
+        ),
         ("sp/app/about/page.md", "---\nid: company.about\n---\n# About\n"),
         (
             "sp/app/staff/layout.tsx",
@@ -11144,6 +11239,10 @@ export const access = "admin";
 export default function Staff({ children }: LayoutProps) { return <article>{children}</article>; }"#,
         ),
         ("sp/app/staff/contact/page.md", "# Contact\n"),
+        (
+            "sp/app/staff/manual/page.tsx",
+            "export default function Manual() { return <p>Staff manual</p>; }",
+        ),
         (
             "sp/app/memos/[section]/[slug]/layout.tsx",
             r#"import type { LayoutProps } from "spacepress/app";
@@ -11978,6 +12077,7 @@ export default function Failed() {
         (
             "sp/app/static/page.tsx",
             r#"export const template = "blank";
+export const editable = false;
 export default function StaticPage() { return <p>Static</p>; }"#,
         ),
         (

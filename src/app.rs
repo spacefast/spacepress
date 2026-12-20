@@ -644,6 +644,7 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
             "prerender",
             "staticParams",
             "canonical",
+            "editable",
             "access",
             "signature",
             "GET",

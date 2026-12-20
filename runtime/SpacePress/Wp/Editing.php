@@ -32,6 +32,7 @@ final class Editing {
 				'required'   => array( 'current', 'destinations' ),
 				'properties' => array(
 					'current'      => array( 'type' => array( 'object', 'null' ) ),
+					'editableTsx'  => array( 'type' => 'boolean' ),
 					'destinations' => array(
 						'type'  => 'array',
 						'items' => array( 'type' => 'object' ),
@@ -95,7 +96,7 @@ final class Editing {
 		return user_trailingslashit( $path );
 	}
 
-	/** @return array{current: ?array, destinations: list<array>} */
+	/** @return array{current: ?array, destinations: list<array>, editableTsx?: bool} */
 	public static function describe( ?string $path = null ): array {
 		$plugin = Runtime::plugin();
 		$viewer = CoreAccess::viewer();
@@ -107,14 +108,17 @@ final class Editing {
 		}
 		$plugin->app();
 		$destinations = self::destinations( $plugin, $viewer );
-		$current      = null;
-		if ( null !== $path && self::valid_path( $path ) && AgentScope::may( 'write' ) && null === $plugin->schema->frontend() ) {
-			$current = self::current( $plugin, $viewer, $path, $destinations );
-		}
-		return array(
-			'current'      => $current,
+		$result       = array(
+			'current'      => null,
 			'destinations' => $destinations,
 		);
+		if ( null !== $path && self::valid_path( $path ) && AgentScope::may( 'write' ) && null === $plugin->schema->frontend() ) {
+			$result['current'] = self::current( $plugin, $viewer, $path, $destinations );
+			if ( null !== AppRouter::instance()?->editable_tsx_route( $path ) ) {
+				$result['editableTsx'] = true;
+			}
+		}
+		return $result;
 	}
 
 	private static function current( Plugin $plugin, Viewer $viewer, string $path, array $destinations ): ?array {
@@ -160,6 +164,13 @@ final class Editing {
 		$id = $post->ID;
 		if ( in_array( $post->post_status, array( 'trash', 'inherit' ), true ) || ! current_user_can( 'read_post', $id ) || ! current_user_can( 'edit_post', $id ) ) {
 			return null;
+		}
+		if ( EditableTsx::POST_TYPE === $post->post_type && null === $collection ) {
+			// A contextual editor has no list in the navigation.
+			$destinations[] = array(
+				'kind'     => 'tsx',
+				'postType' => $post->post_type,
+			);
 		}
 		foreach ( $destinations as $entry ) {
 			if ( ( $entry['postType'] ?? null ) !== $post->post_type ) {

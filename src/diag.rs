@@ -149,6 +149,11 @@ pub fn register_file(path: &Path, source: &str) -> u32 {
     })
 }
 
+/// Exact input used for the module's byte spans, even if the working tree changed mid-build.
+pub(crate) fn file_source(file: u32) -> Option<String> {
+    FILES.with(|files| files.borrow().get(file as usize).map(|(_, source)| source.clone()))
+}
+
 pub(crate) fn source_text(span: Span) -> Option<String> {
     FILES.with(|files| {
         let files = files.borrow();

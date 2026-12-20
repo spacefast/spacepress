@@ -1200,6 +1200,22 @@ pub(super) fn register(
                 );
             }
         }
+        if path.ends_with("page.tsx") {
+            match exports.get("editable") {
+                None | Some(Value::Undef) => {}
+                Some(Value::Bool(b)) => file.editable = Some(*b),
+                Some(other) => {
+                    diagnostics.push(
+                        Diag::new(
+                            export_at(program, *module, "editable"),
+                            format!("`editable` is {}, not true or false", other.describe()),
+                        )
+                        .help("write `export const editable = false` to keep a static page code-only, or omit it")
+                        .phase(crate::diag::Code::Schema),
+                    );
+                }
+            }
+        }
         match template(path, exports.get("template"), program, *module, span) {
             Ok(t) => file.template = t,
             Err(d) => diagnostics.push(d.phase(crate::diag::Code::Schema)),
@@ -1413,6 +1429,7 @@ pub(super) fn register(
                         .find_map(|(k, u)| app::serves_kind_url(r, u).map(|b| (k.clone(), b)))
                 })
                 .flatten(),
+            editable_tsx: false,
         }
     };
     for asset in program.assets.values() {
@@ -1423,13 +1440,64 @@ pub(super) fn register(
             }
         }
     }
+    let mut routes: Vec<AppRoute> = program.app.routes.iter().map(route).collect();
+    let mut editable_tsx = indexmap::IndexMap::new();
+    for (r, discovered) in routes.iter_mut().zip(&program.app.routes) {
+        if r.prerender
+            || r.kind.is_some()
+            || !discovered
+                .segments
+                .iter()
+                .all(|s| matches!(s, app::Segment::Literal(_)))
+        {
+            continue;
+        }
+        let Some(page_file) = r.page.as_ref().filter(|f| f.ends_with(".tsx")) else {
+            continue;
+        };
+        // A guarded page must never expose an editor or a source export.
+        if files.get(page_file).and_then(|f| f.editable) == Some(false)
+            || r.layouts
+                .iter()
+                .chain([page_file])
+                .any(|file| files.get(file).is_some_and(|f| f.guard.is_some()))
+        {
+            continue;
+        }
+        let Some(module) = module_of(page_file).map(|id| &program.modules[id]) else {
+            continue;
+        };
+        if module.is_browser_component() {
+            continue;
+        }
+        let Some(source) = crate::diag::file_source(module.file) else {
+            continue;
+        };
+        let extracted = crate::editable_tsx::extract_source(&source);
+        if extracted.fields.is_empty() {
+            continue;
+        }
+        r.editable_tsx = true;
+        editable_tsx.insert(
+            r.id.clone(),
+            crate::editable_tsx::EditableTsxPage {
+                file_id: module.file,
+                route: r.id.clone(),
+                file: page_file.clone(),
+                path: r.pattern.clone(),
+                source_hash: extracted.source_hash,
+                fields: extracted.fields,
+            },
+        );
+    }
     ext.schema.app = Some(crate::schema::App {
         image_revision: None,
-        routes: program.app.routes.iter().map(route).collect(),
+        routes,
         not_found: program.app.not_found.as_ref().map(route),
         login: program.app.login.as_ref().map(route),
         files,
         content: indexmap::IndexMap::new(),
+        editable_tsx,
     });
 }
 

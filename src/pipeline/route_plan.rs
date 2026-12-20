@@ -87,11 +87,16 @@ pub(super) fn build(
         if route.page.is_none() || special.is_some() {
             dependencies.insert(RouteDependency::opaque(special.unwrap_or("HTTP handler")));
         }
-        let immutable = pure && blank && search.is_none() && dependencies.is_empty() && literal(route);
+        // Editor saves purge the fixed route directly. A prebuilt page would
+        // bypass its runtime lookup and keep serving the original copy.
+        let literal_markup = pure && blank && search.is_none() && dependencies.is_empty() && literal(route);
+        let immutable = literal_markup && !route.editable_tsx;
         let class = if private {
             CacheClass::RequestPrivate
         } else if immutable {
             CacheClass::Immutable
+        } else if literal_markup {
+            CacheClass::AnonymousPublic
         } else if dependencies.is_empty()
             || dependencies
                 .iter()

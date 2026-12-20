@@ -207,13 +207,13 @@ export function PageNavigation( { page, site, pageStyles, styled, setStyled, bod
 				<IconButton variant="minimal" tone="neutral" icon={ arrowLeft }
 					label={ __( 'Back to page', 'spacepress-admin' ) } onClick={ leave } />
 			) : children }
-			{ body && <ModePicker { ...canvas } /> }
+			{ body && ! canvas.fixed && <ModePicker { ...canvas } /> }
 			{ ( site?.layout || pageStyles.length ) ? (
 				<IconButton variant="minimal" tone="neutral" icon={ styles }
 					label={ __( 'Use page styles', 'spacepress-admin' ) }
 					aria-pressed={ styled } onClick={ () => setStyled( ! styled ) } />
 			) : null }
-			{ page && body && <SectionFocus key={ page.postId } body={ body } deck={ deck }
+			{ page && body && ! canvas.fixed && <SectionFocus key={ page.postId } body={ body } deck={ deck }
 				initial={ page.block } design={ canvas.mode === 'design' } /> }
 			{ canvas.mode === 'design' && <>
 				{ body && <ComponentLibrary layout={ site?.layout } styles={ pageStyles } /> }

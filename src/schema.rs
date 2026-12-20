@@ -1324,6 +1324,8 @@ pub struct App {
     pub image_revision: Option<String>,
     /// Content-owned pages (`page.md`), by URL path: what the site stores as a WordPress Page.
     pub content: IndexMap<String, crate::content_page::Page>,
+    /// Static `page.tsx` routes with extracted editable literals for Gutenberg + TSX sync writeback.
+    pub editable_tsx: IndexMap<String, crate::editable_tsx::EditableTsxPage>,
 }
 
 #[derive(Debug, Clone)]
@@ -1348,11 +1350,12 @@ pub struct AppRoute {
     /// The kind whose `url` this page serves (spec §2.7), with each pattern placeholder's folder
     /// parameter: the page receives that kind's `item`, and a missing one is a 404.
     pub kind: Option<(String, Vec<(String, String)>)>,
+    /// Static `page.tsx` route with extracted editable literals (`App::editable_tsx`).
+    pub editable_tsx: bool,
 }
 
 impl AppRoute {
-    /// Only a stored Markdown page or a canonical item owns a route. Layouts and
-    /// arbitrary data dependencies never transfer ownership to the editor.
+    /// Only a stored Markdown page, canonical item, or editable static `page.tsx` owns a route.
     pub fn editing_owner(&self) -> &'static str {
         if self.page.is_none() || self.prerender {
             "code"
@@ -1360,6 +1363,8 @@ impl AppRoute {
             "page"
         } else if self.kind.is_some() {
             "item"
+        } else if self.editable_tsx {
+            "tsx"
         } else {
             "code"
         }
@@ -1472,6 +1477,8 @@ pub struct AppFile {
     pub template: Option<String>,
     /// `export const canonical = "<kind>" | false`: explicitly claims or opts out of canonical route binding for a kind.
     pub canonical: Option<Option<String>>,
+    /// `export const editable = true | false` on a `page.tsx` (defaults to automatic for static `page.tsx`).
+    pub editable: Option<bool>,
 }
 
 #[derive(Debug, Clone)]

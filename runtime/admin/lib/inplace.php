@@ -8,6 +8,7 @@
 
 use SpacePress\Wp\AppRouter;
 use SpacePress\Wp\CoreAccess;
+use SpacePress\Wp\EditableTsx;
 use SpacePress\Wp\Editing;
 use SpacePress\Wp\FieldBindings;
 use SpacePress\Wp\RevisionVersions;
@@ -65,8 +66,13 @@ function sp_admin_page_canvas( WP_REST_Request $request ): WP_REST_Response {
 		$response->header( 'Cache-Control', 'private, no-store' );
 		return $response;
 	}
-	$router     = AppRouter::instance();
-	$path       = 'page' === $type ? $router?->page_layout_path( $id ) : null;
+	$router = AppRouter::instance();
+	$path   = null;
+	if ( 'page' === $type ) {
+		$path = $router?->page_layout_path( $id );
+	} elseif ( EditableTsx::POST_TYPE === $type ) {
+		$path = EditableTsx::route_path_for_post( $id );
+	}
 	$collection = null === $path ? CoreAccess::collection( $type ) : null;
 	if ( null === $collection && null === $path ) {
 		$permalink = get_permalink( $id );
@@ -112,6 +118,38 @@ function sp_admin_page_canvas( WP_REST_Request $request ): WP_REST_Response {
 add_action(
 	'rest_api_init',
 	static function () {
+		// Discovery is a read. Only an explicit launch creates the private revision history.
+		register_rest_route(
+			'spacepress-admin/v1',
+			'/edit-page',
+			array(
+				'methods'             => WP_REST_Server::CREATABLE,
+				'args'                => array(
+					'path' => array(
+						'type'     => 'string',
+						'required' => true,
+					),
+				),
+				'permission_callback' => static function ( WP_REST_Request $request ): bool {
+					return null === \SpacePress\Wp\AgentScope::current() && ! empty( Editing::describe( $request['path'] )['editableTsx'] );
+				},
+				'callback'            => static function ( WP_REST_Request $request ) {
+					$path   = $request['path'];
+					$route  = AppRouter::instance()?->editable_tsx_route( $path );
+					try {
+						$id = null === $route ? null : EditableTsx::ensure_post( $route );
+					} catch ( \SpacePress\HttpError $error ) {
+						// phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- HttpError exposes errorCode.
+						return new WP_Error( $error->errorCode, $error->getMessage(), array( 'status' => $error->status ) );
+					}
+					$record = Editing::describe( $path )['current'];
+					if ( null === $id || ( $record['id'] ?? null ) !== $id || EditableTsx::POST_TYPE !== $record['postType'] ) {
+						return new WP_Error( 'page_unavailable', __( 'This page could not be opened for editing.' ), array( 'status' => 409 ) );
+					}
+					return new WP_REST_Response( $record + array( 'edit' => sp_admin_url( sp_admin_record_route( $record ) ) ) );
+				},
+			)
+		);
 		register_rest_route(
 			'spacepress-admin/v1',
 			'/page-canvas/(?P<id>[1-9][0-9]*)',
@@ -163,7 +201,11 @@ function sp_admin_dev_bar() {
 	if ( $editing['destinations'] ) {
 		$links['admin'] = sp_admin_url();
 	}
-	if ( null !== $record ) {
+	if ( ! empty( $editing['editableTsx'] ) ) {
+		$links['launch'] = rest_url( 'spacepress-admin/v1/edit-page' );
+		$links['path']   = $path;
+		$links['nonce']  = wp_create_nonce( 'wp_rest' );
+	} elseif ( null !== $record ) {
 		$links['edit']    = sp_admin_url( sp_admin_record_route( $record ) );
 		$links['inplace'] = ! empty( $record['inplace'] );
 	}

@@ -401,6 +401,10 @@ final class AppRouter {
 			$id = ContentPages::pageId( $key );
 			return null === $id ? null : array( $id, null );
 		}
+		if ( 'tsx' === $owner && $this->can_edit_tsx( $route['id'] ) ) {
+			$id = EditableTsx::post_id( $route['id'] );
+			return null === $id ? null : array( $id, null );
+		}
 		$kind = $route['kind'] ?? null;
 		if ( 'item' !== $owner || null === $kind || ! $this->plugin->schema->hasCollection( $kind['name'] ) ) {
 			return null;
@@ -1859,6 +1863,44 @@ final class AppRouter {
 			'styles' => $this->editing_styles( $path, $post->ID ),
 			'layout' => $this->canvas_layout( $route, $params, new Viewer( $viewer->user, $item ) ),
 		);
+	}
+
+	/** Resolve the active build again, including when a client reuses an older editor URL. */
+	public function editable_tsx_route( string $path ): ?string {
+		$route = $this->link_page( $path );
+		return 'tsx' === ( $route['editing'] ?? null ) && $this->can_edit_tsx( $route['id'] ) ? $route['id'] : null;
+	}
+
+	public function can_edit_tsx( string $route_id ): bool {
+		$path = $this->app['editableTsx'][ $route_id ]['path'] ?? null;
+		if ( null === $path || null !== $this->plugin->unavailable() || null !== $this->plugin->schema->frontend()
+			|| ! current_user_can( 'edit_pages' ) || ! current_user_can( 'edit_private_pages' )
+			|| ! current_user_can( 'read_private_pages' ) || ! current_user_can( 'publish_pages' ) || Feeds::owns_path( $path ) ) {
+			return false;
+		}
+		$route = $this->link_page( $path );
+		return ( $route['id'] ?? null ) === $route_id && 'tsx' === $route['editing'] && empty( $route['prerender'] ) && empty( $route['guards'] );
+	}
+
+	/** Render the page body only. The canvas supplies the same surrounding layout as the public route. */
+	public function render_tsx_preview( string $route_id ): string {
+		$viewer = CoreAccess::viewer();
+		if ( null === $viewer?->user || ! $this->can_edit_tsx( $route_id ) ) {
+			return '';
+		}
+		$route = $this->link_page( $this->app['editableTsx'][ $route_id ]['path'] );
+		$file  = $this->file( $route['page'] ?? null );
+		if ( null === $file || ! is_string( $file['component'] ?? null ) ) {
+			return '';
+		}
+		$this->plugin->app();
+		\SpacePress\App::ensureFunction( $file['component'] );
+		$fn    = '\\SpacePressApp\\' . $file['component'];
+		$props = self::page_props( array(), $viewer );
+		if ( isset( $file['search'] ) ) {
+			$props->p['search'] = $this->search( $file['search'] );
+		}
+		return Seam::asViewer( $viewer, static fn (): string => Html::child( Html::component( $fn( ... ), $props ) ) );
 	}
 
 	/** Render the surrounding layout as the editor, without running the page or its metadata. */

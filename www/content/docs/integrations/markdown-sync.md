@@ -31,7 +31,7 @@ Without `--site`, sync uses the project's running local site. For a remote site,
 
 ## Pull page edits
 
-For an [editable app page](/docs/operations/admin#edit-the-page-you-are-viewing), sync brings WordPress edits back to its `page.md`. A build and deployment send local page changes to the site. The following commands also process all configured collections, so review the plan before applying it.
+For an [editable app page](/docs/operations/admin#edit-the-page-you-are-viewing), sync brings WordPress edits back to its `page.md` or `page.tsx`. A build and deployment send local page changes to the site. The following commands also process all configured collections, so review the plan before applying it.
 
 ```bash
 npx spacepress sync --site https://example.com --check
@@ -41,11 +41,17 @@ git diff
 
 Look for the saved title, description and blocks in a file such as `sp/app/guide/page.md`. Code-owned metadata such as the canonical URL stays in place. You can pull further editor saves before publishing if you leave the pulled file unchanged.
 
-Page export requires a signed-in user with `edit_pages` and permission to read and edit the individual page. Scoped credentials also need the `personal` grant. The export includes published, unprotected app pages backed by a source file. Guarded routes, unpublished drafts and WordPress-only copies stay out. If the app extends the WordPress pages collection, its collection sync rules apply instead.
+For [React pages](/docs/operations/admin#edit-a-react-page), WordPress sends the changed values and a fingerprint of the original file. The CLI parses your local TSX and patches the matching literals. It preserves imports, styles and surrounding code. The local receipt in `.sp/page-bases/` lets you pull again before publishing. Publish the synced file to make its values the new defaults. Editing these pages requires permission to publish pages and to read and edit private pages.
+
+Markdown page export requires a signed-in user with `edit_pages` and permission to read and edit the individual page. Scoped credentials also need the `personal` grant. The export includes published, unprotected app pages backed by a source file. Guarded routes, unpublished drafts and WordPress-only copies stay out. If the app extends the WordPress pages collection, its collection sync rules apply instead.
 
 ### Recover a page conflict
 
-If a pending edit meets a missing or independently changed local file, `--check` reports a conflict. Running `sync --no-commit` leaves your source alone and writes the editor version to `.sp/conflicts/page-<hash>.md`.
+If a pending edit meets a missing or independently changed local file, `--check` reports a conflict. Running `sync --no-commit` leaves your source alone.
+
+For React, review the changed fields in `.sp/conflicts/page-<hash>.json`. Save your local work separately, restore the TSX file from the published commit or your last pull, then rerun sync. Review and publish the result before reapplying your local changes. If a different source version is already running, it serves its own defaults and holds the pending edits for review.
+
+For Markdown, sync writes the editor version to `.sp/conflicts/page-<hash>.md`.
 
 1. Save your local work separately and review the editor copy.
 2. Put the editor copy at the original `page.md` path. Run the check again and address any other pending changes.

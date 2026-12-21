@@ -292,22 +292,10 @@ pub(crate) fn app_files(project: &Path, migrations: &Path, built: &Built) -> std
     {
         files.push((format!("{slug}/LICENSE"), require_runtime_file("SpacePress/LICENSE")?));
     }
-    if built.schema.ships_seed() {
-        let seeds = crate::bundle::shipped_seed_records(&crate::loader::Disk, project, &built.schema, true)
-            .map_err(|e| std::io::Error::other(e.message))?;
-        let mut hashes = serde_json::Map::new();
-        // Seed records may contain paid download URLs. Only ship them as PHP.
-        for (name, records) in seeds {
-            let php = format!("<?php\nreturn {};\n", crate::compile::php_json(&records));
-            hashes.insert(format!("{name}.php"), crate::sha256_hex(&php).into());
-            files.push((format!("{slug}/sp/app/seed/{name}.php"), php.into_bytes()));
-        }
-        let manifest = crate::compile::php_json(&serde_json::Value::Object(hashes));
-        files.push((
-            format!("{slug}/sp/app/seed-version.php"),
-            format!("<?php return {manifest};\n").into_bytes(),
-        ));
-    }
+    files.extend(
+        crate::app_plugin::seed_files(&crate::loader::Disk, project, &built.schema)
+            .map_err(|e| std::io::Error::other(e.message))?,
+    );
     Ok((schema_php, files))
 }
 

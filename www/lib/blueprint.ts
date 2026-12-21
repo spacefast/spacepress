@@ -166,8 +166,10 @@ export type EditedRun = { blueprint: Blueprint; seeded: boolean } | { refused: s
  * version is refused, since Playground would install something no build here has checked.
  *
  * The example's seed writes sample data through the app's REST API for the committed schema, so it
- * runs only while the schema is unchanged; an edited schema starts empty. The same goes for the
- * synced content rows. `sp/app/` pages are in the app plugin the compiler returned, so an edited
+ * runs only while the schema is unchanged. The same goes for the synced content rows. A project that
+ * ships its seed (`seed: true` or a store) still gets its content files, which the compiler checked
+ * against the edited schema: the app plugin carries them, as `spacepress build` packs them, and
+ * the runtime installs them by uid. `sp/app/` pages are in the app plugin the compiler returned, so an edited
  * page runs as edited. The landing page stays the example's unless the edit took away the post type
  * it lists; then it is WordPress's plugin screen.
  */

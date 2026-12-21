@@ -22,8 +22,9 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.2+). Requires the 
    spacepress dev status --json
    ```
 
-   `state` is `none` (no site yet), `stopped` or `running`; `url` and `port` say where it is, and
-   `watching` whether a `spacepress dev` process is rebuilding it on save. `error` is null, or the
+   `state` is `none` (no site yet), `stopped`, `starting` (wait for readiness) or `running`. Check
+   `url` and `port` for the address. `watching` tells you whether a `spacepress dev` process
+   rebuilds on save. `error` is null, or the
    watching process's last build when it failed (`message` and the compiler's `diagnostics`): the
    site then serves the last build that succeeded, so fix the source before reading the site.
 

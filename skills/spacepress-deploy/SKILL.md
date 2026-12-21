@@ -1,6 +1,6 @@
 ---
 name: spacepress-deploy
-description: "Use when deploying a SpacePress project to Spacefast, WP Cloud (Pressable or WordPress.com), or self-hosted WordPress: running preflight checks, previewing with --dry-run, pushing safely, syncing Markdown content, and verifying the live site."
+description: "Use when deploying a SpacePress project to Spacefast, WP Cloud (Pressable or WordPress.com), or self-hosted WordPress: publishing a Spacefast preview, planning a WordPress plugin push, syncing Markdown and verifying the result."
 compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.2+). Requires the `spacepress` CLI and Node.js 22+."
 ---
 
@@ -13,53 +13,53 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.2+). Requires the 
 
 ## Inputs required
 
-- The target site URL (confirm whether it is staging or production before pushing).
+- The intended Space ID or URL, or the WordPress site URL. Confirm the environment and permission to upload.
 - Explicit approval from the site owner before running a live production push or creating credentials.
 - Which host stack runs the site: Spacefast, WP Cloud (Pressable / WordPress.com), or self-hosted WordPress.
 
 ## Procedure
 
-1. Run local preflight checks and verify agent files and migrations are committed:
+Run `spacepress check` and `spacepress init --check` from the directory with `spacepress.config.ts`. Review migrations, locks and pending editor changes. Follow only the section for the selected host.
+
+### Spacefast
+
+1. Use the Spacefast CLI. Check the account and team with `sf whoami`. Hosted stores are in private beta. Confirm the team has access before publishing a store. For React islands or configured browser entries, run `npx spacepress frontend` after installing dependencies and after each browser code change.
+2. Run `sf check` from the same directory. Resolve diagnostics before uploading.
+3. For an authorized preview of an existing Space, replace `my-space` with its ID or URL:
 
    ```bash
-   spacepress check
-   spacepress build
-   spacepress init --check
+   sf publish --space my-space --target preview --wait
    ```
 
-2. On a fresh WP Cloud or self-hosted site without the SpacePress host plugin, generate `spacepress.zip` so the owner can upload and activate it in `wp-admin`:
+4. Verify the preview below. Record the version ID and leave promotion to the owner. A preview keeps the current live version in place.
 
-   ```bash
-   spacepress plugin --out spacepress.zip
-   ```
+### WordPress with the host plugin
 
-3. Authenticate once (or use `SP_APP_PASSWORD` in CI) and preview every migration, route, and seed change before touching production:
+1. Run `spacepress build`. For a new site, run `spacepress plugin --out spacepress.zip` so the owner can install and activate the plugin in `wp-admin`.
+2. Replace `https://example.com` with the target. Authenticate once (or use `SP_APP_PASSWORD` in CI). On an existing site, check for editor changes with `sync status`. A dry run skips that check and can upload a private build.
 
    ```bash
    spacepress login https://example.com
+   spacepress sync status --site https://example.com
    spacepress push --site https://example.com --dry-run
    ```
 
-4. Announce the target URL and the dry-run summary. Wait for explicit confirmation before pushing to production, then deploy:
+3. Report the site and migration plan. If plugins are missing, resolve that first and repeat the dry run. Wait for explicit approval before a production push.
 
    ```bash
    spacepress push --site https://example.com
    ```
 
-5. On WP Cloud (Pressable / WordPress.com), remember that nginx serves top-level `.js`, `.wasm`, and `.txt` assets from `/srv/htdocs/` directly and reserves `/files/*` for Multisite rewrites. See [Deploy on Pressable & WordPress.com (WP Cloud)](https://spacepress.dev/md/docs/operations/deploy-wp-cloud.md).
-
-6. If collections use `sync: "content/**/*.md"`, sync content after deploying:
-
-   ```bash
-   spacepress sync --site https://example.com
-   ```
+4. For Markdown-backed collections, review and resolve sync conflicts before running `spacepress sync --site https://example.com`. Even `sync --no-commit` can write records and files.
 
 ## Verification
 
-Run `spacepress doctor --site https://example.com --links` to verify live plugins, routes, and internal links.
+- Spacefast: open the returned preview URL, follow an internal link and confirm it stays on that host. Check a data-backed route. Exercise an interactive control again after navigating away and back.
+- WordPress plugin: run `spacepress doctor --site https://example.com --links` to verify plugins, routes and internal links.
 
 ## Failure modes / debugging
 
+- **Missing browser assets on Spacefast:** Rebuild browser entries, rerun the check and publish from that directory.
 - **401 / Application Password rejected:** Ensure HTTPS is enabled and the user has the Administrator role; re-run `spacepress login https://example.com`.
 - **Migration refusal:** Use `.column("old_name")` to retain a renamed field’s existing SQL column.
 - **Static assets 404 on WP Cloud:** Copy `public/` root static files into `/srv/htdocs/` and purge edge cache.

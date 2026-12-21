@@ -44,7 +44,7 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.2+). Requires the 
    export const ratings = table({
      recipe: f.ref(recipes).onDelete("cascade"),
      stars: f.integer().min(1).max(5),
-     verified: f.boolean().default(false),
+     verified: f.boolean().default(false).access({ create: false, update: false }),
    }, { access: { read: "anyone", create: "subscriber" } });
 
    // Stored, and reached on the API, as `shopping_list`.

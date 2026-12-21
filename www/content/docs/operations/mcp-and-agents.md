@@ -60,7 +60,7 @@ Run `npx spacepress dev --detach` to start WordPress in the background. Ask the 
 | `spacepress-woocommerce`    | Scaffolding and configuring `store()`, `product()`, shipping zones, orders, and optimistic cart hooks                      |
 | `spacepress-markdown-sync`  | Configuring `sync: "content/**/*.md"`, UIDs, `spacepress sync`, conflict resolution, and GitHub sync                       |
 | `spacepress-security-audit` | Auditing `.access()` rules, field-level leaks, visitor-scoped and system database reads, route `access` rules, and Abilities flags |
-| `spacepress-deploy`         | Safe preflight (`check`, `push --dry-run`), explicit production consent, WP Cloud static-asset notes, and `doctor --links` |
+| `spacepress-deploy`         | Publishing a Spacefast preview or checking a WordPress plugin deployment with `push --dry-run`, verifying the result and asking before production changes |
 | `spacepress-connect-mcp`    | Connecting an agent to a running site's authenticated WordPress MCP endpoint                                               |
 
 ## Local MCP server

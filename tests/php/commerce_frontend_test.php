@@ -17,6 +17,7 @@ $site     = wpSite(
 	array(
 		'wpContent' => $argv[1],
 		'server'    => true,
+		'muPlugins' => array( 'host-gateway' => file_get_contents( __DIR__ . '/commerce_host_gateway.php' ) ),
 	)
 );
 $frontend = $argv[2];
@@ -91,6 +92,10 @@ eq( 'nor is any other admin-ajax action', $cors( $headers ), array( null, null )
 // WordPress's own pages go to the frontend, the addresses Woo sends a shopper back to included.
 [$status, $headers] = $request( '/checkout/order-received/7/?key=wc_order_abc' );
 eq( 'a payment return address goes to the frontend with its path and query', array( $status, $headers['location'] ?? null ), array( 308, "$frontend/checkout/order-received/7/?key=wc_order_abc" ) );
+
+// This build's source names no gateways (`payments: []`); checkout still offers the host's.
+[$status, , $body] = $request( '/wp-json/spacepress/v1/store' );
+eq( 'a store with no source gateways lists the one its host adds', array( $status, json_decode( $body, true )['data']['payments'] ?? null ), array( 200, array( array( 'id' => 'host_pay', 'title' => 'Host Pay', 'enabled' => true ) ) ) );
 
 $log = $site->debugLog();
 check( 'no PHP warnings or fatal errors', ! preg_match( '/PHP (Warning|Fatal error):/', $log ), $log );

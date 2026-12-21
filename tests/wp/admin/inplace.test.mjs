@@ -107,7 +107,14 @@ title: Grid example
 <!-- /wp:group -->
 `);
   const { url, users, browser } = await serveApp(t, app,
-    "<?php add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
+    `<?php
+    add_filter('pre_http_request', static fn () => new WP_Error('offline'));
+    add_filter('wp_theme_json_data_theme', static function ($theme) {
+      return $theme->update_with([
+        'version' => 3,
+        'settings' => ['layout' => ['contentSize' => '640px', 'wideSize' => '1000px']],
+      ]);
+    });`);
 
   async function visit(name) {
     const page = await browser.newPage();
@@ -151,6 +158,24 @@ title: Grid example
   await expect(canvas.locator('header')).toHaveText('Site navigation');
   await expect(canvas.locator('header a')).not.toHaveAttribute('href');
   await expect(canvas.locator('footer')).toHaveText('Site footer');
+  async function expectFullWidthComponents(frame, count = 2) {
+    await expect.poll(() => frame.locator('.is-root-container').evaluate((root, count) => {
+      const width = root.getBoundingClientRect().width;
+      const blocks = [...root.querySelectorAll(':scope > .sp-inline-block')];
+      return blocks.length >= count && blocks.every((block) =>
+        Math.abs(block.getBoundingClientRect().width - width) < 1);
+    }, count)).toBe(true);
+  }
+  await expect(canvas.locator('.is-root-container > p')).toHaveCSS('max-width', '640px');
+  await expect.poll(() => canvas.locator('.is-root-container > p').evaluate((block) =>
+    block.getBoundingClientRect().width)).toBe(640);
+  await expect.poll(() => canvas.locator('.is-root-container').evaluate((root) =>
+    root.getBoundingClientRect().width)).toBeGreaterThan(640);
+  await expectFullWidthComponents(canvas);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectFullWidthComponents(canvas);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expectFullWidthComponents(canvas);
   const placement = host.getByRole('button', { name: 'Block placement', exact: true });
   const action = (name) => host.getByRole('button', { name, exact: true });
   const focus = action('Focus section');
@@ -236,6 +261,7 @@ title: Grid example
   await expect(history.locator('header')).toHaveText('Site navigation');
   await expect(history.locator('.slide').first()).toHaveCSS('color', 'rgb(17, 119, 68)');
   await expect(history.getByText('Edited mission', { exact: true })).toHaveCSS('color', 'rgb(17, 119, 68)', { timeout: 30000 });
+  await expectFullWidthComponents(history, 3);
   await host.getByRole('button', { name: 'Exit', exact: true }).click();
   await expect(canvas.locator('.slide').first()).toHaveCSS('color', 'rgb(17, 119, 68)');
   await nav.getByRole('button', { name: 'Create page from this' }).click();

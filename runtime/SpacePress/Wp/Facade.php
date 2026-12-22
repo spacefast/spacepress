@@ -672,7 +672,7 @@ final class Facade {
 				$plugin = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
 				$viewer = CoreAccess::requireViewer();
 				$db     = $plugin->db();
-				$opts   = \SpacePress\App::listOptions( $args );
+				$opts   = \SpacePress\App::listOptions( $args + array_intersect_key( $query, array( 'status' => true ) ) );
 				$read   = static function () use ( $db, $kind, $opts, $viewer, $limit, $offset ): array {
 					$total = $db->count(
 						(string) $kind['name'],
@@ -713,9 +713,9 @@ final class Facade {
 				);
 			}
 			if ( isset( $query['status'] ) ) {
-				// `status` is shorthand for a filter on `status`, ANDed with `where`.
-				$filter          = \SpacePress\App::listOptions( array_intersect_key( $query, array_flip( array( 'where', 'status' ) ) ) );
-				$params['where'] = (string) Js::jsonStringify( $filter['where'] );
+				// Beside `where`, not written into it: encoding a filter again can make an invalid one valid.
+				// Core has its own `status` parameter, so SpacePress's goes under another name.
+				$params[ SpacePressQuery::STATUS ] = $query['status'];
 			}
 		} else {
 			// A WordPress kind: core's own filters (`search`, `post`, `parent`, `status`, ...), as core

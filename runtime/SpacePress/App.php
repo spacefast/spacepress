@@ -558,18 +558,23 @@ final class App {
 
 	/**
 	 * $where with $filter added to its top-level `AND`, so an error in $where keeps the pointer it has
-	 * on its own. A $where that isn't a valid filter is returned as it is, for the query to refuse.
+	 * on its own. $filter is never left out of a filter that could run: where it can't be added, the
+	 * query gets `false`, which it refuses as it refuses $where.
 	 */
-	private static function and_filter( mixed $where, array $filter ): mixed {
+	private static function and_filter( mixed $where, array $filter ): array|false {
 		$fields = Seam::container( $where ) ?? array();
 		if ( ! Seam::isObject( $fields ) ) {
-			return $where;
+			return false;
 		}
 		$and = array_key_exists( 'AND', $fields ) ? Seam::container( $fields['AND'] ) : array();
-		if ( ! is_array( $and ) || ! array_is_list( $and ) ) {
-			return $where;
+		if ( ! is_array( $and ) ) {
+			$and = false;
+		} elseif ( array_is_list( $and ) ) {
+			$and[] = $filter;
+		} else {
+			$and += array( 'status' => $filter ); // a named key: an object here is refused, and never becomes a list
 		}
-		$fields['AND'] = array( ...$and, $filter );
+		$fields['AND'] = $and;
 
 		return $fields;
 	}

@@ -17,6 +17,9 @@ use SpacePress\Viewer;
  */
 final class SpacePressQuery {
 
+	/** The facade's `status` on a core list route: a filter on `status`, ANDed with `where`. */
+	public const STATUS = 'sp_status';
+
 	private static int $tokenSeq = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	/** Unique per-dispatch token so `posts_clauses` / `terms_clauses` / `pre_user_query` hooks match only their own query. */
@@ -66,7 +69,7 @@ final class SpacePressQuery {
 	}
 
 	/**
-	 * The request's `where`/`orderBy` (and SpacePress's search when $search) as list options without
+	 * The request's `where`/status/`orderBy` (and SpacePress's search when $search) as list options without
 	 * paging, its `locale` filter, and whether it named any of them. The options are null when it
 	 * named none and $force is false. $searched is set when the search is part of the options.
 	 *
@@ -74,7 +77,7 @@ final class SpacePressQuery {
 	 */
 	private static function list_options( string $collection, \WP_REST_Request $request, bool $search, ?bool &$searched, bool $force ): array {
 		$searched = false;
-		$given    = self::given( $request, array( 'where', 'orderBy' ) );
+		$given    = self::given( $request, array( 'where', 'status', 'orderBy' ) );
 		$locale   = self::locale( $collection, $request );
 		$search_q = $search ? self::search( $collection, $request ) : null;
 		$named    = array() !== $given || null !== $search_q || null !== $locale;
@@ -327,9 +330,13 @@ final class SpacePressQuery {
 		);
 	}
 
-	/** @return array<string, mixed> the named query params the request supplied */
-	private static function given( \WP_REST_Request $request, array $names ): array {
+	/** @return array<string, mixed> the named query params the request supplied, `status` from {@see STATUS} */
+	public static function given( \WP_REST_Request $request, array $names ): array {
 		$query = $request->get_query_params();
+		unset( $query['status'] ); // core's own
+		if ( isset( $query[ self::STATUS ] ) ) {
+			$query['status'] = $query[ self::STATUS ];
+		}
 
 		return array_intersect_key( $query, array_flip( $names ) );
 	}

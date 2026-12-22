@@ -1,7 +1,8 @@
 name: Deploy www
 
-# Releases pass the published tag. A manual content sync defaults to the exact
-# workflow commit so its reviewed guides and sync program come from the same tree.
+# Releases pass the published tag. A manual run defaults to the commit it was started
+# from: the live site can be newer than the latest release, so falling back to the
+# release tag would roll it back.
 on:
   workflow_call:
     inputs:
@@ -12,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Tag, branch or SHA (blank uses the latest release, or the selected workflow commit for content sync)
+        description: Tag, branch or SHA (blank uses the selected workflow commit)
         required: false
         default: ""
         type: string
@@ -56,24 +57,9 @@ jobs:
             exit 1
           fi
 
-      - name: Resolve deploy ref
-        id: ref
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REF: ${{ inputs.ref }}
-          SYNC_CONTENT: ${{ inputs.sync_content }}
-        run: |
-          if [ -z "$REF" ] && [ "$SYNC_CONTENT" = "true" ]; then
-            REF="$GITHUB_SHA"
-          elif [ -z "$REF" ]; then
-            REF="refs/tags/$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
-          fi
-          echo "Deploying $REF"
-          echo "ref=$REF" >> "$GITHUB_OUTPUT"
-
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          ref: ${{ steps.ref.outputs.ref }}
+          ref: ${{ inputs.ref || github.sha }}
       - name: Require a revision that supports the content sync
         if: inputs.sync_content && hashFiles('tools/www-sync/main.rs') == ''
         run: |

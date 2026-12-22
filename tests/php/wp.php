@@ -76,11 +76,12 @@ final class WpSite {
 	// ================================================================ building the site
 
 	/**
-	 * @param array{schema: array, functions?: string, migration?: string, identity?: bool, users?: array<string, string>, server?: bool, akismet?: bool, muPlugins?: array<string, string>, plugins?: array<string, array{version: string, sha256: string}>} $fixture
+	 * @param array{schema: array, functions?: string, migration?: string, identity?: bool, users?: array<string, string>, server?: bool, objectCache?: bool, akismet?: bool, muPlugins?: array<string, string>, plugins?: array<string, array{version: string, sha256: string}>} $fixture
 	 *   schema: the app's schema.php array (name, collections, ...); functions: PHP after `namespace SpacePressApp;`;
 	 *   migration: MySQL DDL for the app's `editor: false` tables ({prefix} replaced);
 	 *   identity: install spacepress-identity too; users: extra WordPress users (name => role);
 	 *   server: start a php -S that answers the private-files probe (needed for file buckets);
+	 *   objectCache: share the persistent object cache fixture across requests;
 	 *   akismet: activate the Akismet core ships (Jetpack's), with no key unless the suite sets one;
 	 *   plugins: extra pinned WordPress.org plugins, activated before the runtime;
 	 *   base: a path such as `/blog` the site lives under (WordPress in a subdirectory); the web
@@ -502,6 +503,9 @@ PHP
 	}
 
 	private function load( string $core, array $fixture ): void {
+		if ( $fixture['objectCache'] ?? false ) {
+			copy( __DIR__ . '/fixtures/object-cache.php', "$this->content/object-cache.php" );
+		}
 		wpDefine( $this->dir );
 		$_SERVER['REQUEST_METHOD'] = 'GET';
 		require_once ABSPATH . 'wp-settings.php';

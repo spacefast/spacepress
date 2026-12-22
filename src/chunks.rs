@@ -1014,10 +1014,9 @@ fn analyze_outlineable_expr(expr: &str, known_locals: &HashSet<String>, allow_ke
         // Reject inline destructuring `[...] = ...` inside an expression.
         if b == b'['
             && let Some(close_b) = find_matching_delim(bytes, i, b'[', b']')
+            && next_is_single_equals(bytes, close_b + 1)
         {
-            if next_is_single_equals(bytes, close_b + 1) {
-                return None;
-            }
+            return None;
         }
         match b {
             b'(' => {

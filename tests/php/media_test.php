@@ -74,6 +74,25 @@ $upload = static fn ( string $file, string $name ) => $wp->call(
 );
 
 [$s, $img] = $upload( $png( 400, 200 ), 'wide.png' );
+[$s2, $titled] = $wp->call(
+	'POST',
+	'/media',
+	null,
+	'author',
+	files: array(
+		'file' => array(
+			'name'     => 'titled.png',
+			'tmp_name' => $png( 40, 20 ),
+			'error'    => UPLOAD_ERR_OK,
+		),
+	),
+	form: array(
+		'title' => 'A "wide" one',
+		'alt'   => 'Red and blue',
+	)
+);
+eq( 'an upload takes its title and alt', array( $s2, get_post( $titled['id'] )->post_title, $titled['alt'] ), array( 201, 'A "wide" one', 'Red and blue' ) );
+eq( 'without a title the file names the attachment', get_post( $img['id'] )->post_title, 'wide' );
 $base      = substr( $img['url'], 0, -4 );
 eq(
 	'upload returns every configured size; a size the original fits is the original',

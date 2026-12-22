@@ -21,7 +21,7 @@ namespace SpacePress;
 interface Media {
 
 	/** Store an uploaded file ($tmpPath is consumed). Returns the media row. */
-	public function upload( string $tmpPath, string $filename, ?array $user, ?string $alt = null ): array; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	public function upload( string $tmpPath, string $filename, ?array $user, ?string $alt = null, ?string $title = null ): array; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 
 	public function get( int $id ): ?array;
 

@@ -1476,7 +1476,7 @@ final class Facade {
 	}
 
 	/**
-	 * `POST /media`: a multipart upload (`file`, optional `alt`) as core's `POST /wp/v2/media`, which
+	 * `POST /media`: a multipart upload (`file`, optional `alt` and `title`) as core's `POST /wp/v2/media`, which
 	 * keeps core's file validation, metadata and hooks, with SpacePress's media rules around it
 	 * ({@see Media\Rest}).
 	 */
@@ -1485,11 +1485,20 @@ final class Facade {
 		$file    = \SpacePress\Media\Files::upload_field( $_FILES );
 		$request = new \WP_REST_Request( 'POST', $route );
 		$request->set_file_params( array( 'file' => $file ) );
-		$alt = $_POST['alt'] ?? null;
-		if ( null !== $alt && ! is_string( $alt ) ) {
-			throw HttpError::invalidInput( 'alt must be a string', '/alt' );
+		$fields = array();
+		foreach ( array(
+			'alt'   => 'alt_text',
+			'title' => 'title',
+		) as $name => $field ) {
+			$value = $_POST[ $name ] ?? null;
+			if ( null !== $value && ! is_string( $value ) ) {
+				throw HttpError::invalidInput( "$name must be a string", "/$name" );
+			}
+			if ( null !== $value ) {
+				$fields[ $field ] = wp_unslash( $value );
+			}
 		}
-		$request->set_body_params( null === $alt ? array() : array( 'alt_text' => wp_unslash( $alt ) ) );
+		$request->set_body_params( $fields );
 
 		return self::unwrap( self::run( $request ) );
 	}

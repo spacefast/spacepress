@@ -339,13 +339,14 @@ final class WpMedia implements Media {
 		}
 	}
 
-	public function upload( string $tmpPath, string $filename, ?array $user, ?string $alt = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	public function upload( string $tmpPath, string $filename, ?array $user, ?string $alt = null, ?string $title = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( ! is_file( $tmpPath ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			throw HttpError::invalidInput( 'No file was uploaded', '/file' );
 		}
 		require_once ABSPATH . 'wp-admin/includes/file.php';
 		require_once ABSPATH . 'wp-admin/includes/image.php';
 		require_once ABSPATH . 'wp-admin/includes/media.php';
+		$title  = sanitize_text_field( $title ?? '' );
 		$name   = sanitize_file_name( basename( str_replace( '\\', '/', $filename ) ) ?: 'file' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		$upload = array(
 			'name'     => $name,
@@ -401,7 +402,7 @@ final class WpMedia implements Media {
 				static fn () => wp_insert_attachment(
 					array(
 						'post_mime_type' => (string) $moved['type'],
-						'post_title'     => sanitize_text_field( pathinfo( $name, PATHINFO_FILENAME ) ),
+						'post_title'     => '' === $title ? sanitize_text_field( pathinfo( $name, PATHINFO_FILENAME ) ) : wp_slash( $title ),
 						'post_status'    => 'inherit',
 						'post_author'    => $user['id'] ?? 0,
 					),

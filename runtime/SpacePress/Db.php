@@ -3427,12 +3427,12 @@ final class Db {
 
 	// ================================================================ media (§4.6)
 
-	public function mediaUpload( string $tmpPath, string $filename, ?string $alt, ?Viewer $viewer = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
+	public function mediaUpload( string $tmpPath, string $filename, ?string $alt, ?Viewer $viewer = null, ?string $title = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		if ( null !== $viewer ) {
 			Access::require( Access::MEDIA['create'], $viewer, 'create', null, 'upload media' );
 		}
 
-		return $this->transaction( fn () => $this->media->upload( $tmpPath, $filename, $this->actor, $alt ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		return $this->transaction( fn () => $this->media->upload( $tmpPath, $filename, $this->actor, $alt, $title ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
 	public function mediaGet( int $id ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.

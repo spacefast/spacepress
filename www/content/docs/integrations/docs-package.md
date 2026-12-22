@@ -206,7 +206,7 @@ Dark mode sets its own values under `:root[data-theme="dark"]` and the dark colo
 </Card>
 
 <Card title="@spacepress/todo" icon="list-checks" href="https://github.com/spacefast/spacepress/tree/main/examples/todo">
-`examples/todo`: a task and Kanban app built from `createTasksCollection()`, `createTodoBuckets()` and `createTodoSettings()`.
+`examples/todo`: a task and Kanban app built from `createTodoBuckets()` and `createTasksCollection()`. The host app sets its title with `meta.title` and chooses the default view.
 </Card>
 </CardGroup>
 

@@ -28,7 +28,9 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.2+). Requires the 
    - Confirm custom `route.ts` handlers export an explicit `access` rule (or verify webhook signatures before mutating data).
 
 3. Audit every `query()`, `mutation()`, and `job()`:
-   - Confirm `access` matches the least-privileged role needed and never trusts a client-supplied `userId` for ownership checks.
+   - Compare each query and mutation’s `access` rule with who should be able to call it. Test a direct call from a role that should be denied.
+   - Authorize the caller before enqueueing work. Jobs run as the system. Derive ownership from the signed-in user and block direct writes to the owner field.
+   - Check field reads, creates and updates separately. A read restriction alone leaves writes subject to the kind's rules.
    - Use `query()` for read-only operations. Set `destructive: true` on mutations that delete or overwrite data. Set `agents: false` to keep internal operations off the MCP endpoint.
 
    ```ts
@@ -37,15 +39,20 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.2+). Requires the 
    import { HttpError } from "spacepress/server";
 
    export const privateNotes = table({
-     ownerId: f.integer(),
+     ownerId: f.integer().access({ create: false, update: false }),
      body: f.text().min(1).max(2000),
-     secretNote: f.text().optional().access({ read: "admin" }),
+     secretNote: f.text().optional().access({ read: "admin", create: "admin", update: "admin" }),
    }, {
      access: {
        read: ({ user }) => (user ? { ownerId: user.id } : false),
        create: "authenticated",
        update: ({ user }) => (user ? { ownerId: user.id } : false),
        delete: ({ user }) => (user ? { ownerId: user.id } : false),
+     },
+   }).on({
+     beforeCreate({ user, data }) {
+       if (!user) throw new HttpError(401, "unauthorized", "Sign in required");
+       data.ownerId = user.id;
      },
    });
 
@@ -65,7 +72,7 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.2+). Requires the 
 
 ## Verification
 
-Run `spacepress check` and `spacepress doctor` to confirm every updated rule and route compiles with zero diagnostics.
+Run `spacepress check`. On the local site, create a note as a regular user. Verify the owner can edit the body but cannot set the owner or admin field on create or update. Check that a different regular user and a signed-out visitor cannot read or change the note. Use visitor requests for these checks. CLI reads and local MCP `query` bypass visitor rules.
 
 ## Failure modes / debugging
 

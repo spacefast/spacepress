@@ -48,6 +48,38 @@ Run `npm run status` in the project directory to check the site. Run `npm run st
 </Step>
 </Steps>
 
+## Import a Next.js or TanStack Start app
+
+Run one command in the app's own folder. Start from a clean Git tree with its dependencies installed.
+
+```bash
+npx create-spacepress@latest --import
+npm run dev
+```
+
+The importer moves pages, layouts, loaders and API routes to `sp/`, where they compile to PHP. Components that use React hooks or event handlers stay React and load as [islands](/docs/core/pages-and-islands#react-islands-with-npm-packages). It compiles the result in a temporary copy first. If something can't be converted, it lists each file and reason and leaves your project as it was.
+
+Add `--dry-run` to see the report without changing anything.
+
+| In your app | In SpacePress |
+|---|---|
+| Next.js `page`, `layout`, `route`, `not-found`, `error` | The same files under `sp/app/` |
+| TanStack file routes, `loader`, `head`, server routes | Pages, layouts, `metadata` and `route.ts` under `sp/app/` |
+| `metadata`, `generateMetadata` | `metadata` |
+| `next/link`, `next/image`, `<Link to>` | `Link` and `Image` from `spacepress/app` |
+| `next/font` | Bundled fonts in `spacepress.config.ts` |
+| Tailwind 4, CSS and CSS modules | The same stylesheets |
+
+These need your changes before the import can run:
+
+- **Request guards.** `middleware.ts`, `proxy.ts`, checks in a layout or its loader, server function middleware and components such as Clerk's `Protect`. Use [`export const access`](/docs/core/pages-and-islands) instead.
+- **Server actions and functions the browser calls.** Write each one as a [mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.
+- **Cookies, sessions, database clients and Node APIs that PHP doesn't have.** Move data into [collections or tables](/docs/core/schema-and-storage).
+- **Rules in config files.** Redirects, headers and rewrites in `next.config`, `vercel.json`, `vite.config` or Nitro. Move them to pages, `route.ts` files or your host.
+- **Pages Router, parallel routes, Tailwind 3 and React 18.** Upgrade these in your app first.
+
+PHP can't render React. An island with fixed props is rendered during the build. An island whose props come from the request appears once its JavaScript runs, and the report names each one.
+
 ## What the starter contains
 
 <FileTree>

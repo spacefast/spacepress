@@ -1,0 +1,296 @@
+// Parsing, walking and position-based edits. Untouched source keeps its formatting.
+import { parse } from '@babel/parser';
+
+export class ImportError extends Error {}
+
+export function parseModule(text, file) {
+  try {
+    return parse(text, {
+      sourceType: 'module', sourceFilename: file, allowReturnOutsideFunction: false,
+      plugins: [...(/\.(ts|mts)$/.test(file) ? ['typescript'] : /\.tsx$/.test(file) ? ['typescript', 'jsx'] : ['jsx']), 'importAttributes'],
+    }).program;
+  } catch (error) {
+    throw new ImportError(`${file}:${error.loc?.line ?? 1}: can't parse this file: ${error.message.replace(/ \(\d+:\d+\)$/, '')}`);
+  }
+}
+
+const SKIP = new Set(['loc', 'extra', 'leadingComments', 'trailingComments', 'innerComments', 'errors']);
+
+/** Visits every node, parents first. Returning false from `visit` skips the node's children. */
+export function walk(node, visit, ancestors = []) {
+  if (visit(node, ancestors) === false) return;
+  const next = [node, ...ancestors];
+  for (const key of Object.keys(node)) {
+    if (SKIP.has(key)) continue;
+    const value = node[key];
+    if (Array.isArray(value)) { for (const item of value) if (item && typeof item.type === 'string') walk(item, visit, next); }
+    else if (value && typeof value.type === 'string') walk(value, visit, next);
+  }
+}
+
+/** Edits to one source text. A replacement can be a function, which may call `render` on inner ranges. */
+export class Edits {
+  constructor(text) { this.text = text; this.list = []; }
+  replace(start, end, value) { this.list.push({ start, end, value }); }
+  remove(node) {
+    let { end } = node;
+    if (this.text[end] === ';') end += 1;
+    if (this.text[end] === '\n') end += 1;
+    this.replace(node.start, end, '');
+  }
+  insert(at, value) { this.replace(at, at, value); }
+  render(start = 0, end = this.text.length) {
+    const inside = this.list.filter((edit) => edit.start >= start && edit.end <= end)
+      .sort((a, b) => a.start - b.start || (a.end === a.start ? -1 : 0) - (b.end === b.start ? -1 : 0) || b.end - a.end);
+    let out = '';
+    let at = start;
+    for (const edit of inside) {
+      // An edit that renders its own range sees the edits inside it, not itself.
+      if (edit.start < at || edit.active) continue;
+      let { value } = edit;
+      if (typeof value === 'function') { edit.active = true; try { value = value(); } finally { edit.active = false; } }
+      out += this.text.slice(at, edit.start) + value;
+      at = edit.end;
+    }
+    return out + this.text.slice(at, end);
+  }
+}
+
+export const line = (text, at) => text.slice(0, at).split('\n').length;
+export const keyOf = (property) => property.computed ? undefined : property.key?.name ?? property.key?.value;
+export const property = (object, name) => object?.properties.find((item) => keyOf(item) === name);
+export const unwrap = (node) => {
+  while (node && ['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression', 'ParenthesizedExpression'].includes(node.type)) node = node.expression;
+  return node;
+};
+export const isFunction = (node) => ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node?.type);
+export const attribute = (element, name) => element.openingElement.attributes.find((item) => item.name?.name === name);
+export const tagName = (element) => {
+  const { name } = element.openingElement;
+  return name.type === 'JSXMemberExpression' ? `${name.object.name}.${name.property.name}` : name.name;
+};
+/** Module-level declarations by name: a function, or a const's initializer. */
+export function declarations(program) {
+  const found = new Map();
+  for (const statement of program.body) {
+    const node = statement.declaration ?? statement;
+    if (isFunction(node) && node.id) found.set(node.id.name, node);
+    // Only a const that nothing in the file changes has one known value.
+    if (node.type === 'VariableDeclaration' && node.kind === 'const') for (const item of node.declarations) if (item.id.name) found.set(item.id.name, unwrap(item.init));
+  }
+  const root = (node) => { let at = unwrap(node); while (at?.type === 'MemberExpression') at = unwrap(at.object); return at?.name; };
+  walk(program, (node) => {
+    const target = node.type === 'AssignmentExpression' ? node.left : node.type === 'UpdateExpression' || (node.type === 'UnaryExpression' && node.operator === 'delete') ? node.argument
+      : node.type === 'CallExpression' && /^(push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin)$/.test(node.callee.property?.name ?? '') ? node.callee.object : undefined;
+    const name = target && root(target);
+    if (name && !isFunction(found.get(name))) found.delete(name);
+    // A function that gets the object itself could change it.
+    if (/^(Call|New)Expression$/.test(node.type) && !/^(JSON|console)$/.test(node.callee.object?.name ?? '')) for (const item of node.arguments) if (item.type === 'Identifier' && /^(Object|Array|New)Expression$/.test(found.get(item.name)?.type ?? '')) found.delete(item.name);
+  });
+  return found;
+}
+
+const NONE = Symbol('not static');
+/** Source text inside an otherwise known value: `{ title: Code("post.title") }`. */
+export class Code { constructor(text) { this.text = text; } }
+/** A value as source, with `Code` written as it is. */
+export function source(value) {
+  if (value instanceof Code) return value.text;
+  if (Array.isArray(value)) return `[${value.map(source).join(', ')}]`;
+  if (value && typeof value === 'object') return `{ ${Object.entries(value).filter(([, item]) => item !== undefined).map(([key, item]) => `${/^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key)}: ${source(item)}`).join(', ')} }`;
+  return JSON.stringify(value);
+}
+
+/**
+ * The value of an expression that needs no program run: literals, templates, module constants and
+ * calls to small pure functions. Never executes project code. `scope(name)` finds a declaration as
+ * `{ node, scope }`. With `text(node)`, parts that depend on a request come back as `Code`; without it
+ * they make the whole value `undefined`.
+ */
+export function evaluate(root, rootScope, text) {
+  let steps = 0;
+  function call(found, args) {
+    const fn = found.node;
+    if (fn.async || fn.generator) throw NONE;
+    const env = {};
+    fn.params.forEach((param, index) => {
+      if (param.type === 'Identifier') env[param.name] = args[index];
+      else if (param.type === 'ObjectPattern') for (const item of param.properties) {
+        if (item.type !== 'ObjectProperty' || item.value.type !== 'Identifier') throw NONE;
+        env[item.value.name] = args[index]?.[keyOf(item)];
+      } else throw NONE;
+    });
+    if (fn.body.type !== 'BlockStatement') return visit(fn.body, env, found.scope);
+    for (const statement of fn.body.body) {
+      if (statement.type === 'ReturnStatement') return visit(statement.argument, env, found.scope);
+      if (statement.type !== 'VariableDeclaration') throw NONE;
+      for (const item of statement.declarations) { if (!item.id.name) throw NONE; env[item.id.name] = visit(item.init, env, found.scope); }
+    }
+    throw NONE;
+  }
+  function visit(raw, env, scope) {
+    const node = unwrap(raw);
+    if (!node || ++steps > 2000) throw NONE;
+    try { return known(node, env, scope); } catch (error) {
+      if (error === NONE && text && env === null) return new Code(text(node));
+      throw error;
+    }
+  }
+  const truth = (value) => { if (value instanceof Code) throw NONE; return value; };
+  const joined = (parts) => parts.some((part) => part instanceof Code)
+    ? new Code('`' + parts.map((part) => part instanceof Code ? '${' + part.text + '}' : String(part).replace(/[`\\]|\$\{/g, '\\$&')).join('') + '`') : parts.join('');
+  function known(node, env, scope) {
+    switch (node.type) {
+      case 'StringLiteral': case 'NumericLiteral': case 'BooleanLiteral': return node.value;
+      case 'NullLiteral': return null;
+      case 'FontValue': return node.value;
+      case 'TemplateLiteral': return joined(node.quasis.flatMap((part, i) => i < node.expressions.length ? [part.value.cooked, visit(node.expressions[i], env, scope)] : [part.value.cooked]));
+      case 'Identifier': {
+        if (node.name === 'undefined') return undefined;
+        if (env && Object.hasOwn(env, node.name)) return env[node.name];
+        const found = scope(node.name);
+        if (!found?.node || isFunction(found.node)) throw NONE;
+        return visit(found.node, {}, found.scope);
+      }
+      case 'ObjectExpression': return Object.assign({}, ...node.properties.map((item) => {
+        if (item.type === 'SpreadElement') { const value = visit(item.argument, env, scope); if (value instanceof Code) throw NONE; return value; }
+        if (item.type !== 'ObjectProperty' || keyOf(item) === undefined) throw NONE;
+        return { [keyOf(item)]: visit(item.value, env, scope) };
+      }));
+      case 'ArrayExpression': return node.elements.flatMap((item) => {
+        if (item?.type !== 'SpreadElement') return [visit(item, env, scope)];
+        const value = visit(item.argument, env, scope);
+        if (!Array.isArray(value)) throw NONE;
+        return value;
+      });
+      case 'ConditionalExpression': return truth(visit(node.test, env, scope)) ? visit(node.consequent, env, scope) : visit(node.alternate, env, scope);
+      case 'LogicalExpression': {
+        const left = truth(visit(node.left, env, scope));
+        if (node.operator === '&&') return left ? visit(node.right, env, scope) : left;
+        if (node.operator === '||') return left || visit(node.right, env, scope);
+        return left ?? visit(node.right, env, scope);
+      }
+      case 'BinaryExpression': {
+        if (node.operator !== '+') throw NONE;
+        const sides = [visit(node.left, env, scope), visit(node.right, env, scope)];
+        return sides.every((side) => typeof side === 'number') ? sides[0] + sides[1] : joined(sides);
+      }
+      case 'MemberExpression': {
+        const name = node.computed ? truth(visit(node.property, env, scope)) : node.property.name;
+        const object = truth(visit(node.object, env, scope));
+        if (object === null || typeof object !== 'object' || !Object.hasOwn(object, name)) throw NONE;
+        return object[name];
+      }
+      case 'NewExpression': if (node.callee.name === 'URL' && node.arguments.length === 1) return visit(node.arguments[0], env, scope); throw NONE;
+      case 'CallExpression': {
+        const found = node.callee.type === 'Identifier' ? scope(node.callee.name) : undefined;
+        if (!isFunction(found?.node)) throw NONE;
+        return call(found, node.arguments.map((item) => visit(item, env, scope)));
+      }
+      default: throw NONE;
+    }
+  }
+  try { return visit(root, null, rootScope); } catch (error) { if (error === NONE) return undefined; throw error; }
+}
+
+/** Names a node reads, leaving out property keys and member names. */
+export function references(root) {
+  const names = new Set();
+  walk(root, (node, [parent]) => {
+    if (node.type === 'JSXIdentifier' && !(parent?.type === 'JSXAttribute' && parent.name === node) && !(parent?.type === 'JSXMemberExpression' && parent.property === node)) names.add(node.name);
+    if (node.type !== 'Identifier') return;
+    if (parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) return;
+    if (parent?.type === 'ObjectProperty' && parent.key === node && !parent.computed && !parent.shorthand) return;
+    names.add(node.name);
+  });
+  return names;
+}
+
+/** Names bound inside each top-level statement: parameters, local variables, nested functions. */
+export function localNames(program) {
+  return program.body.map((statement) => {
+    const names = new Set();
+    const top = new Set([statement, statement.declaration]);
+    walk(statement, (node, [parent]) => {
+      if (isFunction(node) || node.type === 'ObjectMethod' || node.type === 'ClassMethod') for (const param of node.params) for (const name of references(param)) names.add(name);
+      if (node.type === 'VariableDeclarator' && !top.has(parent)) for (const name of references(node.id)) names.add(name);
+      if (/^(Function|Class)Declaration$/.test(node.type) && !top.has(node) && node.id) names.add(node.id.name);
+      if (node.type === 'CatchClause' && node.param) for (const name of references(node.param)) names.add(name);
+    });
+    return { start: statement.start, end: statement.end, names };
+  });
+}
+
+const QUIET_CALLS = /^(clsx|classnames|tailwind-merge|class-variance-authority|react|next\/(font\/\w+|dynamic)|geist\/font.*|zod|(node:)?(path|url))$/;
+const QUIET_MAKERS = /^(createFileRoute|createRootRoute|createRootRouteWithContext|createServerFn)$/;
+const QUIET_GLOBALS = /^(Object\.(freeze|keys|values|entries|fromEntries)|Math\.\w+|Array\.(from|of|isArray)|String|Number|Boolean|Symbol|parseInt|parseFloat|URL|Set|Map|WeakMap|WeakSet|Date|Date\.now|RegExp|Intl\.\w+|TextEncoder|TextDecoder|URLSearchParams)$/;
+const QUIET_METHODS = /^(map|filter|flatMap|flat|sort|toSorted|slice|concat|join|split|replace|replaceAll|trim|toLowerCase|toUpperCase|toString|startsWith|endsWith|includes|find|some|every|reduce|reverse|repeat|padStart|padEnd|at|format|getFullYear|toISOString)$/;
+const path = (node) => node?.type === 'Identifier' ? node.name : node?.type === 'MemberExpression' && !node.computed && path(node.object) ? `${path(node.object)}.${node.property.name}` : '';
+
+/** Whether loading this statement could run a check: any call, `new` or `await` not known to be harmless. */
+export function runsCode(program, statement) {
+  const from = new Map(program.body.flatMap((item) => item.type === 'ImportDeclaration' ? item.specifiers.map((part) => [part.local.name, { source: item.source.value, name: part.imported?.name }]) : []));
+  const quiet = (raw) => {
+    const callee = unwrap(raw);
+    const name = path(callee);
+    const base = from.get(name.split('.')[0]);
+    if (base) return QUIET_MAKERS.test(base.name ?? '') || (QUIET_CALLS.test(base.source) && !/\.(parse|parseAsync|safeParse)$/.test(name));
+    if (QUIET_GLOBALS.test(name)) return true;
+    if (callee?.type !== 'MemberExpression') return callee?.type === 'CallExpression' && quiet(callee.callee);
+    if (callee.object.type === 'CallExpression' || callee.object.type === 'NewExpression') return quiet(callee.object.callee) && !/^(parse|parseAsync)$/.test(callee.property.name ?? '');
+    return QUIET_METHODS.test(callee.property.name ?? '');
+  };
+  let found = false;
+  walk(statement, (node, [parent]) => {
+    if (found || /^TS/.test(node.type)) return /^TS(As|Satisfies|NonNull)Expression$/.test(node.type) ? undefined : false;
+    if (isFunction(node) || /^(Object|Class)(Private)?Method$/.test(node.type)) {
+      // A callback given to an array method runs now. Other functions run later.
+      return parent?.type === 'CallExpression' && parent.arguments.includes(node) && QUIET_METHODS.test(unwrap(parent.callee).property?.name ?? '') ? undefined : false;
+    }
+    if (['AwaitExpression', 'TaggedTemplateExpression', 'AssignmentExpression', 'UpdateExpression', 'StaticBlock', 'ImportExpression'].includes(node.type)) found = true;
+    if (/^(Call|OptionalCall|New)Expression$/.test(node.type) && !quiet(node.callee)) found = true;
+  });
+  return found;
+}
+
+const DECLARES = /^(Import|Export|Variable|Function|Class|TS\w*|Empty)(Named|Default|All)?(Declaration|Statement)$/;
+/** Module-level code that runs for its effect: bare statements, and results nobody reads. */
+export function effects(program, except) {
+  return program.body.filter((statement) => {
+    if (statement === except) return false;
+    if (!DECLARES.test(statement.type)) return statement.expression?.type !== 'AssignmentExpression' || statement.expression.left.property?.name !== 'displayName';
+    if (/^(Import|Export|Function|TS|Empty)/.test(statement.type) || !runsCode(program, statement)) return false;
+    const names = statement.id ? [statement.id.name] : statement.declarations.flatMap((item) => [...references(item.id)]);
+    return !program.body.some((other) => other !== statement && names.some((name) => references(other).has(name)));
+  });
+}
+
+export const LOADS = 'this code runs when the file loads, and may be a check. Move it into the function that needs it';
+
+/** Removes module-level code that nothing in `roots` reaches. Returns the names still used. */
+export function shake({ program }, roots, edits, dropped, { styles = true, except, refuse } = {}) {
+  const owners = new Map();
+  for (const statement of program.body) {
+    if (statement.type === 'ImportDeclaration') continue;
+    const node = statement.declaration ?? statement;
+    for (const name of node.type === 'VariableDeclaration' ? node.declarations.flatMap((item) => [...references(item.id)]) : node.id ? [node.id.name] : []) owners.set(name, statement);
+  }
+  const used = new Set();
+  const kept = new Set();
+  const queue = [...roots];
+  while (queue.length) for (const name of references(queue.pop())) {
+    if (used.has(name)) continue;
+    used.add(name);
+    const owner = owners.get(name);
+    if (owner && owner !== except && !kept.has(owner)) { kept.add(owner); queue.push(owner); }
+  }
+  for (const statement of program.body) {
+    if (statement === except) continue;
+    if (statement.type === 'ImportDeclaration') {
+      if (statement.specifiers.length ? !statement.specifiers.some((item) => used.has(item.local.name)) : !styles) { dropped.add(statement); edits.remove(statement); }
+    } else if (!kept.has(statement) && !roots.some((root) => root.start >= statement.start && root.end <= statement.end)) {
+      if (refuse && runsCode(program, statement)) refuse(statement, LOADS);
+      dropped.add(statement); edits.remove(statement); }
+  }
+  return used;
+}

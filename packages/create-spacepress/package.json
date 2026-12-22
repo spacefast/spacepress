@@ -9,8 +9,9 @@
   "keywords": ["spacepress", "wordpress", "create", "scaffold"],
   "engines": { "node": ">=22" },
   "bin": { "create-spacepress": "bin/create-spacepress.mjs" },
-  "files": ["bin", "template", "LICENSE", "README.md"],
+  "files": ["bin", "lib", "template", "LICENSE", "README.md"],
   "scripts": { "prepack": "node ../cli/scripts/prepare-scaffolder.mjs", "test": "node --test test/*.test.mjs" },
+  "dependencies": { "@babel/parser": "7.29.21" },
   "repository": { "type": "git", "url": "https://github.com/spacefast/spacepress.git", "directory": "packages/create-spacepress" },
   "publishConfig": { "access": "public" }
 }

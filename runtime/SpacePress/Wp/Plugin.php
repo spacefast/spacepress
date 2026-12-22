@@ -264,6 +264,7 @@ final class Plugin {
 		// Code blocks: highlighted with their title and marked lines, grouped into tabs (no script).
 		add_filter( 'render_block_core/code', array( \SpacePress\Content\Code::class, 'render' ), 10, 2 );
 		add_filter( 'the_content', array( \SpacePress\Content\Code::class, 'groups' ), 20 );
+		\SpacePress\Render\ContentImages::register( $this );
 		// Component blocks and current-record fields for the block editor.
 		add_action( 'init', array( \SpacePress\Content\Blocks::class, 'register' ), 5 );
 		add_action( 'init', array( FieldBindings::class, 'register' ), 5 );

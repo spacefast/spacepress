@@ -6776,6 +6776,25 @@ fn modern_asset_pipeline_works_end_to_end_on_wordpress() {
         image::Rgba([x as u8, y as u8, (x ^ y) as u8, if x < 12 { 0 } else { 255 }])
     });
     logo.save(project.join("sp/app/logo.png")).unwrap();
+    std::fs::create_dir_all(project.join("public/pictures")).unwrap();
+    std::fs::write(project.join("public/pictures/cover.png"), &png_bytes).unwrap();
+    std::fs::create_dir_all(project.join("sp/app/story")).unwrap();
+    std::fs::write(
+        project.join("sp/app/story/page.tsx"),
+        r#"import { Content } from "spacepress/app";
+import logo from "../logo.png";
+const pictures: Record<string, string> = { logo };
+const story = (logo: string) => `<!-- wp:image --><figure class="wp-block-image"><img class="cover" src="/pictures/cover.png" alt="Cover"/></figure><!-- /wp:image -->
+<p>Words before the next pictures.</p>
+<p><img class="imported" src="${logo}" alt=""></p>
+<p><img class="authored" src="/pictures/cover.png" width="80" height="40" alt=""></p>
+<p><img class="elsewhere" src="https://pictures.example/a.png" alt=""></p>`;
+export default function Story() {
+  return <main><Content value={story(pictures["logo"] ?? "")} /><Content value={`<p><img class="second" src="/pictures/cover.png" alt=""></p>`} /></main>;
+}
+"#,
+    )
+    .unwrap();
     std::fs::write(project.join("sp/app/fonts/inter.woff2"), &woff2_bytes).unwrap();
     std::fs::write(project.join("sp/app/fonts/inter.ttf"), &ttf_bytes).unwrap();
     std::fs::write(project.join("sp/app/note.txt"), "hello raw text").unwrap();
@@ -6885,6 +6904,21 @@ fn modern_asset_pipeline_works_end_to_end_on_wordpress() {
     assert_eq!(imgs["lazy-img"]["loading"], "lazy");
     assert_eq!(imgs["plain-img"]["width"], "800");
     assert_eq!(imgs["plain-img"]["height"], "400");
+    // Pictures in content: the app's own get their size, and the one that opens the page loads at once.
+    let story = &seen["story"];
+    let picture = |class: &str| {
+        let img = &story[class];
+        (
+            img["width"].as_str().unwrap(),
+            img["height"].as_str().unwrap(),
+            img["loading"].as_str().unwrap(),
+        )
+    };
+    assert_eq!(picture("cover"), ("800", "400", "eager"), "{story}");
+    assert_eq!(picture("imported"), ("192", "192", "lazy"), "{story}");
+    assert_eq!(picture("authored"), ("80", "40", "lazy"), "{story}");
+    assert_eq!(picture("elsewhere"), ("", "", ""), "{story}");
+    assert_eq!(picture("second"), ("800", "400", "lazy"), "{story}");
     assert!(
         imgs["inline-img"]["src"]
             .as_str()

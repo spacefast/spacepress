@@ -1754,6 +1754,7 @@ final class AppRouter {
 	private function render( ?array $page, array $layouts, JsObject $props, bool $wrap = true ): array {
 		Navigation::reset();
 		\SpacePress\Render\Forms::reset();
+		\SpacePress\Render\ContentImages::reset();
 		Feeds::reset();
 		Blocks::begin_style_capture();
 		try {

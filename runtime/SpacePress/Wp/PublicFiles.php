@@ -192,6 +192,33 @@ final class PublicFiles {
 	}
 
 	/**
+	 * A picture in `public/`, by its root-relative URL: its pixel size, read once per content version.
+	 * Null for anything else, an SVG included.
+	 *
+	 * @return ?array{width: int, height: int}
+	 */
+	public static function image_size( Plugin $plugin, string $src ): ?array {
+		$file = self::shipped( $plugin, $src );
+		$dir  = null === $file ? null : self::publicDir( $plugin );
+		if ( null === $dir || preg_match( '/\.(?:avif|gif|jpe?g|png|webp)\z/i', $file['rel'] ) !== 1 ) {
+			return null;
+		}
+		$key  = 'sp_public_image:' . md5( $file['rel'] . ':' . $file['version'] );
+		$size = wp_cache_get( $key, 'spacepress' );
+		if ( ! is_array( $size ) ) {
+			$path = $dir . '/' . $file['rel'];
+			$read = is_file( $path ) ? wp_getimagesize( $path ) : false;
+			$size = is_array( $read ) && $read[0] > 0 && $read[1] > 0 ? array(
+				'width'  => $read[0],
+				'height' => $read[1],
+			) : array();
+			wp_cache_set( $key, $size, 'spacepress', DAY_IN_SECONDS );
+		}
+
+		return array() === $size ? null : $size;
+	}
+
+	/**
 	 * Direct `wp-content/` URL for a JavaScript module in `public/`, with its `?spv=<hash>`
 	 * content version appended before any fragment, or null when `$src` is not in `public/`.
 	 */

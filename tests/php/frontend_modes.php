@@ -359,6 +359,13 @@ $out['sitemap']['newest public post'] = (string) wp_date(
 		)[0]->post_modified_gmt . ' UTC'
 	)
 );
+// `staticParams` may list a taxonomy, so a term edited in wp-admin purges the app's file too.
+$out['term purges'] = in_array( '/wp-sitemap-spacepress-app-pages-1.xml', $purgedBy(
+	static function (): void {
+		wp_insert_term( 'Sitemap term', 'category' );
+		\SpacePress\Wp\Purges::flush(); // the end of the request, for a write outside a transaction
+	}
+), true );
 // A write purges the sitemap files that list the item, with its other URLs.
 $sitemaps                 = static fn ( array $paths ): array => array_values( array_filter( $paths, static fn ( string $p ): bool => str_contains( $p, 'wp-sitemap' ) ) );
 $out['sitemap']['purged'] = $sitemaps( $purgedBy( static fn () => \SpacePress\db()->update( 'briefs', array( 'title' => 'Open brief, revised' ), array( 'slug' => 'open-brief' ) ) ) );

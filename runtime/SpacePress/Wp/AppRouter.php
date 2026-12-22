@@ -1460,10 +1460,17 @@ final class AppRouter {
 		if ( null === $match || $match['route']['id'] !== $route['id'] ) {
 			return null;
 		}
+		// What a shortcode echoes belongs to the page, not to the sitemap that asks.
+		$level = ob_get_level();
+		ob_start();
 		try {
 			return Reads::during( fn (): ?array => $this->page_head( $route, $match['params'], $path, new Viewer( null ) ) );
 		} catch ( \Throwable ) {
 			return null;
+		} finally {
+			while ( ob_get_level() > $level ) {
+				ob_end_clean();
+			}
 		}
 	}
 

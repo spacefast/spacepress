@@ -765,11 +765,15 @@ final class Sitemap {
 		return 1 === $files && array() === self::app_file( $plugin, 1 ) ? 0 : $files;
 	}
 
-	/** The files of app pages a write may change: a dynamic page's `staticParams` can read any kind. */
-	private static function app_purges( Plugin $plugin ): array {
+	/** The files of app pages a write may change: a dynamic page's `staticParams` can read any kind or taxonomy. */
+	public static function app_purges( Plugin $plugin ): array {
+		if ( AppRouter::instance() === null || $plugin->schema->frontend() !== null ) {
+			return array();
+		}
 		foreach ( $plugin->schema->app()['files'] ?? array() as $file ) {
 			if ( isset( $file['staticParams'] ) ) {
-				return self::files( self::NAME, self::PAGES );
+				// The index and the first 50 files: more would push the write over PURGE_LIMIT, a whole-host purge.
+				return array_slice( self::files( self::NAME, self::PAGES ), 0, 51 );
 			}
 		}
 

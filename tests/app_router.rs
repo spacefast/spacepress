@@ -2658,6 +2658,7 @@ fn frontend_modes_on_wordpress() {
         "{}",
         app["sitemap dates"]
     );
+    assert_eq!(app["term purges"], true);
     assert_eq!(
         app["sitemap"]["urls"]["/wp-sitemap-spacepress-notes-1.xml"],
         sitemap["urls"]["/wp-sitemap-spacepress-notes-1.xml"]

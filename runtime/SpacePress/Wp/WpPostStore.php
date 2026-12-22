@@ -906,11 +906,11 @@ final class WpPostStore implements Store {
 		clean_post_cache( $id );
 	}
 
-	/** Whether a post still has the modified date the seed left; null when the seed never recorded one. */
-	public static function seed_dated( int $id ): ?bool {
-		$seeded = get_post_meta( $id, self::SEED_MODIFIED_META, true );
+	/** The modified date the seed left on a post, as `updatedAt` reads one; null when it never recorded one. */
+	public static function seeded_at( int $id ): ?string {
+		$gmt = get_post_meta( $id, self::SEED_MODIFIED_META, true );
 
-		return is_string( $seeded ) && '' !== $seeded ? get_post( $id )?->post_modified_gmt === $seeded : null;
+		return is_string( $gmt ) && '' !== $gmt ? str_replace( ' ', 'T', $gmt ) . '.000Z' : null;
 	}
 
 	/**
@@ -940,6 +940,10 @@ final class WpPostStore implements Store {
 					throw new \RuntimeException( "Could not set the modified date of post $id: {$wpdb->last_error}" );
 				}
 				update_post_meta( $id, self::SEED_MODIFIED_META, $gmt );
+				// False also means "already that value", so read it back.
+				if ( get_post_meta( $id, self::SEED_MODIFIED_META, true ) !== $gmt ) {
+					throw new \RuntimeException( "Could not record the seed date of post $id: {$wpdb->last_error}" );
+				}
 			}
 		);
 		clean_post_cache( $id );

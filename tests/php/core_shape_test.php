@@ -417,6 +417,24 @@ wp_update_post(
 $saved_at = $memo_modified()[0];
 check( 'an author change dates the item', '2026-12-09 09:30:00' !== $saved_at );
 eq( 'and the next import of the same file keeps that date', array( $memo_seed( 'Seeded memo, revised', '2026-12-09T09:30:00Z' ), $memo_modified()[0] ), array( 'unchanged', $saved_at ) );
+eq( 'a changed file that is applied brings its own date', array( $memo_seed( 'Seeded memo, third', '2026-06-01' ), $memo_modified()[0], $memo_seed( 'Seeded memo, fourth', '2026-07-01' ), $memo_modified()[0] ), array( 'updated', '2026-06-01 00:00:00', 'updated', '2026-07-01 00:00:00' ) );
+$memo_rev = static fn () => \SpacePress\db()->findFirst( 'memos', array( 'where' => array( 'id' => $memo_id ) ) );
+$before   = $memo_rev();
+eq( 'a repeat writes nothing', array( $memo_seed( 'Seeded memo, fourth', '2026-07-01' ), $memo_rev() ), array( 'unchanged', $before ) );
+// A build that removed a field stores another digest than the seed recorded. Nobody edited the item.
+update_post_meta( $memo_id, \SpacePress\Wp\WpPostStore::SEED_DIGEST_META, 'sha256:' . str_repeat( '0', 64 ) );
+eq( 'a file change after a field was removed is applied', array( $memo_seed( 'Seeded memo, fourth', '2026-07-01' ), $memo_seed( 'Seeded memo, fifth', '2026-07-02' ), $memo_modified()[0] ), array( 'unchanged', 'updated', '2026-07-02 00:00:00' ) );
+// An item from before dates were remembered: the next seed remembers the one it holds.
+delete_post_meta( $memo_id, \SpacePress\Wp\WpPostStore::SEED_MODIFIED_META );
+$memo_seed( 'Seeded memo, fifth', null );
+wp_update_post(
+	array(
+		'ID'          => $memo_id,
+		'post_author' => $site->userId( 'alice' ),
+	)
+);
+$saved_at = $memo_modified()[0];
+eq( 'so a later save keeps its date when the file adds one', array( $memo_seed( 'Seeded memo, fifth', '2026-07-03' ), $memo_modified()[0] ), array( 'unchanged', $saved_at ) );
 wp_update_post(
 	array(
 		'ID'         => $memo_id,

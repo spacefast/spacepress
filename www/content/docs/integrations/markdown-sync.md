@@ -132,9 +132,13 @@ updatedAt: 2026-12-09
 ---
 ```
 
-`updatedAt` is WordPress's modified date, which the sitemap uses. Without it, a new item starts with its `publishedAt`, and a later change to its file is dated by the publish that imports it. Any save in WordPress sets the date again, and later imports keep that one. Files in a two-way `sync` can't set `updatedAt`, because every save on the site changes it.
+`updatedAt` is WordPress's modified date, which the sitemap uses. Without it, a new item starts with its `publishedAt`, and a later change to its file is dated by the publish that imports it.
 
-If your files already keep a date in a field of your own, publish `updatedAt` first. Remove the old field in a later publish. Removing a field changes the stored item, so an import that does both at once can't tell it from one edited on the site.
+A save in WordPress sets the date again, and that date stays until a change to the file is imported. An item whose content was edited in WordPress no longer takes changes from its file, so it keeps its date for good. Files in a two-way `sync` can't set `updatedAt`, because every save on the site changes it.
+
+If your files already keep a date in a field of your own, publish `updatedAt` first and remove the old field in a later publish. Removing a field changes the stored item, so an import that does both at once can't tell it from one edited on the site.
+
+On a site that imported items before it had this feature, the first publish can't tell an old date from one set by a save that left the content alone, such as a new author. It may replace that date with the file's.
 
 ### References and terms
 

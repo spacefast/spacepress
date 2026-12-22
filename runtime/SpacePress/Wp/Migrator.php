@@ -1249,6 +1249,25 @@ final class Migrator {
 		return $ledger;
 	}
 
+	/** Records an audit row (for data or destructive CLI migrations) in the unified ledger. */
+	public function recordAudit( // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		string $id,
+		string $kind,
+		?string $sqlHash = null, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		?string $actor = null,
+		?string $reason = null,
+		?int $rowsAffected = null, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	): void {
+		if ( ! in_array( $kind, array( 'schema', 'data', 'destructive' ), true ) ) {
+			throw new \InvalidArgumentException( "Invalid migration kind: $kind" );
+		}
+		$ledger = $this->ledger();
+		$this->db->run(
+			"INSERT INTO `$ledger` (`app`, `id`, `kind`, `applied_at`, `sql`, `actor`, `reason`, `rows_affected`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+			array( $this->schema->name(), $id, $kind, gmdate( 'Y-m-d\\TH:i:s.000\\Z' ), $sqlHash, $actor, $reason, $rowsAffected ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		);
+	}
+
 	/** This app's recorded migration IDs and their SQL hashes (null for step rows).
 	 *
 	 * @return list<array{id: string, sql: ?string}>

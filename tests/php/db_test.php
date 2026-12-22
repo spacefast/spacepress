@@ -1953,7 +1953,7 @@ eq(
 	array( array( 'data' => array( 'applied' => array() ) ), array( 'data' => array( array( 'name' => 'Hammer' ) ) ) )
 );
 
-// ================================================================ forward-only runtime guard
+// ================================================================ forward-only runtime guard & unified audit ledger
 
 $writeMig( '20261121000005_000005_drop', 'ALTER TABLE `{prefix}sp_locations` DROP COLUMN `note`;' );
 [$code, $out] = $debugMigrate();
@@ -1963,6 +1963,22 @@ check(
 	$out
 );
 $rmMig( '20261121000005_000005_drop' );
+$migrator = new \SpacePress\Wp\Migrator( $wp->connection(), $wp->plugin()->dir . '/sp/app/migrations', $wp->plugin()->schema );
+$migrator->recordAudit( '20261121000006_000006_purge', 'destructive', str_repeat( 'a', 64 ), 'admin', 'cleanup retired column', 0 );
+$audit = $wp->sql( 'SELECT `kind`, `actor`, `reason`, `rows_affected` FROM {prefix}sp__migrations WHERE `app` = ? AND `id` = ?', array( 'dbtest', '20261121000006_000006_purge' ) );
+eq(
+	'unified ledger records destructive audit metadata',
+	$audit,
+	array(
+		array(
+			'kind'          => 'destructive',
+			'actor'         => 'admin',
+			'reason'        => 'cleanup retired column',
+			'rows_affected' => 0,
+		),
+	)
+);
+$wp->exec( 'DELETE FROM {prefix}sp__migrations WHERE `app` = ? AND `id` = ?', array( 'dbtest', '20261121000006_000006_purge' ) );
 
 // ================================================================ CLI
 

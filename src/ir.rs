@@ -251,14 +251,24 @@ impl Pat {
         }
     }
 
+    /// The default values inside the pattern (`{ a = 1 }`, `[b = 2]`), outermost first.
+    pub fn defaults<'a>(&'a self, out: &mut Vec<&'a Expr>) {
+        match self {
+            Pat::Id(..) => {}
+            Pat::Default(pat, value) => {
+                out.push(value);
+                pat.defaults(out);
+            }
+            Pat::Obj { props, .. } => props.iter().for_each(|(_, pat)| pat.defaults(out)),
+            Pat::Arr { elems, .. } => elems.iter().flatten().for_each(|pat| pat.defaults(out)),
+        }
+    }
+
     /// Whether the pattern has a default value anywhere (`{ a = 1 }`, `[b = 2]`).
     pub fn has_default(&self) -> bool {
-        match self {
-            Pat::Id(..) => false,
-            Pat::Obj { props, .. } => props.iter().any(|(_, pat)| pat.has_default()),
-            Pat::Arr { elems, .. } => elems.iter().flatten().any(Pat::has_default),
-            Pat::Default(..) => true,
-        }
+        let mut defaults = Vec::new();
+        self.defaults(&mut defaults);
+        !defaults.is_empty()
     }
 
     /// Whether the pattern binds `name`.
@@ -378,6 +388,97 @@ pub enum Stmt {
     Exported(P<Stmt>),
 }
 
+/// What a statement directly holds: see [`Stmt::children`].
+pub enum StmtChild<'a> {
+    Expr(&'a Expr),
+    Body(&'a [Stmt]),
+}
+
+impl Stmt {
+    /// The direct expressions and statement lists, in source order except that a loop's test comes
+    /// before its body. Nothing inside a nested function, whose [`Stmt::Func`] has no children.
+    pub fn children(&self) -> Vec<StmtChild<'_>> {
+        use StmtChild::{Body, Expr as E};
+        let with_defaults = |pat: &'_ Pat| {
+            let mut defaults = Vec::new();
+            pat.defaults(&mut defaults);
+            defaults.into_iter().map(E).collect::<Vec<_>>()
+        };
+        match self {
+            Stmt::Decl { pat, init, .. } => {
+                let mut out = with_defaults(pat);
+                out.extend(init.as_ref().map(E));
+                out
+            }
+            Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Throw(e) | Stmt::ExportDefault(e) => vec![E(e)],
+            Stmt::If(test, yes, no) => {
+                let mut out = vec![E(test), Body(yes)];
+                out.extend(no.as_deref().map(Body));
+                out
+            }
+            Stmt::For {
+                init,
+                test,
+                update,
+                body,
+                ..
+            } => {
+                let mut out: Vec<_> = init
+                    .as_deref()
+                    .map(|s| Body(std::slice::from_ref(s)))
+                    .into_iter()
+                    .collect();
+                out.extend(test.iter().chain(update).map(E));
+                out.push(Body(body));
+                out
+            }
+            Stmt::ForOf { pat, iter, body, .. } => {
+                let mut out = with_defaults(pat);
+                out.extend([E(iter), Body(body)]);
+                out
+            }
+            Stmt::ForIn { target, iter, body, .. } => vec![E(target), E(iter), Body(body)],
+            Stmt::While(test, body) | Stmt::DoWhile(body, test) => vec![E(test), Body(body)],
+            Stmt::Labeled(_, inner, _) | Stmt::Exported(inner) => vec![Body(std::slice::from_ref(inner))],
+            Stmt::Try {
+                block,
+                handler,
+                finalizer,
+                ..
+            } => {
+                let mut out = vec![Body(block)];
+                out.extend(handler.iter().chain(finalizer).map(|b| Body(b)));
+                out
+            }
+            Stmt::Switch { disc, cases, .. } => {
+                let mut out = vec![E(disc)];
+                for (test, body) in cases {
+                    out.extend(test.as_ref().map(E));
+                    out.push(Body(body));
+                }
+                out
+            }
+            Stmt::Block(body) => vec![Body(body)],
+            Stmt::Func(_)
+            | Stmt::Return(None, _)
+            | Stmt::Break(..)
+            | Stmt::Continue(..)
+            | Stmt::TypeAlias { .. }
+            | Stmt::Import { .. }
+            | Stmt::ExportNames { .. }
+            | Stmt::ExportAll { .. } => vec![],
+        }
+    }
+
+    /// The statement lists among [`Stmt::children`].
+    pub fn bodies(&self) -> impl Iterator<Item = &[Stmt]> {
+        self.children().into_iter().filter_map(|child| match child {
+            StmtChild::Body(body) => Some(body),
+            StmtChild::Expr(_) => None,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Expr {
     pub kind: ExprKind,
@@ -385,8 +486,7 @@ pub struct Expr {
 }
 
 impl Expr {
-    /// The direct sub-expressions, in evaluation order. Nothing inside a nested function or class,
-    /// and none of an assignment, update or `yield`: callers that walk those handle them first.
+    /// The direct sub-expressions, in source order. Nothing inside a nested function or class.
     pub fn children(&self) -> Vec<&Expr> {
         let mut out = Vec::new();
         match &self.kind {
@@ -416,16 +516,36 @@ impl Expr {
             | ExprKind::Await(v)
             | ExprKind::As(v, _)
             | ExprKind::NonNull(v)
+            | ExprKind::Update { target: v, .. }
+            | ExprKind::Yield { arg: Some(v), .. }
             | ExprKind::Member { obj: v, .. } => out.push(&**v),
             ExprKind::Binary(_, a, b)
             | ExprKind::Logical(_, a, b)
             | ExprKind::Instanceof(a, b)
             | ExprKind::In(a, b)
+            | ExprKind::Assign {
+                target: a, value: b, ..
+            }
             | ExprKind::Index { obj: a, index: b, .. } => out.extend([&**a, &**b]),
+            ExprKind::AssignPattern(pat, value) => {
+                out.extend(pat.exprs());
+                out.push(value);
+            }
             ExprKind::Cond(a, b, c) => out.extend([&**a, &**b, &**c]),
             ExprKind::Template(_, values) | ExprKind::Sequence(values) => out.extend(values.iter()),
             ExprKind::Jsx(jsx) => out.extend(jsx.exprs()),
-            _ => {}
+            ExprKind::Func(_)
+            | ExprKind::Class(_)
+            | ExprKind::Yield { arg: None, .. }
+            | ExprKind::TemplateStrings { .. }
+            | ExprKind::Num(_)
+            | ExprKind::BigInt(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Null
+            | ExprKind::Undefined
+            | ExprKind::Regex { .. }
+            | ExprKind::Ident(_) => {}
         }
         out
     }

@@ -40,7 +40,7 @@ final class Navigation {
 	public static function region( string $class = 'wp-site-blocks', ?string $language = null ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
 		$data = '';
 		foreach ( null === $language ? array() : array( 'lang', 'dir' ) as $name ) {
-			$value = preg_match( '/(?:^|\s)' . $name . '="([^"]*)"/', $language, $m ) === 1 ? $m[1] : '';
+			$value = preg_match( '/(?:^|\s)' . $name . '=(["\'])(.*?)\1/', $language, $m ) === 1 ? $m[2] : '';
 			$data .= ' data-sp-' . $name . '="' . esc_attr( html_entity_decode( $value, ENT_QUOTES ) ) . '"';
 		}
 		return '<div class="' . esc_attr( $class ) . '"' . $data . ' data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-router-region="' . esc_attr( self::REGION ) . '">';

@@ -528,11 +528,13 @@ pub(super) fn sweep(
     for path in &denied {
         errors.push(self::denied(super::slash(path)));
     }
-    // A link inside a source root is the converters' to refuse; anywhere else it would be served.
+    // A link inside a source root is the converters' to refuse, except the client entry itself,
+    // which none of them reads; anywhere else it would be served.
+    let client = super::client_path(config.map(|(_, value, _)| value));
     for link in &links {
         let name = super::slash(link);
         let first = name.split('/').next().unwrap_or("");
-        if SOURCE_ROOTS.contains(&first) && first != "pages" {
+        if SOURCE_ROOTS.contains(&first) && first != "pages" && *link != client {
             continue;
         }
         errors.push(symlink(name));

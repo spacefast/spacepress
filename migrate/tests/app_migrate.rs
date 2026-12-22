@@ -1750,6 +1750,87 @@ fn static_pages_move_to_tsx_pages_and_interactive_ones_refuse() {
     );
 }
 
+/// The pages' layout comes from the entry `runtime.client` names, as 0.8's build took it.
+#[test]
+fn the_pages_layout_comes_from_the_configured_client_entry() {
+    let temp = tempfile::tempdir().unwrap();
+    let site = temp.path().join("site");
+    copy_tree(&fixture("site"), &site);
+    let layout = std::fs::read_to_string(site.join("client/index.tsx")).unwrap();
+    std::fs::create_dir(site.join("web")).unwrap();
+    std::fs::write(
+        site.join("web/main.tsx"),
+        layout.replace("class=\"site\"", "class=\"configured\""),
+    )
+    .unwrap();
+    std::fs::write(
+        site.join("sf.jsonc"),
+        r#"{ "runtime": { "kind": "zero", "server": "server/index.ts", "client": "./web/main.tsx" } }"#,
+    )
+    .unwrap();
+    let converted = |name: &str| {
+        let out = temp.path().join(name);
+        let (ok, report) = migrate(&site, &out, &["--space", "spc_migrate_test"]);
+        (ok, report, out)
+    };
+    let mapped = |report: &Value| -> Vec<String> {
+        let entries = report["entries"].as_array().unwrap().iter();
+        entries
+            .filter(|e| e["reason"] == "Layout becomes sp/app/layout.tsx")
+            .map(|e| e["pointer"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (ok, report, out) = converted("both");
+    assert!(ok, "{report:#}");
+    assert_eq!(mapped(&report), ["/web/main.tsx"], "{report:#}");
+    let written = std::fs::read_to_string(out.join("sp/app/layout.tsx")).unwrap();
+    assert!(written.contains("class=\"configured\""), "{written}");
+
+    // Without a second file, the configured entry is still the layout.
+    std::fs::remove_dir_all(site.join("client")).unwrap();
+    let (ok, report, out) = converted("configured");
+    assert!(ok, "{report:#}");
+    assert!(out.join("sp/app/layout.tsx").is_file());
+
+    // A layout that needs a port is refused at the file that holds it.
+    std::fs::write(
+        site.join("web/main.tsx"),
+        layout.replace("<nav>", "<nav onClick={() => {}}>"),
+    )
+    .unwrap();
+    let (ok, report, _) = converted("interactive");
+    assert!(!ok);
+    let error = &report["errors"][0];
+    assert_eq!(
+        (&error["pointer"], &error["file"]),
+        (&"/web/main.tsx".into(), &"web/main.tsx".into()),
+        "{report:#}"
+    );
+
+    // A configured entry that is a link isn't followed, wherever it is.
+    for entry in ["web/main.tsx", "client/index.tsx"] {
+        let _ = std::fs::remove_dir_all(site.join("web"));
+        let path = site.join(entry);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(temp.path().join("outside.tsx"), &layout).unwrap();
+        std::os::unix::fs::symlink(temp.path().join("outside.tsx"), &path).unwrap();
+        std::fs::write(
+            site.join("sf.jsonc"),
+            format!(r#"{{ "runtime": {{ "kind": "zero", "server": "server/index.ts", "client": "{entry}" }} }}"#),
+        )
+        .unwrap();
+        let (ok, report, _) = converted("linked");
+        assert!(!ok, "{entry}");
+        let refused: Vec<_> = report["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (&e["code"], &e["file"]))
+            .collect();
+        assert_eq!(refused, [(&"Z08_OMITTED_SYMLINK".into(), &entry.into())], "{report:#}");
+    }
+}
+
 #[test]
 fn static_page_the_compiler_refuses_is_located_before_writing() {
     let temp = tempfile::tempdir().unwrap();

@@ -61,7 +61,7 @@ pub(super) fn page(relative: &Path, text: &str, at: &str) -> Result<Page, Failur
 /// Where converted pages go in the candidate.
 pub(super) const APP: &str = "sp/app";
 
-/// `client/index.tsx`'s `Layout` becomes `sp/app/layout.tsx` when it is static markup.
+/// The client entry's `Layout` becomes `sp/app/layout.tsx` when it is static markup.
 pub(super) fn layout(text: &str, at: &str) -> Result<Option<String>, Failure> {
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, text, SourceType::tsx()).parse();

@@ -358,9 +358,9 @@ fn convert(
             refuse_pages(&*fs, &root.join(dir), &format!("/{dir}"), &mut report.errors)?;
         }
     }
-    let converted = convert_pages(&*fs, &root, report, &mut sources)?;
     // The 0.8 client entry wherever `runtime.client` puts it, pages or not.
     let resolved_client = client_entry(&*fs, &root, config.as_ref());
+    let converted = convert_pages(&*fs, &root, resolved_client.as_deref(), report, &mut sources)?;
     // 0.8 served `client/` as a single-page app when the capsule had no pages.
     let client_app = if converted.is_empty() && !has_pages(&*fs, &root) {
         resolved_client.clone()
@@ -785,12 +785,17 @@ fn server_entry(config: Option<&SpaceConfig>, entries: &mut Vec<Entry>) -> Resul
     Ok(PathBuf::from(server))
 }
 
-/// The 0.8 config's `runtime.client`, else `client/index.tsx`, when that file exists.
+/// The 0.8 config's `runtime.client`, else `client/index.tsx`.
+fn client_path(config: Option<&serde_json::Value>) -> PathBuf {
+    config
+        .and_then(|value| value.pointer("/runtime/client")?.as_str())
+        .map_or("client/index.tsx", |c| c.trim_start_matches("./"))
+        .into()
+}
+
+/// [`client_path`], when that file exists.
 fn client_entry(fs: &dyn Fs, root: &Path, config: Option<&SpaceConfig>) -> Option<PathBuf> {
-    let client = config
-        .and_then(|(_, value, _)| value.pointer("/runtime/client")?.as_str())
-        .map_or("client/index.tsx", |c| c.trim_start_matches("./"));
-    let path = PathBuf::from(client);
+    let path = client_path(config.map(|(_, value, _)| value));
     let inside = path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
     (inside && fs.is_file(&root.join(&path)) && !fs.is_symlink(&root.join(&path))).then_some(path)
 }
@@ -865,6 +870,7 @@ struct ConvertedPage {
 fn convert_pages(
     fs: &dyn Fs,
     root: &Path,
+    client: Option<&Path>,
     report: &mut Report,
     sources: &mut BTreeMap<PathBuf, String>,
 ) -> Result<BTreeMap<PathBuf, ConvertedPage>, Failure> {
@@ -973,26 +979,24 @@ fn convert_pages(
             Err(e) => report.errors.push(e),
         }
     }
-    let client = root.join("client/index.tsx");
-    if !out.is_empty() && fs.is_file(&client) {
-        let text = fs.read_to_string(&client).map_err(io)?;
-        match pages::layout(&text, "/client/index.tsx") {
+    if let Some(client) = client.filter(|_| !out.is_empty()) {
+        let text = fs.read_to_string(&root.join(client)).map_err(io)?;
+        let at = pages::at(client);
+        match pages::layout(&text, &at) {
             Ok(Some(source)) => {
-                report.entries.push(crate::config::entry(
-                    "/client/index.tsx",
-                    "mapped",
-                    "Layout becomes sp/app/layout.tsx",
-                ));
+                report
+                    .entries
+                    .push(crate::config::entry(&at, "mapped", "Layout becomes sp/app/layout.tsx"));
                 out.insert(
                     Path::new(pages::APP).join("layout.tsx"),
                     ConvertedPage {
-                        origin: PathBuf::from("client/index.tsx"),
+                        origin: client.to_path_buf(),
                         source,
                     },
                 );
             }
             Ok(None) => {}
-            Err(e) => report.errors.push(e),
+            Err(e) => report.errors.push(e.located(slash(client), 1, 1)),
         }
     }
     Ok(out)

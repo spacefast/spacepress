@@ -421,6 +421,7 @@ eq( 'their requests run as them', $me( array_merge( $host( 'editor' ), $session 
 eq( 'another person\'s sign-in does not take the page over', $me( array_merge( $host( 'admin' ), $session ) ), array( 409, 'session_changed' ) );
 eq( 'nor does signing out', $me( $session ), array( 409, 'session_changed' ) );
 eq( 'a page opened signed out does not become the next person\'s', $me( array_merge( $host( 'editor' ), array( 'X-SpacePress-User: 0' ) ) ), array( 409, 'session_changed' ) );
+eq( 'an application password is its own account, whatever the page\'s', $me( array_merge( $session, array( 'Authorization: Basic ' . base64_encode( $wp->appPassword( 'admin' ) ) ) ) ), array( 200, $wp->userId( 'admin' ) ) );
 eq( 'a request that names no account is unaffected', $me( $host( 'admin' ) ), array( 200, $wp->userId( 'admin' ) ) );
 
 finish( 'abilities' );

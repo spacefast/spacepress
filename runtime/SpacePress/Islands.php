@@ -349,20 +349,28 @@ final class Islands {
 		if ( wp_validate_auth_cookie( '', 'logged_in' ) !== $user && wp_validate_auth_cookie( '', is_ssl() ? 'secure_auth' : 'auth' ) === $user ) {
 			wp_set_current_user( 0 );
 		}
-		// Identity's cookie signs in on the REST API alone, where it needs no nonce.
-		$data = is_user_logged_in() ? array() : array( 'user' => Wp\IdentityBridge::cookie_user() );
+		$data = array();
+		if ( ! is_user_logged_in() ) {
+			// Identity's cookie signs in on the REST API alone, where it needs no nonce.
+			$data['user'] = Wp\IdentityBridge::cookie_user();
+			if ( is_wp_error( $data['user'] ) ) {
+				wp_send_json( array( 'code' => $data['user']->get_error_code() ), 503 );
+			}
+		}
 		wp_send_json( self::clientData( $data ), 200, JSON_UNESCAPED_SLASHES );
 	}
 
 	/**
 	 * rest_authentication_errors, after every sign-in: a client that says which account it belongs to
 	 * is refused once the browser is signed in as another. Core's nonce covers only its own login
-	 * cookie, not a person the host signed in.
+	 * cookie, not a person the host signed in. An application password or Bearer is the caller's own
+	 * choice of account.
 	 */
 	public static function refuse_other_user( mixed $result ): mixed {
 		$user = $_SERVER['HTTP_X_SPACEPRESS_USER'] ?? null;
 		if ( null === $user || (string) get_current_user_id() === $user
-			|| ( is_wp_error( $result ) && 'rest_cookie_invalid_nonce' !== $result->get_error_code() ) ) {
+			|| ( is_wp_error( $result ) && 'rest_cookie_invalid_nonce' !== $result->get_error_code() )
+			|| null !== rest_get_authenticated_app_password() || Wp\IdentityBridge::bearer() ) {
 			return $result;
 		}
 

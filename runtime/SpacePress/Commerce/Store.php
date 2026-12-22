@@ -38,6 +38,7 @@ final class Store implements \SpacePress\Store {
 			'sku'          => '_sku',
 			'price'        => '_regular_price',
 			'availability' => '_stock_status',
+			'totalSales'   => 'total_sales',
 			'virtual'      => '_virtual',
 			'downloadable' => '_downloadable',
 			'customer'     => '_customer_user',
@@ -85,7 +86,7 @@ final class Store implements \SpacePress\Store {
 			if ( isset( $meta[ $name ] ) ) {
 				$join = "LEFT JOIN `{$wpdb->postmeta}` {j} ON {j}.post_id = {a}.ID AND {j}.meta_key = '" . $meta[ $name ] . "'";
 				$expr = match ( $name ) {
-					'virtual', 'downloadable' => "CASE {j}.meta_value WHEN 'yes' THEN 1 ELSE 0 END", 'availability' => "CASE {j}.meta_value WHEN 'onbackorder' THEN 'outofstock' ELSE {j}.meta_value END", 'customer' => "NULLIF(NULLIF({j}.meta_value, ''), '0')", default => "NULLIF({j}.meta_value, '')" };
+					'virtual', 'downloadable' => "CASE {j}.meta_value WHEN 'yes' THEN 1 ELSE 0 END", 'availability' => "CASE {j}.meta_value WHEN 'onbackorder' THEN 'outofstock' ELSE {j}.meta_value END", 'customer' => "NULLIF(NULLIF({j}.meta_value, ''), '0')", 'totalSales' => "COALESCE(NULLIF({j}.meta_value, ''), '0')", default => "NULLIF({j}.meta_value, '')" };
 				if ( $authored ) {
 					$expr = '{j}.meta_value'; }
 				if ( $stock ) {
@@ -97,7 +98,7 @@ final class Store implements \SpacePress\Store {
 					// expression would have Sql::metaParam rewrite the filter to SCF's YYYYMMDD.
 					$authored && 'date' === $col['type'] => '',
 					in_array( $name, array( 'price', 'total' ), true ), $authored && 'real' === $col['type'] => "CAST($expr AS DECIMAL(30,10))",
-					$stock, $authored && in_array( $col['type'], array( 'integer', 'boolean' ), true ) => "CAST($expr AS SIGNED)",
+					$stock, 'totalSales' === $name, $authored && in_array( $col['type'], array( 'integer', 'boolean' ), true ) => "CAST($expr AS SIGNED)",
 					default => $expr,
 				};
 				$refs[ $name ] = new ColumnRef( $expr, $join, $compare, ColumnRef::kindFor( $col['type'] ) );
@@ -179,6 +180,7 @@ final class Store implements \SpacePress\Store {
 			'type'             => $p->get_type(),
 			'purchasable'      => $p->is_purchasable(),
 			'availability'     => $p->get_stock_status() === 'onbackorder' ? 'outofstock' : $p->get_stock_status(),
+			'totalSales'       => $p->get_total_sales(),
 			'url'              => $p->get_permalink(),
 		);
 	}
@@ -210,31 +212,35 @@ final class Store implements \SpacePress\Store {
 				$o->get_items( $type )
 			)
 		);
+		// The gateway's own `view_transaction_url` template links the payment; a gateway sets it.
+		$gateway = wc_get_payment_gateway_by_order( $o );
 		return array(
-			'id'            => $o->get_id(),
-			'status'        => $o->get_status(),
-			'currency'      => $o->get_currency(),
-			'precision'     => wc_get_price_decimals(),
-			'createdAt'     => $date( $o->get_date_created() ),
-			'updatedAt'     => $date( $o->get_date_modified() ),
-			'paidAt'        => $date( $o->get_date_paid() ),
-			'completedAt'   => $date( $o->get_date_completed() ),
-			'customer'      => $o->get_customer_id() ?: null, // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-			'paymentMethod' => $o->get_payment_method(),
-			'paymentTitle'  => $o->get_payment_method_title(),
-			'total'         => $o->get_total(),
-			'subtotal'      => wc_format_decimal( $o->get_subtotal(), wc_get_price_decimals() ),
-			'discountTotal' => $o->get_discount_total(),
-			'shippingTotal' => $o->get_shipping_total(),
-			'taxTotal'      => $o->get_total_tax(),
-			'billing'       => $o->get_address( 'billing' ),
-			'shipping'      => $o->get_address( 'shipping' ),
-			'lines'         => $items( 'line_item' ),
-			'shippingLines' => $items( 'shipping' ),
-			'taxLines'      => $items( 'tax' ),
-			'feeLines'      => $items( 'fee' ),
-			'couponLines'   => $items( 'coupon' ),
-			'refunds'       => array_values(
+			'id'             => $o->get_id(),
+			'status'         => $o->get_status(),
+			'currency'       => $o->get_currency(),
+			'precision'      => wc_get_price_decimals(),
+			'createdAt'      => $date( $o->get_date_created() ),
+			'updatedAt'      => $date( $o->get_date_modified() ),
+			'paidAt'         => $date( $o->get_date_paid() ),
+			'completedAt'    => $date( $o->get_date_completed() ),
+			'customer'       => $o->get_customer_id() ?: null, // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+			'paymentMethod'  => $o->get_payment_method(),
+			'paymentTitle'   => $o->get_payment_method_title(),
+			'transactionId'  => $o->get_transaction_id() ?: null, // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- An order without a transaction has null.
+			'transactionUrl' => ( $gateway ? $gateway->get_transaction_url( $o ) : '' ) ?: null, // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- No gateway, ID or template is null.
+			'total'          => $o->get_total(),
+			'subtotal'       => wc_format_decimal( $o->get_subtotal(), wc_get_price_decimals() ),
+			'discountTotal'  => $o->get_discount_total(),
+			'shippingTotal'  => $o->get_shipping_total(),
+			'taxTotal'       => $o->get_total_tax(),
+			'billing'        => $o->get_address( 'billing' ),
+			'shipping'       => $o->get_address( 'shipping' ),
+			'lines'          => $items( 'line_item' ),
+			'shippingLines'  => $items( 'shipping' ),
+			'taxLines'       => $items( 'tax' ),
+			'feeLines'       => $items( 'fee' ),
+			'couponLines'    => $items( 'coupon' ),
+			'refunds'        => array_values(
 				array_map(
 					static fn ( $r ): array => array(
 						'id'        => $r->get_id(),

@@ -320,7 +320,8 @@ fn compile_request(request: Request) -> String {
         Ok(previous)
     };
     let entry = project.join("spacepress.config.ts");
-    let built = match loader::load_from(Rc::new(Memory::with_binary(files, binary)), &entry) {
+    let fs: Rc<dyn Fs> = Rc::new(Memory::with_binary(files, binary));
+    let built = match loader::load_from(fs.clone(), &entry) {
         Err(diagnostics) => Err(diagnostics),
         // This writes the app plugin: a stylesheet the frontend build has not built yet is refused.
         Ok(program) => crate::assets::require_frontend_styles(&program, |_| true)
@@ -340,10 +341,14 @@ fn compile_request(request: Request) -> String {
                 Ok(built)
             }),
     };
+    let built = built.and_then(|built| {
+        let seeds = crate::app_plugin::seed_files(&*fs, &project, &built.schema).map_err(|d| vec![d])?;
+        Ok((built, seeds))
+    });
     let mut snapshot = None;
     let (diagnostics, output) = match built {
         Err(diagnostics) => (diagnostics, None),
-        Ok(built) => {
+        Ok((built, seeds)) => {
             snapshot = Some(built.snapshot.clone());
             // The ledger's migration folders from the request, then this compile's new folders,
             // as `spacepress build` writes the new ones into the ledger and packs all of it.
@@ -363,7 +368,8 @@ fn compile_request(request: Request) -> String {
             // Browser builds return `app_plugin::package` directly: unlike CLI `emit::app_files`,
             // they do not attach the external GPL-2.0 `LICENSE` text from runtime assets because
             // the MIT WASM binary neither reads runtime archives nor embeds GPL text.
-            let (schema_php, packaged) = crate::app_plugin::package(&built, migrations, public);
+            let (schema_php, mut packaged) = crate::app_plugin::package(&built, migrations, public);
+            packaged.extend(seeds);
             let mut app_plugin = BTreeMap::new();
             let mut app_plugin_binary = BTreeMap::new();
             for (path, bytes) in packaged {
@@ -728,6 +734,95 @@ mod tests {
             })
         );
         assert!(!functions.contains(&version));
+    }
+
+    #[test]
+    fn the_browser_packages_shop_product_seeds() {
+        let mut request = serde_json::json!({
+            "name": "shop",
+            "files": {
+                "spacepress.config.ts": "import { defineConfig } from 'spacepress'; export default defineConfig({ name: 'shop' });",
+                "sp/schema.ts": "import { product, store } from 'spacepress/commerce'; export const shop = store({ currency: 'USD', country: 'US', sellTo: ['US'], payments: ['cod'] }); export const products = product({ sync: 'content/products/*.md' });",
+                "content/products/starter-tee.md": "---\nname: Starter tee\nslug: starter-tee\nprice: \"25.00\"\n---\nA soft cotton tee.\n",
+            },
+        });
+        let response: serde_json::Value = serde_json::from_str(&compile(&request.to_string())).unwrap();
+        assert_eq!(response["check"]["ok"], true, "{response}");
+        let plugin = &response["output"]["appPlugin"];
+        let records = serde_json::json!({
+            "collection": "products",
+            "format": "md",
+            "records": [{
+                "uid": crate::sync::uid::for_file("products", "starter-tee.md"),
+                "fields": {"name": "Starter tee", "slug": "starter-tee", "price": "25.00"},
+                "body": "A soft cotton tee.\n",
+                "path": "content/products/starter-tee.md",
+            }],
+        });
+        let seed = format!("<?php\nreturn {};\n", crate::compile::php_json(&records));
+        assert_eq!(plugin["spacepress-app-shop/sp/app/seed/products.php"], seed);
+        use sha2::Digest;
+        let hashes = serde_json::json!({ "products.php": crate::hex(sha2::Sha256::digest(seed.as_bytes())) });
+        assert_eq!(
+            plugin["spacepress-app-shop/sp/app/seed-version.php"],
+            format!("<?php return {};\n", crate::compile::php_json(&hashes)),
+        );
+
+        request["files"]["content/products/starter-tee.md"] = "---\nname: Starter tee\nprice: 25\n---\n".into();
+        let refused: serde_json::Value = serde_json::from_str(&compile(&request.to_string())).unwrap();
+        assert_eq!(refused["check"]["ok"], false);
+        assert_eq!(refused["output"], serde_json::Value::Null);
+        assert_eq!(
+            refused["check"]["diagnostics"][0]["message"],
+            "price must be an exact decimal string (quote it in front matter)",
+        );
+        assert_eq!(
+            refused["check"]["diagnostics"][0]["location"]["file"],
+            "content/products/starter-tee.md",
+        );
+    }
+
+    #[test]
+    fn the_browser_seeds_synced_collections_only_when_opted_in() {
+        let mut request = serde_json::json!({
+            "name": "notes",
+            "files": {
+                "spacepress.config.ts": "import { defineConfig, collection, f } from 'spacepress'; export const notes = collection({ title: f.text(), body: f.richText().optional() }, { content: 'body', sync: 'content/notes/*.md' }); export default defineConfig({ name: 'notes', seed: true });",
+                "content/notes/hello.md": "---\ntitle: Hello\n---\n",
+            },
+        });
+        let compiled = || serde_json::from_str::<serde_json::Value>(&compile(&request.to_string())).unwrap();
+        let response = compiled();
+        assert_eq!(response["check"]["ok"], true, "{response}");
+        assert!(response["output"]["appPlugin"]["spacepress-app-notes/sp/app/seed/notes.php"].is_string());
+
+        request["files"]
+            .as_object_mut()
+            .unwrap()
+            .remove("content/notes/hello.md");
+        let response: serde_json::Value = serde_json::from_str(&compile(&request.to_string())).unwrap();
+        assert_eq!(response["check"]["ok"], true, "{response}");
+        let empty = serde_json::json!({ "collection": "notes", "format": "md", "records": [] });
+        assert_eq!(
+            response["output"]["appPlugin"]["spacepress-app-notes/sp/app/seed/notes.php"],
+            format!("<?php\nreturn {};\n", crate::compile::php_json(&empty)),
+        );
+
+        request["files"]["spacepress.config.ts"] = request["files"]["spacepress.config.ts"]
+            .as_str()
+            .unwrap()
+            .replace("seed: true", "seed: false")
+            .into();
+        let response: serde_json::Value = serde_json::from_str(&compile(&request.to_string())).unwrap();
+        assert_eq!(response["check"]["ok"], true, "{response}");
+        assert_eq!(
+            response["output"]["appPlugin"]["spacepress-app-notes/sp/app/seed/notes.php"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            response["output"]["appPlugin"]["spacepress-app-notes/sp/app/seed-version.php"],
+            serde_json::Value::Null
+        );
     }
 
     /// The browser types `abilities.call` from the lock it is sent, exactly as the command line does.

@@ -1949,8 +1949,20 @@ pub fn document(schema: &Schema) -> Value {
             "globals": { "type": "object" }, "actions": { "type": "object" },
         }, "required": ["name", "kinds", "globals", "actions"] }))));
     if schema.store.is_some() {
-        b.paths.add("/store", "get", Op::new("Store", "store-get", "Store information", "Currency, precision, origin and checkout URL. No shopper state.")
-            .rule(&Access::anyone()).ok(200, envelope("Store information.", json!({"type":"object","properties":{"currency":{"type":"string"},"precision":{"type":"integer"},"country":{"type":"string"},"checkout":{"type":"string"},"cart":{"type":"string"}},"required":["currency","precision","country","checkout","cart"]}))));
+        let nullable = json!({ "type": ["string", "null"] });
+        b.paths.add("/store", "get", Op::new("Store", "store-get", "Store information", "Currency, precision, address, shipping zones, the payment gateways checkout offers, and checkout URL, read from WooCommerce. A store manager also gets the email sender and stock thresholds. No shopper state.")
+            .rule(&Access::anyone()).ok(200, envelope("Store information.", json!({"type":"object","properties":{
+                "currency":{"type":"string"},"precision":{"type":"integer"},"country":{"type":"string"},"checkout":{"type":"string"},"cart":{"type":"string"},
+                "address":{"type":"object","properties":{"line1":nullable,"line2":nullable,"city":nullable,"postcode":nullable,"state":nullable,"country":{"type":"string"}},"required":["line1","line2","city","postcode","state","country"]},
+                "shipping":{"type":"array","items":{"type":"object","properties":{
+                    "name":{"type":"string"},
+                    "regions":{"oneOf":[{"const":"rest"},{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"},"code":{"type":"string"}},"required":["type","code"]}}]},
+                    "methods":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"},"title":{"type":"string"},"cost":nullable,"minimum":nullable,"enabled":{"type":"boolean"}},"required":["type","title","cost","minimum","enabled"]}}
+                },"required":["name","regions","methods"]}},
+                "payments":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"enabled":{"type":"boolean"}},"required":["id","title","enabled"]}},
+                "email":{"type":"object","description":"Only for users who can manage WooCommerce.","properties":{"fromName":{"type":"string"},"fromAddress":{"type":"string"}},"required":["fromName","fromAddress"]},
+                "stock":{"type":"object","description":"Only for users who can manage WooCommerce: WooCommerce's low-stock and out-of-stock thresholds.","properties":{"low":{"type":"integer"},"out":{"type":"integer"}},"required":["low","out"]}
+            },"required":["currency","precision","country","address","checkout","cart","shipping","payments"]}))));
     }
     b.paths.add(ROUTE, "get", Op::new("Schema", "openapi", "This document", "The app's API as an OpenAPI 3.1 document: what `spacepress build` wrote to `sp/_generated/openapi.json`, with this site's address as its server.")
         .rule(&Access::anyone())

@@ -39,7 +39,7 @@ function sourceOf(node) {
 }
 
 function fileOf(node) {
-  const lang = node.getAttribute("lang");
+  const lang = node.dataset.lang;
   const name = node.getAttribute("file") ?? `snippet.${extension[lang] ?? lang ?? "ts"}`;
   const file = { name, contents: sourceOf(node) };
   if (!known.has(name.split(".").pop())) file.lang = "text";

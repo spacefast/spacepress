@@ -616,8 +616,6 @@ final class Schema {
 			&& array_diff( array_map( 'strval', array_keys( $value ) ), self::FIELD_OPS ) !== array();
 	}
 
-	// ================================================================ generators
-
 	/** True when a create must receive this column (no default, not generated). */
 	public static function isRequired( array $col ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return ( ( $col['notNull'] ?? false ) || ( $col['required'] ?? false ) ) && ! isset( $col['default'] ) && ! ( $col['omit'] ?? false ) && ! ( $col['autoIncrement'] ?? false ) && ! ( $col['readOnly'] ?? false )
@@ -650,8 +648,6 @@ final class Schema {
 
 		throw new \LogicException( 'Invalid generator spec' );
 	}
-
-	// ================================================================ codecs
 
 	/**
 	 * Validate an input value and convert it to its storage form (v1 entry point; no rules).
@@ -1104,8 +1100,6 @@ final class Schema {
 
 		return $row;
 	}
-
-	// ================================================================ rules
 
 	/**
 	 * Run min/max, pattern, validate (in that order; first failure wins) on a normalized value and,

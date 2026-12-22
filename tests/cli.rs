@@ -1626,10 +1626,16 @@ fn mcp_searches_and_reads_the_documentation_built_into_the_binary() {
             .unwrap_or(page)
     }
     let body = without_front_matter(&on_disk);
-    let page = mcp.ok(
-        "docs_read",
-        serde_json::json!({ "path": "www/content/docs/operations/mcp-and-agents.md" }),
-    );
+    // An agent can run the example advertised by tool discovery against these bundled docs.
+    let listed = mcp.result("tools/list", serde_json::json!({}));
+    let reader = listed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "docs_read")
+        .unwrap();
+    let path = &reader["inputSchema"]["properties"]["path"]["examples"][0];
+    let page = mcp.ok("docs_read", serde_json::json!({ "path": path }));
     assert_eq!(page["title"], "MCP & AI Agents");
     assert_eq!(page["text"], body);
     assert!(page.get("truncated").is_none());
@@ -3503,6 +3509,14 @@ fn the_code_in_the_skills_compiles_as_one_project() {
     // kind's storage name is the snake_case of its export name, and the API path uses it.
     let mut mcp = Mcp::initialized(project.path(), &[]);
     let schema = mcp.ok("schema", serde_json::json!({}));
+    let notes = &schema["kinds"]["privateNotes"]["fields"];
+    let server_only = serde_json::json!({ "create": false, "update": false });
+    assert_eq!(notes["ownerId"]["access"], server_only);
+    assert_eq!(schema["kinds"]["ratings"]["fields"]["verified"]["access"], server_only);
+    assert_eq!(
+        notes["secretNote"]["access"],
+        serde_json::json!({ "read": "admin", "create": "admin", "update": "admin" })
+    );
     for (kind, described) in schema["kinds"].as_object().unwrap() {
         let snake: String = kind
             .chars()

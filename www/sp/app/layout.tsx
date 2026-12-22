@@ -2,6 +2,7 @@ import { SiteSearch } from "../components/SiteSearch";
 import { MobileNav } from "../components/MobileNav";
 import { Link, type LayoutProps } from "spacepress/app";
 import wapuuLogo from "../art/wapuu-logo.webp";
+import strichpunkt from "../fonts/strichpunkt-sans-latin-wght-normal.woff2";
 import { description } from "../data/site";
 import "./site.css";
 
@@ -10,10 +11,7 @@ export const metadata = {
   description,
   scripts: ["/site.js"],
   links: [
-    { rel: "preconnect", href: "https://fonts-api.wp.com" },
-    { rel: "preconnect", href: "https://fonts.wp.com" },
-    { rel: "stylesheet", href: "https://fonts-api.wp.com/css2?family=Strichpunkt+Sans:wght@400..900&display=optional" },
-    { rel: "stylesheet", href: "https://fonts-api.wp.com/css2?family=Space+Grotesk:wght@700&display=swap" },
+    { rel: "preload", href: strichpunkt, as: "font", type: "font/woff2", crossorigin: "" },
     { rel: "ai-catalog", type: "application/ai-catalog+json", href: "/.well-known/ai-catalog.json" },
   ],
 };
@@ -84,7 +82,7 @@ export default function RootLayout({ children }: LayoutProps) {
             </div>
 
             <div>
-              <h4>Learn</h4>
+              <h2>Learn</h2>
               <ul>
                 <li><Link href="/quick-start">Quick Start</Link></li>
                 <li><Link href="/handbook">Handbook</Link></li>
@@ -94,7 +92,7 @@ export default function RootLayout({ children }: LayoutProps) {
             </div>
 
             <div>
-              <h4>Explore</h4>
+              <h2>Explore</h2>
               <ul>
                 <li><Link href="/play">Browser Playground</Link></li>
                 <li><Link href="/blog">Blog</Link></li>
@@ -108,7 +106,7 @@ export default function RootLayout({ children }: LayoutProps) {
             </div>
 
             <div>
-              <h4>Project</h4>
+              <h2>Project</h2>
               <ul>
                 <li><Link href="/changelog">Changelog</Link></li>
                 <li><a href="https://github.com/spacefast/spacepress" target="_blank" rel="noopener noreferrer">GitHub Repository</a></li>

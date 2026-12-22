@@ -10,6 +10,14 @@ npm run dev
 
 The first run needs network access to download WordPress Studio, WordPress, and PHP. Open the website URL printed in your terminal, and visit `/wp-admin/new/` for SpacePress Admin. Edit `sp/app/page.tsx` or `spacepress.config.ts` and save — the page reloads automatically when SpacePress finishes rebuilding.
 
+## Work with a coding agent
+
+After installing dependencies, run `npx spacepress init` if the agent files are missing or the schema has changed. It refreshes the managed section of `AGENTS.md`, installs task skills and adds the local MCP server to `.mcp.json`.
+
+Try this prompt in your editor:
+
+> Read AGENTS.md and inspect the notes collection with the schema tool. Add a title filter to `sp/app/notes/page.tsx` and show a useful message when nothing matches. Keep the filter in the URL and use the visitor's database permissions. Run the check tool and test the filter locally as a signed-out visitor. Leave publishing to me.
+
 ## Project Files
 
 - `spacepress.config.ts` — the `notes` collection and public site title (`meta.title`)

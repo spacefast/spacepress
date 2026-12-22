@@ -147,8 +147,6 @@ final class CoreAccess {
 		return self::$generation;
 	}
 
-	// ================================================================ capabilities
-
 	/** @param list<string> $caps */
 	public static function mapMetaCap( array $caps, string $cap, int $userId, array $args ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$plugin = Plugin::instance();
@@ -518,8 +516,6 @@ final class CoreAccess {
 		return self::$scope[ $key ];
 	}
 
-	// ================================================================ viewers
-
 	/** Only expose the signed-in writer's own grants, never other users' roles or capabilities. */
 	public static function contributions( Plugin $plugin, ?Viewer $viewer ): array {
 		$kinds = array();
@@ -559,8 +555,6 @@ final class CoreAccess {
 
 		return new Viewer( WpAuth::map( $user ) );
 	}
-
-	// ================================================================ reads
 
 	/** The read rule's own refusal for this viewer (401/403), or null when it may allow rows. */
 	public static function readDenial( string $collection, ?Viewer $viewer, ?int $post_id = null ): ?\WP_Error { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -1168,8 +1162,6 @@ final class CoreAccess {
 		return self::nativeHiddenFor( $collection, $col, Plugin::instance()?->db()->editorRow( $collection, $postId ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	// ================================================================ wp-admin form
-
 	/**
 	 * The edit screen doesn't render a top-level field holding anything the viewer can't read on this
 	 * post (a structured field with a hidden sub-field goes whole). Saves are EditorSave's to decide.
@@ -1203,8 +1195,6 @@ final class CoreAccess {
 
 		return ! $nested && array_key_exists( $col, $visible ) && $visible[ $col ] === $hydrated[ $col ] ? $field : false;
 	}
-
-	// ================================================================ writes
 
 	/** Does the update rule, given $data, cover row $pk as it is now? (Admission only; EditorSave decides.) */
 	public static function mayUpdateWith( string $collection, int $pk, array $data, Viewer $viewer ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -1302,8 +1292,6 @@ final class CoreAccess {
 
 		return $out;
 	}
-
-	// ================================================================ helpers
 
 	public static function error( HttpError $e ): \WP_Error {
 		return new \WP_Error( $e->errorCode, $e->getMessage(), array( 'status' => $e->status ) + ( null === $e->pointer ? array() : array( 'pointer' => $e->pointer ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.

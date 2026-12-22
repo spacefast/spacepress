@@ -368,6 +368,8 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
             ("customer", ColType::Integer),
             ("paymentMethod", ColType::Text),
             ("paymentTitle", ColType::Text),
+            ("transactionId", ColType::Text),
+            ("transactionUrl", ColType::Text),
             ("total", ColType::Text),
             ("subtotal", ColType::Text),
             ("discountTotal", ColType::Text),
@@ -386,7 +388,7 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
                 c,
                 name,
                 ty,
-                !["paidAt", "completedAt", "customer"].contains(&name),
+                !["paidAt", "completedAt", "customer", "transactionId", "transactionUrl"].contains(&name),
                 true,
                 None,
             );
@@ -546,6 +548,13 @@ pub fn kind(value: &CollectionVal, schema: &mut Schema) -> Result<()> {
             field(c, "type", ColType::Text, true, true, None);
             field(c, "purchasable", ColType::Boolean, true, true, None);
             field(c, "availability", ColType::Text, true, true, None);
+            field(c, "totalSales", ColType::Integer, true, true, None);
+            // Sales volume is the merchant's: hidden from, and unfilterable by, other viewers.
+            c.columns
+                .get_mut("totalSales")
+                .unwrap()
+                .access
+                .insert("read".into(), Access::Role("admin".into()));
             if flag("inventory")? {
                 field(c, "stockQuantity", ColType::Integer, false, true, None);
             }

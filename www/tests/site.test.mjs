@@ -14,8 +14,6 @@ after(() => browser?.close());
 async function open(t, path, options = {}) {
   const context = await browser.newContext(options);
   t.after(() => context.close());
-  // The layout's optional fonts should not make this suite depend on an external service.
-  await context.route("https://fonts-api.wp.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -484,7 +482,7 @@ test("the homepage shows highlights, all six code examples, interactive demos an
   const features = page.locator("#features");
   assert.equal(await features.locator("details").count(), 0);
   assert.equal(await features.locator(".home-index > section").count(), 8);
-  await features.getByRole("button", { name: "Copy feature list as text" }).click();
+  await features.getByRole("button", { name: "Copy as text: feature list" }).click();
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   assert.ok(copied.includes("Database & Storage") && copied.includes("WordPress-compatible"));
 
@@ -533,7 +531,7 @@ test("site chrome responds through its interactive components", async (t) => {
     viewport: { width: 390, height: 800 },
     permissions: ["clipboard-read", "clipboard-write"],
   });
-  const menu = page.getByRole("button", { name: "Toggle navigation" });
+  const menu = page.getByRole("button", { name: "Menu" });
   const drawer = page.getByRole("navigation", { name: "Mobile navigation" });
   const search = page.getByRole("dialog", { name: "Search SpacePress" });
   await menu.click();

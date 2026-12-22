@@ -60,10 +60,6 @@ final class WpTableStore implements Store, Links {
 		return $rows;
 	}
 
-	public function showsUnique( string $collection, string $column, \SpacePress\Viewer $viewer ): bool {
-		return false;
-	}
-
 	public function readGuards( string $collection, \SpacePress\Viewer $viewer, bool $forSelect = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return array();
 	}
@@ -165,8 +161,6 @@ final class WpTableStore implements Store, Links {
 			)
 		);
 	}
-
-	// ================================================================ many-ref links
 
 	public function linkTable( string $join ): string {
 		return $this->dialect->quote( $this->db->prefix() . 'sp__join_' . $join );
@@ -351,8 +345,6 @@ final class WpTableStore implements Store, Links {
 
 		return $pks;
 	}
-
-	// ================================================================ errors
 
 	public function mapError( \Throwable $e ): \Throwable {
 		if ( ! $e instanceof DbError ) {

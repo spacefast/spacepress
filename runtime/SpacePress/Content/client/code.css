@@ -1,5 +1,5 @@
 /* Code blocks (SpacePress\Content\Code): Atom One Light and Atom One Dark from highlight.php's
- * bundled styles (MIT, Daniel Gamage), switched by the visitor's colour scheme or the page's
+ * bundled styles (MIT, Daniel Gamage), with text colours adjusted to 4.5:1 contrast, switched by the visitor's colour scheme or the page's
  * `data-theme`; titles, marked lines and tab groups. No script: tabs switch with radio inputs. */
 .spacepress-code-block { margin: 1.5em 0; }
 .spacepress-code { margin: 0; padding: 0.75em 0; overflow-x: auto; border-radius: 6px; font-size: 0.875em; line-height: 1.6; }
@@ -31,14 +31,14 @@
 .spacepress-code-title { background: #eaeaeb; color: #383a42; }
 .spacepress-code-marked { background: rgba(56, 58, 66, 0.08); box-shadow: inset 3px 0 0 #4078f2; }
 .spacepress-code {  color: #383a42;  background: #fafafa; }
-.spacepress-code .hljs-comment, .spacepress-code .hljs-quote { color: #a0a1a7; font-style: italic; }
+.spacepress-code .hljs-comment, .spacepress-code .hljs-quote { color: #66676b; font-style: italic; }
 .spacepress-code .hljs-doctag, .spacepress-code .hljs-keyword, .spacepress-code .hljs-formula { color: #a626a4; }
-.spacepress-code .hljs-section, .spacepress-code .hljs-name, .spacepress-code .hljs-selector-tag, .spacepress-code .hljs-deletion, .spacepress-code .hljs-subst { color: #e45649; }
-.spacepress-code .hljs-literal { color: #0184bb; }
-.spacepress-code .hljs-string, .spacepress-code .hljs-regexp, .spacepress-code .hljs-addition, .spacepress-code .hljs-attribute, .spacepress-code .hljs-meta-string { color: #50a14f; }
-.spacepress-code .hljs-built_in, .spacepress-code .hljs-class .hljs-title { color: #c18401; }
-.spacepress-code .hljs-attr, .spacepress-code .hljs-variable, .spacepress-code .hljs-template-variable, .spacepress-code .hljs-type, .spacepress-code .hljs-selector-class, .spacepress-code .hljs-selector-attr, .spacepress-code .hljs-selector-pseudo, .spacepress-code .hljs-number { color: #986801; }
-.spacepress-code .hljs-symbol, .spacepress-code .hljs-bullet, .spacepress-code .hljs-link, .spacepress-code .hljs-meta, .spacepress-code .hljs-selector-id, .spacepress-code .hljs-title { color: #4078f2; }
+.spacepress-code .hljs-section, .spacepress-code .hljs-name, .spacepress-code .hljs-selector-tag, .spacepress-code .hljs-deletion, .spacepress-code .hljs-subst { color: #b24339; }
+.spacepress-code .hljs-literal { color: #016f9d; }
+.spacepress-code .hljs-string, .spacepress-code .hljs-regexp, .spacepress-code .hljs-addition, .spacepress-code .hljs-attribute, .spacepress-code .hljs-meta-string { color: #3a7439; }
+.spacepress-code .hljs-built_in, .spacepress-code .hljs-class .hljs-title { color: #8b5f01; }
+.spacepress-code .hljs-attr, .spacepress-code .hljs-variable, .spacepress-code .hljs-template-variable, .spacepress-code .hljs-type, .spacepress-code .hljs-selector-class, .spacepress-code .hljs-selector-attr, .spacepress-code .hljs-selector-pseudo, .spacepress-code .hljs-number { color: #8a5f01; }
+.spacepress-code .hljs-symbol, .spacepress-code .hljs-bullet, .spacepress-code .hljs-link, .spacepress-code .hljs-meta, .spacepress-code .hljs-selector-id, .spacepress-code .hljs-title { color: #3462c6; }
 .spacepress-code .hljs-emphasis { font-style: italic; }
 .spacepress-code .hljs-strong { font-weight: bold; }
 .spacepress-code .hljs-link { text-decoration: underline; }
@@ -46,9 +46,9 @@
 :root:not([data-theme="light"]) .spacepress-code-title { background: #21252b; color: #abb2bf; }
 :root:not([data-theme="light"]) .spacepress-code-marked { background: rgba(171, 178, 191, 0.1); box-shadow: inset 3px 0 0 #61aeee; }
 :root:not([data-theme="light"]) .spacepress-code {  color: #abb2bf;  background: #282c34; }
-:root:not([data-theme="light"]) .spacepress-code .hljs-comment, :root:not([data-theme="light"]) .spacepress-code .hljs-quote { color: #5c6370; font-style: italic; }
-:root:not([data-theme="light"]) .spacepress-code .hljs-doctag, :root:not([data-theme="light"]) .spacepress-code .hljs-keyword, :root:not([data-theme="light"]) .spacepress-code .hljs-formula { color: #c678dd; }
-:root:not([data-theme="light"]) .spacepress-code .hljs-section, :root:not([data-theme="light"]) .spacepress-code .hljs-name, :root:not([data-theme="light"]) .spacepress-code .hljs-selector-tag, :root:not([data-theme="light"]) .spacepress-code .hljs-deletion, :root:not([data-theme="light"]) .spacepress-code .hljs-subst { color: #e06c75; }
+:root:not([data-theme="light"]) .spacepress-code .hljs-comment, :root:not([data-theme="light"]) .spacepress-code .hljs-quote { color: #9fa3ab; font-style: italic; }
+:root:not([data-theme="light"]) .spacepress-code .hljs-doctag, :root:not([data-theme="light"]) .spacepress-code .hljs-keyword, :root:not([data-theme="light"]) .spacepress-code .hljs-formula { color: #cd8ae1; }
+:root:not([data-theme="light"]) .spacepress-code .hljs-section, :root:not([data-theme="light"]) .spacepress-code .hljs-name, :root:not([data-theme="light"]) .spacepress-code .hljs-selector-tag, :root:not([data-theme="light"]) .spacepress-code .hljs-deletion, :root:not([data-theme="light"]) .spacepress-code .hljs-subst { color: #e6888f; }
 :root:not([data-theme="light"]) .spacepress-code .hljs-literal { color: #56b6c2; }
 :root:not([data-theme="light"]) .spacepress-code .hljs-string, :root:not([data-theme="light"]) .spacepress-code .hljs-regexp, :root:not([data-theme="light"]) .spacepress-code .hljs-addition, :root:not([data-theme="light"]) .spacepress-code .hljs-attribute, :root:not([data-theme="light"]) .spacepress-code .hljs-meta-string { color: #98c379; }
 :root:not([data-theme="light"]) .spacepress-code .hljs-built_in, :root:not([data-theme="light"]) .spacepress-code .hljs-class .hljs-title { color: #e6c07b; }
@@ -61,9 +61,9 @@
 :root[data-theme="dark"] .spacepress-code-title { background: #21252b; color: #abb2bf; }
 :root[data-theme="dark"] .spacepress-code-marked { background: rgba(171, 178, 191, 0.1); box-shadow: inset 3px 0 0 #61aeee; }
 :root[data-theme="dark"] .spacepress-code {  color: #abb2bf;  background: #282c34; }
-:root[data-theme="dark"] .spacepress-code .hljs-comment, :root[data-theme="dark"] .spacepress-code .hljs-quote { color: #5c6370; font-style: italic; }
-:root[data-theme="dark"] .spacepress-code .hljs-doctag, :root[data-theme="dark"] .spacepress-code .hljs-keyword, :root[data-theme="dark"] .spacepress-code .hljs-formula { color: #c678dd; }
-:root[data-theme="dark"] .spacepress-code .hljs-section, :root[data-theme="dark"] .spacepress-code .hljs-name, :root[data-theme="dark"] .spacepress-code .hljs-selector-tag, :root[data-theme="dark"] .spacepress-code .hljs-deletion, :root[data-theme="dark"] .spacepress-code .hljs-subst { color: #e06c75; }
+:root[data-theme="dark"] .spacepress-code .hljs-comment, :root[data-theme="dark"] .spacepress-code .hljs-quote { color: #9fa3ab; font-style: italic; }
+:root[data-theme="dark"] .spacepress-code .hljs-doctag, :root[data-theme="dark"] .spacepress-code .hljs-keyword, :root[data-theme="dark"] .spacepress-code .hljs-formula { color: #cd8ae1; }
+:root[data-theme="dark"] .spacepress-code .hljs-section, :root[data-theme="dark"] .spacepress-code .hljs-name, :root[data-theme="dark"] .spacepress-code .hljs-selector-tag, :root[data-theme="dark"] .spacepress-code .hljs-deletion, :root[data-theme="dark"] .spacepress-code .hljs-subst { color: #e6888f; }
 :root[data-theme="dark"] .spacepress-code .hljs-literal { color: #56b6c2; }
 :root[data-theme="dark"] .spacepress-code .hljs-string, :root[data-theme="dark"] .spacepress-code .hljs-regexp, :root[data-theme="dark"] .spacepress-code .hljs-addition, :root[data-theme="dark"] .spacepress-code .hljs-attribute, :root[data-theme="dark"] .spacepress-code .hljs-meta-string { color: #98c379; }
 :root[data-theme="dark"] .spacepress-code .hljs-built_in, :root[data-theme="dark"] .spacepress-code .hljs-class .hljs-title { color: #e6c07b; }

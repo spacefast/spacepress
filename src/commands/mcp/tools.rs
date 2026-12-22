@@ -52,15 +52,15 @@ fn tools(options: &Options) -> Vec<Value> {
             "Project schema",
             "This project's kinds with their fields, access rules, relations and hooks; its actions, jobs, \
              pages and HTTP routes, file buckets, roles, the Abilities the site registers and its endpoints. Compiled \
-             from the source as `spacepress check` compiles it. Pass `kind` for one kind only.",
+             from source without TypeScript type checking. Pass `kind` for one kind only. Run `check` to validate edits.",
             object(json!({ "kind": kind }), &[]),
             read.clone(),
         ),
         tool(
             "check",
             "Compile and report problems",
-            "Compiles the project and returns the `spacepress-diagnostics` envelope `spacepress check --json` prints: `ok`, and \
-             each diagnostic's code, message, help and source location. Writes nothing. Run it after every edit.",
+            "Compiles and type-checks the project. Returns `ok`, compiler `diagnostics` and TypeScript `typeDiagnostics` \
+             as in `spacepress check --json`. Writes nothing. Run it after every edit.",
             object(json!({}), &[]),
             read.clone(),
         ),
@@ -85,7 +85,11 @@ fn tools(options: &Options) -> Vec<Value> {
              heading. A long page read whole answers with its opening and its list of sections.",
             object(
                 json!({
-                    "path": { "type": "string", "description": "For example `docs/config-api.md`." },
+                    "path": {
+                        "type": "string",
+                        "description": "Pass a path from `docs_search` unchanged.",
+                        "examples": ["www/content/docs/operations/mcp-and-agents.md"]
+                    },
                     "section": { "type": "string", "description": "A heading on the page; its subsections are included." },
                 }),
                 &["path"],
@@ -103,7 +107,7 @@ fn tools(options: &Options) -> Vec<Value> {
         tool(
             "dev_status",
             "The local dev site",
-            "Whether this project has a local WordPress dev site, whether it is running (`starting` until SpacePress \
+            "Local WordPress dev site state (`none` before setup, `starting` until SpacePress \
              answers, `running`, `stopped`), its URL and port, and \
              whether a `spacepress dev` process is rebuilding it on save (`watching`, `pid`, `log`). `error` is that \
              process's last build when it failed, with the compiler's diagnostics; fix the source and it rebuilds. `spacepress dev --detach` \

@@ -688,9 +688,9 @@ final class Staged {
 			'stage' => self::stage(
 				$collection,
 				$pk, ( static function () use ( $args, $usage, $rev ): mixed {
-					$patch = Js::decodeJson( $args[3] ?? throw $usage );
-					if ( null !== $rev && $patch instanceof \SpacePress\JsObject ) {
-						$patch->p[ Rev::FIELD ] = $rev;
+					$patch = Seam::container( \SpacePress\App::parse_body( $args[3] ?? throw $usage ) );
+					if ( null !== $rev && Seam::isObject( $patch ) ) {
+						$patch[ Rev::FIELD ] = $rev;
 					}
 
 					return $patch;

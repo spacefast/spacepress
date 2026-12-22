@@ -5050,7 +5050,16 @@ fn language_constructs_match_node_through_generated_php() {
                 "{name}/{case}: compiled PHP differs from Node"
             );
         }
-        assert_eq!(php, node, "{name}: the PHP envelope is not byte-identical to Node's");
+        // Node's envelope ends with the oracle's `fixtures`, which only tests/compiler.rs passes to PHP.
+        // These apps export none; every byte before that member, case order included, is compared.
+        let envelope = node
+            .strip_suffix(r#","fixtures":{"fctxs":[]}}"#)
+            .unwrap_or_else(|| panic!("{name}: Node's envelope does not end with empty fixtures: {node}"));
+        assert_eq!(
+            php,
+            format!("{envelope}}}"),
+            "{name}: the PHP envelope is not byte-identical to Node's"
+        );
     }
 }
 

@@ -28,6 +28,7 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.2+, PHP 8.2+). Requires the 
    - Confirm custom `route.ts` handlers export an explicit `access` rule (or verify webhook signatures before mutating data).
 
 3. Audit every `query()`, `mutation()`, and `job()`:
+   - Compare each query and mutation’s `access` rule with who should be able to call it. Test a direct call from a role that should be denied.
    - Authorize the caller before enqueueing work. Jobs run as the system. Derive ownership from the signed-in user and block direct writes to the owner field.
    - Check field reads, creates and updates separately. A read restriction alone leaves writes subject to the kind's rules.
    - Use `query()` for read-only operations. Set `destructive: true` on mutations that delete or overwrite data. Set `agents: false` to keep internal operations off the MCP endpoint.

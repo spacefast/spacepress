@@ -17,7 +17,7 @@ A full-stack personal & team task workspace built as a thin SpacePress shell imp
 
 ## Running locally
 
-Clone the full SpacePress repository. The example installs `@spacepress/todo` from `../../packages/todo`, so copying this directory alone leaves the dependency missing. From the repository root with Node.js 22 or newer:
+Clone the full SpacePress repository. The example installs `@spacepress/todo` from `../../packages/todo`, so copying this directory alone leaves the dependency missing. From the repository root with Node.js 22.23.4 or newer:
 
 ```sh
 npm install --prefix examples/todo

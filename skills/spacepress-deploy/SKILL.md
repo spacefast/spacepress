@@ -23,12 +23,12 @@ Run `spacepress check` and `spacepress init --check` from the directory with `sp
 
 ### Spacefast
 
-1. Use the Spacefast CLI. Check the account and team with `sf whoami`. Hosted stores are in private beta. Confirm the team has access before publishing a store. For React islands or configured browser entries, run `npx spacepress frontend` after installing dependencies and after each browser code change.
-2. Run `sf check` from the same directory. Resolve diagnostics before uploading.
+1. Check that the project lists `spacefast` as a dev dependency. If it’s missing, install it with the project’s package manager first (for npm, `npm install --save-dev spacefast`). Check the account and team with `npx sf whoami`. Hosted stores are in private beta. Confirm the team has access before publishing a store. For React islands or configured browser entries, run `npx spacepress frontend` after installing dependencies and after each browser code change.
+2. Run `npx sf check` from the same directory. Resolve diagnostics before uploading.
 3. For an authorized preview of an existing Space, replace `my-space` with its ID or URL:
 
    ```bash
-   sf publish --space my-space --target preview --wait
+   npx sf publish --space my-space --target preview --wait
    ```
 
 4. Verify the preview below. Record the version ID and leave promotion to the owner. A preview keeps the current live version in place.
@@ -44,13 +44,14 @@ Run `spacepress check` and `spacepress init --check` from the directory with `sp
    spacepress push --site https://example.com --dry-run
    ```
 
-3. Report the site and migration plan. If plugins are missing, resolve that first and repeat the dry run. Wait for explicit approval before a production push.
+3. Report the target and migration plan. If the dry run lists missing plugins, say that it stopped before planning migrations. A live push installs the plugins and activates the build in one operation. Get explicit owner approval for both before proceeding. If the owner installs the plugins separately, repeat the dry run. Wait for approval before any production push.
 
    ```bash
    spacepress push --site https://example.com
    ```
 
-4. For Markdown-backed collections, review and resolve sync conflicts before running `spacepress sync --site https://example.com`. Even `sync --no-commit` can write records and files.
+4. On WP Cloud, nginx serves top-level `.js`, `.wasm` and `.txt` files before PHP. A plugin push leaves those files unchanged. Include the changed root files from `public/` in the approved release plan. Have the site operator update `/srv/htdocs/`, purge the edge cache and verify the bytes at each URL.
+5. For Markdown-backed collections, review and resolve sync conflicts before running `spacepress sync --site https://example.com`. Even `sync --no-commit` can write records and files.
 
 ## Verification
 

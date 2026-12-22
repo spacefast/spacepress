@@ -1530,6 +1530,53 @@ fn mcp_schema_reports_page_and_handler_guards() {
     mcp.finish();
 }
 
+/// `check --fix --json` fixes the files first, so the document describes the project as it now is.
+#[test]
+fn check_fix_json_applies_the_fixes_before_it_reports() {
+    let project = tempfile::tempdir().unwrap();
+    let config = project.path().join("spacepress.config.ts");
+    let source = format!("{CONFIG}const about = \"Built on Wordpress\";\n");
+    let mistyped = "const probe = { a: \"x\" } satisfies { a: number };\n";
+    let check = |flags: &[&str]| {
+        let out = first().arg("check").arg(project.path()).args(flags).output().unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}{}", text(&out.stdout), text(&out.stderr)));
+        (out.status.code(), report)
+    };
+    std::fs::write(&config, &source).unwrap();
+    let (code, report) = check(&["--json"]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["warnings"].as_array().unwrap().len(), 1, "{report}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), source);
+
+    for flags in [["--json", "--fix"], ["--fix", "--json"]] {
+        std::fs::write(&config, &source).unwrap();
+        let (code, report) = check(&flags);
+        assert_eq!(code, Some(0), "{report}");
+        assert!(report.get("warnings").is_none(), "{report}");
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            source.replace("Wordpress", "WordPress")
+        );
+    }
+
+    // What a fix can't repair is still reported, for the fixed text.
+    std::fs::write(&config, format!("{source}{mistyped}")).unwrap();
+    let (code, report) = check(&["--fix", "--json"]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["typeDiagnostics"][0]["code"], "TS2322", "{report}");
+    assert!(report.get("warnings").is_none(), "{report}");
+    assert!(std::fs::read_to_string(&config).unwrap().contains("WordPress"));
+
+    // As without --json, a project that doesn't compile is reported and left as it is.
+    let broken = source.replace("title: f.text()", "title: nothing()");
+    std::fs::write(&config, &broken).unwrap();
+    let (code, report) = check(&["--fix", "--json"]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), broken);
+}
+
 #[test]
 fn mcp_check_returns_the_envelope_first_check_json_prints_and_sees_edits() {
     // On the fixture, the same document `spacepress check --json` writes.

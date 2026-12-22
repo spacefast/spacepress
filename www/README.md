@@ -30,10 +30,10 @@ The example seeder preserves custom titles and descriptions.
 ## Deploying the reviewed website content
 
 To publish reviewed content, run **Deploy www** and select **Publish reviewed
-docs and blog changes**. With the ref blank, this uses the commit selected
-by **Use workflow from** at dispatch time. To publish a specific reviewed
-commit, enter its SHA as the ref. With content sync off, a blank ref still
-selects the latest release.
+docs and blog changes**. With the ref blank, every manual run uses the commit
+selected by **Use workflow from** at dispatch time. To publish a specific
+reviewed commit or a release, enter its SHA or tag as the ref. An older ref
+rolls the live site back to it.
 
 The workflow reads the current records and deploy user through the authenticated
 site API. It sends reviewed updates to WP-CLI over the same pinned SSH host

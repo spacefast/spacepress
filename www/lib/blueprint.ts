@@ -209,7 +209,7 @@ function opens(landing: string, schemaPhp: string): boolean {
 }
 
 /** Playground with the blueprint in the URL fragment, encoded once, as Playground's docs recommend. */
-export const playgroundUrl = (print: Blueprint) => `https://playground.wordpress.net/#${encodeURIComponent(JSON.stringify(print))}`;
+export const playgroundUrl = (print: Blueprint) => `https://playground.wordpress.net/#${encodeURI(JSON.stringify(print))}`;
 
 /**
  * What an example has on disk beside its sources that `spacepress build` puts in the app plugin: the

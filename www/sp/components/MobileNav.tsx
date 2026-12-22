@@ -29,7 +29,6 @@ export function MobileNav({ children }: { children: ReactNode }) {
         className="sp-nav-toggle"
         aria-controls="sp-mobile-navigation"
         aria-expanded={open}
-        aria-label="Toggle navigation"
         onClick={() => setOpen(!open)}
       >
         Menu

@@ -1,6 +1,22 @@
 /* SpacePress (spacepress.dev). Shares the Spacefast look: one near-black canvas, rounded panels,
    hairline borders, Strichpunkt Sans for text and JetBrains Mono for code and small UI labels.
    The illustrated homepage has its own palette in home.css. */
+@font-face {
+  font-family: "Strichpunkt Sans";
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: optional;
+  src: url("../fonts/strichpunkt-sans-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Strichpunkt Sans";
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: optional;
+  src: url("../fonts/strichpunkt-sans-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 /* Match fallback metrics while the web fonts load. */
 @font-face {
   font-family: "Strichpunkt Sans Fallback";
@@ -1149,7 +1165,7 @@ sp-play .sp-pane:first-child { border-right: none; }
   sp-play .sp-split-handle { display: none; }
   sp-play .sp-pane:first-child { border-bottom: 1px solid var(--border); }
 }
-sp-play .sp-pane h4 {
+sp-play .sp-pane h2 {
   margin: 0;
   padding: 10px 12px 10px 16px;
   height: 57px;
@@ -1163,7 +1179,7 @@ sp-play .sp-pane h4 {
   border-bottom: 1px solid var(--border);
   overflow: hidden;
 }
-sp-play .sp-pane h4 small { color: var(--ink-muted); font-size: 13px; font-weight: 400; margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+sp-play .sp-pane h2 small { color: var(--ink-muted); font-size: 13px; font-weight: 400; margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 sp-play .sp-about {
   margin: 0;
   padding: 0 16px;
@@ -1489,7 +1505,7 @@ sp-play .sp-file {
   .sp-footer-grid { grid-template-columns: 1fr; }
 }
 
-.sp-footer h4 {
+.sp-footer h2 {
   margin: 0 0 16px;
   font-size: 15px;
   font-weight: 400;

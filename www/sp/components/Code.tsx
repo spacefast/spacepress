@@ -4,7 +4,7 @@ import { sources } from "../data/sources";
 export function Code({ code, file, lang }: { code: string; file?: string; lang?: string }) {
   return (
     <div className="sp-code-copy">
-      <sp-code file={file} lang={lang} data-sp-native-copy="">
+      <sp-code file={file} data-lang={lang} data-sp-native-copy="">
         {code}
       </sp-code>
       <CopyButton label="Copy"
@@ -16,7 +16,7 @@ export function Code({ code, file, lang }: { code: string; file?: string; lang?:
 export function Cmd({ command }: { command: string }) {
   return (
     <div className="sp-code-copy sp-command-copy">
-      <sp-code className="sp-cmd-code" lang="sh" data-sp-native-copy="">
+      <sp-code className="sp-cmd-code" data-lang="sh" data-sp-native-copy="">
         {command}
       </sp-code>
       <CopyButton label="Copy" description="Copy command" variant="code" />

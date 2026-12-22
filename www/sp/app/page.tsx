@@ -13,6 +13,7 @@ import stars from "../art/stars.png";
 import saturn from "../art/saturn.png";
 import moon from "../art/moon.png";
 import wapuu from "../art/spacepress-wapuu.webp";
+import spaceGrotesk from "../fonts/space-grotesk-latin-700-normal.woff2";
 import "./home.css";
 
 export const prerender = true;
@@ -20,6 +21,9 @@ export const prerender = true;
 export const metadata = {
   title: tagline,
   description,
+  links: [
+    { rel: "preload", href: spaceGrotesk, as: "font", type: "font/woff2", crossorigin: "" },
+  ],
 };
 
 const commands = scaffoldCommand + "\ncd my-app\nnpx spacepress check\nnpm run dev";

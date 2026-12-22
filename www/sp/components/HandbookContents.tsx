@@ -11,7 +11,7 @@ export function HandbookContents({ sections }: { sections: Pick<HandbookSection,
         {sections.map((section) => (
           <li key={section.id}>
             <a href={`#${section.id}`} aria-current={firstId === section.id ? "location" : undefined}>
-              <span style={{ fontFamily: "var(--font-mono)", fontSize: "12px", opacity: 0.7 }}>{section.num}</span>
+              <span style={{ fontFamily: "var(--font-mono)", fontSize: "12px" }}>{section.num}</span>
               <span>{section.title}</span>
             </a>
           </li>

@@ -205,14 +205,14 @@ class Play extends HTMLElement {
     this.hintsEl = el("ul", { className: "sp-hints", role: "status" });
     this.wordpress = el("section", { className: "sp-wordpress", hidden: true });
     this.note = el("span");
-    this.tab = el("a", { target: "_blank", rel: "noopener", textContent: "Open in a new tab" });
+    this.tab = el("a", { href: "https://playground.wordpress.net/", target: "_blank", rel: "noopener", textContent: "Open in a new tab" });
     this.frame = el("iframe", { title: "WordPress running your SpacePress app" });
     this.wordpress.append(el("p", {}, this.note, " ", this.tab, " ", button("Close", () => { this.wordpress.hidden = true; this.frame.removeAttribute("src"); })), this.frame);
 
     const pane = (title, hint, toggles) => {
       const tree = el("div", { className: "sp-tree" });
       const file = el("div", { className: "sp-file" });
-      const head = el("h4", {}, title, el("small", { textContent: hint }), ...toggles);
+      const head = el("h2", {}, title, el("small", { textContent: hint }), ...toggles);
       return { section: el("section", { className: "sp-pane" }, head, el("div", { className: "sp-split" }, tree, file)), tree, file };
     };
     this.sourceDiff = button("My changes", () => { this.showSourceDiff = !this.showSourceDiff; this.showSource(); });

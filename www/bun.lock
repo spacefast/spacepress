@@ -6,6 +6,8 @@
       "name": "spacepress-guide-src",
       "dependencies": {
         "@fontsource-variable/jetbrains-mono": "5.3.1",
+        "@fontsource-variable/strichpunkt-sans": "5.3.1",
+        "@fontsource/space-grotesk": "5.3.1",
         "@pierre/diffs": "1.7.3",
         "@pierre/trees": "1.3.0",
         "@spacepress/docs": "file:../packages/docs",
@@ -19,6 +21,10 @@
   },
   "packages": {
     "@fontsource-variable/jetbrains-mono": ["@fontsource-variable/jetbrains-mono@5.3.1", "", {}, "sha512-vMT6GZLekHGSS+WxmiIcIiA7rStudDPKVMNezDVonS/8cVB12vyF0bhGAHWWBJuTq4c8VYf36/N+eMLhlPsQBg=="],
+
+    "@fontsource-variable/strichpunkt-sans": ["@fontsource-variable/strichpunkt-sans@5.3.1", "", {}, "sha512-Asy7TafqXXjZDyWbteih7GbXdVeX9w1fqLQCMQ7KZCZtPScWn37kRhCly27PFckHYnlUCsZiAblqzwmA8nqB3w=="],
+
+    "@fontsource/space-grotesk": ["@fontsource/space-grotesk@5.3.1", "", {}, "sha512-z5zh+8Ik923J2wJy51NxiDVcGEV5PAkYCXKJ4PMle6m6A6p4nIYKdTcN+MWxxRvsQG25/8Cg3FzY7gn0V9Xsnw=="],
 
     "@jridgewell/gen-mapping": ["@jridgewell/gen-mapping@0.3.13", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.0", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA=="],
 

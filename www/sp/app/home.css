@@ -1,3 +1,11 @@
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("../fonts/space-grotesk-latin-700-normal.woff2") format("woff2");
+}
+
 /* The header shares the sky with the homepage. Router swaps keep the same header element. */
 .sp-shell:has(.home) {
   --font-sans: "Strichpunkt Sans", "Strichpunkt Sans Fallback", "Liberation Sans", Arial, sans-serif;
@@ -631,6 +639,7 @@
 }
 .home-features-head h2 {
   margin: 0;
+  color: inherit;
   font-size: clamp(34px, 3.6vw, 52px);
   letter-spacing: -.032em;
   line-height: 1.06;
@@ -711,6 +720,7 @@
 }
 .reactions h2 {
   margin: 0;
+  color: inherit;
   font-size: clamp(34px, 3.6vw, 52px);
   letter-spacing: -.032em;
   line-height: 1.06;

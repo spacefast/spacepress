@@ -129,6 +129,10 @@ export const dated = collection(
   { title: f.text(), day: f.date(), summary: f.text().optional() },
   { feed: { date: "day", description: "summary", size: 50 } },
 );
+export const edited = collection({ title: f.text(), day: f.date(), updated: f.date().optional() }, { sitemap: { modified: ["updated", "day"] } });
+extend("posts", { sitemap: { modified: "publishedAt" } });
+// @ts-expect-error a sitemap date is a date or timestamp field
+export const wrongModified = collection({ title: f.text() }, { sitemap: { modified: "title" } });
 export const noFeed = collection({ title: f.text() }, { feed: false });
 extend("posts", { feed: { size: 12, description: "excerpt" } });
 // @ts-expect-error WordPress posts always have a feed

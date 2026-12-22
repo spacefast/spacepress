@@ -664,14 +664,58 @@ final class Sitemap {
 
 	/** @return list<array{loc: string, lastmod: string}> one page of listed items' entries, in id order */
 	private static function entries_page( Plugin $plugin, string $kind, int $page, int $max ): array {
-		$out = array();
-		foreach ( self::page_ids( $plugin, $kind, $page, $max ) as $id ) {
+		$out      = array();
+		$ids      = self::page_ids( $plugin, $kind, $page, $max );
+		$modified = self::modified( $plugin, $kind, $ids );
+		foreach ( $ids as $id ) {
 			$post = get_post( $id );
 			if ( $post instanceof \WP_Post ) {
 				$out[] = array(
 					'loc'     => (string) get_permalink( $post ),
-					'lastmod' => (string) wp_date( DATE_W3C, (int) strtotime( $post->post_modified_gmt . ' UTC' ) ),
+					'lastmod' => $modified[ $id ] ?? (string) wp_date( DATE_W3C, (int) strtotime( $post->post_modified_gmt . ' UTC' ) ),
 				);
+			}
+		}
+
+		return $out;
+	}
+
+	/**
+	 * The dates a kind's `sitemap.modified` fields give these items: the first field with a value, of
+	 * those a visitor may read. A `date()` is a day, as the sitemap protocol allows.
+	 *
+	 * @param list<int> $ids
+	 * @return array<int, string>
+	 */
+	private static function modified( Plugin $plugin, string $kind, array $ids ): array {
+		$spec    = $plugin->schema->collection( $kind );
+		$visitor = new Viewer( null );
+		$fields  = array_values(
+			array_filter(
+				$spec['sitemapModified'] ?? array(),
+				static fn ( string $field ): bool => isset( $spec['columns'][ $field ] ) && ! \SpacePress\FieldAccess::mayHide( $spec['columns'][ $field ], $visitor )
+			)
+		);
+		if ( array() === $fields || array() === $ids ) {
+			return array();
+		}
+		$pk   = (string) $spec['primaryKey'];
+		$rows = $plugin->db()->findMany(
+			$kind,
+			array(
+				'columns' => array_fill_keys( array( $pk, ...$fields ), true ),
+				'where'   => array( $pk => array( 'in' => $ids ) ),
+				'limit'   => count( $ids ),
+			) + self::everyLocale( $plugin, $kind ),
+			$visitor
+		);
+		$out  = array();
+		foreach ( $rows as $row ) {
+			foreach ( $fields as $field ) {
+				if ( is_string( $row[ $field ] ?? null ) && '' !== $row[ $field ] ) {
+					$out[ (int) $row[ $pk ] ] = $row[ $field ];
+					break;
+				}
 			}
 		}
 
@@ -685,14 +729,16 @@ final class Sitemap {
 
 	// ================================================================ app pages
 
-	/** @var ?list<array{loc: string}> the app's listed pages, once per request (finding them renders each) */
+	/** @var ?list<array{loc: string, lastmod?: string}> the app's listed pages, once per request (finding them renders each) */
 	private static ?array $appPages = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	/**
-	 * The app's public pages, in route order: the ones `/llms.txt` lists, less the home page (core's
-	 * pages sitemap has it) and any page whose metadata says `robots: { index: false }`.
+	 * The app's public pages, in route order: the ones `/llms.txt` lists, then the URLs each dynamic
+	 * page's `staticParams` names, less any whose metadata says `robots: { index: false }`. The home
+	 * page is here when its route owns the front page, which core's pages sitemap leaves out
+	 * ({@see RoutePages::unlisted()}); any other front page is core's entry.
 	 *
-	 * @return list<array{loc: string}>
+	 * @return list<array{loc: string, lastmod?: string}>
 	 */
 	private static function appPages( Plugin $plugin ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null !== self::$appPages ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -700,48 +746,75 @@ final class Sitemap {
 		}
 		$out = array();
 		if ( $plugin->unavailable() === null ) {
+			$routes = $plugin->schema->app()['routes'] ?? array();
 			foreach ( AppRouter::instance()?->pages() ?? array() as [$path] ) {
-				if ( '/' !== $path && self::indexed( $plugin, $path ) ) {
-					$out[] = array( 'loc' => user_trailingslashit( home_url( $path ) ) );
-				}
-			}
-		}
-
-		return self::$appPages = $out; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, Squiz.PHP.DisallowMultipleAssignments.Found -- Preserve the existing PHP property name. Keep the assignment and its test together.
-	}
-
-	/** Whether a parameterless page asks to be indexed: its layouts' and its own `metadata.robots`. */
-	private static function indexed( Plugin $plugin, string $pattern ): bool {
-		$app = $plugin->schema->app() ?? array();
-		foreach ( $app['routes'] ?? array() as $route ) {
-			if ( $route['pattern'] !== $pattern || ( $route['page'] ?? null ) === null ) {
-				continue;
-			}
-			$metadata = array();
-			foreach ( array( ...$route['layouts'], $route['page'] ) as $file ) {
-				$meta = $app['files'][ $file ]['metadata'] ?? null;
-				if ( is_array( $meta ) && isset( $meta['fn'] ) ) {
-					// A function sees what an anonymous visitor's render gives it: no params here.
-					$props = new \SpacePress\JsObject(
-						array(
-							'params' => new \SpacePress\JsObject(),
-							'user'   => null,
-						)
-					);
-					try {
-						\SpacePress\App::ensureFunction( (string) $meta['fn'] );
-						$meta = \SpacePress\Seam::asViewer( new Viewer( null ), static fn () => \SpacePress\Seam::toPhp( ( '\\SpacePressApp\\' . $meta['fn'] )( $props ) ) );
-					} catch ( \Throwable ) {
-						return false; // metadata a visitor's render can't produce: not listed
+				foreach ( $routes as $route ) {
+					if ( $route['pattern'] === $path && ( $route['page'] ?? null ) !== null ) {
+						$out[] = '/' !== $path || self::owns_front( $route ) ? self::app_entry( $plugin, $route, $path ) : null;
+						break;
 					}
 				}
-				$metadata[] = is_array( $meta ) ? $meta : array();
 			}
-
-			return ( AppRouter::head( $metadata )['robots']['index'] ?? true ) !== false;
+			foreach ( $routes as $route ) {
+				if ( ( $route['page'] ?? null ) === null || array() !== $route['guards'] ) {
+					continue;
+				}
+				try {
+					$paths = \SpacePress\Render\Prebuilt::static_paths( $plugin, $route );
+				} catch ( \Throwable $error ) {
+					// One page's list must not take down the site's whole sitemap.
+					error_log( 'SpacePress: the sitemap leaves out ' . $route['pattern'] . ': ' . $error->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- An operator reads why pages are missing.
+					continue;
+				}
+				foreach ( $paths as [$path, $params] ) {
+					$out[] = self::app_entry( $plugin, $route, $path, $params );
+				}
+			}
 		}
 
-		return false;
+		return self::$appPages = array_values( array_filter( $out ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase, Squiz.PHP.DisallowMultipleAssignments.Found -- Preserve the existing PHP property name. Keep the assignment and its test together.
+	}
+
+	/** Whether the home route's own Page is the site's front page. */
+	private static function owns_front( array $route ): bool {
+		$page = RoutePages::instance()?->pages()[ (string) $route['id'] ] ?? null;
+
+		return null !== $page && 'page' === get_option( 'show_on_front' ) && (int) get_option( 'page_on_front' ) === $page;
+	}
+
+	/**
+	 * One page's entry from its layouts' and its own metadata: null when it asks robots to stay away,
+	 * or when a visitor's render can't produce it.
+	 *
+	 * @param array<string, mixed> $route
+	 * @param array<string, mixed> $params
+	 * @return ?array{loc: string, lastmod?: string}
+	 */
+	private static function app_entry( Plugin $plugin, array $route, string $path, array $params = array() ): ?array {
+		$files    = $plugin->schema->app()['files'] ?? array();
+		$metadata = array();
+		foreach ( array( ...$route['layouts'], $route['page'] ) as $file ) {
+			$meta = $files[ $file ]['metadata'] ?? null;
+			if ( is_array( $meta ) && isset( $meta['fn'] ) ) {
+				// A function sees what an anonymous visitor's render gives it.
+				$props = AppRouter::page_props( $params, new Viewer( null ) );
+				try {
+					$plugin->app();
+					\SpacePress\App::ensureFunction( (string) $meta['fn'] );
+					$meta = \SpacePress\Seam::asViewer( new Viewer( null ), static fn () => \SpacePress\Seam::toPhp( ( '\\SpacePressApp\\' . $meta['fn'] )( $props ) ) );
+				} catch ( \Throwable ) {
+					return null;
+				}
+			}
+			$metadata[] = is_array( $meta ) ? $meta : array();
+		}
+		$head = AppRouter::head( $metadata );
+		if ( ( $head['robots']['index'] ?? true ) === false ) {
+			return null;
+		}
+		$entry = array( 'loc' => home_url( AppRouter::address( $path ) ) );
+
+		return is_string( $head['modified'] ?? null ) ? $entry + array( 'lastmod' => $head['modified'] ) : $entry;
 	}
 
 	/** A kind's name as core's sitemap URLs carry a subtype: lower-case letters, digits, `_` and `-`. */

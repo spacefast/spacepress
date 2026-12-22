@@ -306,6 +306,10 @@ fn collection(out: &mut String, c: &Collection) {
         }
         let _ = writeln!(out, "            'feed' => [{}],", parts.join(", "));
     }
+    if !c.sitemap_modified.is_empty() {
+        let fields: Vec<String> = c.sitemap_modified.iter().map(|name| php_str(name)).collect();
+        let _ = writeln!(out, "            'sitemapModified' => [{}],", fields.join(", "));
+    }
     let _ = writeln!(out, "            'comments' => {},", c.comments);
     if let Some(p) = &c.comment_policy {
         // spec §2.3, defaults filled; the comment enforcement reads it through Schema::commentPolicy().

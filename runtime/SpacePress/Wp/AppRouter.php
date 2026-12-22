@@ -806,7 +806,7 @@ final class AppRouter {
 		return $head;
 	}
 
-	private static function page_props( array $params, Viewer $viewer ): JsObject {
+	public static function page_props( array $params, Viewer $viewer ): JsObject {
 		return new JsObject(
 			array(
 				'params' => new JsObject( array_map( static fn ( $v ) => is_array( $v ) ? new JsArray( $v ) : $v, $params ) ),
@@ -2004,6 +2004,7 @@ final class AppRouter {
 			'ogImage'    => static fn ( mixed $v ): bool => is_string( $v ),
 			'viewport'   => static fn ( mixed $v ): bool => is_string( $v ),
 			'themeColor' => static fn ( mixed $v ): bool => is_string( $v ),
+			'modified'   => static fn ( mixed $v ): bool => is_string( $v ) && 1 === preg_match( '/\A\d{4}-\d{2}-\d{2}(?:T.+)?\z/', $v ),
 			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) ),
 			'twitter'    => static fn ( mixed $v ): bool => $strings( $v, array( 'card', 'site', 'title', 'description', 'image', 'imageAlt' ) ),
 			'robots'     => static fn ( mixed $v ): bool => is_array( $v ) && array() === array_filter(

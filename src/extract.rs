@@ -189,6 +189,7 @@ const POST_OPTIONS: &[&str] = &[
     "softDelete",
     "retention",
     "feed",
+    "sitemap",
 ];
 
 fn post_call(post: PostKind) -> &'static str {
@@ -212,6 +213,7 @@ const COLLECTION_OPTIONS: &[&str] = &[
     "contributors",
     "comments",
     "feed",
+    "sitemap",
     "title",
     "content",
     "access",
@@ -772,6 +774,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
                     slug: None,
                     excerpt: None,
                     feed: crate::schema::Feed::default(),
+                    sitemap_modified: Vec::new(),
                     native: false,
                     columns: IndexMap::new(),
                     relations: IndexMap::new(),
@@ -967,6 +970,7 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         coll.comments = opts.comment_policy.is_some();
         coll.comment_policy = opts.comment_policy;
         coll.feed = opts.feed;
+        coll.sitemap_modified = opts.sitemap_modified;
         coll.title = opts.title;
         coll.content = opts.content;
         coll.slug = opts.slug;
@@ -1987,6 +1991,7 @@ struct CollOpts {
     staged: bool,
     comment_policy: Option<crate::schema::CommentPolicy>,
     feed: crate::schema::Feed,
+    sitemap_modified: Vec<String>,
     title: Option<String>,
     content: Option<String>,
     slug: Option<String>,
@@ -2490,6 +2495,7 @@ fn collection_options(
         given => comment_policy(given, ev, span("comments"), editor)?,
     };
     let feed = feed_options(o.get("feed"), ev, span("feed"), editor, c.post, columns)?;
+    let sitemap_modified = sitemap_modified(o.get("sitemap"), ev, span("sitemap"), editor, c.post, columns)?;
 
     if editor && c.post.is_none() && c.table().len() > MAX_POST_TYPE_TABLE {
         return Err(Diag::new(
@@ -2804,6 +2810,7 @@ fn collection_options(
         staged,
         comment_policy,
         feed,
+        sitemap_modified,
         title,
         content,
         slug,
@@ -4217,6 +4224,93 @@ fn reads_key(e: &crate::ir::Expr, param: &str, key: &str) -> bool {
 /// The timestamps a collection() has without declaring them: `publishedAt` with its draft status.
 const SYSTEM_TIMESTAMPS: [&str; 3] = ["publishedAt", "createdAt", "updatedAt"];
 
+/// The field a collection option names: one of the kind's own, or a timestamp every collection has.
+fn option_column(
+    option: &str,
+    val: &Value,
+    at: Span,
+    columns: &IndexMap<String, Column>,
+    kinds: &[ColType],
+    want: &str,
+) -> Result<String> {
+    let Value::Str(name) = val else {
+        return Err(Diag::new(
+            at,
+            format!("`{option}` is the name of {want}, not {}", val.describe()),
+        ));
+    };
+    // The timestamps every collection has are added once its options are read (collection()).
+    let found = match columns.get(&**name) {
+        Some(found) => found.ty,
+        None if SYSTEM_TIMESTAMPS.contains(&&**name) => ColType::Timestamp,
+        None => {
+            let mut d = Diag::new(at, format!("`{option}` names no field: there is no `{name}`"));
+            if let Some(s) = suggest(name, columns.keys().map(String::as_str).chain(SYSTEM_TIMESTAMPS)) {
+                d = d.help(format!("did you mean `{s}`?"));
+            }
+            return Err(d);
+        }
+    };
+    if !kinds.contains(&found) {
+        return Err(Diag::new(at, format!("`{option}` is {want}, and `{name}` is not")));
+    }
+    Ok(name.to_string())
+}
+
+/// `sitemap: { modified: "updated" | ["updated", "published"] }`: the fields a sitemap entry's
+/// `lastmod` comes from, the first with a value.
+fn sitemap_modified(
+    v: Option<&Value>,
+    ev: &Evaluator<'_>,
+    span: Span,
+    editor: bool,
+    post: Option<PostKind>,
+    columns: &IndexMap<String, Column>,
+) -> Result<Vec<String>> {
+    let example = "write `sitemap: { modified: \"updated\" }`, or a list whose first field with a value is used";
+    let options = match v {
+        None | Some(Value::Undef) => return Ok(Vec::new()),
+        Some(o @ Value::Object(_)) => o,
+        Some(other) => {
+            return Err(Diag::new(
+                span,
+                format!("`sitemap` is an options object, not {}", other.describe()),
+            )
+            .help(example));
+        }
+    };
+    if !editor || post == Some(PostKind::NativePage) {
+        return Err(
+            Diag::new(span, "`sitemap` dates the items of a collection() or of posts").help("remove the option"),
+        );
+    }
+    let Value::Object(o) = options else { unreachable!() };
+    let mut modified = Vec::new();
+    for (k, val) in o.borrow().iter() {
+        let at = ev.key_span(options, k).unwrap_or(span);
+        if k != "modified" {
+            return Err(Diag::new(at, format!("`sitemap` has no option `{k}`")).help("the option is modified"));
+        }
+        let mut add = |val: &Value| -> Result<()> {
+            modified.push(option_column(
+                "sitemap.modified",
+                val,
+                at,
+                columns,
+                &[ColType::Date, ColType::Timestamp],
+                "a date() or timestamp() field",
+            )?);
+            Ok(())
+        };
+        match val {
+            Value::Undef => {}
+            Value::Array(items) => items.borrow().iter().try_for_each(&mut add)?,
+            one => add(one)?,
+        }
+    }
+    Ok(modified)
+}
+
 /// `feed: false | { date?, description?, size? }` (docs/decisions/2026-12-11-collection-loop.md).
 fn feed_options(
     v: Option<&Value>,
@@ -4258,30 +4352,7 @@ fn feed_options(
     let Value::Object(o) = fields else { unreachable!() };
     for (k, val) in o.borrow().iter() {
         let at = ev.key_span(fields, k).unwrap_or(span);
-        let column = |kinds: &[ColType], want: &str| -> Result<String> {
-            let Value::Str(name) = val else {
-                return Err(Diag::new(
-                    at,
-                    format!("`feed.{k}` is the name of {want}, not {}", val.describe()),
-                ));
-            };
-            // The timestamps every collection has are added once its options are read (collection()).
-            let found = match columns.get(&**name) {
-                Some(found) => found.ty,
-                None if SYSTEM_TIMESTAMPS.contains(&&**name) => ColType::Timestamp,
-                None => {
-                    let mut d = Diag::new(at, format!("`feed.{k}` names no field: there is no `{name}`"));
-                    if let Some(s) = suggest(name, columns.keys().map(String::as_str).chain(SYSTEM_TIMESTAMPS)) {
-                        d = d.help(format!("did you mean `{s}`?"));
-                    }
-                    return Err(d);
-                }
-            };
-            if !kinds.contains(&found) {
-                return Err(Diag::new(at, format!("`feed.{k}` is {want}, and `{name}` is not")));
-            }
-            Ok(name.to_string())
-        };
+        let column = |kinds: &[ColType], want: &str| option_column(&format!("feed.{k}"), val, at, columns, kinds, want);
         match (k.as_str(), val) {
             (_, Value::Undef) => {}
             ("date", _) => {

@@ -350,6 +350,31 @@ Use the link in the page head to subscribe. The short address `/whats-new/feed/`
 
 A feed answers `If-None-Match` with `304 Not Modified` until the document changes. Writing an item or term purges the feeds that show it from the host's page cache.
 
+### Sitemap
+
+WordPress's sitemap at `/wp-sitemap.xml` lists every collection with a
+permalink and every public page in `sp/app/`, the home page included. It shows
+what a signed-out visitor can open, and leaves out pages whose `metadata` sets
+`robots: { index: false }`.
+
+An item's `lastmod` is when WordPress last saved it, which an import or a bulk
+edit also changes. If a collection keeps its own editorial dates, name them.
+The first field with a value is used:
+
+```ts
+export const guides = collection(
+  { title: f.text(), published: f.date(), updated: f.date().optional() },
+  { sitemap: { modified: ["updated", "published"] } },
+);
+```
+
+A page in `sp/app/` has no `lastmod` unless its `metadata` sets `modified`,
+such as `modified: "2026-12-04"`.
+
+A dynamic page that doesn't serve a collection's permalink, such as
+`sp/app/compare/[slug]/page.tsx`, lists its URLs with `staticParams()`. That
+works for a page rendered per request and for a [prebuilt one](#static-export).
+
 ### List public files
 
 Put files under `public/` and use their root-relative paths in `FileList`. Pass filenames as they appear on disk, including spaces. SpacePress encodes each link and uses the filename as its label.

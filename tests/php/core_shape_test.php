@@ -407,6 +407,16 @@ $memo_modified = static fn (): array => array( get_post( $memo_id )->post_modifi
 eq( 'a date added to an unchanged seed file is applied', array( $memo_seed( 'Seeded memo', '2026-12-04' ), ...$memo_modified() ), array( 'updated', '2026-12-04 00:00:00', '2026-12-04T00:00:00.000Z' ) );
 eq( 'the same file again changes nothing', $memo_seed( 'Seeded memo', '2026-12-04' ), 'unchanged' );
 eq( 'an updated seed file keeps its own date', array( $memo_seed( 'Seeded memo, revised', '2026-12-09T09:30:00Z' ), $memo_modified()[0] ), array( 'updated', '2026-12-09 09:30:00' ) );
+// A save that changes nothing the file holds (the author, say) is an edit too.
+wp_update_post(
+	array(
+		'ID'          => $memo_id,
+		'post_author' => $site->userId( 'editor' ),
+	)
+);
+$saved_at = $memo_modified()[0];
+check( 'an author change dates the item', '2026-12-09 09:30:00' !== $saved_at );
+eq( 'and the next import of the same file keeps that date', array( $memo_seed( 'Seeded memo, revised', '2026-12-09T09:30:00Z' ), $memo_modified()[0] ), array( 'unchanged', $saved_at ) );
 wp_update_post(
 	array(
 		'ID'         => $memo_id,

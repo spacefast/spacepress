@@ -27,6 +27,8 @@ final class WpPostStore implements Store {
 	public const UID_META           = '_sp_uid';
 	/** Last seeded canonical Wire digest, so untouched seeded posts update cleanly while site edits win. */
 	public const SEED_DIGEST_META   = '_sp_seed_digest';
+	/** The modified date (UTC) the seed left on a post: any other one is a save on the site. */
+	public const SEED_MODIFIED_META = '_sp_seed_modified';
 	public const CREATED_AT_META    = '_sp_created_at';
 	public const UPDATED_AT_META    = '_sp_updated_at';
 	public const DELETED_AT_META    = '_sp_deleted_at';
@@ -904,37 +906,55 @@ final class WpPostStore implements Store {
 		clean_post_cache( $id );
 	}
 
+	/** Whether a post still has the modified date the seed left; null when the seed never recorded one. */
+	public static function seed_dated( int $id ): ?bool {
+		$seeded = get_post_meta( $id, self::SEED_MODIFIED_META, true );
+
+		return is_string( $seeded ) && '' !== $seeded ? get_post( $id )?->post_modified_gmt === $seeded : null;
+	}
+
 	/**
-	 * Set a post's modified date, which wp_update_post() always makes now. True when it changed.
-	 * The post's URLs and its sitemap file are purged as a save's are.
+	 * Give a seeded post the modified date its file names, which wp_update_post() always makes now, and
+	 * remember the date it is left with. Null keeps the date it has. True when it changed. The post's
+	 * URLs, its sitemap file and the pages that read it are purged as a save's are.
 	 *
-	 * @param string $at an ISO timestamp in UTC
+	 * @param ?string $at an ISO timestamp in UTC
 	 */
-	public static function set_modified( int $id, string $at ): bool {
+	public static function seed_modified( string $collection, int $id, ?string $at ): bool {
 		$plugin = Plugin::instance();
 		$post   = get_post( $id );
-		$gmt    = substr( $at, 0, 10 ) . ' ' . substr( $at, 11, 8 );
-		if ( null === $plugin || ! $post instanceof \WP_Post || $gmt === $post->post_modified_gmt ) {
+		if ( null === $plugin || ! $post instanceof \WP_Post ) {
 			return false;
 		}
+		$gmt     = null === $at ? $post->post_modified_gmt : substr( $at, 0, 10 ) . ' ' . substr( $at, 11, 8 );
+		$changed = $gmt !== $post->post_modified_gmt;
 		$plugin->connection()->touchPost( $id );
 		$plugin->connection()->core(
-			static function () use ( $id, $gmt ): void {
+			static function () use ( $id, $gmt, $changed ): void {
 				global $wpdb;
-				$wpdb->update(
-					$wpdb->posts,
-					array(
-						'post_modified'     => get_date_from_gmt( $gmt ),
-						'post_modified_gmt' => $gmt,
-					),
-					array( 'ID' => $id )
+				$dates = array(
+					'post_modified'     => get_date_from_gmt( $gmt ),
+					'post_modified_gmt' => $gmt,
 				);
+				if ( $changed && false === $wpdb->update( $wpdb->posts, $dates, array( 'ID' => $id ) ) ) {
+					throw new \RuntimeException( "Could not set the modified date of post $id: {$wpdb->last_error}" );
+				}
+				update_post_meta( $id, self::SEED_MODIFIED_META, $gmt );
 			}
 		);
 		clean_post_cache( $id );
-		Purges::saved( $plugin, $id, get_post( $id ) );
+		if ( $changed ) {
+			Purges::saved( $plugin, $id, get_post( $id ) );
+			$row = array(
+				( $plugin->schema->collection( $collection )['primaryKey'] ?? 'id' ) => $id,
+				'status' => 'publish' === $post->post_status ? 'published' : 'draft',
+			);
+			// Not Extensions::written: a corrected date is no content change for webhooks, Git or search.
+			\SpacePress\Render\Cache::written( 'update', $collection, $row, $row );
+			\SpacePress\Live\Versions::written( 'update', $collection, $row, $row );
+		}
 
-		return true;
+		return $changed;
 	}
 
 	public function delete( string $collection, int|string $pk ): void {

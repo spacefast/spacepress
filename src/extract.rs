@@ -2093,15 +2093,6 @@ fn taxonomy_kind(c: &Rc<CollectionVal>, ev: &mut Evaluator<'_>, out: &mut Extrac
         .keys()
         .map(|k| (k.clone(), ev.key_span(&opts_val, k).unwrap_or(c.span)))
         .collect();
-    let access_val = o.get("access").cloned();
-    let access_spans: IndexMap<String, Span> = match &access_val {
-        Some(av @ Value::Object(am)) => am
-            .borrow()
-            .keys()
-            .filter_map(|k| Some((k.clone(), ev.key_span(av, k)?)))
-            .collect(),
-        _ => IndexMap::new(),
-    };
     let span = |k: &str| spans.get(k).copied().unwrap_or(c.span);
     for k in o.keys() {
         if TAXONOMY_OPTIONS.contains(&k.as_str()) {
@@ -2253,25 +2244,7 @@ fn taxonomy_kind(c: &Rc<CollectionVal>, ev: &mut Evaluator<'_>, out: &mut Extrac
         })
         .collect();
     if let Some(av) = o.get("access").filter(|v| !matches!(v, Value::Undef)) {
-        let Value::Object(am) = av else {
-            return Err(Diag::new(
-                span("access"),
-                "`access` must be an object like `{ read: \"anyone\", create: \"editor\" }`",
-            ));
-        };
-        for (op, rule) in am.borrow().iter() {
-            let sp = access_spans.get(op).copied().unwrap_or(span("access"));
-            if !TAXONOMY_ACCESS_OPS.contains(&op.as_str()) {
-                let mut d = Diag::new(sp, format!("`access` has no operation `{op}`"));
-                d = match suggest(op, TAXONOMY_ACCESS_OPS.iter().copied()) {
-                    Some(s) => d.help(format!("did you mean `{s}`?")),
-                    None => d.help("use read, create, update, delete"),
-                };
-                return Err(d);
-            }
-            let fn_name = format!("{table}__access__{op}");
-            access.insert(op.clone(), access_rule(rule, sp, &owner, op, fn_name, out)?);
-        }
+        kind_access(av, span("access"), &table, &TAXONOMY_ACCESS_OPS, &mut access, ev, out)?;
     }
 
     let coll = out.schema.collections.get_mut(&table).expect("taxonomy");
@@ -2727,26 +2700,7 @@ fn collection_options(
         })
         .collect();
     if let Some(av) = o.get("access").filter(|v| !matches!(v, Value::Undef)) {
-        let Value::Object(am) = av else {
-            return Err(Diag::new(
-                span("access"),
-                "`access` must be an object like `{ read: \"anyone\", create: \"editor\" }`",
-            ));
-        };
-        for (op, rule) in am.borrow().iter() {
-            let sp = ev.key_span(av, op).unwrap_or(span("access"));
-            if !ACCESS_OPS.contains(&op.as_str()) {
-                let mut d = Diag::new(sp, format!("`access` has no operation `{op}`"));
-                if let Some(s) = suggest(op, ACCESS_OPS.iter().copied()) {
-                    d = d.help(format!("did you mean `{s}`?"));
-                } else {
-                    d = d.help("use read, create, update, delete, restore, purge");
-                }
-                return Err(d);
-            }
-            let name = format!("{}__access__{op}", c.table());
-            access.insert(op.clone(), access_rule(rule, sp, &owner, op, name, out)?);
-        }
+        kind_access(av, span("access"), c.table(), &ACCESS_OPS, &mut access, ev, out)?;
     }
 
     if flag("contributors")? == Some(true) {
@@ -2968,6 +2922,39 @@ fn describe_col(c: &Column) -> String {
         s = format!("an optional {}", &s[2..]);
     }
     s
+}
+
+/// A kind's `access: { <op>: rule }`, over its defaults in `access`.
+fn kind_access(
+    rules: &Value,
+    span: Span,
+    table: &str,
+    ops: &[&str],
+    access: &mut IndexMap<String, Access>,
+    ev: &Evaluator<'_>,
+    out: &mut Extracted,
+) -> Result<()> {
+    let Value::Object(entries) = rules else {
+        return Err(Diag::new(
+            span,
+            "`access` must be an object like `{ read: \"anyone\", create: \"editor\" }`",
+        ));
+    };
+    let owner = Owner::Collection(table.to_string());
+    for (op, rule) in entries.borrow().iter() {
+        let sp = ev.key_span(rules, op).unwrap_or(span);
+        if !ops.contains(&op.as_str()) {
+            return Err(Diag::new(sp, format!("`access` has no operation `{op}`")).help(
+                match suggest(op, ops.iter().copied()) {
+                    Some(s) => format!("did you mean `{s}`?"),
+                    None => format!("use {}", ops.join(", ")),
+                },
+            ));
+        }
+        let fn_name = format!("{table}__access__{op}");
+        access.insert(op.clone(), access_rule(rule, sp, &owner, op, fn_name, out)?);
+    }
+    Ok(())
 }
 
 /// One rule (§1.6): boolean, "anyone", "authenticated", a role, or a function.
@@ -4109,41 +4096,19 @@ pub fn assigned_keys(f: &Closure) -> Vec<String> {
 fn scan_stmts(stmts: &[Stmt], param: &str, via_ctx: bool, out: &mut Vec<String>) {
     for s in stmts {
         match s {
-            Stmt::Expr(e) | Stmt::Throw(e) => scan_expr(e, param, via_ctx, out),
-            Stmt::Return(Some(e), _) => scan_expr(e, param, via_ctx, out),
-            Stmt::Decl { init: Some(e), .. } => scan_expr(e, param, via_ctx, out),
-            Stmt::If(t, a, b) => {
-                scan_expr(t, param, via_ctx, out);
-                scan_stmts(a, param, via_ctx, out);
-                if let Some(b) = b {
-                    scan_stmts(b, param, via_ctx, out);
-                }
-            }
-            Stmt::Block(b) | Stmt::While(_, b) | Stmt::DoWhile(b, _) => scan_stmts(b, param, via_ctx, out),
-            Stmt::Labeled(_, s, _) => scan_stmts(std::slice::from_ref(s), param, via_ctx, out),
-            Stmt::For { body, .. } | Stmt::ForOf { body, .. } | Stmt::ForIn { body, .. } => {
-                scan_stmts(body, param, via_ctx, out)
-            }
-            Stmt::Try {
-                block,
-                handler,
-                finalizer,
-                ..
-            } => {
-                scan_stmts(block, param, via_ctx, out);
-                if let Some(h) = handler {
-                    scan_stmts(h, param, via_ctx, out);
-                }
-                if let Some(f) = finalizer {
-                    scan_stmts(f, param, via_ctx, out);
-                }
-            }
-            Stmt::Switch { cases, .. } => {
-                for (_, b) in cases {
-                    scan_stmts(b, param, via_ctx, out);
-                }
+            Stmt::Expr(e)
+            | Stmt::Throw(e)
+            | Stmt::Return(Some(e), _)
+            | Stmt::Decl { init: Some(e), .. }
+            | Stmt::If(e, ..) => scan_expr(e, param, via_ctx, out),
+            Stmt::For { body, .. } => {
+                scan_stmts(body, param, via_ctx, out);
+                continue;
             }
             _ => {}
+        }
+        for body in s.bodies() {
+            scan_stmts(body, param, via_ctx, out);
         }
     }
 }
@@ -4175,7 +4140,7 @@ fn scan_expr(e: &crate::ir::Expr, param: &str, via_ctx: bool, out: &mut Vec<Stri
 }
 
 fn reads_key(e: &crate::ir::Expr, param: &str, key: &str) -> bool {
-    use crate::ir::{ArrEl, Prop};
+    use crate::ir::Prop;
     let r = |x: &crate::ir::Expr| reads_key(x, param, key);
     match &e.kind {
         ExprKind::Member { obj, prop, .. } => match &obj.kind {
@@ -4183,32 +4148,17 @@ fn reads_key(e: &crate::ir::Expr, param: &str, key: &str) -> bool {
             _ => r(obj),
         },
         ExprKind::Ident(n) => n == param,
-        ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => {
-            r(callee)
-                || args
-                    .iter()
-                    .any(|a| matches!(a, ArrEl::Item(x) | ArrEl::Spread(x) if r(x)))
-        }
-        ExprKind::Binary(_, a, b) | ExprKind::Logical(_, a, b) => r(a) || r(b),
-        ExprKind::Cond(a, b, c) => r(a) || r(b) || r(c),
-        ExprKind::Unary(_, x)
-        | ExprKind::Await(x)
-        | ExprKind::Yield { arg: Some(x), .. }
-        | ExprKind::Chain(x)
-        | ExprKind::As(x, _)
-        | ExprKind::NonNull(x)
-        | ExprKind::IsNullish(x, _) => r(x),
-        ExprKind::Index { obj, index, .. } => r(obj) || r(index),
-        ExprKind::Template(_, xs) | ExprKind::Sequence(xs) => xs.iter().any(r),
-        ExprKind::Jsx(jsx) => jsx.exprs().into_iter().any(r),
-        ExprKind::Array(items) => items
-            .iter()
-            .any(|a| matches!(a, ArrEl::Item(x) | ArrEl::Spread(x) if r(x))),
         ExprKind::Object(props) => props.iter().any(|p| match p {
             Prop::KV(_, x) | Prop::Spread(x) => r(x),
             Prop::NullPrototype => false,
         }),
-        _ => false,
+        ExprKind::Assign { .. }
+        | ExprKind::AssignPattern(..)
+        | ExprKind::Update { .. }
+        | ExprKind::Delete(_)
+        | ExprKind::In(..)
+        | ExprKind::Instanceof(..) => false,
+        _ => e.children().into_iter().any(r),
     }
 }
 

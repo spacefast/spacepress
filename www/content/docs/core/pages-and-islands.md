@@ -115,6 +115,9 @@ export const metadata = {
   the same absolute URL for the canonical link and `og:url` when it prints Open
   Graph tags. A `links` entry with `rel: "canonical"` supplies a fallback. The
   dedicated field takes precedence, so avoid setting it to `"/"` in a shared layout.
+- `lang` sets `<html lang>`, such as `"es-ES"` on a translated page. Without it,
+  the page uses the site's language. A `<Link>` to a page in another language
+  updates the page's own `lang` and leaves `<html>` as it was until a full load.
 - `viewport` replaces the default `width=device-width, initial-scale=1`, and
   `themeColor` prints `<meta name="theme-color">`.
 - `robots` sets the robots meta tag: `index` and `follow` (false adds

@@ -30,9 +30,12 @@ final class Navigation {
 		self::$used = false;
 	}
 
-	/** Open the region containing the page and its React layouts. */
-	public static function region( string $class = 'wp-site-blocks' ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
-		return '<div class="' . esc_attr( $class ) . '" data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-router-region="' . esc_attr( self::REGION ) . '">';
+	/**
+	 * Open the region containing the page and its React layouts. It names the page's language, since
+	 * a `<Link>` navigation swaps this region and keeps the first page's `<html lang>`.
+	 */
+	public static function region( string $class = 'wp-site-blocks', ?string $lang = null ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
+		return '<div class="' . esc_attr( $class ) . '"' . ( null === $lang ? '' : ' lang="' . esc_attr( $lang ) . '"' ) . ' data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-router-region="' . esc_attr( self::REGION ) . '">';
 	}
 
 	/**

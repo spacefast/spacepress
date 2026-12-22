@@ -2002,6 +2002,7 @@ final class AppRouter {
 		);
 		$checks  = array(
 			'ogImage'    => static fn ( mixed $v ): bool => is_string( $v ),
+			'lang'       => static fn ( mixed $v ): bool => is_string( $v ),
 			'viewport'   => static fn ( mixed $v ): bool => is_string( $v ),
 			'themeColor' => static fn ( mixed $v ): bool => is_string( $v ),
 			'openGraph'  => static fn ( mixed $v ): bool => $strings( $v, array( 'title', 'description', 'image', 'type', 'siteName', 'locale', 'imageAlt', 'imageType', 'video', 'videoType' ), array( 'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight' ) ),
@@ -2829,6 +2830,14 @@ final class AppRouter {
 	 * @param array<string, mixed> $head
 	 */
 	private function plain( array $head, string $body, int $status ): never {
+		$lang = is_string( $head['lang'] ?? null ) && '' !== $head['lang'] ? $head['lang'] : null;
+		if ( null !== $lang ) {
+			add_filter(
+				'language_attributes',
+				static fn ( string $attributes ): string => trim( 'lang="' . esc_attr( $lang ) . '" ' . preg_replace( '/\b(?:xml:)?lang="[^"]*"\s*/', '', $attributes ) ),
+				0
+			);
+		}
 		echo "<!DOCTYPE html>\n<html " . get_language_attributes() . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
 		self::viewport( $head );
 		echo '<title>' . esc_html( (string) $head['title'] ) . "</title>\n";
@@ -2861,7 +2870,7 @@ final class AppRouter {
 		wp_head();
 		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( 'spacepress-app' ) ) ) . "\" data-sp-template=\"document\">\n";
 		wp_body_open();
-		echo Navigation::region() . $body . Navigation::END . "\n";
+		echo Navigation::region( lang: $lang ?? get_bloginfo( 'language' ) ) . $body . Navigation::END . "\n";
 		wp_footer();
 		echo "</body>\n</html>\n";
 		$this->finishPage( $status );

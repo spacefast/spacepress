@@ -400,7 +400,7 @@ $out       = array(
 	// Computed metadata a literal would refuse: the page fails (500) and prints none of it.
 	'computed head'       => ( static function () use ( $url, $head_of ): array {
 		$out = array();
-		foreach ( array( 'ok', 'comment', 'close', 'both', 'deferInline', 'badSrc', 'badStrategy', 'jsonFn', 'jsonNested', 'robots', 'graph', 'ogImage' ) as $case ) {
+		foreach ( array( 'ok', 'comment', 'close', 'both', 'deferInline', 'badSrc', 'badStrategy', 'jsonFn', 'jsonNested', 'robots', 'graph', 'ogImage', 'lang' ) as $case ) {
 			$response     = fetch( "$url/head/$case/" );
 			$out[ $case ] = array(
 				$response['status'],
@@ -412,6 +412,13 @@ $out       = array(
 		$ok   = fetch( "$url/head/ok/" )['body'];
 		$out['inherited']    = str_contains( $ok, 'dataset.hint' );
 		$out['layoutCard']   = $card( $ok );
+		// The language of the document, and of the region a <Link> navigation swaps.
+		$language             = static fn ( string $body ): array => array(
+			preg_match( '/<html\b[^>]*\blang="([^"]*)"/', $body, $m ) === 1 ? $m[1] : null,
+			preg_match( '/<div\b[^>]*\blang="([^"]*)"[^>]*\bdata-wp-router-region=/', $body, $m ) === 1 ? $m[1] : null,
+		);
+		$out['spanish']       = $language( fetch( "$url/head/spanish/" )['body'] );
+		$out['site language'] = $language( $ok );
 		$out['explicitCard'] = $card( fetch( "$url/head/bothImages/" )['body'] );
 		return $out;
 	} )(),

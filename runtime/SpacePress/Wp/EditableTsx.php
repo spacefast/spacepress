@@ -10,6 +10,8 @@ use SpacePress\Html;
 use SpacePress\HttpError;
 use SpacePress\JsArray;
 use SpacePress\JsObject;
+use SpacePress\Render\Cache;
+use SpacePress\Render\Reads;
 use SpacePress\Sync\GitDispatch;
 
 /**
@@ -172,6 +174,8 @@ final class EditableTsx {
 		if ( ( self::$preview['route'] ?? null ) === $route ) {
 			return Blocks::mark( self::$preview['values'][ $key ], $self->pages[ $route ]['fields'][ $key ], $key );
 		}
+		// Every read, an unedited page's and a memoized one too: the first edit changes this render.
+		Reads::option( $self->option( $route ) );
 		if ( ! isset( $self->values[ $route ] ) ) {
 			$entry                  = $self->entry( $route );
 			$self->values[ $route ] = self::current( $self->pages[ $route ], $entry ) ? $entry['overrides'] : array();
@@ -192,6 +196,35 @@ final class EditableTsx {
 		$items = self::value( $route, $key );
 
 		return null === $items ? $literal : new JsArray( array_map( static fn ( $item ) => is_array( $item ) ? new JsObject( $item ) : $item, $items ) );
+	}
+
+	/**
+	 * What a render read besides rows, without the edited text. Whether a redirect may be shared goes by
+	 * this: the text a page shows at its own address is no part of the redirect there.
+	 *
+	 * @param list<string> $also
+	 * @return list<string>
+	 */
+	public static function without_text( array $also ): array {
+		$text = null === self::$instance ? null : 'option:' . self::$instance->prefix();
+
+		return null === $text ? $also : array_values( array_filter( $also, static fn ( string $read ): bool => ! str_starts_with( $read, $text ) ) );
+	}
+
+	/**
+	 * What a render of $route at $uri read besides rows, for the read index: a save names the page's own
+	 * address itself, so its text needs no record there. Every other URL that shows the text does.
+	 *
+	 * @param list<string> $also
+	 * @return list<string>
+	 */
+	public static function recorded( array $also, string $route, string $uri ): array {
+		$page = self::$instance?->pages[ $route ] ?? null;
+		if ( null === $page || wp_parse_url( home_url( AppRouter::address( $page['path'] ) ), PHP_URL_PATH ) !== $uri ) {
+			return $also;
+		}
+
+		return array_values( array_diff( $also, array( 'option:' . self::$instance->option( $route ) ) ) );
 	}
 
 	public static function has_route( string $route ): bool {
@@ -390,8 +423,11 @@ final class EditableTsx {
 			return;
 		}
 		$this->store( $route, $id, $overrides );
+		// The page's own address needs no record, and copies cached before text was recorded have none.
 		$url = home_url( $page['path'] );
 		Purges::announce( array( $url, trailingslashit( $url ) ) );
+		$this->plugin->app(); // the read index is read through the app's store
+		Cache::optionWritten( $this->option( $route ) );
 		GitDispatch::notify();
 	}
 
@@ -470,8 +506,12 @@ final class EditableTsx {
 			&& get_post_meta( $entry['post'], '_sp_tsx_published', true ) !== $entry['save'];
 	}
 
+	private function prefix(): string {
+		return 'sp_' . $this->plugin->schema->name() . '_tsx_';
+	}
+
 	private function option( string $route ): string {
-		return 'sp_' . $this->plugin->schema->name() . '_tsx_' . hash( 'sha256', $route );
+		return $this->prefix() . hash( 'sha256', $route );
 	}
 
 	private function entry( string $route ): array {

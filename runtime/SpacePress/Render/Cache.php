@@ -522,6 +522,25 @@ final class Cache {
 		return array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found );
 	}
 
+	/**
+	 * The query variants of an app page on record (`/faq/?page=2`), its twin's included: for a write
+	 * that changes the page at $path itself, whatever its render read.
+	 *
+	 * @return list<string> absolute URLs
+	 */
+	public static function variants( string $path ): array {
+		if ( ! self::listening() ) {
+			return array();
+		}
+		$urls = array();
+		foreach ( array( self::canonical( $path ), ( '/' === $path ? '/index' : $path ) . '.md' ) as $address ) {
+			$found = self::run( 'SELECT DISTINCT "url" FROM {reads} WHERE "url" >= ? AND "url" < ?', array( $address . '?', $address . '@' ) );
+			array_push( $urls, ...array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found ) );
+		}
+
+		return $urls;
+	}
+
 	private static function canonical( string $path ): string {
 		return null === Images::source( $path ) ? \SpacePress\Wp\AppRouter::address( $path ) : $path;
 	}

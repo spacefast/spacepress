@@ -77,6 +77,8 @@ final class ContentPages {
 		);
 		add_filter( 'page_link', array( $self, 'link' ), 10, 2 );
 		add_action( 'template_redirect', array( $self, 'canonical' ), 0 );
+		// A layout can page a list below the content (`/faq/?page=2`): each variant shows this Page too.
+		add_filter( 'sp_post_purge_urls', array( $self, 'variants' ), 10, 2 );
 		// The route renders the twin; the stored Page is listed once, under the app's pages.
 		add_filter( 'sp_markdown_twin', static fn ( bool $has, \WP_Post $post ): bool => $has && $self->routeOf( $post->ID ) === null, 10, 2 );
 	}
@@ -576,6 +578,17 @@ final class ContentPages {
 		$route = $this->routeOf( $post );
 
 		return null === $route ? $link : $this->url( $route );
+	}
+
+	/** `sp_post_purge_urls`: the Page's recorded query variants beside its one address. */
+	public function variants( array $urls, \WP_Post $post ): array {
+		$route = $this->routeOf( $post->ID );
+		if ( null === $route || null !== $this->plugin->unavailable() ) {
+			return $urls;
+		}
+		$this->plugin->app(); // the read index is read through the app's store
+
+		return array( ...$urls, ...\SpacePress\Render\Cache::variants( $this->pages[ $route ]['path'] ) );
 	}
 
 	/** The route's one address (`/about/`, AppRouter::address), which the Page's permalink is. */

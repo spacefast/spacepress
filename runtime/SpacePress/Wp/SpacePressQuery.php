@@ -17,8 +17,18 @@ use SpacePress\Viewer;
  */
 final class SpacePressQuery {
 
-	/** The facade's `status` on a core list route: a filter on `status`, ANDed with `where`. */
-	public const STATUS = 'sp_status';
+	/** @var ?\WeakMap<\WP_REST_Request, string> the status each of the facade's own list requests asks for */
+	private static ?\WeakMap $statuses = null;
+
+	/**
+	 * Have $request's list keep only rows with this status, beside its `where`. Held for this one
+	 * request, not sent as a parameter: a caller of core's routes can't set it, and a request made
+	 * while this one is answered doesn't get it.
+	 */
+	public static function filter_status( \WP_REST_Request $request, string $status ): void {
+		self::$statuses           ??= new \WeakMap();
+		self::$statuses[ $request ] = $status;
+	}
 
 	private static int $tokenSeq = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
@@ -330,12 +340,12 @@ final class SpacePressQuery {
 		);
 	}
 
-	/** @return array<string, mixed> the named query params the request supplied, `status` from {@see STATUS} */
+	/** @return array<string, mixed> the named query params the request supplied, `status` only from {@see filter_status()} */
 	public static function given( \WP_REST_Request $request, array $names ): array {
 		$query = $request->get_query_params();
 		unset( $query['status'] ); // core's own
-		if ( isset( $query[ self::STATUS ] ) ) {
-			$query['status'] = $query[ self::STATUS ];
+		if ( isset( self::$statuses[ $request ] ) ) {
+			$query['status'] = self::$statuses[ $request ];
 		}
 
 		return array_intersect_key( $query, array_flip( $names ) );

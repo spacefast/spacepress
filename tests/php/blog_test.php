@@ -721,6 +721,29 @@ foreach ( array(
 }
 eq( 'deleted=only refuses a bad where the same with status', $listed( 'posts', array( 'deleted' => 'only', 'status' => 'draft', 'where' => '1e400' ) ), $listed( 'posts', array( 'deleted' => 'only', 'where' => '1e400' ) ) );
 eq( 'status leaves the trash closed to a visitor', array( $listed( 'posts', array( 'deleted' => 'only', 'status' => 'draft' ), null )[0], $listed( 'posts', array( 'deleted' => 'only', 'status' => 'draft' ), 'sub' )[0] ), array( 401, 403 ) );
+// The facade's status is its own: `sp_status` means nothing on core's routes.
+foreach ( array( 'sp_posts', 'sp_bulletins' ) as $route ) {
+	eq( "/wp/v2/$route ignores sp_status", wpCoreList( $wp, $wp->appPassword( 'ed' ), $route, 'sp_status=draft' ), wpCoreList( $wp, $wp->appPassword( 'ed' ), $route ) );
+}
+// Nor does it reach a request another plugin makes while the facade's own is answered.
+$nested  = null;
+$observe = static function ( $response ) use ( &$nested ) {
+	if ( null === $nested ) {
+		$nested = array(); // the nested list must not start another
+		$inner  = new \WP_REST_Request( 'GET', '/wp/v2/sp_bulletins' );
+		$inner->set_query_params( array( 'sp_status' => 'draft' ) );
+		$nested = array_values( array_unique( array_column( rest_do_request( $inner )->get_data(), 'status' ) ) );
+	}
+
+	return $response;
+};
+add_filter( 'rest_prepare_sp_posts', $observe );
+$wp->actAs( 'ed' );
+$outer = json_decode( \SpacePress\Wp\Facade::route( $wp->plugin(), 'GET', '/posts', array( 'status' => 'draft' ), '' )[2], true )['data'];
+$wp->actAs( null );
+remove_filter( 'rest_prepare_sp_posts', $observe );
+sort( $nested );
+eq( 'a request nested in a filtered list is not filtered', array( array_values( array_unique( array_column( $outer, 'status' ) ) ), $nested ), array( array( 'draft' ), array( 'draft', 'published' ) ) );
 $db->purge( 'posts', array( 'id' => array( 'in' => $statusPosts ) ) );
 $db->delete( 'comments', array( 'id' => $linked['id'] ) );
 $db->delete( 'posts', array( 'id' => array( 'in' => array( $protected['id'], $public['id'] ) ) ) );

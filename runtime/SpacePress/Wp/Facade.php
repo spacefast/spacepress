@@ -712,11 +712,6 @@ final class Facade {
 					)
 				);
 			}
-			if ( isset( $query['status'] ) ) {
-				// Beside `where`, not written into it: encoding a filter again can make an invalid one valid.
-				// Core has its own `status` parameter, so SpacePress's goes under another name.
-				$params[ SpacePressQuery::STATUS ] = $query['status'];
-			}
 		} else {
 			// A WordPress kind: core's own filters (`search`, `post`, `parent`, `status`, ...), as core
 			// accepts them for this viewer.
@@ -737,7 +732,12 @@ final class Facade {
 		if ( 'post' === $kind['type'] && '1' === ( $query['sp_review'] ?? null ) ) {
 			$params['sp_review'] = '1';
 		}
-		$response = self::run( self::request( 'GET', $kind['route'], $params ) );
+		$request = self::request( 'GET', $kind['route'], $params );
+		if ( Kinds::first( $kind ) && isset( $query['status'] ) ) {
+			// Beside `where`, not written into it: encoding a filter again can make an invalid one valid.
+			SpacePressQuery::filter_status( $request, $query['status'] );
+		}
+		$response = self::run( $request );
 		$rows     = self::unwrap( $response );
 		$review   = $response->get_headers()['X-SpacePress-Proposals'] ?? null;
 		$total    = $response->get_headers()['X-WP-Total'] ?? null;

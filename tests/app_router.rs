@@ -5361,6 +5361,7 @@ fn live_regions_answer_page_reads() {
             "after draft": "unchanged",
             // A page that read nothing has no counters: it renders and compares.
             "no reads": { "0": "changed", "1": "unchanged", "rendered": 1 },
+            "picture": ["unchanged", true],
             "guarded anonymous": "error 401 unauthenticated",
             "missing region": "error 404 not_found",
             "not a page": "error 404 not_found",

@@ -1605,6 +1605,8 @@ final class AppRouter {
 		$saved                   = array( $_SERVER['QUERY_STRING'] ?? null, $_SERVER['REQUEST_URI'] ?? null );
 		$_SERVER['QUERY_STRING'] = $query;
 		$_SERVER['REQUEST_URI']  = $url;
+		// The region's HTML is compared with the page's, so pictures in it get the same attributes.
+		$shaped = \SpacePress\Render\ContentImages::active( true );
 		try {
 			$captured = \SpacePress\Render\Live::capture(
 				$region,
@@ -1631,6 +1633,7 @@ final class AppRouter {
 			error_log( 'SpacePress live region ' . ( $route['id'] ?? '?' ) . "#$region failed: " . $error::class . ': ' . $error->getMessage() );
 			throw new \SpacePress\HttpError( 500, 'internal', 'This live region failed to render' );
 		} finally {
+			\SpacePress\Render\ContentImages::active( $shaped );
 			foreach ( array( 'QUERY_STRING', 'REQUEST_URI' ) as $i => $key ) {
 				if ( null === $saved[ $i ] ) {
 					unset( $_SERVER[ $key ] );

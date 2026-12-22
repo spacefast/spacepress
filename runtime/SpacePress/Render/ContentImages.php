@@ -11,12 +11,12 @@ use SpacePress\Wp\PublicFiles;
 /**
  * Keeps room for the app's own pictures in content. Markdown and most blocks write `<img src alt>`, so
  * the text below jumps when the picture loads. On a page the app router renders, a picture that is an
- * imported asset or a file in `public/` gets its `width` and `height`; an author's own size, media
- * uploads and other sites' pictures stay as written.
+ * imported asset or a file in `public/` gets its `width` and `height`; an author's own size, a
+ * `<picture>`, media uploads and other sites' pictures stay as written.
  *
  * The attributes only tell the browser the picture's shape. {@see STYLE} undoes the size they would
  * also set, so a picture is displayed exactly as large as without them, and the browser can keep its
- * place wherever the site's CSS gives it a width.
+ * place wherever the site's CSS gives it a width. With only a `max-width`, it can't.
  */
 final class ContentImages {
 	/**
@@ -44,8 +44,16 @@ final class ContentImages {
 		if ( false === stripos( $html, '<img' ) ) {
 			return $html;
 		}
-		$tags = new \WP_HTML_Tag_Processor( $html );
-		while ( $tags->next_tag( 'IMG' ) ) {
+		$tags    = new \WP_HTML_Tag_Processor( $html );
+		$picture = false;
+		while ( $tags->next_tag( array( 'tag_closers' => 'visit' ) ) ) {
+			// The browser may show another file of a `<picture>`, with a size of its own.
+			if ( 'PICTURE' === $tags->get_tag() ) {
+				$picture = ! $tags->is_tag_closer();
+			}
+			if ( $picture || 'IMG' !== $tags->get_tag() || $tags->is_tag_closer() ) {
+				continue;
+			}
 			$src = $tags->get_attribute( 'src' );
 			if ( ! is_string( $src ) || null !== $tags->get_attribute( 'width' ) || null !== $tags->get_attribute( 'height' ) ) {
 				continue;

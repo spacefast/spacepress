@@ -61,6 +61,7 @@ if ( function_exists( 'exif_read_data' ) ) {
 	eq( 'a photo stored on its side has the shape it is displayed in', array( $tag( $render( '<img src="/pictures/photo.jpg" alt="">' ) ), $tag( $render( '<img src="/pictures/turned.jpg" alt="">' ) ) ), array( array( '6', '4', true, null ), array( '4', '6', true, null ) ) );
 }
 eq( 'an author\'s width is kept alone', $tag( $render( '<img src="/pictures/cover.png" width="3" alt="">' ) ), array( '3', null, false, null ) );
+eq( 'a <picture> is left as written, the picture after it is not', substr_count( $render( '<picture><source srcset="/pictures/photo.jpg" width="3" height="6"><img src="/pictures/cover.png" alt=""></picture><img src="/pictures/cover.png" alt="">' ), 'data-sp-shape' ), 1 );
 foreach ( array( '/pictures/mark.svg', '/pictures/missing.png', '/pictures/../../wp-config.php', '//example.com/pictures/cover.png', 'https://example.com/a.png' ) as $src ) {
 	eq( "$src is left as written", $tag( $render( '<img src="' . $src . '" alt="">' ) ), $none );
 }

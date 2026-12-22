@@ -64,6 +64,8 @@ add_filter('sp_ability_operations', static function (array $ops, string $app): a
         'rule' => [['role' => 'anyone'], 'read', 'x'], 'run' => static fn (): int => 1];
     return $ops;
 }, 10, 2);
+// A host that signs people in itself, with no WordPress login cookie.
+add_filter('determine_current_user', static fn ($user) => $user ?: (int) ($_COOKIE['host_user'] ?? 0), 30);
 // Another plugin exposing every post type to core's content abilities (WordPress 7.2).
 add_filter('register_post_type_args', static fn (array $args): array => ['show_in_abilities' => true] + $args, 99);
 PHP,
@@ -359,5 +361,66 @@ $old = wp_parse_auth_cookie( $cookie, 'logged_in' );
 WP_Session_Tokens::get_instance( $editor )->destroy( $old['token'] );
 $adminCookie = wp_generate_auth_cookie( $editor, time() + HOUR_IN_SECONDS, 'auth' );
 eq( 'an active admin cookie cannot renew a revoked login session', $renew( $cookie, $page['nonceSession'], $adminCookie ), array( 409, '' ) );
+
+// A static page has no rendered client data: it asks for the same data over AJAX.
+$ask         = static function ( ?string $cookie, array $headers = array() ) use ( $page ): array {
+	if ( null !== $cookie ) {
+		$headers[] = 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $cookie );
+	}
+	$http = curl_init( admin_url( 'admin-ajax.php?action=spacepress_client' ) );
+	curl_setopt_array(
+		$http,
+		array(
+			CURLOPT_HEADER         => true,
+			CURLOPT_HTTPHEADER     => $headers,
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT        => 10,
+		)
+	);
+	[$head, $body] = explode( "\r\n\r\n", (string) curl_exec( $http ), 2 );
+
+	return array( curl_getinfo( $http, CURLINFO_RESPONSE_CODE ), json_decode( $body, true ), strtolower( $head ) );
+};
+$static_cookie                = $login_cookie( $editor );
+[$status, $data, $head]       = $ask( $static_cookie );
+[$renew_status, $renew_nonce] = $renew( $static_cookie, $data['nonceSession'] ?? '' );
+eq( 'a static page gets the REST root and namespace a rendered page prints', array( $status, $data['root'] ?? null, $data['api'] ?? null ), array( 200, $page['root'], $page['api'] ) );
+eq( 'its nonce is the login session\'s own, and the session can renew it', array( $data['nonce'] ?? null, $renew_status ), array( $renew_nonce, 200 ) );
+eq( 'the answer is never stored', str_contains( $head, 'no-store' ), true );
+[, , $foreign_head] = $ask( $static_cookie, array( 'Origin: https://evil.test' ) );
+eq( 'another origin may not read it', str_contains( $foreign_head, 'access-control-allow-origin' ), false );
+[$status, $data] = $ask( null );
+eq( 'a signed-out static page gets no nonce', array( $status, $data['root'] ?? null, isset( $data['nonce'] ), isset( $data['nonceSession'] ) ), array( 200, $page['root'], false, false ) );
+[$status, $data] = $ask( $cookie );
+eq( 'nor does a revoked login session', array( $status, isset( $data['nonce'] ) ), array( 200, false ) );
+[$status, $data] = $ask( null, array( 'Cookie: ' . AUTH_COOKIE . '=' . rawurlencode( $adminCookie ) ) );
+eq( 'nor does the wp-admin cookie alone', array( $status, isset( $data['nonce'] ), $data['user'] ?? null ), array( 200, false, 0 ) );
+
+// A host's own sign-in has no WordPress login cookie, and core checks no nonce for it: the account
+// the page started with is what refuses a request after another person signs in.
+$host             = static fn ( string $role ): array => array( 'Cookie: host_user=' . $wp->userId( $role ) );
+$me               = static function ( array $headers ) use ( $page ): array {
+	$http = curl_init( home_url( $page['root'] . ltrim( $page['api'], '/' ) . '/me' ) );
+	curl_setopt_array(
+		$http,
+		array(
+			CURLOPT_HTTPHEADER     => $headers,
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT        => 10,
+		)
+	);
+	$body = json_decode( (string) curl_exec( $http ), true );
+
+	return array( curl_getinfo( $http, CURLINFO_RESPONSE_CODE ), $body['data']['id'] ?? $body['code'] ?? null );
+};
+[$status, $data]  = $ask( null, $host( 'editor' ) );
+eq( 'a rendered page names the account it was rendered for', $page['user'] ?? null, $editor );
+$session          = array( 'X-SpacePress-User: ' . ( $data['user'] ?? '' ), 'X-WP-Nonce: ' . ( $data['nonce'] ?? '' ) );
+eq( 'a person the host signed in gets a nonce', array( $status, isset( $data['nonce'] ), $data['user'] ?? null ), array( 200, true, $editor ) );
+eq( 'their requests run as them', $me( array_merge( $host( 'editor' ), $session ) ), array( 200, $editor ) );
+eq( 'another person\'s sign-in does not take the page over', $me( array_merge( $host( 'admin' ), $session ) ), array( 409, 'session_changed' ) );
+eq( 'nor does signing out', $me( $session ), array( 409, 'session_changed' ) );
+eq( 'a page opened signed out does not become the next person\'s', $me( array_merge( $host( 'editor' ), array( 'X-SpacePress-User: 0' ) ) ), array( 409, 'session_changed' ) );
+eq( 'a request that names no account is unaffected', $me( $host( 'admin' ) ), array( 200, $wp->userId( 'admin' ) ) );
 
 finish( 'abilities' );

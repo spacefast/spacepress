@@ -25,6 +25,18 @@ final class IdentityBridge implements Issuer {
 		return Runtime::identity() && did_action( 'sp_runtime_loaded' ) > 0;
 	}
 
+	/** The user Identity's session cookie signs in on the app's REST API in this browser, or 0. */
+	public static function cookie_user(): int {
+		if ( ! self::available() ) {
+			return 0;
+		}
+		try {
+			return (int) ( \SpacePress\Identity\Plugin::$sessions->rest_cookie_session()['wp_user_id'] ?? 0 );
+		} catch ( \SpacePress\Identity\Failure ) {
+			return 0; // the REST request answers the reason
+		}
+	}
+
 	/** spacepress-identity hooks: shared transactions on $wpdb, the guest role, `wp spacepress identity` suspension. */
 	public static function hook( Plugin $plugin ): void {
 		if ( self::$hooked ) {

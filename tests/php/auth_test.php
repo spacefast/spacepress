@@ -33,6 +33,7 @@ $wp  = wpSite(
 		'functions' => '',
 		'identity'  => true,
 		'server'    => true,
+		'muPlugins' => array( 'identity-cookie' => "<?php\nadd_filter( 'sp_identity_rest_cookie_auth', static fn (): bool => isset( \$_SERVER['HTTP_X_TEST_IDENTITY_COOKIE'] ) );\n" ),
 	)
 );
 $app = $wp->app();
@@ -642,6 +643,42 @@ $identityDb->run( "DELETE FROM {$identityDb->prefix}limits" );
 	foreach ( $created as $id ) {
 		wp_delete_user( $id );
 	}
+} )();
+
+// A host that lets Identity's cookie sign in on the REST API: a static page's client keeps to that account.
+( static function () use ( $wp ): void {
+	$get    = static function ( string $path, array $headers ) use ( $wp ): array {
+		$ch = curl_init( $wp->url() . $path );
+		curl_setopt_array(
+			$ch,
+			array(
+				CURLOPT_RETURNTRANSFER => true,
+				CURLOPT_TIMEOUT        => 60,
+				CURLOPT_HTTPHEADER     => $headers,
+			)
+		);
+		$out = curl_exec( $ch );
+
+		return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), is_string( $out ) ? json_decode( $out, true ) : null );
+	};
+	$cookie = static function ( int $user ): array {
+		\SpacePress\Identity\Plugin::$accounts->ensure( $user );
+
+		return array( 'X-Test-Identity-Cookie: 1', 'Cookie: ' . \SpacePress\Identity\Sessions::cookieName() . '=' . \SpacePress\Identity\Plugin::$sessions->create( $user )['secret'] );
+	};
+	$ask    = '/wp-admin/admin-ajax.php?action=spacepress_client';
+	$editor = $wp->userId( 'editor' );
+	$own    = $cookie( $editor );
+
+	[$status, $data] = $get( $ask, $own );
+	eq( 'an Identity cookie names its account to a static page, with no nonce', array( $status, $data['user'] ?? null, isset( $data['nonce'] ) ), array( 200, $editor, false ) );
+	$as            = 'X-SpacePress-User: ' . ( $data['user'] ?? '' );
+	[$status, $me] = $get( '/wp-json/spacepress/v1/me', array( ...$own, $as ) );
+	eq( 'its requests run as that account', array( $status, $me['data']['id'] ?? null ), array( 200, $editor ) );
+	[$status, $me] = $get( '/wp-json/spacepress/v1/me', array( ...$cookie( $wp->userId( 'admin' ) ), $as ) );
+	eq( 'and are refused under another one', array( $status, $me['code'] ?? null ), array( 409, 'session_changed' ) );
+	eq( 'another origin is not told whose cookie it is', $get( $ask, array( ...$own, 'Sec-Fetch-Site: same-site' ) )[1]['user'] ?? null, 0 );
+	eq( 'nor is a host that did not opt in', $get( $ask, array( $own[1] ) )[1]['user'] ?? null, 0 );
 } )();
 
 require dirname( __DIR__ ) . '/identity/native-auth-storage.php';

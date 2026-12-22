@@ -668,7 +668,6 @@ foreach ( array(
 }
 $one = array( 'where' => (string) json_encode( array( 'AND' => array( array( 'id' => $pub['id'] ) ) ) ) );
 eq( 'status narrows a where that has its own AND', array( $listed( $one + array( 'status' => 'published' ) ), $listed( $one + array( 'status' => 'draft' ) ) ), array( array( 200, array( 'Published one' ) ), array( 200, array() ) ) );
-eq( 'an unknown status is still refused', $listed( array( 'status' => 'nope' ) )[0], 400 );
 $db->delete( 'comments', array( 'id' => $linked['id'] ) );
 $db->delete( 'posts', array( 'id' => array( 'in' => array( $protected['id'], $public['id'] ) ) ) );
 

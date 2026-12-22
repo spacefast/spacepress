@@ -2682,7 +2682,6 @@ fn collection_options(
 
     // access. WordPress's own posts and pages default to what core already allows (authors write,
     // core's capabilities decide whose items): the rules narrow core's capabilities, never widen them.
-    let owner = Owner::Collection(c.table().to_string());
     let native = c.post.is_some();
     let mut access: IndexMap<String, Access> = ["read", "create", "update", "delete"]
         .iter()

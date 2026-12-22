@@ -112,6 +112,30 @@ export default defineConfig({
     assert_eq!(external["ownsFrontend"], false, "{external}");
 }
 
+/// The runtime wraps native WordPress pages in the app's layout, so an app whose only page component
+/// is a layout serves /about/ itself, unless its config hands the frontend elsewhere.
+#[cfg(feature = "host")]
+#[test]
+fn a_layout_for_wordpress_pages_owns_the_frontend() {
+    const LAYOUT: &str = r#"import type { LayoutProps } from "spacepress/app";
+export default function Site({ children }: LayoutProps) { return <main>{children}</main>; }"#;
+    let marked = format!("export const pageLayout = true;\n{LAYOUT}");
+    for (file, source) in [("sp/app/layout.tsx", LAYOUT), ("sp/app/(site)/layout.tsx", &marked)] {
+        for (frontend, owns) in [
+            ("", true),
+            (", frontend: 'https://front.example'", false),
+            (", frontend: false", false),
+        ] {
+            let config = format!(
+                "import {{ defineConfig }} from 'spacepress'; export default defineConfig({{ name: 'layouts', admin: false{frontend} }});"
+            );
+            let manifest = compile_hosted_manifest(&[("spacepress.config.ts", &config), (file, source)]);
+            assert_eq!(manifest["pagePaths"], serde_json::json!([]));
+            assert_eq!(manifest["ownsFrontend"], owns, "{file}{frontend}: {manifest}");
+        }
+    }
+}
+
 #[cfg(feature = "host")]
 #[test]
 fn hosted_identity_uses_resolved_images_and_generated_cards() {

@@ -41,7 +41,7 @@ A compiled manifest has the format `spacepress.hosted.v1`. It includes
 | `summary` | Display the app name, collections, tables, actions, identity, and admin settings. |
 | `routes` | Match HTTP routes outside `/wp-json` using each entry's `method` and `path`. |
 | `pagePaths` | Match page requests for `GET` and `HEAD`. |
-| `ownsFrontend` | Check whether SpacePress owns the public frontend. Pages, `not-found.tsx`, or content permalinks can enable it. An external or disabled frontend leaves it false. |
+| `ownsFrontend` | Check whether SpacePress owns the public frontend. Pages, `not-found.tsx`, a layout for WordPress pages, or content permalinks can enable it. An external or disabled frontend leaves it false. |
 | `host` | Read the integration names below as data. |
 
 For routing, trim one trailing slash and treat `HEAD` as `GET`. In a path
@@ -143,7 +143,7 @@ and withdrawing the asset pool, so the prebuild skips its own asset copy.
 
 ### Frontend ownership
 
-Every hosted manifest carries a boolean `ownsFrontend`. It is `true` when the build owns the public frontend (no external or disabled `frontend` mode, and `sp/app/` defines at least one page or `not-found.tsx`, or any collection defines a frontend `url` pattern), so a host can route pages, 404s and WordPress paths to WordPress. It is `false` for headless builds (no pages, no `not-found.tsx`, no kind frontend URLs, or `frontend: false` / an external `frontend` URL) that serve only APIs, actions or `route.ts` handlers alongside an external frontend.
+Every hosted manifest carries a boolean `ownsFrontend`. It is `true` when the build owns the public frontend (no external or disabled `frontend` mode, and `sp/app/` defines at least one page, `not-found.tsx`, or the layout that wraps WordPress pages (`layout.tsx` at its root, or one with `export const pageLayout = true`), or any collection defines a frontend `url` pattern), so a host can route pages, 404s and WordPress paths to WordPress. It is `false` for headless builds (no pages, no `not-found.tsx`, no layout for WordPress pages, no kind frontend URLs, or `frontend: false` / an external `frontend` URL) that serve only APIs, actions or `route.ts` handlers alongside an external frontend.
 
 ### Sealed mode
 

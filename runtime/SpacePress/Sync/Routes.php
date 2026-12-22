@@ -130,13 +130,26 @@ final class Routes {
 		return null === $row ? null : Wire::encode( $collection, array( $row ) )[0] + array( 'row' => $row );
 	}
 
-	/** Trusted spacepress-sync apply used by the publish seed; HTTP dispatch always supplies a viewer. */
+	/**
+	 * Trusted spacepress-sync apply used by the publish seed; HTTP dispatch always supplies a viewer.
+	 *
+	 * A `seed:` file may name `updatedAt`, which is WordPress's own modified date: a save sets it to now,
+	 * so an import would date every item by the deploy. It is not part of the record or its digest. It is
+	 * set after the write, and on an unchanged record too while nobody has edited that on the site.
+	 */
 	public static function seedRecord( string $collection, array $spec, mixed $record ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$record = \SpacePress\Seam::container( $record );
 		if ( ! is_array( $record ) || ! Uid::valid( $record['uid'] ?? null ) ) {
 			throw HttpError::invalidInput( 'seed record.uid must match zr_ + 20 hex characters', '/uid' );
 		}
 		unset( $record['path'] );
+		$modified = null;
+		$fields   = \SpacePress\Seam::container( $record['fields'] ?? array() );
+		if ( is_array( $fields ) && array_key_exists( 'updatedAt', $fields ) && self::seeds_modified( $spec ) ) {
+			$modified = null === $fields['updatedAt'] ? null : \SpacePress\Schema::normalize( $spec['columns']['updatedAt'], $fields['updatedAt'], 'updatedAt', '/fields/updatedAt' );
+			unset( $fields['updatedAt'] );
+			$record['fields'] = $fields;
+		}
 		$uid     = $record['uid'];
 		$current = self::current( $collection, $uid, null );
 		if ( null === $current && Trash::trashed( $spec, $uid ) !== null ) {
@@ -156,7 +169,8 @@ final class Routes {
 				$same = false;
 			}
 			if ( $same ) {
-				return 'unchanged';
+				return null !== $modified && self::seed_untouched( $spec, $current )
+					&& \SpacePress\Wp\WpPostStore::set_modified( (int) $current['row'][ $spec['primaryKey'] ], $modified ) ? 'updated' : 'unchanged';
 			}
 			if ( ( ( $spec['editor'] ?? true ) || isset( $spec['commerce'] ) || ( $spec['taxonomy'] ?? false ) )
 				&& ! self::seed_untouched( $spec, $current ) ) {
@@ -174,9 +188,18 @@ final class Routes {
 		$stored = self::current( $collection, $uid, null );
 		if ( null !== $stored && isset( $stored['digest'] ) ) {
 			self::write_seed_digest( $spec, $stored['row'][ $spec['primaryKey'] ], $stored['digest'] );
+			if ( null !== $modified ) {
+				\SpacePress\Wp\WpPostStore::set_modified( (int) $stored['row'][ $spec['primaryKey'] ], $modified );
+			}
 		}
 
 		return null === $current ? 'created' : 'updated';
+	}
+
+	/** Whether this kind's seed files may date their items: WordPress posts seeded one way, not synced back. */
+	private static function seeds_modified( array $spec ): bool {
+		return ( $spec['seedOnly'] ?? false ) && isset( $spec['wp']['postType'] ) && ! isset( $spec['commerce'] )
+			&& ( $spec['columns']['updatedAt']['system'] ?? false );
 	}
 
 	// ================================================================ write

@@ -181,6 +181,14 @@ $site = wpSite(
 							'default' => array( 'value' => 'published' ),
 							'system'  => true,
 						),
+						'updatedAt'   => array(
+							'type'     => 'timestamp',
+							'notNull'  => true,
+							'default'  => array( 'now' => true ),
+							'onUpdate' => array( 'now' => true ),
+							'system'   => true,
+							'readOnly' => true,
+						),
 						'publishedAt' => array(
 							'type'   => 'timestamp',
 							'system' => true,
@@ -383,6 +391,31 @@ eq(
 	),
 	'created'
 );
+
+// A seed file's `updatedAt` is WordPress's own modified date.
+$memo_seed = static fn ( string $title, ?string $updated ): string => \SpacePress\Sync\Routes::seedRecord(
+	'memos',
+	$memo_spec,
+	array(
+		'uid'    => 'zr_11111111111111111111',
+		'fields' => array( 'title' => $title ) + ( null === $updated ? array() : array( 'updatedAt' => $updated ) ),
+		'body'   => "Hello seeded.\n",
+	)
+);
+$memo_id       = (int) \SpacePress\db()->findFirst( 'memos', array( 'where' => array( 'uid' => 'zr_11111111111111111111' ) ) )['id'];
+$memo_modified = static fn (): array => array( get_post( $memo_id )->post_modified_gmt, \SpacePress\db()->findFirst( 'memos', array( 'where' => array( 'id' => $memo_id ) ) )['updatedAt'] );
+eq( 'a date added to an unchanged seed file is applied', array( $memo_seed( 'Seeded memo', '2026-12-04' ), ...$memo_modified() ), array( 'updated', '2026-12-04 00:00:00', '2026-12-04T00:00:00.000Z' ) );
+eq( 'the same file again changes nothing', $memo_seed( 'Seeded memo', '2026-12-04' ), 'unchanged' );
+eq( 'an updated seed file keeps its own date', array( $memo_seed( 'Seeded memo, revised', '2026-12-09T09:30:00Z' ), $memo_modified()[0] ), array( 'updated', '2026-12-09 09:30:00' ) );
+wp_update_post(
+	array(
+		'ID'         => $memo_id,
+		'post_title' => 'Edited on the site',
+	)
+);
+$edited_at = $memo_modified()[0];
+eq( 'an item edited on the site keeps the date of that edit', array( $memo_seed( 'Seeded memo, again', '2026-12-10' ), $memo_modified()[0] ), array( 'skipped_existing', $edited_at ) );
+problem( 'a seed date must be a timestamp', static fn () => $memo_seed( 'Seeded memo', 'last week' ), 422, 'invalid_input', '/fields/updatedAt' );
 
 // Verify WP 7.2 block bindings supported attributes include button, paragraph, heading, image.
 check(

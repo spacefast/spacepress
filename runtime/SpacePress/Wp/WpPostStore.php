@@ -904,6 +904,39 @@ final class WpPostStore implements Store {
 		clean_post_cache( $id );
 	}
 
+	/**
+	 * Set a post's modified date, which wp_update_post() always makes now. True when it changed.
+	 * The post's URLs and its sitemap file are purged as a save's are.
+	 *
+	 * @param string $at an ISO timestamp in UTC
+	 */
+	public static function set_modified( int $id, string $at ): bool {
+		$plugin = Plugin::instance();
+		$post   = get_post( $id );
+		$gmt    = substr( $at, 0, 10 ) . ' ' . substr( $at, 11, 8 );
+		if ( null === $plugin || ! $post instanceof \WP_Post || $gmt === $post->post_modified_gmt ) {
+			return false;
+		}
+		$plugin->connection()->touchPost( $id );
+		$plugin->connection()->core(
+			static function () use ( $id, $gmt ): void {
+				global $wpdb;
+				$wpdb->update(
+					$wpdb->posts,
+					array(
+						'post_modified'     => get_date_from_gmt( $gmt ),
+						'post_modified_gmt' => $gmt,
+					),
+					array( 'ID' => $id )
+				);
+			}
+		);
+		clean_post_cache( $id );
+		Purges::saved( $plugin, $id, get_post( $id ) );
+
+		return true;
+	}
+
 	public function delete( string $collection, int|string $pk ): void {
 		$id = (int) $pk;
 		$this->db->touchPost( $id );

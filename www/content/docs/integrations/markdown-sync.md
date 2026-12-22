@@ -120,6 +120,20 @@ A companion file is at most 1 MiB, and a folder's companion files at most 2 MiB 
 
 `/markdown-export.json?after=<id>` lists every page that has a Markdown twin, 50 at a time and oldest first. Each entry has its URL, twin URL, title, last change, the twin's Markdown and that Markdown's SHA-256. `next` is the cursor for the following page, or `null` at the end. Indexers can build a complete copy before switching to it. The export shows only what a signed-out visitor can read.
 
+### Dates in seed files
+
+A collection with `seed: "content/guides/*.md"` in its options is filled from files when you publish, and edits on the site stay there. Its files can set WordPress's own dates:
+
+```md
+---
+title: Vercel vs Netlify
+publishedAt: 2026-12-04
+updatedAt: 2026-12-09
+---
+```
+
+`updatedAt` is WordPress's modified date, which the sitemap uses. Without it, an imported item is dated by the publish that imported it. Once someone edits the item in WordPress, the date of that edit stays. Files in a two-way `sync` can't set `updatedAt`, because every save on the site changes it.
+
 ### References and terms
 
 A synced record can point at another synced kind through `f.ref()` or `f.terms()` using either the target record's `slug` or its `uid` (`zr_…`):

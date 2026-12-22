@@ -150,6 +150,8 @@ final class Routes {
 		$fields   = \SpacePress\Seam::container( $record['fields'] ?? array() );
 		if ( is_array( $fields ) && array_key_exists( 'updatedAt', $fields ) && self::seeds_modified( $spec ) ) {
 			$modified = null === $fields['updatedAt'] ? null : \SpacePress\Schema::normalize( $spec['columns']['updatedAt'], $fields['updatedAt'], 'updatedAt', '/fields/updatedAt' );
+			// WordPress stores whole seconds.
+			$modified = null === $modified ? null : substr( $modified, 0, 19 ) . '.000Z';
 			unset( $fields['updatedAt'] );
 			$record['fields'] = $fields;
 		}
@@ -204,26 +206,19 @@ final class Routes {
 	 * @param array{digest?: string, row: array} $current
 	 */
 	private static function seed_date( string $collection, array $spec, array $current, ?string $modified ): string {
-		$pk       = $current['row'][ $spec['primaryKey'] ];
-		$now      = (string) $current['row']['updatedAt'];
-		$seeded   = \SpacePress\Wp\WpPostStore::seeded_at( (int) $pk );
-		$as_dated = $seeded === $now;
-		$same_row = self::seed_untouched( $spec, $current );
-		// Saved on the site since the seed dated it, or edited before dates were remembered.
-		if ( ! $as_dated && ( null !== $seeded || ! $same_row ) ) {
+		$pk     = $current['row'][ $spec['primaryKey'] ];
+		$now    = (string) $current['row']['updatedAt'];
+		$seeded = \SpacePress\Wp\WpPostStore::seeded_at( (int) $pk );
+		// The usual repeat: nothing to write, so no lock.
+		if ( $seeded === $now && ( null === $modified || $modified === $now ) ) {
 			return 'unchanged';
 		}
-		// The usual repeat: nothing to write, so no lock.
-		if ( $as_dated && $same_row && ( null === $modified || $modified === $now ) ) {
+		// Saved on the site since the seed dated it, or edited before dates were remembered.
+		if ( $seeded !== $now && ( null !== $seeded || ! self::seed_untouched( $spec, $current ) ) ) {
 			return 'unchanged';
 		}
 		if ( ! Lock::fresh( $collection, $pk ) ) {
 			throw new HttpError( 409, 'sync_stale', "Seed record $collection {$current['uid']} changed while publishing; retry the publish." );
-		}
-		// Still dated by the seed and still the file's content: a digest that differs is an older
-		// build's (a field added or removed), and would keep later file changes out.
-		if ( ! $same_row && isset( $current['digest'] ) ) {
-			self::write_seed_digest( $spec, $pk, $current['digest'] );
 		}
 
 		return \SpacePress\Wp\WpPostStore::seed_modified( $collection, (int) $pk, $modified ) ? 'updated' : 'unchanged';

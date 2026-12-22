@@ -926,8 +926,10 @@ final class WpPostStore implements Store {
 		if ( null === $plugin || ! $post instanceof \WP_Post ) {
 			return false;
 		}
-		$gmt     = null === $at ? $post->post_modified_gmt : substr( $at, 0, 10 ) . ' ' . substr( $at, 11, 8 );
-		$changed = $gmt !== $post->post_modified_gmt;
+		// WordPress leaves a new draft's UTC date empty; its `updatedAt` is read from the local one.
+		$now     = '0000-00-00 00:00:00' === $post->post_modified_gmt ? get_gmt_from_date( $post->post_modified ) : $post->post_modified_gmt;
+		$gmt     = null === $at ? $now : substr( $at, 0, 10 ) . ' ' . substr( $at, 11, 8 );
+		$changed = $gmt !== $now;
 		$plugin->connection()->touchPost( $id );
 		$plugin->connection()->core(
 			static function () use ( $id, $gmt, $changed ): void {

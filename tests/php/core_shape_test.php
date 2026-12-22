@@ -163,6 +163,7 @@ $site = wpSite(
 							'notNull' => true,
 						),
 						'content'     => array( 'type' => 'richText' ),
+						'mood'        => array( 'type' => 'text' ),
 						'uid'         => array(
 							'type'   => 'text',
 							'unique' => true,
@@ -421,9 +422,7 @@ eq( 'a changed file that is applied brings its own date', array( $memo_seed( 'Se
 $memo_rev = static fn () => \SpacePress\db()->findFirst( 'memos', array( 'where' => array( 'id' => $memo_id ) ) );
 $before   = $memo_rev();
 eq( 'a repeat writes nothing', array( $memo_seed( 'Seeded memo, fourth', '2026-07-01' ), $memo_rev() ), array( 'unchanged', $before ) );
-// A build that removed a field stores another digest than the seed recorded. Nobody edited the item.
-update_post_meta( $memo_id, \SpacePress\Wp\WpPostStore::SEED_DIGEST_META, 'sha256:' . str_repeat( '0', 64 ) );
-eq( 'a file change after a field was removed is applied', array( $memo_seed( 'Seeded memo, fourth', '2026-07-01' ), $memo_seed( 'Seeded memo, fifth', '2026-07-02' ), $memo_modified()[0] ), array( 'unchanged', 'updated', '2026-07-02 00:00:00' ) );
+eq( 'a date with milliseconds is stored in seconds and repeats as unchanged', array( $memo_seed( 'Seeded memo, fifth', '2026-07-02T10:00:00.123Z' ), $before = $memo_rev(), $memo_seed( 'Seeded memo, fifth', '2026-07-02T10:00:00.123Z' ), $memo_rev() ), array( 'updated', $before, 'unchanged', $before ) );
 // An item from before dates were remembered: the next seed remembers the one it holds.
 delete_post_meta( $memo_id, \SpacePress\Wp\WpPostStore::SEED_MODIFIED_META );
 $memo_seed( 'Seeded memo, fifth', null );
@@ -443,6 +442,25 @@ wp_update_post(
 );
 $edited_at = $memo_modified()[0];
 eq( 'an item edited on the site keeps the date of that edit', array( $memo_seed( 'Seeded memo, again', '2026-12-10' ), $memo_modified()[0] ), array( 'skipped_existing', $edited_at ) );
+// An API write to a field the file doesn't name leaves the content the file's and the date the seed's.
+// Seeding again must not take that write for the file's own.
+$other_seed = static fn ( array $fields, string $uid = 'zr_22222222222222222222' ): string => \SpacePress\Sync\Routes::seedRecord(
+	'memos',
+	$memo_spec,
+	array(
+		'uid'    => $uid,
+		'fields' => $fields,
+		'body'   => "Hello again.\n",
+	)
+);
+$other_row  = static fn ( string $uid = 'zr_22222222222222222222' ): array => \SpacePress\db()->findFirst( 'memos', array( 'where' => array( 'uid' => $uid ) ) );
+$other_seed( array( 'title' => 'Other memo' ) );
+\SpacePress\db()->update( 'memos', array( 'mood' => 'calm' ), array( 'id' => $other_row()['id'] ) );
+eq( 'a site edit to a field the file lacks survives a repeat and a later file change', array( $other_seed( array( 'title' => 'Other memo' ) ), $other_seed( array( 'title' => 'Other memo', 'mood' => 'busy' ) ), $other_row()['mood'] ), array( 'unchanged', 'skipped_existing', 'calm' ) );
+// WordPress leaves a new draft's UTC date empty.
+$draft = 'zr_33333333333333333333';
+$other_seed( array( 'title' => 'Draft memo', 'status' => 'draft' ), $draft );
+eq( 'a date added to a draft\'s file is applied', array( $other_seed( array( 'title' => 'Draft memo', 'status' => 'draft', 'updatedAt' => '2026-05-05' ), $draft ), $other_row( $draft )['updatedAt'] ), array( 'updated', '2026-05-05T00:00:00.000Z' ) );
 problem( 'a seed date must be a timestamp', static fn () => $memo_seed( 'Seeded memo', 'last week' ), 422, 'invalid_input', '/fields/updatedAt' );
 
 // Verify WP 7.2 block bindings supported attributes include button, paragraph, heading, image.

@@ -669,7 +669,7 @@ export function Counter({ start }: { start: number }) {
 Import `Counter` in a page and render `<Counter start={0} />`. SpacePress loads
 the bundle when the component enters the viewport.
 
-SpacePress manages the React root for each island. When the WordPress router
+SpacePress manages the React root for each island. An island inside another island's `children` renders through the outer one, so it can read the contexts the outer one provides. When the WordPress router
 keeps the island's DOM element, React receives the new props and keeps local
 state. When the element goes away, SpacePress unmounts the root. Render
 server-provided `children` where they belong in the React tree, including

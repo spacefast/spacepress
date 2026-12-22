@@ -23,14 +23,18 @@ export function stripDocument(plan, api, file) {
     if (tag === 'head') {
       for (const child of node.children) {
         if (child.type !== 'JSXElement' || api.headTags?.has(tagName(child))) continue;
+        // A component here draws no visible tag. It works the same at the start of the page.
+        if (/^[A-Z]/.test(tagName(child)) && !child.children.length) { (api.fromHead ??= []).push(child); continue; }
         const values = Object.fromEntries(child.openingElement.attributes.map((item) => [item.name?.name ?? '...', !item.value ? true : item.value.type === 'StringLiteral' ? item.value.value : evaluate(item.value.expression, plan.project.scopeAt(file, item))]));
         if (Object.values(values).includes(undefined) || values['...']) { api.block(child, 'move this <head> tag into the layout\'s metadata'); continue; }
         if (tagName(child) === 'link') (api.headValues ??= { meta: [], links: [] }).links.push({ ...values, crossOrigin: values.crossOrigin });
         else if (tagName(child) === 'meta') (api.headValues ??= { meta: [], links: [] }).meta.push(values);
         else api.block(child, 'move this <head> tag into the layout\'s metadata');
       }
-      edits.replace(node.start, node.end, '');
-      return false;
+      // Their own edits, such as becoming an island, still apply inside.
+      const moved = api.fromHead ?? [];
+      edits.replace(node.start, node.end, () => moved.map((child) => edits.render(child.start, child.end)).join(''));
+      return moved.length ? undefined : false;
     }
     edits.replace(node.openingElement.start, node.openingElement.end, tag === 'html' ? '<>' : '');
     if (node.closingElement) edits.replace(node.closingElement.start, node.closingElement.end, tag === 'html' ? '</>' : '');
@@ -207,7 +211,7 @@ export function requestBody(api, fn, request) {
     }
     if (node.type === 'AwaitExpression' && node.argument.type === 'CallExpression' && node.argument.callee.object?.name === request) {
       const method = node.argument.callee.property.name;
-      if (method === 'json') edits.replace(node.start, node.end, `JSON.parse(${request}.body)`);
+      if (method === 'json') { const type = parent?.type === 'VariableDeclarator' && parent.id.typeAnnotation?.typeAnnotation; edits.replace(node.start, node.end, `JSON.parse(${request}.body)${type ? ` as ${api.module.text.slice(type.start, type.end)}` : ''}`); }
       else if (method === 'text') edits.replace(node.start, node.end, `${request}.body`);
       else api.block(node, `request.${method}() isn't available. Read request.body, which is text`);
       return false;

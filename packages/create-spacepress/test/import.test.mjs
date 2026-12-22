@@ -33,7 +33,6 @@ test('request guards and server settings are refused, never dropped', async (t) 
     [{ 'next.config.mjs': 'export default { async headers() { return []; } };' }, /`headers` changes how requests are answered/],
     [{ 'next.config.mjs': 'import wrap from "x"; export default wrap({});' }, /built by a function or a plugin/],
     [{ 'app/@modal/page.tsx': page }, /parallel and intercepted routes/],
-    [{ 'pages/old.tsx': page }, /Pages Router/],
     [{ 'app/page.tsx': 'import { cookies } from "next/headers"; export default async function Page() { const jar = await cookies(); return <p>{jar.get("a")?.value}</p>; }' }, /app\/page\.tsx:1 cookies from next\/headers/],
     [{ 'app/actions.ts': '"use server"; export async function save() {}', 'app/form.tsx': '"use client"; import { save } from "./actions"; export function Form() { return <form action={save} />; }', 'app/page.tsx': 'import { Form } from "./form"; export default function Page() { return <Form />; }' }, /app\/actions\.ts:1 browser code calls this "use server" module/],
   ]) {
@@ -70,7 +69,7 @@ test('Next.js route folders keep their URLs, and flat TanStack names nest the sa
   assert.deepEqual(written, ['sp/app/(auth)/layout.tsx', 'sp/app/(auth)/login/page.tsx', 'sp/app/(posts-alone)/posts/[id]/edit/page.tsx', 'sp/app/files/[..._splat]/page.tsx', 'sp/app/layout.tsx', 'sp/app/posts/[id]/page.tsx', 'sp/app/posts/layout.tsx', 'sp/app/posts/page.tsx']);
 });
 
-test('islands get fixed props as one literal, which the build can render, and request data as JSON', async (t) => {
+test('islands get fixed props as one literal, which the build can render, and request data stays live', async (t) => {
   const state = plan(await app(t, {
     'app/like.tsx': '"use client"; import { useState } from "react"; export default function Like({ n }: { n: number }) { const [c] = useState(n); return <b>{c}</b>; }',
     'app/page.tsx': 'import Like from "./like"; const LIMIT = 4; export default async function Page() { const n = await Promise.resolve(2); return <><Like n={LIMIT} /><Like n={n} /></>; }',
@@ -78,7 +77,7 @@ test('islands get fixed props as one literal, which the build can render, and re
   assert.deepEqual(state.blocks, []);
   const page = state.files.get('sp/app/page.tsx');
   assert.match(page, /<LikeIsland json=\{"\{\\"n\\":4\}"\} \/>/);
-  assert.match(page, /<LikeIsland json=\{JSON\.stringify\(\{ "n": n \}\)\} \/>/);
+  assert.match(page, /<Like n=\{n\} \/>/);
 });
 
 test('metadata keeps its meaning, and what has no field is reported', async (t) => {
@@ -162,10 +161,10 @@ test('only code the browser may see can move there', async (t) => {
 test('a prop is fixed only when nothing can change it', async (t) => {
   const badge = { 'app/badge.tsx': '"use client"; export function Badge(props: any) { return <b>{String(props.v)}</b>; }' };
   for (const [code, expected] of [
-    ['let v = true; export default function Page({ params }: any) { v = false; return <Badge v={v} />; }', /JSON\.stringify\(\{ "v": v \}\)/],
-    ['const v = "Guest"; async function get() { return "Ada"; } export default async function Page() { const v = await get(); return <Badge v={v} />; }', /JSON\.stringify\(\{ "v": v \}\)/],
-    ['const v = "active"; export default function Page() { return <>{["banned"].map((v) => <Badge v={v} />)}</>; }', /JSON\.stringify\(\{ "v": v \}\)/],
-    ['const o = { v: 1 }; o.v = 2; export default function Page() { return <Badge v={o.v} />; }', /JSON\.stringify|runs when the file loads/],
+    ['let v = true; export default function Page({ params }: any) { v = false; return <Badge v={v} />; }', /<Badge v=\{v\} \/>/],
+    ['const v = "Guest"; async function get() { return "Ada"; } export default async function Page() { const v = await get(); return <Badge v={v} />; }', /<Badge v=\{v\} \/>/],
+    ['const v = "active"; export default function Page() { return <>{["banned"].map((v) => <Badge v={v} />)}</>; }', /<Badge v=\{v\} \/>/],
+    ['const o = { v: 1 }; o.v = 2; export default function Page() { return <Badge v={o.v} />; }', /<Badge v=\{o\.v\} \/>|runs when the file loads/],
     ['const v = 3; export default function Page() { return <Badge v={v} />; }', /json=\{"\{\\"v\\":3\}"\}/],
   ]) {
     const state = plan(await app(t, { ...badge, 'app/page.tsx': `import { Badge } from "./badge"; ${code}` }));
@@ -272,7 +271,7 @@ test('variants of the same mistakes are refused too', async (t) => {
   const badge = '"use client"; export function Badge({ v }: any) { return <b>{v}</b>; }';
   for (const change of ['state.v = "Ada";', 'load(state);']) {
     const state = plan(await app(t, { 'app/c.ts': 'export const state = { v: "guest" }; export function load(s: any) { s.v = "x"; }', 'app/badge.tsx': badge, 'app/page.tsx': `import { Badge } from "./badge"; import { state, load } from "./c"; export default function Page() { ${change} return <Badge v={state.v} />; }` }));
-    assert.match(state.files.get('sp/app/page.tsx'), /JSON\.stringify\(\{ "v": state\.v \}\)/);
+    assert.match(state.files.get('sp/app/page.tsx'), /<Badge v=\{state\.v\} \/>/);
   }
   const sorted = plan(await app(t, { 'app/badge.tsx': badge, 'app/page.tsx': 'import { Badge } from "./badge"; const byDate = (a: number, b: number) => a - b; function Other() { const posts = <i />; return posts; } export default function Page() { const posts = [2, 1]; return <><Badge v={posts.sort(byDate)} /><Other /></>; }' }));
   assert.deepEqual(sorted.blocks, []);
@@ -307,4 +306,61 @@ test('names and settings SpacePress reads differently are refused or noted', asy
   assert.ok(!pathless.files.has('sp/app/posts/page.tsx') && pathless.files.has('sp/app/posts/(list)/page.tsx'));
   const image = plan(await app(t, { 'app/page.tsx': 'import Image from "next/image"; export default function Page() { return <Image src="/a.png" alt="" fill style={{ objectFit: "cover" }} />; }' }));
   assert.match(image.files.get('sp/app/page.tsx'), /style=\{\{ position: "absolute".* objectFit: "cover" \}\}/);
+});
+
+const only = { next: '16.0.0', react: '18.3.1', 'react-dom': '18.3.1' };
+const pagesApp = async (t, files) => { const root = await app(t, files, only); await rm(join(root, 'app'), { recursive: true, force: true }); return plan(root); };
+
+test('Pages Router loaders stay out of the browser, and pages with checks are refused', async (t) => {
+  const state = await pagesApp(t, {
+    'lib/db.js': 'const TOKEN = process.env.CMS_TOKEN;\nexport const load = async (id) => ({ id, token: TOKEN.length });',
+    'pages/index.js': 'import { load } from "../lib/db"; export default function Home({ post }) { return <p>{post.id}</p>; }\nexport async function getStaticProps() { return { props: { post: await load(1) } }; }',
+    'pages/live/[id].tsx': 'import { load } from "../../lib/db"; export default function Live({ post }) { return <p>{post.id}</p>; }\nexport const getServerSideProps = async ({ params, query }) => ({ props: { post: await load(params.id + query.q) } });',
+    'pages/api/hi.ts': 'import type { NextApiRequest, NextApiResponse } from "next"; export default function hi(req: NextApiRequest, res: NextApiResponse) { res.status(201).json({ m: req.method }); }',
+  });
+  assert.deepEqual(state.blocks, []);
+  for (const file of ['src/pages/index.jsx', 'src/pages/live/[id].tsx']) assert.doesNotMatch(state.files.get(file), /getStaticProps|getServerSideProps|lib\/db|TOKEN/, file);
+  assert.ok(![...state.files.keys()].some((file) => file.startsWith('src/') && /db/.test(file)));
+  // PHP reads the variable per request. Node reads it once, before the build.
+  assert.match(state.files.get('sp/components/data/lib/db.js'), /TOKEN = \(\) => .*process\.env\.CMS_TOKEN[\s\S]*TOKEN\(\)\.length/);
+  assert.match(state.files.get('data/lib/db.mjs'), /const TOKEN = process\.env\.CMS_TOKEN/);
+  assert.match(state.files.get('sp/app/live/[id]/page.tsx'), /search = \{ "q": f\.text\(\)\.optional\(\) \}/);
+  assert.match(state.files.get('sp/app/api/hi/route.ts'), /answer\(handler, request\)/);
+  assert.match(JSON.parse(state.files.get('package.json')).scripts.build, /data\/build\.mjs && spacepress build/);
+  const view = 'export default function P() { return <p>x</p>; }\n';
+  for (const [text, expected] of [
+    ['import { guard } from "x"; export const getServerSideProps = guard();', /write getServerSideProps as a function/],
+    ['export async function getServerSideProps({ req }) { if (!req.headers.cookie) return { notFound: true }; return { props: {} }; }', /reads req/],
+    ['export async function getServerSideProps(context) { return check(context); } function check() { return { props: {} }; }', /passes its whole context on/],
+    ['P.getInitialProps = () => ({});', /getInitialProps/],
+    ['import Head from "next/head"; export function X({ hide }) { return <Head>{hide && <meta name="robots" content="noindex" />}<meta name="robots" content={hide} /></Head>; }', /robots rules depend/],
+  ]) assert.match(reasons(await pagesApp(t, { 'pages/index.js': view + text })), expected, text);
+});
+
+test('a check a loader file runs when it loads still runs before its functions', async (t) => {
+  const state = await pagesApp(t, {
+    'lib/gate.js': 'if (process.env.CLOSED) throw new Error("closed");\nexport async function read() { return 1; }',
+    'pages/index.js': 'import { read } from "../lib/gate"; export default function P() { return <p>x</p>; }\nexport async function getServerSideProps() { return { props: { n: await read() } }; }',
+  });
+  assert.deepEqual(state.blocks, []);
+  assert.match(state.files.get('sp/components/data/lib/gate.js'), /read\(\) \{ checkOnce\(\);[\s\S]*function checkOnce\(\)[\s\S]*process\.env\.CLOSED[\s\S]*throw new Error/);
+});
+
+test('app/ and pages/ together keep app/\'s layout away from the other pages', async (t) => {
+  const state = plan(await app(t, { 'app/page.tsx': page, 'pages/old.tsx': page, 'next.config.js': 'module.exports = { async redirects() { return [{ source: "/was", destination: "/old", permanent: true }]; }, async rewrites() { return [{ source: "/alias", destination: "/old" }]; } };' }));
+  assert.deepEqual(state.blocks, []);
+  assert.ok(state.files.has('sp/app/(app)/layout.tsx') && state.files.has('sp/app/old/page.tsx') && state.files.has('sp/app/layout.tsx'));
+  assert.match(state.files.get('sp/app/was/page.tsx'), /redirect\("\/old", 308\)/);
+  assert.match(state.files.get('sp/app/alias/page.tsx'), /OldPage/);
+  await refuses(t, { 'app/page.tsx': page, 'next.config.js': 'module.exports = { async redirects() { return [{ source: "/a", destination: "/b", has: [{ type: "cookie", key: "x" }] }]; } };' }, /`redirects` changes how requests/);
+});
+
+test('a component with only simple hooks compiles to PHP when it shows request data', async (t) => {
+  const like = '"use client"; import { useState } from "react"; export function Like({ n }: { n: number }) { const [c, set] = useState(n); return <button onClick={() => set(c + 1)}>{c}</button>; }';
+  const view = 'import { Like } from "./like"; export default async function Page() { const n = await Promise.resolve(2); return <Like n={n} />; }';
+  const state = plan(await app(t, { 'app/like.tsx': like, 'app/page.tsx': view }));
+  assert.match(state.files.get('sp/app/page.tsx'), /import \{ Like \} from "\.\.\/components\/like";[\s\S]*<Like n=\{n\} \/>/);
+  assert.equal(state.islands.size, 0);
+  const memo = plan(await app(t, { 'app/like.tsx': like.replace('useState }', 'useState, useMemo }').replace('const [c', 'useMemo(() => n, [n]); const [c'), 'app/page.tsx': view }));
+  assert.match(memo.files.get('sp/app/page.tsx'), /<LikeIsland json=/);
 });

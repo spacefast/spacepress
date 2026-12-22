@@ -258,6 +258,8 @@ const DECLARES = /^(Import|Export|Variable|Function|Class|TS\w*|Empty)(Named|Def
 export function effects(program, except) {
   return program.body.filter((statement) => {
     if (statement === except) return false;
+    const callee = statement.expression?.type === 'CallExpression' ? statement.expression.callee : undefined;
+    if (callee?.object?.name === 'console' && statement.expression.arguments.every((item) => !runsCode(program, item))) return false;
     if (!DECLARES.test(statement.type)) return statement.expression?.type !== 'AssignmentExpression' || statement.expression.left.property?.name !== 'displayName';
     if (/^(Import|Export|Function|TS|Empty)/.test(statement.type) || !runsCode(program, statement)) return false;
     const names = statement.id ? [statement.id.name] : statement.declarations.flatMap((item) => [...references(item.id)]);
@@ -265,6 +267,7 @@ export function effects(program, except) {
   });
 }
 
+const logs = (statement) => statement.type === 'ExpressionStatement' && statement.expression.type === 'CallExpression' && statement.expression.callee.object?.name === 'console';
 export const LOADS = 'this code runs when the file loads, and may be a check. Move it into the function that needs it';
 
 /** Removes module-level code that nothing in `roots` reaches. Returns the names still used. */
@@ -289,7 +292,7 @@ export function shake({ program }, roots, edits, dropped, { styles = true, excep
     if (statement.type === 'ImportDeclaration') {
       if (statement.specifiers.length ? !statement.specifiers.some((item) => used.has(item.local.name)) : !styles) { dropped.add(statement); edits.remove(statement); }
     } else if (!kept.has(statement) && !roots.some((root) => root.start >= statement.start && root.end <= statement.end)) {
-      if (refuse && runsCode(program, statement)) refuse(statement, LOADS);
+      if (refuse && runsCode(program, statement) && !logs(statement)) refuse(statement, LOADS);
       dropped.add(statement); edits.remove(statement); }
   }
   return used;

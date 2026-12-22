@@ -1,0 +1,69 @@
+// Stylesheets: Tailwind 3 entry files become Tailwind 4 ones, and Sass becomes the CSS it compiles to.
+import { createRequire } from 'node:module';
+import { join, posix } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const OLD = /@tailwind\s+(base|components|utilities|screens|variants)\s*;?/g;
+export const usesTailwind3 = (text) => /@tailwind\s+(base|components|utilities)|@import\s+["']tailwindcss\/(base|components|utilities)(\.css)?["']/.test(text);
+
+/** `config` is the path to the project's Tailwind config from this stylesheet's new place. */
+export function tailwind4(text, config) {
+  const body = text.replace(OLD, '').replace(/@import\s+["']tailwindcss\/(base|components|utilities)(\.css)?["'][^;]*;/g, '');
+  // Later @imports must still come before any rule.
+  const imports = [];
+  const rest = body.replace(/@(import|charset)\s[^;]+;/g, (all) => { imports.push(all); return ''; });
+  return `${imports.length ? `${imports.join('\n')}\n` : ''}@import "tailwindcss";
+${config ? `@config "${config}";\n` : ''}/* Tailwind 4 moved these names to other sizes and colors. Keep Tailwind 3's. */
+@theme {
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --radius-sm: 0.125rem;
+  --blur-sm: 4px;
+  --default-ring-width: 3px;
+  --default-ring-color: rgb(59 130 246 / 0.5);
+}
+@layer base {
+  *, ::after, ::before, ::backdrop, ::file-selector-button { border-color: var(--color-gray-200, currentColor); }
+  button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
+}
+${rest.replace(/^\s+/, '')}`;
+}
+
+/** `from` is the folder the returned text's paths start at: the old one when the caller moves them. */
+export function convertStyle(plan, file, out, from = posix.dirname(out)) {
+  const { project } = plan;
+  let text = project.read(file);
+  if (/\.(scss|sass)$/.test(file)) {
+    let sass;
+    try { sass = createRequire(join(project.root, 'package.json'))('sass'); } catch { plan.block(file, 'install `sass` so the import can compile this stylesheet, or write it as .css'); return ''; }
+    try { text = sass.compile(join(project.root, file), { style: 'expanded', loadPaths: [project.root, join(project.root, 'node_modules')], importers: [{ findFileUrl: (url) => url.startsWith('~') ? pathToFileURL(join(project.root, 'node_modules', url.slice(1))) : null }] }).css; } catch (error) { plan.block(file, `Sass can't compile this stylesheet: ${error.message.split('\n')[0]}`); return ''; }
+    plan.note(file, `became ${out}, the CSS it compiles to. SpacePress has no Sass step for server styles, so edit that file from now on`);
+  } else if (/\.less$/.test(file)) plan.block(file, 'SpacePress builds plain CSS and Tailwind. Compile this stylesheet to .css first');
+  if (usesTailwind3(text)) {
+    const config = project.files.find((name) => /^tailwind\.config\.[cm]?[jt]s$/.test(name));
+    const path = config && posix.relative(from, config);
+    text = tailwind4(text, path && (path.startsWith('.') ? path : `./${path}`));
+    plan.tailwind = plan.tailwind3 = true;
+    const opacity = project.files.find((name) => /\.(jsx?|tsx?|mdx?|css)$/.test(name) && /\b(bg|text|border|divide|ring|placeholder)-opacity-\d/.test(project.read(name)));
+    if (opacity) plan.note(opacity, 'Tailwind 4 has no *-opacity-* classes. Write the opacity on the color instead, such as bg-black/50');
+    if (config && /\b(corePlugins|safelist|separator|prefix)\s*:/.test(project.read(config))) plan.note(config, 'Tailwind 4 ignores corePlugins, safelist, separator and prefix in this file');
+    plan.note(file, 'Tailwind 3 became Tailwind 4, which reads your existing config. Compare the site with the old one: a few classes were renamed');
+  } else if (/@import\s+["']tailwindcss/.test(text)) plan.tailwind = true;
+  else if (/@apply\b/.test(text) && !/@reference\b/.test(text)) {
+    // Tailwind 4 compiles each module alone, so one that uses @apply names the stylesheet with the theme.
+    const main = project.files.find((name) => /\.css$/.test(name) && usesTailwind3(project.read(name)));
+    if (main) text = `@reference "theme:${main}";\n${text}`;
+  }
+  return text;
+}
+
+/** Points each `@reference` at the place its stylesheet was written to, once every file has one. */
+export function references(plan) {
+  for (const [file, text] of plan.files) {
+    if (!file.endsWith('.css') || !text.startsWith('@reference "theme:')) continue;
+    plan.files.set(file, text.replace(/^@reference "theme:([^"]+)"/, (_, main) => {
+      const at = plan.styles.get(main) ?? [main, main.replace(/^pages\//, 'src/pages/')].find((name) => plan.files.has(name)) ?? main;
+      const path = posix.relative(posix.dirname(file), at);
+      return `@reference "${path.startsWith('.') ? path : `./${path}`}"`;
+    }));
+  }
+}

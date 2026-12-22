@@ -552,15 +552,48 @@ register(${JSON.stringify(island.namespace)}, Component, ${JSON.stringify(island
 
 // Every entry in a build shares one observer, including when a router region reuses
 // the same element for a different island.
-const reactRootsSource = `import { createElement, useLayoutEffect, useRef } from "react";
+const reactRootsSource = `import { createElement, Fragment, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { createRoot, hydrateRoot } from "react-dom/client";
 
 const components = new Map();
 const roots = new WeakMap();
+const waiting = new Set();
 const selector = "[data-sp-react-island]";
 
-function ServerSlot({ html, slot }) {
+const none = [];
+let guestCount = 0;
+
+// An island among another island's server children renders through that island's slot. It is then
+// inside whatever the outer component puts around its children, so React contexts reach it.
+function Guest({ el, tree }) {
+  const [ready, setReady] = useState(false);
+  useLayoutEffect(() => { el.replaceChildren(); setReady(true); }, [el]);
+  return ready ? createPortal(tree, el) : null;
+}
+
+function guestRoot(host, el) {
+  const key = "sp-" + ++guestCount;
+  const set = (guests) => { host.guests = guests; for (const run of host.listeners) run(); };
+  return {
+    render(tree) {
+      const guest = { el, key, tree };
+      set(host.guests.some((item) => item.key === key) ? host.guests.map((item) => item.key === key ? guest : item) : [...host.guests, guest]);
+    },
+    unmount() { set(host.guests.filter((item) => item.key !== key)); },
+  };
+}
+
+function ServerSlot({ html, slot, host }) {
+  const guests = useSyncExternalStore(host.subscribe, () => host.guests, () => none);
+  return createElement(Fragment, null, createElement(SlotContent, { html, slot }),
+    guests.map(({ el, key, tree }) => createElement(Guest, { el, key, tree })));
+}
+
+function SlotContent({ html, slot }) {
   const ref = useRef(null);
+  // React writes the HTML again for each new object, which would replace the islands in it.
+  const [first] = useState({ __html: html });
   useLayoutEffect(() => {
     if (slot && ref.current && slot.parentNode !== ref.current) ref.current.replaceChildren(slot);
   });
@@ -570,7 +603,7 @@ function ServerSlot({ html, slot }) {
   }
   return createElement("sp-slot", {
     style: { display: "contents" },
-    dangerouslySetInnerHTML: { __html: html },
+    dangerouslySetInnerHTML: first,
     suppressHydrationWarning: true,
   });
 }
@@ -582,7 +615,35 @@ function findOwnSlot(el) {
   return null;
 }
 
+// The nearest island whose server children hold this one.
+function hostOf(el) {
+  let at = el.parentElement?.closest(selector);
+  while (at && at.dataset.spHasChildren !== "1") at = at.parentElement?.closest(selector);
+  return at;
+}
+
+// Answers the outer island's state once it is mounted, null to render alone, or undefined to wait.
+function findHost(el) {
+  const at = hostOf(el);
+  if (!at) return null;
+  const host = roots.get(at);
+  // An outer island whose script never came can't hold this one back.
+  if (!host) return document.readyState === "complete" ? null : undefined;
+  if (host.root) return host;
+  if (host.policy?.startsWith("media:")) return null;
+  host.cancel?.();
+  host.cancel = undefined;
+  render(at, host);
+  return host.root ? host : undefined;
+}
+
 function render(el, state) {
+  if (!state.root) {
+    const host = findHost(el);
+    if (host === undefined) { waiting.add(el); return; }
+    waiting.delete(el);
+    state.host = host;
+  }
   const { spProps, spHasChildren, spSsr } = el.dataset;
   // The router can add new server children beside a retained React root,
   // even when the props are unchanged. Only React decides where they appear.
@@ -592,28 +653,37 @@ function render(el, state) {
   if (spHasChildren === "1") {
     if (incoming) {
       if (state.root) incoming.remove();
-      state.slot = createElement(ServerSlot, { slot: incoming });
+      state.slot = createElement(ServerSlot, { slot: incoming, host: state });
     } else if (spSsr === "1") {
       const slot = findOwnSlot(el);
-      if (slot || !state.slot) state.slot = createElement(ServerSlot, { html: slot?.innerHTML ?? "" });
+      if (slot || !state.slot) state.slot = createElement(ServerSlot, state.host && slot ? { slot, host: state } : { html: slot?.innerHTML ?? "", host: state });
     } else if (!state.slot) {
       // A closed drawer or a portal might not have a slot under this host.
-      state.slot = createElement(ServerSlot, { slot: document.createElement("sp-slot") });
+      state.slot = createElement(ServerSlot, { slot: document.createElement("sp-slot"), host: state });
     }
     props.children = state.slot;
   } else {
     state.slot = undefined;
   }
   const tree = createElement(state.island.component, props);
-  if (!state.root && spSsr === "1") {
+  if (!state.root && spSsr === "1" && !state.host) {
     state.root = hydrateRoot(el, tree);
   } else {
-    state.root ??= createRoot(el);
+    state.root ??= state.host ? guestRoot(state.host, el) : createRoot(el);
     state.root.render(tree);
   }
   state.props = spProps;
   state.children = spHasChildren;
   el.dataset.spHydrated = "1";
+  retry();
+}
+
+function retry() {
+  for (const el of [...waiting]) {
+    waiting.delete(el);
+    const state = roots.get(el);
+    if (state && !state.root && el.isConnected) render(el, state);
+  }
 }
 
 function scheduleNode(el, policy, mount) {
@@ -664,7 +734,8 @@ function update(el) {
     delete el.dataset.spHydrated;
   }
   if (!island) return;
-  const state = { island, policy };
+  const listeners = new Set();
+  const state = { island, policy, guests: none, listeners, subscribe: (run) => { listeners.add(run); return () => listeners.delete(run); } };
   roots.set(el, state);
   el.dataset.spScheduled = "1";
   state.cancel = scheduleNode(el, policy, () => {
@@ -715,7 +786,9 @@ export function register(namespace, component, loading) {
   for (const el of document.querySelectorAll(selector)) {
     if (el.dataset.spReactIsland === namespace) update(el);
   }
+  retry();
 }
+if (typeof window !== "undefined") window.addEventListener("load", () => setTimeout(retry));
 `;
 
 function reactBlockEditorSource(island, source) {

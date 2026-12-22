@@ -1,7 +1,7 @@
 // Files beside the app that change how requests are answered: host rules, server entries, build config.
-import { isFunction, keyOf, walk } from './ast.mjs';
+import { effects, evaluate, isFunction, keyOf, unwrap, walk } from './ast.mjs';
 
-const VERCEL = new Set(['$schema', 'framework', 'buildCommand', 'devCommand', 'installCommand', 'ignoreCommand', 'outputDirectory', 'regions', 'functions', 'git', 'github', 'public', 'fluid']);
+const VERCEL = new Set(['$schema', 'framework', 'buildCommand', 'devCommand', 'installCommand', 'ignoreCommand', 'outputDirectory', 'regions', 'functions', 'git', 'github', 'public', 'fluid', 'build', 'env']);
 
 /** Host config stays in the project, but its rules stop applying. */
 export function hostRules(plan) {
@@ -53,4 +53,59 @@ export function startEntry(plan, file) {
   // start and global-middleware exist only to run code around every request.
   if (known && (name === 'client' || (!functions && !['start', 'global-middleware'].includes(name)))) { plan.moved.add(file); return; }
   plan.block(file, name === 'client' ? 'this file runs extra code when the site opens. Move it into a component or a .client.ts file, then delete it' : 'this file handles every request and may protect pages. Move what it does into access rules or route.ts files, then delete it');
+}
+
+const HARMLESS = new Set(['reactStrictMode', 'images', 'typescript', 'eslint', 'turbopack', 'experimental', 'poweredByHeader', 'compress', 'productionBrowserSourceMaps', 'reactCompiler', 'cacheComponents', 'partialPrefetching', 'outputFileTracingRoot', 'transpilePackages', 'devIndicators', 'logging', 'output', 'allowedDevOrigins', 'pageExtensions', 'typedRoutes', 'distDir', 'swcMinify', 'assetPrefix', 'trailingSlash', 'skipTrailingSlashRedirect', 'staticPageGenerationTimeout', 'generateBuildId', 'onDemandEntries']);
+/** Wrappers that only change how Next.js itself builds. */
+const WRAPPERS = /^(next-rspack|@next\/bundle-analyzer|next-transpile-modules|@vanilla-extract\/next-plugin)$/;
+/** Build steps for browser code. The first group changes nothing a visitor sees. */
+const COMPILERS = { styledComponents: '', emotion: '', relay: null, removeConsole: 'console calls stay in the site', reactRemoveProperties: 'test attributes such as data-test stay in the HTML', define: null };
+
+/** Reads next.config. Returns the fixed redirects and rewrites the routes should add. */
+export function nextConfig(plan) {
+  const rules = { redirects: [], rewrites: [] };
+  const file = plan.project.files.find((name) => /^next\.config\.\w+$/.test(name));
+  if (!file) return rules;
+  const { program } = plan.project.module(file);
+  const scope = plan.project.scope(file);
+  const exported = (item) => item.expression?.type === 'AssignmentExpression' && item.expression.left.property?.name === 'exports';
+  for (const statement of effects(program)) if (!exported(statement)) { plan.block(file, 'this config changes itself with code. Write it as one object, so its rules can be read'); return rules; }
+  let node = program.body.find((item) => item.type === 'ExportDefaultDeclaration')?.declaration
+    ?? program.body.find(exported)?.expression.right;
+  const { imports, text } = plan.project.module(file);
+  const from = (name) => imports.find((item) => item.node?.specifiers?.some((part) => part.local.name === name))?.source ?? new RegExp(`\\b${name}\\s*=\\s*require\\(["']([^"']+)["']\\)`).exec(text)?.[1] ?? '';
+  node = unwrap(node);
+  while (node?.type === 'CallExpression' && node.arguments.length === 1 && WRAPPERS.test(from(node.callee.name ?? ''))) node = unwrap(node.arguments[0]);
+  if (node?.type === 'Identifier') { const { name } = node; node = unwrap(scope(name)?.node ?? program.body.flatMap((item) => item.declarations ?? []).find((item) => item.id.name === name)?.init); }
+  if (node?.type !== 'ObjectExpression') { plan.block(file, 'this config is built by a function or a plugin. Remove the wrapper, or check that the site works without it'); return rules; }
+  for (const item of node.properties) {
+    const key = keyOf(item);
+    const value = key === 'pageExtensions' ? evaluate(item.value, scope) : undefined;
+    if (key === 'pageExtensions' && !(Array.isArray(value) && value.every((name) => /^([jt]sx?|mdx?)$/.test(name)))) plan.block(file, 'pageExtensions renames route files. Use the plain names, such as page.tsx, then remove it');
+    if (key === 'basePath' && typeof evaluate(item.value, scope) === 'string') { plan.note(file, `basePath was removed. Pages move from ${evaluate(item.value, scope)}/… to /…. Set the site's folder in WordPress if you need it`); continue; }
+    if (key === 'compiler') {
+      for (const part of unwrap(item.value).properties ?? [undefined]) {
+        const why = COMPILERS[part && keyOf(part)];
+        if (typeof why !== 'string') plan.block(file, `next.config compiler.${(part && keyOf(part)) ?? 'spread'} changes how the app is built and has no equivalent. Remove it if the site works without it`);
+        else if (why) plan.note(file, `compiler.${keyOf(part)} was left out: ${why}`);
+      }
+      continue;
+    }
+    if (key === 'redirects' || key === 'rewrites') {
+      const list = fixedRules(item, scope);
+      if (list) { rules[key] = list; continue; }
+    }
+    if (!HARMLESS.has(key)) plan.block(file, `next.config \`${key ?? 'spread'}\` changes how requests are answered and has no automatic equivalent. Move it into a page, a route.ts or your host's rules, then remove it`);
+  }
+  return rules;
+}
+
+/** `[{ source: "/a", destination: "/b" }]` between this site's own fixed paths, or undefined. */
+function fixedRules(item, scope) {
+  const fn = item.type === 'ObjectMethod' ? item : unwrap(item.value);
+  const body = fn?.body?.type === 'BlockStatement' ? fn.body.body.length === 1 && fn.body.body[0].type === 'ReturnStatement' ? fn.body.body[0].argument : undefined : fn?.body;
+  const list = body && evaluate(body, scope);
+  const fixed = (path) => typeof path === 'string' && /^\/[\w./-]*$/.test(path);
+  const known = new Set(['source', 'destination', 'permanent', 'statusCode']);
+  return Array.isArray(list) && list.every((rule) => rule && fixed(rule.source) && fixed(rule.destination) && Object.keys(rule).every((key) => known.has(key))) ? list : undefined;
 }

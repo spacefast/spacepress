@@ -57,28 +57,37 @@ npx create-spacepress@latest --import
 npm run dev
 ```
 
-The importer moves pages, layouts, loaders and API routes to `sp/`, where they compile to PHP. Components that use React hooks or event handlers stay React and load as [islands](/docs/core/pages-and-islands#react-islands-with-npm-packages). It compiles the result in a temporary copy first. If something can't be converted, it lists each file and reason and leaves your project as it was.
+The importer moves App Router and TanStack pages, layouts, loaders and API routes to `sp/`, where they compile to PHP. Pages Router pages stay React. Components that use React hooks or event handlers become [islands](/docs/core/pages-and-islands#react-islands-with-npm-packages). The importer compiles the result and bundles its browser code in a temporary copy first. If something can't be converted, it lists each file and reason and leaves your project as it was.
 
 Add `--dry-run` to see the report without changing anything.
 
 | In your app | In SpacePress |
 |---|---|
 | Next.js `page`, `layout`, `route`, `not-found`, `error` | The same files under `sp/app/` |
+| Next.js `pages/`, with `_app` and `_document` | A React island for each page under `src/pages/`, and its route under `sp/app/` |
+| `getStaticProps`, `getStaticPaths` | Node code in `data/`, run before each build |
+| `getServerSideProps`, `pages/api` | PHP, run for each request |
 | TanStack file routes, `loader`, `head`, server routes | Pages, layouts, `metadata` and `route.ts` under `sp/app/` |
 | `metadata`, `generateMetadata` | `metadata` |
 | `next/link`, `next/image`, `<Link to>` | `Link` and `Image` from `spacepress/app` |
 | `next/font` | Bundled fonts in `spacepress.config.ts` |
-| Tailwind 4, CSS and CSS modules | The same stylesheets |
+| Fixed `redirects` and `rewrites` between your own pages | Pages under `sp/app/` |
+| Tailwind, CSS, CSS modules and Sass | Stylesheets. Tailwind 3 becomes Tailwind 4 and keeps your config. Sass that server code imports becomes the CSS it compiles to |
 
 These need your changes before the import can run:
 
 - **Request guards.** `middleware.ts`, `proxy.ts`, checks in a layout or its loader, server function middleware and components such as Clerk's `Protect`. Use [`export const access`](/docs/core/pages-and-islands) instead.
 - **Server actions and functions the browser calls.** Write each one as a [mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.
 - **Cookies, sessions, database clients and Node APIs that PHP doesn't have.** Move data into [collections or tables](/docs/core/schema-and-storage).
-- **Rules in config files.** Redirects, headers and rewrites in `next.config`, `vercel.json`, `vite.config` or Nitro. Move them to pages, `route.ts` files or your host.
-- **Pages Router, parallel routes, Tailwind 3 and React 18.** Upgrade these in your app first.
+- **Rules in config files.** Headers, `i18n`, webpack settings, and redirects or rewrites with conditions or other sites in `next.config`. Rules in `vercel.json`, `vite.config` or Nitro. Move them to pages, `route.ts` files or your host.
+- **Parallel routes, `getInitialProps` and React 17 or older.** Change these in your app first.
 
-PHP can't render React. An island with fixed props is rendered during the build. An island whose props come from the request appears once its JavaScript runs, and the report names each one.
+React components reach the first HTML in two ways:
+
+- **Known at build time.** The build renders an island to HTML when its props are fixed. That includes every page with `getStaticProps`.
+- **Known at request time.** A component that uses only `useState`, `useEffect` and `useRef` compiles to PHP, so its HTML has the request's data. Other components with request data appear once their JavaScript runs, and the report names each one.
+
+`getStaticProps` data stays as it was at the last build. `revalidate` no longer refreshes it, and an address `getStaticPaths` doesn't list answers 404.
 
 ## What the starter contains
 

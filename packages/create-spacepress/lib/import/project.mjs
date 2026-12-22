@@ -42,6 +42,7 @@ export class Project {
     let config;
     try { config = jsonc(this.read(file)); } catch (error) { throw new ImportError(`${file}: can't read this file: ${error.message}`); }
     const base = config.compilerOptions?.baseUrl ?? '.';
+    this.base = config.compilerOptions?.baseUrl && posix.normalize(base);
     return Object.entries(config.compilerOptions?.paths ?? {}).flatMap(([pattern, targets]) =>
       targets.map((target) => ({ pattern, target: posix.normalize(posix.join(base, target)) })))
       .sort((a, b) => b.pattern.length - a.pattern.length);
@@ -56,9 +57,10 @@ export class Project {
         const [before, after] = pattern.split('*');
         return bare.startsWith(before) && bare.endsWith(after) ? [target.replace('*', bare.slice(before.length, bare.length - after.length))] : [];
       });
+    if (!bare.startsWith('.') && this.base) candidates.push(posix.join(this.base, bare));
     for (const candidate of candidates) {
       const stem = candidate.replace(/\.[cm]?jsx?$/, '');
-      const found = [candidate, ...SCRIPT.map((ext) => candidate + ext), ...SCRIPT.map((ext) => stem + ext), ...SCRIPT.map((ext) => `${candidate}/index${ext}`)].find((file) => this.has(file));
+      const found = [candidate, ...SCRIPT.map((ext) => candidate + ext), ...SCRIPT.map((ext) => stem + ext), ...SCRIPT.map((ext) => `${candidate}/index${ext}`), `${candidate}.d.ts`].find((file) => this.has(file));
       if (found) return found;
     }
     if (bare.startsWith('.')) throw new ImportError(`${from}: can't find "${specifier}"`);
@@ -118,7 +120,7 @@ export class Project {
         const typeOnly = node.importKind === 'type' || node.exportKind === 'type'
           || (node.specifiers?.length > 0 && node.specifiers.every((item) => item.importKind === 'type'));
         const target = this.resolve(file, node.source.value);
-        imports.push({ node, source: node.source.value, target, typeOnly, names: (node.specifiers ?? []).filter((item) => item.importKind !== 'type').map((item) =>
+        imports.push({ node, source: node.source.value, target, typeOnly: typeOnly || Boolean(target?.endsWith('.d.ts')), names: (node.specifiers ?? []).filter((item) => item.importKind !== 'type').map((item) =>
           item.type === 'ImportDefaultSpecifier' ? 'default' : item.type === 'ImportNamespaceSpecifier' ? '*' : (item.imported ?? item.local)?.name ?? (item.imported ?? item.local)?.value) });
       }
     }

@@ -4,10 +4,18 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
 import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, property, source, tagName, unwrap, walk } from './ast.mjs';
-import { FRAMEWORK, browserModule } from './client.mjs';
+import { asset, claim, claimRoute } from './claim.mjs';
+import { FRAMEWORK, browserModule, place, renamed } from './client.mjs';
+import { bundleFont } from './fonts.mjs';
+import { values } from './types.mjs';
+import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM } from './pages-shim.mjs';
+import { native } from './native.mjs';
+import { convertStyle } from './styles.mjs';
 import { fontClasses, isScript, isStyle, relativeImport, slug } from './project.mjs';
 
 const TYPES = new Set(['ReactNode', 'ReactElement', 'PropsWithChildren']);
+const WITH_CHILDREN = '\ntype PropsWithChildren<P = {}> = P & { children?: ReactNode };';
+const IMAGE_PROPS = '\ntype ImageProps = { src: string; alt: string; width?: number; height?: number; sizes?: string; priority?: boolean; loading?: "lazy" | "eager"; className?: string };';
 const IMAGE = new Set(['src', 'alt', 'width', 'height', 'sizes', 'priority', 'loading', 'decoding', 'className', 'id', 'style', 'key']);
 const LINK = new Set(['href', 'className', 'id', 'title', 'rel', 'target', 'aria-current', 'key']);
 const FILL = 'position: "absolute", inset: 0, width: "100%", height: "100%"';
@@ -15,36 +23,12 @@ const pascal = (text) => text.replace(/(^|[^A-Za-z0-9]+)([A-Za-z0-9])/g, (_, _se
 
 export const serverPath = (file) => `sp/components/${file.replace(/^src\//, '').replace(/\.(jsx?|mjs|mts)$/, (ext) => ext.endsWith('x') ? '.tsx' : '.ts')}`;
 
-/** An output path only `from` may write. A second source that maps to it gets a name of its own. */
-export function claim(plan, wanted, from) {
-  const [, stem, ext] = /^(.*?)((?:\.\w+)*)$/.exec(wanted);
-  for (let n = 1; ; n++) {
-    const out = n === 1 ? wanted : `${stem}-${n}${ext}`;
-    // Imports leave script extensions out, and some disks ignore case.
-    const key = out.replace(/\.[cm]?[jt]sx?$/, '').toLowerCase();
-    if (!plan.claimed.has(key)) plan.claimed.set(key, from);
-    if (plan.claimed.get(key) === from) return out;
-  }
-}
-/** Claims a route's file, which can't be renamed. */
-export function claimRoute(plan, out, from) {
-  if (claim(plan, out, from) !== out) plan.block(from, `another file already becomes ${out}. Keep one of them`);
-}
-const asset = (plan, target) => {
-  const place = claim(plan, `sp/components/${target.replace(/^src\//, '')}`, target);
-  plan.copies.set(place, target);
-  return place;
-};
-
 /** Copies a stylesheet and the local files it names. Returns its new path. */
 export function styleFile(plan, file) {
   if (plan.styles.has(file)) return plan.styles.get(file);
-  const out = claim(plan, `sp/components/${file.replace(/^src\//, '')}`, file);
+  const out = claim(plan, `sp/components/${file.replace(/^src\//, '').replace(/\.(scss|sass|less)$/, '.css')}`, file);
   plan.styles.set(file, out);
-  const text = plan.project.read(file);
-  if (/\.(scss|sass|less)$/.test(file)) plan.block(file, 'SpacePress builds plain CSS and Tailwind. Compile this stylesheet to .css first');
-  if (/@tailwind\s+(base|components|utilities)/.test(text)) plan.block(file, 'this stylesheet uses Tailwind 3. Run `npx @tailwindcss/upgrade` first, then import again');
-  if (/@import\s+["']tailwindcss/.test(text)) plan.tailwind = true;
+  const text = convertStyle(plan, file, out, posix.dirname(file));
   const from = posix.dirname(file);
   const to = posix.dirname(out);
   const move = (path) => {
@@ -63,6 +47,18 @@ export function styleFile(plan, file) {
   return out;
 }
 
+/** The file and name a re-export leads to. */
+function origin(project, file, name, seen = new Set()) {
+  if (seen.has(file) || !isScript(file)) return { file, name };
+  seen.add(file);
+  for (const { node, target } of project.module(file).imports) {
+    if (node?.type !== 'ExportNamedDeclaration' || !target) continue;
+    const found = node.specifiers.find((part) => (part.exported.name ?? part.exported.value) === name);
+    if (found) return origin(project, target, found.local.name ?? found.local.value, seen);
+  }
+  return { file, name };
+}
+
 /** The island that renders `name` from `target` (a project file or a package). */
 export function island(plan, target, name, { provider = false, error = false } = {}) {
   const key = `${target}#${name}#${provider}`;
@@ -74,20 +70,30 @@ export function island(plan, target, name, { provider = false, error = false } =
   let id = `${base}Island`;
   for (let n = 2; [...plan.islands.values()].some((item) => item.id.toLowerCase() === id.toLowerCase()); n++) id = `${base}Island${n}`;
   const file = claim(plan, `sp/components/islands/${slug(id)}.tsx`, `island ${key}`);
-  const from = local ? relativeImport(file, target) : target;
+  const from = local ? relativeImport(file, plan.project.has(target) ? place(plan, target) : target) + (plan.project.has(target) ? renamed(target, place(plan, target)) : '') : target;
   const shim = relativeImport(file, 'src/spacepress/browser.tsx');
   if (provider) plan.shim = true;
   const body = provider ? '<RouteData value={JSON.parse(json)}><Component /></RouteData>'
     : error ? '<Component {...JSON.parse(json)} reset={() => window.location.reload()} />' : '<Component {...JSON.parse(json)}>{children as Rendered}</Component>';
   const children = !provider && !error;
   plan.files.set(file, `/** @jsxImportSource react */\n"use client";\n${children ? 'import type { ReactNode as Rendered } from "react";\nimport type { ReactNode } from "spacepress/app";\n' : ''}import ${name === 'default' ? 'Component' : `{ ${name} as Component }`} from ${JSON.stringify(from)};\n${provider ? `import { RouteData } from ${JSON.stringify(shim)};\n` : ''}\nexport const islandRuntime = "react";\n\nexport function ${id}({ json${children ? ', children' : ''} }: { json: string${children ? '; children?: ReactNode' : ''} }) {\n  return ${body};\n}\n`);
-  const result = { id, file };
+  const result = { id, file, target, name, local, body: error ? undefined : body };
   plan.islands.set(key, result);
   return result;
 }
 
 // These decide on the server who sees their children. In the browser the children are already sent.
 const GATE = /(^|[@/-])(auth|authkit|auth0|clerk|kinde|stytch|logto|descope|supertokens|better-auth|permit|casl|launchdarkly)([/-]|\d|$)|^(@vercel\/)?flags(\/|$)|^next-auth|^@supabase\/auth/i;
+/** Whether a package marks its own code for the browser, in its entry or in a file the entry passes on. */
+function saysClient(require, name, depth = 0) {
+  try {
+    const file = require.resolve(name);
+    const text = readFileSync(file, 'utf8');
+    if (/["']use client["']/.test(text)) return true;
+    const own = createRequire(file);
+    return depth < 2 && text.length < 4000 && [...text.matchAll(/(?:require\(|from\s*)["']([^"']+)["']/g)].some(([, next]) => (next.startsWith('.') || next.startsWith(`${name}/`)) && saysClient(own, next, depth + 1));
+  } catch { return false; }
+}
 /** Why a package's component can't become an island, or undefined. `gate` when it wraps server content. */
 function packageRefusal(project, name, gate) {
   if (GATE.test(name)) return 'decides who may see a page. Use `export const access` in the page or its layout instead';
@@ -95,7 +101,7 @@ function packageRefusal(project, name, gate) {
   const manifest = JSON.parse(readFileSync(join(project.root, 'node_modules', ...parts.slice(0, name.startsWith('@') ? 2 : 1), 'package.json'), 'utf8'));
   if (JSON.stringify(manifest.exports ?? {}).includes('"react-server"')) return 'has its own server version, which an island would skip. Replace it, or wrap it in a "use client" component if it\'s safe in the browser';
   if (!gate) return undefined;
-  try { if (/["']use client["']/.test(readFileSync(createRequire(join(project.root, 'package.json')).resolve(name), 'utf8'))) return undefined; } catch { /* no entry to read */ }
+  if (saysClient(createRequire(join(project.root, 'package.json')), name)) return undefined;
   return 'may decide on the server whether its children are shown. Wrap it in a "use client" component if it doesn\'t';
 }
 export const reactPackage = (project, name) => {
@@ -152,30 +158,46 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   for (const item of module.imports) if (dropped.has(item.node) && !item.typeOnly) checks(item.target);
   walk(program, (node) => { if (node.type === 'BlockStatement' && node.directives?.some((item) => item.value.value === 'use server')) block(node, 'this function is a server action. Move it into a mutation() in sp/server.ts, with an access rule, and use it as the form\'s action'); });
 
-  for (const item of module.imports) {
+  // An import nothing runs is a type, whether or not it says so.
+  const live = new Set();
+  for (const statement of program.body) if (statement.type !== 'ImportDeclaration' && !dropped.has(statement)) for (const name of values(statement)) live.add(name);
+  for (const item of traced(module)) {
     const { node, source: spec, target } = item;
+    if (node?.type === 'ImportDeclaration' && !target && !FRAMEWORK.test(spec) && spec !== 'react' && node.specifiers.length && !node.specifiers.some((part) => live.has(part.local.name))) item.typeOnly = true;
+    if (node && !target && /\.css$/.test(spec) && !dropped.has(node)) {
+      // The compiler reads a package's `exports`. Bundlers also find the file itself.
+      const path = join(project.root, 'node_modules', spec);
+      const css = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+      if (css !== undefined && !/url\((?!\s*["']?\s*(data:|https?:|#))|@import/.test(css)) {
+        const spot = claim(plan, `sp/components/packages/${spec}`, `package ${spec}`);
+        plan.files.set(spot, css);
+        edits.replace(node.source.start, node.source.end, JSON.stringify(withDot(posix.relative(posix.dirname(out), spot))));
+        continue;
+      }
+    }
     if (!node || dropped.has(node)) { if (item.dynamic) block(item.dynamic, 'PHP can\'t load a module at runtime. Import it at the top of the file'); continue; }
     const src = node.source;
     const specifiers = node.specifiers ?? [];
     if (target && isStyle(target)) {
-      const place = styleFile(plan, target);
-      const path = JSON.stringify(withDot(posix.relative(posix.dirname(out), place)));
-      if (specifiers.length && !/\.module\.css$/.test(target)) edits.replace(node.start, node.end, `import ${path};`);
+      const spot = styleFile(plan, target);
+      const path = JSON.stringify(withDot(posix.relative(posix.dirname(out), spot)));
+      if (specifiers.length && !/\.module\.(css|scss|sass)$/.test(target)) edits.replace(node.start, node.end, `import ${path};`);
       else edits.replace(src.start, src.end, path);
       continue;
     }
     if (target && !isScript(target)) {
-      const place = asset(plan, target);
-      edits.replace(src.start, src.end, JSON.stringify(withDot(posix.relative(posix.dirname(out), place)) + (/\?raw$/.test(spec) ? '?raw' : '')));
+      const spot = asset(plan, target);
+      edits.replace(src.start, src.end, JSON.stringify(withDot(posix.relative(posix.dirname(out), spot)) + (/\?raw$/.test(spec) ? '?raw' : '')));
       continue;
     }
-    const interactive = target ? project.module(target).client || (plan.isomorphic && browserOnly(project, target)) || plan.forced.has(target) : !item.typeOnly && !FRAMEWORK.test(spec) && spec !== 'react' && specifiers.length > 0 && reactPackage(project, spec);
+    // A file without markup calls packages. It never draws their components.
+    const interactive = target ? project.module(target).client || (plan.isomorphic && browserOnly(project, target)) || plan.forced.has(target) : !item.typeOnly && !FRAMEWORK.test(spec) && spec !== 'react' && specifiers.length > 0 && module.jsx && reactPackage(project, spec);
     if (interactive && !item.typeOnly) {
       if (node.type !== 'ImportDeclaration') { block(node, 'a server module can\'t re-export browser components. Import them where they are used'); continue; }
       const kept = [];
       for (const specifier of specifiers) {
         const name = specifier.type === 'ImportDefaultSpecifier' ? 'default' : specifier.type === 'ImportSpecifier' ? specifier.imported.name ?? specifier.imported.value : null;
-        if (specifier.importKind === 'type') continue;
+        if (specifier.importKind === 'type' || !live.has(specifier.local.name)) continue;
         if (!name) { block(node, `import each browser component by name instead of "* as ${specifier.local.name}"`); continue; }
         if (/^[A-Z]/.test(specifier.local.name)) islands.set(specifier.local.name, { target: target ?? spec, name });
         else kept.push([specifier, name]);
@@ -186,12 +208,33 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     }
     if (target) { edits.replace(src.start, src.end, JSON.stringify(importLocal(target))); continue; }
     if (spec === 'react') { reactImport(node, specifiers); continue; }
+    if (spec === 'next/script' || GOOGLE[spec]) {
+      for (const specifier of specifiers) {
+        const name = specifier.type === 'ImportDefaultSpecifier' ? 'Script' : specifier.imported.name;
+        if (spec !== 'next/script' && !GOOGLE[spec][name]) { block(node, `${name} from ${spec} has no automatic SpacePress equivalent`); continue; }
+        islands.set(specifier.local.name, { target: spec === 'next/script' ? PAGES_SHIM : GOOGLE_SHIM, name });
+      }
+      plan.shim = true;
+      if (spec === 'next/script') plan.pagesShim = true; else plan.googleShim = true;
+      edits.replace(node.start, node.end, () => islandImports(node));
+      continue;
+    }
     if (!FRAMEWORK.test(spec)) continue;
     frameworkImport(node, spec, specifiers, item.typeOnly);
   }
+  /** An index file that only passes browser components on is skipped: each import names the real file. */
+  function traced({ imports }) {
+    return imports.flatMap((item) => {
+      if (item.node?.type !== 'ImportDeclaration' || item.typeOnly || !item.target || !isScript(item.target)) return [item];
+      const found = item.node.specifiers.map((specifier) => ({ specifier, at: origin(project, item.target, specifier.type === 'ImportDefaultSpecifier' ? 'default' : specifier.imported?.name) }));
+      if (!found.some(({ at }) => at.file !== item.target && project.module(at.file).client)) return [item];
+      if (found.some(({ at }) => at.file === item.target || !project.module(at.file).client)) return [item];
+      return found.map(({ specifier, at }) => ({ ...item, target: at.file, node: { ...item.node, specifiers: [at.name === 'default' ? { type: 'ImportDefaultSpecifier', local: specifier.local } : { type: 'ImportSpecifier', local: specifier.local, imported: { name: at.name } }] } }));
+    });
+  }
   const imported = new Set();
   function islandImports(node) {
-    return (node.specifiers ?? []).filter((specifier) => islands.has(specifier.local.name)).map((specifier) => {
+    return (node.specifiers ?? []).filter((specifier) => islands.has(specifier.local.name) && islands.get(specifier.local.name).used !== false).map((specifier) => {
       const { target, name } = islands.get(specifier.local.name);
       const made = island(plan, target, name);
       if (imported.has(made.id)) return '';
@@ -203,7 +246,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   function reactImport(node, specifiers) {
     for (const specifier of specifiers) {
       const name = specifier.type === 'ImportSpecifier' ? specifier.imported.name : '*';
-      if (TYPES.has(name)) types.add(name === 'ReactNode' ? 'ReactNode' : name);
+      if (name === 'PropsWithChildren') withChildren();
+      else if (TYPES.has(name)) types.add(name);
       else if (name === '*') names.React = specifier.local.name;
       else if (['Suspense', 'Fragment', 'StrictMode', 'ViewTransition', 'cache'].includes(name)) names[name] = specifier.local.name;
       else blockHere(node, `${name} from React has no server equivalent. Move the code that uses it to a "use client" component`);
@@ -211,6 +255,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     edits.remove(node);
   }
 
+  /** SpacePress has no PropsWithChildren of its own. */
+  function withChildren() { types.add('ReactNode'); if (!head.includes(WITH_CHILDREN)) head.push(WITH_CHILDREN); }
   function frameworkImport(node, spec, specifiers, typeOnly) {
     edits.remove(node);
     if (typeOnly || spec === 'next' || spec === 'server-only') return;
@@ -220,6 +266,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       const local = specifier.local.name;
       const known = { 'next/link:default': 'NextLink', 'next/image:default': 'NextImage', '@tanstack/react-router:Link': 'RouterLink', '@tanstack/react-router:Outlet': 'Outlet', 'next/server:NextResponse': 'NextResponse', 'next/server:NextRequest': 'NextRequest', 'next/dynamic:default': 'dynamic' }[`${spec}:${name}`];
       if (specifier.importKind === 'type') continue;
+      if (`${spec}:${name}` === 'next/image:ImageProps') { head.push(IMAGE_PROPS); continue; }
       if (known) names[known] = local;
       else if (['next/navigation:notFound', 'next/navigation:redirect', 'next/navigation:permanentRedirect', '@tanstack/react-router:notFound', '@tanstack/react-router:redirect'].includes(`${spec}:${name}`)) names[name] = local;
       else if (/^next\/font\/(google|local)$/.test(spec) || /^geist\/font/.test(spec)) (names.fonts ??= new Map()).set(local, spec.startsWith('geist') ? { geist: local } : { family: name === 'default' ? null : name.replaceAll('_', ' ') });
@@ -263,9 +310,22 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     return values;
   }
 
+  /** Whether this use shows data from the request, in props the compiler can type. */
+  function plain(element) {
+    const { attributes } = element.openingElement;
+    if (element.children.some((child) => child.type !== 'JSXText' || child.value.trim())) return false;
+    return attributes.every((item) => item.type === 'JSXAttribute' && !notJson(item.value ?? item)) && attributes.some((item) => item.name.name !== 'key' && item.value && literal(item.value) === undefined);
+  }
   function renderIsland(element, { target, name }) {
+    const compiled = project.has(target) && plain(element) && native(plan, target, name, styleFile);
+    if (compiled) {
+      renameTag(element, compiled.id);
+      (plan.renders.get(out) ?? plan.renders.set(out, new Set()).get(out)).add(target);
+      if (!imported.has(compiled.id)) { imported.add(compiled.id); head.push(`import { ${compiled.id} } from ${JSON.stringify(relativeImport(out, compiled.file))};`); }
+      return compiled.id;
+    }
     const made = island(plan, target, name);
-    if (!project.has(target)) {
+    if (!project.has(target) && !target.startsWith('src/spacepress/')) {
       const why = packageRefusal(project, target, element.children.some((child) => child.type !== 'JSXText' || child.value.trim()));
       if (why) block(element, `<${tagName(element)}> from ${target} ${why}`);
     }
@@ -275,7 +335,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     let keyText = '';
     const parts = [];
     for (const item of attributes) {
-      if (item.type === 'JSXSpreadAttribute') { fixed = false; parts.push(`...${edits.render(item.argument.start, item.argument.end)}`); continue; }
+      if (item.type === 'JSXSpreadAttribute') { fixed = false; parts.push(() => `...${edits.render(item.argument.start, item.argument.end)}`); continue; }
       const attr = item.name.name;
       if (attr === 'key') { keyText = ` ${edits.render(item.start, item.end)}`; continue; }
       const expression = unwrap(item.value?.expression);
@@ -283,13 +343,15 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       if (lost) blockHere(item, `<${tagName(element)}> gets ${lost} as \`${attr}\`. An island's props are JSON: build it inside the browser component`);
       const now = item.value ? literal(item.value) : true;
       if (now === undefined) fixed = false; else statics[attr] = now;
-      parts.push(`${JSON.stringify(attr)}: ${value(item.value)}`);
+      parts.push(() => `${JSON.stringify(attr)}: ${value(item.value)}`);
     }
     const kids = element.children.some((child) => child.type !== 'JSXText' || child.value.trim());
     if (kids && element.children.some((child) => isFunction(unwrap(child.expression)))) blockHere(element, `<${tagName(element)}> takes a function as its children. Build it inside the browser component`);
-    const json = fixed ? `{${source(JSON.stringify(statics))}}` : `{JSON.stringify({ ${parts.join(', ')} })}`;
+    // Written last, so changes inside each prop are in it.
+    const json = () => fixed ? `{${source(JSON.stringify(statics))}}` : `{JSON.stringify({ ${parts.map((part) => part()).join(', ')} })}`;
     if (!fixed) plan.unrendered.add(made.id);
-    edits.replace(element.start, element.end, () => `<${made.id}${keyText} json=${json}${kids ? `>${element.children.map((child) => edits.render(child.start, child.end)).join('')}</${made.id}>` : ' />'}`);
+    edits.replace(element.start, element.end, () => `<${made.id}${keyText} json=${json()}${kids ? `>${element.children.map((child) => edits.render(child.start, child.end)).join('')}</${made.id}>` : ' />'}`);
+    return made.id;
   }
 
   function link(element, router) {
@@ -352,9 +414,37 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     }
   }
 
+  // `const KEY = process.env.KEY` at the top of a file: PHP reads the environment per request.
+  const settings = new Map();
+  for (const statement of program.body) {
+    if (dropped.has(statement) || statement.type !== 'VariableDeclaration' || statement.kind !== 'const' || statement.declarations.length !== 1) continue;
+    const [{ id, init }] = statement.declarations;
+    if (id.type !== 'Identifier' || !init || !/^process\.env\.\w+(\s*(\|\||\?\?)\s*("[^"]*"|'[^']*'))?$/.test(text.slice(unwrap(init).start, unwrap(init).end))) continue;
+    settings.set(id.name, unwrap(init));
+    edits.remove(statement);
+    dropped.add(statement);
+  }
+  // A component whose every use compiles to PHP needs no React import.
+  for (const [local, item] of islands) {
+    const uses = [];
+    walk(program, (node) => { if (node.type === 'JSXElement' && tagName(node) === local) uses.push(node); });
+    if (uses.length && project.has(item.target) && uses.every(plain) && native(plan, item.target, item.name, styleFile)) item.used = false;
+  }
   walk(program, (node, ancestors) => {
     const [parent] = ancestors;
     if (dropped.has(node)) return false;
+    if (node.type === 'Identifier' && settings.has(node.name) && !(parent?.type === 'MemberExpression' && parent.property === node) && !(parent?.type === 'ObjectProperty' && parent.key === node)) {
+      const init = settings.get(node.name);
+      const code = text.slice(init.start, init.end).replace(/process\.env\.NEXT_PUBLIC_(\w+)/, (_, name) => { plan.env.add(`NEXT_PUBLIC_${name} → PUBLIC_${name}`); return `process.env.PUBLIC_${name}`; });
+      edits.replace(node.start, node.end, `(${code})`);
+      return;
+    }
+    // `new Array(8).fill(item)`: the compiler builds lists with Array.from.
+    if (node.type === 'CallExpression' && node.callee.property?.name === 'fill' && node.arguments.length === 1 && /^(New|Call)Expression$/.test(node.callee.object?.type ?? '') && node.callee.object.callee.name === 'Array' && node.callee.object.arguments.length === 1) {
+      const [length] = node.callee.object.arguments;
+      edits.replace(node.start, node.end, () => `Array.from({ length: ${edits.render(length.start, length.end)} }, () => (${edits.render(node.arguments[0].start, node.arguments[0].end)}))`);
+      return;
+    }
     if (node.type === 'JSXElement') {
       const tag = tagName(node);
       const element = node.openingElement;
@@ -365,6 +455,19 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
         if (node.closingElement) edits.replace(node.closingElement.start, node.closingElement.end, '</>');
         return;
       }
+      if (tag === 'style' && node.children.length) {
+        const css = node.children.map((child) => child.type === 'JSXText' ? child.value : child.type === 'JSXExpressionContainer' ? known(child.expression) : undefined);
+        if (css.every((part) => typeof part === 'string') && !element.attributes.some((item) => !['type', 'jsx', 'global'].includes(item.name?.name))) {
+          const spot = claim(plan, out.replace(/\.tsx?$/, '.css'), `style ${file} ${node.start}`);
+          const scoped = attribute(node, 'jsx') && !attribute(node, 'global');
+          if (scoped) block(node, '<style jsx> in a server component needs "use client". Move the rules to a CSS module');
+          plan.files.set(spot, `${css.join('').trim()}\n`);
+          head.push(`import ${JSON.stringify(withDot(posix.relative(posix.dirname(out), spot)))};`);
+          edits.replace(node.start, node.end, parent?.type === 'JSXElement' || parent?.type === 'JSXFragment' ? '' : 'null');
+          return false;
+        }
+      }
+      if (tag === 'script' && attribute(node, 'src') && !attribute(node, 'type')) { plan.shim = plan.pagesShim = true; const made = renderIsland(node, { target: PAGES_SHIM, name: 'Script' }); if (!imported.has(made)) { imported.add(made); head.push(`import { ${made} } from ${JSON.stringify(relativeImport(out, plan.islands.get(`${PAGES_SHIM}#Script#false`).file))};`); } return; }
       if (tag === names.NextLink) link(node, false);
       else if (tag === names.RouterLink) link(node, true);
       else if (tag === names.NextImage) image(node);
@@ -384,7 +487,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     } else if (node.type === 'Identifier' && islands.has(node.name) && !/^(Import|JSX)/.test(parent?.type ?? '') && !(parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) && !(parent?.type === 'ObjectProperty' && parent.key === node && !parent.shorthand)) {
       blockHere(node, `${node.name} runs in the browser, so server code can only render it as <${node.name} />`);
     } else if (node.type === 'TSQualifiedName' && node.left.name === names.React) {
-      if (TYPES.has(node.right.name)) { types.add(node.right.name); edits.replace(node.start, node.end, node.right.name); }
+      if (TYPES.has(node.right.name)) { if (node.right.name === 'PropsWithChildren') withChildren(); else types.add(node.right.name); edits.replace(node.start, node.end, node.right.name); }
     } else if (node.type === 'MemberExpression' && !node.computed && /^(process\.env\.NEXT_PUBLIC_|import\.meta\.env\.VITE_)\w+$/.test(text.slice(node.start, node.end))) {
       const name = node.property.name;
       const to = name.replace(/^(NEXT_PUBLIC|VITE)_/, 'PUBLIC_');
@@ -448,27 +551,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   }
 
   function font(node) {
-    const spec = names.fonts.get(node.init.callee.name);
-    const options = known(node.init.arguments[0]) ?? (node.init.arguments.length ? undefined : {});
-    if (!options) { block(node, 'font options must be fixed values'); return; }
-    const local = node.id.name;
-    const id = slug(local);
-    const family = spec.family ?? pascal(local);
-    if (spec.family) {
-      const list = [options.weight ?? 'variable'].flat();
-      const weights = list.includes('variable') ? [400, 500, 600, 700] : list.map(Number);
-      for (const style of [options.style ?? 'normal'].flat()) plan.fonts.set(`${family}:${style}`, { family, weights, ...(style === 'italic' ? { style } : {}) });
-    } else for (const [index, item] of [options.src].flat().entries()) {
-      const path = posix.normalize(posix.join(posix.dirname(file), typeof item === 'string' ? item : item.path));
-      const place = claim(plan, `sp/fonts/${posix.basename(path)}`, path);
-      if (!existsSync(join(project.root, path))) { block(node, `font file ${path} doesn't exist`); return; }
-      plan.copies.set(place, path);
-      plan.fonts.set(`${family}:${index}`, { family, src: `./${place}`, weight: String(item.weight ?? options.weight ?? '100 900'), ...((item.style ?? options.style) === 'italic' ? { style: 'italic' } : {}) });
-    }
-    const stack = `"${family}", ${[options.fallback ?? 'sans-serif'].flat().join(', ')}`;
-    plan.fontCss.add(`.font-${id} { font-family: ${stack}; }`);
-    if (options.variable) plan.fontCss.add(`.font-${id}-variable { ${options.variable}: ${stack}; }`);
-    edits.replace(node.init.start, node.init.end, source(fontClasses(local, Boolean(options.variable))));
+    const classes = bundleFont(plan, file, node, names.fonts.get(node.init.callee.name), known, block);
+    if (classes) edits.replace(node.init.start, node.init.end, source(classes));
   }
 
   api.lateTail = api.tail && typeof api.tail === 'function' ? api.tail() : '';

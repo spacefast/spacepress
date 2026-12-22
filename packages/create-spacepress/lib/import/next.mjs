@@ -3,26 +3,33 @@ import { posix } from 'node:path';
 import { Code, effects, evaluate, isFunction, keyOf, parseModule, shake, source, unwrap, walk } from './ast.mjs';
 import { browserModule } from './client.mjs';
 import { layoutGuard } from './guard.mjs';
-import { hostRules } from './hosting.mjs';
-import { claimRoute, island, serverModule } from './server.mjs';
+import { hostRules, nextConfig } from './hosting.mjs';
+import { planPages } from './pages.mjs';
+import { claimRoute } from './claim.mjs';
+import { island, serverModule } from './server.mjs';
 import { relativeImport } from './project.mjs';
 import { nextMetadata, paramsType, requestBody, rootLayout, stripDocument, tanstackMetadata } from './route.mjs';
 
 const SETTINGS = new Set(['dynamic', 'dynamicParams', 'revalidate', 'fetchCache', 'runtime', 'preferredRegion', 'maxDuration', 'generateStaticParams', 'experimental_ppr', 'unstable_instant']);
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
-const HARMLESS = new Set(['reactStrictMode', 'images', 'typescript', 'eslint', 'turbopack', 'experimental', 'poweredByHeader', 'compress', 'productionBrowserSourceMaps', 'reactCompiler', 'cacheComponents', 'outputFileTracingRoot', 'transpilePackages', 'devIndicators', 'logging', 'output', 'allowedDevOrigins', 'pageExtensions', 'typedRoutes', 'distDir']);
 
 export const isNext = (project) => Boolean(project.dependency('next'));
 
 export function planNext(plan) {
   const { project } = plan;
   const appDir = ['app', 'src/app'].find((dir) => project.files.some((file) => file.startsWith(`${dir}/`) && /\/(page|route|layout)\.\w+$/.test(file)));
-  const pages = project.files.filter((file) => /^(src\/)?pages\/.+\.[jt]sx?$/.test(file));
-  if (pages.length) plan.block(pages[0], `this app has ${pages.length} Pages Router file${pages.length === 1 ? '' : 's'}. Move them to app/ first, then import again`);
-  if (!appDir) { if (!pages.length) plan.block('app', 'found no app/ folder with pages'); return; }
+  const all = project.files.filter((file) => /^(src\/)?pages\/.+\.([jt]sx?|mdx?)$/.test(file));
+  const pages = all.filter((file) => file.startsWith(all.some((name) => name.startsWith('pages/')) ? 'pages/' : 'src/pages/'));
+  if (!appDir && !pages.length) { plan.block('app', 'found no app/ or pages/ folder with pages'); return; }
+  // The layout in app/ never wrapped pages/. A route group keeps it that way.
+  const group = appDir && pages.length ? '(app)' : '';
+  const source = project.files.find((file) => /^(tsconfig|jsconfig)\.json$/.test(file));
+  plan.jsxSource = source && project.json(source).compilerOptions?.jsxImportSource;
   hostRules(plan);
   for (const file of project.files) if (/^(src\/)?(middleware|proxy|instrumentation)(\.\w+)*\.[cm]?[jt]sx?$/.test(file) && !/\.(test|spec)\./.test(file)) plan.block(file, /instrumentation/.test(file) ? 'this startup code has no SpacePress equivalent. Remove it if the site works without it' : 'this file runs before every request and may protect pages. Replace it with `export const access` in the layouts it guards, then delete it');
-  config(plan);
+  const rules = nextConfig(plan);
+  if (pages.length) planPages(plan, pages, markdown);
+  if (!appDir) { forward(plan, rules); finish(plan); return; }
 
   const routes = [];
   for (const file of project.files.filter((name) => name.startsWith(`${appDir}/`))) {
@@ -39,7 +46,7 @@ export function planNext(plan) {
   for (const item of routes) if (item.name === 'page') plan.routes.push({ path: path(item.route), file: item.file });
   for (const { file, route, name, ext } of routes) {
     plan.current = file;
-    const out = posix.join('sp/app', route);
+    const out = posix.join('sp/app', group, route);
     if (/^(jpe?g|png|svg|ico|gif)$/.test(ext)) {
       if (name === 'favicon' || (name === 'icon' && !route)) plan.copies.set(`sp/app/${name}.${ext}`, file);
       else if (name === 'opengraph-image' && !route) plan.copies.set(`opengraph-image.${ext}`, file);
@@ -57,28 +64,31 @@ export function planNext(plan) {
   }
   plan.current = undefined;
   if (plan.routes.length && !plan.files.has('sp/app/layout.tsx')) plan.block(appDir, 'found no root layout');
-  for (const file of ['next-env.d.ts', ...project.files.filter((name) => /^(next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file);
+  forward(plan, rules);
+  finish(plan);
 }
-
-function config(plan) {
-  const file = plan.project.files.find((name) => /^next\.config\.\w+$/.test(name));
-  if (!file) return;
-  const { program } = plan.project.module(file);
-  const scope = plan.project.scope(file);
-  const exported = (item) => item.expression?.type === 'AssignmentExpression' && item.expression.left.property?.name === 'exports';
-  for (const statement of effects(program)) if (!exported(statement)) { plan.block(file, 'this config changes itself with code. Write it as one object, so its rules can be read'); return; }
-  let node = program.body.find((item) => item.type === 'ExportDefaultDeclaration')?.declaration
-    ?? program.body.find(exported)?.expression.right;
-  node = unwrap(node);
-  if (node?.type === 'Identifier') node = unwrap(scope(node.name)?.node);
-  if (node?.type !== 'ObjectExpression') { plan.block(file, 'this config is built by a function or a plugin. Remove the wrapper, or check that the site works without it'); return; }
-  for (const item of node.properties) {
-    const key = keyOf(item);
-    const value = key === 'pageExtensions' ? evaluate(item.value, scope) : undefined;
-    if (key === 'pageExtensions' && !(Array.isArray(value) && value.every((name) => /^([jt]sx?|mdx?)$/.test(name)))) plan.block(file, 'pageExtensions renames route files. Use the plain names, such as page.tsx, then remove it');
-    if (!HARMLESS.has(key)) plan.block(file, `next.config \`${key ?? 'spread'}\` changes how requests are answered and has no automatic equivalent. Move it into a page, a route.ts or your host's rules, then remove it`);
+/** Fixed redirects and rewrites, each as a page of its own. */
+function forward(plan, { redirects, rewrites }) {
+  const at = (path) => `sp/app${path === '/' ? '' : path.replace(/\/$/, '')}/page.tsx`;
+  for (const { source: from, destination, permanent, statusCode } of redirects) {
+    // Redirects run before pages, so this one hid whatever page is there.
+    const file = at(from);
+    if (plan.files.has(file)) plan.note(file, `the redirect in next.config hid this page, and still replaces it`);
+    plan.files.set(file, `import { redirect } from "spacepress/app";\n\nexport default function Page() {\n  redirect(${JSON.stringify(destination)}, ${statusCode ?? (permanent ? 308 : 307)});\n}\n`);
+    if (!plan.routes.some((route) => route.path === from)) plan.routes.push({ path: from, file });
+  }
+  for (const { source: from, destination } of rewrites) {
+    const file = at(from);
+    // A page with this address wins over a rewrite.
+    if (plan.files.has(file)) continue;
+    const target = plan.files.get(at(destination));
+    if (!target) { plan.block('next.config', `the rewrite from ${from} shows ${destination}, which isn't one of this app's fixed pages`); continue; }
+    const move = (text) => text.replace(/(from |import )(["'])(\.[^"']+)\2/g, (_all, start, quote, path) => { const next = posix.relative(posix.dirname(file), posix.join(posix.dirname(at(destination)), path)); return `${start}${quote}${next.startsWith('.') ? next : `./${next}`}${quote}`; });
+    plan.files.set(file, move(target));
+    plan.routes.push({ path: from, file });
   }
 }
+function finish(plan) { for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^(next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
 
 /** The default export as a named function, whatever form it was written in. */
 function component(api) {
@@ -289,7 +299,8 @@ function layout(plan, file, route, out) {
     settle(api, found.node, `{ children: ReactNode; params: ${paramsType(route)} }`);
     if (found.node.returnType) edits.replace(found.node.returnType.start, found.node.returnType.end, '');
     const root = stripDocument(plan, api, file);
-    if (!route) rootLayout(plan, api);
+    if (out === 'sp/app') rootLayout(plan, api);
+    else if (!route) { if (plan.bodyClasses.length) plan.note(file, 'its <body> classes now apply to the pages from pages/ too'); }
     else if (root) plan.block(file, 'this app has more than one <html> layout. SpacePress prints one document: merge them');
     if (api.headValues) headTags(plan, api, file);
     tail = api.tail ?? '';

@@ -399,11 +399,11 @@ impl Stmt {
     /// before its body. Nothing inside a nested function, whose [`Stmt::Func`] has no children.
     pub fn children(&self) -> Vec<StmtChild<'_>> {
         use StmtChild::{Body, Expr as E};
-        let with_defaults = |pat: &'_ Pat| {
+        fn with_defaults(pat: &Pat) -> Vec<StmtChild<'_>> {
             let mut defaults = Vec::new();
             pat.defaults(&mut defaults);
-            defaults.into_iter().map(E).collect::<Vec<_>>()
-        };
+            defaults.into_iter().map(E).collect()
+        }
         match self {
             Stmt::Decl { pat, init, .. } => {
                 let mut out = with_defaults(pat);

@@ -534,7 +534,7 @@ final class App {
 		}
 		if ( isset( $query['status'] ) ) {
 			$status        = array( 'status' => self::query_string( $query['status'], '/status' ) );
-			$opts['where'] = isset( $opts['where'] ) ? array( 'AND' => array( $opts['where'], $status ) ) : $status;
+			$opts['where'] = self::and_filter( $opts['where'] ?? null, $status );
 		}
 		if ( isset( $query['orderBy'] ) ) {
 			$opts['orderBy'] = array();
@@ -554,6 +554,24 @@ final class App {
 		}
 
 		return $opts + array_diff_key( $query, array_fill_keys( array( 'limit', 'where', 'status', 'orderBy', 'offset', 'with' ), true ) );
+	}
+
+	/**
+	 * $where with $filter added to its top-level `AND`, so an error in $where keeps the pointer it has
+	 * on its own. A $where that isn't a valid filter is returned as it is, for the query to refuse.
+	 */
+	private static function and_filter( mixed $where, array $filter ): mixed {
+		$fields = Seam::container( $where ) ?? array();
+		if ( ! Seam::isObject( $fields ) ) {
+			return $where;
+		}
+		$and = array_key_exists( 'AND', $fields ) ? Seam::container( $fields['AND'] ) : array();
+		if ( ! is_array( $and ) || ! array_is_list( $and ) ) {
+			return $where;
+		}
+		$fields['AND'] = array( ...$and, $filter );
+
+		return $fields;
 	}
 
 	private static function item_options( array $query ): array {

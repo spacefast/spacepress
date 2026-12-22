@@ -714,8 +714,8 @@ final class Facade {
 			}
 			if ( isset( $query['status'] ) ) {
 				// `status` is shorthand for a filter on `status`, ANDed with `where`.
-				$where           = Js::decodeJson( (string) $params['where'] );
-				$params['where'] = (string) Js::jsonStringify( array( 'AND' => array( $where, array( 'status' => (string) $query['status'] ) ) ) );
+				$filter          = \SpacePress\App::listOptions( array_intersect_key( $query, array_flip( array( 'where', 'status' ) ) ) );
+				$params['where'] = (string) Js::jsonStringify( $filter['where'] );
 			}
 		} else {
 			// A WordPress kind: core's own filters (`search`, `post`, `parent`, `status`, ...), as core

@@ -638,6 +638,37 @@ $wire = json_decode(
 	true
 );
 eq( 'anonymous HTTP cannot read a native password-protected record', array( $wire['status'] ?? null, $wire['code'] ?? null ), array( 404, 'not_found' ) );
+// `?status=` only adds a condition: the answer to `where` stays the one it has alone.
+$listed = static function ( array $query ) use ( $wp ): array {
+	$r    = wpHttp( $wp->url() . '/wp-json/spacepress/v1/posts?' . http_build_query( $query, '', '&', PHP_QUERY_RFC3986 ) );
+	$json = json_decode( $r['body'], true );
+
+	return array( $r['status'], $r['status'] < 300 ? array_column( $json['data'], 'title' ) : $json );
+};
+foreach ( array(
+	'{bad'                              => '/where',
+	''                                  => '/where',
+	'[]'                                => null,
+	'[{"title":"x"}]'                   => '/where',
+	'1'                                 => '/where',
+	'false'                             => '/where',
+	'"x"'                               => '/where',
+	'null'                              => null,
+	'{}'                                => null,
+	'{"nope":1}'                        => '/where/nope',
+	'{"nope":1,"AND":[{"other":1}]}'    => '/where/nope',
+	'{"AND":[{"title":"x"},{"nope":1}]}' => '/where/AND/1/nope',
+	'{"AND":{"title":"x"}}'             => '/where/AND',
+	'{"AND":null}'                      => '/where/AND',
+) as $where => $pointer ) {
+	$where = (string) $where;
+	$alone = $listed( array( 'where' => $where ) );
+	eq( "where=$where is answered as expected", array( $alone[0], $alone[1]['code'] ?? null, $alone[1]['pointer'] ?? null ), null === $pointer ? array( 200, null, null ) : array( 400, 'invalid_query', $pointer ) );
+	eq( "where=$where is answered the same with status", $listed( array( 'where' => $where, 'status' => 'published' ) ), $alone );
+}
+$one = array( 'where' => (string) json_encode( array( 'AND' => array( array( 'id' => $pub['id'] ) ) ) ) );
+eq( 'status narrows a where that has its own AND', array( $listed( $one + array( 'status' => 'published' ) ), $listed( $one + array( 'status' => 'draft' ) ) ), array( array( 200, array( 'Published one' ) ), array( 200, array() ) ) );
+eq( 'an unknown status is still refused', $listed( array( 'status' => 'nope' ) )[0], 400 );
 $db->delete( 'comments', array( 'id' => $linked['id'] ) );
 $db->delete( 'posts', array( 'id' => array( 'in' => array( $protected['id'], $public['id'] ) ) ) );
 

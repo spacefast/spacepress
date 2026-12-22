@@ -5,9 +5,10 @@ declare(strict_types=1);
 namespace SpacePress;
 
 /*
- * CHANGED vs design §3.2 (additive only; every §3.2 signature is unchanged):
- *  - Dialect gains a 6th constructor parameter `ciCollation` (default 'utf8mb4_0900_ai_ci') and the
- *    factories Dialect::mysql($ciCollation) / Dialect::mysqlOnSqlite(). §3.5 says Dialect carries the
+ * CHANGED vs design §3.2:
+ *  - Dialect has no `windowFunctions` (every supported database has them), takes a `ciCollation`
+ *    (default 'utf8mb4_0900_ai_ci'), and is built only by its factories
+ *    Dialect::mysql($ciCollation) / Dialect::mysqlOnSqlite(). §3.5 says Dialect carries the
  *    case-insensitive collation chosen from $wpdb->db_version(); §3.2 had no field for it.
  *  - `likeFn` is a sprintf template applied as sprintf($likeFn, <expr>, <ci arg>): MySQL gets the
  *    collation name ('utf8mb4_bin' for like, ciCollation for ilike), the SQLite translator BINARY or

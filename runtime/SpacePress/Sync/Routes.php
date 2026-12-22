@@ -56,8 +56,6 @@ final class Routes {
 		};
 	}
 
-	// ================================================================ read
-
 	private static function page( string $collection, array $spec, array $query, Viewer $viewer ): array {
 		$after = self::int_param( $query, 'after', 0, PHP_INT_MAX ) ?? 0;
 		$first = self::int_param( $query, 'first', 1, self::PAGE ) ?? self::PAGE;
@@ -229,8 +227,6 @@ final class Routes {
 		return ( $spec['seedOnly'] ?? false ) && isset( $spec['wp']['postType'] ) && ! isset( $spec['commerce'] )
 			&& ( $spec['columns']['updatedAt']['system'] ?? false );
 	}
-
-	// ================================================================ write
 
 	/** One instant for the whole apply: the create rule previews the same `now` defaults the write stores. */
 	private static function apply( string $collection, array $spec, array $in, mixed $decoded, ?Viewer $viewer ): array|Response {
@@ -432,8 +428,6 @@ final class Routes {
 		);
 	}
 
-	// ================================================================ pure helpers
-
 	/** One item or `{ records: [...] }` (≤ 100), answered item by item. */
 	private static function batch( array $spec, array $in, Viewer $viewer, string $collection, callable $one ): array {
 		self::require_sync_read( $spec, $viewer, $collection );
@@ -498,8 +492,6 @@ final class Routes {
 	private static function merge( array $in, string $ptr ): array {
 		return Merge::bodies( self::text( $in, 'base', $ptr ), self::text( $in, 'ours', $ptr ), self::text( $in, 'theirs', $ptr ) );
 	}
-
-	// ================================================================ helpers
 
 	/**
 	 * Reading a collection as sync records (pull, conversions, the `current` record of a conflict) needs

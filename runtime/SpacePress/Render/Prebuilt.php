@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace SpacePress\Render;
 
 use SpacePress\HttpError;
-use SpacePress\Js;
 use SpacePress\Seam;
 use SpacePress\Viewer;
 use SpacePress\Wp\AppRouter;
@@ -321,8 +320,6 @@ final class Prebuilt {
 		return hash_final( $hash );
 	}
 
-	// ------------------------------------------------------------------ the prerender request
-
 	/**
 	 * The header value that proves a request comes from this site's own prebuild or `spacepress export`:
 	 * `<expiry>.<HMAC of path and expiry>`, valid for TOKEN_TTL.
@@ -376,8 +373,6 @@ final class Prebuilt {
 			}
 		}
 	}
-
-	// ------------------------------------------------------------------ what to build
 
 	/**
 	 * Every URL to prebuild, as root-relative paths below the home URL, with the route that serves it;

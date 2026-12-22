@@ -711,6 +711,8 @@ $identityDb->run( "DELETE FROM {$identityDb->prefix}limits" );
 	}
 	eq( 'once readable, the account is back', $get( $ask, array( $login ) )[1]['user'] ?? null, $editor );
 } )();
+$statusEditor = wpAppPassword( $wp->addUser( 'status-ed', 'editor' ), 'status-ed' );
+eq( '/wp/v2/users ignores sp_status', wpCoreList( $wp, $statusEditor, 'users', 'sp_status=draft' ), wpCoreList( $wp, $statusEditor, 'users' ) );
 
 require dirname( __DIR__ ) . '/identity/native-auth-storage.php';
 finish( 'auth_test' );

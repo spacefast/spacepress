@@ -910,6 +910,8 @@ eq( 'the discard ability ends the staged version', array( array_keys( (array) $r
 
 [$code, $out] = $site->cli( 'staged', 'stage', 'posts', (string) $pid, '{"title":"Staged from the CLI","memo":"cli memo"}' );
 eq( 'wp spacepress staged stage', array( $code, $out['data']['row']['title'] ?? null, $out['data']['row']['memo'] ?? null, array_key_exists( 'by', $out['data'] ) ? $out['data']['by'] : 'unset' ), array( 0, 'Staged from the CLI', 'cli memo', null ) );
+[$code, $out] = $site->cli( 'staged', 'stage', 'posts', (string) $pid, '{bad' );
+eq( 'wp spacepress staged stage refuses invalid JSON as the caller\'s error', array( $code, $out['error']['status'] ?? null, $out['error']['code'] ?? null ), array( 1, 400, 'invalid_json' ) );
 [, $out] = $site->cli( 'staged', 'list' );
 eq( 'wp spacepress staged list', array_map( static fn ( array $r ) => array( $r['kind'], $r['id'], $r['fields'] ), $out['data'] ), array( array( 'posts', $pid, array( 'title', 'memo' ) ) ) );
 eq( 'wp spacepress staged list <kind>', count( $site->cli( 'staged', 'list', 'authors' )[1]['data'] ), 0 );

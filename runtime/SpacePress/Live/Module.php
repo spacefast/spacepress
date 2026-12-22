@@ -113,17 +113,7 @@ final class Module {
 		$topic_revisions = $evaluated['revisions'];
 		$poll            = array_map( 'intval', array_intersect_key( (array) apply_filters( 'sp_live_poll', self::POLL ), self::POLL ) + self::POLL );
 
-		// Results are spliced in as the JSON their hash was taken of.
-		$parts = array_map(
-			static function ( array $r ): string {
-				$json = $r['json'] ?? null;
-				unset( $r['json'], $r['data'] );
-				$head = (string) json_encode( $r, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
-
-				return null === $json ? $head : substr( $head, 0, -1 ) . ',"data":' . $json . '}';
-			},
-			$results
-		);
+		$parts = self::result_parts( $results );
 
 		$headers = array( 'Content-Type' => 'application/json; charset=utf-8' ) + Facade::PRIVATE;
 		if ( array() !== $topic_revisions ) {
@@ -844,6 +834,25 @@ final class Module {
 					$db->setActor( $previous );
 				}
 			}
+		);
+	}
+
+	/**
+	 * Each result as JSON, its data spliced in as the JSON its hash was taken of.
+	 *
+	 * @param list<array<string, mixed>> $results
+	 * @return list<string>
+	 */
+	public static function result_parts( array $results ): array {
+		return array_map(
+			static function ( array $r ): string {
+				$json = $r['json'] ?? null;
+				unset( $r['json'], $r['data'] );
+				$head = (string) json_encode( $r, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+
+				return null === $json ? $head : substr( $head, 0, -1 ) . ',"data":' . $json . '}';
+			},
+			$results
 		);
 	}
 }

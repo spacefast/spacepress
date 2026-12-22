@@ -52,8 +52,6 @@ final class Module {
 		return self::$issuer;
 	}
 
-	// ================================================================ routes
-
 	/** @return array{int, mixed}|Response */
 	public static function route( string $method, array $segments, array $query, string $body, Viewer $viewer, array $files, array $form ): array|Response {
 		$path   = implode( '/', $segments );
@@ -125,8 +123,6 @@ final class Module {
 
 		return $tokens;
 	}
-
-	// ================================================================ guards
 
 	/** @return array<string, true> hidden columns of a collection */
 	public static function hidden( string $collection ): array {

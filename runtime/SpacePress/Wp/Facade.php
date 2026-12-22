@@ -655,6 +655,33 @@ final class Facade {
 		return $next < $total ? \SpacePress\Db::offsetCursor( $next ) : null;
 	}
 
+	/**
+	 * {@see list()} with `status`, shorthand for a filter on `status`, ANDed with `where`. The caller's
+	 * `where` goes in as the text it is: encoding it again could make an invalid filter a valid one.
+	 * An error in it keeps the pointer it has without `status`.
+	 */
+	private static function list_with_status( array $kind, array $query ): array {
+		$where = $query['where'] ?? '{}';
+		// Both are checked before they are joined, so $where is one whole JSON value.
+		\SpacePress\App::listOptions(
+			array(
+				'where'  => $where,
+				'status' => $query['status'],
+			)
+		);
+		$where          = 'null' === trim( $where ) ? '{}' : $where; // no filter, as without `status`
+		$query['where'] = '{"AND":[' . $where . ',' . Js::jsonStringify( array( 'status' => $query['status'] ) ) . ']}';
+		unset( $query['status'] );
+		try {
+			return self::list( $kind, $query );
+		} catch ( HttpError $e ) {
+			if ( ! preg_match( '#^/where/AND/0(?=/|$)#D', (string) $e->pointer ) ) {
+				throw $e;
+			}
+			throw new HttpError( $e->status, $e->errorCode, $e->getMessage(), '/where' . substr( $e->pointer, strlen( '/where/AND/0' ) ), $e ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Match HttpError::$errorCode.
+		}
+	}
+
 	/** A list: SpacePress's `where`/`orderBy`/`with`/`search`, `limit` and an opaque `cursor` (the next page). */
 	private static function list( array $kind, array $query ): array {
 		if ( ( $query['format'] ?? null ) === 'markdown' ) {
@@ -662,6 +689,9 @@ final class Facade {
 		}
 		[$limit, $offset] = self::paging( $query );
 		$paging           = array( 'per_page' => $limit ) + ( $offset > 0 ? array( 'offset' => $offset ) : array() );
+		if ( Kinds::first( $kind ) && isset( $query['status'] ) ) {
+			return self::list_with_status( $kind, $query );
+		}
 		if ( Kinds::first( $kind ) ) {
 			// `where` is always SpacePress's (an empty filter when none was given): SpacePress's pipeline picks the
 			// rows, so its read rule and draft visibility decide, not core's default status filter.
@@ -711,11 +741,6 @@ final class Facade {
 						'total'  => $total,
 					)
 				);
-			}
-			if ( isset( $query['status'] ) ) {
-				// `status` is shorthand for a filter on `status`, ANDed with `where`.
-				$where           = Js::decodeJson( (string) $params['where'] );
-				$params['where'] = (string) Js::jsonStringify( array( 'AND' => array( $where, array( 'status' => (string) $query['status'] ) ) ) );
 			}
 		} else {
 			// A WordPress kind: core's own filters (`search`, `post`, `parent`, `status`, ...), as core

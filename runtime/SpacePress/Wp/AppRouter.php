@@ -2825,16 +2825,31 @@ final class AppRouter {
 	}
 
 	/**
+	 * Whether a language tag is written right to left. WordPress knows this only for the locale it
+	 * runs in. A script in the tag decides (`az-Arab`, `pa-Latn`); without one, the language does.
+	 */
+	private static function right_to_left( string $tag ): bool {
+		$parts = explode( '-', strtolower( str_replace( '_', '-', $tag ) ) );
+		foreach ( array_slice( $parts, 1 ) as $part ) {
+			if ( 1 === preg_match( '/\A[a-z]{4}\z/', $part ) ) {
+				return in_array( $part, array( 'adlm', 'arab', 'aran', 'hebr', 'mand', 'nkoo', 'rohg', 'samr', 'syrc', 'thaa' ), true );
+			}
+		}
+		return in_array( $parts[0], array( 'ar', 'arc', 'ary', 'arz', 'azb', 'bal', 'ckb', 'dv', 'fa', 'haz', 'he', 'iw', 'ks', 'lrc', 'mzn', 'nqo', 'pnb', 'ps', 'sd', 'skr', 'snd', 'syr', 'ug', 'ur', 'yi' ), true );
+	}
+
+	/**
 	 * Print the HTML document for a SpacePress page.
 	 *
 	 * @param array<string, mixed> $head
 	 */
 	private function plain( array $head, string $body, int $status ): never {
 		$lang = is_string( $head['lang'] ?? null ) && '' !== $head['lang'] ? $head['lang'] : null;
+		$rtl  = null === $lang ? is_rtl() : self::right_to_left( $lang );
 		if ( null !== $lang ) {
 			add_filter(
 				'language_attributes',
-				static fn ( string $attributes ): string => trim( 'lang="' . esc_attr( $lang ) . '" ' . preg_replace( '/\b(?:xml:)?lang="[^"]*"\s*/', '', $attributes ) ),
+				static fn ( string $attributes ): string => trim( ( $rtl ? 'dir="rtl" ' : '' ) . 'lang="' . esc_attr( $lang ) . '" ' . preg_replace( '/\b(?:dir|(?:xml:)?lang)="[^"]*"\s*/', '', $attributes ) ),
 				0
 			);
 		}
@@ -2870,7 +2885,7 @@ final class AppRouter {
 		wp_head();
 		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( 'spacepress-app' ) ) ) . "\" data-sp-template=\"document\">\n";
 		wp_body_open();
-		echo Navigation::region( lang: $lang ?? get_bloginfo( 'language' ) ) . $body . Navigation::END . "\n";
+		echo Navigation::region( lang: $lang ?? get_bloginfo( 'language' ), rtl: $rtl ) . $body . Navigation::END . "\n";
 		wp_footer();
 		echo "</body>\n</html>\n";
 		$this->finishPage( $status );

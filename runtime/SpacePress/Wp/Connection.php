@@ -104,8 +104,6 @@ final class Connection {
 	private array $schema_cache = array();
 	/** @var array<string, ?string> per-connection latest schema migration cache, invalidated on DDL or sp__migrations writes */
 	private array $migration_cache = array();
-	/** Monotonic counter bumped whenever DDL invalidates cached schema metadata. */
-	private int $schema_gen = 0;
 	/** @var list<\Closure(): void> listeners notified when DDL invalidates schema caches */
 	private array $schema_invalidated = array();
 	/** Re-entrancy guard around `spacepress_slow_query` / `spacepress_slow_query_ms` hooks. */
@@ -190,15 +188,9 @@ final class Connection {
 	public function invalidateSchemaCache(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Connection method naming.
 		$this->schema_cache    = array();
 		$this->migration_cache = array();
-		++$this->schema_gen;
 		foreach ( $this->schema_invalidated as $listener ) {
 			$listener();
 		}
-	}
-
-	/** Monotonic DDL invalidation generation for caches keyed to this connection's schema state. */
-	public function schema_generation(): int {
-		return $this->schema_gen;
 	}
 
 	/** Register a listener invoked whenever DDL invalidates cached schema state. */
@@ -1389,7 +1381,7 @@ final class Connection {
 		$this->frames   = array( self::empty_frame() );
 		$this->depth    = 1;
 		$this->deferred = true;
-		$this->watch_cache_writes();
+		$this->watchPostWrites();
 		$this->watch_statements();
 		try {
 			$result = $fn();
@@ -1622,7 +1614,7 @@ final class Connection {
 		}
 		$this->frames = array( self::empty_frame() );
 		$this->depth  = 1;
-		$this->watch_cache_writes();
+		$this->watchPostWrites();
 		$this->watch_statements();
 	}
 
@@ -1818,10 +1810,6 @@ final class Connection {
 	 * must not add another listener.
 	 */
 	public function watchPostWrites(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$this->watch_cache_writes();
-	}
-
-	private function watch_cache_writes(): void {
 		if ( $this->watchingCaches || ! function_exists( 'add_action' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			return;
 		}

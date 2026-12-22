@@ -383,22 +383,6 @@ final class Files {
 	}
 
 	/**
-	 * Run `$fn` under the storage quota lock when a bucket or space quota is configured,
-	 * or run `$fn` directly with zero lock overhead when no quota is active.
-	 *
-	 * @template T
-	 * @param callable(): T $fn
-	 * @return T
-	 */
-	public static function withQuotaLock( array $bucket, string $name, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Match runtime camelCase helpers.
-		if ( ! self::hasQuota( $bucket, $name ) ) {
-			return $fn();
-		}
-
-		return self::indexed_storage( self::storage() )->withQuotaLock( $fn );
-	}
-
-	/**
 	 * Enforce optional bucket-level (`$bucket['quotaBytes']` / `sp_files_bucket_quota_bytes`)
 	 * and space-level (`sp_files_space_quota_bytes`) byte quotas before storing `$incoming_bytes`.
 	 */

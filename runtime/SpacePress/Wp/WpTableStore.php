@@ -55,8 +55,6 @@ final class WpTableStore implements Store, Links {
 
 	public function select( string $collection, array $q ): array {
 		$rows = $this->db->run( $q['sql'], $q['params'] );
-		\SpacePress\Extensions::lookup( $collection, array_column( $rows, $this->schema->collection( $collection )['primaryKey'] ) );
-
 		return $rows;
 	}
 

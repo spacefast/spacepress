@@ -801,10 +801,7 @@ final class Db {
 		);
 	}
 
-	/** Mutation results and revision snapshots may bypass selects, or follow hooks that replace caches. */
 	private function present( array $rows, string $collection, ?Viewer $viewer ): array {
-		Extensions::lookup( $collection, array_column( $rows, $this->schema->collection( $collection )['primaryKey'] ) );
-
 		return Extensions::read( $rows, $collection, $viewer );
 	}
 

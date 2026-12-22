@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace SpacePress\Render;
 
 use SpacePress\HttpError;
-use SpacePress\Js;
 use SpacePress\Seam;
 use SpacePress\Viewer;
 use SpacePress\Wp\AppRouter;

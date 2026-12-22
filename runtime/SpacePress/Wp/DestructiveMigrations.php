@@ -298,8 +298,8 @@ final class DestructiveMigrations implements MigrationProvider {
 		}
 
 		$live_count = self::count_non_null( $conn, $phys_table, $column );
-		$q_table    = self::quote( $phys_table );
-		$q_col      = self::quote( $column );
+		$q_table    = Connection::quoteIdent( $phys_table );
+		$q_col      = Connection::quoteIdent( $column );
 		$ddl        = "ALTER TABLE $q_table DROP COLUMN $q_col;";
 
 		if ( ( $opts['dryRun'] ?? false ) === true ) {
@@ -400,7 +400,7 @@ final class DestructiveMigrations implements MigrationProvider {
 		}
 
 		$live_count = self::count_rows( $conn, $phys_table );
-		$q_table    = self::quote( $phys_table );
+		$q_table    = Connection::quoteIdent( $phys_table );
 		$ddl        = "DROP TABLE $q_table;";
 
 		if ( ( $opts['dryRun'] ?? false ) === true ) {
@@ -763,15 +763,11 @@ final class DestructiveMigrations implements MigrationProvider {
 		}
 	}
 
-	private static function quote( string $ident ): string {
-		return '`' . str_replace( '`', '``', $ident ) . '`';
-	}
-
 	private static function column_exists( Connection $conn, string $table, string $column ): bool {
 		if ( ! $conn->hasTable( $table ) ) {
 			return false;
 		}
-		$q = self::quote( $table );
+		$q = Connection::quoteIdent( $table );
 		foreach ( $conn->run( "SHOW COLUMNS FROM $q" ) as $col ) {
 			if ( strcasecmp( (string) ( $col['Field'] ?? '' ), $column ) === 0 ) {
 				return true;
@@ -782,14 +778,14 @@ final class DestructiveMigrations implements MigrationProvider {
 	}
 
 	private static function count_rows( Connection $conn, string $table ): int {
-		$q = self::quote( $table );
+		$q = Connection::quoteIdent( $table );
 
 		return (int) ( $conn->run( "SELECT COUNT(*) AS n FROM $q" )[0]['n'] ?? 0 );
 	}
 
 	private static function count_non_null( Connection $conn, string $table, string $column ): int {
-		$q_table = self::quote( $table );
-		$q_col   = self::quote( $column );
+		$q_table = Connection::quoteIdent( $table );
+		$q_col   = Connection::quoteIdent( $column );
 
 		return (int) ( $conn->run( "SELECT COUNT(*) AS n FROM $q_table WHERE $q_col IS NOT NULL" )[0]['n'] ?? 0 );
 	}

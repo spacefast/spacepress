@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace SpacePress\Wp;
 
 use SpacePress\HttpError;
-use SpacePress\Js;
 use SpacePress\Viewer;
 use SpacePress\Wp\Abilities\JsonSchema;
 use SpacePress\Wp\Media\Rest;

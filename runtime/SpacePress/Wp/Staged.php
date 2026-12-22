@@ -527,7 +527,7 @@ final class Staged {
 				$id        = (int) $pk;
 				$rid       = $state['id'] ?? throw self::nothing( $collection, $pk );
 				$expires   = self::now() + ( $ttl ?? self::PREVIEW_TTL );
-				$payload   = self::base64( (string) json_encode( array( $collection, $id, $rid, $expires ) ) );
+				$payload   = \SpacePress\Base64Url::encode( (string) json_encode( array( $collection, $id, $rid, $expires ) ) );
 				$token     = $payload . '.' . self::sign( $payload );
 				// The item's own page shows the staged version only where the theme renders it: not with
 				// `frontend: false` (no pages), and not where a `sp/app` page answers the URL.
@@ -1307,7 +1307,6 @@ final class Staged {
 
 	/** A stored row as $viewer reads it: every read extension (field masks first), as an API read. */
 	private static function masked( array $spec, string $collection, array $row, ?Viewer $viewer ): array {
-		Extensions::lookup( $collection, array( $row[ $spec['primaryKey'] ] ) );
 		$row = Extensions::read( array( $row ), $collection, $viewer )[0] ?? throw self::missing( $spec, $collection, $row[ $spec['primaryKey'] ] );
 
 		return array_diff_key( $row, array_filter( $spec['columns'], static fn ( array $def ): bool => (bool) ( $def['hidden'] ?? false ) ) );
@@ -1517,10 +1516,6 @@ final class Staged {
 	}
 
 	private static function sign( string $payload ): string {
-		return self::base64( hash_hmac( 'sha256', 'spacepress-staged-preview:' . $payload, wp_salt( 'auth' ), true ) );
-	}
-
-	private static function base64( string $bytes ): string {
-		return \SpacePress\Base64Url::encode( $bytes );
+		return \SpacePress\Base64Url::encode( hash_hmac( 'sha256', 'spacepress-staged-preview:' . $payload, wp_salt( 'auth' ), true ) );
 	}
 }

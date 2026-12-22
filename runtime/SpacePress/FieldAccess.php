@@ -340,7 +340,7 @@ final class FieldAccess {
 		}
 		$check_op = self::$proposing && 'update' === $op && isset( $def['access']['propose'] ) ? 'propose' : $op;
 		$rule     = $def['access'][ $check_op ] ?? null;
-		if ( null !== $rule && ! self::allows( $rule, $viewer, $check_op, $ctx, $shape ) && ! self::unchanged_visible( $def, $name, $value, $stored_in, $viewer, $page, $shape ) ) {
+		if ( null !== $rule && ! self::allows( $rule, $viewer, $check_op, $ctx, $shape ) && ! self::unchanged_visible( $name, $value, $stored_in, $viewer, $page, $shape ) ) {
 			throw self::denied( $viewer, $name, $ptr );
 		}
 
@@ -542,7 +542,7 @@ final class FieldAccess {
 	 * An update may resend a stored value unchanged when the viewer saw all of it: the field is
 	 * readable and stripping removes nothing inside it.
 	 */
-	private static function unchanged_visible( array $def, string $name, mixed $value, ?array $stored_in, Viewer $viewer, array &$page, array $shape ): bool {
+	private static function unchanged_visible( string $name, mixed $value, ?array $stored_in, Viewer $viewer, array &$page, array $shape ): bool {
 		if ( null === $stored_in || ! array_key_exists( $name, $stored_in ) || ! self::same( $value, $stored_in[ $name ] ) ) {
 			return false;
 		}

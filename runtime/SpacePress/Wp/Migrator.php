@@ -41,11 +41,6 @@ final class Migrator {
 		return self::$providers;
 	}
 
-	/** Clear registered providers (for tests). */
-	public static function resetProviders(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		self::$providers = array();
-	}
-
 	/**
 	 * Asserts that a core forward-only schema statement contains no destructive DDL.
 	 * Strips comments, single-quoted string literals, and backtick identifiers before checking
@@ -648,7 +643,7 @@ final class Migrator {
 	}
 
 	/** @param list<string> $want_cols */
-	private function index_matches( string $table, string $idx, bool $unique, array $want_cols, string $want_type = 'BTREE' ): bool {
+	private function index_matches( string $table, string $idx, bool $unique, array $want_cols ): bool {
 		$server_info = (string) $this->db->wpdb()->db_server_info();
 		$is_mariadb  = stripos( $server_info, 'mariadb' ) !== false;
 		$check_vis   = ! $this->db->sqlite() && ! $is_mariadb && version_compare( (string) $this->db->wpdb()->db_version(), '8.0', '>=' );
@@ -659,13 +654,12 @@ final class Migrator {
 		if ( array() === $rows || array_column( $rows, 'c' ) !== $want_cols ) {
 			return false;
 		}
-		$expected_type = strtoupper( $want_type );
 
 		return array() === array_filter(
 			$rows,
 			static fn ( array $r ): bool => ( (int) ! $unique !== (int) $r['u'] )
 				|| null !== $r['p']
-				|| strtoupper( (string) ( $r['it'] ?? '' ) ) !== $expected_type
+				|| strtoupper( (string) ( $r['it'] ?? '' ) ) !== 'BTREE'
 				|| ( $check_vis && 'YES' !== strtoupper( (string) ( $r['vis'] ?? 'YES' ) ) )
 		);
 	}
@@ -1317,25 +1311,6 @@ final class Migrator {
 			);
 		}
 		return $ledger;
-	}
-
-	/** Records an audit row (for data or destructive CLI migrations) in the unified ledger. */
-	public function recordAudit( // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		string $id,
-		string $kind,
-		?string $sqlHash = null, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		?string $actor = null,
-		?string $reason = null,
-		?int $rowsAffected = null, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-	): void {
-		if ( ! in_array( $kind, array( 'schema', 'data', 'destructive' ), true ) ) {
-			throw new \InvalidArgumentException( "Invalid migration kind: $kind" );
-		}
-		$ledger = $this->ledger();
-		$this->db->run(
-			"INSERT INTO `$ledger` (`app`, `id`, `kind`, `applied_at`, `sql`, `actor`, `reason`, `rows_affected`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-			array( $this->schema->name(), $id, $kind, gmdate( 'Y-m-d\\TH:i:s.000\\Z' ), $sqlHash, $actor, $reason, $rowsAffected ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		);
 	}
 
 	/** This app's recorded migration IDs and their SQL hashes (null for step rows).

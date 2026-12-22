@@ -1754,7 +1754,7 @@ impl Builder<'_> {
                 "Account",
                 "auth.config",
                 "Sign-in settings",
-                "Where SpacePress Identity signs users in (null without it), and whether guests are allowed.",
+                "Where SpacePress Identity signs users in (null without it), whether guests are allowed, and the sign-in providers it offers.",
             )
             .rule(&Access::anyone())
             .ok(
@@ -1763,7 +1763,8 @@ impl Builder<'_> {
                     "The settings.",
                     json!({ "type": "object", "properties": {
                 "issuer": { "type": ["string", "null"] }, "guests": { "type": "boolean" },
-            }, "required": ["issuer", "guests"] }),
+                "providers": { "type": "array", "items": { "type": "string" } },
+            }, "required": ["issuer", "guests", "providers"] }),
                 ),
             ),
         );

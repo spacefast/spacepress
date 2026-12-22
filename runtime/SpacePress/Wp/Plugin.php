@@ -526,9 +526,7 @@ final class Plugin {
 			$cache_key        = $this->storage_verified_cache_key();
 			$this->connection->on_schema_invalidate(
 				static function () use ( $cache_key ): void {
-					if ( function_exists( 'wp_cache_delete' ) ) {
-						wp_cache_delete( $cache_key, 'spacepress' );
-					}
+					wp_cache_delete( $cache_key, 'spacepress' );
 				}
 			);
 		}
@@ -551,8 +549,6 @@ final class Plugin {
 
 		return $this->app;
 	}
-
-	// ================================================================ activation
 
 	public function activate(): void {
 		InstallMarker::forget();
@@ -746,15 +742,11 @@ final class Plugin {
 
 			return as_enqueue_async_action( self::BACKFILL_HOOK, $args, $group ) > 0;
 		}
-		if ( function_exists( 'wp_schedule_single_event' ) && function_exists( 'wp_next_scheduled' ) ) {
-			if ( wp_next_scheduled( self::BACKFILL_HOOK, $args ) ) {
-				return true;
-			}
-
-			return wp_schedule_single_event( time(), self::BACKFILL_HOOK, $args ) === true;
+		if ( wp_next_scheduled( self::BACKFILL_HOOK, $args ) ) {
+			return true;
 		}
 
-		return false;
+		return wp_schedule_single_event( time(), self::BACKFILL_HOOK, $args ) === true;
 	}
 
 	/** One-time `sp_role` recomputation on runtime-only upgrades when `WpAuth::map()` changed. */
@@ -848,7 +840,7 @@ final class Plugin {
 			error_log( '[spacepress] ' . $problem );
 		}
 		$this->refuse( $problem );
-		$this->notice( $problem );
+		Migrator::notice( $problem );
 	}
 
 	/** Keeps a refusal for this build and ledger, with the command that confirms it; returns the report. */
@@ -874,14 +866,10 @@ final class Plugin {
 			. ( array() === $drop ? '' : ' To confirm: wp spacepress migrate --drop=' . implode( ',', $drop ) );
 	}
 
-	private function notice( string $problem ): void {
-		Migrator::notice( $problem );
-	}
-
 	/** Refuse SpacePress operations for this request, and tell administrators why. */
 	private function hold( string $problem ): void {
 		$this->unavailable = $problem;
-		$this->notice( $problem );
+		Migrator::notice( $problem );
 	}
 
 	private function refusal_option(): string {
@@ -1066,11 +1054,8 @@ final class Plugin {
 		$default = Runtime::managed()
 			? 60
 			: ( defined( 'SPACEPRESS_STORAGE_CHECK_TTL' ) ? max( 0, (int) SPACEPRESS_STORAGE_CHECK_TTL ) : 0 );
-		if ( function_exists( 'apply_filters' ) ) {
-			return max( 0, (int) apply_filters( 'spacepress_storage_check_ttl', $default, $this->schema->name() ) );
-		}
 
-		return $default;
+		return max( 0, (int) apply_filters( 'spacepress_storage_check_ttl', $default, $this->schema->name() ) );
 	}
 
 	private function storage_verified_cache_key(): string {
@@ -1142,8 +1127,6 @@ final class Plugin {
 		$app      = $build['root'] . '/app/' . $manifest['app'] . '/plugins/spacepress-app-' . $manifest['name'];
 		return $this->dir === $app ? $manifest : null;
 	}
-
-	// ================================================================ registration
 
 	public function registerPostTypes(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		foreach ( $this->post_backed() as $name => $spec ) {
@@ -1590,10 +1573,10 @@ final class Plugin {
 	 * meta row means "no value"; a '' boolean is stored as false, which is what SCF means by it.
 	 */
 	public function fillEditorDefaults( int $postId, \WP_Post $post, bool $update, ?\WP_Post $before ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
-		\SpacePress\Js::atInstant( fn () => $this->fill_editor_defaults_at( $postId, $post, $update, $before ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		\SpacePress\Js::atInstant( fn () => $this->fill_editor_defaults_at( $postId, $post, $before ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
-	private function fill_editor_defaults_at( int $postId, \WP_Post $post, bool $update, ?\WP_Post $before ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	private function fill_editor_defaults_at( int $postId, \WP_Post $post, ?\WP_Post $before ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$collection = $this->collection_of( $postId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null === $collection || isset( $this->promoting[ $postId ] ) || $this->connection()->busy() || $this->unavailable() !== null || in_array( $post->post_status, array( 'auto-draft', 'trash', 'inherit' ), true ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			return;
@@ -1673,8 +1656,6 @@ final class Plugin {
 	private function editor_previous( int $postId, ?\WP_Post $before ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return null === $before || 'auto-draft' === $before->post_status ? null : ( $this->before[ $postId ] ?? null ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
-
-	// ================================================================ helpers
 
 	/** @return array<string, array> post-backed collections */
 	private function post_backed(): array {

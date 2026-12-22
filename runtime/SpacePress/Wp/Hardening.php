@@ -141,8 +141,6 @@ final class Hardening {
 		remove_action( 'do_pings', 'do_all_pings', 10 );
 	}
 
-	// ================================================================ always disabled
-
 	/** No emoji detection script or styles on the front end, wp-admin or embeds, and no emoji images in feeds or mail. */
 	private static function emoji(): void {
 		remove_action( 'wp_head', 'print_emoji_detection_script', 7 );
@@ -367,8 +365,6 @@ final class Hardening {
 			0
 		);
 	}
-
-	// ================================================================ always configured
 
 	/**
 	 * Pretty permalinks. Core caches rewrite rules in `rewrite_rules` for whatever structure was active

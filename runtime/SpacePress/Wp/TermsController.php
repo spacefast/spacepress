@@ -246,8 +246,6 @@ final class TermsController extends \WP_REST_Terms_Controller {
 		return $response;
 	}
 
-	// ================================================================ writes through SpacePress's pipeline
-
 	public function create_item_permissions_check( $request ) {
 		return $this->write_denial( 'create' ) ?? parent::create_item_permissions_check( $request );
 	}

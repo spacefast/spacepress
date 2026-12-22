@@ -691,12 +691,7 @@ final class Sql {
 		if ( 'eq' === $op ) {
 			if ( isset( $map[ $val ] ) ) {
 				$db_vals = self::case_map_raw_values( $case_map, $val );
-				if ( $this->top_level ) {
-					$this->positive_status[ $alias ] = true;
-					if ( array( 'publish' ) === $db_vals ) {
-						$this->published_only[ $alias ] = true;
-					}
-				}
+				$this->mark_statuses( $alias, $db_vals );
 
 				return $this->eq_or_in( $raw, $db_vals, false );
 			}
@@ -723,6 +718,21 @@ final class Sql {
 		}
 
 		return '1 = 1';
+	}
+
+	/**
+	 * Record that a top-level filter names only these stored statuses.
+	 *
+	 * @param list<string> $statuses
+	 */
+	private function mark_statuses( string $alias, array $statuses ): void {
+		if ( ! $this->top_level ) {
+			return;
+		}
+		$this->positive_status[ $alias ] = true;
+		if ( array( 'publish' ) === $statuses ) {
+			$this->published_only[ $alias ] = true;
+		}
 	}
 
 	/**
@@ -870,12 +880,7 @@ final class Sql {
 			if ( array() === $in_vals ) {
 				return '0 = 1';
 			}
-			if ( $this->top_level ) {
-				$this->positive_status[ $alias ] = true;
-				if ( array( 'publish' ) === $in_vals ) {
-					$this->published_only[ $alias ] = true;
-				}
-			}
+			$this->mark_statuses( $alias, $in_vals );
 
 			return $this->eq_or_in( $raw, $in_vals, false );
 		}
@@ -883,12 +888,7 @@ final class Sql {
 			if ( array() === $out_vals ) {
 				return '0 = 1';
 			}
-			if ( $this->top_level ) {
-				$this->positive_status[ $alias ] = true;
-				if ( array( 'publish' ) === $out_vals ) {
-					$this->published_only[ $alias ] = true;
-				}
-			}
+			$this->mark_statuses( $alias, $out_vals );
 
 			return $this->eq_or_in( $raw, $out_vals, false );
 		}

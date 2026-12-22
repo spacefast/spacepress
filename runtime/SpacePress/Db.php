@@ -2501,34 +2501,27 @@ final class Db {
 		if ( '' === $base ) {
 			return null;
 		}
-		$pk    = $spec['primaryKey'];
-		$where = array( $slug_col => $base );
-		if ( null !== $self ) {
-			$where[ $pk ] = array( 'ne' => $self );
-		}
-		$opts = array(
-			'where'   => $where,
-			'columns' => array( $pk => true ),
-			'limit'   => 1,
-		);
-		if ( $this->select_decoded( $collection, $opts, '', null, prune: true ) === array() ) {
+		$pk     = $spec['primaryKey'];
+		$others = null === $self ? array() : array( $pk => array( 'ne' => $self ) );
+		$find   = function ( string|array $slug, array $columns, int $limit ) use ( $collection, $slug_col, $others ): array {
+			$opts = array(
+				'where'   => array( $slug_col => $slug ) + $others,
+				'columns' => $columns,
+				'limit'   => $limit,
+			);
+
+			return $this->select_decoded( $collection, $opts, '', null, prune: true );
+		};
+		if ( $find( $base, array( $pk => true ), 1 ) === array() ) {
 			return $base;
 		}
-		$prefix_cap   = 500;
-		$prefix_where = array( $slug_col => array( 'like' => $base . '-%' ) );
-		if ( null !== $self ) {
-			$prefix_where[ $pk ] = array( 'ne' => $self );
-		}
-		$prefix_opts = array(
-			'where'   => $prefix_where,
-			'columns' => array(
-				$pk       => true,
-				$slug_col => true,
-			),
-			'limit'   => $prefix_cap,
+		$prefix_cap = 500;
+		$columns    = array(
+			$pk       => true,
+			$slug_col => true,
 		);
-		$existing    = $this->select_decoded( $collection, $prefix_opts, '', null, prune: true );
-		$taken       = array();
+		$existing   = $find( array( 'like' => $base . '-%' ), $columns, $prefix_cap );
+		$taken      = array();
 		foreach ( $existing as $item ) {
 			if ( isset( $item[ $slug_col ] ) && is_string( $item[ $slug_col ] ) ) {
 				$taken[ strtolower( $item[ $slug_col ] ) ] = true;
@@ -2543,16 +2536,7 @@ final class Db {
 			if ( $exhaustive ) {
 				return $candidate;
 			}
-			$check_where = array( $slug_col => $candidate );
-			if ( null !== $self ) {
-				$check_where[ $pk ] = array( 'ne' => $self );
-			}
-			$check_opts = array(
-				'where'   => $check_where,
-				'columns' => array( $pk => true ),
-				'limit'   => 1,
-			);
-			if ( $this->select_decoded( $collection, $check_opts, '', null, prune: true ) === array() ) {
+			if ( $find( $candidate, array( $pk => true ), 1 ) === array() ) {
 				return $candidate;
 			}
 		}

@@ -82,39 +82,12 @@ final class Migrator {
 				continue;
 			}
 			if ( '\'' === $ch || '"' === $ch ) {
-				$quote = $ch;
-				++$i;
-				while ( $i < $len ) {
-					if ( '\\' === $sql[ $i ] && $i + 1 < $len ) {
-						$i += 2;
-						continue;
-					}
-					if ( $sql[ $i ] === $quote ) {
-						if ( $i + 1 < $len && $sql[ $i + 1 ] === $quote ) {
-							$i += 2;
-							continue;
-						}
-						++$i;
-						break;
-					}
-					++$i;
-				}
+				$i    = Connection::skip_quoted( $sql, $i );
 				$out .= " '' ";
 				continue;
 			}
 			if ( '`' === $ch ) {
-				++$i;
-				while ( $i < $len ) {
-					if ( '`' === $sql[ $i ] ) {
-						if ( $i + 1 < $len && '`' === $sql[ $i + 1 ] ) {
-							$i += 2;
-							continue;
-						}
-						++$i;
-						break;
-					}
-					++$i;
-				}
+				$i    = Connection::skip_quoted( $sql, $i );
 				$out .= ' `` ';
 				continue;
 			}
@@ -585,23 +558,7 @@ final class Migrator {
 		while ( $i < $len ) {
 			$ch = $sql[ $i ];
 			if ( '\'' === $ch || '"' === $ch || '`' === $ch ) {
-				$quote = $ch;
-				++$i;
-				while ( $i < $len ) {
-					if ( '\\' === $sql[ $i ] && '`' !== $quote && $i + 1 < $len ) {
-						$i += 2;
-						continue;
-					}
-					if ( $sql[ $i ] === $quote ) {
-						if ( $i + 1 < $len && $sql[ $i + 1 ] === $quote ) {
-							$i += 2;
-							continue;
-						}
-						++$i;
-						break;
-					}
-					++$i;
-				}
+				$i = Connection::skip_quoted( $sql, $i );
 				continue;
 			}
 			if ( '(' === $ch ) {
@@ -716,30 +673,9 @@ final class Migrator {
 		while ( $i < $len ) {
 			$ch = $body[ $i ];
 			if ( '\'' === $ch || '"' === $ch || '`' === $ch ) {
-				$quote = $ch;
-				$cur  .= $ch;
-				++$i;
-				while ( $i < $len ) {
-					$c    = $body[ $i ];
-					$cur .= $c;
-					if ( '\\' === $c && '`' !== $quote && $i + 1 < $len ) {
-						++$i;
-						$cur .= $body[ $i ];
-						++$i;
-						continue;
-					}
-					if ( $c === $quote ) {
-						if ( $i + 1 < $len && $body[ $i + 1 ] === $quote ) {
-							++$i;
-							$cur .= $body[ $i ];
-							++$i;
-							continue;
-						}
-						++$i;
-						break;
-					}
-					++$i;
-				}
+				$end  = Connection::skip_quoted( $body, $i );
+				$cur .= substr( $body, $i, $end - $i );
+				$i    = $end;
 				continue;
 			}
 			if ( '(' === $ch ) {

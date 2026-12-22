@@ -647,23 +647,7 @@ final class Connection {
 		while ( $i < $len ) {
 			$ch = $sql[ $i ];
 			if ( '\'' === $ch || '"' === $ch || '`' === $ch ) {
-				$quote = $ch;
-				++$i;
-				while ( $i < $len ) {
-					if ( '`' !== $quote && '\\' === $sql[ $i ] && $i + 1 < $len ) {
-						$i += 2;
-						continue;
-					}
-					if ( $sql[ $i ] === $quote ) {
-						if ( $i + 1 < $len && $sql[ $i + 1 ] === $quote ) {
-							$i += 2;
-							continue;
-						}
-						++$i;
-						break;
-					}
-					++$i;
-				}
+				$i = self::skip_quoted( $sql, $i );
 				continue;
 			}
 			if ( '?' === $ch ) {
@@ -680,6 +664,27 @@ final class Connection {
 		}
 
 		return $out . substr( $sql, $at );
+	}
+
+	/** The offset just past the quoted span ('…', "…" or `…`) that opens at $sql[$i]; backslashes escape except in backticks. */
+	public static function skip_quoted( string $sql, int $i ): int {
+		$quote = $sql[ $i++ ];
+		$len   = strlen( $sql );
+		while ( $i < $len ) {
+			if ( '`' !== $quote && '\\' === $sql[ $i ] && $i + 1 < $len ) {
+				$i += 2;
+				continue;
+			}
+			if ( $sql[ $i++ ] !== $quote ) {
+				continue;
+			}
+			if ( $i >= $len || $sql[ $i ] !== $quote ) {
+				break;
+			}
+			++$i;
+		}
+
+		return $i;
 	}
 
 	/** $ident as a backtick-quoted MySQL identifier (a table or column name). */
@@ -1653,13 +1658,13 @@ final class Connection {
 		$wrote_comment = $top['wroteComment'];
 		$this->reset();
 		// First, and not as an afterCommit callback: one of those throwing must not skip it.
-		if ( $wrote_post && function_exists( 'wp_cache_set_posts_last_changed' ) ) {
+		if ( $wrote_post ) {
 			wp_cache_set_posts_last_changed();
 		}
-		if ( $wrote_term && function_exists( 'wp_cache_set_terms_last_changed' ) ) {
+		if ( $wrote_term ) {
 			wp_cache_set_terms_last_changed();
 		}
-		if ( $wrote_comment && function_exists( 'wp_cache_set_comments_last_changed' ) ) {
+		if ( $wrote_comment ) {
 			wp_cache_set_comments_last_changed();
 		}
 		foreach ( $after as $cb ) {
@@ -1859,7 +1864,7 @@ final class Connection {
 			function ( mixed $object_id, mixed $terms = array(), mixed $tt_ids = array(), mixed $taxonomy = '' ): void {
 				$oid  = (int) $object_id;
 				$tax  = is_string( $taxonomy ) ? $taxonomy : '';
-				$type = $oid > 0 && function_exists( 'get_post_type' ) ? (string) get_post_type( $oid ) : '';
+				$type = $oid > 0 ? (string) get_post_type( $oid ) : '';
 				$this->touchObjectTerms( $oid, $tax, $type );
 				foreach ( (array) $terms as $t ) {
 					if ( is_numeric( $t ) && (int) $t > 0 ) {
@@ -1875,7 +1880,7 @@ final class Connection {
 			function ( mixed $object_id, mixed $tt_ids = array(), mixed $taxonomy = '' ): void {
 				$oid  = (int) $object_id;
 				$tax  = is_string( $taxonomy ) ? $taxonomy : '';
-				$type = $oid > 0 && function_exists( 'get_post_type' ) ? (string) get_post_type( $oid ) : '';
+				$type = $oid > 0 ? (string) get_post_type( $oid ) : '';
 				$this->touchObjectTerms( $oid, $tax, $type );
 			},
 			10,
@@ -1983,71 +1988,53 @@ final class Connection {
 		$this->cleaningCaches = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		try {
 			foreach ( array_keys( $frame['touchedPosts'] ) as $id ) {
-				if ( function_exists( 'clean_post_cache' ) ) {
-					clean_post_cache( $id );
-				}
+				clean_post_cache( $id );
 			}
 			foreach ( array_keys( $frame['touchedOptions'] ) as $name ) {
-				if ( function_exists( 'wp_cache_delete' ) ) {
-					wp_cache_delete( $name, 'options' );
-				}
+				wp_cache_delete( $name, 'options' );
 			}
-			if ( array() !== $frame['touchedOptions'] && function_exists( 'wp_cache_delete' ) ) {
+			if ( array() !== $frame['touchedOptions'] ) {
 				wp_cache_delete( 'alloptions', 'options' );
 				wp_cache_delete( 'notoptions', 'options' );
 			}
 			$terms_by_tax = array();
 			foreach ( $frame['touchedTerms'] as $term_id => $taxonomies ) {
-				if ( function_exists( 'wp_cache_delete' ) ) {
-					wp_cache_delete( $term_id, 'terms' );
-					wp_cache_delete( $term_id, 'term_meta' );
-				}
+				wp_cache_delete( $term_id, 'terms' );
+				wp_cache_delete( $term_id, 'term_meta' );
 				foreach ( array_keys( $taxonomies ) as $tax ) {
 					$terms_by_tax[ $tax ][] = $term_id;
 				}
 			}
 			foreach ( $terms_by_tax as $tax => $ids ) {
-				if ( function_exists( 'clean_term_cache' ) ) {
-					clean_term_cache( $ids, (string) $tax, true );
-				}
-				if ( function_exists( 'wp_cache_delete' ) ) {
-					wp_cache_delete( $tax . '_children', 'options' );
-				}
+				clean_term_cache( $ids, (string) $tax, true );
+				wp_cache_delete( $tax . '_children', 'options' );
 			}
 			foreach ( $frame['touchedObjects'] as $object_id => $entry ) {
-				if ( function_exists( 'wp_cache_delete' ) ) {
-					wp_cache_delete( $object_id, 'object_terms' );
-					foreach ( array_keys( $entry['taxonomies'] ) as $tax ) {
-						wp_cache_delete( $object_id, $tax . '_relationships' );
-					}
+				wp_cache_delete( $object_id, 'object_terms' );
+				foreach ( array_keys( $entry['taxonomies'] ) as $tax ) {
+					wp_cache_delete( $object_id, $tax . '_relationships' );
 				}
 				$types = array_keys( $entry['types'] );
-				if ( array() === $types && function_exists( 'get_post_type' ) ) {
+				if ( array() === $types ) {
 					$detected = get_post_type( $object_id );
 					if ( is_string( $detected ) && '' !== $detected ) {
 						$types[] = $detected;
 					}
 				}
 				foreach ( $types as $type ) {
-					if ( function_exists( 'clean_object_term_cache' ) ) {
-						clean_object_term_cache( $object_id, (string) $type );
-					}
+					clean_object_term_cache( $object_id, (string) $type );
 				}
 			}
-			if ( ( array() !== $frame['touchedTerms'] || array() !== $frame['touchedObjects'] ) && function_exists( 'wp_cache_set_terms_last_changed' ) ) {
+			if ( array() !== $frame['touchedTerms'] || array() !== $frame['touchedObjects'] ) {
 				wp_cache_set_terms_last_changed();
 			}
 			foreach ( array_keys( $frame['touchedComments'] ) as $comment_id ) {
-				if ( function_exists( 'clean_comment_cache' ) ) {
-					clean_comment_cache( $comment_id );
-				}
-				if ( function_exists( 'wp_cache_delete' ) ) {
-					wp_cache_delete( $comment_id, 'comment' );
-					wp_cache_delete( $comment_id, 'comments' );
-					wp_cache_delete( $comment_id, 'comment_meta' );
-				}
+				clean_comment_cache( $comment_id );
+				wp_cache_delete( $comment_id, 'comment' );
+				wp_cache_delete( $comment_id, 'comments' );
+				wp_cache_delete( $comment_id, 'comment_meta' );
 			}
-			if ( array() !== $frame['touchedComments'] && function_exists( 'wp_cache_set_comments_last_changed' ) ) {
+			if ( array() !== $frame['touchedComments'] ) {
 				wp_cache_set_comments_last_changed();
 			}
 			if ( function_exists( 'acf_get_store' ) ) {

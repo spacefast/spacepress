@@ -114,16 +114,7 @@ final class JsJobs {
 		try {
 			return self::finish( $root( ...$args ) );
 		} finally {
-			--self::$depth;
-			self::$queue     = null;
-			self::$unhandled = null;
-			self::$last_site = '';
-			if ( class_exists( Fetch::class, false ) ) {
-				Fetch::reset();
-			}
-			if ( class_exists( Jobs\Receipts::class, false ) ) {
-				Jobs\Receipts::reset();
-			}
+			self::end_root();
 		}
 	}
 
@@ -168,16 +159,20 @@ final class JsJobs {
 			self::finish( null );
 			return $html;
 		} finally {
-			--self::$depth;
-			self::$queue     = null;
-			self::$unhandled = null;
-			self::$last_site = '';
-			if ( class_exists( Fetch::class, false ) ) {
-				Fetch::reset();
-			}
-			if ( class_exists( Jobs\Receipts::class, false ) ) {
-				Jobs\Receipts::reset();
-			}
+			self::end_root();
+		}
+	}
+
+	private static function end_root(): void {
+		--self::$depth;
+		self::$queue     = null;
+		self::$unhandled = null;
+		self::$last_site = '';
+		if ( class_exists( Fetch::class, false ) ) {
+			Fetch::reset();
+		}
+		if ( class_exists( Jobs\Receipts::class, false ) ) {
+			Jobs\Receipts::reset();
 		}
 	}
 

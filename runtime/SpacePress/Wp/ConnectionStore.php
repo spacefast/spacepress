@@ -9,6 +9,8 @@ use SpacePress\Dialect;
 /**
  * The Store methods a WordPress-backed store answers straight from its connection: transactions,
  * after-commit callbacks, system statements and the SQL dialect. The class has `$db` and `$dialect`.
+ * A store that keeps revisions or scheduled rows, or whose storage shows unique values, overrides the
+ * answers here. `readGuards` has none: each store states its own visibility.
  */
 trait ConnectionStore {
 
@@ -26,5 +28,24 @@ trait ConnectionStore {
 
 	public function dialect(): Dialect {
 		return $this->dialect;
+	}
+
+	public function showsUnique( string $collection, string $column, \SpacePress\Viewer $viewer ): bool {
+		return false;
+	}
+
+	public function revisions( string $collection, int|string $pk ): array {
+		return array();
+	}
+
+	public function revisionWrite( string $collection, int|string $pk, array $encodedRow, ?int $userId, array $meta = array() ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	public function revision( string $collection, int|string $pk, int $revisionId, bool $byVersion = false ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		return null;
+	}
+
+	public function promoteDue( string $collection, string $nowIso ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		return array();
 	}
 }

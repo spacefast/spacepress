@@ -58,10 +58,6 @@ final class WpTableStore implements Store, Links {
 		return $rows;
 	}
 
-	public function showsUnique( string $collection, string $column, \SpacePress\Viewer $viewer ): bool {
-		return false;
-	}
-
 	public function readGuards( string $collection, \SpacePress\Viewer $viewer, bool $forSelect = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return array();
 	}

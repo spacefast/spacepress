@@ -1336,20 +1336,13 @@ $transformMutationRows = true;
 isProblem( 'delete extension receives stored data before deletion', req( 'DELETE', '/posts/' . $seam['id'], as: 'ed' ), 422, 'rejected' );
 $transformMutationRows = false;
 
-// The lookup seam primes a page cache which a read transform consumes, including nested relations.
-$cache = array();
-\SpacePress\Extensions::onLookup(
-	static function ( string $c, array $pks ) use ( &$cache ): void {
-		$cache[ $c ] = array_fill_keys( $pks, 'looked up' );
-	}
-);
 // Receipt display changes no row membership or constraint values.
 \SpacePress\Extensions::onRead(
-	static function ( array $rows, string $c, ?\SpacePress\Viewer $viewer ) use ( &$cache ): array {
+	static function ( array $rows, string $c, ?\SpacePress\Viewer $viewer ): array {
 		if ( null !== $viewer && 'posts' === $c ) {
 			foreach ( $rows as &$row ) {
 				if ( 'Replay seam' === $row['title'] ) {
-					$row['excerpt'] = $cache[ $c ][ $row['id'] ] ?? 'missing cache';
+					$row['excerpt'] = 'read';
 				}
 			}
 			unset( $row );
@@ -1398,10 +1391,9 @@ $cache = array();
 );
 $receiptHeaders = array( 'Idempotency-Key' => 'create' );
 $firstReceipt   = $wp->handle( 'POST', '/posts', '{"title":"Replay seam"}', 'ed', $receiptHeaders );
-$cache          = array();
 $replayReceipt  = $wp->handle( 'POST', '/posts', '{"title":"Replay seam"}', 'ed', $receiptHeaders );
 eq(
-	'create replay primes fresh lookup caches without repeating its write pipeline',
+	'create replay runs read extensions without repeating its write pipeline',
 	array(
 		$firstReceipt[0],
 		$replayReceipt[0],
@@ -1410,7 +1402,7 @@ eq(
 		json_decode( $replayReceipt[2], true )['data']['excerpt'],
 		count( $db->findMany( 'posts', array( 'where' => array( 'title' => 'Replay seam' ) ) ) ),
 	),
-	array( 201, 201, 'true', true, 'looked up', 1 )
+	array( 201, 201, 'true', true, 'read', 1 )
 );
 eq( 'create authorization still runs before replay middleware', $wp->handle( 'POST', '/posts', '{"title":"Replay seam"}', null, array( 'Idempotency-Key' => 'create' ) )[0], 401 );
 $failedReceipt = $wp->handle( 'POST', '/posts', '{"title":"Rolled back receipt"}', 'ed', array( 'Idempotency-Key' => 'fail' ) );
@@ -1470,16 +1462,16 @@ eq(
 );
 
 \SpacePress\Extensions::onRead(
-	static function ( array $rows, string $c, ?\SpacePress\Viewer $viewer ) use ( &$cache ): array {
+	static function ( array $rows, string $c, ?\SpacePress\Viewer $viewer ): array {
 		if ( null === $viewer ) {
 			return $rows;
 		}
 		foreach ( $rows as &$row ) {
 			if ( 'posts' === $c && 'extension revised' === $row['excerpt'] ) {
-				$row['excerpt'] = $cache[ $c ][ $row['id'] ] . ( isset( $row['comments'] ) ? ' after with' : ' before with' );
+				$row['excerpt'] = isset( $row['comments'] ) ? 'after with' : 'before with';
 				unset( $row['authorId'], $row['cover'] );
 			} elseif ( 'comments' === $c && in_array( $row['name'], array( 'create', 'update' ), true ) ) {
-				$row['body'] = $cache[ $c ][ $row['id'] ] . ( true === $row['approved'] ? ' decoded' : ' raw' );
+				$row['body'] = true === $row['approved'] ? 'decoded' : 'raw';
 				unset( $row['postId'] );
 			}
 		}
@@ -1489,7 +1481,7 @@ eq(
 	}
 );
 $read = req( 'GET', '/posts/' . $seam['id'], as: 'ed', query: array( 'with' => 'comments,authorId,cover' ) )[1];
-eq( 'lookup precedes decoded read transforms, before with, at every relation level', array( $read['excerpt'], array_column( $read['comments'], 'body' ) ), array( 'looked up before with', array( 'looked up decoded', 'looked up decoded' ) ) );
+eq( 'read transforms see decoded rows, before with, at every relation level', array( $read['excerpt'], array_column( $read['comments'], 'body' ) ), array( 'before with', array( 'decoded', 'decoded' ) ) );
 
 eq(
 	'read stripping keeps relation linkage private and does not resurrect populated media',

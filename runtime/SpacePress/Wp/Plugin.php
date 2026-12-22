@@ -526,9 +526,7 @@ final class Plugin {
 			$cache_key        = $this->storage_verified_cache_key();
 			$this->connection->on_schema_invalidate(
 				static function () use ( $cache_key ): void {
-					if ( function_exists( 'wp_cache_delete' ) ) {
-						wp_cache_delete( $cache_key, 'spacepress' );
-					}
+					wp_cache_delete( $cache_key, 'spacepress' );
 				}
 			);
 		}
@@ -746,15 +744,11 @@ final class Plugin {
 
 			return as_enqueue_async_action( self::BACKFILL_HOOK, $args, $group ) > 0;
 		}
-		if ( function_exists( 'wp_schedule_single_event' ) && function_exists( 'wp_next_scheduled' ) ) {
-			if ( wp_next_scheduled( self::BACKFILL_HOOK, $args ) ) {
-				return true;
-			}
-
-			return wp_schedule_single_event( time(), self::BACKFILL_HOOK, $args ) === true;
+		if ( wp_next_scheduled( self::BACKFILL_HOOK, $args ) ) {
+			return true;
 		}
 
-		return false;
+		return wp_schedule_single_event( time(), self::BACKFILL_HOOK, $args ) === true;
 	}
 
 	/** One-time `sp_role` recomputation on runtime-only upgrades when `WpAuth::map()` changed. */
@@ -1062,11 +1056,8 @@ final class Plugin {
 		$default = Runtime::managed()
 			? 60
 			: ( defined( 'SPACEPRESS_STORAGE_CHECK_TTL' ) ? max( 0, (int) SPACEPRESS_STORAGE_CHECK_TTL ) : 0 );
-		if ( function_exists( 'apply_filters' ) ) {
-			return max( 0, (int) apply_filters( 'spacepress_storage_check_ttl', $default, $this->schema->name() ) );
-		}
 
-		return $default;
+		return max( 0, (int) apply_filters( 'spacepress_storage_check_ttl', $default, $this->schema->name() ) );
 	}
 
 	private function storage_verified_cache_key(): string {

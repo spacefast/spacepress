@@ -255,49 +255,42 @@ final class PostMetaShadow {
 			return self::normalize_timestamp( $val );
 		}
 		if ( 'group' === $type && $val instanceof \stdClass ) {
-			foreach ( $def['fields'] ?? array() as $sub => $sub_def ) {
-				if ( is_array( $sub_def ) && property_exists( $val, (string) $sub ) ) {
-					$val->$sub = self::normalize_structured_value( $sub_def, $val->$sub );
-				}
-			}
+			self::normalize_fields( $def['fields'] ?? array(), $val );
 
 			return $val;
 		}
 		if ( 'repeater' === $type && is_array( $val ) ) {
 			$fields = is_array( $def['fields'] ?? null ) ? $def['fields'] : array();
-			foreach ( $val as $i => $item ) {
-				if ( ! $item instanceof \stdClass ) {
-					continue;
+			foreach ( $val as $item ) {
+				if ( $item instanceof \stdClass ) {
+					self::normalize_fields( $fields, $item );
 				}
-				foreach ( $fields as $sub => $sub_def ) {
-					if ( is_array( $sub_def ) && property_exists( $item, (string) $sub ) ) {
-						$item->$sub = self::normalize_structured_value( $sub_def, $item->$sub );
-					}
-				}
-				$val[ $i ] = $item;
 			}
 
 			return $val;
 		}
 		if ( 'blocks' === $type && is_array( $val ) ) {
 			$layouts = is_array( $def['layouts'] ?? null ) ? $def['layouts'] : array();
-			foreach ( $val as $i => $item ) {
+			foreach ( $val as $item ) {
 				if ( ! $item instanceof \stdClass || ! isset( $item->layout ) || ! is_string( $item->layout ) ) {
 					continue;
 				}
 				$layout_fields = is_array( $layouts[ $item->layout ] ?? null ) ? $layouts[ $item->layout ] : array();
-				foreach ( $layout_fields as $sub => $sub_def ) {
-					if ( is_array( $sub_def ) && property_exists( $item, (string) $sub ) ) {
-						$item->$sub = self::normalize_structured_value( $sub_def, $item->$sub );
-					}
-				}
-				$val[ $i ] = $item;
+				self::normalize_fields( $layout_fields, $item );
 			}
 
 			return $val;
 		}
 
 		return $val;
+	}
+
+	private static function normalize_fields( array $fields, \stdClass $item ): void {
+		foreach ( $fields as $sub => $sub_def ) {
+			if ( is_array( $sub_def ) && property_exists( $item, (string) $sub ) ) {
+				$item->$sub = self::normalize_structured_value( $sub_def, $item->$sub );
+			}
+		}
 	}
 
 	/** Read one declared shadow column's canonical storage value for `$post_id` from `wp_postmeta` / SCF. */
@@ -865,9 +858,7 @@ final class PostMetaShadow {
 						array( $post_id )
 					);
 				}
-				if ( function_exists( 'wp_cache_delete' ) ) {
-					wp_cache_delete( $post_id, 'post_meta' );
-				}
+				wp_cache_delete( $post_id, 'post_meta' );
 				$live   = self::live_flag( (string) $post_rows[0]['post_status'] );
 				$exists = $this->row_exists( $table, $post_id, '' !== $lock );
 				$row    = $this->hydrate_row( $spec, $post_id, $live, array() );
@@ -966,10 +957,7 @@ final class PostMetaShadow {
 
 			return true;
 		}
-		if ( ! function_exists( 'wp_schedule_single_event' ) ) {
-			return false;
-		}
-		if ( function_exists( 'wp_next_scheduled' ) && wp_next_scheduled( self::BACKFILL_HOOK, $cron_args ) ) {
+		if ( wp_next_scheduled( self::BACKFILL_HOOK, $cron_args ) ) {
 			return true;
 		}
 		$scheduled = wp_schedule_single_event( $timestamp, self::BACKFILL_HOOK, $cron_args );
@@ -1067,7 +1055,7 @@ final class PostMetaShadow {
 		if ( ! $fresh && isset( self::$state_cache[ $key ] ) ) {
 			return self::$state_cache[ $key ];
 		}
-		if ( $fresh && function_exists( 'wp_cache_delete' ) ) {
+		if ( $fresh ) {
 			wp_cache_delete( $opt, 'options' );
 			wp_cache_delete( 'alloptions', 'options' );
 		}

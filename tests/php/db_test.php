@@ -1953,7 +1953,7 @@ eq(
 	array( array( 'data' => array( 'applied' => array() ) ), array( 'data' => array( array( 'name' => 'Hammer' ) ) ) )
 );
 
-// ================================================================ forward-only runtime guard & unified audit ledger
+// ================================================================ forward-only runtime guard
 
 $writeMig( '20261121000005_000005_drop', 'ALTER TABLE `{prefix}sp_locations` DROP COLUMN `note`;' );
 [$code, $out] = $debugMigrate();
@@ -1963,22 +1963,6 @@ check(
 	$out
 );
 $rmMig( '20261121000005_000005_drop' );
-$migrator = new \SpacePress\Wp\Migrator( $wp->connection(), $wp->plugin()->dir . '/sp/app/migrations', $wp->plugin()->schema );
-$migrator->recordAudit( '20261121000006_000006_purge', 'destructive', str_repeat( 'a', 64 ), 'admin', 'cleanup retired column', 0 );
-$audit = $wp->sql( 'SELECT `kind`, `actor`, `reason`, `rows_affected` FROM {prefix}sp__migrations WHERE `app` = ? AND `id` = ?', array( 'dbtest', '20261121000006_000006_purge' ) );
-eq(
-	'unified ledger records destructive audit metadata',
-	$audit,
-	array(
-		array(
-			'kind'          => 'destructive',
-			'actor'         => 'admin',
-			'reason'        => 'cleanup retired column',
-			'rows_affected' => 0,
-		),
-	)
-);
-$wp->exec( 'DELETE FROM {prefix}sp__migrations WHERE `app` = ? AND `id` = ?', array( 'dbtest', '20261121000006_000006_purge' ) );
 
 // ================================================================ CLI
 
@@ -5290,7 +5274,6 @@ CODE
 // ================================================================ Slice 2: Soft deletes, retention, strict undefined filters, system fields
 ( static function (): void {
 	$wp          = $GLOBALS['wp'];
-	$now         = array( 'now' => true );
 	$purgedLog   = array();
 	$restoredLog = array();
 	$sdSchema    = new \SpacePress\Schema(
@@ -5332,50 +5315,7 @@ CODE
 							'unique'  => true,
 						),
 						'bio'          => array( 'type' => 'text' ),
-						'author'       => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'createdAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => $now,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'updatedAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => $now,
-							'onUpdate' => $now,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedAt'    => array(
-							'type'     => 'timestamp',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedBy'    => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedGroup' => array(
-							'type'     => 'text',
-							'rules'    => array( 'max' => 36 ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'_live'        => array(
-							'type'     => 'boolean',
-							'default'  => array( 'value' => true ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
+						...systemColumns( live: true ),
 					),
 				),
 				'sd_children' => array(
@@ -5409,50 +5349,7 @@ CODE
 							'type'    => 'text',
 							'notNull' => true,
 						),
-						'author'       => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'createdAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => $now,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'updatedAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => $now,
-							'onUpdate' => $now,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedAt'    => array(
-							'type'     => 'timestamp',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedBy'    => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedGroup' => array(
-							'type'     => 'text',
-							'rules'    => array( 'max' => 36 ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'_live'        => array(
-							'type'     => 'boolean',
-							'default'  => array( 'value' => true ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
+						...systemColumns( live: true ),
 					),
 				),
 				'sd_articles' => array(
@@ -5502,43 +5399,7 @@ CODE
 							'type'   => 'timestamp',
 							'system' => true,
 						),
-						'author'       => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'createdAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => $now,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'updatedAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => $now,
-							'onUpdate' => $now,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedAt'    => array(
-							'type'     => 'timestamp',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedBy'    => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedGroup' => array(
-							'type'     => 'text',
-							'rules'    => array( 'max' => 36 ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
+						...systemColumns(),
 					),
 				),
 			),
@@ -5709,50 +5570,7 @@ CODE
 							'type'   => 'text',
 							'access' => array( 'read' => array( 'role' => 'admin' ) ),
 						),
-						'author'       => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'createdAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => array( 'now' => true ),
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'updatedAt'    => array(
-							'type'     => 'timestamp',
-							'notNull'  => true,
-							'default'  => array( 'now' => true ),
-							'onUpdate' => array( 'now' => true ),
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedAt'    => array(
-							'type'     => 'timestamp',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedBy'    => array(
-							'type'     => 'integer',
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'deletedGroup' => array(
-							'type'     => 'text',
-							'rules'    => array( 'max' => 36 ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
-						'_live'        => array(
-							'type'     => 'boolean',
-							'default'  => array( 'value' => true ),
-							'hidden'   => true,
-							'readOnly' => true,
-							'system'   => true,
-						),
+						...systemColumns( live: true ),
 					),
 					'relations'  => array(),
 					'hooks'      => array(),

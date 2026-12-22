@@ -690,6 +690,13 @@ $identityDb->run( "DELETE FROM {$identityDb->prefix}limits" );
 	[$status, $me] = $get( '/wp-json/spacepress/v1/me', array( ...$own, $as, "Authorization: Bearer $token" ) );
 	eq( 'a Bearer is its own account, whatever the page\'s', array( $status, $me['data']['id'] ?? null ), array( 200, $wp->userId( 'admin' ) ) );
 
+	[$status, $me] = $get( '/wp-json/spacepress/v1/me', array( $as, 'Authorization: Bearer expired' ) );
+	eq( 'a failed Bearer says so', array( $status, $me['code'] ?? null ), array( 401, 'unauthenticated' ) );
+	// Identity takes its cookie for reads but not writes on another hostname: no account fits both.
+	[$status, $data] = $get( $ask, array( ...$own, 'Host: www.example.test' ) );
+	eq( 'on another hostname an Identity cookie names no account', array( $status, isset( $data['root'] ), array_key_exists( 'user', (array) $data ) ), array( 200, true, false ) );
+	eq( 'and a signed-out page still does', $get( $ask, array( 'Host: www.example.test' ) )[1]['user'] ?? null, 0 );
+
 	// Unreadable accounts are no sign-out: the client must ask again, not go on as a visitor.
 	$login = 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( wp_generate_auth_cookie( $editor, time() + HOUR_IN_SECONDS, 'logged_in', \WP_Session_Tokens::get_instance( $editor )->create( time() + HOUR_IN_SECONDS ) ) );
 	eq( 'a login cookie names its account', $get( $ask, array( $login ) )[1]['user'] ?? null, $editor );

@@ -352,9 +352,12 @@ final class Islands {
 		$data = array();
 		if ( ! is_user_logged_in() ) {
 			// Identity's cookie signs in on the REST API alone, where it needs no nonce.
-			$data['user'] = Wp\IdentityBridge::cookie_user();
-			if ( is_wp_error( $data['user'] ) ) {
-				wp_send_json( array( 'code' => $data['user']->get_error_code() ), 503 );
+			$user = Wp\IdentityBridge::cookie_user();
+			if ( is_wp_error( $user ) ) {
+				wp_send_json( array( 'code' => $user->get_error_code() ), 503 );
+			}
+			if ( null !== $user ) {
+				$data['user'] = $user;
 			}
 		}
 		wp_send_json( self::clientData( $data ), 200, JSON_UNESCAPED_SLASHES );
@@ -370,7 +373,8 @@ final class Islands {
 		$user = $_SERVER['HTTP_X_SPACEPRESS_USER'] ?? null;
 		if ( null === $user || (string) get_current_user_id() === $user
 			|| ( is_wp_error( $result ) && 'rest_cookie_invalid_nonce' !== $result->get_error_code() )
-			|| null !== rest_get_authenticated_app_password() || Wp\IdentityBridge::bearer() ) {
+			|| null !== rest_get_authenticated_app_password() || Wp\IdentityBridge::bearer()
+			|| ( ! is_user_logged_in() && Wp\IdentityBridge::bearer_failed() ) ) {
 			return $result;
 		}
 

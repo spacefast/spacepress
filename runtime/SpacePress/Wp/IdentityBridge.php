@@ -27,9 +27,10 @@ final class IdentityBridge implements Issuer {
 
 	/**
 	 * For a request WordPress signed nobody in on: the user Identity's session cookie signs in on the
-	 * app's REST API in this browser, or 0. An error when Identity can't read who it is.
+	 * app's REST API in this browser, or 0. An error when Identity can't read who it is, and null on
+	 * another hostname than the site's, where that cookie signs in reads but not writes.
 	 */
-	public static function cookie_user(): int|\WP_Error {
+	public static function cookie_user(): int|\WP_Error|null {
 		if ( ! self::available() ) {
 			return 0;
 		}
@@ -38,10 +39,18 @@ final class IdentityBridge implements Issuer {
 			return $error;
 		}
 		try {
-			return (int) ( \SpacePress\Identity\Plugin::$sessions->rest_cookie_session()['wp_user_id'] ?? 0 );
+			$user = (int) ( \SpacePress\Identity\Plugin::$sessions->rest_cookie_session()['wp_user_id'] ?? 0 );
+			$host = preg_replace( '~^https?://~i', '', \SpacePress\Identity\Sessions::siteOrigin() );
+
+			return 0 !== $user && 0 !== strcasecmp( $host, (string) ( $_SERVER['HTTP_HOST'] ?? '' ) ) ? null : $user;
 		} catch ( \SpacePress\Identity\Failure $e ) {
 			return $e->wpError();
 		}
+	}
+
+	/** Whether this request sent an Identity access token that failed, which the API answers itself. */
+	public static function bearer_failed(): bool {
+		return self::available() && null !== \SpacePress\Identity\Bearer::failure();
 	}
 
 	/** Whether an Identity access token authenticated this request. */

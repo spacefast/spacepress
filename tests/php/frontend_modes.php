@@ -333,17 +333,9 @@ $dated = static function ( string $file, string $path ) use ( $got, $url ): ?str
 	$found = preg_match( '#<loc>' . preg_quote( $url . $path, '#' ) . '</loc>(?:<lastmod>([^<]*)</lastmod>)?#', $got( $file )['body'], $m );
 	return 1 === $found ? ( $m[1] ?? null ) : 'not listed';
 };
-$note_dated = static function ( array $fields ) use ( $noteId, $dated, $purgedBy ): ?string {
-	$purgedBy( static fn () => \SpacePress\db()->update( 'notes', $fields, array( 'id' => $noteId ) ) );
-	return $dated( '/wp-sitemap-spacepress-notes-1.xml', '/notes/renamed-note/' );
-};
 $out['sitemap dates'] = array(
 	'about'   => $dated( '/wp-sitemap-spacepress-app-pages-1.xml', '/about/' ),
 	'thing'   => $dated( '/wp-sitemap-spacepress-app-pages-1.xml', '/things/7/' ),
-	// `checked` comes first and only editors read it: its date is never shown.
-	'written' => $note_dated( array( 'checked' => '2026-12-01', 'written' => '2026-10-01' ) ),
-	'revised' => $note_dated( array( 'revised' => '2026-10-20' ) ),
-	'neither' => str_contains( (string) $note_dated( array( 'written' => null, 'revised' => null ) ), 'T' ),
 );
 $out['sitemap']['home lastmod']       = ( static function () use ( $got ): ?string {
 	$doc = simplexml_load_string( $got( '/wp-sitemap-posts-page-1.xml' )['body'], 'SimpleXMLElement', LIBXML_NOERROR | LIBXML_NOWARNING );

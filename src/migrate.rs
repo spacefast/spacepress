@@ -2355,7 +2355,6 @@ mod tests {
             slug: None,
             excerpt: None,
             feed: crate::schema::Feed::default(),
-            sitemap_modified: Vec::new(),
             native: false,
             columns,
             relations: IndexMap::new(),

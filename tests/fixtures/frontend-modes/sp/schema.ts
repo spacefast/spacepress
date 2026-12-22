@@ -4,10 +4,7 @@ export const notes = collection({
   title: f.text(),
   slug: f.slug({ source: "title" }).optional(),
   body: f.richText().optional(),
-  written: f.date().optional(),
-  revised: f.date().optional(),
-  checked: f.date().access({ read: "editor" }).optional(),
-}, { title: "title", content: "body", sitemap: { modified: ["checked", "revised", "written"] } });
+}, { title: "title", content: "body" });
 
 export const journal = collection({
   title: f.text(),

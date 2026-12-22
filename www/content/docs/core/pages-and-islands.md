@@ -357,16 +357,7 @@ permalink and every public page in `sp/app/`, the home page included. It shows
 what a signed-out visitor can open, and leaves out pages whose `metadata` sets
 `robots: { index: false }`.
 
-An item's `lastmod` is when WordPress last saved it, which an import or a bulk
-edit also changes. If a collection keeps its own editorial dates, name them.
-The first field with a value is used:
-
-```ts
-export const guides = collection(
-  { title: f.text(), published: f.date(), updated: f.date().optional() },
-  { sitemap: { modified: ["updated", "published"] } },
-);
-```
+An item's `lastmod` is WordPress's own modified date, `updatedAt`.
 
 A page in `sp/app/` has no `lastmod` unless its `metadata` sets `modified`,
 such as `modified: "2026-12-04"`.

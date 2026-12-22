@@ -546,15 +546,6 @@ export interface FeedOptions<T extends AnyCollection = AnyCollection> {
   size?: number;
 }
 
-/** `sitemap` on a collection: what its sitemap entries say. */
-export interface SitemapOptions<T extends AnyCollection = AnyCollection> {
-  /**
-   * The `date()` or `timestamp()` field an item's `lastmod` comes from, or a list whose first field
-   * with a value is used. Default, and when none has one: when WordPress last saved the item.
-   */
-  modified?: ColumnsOfKind<ColumnsOf<T>, "date" | "timestamp"> | readonly ColumnsOfKind<ColumnsOf<T>, "date" | "timestamp">[];
-}
-
 /** How comments behave on a collection (`comments: true` is every default). */
 export interface CommentOptions {
   /** Anonymous visitors may comment, with a name and email. Default `false`: signed-in users only. */
@@ -671,8 +662,6 @@ export interface CollectionOptions<T extends AnyCollection = AnyCollection> {
    * items it holds. `false` turns the feed off for a custom collection.
    */
   feed?: "collection" extends T[typeof collectionBrand]["storage"] ? false | FeedOptions<T> : never;
-  /** The date a sitemap gives this collection's items, for editorial dates kept in a field. collection() only. */
-  sitemap?: "collection" extends T[typeof collectionBrand]["storage"] ? SitemapOptions<T> : never;
   /** The WordPress post title: a NOT NULL `text()` column. Default: a text column named `title`. Required for collections. */
   title?: ColumnsOfKind<ColumnsOf<T>, "text", true>;
   /** The WordPress post_content (block editor): a `richText()` column. Default: a richText column named `content`. */
@@ -885,7 +874,7 @@ type UserKind<TCols extends ColumnsConfig, TUid extends boolean> =
   Collection<string, WithId<Omit<UserBaseColumns, keyof TCols> & TCols> & AuthColumns & IdentityColumns<TUid, undefined>, true, "userProjection">;
 /** Options for `extend("posts" | "pages", options?)`. */
 type PostOptions<T extends AnyCollection> = Pick<CollectionOptions<T>, "comments" | "access" | "label" | "ui" | "sync" | "seed" | "template" | "templateLock" | "uid" | "agents" | "api" | "staged" | "softDelete" | "retention">;
-type NativePostOptions<T extends AnyCollection> = PostOptions<T> & { feed?: FeedOptions<T>; sitemap?: SitemapOptions<T> };
+type NativePostOptions<T extends AnyCollection> = PostOptions<T> & { feed?: FeedOptions<T> };
 
 /**
  * Extend a built-in WordPress kind (`"posts"`, `"pages"`, or `"users"`) with custom fields,

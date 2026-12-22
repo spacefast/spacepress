@@ -2646,14 +2646,10 @@ fn frontend_modes_on_wordpress() {
         "{}",
         app["sitemap"]
     );
-    // A page dates its entry with `metadata.modified`; a kind's items by the first `sitemap.modified`
-    // field with a value that a visitor may read, else by WordPress's own date.
+    // A page has a date only when its `metadata.modified` gives one.
     assert_eq!(
         app["sitemap dates"],
-        serde_json::json!({
-            "about": "2026-11-09", "thing": null,
-            "written": "2026-10-01", "revised": "2026-10-20", "neither": true
-        }),
+        serde_json::json!({ "about": "2026-11-09", "thing": null }),
         "{}",
         app["sitemap dates"]
     );

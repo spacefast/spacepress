@@ -664,58 +664,14 @@ final class Sitemap {
 
 	/** @return list<array{loc: string, lastmod: string}> one page of listed items' entries, in id order */
 	private static function entries_page( Plugin $plugin, string $kind, int $page, int $max ): array {
-		$out      = array();
-		$ids      = self::page_ids( $plugin, $kind, $page, $max );
-		$modified = self::modified( $plugin, $kind, $ids );
-		foreach ( $ids as $id ) {
+		$out = array();
+		foreach ( self::page_ids( $plugin, $kind, $page, $max ) as $id ) {
 			$post = get_post( $id );
 			if ( $post instanceof \WP_Post ) {
 				$out[] = array(
 					'loc'     => (string) get_permalink( $post ),
-					'lastmod' => $modified[ $id ] ?? (string) wp_date( DATE_W3C, (int) strtotime( $post->post_modified_gmt . ' UTC' ) ),
+					'lastmod' => (string) wp_date( DATE_W3C, (int) strtotime( $post->post_modified_gmt . ' UTC' ) ),
 				);
-			}
-		}
-
-		return $out;
-	}
-
-	/**
-	 * The dates a kind's `sitemap.modified` fields give these items: the first field with a value, of
-	 * those a visitor may read. A `date()` is a day, as the sitemap protocol allows.
-	 *
-	 * @param list<int> $ids
-	 * @return array<int, string>
-	 */
-	private static function modified( Plugin $plugin, string $kind, array $ids ): array {
-		$spec    = $plugin->schema->collection( $kind );
-		$visitor = new Viewer( null );
-		$fields  = array_values(
-			array_filter(
-				$spec['sitemapModified'] ?? array(),
-				static fn ( string $field ): bool => isset( $spec['columns'][ $field ] ) && ! \SpacePress\FieldAccess::mayHide( $spec['columns'][ $field ], $visitor )
-			)
-		);
-		if ( array() === $fields || array() === $ids ) {
-			return array();
-		}
-		$pk   = (string) $spec['primaryKey'];
-		$rows = $plugin->db()->findMany(
-			$kind,
-			array(
-				'columns' => array_fill_keys( array( $pk, ...$fields ), true ),
-				'where'   => array( $pk => array( 'in' => $ids ) ),
-				'limit'   => count( $ids ),
-			) + self::everyLocale( $plugin, $kind ),
-			$visitor
-		);
-		$out  = array();
-		foreach ( $rows as $row ) {
-			foreach ( $fields as $field ) {
-				if ( is_string( $row[ $field ] ?? null ) && '' !== $row[ $field ] ) {
-					$out[ (int) $row[ $pk ] ] = $row[ $field ];
-					break;
-				}
 			}
 		}
 

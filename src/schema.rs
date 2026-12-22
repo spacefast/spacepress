@@ -609,8 +609,6 @@ pub struct Collection {
     pub excerpt: Option<String>,
     /// `feed`: the kind's WordPress feed.
     pub feed: Feed,
-    /// `sitemap.modified`: the fields an item's `lastmod` comes from, the first with a value.
-    pub sitemap_modified: Vec<String>,
     /// `wp.posts.extend()`: WordPress's own `post` type, not a post type of SpacePress's.
     pub native: bool,
     pub columns: IndexMap<String, Column>,
@@ -1057,7 +1055,6 @@ impl Schema {
                 slug: None,
                 excerpt: None,
                 feed: Feed::default(),
-                sitemap_modified: Vec::new(),
                 native: false,
                 columns,
                 relations,

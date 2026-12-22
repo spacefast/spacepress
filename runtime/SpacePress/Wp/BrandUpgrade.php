@@ -1520,13 +1520,13 @@ final class BrandUpgrade
         return array_values(array_filter($names, static fn (string $n): bool => $exact ? $n === $name : str_starts_with($n, $name)));
     }
 
-    /** @return list<string> values of `$column` starting with `$head` */
-    private static function keys(Connection $db, string $table, string $column, string $head): array
+    /** @return list<string> values of `$column` starting with `$head` (and ending with `$tail`) */
+    private static function keys(Connection $db, string $table, string $column, string $head, string $tail = ''): array
     {
-        $like = addcslashes($head, '\\_%') . '%';
+        $like = addcslashes($head, '\\_%') . '%' . addcslashes($tail, '\\_%');
         $values = array_map('strval', array_column($db->run("SELECT DISTINCT `$column` AS v FROM `$table` WHERE `$column` LIKE ?", [$like]), 'v'));
 
-        return array_values(array_filter($values, static fn (string $v): bool => str_starts_with($v, $head)));
+        return array_values(array_filter($values, static fn (string $v): bool => str_starts_with($v, $head) && str_ends_with($v, $tail)));
     }
 
     /** The entries of `$map` whose old name exists in `$column`. */

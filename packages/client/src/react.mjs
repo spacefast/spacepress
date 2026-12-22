@@ -10,6 +10,7 @@
 let boundClient = null;
 const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
+const ACTION_QUERY = Symbol.for("sp/actionQuery");
 
 function readCachedState(target, client) {
   if (!target || typeof target !== "object") return undefined;
@@ -72,6 +73,9 @@ function resolveQuery(ref, args) {
       return collection.list(ref.args);
     }
     return null;
+  }
+  if (ref.__sp === "actionQuery") {
+    return boundClient?.actions?.[ref.name]?.[ACTION_QUERY]?.(ref.input) ?? null;
   }
   if (ref.__sp === "global") {
     const client = boundClient;

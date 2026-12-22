@@ -151,8 +151,8 @@ export interface CollectionClient<K extends CollectionKey> {
    * since: a 409 `stale_revision`. While someone else has the row open in the editor the update is a
    * 409 `locked`; `takeover: true` takes over their edit lock.
    */
-  update(id: IdOf<K>, patch: Collections[K]["patch"] & WriteConditions): Promise<Row<K>>;
-  delete(id: IdOf<K>, options?: WriteConditions): Promise<Row<K>>;
+  update(id: IdOf<K>, patch: Collections[K]["patch"] & WriteConditions, conditions?: RevisionConditions): Promise<Row<K>>;
+  delete(id: IdOf<K>, options?: RevisionConditions): Promise<Row<K>>;
   /** Restores a soft-deleted row (and any cascade-deleted children sharing its deletion group). */
   restore(id: IdOf<K>): Promise<Row<K>>;
   /** Permanently removes the row from storage (default access `"system"`). */
@@ -180,7 +180,16 @@ export interface CollectionClient<K extends CollectionKey> {
    */
   stage(id: IdOf<K>, patch: Collections[K]["patch"] & WriteConditions): Promise<StagedVersion<K>>;
   /** The staged version: the row as it would be once promoted. 404 when nothing is staged. */
-  staged(id: IdOf<K>): Promise<StagedVersion<K>>;
+  staged: {
+    (id: IdOf<K>): Promise<StagedVersion<K>>;
+    get(id: IdOf<K>): Promise<StagedVersion<K>>;
+    save(id: IdOf<K>, patch: Collections[K]["patch"] & WriteConditions): Promise<StagedVersion<K>>;
+    diff(id: IdOf<K>): Promise<StagedComparison<K>>;
+    promote(id: IdOf<K>, options?: WriteConditions): Promise<Row<K>>;
+    discard(id: IdOf<K>, options?: WriteConditions): Promise<{ revision: number }>;
+    /** `previewLink`, whose `url` is the API's address when the kind has no public page. */
+    preview(id: IdOf<K>, options?: { ttl?: number }): Promise<StagedPreview & { url: string }>;
+  };
   /** The staged fields whose value differs from the live row, with both values. */
   compare(id: IdOf<K>): Promise<StagedComparison<K>>;
   /**
@@ -205,6 +214,11 @@ export interface CollectionClient<K extends CollectionKey> {
 export interface WriteConditions {
   _rev?: string;
   takeover?: boolean;
+}
+
+/** An update's or delete's conditions: `ifMatch` is another name for `_rev`, the token of the read. */
+export interface RevisionConditions extends WriteConditions {
+  ifMatch?: string;
 }
 
 export interface StagedVersion<K extends CollectionKey> {
@@ -240,13 +254,16 @@ export interface MediaQuery {
   orderBy?: Record<string, "asc" | "desc"> | string;
   limit?: number;
   offset?: number;
+  search?: string;
+  /** `image/png`, or every type of a family: `image/*`. */
+  mime?: string;
 }
 
 export interface MediaClient {
   list(q?: MediaQuery): Promise<Media[]>;
   get(id: number): Promise<Media>;
-  /** `multipart/form-data` with fields `file` and `alt`. */
-  upload(file: Blob, opts?: { alt?: string; filename?: string }): Promise<Media>;
+  /** `multipart/form-data` with fields `file`, `alt` and `title`. */
+  upload(file: Blob, opts?: { alt?: string; filename?: string; title?: string }): Promise<Media>;
   /** Editors only. A new `focal` point (0..1 from the top-left) regenerates every `cover` size. */
   update(id: number, patch: { alt?: string | null; focal?: { x: number; y: number } | null }): Promise<Media>;
   delete(id: number): Promise<Media>;
@@ -270,7 +287,7 @@ export type ActionsClient = {
 
 export type GlobalsClient = {
   [G in keyof Globals]: {
-    get(): Promise<Globals[G]["row"]>;
+    get(): Query<Globals[G]["row"]>;
     update(patch: Globals[G]["patch"]): Promise<Globals[G]["row"]>;
   };
 };
@@ -283,11 +300,25 @@ export interface Session {
   expiresAt: number;
 }
 
+/** Who is signed in, as `auth.onChange` reports it. */
+export interface SignedIn {
+  /** Null when the user could not be read, although the session was issued. */
+  user: User | null;
+  authenticated: true;
+  guest: boolean;
+  /** When the access token expires (ISO 8601); the client refreshes it. */
+  expiresAt: string;
+}
+
 export interface AuthClient {
-  /** Redirects to `<issuer>/authorize` (PKCE S256); the promise never settles. */
-  signIn(opts?: { returnTo?: string }): Promise<never>;
-  /** On the redirect URI: exchanges `?code` at `<issuer>/token`, keeps the tokens, returns the user. */
-  handleCallback(): Promise<User>;
+  /**
+   * Redirects to `<issuer>/authorize` (PKCE S256); the promise never settles. `provider` goes straight
+   * to one of the issuer's sign-in providers; one the site doesn't offer shows the issuer's own screen.
+   * `redirectUri` replaces the client's for this sign-in and must be registered like it.
+   */
+  signIn(opts?: { provider?: string; redirectUri?: string; returnTo?: string }): Promise<never>;
+  /** On the redirect URI: exchanges `?code` at `<issuer>/token`, keeps the tokens, returns the user. `url`: the address with the answer, when it isn't the page's. */
+  handleCallback(url?: string): Promise<User>;
   /** Starts a guest session (`role: "guest"`) and keeps its tokens. */
   guest(): Promise<User>;
   /** Sends the current guest to the issuer's screens to upgrade in place; never settles. */
@@ -298,6 +329,8 @@ export interface AuthClient {
   signOut(opts?: { returnTo?: string }): Promise<void>;
   /** The held tokens, for server-side callers that forward them; null when signed out. */
   session(): Session | null;
+  /** Calls `listener` after each sign-in, and with null after a sign-out. Returns a function that stops it. */
+  onChange(listener: (session: SignedIn | null) => void): () => void;
 }
 
 /** Reference to a query accepted by `client.cache` (a `Query`, an `api.<kind>.list(...)` ref, or a cache key). */
@@ -441,6 +474,10 @@ export interface AuthOptions {
   storage?: "memory" | "session";
   /** A write rejected as unauthenticated while signed out starts a guest session and is retried once. */
   guests?: boolean;
+  /** Another name for `guests`. */
+  autoGuest?: boolean;
+  /** What to ask the issuer for: `profile` and `email`, beside `openid`. Default: both. */
+  scopes?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -574,7 +611,9 @@ function listParams(q: Json | undefined): URLSearchParams {
 type ReadCall =
   | { kind: string; op: "list" | "paginate" | "get" | "count"; args?: Json; id?: string | number }
   /** One `<Live>` region of a page (SpacePress's own pages only): `{ html, kinds }`. */
-  | { kind?: undefined; op: "page"; args: { url: string; region: string }; id?: undefined };
+  | { kind?: undefined; op: "page"; args: { url: string; region: string }; id?: undefined }
+  /** A readonly action or a global, by name. `_live` has no such read: the client runs its ability. */
+  | { kind?: undefined; op: "action" | "global"; id: string; args: Json };
 
 /** The client's query as that call's arguments: `status` folded into `where`, `orderBy` as an object. */
 function liveArgs(q: Json | undefined): Json {
@@ -660,6 +699,30 @@ function keysetError(q: Json): SpacePressError | undefined {
   }
   if (q.cursor != null && typeof q.cursor !== "string") return invalidQuery("cursor must be a string", "/cursor");
   if (q.limit !== undefined && !(Number.isInteger(q.limit) && (q.limit as number) >= 1)) return invalidQuery("limit must be a positive integer", "/limit");
+}
+
+/** A write refused before anything is sent. */
+function invalidInput(detail: string, pointer: string): SpacePressError {
+  return new SpacePressError({ type: "about:blank", title: "Invalid input", status: 422, code: "invalid_input", detail, pointer });
+}
+
+/**
+ * A write's conditions as input, `_rev` and `takeover`, from its options and an update's patch, which
+ * may name both. A condition that would not hold is refused here, never dropped: the write
+ * would overwrite what the caller meant to protect.
+ */
+function writeConditions(options: unknown, patch: unknown, hasRev: boolean): { _rev?: string; takeover?: true } {
+  const given = isObject(options) ? options : {};
+  const inPatch = isObject(patch) ? patch : {};
+  if (given.ifUnmodifiedSince !== undefined) {
+    throw invalidInput("ifUnmodifiedSince can't be checked: SpacePress compares revisions, not dates. Send the row's _rev as ifMatch", "/ifUnmodifiedSince");
+  }
+  const revs = new Set([inPatch._rev, given._rev, given.ifMatch].filter((rev) => rev !== undefined));
+  if (revs.size > 1) throw invalidInput("The write names two different revisions", "/ifMatch");
+  const [rev] = revs;
+  if (rev !== undefined && (typeof rev !== "string" || rev === "")) throw invalidInput("Send the _rev a read returned", "/ifMatch");
+  if (rev !== undefined && !hasRev) throw invalidInput("Rows of this kind have no _rev, so the write can't be conditional", "/ifMatch");
+  return { ...(rev !== undefined ? { _rev: rev } : {}), ...(inPatch.takeover || given.takeover ? { takeover: true } : {}) };
 }
 
 /** A page argument refused before anything is sent, as the app API refuses it. */
@@ -812,6 +875,9 @@ const browser = () => globalThis as unknown as BrowserGlobals;
 
 const PKCE_KEY = "spacepress.auth.pkce";
 
+/** The scopes SpacePress Identity grants. */
+const SCOPES = ["openid", "profile", "email"];
+
 function base64url(bytes: Uint8Array): string {
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
@@ -853,6 +919,7 @@ export function createClient(options: ClientOptions = {}): Client {
   const base = (options.url ?? "/wp-json/spacepress/v1").replace(/\/+$/, "");
   const app: string = SCHEMA.app;
   const authOpts = options.auth ?? {};
+  const guests = authOpts.guests ?? authOpts.autoGuest;
   const doFetch = (input: string, init: RequestInit) => (options.fetch ?? globalThis.fetch)(input, init);
 
   // Token storage: memory by default, sessionStorage on request. The record always exists once
@@ -987,7 +1054,7 @@ export function createClient(options: ClientOptions = {}): Client {
     if (bearerExpired(error) && !send.anonymous && !answer.retried) {
       if (bearer) {
         if (await refreshFor(bearer, started)) return request<T>(method, path, send, true);
-      } else if (!tokens && authOpts.guests && method !== "GET" && !answer.authorized) {
+      } else if (!tokens && guests && method !== "GET" && !answer.authorized) {
         // An anonymous write becomes a guest's: the one it starts, or the one a concurrent first
         // write started from the same anonymous state. Never a user who signed in meanwhile.
         // Only the guest started from this request's own anonymous generation: one begun later
@@ -1034,12 +1101,12 @@ export function createClient(options: ClientOptions = {}): Client {
    * browser-side schema check refuses values the server accepts (a URL with `[]` or `|`), and its
    * GET encoding drops `null`, `[]` and `{}`.
    */
-  async function ability<T>(name: string, input: Json, annotations: Annotations = {}, onRevisions?: (revs: Record<string, number>) => void): Promise<T> {
+  async function ability<T>(name: string, input: Json, annotations: Annotations = {}, onRevisions?: (revs: Record<string, number>) => void, signal?: AbortSignal): Promise<T> {
     const full = `${app}/${name}`;
     const route = `/wp-abilities/v1/abilities/${full}/run`;
     const method = annotations.readonly ? "GET" : annotations.destructive && annotations.idempotent ? "DELETE" : "POST";
     if (method === "POST") return request<T>("POST", route, { json: { input }, raw: true, onRevisions });
-    return request<T>(method, route, { query: inputQuery(input), raw: true, onRevisions });
+    return request<T>(method, route, { query: inputQuery(input), raw: true, onRevisions, signal });
   }
 
   // One refresh at a time across every client on the same storage: refresh tokens rotate, and
@@ -1146,8 +1213,25 @@ export function createClient(options: ClientOptions = {}): Client {
     throw authError(res.status, code, typeof body.error_description === "string" ? body.error_description : `HTTP ${res.status}`);
   }
 
-  async function redirectToIssuer(returnTo: string | undefined, extra: Record<string, string>): Promise<never> {
-    const { clientId, redirectUri } = authOpts;
+  /**
+   * The scopes asked for, always with `openid`. The issuer refuses a sign-in that names one it doesn't
+   * know, so those are left out; when it knows none of them, the client asks for all, as by default.
+   */
+  function scope(): string {
+    const asked = authOpts.scopes ?? SCOPES;
+    const unknown = asked.filter((s) => !SCOPES.includes(s));
+    if (unknown.length > 0) console.warn(`SpacePress sign-in has no scope ${unknown.join(", ")}: only ${SCOPES.join(", ")}`);
+    return SCOPES.filter((s) => s === "openid" || asked.includes(s) || unknown.length === asked.length).join(" ");
+  }
+
+  /** Whether the site's issuer offers `provider`. An older site doesn't say: then its own screen asks. */
+  async function offers(provider: string): Promise<boolean> {
+    const config = await request<{ providers?: unknown }>("GET", `${API}/auth/config`, { anonymous: true }).catch(() => null);
+    return Array.isArray(config?.providers) && config.providers.includes(provider);
+  }
+
+  async function redirectToIssuer({ provider, redirectUri = authOpts.redirectUri, returnTo }: { provider?: string; redirectUri?: string; returnTo?: string }, extra: Record<string, string>): Promise<never> {
+    const { clientId } = authOpts;
     if (!clientId || !redirectUri) throw authError(400, "invalid_input", "auth.clientId and auth.redirectUri are required to sign in");
     const { sessionStorage, location } = browser();
     if (!sessionStorage || !location) throw authError(400, "not_supported", "Redirect sign-in needs a browser");
@@ -1158,26 +1242,28 @@ export function createClient(options: ClientOptions = {}): Client {
       response_type: "code",
       client_id: clientId,
       redirect_uri: redirectUri,
-      scope: "openid profile email",
+      scope: scope(),
       state,
       nonce,
       code_challenge: await s256(verifier),
       code_challenge_method: "S256",
       ...extra,
     });
-    const url = `${await issuer()}/authorize?${params}`;
-    sessionStorage.setItem(PKCE_KEY, JSON.stringify({ verifier, state, nonce, ...(returnTo !== undefined ? { returnTo } : {}) }));
+    const authorize = `/authorize?${params}`;
+    const url = (await issuer()) + (provider !== undefined && (await offers(provider)) ? `/provider/start?${new URLSearchParams({ provider, return_to: authorize })}` : authorize);
+    sessionStorage.setItem(PKCE_KEY, JSON.stringify({ verifier, state, nonce, redirectUri, ...(returnTo !== undefined ? { returnTo } : {}) }));
     location.assign(url);
     return new Promise<never>(() => {});
   }
 
   const auth: AuthClient = {
     signIn(opts = {}) {
-      return redirectToIssuer(opts.returnTo, {});
+      return redirectToIssuer(opts, {});
     },
-    async handleCallback() {
+    async handleCallback(url) {
       const { sessionStorage, location } = browser();
-      const params = new URLSearchParams(location?.search ?? "");
+      const given = typeof url === "string" ? new URLSearchParams(url.split("#")[0].split("?")[1] ?? "") : null;
+      const params = given?.has("state") ? given : new URLSearchParams(location?.search ?? "");
       let pkce: Json = {};
       try {
         pkce = parseObject(sessionStorage?.getItem(PKCE_KEY)) ?? {};
@@ -1198,7 +1284,7 @@ export function createClient(options: ClientOptions = {}): Client {
       const out = await issuerPost<OidcTokens>("/token", {
         grant_type: "authorization_code",
         code,
-        redirect_uri: authOpts.redirectUri ?? "",
+        redirect_uri: typeof pkce.redirectUri === "string" ? pkce.redirectUri : authOpts.redirectUri ?? "",
         client_id: clientId,
         code_verifier: pkce.verifier,
       });
@@ -1229,7 +1315,7 @@ export function createClient(options: ClientOptions = {}): Client {
       const current = held();
       if (!current) throw authError(401, "unauthenticated", "Only a guest session can be upgraded");
       const { handoff } = await issuerPost<{ handoff: string }>("/handoff", {}, current.accessToken);
-      return redirectToIssuer(undefined, { handoff });
+      return redirectToIssuer({}, { handoff });
     },
     // An app built before `<app>/me` was the signed-in user may have its own `me` action; its
     // `auth.me()` reads the app API's `/me` instead.
@@ -1261,7 +1347,31 @@ export function createClient(options: ClientOptions = {}): Client {
       const current = held();
       return current ? { accessToken: current.accessToken, refreshToken: current.refreshToken, expiresAt: current.expiresAt } : null;
     },
+    onChange(listener) {
+      const entry = { listener };
+      sessionListeners.add(entry);
+      return () => void sessionListeners.delete(entry);
+    },
   };
+
+  const sessionListeners = new Set<{ listener: (session: SignedIn | null) => void }>();
+  let wasSignedIn = held() !== null;
+  /** After an identity change: tells `auth.onChange` who is signed in now. */
+  async function announceSession(): Promise<void> {
+    const tokens = held();
+    const sid = currentSid();
+    const signedOut = wasSignedIn && tokens === null;
+    wasSignedIn = tokens !== null;
+    if (sessionListeners.size === 0 || (tokens === null && !signedOut)) return;
+    let session: SignedIn | null = null;
+    if (tokens !== null) {
+      const user = await auth.me().catch(() => null);
+      // Someone else signed in or out meanwhile, and has been announced.
+      if (currentSid() !== sid) return;
+      session = { user, authenticated: true, guest: user?.role === "guest", expiresAt: new Date((held() ?? tokens).expiresAt).toISOString() };
+    }
+    for (const { listener } of [...sessionListeners]) guarded(() => listener(session));
+  }
 
   // One transport connection per client while anything is watched; polling while it is not live.
   const rtOpts = options.realtime ?? {};
@@ -1486,6 +1596,11 @@ export function createClient(options: ClientOptions = {}): Client {
     answered: number;
     /** `sent` when the last write through this client returned. */
     sentAtWrite: number;
+    /** A read `_live` doesn't answer (an action, a global): what runs it. */
+    run?: (signal: AbortSignal) => Promise<unknown>;
+    /** Whether `run` is out, and when it was last sent (epoch ms). */
+    running: boolean;
+    ranAt: number;
   }
   const subscriptions = new Map<string, Subscription>();
   // Pending optimistic overlays per normalized query key, stored separately from confirmed data so
@@ -1587,6 +1702,7 @@ export function createClient(options: ClientOptions = {}): Client {
       s.error = undefined;
     }
     gap = bounds().min;
+    void announceSession();
   };
   const syncTransport = () => {
     if (subscriptions.size === 0) return;
@@ -1675,7 +1791,8 @@ export function createClient(options: ClientOptions = {}): Client {
    * a new subscriber) don't restart it: `restart` is only for a changed interval or state.
    */
   const reschedule = (restart = false) => {
-    const every = live ? livePollMs : pollOpt === false ? false : gap;
+    // An action or a global has no cheap "not modified": alone, it waits the longest gap.
+    const every = live ? livePollMs : pollOpt === false ? false : [...subscriptions.values()].every((s) => s.run) ? bounds().max : gap;
     const off = subscriptions.size === 0 || every === false || hidden();
     if (off) {
       if (liveTimer !== null) clearTimeout(liveTimer);
@@ -1692,7 +1809,7 @@ export function createClient(options: ClientOptions = {}): Client {
     liveAt = due;
     liveTimer = setTimeout(() => {
       liveTimer = null;
-      markDue(() => true);
+      markDue((s) => !s.run || Date.now() - s.ranAt >= bounds().max * 0.8);
       void ask(true);
     }, due - Date.now());
   };
@@ -1803,7 +1920,37 @@ export function createClient(options: ClientOptions = {}): Client {
     if (changed || dropped || recovered) emit(s);
     return changed;
   };
+  /** Asks an action or a global by running it. Apart from the batches, which a slow action must not hold up. */
+  async function runRead(key: string, s: Subscription): Promise<void> {
+    // One at a time, so an older answer never replaces a newer one: what comes due meanwhile runs after.
+    if (s.running) return;
+    s.running = true;
+    s.due = false;
+    s.ranAt = Date.now();
+    const number = (s.sent = ++sent);
+    const visitor = currentSid();
+    const controller = new AbortController();
+    inFlight.set(number, { controller, keys: new Set([key]) });
+    const current = () => subscriptions.get(key) === s && currentSid() === visitor && !controller.signal.aborted;
+    try {
+      const data = await s.run!(controller.signal);
+      if (current()) settle(key, s, { changed: !s.has || JSON.stringify(data) !== JSON.stringify(s.data), data }, number);
+    } catch (e) {
+      const error = asError(e);
+      if (!current()) return;
+      if (error.status >= 400 && error.status < 500) settle(key, s, { error: { ...error } }, number);
+      else fail(s, error);
+    } finally {
+      inFlight.delete(number);
+      s.running = false;
+      if (s.due && subscriptions.get(key) === s && !hidden()) void runRead(key, s);
+    }
+  }
   async function ask(fromTimer = false): Promise<void> {
+    if (!hidden()) {
+      syncIdentity();
+      for (const [key, s] of subscriptions) if (s.run && s.due) void runRead(key, s);
+    }
     if (asking) {
       askAgain = true;
       if (!fromTimer) nonTimerKick = true;
@@ -1821,7 +1968,7 @@ export function createClient(options: ClientOptions = {}): Client {
         }
         // Another client on the same storage signed in or out: this one's reads are the old visitor's.
         syncIdentity();
-        let due = [...subscriptions.entries()].filter(([, s]) => s.due);
+        let due = [...subscriptions.entries()].filter(([, s]) => s.due && !s.run);
         if (due.length === 0) break;
         let changed = false;
         let failed = false;
@@ -1987,6 +2134,9 @@ export function createClient(options: ClientOptions = {}): Client {
       void ask();
     });
   };
+  /** Whether a write to `collection` (undefined: an action's, which may write anything) can change a read `_live` doesn't answer: any can change an action's answer, only its own a global's. */
+  const readsAgain = (s: Subscription, collection?: string) =>
+    s.descriptor.op === "action" || (s.descriptor.op === "global" && (collection === undefined || collection === `global:${s.descriptor.id}`));
   /** A write through this client: the reads of that collection (or server-returned bumped topics) are asked for at once. */
   const wrote = <T>(run: (onRevisions: (revs: Record<string, number>) => void) => Promise<T>, collection?: string): Promise<T> => {
     let capturedRevs: Record<string, number> | null = null;
@@ -2001,11 +2151,12 @@ export function createClient(options: ClientOptions = {}): Client {
           const set = new Set(bumped);
           markDue(
             (s) =>
+              readsAgain(s, collection) ||
               anyDep(s, (d) => set.has(d) || (collection === undefined && !topicRevisions.has(d))) ||
               (collection !== undefined && s.deps.has(collection)),
           );
         } else {
-          markDue((s) => collection === undefined || s.deps.has(collection));
+          markDue((s) => readsAgain(s, collection) || collection === undefined || s.deps.has(collection));
         }
         kick();
       }
@@ -2035,7 +2186,7 @@ export function createClient(options: ClientOptions = {}): Client {
   const restored = (event: unknown) => {
     if ((event as { persisted?: boolean } | null)?.persisted === true) shown();
   };
-  function subscribe(key: string, descriptor: ReadCall, deps: readonly string[], to: Subscriber, seed?: { token: string; data: unknown }): () => void {
+  function subscribe(key: string, descriptor: ReadCall, deps: readonly string[], to: Subscriber, seed?: { token: string; data: unknown }, run?: Subscription["run"]): () => void {
     syncIdentity();
     let s = subscriptions.get(key);
     if (!s) {
@@ -2058,6 +2209,9 @@ export function createClient(options: ClientOptions = {}): Client {
         sent: 0,
         answered: 0,
         sentAtWrite: 0,
+        run,
+        running: false,
+        ranAt: 0,
       };
       if (seed !== undefined) touchCache(key, { descriptor, deps: s.deps, data: seed.data, token: seed.token, sid: askedAs });
       subscriptions.set(key, s);
@@ -2075,7 +2229,7 @@ export function createClient(options: ClientOptions = {}): Client {
         };
         statusListeners.add(onStatus);
         const stop = realtime.subscribe(null, (notice) => {
-          markDue((sub) => notice === null || notice.changes.some((c) => sub.deps.has(c.collection)));
+          markDue((sub) => notice === null || readsAgain(sub, "") || notice.changes.some((c) => sub.deps.has(c.collection)));
           if (!hidden()) kick(); // a hidden tab asks when it is shown again
         });
         stopNotices = () => {
@@ -2287,8 +2441,9 @@ export function createClient(options: ClientOptions = {}): Client {
   /**
    * `refuse`: why this read can't be subscribed to (it can still be awaited). `keyed`: arguments
    * that tell two reads apart without being sent with the subscription (a paginate's `offset`).
+   * `own`: a subscription runs `run` again instead of asking `_live`.
    */
-  function query<T>(descriptor: ReadCall, deps: readonly string[], run: () => Promise<T>, refuse?: string, keyed?: Json): Query<T> {
+  function query<T>(descriptor: ReadCall, deps: readonly string[], run: (signal?: AbortSignal) => Promise<T>, refuse?: string, keyed?: Json, own = false): Query<T> {
     // A page read is keyed apart from every kind read, whatever a kind is called.
     const key = stableStringify(descriptor.op === "page" ? ["page", descriptor.args.url, descriptor.args.region] : [descriptor.kind, descriptor.op, descriptor.id ?? null, descriptor.args ?? {}, ...(keyed ? [keyed] : [])]);
     // Nothing is sent until the read is awaited or subscribed to.
@@ -2306,7 +2461,7 @@ export function createClient(options: ClientOptions = {}): Client {
       [Symbol.toStringTag]: "Query",
       subscribe: (onData, onError, seed) => {
         if (refuse !== undefined) throw new TypeError(refuse);
-        return subscribe(key, descriptor, deps, { onData: onData as (data: unknown) => void, onError }, seed);
+        return subscribe(key, descriptor, deps, { onData: onData as (data: unknown) => void, onError }, seed, own ? run : undefined);
       },
       optimistic: (update) => optimistic(key, update as (current: unknown) => unknown),
       [QUERY_CACHE]: cache,
@@ -2314,6 +2469,10 @@ export function createClient(options: ClientOptions = {}): Client {
     };
     return read as Query<T>;
   }
+
+  /** A readonly ability of the app as a read: nothing runs until it is awaited or subscribed to. */
+  const abilityQuery = (op: "action" | "global", name: string, input: Json, abilityName: string, annotations: Annotations) =>
+    query({ op, id: name, args: input }, [], (signal) => ability(abilityName, input, annotations, undefined, signal), undefined, undefined, true);
 
   /** A write's conditions (`_rev`, `takeover`) as ability input. */
   function conditions(options?: WriteConditions): Json {
@@ -2333,7 +2492,9 @@ export function createClient(options: ClientOptions = {}): Client {
   const destructive: Annotations = { destructive: true };
 
   function collection(key: CollectionKey) {
-    const desc: { path: string; ability?: string } = SCHEMA.collections[key];
+    const desc: { path: string; ability?: string; revisions?: boolean; rev?: boolean } = SCHEMA.collections[key];
+    // A schema generated before `rev` says only whether the kind keeps revisions.
+    const hasRev = desc.rev ?? desc.revisions !== false;
     // The kind's own REST routes, for what has no ability: soft-delete restore and purge, a revision
     // diff, and every operation of a kind without abilities (a taxonomy).
     const path = `${API}/${seg(desc.path)}`;
@@ -2375,6 +2536,17 @@ export function createClient(options: ClientOptions = {}): Client {
     };
     // A get reads only what it embeds and in which language.
     const getQuery = (q?: Json) => (q ? { with: q.with, locale: q.locale } : undefined);
+    const stage = (id: string | number, patch: unknown) => ability(op("stage"), patchInput(id, patch));
+    const staged = (id: string | number) => ability(op("staged-get"), { id }, readonly);
+    const compare = (id: string | number) => ability(op("staged-compare"), { id }, readonly);
+    const promote = (id: string | number, options?: { at?: string | null } & WriteConditions) =>
+      wrote((onRevisions) => ability(op("staged-promote"), { id, ...(options && "at" in options ? { at: options.at } : {}), ...conditions(options) }, {}, onRevisions), key);
+    const discard = (id: string | number, options?: WriteConditions) => ability(op("staged-discard"), { id, ...conditions(options) });
+    const previewLink = (id: string | number, options?: { ttl?: number }) => ability<StagedPreview>(op("staged-preview"), { id, ...(options?.ttl !== undefined ? { ttl: options.ttl } : {}) });
+    const preview = async (id: string | number, options?: { ttl?: number }) => {
+      const link = await previewLink(id, options);
+      return { ...link, url: link.url ?? link.api };
+    };
     return {
       list,
       paginate,
@@ -2390,10 +2562,17 @@ export function createClient(options: ClientOptions = {}): Client {
       },
       create: (data: unknown) =>
         wrote((onRevisions) => (kind === undefined ? request("POST", path, { json: data, onRevisions }) : ability(op("create"), isObject(data) ? data : {}, {}, onRevisions)), key),
-      update: (id: string | number, patch: unknown) =>
-        wrote((onRevisions) => (kind === undefined ? request("PATCH", one(id), { json: patch, onRevisions }) : ability(op("update"), patchInput(id, patch), {}, onRevisions)), key),
-      delete: (id: string | number, options?: WriteConditions) =>
-        wrote((onRevisions) => (kind === undefined ? request("DELETE", one(id), { onRevisions }) : ability(op("delete"), { id, ...conditions(options) }, destructive, onRevisions)), key),
+      update: async (id: string | number, patch: unknown, options?: RevisionConditions) => {
+        const only = writeConditions(options, patch, hasRev);
+        const { _rev, takeover, ...fields } = (isObject(patch) ? patch : {}) as Json;
+        return wrote((onRevisions) => (kind === undefined ? request("PATCH", one(id), { json: isObject(patch) ? { ...patch, ...only } : patch, onRevisions }) : ability(op("update"), { id, patch: fields, ...only }, {}, onRevisions)), key);
+      },
+      delete: async (id: string | number, options?: RevisionConditions) => {
+        const only = writeConditions(options, undefined, hasRev);
+        // A DELETE has no body: its conditions travel in the query.
+        const params = new URLSearchParams({ ...(only._rev !== undefined ? { _rev: only._rev } : {}), ...(only.takeover ? { takeover: "1" } : {}) });
+        return wrote((onRevisions) => (kind === undefined ? request("DELETE", one(id), { query: params, onRevisions }) : ability(op("delete"), { id, ...only }, destructive, onRevisions)), key);
+      },
       restore: (id: string | number) => wrote((onRevisions) => request("POST", `${one(id)}/restore`, { onRevisions }), key),
       purge: (id: string | number) => wrote((onRevisions) => request("DELETE", `${one(id)}/purge`, { onRevisions }), key),
       // Revisions on the app API's routes, which page them, guard a restore against another editor's
@@ -2417,13 +2596,12 @@ export function createClient(options: ClientOptions = {}): Client {
           request("GET", `${one(id)}/revisions/diff`, { query: new URLSearchParams({ from: String(from), to: String(to) }) }),
         restore: (id: string | number, rid: number) => wrote((onRevisions) => request("POST", `${one(id)}/revisions/${seg(rid)}/restore`, { onRevisions }), key),
       },
-      stage: (id: string | number, patch: unknown) => ability(op("stage"), patchInput(id, patch)),
-      staged: (id: string | number) => ability(op("staged-get"), { id }, readonly),
-      compare: (id: string | number) => ability(op("staged-compare"), { id }, readonly),
-      promote: (id: string | number, options?: { at?: string | null } & WriteConditions) =>
-        wrote((onRevisions) => ability(op("staged-promote"), { id, ...(options && "at" in options ? { at: options.at } : {}), ...conditions(options) }, {}, onRevisions), key),
-      discard: (id: string | number, options?: WriteConditions) => ability(op("staged-discard"), { id, ...conditions(options) }),
-      previewLink: (id: string | number, options?: { ttl?: number }) => ability(op("staged-preview"), { id, ...(options?.ttl !== undefined ? { ttl: options.ttl } : {}) }),
+      stage,
+      staged: Object.assign(staged, { get: staged, save: stage, diff: compare, promote, discard, preview }),
+      compare,
+      promote,
+      discard,
+      previewLink,
     };
   }
 
@@ -2439,9 +2617,19 @@ export function createClient(options: ClientOptions = {}): Client {
     // Media on the app API's routes, which read each item as WordPress lets this viewer see it
     // (an attachment of a draft only for those who may read the draft).
     media: {
-      list: (q?: Json) => request("GET", `${API}/media`, { query: listParams(q) }),
+      list: async (q?: Json) => {
+        const query = listParams(q);
+        const mime = typeof q?.mime === "string" ? q.mime : "";
+        const family = /^(image|video|audio|text|application)(?:\/\*)?$/.exec(mime)?.[1];
+        if (family !== undefined) query.set("media_type", family);
+        else if (mime !== "") query.set("mime_type", mime);
+        const rows = await request<{ mime?: string }[]>("GET", `${API}/media`, { query });
+        // Core drops a type it doesn't accept uploads of from the filter, and answers every type.
+        return family === undefined && mime !== "" ? rows.filter((row) => row.mime === mime) : rows;
+      },
       get: (id: number) => request("GET", `${API}/media/${seg(id)}`),
-      upload: (file: Blob, opts: { alt?: string; filename?: string } = {}) => upload(`${API}/media`, file, opts.alt !== undefined ? { alt: opts.alt } : {}, opts.filename),
+      upload: (file: Blob, { alt, filename, title }: { alt?: string; filename?: string; title?: string } = {}) =>
+        upload(`${API}/media`, file, { ...(alt !== undefined ? { alt } : {}), ...(title !== undefined ? { title } : {}) }, filename),
       update: (id: number, patch: unknown) => request("PATCH", `${API}/media/${seg(id)}`, { json: patch }),
       delete: (id: number) => request("DELETE", `${API}/media/${seg(id)}`),
     },
@@ -2459,13 +2647,19 @@ export function createClient(options: ClientOptions = {}): Client {
       // An action may write any kind: every subscribed read is asked for once it returns.
       SCHEMA.actions.map((name: string) => {
         const meta: { ability: string } & Annotations = (SCHEMA.abilities.actions as Record<string, { ability: string } & Annotations>)[name];
-        return [name, (input?: unknown) => wrote((onRevisions) => ability(meta.ability, isObject(input) ? input : {}, meta, onRevisions))];
+        const run = (input?: unknown) => wrote((onRevisions) => ability(meta.ability, isObject(input) ? input : {}, meta, onRevisions));
+        // A query action is also a read, which `useLive(api.<name>(input))` subscribes to.
+        const read = (input?: unknown) => abilityQuery("action", name, isObject(input) ? input : {}, meta.ability, meta);
+        return [name, meta.readonly ? Object.assign(run, { [ACTION_QUERY]: read }) : run];
       }),
     ),
     globals: Object.fromEntries(
       SCHEMA.globals.map((name: string) => {
         const k: string = (SCHEMA.abilities.globals as Record<string, string>)[name];
-        return [name, { get: () => ability(`global-${k}-get`, {}, readonly), update: (patch: unknown) => ability(`global-${k}-update`, isObject(patch) ? patch : {}) }];
+        return [name, {
+          get: () => abilityQuery("global", name, {}, `global-${k}-get`, readonly),
+          update: (patch: unknown) => wrote((onRevisions) => ability(`global-${k}-update`, isObject(patch) ? patch : {}, {}, onRevisions), `global:${name}`),
+        }];
       }),
     ),
     auth,
@@ -2484,6 +2678,7 @@ const pageReads = new WeakMap<object, (url: string, region: string, deps: readon
 const QUERY_CACHE = Symbol.for("sp/queryCache");
 const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
+const ACTION_QUERY = Symbol.for("sp/actionQuery");
 
 /**
  * @internal SpacePress's own `<Live>` regions only; not part of the client's API. One region of one of

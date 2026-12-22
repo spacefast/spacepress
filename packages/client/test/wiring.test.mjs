@@ -1,0 +1,374 @@
+// What the npm client's declarations promise, through the client the package ships.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createClient, SpacePressError } from '../src/index.mjs';
+import { createHooks, setClient } from '../src/react.mjs';
+
+const kind = (path, extra) => ({ path, ability: path, primaryKey: 'id', drafts: true, revisions: true, relations: {}, media: [], mediaList: [], files: [], ...extra });
+const SCHEMA = {
+  name: 'demo',
+  app: 'demo',
+  abilities: {
+    actions: { stats: { ability: 'stats', readonly: true, idempotent: true }, rate: { ability: 'rate' } },
+    globals: { settings: 'settings' },
+  },
+  collections: {
+    posts: kind('posts'),
+    // An SQL table with revisions, without an ability of its own: every call uses the REST route.
+    logs: kind('logs', { ability: undefined, drafts: false }),
+    tags: kind('tags', { ability: undefined, drafts: false, revisions: false }),
+    // Revisions without `_rev`: `staged: false`.
+    notes: kind('notes', { rev: false }),
+  },
+  globals: ['settings'],
+  actions: ['stats', 'rate'],
+  buckets: ['inbox'],
+};
+const json = (body, status = 200) => Response.json(body, { status });
+const problem = (status, code) => json({ type: 'about:blank', title: code, status, code, detail: code }, status);
+const turn = () => new Promise((done) => setImmediate(done));
+
+/** A client whose requests are recorded and answered by `reply({ method, path, query, input })`. */
+function recorded(reply = () => ({ id: 1 }), options = {}) {
+  const calls = [];
+  const client = createClient(SCHEMA, {
+    url: 'https://demo.test/wp-json',
+    realtime: { transport: false, pollMs: false },
+    ...options,
+    fetch: async (url, init = {}) => {
+      const u = new URL(url);
+      const ability = u.pathname.split('/abilities/demo/')[1]?.replace('/run', '');
+      const body = typeof init.body === 'string' && init.body.startsWith('{') ? JSON.parse(init.body) : init.body;
+      const input = u.searchParams.has('input') ? JSON.parse(u.searchParams.get('input')) : body?.input ?? body;
+      const call = { method: init.method ?? 'GET', path: ability ?? u.pathname.replace('/wp-json/spacepress/v1', ''), query: Object.fromEntries(u.searchParams), input };
+      calls.push(call);
+      const answer = await reply(call);
+      if (answer instanceof Response) return answer;
+      return json(ability === undefined ? { data: answer } : answer);
+    },
+  });
+  return { client, calls };
+}
+
+// ---- write conditions
+
+test('ifMatch is sent as the revision, through the ability and the REST route', async () => {
+  const { client, calls } = recorded();
+  await client.posts.update(1, { title: 'Yo' }, { ifMatch: 'r1' });
+  await client.posts.delete(1, { ifMatch: 'r2' });
+  await client.logs.update(1, { title: 'Yo' }, { ifMatch: 'r3' });
+  await client.logs.delete(1, { ifMatch: 'r4', takeover: true });
+  assert.deepEqual(calls.map(({ method, path, input, query }) => [method, path, input ?? query]), [
+    ['POST', 'posts-update', { id: 1, patch: { title: 'Yo' }, _rev: 'r1' }],
+    ['POST', 'posts-delete', { id: 1, _rev: 'r2' }],
+    ['PATCH', '/logs/1', { title: 'Yo', _rev: 'r3' }],
+    ['DELETE', '/logs/1', { _rev: 'r4', takeover: '1' }],
+  ]);
+});
+
+test('a stale ifMatch refuses the write instead of overwriting', async () => {
+  let current = 'r2';
+  const { client } = recorded(({ input }) => (input._rev !== undefined && input._rev !== current ? problem(409, 'stale_revision') : { id: 1 }));
+  for (const write of [client.posts.update(1, { title: 'Old' }, { ifMatch: 'r1' }), client.posts.delete(1, { ifMatch: 'r1' })]) {
+    await assert.rejects(write, (error) => error instanceof SpacePressError && error.status === 409 && error.code === 'stale_revision');
+  }
+});
+
+test('patch._rev and takeover keep working, alone or with the same ifMatch', async () => {
+  const { client, calls } = recorded();
+  await client.posts.update(1, { title: 'Yo', _rev: 'r1', takeover: true });
+  await client.posts.update(1, { title: 'Yo', _rev: 'r1' }, { ifMatch: 'r1' });
+  await client.posts.delete(1, { _rev: 'r2', takeover: true });
+  // `ids.map(client.posts.delete)` passes an index, which is no condition.
+  await Promise.all([7].map(client.posts.delete));
+  assert.deepEqual(calls.map((c) => c.input), [
+    { id: 1, patch: { title: 'Yo' }, _rev: 'r1', takeover: true },
+    { id: 1, patch: { title: 'Yo' }, _rev: 'r1' },
+    { id: 1, _rev: 'r2', takeover: true },
+    { id: 7 },
+  ]);
+});
+
+test('a taxonomy keeps fields named like conditions', async () => {
+  const { client, calls } = recorded();
+  await client.tags.update(1, { name: 'A', takeover: false, ifMatch: 'field' });
+  assert.deepEqual(calls[0].input, { name: 'A', takeover: false, ifMatch: 'field' });
+});
+
+test('a condition that cannot be honoured is refused before anything is sent', async () => {
+  const { client, calls } = recorded();
+  const since = 'Tue, 22 Dec 2026 00:00:00 GMT';
+  const refused = {
+    'a date': () => client.posts.update(1, {}, { ifUnmodifiedSince: since }),
+    'a date with a revision': () => client.posts.delete(1, { ifMatch: 'r1', ifUnmodifiedSince: since }),
+    'two revisions': () => client.posts.update(1, { _rev: 'r1' }, { ifMatch: 'r2' }),
+    'two revisions of a delete': () => client.posts.delete(1, { _rev: 'r1', ifMatch: 'r2' }),
+    'no revision': () => client.posts.delete(1, { ifMatch: null }),
+    'an empty revision': () => client.posts.update(1, {}, { ifMatch: '' }),
+    'a kind without revisions': () => client.tags.update(1, {}, { ifMatch: 'r1' }),
+    'a kind without _rev': () => client.notes.delete(1, { ifMatch: 'r1' }),
+  };
+  for (const [name, write] of Object.entries(refused)) {
+    await assert.rejects(write(), (error) => error instanceof SpacePressError && error.status === 422 && error.code === 'invalid_input', name);
+  }
+  assert.deepEqual(calls, []);
+});
+
+// ---- queries on actions and globals
+
+/** The React the hooks need, for one component rendered by hand. */
+function fakeReact() {
+  const slots = [];
+  let at = 0;
+  let mounted;
+  const React = {
+    useMemo(make, deps) {
+      const slot = slots[at] ?? {};
+      if (!slot.deps || deps.some((d, i) => !Object.is(d, slot.deps[i]))) Object.assign(slot, { deps, value: make() });
+      slots[at++] = slot;
+      return slot.value;
+    },
+    useSyncExternalStore(subscribe, snapshot) {
+      if (mounted?.subscribe !== subscribe) {
+        mounted?.stop();
+        mounted = { subscribe, stop: subscribe(() => {}) };
+      }
+      return snapshot();
+    },
+    useEffect() {}, useLayoutEffect() {}, useRef: (current) => ({ current }), useState: (s) => [s, () => {}], useCallback: (fn) => fn,
+  };
+  return { React, render: (use) => { at = 0; return use(); }, unmount: () => mounted?.stop() };
+}
+// As `#sp/api` has it: `api.stats(input)`.
+const stats = (input) => ({ __sp: 'actionQuery', name: 'stats', input: input ?? {} });
+const settings = { __sp: 'global', name: 'settings', op: 'get' };
+
+test('useLive keeps a query action and a global current', async (t) => {
+  let title = 'One';
+  const { client, calls } = recorded(({ path, input }) => {
+    if (path === 'stats') return { of: input.year };
+    if (path === 'global-settings-update') title = input.title;
+    return path.startsWith('global-settings') ? { title } : { ok: true };
+  });
+  setClient(client);
+  t.after(() => setClient(null));
+
+  const action = fakeReact();
+  const actionHooks = createHooks(action.React);
+  let year = 2025;
+  const readAction = () => action.render(() => actionHooks.useLive(stats, { year }));
+  assert.deepEqual(readAction(), { data: undefined, error: undefined, loading: true });
+  await turn();
+  assert.deepEqual(readAction(), { data: { of: 2025 }, error: undefined, loading: false });
+  year = 2026;
+  assert.equal(readAction().loading, true, 'a new argument is a new read');
+  await turn();
+  assert.deepEqual(readAction().data, { of: 2026 });
+
+  const global = fakeReact();
+  const globalHooks = createHooks(global.React);
+  const readGlobal = () => global.render(() => globalHooks.useQuery(settings));
+  readGlobal();
+  await turn();
+  assert.deepEqual(readGlobal().data, { title: 'One' });
+  const before = calls.filter((c) => c.path === 'stats').length;
+  await client.globals.settings.update({ title: 'Two' });
+  await turn();
+  assert.deepEqual(readGlobal().data, { title: 'Two' }, 'a write through the client refreshes the global');
+  // An action may read anything, so a write asks for it again; its answer did not change.
+  assert.equal(calls.filter((c) => c.path === 'stats').length, before + 1);
+  const globals = () => calls.filter((c) => c.path === 'global-settings-get').length;
+  const reads = globals();
+  await client.posts.update(1, { title: 'x' });
+  await turn();
+  assert.equal(globals(), reads, 'a write to a kind leaves a global alone');
+  action.unmount();
+  global.unmount();
+  const sent = calls.length;
+  await client.actions.rate({ stars: 5 });
+  await turn();
+  assert.equal(calls.length, sent + 1, 'nothing is asked for once unsubscribed');
+});
+
+test('an action query takes a seed, polls at the slow bound, and reports a refusal', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  let answer = () => ({ n: 1 });
+  const { client, calls } = recorded(() => answer(), { realtime: { transport: false, pollMs: { min: 1000, max: 10_000 } } });
+  const got = [];
+  const stop = client.actions.stats[Symbol.for('sp/actionQuery')]({}).subscribe((d) => got.push(d), (e) => got.push(e.status), { token: 't', data: { n: 0 } });
+  t.after(() => stop());
+  await turn();
+  assert.deepEqual(got, [{ n: 0 }, { n: 1 }]);
+  for (let s = 0; s < 8; s++) { t.mock.timers.tick(1000); await turn(); }
+  assert.equal(calls.length, 1, 'an action is not run on every poll');
+  answer = () => problem(403, 'forbidden');
+  for (let s = 0; s < 8; s++) { t.mock.timers.tick(1000); await turn(); }
+  assert.deepEqual([calls.length, got.at(-1)], [2, 403]);
+});
+
+test('calling an action or awaiting a global works as before', async () => {
+  const { client, calls } = recorded(({ path }) => ({ path }));
+  const sent = client.actions.stats({ year: 1 });
+  assert.equal(calls.length, 1, 'an action runs when it is called');
+  assert.deepEqual(await sent, { path: 'stats' });
+  assert.deepEqual(await client.globals.settings.get(), { path: 'global-settings-get' });
+});
+
+// ---- a hidden tab
+
+test('hiding during a sync probe defers the live read until the page is shown', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const listeners = new Map();
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const doc = { visibilityState: 'visible', addEventListener: (type, fn) => listeners.set(type, fn), removeEventListener: (type) => listeners.delete(type) };
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: doc });
+  t.after(() => (saved ? Object.defineProperty(globalThis, 'document', saved) : delete globalThis.document));
+  const probe = Promise.withResolvers();
+  let revision = 1;
+  const { client, calls } = recorded(({ path }) => (path === '/_sync' ? probe.promise : { results: [{ changed: true, token: `${revision}`, data: [revision] }], revisions: { posts: revision } }), { realtime: { transport: false, pollMs: 200 } });
+  const got = [];
+  t.after(client.posts.list().subscribe((data) => got.push(data)));
+  await turn();
+  t.mock.timers.tick(200);
+  await turn();
+  doc.visibilityState = 'hidden';
+  listeners.get('visibilitychange')();
+  revision++;
+  probe.resolve({ changed: ['posts'], revisions: { posts: revision } });
+  await turn();
+  assert.deepEqual(calls.map((c) => c.path), ['/_live', '/_sync']);
+  doc.visibilityState = 'visible';
+  listeners.get('visibilitychange')();
+  await turn();
+  assert.deepEqual(got, [[1], [2]]);
+});
+
+// ---- sign-in
+
+/** The browser globals sign-in uses; `visited` resolves with the address the page leaves for. */
+function browser(t, href = 'https://app.test/callback') {
+  const store = new Map();
+  let leave;
+  const visited = new Promise((done) => { leave = done; });
+  const saved = ['sessionStorage', 'location'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  const define = (name, value) => Object.defineProperty(globalThis, name, { configurable: true, value });
+  define('sessionStorage', { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) });
+  define('location', { href, search: new URL(href).search, assign: leave });
+  t.after(() => { for (const [name, d] of saved) d ? Object.defineProperty(globalThis, name, d) : delete globalThis[name]; });
+  return { visited, pkce: () => JSON.parse(store.get('spacepress.auth.pkce')) };
+}
+const auth = { issuer: 'https://demo.test/identity', clientId: 'app', redirectUri: 'https://app.test/callback' };
+const user = { id: 7, name: 'Ada', role: 'author' };
+const signedIn = ({ path }) => {
+  if (path === '/auth/config') return { issuer: auth.issuer, guests: true, providers: ['google'] };
+  if (path.endsWith('/token')) return json({ access_token: 'a', refresh_token: 'r', expires_in: 300 });
+  if (path.endsWith('/revoke')) return json({});
+  if (path === '/auth/guest') return { accessToken: 'g', refreshToken: 'r', expiresIn: 300, user: { ...user, role: 'guest' } };
+  return path === '/me' ? user : { id: 1 };
+};
+
+test('onChange reports sign-in and sign-out until it is stopped', async (t) => {
+  browser(t);
+  let role = 'guest';
+  const { client } = recorded((call) => (call.path === '/me' ? { ...user, role } : signedIn(call)), { auth });
+  const seen = [];
+  const stop = client.auth.onChange((session) => seen.push(session));
+  assert.deepEqual(await client.auth.guest(), { ...user, role: 'guest' }, 'guest() still answers the user');
+  await turn();
+  assert.equal(seen.length, 1);
+  const { expiresAt, ...session } = seen[0];
+  assert.deepEqual(session, { user: { ...user, role: 'guest' }, authenticated: true, guest: true });
+  assert.ok(Date.parse(expiresAt) > Date.now());
+  await client.auth.signOut();
+  assert.deepEqual(seen.slice(1), [null]);
+  stop();
+  await client.auth.guest();
+  await turn();
+  assert.equal(seen.length, 2);
+});
+
+test('signIn takes the scopes, provider and redirectUri it is given', async (t) => {
+  const page = browser(t);
+  const { client } = recorded(signedIn, { auth: { ...auth, scopes: ['email'] } });
+  void client.auth.signIn({ provider: 'google', redirectUri: 'https://app.test/other', returnTo: '/drafts' });
+  const start = new URL(await page.visited);
+  assert.equal(`${start.origin}${start.pathname}`, 'https://demo.test/identity/provider/start');
+  assert.equal(start.searchParams.get('provider'), 'google');
+  const authorize = new URL(start.searchParams.get('return_to'), 'https://demo.test');
+  assert.equal(authorize.pathname, '/authorize');
+  assert.equal(authorize.searchParams.get('scope'), 'openid email');
+  assert.equal(authorize.searchParams.get('redirect_uri'), 'https://app.test/other');
+  assert.equal(page.pkce().returnTo, '/drafts');
+});
+
+test('handleCallback reads the address it is given and exchanges the code for the same redirectUri', async (t) => {
+  const page = browser(t);
+  const { client, calls } = recorded(signedIn, { auth });
+  void client.auth.signIn({ redirectUri: 'https://app.test/other' });
+  await page.visited;
+  assert.deepEqual(await client.auth.handleCallback(`https://app.test/other?code=c1&state=${page.pkce().state}`), user);
+  const exchange = new URLSearchParams(calls.find((c) => c.path.endsWith('/token')).input);
+  assert.deepEqual([exchange.get('code'), exchange.get('redirect_uri')], ['c1', 'https://app.test/other']);
+});
+
+for (const [asked, sent] of [[['posts:write', 'profile'], 'openid profile'], [['posts:write'], 'openid profile email'], [['openid'], 'openid']]) {
+  test(`scopes ${asked} ask the issuer for ${sent}`, async (t) => {
+    const page = browser(t);
+    t.mock.method(console, 'warn', () => {});
+    const { client } = recorded(signedIn, { auth: { ...auth, scopes: asked } });
+    void client.auth.signIn();
+    assert.equal(new URL(await page.visited).searchParams.get('scope'), sent);
+    assert.equal(console.warn.mock.callCount(), asked.includes('posts:write') ? 1 : 0);
+  });
+}
+
+test('a provider the site does not offer shows the issuer own screen', async (t) => {
+  const page = browser(t);
+  const { client } = recorded(signedIn, { auth });
+  void client.auth.signIn({ provider: 'unknown' });
+  assert.equal(new URL(await page.visited).pathname, '/identity/authorize');
+});
+
+test('autoGuest starts a guest session for a refused write, as guests does', async () => {
+  let refused = false;
+  const { client, calls } = recorded((call) => {
+    if (call.path === 'posts-create' && !refused) return (refused = true) && problem(401, 'unauthenticated');
+    return signedIn(call);
+  }, { auth: { autoGuest: true } });
+  assert.deepEqual(await client.posts.create({ title: 'Hi' }), { id: 1 });
+  assert.deepEqual(calls.map((c) => c.path), ['posts-create', '/auth/guest', 'posts-create']);
+});
+
+// ---- staged versions and media
+
+test('staged is callable and carries the declared members', async () => {
+  const { client, calls } = recorded(({ path }) => (path === 'posts-staged-preview' ? { token: 't', expiresAt: 'later', api: 'https://demo.test/api', url: null } : { id: 1 }));
+  await client.posts.staged(1);
+  await client.posts.staged.get(1);
+  await client.posts.staged.save(1, { title: 'Next' });
+  await client.posts.staged.diff(1);
+  await client.posts.staged.promote(1);
+  await client.posts.staged.discard(1);
+  const preview = await client.posts.staged.preview(1);
+  assert.deepEqual([preview.url, preview.expiresAt], ['https://demo.test/api', 'later'], 'url is always an address that opens');
+  assert.deepEqual(calls.map((c) => [c.path, c.input]), [
+    ['posts-staged-get', { id: 1 }],
+    ['posts-staged-get', { id: 1 }],
+    ['posts-stage', { id: 1, patch: { title: 'Next' } }],
+    ['posts-staged-compare', { id: 1 }],
+    ['posts-staged-promote', { id: 1 }],
+    ['posts-staged-discard', { id: 1 }],
+    ['posts-staged-preview', { id: 1 }],
+  ]);
+  assert.equal((await client.posts.previewLink(1)).url, null);
+});
+
+test('media.list filters by mime, and an upload carries its title', async () => {
+  const { client, calls } = recorded(() => []);
+  await client.media.list({ mime: 'image/png', limit: 5 });
+  await client.media.list({ mime: 'image/*' });
+  await client.media.upload(new Blob(['x']), { filename: 'a.png', title: 'A cat' });
+  assert.deepEqual(calls[0].query, { limit: '5', mime_type: 'image/png' });
+  assert.deepEqual(calls[1].query, { media_type: 'image' });
+  assert.equal(calls[2].input.get('title'), 'A cat');
+});

@@ -2,6 +2,11 @@
 // Generates packages/client/src/index.mjs from runtime/client/index.ts using Node's built-in
 // stripTypeScriptTypes so @spacepress/client stays in lockstep with the canonical WordPress
 // Abilities + SpacePress REST client runtime with zero build dependencies.
+//
+//   node packages/client/scripts/sync.mjs [--check]
+//
+// Run it after every change to runtime/client/index.ts. `--check` writes nothing and fails when the
+// committed file is stale. It needs the Node version in .node-version: Node 26 can't transform types.
 import { readFileSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
@@ -49,5 +54,12 @@ const header = `// Generated from runtime/client/index.ts by packages/client/scr
 
 `;
 
-writeFileSync(join(here, "..", "src", "index.mjs"), header + cleaned + "\n");
-console.log("Wrote packages/client/src/index.mjs");
+const target = join(here, "..", "src", "index.mjs");
+const output = header + cleaned + "\n";
+if (!process.argv.includes("--check")) {
+  writeFileSync(target, output);
+  console.log("Wrote packages/client/src/index.mjs");
+} else if (readFileSync(target, "utf8") !== output) {
+  console.error("packages/client/src/index.mjs is stale: run node packages/client/scripts/sync.mjs");
+  process.exitCode = 1;
+}

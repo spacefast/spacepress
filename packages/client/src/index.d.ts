@@ -69,8 +69,14 @@ export interface AuthOptions {
   storage?: "memory" | "session";
   clientId?: string;
   redirectUri?: string;
+  /** What to ask the issuer for: `profile` and `email`, beside `openid`. Default: both. */
   scopes?: string[];
+  /** A write refused as unauthenticated while signed out starts a guest session and is retried once. */
+  guests?: boolean;
+  /** Another name for `guests`. */
   autoGuest?: boolean;
+  /** The SpacePress Identity issuer. Default: the one the site names. */
+  issuer?: string;
 }
 
 export interface ClientOptions {
@@ -105,13 +111,20 @@ export interface Session {
 export interface AuthClient {
   me(): Promise<Session>;
   guest(): Promise<Session>;
+  /**
+   * Leaves for the issuer. `provider` goes straight to one of its sign-in providers; one the site
+   * doesn't offer shows the issuer's own screen. `redirectUri` must be registered like the client's.
+   */
   signIn(options?: { provider?: string; redirectUri?: string; returnTo?: string }): Promise<void>;
+  /** `url`: the address with the issuer's answer, when it isn't the page's own. */
   handleCallback(url?: string): Promise<Session>;
   signOut(): Promise<void>;
+  /** Calls `listener` after each sign-in, and with null after a sign-out. Returns a function that stops it. */
   onChange(listener: (session: Session | null) => void): () => void;
 }
 
 export interface MediaClient {
+  /** `mime`: a type (`image/png`), or every type of a family (`image/*`). */
   list(query?: { mime?: string; search?: string; limit?: number; offset?: number }): Promise<unknown[]>;
   get(id: number): Promise<unknown>;
   upload(file: Blob, options?: { filename?: string; alt?: string; title?: string }): Promise<unknown>;
@@ -149,6 +162,9 @@ export interface SchemaDescriptor {
     readonly primaryKey?: string;
     readonly drafts?: boolean;
     readonly localized?: boolean;
+    readonly revisions?: boolean;
+    /** Whether the kind's rows carry a `_rev`, which an update or delete can be made conditional on. */
+    readonly rev?: boolean;
     readonly media?: readonly string[];
     readonly mediaList?: readonly string[];
     readonly files?: readonly string[];
@@ -176,6 +192,19 @@ type PageOptions = { cursor?: string | null } & (
   | { keyset: "asc" | "desc"; orderBy?: never; offset?: never; deleted?: never }
 );
 
+/**
+ * A write's conditions. `ifMatch` is the row's `_rev`, as a read returned it: the write is refused with
+ * a 409 `stale_revision` when the row changed since. `_rev` is another name for it, and `takeover` takes
+ * over another user's edit lock. A condition that can't be checked refuses the write before it is sent.
+ */
+export interface WriteConditions {
+  ifMatch?: string;
+  _rev?: string;
+  takeover?: boolean;
+  /** @deprecated SpacePress compares revisions, not dates: a write that names one is refused. Send `ifMatch`. */
+  ifUnmodifiedSince?: string;
+}
+
 export interface CollectionClient<
   TRow = Record<string, unknown>,
   TInsert = Record<string, unknown>,
@@ -190,8 +219,8 @@ export interface CollectionClient<
   get(id: number | string, options?: { with?: TWith; deleted?: "exclude" | "include" | "only"; locale?: string }): Query<TRow>;
   count(query?: { where?: TFilter; search?: string; status?: string; locale?: string }): Query<number>;
   create(data: TInsert): Promise<TRow>;
-  update(id: number | string, patch: TPatch, conditions?: { ifMatch?: string; ifUnmodifiedSince?: string }): Promise<TRow>;
-  delete(id: number | string, conditions?: { ifMatch?: string; ifUnmodifiedSince?: string }): Promise<{ deleted: true; id: number | string }>;
+  update(id: number | string, patch: TPatch, conditions?: WriteConditions): Promise<TRow>;
+  delete(id: number | string, conditions?: WriteConditions): Promise<{ deleted: true; id: number | string }>;
   restore?(id: number | string): Promise<TRow>;
   purge?(id: number | string): Promise<{ purged: true; id: number | string }>;
   revisions?: {
@@ -201,6 +230,7 @@ export interface CollectionClient<
     restore(id: number | string, revisionId: number): Promise<TRow>;
   };
   staged?: {
+    (id: number | string): Promise<unknown>;
     get(id: number | string): Promise<unknown>;
     diff(id: number | string): Promise<unknown>;
     save(id: number | string, patch: TPatch): Promise<unknown>;

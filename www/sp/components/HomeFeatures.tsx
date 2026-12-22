@@ -157,7 +157,7 @@ export function HomeFeatures() {
       <div className="home-wrap">
         <div className="home-features-head">
           <h2 id="features-title">What’s included</h2>
-          <CopyButton text={plainFeatureList} label="Copy as text" description="Copy feature list as text" />
+          <CopyButton text={plainFeatureList} label="Copy as text" description="Copy as text: feature list" />
         </div>
         <div className="home-index">
           {sections.map((section) => (

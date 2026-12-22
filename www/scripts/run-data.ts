@@ -61,15 +61,26 @@ async function baselineRun(dir: string, name: string, files: Record<string, stri
   };
   examples.website = website;
   if (legacyPath) {
-    // Already open tabs only send text to the compiler. Inline artwork for those
+    // Already open tabs only send text to the compiler. Inline artwork and fonts for those
     // tabs and leave out the optional WordPress icons, which require real files.
     const text = { ...files };
+    const inline = (file: string, rel: string) => {
+      const bytes = binary[path.posix.join(path.posix.dirname(file), rel)];
+      const type = rel.endsWith(".woff2") ? "font/woff2" : `image/${path.posix.extname(rel).slice(1)}`;
+      return bytes && `data:${type};base64,${bytes}`;
+    };
     for (const [file, source] of Object.entries(files)) {
-      if (!file.endsWith(".tsx")) continue;
-      text[file] = source.replace(/^import (\w+) from "([^"]+\.(png|webp))";/gm, (line, name, rel, type) => {
-        const bytes = binary[path.posix.join(path.posix.dirname(file), rel)];
-        return bytes ? `const ${name} = "data:image/${type};base64,${bytes}";` : line;
-      });
+      if (file.endsWith(".tsx")) {
+        text[file] = source.replace(/^import (\w+) from "([^"]+\.(?:png|webp|woff2))";/gm, (line, name, rel) => {
+          const url = inline(file, rel);
+          return url ? `const ${name} = "${url}";` : line;
+        });
+      } else if (file.endsWith(".css")) {
+        text[file] = source.replace(/url\("(\.[^"]+\.woff2)"\)/g, (match, rel) => {
+          const url = inline(file, rel);
+          return url ? `url("${url}")` : match;
+        });
+      }
     }
     text["spacepress.config.ts"] = files["spacepress.config.ts"].replace(/^ +(?:logo|favicon): .*$/gm, "");
     const { binary: _, ...ledger } = run.ledger;

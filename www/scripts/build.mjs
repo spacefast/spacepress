@@ -1,6 +1,7 @@
 // Builds what the SpacePress site (www/) needs beside its hand-written source:
 //
 //   sp/data/sources.ts      source listings for the guide and homepage (scripts/sources.mjs)
+//   sp/fonts/                  fonts the pages import, from Fontsource
 //   public/site.js             navigation and widget loader
 //   public/interactive-*.js    editors and <sp-play>
 //   public/trees-*.js          lazy file trees
@@ -51,16 +52,23 @@ for (const file of packageFiles) {
   renameSync(temporary, target);
 }
 
+// Pages import and preload the fonts in sp/fonts, so the preload and the stylesheet name one hashed file.
+const fonts = [
+  { name: "JetBrains Mono", pkg: "@fontsource-variable/jetbrains-mono", dir: join(out, "fonts"), files: ["jetbrains-mono-latin-wght-normal.woff2"] },
+  { name: "Strichpunkt Sans", pkg: "@fontsource-variable/strichpunkt-sans", dir: join(site, "sp", "fonts"), files: ["strichpunkt-sans-latin-wght-normal.woff2", "strichpunkt-sans-latin-ext-wght-normal.woff2"] },
+  { name: "Space Grotesk", pkg: "@fontsource/space-grotesk", dir: join(site, "sp", "fonts"), files: ["space-grotesk-latin-700-normal.woff2"] },
+];
+for (const { pkg, dir, files } of fonts) {
+  mkdirSync(dir, { recursive: true });
+  for (const file of files) copyFileSync(join(site, "node_modules", pkg, "files", file), join(dir, file));
+}
+
 const aiStats = await generateAiAssets();
 const runData = Bun.spawnSync(["node", join(here, "run-data.ts"), join(out, "play-data.json")], { cwd: site });
 if (runData.exitCode !== 0) throw new Error(`run-data.ts failed:\n${runData.stderr.toString()}`);
 writeFileSync(join(out, "play-data-v2.json"), runData.stdout);
 const playIndex = writeSplitCatalog(out, runData.stdout);
 copyFileSync(wasm, join(out, "compiler.wasm"));
-const mono = join(site, "node_modules", "@fontsource-variable", "jetbrains-mono");
-const monoFile = "jetbrains-mono-latin-wght-normal.woff2";
-mkdirSync(join(out, "fonts"), { recursive: true });
-copyFileSync(join(mono, "files", monoFile), join(out, "fonts", monoFile));
 for (const slug of sharedPlugins) copyFileSync(join(zips, `${slug}.zip`), join(out, "playground-plugins", `${slug}.zip`));
 
 // One file for all interactive widgets. The highlighter ships 240 grammars and 70 themes, each behind its own
@@ -90,6 +98,10 @@ const onlyKept = {
       );
       return { loader: "js", contents };
     });
+    // Pierre's comment gray is 4.2:1 on this site's code panes; WCAG AA asks for 4.5:1.
+    build.onLoad({ filter: /@pierre\/theme\/dist\/pierre-dark\.mjs$/ }, (args) => (
+      { loader: "js", contents: readFileSync(args.path, "utf8").replaceAll("#737373", "#858585") }
+    ));
     build.onLoad({ filter: /(shiki\/dist\/langs-bundle-full[^/]*\.mjs|@pierre\/theming\/dist\/collections\/(pierre|shiki)\.js|@pierre\/highlights\/dist\/themes\/loader\.js|@pierre\/diffs\/dist\/highlighter\/(backends\/shiki|shared_highlighter)\.js)$/ }, (args) => {
       let contents = readFileSync(args.path, "utf8").replace(/import\("(@shikijs\/langs|@shikijs\/themes|@pierre\/theme|@pierre\/highlights\/themes)\/([^"]+)"\)/g, (whole, pkg, name) => keep[pkg].includes(name) ? whole : missing(name));
       for (const call of unused) contents = contents.replaceAll(call, missing(call.slice(8, -2)));
@@ -140,8 +152,8 @@ const wapuu = "Wapuu © Kazuko Kaneuchi, GPL-2.0-or-later\nhttps://github.com/ja
   "SpacePress astronaut, site logo and pixel art rocket badge adapted from Wapuu, 2026-12-12. WordPress logo from WordPress core.\n" +
   "Blender source: https://github.com/spacefast/spacepress/blob/main/www/art/spacepress-wapuu.blend\n\n" +
   readFileSync(join(site, "..", "licenses", "GPL-2.0-or-later.txt"), "utf8");
-const fontLicense = readFileSync(join(mono, "LICENSE"), "utf8");
-writeFileSync(join(out, "third-party-licenses.txt"), `Libraries included in site.js, ${interactive} and ${trees}\n\n${notice}\n\nJetBrains Mono\n\n${fontLicense}\n\n${wapuu}\n`);
+const fontLicenses = fonts.map(({ name, pkg }) => `${name}\n\n${readFileSync(join(site, "node_modules", pkg, "LICENSE"), "utf8")}`).join("\n\n");
+writeFileSync(join(out, "third-party-licenses.txt"), `Libraries included in site.js, ${interactive} and ${trees}\n\n${notice}\n\n${fontLicenses}\n\n${wapuu}\n`);
 
 console.log(`   generated llms.txt, llms-full.txt, search-index.json (${aiStats.searchItems} items), and ${aiStats.docs + aiStats.posts + 3} markdown twins`);
 

@@ -359,12 +359,14 @@ what a signed-out visitor can open, and leaves out pages whose `metadata` sets
 
 An item's `lastmod` is WordPress's own modified date, `updatedAt`.
 
-A page in `sp/app/` has no `lastmod` unless its `metadata` sets `modified`,
-such as `modified: "2026-12-04"`.
+A page in `sp/app/` has no `lastmod` unless its `metadata`, or a layout's, sets
+`modified`, such as `modified: "2026-12-04"`.
 
 A dynamic page that doesn't serve a collection's permalink, such as
 `sp/app/compare/[slug]/page.tsx`, lists its URLs with `staticParams()`. That
 works for a page rendered per request and for a [prebuilt one](#static-export).
+SpacePress renders each URL as a signed-out visitor and leaves out the ones that
+visitor can't open.
 
 ### List public files
 

@@ -1949,6 +1949,11 @@ export default function Card({ params }: ImageProps<"notes/[slug]">) {
         ("{ viewport: 1 }", "`metadata.viewport` must be a string"),
         ("{ themeColor: [\"#000\"] }", "`metadata.themeColor` must be a string"),
         ("{ modified: \"last week\" }", "`metadata.modified` must be a date"),
+        ("{ modified: \"2026-02-30\" }", "`metadata.modified` must be a date"),
+        (
+            "{ modified: \"2026-12-04T09:30\" }",
+            "`metadata.modified` must be a date",
+        ),
         (
             "{ scripts: [\"//evil.example/a.js\"] }",
             "`metadata.scripts` must be a list of script module URLs",

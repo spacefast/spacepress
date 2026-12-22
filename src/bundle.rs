@@ -888,7 +888,7 @@ pub(crate) fn parse_date(s: &str) -> Option<(i64, u32, u32)> {
 }
 
 /// Epoch ms or ISO-8601 timestamp matching PHP `Schema::timestamp()` (four-digit UTC year `0000..=9999`).
-fn is_valid_timestamp(value: &serde_json::Value) -> bool {
+pub(crate) fn is_valid_timestamp(value: &serde_json::Value) -> bool {
     const MIN_MS: i64 = -62_167_219_200_000;
     const MAX_MS: i64 = 253_402_300_799_999;
     if let Some(n) = value.as_number() {

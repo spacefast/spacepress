@@ -102,6 +102,8 @@ export const recipes = collection({
   excerpt: f.text({ multiline: true }).optional(),
   servings: f.integer().min(1).default(4),
   topicIds: f.terms(topics).reverse("recipes"),
+  // Who last cooked the recipe as written. It stops being current when the title or method changes.
+  tested: f.attestation({ by: () => members, tracks: ["title", "content"] }).optional().access({ update: "editor" }),
 }, {
   label: "Recipes", title: "title", content: "content", comments: true, sync: "content/recipes/*.md",
   access: { read: "anyone", create: "editor", update: "editor", delete: "editor" },

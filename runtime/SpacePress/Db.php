@@ -212,8 +212,6 @@ final class Db {
 		return $out;
 	}
 
-	// ================================================================ reads
-
 	/**
 	 * Per-render read-query memoization (active only inside {@see withReadMemo()}, cleared immediately
 	 * on any write/rollback via {@see clearReadCache()}). Deduplicates identical `findMany`, `count`,
@@ -1324,8 +1322,6 @@ final class Db {
 
 		return array_map( static fn ( array $row ) => array_diff_key( $row, $drop ), $rows );
 	}
-
-	// ================================================================ writes
 
 	/**
 	 * @param ?callable(callable(): array): array $around per-row persistence continuation, after access checks
@@ -3482,8 +3478,6 @@ final class Db {
 			}
 		);
 	}
-
-	// ================================================================ helpers
 
 	private static function key( mixed $v ): string {
 		return is_string( $v ) ? 's' . $v : 'n' . Js::str( $v );

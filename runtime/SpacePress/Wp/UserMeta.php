@@ -115,8 +115,6 @@ final class UserMeta {
 		);
 	}
 
-	// ================================================================ reads
-
 	public static function prepare( mixed $response, mixed $user, mixed $request ): mixed {
 		$collection = self::collection();
 		if ( null === $collection || ! $response instanceof \WP_REST_Response || ! $user instanceof \WP_User
@@ -305,8 +303,6 @@ final class UserMeta {
 
 		return null;
 	}
-
-	// ================================================================ writes
 
 	/** A users list with `where`/`orderBy`: SpacePress selects the ids before core's query. */
 	public static function before( mixed $response, mixed $handler, mixed $request ): mixed {

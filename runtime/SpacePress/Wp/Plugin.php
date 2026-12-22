@@ -550,8 +550,6 @@ final class Plugin {
 		return $this->app;
 	}
 
-	// ================================================================ activation
-
 	public function activate(): void {
 		InstallMarker::forget();
 		\SpacePress\Sync\Seed::retry( $this );
@@ -1130,8 +1128,6 @@ final class Plugin {
 		return $this->dir === $app ? $manifest : null;
 	}
 
-	// ================================================================ registration
-
 	public function registerPostTypes(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		foreach ( $this->post_backed() as $name => $spec ) {
 			if ( $spec['native'] ?? false ) {
@@ -1660,8 +1656,6 @@ final class Plugin {
 	private function editor_previous( int $postId, ?\WP_Post $before ): ?array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return null === $before || 'auto-draft' === $before->post_status ? null : ( $this->before[ $postId ] ?? null ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
-
-	// ================================================================ helpers
 
 	/** @return array<string, array> post-backed collections */
 	private function post_backed(): array {

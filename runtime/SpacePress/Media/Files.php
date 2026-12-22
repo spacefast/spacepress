@@ -114,8 +114,6 @@ final class Files {
 		}
 	}
 
-	// ================================================================ rows
-
 	/** Check the same backend before granting an upload and again when storing it. */
 	public static function upload_storage(): FileStorage {
 		$storage = self::storage();

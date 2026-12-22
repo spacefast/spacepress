@@ -661,8 +661,6 @@ final class DestructiveMigrations implements MigrationProvider {
 		}
 	}
 
-	// ================================================================ internals
-
 	private static function physicalTable( Plugin $plugin, string $table, array $physical_names ): string {
 		$prefix = $plugin->connection()->prefix();
 		if ( isset( $physical_names[ $table ] ) && is_string( $physical_names[ $table ] ) && '' !== $physical_names[ $table ] ) {

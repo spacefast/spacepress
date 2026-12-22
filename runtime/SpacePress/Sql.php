@@ -383,8 +383,6 @@ final class Sql {
 		return $out;
 	}
 
-	// ================================================================ order / limit
-
 	/** @return list<string> "expr ASC|DESC" */
 	private function orderBy( string $collection, mixed $orderBy, string $alias, string $ptr ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		if ( ! is_array( $orderBy ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -436,8 +434,6 @@ final class Sql {
 
 		return (int) $v;
 	}
-
-	// ================================================================ filters
 
 	private function filter( string $collection, mixed $where, string $alias, string $ptr ): string {
 		if ( ! is_array( $where ) || ( array() !== $where && array_is_list( $where ) ) ) {
@@ -1130,8 +1126,6 @@ final class Sql {
 
 		return "CASE WHEN $locale IS NULL THEN NULL ELSE COALESCE($members, JSON_OBJECT($locale, " . $this->ref( $collection, $pk, $alias, false ) . ')) END';
 	}
-
-	// ================================================================ values
 
 	private function param( string $collection, string $name, mixed $v, string $ptr ): int|float|string|null {
 		$col = $this->schema->collection( $collection )['columns'][ $name ];

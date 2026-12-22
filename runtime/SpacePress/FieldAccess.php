@@ -73,8 +73,6 @@ final class FieldAccess {
 		}
 	}
 
-	// ================================================================ read
-
 	/** @param list<array> $rows */
 	public static function strip( array $rows, string $collection, ?Viewer $viewer ): array {
 		$columns = self::columns( $collection );
@@ -121,8 +119,6 @@ final class FieldAccess {
 
 		return self::allows( $rule, $viewer, 'read', $enclosing, $shape );
 	}
-
-	// ================================================================ query
 
 	public static function checkQuery( string $collection, array &$opts, ?Viewer $viewer, string $pointer ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( null === $viewer ) {
@@ -226,8 +222,6 @@ final class FieldAccess {
 		return false;
 	}
 
-	// ================================================================ propose
-
 	/**
 	 * Run `$fn` while marking field-write checks as a contributor proposal (so top-level
 	 * `propose` rules govern instead of `update` rules while read visibility still applies).
@@ -295,8 +289,6 @@ final class FieldAccess {
 
 		return self::allows( $rule, $viewer, 'propose', $ctx, $spec['columns'] ?? array() );
 	}
-
-	// ================================================================ write
 
 	/** $stored: an editor save supplies its persisted data separately from the input it must authorize. */
 	public static function checkWrite( string $op, string $collection, array &$data, ?array $existing, ?Viewer $viewer, array $provided, bool $stored = false ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -611,8 +603,6 @@ final class FieldAccess {
 
 		return $describe;
 	}
-
-	// ================================================================ helpers
 
 	/** The active app's columns; a store outside the booted app (no such collection) has no field rules here. */
 	private static function columns( string $collection ): array {

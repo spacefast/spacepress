@@ -105,8 +105,6 @@ final class Staged {
 		return ( $spec['editor'] ?? true ) && ( $spec['wp'] ?? null ) !== null && ( $spec['revisions'] ?? false ) && ( $spec['staged'] ?? true );
 	}
 
-	// ================================================================ operations
-
 	/**
 	 * Batch the review marker for an authorized page of published posts in the editor.
 	 *
@@ -571,8 +569,6 @@ final class Staged {
 		);
 	}
 
-	// ================================================================ HTTP and CLI
-
 	/**
 	 * `/<kind>/<id>/staged[/compare|/promote|/preview]` below the API prefix, as the signed-in user.
 	 *
@@ -703,8 +699,6 @@ final class Staged {
 			default => throw $usage,
 		};
 	}
-
-	// ================================================================ WordPress hooks
 
 	/**
 	 * `publish_future_post` for a staged revision: its scheduled promote is due. It runs as the user
@@ -1130,8 +1124,6 @@ final class Staged {
 
 		return self::$has_any_cache[ $key ] ??= CoreAccess::hasAny( $collection, 'update', $viewer );
 	}
-
-	// ================================================================ internals
 
 	/** @return array{Db, WpPostStore, array} */
 	private static function kind( string $collection ): array {

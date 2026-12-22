@@ -48,8 +48,6 @@ final class WpTermStore implements Store, Links {
 		return (string) $this->schema->collection( $collection )['wp']['taxonomy'];
 	}
 
-	// ================================================================ reads
-
 	public function source( string $collection ): Source {
 		return $this->sources[ $collection ] ??= $this->buildSource( $collection );
 	}
@@ -135,8 +133,6 @@ final class WpTermStore implements Store, Links {
 	public function readGuards( string $collection, \SpacePress\Viewer $viewer, bool $forSelect = false ): array { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		return array();
 	}
-
-	// ================================================================ writes
 
 	/** Core's term columns among $values: name, slug, description, parent. */
 	private static function core( array $values ): array {
@@ -381,8 +377,6 @@ final class WpTermStore implements Store, Links {
 
 		return $post_type;
 	}
-
-	// ================================================================ not kept for terms
 
 	public function globalRead( string $name ): ?array {
 		throw new \LogicException( 'globals live in options; CompositeStore routes them to WpTableStore' );

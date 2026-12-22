@@ -901,8 +901,6 @@ final class Facade {
 	/** @var array<string, string> response headers of the last ability run the facade passes on */
 	private static array $passed = array();
 
-	// ================================================================ dispatch
-
 	/** One internal core dispatch as the current user: its data, or its `WP_Error` thrown as SpacePress's problem. */
 	private static function dispatch( string $method, string $route, array $params, mixed $body = null ): mixed {
 		return self::unwrap( self::run( self::request( $method, $route, $params, $body ) ) );
@@ -1014,8 +1012,6 @@ final class Facade {
 
 		return new HttpError( $status, $code, $error->get_error_message(), $pointer );
 	}
-
-	// ================================================================ request parsing
 
 	/**
 	 * The API path of this request ('' for the schema), or null when it isn't the API's. WordPress
@@ -1200,8 +1196,6 @@ final class Facade {
 
 		return preg_match( '/^\d{1,18}$/D', $raw ) ? (int) $raw : $raw;
 	}
-
-	// ================================================================ output
 
 	/**
 	 * The core context to ask for: `view`. Post kinds: PostsController carries the stored title and

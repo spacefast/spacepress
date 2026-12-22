@@ -67,8 +67,6 @@ final class ProfileForm {
 		register_shutdown_function( array( self::class, 'shutdown' ) );
 	}
 
-	// ================================================================ render
-
 	/** acf/pre_load_value: a structured member field reads the member row's value, in SCF's form. */
 	public static function load( mixed $value, mixed $postId, mixed $field ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( null !== $value || ( $ctx = self::member( $postId, $field ) ) === null || ! $ctx['structured'] ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Keep the assignment and its test together. Preserve the existing PHP variable name.
@@ -153,8 +151,6 @@ final class ProfileForm {
 
 		return ! $nested && array_key_exists( $col, $visible ) && $visible[ $col ] === ( $stored[ $col ] ?? null ); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 	}
-
-	// ================================================================ save
 
 	/** personal_options_update / edit_user_profile_update: open the save before core updates the user. */
 	public static function begin( mixed $userId ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.

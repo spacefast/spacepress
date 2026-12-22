@@ -93,8 +93,6 @@ final class WpPostStore implements Store {
 		return $this->shadow;
 	}
 
-	// ================================================================ reads
-
 	public function source( string $collection ): Source {
 		$use_shadow    = $this->shadow->is_ready( $collection );
 		$use_utc_order = self::uses_utc_post_date_order();
@@ -834,8 +832,6 @@ final class WpPostStore implements Store {
 
 		return $this->finish( $collection, $rows, ! $is_revision );
 	}
-
-	// ================================================================ writes
 
 	public function insert( string $collection, array $values ): int|string {
 		$spec = $this->schema->collection( $collection );

@@ -320,8 +320,6 @@ final class AgentScope {
 
 	private static ?\WP_Error $unenforced = null;
 
-	// ================================================================ routes
-
 	/**
 	 * SpacePress's API, as core dispatches to it: its own features with no core route (sign-in,
 	 * sync, files) never reach another route, so the API's method and path are judged
@@ -424,8 +422,6 @@ final class AgentScope {
 			default => false,
 		};
 	}
-
-	// ================================================================ abilities
 
 	/**
 	 * wp_pre_execute_ability: where every ability is invoked (core's run route, the MCP adapter, the
@@ -590,8 +586,6 @@ final class AgentScope {
 		return false;
 	}
 
-	// ================================================================ personal data
-
 	/** rest_prepare_user: a credential without `personal` sees of any user what core shows anyone. */
 	public static function user( mixed $response ): mixed {
 		if ( self::may( 'personal' ) || ! $response instanceof \WP_REST_Response || ! is_array( $data = $response->get_data() ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
@@ -640,8 +634,6 @@ final class AgentScope {
 	private static function restricted( array $def ): bool {
 		return ( $def['type'] ?? '' ) === 'email' || isset( $def['access']['read'] );
 	}
-
-	// ================================================================ creating and changing credentials
 
 	/** Whether this request's logged-in cookie was valid (`auth_cookie_valid`, as core's REST cookie check reads it). */
 	private static bool $cookie = false;

@@ -282,8 +282,6 @@ final class Connection {
 		return version_compare( (string) $this->wpdb->db_version(), '8.0', '>=' ) ? 'utf8mb4_0900_ai_ci' : 'utf8mb4_unicode_ci';
 	}
 
-	// ================================================================ HyperDB / handle routing
-
 	/** True when `$wpdb` is HyperDB, LudicrousDB, or another multi-handle router with primary pinning. */
 	private function is_hyperdb(): bool {
 		return method_exists( $this->wpdb, 'send_reads_to_masters' );
@@ -375,8 +373,6 @@ final class Connection {
 			throw new DbError( 'the database connection was lost and replaced during the transaction', 2006 );
 		}
 	}
-
-	// ================================================================ statements
 
 	/**
 	 * Run one statement with positional `?` params. Returns rows for result-producing statements,
@@ -1309,8 +1305,6 @@ final class Connection {
 
 		return (int) $mysqli->insert_id;
 	}
-
-	// ================================================================ transactions
 
 	/**
 	 * Open a transaction or create a SQL SAVEPOINT inside an open one. Any throwable rolls back the

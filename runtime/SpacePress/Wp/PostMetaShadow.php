@@ -325,8 +325,6 @@ final class PostMetaShadow {
 		return self::meta_to_shadow_value( $def, get_post_meta( $post_id, $meta_key, true ) );
 	}
 
-	// ================================================================ write-through sync
-
 	/**
 	 * Insert a new shadow row for a newly inserted post.
 	 * Uses a plain `INSERT` (never `ON DUPLICATE KEY UPDATE`) so secondary `UNIQUE` key collisions
@@ -614,8 +612,6 @@ final class PostMetaShadow {
 			null === $logical ? null : HttpError::seg( $logical )
 		);
 	}
-
-	// ================================================================ migration & backfill
 
 	/**
 	 * Called after schema migrations apply: for every post-backed collection whose `{prefix}sp__meta_<kind>`
@@ -964,8 +960,6 @@ final class PostMetaShadow {
 
 		return false !== $scheduled && ! ( $scheduled instanceof \WP_Error );
 	}
-
-	// ================================================================ internals
 
 	/**
 	 * Hydrate every declared shadow column for `$post_id` from `wp_postmeta`, overlaid with `$overrides`.

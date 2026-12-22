@@ -247,9 +247,11 @@ fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std::io::Resul
     let mut versions = serde_json::Map::new();
     for slug in generated {
         let directory = plugins.join(&slug);
-        php_lint_tree(&directory)?;
-        zip_plugin(&directory)?;
         let version = if slug.starts_with("zero-app-") {
+            // The other plugins are the compiler's own files, the same for every
+            // app: `the_shipped_php_parses` checks those once. PHP starts anew for
+            // each file, which took most of a build on Windows.
+            php_lint_tree(&directory)?;
             format!(
                 "{}+{}",
                 env!("CARGO_PKG_VERSION"),
@@ -262,6 +264,7 @@ fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std::io::Resul
         } else {
             env!("CARGO_PKG_VERSION").to_string()
         };
+        zip_plugin(&directory)?;
         versions.insert(slug, version.into());
     }
     for dependency in prepared.dependencies() {
@@ -468,6 +471,17 @@ fn php_lint_tree(directory: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_shipped_php_parses() {
+        let shipped = tempfile::tempdir().unwrap();
+        for (path, bytes) in crate::emit::runtime_tree() {
+            super::write(&shipped.path().join(path), bytes).unwrap();
+        }
+        let version = std::process::Command::new("php").arg("-v").output();
+        assert!(version.is_ok_and(|php| php.status.success()), "this check needs PHP");
+        super::php_lint_tree(shipped.path()).unwrap();
+    }
+
     use super::read_previous;
 
     #[test]

@@ -626,6 +626,8 @@ final class WpPostStore implements Store {
 
 	public function select( string $collection, array $q ): array {
 		$rows = $this->db->run( $q['sql'], $q['params'] );
+		\SpacePress\Extensions::lookup( $collection, array_column( $rows, $this->schema->collection( $collection )['primaryKey'] ) );
+
 		return $this->finish( $collection, $rows );
 	}
 

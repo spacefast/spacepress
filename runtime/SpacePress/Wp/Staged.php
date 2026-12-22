@@ -1299,6 +1299,7 @@ final class Staged {
 
 	/** A stored row as $viewer reads it: every read extension (field masks first), as an API read. */
 	private static function masked( array $spec, string $collection, array $row, ?Viewer $viewer ): array {
+		Extensions::lookup( $collection, array( $row[ $spec['primaryKey'] ] ) );
 		$row = Extensions::read( array( $row ), $collection, $viewer )[0] ?? throw self::missing( $spec, $collection, $row[ $spec['primaryKey'] ] );
 
 		return array_diff_key( $row, array_filter( $spec['columns'], static fn ( array $def ): bool => (bool) ( $def['hidden'] ?? false ) ) );

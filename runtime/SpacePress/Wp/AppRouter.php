@@ -1754,9 +1754,9 @@ final class AppRouter {
 	private function render( ?array $page, array $layouts, JsObject $props, bool $wrap = true ): array {
 		Navigation::reset();
 		\SpacePress\Render\Forms::reset();
-		\SpacePress\Render\ContentImages::reset();
 		Feeds::reset();
 		Blocks::begin_style_capture();
+		$shaped = \SpacePress\Render\ContentImages::active( true );
 		try {
 			$metadata = array();
 			// A twin is the page alone: its heading is the page's own title, not a layout's template.
@@ -1789,6 +1789,7 @@ final class AppRouter {
 				self::image_metadata( $head, $metadata, $page['imagePath'] );
 			}
 		} finally {
+			\SpacePress\Render\ContentImages::active( $shaped );
 			$assets = Blocks::end_style_capture( $this->plugin->schema->contentBlocks() );
 		}
 		// A listener may render another page's Markdown twin before document() prints this head.
@@ -2832,6 +2833,7 @@ final class AppRouter {
 	private function plain( array $head, string $body, int $status ): never {
 		echo "<!DOCTYPE html>\n<html " . get_language_attributes() . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
 		self::viewport( $head );
+		echo \SpacePress\Render\ContentImages::STYLE . "\n";
 		echo '<title>' . esc_html( (string) $head['title'] ) . "</title>\n";
 		// The enqueue phase wp_head would run first (priority 1), run now and once: what plugins set
 		// up there (a CSP nonce for inline scripts, say) applies to the tags printed before wp_head.

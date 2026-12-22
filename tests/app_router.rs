@@ -6904,7 +6904,7 @@ export default function Story() {
     assert_eq!(imgs["lazy-img"]["loading"], "lazy");
     assert_eq!(imgs["plain-img"]["width"], "800");
     assert_eq!(imgs["plain-img"]["height"], "400");
-    // Pictures in content: the app's own get their size, and the one that opens the page loads at once.
+    // Pictures in content: the app's own get their size, and loading stays as WordPress leaves it.
     let story = &seen["story"];
     let picture = |class: &str| {
         let img = &story[class];
@@ -6914,11 +6914,11 @@ export default function Story() {
             img["loading"].as_str().unwrap(),
         )
     };
-    assert_eq!(picture("cover"), ("800", "400", "eager"), "{story}");
-    assert_eq!(picture("imported"), ("192", "192", "lazy"), "{story}");
+    assert_eq!(picture("cover"), ("800", "400", ""), "{story}");
+    assert_eq!(picture("imported"), ("192", "192", ""), "{story}");
     assert_eq!(picture("authored"), ("80", "40", "lazy"), "{story}");
     assert_eq!(picture("elsewhere"), ("", "", ""), "{story}");
-    assert_eq!(picture("second"), ("800", "400", "lazy"), "{story}");
+    assert_eq!(picture("second"), ("800", "400", ""), "{story}");
     assert!(
         imgs["inline-img"]["src"]
             .as_str()

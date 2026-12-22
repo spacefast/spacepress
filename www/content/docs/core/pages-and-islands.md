@@ -198,7 +198,7 @@ to run before the first paint in the page's inline metadata.
 |---|---|
 | `<Link>` | Navigate between pages with the WordPress Interactivity Router. |
 | `<Image>` | [Load responsive images](#responsive-imported-images) and prioritize the main image. |
-| `<Content>` | Render WordPress blocks through `the_content`. Pictures from `public/` or an import get their `width` and `height`, so the text below doesn't move as they load. |
+| `<Content>` | Render WordPress blocks through `the_content`. A picture from `public/` (not an SVG) or an import tells the browser its shape. Where your CSS gives it a width, the text below doesn't move as it loads. |
 | `<Html>` | Render sanitized HTML. |
 | `<CollectionLoop>` | [List a collection](#list-a-collection) through the WordPress Query Loop. |
 | `<Comments>` | Show a WordPress comment thread. |

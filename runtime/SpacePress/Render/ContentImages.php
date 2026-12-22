@@ -9,60 +9,52 @@ use SpacePress\Wp\Plugin;
 use SpacePress\Wp\PublicFiles;
 
 /**
- * Sizes for the app's own pictures in content. Markdown and most blocks write `<img src alt>`, so the
- * text below jumps when the picture loads. A picture that is an imported asset or a file in `public/`
- * gets its `width` and `height`; an author's own size, media uploads and other sites' pictures stay
- * as written.
+ * Keeps room for the app's own pictures in content. Markdown and most blocks write `<img src alt>`, so
+ * the text below jumps when the picture loads. On a page the app router renders, a picture that is an
+ * imported asset or a file in `public/` gets its `width` and `height`; an author's own size, media
+ * uploads and other sites' pictures stay as written.
  *
- * WordPress lazy-loads a sized picture outside its own loop. The first content of a page may open with
- * its cover, which a visitor sees at once, so that one picture is loaded eagerly.
+ * The attributes only tell the browser the picture's shape. {@see STYLE} undoes the size they would
+ * also set, so a picture is displayed exactly as large as without them, and the browser can keep its
+ * place wherever the site's CSS gives it a width.
  */
 final class ContentImages {
-	/** What may stand around a picture that opens the content. */
-	private const WRAPPERS = array( 'FIGURE', 'PICTURE', 'SOURCE', 'DIV', 'P', 'A' );
+	/**
+	 * Printed first in `<head>`: the first cascade layer is the weakest, so any rule of the site wins,
+	 * layered or not, and only the attributes' own size loses.
+	 */
+	public const STYLE = '<style id="spacepress-content-images">@layer spacepress-content-images{img[data-sp-shape]{width:auto;height:auto}}</style>';
 
-	private static bool $opened = false;
+	private static bool $active = false;
 
-	/** Before WordPress adds loading attributes (`wp_filter_content_tags`, 12), after blocks render (9). */
+	/** After WordPress adds loading attributes (`wp_filter_content_tags`, 12): it lazy-loads sized pictures. */
 	public static function register( Plugin $plugin ): void {
-		add_filter( 'the_content', static fn ( mixed $html ): mixed => is_string( $html ) ? self::size( $plugin, $html ) : $html, 11 );
+		add_filter( 'the_content', static fn ( mixed $html ): mixed => self::$active && is_string( $html ) ? self::shape( $plugin, $html ) : $html, 13 );
 	}
 
-	/** Each page rendered in this process has its own first content. */
-	public static function reset(): void {
-		self::$opened = false;
+	/** Whether content rendered from here on is for a page that prints {@see STYLE}; answers what it was. */
+	public static function active( bool $active ): bool {
+		$was          = self::$active;
+		self::$active = $active;
+
+		return $was;
 	}
 
-	private static function size( Plugin $plugin, string $html ): string {
-		// An excerpt made from content keeps no pictures, and is not what the page opens with.
-		if ( is_feed() || doing_filter( 'get_the_excerpt' ) || '' === trim( $html ) ) {
-			return $html;
-		}
-		$opening      = ! self::$opened;
-		self::$opened = true;
+	private static function shape( Plugin $plugin, string $html ): string {
 		if ( false === stripos( $html, '<img' ) ) {
 			return $html;
 		}
 		$tags = new \WP_HTML_Tag_Processor( $html );
-		while ( $tags->next_token() ) {
-			$name = $tags->get_token_name();
-			if ( '#text' === $name ) {
-				$opening = $opening && '' === trim( $tags->get_modifiable_text() );
-			} elseif ( 'IMG' === $name ) {
-				$src = $tags->get_attribute( 'src' );
-				if ( is_string( $src ) && null === $tags->get_attribute( 'width' ) && null === $tags->get_attribute( 'height' ) ) {
-					$size = Assets::metaForUrl( $src ) ?? PublicFiles::image_size( $plugin, $src );
-					if ( null !== $size ) {
-						$tags->set_attribute( 'width', (string) $size['width'] );
-						$tags->set_attribute( 'height', (string) $size['height'] );
-						if ( $opening && null === $tags->get_attribute( 'loading' ) ) {
-							$tags->set_attribute( 'loading', 'eager' );
-						}
-					}
-				}
-				$opening = false;
-			} elseif ( '#comment' !== $name && ! in_array( $name, self::WRAPPERS, true ) ) {
-				$opening = false;
+		while ( $tags->next_tag( 'IMG' ) ) {
+			$src = $tags->get_attribute( 'src' );
+			if ( ! is_string( $src ) || null !== $tags->get_attribute( 'width' ) || null !== $tags->get_attribute( 'height' ) ) {
+				continue;
+			}
+			$size = Assets::metaForUrl( $src ) ?? PublicFiles::image_size( $plugin, $src );
+			if ( null !== $size ) {
+				$tags->set_attribute( 'width', (string) $size['width'] );
+				$tags->set_attribute( 'height', (string) $size['height'] );
+				$tags->set_attribute( 'data-sp-shape', '' );
 			}
 		}
 

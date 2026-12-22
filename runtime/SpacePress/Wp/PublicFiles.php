@@ -192,8 +192,8 @@ final class PublicFiles {
 	}
 
 	/**
-	 * A picture in `public/`, by its root-relative URL: its pixel size, read once per content version.
-	 * Null for anything else, an SVG included.
+	 * A picture in `public/`, by its root-relative URL: its pixel size as displayed, kept in the object
+	 * cache per content version. Null for anything else, an SVG included.
 	 *
 	 * @return ?array{width: int, height: int}
 	 */
@@ -207,11 +207,22 @@ final class PublicFiles {
 		$size = wp_cache_get( $key, 'spacepress' );
 		if ( ! is_array( $size ) ) {
 			$path = $dir . '/' . $file['rel'];
-			$read = is_file( $path ) ? wp_getimagesize( $path ) : false;
+			if ( ! is_file( $path ) ) {
+				return null; // A build still being copied has it soon.
+			}
+			$read = wp_getimagesize( $path );
 			$size = is_array( $read ) && $read[0] > 0 && $read[1] > 0 ? array(
 				'width'  => $read[0],
 				'height' => $read[1],
 			) : array();
+			// A photo stored on its side is displayed upright.
+			if ( array() !== $size && IMAGETYPE_JPEG === $read[2] && function_exists( 'exif_read_data' )
+				&& (int) ( @exif_read_data( $path )['Orientation'] ?? 1 ) >= 5 ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A malformed EXIF block warns; the picture still has its size.
+				$size = array(
+					'width'  => $read[1],
+					'height' => $read[0],
+				);
+			}
 			wp_cache_set( $key, $size, 'spacepress', DAY_IN_SECONDS );
 		}
 

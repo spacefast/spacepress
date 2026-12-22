@@ -217,8 +217,6 @@ final class HtmlMarkdown {
 		};
 	}
 
-	// ================================================================ text and inline
-
 	private function text( string $text ): void {
 		if ( $this->pre > 0 ) {
 			$this->code .= $text;
@@ -276,8 +274,6 @@ final class HtmlMarkdown {
 	private static function url( string $url ): string {
 		return str_replace( array( ' ', '(', ')', '<', '>' ), array( '%20', '%28', '%29', '%3C', '%3E' ), $url );
 	}
-
-	// ================================================================ blocks
 
 	private function start_block( string $prefix ): void {
 		$this->flush();
@@ -408,8 +404,6 @@ final class HtmlMarkdown {
 		$this->push( '---' );
 		$this->listOpen = false; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
-
-	// ================================================================ tables
 
 	private function open_table(): void {
 		$this->flush();

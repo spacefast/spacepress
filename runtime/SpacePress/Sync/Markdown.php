@@ -733,8 +733,6 @@ final class Markdown {
 		}
 	}
 
-	// ================================================================ the editor's spelling
-
 	private static function as_stored( string $blocks ): string {
 		if ( ! preg_match( '/<!-- wp:(heading|code|image)[ \n]/', $blocks ) ) {
 			return $blocks;
@@ -848,8 +846,6 @@ final class Markdown {
 
 		return $block;
 	}
-
-	// ================================================================ document key
 
 	/**
 	 * A block document as the editor reads it: two markups with the same key are one document. Left out is

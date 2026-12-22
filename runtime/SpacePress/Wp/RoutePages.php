@@ -110,8 +110,6 @@ final class RoutePages {
 		return ucfirst( str_replace( array( '-', '_' ), ' ', $last ) );
 	}
 
-	// ------------------------------------------------------------------ state
-
 	private function option(): string {
 		return 'sp_' . $this->plugin->schema->name() . '_route_pages';
 	}
@@ -145,8 +143,6 @@ final class RoutePages {
 
 		return is_string( $route ) && isset( $this->routes[ $route ] ) ? $route : null;
 	}
-
-	// ------------------------------------------------------------------ reconciling
 
 	/** Reconciles now, for a managed build's initialize; nothing without route Pages. */
 	public static function install(): void {
@@ -371,8 +367,6 @@ final class RoutePages {
 		return null;
 	}
 
-	// ------------------------------------------------------------------ code ownership
-
 	/** @param list<string> $caps */
 	public function lock( array $caps, string $cap, int $user, array $args ): array {
 		if ( self::$writing || ! in_array( $cap, array( 'edit_post', 'delete_post', 'edit_page', 'delete_page', 'publish_post' ), true ) ) {
@@ -449,8 +443,6 @@ final class RoutePages {
 
 		return $args;
 	}
-
-	// ------------------------------------------------------------------ URLs
 
 	public function link( string $link, int $post ): string {
 		$route = $this->routeOf( $post );

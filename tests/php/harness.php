@@ -86,6 +86,41 @@ function isProblem( string $label, array $r, int $status, string $code, ?string 
 	check( "$label → $status $code" . ( null === $pointer ? '' : " $pointer" ), $s === $status && ( $p['code'] ?? null ) === $code && ( $p['pointer'] ?? null ) === $pointer, $p );
 }
 
+/** The system columns a kind with soft deletes has; $live adds the `_live` flag of a custom table. */
+function systemColumns( bool $live = false ): array {
+	$now     = array( 'now' => true );
+	$system  = array(
+		'readOnly' => true,
+		'system'   => true,
+	);
+	$instant = array(
+		'type'    => 'timestamp',
+		'notNull' => true,
+		'default' => $now,
+	) + $system;
+	$columns = array(
+		'author'       => array( 'type' => 'integer' ) + $system,
+		'createdAt'    => $instant,
+		'updatedAt'    => $instant + array( 'onUpdate' => $now ),
+		'deletedAt'    => array( 'type' => 'timestamp' ) + $system,
+		'deletedBy'    => array( 'type' => 'integer' ) + $system,
+		'deletedGroup' => array(
+			'type'   => 'text',
+			'rules'  => array( 'max' => 36 ),
+			'hidden' => true,
+		) + $system,
+	);
+	if ( $live ) {
+		$columns['_live'] = array(
+			'type'    => 'boolean',
+			'default' => array( 'value' => true ),
+			'hidden'  => true,
+		) + $system;
+	}
+
+	return $columns;
+}
+
 function finish( string $suite ): never {
 	global $passed, $failed;
 	echo "$suite: $passed passed, $failed failed\n";

@@ -534,7 +534,7 @@ final class App {
 		}
 		if ( isset( $query['status'] ) ) {
 			$status        = array( 'status' => self::query_string( $query['status'], '/status' ) );
-			$opts['where'] = self::and_filter( $opts['where'] ?? null, $status );
+			$opts['where'] = isset( $opts['where'] ) ? array( 'AND' => array( $opts['where'], $status ) ) : $status;
 		}
 		if ( isset( $query['orderBy'] ) ) {
 			$opts['orderBy'] = array();
@@ -554,29 +554,6 @@ final class App {
 		}
 
 		return $opts + array_diff_key( $query, array_fill_keys( array( 'limit', 'where', 'status', 'orderBy', 'offset', 'with' ), true ) );
-	}
-
-	/**
-	 * $where with $filter added to its top-level `AND`, so an error in $where keeps the pointer it has
-	 * on its own. $filter is never left out of a filter that could run: where it can't be added, the
-	 * query gets `false`, which it refuses as it refuses $where.
-	 */
-	private static function and_filter( mixed $where, array $filter ): array|false {
-		$fields = Seam::container( $where ) ?? array();
-		if ( ! Seam::isObject( $fields ) ) {
-			return false;
-		}
-		$and = array_key_exists( 'AND', $fields ) ? Seam::container( $fields['AND'] ) : array();
-		if ( ! is_array( $and ) ) {
-			$and = false;
-		} elseif ( array_is_list( $and ) ) {
-			$and[] = $filter;
-		} else {
-			$and += array( 'status' => $filter ); // a named key: an object here is refused, and never becomes a list
-		}
-		$fields['AND'] = $and;
-
-		return $fields;
 	}
 
 	private static function item_options( array $query ): array {

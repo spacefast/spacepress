@@ -17,19 +17,6 @@ use SpacePress\Viewer;
  */
 final class SpacePressQuery {
 
-	/** @var ?\WeakMap<\WP_REST_Request, string> the status each of the facade's own list requests asks for */
-	private static ?\WeakMap $statuses = null;
-
-	/**
-	 * Have $request's list keep only rows with this status, beside its `where`. Held for this one
-	 * request, not sent as a parameter: a caller of core's routes can't set it, and a request made
-	 * while this one is answered doesn't get it.
-	 */
-	public static function filter_status( \WP_REST_Request $request, string $status ): void {
-		self::$statuses           ??= new \WeakMap();
-		self::$statuses[ $request ] = $status;
-	}
-
 	private static int $tokenSeq = 0; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	/** Unique per-dispatch token so `posts_clauses` / `terms_clauses` / `pre_user_query` hooks match only their own query. */
@@ -79,7 +66,7 @@ final class SpacePressQuery {
 	}
 
 	/**
-	 * The request's `where`/status/`orderBy` (and SpacePress's search when $search) as list options without
+	 * The request's `where`/`orderBy` (and SpacePress's search when $search) as list options without
 	 * paging, its `locale` filter, and whether it named any of them. The options are null when it
 	 * named none and $force is false. $searched is set when the search is part of the options.
 	 *
@@ -87,7 +74,7 @@ final class SpacePressQuery {
 	 */
 	private static function list_options( string $collection, \WP_REST_Request $request, bool $search, ?bool &$searched, bool $force ): array {
 		$searched = false;
-		$given    = self::given( $request, array( 'where', 'status', 'orderBy' ) );
+		$given    = self::given( $request, array( 'where', 'orderBy' ) );
 		$locale   = self::locale( $collection, $request );
 		$search_q = $search ? self::search( $collection, $request ) : null;
 		$named    = array() !== $given || null !== $search_q || null !== $locale;
@@ -340,13 +327,9 @@ final class SpacePressQuery {
 		);
 	}
 
-	/** @return array<string, mixed> the named query params the request supplied, `status` only from {@see filter_status()} */
-	public static function given( \WP_REST_Request $request, array $names ): array {
+	/** @return array<string, mixed> the named query params the request supplied */
+	private static function given( \WP_REST_Request $request, array $names ): array {
 		$query = $request->get_query_params();
-		unset( $query['status'] ); // core's own
-		if ( isset( self::$statuses[ $request ] ) ) {
-			$query['status'] = self::$statuses[ $request ];
-		}
 
 		return array_intersect_key( $query, array_flip( $names ) );
 	}

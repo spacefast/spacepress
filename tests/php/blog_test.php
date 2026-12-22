@@ -692,6 +692,10 @@ foreach ( array( 'posts', 'bulletins' ) as $kind ) {
 		'[]'                                 => null,
 		'null'                               => null,
 		'{}'                                 => null,
+		// Text that would close the filter it is put into.
+		'{}]}'                               => '/where',
+		'{}],"OR":[{}'                       => '/where',
+		'{},{}'                              => '/where',
 	) as $where => $pointer ) {
 		$where = (string) $where;
 		$alone = $listed( $kind, array( 'where' => $where ) );
@@ -721,11 +725,68 @@ foreach ( array(
 }
 eq( 'deleted=only refuses a bad where the same with status', $listed( 'posts', array( 'deleted' => 'only', 'status' => 'draft', 'where' => '1e400' ) ), $listed( 'posts', array( 'deleted' => 'only', 'where' => '1e400' ) ) );
 eq( 'status leaves the trash closed to a visitor', array( $listed( 'posts', array( 'deleted' => 'only', 'status' => 'draft' ), null )[0], $listed( 'posts', array( 'deleted' => 'only', 'status' => 'draft' ), 'sub' )[0] ), array( 401, 403 ) );
-// The facade's status is its own: `sp_status` means nothing on core's routes.
+eq( 'without a status column, an unknown field in where is still the error', $listed( 'comments', array( 'status' => 'draft', 'where' => '{"AND":[],"nope":1}' ) ), $listed( 'comments', array( 'where' => '{"AND":[],"nope":1}' ) ) );
+isProblem( 'without a status column, status is refused', $listed( 'comments', array( 'status' => 'draft' ) ), 400, 'invalid_query', '/where/AND/1/status' );
+
+// The facade's list, in this process, as an editor: the ids, statuses and total, or the thrown error.
+$inProcess = static function ( string $kind, mixed $status ) use ( $wp ): array {
+	$wp->actAs( 'ed' );
+	try {
+		$json = json_decode( \SpacePress\Wp\Facade::route( $wp->plugin(), 'GET', "/$kind", array( 'status' => $status, 'orderBy' => 'id' ), '' )[2], true );
+
+		return array( array_column( $json['data'], 'id' ), array_values( array_unique( array_column( $json['data'], 'status' ) ) ), $json['total'] );
+	} catch ( \SpacePress\HttpError $e ) {
+		return array( $e->status, $e->errorCode, $e->pointer );
+	} finally {
+		$wp->actAs( null );
+	}
+};
+// A plugin may answer core's dispatch with a copy of the request, or with what it stored for the same one.
+$busy    = false;
+$again   = static function ( callable $copy ) use ( &$busy ): callable {
+	return static function ( $result, $server, $request ) use ( &$busy, $copy ) {
+		if ( $busy || null !== $result || ! str_starts_with( $request->get_route(), '/wp/v2/' ) ) {
+			return $result;
+		}
+		$busy = true;
+		try {
+			return $copy( $request );
+		} finally {
+			$busy = false;
+		}
+	};
+};
+$rebuild = static function ( \WP_REST_Request $request ): \WP_REST_Response {
+	$copy = new \WP_REST_Request( $request->get_method(), $request->get_route() );
+	$copy->set_query_params( $request->get_query_params() );
+
+	return rest_do_request( $copy );
+};
+$stored  = array();
+foreach ( array(
+	'clones the request'            => static fn ( \WP_REST_Request $request ) => rest_do_request( clone $request ),
+	'rebuilds the request'          => $rebuild,
+	'caches by route and parameters' => static function ( \WP_REST_Request $request ) use ( &$stored ) {
+		return $stored[ serialize( array( $request->get_method(), $request->get_route(), $request->get_params() ) ) ] ??= rest_do_request( $request );
+	},
+) as $label => $copy ) {
+	foreach ( array( 'posts', 'bulletins' ) as $kind ) {
+		$plain  = array_map( static fn ( string $status ): array => $inProcess( $kind, $status ), array( 'draft', 'published', '' ) );
+		$filter = $again( $copy );
+		add_filter( 'rest_pre_dispatch', $filter, 10, 3 );
+		$copied = array_map( static fn ( string $status ): array => $inProcess( $kind, $status ), array( 'draft', 'published', '' ) );
+		remove_filter( 'rest_pre_dispatch', $filter );
+		eq( "$kind keeps each status when a plugin $label", array( array_column( $plain, 1 ), $copied ), array( array( array( 'draft' ), array( 'published' ), array() ), $plain ) );
+	}
+}
+foreach ( array( array( 'draft' ), false, 0, 1.5 ) as $status ) {
+	eq( 'a PHP caller\'s status that is no string is refused: ' . json_encode( $status ), array( $inProcess( 'posts', $status ), $inProcess( 'bulletins', $status ) ), array_fill( 0, 2, array( 400, 'invalid_query', '/status' ) ) );
+}
+// `sp_status` means nothing on core's routes.
 foreach ( array( 'sp_posts', 'sp_bulletins' ) as $route ) {
 	eq( "/wp/v2/$route ignores sp_status", wpCoreList( $wp, $wp->appPassword( 'ed' ), $route, 'sp_status=draft' ), wpCoreList( $wp, $wp->appPassword( 'ed' ), $route ) );
 }
-// Nor does it reach a request another plugin makes while the facade's own is answered.
+// Nor does the facade's status reach a request another plugin makes while the facade's own is answered.
 $nested  = null;
 $observe = static function ( $response ) use ( &$nested ) {
 	if ( null === $nested ) {

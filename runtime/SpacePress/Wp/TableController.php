@@ -185,7 +185,7 @@ final class TableController extends \WP_REST_Controller {
 			'list',
 			$request,
 			function ( Viewer $viewer ) use ( $request ): \WP_REST_Response {
-				$query    = SpacePressQuery::given( $request, array( 'where', 'status', 'orderBy', 'with', 'locale', 'search', 'deleted' ) );
+				$query    = array_intersect_key( $request->get_query_params(), array_flip( array( 'where', 'orderBy', 'with', 'locale', 'search', 'deleted' ) ) );
 				$opts     = App::listOptions( $query );
 				$per_page = (int) $request['per_page'];
 				$page     = (int) $request['page'];

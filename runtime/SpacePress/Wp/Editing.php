@@ -362,7 +362,9 @@ final class Editing {
 
 	/**
 	 * Whether a Page is the installer's own, the sample page (#2) or the privacy policy draft (#3), and
-	 * nobody has saved it since: no later modification date and no revision.
+	 * nobody has saved it since (no later modification date and no revision) or chosen it as the front
+	 * page or posts page. The titles are the ones of the language WordPress runs in now: a site
+	 * installed in another language keeps its sample page.
 	 */
 	public static function untouched_starter_page( ?\WP_Post $post ): bool {
 		if ( null === $post || 'page' !== $post->post_type || $post->post_modified_gmt !== $post->post_date_gmt ) {
@@ -374,7 +376,8 @@ final class Editing {
 				&& (int) get_option( 'wp_page_for_privacy_policy' ) === $post->ID,
 			default => false,
 		};
-		return $starter && array() === wp_get_post_revisions(
+		$chosen = array( (int) get_option( 'page_on_front' ), (int) get_option( 'page_for_posts' ) );
+		return $starter && ! in_array( $post->ID, $chosen, true ) && array() === wp_get_post_revisions(
 			$post,
 			array(
 				'numberposts'   => 1,

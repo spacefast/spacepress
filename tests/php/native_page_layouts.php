@@ -111,11 +111,14 @@ $sample = static function () use ( $url ): array {
 	);
 };
 $sample_untouched = $sample();
+// Chosen as the posts page, it is the owner's.
+update_option( 'page_for_posts', 2 );
+$sample_chosen = $sample();
+delete_option( 'page_for_posts' );
 wp_update_post(
 	array(
-		'ID'                => 2,
-		'post_content'      => 'Edited sample.',
-		'post_modified_gmt' => gmdate( 'Y-m-d H:i:s', time() + 60 ),
+		'ID'           => 2,
+		'post_content' => 'Edited sample.',
 	)
 );
 $sample_edited = $sample();
@@ -141,6 +144,7 @@ echo json_encode(
 		'wrong_password'        => $summary( fetch_page( "$url/private-preview/", $cookie( 'wrong' ) ) ),
 		'unlocked'              => $summary( fetch_page( "$url/private-preview/", $cookie( 'locked' ) ) ),
 		'sample_untouched'      => $sample_untouched,
+		'sample_chosen'         => $sample_chosen['sitemap'],
 		'sample_edited'         => $sample_edited,
 		'missing'               => $summary( fetch_page( "$url/does-not-exist/" ) ),
 	),

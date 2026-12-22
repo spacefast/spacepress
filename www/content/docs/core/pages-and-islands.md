@@ -62,7 +62,9 @@ If the header and footer live in `sp/app/(site)/layout.tsx`, add
 root and group layouts. Only one layout can declare this default.
 
 WordPress installs a sample page at `/sample-page/`. An app with `sp/app/` answers
-it with a 404 and leaves it out of the sitemap until someone edits it.
+it with a 404 and leaves it out of the sitemap until someone edits it or sets it
+as the front page or posts page. A site installed in another language keeps its
+translated sample page: move that one to the trash.
 
 Use CSS, Tailwind or `defineConfig({ style })` for site styles. When upgrading,
 `export const template = "blank"` still works and can be removed. For named

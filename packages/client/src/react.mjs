@@ -158,15 +158,8 @@ export function createHooks(React) {
   const useLatestEffect = typeof document === "undefined" ? React.useEffect : React.useLayoutEffect;
 
   function useQuery(queryOrFn, argsOrOptions, maybeOptions) {
-    let resolved;
-    let options;
-    if (typeof queryOrFn === "function") {
-      options = maybeOptions ?? {};
-      resolved = options.enabled === false ? null : resolveQuery(queryOrFn, argsOrOptions);
-    } else {
-      options = argsOrOptions ?? {};
-      resolved = options.enabled === false ? null : resolveQuery(queryOrFn);
-    }
+    const options = (typeof queryOrFn === "function" ? maybeOptions : argsOrOptions) ?? {};
+    const resolved = options.enabled === false ? null : resolveQuery(queryOrFn, argsOrOptions);
     const active = resolved && typeof resolved.subscribe === "function" ? resolved : null;
     const key = active?.key ?? null;
     const seed = options.seed;
@@ -270,17 +263,9 @@ export function useQuery(queryOrFn, argsOrOptions, maybeOptions) {
       `useQuery() takes a typed query from _generated/api (e.g. useQuery(api.${queryOrFn}.list())), not a string.`,
     );
   }
-  const options = typeof queryOrFn === "function" ? (maybeOptions ?? {}) : (argsOrOptions ?? {});
-  if (options.enabled === false) {
-    return { data: undefined, error: undefined, loading: false };
-  }
-  const resolved = typeof queryOrFn === "function"
-    ? resolveQuery(queryOrFn, argsOrOptions)
-    : resolveQuery(queryOrFn);
-  if (!resolved) {
-    return { data: undefined, error: undefined, loading: false };
-  }
-  return cachedQueryState(readCachedState(resolved, boundClient), true);
+  const options = (typeof queryOrFn === "function" ? maybeOptions : argsOrOptions) ?? {};
+  const resolved = options.enabled === false ? null : resolveQuery(queryOrFn, argsOrOptions);
+  return cachedQueryState(resolved ? readCachedState(resolved, boundClient) : undefined, Boolean(resolved));
 }
 
 /**

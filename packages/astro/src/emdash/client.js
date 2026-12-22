@@ -41,8 +41,6 @@ function get(path) {
   return read;
 }
 const kinds = async () => (await site().describe()).kinds ?? {};
-/** The kind's slug field, or null: then an entry's id is its row id. */
-const slugField = async (kind) => (await kinds())[kind]?.slug ?? null;
 
 const query = (q) => {
   const p = new URLSearchParams();
@@ -338,7 +336,7 @@ async function previewed(collection, slug, token) {
   }
   if (!Array.isArray(claim) || claim[0] !== collection || !Number.isInteger(claim[1])) return null;
   const staged = await site().request("GET", `${API}/${collection}/${claim[1]}/staged?preview=${encodeURIComponent(token)}`).then((r) => r.data).catch(() => null);
-  const field = await slugField(collection);
+  const field = (await kinds())[collection]?.slug;
   if (!staged?.row || String((field ? staged.row[field] : staged.row.id) ?? "") !== slug) return null;
   // A staged version isn't rendered by WordPress: its block markup is shown as saved.
   return { ...staged.row, __html: staged.row.body ?? "" };

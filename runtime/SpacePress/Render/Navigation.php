@@ -31,12 +31,19 @@ final class Navigation {
 	}
 
 	/**
-	 * Open the region containing the page and its React layouts. It names the page's language and
-	 * direction, since
-	 * a `<Link>` navigation swaps this region and keeps the first page's `<html lang>`.
+	 * Open the region containing the page and its React layouts. A `<Link>` navigation swaps this
+	 * region and keeps the first page's `<html>`, so the region carries what this page's `<html>` says
+	 * of its language and direction, as data the router module copies there (client/router.js).
+	 *
+	 * @param ?string $language the attributes this page's `<html>` has
 	 */
-	public static function region( string $class = 'wp-site-blocks', ?string $lang = null, bool $rtl = false ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
-		return '<div class="' . esc_attr( $class ) . '"' . ( null === $lang ? '' : ' lang="' . esc_attr( $lang ) . '" dir="' . ( $rtl ? 'rtl' : 'ltr' ) . '"' ) . ' data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-router-region="' . esc_attr( self::REGION ) . '">';
+	public static function region( string $class = 'wp-site-blocks', ?string $language = null ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
+		$data = '';
+		foreach ( null === $language ? array() : array( 'lang', 'dir' ) as $name ) {
+			$value = preg_match( '/(?:^|\s)' . $name . '="([^"]*)"/', $language, $m ) === 1 ? $m[1] : '';
+			$data .= ' data-sp-' . $name . '="' . esc_attr( html_entity_decode( $value, ENT_QUOTES ) ) . '"';
+		}
+		return '<div class="' . esc_attr( $class ) . '"' . $data . ' data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-router-region="' . esc_attr( self::REGION ) . '">';
 	}
 
 	/**

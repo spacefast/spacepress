@@ -41,6 +41,20 @@ const end = () => {
   if (--forms.pending === 0) idleNow();
 };
 
+// A swap (a <Link>, Back, a submit's answer) keeps the first page's <html>. Its language and
+// direction follow the page shown, each only when it differs from the page before: a direction the
+// site sets on <html> itself is left alone.
+const page = document.querySelector("[data-wp-router-region][data-sp-lang]");
+if (page) {
+  new MutationObserver((changes) => {
+    for (const name of new Set(changes.map((change) => change.attributeName.slice("data-sp-".length)))) {
+      const value = page.getAttribute(`data-sp-${name}`);
+      if (value) document.documentElement.setAttribute(name, value);
+      else document.documentElement.removeAttribute(name);
+    }
+  }).observe(page, { attributes: true, attributeFilter: ["data-sp-lang", "data-sp-dir"] });
+}
+
 const routerLink = (ref) =>
   ref instanceof HTMLAnchorElement &&
   (ref.target === "" || ref.target === "_self") &&

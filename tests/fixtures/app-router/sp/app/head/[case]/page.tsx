@@ -17,6 +17,7 @@ export const metadata = ({ params }: PageProps<"head/[case]">) => {
   if (name === "lang") return { lang: 42 };
   if (name === "spanish") return { lang: "es-ES" };
   if (name === "arabic") return { lang: "ar" };
+  if (name === "digits") return { lang: "ar-EG-u-nu-latn" };
   if (name === "azeri") return { lang: "az-Arab" };
   if (name === "bothImages") return { ogImage: "/fallback.png", openGraph: { image: "/specific.png" } };
   return { scripts: [{ inline: "void 0;" }], ogImage: undefined };

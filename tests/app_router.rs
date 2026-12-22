@@ -459,8 +459,9 @@ fn app_router_serves_pages_on_wordpress() {
             "deferInline": [500, false], "badSrc": [500, false], "badStrategy": [500, false],
             "jsonFn": [500, false], "jsonNested": [500, false], "robots": [500, false], "graph": [500, false],
             "ogImage": [500, false], "lang": [500, false], "inherited": true,
-            "spanish": ["es-ES", null, "es-ES ltr"], "site language": ["en-US", null, "en-US ltr"],
+            "spanish": ["es-ES", null, "es-ES "], "site language": ["en-US", null, "en-US "],
             "arabic": ["ar", "rtl", "ar rtl"], "azeri": ["az-Arab", "rtl", "az-Arab rtl"],
+            "digits": ["ar-EG-u-nu-latn", "rtl", "ar-EG-u-nu-latn rtl"],
             "layoutCard": format!("{base}/layout.png"), "explicitCard": format!("{base}/specific.png")
         })
     );

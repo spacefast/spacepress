@@ -416,11 +416,12 @@ $out       = array(
 		$language             = static fn ( string $body ): array => array(
 			preg_match( '/<html\b[^>]*\blang="([^"]*)"/', $body, $m ) === 1 ? $m[1] : null,
 			preg_match( '/<html\b[^>]*\bdir="([^"]*)"/', $body, $m ) === 1 ? $m[1] : null,
-			preg_match( '/<div\b[^>]*\blang="([^"]*)" dir="([^"]*)"[^>]*\bdata-wp-router-region=/', $body, $m ) === 1 ? "$m[1] $m[2]" : null,
+			preg_match( '/<div\b[^>]*\bdata-sp-lang="([^"]*)" data-sp-dir="([^"]*)"[^>]*\bdata-wp-router-region=/', $body, $m ) === 1 ? "$m[1] $m[2]" : null,
 		);
 		$out['spanish']       = $language( fetch( "$url/head/spanish/" )['body'] );
 		$out['arabic']        = $language( fetch( "$url/head/arabic/" )['body'] );
 		$out['azeri']         = $language( fetch( "$url/head/azeri/" )['body'] );
+		$out['digits']        = $language( fetch( "$url/head/digits/" )['body'] );
 		$out['site language'] = $language( $ok );
 		$out['explicitCard'] = $card( fetch( "$url/head/bothImages/" )['body'] );
 		return $out;

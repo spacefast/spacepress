@@ -1,5 +1,7 @@
 // Byte values in imported JavaScript: each exported function runs under Node and as compiled PHP, and the
 // results must be identical. Results are strings so the comparison is exact.
+import { Buffer } from "node:buffer";
+
 const textEncoder = new TextEncoder();
 const SINES = Uint32Array.of(3614090360, 4294967295, -1, 4294967296.5);
 const SHIFTS = Uint8Array.of(7, 12, 256, -1);
@@ -592,6 +594,32 @@ export function typedReverseAcrossChunks() {
   values.set([4, 5], 16385);
   values.subarray(1, 16386).reverse();
   return [...values.slice(0, 3), ...values.slice(-3)];
+}
+
+export function typedSort() {
+  const values = Float64Array.of(3.5, NaN, -1, Infinity, 10, 2);
+  const view = Uint16Array.of(9, 5, 400, 3, 1);
+  view.subarray(1, 4).sort();
+  const byLast = Int32Array.of(21, -300000, 12, 11, 2);
+  return [values.sort() === values, [...values].map(value => String(value)), [...view], [...Int8Array.of(5, -3, 0).sort()],
+    [...byLast.sort((a, b) => a % 10 - b % 10)], [...Uint8Array.of(3, 1, 2).sort((a, b) => a > b)],
+    [...Float32Array.of(1, 3, 2).sort((a, b) => b - a)], caught(() => Uint8Array.of(1).sort(null))];
+}
+
+export function typedCopyWithin() {
+  const copy = (...args) => [...Uint8Array.of(1, 2, 3, 4, 5).copyWithin(...args)].join("");
+  const wide = Uint16Array.of(1, 2, 3, 4, 5, 6);
+  const view = wide.subarray(1, 5);
+  return [copy(0, 3), copy(1, 0, 4), copy(-2, -3, -1), copy(0, 3, 1), copy(9, 0), copy(2, undefined, 2),
+    view.copyWithin(0, 2) === view, [...wide]];
+}
+
+// multiformats' `coerce` and many byte helpers recognize a plain Uint8Array by its constructor's name.
+export function typedConstructor() {
+  const bytes = Uint8Array.of(1);
+  const plain = value => value instanceof Uint8Array && value.constructor.name === "Uint8Array";
+  return [plain(bytes), plain(Buffer.from([1])), bytes.constructor === Uint8Array, Buffer.from([1]).constructor === Buffer,
+    new Float64Array(2).constructor.name, new bytes.constructor(3).length];
 }
 
 export function typedPrimitiveLengths() {

@@ -237,6 +237,7 @@ final class JsTypedArray {
 		return match ( $key ) {
 			'length' => $this->length, 'byteLength' => $this->byteLength(), 'byteOffset' => $this->offset,
 			'buffer' => $this->buffer, 'BYTES_PER_ELEMENT' => $this->size,
+			'constructor' => $this->node_buffer ? Node\Buffer::class() : JsConstructor::of( $this->kind ),
 			default => null,
 		};
 	}
@@ -364,6 +365,24 @@ final class JsTypedArray {
 				return JsUndefined::Value;
 			case 'fill':
 				return $this->fill( $get( 0 ), $get( 1 ), $get( 2 ) );
+			case 'copyWithin':
+				$target = self::range( $get( 0 ), JsUndefined::Value, $this->length )[0];
+				$this->setFrom( $this->slice( $get( 1 ), $get( 2 ) )->subarray( 0, $this->length - $target ), $target );
+				return $this;
+			case 'sort':
+				$compare = JsUndefined::Value === $get( 0 ) ? null : Js::callback( $get( 0 ) );
+				$values  = $this->values();
+				if ( null === $compare ) {
+					$numbers = array_filter( $values, static fn ( int|float $value ): bool => ! is_nan( $value ) );
+					sort( $numbers );
+					$values = array_pad( $numbers, $this->length, NAN );
+				} else {
+					// Only a positive answer moves an element, as in V8's typed array sort, so `(a, b) => a > b` works.
+					$values = JsSort::sort( $values, static fn ( int|float $x, int|float $y ): bool => Js::toNumber( $compare( $y, $x ) ) > 0 );
+				}
+				foreach ( $values as $i => $value ) {
+					$this->put( $i, $value ); }
+				return $this;
 			case 'indexOf':
 			case 'lastIndexOf':
 			case 'includes':

@@ -57,4 +57,21 @@ export const searches = mutation({}, () => [
   searchField({ text: "🦀" }, "🦀"),
   searchField(JSON.parse('{"text":["needle"]}') as { text: string }, "needle"),
 ]);
+
+// The rewrites that src/builtins.rs suggests for the ES2025 Set methods.
+export const setRewrites = mutation({}, () => {
+  const a = new Set([1, 2, 3]);
+  const b = new Set([3, 4]);
+  return [
+    [...new Set([...a, ...b])],
+    [...new Set([...a].filter((v) => b.has(v)))],
+    [...new Set([...a].filter((v) => !b.has(v)))],
+    [...new Set([...[...a].filter((v) => !b.has(v)), ...[...b].filter((v) => !a.has(v))])],
+    [...a].every((v) => b.has(v)), [...b].every((v) => a.has(v)), ![...a].some((v) => b.has(v)),
+  ];
+});
+export const typedBytes = mutation({}, () => {
+  const bytes = new Uint8Array([3, 1, 2]);
+  return [[...bytes.sort()], [...bytes.copyWithin(0, 1)], bytes.constructor.name];
+});
 export default defineConfig({ name: "language-native-projections" });

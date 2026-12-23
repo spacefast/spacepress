@@ -14,11 +14,15 @@ function sessionData(text) {
     }
 }
 function onPageOrigin(url) {
-    const here = globalThis.location?.href;
-    if (url === undefined || here === undefined) return null;
+    const page = globalThis;
+    const href = page.location?.href;
+    if (url === undefined || href === undefined) return null;
     try {
-        const parsed = new URL(url, here);
-        return parsed.origin !== "null" && parsed.origin === new URL(here).origin ? parsed : null;
+        const origin = page.origin ?? new URL(href).origin;
+        const base = page.document?.baseURI ?? href;
+        const parsed = new URL(url, base.startsWith("blob:") ? origin : base);
+        parsed.pathname = parsed.pathname.replace(/\/{2,}/g, "/");
+        return parsed.origin !== "null" && parsed.origin === origin ? parsed : null;
     } catch  {
         return null;
     }
@@ -27,10 +31,10 @@ function siteOf(root) {
     const path = root.searchParams.has("rest_route") ? `${root.pathname}/` : root.pathname.replace(/\/+$/, "").replace(/[^/]*$/, "");
     return path.replace(/[^/]+\.php\/+$/, "").replace(/\/+$/, "") + "/";
 }
-function sameRoot(a, b) {
-    if (b === null || siteOf(a) !== siteOf(b)) return false;
-    const plain = (url)=>url.searchParams.has("rest_route");
-    return plain(a) || plain(b) || a.pathname.replace(/\/+$/, "") === b.pathname.replace(/\/+$/, "");
+function within(url, root) {
+    if (root === null) return false;
+    if (url.searchParams.has("rest_route")) return siteOf(url) === siteOf(root);
+    return !root.searchParams.has("rest_route") && `${url.pathname}/`.startsWith(`${root.pathname.replace(/\/+$/, "")}/`);
 }
 const unstored = (url)=>`${url}${url.includes("?") ? "&" : "?"}_=${crypto.randomUUID?.() ?? String(Math.random()).slice(2)}`;
 let pageHasSession = false;
@@ -50,50 +54,86 @@ const SAME_ORIGIN = {
 function createSession(options) {
     const named = onPageOrigin(options.root);
     if (options.root !== undefined && named === null) return null;
-    const applies = (data)=>data !== null && (named === null || sameRoot(named, onPageOrigin(data.root))) ? data : null;
+    const applies = (data)=>data !== null && (named === null || within(named, onPageOrigin(data.root))) ? data : null;
     const send = options.fetch ?? ((input, init)=>globalThis.fetch(input, init));
     const own = applies(pageData());
     const at = named ?? onPageOrigin(own?.root);
     const known = own !== null && (own.user !== undefined || at === null);
     const age = own !== null && !known ? sessionAge() : null;
-    const question = own?.session ?? `${at === null ? "/" : siteOf(at)}wp-admin/admin-ajax.php?action=spacepress_client`;
+    const question = `${at?.origin ?? ""}${own?.session ?? `${at === null ? "/" : siteOf(at)}wp-admin/admin-ajax.php?action=spacepress_client`}`;
     let asking = null;
-    async function ask() {
-        let res;
-        let text;
+    const unexpected = (status)=>options.error(0, "network_error", `WordPress session: unexpected answer (HTTP ${status})`);
+    async function get(url) {
         try {
-            res = await send(unstored(age === null ? question : `${question}&age=${age()}`), {
+            const res = await send(unstored(url), {
                 ...SAME_ORIGIN,
                 redirect: "manual"
             });
-            text = await res.text();
+            const text = await res.text();
+            return {
+                status: res.status,
+                body: res.ok || res.status === 409 ? sessionData(text) : null
+            };
         } catch (e) {
             throw options.error(0, "network_error", "WordPress session", e);
         }
-        if (res.status === 409) throw options.error(409, "session_changed", "The WordPress login session changed. Reload the page.");
-        const data = res.ok ? sessionData(text) : null;
-        if (typeof data?.root === "string") {
-            session.data = applies(data);
-            session.nonce = session.data?.nonce;
-        } else if (![
+    }
+    async function ask() {
+        const { status, body } = await get(age === null ? question : `${question}&age=${age()}`);
+        if (status === 409) throw options.error(409, "session_changed", "The WordPress login session changed. Reload the page.");
+        let data = null;
+        if (typeof body?.root === "string") data = applies(body);
+        else if (at === null || own?.session !== undefined ? ![
             400,
             404,
             405
-        ].includes(res.status)) {
-            if (at !== null && res.status < 500) return options.onData?.(session.data);
-            throw options.error(0, "network_error", `WordPress session: unexpected answer (HTTP ${res.status})`);
-        }
+        ].includes(status) : [
+            408,
+            425,
+            429
+        ].includes(status) || status >= 500) throw unexpected(status);
+        if (data === null && at !== null && status !== 400) data = await whoami();
+        session.data = data ?? own;
+        session.nonce = session.data?.nonce;
         session.known = true;
         options.onData?.(session.data);
     }
+    async function whoami() {
+        if (options.me === undefined) return null;
+        const { status, body } = await get(options.me());
+        if ([
+            400,
+            404,
+            405
+        ].includes(status)) return null;
+        if (body === null || !("data" in body)) throw unexpected(status);
+        return {
+            ...own,
+            root: options.root ?? own?.root,
+            user: body.data?.id ?? 0
+        };
+    }
     const session = {
         data: own,
+        get root () {
+            return options.root ?? session.data?.root;
+        },
         known,
         nonce: own?.nonce,
-        ready (write) {
+        ready (write, signal) {
             if (session.known || !write && session.data !== null) return Promise.resolve();
-            return asking ??= ask().finally(()=>{
+            asking ??= ask().finally(()=>{
                 asking = null;
+            });
+            const answered = write || at === null ? asking : asking.catch(()=>undefined);
+            if (!signal) return answered;
+            return new Promise((resolve, reject)=>{
+                const abort = ()=>reject(signal.reason);
+                if (signal.aborted) abort();
+                signal.addEventListener("abort", abort, {
+                    once: true
+                });
+                answered.then(resolve, reject).finally(()=>signal.removeEventListener("abort", abort));
             });
         },
         async renew () {
@@ -123,17 +163,40 @@ function createSession(options) {
 function nonceExpired(res, body) {
     return res.status === 403 && (body?.code === "rest_cookie_invalid_nonce" || res.headers?.get("spacepress-reason") === "rest_cookie_invalid_nonce");
 }
+function bodyNow(body) {
+    if (body instanceof FormData) {
+        const copy = new FormData();
+        for (const [name, value] of body){
+            if (typeof value === "string") copy.append(name, value);
+            else copy.append(name, value, value.name);
+        }
+        return copy;
+    }
+    if (body instanceof URLSearchParams) return new URLSearchParams(body);
+    return body instanceof ArrayBuffer || ArrayBuffer.isView(body) ? new Blob([
+        body
+    ]) : body;
+}
 function sessionFetch(session, send = (input, init)=>globalThis.fetch(input, init)) {
-    return async (input, init = {})=>{
-        const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
-        const url = input instanceof Request ? input.url : String(input);
-        if (headers.has("authorization") || headers.has("x-wp-nonce") || init.credentials === "omit" || onPageOrigin(url) === null) return send(input, init);
-        const method = (init.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-        await session.ready(method !== "GET" && method !== "HEAD");
+    return async (input, given = {})=>{
+        const request = input instanceof Request ? input : null;
+        const address = request ?? String(input);
+        const init = {
+            ...given,
+            body: bodyNow(given.body)
+        };
+        const headers = new Headers(init.headers ?? request?.headers);
+        const url = onPageOrigin(request?.url ?? String(input));
+        const elsewhere = ()=>url === null || session.root !== undefined && !within(url, onPageOrigin(session.root));
+        if (headers.has("authorization") || headers.has("x-wp-nonce") || (init.credentials ?? request?.credentials) === "omit" || elsewhere()) return send(input, given);
+        const method = (init.method ?? request?.method ?? "GET").toUpperCase();
+        const overridden = headers.has("x-http-method-override") || url?.searchParams.has("_method") === true;
+        await session.ready(overridden || method !== "GET" && method !== "HEAD", init.signal ?? request?.signal);
+        if (elsewhere()) return send(address, init);
         const attempt = ()=>{
             if (session.nonce !== undefined) headers.set("x-wp-nonce", session.nonce);
             if (session.data?.user !== undefined) headers.set("x-spacepress-user", String(session.data.user));
-            return send(input instanceof Request ? input.clone() : input, {
+            return send(request?.clone() ?? address, {
                 ...init,
                 headers,
                 credentials: "same-origin"
@@ -438,12 +501,14 @@ export function createClient(SCHEMA, options = {}) {
     let { root, api } = given ?? endpoints(options.url ?? "/wp-json");
     const session = options.wordpress === true || options.wordpress !== false && options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined ? createSession({
         root: options.url === undefined ? undefined : root,
+        me: ()=>restUrl(root, `${api}/me`),
         fetch: (input, init)=>doFetch(input, init),
         error: (status, code, detail, cause)=>status !== 0 ? authError(status, code, detail) : cause === undefined ? networkError(detail) : failure(detail, cause),
         onData: (data)=>{
             asked = true;
             useSite(data);
-            connect();
+            if (sseRestart !== null) syncTransport();
+            else connect();
         }
     }) : null;
     let asked = session === null || session.data !== null;
@@ -526,7 +591,7 @@ export function createClient(SCHEMA, options = {}) {
     const appRoute = (route)=>route.startsWith(API) ? api + route.slice(API.length) : route;
     async function exchange(method, route, send, retried, early) {
         const body = send.form ?? (send.json === undefined ? undefined : JSON.stringify(send.json));
-        if (session && !session.known) await session.ready(method !== "GET" && route !== `${API}/_live` && !send.anonymous && !held() && !hasAuthHeader);
+        if (session && !session.known) await session.ready((send.account || method !== "GET" && route !== `${API}/_live`) && !send.anonymous && !held() && !hasAuthHeader, send.signal);
         const path = appRoute(route);
         const headers = {
             accept: "application/json"
@@ -817,7 +882,9 @@ export function createClient(SCHEMA, options = {}) {
                 handoff
             });
         },
-        me: ()=>request("GET", `${API}/me`),
+        me: ()=>request("GET", `${API}/me`, {
+                account: true
+            }),
         async signOut (opts = {}) {
             const current = held();
             const from = currentSid();

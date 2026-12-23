@@ -111,7 +111,7 @@ On a page SpacePress renders, `createClient()` with no options reads what the pa
 namespace and, for a signed-in visitor, the REST nonce. Every call is a `fetch` to those routes; the
 server checks each ability's input schema, permission and output and answers SpacePress's own errors.
 A visitor's page carries no nonce and stays cacheable. `wordpress: false` ignores the page's data; a
-client given `url` ignores it too. `wordpress: true` uses the page's nonce even when `fetch`,
+client given `url` uses it only when `url` is this site's REST root. `wordpress: true` uses the page's nonce even when `fetch`,
 `headers` or `auth` is set. These requests don't go through `wp.apiFetch`, so api-fetch middleware a
 plugin adds doesn't see them.
 
@@ -120,8 +120,8 @@ A WordPress error (`ability_invalid_input`, `rest_ability_cannot_execute`, `rest
 `invalid_input` 422, `unauthenticated` 401, `forbidden` 403. When the page's nonce has expired while
 the page was open, the client gets a new one from WordPress once and sends the request again.
 
-A cached page names no visitor. The client asks WordPress who that is once, before its first write;
-reads don't ask. If a login began after the page was opened, the write fails with 409
+A cached page names no visitor. The client asks WordPress who that is once, before its first write
+or `auth.me()`; other reads don't ask. If a login began after the page was opened, the write fails with 409
 `session_changed` and isn't sent: reload the page. WordPress can tell when a SpacePress Identity login
 began, but not one a host makes itself (`determine_current_user`): there, the first write runs as
 whoever is signed in by then, and the page keeps to that account.
@@ -145,12 +145,13 @@ The page's origin must send `/wp-json/` and `/wp-admin/admin-ajax.php` to WordPr
 makes public calls doesn't need the second: use `wordpress: false`.
 
 A client given the page's own site as `url` (`createClient({ url: location.origin + "/wp-json" })`) keeps
-to one account in the same way. If that address isn't a SpacePress site, or something else answers
-`/wp-admin/admin-ajax.php`, its requests are sent as before.
+to one account in the same way. If `/wp-admin/admin-ajax.php` isn't WordPress's there, the client asks the
+API's own `/me`, and its requests carry no nonce. An address that isn't a SpacePress site's gets neither
+an account nor a nonce.
 
 Another client of the same REST API can use `session.ts`, beside this file, on its own:
-`createSession({ error })` asks for the session, and `sessionFetch(session)` is a `fetch` that keeps to
-its account. A refused request is answered with 409.
+`createSession({ error })` asks for the session, and `sessionFetch(session)` is a `fetch` that keeps
+requests to its REST API to that account. A refused request is answered with 409.
 
 ## Other origins, Node, mobile
 

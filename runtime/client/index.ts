@@ -744,6 +744,8 @@ interface Send {
   json?: unknown;
   form?: FormData;
   signal?: AbortSignal;
+  /** A read whose answer names the account: a cached page asks for its own first, as before a write. */
+  account?: boolean;
   /** Optional per-request capture of piggybacked `X-SpacePress-Revisions` headers. */
   onRevisions?: (revs: Record<string, number>) => void;
   /** Token and guest endpoints: no held Bearer, no refresh or guest retry. */
@@ -831,12 +833,15 @@ export function createClient(options: ClientOptions = {}): Client {
   const session = options.wordpress === true || (options.wordpress !== false && options.fetch === undefined && options.headers === undefined && options.nonce === undefined && options.auth === undefined)
     ? createSession({
         root: options.url === undefined ? undefined : root,
+        me: () => restUrl(root, `${api}/me`),
         fetch: (input, init) => doFetch(input, init),
         error: (status, code, detail, cause) => (status !== 0 ? authError(status, code, detail) : cause === undefined ? networkError(detail) : failure(detail, cause)),
         onData: (data) => {
           asked = true;
           useSite(data);
-          connect();
+          // An event stream opened before the account was known is opened again as that account.
+          if (sseRestart !== null) syncTransport();
+          else connect();
         },
       })
     : null;
@@ -938,7 +943,7 @@ export function createClient(options: ClientOptions = {}): Client {
     // Read before anything is awaited: the caller may change its input once the call returns.
     const body = send.form ?? (send.json === undefined ? undefined : JSON.stringify(send.json));
     // A `_live` POST is a read.
-    if (session && !session.known) await session.ready(method !== "GET" && route !== `${API}/_live` && !send.anonymous && !held() && !hasAuthHeader);
+    if (session && !session.known) await session.ready((send.account || (method !== "GET" && route !== `${API}/_live`)) && !send.anonymous && !held() && !hasAuthHeader, send.signal);
     const path = appRoute(route);
     const headers: Record<string, string> = { accept: "application/json" };
     const tokens = send.anonymous ? null : held();
@@ -1218,7 +1223,7 @@ export function createClient(options: ClientOptions = {}): Client {
     // An app built before `<app>/me` was the signed-in user may have its own `me` action; its
     // `auth.me()` reads the app API's `/me` instead.
     // The app API's `/me`: the user with their member row's fields on it, as before abilities.
-    me: () => request<User | null>("GET", `${API}/me`),
+    me: () => request<User | null>("GET", `${API}/me`, { account: true }),
     async signOut(opts = {}) {
       const current = held();
       const from = currentSid();

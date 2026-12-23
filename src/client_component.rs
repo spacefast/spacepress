@@ -2966,132 +2966,28 @@ pub fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 
 /// Immediate child expressions of `e` (without descending into `ExprKind::Func` bodies).
 fn visit_direct_children(e: &Expr, go: &mut dyn FnMut(&Expr)) {
-    match &e.kind {
-        ExprKind::Template(_, xs) | ExprKind::Sequence(xs) => xs.iter().for_each(&mut *go),
-        ExprKind::Array(items) => items.iter().for_each(|i| match i {
-            ArrEl::Item(x) | ArrEl::Spread(x) => go(x),
-        }),
-        ExprKind::Object(props) => props.iter().for_each(|p| match p {
-            Prop::KV(PropKey::Computed(k), v) => {
-                go(k);
-                go(v)
-            }
-            Prop::KV(_, v) | Prop::Spread(v) => go(v),
-            Prop::NullPrototype => {}
-        }),
-        ExprKind::Unary(_, x)
-        | ExprKind::IsNullish(x, _)
-        | ExprKind::Chain(x)
-        | ExprKind::NonNull(x)
-        | ExprKind::As(x, _)
-        | ExprKind::Await(x)
-        | ExprKind::Delete(x) => go(x),
-        ExprKind::Binary(_, l, r) | ExprKind::Logical(_, l, r) | ExprKind::In(l, r) | ExprKind::Instanceof(l, r) => {
-            go(l);
-            go(r)
-        }
-        ExprKind::Cond(c, t, x) => {
-            go(c);
-            go(t);
-            go(x)
-        }
-        ExprKind::Member { obj, .. } => go(obj),
-        ExprKind::Index { obj, index, .. } => {
-            go(obj);
-            go(index)
-        }
-        ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. } => {
-            go(callee);
-            args.iter().for_each(|a| match a {
-                ArrEl::Item(x) | ArrEl::Spread(x) => go(x),
-            })
-        }
-        ExprKind::Assign { target, value, .. } => {
-            go(target);
-            go(value)
-        }
-        ExprKind::Update { target, .. } => go(target),
-        ExprKind::Jsx(j) => j.exprs().into_iter().for_each(&mut *go),
-        _ => {}
+    if !matches!(e.kind, ExprKind::Yield { .. } | ExprKind::AssignPattern(..)) {
+        e.children().into_iter().for_each(go);
     }
 }
 
 /// Every expression a statement holds, including inside nested function bodies.
 fn stmt_exprs(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
-    match s {
-        Stmt::Decl { pat, init, .. } => {
-            pattern_defaults(pat, f);
-            if let Some(e) = init {
-                f(e);
-            }
+    if let Stmt::Func(func) = s {
+        func_exprs(func, f);
+    }
+    for child in s.children() {
+        match child {
+            StmtChild::Expr(e) => f(e),
+            StmtChild::Body(body) => body.iter().for_each(|s| stmt_exprs(s, f)),
         }
-        Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Throw(e) => f(e),
-        Stmt::If(c, t, e) => {
-            f(c);
-            t.iter().for_each(|s| stmt_exprs(s, f));
-            e.iter().flatten().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::Block(b) => b.iter().for_each(|s| stmt_exprs(s, f)),
-        Stmt::For {
-            init,
-            test,
-            update,
-            body,
-            ..
-        } => {
-            init.iter().for_each(|s| stmt_exprs(s, f));
-            test.iter().chain(update).for_each(&mut *f);
-            body.iter().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::ForOf { pat, iter, body, .. } => {
-            pattern_defaults(pat, f);
-            f(iter);
-            body.iter().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::ForIn { target, iter, body, .. } => {
-            f(target);
-            f(iter);
-            body.iter().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::While(test, body) | Stmt::DoWhile(body, test) => {
-            f(test);
-            body.iter().for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::Labeled(_, body, _) => stmt_exprs(body, f),
-        Stmt::Switch { disc, cases, .. } => {
-            f(disc);
-            for (test, body) in cases {
-                test.iter().for_each(&mut *f);
-                body.iter().for_each(|s| stmt_exprs(s, f));
-            }
-        }
-        Stmt::Try {
-            block,
-            handler,
-            finalizer,
-            ..
-        } => {
-            block
-                .iter()
-                .chain(handler.iter().flatten())
-                .chain(finalizer.iter().flatten())
-                .for_each(|s| stmt_exprs(s, f));
-        }
-        Stmt::Func(func) => func_exprs(func, f),
-        _ => {}
     }
 }
 
 fn pattern_defaults(pat: &Pat, f: &mut dyn FnMut(&Expr)) {
-    match pat {
-        Pat::Default(pat, default) => {
-            f(default);
-            pattern_defaults(pat, f);
-        }
-        Pat::Obj { props, .. } => props.iter().for_each(|(_, pat)| pattern_defaults(pat, f)),
-        Pat::Arr { elems, .. } => elems.iter().flatten().for_each(|pat| pattern_defaults(pat, f)),
-        Pat::Id(..) => {}
-    }
+    let mut defaults = Vec::new();
+    pat.defaults(&mut defaults);
+    defaults.into_iter().for_each(f);
 }
 
 fn func_exprs(func: &Func, f: &mut dyn FnMut(&Expr)) {

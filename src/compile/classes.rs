@@ -872,13 +872,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
         )))
     }
 
-    pub(super) fn super_method(&mut self, member: &str, args: &[ArrEl], span: Span) -> Result<Out> {
-        if self.constructing_class() {
-            return err(
-                span,
-                "super methods during construction are unsupported; call methods after new returns",
-            );
-        }
+    /// The class whose method reads `super`, its base's id and the receiver.
+    fn super_base(&mut self, span: Span) -> Result<(Rc<ClassValue>, usize, Out)> {
         let Some(Value::Class(class)) = self.fx().env.lookup(":class").map(|b| b.value) else {
             return err(span, "super requires a class method");
         };
@@ -888,6 +883,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let id = self.ensure_class(base)?;
         self.mark_suspends();
         let recv = self.ident("this", span)?;
+        Ok((class, id, recv))
+    }
+
+    pub(super) fn super_method(&mut self, member: &str, args: &[ArrEl], span: Span) -> Result<Out> {
+        if self.constructing_class() {
+            return err(
+                span,
+                "super methods during construction are unsupported; call methods after new returns",
+            );
+        }
+        let (class, id, recv) = self.super_base(span)?;
         let is_static = matches!(recv.ty, Ty::Class(_))
             || recv.ty == Ty::Dynamic
                 && class
@@ -1042,15 +1048,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     /// `super.name` reads: the parent's accessor runs with the current receiver; methods become values.
     pub(super) fn super_member(&mut self, member: &str, span: Span) -> Result<Out> {
-        let Some(Value::Class(class)) = self.fx().env.lookup(":class").map(|b| b.value) else {
-            return err(span, "super requires a class method");
-        };
-        let Some(base) = &class.base else {
-            return err(span, "super requires a base class");
-        };
-        let id = self.ensure_class(base)?;
-        self.mark_suspends();
-        let recv = self.ident("this", span)?;
+        let (class, id, recv) = self.super_base(span)?;
         let is_static = matches!(recv.ty, Ty::Class(_))
             || class
                 .class
